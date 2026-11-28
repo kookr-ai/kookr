@@ -33,6 +33,14 @@ export interface AskLink {
 /** The button text for a link that has no label. */
 export const DEFAULT_ASK_LINK_LABEL = 'Open link';
 
+/**
+ * Whether a question was ever put to the operator. A pending one that was not can only be a crash
+ * between "stored" and "sent"; it is shown nowhere and cannot be answered from the dashboard.
+ */
+export function askWasAnnounced(ask: Pick<AskRecord, 'announcedAt' | 'delivery'>): boolean {
+  return ask.announcedAt !== undefined || ask.delivery !== undefined;
+}
+
 export interface AskRecord {
   /** 12 hex chars — short enough to fit Telegram's 64-byte callback_data. */
   id: string;
@@ -68,8 +76,15 @@ export interface AskRecord {
   /** Per-ask random value mixed into the callback HMAC. Never sent to Telegram or the API. */
   nonce: string;
   idempotencyKey?: string;
-  /** The Telegram message carrying the buttons. */
+  /** The Telegram message carrying the buttons. Absent while Telegram is not configured. */
   delivery?: { chatId: number; messageId: number };
+  /**
+   * When the question was put to the operator on at least one channel (issue #4309): once its
+   * Telegram message exists or, for a question Kookr asks itself on a server without Telegram, as
+   * soon as it is stored, since the dashboard and Lucy then carry it alone. Absent on records written
+   * before this field existed; {@link askWasAnnounced} counts those by their Telegram message.
+   */
+  announcedAt?: number;
   answer?: AskAnswer;
   answeredAt?: number;
   /** Telegram user id of the operator who answered. Absent for an answer given in the dashboard. */

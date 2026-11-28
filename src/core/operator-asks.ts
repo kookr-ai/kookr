@@ -17,6 +17,7 @@ import {
   OPERATOR_ASK_MAX_LISTED,
   OPERATOR_ASK_RESOLVED_VISIBLE_MS,
   type AskRecord,
+  askWasAnnounced,
   type OperatorAskView,
 } from '../shared/contracts/asks.js';
 import { isTerminalStatus, type TaskStatus } from '../shared/contracts/task-status.js';
@@ -87,7 +88,8 @@ function closedAt(ask: AskRecord): number {
  * {@link OPERATOR_ASK_RESOLVED_VISIBLE_MS}, at most {@link OPERATOR_ASK_MAX_LISTED} of them, most
  * recently closed first; they have their own allowance so that a question answered a moment ago
  * always shows its outcome, however many others are waiting.
- * A question whose Telegram message was never sent is left out on both counts: it was never asked.
+ * A question never announced (its Telegram message was never sent, and it is not Kookr's own
+ * question on a server without Telegram) is left out on both counts: it was never asked.
  */
 export function listOperatorAsks(
   asks: readonly AskRecord[],
@@ -95,7 +97,7 @@ export function listOperatorAsks(
   taskName: TaskNameLookup,
   taskStatus: TaskStatusLookup,
 ): OperatorAskView[] {
-  const asked = asks.filter((ask) => ask.delivery !== undefined && ask.resolution !== 'delivery_failed');
+  const asked = asks.filter((ask) => askWasAnnounced(ask) && ask.resolution !== 'delivery_failed');
   const newestFirst = (a: AskRecord, b: AskRecord): number => b.createdAt - a.createdAt;
   const pending = asked.filter((ask) => ask.state === 'pending').sort(newestFirst);
   const closed = asked

@@ -62,9 +62,14 @@ export function assertKookrDiff(before: FileSnapshot, after: FileSnapshot): void
       // The smoke restart kills its task, so startup recovery parks it for the operator's resume
       // decision (issue #4215): interrupted-tasks-service.ts writes the batch here.
       || entry === 'interrupted-tasks.json'
+      // That batch's question goes to the dashboard even without Telegram (issue #4309): the ask
+      // store (asks/ask-store.ts) writes its button secret and the question here.
+      || entry === 'asks/secret'
+      || entry === 'asks/asks.json'
       || /^tasks\.json\.pre-sqlite-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/.test(entry)
     )) return true;
     return entry === 'tasks.json'
+      || (entry === 'asks' && type === 'dir')
       || /^tasks\.json\.daily\.\d{8}$/.test(entry)
       || entry === 'disposition.jsonl'
       || entry === 'oss-attempts.json'

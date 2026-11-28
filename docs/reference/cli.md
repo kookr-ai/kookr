@@ -2076,6 +2076,29 @@ into whatever session is live when the answer arrives.
 
 Instance discovery and bearer-token forwarding match `kookr reply`.
 
+### `kookr ask cancel`
+
+Withdraw a pending question the task asked, when it no longer matters (the
+task found the answer itself, or the work it was about is gone), so the
+operator is not left answering it.
+
+```text
+kookr ask cancel <id> [--task-id <uuid>] [--json]
+```
+
+The command calls `POST /api/asks/<id>/cancel` with `{ "callerTaskId": "<task id>" }`,
+the task id coming from `--task-id` or `KOOKR_TASK_ID`. The server lets only the
+task that asked withdraw a task's question, and nobody withdraw a question Kookr
+asks itself; without a task id the call acts as the operator. Telegram and Lucy's
+card then say the question was withdrawn, and a `kookr ask --wait` on it exits `6`.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | Withdrawn. |
+| `2` | Usage error (no id, unknown option). |
+| `3` | No Kookr server reachable. |
+| `4` | Refused: another task asked it (`not_asker`), Kookr asked it (`system_ask`), the id is unknown (`not_found`), or it is no longer pending (`not_pending`). |
+
 ## `kookr reply`
 
 Deliver a terminal reply to a task's **live agent** from the command line — the

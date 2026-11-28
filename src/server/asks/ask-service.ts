@@ -43,6 +43,7 @@ import {
   ASK_WAIT_POLL_INTERVAL_MS,
   type AskState,
   type AskView,
+  askWasAnnounced,
   type CreateAskInput,
   type CreateSystemAskInput,
   systemAskTaskId,
@@ -75,7 +76,11 @@ function isLongLived(lifetimeMs: number): boolean {
 
 export interface AskServiceDeps {
   store: AskStore;
-  /** The Telegram notifier, or undefined while Telegram is not configured. Resolved lazily (Telegram starts after the routes). */
+  /**
+   * The Telegram notifier, or undefined while Telegram is not configured. Resolved lazily (Telegram
+   * starts after the routes). Without it a task's question is refused (`not_configured`), and a
+   * question Kookr asks itself is served by the dashboard and Lucy alone (issue #4309).
+   */
   getNotifier: () => AskNotifier | undefined;
   /** Status of a task, or undefined when the task is unknown. */
   taskStatus: (taskId: string) => TaskStatus | undefined;
@@ -132,7 +137,8 @@ export class AskService {
   // ---------------------------------------------------------------- listeners
 
   /**
-   * Hear about every question sent (`created`, once its Telegram message exists),
+   * Hear about every question sent (`created`, once its Telegram message exists, or at once for
+   * Kookr's own question on a server without Telegram),
    * every question that left `pending` (`resolved`: answered on either
    * channel, expired or cancelled) and, for an answered
    * one, the moment it is known whether the answer could be typed into the
@@ -159,19 +165,19 @@ export class AskService {
   // ---------------------------------------------------------------- lifecycle
 
   /**
-   * Boot reconciliation + periodic expiry sweep. A pending ask with no Telegram
-   * message can only be a crash between "stored" and "sent", so it is cancelled
+   * Boot reconciliation + periodic expiry sweep. A pending ask that was never
+   * announced can only be a crash between "stored" and "sent", so it is cancelled
    * rather than left to hang its waiter until expiry.
    */
   async start(): Promise<void> {
     for (const ask of this.deps.store.all()) {
-      if (ask.state === 'pending' && !ask.delivery) {
+      if (ask.state === 'pending' && !askWasAnnounced(ask)) {
         this.transition(ask.id, 'cancelled', 'delivery_failed');
       }
       // Whether a `--wait` is still polling this question was lost with the restart (issue #4040).
       // Counting one as attached costs a question nobody waits on at most `ASK_WAIT_FALLBACK_MS` of
       // delay if answered in the next few seconds; not counting it would type and print the answer.
-      if (ask.state === 'pending' && ask.delivery) this.waitPolls.set(ask.id, this.now());
+      if (ask.state === 'pending' && askWasAnnounced(ask)) this.waitPolls.set(ask.id, this.now());
       // An answer left for a `--wait` poll when the server stopped: give a poll that is still running
       // the usual time to read it, then type it. Older ones are left alone, like stale expiry notices.
       if (ask.state === 'answered' && ask.taskDelivery === undefined && ask.answeredAt !== undefined
@@ -304,7 +310,9 @@ export class AskService {
 
   private async createAsk(input: CreateAskInput, system: string | undefined, defaultOption?: string): Promise<CreateAskResult> {
     const notifier = this.deps.getNotifier();
-    if (!notifier) return { ok: false, error: { code: 'not_configured' } };
+    // A task's question needs Telegram: `kookr ask` exists to reach the operator away from the
+    // dashboard. Kookr's own question still reaches the dashboard and Lucy (issue #4309).
+    if (!notifier && system === undefined) return { ok: false, error: { code: 'not_configured' } };
 
     if (system === undefined) {
       const status = this.deps.taskStatus(input.taskId);
@@ -405,9 +413,16 @@ export class AskService {
     };
     this.deps.store.insert(ask);
 
+    if (!notifier) {
+      // Only Kookr's own question gets here: there is no Telegram message to wait for.
+      this.deps.store.update(ask.id, (a) => { a.announcedAt = this.now(); });
+      this.emit('created', ask.id);
+      return { ok: true, ask: this.deps.store.get(ask.id) ?? ask, deduped: false, redacted };
+    }
+
     try {
       const delivery = await notifier.sendAsk(ask, (idx) => this.callbackData(ask, idx));
-      this.deps.store.update(ask.id, (a) => { a.delivery = delivery; });
+      this.deps.store.update(ask.id, (a) => { a.delivery = delivery; a.announcedAt = this.now(); });
       // The ask may have been cancelled/expired while the send was in flight;
       // its message was not finalizable then (no delivery yet), so close it now.
       const current = this.deps.store.get(ask.id) as AskRecord;
@@ -557,8 +572,9 @@ export class AskService {
    * Kookr, so the operator's phone stops asking.
    */
   async answerFromDashboard(input: DashboardAnswerInput): Promise<AnswerResult> {
-    // A question with no Telegram message yet was never shown in the dashboard either.
-    if (!this.deps.store.get(input.askId)?.delivery) return { ok: false, reason: 'not_found' };
+    // A question not yet announced (its Telegram message is still being sent) was never shown in the dashboard either.
+    const asked = this.deps.store.get(input.askId);
+    if (!asked || !askWasAnnounced(asked)) return { ok: false, reason: 'not_found' };
     const hasOption = input.optionIndex !== undefined;
     const hasText = input.text !== undefined;
     if (hasOption === hasText) return { ok: false, reason: 'bad_option', ask: this.deps.store.get(input.askId) };
