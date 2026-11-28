@@ -184,7 +184,7 @@ An official release host is a fallback only when its local git tag has the same
 `code-mode-protocol`, `code-mode-host`, and `code-mode-runtime` sources as the
 checkout. A similar release version is not proof of compatibility.
 
-Do not assume the binary lives under `codex-rs/target/release`. Some machines set Cargo's target directory outside the repo, for example `/mnt/d/cargo-target`. Use `cargo metadata`'s `target_directory` value when locating the built binary.
+Do not assume the binary lives under `codex-rs/target/release`. Some machines set Cargo's target directory outside the repo (through `CARGO_TARGET_DIR` or `build.target-dir` in `~/.cargo/config.toml`). Use `cargo metadata`'s `target_directory` value when locating the built binary.
 
 Sanity checks:
 
