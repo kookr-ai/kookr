@@ -32,6 +32,10 @@ describe('local-only smoke filesystem assertion', () => {
       for (const file of startupFiles) writeFileSync(join(root, file), 'state\n');
       mkdirSync(join(root, 'hooks'));
       writeFileSync(join(root, 'hooks', 'smoke.jsonl'), '{}\n');
+      // The ask store, which holds Kookr's interrupted-tasks question even without Telegram.
+      mkdirSync(join(root, 'asks'));
+      writeFileSync(join(root, 'asks', 'secret'), 'ab\n');
+      writeFileSync(join(root, 'asks', 'asks.json'), '{}\n');
       expect(() => assertKookrDiff(before, snapshotDir(root))).not.toThrow();
 
       writeFileSync(join(root, 'unexpected.sqlite'), 'state\n');
