@@ -1,7 +1,13 @@
-import React from 'react';
+import React, { useEffect, useReducer } from 'react';
 import type { ClaudeAccountTestResponse } from '../../shared/contracts/claude-accounts.js';
 import { nearLimitWindows, testQuotaStatus } from '../store/claude-accounts.js';
 import { QuotaRows } from './QuotaRows.js';
+
+/**
+ * A reading turns stale once QuotaRows greys it out: when its whole-second age
+ * passes 300, so at 301 s. The note below uses the same moment.
+ */
+const STALE_AFTER_MS = 301_000;
 
 /**
  * A tested account's 5-hour/7-day usage (issue #4251): the host's quota bars,
@@ -11,10 +17,21 @@ import { QuotaRows } from './QuotaRows.js';
  */
 export function AccountTestQuota({ test }: { test: ClaudeAccountTestResponse | undefined }): React.ReactElement | null {
   const quota = testQuotaStatus(test);
+  const updatedAt = quota?.updatedAt;
+  // Nothing re-renders a Settings page left open, so re-render once at the
+  // moment the reading turns stale (issue #4305).
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    if (updatedAt === undefined) return undefined;
+    const untilStale = updatedAt + STALE_AFTER_MS - Date.now();
+    if (untilStale <= 0) return undefined;
+    const timer = setTimeout(rerender, untilStale);
+    return () => clearTimeout(timer);
+  }, [updatedAt]);
   if (!test || !quota) return null;
   const near = nearLimitWindows(test.quota);
   const measured = new Date(quota.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const stale = Date.now() - quota.updatedAt > 5 * 60_000;
+  const stale = Date.now() - quota.updatedAt >= STALE_AFTER_MS;
   return (
     <div className="claude-account-quota" data-testid={`claude-account-quota-${test.name}`}>
       <QuotaRows quota={quota} />
