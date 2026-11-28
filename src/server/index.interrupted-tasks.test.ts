@@ -7,6 +7,8 @@
  *  - the dashboard's question list marks it as Kookr's own (`system`), which the card labels "Kookr asks";
  *  - answering the question on Telegram decides the batch (the ask-answer listener);
  *  - a decision relaunches through the task lifecycle's Reopen (`bindReopen` in `routes.ts`).
+ *  - the service's `liveDuplicateOf` finds a live twin of a parked task, and its `onDecided`
+ *    records the decision on the task's receipt and in the disposition ledger (issue #4308).
  * Hermetic: the fake Telegram server stands in for the Bot API and the terminal backend is a fake.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,6 +17,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { WebSocket } from 'ws';
 import { FakeTerminalBackend } from '../adapters/fake-terminal-backend.js';
+import { readDispositionEntries } from '../core/disposition-ledger.js';
 import { TASK_LAUNCH_INTENT_SCHEMA } from '../core/task-launch-intent.js';
 import type { TelegramUpdate } from '../integrations/telegram/api-client.js';
 import { startFakeTelegram, type FakeTelegramServer } from '../integrations/telegram/fake-telegram-server.js';
@@ -193,5 +196,68 @@ describe('server boot: interrupted-tasks wiring', () => {
     const { batch: relaunched } = (await decide.json()) as { batch: InterruptedBatch };
     expect(relaunched.decision?.outcomes).toMatchObject([{ taskId: stopped.id, outcome: 'restarted' }]);
     expect(server.taskStore.getTask(stopped.id)!.status).not.toBe('terminated');
+  });
+  test('a parked task with a live twin is skipped by the decision, and the decision is recorded as superseded', { timeout: 30_000 }, async () => {
+    const crashedCwd = join(tempDir, 'project-crashed');
+    mkdirSync(crashedCwd, { recursive: true });
+    const recent = new Date(Date.now() - 60_000).toISOString();
+    const launchIntent = { schemaVersion: TASK_LAUNCH_INTENT_SCHEMA, agentType: 'claude-code' };
+    const tasksFile = join(tempDir, 'tasks.json');
+    writeFileSync(tasksFile, JSON.stringify([
+      {
+        id: 'crashed-task',
+        name: 'Crashed task',
+        prompt: 'Refactor the auth module',
+        cwd: crashedCwd,
+        status: 'inProgress',
+        agentType: 'claude-code',
+        launchIntent,
+        sessions: [{ tmuxSession: 'kookr-dead-crashed', agentType: 'claude-code', cwd: crashedCwd, createdAt: recent, lastStatus: 'running' }],
+        createdAt: recent,
+        updatedAt: recent,
+      },
+    ]));
+    server = await createKookrServerInternal({
+      port: 0,
+      host: '127.0.0.1',
+      kookrDir: tempDir,
+      tasksFile,
+      hooksDir: join(tempDir, 'hooks'),
+      settingsDir: join(tempDir, 'settings'),
+      serverCwd: '/test/cwd',
+      frontendDir: join(tempDir, 'frontend'),
+      saveIntervalMs: 600_000,
+      livenessIntervalMs: 600_000,
+      terminalBackend: new FakeTerminalBackend(),
+      claudeDir: join(tempDir, 'claude'),
+    });
+    const base = `http://127.0.0.1:${(server.httpServer.address() as { port: number }).port}`;
+    const batches = async (): Promise<InterruptedBatch[]> =>
+      ((await (await fetch(`${base}/api/interrupted-tasks`)).json()) as { batches: InterruptedBatch[] }).batches;
+    await expect.poll(async () => (await batches()).find((b) => b.state === 'pending')?.source, { timeout: 10_000 }).toBe('restart');
+    const restartBatch = (await batches()).find((b) => b.state === 'pending')!;
+    expect(server.taskStore.getTask('crashed-task')!.terminalReceipt?.workDisposition).toBe('unknown');
+
+    // A twin with the same prompt started while the batch waited (a schedule tick, say).
+    const twin = server.taskStore.createTask({ prompt: 'Refactor the auth module', cwd: crashedCwd, agentType: 'claude-code', launchIntent });
+    // `resume_all`: `resume` could leave the task stopped before the duplicate check (fresh mode, canResume).
+    const decide = await fetch(`${base}/api/interrupted-tasks/${restartBatch.id}/decide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ choice: 'resume_all' }),
+    });
+    expect(decide.status).toBe(200);
+    const { batch: decided } = (await decide.json()) as { batch: InterruptedBatch };
+    // `liveDuplicateOf`: the twin is found, so the parked task is not relaunched alongside it.
+    expect(decided.decision?.outcomes).toEqual([{
+      taskId: 'crashed-task', outcome: 'skipped', detail: `a task with the same prompt is already running or queued (${twin.id})`,
+    }]);
+    expect(server.taskStore.getTask('crashed-task')!.status).toBe('terminated');
+
+    // `onDecided`: the decision is recorded on the receipt and in the server's disposition ledger.
+    await expect.poll(() => server!.taskStore.getTask('crashed-task')!.terminalReceipt?.workDisposition, { timeout: 10_000 }).toBe('superseded');
+    await expect.poll(async () => (await readDispositionEntries(join(tempDir, 'disposition.jsonl')))
+      .filter((e) => e.taskId === 'crashed-task' && e.source === 'interrupted-tasks')
+      .map((e) => e.disposition), { timeout: 10_000 }).toEqual(['obsolete']);
   });
 });

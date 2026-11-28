@@ -767,8 +767,12 @@ function classifyCrashRecoverySkip(reason: string): { kind: DispositionKind; det
  * park time their receipt says `unknown` and the ledger `needs-human`; once decided, a resumed or
  * restarted task is `relaunched` / `respawned`, and one left stopped is `abandoned`, with a ledger
  * entry saying why. A left-stopped task is stamped only while it is still exactly as parked: one
- * the operator reopened or cancelled meanwhile keeps what that transition recorded. Skipped tasks
- * (changed, gone, duplicated) are left alone for the same reason. Batches the operator raised with
+ * the operator reopened or cancelled meanwhile keeps what that transition recorded. Of the skipped
+ * tasks (issue #4308): one skipped because a task with the same prompt is live is `superseded`, with
+ * an `obsolete` ledger entry (stamped, like a left-stopped one, only while still as parked); one
+ * that no longer exists has no receipt to patch and gets only an `obsolete` ledger entry, so its
+ * parked `needs-human` entry is not the last word; one that changed since it was parked is left
+ * alone, since that change recorded its own receipt. Batches the operator raised with
  * `kookr interrupted ask` were not parked by recovery and are not recorded here.
  */
 export async function recordInterruptedDecisionDispositions(
@@ -781,7 +785,25 @@ export async function recordInterruptedDecisionDispositions(
   for (const outcome of batch.decision.outcomes) {
     const task = taskStore.getTask(outcome.taskId);
     const entry = batch.tasks.find((t) => t.taskId === outcome.taskId);
-    if (!task || !entry) continue;
+    if (!entry) continue;
+    if (!task) {
+      // Deleted before the decision reached it: no receipt is left to patch, but the ledger's
+      // parked `needs-human` entry would otherwise stay the task's last word.
+      if (outcome.outcome === 'skipped') {
+        await appendDecisionLedgerEntry(dispositionLedgerPath, {
+          schemaVersion: 'disposition-ledger.v1',
+          taskId: outcome.taskId,
+          disposition: 'obsolete',
+          detail: 'obsolete-because: the task no longer exists (deleted before the interrupted-tasks decision)',
+          incidentId: `interrupted-batch:${batch.id}`,
+          source: 'interrupted-tasks',
+          at: new Date().toISOString(),
+        });
+      }
+      continue;
+    }
+    const unchanged = entry.parkedAs === undefined
+      || (task.status === entry.parkedAs.status && task.sessions.length === entry.parkedAs.sessions);
     let workDisposition: TerminalWorkDisposition;
     let disposition: DispositionKind;
     let detail: string;
@@ -793,33 +815,47 @@ export async function recordInterruptedDecisionDispositions(
       disposition = 'respawned';
       detail = `respawned-as: ${outcome.outcome === 'resumed' ? 'resumed conversation' : 'fresh launch'} after the interrupted-tasks decision (${choice})`;
     } else if (outcome.outcome === 'left_stopped' || outcome.outcome === 'failed') {
-      const unchanged = entry.parkedAs === undefined
-        || (task.status === entry.parkedAs.status && task.sessions.length === entry.parkedAs.sessions);
       if (!unchanged) continue;
       workDisposition = 'abandoned';
       disposition = outcome.outcome === 'left_stopped' && choice === 'leave' ? 'obsolete' : 'needs-human';
       detail = disposition === 'obsolete'
         ? 'obsolete-because: the operator chose to leave it stopped'
         : `needs-human: not resumed after the interrupted-tasks decision (${choice}): ${outcome.detail ?? outcome.outcome}`;
+    } else if (outcome.outcome === 'skipped' && outcome.detail?.startsWith(LIVE_DUPLICATE_SKIP_DETAIL_PREFIX)) {
+      if (!unchanged) continue;
+      workDisposition = 'superseded';
+      disposition = 'obsolete';
+      detail = `obsolete-because: ${outcome.detail}`;
     } else {
       continue;
     }
     const recoveryCorrelationId = task.terminalReceipt?.recoveryCorrelationId;
     taskStore.recordRecoveryDisposition(task.id, { workDisposition });
-    if (!dispositionLedgerPath) continue;
-    try {
-      await appendDispositionEntry(dispositionLedgerPath, {
-        schemaVersion: 'disposition-ledger.v1',
-        taskId: task.id,
-        disposition,
-        detail,
-        incidentId: recoveryCorrelationId ?? `interrupted-batch:${batch.id}`,
-        source: 'interrupted-tasks',
-        at: new Date().toISOString(),
-      });
-    } catch (err) {
-      console.error(`[disposition-ledger] failed to record the interrupted-tasks decision for task ${task.id}:`, err);
-    }
+    await appendDecisionLedgerEntry(dispositionLedgerPath, {
+      schemaVersion: 'disposition-ledger.v1',
+      taskId: task.id,
+      disposition,
+      detail,
+      incidentId: recoveryCorrelationId ?? `interrupted-batch:${batch.id}`,
+      source: 'interrupted-tasks',
+      at: new Date().toISOString(),
+    });
+  }
+}
+
+/**
+ * How the interrupted-tasks service words a task it skipped because a task with the same prompt is
+ * already live (`InterruptedTasksService.apply`). The skip outcome carries no reason code, so the
+ * recorder tells this case from the others by its detail; a boot wiring test pins the wording.
+ */
+const LIVE_DUPLICATE_SKIP_DETAIL_PREFIX = 'a task with the same prompt is already running or queued';
+
+async function appendDecisionLedgerEntry(dispositionLedgerPath: string | undefined, entry: DispositionEntry): Promise<void> {
+  if (!dispositionLedgerPath) return;
+  try {
+    await appendDispositionEntry(dispositionLedgerPath, entry);
+  } catch (err) {
+    console.error(`[disposition-ledger] failed to record the interrupted-tasks decision for task ${entry.taskId}:`, err);
   }
 }
 

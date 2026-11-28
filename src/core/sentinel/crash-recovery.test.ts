@@ -47,9 +47,26 @@ describe('crashRecovery', () => {
   });
 
   it('crash-loop protection wins: crash-recovery · needs-human alerts and never reopens', () => {
+    const r = crashRecovery(terminal({ transitionSource: 'restart_recovery', reason: 'server_restart', disposition: {
+      source: 'crash-recovery', kind: 'needs-human',
+      detail: 'needs-human: skipped by crash-loop protection (3 crashes in 10 min); repeated crashes need investigation before auto-resuming',
+    } }), sentinelState(), at(61));
+    expect(r.decision.decision).toBe('crash-loop-needs-human');
+    expect(r.decision.effects).toEqual([expect.objectContaining({ kind: 'alert', severity: 'critical' })]);
+  });
+
+  it('a crash-recovery · needs-human whose detail is unknown is still read as crash-loop protection (fail loud)', () => {
     const r = crashRecovery(terminal({ transitionSource: 'restart_recovery', reason: 'server_restart', disposition: { source: 'crash-recovery', kind: 'needs-human' } }), sentinelState(), at(61));
     expect(r.decision.decision).toBe('crash-loop-needs-human');
-    expect(r.decision.effects.map((e) => e.kind)).toEqual(['alert']);
+    expect(r.decision.effects).toEqual([expect.objectContaining({ kind: 'alert', severity: 'critical' })]);
+  });
+
+  it('a task parked for the operator is not crash-loop protection: a warning, no critical alert, no reopen (#4308)', () => {
+    const detail = "needs-human: awaiting the operator's resume decision; resumed at the deadline unless the operator decides first";
+    const r = crashRecovery(terminal({ transitionSource: 'restart_recovery', reason: 'server_restart', disposition: { source: 'crash-recovery', kind: 'needs-human', detail } }), sentinelState(), at(61));
+    expect(r.decision.decision).toBe('crash-recovery-needs-human');
+    expect(r.decision.effects).toEqual([expect.objectContaining({ kind: 'alert', severity: 'warning' })]);
+    expect((r.decision.effects[0] as { summary: string }).summary).toContain(detail);
   });
 
   it('crash-recovery · respawned types the contract again, with no reopen', () => {

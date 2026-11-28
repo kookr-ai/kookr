@@ -6,6 +6,7 @@ import { TaskStore } from '../core/tasks.js';
 import { AttentionQueue } from '../core/attention-queue.js';
 import { AdapterRegistry, type AgentAdapter } from '../adapters/agent-adapter.js';
 import { readDispositionEntries } from '../core/disposition-ledger.js';
+import { isCrashLoopProtectionDetail } from '../core/sentinel/crash-recovery.js';
 import type { AgentLifecycleDeps } from './agent-lifecycle.js';
 import { reconcile, type ReconciliationResult } from './reconciliation.js';
 import type { RalphLoopService } from './ralph-loop-service.js';
@@ -225,6 +226,11 @@ describe('runStartupRecoveryPhase — skip-only retention (issue #2351)', () => 
       workDisposition: 'abandoned',
       recoveryCorrelationId: epoch,
     });
+    // Issue #4308: the sentinel tells crash-loop protection from the other crash-recovery
+    // `needs-human` entries by this ledger detail, so it must keep matching what is written here.
+    const loopEntry = (await readDispositionEntries(ledgerPath)).find((e) => e.taskId === t4.id)!;
+    expect(loopEntry).toMatchObject({ source: 'crash-recovery', disposition: 'needs-human' });
+    expect(isCrashLoopProtectionDetail(loopEntry.detail)).toBe(true);
   });
 });
 
@@ -1501,6 +1507,8 @@ describe('interrupted tasks: parked dispositions (issue #4294)', () => {
     const entries = await readDispositionEntries(ledgerPath);
     expect(entries).toEqual([expect.objectContaining({ taskId: parked.id, disposition: 'needs-human' })]);
     expect(entries[0]!.detail).not.toContain('obsolete');
+    // Issue #4308: the sentinel must not read a parked task as crash-loop protection.
+    expect(isCrashLoopProtectionDetail(entries[0]!.detail)).toBe(false);
   });
 
   test('a task cancelled before recovery reached it keeps the receipt its cancellation wrote', async () => {
@@ -1579,6 +1587,51 @@ describe('interrupted tasks: parked dispositions (issue #4294)', () => {
     expect(await readDispositionEntries(ledgerPath)).toEqual([]);
   });
 
+  test('a task skipped as a live duplicate is superseded, with an obsolete ledger entry naming the twin (#4308)', async () => {
+    const deps = fakeDeps();
+    const task = restartTerminated(deps, 'duplicated task');
+    deps.taskStore.recordRecoveryDisposition(task.id, { workDisposition: 'unknown', recoveryCorrelationId: 'epoch-1' });
+    const parkedAs = { status: 'terminated', sessions: task.sessions.length };
+    const detail = 'a task with the same prompt is already running or queued (twin-1)';
+    await recordInterruptedDecisionDispositions(deps.taskStore, decidedBatch('resume_all',
+      [{ taskId: task.id, name: 'd', mode: 'resume', parkedAs }],
+      [{ taskId: task.id, outcome: 'skipped', detail }],
+    ), ledgerPath);
+    expect(deps.taskStore.getTask(task.id)!.terminalReceipt).toMatchObject({ workDisposition: 'superseded', recoveryCorrelationId: 'epoch-1' });
+    expect(await readDispositionEntries(ledgerPath)).toEqual([expect.objectContaining({
+      taskId: task.id, disposition: 'obsolete', incidentId: 'epoch-1', source: 'interrupted-tasks',
+      detail: `obsolete-because: ${detail}`,
+    })]);
+  });
+
+  test('a live-duplicate skip of a task that changed before the record keeps what the change recorded', async () => {
+    const deps = fakeDeps();
+    const task = restartTerminated(deps, 'duplicated then cancelled');
+    const parkedAs = { status: 'terminated', sessions: task.sessions.length };
+    deps.taskStore.cancelTask(task.id);
+    const before = deps.taskStore.getTask(task.id)!.terminalReceipt;
+    await recordInterruptedDecisionDispositions(deps.taskStore, decidedBatch('resume_all',
+      [{ taskId: task.id, name: 'd', mode: 'resume', parkedAs }],
+      [{ taskId: task.id, outcome: 'skipped', detail: 'a task with the same prompt is already running or queued (twin-1)' }],
+    ), ledgerPath);
+    expect(deps.taskStore.getTask(task.id)!.terminalReceipt).toEqual(before);
+    expect(await readDispositionEntries(ledgerPath)).toEqual([]);
+  });
+
+  test('a task deleted before the decision gets an obsolete ledger entry, so its parked needs-human is not the last word (#4308)', async () => {
+    const deps = fakeDeps();
+    const task = restartTerminated(deps, 'deleted task');
+    deps.taskStore.deleteTask(task.id);
+    await recordInterruptedDecisionDispositions(deps.taskStore, decidedBatch('resume_all',
+      [{ taskId: task.id, name: 'gone', mode: 'resume', parkedAs: { status: 'terminated', sessions: 0 } }],
+      [{ taskId: task.id, outcome: 'skipped', detail: 'task no longer exists' }],
+    ), ledgerPath);
+    expect(await readDispositionEntries(ledgerPath)).toEqual([expect.objectContaining({
+      taskId: task.id, disposition: 'obsolete', incidentId: 'interrupted-batch:b1', source: 'interrupted-tasks',
+      detail: expect.stringContaining('obsolete-because: the task no longer exists'),
+    })]);
+  });
+
   test('a task changed since it was parked, a skipped task, and an operator-raised batch are left alone', async () => {
     const deps = fakeDeps();
     const changed = restartTerminated(deps, 'changed task');
@@ -1589,7 +1642,7 @@ describe('interrupted tasks: parked dispositions (issue #4294)', () => {
     const skippedReceipt = deps.taskStore.getTask(skipped.id)!.terminalReceipt;
     await recordInterruptedDecisionDispositions(deps.taskStore, decidedBatch('leave',
       [{ taskId: changed.id, name: 'c', mode: 'resume', parkedAs }, { taskId: skipped.id, name: 's', mode: 'resume', parkedAs }],
-      [{ taskId: changed.id, outcome: 'left_stopped' }, { taskId: skipped.id, outcome: 'skipped', detail: 'task no longer exists' }],
+      [{ taskId: changed.id, outcome: 'left_stopped' }, { taskId: skipped.id, outcome: 'skipped', detail: 'task changed since it was parked (relaunched, acknowledged or cancelled)' }],
     ), ledgerPath);
     await recordInterruptedDecisionDispositions(deps.taskStore, decidedBatch('leave',
       [{ taskId: skipped.id, name: 's', mode: 'resume', parkedAs }],
