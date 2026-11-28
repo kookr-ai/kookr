@@ -110,6 +110,14 @@ describe('listOperatorAsks', () => {
     expect(list).toEqual([]);
   });
 
+  it("lists Kookr's own question announced without Telegram (issue #4309)", () => {
+    const list = listOperatorAsks([
+      ask({ id: 'dashboard-only', taskId: 'system:interrupted-tasks', system: 'interrupted-tasks', delivery: undefined, announcedAt: NOW }),
+    ], NOW, names, statuses);
+    expect(list.map((a) => a.id)).toEqual(['dashboard-only']);
+    expect(JSON.stringify(list[0])).not.toMatch(/announcedAt/);
+  });
+
   it('caps the closed questions but never drops a pending one', () => {
     const closedNewer = Array.from({ length: OPERATOR_ASK_MAX_LISTED + 5 }, (_, i) => ask({
       id: `closed-${i}`, state: 'answered', resolvedAt: NOW - i, createdAt: NOW - 1000 - i,

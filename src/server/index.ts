@@ -1,5 +1,5 @@
 import { dirname, join } from 'node:path';
-import { emptyClaudeAccountRegistry, loadClaudeAccounts, resolveClaudeAccountsFile } from '../core/claude-accounts.js';
+import { CLAUDE_ACCOUNTS_FILE_ENV, emptyClaudeAccountRegistry, loadClaudeAccounts, resolveClaudeAccountsFile } from '../core/claude-accounts.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 
@@ -1372,27 +1372,26 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     );
   }
 
-  // `kookr ask` (rfc-kookr-ask). Only constructed when Telegram is configured, so
-  // with the integration off nothing is created on disk and POST /api/asks 503s.
+  // `kookr ask` (rfc-kookr-ask). Always constructed (issue #4309): without Telegram a
+  // task's question is refused (POST /api/asks 503s, `not_configured`), but Kookr's own
+  // questions (the interrupted-tasks one) are still served by the dashboard and Lucy.
   // The notifier and the reply bridge (`askBridgeHolder`) are filled in below once
   // the Telegram handle and the bridge exist (the routes are built before them).
   let askNotifierHolder: AskNotifier | undefined;
   let askBridgeHolder: TelegramTaskBridge | undefined;
   let askService: AskService | undefined;
-  if (process.env.KOOKR_TELEGRAM_BOT_TOKEN && process.env.KOOKR_REMOTE_CHAT_DISABLED !== '1') {
-    try {
-      askService = new AskService({
-        store: await AskStore.open(kookrDir, (err) => console.warn('[asks] persist failed:', err)),
-        getNotifier: () => askNotifierHolder,
-        taskStatus: (taskId) => taskStore.getTask(taskId)?.status,
-        ...createAskTaskPorts({ taskStore, bridge: () => askBridgeHolder }),
-        reminderSettings: () => ({ schedule: currentSettings.askReminders, quietHours: currentSettings.quietHours }),
-        log: (message) => console.log(message),
-      });
-    } catch (err) {
-      // A broken ask store must never stop Kookr from starting: asks are simply unavailable.
-      console.warn('[asks] disabled — could not open the ask store:', err);
-    }
+  try {
+    askService = new AskService({
+      store: await AskStore.open(kookrDir, (err) => console.warn('[asks] persist failed:', err)),
+      getNotifier: () => askNotifierHolder,
+      taskStatus: (taskId) => taskStore.getTask(taskId)?.status,
+      ...createAskTaskPorts({ taskStore, bridge: () => askBridgeHolder }),
+      reminderSettings: () => ({ schedule: currentSettings.askReminders, quietHours: currentSettings.quietHours }),
+      log: (message) => console.log(message),
+    });
+  } catch (err) {
+    // A broken ask store must never stop Kookr from starting: asks are simply unavailable.
+    console.warn('[asks] disabled — could not open the ask store:', err);
   }
 
   // Interrupted tasks (issue #4215): after a crash or reboot, ask the operator before resuming the
@@ -4215,8 +4214,13 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     // Operator-tunable admission threshold (issue #2185); 0 disables the gate.
     launchServiceDeps.getQuotaHeadroomThreshold = () =>
       currentSettings.quotaHeadroomThreshold;
-    // Named Claude accounts: validate `claudeAccount` launches and keep the
-    // host-only quota gate above off launches on another account.
+  }
+  // Named Claude accounts: validate `claudeAccount` launches and keep the
+  // host-only quota gate above off launches on another account. Under Vitest
+  // only when the test names its own registry (KOOKR_CLAUDE_ACCOUNTS_FILE), so
+  // no test reads the operator's real ~/.kookr/claude-accounts.json; that
+  // override is the seam index.claude-accounts.test.ts pins this wiring with.
+  if (!process.env.VITEST || process.env[CLAUDE_ACCOUNTS_FILE_ENV]?.trim()) {
     const claudeAccountsFile = resolveClaudeAccountsFile();
     launchServiceDeps.loadClaudeAccounts = () => loadClaudeAccounts(claudeAccountsFile);
   }
@@ -4829,12 +4833,16 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   });
   const telegramHandle = remoteChatTrigger.handle;
   // `kookr ask`: the sender and the answer handler were registered together by
-  // the Telegram integration; connect the service to them and start its
-  // expiry sweep. Without a Telegram handle the notifier stays undefined and
-  // POST /api/asks keeps returning 503.
-  if (askService && telegramHandle?.ask) {
-    askNotifierHolder = telegramHandle.ask;
-    askBridgeHolder = telegramTaskBridge;
+  // the Telegram integration; connect the service to them. Without a Telegram
+  // handle the notifier stays undefined, POST /api/asks keeps returning 503, and
+  // Kookr's own questions go to the dashboard and Lucy only. Either way the
+  // service starts (boot reconcile and expiry sweep) before the interrupted-tasks
+  // batch below raises its question.
+  if (askService) {
+    if (telegramHandle?.ask) {
+      askNotifierHolder = telegramHandle.ask;
+      askBridgeHolder = telegramTaskBridge;
+    }
     await askService.start();
   }
   // After asks are up, so the question can be sent: re-arm a batch an earlier process left pending,

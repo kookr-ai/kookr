@@ -5,6 +5,7 @@
  *
  *   kookr ask --question "Ship it?" --option "Yes" --option "No"        # prints the ask id
  *   kookr ask --question "Ship it?" --option Yes --option No --wait      # prints the chosen label
+ *   kookr ask cancel <id>                                               # withdraw a pending question
  *
  * The CLI never talks to Telegram and never sees the bot token: it only calls
  * the local Kookr server, which owns the Telegram client.
@@ -29,6 +30,7 @@ export const ASK_HELP_TEXT = `kookr ask — ask the operator a multiple-choice q
 
 Usage:
   kookr ask --question "<text>" --option "<label>" --option "<label>" [options]
+  kookr ask cancel <id>   Withdraw a question this task asked (see kookr ask cancel --help).
 
 Required:
   --question <text>     The question (at most 600 characters).
@@ -67,6 +69,30 @@ Exit codes:
 
 Only ask when you are blocked on a decision that is genuinely the operator's, with
 2-4 concrete options. Do not ask in a loop.
+`;
+
+export const ASK_CANCEL_HELP_TEXT = `kookr ask cancel — withdraw a pending question this task asked.
+
+Usage:
+  kookr ask cancel <id> [--task-id <uuid>] [--json]
+
+Use it when the question no longer matters (you found the answer yourself, or the work
+it was about is gone), so the operator is not left answering it. Telegram and Lucy's
+card then say it was withdrawn, and a \`kookr ask --wait\` on it exits 6.
+
+The server lets only the task that asked withdraw a task's question, so this command
+sends your task id ($KOOKR_TASK_ID, or --task-id). Kookr's own questions cannot be
+withdrawn. Without a task id it acts as the operator.
+
+Options:
+  --task-id <uuid>      Task withdrawing (default: $KOOKR_TASK_ID).
+  --json                Print one machine-readable JSON envelope.
+  -h, --help            Show this help.
+
+Exit codes:
+  0 withdrawn                           4 refused: not the asking task, a question
+  2 usage error                           Kookr asked, unknown id, or no longer pending
+  3 no Kookr server reachable
 `;
 
 export interface ParsedAskArgs {
@@ -209,7 +235,107 @@ export function defaultIdempotencyKey(taskId: string, question: string, options:
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);
 }
 
+export interface ParsedAskCancelArgs {
+  id?: string;
+  taskId?: string;
+  json: boolean;
+  help: boolean;
+  error?: string;
+}
+
+export function parseAskCancelArgs(argv: string[]): ParsedAskCancelArgs {
+  const out: ParsedAskCancelArgs = { json: false, help: false };
+  const fail = (msg: string): void => { if (out.error === undefined) out.error = msg; };
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    const eq = tok.startsWith('--') ? tok.indexOf('=') : -1;
+    const name = eq >= 0 ? tok.slice(0, eq) : tok;
+    switch (name) {
+      case '-h': case '--help': out.help = true; break;
+      case '--json': out.json = true; break;
+      case '--task-id': {
+        const v = eq >= 0 ? tok.slice(eq + 1) : argv[++i];
+        if (v === undefined || v.trim() === '') fail('--task-id needs a value');
+        else out.taskId = v.trim();
+        break;
+      }
+      default:
+        if (tok.startsWith('-')) fail(`unknown option: ${tok}`);
+        else if (out.id !== undefined) fail(`unexpected argument: ${tok}`);
+        else out.id = tok.trim();
+    }
+  }
+  return out;
+}
+
+/**
+ * `kookr ask cancel <id>`: `POST /api/asks/:id/cancel` with `{ callerTaskId }` (issue #4309), so the
+ * server's asker check (only the task that asked may withdraw its question) is what decides.
+ */
+export async function runAskCancelCli(argv: string[], io: AskCliIo = {}): Promise<number> {
+  const env = io.env ?? process.env;
+  const out = io.out ?? console;
+  const err = io.err ?? console;
+  const fetchImpl = io.fetchImpl ?? fetch;
+
+  const args = parseAskCancelArgs(argv);
+  if (args.help) {
+    out.log(ASK_CANCEL_HELP_TEXT);
+    return EXIT_OK;
+  }
+  const fail = (code: string, message: string, exit: number, details?: Record<string, unknown>): number => {
+    if (args.json) out.log(JSON.stringify({ ok: false, code, message, details: { subcommand: 'ask cancel', ...details } }));
+    else err.error(`kookr ask cancel: ${message}`);
+    return exit;
+  };
+  const usage = (message: string): number => {
+    const code = fail('USER_ERROR', message, EXIT_USER_ERROR);
+    if (!args.json) err.error('Run `kookr ask cancel --help` for usage.');
+    return code;
+  };
+  if (args.error) return usage(args.error);
+  if (!args.id) return usage('the ask id is required: kookr ask cancel <id>.');
+  const callerTaskId = args.taskId ?? (env.KOOKR_TASK_ID?.trim() || undefined);
+
+  const resolved = await resolveStopBaseUrl({ env, fetchImpl });
+  if (resolved.kind === 'invalid_port') return usage(`KOOKR_PORT must be an integer in 1..65535 (got: ${resolved.raw})`);
+  if (resolved.kind === 'ambiguous') {
+    return fail('AMBIGUOUS_PORT', `two Kookr instances are reachable on :${resolved.ports[0]} and :${resolved.ports[1]}. Set KOOKR_PORT or KOOKR_API_BASE_URL to choose one.`, EXIT_USER_ERROR);
+  }
+  if (resolved.kind === 'none') {
+    return fail('NO_SERVER', 'no Kookr server reachable. Start the server or set KOOKR_PORT / KOOKR_API_BASE_URL.', EXIT_NO_SERVER);
+  }
+  const baseUrl = resolved.baseUrl;
+  const headers = { 'Content-Type': 'application/json', 'User-Agent': `kookr-ask/node-${process.versions.node}`, ...authHeaders(env) };
+
+  let res: Response;
+  try {
+    res = await fetchImpl(`${baseUrl}/api/asks/${encodeURIComponent(args.id)}/cancel`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(callerTaskId !== undefined ? { callerTaskId } : {}),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (e) {
+    return fail('NO_SERVER', `no Kookr server reachable at ${baseUrl}: ${e instanceof Error ? e.message : String(e)}`, EXIT_NO_SERVER);
+  }
+  let body: Record<string, unknown> = {};
+  try { body = (await res.json()) as Record<string, unknown>; } catch { /* non-JSON error body */ }
+  if (!res.ok) {
+    const message = typeof body.error === 'string' ? body.error : `server returned HTTP ${res.status}`;
+    const code = typeof body.code === 'string' ? body.code : 'SERVER_ERROR';
+    return fail(code.toUpperCase(), message, EXIT_REJECTED, { askId: args.id, status: res.status });
+  }
+  if (args.json) {
+    out.log(JSON.stringify({ ok: true, code: 'OK', message: `Withdrew ask ${args.id}.`, details: { askId: args.id, state: isAskView(body.ask) ? body.ask.state : 'cancelled' } }));
+  } else {
+    out.log(`Withdrew ask ${args.id}.`);
+  }
+  return EXIT_OK;
+}
+
 export async function runAskCli(argv: string[], io: AskCliIo = {}): Promise<number> {
+  if (argv[0] === 'cancel') return runAskCancelCli(argv.slice(1), io);
   const env = io.env ?? process.env;
   const out = io.out ?? console;
   const err = io.err ?? console;

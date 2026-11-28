@@ -345,6 +345,57 @@ describe('InterruptedTasksService', () => {
     expect(second.service.pending()).toBeUndefined();
   });
 
+  describe('a decision a crash cut off, finished with automatic relaunch off (#4309)', () => {
+    const THIRD: InterruptedTaskEntry = { taskId: 't-third', name: 'Third task', mode: 'resume' };
+    /** A batch whose decision reached the first task only when the process died. */
+    async function seedUnfinished(by: 'timeout' | 'operator'): Promise<void> {
+      const unfinished: InterruptedBatch = {
+        id: 'b-cut', source: 'restart', createdAt: 0, deadlineAt: 1, state: 'decided', tasks: [RESUMABLE, THIRD], askId: 'ask-cut',
+        decision: {
+          choice: 'resume', by, at: 1, outcomes: [{ taskId: RESUMABLE.taskId, outcome: 'resumed' }],
+          applying: { fromAsk: by === 'operator' },
+        },
+      };
+      await writeFile(join(dir, 'interrupted-tasks.json'), JSON.stringify({ batches: [unfinished] }));
+    }
+
+    test('the rest of a deadline decision is left stopped, not relaunched', async () => {
+      await seedUnfinished('timeout');
+      const h = harness({ autoResume: false });
+      h.tasks.set(THIRD.taskId, { status: 'terminated', sessions: 1 });
+      await h.service.start();
+      expect(h.reopened).toEqual([]);
+      expect(h.decided).toHaveLength(1);
+      // The outcome already recorded is kept; only the task the crash stranded is left stopped.
+      expect(h.decided[0]?.decision?.outcomes).toEqual([
+        { taskId: RESUMABLE.taskId, outcome: 'resumed' },
+        { taskId: THIRD.taskId, outcome: 'left_stopped', detail: 'automatic relaunch is off (KOOKR_AUTO_RELAUNCH=false)' },
+      ]);
+      expect(h.decided[0]?.decision?.applying).toBeUndefined();
+      // The question still closes as expired, with what really happened.
+      expect(h.closed).toEqual([expect.objectContaining({ askId: 'ask-cut', expiryOutcome: 'No answer, so 1 of the 2 tasks was resumed and the rest stayed stopped.' })]);
+    });
+
+    test('the rest of an operator decision is still carried out', async () => {
+      await seedUnfinished('operator');
+      const h = harness({ autoResume: false });
+      h.tasks.set(THIRD.taskId, { status: 'terminated', sessions: 1 });
+      h.resumable.add(THIRD.taskId);
+      await h.service.start();
+      expect(h.reopened).toEqual([THIRD.taskId]);
+      expect(h.decided[0]?.decision?.outcomes.at(-1)).toEqual({ taskId: THIRD.taskId, outcome: 'resumed' });
+    });
+
+    test('control: with automatic relaunch on, the rest of a deadline decision is relaunched', async () => {
+      await seedUnfinished('timeout');
+      const h = harness();
+      h.tasks.set(THIRD.taskId, { status: 'terminated', sessions: 1 });
+      h.resumable.add(THIRD.taskId);
+      await h.service.start();
+      expect(h.reopened).toEqual([THIRD.taskId]);
+    });
+  });
+
   test('a decided batch with no in-progress mark is not applied again on start (#4294)', async () => {
     const decided: InterruptedBatch = {
       id: 'b-old', source: 'restart', createdAt: 0, deadlineAt: 1, state: 'decided', tasks: [RESUMABLE, FRESH],

@@ -138,7 +138,9 @@ export interface InterruptedTasksServiceDeps {
   /**
    * `false` when automatic relaunch is off (`KOOKR_AUTO_RELAUNCH=false`): a batch an earlier process
    * left pending is then left stopped at {@link InterruptedTasksService.start} instead of being
-   * resumed at its deadline. An answer the operator already gave is still applied. Default `true`.
+   * resumed at its deadline, and the tasks a deadline's decision had not reached when a crash cut it
+   * off are left stopped too (issue #4309). An answer the operator already gave is still applied,
+   * including the rest of an operator decision a crash cut off. Default `true`.
    */
   autoResume?: boolean;
   /** Told about every decided batch. */
@@ -184,9 +186,15 @@ export class InterruptedTasksService {
     return this.serialize(async () => {
       await this.ensureLoaded();
       // A decision an earlier process died while applying: finish it with the choice it recorded.
+      // With automatic relaunch off (issue #4309), the rest of a deadline's decision is left stopped
+      // instead: nobody chose to relaunch those tasks. An operator's choice is still carried out.
       for (const unfinished of this.file.batches.filter((b) => b.decision?.applying)) {
-        this.log(`[interrupted-tasks] finishing the decision on batch ${unfinished.id} that a restart interrupted`);
-        await this.applyDecision(unfinished);
+        const leaveRest = this.deps.autoResume === false && unfinished.decision?.by === 'timeout';
+        this.log(
+          `[interrupted-tasks] finishing the decision on batch ${unfinished.id} that a restart interrupted`
+            + (leaveRest ? '; automatic relaunch is off, so the tasks it had not reached are left stopped' : ''),
+        );
+        await this.applyDecision(unfinished, { leaveRest });
       }
       const batch = this.pending();
       if (!batch) return undefined;
@@ -302,15 +310,19 @@ export class InterruptedTasksService {
 
   /**
    * Apply a recorded decision to every task without an outcome yet, persisting each outcome as it
-   * lands, then close the question and tell the listener. Runs inside `serialize`.
+   * lands, then close the question and tell the listener. Runs inside `serialize`. `leaveRest`: leave
+   * those tasks stopped, as automatic relaunch being off does, instead of applying the recorded choice;
+   * the outcomes already recorded are kept.
    */
-  private async applyDecision(batch: InterruptedBatch): Promise<InterruptedBatch> {
+  private async applyDecision(batch: InterruptedBatch, opts: { leaveRest?: boolean } = {}): Promise<InterruptedBatch> {
     const decision = batch.decision!;
     const fromAsk = decision.applying?.fromAsk === true;
     const done = new Set(decision.outcomes.map((o) => o.taskId));
     for (const entry of batch.tasks) {
       if (done.has(entry.taskId)) continue;
-      decision.outcomes.push(await this.apply(entry, decision.choice, decision.by));
+      decision.outcomes.push(await (opts.leaveRest
+        ? this.apply(entry, 'leave', 'policy')
+        : this.apply(entry, decision.choice, decision.by)));
       await this.persist();
     }
     delete decision.applying;

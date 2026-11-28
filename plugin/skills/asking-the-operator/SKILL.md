@@ -138,6 +138,22 @@ You can look an ask up later: `GET /api/asks/<id>` on the Kookr API
 (`$KOOKR_API_BASE_URL`) returns its `state` and `answer`. Treat that record,
 or `--wait`'s output, as authoritative; a typed message is a convenience.
 
+## Withdrawing a question
+
+If the question stops mattering before it is answered (you found the answer
+yourself, or the work it was about is gone), withdraw it so the operator does
+not spend time on it:
+
+```bash
+kookr ask cancel <id>
+```
+
+It sends your `KOOKR_TASK_ID`, and the server lets only the task that asked
+withdraw its question, so you cannot close another task's question by mistake.
+Exit `0` means withdrawn; exit `4` means refused (not your question, or it was
+already answered, expired or withdrawn: read the answer with `GET /api/asks/<id>`
+then). Do not withdraw and re-ask to reword a question; ask once, well.
+
 ## Exit codes (`--wait`, and creation errors)
 
 | Exit | Meaning | What to do |

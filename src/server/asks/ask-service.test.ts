@@ -11,6 +11,7 @@ import { registerAskRoutes } from '../routes/ask-routes.js';
 import { ASK_WAIT_ATTACHED_MS, ASK_WAIT_FALLBACK_MS, AskService } from './ask-service.js';
 import { AskStore } from './ask-store.js';
 import type { LucyUnpromptedEntry } from '../lucy-unprompted.js';
+import { listOperatorAsks } from '../../core/operator-asks.js';
 
 interface Harness {
   dir: string;
@@ -432,7 +433,7 @@ describe('expiry, cancel and boot reconciliation', () => {
 
   it('survives a restart: reloads asks, keeps button MACs valid, cancels undelivered ones', async () => {
     const ask = await createOk();
-    h.store.insert({ ...ask, id: 'aaaaaaaaaaaa', delivery: undefined, nonce: 'n' });
+    h.store.insert({ ...ask, id: 'aaaaaaaaaaaa', delivery: undefined, announcedAt: undefined, nonce: 'n' });
     await h.store.flush();
 
     const store2 = await AskStore.open(h.dir);
@@ -1252,6 +1253,54 @@ describe('AskService.answerFromDashboard (Lucy) and channel sync', () => {
     expect(kinds).toEqual(['resolved:delivery_failed']);
     const ok = await createOk({ question: 'Again?' });
     expect((await h.service.answerFromDashboard({ askId: ok.id, optionIndex: 0 })).ok).toBe(true);
+  });
+});
+
+describe('AskService without Telegram (issue #4309)', () => {
+  const systemInput = { system: 'interrupted-tasks', question: 'Resume 2 tasks?', options: ['Resume', 'Leave stopped'], allowText: false };
+  let off: Harness;
+  beforeEach(async () => { off = await harness({ notifier: false }); });
+  afterEach(async () => { await off.service.stop(); await rm(off.dir, { recursive: true, force: true }); });
+
+  it("Kookr's own question is announced at once, listed for the dashboard, and answerable there", async () => {
+    const changes: string[] = [];
+    off.service.onChange((c) => changes.push(c.kind));
+    const r = await off.service.createSystem(systemInput);
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    expect(r.ask).toMatchObject({ state: 'pending', announcedAt: off.clock.now });
+    expect(r.ask.delivery).toBeUndefined();
+    expect(changes).toEqual(['created']);
+    expect(listOperatorAsks(off.service.all(), off.clock.now, () => undefined, () => undefined).map((a) => a.id)).toEqual([r.ask.id]);
+
+    const answered = await off.service.answerFromDashboard({ askId: r.ask.id, optionIndex: 1 });
+    expect(answered).toMatchObject({ ok: true, ask: { state: 'answered', answeredVia: 'dashboard', answer: { label: 'Leave stopped' } } });
+    expect(off.deliver).not.toHaveBeenCalled();
+  });
+
+  it("the boot reconcile keeps Kookr's announced question pending, and still cancels one never announced", async () => {
+    const r = await off.service.createSystem(systemInput);
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    off.store.insert({ ...r.ask, id: 'bbbbbbbbbbbb', announcedAt: undefined, nonce: 'n' });
+    await off.service.start();
+    expect(off.store.get(r.ask.id)?.state).toBe('pending');
+    expect(off.store.get('bbbbbbbbbbbb')).toMatchObject({ state: 'cancelled', resolution: 'delivery_failed' });
+  });
+
+  it('a record written before the marker existed counts as announced by its Telegram message', async () => {
+    const ask = await createOk();
+    const legacy = { ...ask, id: 'cccccccccccc', nonce: 'n' };
+    delete legacy.announcedAt;
+    h.store.insert(legacy);
+    await h.service.start();
+    expect(h.store.get('cccccccccccc')?.state).toBe('pending');
+    expect(await h.service.answerFromDashboard({ askId: 'cccccccccccc', optionIndex: 0 })).toMatchObject({ ok: true });
+  });
+
+  it('a question not yet announced cannot be answered from the dashboard', async () => {
+    const r = await off.service.createSystem(systemInput);
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    off.store.insert({ ...r.ask, id: 'dddddddddddd', announcedAt: undefined, nonce: 'n' });
+    expect(await off.service.answerFromDashboard({ askId: 'dddddddddddd', optionIndex: 0 })).toEqual({ ok: false, reason: 'not_found' });
   });
 });
 

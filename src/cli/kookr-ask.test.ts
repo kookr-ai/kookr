@@ -1,6 +1,14 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
+import type { AskNotifier } from '../shared/contracts/asks.js';
+import { AskService } from '../server/asks/ask-service.js';
+import { AskStore } from '../server/asks/ask-store.js';
+import { registerAskRoutes } from '../server/routes/ask-routes.js';
 import {
-  defaultIdempotencyKey, parseAskArgs, parseDuration, runAskCli,
+  defaultIdempotencyKey, parseAskArgs, parseAskCancelArgs, parseDuration, runAskCli,
   EXIT_CANCELLED, EXIT_EXPIRED, EXIT_NO_SERVER, EXIT_NOT_CONFIGURED, EXIT_OK, EXIT_REJECTED, EXIT_STILL_PENDING, EXIT_USER_ERROR,
 } from './kookr-ask.js';
 
@@ -259,5 +267,68 @@ describe('runAskCli --wait', () => {
   it('a bare --wait is bounded by the ask expiry (+ grace), not infinite', async () => {
     const r = await wait([pollWith({})]);
     expect(r.code).toBe(EXIT_STILL_PENDING);
+  });
+});
+
+describe('kookr ask cancel (issue #4309)', () => {
+  it('parses the id, --task-id and --json, and refuses strays', () => {
+    expect(parseAskCancelArgs(['abc', '--task-id=t9', '--json'])).toMatchObject({ id: 'abc', taskId: 't9', json: true });
+    expect(parseAskCancelArgs(['abc', 'def']).error).toMatch(/unexpected argument/);
+    expect(parseAskCancelArgs(['--bogus']).error).toMatch(/unknown option/);
+    expect(parseAskCancelArgs(['abc', '--task-id']).error).toMatch(/needs a value/);
+  });
+
+  it("sends KOOKR_TASK_ID as callerTaskId to POST /api/asks/:id/cancel", async () => {
+    const io = capture();
+    const f = fake({ status: 200, body: { ask: { ...ASK, state: 'cancelled' } } });
+    const code = await runAskCli(['cancel', ASK.id], { env: ENV, ...io, fetchImpl: f.impl });
+    expect(code).toBe(EXIT_OK);
+    expect(f.reqs).toEqual([expect.objectContaining({ url: `http://k/api/asks/${ASK.id}/cancel`, method: 'POST', body: { callerTaskId: 't1' } })]);
+    expect(io.logs).toEqual([`Withdrew ask ${ASK.id}.`]);
+  });
+
+  it('--task-id overrides the environment; with neither, no callerTaskId is sent (the operator)', async () => {
+    const ok = { status: 200, body: { ask: { ...ASK, state: 'cancelled' } } };
+    const over = fake(ok);
+    await runAskCli(['cancel', ASK.id, '--task-id', 'other'], { env: ENV, ...capture(), fetchImpl: over.impl });
+    expect(over.reqs[0]?.body).toEqual({ callerTaskId: 'other' });
+    const none = fake(ok);
+    await runAskCli(['cancel', ASK.id], { env: { KOOKR_API_BASE_URL: 'http://k' } as NodeJS.ProcessEnv, ...capture(), fetchImpl: none.impl });
+    expect(none.reqs[0]?.body).toEqual({});
+  });
+
+  it('a refusal exits 4 with the server code; a missing id is a usage error', async () => {
+    const io = capture();
+    const code = await runAskCli(['cancel', ASK.id, '--json'], { env: ENV, ...io, fetchImpl: fake({ status: 403, body: { error: 'only the task that asked', code: 'not_asker' } }).impl });
+    expect(code).toBe(EXIT_REJECTED);
+    expect(JSON.parse(io.logs[0]!)).toMatchObject({ ok: false, code: 'NOT_ASKER', details: { subcommand: 'ask cancel', askId: ASK.id, status: 403 } });
+    expect(await runAskCli(['cancel'], { env: ENV, ...capture(), fetchImpl: fake(created).impl })).toBe(EXIT_USER_ERROR);
+  });
+
+  it('against the real route: the asking task withdraws its question, another task is refused', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kookr-ask-cancel-'));
+    const service = new AskService({
+      store: await AskStore.open(dir),
+      getNotifier: () => ({ sendAsk: async () => ({ chatId: 1, messageId: 2 }), finalizeAsk: async () => undefined }) as unknown as AskNotifier,
+      taskStatus: () => 'running',
+      deliverToTask: async () => ({ ok: true }),
+    });
+    try {
+      const app = new Hono();
+      registerAskRoutes(app, { service });
+      const fetchImpl = ((input: string | URL | Request, init?: RequestInit) => app.request(String(input).replace('http://k', ''), init)) as unknown as typeof fetch;
+      const r = await service.create({ taskId: 't1', question: 'Ship it?', options: ['Yes', 'No'] });
+      if (!r.ok) throw new Error(JSON.stringify(r.error));
+
+      const other = await runAskCli(['cancel', r.ask.id], { env: { ...ENV, KOOKR_TASK_ID: 't2' } as NodeJS.ProcessEnv, ...capture(), fetchImpl });
+      expect(other).toBe(EXIT_REJECTED);
+      expect((await service.get(r.ask.id))?.state).toBe('pending');
+
+      expect(await runAskCli(['cancel', r.ask.id], { env: ENV, ...capture(), fetchImpl })).toBe(EXIT_OK);
+      expect((await service.get(r.ask.id))?.state).toBe('cancelled');
+    } finally {
+      await service.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
