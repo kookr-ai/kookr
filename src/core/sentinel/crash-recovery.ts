@@ -4,8 +4,11 @@
  * The decision is keyed on the disposition-ledger entry's source and kind, plus the terminal
  * receipt. Checked at source for #4239: an idle reclaim writes `source: 'hung-suspect-ttl'`
  * (or `'hung-task-reaper'`) with kind `obsolete` when the task delivered first, and kind
- * `needs-human` otherwise. So a reclaim is recognised by its source, whatever its kind; only a
- * `needs-human` from `crash-recovery` is the crash-loop protection that forbids a reopen.
+ * `needs-human` otherwise. So a reclaim is recognised by its source, whatever its kind. A
+ * `needs-human` from `crash-recovery` never reopens; it is the crash-loop protection (a critical
+ * alert) only when its detail says so, or when the detail is unknown (issue #4308). Crash recovery
+ * also writes `needs-human` for a task parked for the operator's resume decision, a missing cwd and
+ * a failed relaunch; those get a warning naming the detail.
  */
 import {
   MINUTE_MS,
@@ -20,6 +23,14 @@ import {
 export const REOPEN_COOLDOWN_MS = 30 * MINUTE_MS;
 export const REOPEN_BUDGET = 3;
 export const RECLAIM_SOURCES: ReadonlySet<string> = new Set(['hung-suspect-ttl', 'hung-task-reaper']);
+
+/** How crash recovery's disposition-ledger detail opens for a task skipped by crash-loop protection. */
+export const CRASH_LOOP_DETAIL_PREFIX = 'needs-human: skipped by crash-loop protection';
+
+/** Whether a `crash-recovery` · `needs-human` ledger detail is crash-loop protection (issue #4308). */
+export function isCrashLoopProtectionDetail(detail: string): boolean {
+  return detail.startsWith(CRASH_LOOP_DETAIL_PREFIX);
+}
 
 /** Typed once by `start`, and again after a crash-recovery respawn (RFC §5). */
 export const LEAD_CONTRACT_LINE =
@@ -114,6 +125,10 @@ export function crashRecovery(facts: SentinelFacts, state: SentinelState, nowMs:
     ]);
   }
   if (d !== null && d.source === 'crash-recovery' && d.kind === 'needs-human') {
+    // An entry whose detail could not be read is treated as crash-loop protection: fail loud.
+    if (d.detail !== undefined && !isCrashLoopProtectionDetail(d.detail)) {
+      return alert('crash-recovery-needs-human', `Lead ${lead.name} was not resumed by crash recovery at ${hhmm(at)} (${d.detail}); no reopen.`, 'warning', 'crash-recovery-needs-human');
+    }
     return alert('crash-loop-needs-human', `Lead ${lead.name} hit crash-loop protection at ${hhmm(at)} (needs-human); no reopen.`, 'critical', 'crash-loop');
   }
   return alert(

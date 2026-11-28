@@ -44,6 +44,12 @@ export interface DispositionFact {
   kind: 'respawned' | 'obsolete' | 'needs-human';
   /** The recovery subsystem that wrote it: `hung-suspect-ttl`, `hung-task-reaper`, `crash-recovery`, … */
   source: string;
+  /**
+   * The entry's free-text detail. `crash-recovery` writes `needs-human` for several reasons (crash-loop
+   * protection, a task parked for the operator's decision, a missing cwd, a failed relaunch); the
+   * detail tells them apart (issue #4308).
+   */
+  detail?: string;
 }
 
 export interface LeadTerminalFact {
