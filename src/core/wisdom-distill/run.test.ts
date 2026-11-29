@@ -515,6 +515,21 @@ describe('what a candidate becomes', () => {
     expect(rejected[3]!.reason).toMatch(/^\[withheld: /);
   });
 
+  it('withholds a checker reason that carries personal data, and never quotes an unparseable drafts file', async () => {
+    const email = 'someone@example.org';
+    const checker = fakeChecker({ verdicts: [{ verdict: 'keep', reason: `fine, ask ${email}` }] });
+    await cycle(fixture(), checker, [technique(0, { kind: 'value' })]);
+    expect(readReport().values[0]!.reason).toContain('[withheld]');
+    expect(readFileSync(join(reports, `distill-${WEEK}.json`), 'utf8')).not.toContain(email);
+
+    rmSync(join(reports, `distill-${WEEK}.json`));
+    const d = deps(fixture(), fakeChecker());
+    collect(d, { dryRun: false });
+    writeFileSync(join(reports, '.work', WEEK, 'drafts.json'), 'xbob@example.org is not JSON');
+    await run(d, { dryRun: false });
+    expect(readReport().errors).toEqual(['drafts file is not valid JSON']);
+  });
+
   it('a pause written while the run is gating stops the applies that follow', async () => {
     const checker = fakeChecker();
     const pausing: CheckerResolver = (fam) => {

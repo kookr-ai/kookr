@@ -60,8 +60,10 @@ export function parseDraftsFile(raw: string): DraftsFile {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch (err) {
-    throw new Error(`drafts file is not JSON: ${err instanceof Error ? err.message : String(err)}`);
+  } catch {
+    // A fixed text: the parser's message quotes a snippet of the input, which
+    // may be drafted text too short for the secret filter to recognise.
+    throw new Error('drafts file is not valid JSON');
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('drafts file must be a JSON object');
   const obj = parsed as Record<string, unknown>;
