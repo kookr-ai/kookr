@@ -431,9 +431,8 @@ export async function run(deps: DistillDeps, opts: { dryRun: boolean }): Promise
 
   try {
     const report = await gateAndApply(deps, { dryRun: opts.dryRun, week, startedAt, pool, dir, reportName, clock });
-    if (!opts.dryRun && existsSync(reportPath)) {
-      return { code: 0, lines: [`already ran: ${week} has a report at ${reportPath}; this run's report was not written.`], json: { status: 'already-ran', week, report: reportPath } };
-    }
+    // An exclusive link, not a check-then-rename: a report that appeared
+    // while this run was gating is never replaced.
     try {
       atomicWrite(reportPath, `${JSON.stringify(report, null, 2)}\n`, !opts.dryRun);
     } catch (err) {
