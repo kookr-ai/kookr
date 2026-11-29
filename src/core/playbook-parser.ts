@@ -43,6 +43,8 @@ export const KNOWN_PLAYBOOK_FRONTMATTER_KEYS = [
   'autoCloseOnSignal',
   'model',
   'effort',
+  'account',
+  'chrome',
   'parameters',
   'checklist',
   'cwd',
@@ -97,6 +99,8 @@ export function parsePlaybook(
   const autoCloseOnSignal = parseOptionalBoolean(meta.autoCloseOnSignal);
   const model = parseOptionalNonEmptyString(meta.model);
   const effort = parseEffort(meta.effort);
+  const account = parseAccount(meta.account);
+  const chrome = parseChrome(meta.chrome);
 
   return {
     id: relativePath,
@@ -113,6 +117,8 @@ export function parsePlaybook(
     ...(autoCloseOnSignal === undefined ? {} : { autoCloseOnSignal }),
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
+    ...(account === undefined ? {} : { account }),
+    ...(chrome === undefined ? {} : { chrome }),
     ...(effectiveLoop ? { effectiveLoop } : {}),
     ...(loop.error ? { loopValidationError: loop.error } : {}),
     body: body.trim(),
@@ -599,6 +605,33 @@ function parseEffort(raw: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (!ALL_EFFORT_LEVELS.includes(value)) {
     throw new PlaybookParseError(`Unsupported effort: ${value} (expected one of: ${ALL_EFFORT_LEVELS.join(', ')})`);
+  }
+  return value;
+}
+
+/**
+ * Parse the optional `account` frontmatter field (#4329). Whether the name is
+ * registered depends on the host, so `launchTask` checks it; here only the
+ * shape is checked, and a present value that cannot name an account throws.
+ */
+function parseAccount(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (value === '') {
+    throw new PlaybookParseError(`Unsupported account: ${JSON.stringify(raw)} (expected a non-empty account name, e.g. "host")`);
+  }
+  return value;
+}
+
+/**
+ * Parse the optional `chrome` frontmatter field (#4329). Only `true` and
+ * `false` are accepted: a typo must not silently launch without the browser.
+ */
+function parseChrome(raw: unknown): boolean | undefined {
+  if (raw === undefined) return undefined;
+  const value = parseOptionalBoolean(raw);
+  if (value === undefined) {
+    throw new PlaybookParseError(`Unsupported chrome: ${JSON.stringify(raw)} (expected true or false)`);
   }
   return value;
 }

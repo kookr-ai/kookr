@@ -11,6 +11,14 @@ import type { AgentSubstitutionHop, TaskLaunchAdmission, TaskLaunchSource, TaskM
  */
 export const MAX_IDEMPOTENCY_KEY_LENGTH = 200;
 
+/** Launch settings a playbook's frontmatter carries into `launchTask`. */
+export interface PlaybookLaunchDefaults {
+  model?: string;
+  effort?: string;
+  account?: string;
+  chrome?: boolean;
+}
+
 export interface LaunchOpts {
   prompt: string;
   cwd: string;
@@ -63,12 +71,19 @@ export interface LaunchOpts {
    */
   model?: string;
   /**
-   * Model/effort declared in the launched playbook's frontmatter (#3582). These
-   * are defaults, not pins: `launchTask` applies a field only when the launch
-   * has no explicit pin for it and no `modelTier`, and drops it (logged) when
-   * the resolved agent does not accept it, instead of failing the launch.
+   * Launch settings declared in the launched playbook's frontmatter.
+   *
+   * `model`/`effort` (#3582) and `account` (#4329) are defaults, not pins:
+   * `launchTask` applies a field only when the launch has no explicit value for
+   * it (and, for model/effort, no `modelTier`), and drops it (logged) when the
+   * resolved agent does not accept it. An `account` the host does not know
+   * still fails the launch, like `claudeAccount`.
+   *
+   * `chrome` (#4329) is a requirement: the launch fails when it resolves to an
+   * agent other than claude-code, and plan-quota rotation never moves it off
+   * claude-code.
    */
-  playbookDefaults?: { model?: string; effort?: string };
+  playbookDefaults?: PlaybookLaunchDefaults;
   /**
    * opencode worker profile id (`scoped-fix`, `reviewer`, `test-auditor`, ...). Only valid with
    * `agentType: 'opencode'`; existence is validated server-side in `launchTask`

@@ -26,6 +26,7 @@ import {
   isModelValidationError,
   isProfileValidationError,
   isClaudeAccountValidationError,
+  isChromeValidationError,
   isModelTierValidationError,
   isPendingQueueFullError,
   isSpawnBurstLimitError,
@@ -1089,7 +1090,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
       if (isProfileValidationError(err)) {
         return c.json({ error: err.message, code: err.code }, 400);
       }
-      if (isClaudeAccountValidationError(err)) {
+      if (isClaudeAccountValidationError(err) || isChromeValidationError(err)) {
         return c.json({ error: err.message, code: err.code }, 400);
       }
       if (isModelValidationError(err)) {

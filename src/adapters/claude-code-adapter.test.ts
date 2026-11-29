@@ -2034,6 +2034,45 @@ describe('ClaudeCodeAdapter', () => {
   });
 });
 
+describe('ClaudeCodeAdapter Claude in Chrome (#4329)', () => {
+  let backend: FakeTerminalBackend;
+  let taskStore: TaskStore;
+
+  beforeEach(() => {
+    backend = new FakeTerminalBackend();
+    taskStore = new TaskStore();
+    mockGetGitInfo.mockReset().mockResolvedValue(null);
+  });
+
+  test('a task without metadata.claudeChrome gets no --chrome', async () => {
+    const adapter = new ClaudeCodeAdapter(backend, taskStore);
+    const task = taskStore.createTask('Fix bug', '/cwd');
+    const sessionId = await adapter.launch(task.id, 'Fix bug', '/cwd');
+    expect(backend.sessions.get(sessionId)!.spec.args).not.toContain('--chrome');
+  });
+
+  test('metadata.claudeChrome adds exactly one --chrome and leaves the other args unchanged', async () => {
+    const adapter = new ClaudeCodeAdapter(backend, taskStore);
+    const plain = taskStore.createTask('Fix bug', '/cwd');
+    const plainArgs = backend.sessions.get(await adapter.launch(plain.id, 'Fix bug', '/cwd'))!.spec.args;
+    const chrome = taskStore.createTask({ prompt: 'Fix bug', cwd: '/cwd', metadata: { claudeChrome: true } });
+    const chromeArgs = backend.sessions.get(await adapter.launch(chrome.id, 'Fix bug', '/cwd'))!.spec.args;
+    expect(chromeArgs.filter((a) => a === '--chrome')).toHaveLength(1);
+    // Settings paths are per task; compare the args with those values masked.
+    const mask = (args: string[]) => args.map((a, i) => (args[i - 1] === '--settings' ? '<settings>' : a));
+    expect(mask(chromeArgs.filter((a) => a !== '--chrome'))).toEqual(mask(plainArgs));
+  });
+
+  test('a resumed launch keeps --chrome', async () => {
+    const adapter = new ClaudeCodeAdapter(backend, taskStore);
+    const task = taskStore.createTask({ prompt: 'Fix bug', cwd: '/cwd', metadata: { claudeChrome: true } });
+    const sessionId = await adapter.launch(task.id, 'Fix bug', '/cwd', { sessionId: '00000000-0000-0000-0000-000000004329' });
+    const args = backend.sessions.get(sessionId)!.spec.args;
+    expect(args).toContain('--resume');
+    expect(args.filter((a) => a === '--chrome')).toHaveLength(1);
+  });
+});
+
 describe('ClaudeCodeAdapter reasoning effort (#681)', () => {
   let backend: FakeTerminalBackend;
   let taskStore: TaskStore;

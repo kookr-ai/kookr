@@ -799,6 +799,23 @@ export function isClaudeAccountValidationError(err: unknown): err is ClaudeAccou
 }
 
 /**
+ * Thrown by {@link launchTask} when a playbook sets `chrome: true` (#4329) and
+ * the launch resolves to an agent other than claude-code. The API maps this to
+ * HTTP 400.
+ */
+export class ChromeValidationError extends Error {
+  readonly code = 'chrome_requires_claude_code';
+  constructor(message: string) {
+    super(message);
+    this.name = 'ChromeValidationError';
+  }
+}
+
+export function isChromeValidationError(err: unknown): err is ChromeValidationError {
+  return err instanceof ChromeValidationError;
+}
+
+/**
  * Whether a claude-code launch runs on the host's own `claude login`. The
  * plan-quota gate polls only that account's usage, so it must not refuse (or
  * rotate away) a launch that will run on a different subscription. An
@@ -1729,7 +1746,18 @@ async function launchTaskCore(
     }
   }
 
-  if (opts.claudeAccount !== undefined) {
+  // Frontmatter `account`/`chrome` (#4329). Resolved apart from the model/effort
+  // defaults above, so a `modelTier` launch keeps them too.
+  const claudeAccount = resolvePlaybookClaudeAccount(agentType, opts.claudeAccount, opts.playbookDefaults);
+  const chrome = opts.playbookDefaults?.chrome === true;
+  if (chrome && agentType !== 'claude-code') {
+    throw new ChromeValidationError(
+      `This playbook sets chrome: true, which needs agentType "claude-code" (resolved agent: ${agentType}). `
+      + 'Launch it on Claude Code, or remove chrome from its frontmatter.',
+    );
+  }
+
+  if (claudeAccount !== undefined) {
     if (agentType !== 'claude-code') {
       throw new ClaudeAccountValidationError(
         `claudeAccount is only valid with agentType "claude-code" (resolved agent: ${agentType})`,
@@ -1742,7 +1770,7 @@ async function launchTaskCore(
       throw new ClaudeAccountValidationError(err instanceof Error ? err.message : String(err));
     }
     try {
-      assertKnownAccount(registry, opts.claudeAccount);
+      assertKnownAccount(registry, claudeAccount);
     } catch (err) {
       throw new ClaudeAccountValidationError(err instanceof Error ? err.message : String(err));
     }
@@ -1902,7 +1930,7 @@ async function launchTaskCore(
     quotaHeadroomThreshold > 0 &&
     (deps.getLiveQuotaHeadroom || deps.planQuotaBindingCache) &&
     agentType === 'claude-code' &&
-    launchUsesHostClaudeAccount(deps, opts.claudeAccount)
+    launchUsesHostClaudeAccount(deps, claudeAccount)
   ) {
     const cache = deps.planQuotaBindingCache;
     const cached = cache?.get() ?? null;
@@ -1947,7 +1975,9 @@ async function launchTaskCore(
       const deprioritized = deps.getDeprioritizedAgentTypes?.(available) ?? [];
       const fallbackPolicy = deps.getAgentFallbackPolicy?.();
       let toAgent: AgentType | null = null;
-      let remaining = available;
+      // A chrome launch needs Claude in Chrome, which only claude-code has:
+      // never rotate it, reject it below like a launch with no alternate.
+      let remaining = chrome ? [] : available;
       while (remaining.length > 0) {
         const fallback = resolvePinnedAgentFallback(
           'claude-code',
@@ -2208,9 +2238,10 @@ async function launchTaskCore(
       // pendings as self-releasing. Additive — absent when no source was given.
       // agentSubstitutionChain (issue #2001): full schedule_sub + quota_rotate
       // hops so receipts match the final agentType after multi-hop cascade.
-      metadata: (opts.metadataIntent || opts.launchSource || opts.launchActorId || serverOpts.bypassPermissions !== undefined || opts.userInitiatedRelaunch || opts.profile || opts.issue !== undefined || agentSubstitutionChain.length > 0 || (opts.claudeAccount !== undefined && agentType === 'claude-code'))
+      metadata: (opts.metadataIntent || opts.launchSource || opts.launchActorId || serverOpts.bypassPermissions !== undefined || opts.userInitiatedRelaunch || opts.profile || opts.issue !== undefined || agentSubstitutionChain.length > 0 || (claudeAccount !== undefined && agentType === 'claude-code') || chrome)
         ? {
-            ...(opts.claudeAccount !== undefined && agentType === 'claude-code' ? { claudeAccount: opts.claudeAccount } : {}),
+            ...(claudeAccount !== undefined && agentType === 'claude-code' ? { claudeAccount } : {}),
+            ...(chrome ? { claudeChrome: true as const } : {}),
             ...(opts.profile ? { opencodeProfile: opts.profile } : {}),
             ...(opts.issue !== undefined ? { opencodeIssue: opts.issue } : {}),
             ...(opts.metadataIntent ? { intent: opts.metadataIntent } : {}),
@@ -3146,6 +3177,24 @@ export function applyPlaybookDefaults(
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
   };
+}
+
+/**
+ * The Claude account a launch runs on: the launch's own account, else the
+ * playbook frontmatter `account` (#4329). The frontmatter value is a default,
+ * so it is dropped (logged) on another agent, as model/effort defaults are.
+ */
+export function resolvePlaybookClaudeAccount(
+  agentType: AgentType,
+  requested: string | undefined,
+  defaults: { account?: string } | undefined,
+): string | undefined {
+  if (requested !== undefined || defaults?.account === undefined) return requested;
+  if (agentType !== 'claude-code') {
+    console.warn(`[launch] Ignoring playbook account "${defaults.account}": agent ${agentType} has no Claude accounts.`);
+    return undefined;
+  }
+  return defaults.account;
 }
 
 function buildLaunchIntent(

@@ -7,6 +7,7 @@ import { isPracticalCron, isValidCron } from '../core/cron.js';
 import { parsePlaybook, interpolateParameters, PlaybookParseError } from '../core/playbook-parser.js';
 import type { PlaybookScope } from '../core/playbook.js';
 import type { LaunchDependency, PlaybookSourceIdentity } from '../shared/contracts/playbook.js';
+import type { PlaybookLaunchDefaults } from '../shared/contracts/launch.js';
 import { isPathInside, playbookScopeDir, resolvePlaybookInScope } from '../core/playbook-paths.js';
 import { projectIdFromRepoSpecifier } from '../core/project-identity.js';
 import {
@@ -35,8 +36,8 @@ export interface ResolvedScheduleLaunch {
   projectId?: string;
   dependencies?: LaunchDependency[];
   autoCloseOnSignal?: boolean;
-  /** Frontmatter model/effort defaults (#3582), merged by `launchTask`. */
-  playbookDefaults?: { model?: string; effort?: string };
+  /** Frontmatter model/effort (#3582) and account/chrome (#4329), merged by `launchTask`. */
+  playbookDefaults?: PlaybookLaunchDefaults;
 }
 
 const INVALID_PLAYBOOK_PATH_MESSAGE = 'Playbook path must stay inside the selected playbooks directory';

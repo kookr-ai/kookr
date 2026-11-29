@@ -472,6 +472,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         );
       }
     }
+    // Claude in Chrome (#4329): a playbook with `chrome: true` stamps
+    // `metadata.claudeChrome` at launch. Read from the task, like the account,
+    // so a promotion, crash-recovery resume or reopen keeps the browser tools.
+    if (this.taskStore.getTask(taskId)?.metadata?.claudeChrome === true) {
+      args.push('--chrome');
+    }
     if (useResume) {
       // --fork-session creates a new sessionId for the resumed branch so the
       // user's pre-crash transcript is preserved as a read-only snapshot.
