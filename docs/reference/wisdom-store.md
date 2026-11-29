@@ -6,12 +6,14 @@ The wisdom store is a directory of *conditional entries*: short pieces of genera
 
 ## Where the command comes from
 
-`wisdom` is the published npm package [`agent-wisdom`](https://www.npmjs.com/package/agent-wisdom), pinned in `package.json` at `0.2.0`. Kookr no longer carries its own copy. `bin/wisdom.js` is a thin wrapper, like `bin/nb.js` for `agent-notebook`, and `bin/wisdom` is the `sh` shim that Kookr's `bin/` puts on every agent's `PATH`. The entry format, the commands, the scoring rules and the lookup log are documented with the package, not here:
+`wisdom` is the published npm package [`agent-wisdom`](https://www.npmjs.com/package/agent-wisdom), pinned in `package.json` at `0.3.0`. Kookr no longer carries its own copy. `bin/wisdom.js` (with its logic in `bin/wisdom-lib.js`) is a thin wrapper, like `bin/nb.js` for `agent-notebook`, and `bin/wisdom` is the `sh` shim that Kookr's `bin/` puts on every agent's `PATH`. The entry format, the commands, the scoring rules and the lookup log are documented with the package, not here:
 
 - [README](https://github.com/jeanibarz/agent-wisdom/blob/main/README.md): install, quickstart, entry format, commands.
 - [Requirements](https://github.com/jeanibarz/agent-wisdom/blob/main/docs/requirements.md): the full behavior contract, including exit codes.
 
 Since 0.2.0, entries can link to each other by id (`supersedes`, `promotes`, and on a precedent `distinguishes` and `dissent`), `validate` checks those links, `lookup` stops serving an entry that a served entry supersedes, and `wisdom graph [--around <id>] [--hops N] [--format mermaid|json]` draws them. The fields are described in the package's [entry format](https://github.com/jeanibarz/agent-wisdom/blob/main/docs/entry-format.md) and the command in its [README](https://github.com/jeanibarz/agent-wisdom/blob/main/README.md).
+
+Since 0.3.0, `wisdom fingerprint` prints a hash of the `core/` layer, a pinned hash makes the store refuse a changed core, and `wisdom apply` is the one command that writes an entry. Kookr pins the hash in its own source; see [Locked core](#locked-core) and [Writing to the store](#writing-to-the-store).
 
 ## What Kookr adds
 
@@ -22,18 +24,72 @@ Since 0.2.0, entries can link to each other by id (`supersedes`, `promotes`, and
 | `WISDOM_DIR` | `$KOOKR_WISDOM_DIR`, else an existing `WISDOM_DIR`, else `~/.kookr/wisdom` | `KOOKR_WISDOM_DIR` wins over `WISDOM_DIR`, because it is Kookr's documented variable. |
 | `WISDOM_TASK` | `$KOOKR_TASK_ID` | Only when `WISDOM_TASK` is unset. |
 | `WISDOM_REPO` | `$KOOKR_REPO_SLUG` | Only when `WISDOM_REPO` is unset. |
+| `WISDOM_CORE_FINGERPRINT` | The content of `config/wisdom-core.fingerprint`, trimmed | Always, when the file has any text: it overrides a value in the environment. The package's `--core-fingerprint` flag is refused (exit 2). See [Locked core](#locked-core). |
 
-A blank value counts as unset. The log fields defer to an explicit `WISDOM_TASK` or `WISDOM_REPO` because those name the caller on purpose, while the store location is Kookr's own setting. `KOOKR_TASK_ID` and `KOOKR_REPO_SLUG` are injected into every task, so each line that `wisdom lookup` appends to `<store>/lookups.jsonl` records which task and repository asked. The exit code of the package passes through unchanged.
+A blank value counts as unset (a blank pin file too). The log fields defer to an explicit `WISDOM_TASK` or `WISDOM_REPO` because those name the caller on purpose, while the store location is Kookr's own setting. `KOOKR_TASK_ID` and `KOOKR_REPO_SLUG` are injected into every task, so each line that `wisdom lookup` appends to `<store>/lookups.jsonl` records which task and repository asked. The exit code of the package passes through unchanged.
 
 ## Where it lives, and why it is private
 
 The store is `~/.kookr/wisdom` by default (see [the data directory](data-directory.md)). Entries are private to the operator and never live in this repository; the tests use synthetic fixtures in temp directories. The code is public, the content is not.
 
+## Locked core
+
+The `core/` layer holds the rules the store keeps fixed. No command writes it, not even `wisdom apply`. To make a hand edit visible, Kookr pins a fingerprint of `core/` in its own source, in `config/wisdom-core.fingerprint`: one line, the sha256 that `wisdom fingerprint` prints. When the store's `core/` no longer matches it, the **whole store refuses to serve**, not only the core:
+
+- `wisdom lookup` returns no entry, exactly as on an empty store, prints the error on stderr, exits 0 so a hook never breaks, and logs its line with `refused: "core-fingerprint"`;
+- `list`, `show`, `validate` and `graph` exit 1, and `apply` is refused.
+
+The full contract is the package's [FR-FP-001..005](https://github.com/jeanibarz/agent-wisdom/blob/main/docs/requirements.md#fr-fp-001).
+
+**How `bin/wisdom` applies the pin.**
+
+- It reads the file from a fixed path, `../config/wisdom-core.fingerprint` relative to `bin/wisdom.js` itself, so it is the pin of the checkout that `wisdom` runs from. No environment variable and no working directory can point it elsewhere.
+- The value overrides `WISDOM_CORE_FINGERPRINT` in the environment, so exporting the variable, even blank, cannot unpin the store. The package ranks its `--core-fingerprint` flag above the variable, so `bin/wisdom` refuses that flag with exit 2 while a pin is set, wherever it appears and even next to `--help`.
+- The pin also applies when `KOOKR_WISDOM_DIR` points at another store. A test store or a second store is therefore refused unless its core matches the operator's. The tests run the shim's logic with a temp pin file instead (`src/cli/wisdom-bin.test.ts`).
+- A missing, empty or whitespace-only file means no pin. Every command except `--help` then prints `wisdom: warning: no core pin in <path> (missing or empty), so Kookr does not lock core/` on stderr and serves the store. A `WISDOM_CORE_FINGERPRINT` in the environment still applies in that case, because it can only make the check stricter.
+- Any other text, for example a truncated digest or two lines, is passed to the package as it is. The package refuses a pin that is not 64 hex characters, so a damaged file fails closed. A file that exists but cannot be read refuses the store too.
+
+`config/` is not in `package.json`'s `files`, so an npm install of Kookr ships no pin: the pin names the operator's own store, and a store of anyone else would never match it. Someone running a clone of this repository with their own store puts their own value in the file.
+
+**Changing the core.**
+
+1. Edit `core/` by hand in the store, as a human. The write guard denies agents this edit, and `wisdom apply` refuses it.
+2. Run `wisdom fingerprint` with `KOOKR_WISDOM_DIR` unset, so it hashes the real store (`~/.kookr/wisdom`). It works on a refused store, prints the new value on stdout, and adds a note on stderr that the value differs from the pin.
+3. Open a pull request that replaces the line in `config/wisdom-core.fingerprint` with that value, and merge it through the normal review.
+
+From step 1 until the new pin is merged and running, the whole store refuses to serve: lookups return nothing and the other commands exit 1. That gap is intended. It is the signal that the core changed, and nothing reads a core that nobody approved.
+
+**Residual risk.** The pin is only as strong as the file it lives in.
+
+- The file is a tracked file in the checkout that `bin/wisdom` runs from. Its protection is that a change reaches the operator's runtime only through a reviewed pull request. An agent that edits the file in the runtime checkout itself, or in any checkout whose `bin/wisdom` it then runs, can repin the store to a core it changed. The [write guard](#writing-to-the-store) does **not** cover this file. It protects only the store directory, and agents edit checkouts all the time.
+- The pin binds only calls through `bin/wisdom`. Running the package directly (`npx agent-wisdom`, `node node_modules/agent-wisdom/dist/cli.js`, or a script that imports it) skips the pin. The hooks and the documented commands all use `bin/wisdom`.
+
+So the pin turns a silent hand edit of the core into a visible one: either the store stops serving, or the pin file changes in a pull request or in a checkout's `git status`.
+
 ## Writing to the store
 
-Kookr agents run with permission checks bypassed, and the store holds a locked core and approved entries. So writes go through one door: `wisdom apply <entry-file> --approval <approval.json>`, which arrives with `agent-wisdom` 0.3.0 (slice M2a of #4316). It writes an entry only when an approval record backs it. Until that version is pinned here, the store has no sanctioned writer inside a Kookr task, which is intended.
+Kookr agents run with permission checks bypassed, and the store holds a locked core and approved entries. So writes go through one door, `wisdom apply`, shipped in `agent-wisdom` 0.3.0:
 
-To change the store from a task, write the entry file somewhere outside the store (the task's worktree or a scratch directory), get the approval record, then run `wisdom apply` on both files. Reading is free: `cat`, `ls`, `grep`, `wisdom list|show|lookup` and `git -C ~/.kookr/wisdom log` all work.
+```sh
+wisdom apply <entry-file> --approval <approval.json>
+```
+
+It writes one value or technique entry, new or replacing the same id, and only when an approval record backs it. The layer comes from the entry's `kind`. Before writing, it validates the store as it would be after the write, under `validate --strict` rules. Then it writes the file atomically under a lock and appends the approval to `<store>/approvals.jsonl`, with the old and new content hashes. When the store is a git repository, it commits both files as `wisdom apply <id>`. It refuses, with exit 1 and nothing changed: a core entry or anything aimed at `core/`, an entry that would make the store invalid, an invalid approval, and a store that the [core pin](#locked-core) refuses. There is no delete: to retire an entry, apply it with `status: retired`.
+
+The approval record is a JSON object:
+
+| Field | Required | Value |
+| --- | --- | --- |
+| `approved_by` | yes | Who approved, as a role or reviewer label. |
+| `method` | yes | `panel`, `operator` or `rule`. |
+| `at` | yes | An ISO 8601 date-time with a zone, such as `2026-11-29T10:00:00Z`. |
+| `evidence` | yes | A non-empty list of strings: what the approval rests on. |
+| `probes` | for a value entry | `{ passed, ref? }`. A value entry needs `passed: true`. |
+| `dissent` | no | A list of `{ by, claim, ref? }`. |
+
+Unknown keys are refused, so a misspelt field never passes silently. An agent never writes the approval for its own change. The package documents the details: [`wisdom apply` in the entry format](https://github.com/jeanibarz/agent-wisdom/blob/main/docs/entry-format.md#writing-an-entry-wisdom-apply), [FR-APPLY-001..009](https://github.com/jeanibarz/agent-wisdom/blob/main/docs/requirements.md#fr-apply-001) and its [AGENTS.md](https://github.com/jeanibarz/agent-wisdom/blob/main/AGENTS.md).
+
+To change the store from a task, write the entry file somewhere outside the store (the task's worktree or a scratch directory), get the approval record, then run `wisdom apply` on both files. Reading is free: `cat`, `ls`, `grep`, `wisdom list|show|lookup|fingerprint` and `git -C ~/.kookr/wisdom log` all work.
 
 **The write guard.** `plugin/hooks/wisdom-store-write-guard.sh` (slice M2b) is a Claude Code `PreToolUse` hook that closes the other doors. The store it protects is the same one `bin/wisdom.js` uses: `KOOKR_WISDOM_DIR`, else `WISDOM_DIR`, else `~/.kookr/wisdom`.
 
@@ -53,7 +109,7 @@ The denial tells the agent to use `wisdom apply <entry-file> --approval <approva
 
 For Bash, a prefilter in the `.sh` skips node unless the event mentions `wisdom` or the last path component of the configured store or of its real path. The edit tools always reach node, because only resolving the path tells whether a symlink leads into the store.
 
-**Residual risk.** The Bash half is a heuristic over free-form shell, not a sandbox. A script file, a heredoc fed to an interpreter, an alias, a variable other than the three it expands, a symlink made by an earlier command under an unrelated name, or a hard link gets past it. Codex tasks do not run plugin hooks at all (see [Codex](#codex) below). A determined agent can therefore still change the store. That is why slice M2c pins a fingerprint of the `core/` layer in Kookr's source and the store refuses to serve a mismatch: the guard stops the ordinary mistakes, and the fingerprint catches what gets past it.
+**Residual risk.** The Bash half is a heuristic over free-form shell, not a sandbox. A script file, a heredoc fed to an interpreter, an alias, a variable other than the three it expands, a symlink made by an earlier command under an unrelated name, or a hard link gets past it. Codex tasks do not run plugin hooks at all (see [Codex](#codex) below). A determined agent can therefore still change the store. That is why Kookr also pins a fingerprint of the `core/` layer in its source and the store refuses to serve a mismatch ([Locked core](#locked-core)): the guard stops the ordinary mistakes, and the fingerprint catches a core edit that gets past it. Entries outside the core have no such check; a direct edit to them shows only as a change with no line in `approvals.jsonl` and no `wisdom apply` commit in the store's git history.
 
 ## The record-only hook (U1)
 
@@ -97,4 +153,4 @@ Not covered. Kookr's Codex build takes `--plugin-dir`, but by its own `--help` i
 
 ## What comes next
 
-Slice M1b (typed links and the graph view) shipped in `agent-wisdom` 0.2.0, the version pinned here. The hook that blocks direct writes to the store (M2b) is in place; see [Writing to the store](#writing-to-the-store). The remaining slices of #4316 are still open: `wisdom propose` and `wisdom apply` with approval records (M2a, `agent-wisdom` 0.3.0), the pinned fingerprint of the core layer (M2c), and a hook that shows matching entries to the agent at commit and PR time (U2). They will land in the package where they are generic and in Kookr where they depend on Kookr's task lifecycle.
+Slice M1b (typed links and the graph view) shipped in `agent-wisdom` 0.2.0. Slice M2, write protection, is shipped: the write path `wisdom apply` with approval records and the core fingerprint (M2a, `agent-wisdom` 0.3.0, the version pinned here), the hook that blocks direct writes to the store (M2b), and the core pin in Kookr's source (M2c). No separate `wisdom propose` command was built: `apply` takes a complete entry file, so a proposal is that file plus its approval record. The remaining slices of #4316 are still open, including the hook that shows matching entries to the agent at commit and PR time (U2). They will land in the package where they are generic and in Kookr where they depend on Kookr's task lifecycle.

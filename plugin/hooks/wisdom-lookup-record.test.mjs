@@ -1,7 +1,11 @@
 // Tests for wisdom-lookup-record.sh (issue #4316, slice U1): run the real hook
 // (the .sh wrapper, as Claude Code does) on PreToolUse events, with the real
-// `wisdom` command (bin/wisdom.js and the agent-wisdom package) over a copy of
-// the package's example store, and read the lookup log it leaves behind.
+// `wisdom` command (bin/wisdom-lib.js and the agent-wisdom package) over a copy
+// of the package's example store, and read the lookup log it leaves behind.
+// The committed core pin is the operator's and refuses the example store, so
+// `wisdom` here is a temp entry that runs the shim's main() with a pin file
+// holding the example store's own fingerprint (see src/cli/wisdom-bin.test.ts
+// for the real entry and the pin itself).
 //
 // The hook's environment is built from scratch: the suite itself runs inside
 // Kookr tasks (KOOKR_TASK_ID, CLAUDE_CODE_ENTRYPOINT=cli and the store location
@@ -13,6 +17,8 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { fingerprintLayer } from 'agent-wisdom';
 import { pointFor, queryFor } from './wisdom-lookup-record.mjs';
 
 const HOOK = join(import.meta.dirname, 'wisdom-lookup-record.sh');
@@ -22,7 +28,7 @@ const EXAMPLE_STORE = join(ROOT, 'node_modules', 'agent-wisdom', 'examples', 'st
 let tmp; // everything below lives here
 let home; // HOME of the hook
 let store; // KOOKR_WISDOM_DIR
-let realBin; // a `wisdom` that runs this checkout's bin/wisdom.js
+let realBin; // a `wisdom` that runs this checkout's shim, pinned to the example store's core
 let repo; // staged: src/parser/lexer-core.ts, docs.md; branch feature/review-helper_v2
 let plain; // no repository
 
@@ -76,7 +82,12 @@ beforeAll(() => {
   mkdirSync(home);
   store = join(tmp, 'store');
   cpSync(EXAMPLE_STORE, store, { recursive: true });
-  realBin = binWith(`exec node ${JSON.stringify(join(ROOT, 'bin', 'wisdom.js'))} "$@"`);
+  const pin = join(tmp, 'wisdom-core.fingerprint');
+  writeFileSync(pin, `${fingerprintLayer(store, 'core').fingerprint}\n`);
+  const entry = join(tmp, 'wisdom-entry.mjs');
+  const lib = pathToFileURL(join(ROOT, 'bin', 'wisdom-lib.js')).href;
+  writeFileSync(entry, `import { main } from ${JSON.stringify(lib)};\nawait main(${JSON.stringify(pin)});\n`);
+  realBin = binWith(`exec node ${JSON.stringify(entry)} "$@"`);
   plain = mkdtempSync(join(tmp, 'plain-'));
   repo = mkdtempSync(join(tmp, 'repo-'));
   git(['init', '-q', '-b', 'main']);

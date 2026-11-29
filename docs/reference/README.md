@@ -62,7 +62,7 @@ reachable only over a phone.
 - [Agent-notebook janitor schedule](nb-janitor-schedule.md) — spec for the weekly, read-only, fail-open schedule that runs the shipped agent-notebook janitor over `NB_DIR` and surfaces its hygiene report to the operator.
 - [Notebook lesson retrofit schedule](notebook-lesson-retrofit-schedule.md) — spec for the monthly review that reads what the notebook lessons say (it never removes or edits an entry), proposes tooling changes that would make them unnecessary, reports which entries can be retired, and promotes well-voted ideas from the idea store.
 - [Idea store](idea-store.md) — `kookr idea`: simplification ideas agents record in their own agent-notebook folder (one shelf per category and repository), where a repeated idea becomes a vote and the retrofit curator promotes the best-supported ones to issues.
-- [Wisdom store](wisdom-store.md) — the `wisdom` command (the published `agent-wisdom` package): the private conditional-entry store at `~/.kookr/wisdom`, the `KOOKR_WISDOM_DIR` precedence rule, and how task and repo reach the lookup log.
+- [Wisdom store](wisdom-store.md) — the `wisdom` command (the published `agent-wisdom` package): the private conditional-entry store at `~/.kookr/wisdom`, the `KOOKR_WISDOM_DIR` precedence rule, how task and repo reach the lookup log, the core fingerprint pinned in `config/wisdom-core.fingerprint`, and `wisdom apply`, the one write path.
 
 ## Sharing a session with someone else
 
