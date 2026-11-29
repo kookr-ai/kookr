@@ -124,6 +124,12 @@ export interface TaskMetadata {
    * Absent means the host's own `claude login`.
    */
   claudeAccount?: string;
+  /**
+   * Launch Claude Code with `--chrome` (claude-code only), from playbook
+   * frontmatter `chrome: true` (#4329). Stored on the task so every launch path
+   * (fresh, promotion, crash recovery, reopen) keeps the browser tools.
+   */
+  claudeChrome?: true;
   /** opencode worker profile id this task launched with (agentType 'opencode' only). */
   opencodeProfile?: string;
   /** How this opencode task launches: host TUI (default) or worker container (RFC #3541). Persisted so a relaunch never switches mode silently. */

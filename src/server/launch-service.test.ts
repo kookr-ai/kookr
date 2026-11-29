@@ -506,6 +506,35 @@ describe('launchTask', () => {
       });
     });
 
+    describe('playbook frontmatter chrome (#4329)', () => {
+      it('stamps metadata.claudeChrome when the playbook sets chrome: true', async () => {
+        const result = await launchTask(deps, { prompt: 'pb', cwd: '/tmp', agentType: 'claude-code', playbookDefaults: { chrome: true } });
+        expect(result.task.metadata?.claudeChrome).toBe(true);
+      });
+
+      it('stamps nothing without the field', async () => {
+        const result = await launchTask(deps, { prompt: 'pb', cwd: '/tmp', agentType: 'claude-code', playbookDefaults: { model: 'claude-sonnet-5-5' } });
+        expect(result.task.metadata?.claudeChrome).toBeUndefined();
+      });
+
+      it('keeps chrome under a modelTier', async () => {
+        const result = await launchTask(deps, {
+          prompt: 'pb', cwd: '/tmp', agentType: 'claude-code', modelTier: 'small', playbookDefaults: { chrome: true },
+        });
+        expect(result.task.metadata?.claudeChrome).toBe(true);
+      });
+
+      it('fails a launch on another agent with a clear error and creates no task', async () => {
+        await expect(launchTask(deps, {
+          prompt: 'pb', cwd: '/tmp', agentType: 'codex-cli', playbookDefaults: { chrome: true },
+        })).rejects.toMatchObject({
+          code: 'chrome_requires_claude_code',
+          message: expect.stringContaining('chrome: true, which needs agentType "claude-code" (resolved agent: codex-cli)'),
+        });
+        expect(store.listTasks()).toHaveLength(0);
+      });
+    });
+
     it('rejects an unknown model for claude-code without creating a task (#1518)', async () => {
       await expect(
         launchTask(deps, {
@@ -5105,6 +5134,64 @@ describe('server-side backpressure (issue #1526 Phase C / C3)', () => {
           .rejects.toMatchObject({ code: 'invalid_claude_account' });
         await expect(launchTask(deps, { prompt: 'y', cwd: '/tmp', agentType: 'codex-cli', claudeAccount: 'work' }))
           .rejects.toMatchObject({ code: 'invalid_claude_account' });
+      });
+
+      describe('playbook frontmatter account (#4329)', () => {
+        it('launches on the playbook account when the launch names none', async () => {
+          const store = new TaskStore();
+          const deps = quotaDeps(store, exhausted, { loadClaudeAccounts: registry });
+          const result = await launchTask(deps, {
+            prompt: 'pb', cwd: '/tmp', agentType: 'claude-code', playbookDefaults: { account: 'work' },
+          });
+          expect(result.task.agentType).toBe('claude-code');
+          expect(result.task.metadata?.claudeAccount).toBe('work');
+          expect(deps.getLiveQuotaHeadroom).not.toHaveBeenCalled();
+        });
+
+        it('lets a launch-time account win over the playbook account', async () => {
+          const store = new TaskStore();
+          const deps = quotaDeps(store, exhausted, { loadClaudeAccounts: registry });
+          const result = await launchTask(deps, {
+            prompt: 'pb', cwd: '/tmp', agentType: 'claude-code', claudeAccount: 'host', playbookDefaults: { account: 'work' },
+          });
+          // The host account is gated and rotated, which the work account never is.
+          expect(deps.getLiveQuotaHeadroom).toHaveBeenCalled();
+          expect(result.task.metadata?.claudeAccount).toBeUndefined();
+        });
+
+        it('fails an unknown playbook account with the same error as an unknown launch account', async () => {
+          const store = new TaskStore();
+          const deps = { ...makeDeps(store), loadClaudeAccounts: registry };
+          const viaLaunch = await launchTask(deps, { prompt: 'x', cwd: '/tmp', agentType: 'claude-code', claudeAccount: 'nope' })
+            .catch((err: unknown) => err as Error);
+          const viaPlaybook = await launchTask(deps, {
+            prompt: 'y', cwd: '/tmp', agentType: 'claude-code', playbookDefaults: { account: 'nope' },
+          }).catch((err: unknown) => err as Error);
+          expect(viaPlaybook).toMatchObject({ code: 'invalid_claude_account', message: viaLaunch.message });
+          expect(store.listTasks()).toHaveLength(0);
+        });
+
+        it('drops the playbook account on another agent and still launches', async () => {
+          const store = new TaskStore();
+          const deps = { ...makeDeps(store), loadClaudeAccounts: registry };
+          const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+          const result = await launchTask(deps, {
+            prompt: 'pb', cwd: '/tmp', agentType: 'codex-cli', playbookDefaults: { account: 'work' },
+          });
+          expect(result.task.agentType).toBe('codex-cli');
+          expect(result.task.metadata?.claudeAccount).toBeUndefined();
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring playbook account "work"'));
+          warn.mockRestore();
+        });
+      });
+
+      it('never rotates a chrome launch off claude-code when the host quota is exhausted (#4329)', async () => {
+        const store = new TaskStore();
+        const deps = quotaDeps(store, exhausted, { loadClaudeAccounts: registry });
+        await expect(launchTask(deps, {
+          prompt: 'browser', cwd: '/tmp', agentType: 'claude-code', playbookDefaults: { chrome: true },
+        })).rejects.toMatchObject({ code: 'quota_headroom_admission' });
+        expect(store.listTasks()).toHaveLength(0);
       });
     });
 

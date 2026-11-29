@@ -230,21 +230,22 @@ export async function preparePlaybookLaunchWithMetadata(input: PreparePlaybookLa
 }
 
 /**
- * Carry the playbook's frontmatter `model`/`effort` (#3582) as defaults, kept
- * apart from the `model`/`effort` pins so every caller that rebuilds or
- * overrides the pins (POST /api/tasks, chains, a `modelTier`) cannot erase them
- * or turn them into a conflict. `launchTask` merges them once the agent is known.
+ * Carry the playbook's frontmatter `model`/`effort` (#3582) and `account`/
+ * `chrome` (#4329), kept apart from the launch's own pins so every caller that
+ * rebuilds or overrides the pins (POST /api/tasks, chains, a `modelTier`)
+ * cannot erase them or turn them into a conflict. `launchTask` merges them once
+ * the agent is known.
  */
 export function playbookDefaultsLaunchOpt(
-  playbook: Pick<Playbook, 'model' | 'effort'>,
+  playbook: Pick<Playbook, 'model' | 'effort' | 'account' | 'chrome'>,
 ): Pick<LaunchOpts, 'playbookDefaults'> {
-  if (playbook.model === undefined && playbook.effort === undefined) return {};
-  return {
-    playbookDefaults: {
-      ...(playbook.model !== undefined ? { model: playbook.model } : {}),
-      ...(playbook.effort !== undefined ? { effort: playbook.effort } : {}),
-    },
+  const defaults = {
+    ...(playbook.model !== undefined ? { model: playbook.model } : {}),
+    ...(playbook.effort !== undefined ? { effort: playbook.effort } : {}),
+    ...(playbook.account !== undefined ? { account: playbook.account } : {}),
+    ...(playbook.chrome === true ? { chrome: true } : {}),
   };
+  return Object.keys(defaults).length === 0 ? {} : { playbookDefaults: defaults };
 }
 
 /**

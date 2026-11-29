@@ -241,6 +241,51 @@ Body.
     expect(() => parsePlaybook(content, 'typo.md', '/project')).toThrow(/Unsupported effort: hihg/);
   });
 
+  test('parses account and chrome from frontmatter (#4329)', () => {
+    const content = `---
+name: Browser playbook
+account: host
+chrome: true
+---
+Body.
+`;
+
+    const pb = parsePlaybook(content, 'browser.md', '/project');
+
+    expect(pb.account).toBe('host');
+    expect(pb.chrome).toBe(true);
+    expect(findUnknownFrontmatterKeys(content)).toEqual([]);
+  });
+
+  test('parses chrome: false and omits both fields when absent', () => {
+    const off = `---
+name: No browser
+chrome: false
+---
+Body.
+`;
+    expect(parsePlaybook(off, 'off.md', '/project').chrome).toBe(false);
+    const plain = parsePlaybook(MINIMAL_PLAYBOOK, 'simple.md', '/project');
+    expect(plain).not.toHaveProperty('account');
+    expect(plain).not.toHaveProperty('chrome');
+  });
+
+  test.each([
+    ['account: ""', /Unsupported account/],
+    ['account: "   "', /Unsupported account/],
+    ['chrome: yes', /Unsupported chrome: "yes"/],
+    ['chrome: 1', /Unsupported chrome/],
+  ])('rejects %s with a PlaybookParseError', (line, message) => {
+    const content = `---
+name: Bad
+${line}
+---
+Body.
+`;
+    expect(() => parsePlaybook(content, 'bad.md', '/project')).toThrow(PlaybookParseError);
+    expect(() => parsePlaybook(content, 'bad.md', '/project')).toThrow(message);
+  });
+
   test('parses deliveryMode: self-advancing', () => {
     const content = `---
 name: Self-advancing chain

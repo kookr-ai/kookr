@@ -190,6 +190,35 @@ Do it.
     }
   });
 
+  it('carries frontmatter account/chrome in playbookDefaults (#4329)', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'playbook-launch-'));
+    try {
+      await mkdir(join(cwd, '.kookr', 'playbooks'), { recursive: true });
+      await writeFile(join(cwd, '.kookr', 'playbooks', 'browser.md'), `---
+name: Browser
+account: host
+chrome: true
+---
+
+Read the page.
+`);
+      const prepared = await preparePlaybookLaunch({ cwd, playbookPath: 'browser.md', parameterValues: {} });
+      expect(prepared.playbookDefaults).toEqual({ account: 'host', chrome: true });
+
+      await writeFile(join(cwd, '.kookr', 'playbooks', 'off.md'), `---
+name: Off
+chrome: false
+---
+
+No browser.
+`);
+      const off = await preparePlaybookLaunch({ cwd, playbookPath: 'off.md', parameterValues: {} });
+      expect(off).not.toHaveProperty('playbookDefaults');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('validates autonomous evolution config before launch', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'playbook-launch-'));
     try {

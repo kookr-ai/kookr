@@ -71,6 +71,8 @@ checklist:                                 # Optional — becomes task completio
 | `cwd` | No | string | Target working directory (absolute path). If omitted, uses the CWD from the launch dialog. Use this when the playbook targets a specific repo. |
 | `parameters` | No | array | Parameters with `name`, `description`, `required`, `default`, `defaultFrom`, `type`, `source`, `options`. |
 | `checklist` | No | array of strings | Completion criteria shown in UI and tracked by the supervisor. |
+| `account` | No | string | Claude account to launch on (`host` or a name from `kookr account list`), the same values as `kookr spawn --account`. A launch-time account wins. Use it when the work needs that account's claude.ai connectors (Gmail, for example) or its browser. |
+| `chrome` | No | boolean | `true` launches Claude Code with `--chrome` (Claude in Chrome tools). Claude Code only: a launch on another agent fails. The flag does not guarantee the browser is connected, so the body must still check for the `mcp__claude-in-chrome__*` tools at preflight and stop with a clear message if they are missing. |
 
 ### Parameter fields
 

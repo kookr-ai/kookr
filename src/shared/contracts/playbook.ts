@@ -147,6 +147,19 @@ export interface Playbook {
   model?: string;
   /** Frontmatter `effort`: reasoning-effort default, same precedence as {@link model}. */
   effort?: string;
+  /**
+   * Frontmatter `account` (#4329): the Claude account to launch on, with the
+   * same values as `kookr spawn --account` (`host` or a registered name). A
+   * launch-time account wins. Dropped with a warning when the launch resolves to
+   * an agent other than claude-code; an unknown name fails the launch.
+   */
+  account?: string;
+  /**
+   * Frontmatter `chrome` (#4329): launch Claude Code with `--chrome` so the
+   * session gets the Claude in Chrome tools. Valid only on claude-code: a launch
+   * that resolves to another agent fails instead of running without a browser.
+   */
+  chrome?: boolean;
   /** Server-normalized bounded loop config for loopable playbooks. */
   effectiveLoop?: EffectivePlaybookLoop;
   /** Non-fatal loop metadata error. Standard launch remains available. */
