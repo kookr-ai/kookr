@@ -747,3 +747,25 @@ describe('SignalDeliveryService — each channel delivers and backs off on its o
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
+
+describe('SignalDeliveryService — the weekly wisdom digest (issue #4316, M4)', () => {
+  test('reaches Telegram at the default `decisions` level, and never the Discord webhook', async () => {
+    const dir = await tempDir();
+    const fetchImpl = okFetch();
+    await writeOperatorSignal(dir, { key: 'wisdom-digest:2026-W49', kind: 'info', source: 'wisdom-digest', title: 'Wisdom digest 2026-W49: 2 applied', detail: 'Applied: 2' });
+    await writeOperatorSignal(dir, { key: 'other-info', kind: 'info', source: 'prod_smoke_tick', title: 'a status line' });
+    const config = baseConfig({ telegram: { botToken: 't', chatId: 'c' }, telegramSignals: 'decisions' });
+    const svc = new SignalDeliveryService({ dir, config, fetchImpl, now: () => new Date(0), log: () => {} });
+    await svc.tick();
+    const calls = fetchImpl.mock.calls.map((c) => ({ url: String(c[0]), body: String((c[1] as RequestInit).body) }));
+    const telegram = calls.filter((c) => c.url.includes('/sendMessage'));
+    const discord = calls.filter((c) => c.url.includes('discord'));
+    expect(telegram).toHaveLength(1);
+    expect(telegram[0]!.body).toContain('[wisdom-digest] Wisdom digest 2026-W49');
+    expect(telegram[0]!.body).not.toContain('a status line');
+    expect(discord).toHaveLength(1);
+    expect(discord[0]!.body).toContain('a status line');
+    expect(discord[0]!.body).not.toContain('Wisdom digest');
+    await rm(dir, { recursive: true, force: true });
+  });
+});

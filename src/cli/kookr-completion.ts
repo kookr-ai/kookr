@@ -140,6 +140,12 @@ export const KOOKR_COMPLETION_COMMANDS: readonly CommandCompletion[] = [
     flags: ['--batch', '--json', '-h', '--help'],
   },
   {
+    // The monthly wisdom review and weekly digest (#4316 M4); keep in sync with src/cli/kookr-wisdom-review.ts.
+    name: 'wisdom-review',
+    subcommands: ['start', 'status', 'digest'],
+    flags: ['--dry-run', '--force', '--dir', '--now', '--json', '-h', '--help'],
+  },
+  {
     // Agent -> operator multiple-choice question over Telegram (RFC kookr-ask);
     // keep in sync with src/cli/kookr-ask.ts.
     name: 'ask',
@@ -557,6 +563,8 @@ function renderBashCompletion(): string {
   const queueFlags = flagsFor('queue');
   const interruptedSubcommands = subcommandsFor('interrupted');
   const interruptedFlags = flagsFor('interrupted');
+  const wisdomReviewSubcommands = subcommandsFor('wisdom-review');
+  const wisdomReviewFlags = flagsFor('wisdom-review');
   const accountSubcommands = subcommandsFor('account');
   const accountFlags = flagsFor('account');
   const openFlags = flagsFor('open');
@@ -736,6 +744,13 @@ _kookr()
         COMPREPLY=( $(compgen -W "${interruptedSubcommands} ${interruptedFlags}" -- "\${cur}") )
       else
         COMPREPLY=( $(compgen -W "${interruptedFlags}" -- "\${cur}") )
+      fi
+      ;;
+    wisdom-review)
+      if [[ "\${COMP_CWORD}" == 2 ]]; then
+        COMPREPLY=( $(compgen -W "${wisdomReviewSubcommands} ${wisdomReviewFlags}" -- "\${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "${wisdomReviewFlags}" -- "\${cur}") )
       fi
       ;;
     open)
@@ -1024,6 +1039,8 @@ function renderZshCompletion(): string {
   const queueFlags = flagsFor('queue');
   const interruptedSubcommands = subcommandsFor('interrupted');
   const interruptedFlags = flagsFor('interrupted');
+  const wisdomReviewSubcommands = subcommandsFor('wisdom-review');
+  const wisdomReviewFlags = flagsFor('wisdom-review');
   const accountSubcommands = subcommandsFor('account');
   const accountFlags = flagsFor('account');
   const openFlags = flagsFor('open');
@@ -1159,6 +1176,13 @@ _kookr()
         compadd -- ${interruptedSubcommands} ${interruptedFlags}
       else
         compadd -- ${interruptedFlags}
+      fi
+      ;;
+    wisdom-review)
+      if (( CURRENT == 3 )); then
+        compadd -- ${wisdomReviewSubcommands} ${wisdomReviewFlags}
+      else
+        compadd -- ${wisdomReviewFlags}
       fi
       ;;
     open)
