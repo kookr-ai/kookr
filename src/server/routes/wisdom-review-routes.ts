@@ -4,8 +4,9 @@
  *  - `GET  /api/wisdom-review`         the state of the latest review, the skip streak and the pause
  *                                      flag. Counts and dates only: no claim, no entry.
  *  - `POST /api/wisdom-review/start`   `{ dryRun?: boolean }`: create this month's review and send
- *                                      it, or report why not. Supervisor-gated like other routes
- *                                      that message the operator.
+ *                                      it, or report why not. Not supervisor-gated, like
+ *                                      `POST /api/asks`: the scheduled task that calls it carries no
+ *                                      supervisor token, and a second start in a month does nothing.
  *
  * Deliberately no route that records a rating or a submission, so an agent
  * cannot rate the operator's blind review over HTTP. The operator rates on
@@ -14,17 +15,10 @@
  */
 import type { Context, Hono } from 'hono';
 
-import { SUPERVISOR_AUTH_HEADER } from '../../shared/contracts/supervisor-actions.js';
-import { isAuthorizedSupervisorRequest } from '../supervisor-auth.js';
 import type { WisdomReviewService } from '../wisdom-review/review-service.js';
 
 export interface WisdomReviewRouteDeps {
   service?: Pick<WisdomReviewService, 'status' | 'start'>;
-}
-
-function unauthorized(c: Context) {
-  c.header('WWW-Authenticate', 'Bearer');
-  return c.json({ error: 'supervisor-unauthorized' }, 401);
 }
 
 export function registerWisdomReviewRoutes(app: Hono, deps: WisdomReviewRouteDeps): void {
@@ -36,7 +30,6 @@ export function registerWisdomReviewRoutes(app: Hono, deps: WisdomReviewRouteDep
   });
 
   app.post('/api/wisdom-review/start', async (c) => {
-    if (!isAuthorizedSupervisorRequest(c.req.header(SUPERVISOR_AUTH_HEADER))) return unauthorized(c);
     if (!deps.service) return off(c);
     const body = await c.req.json().catch(() => ({})) as { dryRun?: unknown } | undefined;
     if (body?.dryRun !== undefined && typeof body.dryRun !== 'boolean') return c.json({ error: 'dryRun must be a boolean' }, 400);

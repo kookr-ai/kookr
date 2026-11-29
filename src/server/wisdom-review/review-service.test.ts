@@ -86,11 +86,12 @@ function pinnedRunner(): WisdomCliRunner {
 
 interface Sent { chatId: number; text: string; buttons?: WisdomReviewButton[][]; messageId: number }
 
-function fakeTelegram(opts: { chat?: { chatId: number } | { error: string }; failAt?: number; rateLimitAt?: number } = {}) {
+function fakeTelegram(opts: { chat?: { chatId: number } | { error: string }; failAt?: number; failFrom?: number; rateLimitAt?: number } = {}) {
   const sent: Sent[] = [];
   const edits: Array<{ delivery: WisdomReviewDelivery; text: string; buttons?: WisdomReviewButton[][] }> = [];
   let calls = 0;
   let limited = false;
+  const fixed = { value: false };
   const notifier: WisdomReviewNotifier = {
     chat: () => opts.chat ?? { chatId: 42 },
     async send(chatId, text, buttons) {
@@ -99,7 +100,8 @@ function fakeTelegram(opts: { chat?: { chatId: number } | { error: string }; fai
         limited = true;
         throw Object.assign(new Error('Telegram rate-limited'), { retryAfterMs: 3000 });
       }
-      if (opts.failAt === calls) throw new Error('chat not found');
+      if (opts.failAt === calls) throw new Error('socket hang up');
+      if (opts.failFrom !== undefined && calls >= opts.failFrom && !fixed.value) throw new Error('chat not found');
       const messageId = 100 + sent.length;
       sent.push({ chatId, text, ...(buttons ? { buttons } : {}), messageId });
       return { chatId, messageId };
@@ -108,7 +110,7 @@ function fakeTelegram(opts: { chat?: { chatId: number } | { error: string }; fai
       edits.push({ delivery, text, ...(buttons ? { buttons } : {}) });
     },
   };
-  return { notifier, sent, edits };
+  return { notifier, sent, edits, fix: () => { fixed.value = true; } };
 }
 
 function service(opts: { notifier?: WisdomReviewNotifier; runner?: WisdomCliRunner; dashboardUrl?: string } = {}) {
@@ -258,16 +260,46 @@ describe('Telegram delivery', () => {
     expect(tg.sent).toHaveLength(8);
   });
 
-  test('a failed delivery leaves the review open on the dashboard and never counts as skipped', async () => {
+  test('a one-off send error is retried and the review is still sent', async () => {
     seedStore(2);
     const tg = fakeTelegram({ failAt: 2 });
+    const { svc, sleeps } = service({ notifier: tg.notifier });
+    await svc.start();
+    await svc.idle();
+    expect(sleeps).toContain(2000);
+    expect(record().telegram.status).toBe('sent');
+    expect(tg.sent).toHaveLength(8);
+  });
+
+  test('a lasting failure leaves the review open on the dashboard, and it never counts as skipped', async () => {
+    seedStore(2);
+    const tg = fakeTelegram({ failFrom: 2 });
     const { svc } = service({ notifier: tg.notifier });
     await svc.start();
     await svc.idle();
     expect(record()).toMatchObject({ state: 'open', telegram: { status: 'failed', error: 'chat not found' } });
     now = new Date(now.getTime() + 8 * DAY);
     await svc.refresh();
+    await svc.idle();
     expect(record().state).toBe('undelivered');
+  });
+
+  test('the next refresh sends what a failed delivery left out, and the 7 days start then', async () => {
+    seedStore(2);
+    const tg = fakeTelegram({ failFrom: 4 });
+    const { svc } = service({ notifier: tg.notifier });
+    await svc.start();
+    await svc.idle();
+    expect(record().telegram.status).toBe('failed');
+    tg.fix();
+    now = new Date(now.getTime() + 2 * 60 * 60 * 1000);
+    await svc.refresh();
+    await svc.idle();
+    const r = record();
+    expect(r).toMatchObject({ state: 'open', telegram: { status: 'sent' } });
+    expect(tg.sent).toHaveLength(8);
+    expect(r.items.every((i) => i.delivery)).toBe(true);
+    expect(r.deliveredAt).toBe(now.toISOString());
   });
 
   test('no Telegram, or several allowed users: dashboard only', async () => {
@@ -278,11 +310,46 @@ describe('Telegram delivery', () => {
     await svc.idle();
     expect(tg.sent).toEqual([]);
     expect(record()).toMatchObject({ state: 'open', telegram: { status: 'unavailable' } });
+    // Never on the phone, so no rating in 7 days is not a skip.
+    now = new Date(now.getTime() + 8 * DAY);
+    await svc.refresh();
+    await svc.idle();
+    expect(record().state).toBe('undelivered');
+  });
+
+  test('a dry run and status write nothing, even when a review is due to close', async () => {
+    seedStore(2);
+    const tg = fakeTelegram();
+    const { svc } = service({ notifier: tg.notifier });
+    now = new Date('2026-11-29T15:45:00Z');
+    await svc.start();
+    await svc.idle();
+    const before = readFileSync(join(reports, 'reviews', '2026-11.json'), 'utf8');
+    const sentBefore = tg.sent.length;
+    now = new Date('2026-12-06T16:00:00Z');
+    expect(await svc.start({ dryRun: true })).toMatchObject({ status: 'dry_run', month: '2026-12' });
+    expect((await svc.status()).review).toMatchObject({ month: '2026-11', state: 'skipped' });
+    await svc.idle();
+    expect(readFileSync(join(reports, 'reviews', '2026-11.json'), 'utf8')).toBe(before);
+    expect(existsSync(join(reports, 'review-start.json'))).toBe(true); // from the real start only
+    expect(JSON.parse(readFileSync(join(reports, 'review-start.json'), 'utf8'))).toMatchObject({ month: '2026-11', status: 'started' });
+    expect(tg.sent.length).toBe(sentBefore);
+    expect(tg.edits).toEqual([]);
+  });
+
+  test('a start the store refuses is recorded, for the digest', async () => {
+    seedStore(2);
+    const runner = pinnedRunner();
+    writeEntry('core', 'w-core-honest', 'core', 'active', 'Changed core');
+    const { svc } = service({ runner });
+    await svc.start();
+    expect(JSON.parse(readFileSync(join(reports, 'review-start.json'), 'utf8'))).toMatchObject({ month: '2026-12', status: 'store_error', error: expect.stringContaining('wisdom exited 1') });
+    expect((await svc.status()).lastStart).toMatchObject({ status: 'store_error' });
   });
 
   test('a restart in the middle of sending sends only what is missing', async () => {
     seedStore(2);
-    const first = fakeTelegram({ failAt: 4 });
+    const first = fakeTelegram({ failFrom: 4 });
     const a = service({ notifier: first.notifier });
     await a.svc.start();
     await a.svc.idle();

@@ -2,7 +2,6 @@
 name: Wisdom Digest (weekly)
 description: Spool the weekly wisdom digest, one low-priority info signal that reaches the operator's Telegram, summing up the latest distillation report, the pause state and the monthly review (issue #4316, M4). One command; it never writes the wisdom store.
 tags: [wisdom, digest, scheduled, read-only]
-cwd: $HOME/git/kookr
 checklist:
   - Ran `kookr wisdom-review digest` once and reported its one-line output (spooled, or already spooled this week)
   - Did not read or write ~/.kookr/wisdom, and wrote nothing but the digest signal and its state file

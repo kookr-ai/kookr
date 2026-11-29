@@ -2,7 +2,6 @@
 name: Wisdom Review (monthly)
 description: Start the monthly blind review of the wisdom store on the operator's Telegram (10 entries and 3 proverb controls, one tap each) and on the dashboard (issue #4316, M4). One command; one review per month; it never writes the wisdom store.
 tags: [wisdom, review, scheduled]
-cwd: $HOME/git/kookr
 checklist:
   - Ran `kookr wisdom-review start` once and reported its output (created, already exists, still open, nothing to review, or a store error)
   - Did not read, list or show any wisdom entry, and did not read the review record

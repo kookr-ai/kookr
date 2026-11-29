@@ -65,6 +65,37 @@ export async function writeReviewRecord(reportsDir: string, record: WisdomReview
   await atomicWriteFile(join(dir, `${record.month}.json`), `${JSON.stringify(record, null, 2)}\n`);
 }
 
+export const WISDOM_START_ATTEMPT_FILE = 'review-start.json';
+
+/**
+ * The last time a monthly review was asked to start, and how it went. Kept so
+ * a failed scheduled start (the store refused, no server, a refused request)
+ * reaches the operator in the weekly digest instead of only an agent's summary.
+ */
+export interface WisdomStartAttempt {
+  at: string;
+  /** The month the start was for. */
+  month: string;
+  /** `started`, `already_exists`, `review_open`, `nothing_to_review`, `store_error`, or `failed` (the server was not reached or refused). */
+  status: string;
+  error?: string;
+}
+
+export async function writeStartAttempt(reportsDir: string, attempt: WisdomStartAttempt): Promise<void> {
+  await mkdir(reportsDir, { recursive: true });
+  await atomicWriteFile(join(reportsDir, WISDOM_START_ATTEMPT_FILE), `${JSON.stringify(attempt, null, 2)}\n`);
+}
+
+export async function readStartAttempt(reportsDir: string): Promise<WisdomStartAttempt | null> {
+  try {
+    const a = JSON.parse(await readFile(join(reportsDir, WISDOM_START_ATTEMPT_FILE), 'utf8')) as Partial<WisdomStartAttempt>;
+    if (typeof a.at !== 'string' || typeof a.month !== 'string' || typeof a.status !== 'string') return null;
+    return { at: a.at, month: a.month, status: a.status, ...(typeof a.error === 'string' ? { error: a.error } : {}) };
+  } catch {
+    return null;
+  }
+}
+
 /** The pause flag, `null` when absent, `'unreadable'` when present but damaged (still counts as paused). */
 export async function readPauseFlag(reportsDir: string): Promise<WisdomPauseFlag | 'unreadable' | null> {
   let text: string;

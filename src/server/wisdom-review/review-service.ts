@@ -45,7 +45,16 @@ import {
 } from '../../core/wisdom-review/record.js';
 import { appliedTimes, readDistillReports } from '../../core/wisdom-review/reports.js';
 import { ENTRIES_PER_REVIEW, rankEntries, type SelectionBucket } from '../../core/wisdom-review/selection.js';
-import { clearPauseFlag, ensurePauseFlag, readPauseFlag, readReviewRecords, writeReviewRecord } from '../../core/wisdom-review/store.js';
+import {
+  clearPauseFlag,
+  ensurePauseFlag,
+  readPauseFlag,
+  readReviewRecords,
+  readStartAttempt,
+  writeReviewRecord,
+  writeStartAttempt,
+  type WisdomStartAttempt,
+} from '../../core/wisdom-review/store.js';
 import {
   WISDOM_RATING_CODES,
   WISDOM_RATING_LABELS,
@@ -90,6 +99,8 @@ export interface WisdomReviewStatus {
   reviews: number;
   skipStreak: number;
   paused: { since: string; reason: string } | 'unreadable' | null;
+  /** The last start of a review, and how it went. */
+  lastStart: WisdomStartAttempt | null;
   problems: string[];
 }
 
@@ -138,11 +149,9 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
 
   // ---------------------------------------------------------------- lifecycle
 
-  /** Close what is due, apply the pause flag, resume unfinished sends, and start the hourly check. */
+  /** Close what is due, apply the pause flag, resume unfinished sends (in `refresh`), and start the hourly check. */
   async init(): Promise<void> {
     await this.refresh();
-    const { records } = await readReviewRecords(this.deps.reportsDir);
-    for (const r of records) if (r.state === 'sending') this.deliverInBackground(r.month);
     if (!this.timer) {
       this.timer = setInterval(() => { void this.refresh().catch((err) => this.log(`[wisdom-review] refresh failed: ${String(err)}`)); }, WISDOM_REVIEW_REFRESH_INTERVAL_MS);
       this.timer.unref?.();
@@ -167,13 +176,32 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
 
   // -------------------------------------------------------------------- start
 
-  /** Create this month's review and send it, unless one exists. `dryRun` writes and sends nothing. */
+  /**
+   * Create this month's review and send it, unless one exists. `dryRun` writes
+   * and sends nothing: due reviews are closed in memory only. Every real start
+   * records how it went (review-start.json), for the digest and `status`.
+   */
   start(opts: { dryRun?: boolean } = {}): Promise<WisdomReviewStartResult> {
     return this.serial(async () => {
-      await this.refreshLocked();
+      const result = await this.startLocked(opts.dryRun === true);
+      if (result.status !== 'dry_run') {
+        await writeStartAttempt(this.deps.reportsDir, {
+          at: this.now().toISOString(),
+          month: 'month' in result ? result.month : reviewMonth(this.now()),
+          status: result.status,
+          ...(result.status === 'store_error' ? { error: result.error } : {}),
+        }).catch((err) => this.log(`[wisdom-review] could not record the start attempt: ${String(err)}`));
+      }
+      return result;
+    });
+  }
+
+  private async startLocked(dryRun: boolean): Promise<WisdomReviewStartResult> {
+    {
+      if (!dryRun) await this.refreshLocked();
       const now = this.now();
       const month = reviewMonth(now);
-      const { records } = await readReviewRecords(this.deps.reportsDir);
+      const records = (await readReviewRecords(this.deps.reportsDir)).records.map((r) => expireIfDue(r, now));
       const same = records.find((r) => r.month === month);
       if (same) return { status: 'already_exists', month, state: same.state };
       const open = records.find((r) => !isClosed(r.state));
@@ -189,7 +217,7 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
       );
       const controls = pickControls(this.random, lastControls, CONTROLS_PER_REVIEW);
       const telegram = this.telegramTarget();
-      if (opts.dryRun) {
+      if (dryRun) {
         const buckets: Record<SelectionBucket, number> = { never_reviewed: 0, applied_since_review: 0, oldest_reviewed: 0 };
         for (const e of picked.entries) buckets[e.bucket] += 1;
         return {
@@ -214,7 +242,7 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
       this.log(`[wisdom-review] review ${month} created: ${picked.entries.length} entries, ${controls.length} controls`);
       this.deliverInBackground(month);
       return { status: 'started', month, entries: picked.entries.length, controls: controls.length, telegram };
-    });
+    }
   }
 
   private async pickEntries(records: WisdomReviewRecord[]): Promise<
@@ -260,8 +288,11 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
     const chat = notifier?.chat();
     if (!notifier || !chat || !('chatId' in chat)) {
       const error = !notifier ? 'the Telegram bot is not running' : chat && 'error' in chat ? chat.error : 'no chat';
+      const before = await this.load(month);
+      // Already known to be unreachable: the hourly retry stays quiet.
+      if (before?.state === 'open' && before.telegram.status === 'unavailable' && before.telegram.error === error) return;
       await this.mutate(month, (r) => markDelivered(r, this.now(), { ...r.telegram, status: 'unavailable', error }));
-      this.log(`[wisdom-review] review ${month} is on the dashboard only: ${error}`);
+      this.log(`[wisdom-review] review ${month} is on the dashboard only for now: ${error}`);
       return;
     }
     const chatId = chat.chatId;
@@ -304,13 +335,14 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
     if (closed && isClosed(closed.state)) await this.finalizeTelegram(closed);
   }
 
+  /** Up to three tries: after a 429, wait what Telegram asked; after any other error, 2 s then 4 s. */
   private async withRetry<T>(fn: () => Promise<T>): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
       try {
         return await fn();
       } catch (err) {
-        const wait = (err as WisdomReviewSendError).retryAfterMs;
-        if (wait === undefined || attempt >= MAX_SEND_ATTEMPTS) throw err;
+        if (attempt >= MAX_SEND_ATTEMPTS) throw err;
+        const wait = (err as WisdomReviewSendError).retryAfterMs ?? 2_000 * attempt;
         await this.sleep(Math.min(wait, 60_000));
       }
     }
@@ -434,7 +466,11 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
 
   // ------------------------------------------------------------ expiry, pause
 
-  /** Close every review whose window is over, then make the pause flag match the records. */
+  /**
+   * Close every review whose window is over, make the pause flag match the
+   * records, and send again what an open review still lacks on Telegram (a
+   * restart mid-send, a network failure, or a bot that was not up yet).
+   */
   refresh(): Promise<void> {
     return this.serial(() => this.refreshLocked());
   }
@@ -453,6 +489,9 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
       after.push(next);
     }
     await this.applyPause(after);
+    for (const r of after) {
+      if (r.state === 'sending' || (r.state === 'open' && r.telegram.status !== 'sent')) this.deliverInBackground(r.month);
+    }
     this.view = this.pickView(after, now);
     this.deps.onChange?.(this.view);
   }
@@ -466,9 +505,12 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
     }
   }
 
+  /** Read-only: due reviews are closed in memory for the answer, never written here. */
   async status(): Promise<WisdomReviewStatus> {
-    await this.refresh();
-    const { records, problems } = await readReviewRecords(this.deps.reportsDir);
+    const now = this.now();
+    const listing = await readReviewRecords(this.deps.reportsDir);
+    const records = listing.records.map((r) => expireIfDue(r, now));
+    const problems = listing.problems;
     const sorted = [...records].sort((a, b) => (a.month < b.month ? 1 : -1));
     const shown = sorted.find((r) => !isClosed(r.state)) ?? sorted[0];
     const pause = await readPauseFlag(this.deps.reportsDir);
@@ -485,6 +527,7 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
       reviews: records.length,
       skipStreak: skipStreak(records),
       paused: pause === null || pause === 'unreadable' ? pause : { since: pause.since, reason: pause.reason },
+      lastStart: await readStartAttempt(this.deps.reportsDir),
       problems: problems.map((p) => `${p.file}: ${p.detail}`),
     };
   }

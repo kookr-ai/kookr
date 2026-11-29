@@ -99,6 +99,23 @@ describe('WisdomReviewBanner and panel', () => {
     expect(panel()!.textContent).toContain('already rated');
   });
 
+  test('a lost reply re-enables the buttons after the timeout', () => {
+    vi.useFakeTimers();
+    try {
+      const send = renderBoth();
+      act(() => handleWisdomReview(openReview));
+      act(() => (container.querySelector('[data-testid="wisdom-review-banner-open"]') as HTMLButtonElement).click());
+      act(() => (container.querySelectorAll('[data-testid="wisdom-review-item"]')[0]!.querySelector('button') as HTMLButtonElement).click());
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(getWisdomReviewSnapshot().sending).toBe(true);
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(getWisdomReviewSnapshot()).toMatchObject({ sending: false, refused: 'No reply from the server. Try again.' });
+      expect((container.querySelectorAll('[data-testid="wisdom-review-item"]')[0]!.querySelector('button') as HTMLButtonElement).disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('submit carries the comment; the result names the controls only after the review closed', () => {
     const send = renderBoth();
     act(() => handleWisdomReview(openReview));

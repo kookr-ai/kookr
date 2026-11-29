@@ -1,5 +1,5 @@
 // Routes of the monthly wisdom review (issue #4316, M4): status is read-only,
-// start is supervisor-gated, and no route records a rating.
+// start passes dryRun, and no route records a rating.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 
@@ -24,10 +24,11 @@ describe('wisdom review routes', () => {
     expect(await res.json()).toEqual({ review: null, skipStreak: 0 });
   });
 
-  it('start needs the supervisor token and passes dryRun', async () => {
+  it('start passes dryRun, without a supervisor token (a scheduled task has none)', async () => {
     const start = vi.fn(async () => ({ status: 'dry_run' }));
     const a = app({ status: vi.fn(), start });
-    expect((await a.request('/api/wisdom-review/start', { method: 'POST', body: '{}' })).status).toBe(401);
+    expect((await a.request('/api/wisdom-review/start', { method: 'POST', body: '{}' })).status).toBe(200);
+    expect(start).toHaveBeenLastCalledWith({ dryRun: false });
     const res = await a.request('/api/wisdom-review/start', {
       method: 'POST', headers: { authorization: 'Bearer sup-token', 'content-type': 'application/json' }, body: JSON.stringify({ dryRun: true }),
     });

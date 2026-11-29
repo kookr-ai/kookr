@@ -16,7 +16,7 @@ import {
   type DistillReportListing,
 } from './reports.js';
 import { describeResult, expireIfDue, isClosed, ratedCount, type WisdomReviewRecord } from './record.js';
-import { readPauseFlag, readReviewRecords, type WisdomPauseFlag } from './store.js';
+import { readPauseFlag, readReviewRecords, readStartAttempt, type WisdomPauseFlag, type WisdomStartAttempt } from './store.js';
 
 /** The signal source; the Telegram allowlist names it (decision-signals.ts). */
 export const WISDOM_DIGEST_SIGNAL_SOURCE = 'wisdom-digest';
@@ -51,6 +51,8 @@ export interface WisdomDigestInputs {
   reports: DistillReportListing;
   reviews: WisdomReviewRecord[];
   pause: WisdomPauseFlag | 'unreadable' | null;
+  /** The last review start (review-start.json), so a start that failed is said here. */
+  lastStart?: WisdomStartAttempt | null;
   /** Override for tests; defaults to {@link WISDOM_REVIEW_CRON}. */
   reviewCron?: string;
 }
@@ -117,10 +119,15 @@ function pauseLine(pause: WisdomDigestInputs['pause'], reportPaused: boolean): s
   return 'New entries: not paused.';
 }
 
-function reviewLines(reviews: WisdomReviewRecord[], now: Date, reviewCron: string): string[] {
+function reviewLines(reviews: WisdomReviewRecord[], now: Date, reviewCron: string, lastStart: WisdomStartAttempt | null | undefined): string[] {
   const sorted = [...reviews].map((r) => expireIfDue(r, now)).sort((a, b) => (a.month < b.month ? -1 : 1));
   const open = sorted.find((r) => !isClosed(r.state));
   const lines: string[] = [];
+  const failedStart = lastStart && (lastStart.status === 'store_error' || lastStart.status === 'failed')
+    && !sorted.some((r) => r.month === lastStart.month);
+  if (failedStart) {
+    lines.push(`The review of ${lastStart.month} did not start (${day(lastStart.at)}): ${clip(lastStart.error ?? lastStart.status, 200)}. Run \`kookr wisdom-review start\` once it is fixed.`);
+  }
   if (open) {
     lines.push(`Review of ${open.month}: open, ${ratedCount(open)} of ${open.items.length} rated${open.deadline ? `, closes ${day(open.deadline)}` : ''}.`);
   } else {
@@ -143,7 +150,7 @@ export function buildWisdomDigest(input: WisdomDigestInputs): WisdomDigest {
   const file = latestReportFile(input.reports);
   const report = reportSection(file, input.reports, input.now);
   const reportPaused = file?.ok === true && file.report.paused;
-  const lines = [...report.lines, '', pauseLine(input.pause, reportPaused), ...reviewLines(input.reviews, input.now, input.reviewCron ?? WISDOM_REVIEW_CRON)];
+  const lines = [...report.lines, '', pauseLine(input.pause, reportPaused), ...reviewLines(input.reviews, input.now, input.reviewCron ?? WISDOM_REVIEW_CRON, input.lastStart)];
   let detail = lines.join('\n');
   if (detail.length > DIGEST_MAX_DETAIL_CHARS) detail = `${detail.slice(0, DIGEST_MAX_DETAIL_CHARS - 2)}\n…`;
   return { key: `${WISDOM_DIGEST_SIGNAL_SOURCE}:${week}`, week, title: `Wisdom digest ${week}: ${report.title}`, detail };
@@ -151,10 +158,11 @@ export function buildWisdomDigest(input: WisdomDigestInputs): WisdomDigest {
 
 /** Read the reports directory and build the digest. Never throws for missing or damaged files. */
 export async function readWisdomDigest(reportsDir: string, now: Date): Promise<WisdomDigest> {
-  const [reports, reviews, pause] = await Promise.all([
+  const [reports, reviews, pause, lastStart] = await Promise.all([
     readDistillReports(reportsDir),
     readReviewRecords(reportsDir),
     readPauseFlag(reportsDir),
+    readStartAttempt(reportsDir),
   ]);
-  return buildWisdomDigest({ now, reports, reviews: reviews.records, pause });
+  return buildWisdomDigest({ now, reports, reviews: reviews.records, pause, lastStart });
 }

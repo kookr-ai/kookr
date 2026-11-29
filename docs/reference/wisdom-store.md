@@ -271,6 +271,7 @@ Everything lives in the reports directory, `$KOOKR_WISDOM_REPORTS_DIR` (default 
 | `distill-<YYYY>-W<ww>.json` | the weekly distillation (M3) | Contract A: `{schema: 1, week, started, finished, dry_run, paused, sources, applied[], values[], rejected[], guards[], errors[]}`. `*.dry-run.json` files are ignored. |
 | `pause.json` | the review service (M4) | Contract B: `{schema: 1, since, reason: "two reviews skipped"}`. While it exists, M3 stops applying entries. |
 | `reviews/<YYYY-MM>.json` | the review service (M4) | One record per monthly review: which entry or control each item was, the ratings, the comment and the result. |
+| `review-start.json` | the review service and `kookr wisdom-review start` (M4) | The last start of a review and how it went (`{at, month, status, error?}`), so a failed start shows in the digest. |
 
 M4 reads Contract A defensively: a missing directory or file, a file cut short, or a `schema` other than 1 is named in the digest and never crashes anything. Every write is atomic (temp file, fsync, rename). The pause flag is written once and never rewritten, so its `since` stays the date the pause began.
 
@@ -299,9 +300,9 @@ Queued values (Contract A's `values`) are not entries yet, so they appear in the
 - On Telegram, rating every item submits the review; **Finish** submits it with fewer (at least one).
 - In the dashboard, **Submit review** submits it (at least one rating).
 - Otherwise it closes 7 days after delivery ended (`WISDOM_REVIEW_RESPONSE_WINDOW_MS` in `src/core/wisdom-review/record.ts`). With at least one rating it closes as submitted: the operator answered, if not every item. With none it is **skipped**. Seven days, because the review arrives on a Sunday and a week always holds one more weekend; closing after one week leaves three before the next review, so the two skips that pause new entries are two separate misses, not one slow month. It is also the longest a `kookr ask` opinion request waits.
-- A review whose Telegram delivery failed and that got no rating is closed as `undelivered`. It is not a skip: the operator may never have received it. The dashboard still shows it while it is open.
+- A review that never fully reached the operator's Telegram chat (the sends failed, the bot was not running, or several users are allowed) and got no rating closes as `undelivered`. It is not a skip: the operator may never have received it. The dashboard still shows it while it is open.
 
-The server closes due reviews at start-up and every hour. When a review closes, the buttons left on its unrated Telegram items are removed, the closing message says how it ended, and a submitted review gets a result message.
+A send that fails is tried three times (after a `429`, as long as Telegram asks; otherwise 2 then 4 seconds later). While a review is open and not fully sent, the server tries again at start-up and every hour, sending only the messages still missing, and the 7 days start again when the review is finally sent with no rating yet. The server closes due reviews at start-up and every hour too. When a review closes, the buttons left on its unrated Telegram items are removed, the closing message says how it ended, and a submitted review gets a result message.
 
 **The result.** A score is the mean of helpful +1, neutral 0 and wrong −1. The result gives the entries' score against the controls' score, says "The entries scored no better than the proverbs" when that is so, and lists the items rated wrong or odd. Only here, after the review closed, is a control named as one.
 
@@ -317,38 +318,42 @@ Delivery follows the existing [signal outbox](signal-outbox.md#not-the-operator-
 
 Two playbooks ship in `.kookr/playbooks/`: `wisdom-digest-weekly.md` runs `kookr wisdom-review digest`, and `wisdom-review-monthly.md` runs `kookr wisdom-review start`. Both run on Sunday evening, after the [weekly distillation](#schedule) (Sunday 16:30 local, itself after `promote.py` at 13:00 UTC) has had time to draft, gate and write its report: the digest at 19:30 and the review at 19:45 on the first Sunday of the month (`0#1`). Kookr's cron runs in the server's local time zone; on a CET/CEST host 19:30 is 18:30 UTC in winter and 17:30 UTC in summer, still in the same ISO week. The same crons are `WISDOM_DIGEST_CRON` and `WISDOM_REVIEW_CRON` in `src/core/wisdom-review/digest.ts`, which the digest uses to name the next review date. If a distillation run ends after 19:30, move both later. The digest counts a report as this week's when its `week` is the current ISO week (UTC), as the distillation names it.
 
-The schedules live in the daemon's state (`~/.kookr/schedules.json`), so this change does not create them. Validate one round trip under the real account first (below), then create them with the server running (port 4800):
+The schedules live in the daemon's state (`~/.kookr/schedules.json`), so this change does not create them. Their `cwd` is the production runtime checkout (`~/git/kookr-prod` on the operator's host, as for the other Kookr project-tier schedules): a `project` playbook is read from `<cwd>/.kookr/playbooks/`, so the checkout must have this change. With the server running (port 4800), create both **disabled**, validate a round trip (below), then enable them:
 
 ```bash
 curl -sS -X POST http://127.0.0.1:4800/api/schedules -H 'content-type: application/json' -d '{
-  "name": "Wisdom Digest (weekly)", "enabled": true, "cron": "30 19 * * 0",
-  "cwd": "/home/<user>/git/kookr", "agentType": null, "modelTier": "small",
+  "name": "Wisdom Digest (weekly)", "enabled": false, "cron": "30 19 * * 0",
+  "cwd": "/home/<user>/git/kookr-prod", "agentType": null, "modelTier": "small",
   "playbook": { "path": "wisdom-digest-weekly.md", "scope": "project", "parameters": {} }
 }'
 curl -sS -X POST http://127.0.0.1:4800/api/schedules -H 'content-type: application/json' -d '{
-  "name": "Wisdom Review (monthly)", "enabled": true, "cron": "45 19 * * 0#1",
-  "cwd": "/home/<user>/git/kookr", "agentType": null, "modelTier": "small",
+  "name": "Wisdom Review (monthly)", "enabled": false, "cron": "45 19 * * 0#1",
+  "cwd": "/home/<user>/git/kookr-prod", "agentType": null, "modelTier": "small",
   "playbook": { "path": "wisdom-review-monthly.md", "scope": "project", "parameters": {} }
 }'
-kookr schedule list   # both appear, with their next run
+kookr schedule list   # both appear; the review's cron reads "First Sun of the month at 19:45"
 ```
 
-`kookr schedule run <id>` fires one now; `kookr schedule disable <id>` stops one.
+`src/server/wisdom-review/schedules.test.ts` checks these two bodies against the schedule validator and the shipped playbooks.
 
 ### Validating a round trip
 
-From the runtime checkout, after this change is deployed. Each step is safe to repeat:
+The issue asks for one **scheduled** round trip under the real account before the schedules run on their own. `kookr schedule run <id>` fires a schedule now, through the same launch path as its cron, and works on a disabled schedule. Each step is safe to repeat:
 
 ```bash
-kookr wisdom-review start --dry-run   # what would be sent and where; writes and sends nothing
-kookr wisdom-review digest --dry-run  # prints this week's digest; spools nothing
-kookr wisdom-review start             # sends this month's review now (one per month)
-# rate a few items on the phone, tap Finish (or rate all 13)
-kookr wisdom-review status            # submitted, N of 13 rated; skip streak 0
-kookr wisdom-review digest            # the digest arrives on Telegram within about a minute
+kookr wisdom-review start --dry-run      # what would be sent and where; writes and sends nothing
+kookr wisdom-review digest --dry-run     # prints this week's digest; spools nothing
+kookr schedule run <review-schedule-id>  # the scheduled task runs `kookr wisdom-review start`
+# on the phone: rate a few items and tap Finish (or rate all 13); see the result message
+kookr wisdom-review status               # submitted, N of 13 rated; skipped in a row: 0
+kookr schedule run <digest-schedule-id>  # the digest arrives on Telegram within about a minute
+kookr schedule enable <review-schedule-id>
+kookr schedule enable <digest-schedule-id>
 ```
 
-`start` creates this month's review if it has none, so a review sent by hand counts as that month's, and the scheduled run that month does nothing. The dry run prints counts only (how many entries came from each selection rule), not the items, so it does not spoil the review.
+A review is created only when its month has none. So the review sent during validation is that month's review, and the scheduled run later that month does nothing. The dry run prints counts only (how many entries came from each selection rule), not the items, so it does not spoil the review. `kookr wisdom-review start` and `digest` also run by hand, outside a schedule.
+
+A start that fails (the store refused, no server reached, an error answer) is recorded in `review-start.json` in the reports directory. `kookr wisdom-review status` prints it, and the next weekly digest says the month's review did not start, so a broken schedule reaches the operator.
 
 ### Switches
 

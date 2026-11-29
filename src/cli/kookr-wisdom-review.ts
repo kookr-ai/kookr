@@ -21,6 +21,8 @@ import { join } from 'node:path';
 import { atomicWriteFile } from '../core/persistence-utils.js';
 import { readWisdomDigest, WISDOM_DIGEST_SIGNAL_SOURCE, type WisdomDigest } from '../core/wisdom-review/digest.js';
 import { resolveWisdomReportsDir } from '../core/wisdom-review/paths.js';
+import { reviewMonth } from '../core/wisdom-review/record.js';
+import { writeStartAttempt } from '../core/wisdom-review/store.js';
 import { defaultOperatorSignalDir, writeOperatorSignal } from '../observability/signal-delivery/operator-signal.js';
 import { SUPERVISOR_ACTOR_HEADER } from '../shared/contracts/supervisor-actions.js';
 import { resolveStopBaseUrl } from './kookr-stop.js';
@@ -54,7 +56,6 @@ Usage:
 Environment:
   KOOKR_WISDOM_REPORTS_DIR   reports, review records and pause.json (default ~/.kookr/wisdom-reports)
   KOOKR_OPERATOR_SIGNAL_DIR  the operator-signal outbox (default ~/.kookr/playbook-state/operator-signals)
-  KOOKR_SUPERVISOR_TOKEN     bearer token for the supervisor-gated start route
 
 Exit codes:
   0 done (including "nothing to do") · 2 user error · 3 no server · 4 server or store error · 5 two servers reachable`;
@@ -145,12 +146,14 @@ export function describeStart(r: Record<string, unknown>): string {
 export function describeStatus(s: Record<string, unknown>): string {
   const review = s.review as Record<string, unknown> | null;
   const paused = s.paused as { since?: string; reason?: string } | 'unreadable' | null;
+  const last = s.lastStart as { at?: string; month?: string; status?: string; error?: string } | null | undefined;
   const lines = [
     review
       ? `Review ${review.month}: ${review.state}, ${review.rated} of ${review.total} rated${review.deadline ? `, closes ${String(review.deadline).slice(0, 16).replace('T', ' ')} UTC` : ''}. Telegram: ${review.telegram}${review.telegramError ? ` (${review.telegramError})` : ''}.`
       : 'No review yet.',
     `Skipped in a row: ${s.skipStreak ?? 0} (two pause new entries).`,
     paused === null ? 'New entries: not paused.' : paused === 'unreadable' ? 'New entries: paused (pause.json is unreadable).' : `New entries: paused since ${paused.since} (${paused.reason}).`,
+    ...(last ? [`Last start: ${last.at} for ${last.month}: ${last.status}${last.error ? ` (${last.error})` : ''}.`] : []),
     `Reports directory: ${s.reportsDir}`,
   ];
   const problems = Array.isArray(s.problems) ? s.problems as string[] : [];
@@ -217,13 +220,24 @@ export async function runWisdomReviewCli(argv: string[], io: WisdomReviewCliIo =
     return EXIT_OK;
   }
 
+  // A real start that never reached the server is recorded where the weekly
+  // digest reads it, so a broken schedule reaches the operator.
+  const startFailed = async (exitCode: number, code: string, message: string, details?: Record<string, unknown>): Promise<number> => {
+    if (args.kind === 'start' && !args.dryRun) {
+      const now = (io.now ?? (() => new Date()))();
+      await writeStartAttempt(resolveWisdomReportsDir(env), { at: now.toISOString(), month: reviewMonth(now), status: 'failed', error: message })
+        .catch(() => undefined);
+    }
+    return fail(exitCode, code, message, details);
+  };
+
   const base = await resolveStopBaseUrl({ env, fetchImpl });
-  if (base.kind === 'invalid_port') return fail(EXIT_USER_ERROR, 'USER_ERROR', `KOOKR_PORT must be an integer in 1..65535 (got: ${base.raw})`);
+  if (base.kind === 'invalid_port') return startFailed(EXIT_USER_ERROR, 'USER_ERROR', `KOOKR_PORT must be an integer in 1..65535 (got: ${base.raw})`);
   if (base.kind === 'ambiguous') {
     const [a, b] = base.ports;
-    return fail(EXIT_AMBIGUOUS, 'AMBIGUOUS_PORT', `two Kookr instances are reachable on :${a} and :${b}. Set KOOKR_PORT to choose one.`, { ports: base.ports });
+    return startFailed(EXIT_AMBIGUOUS, 'AMBIGUOUS_PORT', `two Kookr instances are reachable on :${a} and :${b}. Set KOOKR_PORT to choose one.`, { ports: base.ports });
   }
-  if (base.kind === 'none') return fail(EXIT_NO_SERVER, 'NO_SERVER', 'no Kookr server reachable (checked ports 4800, 4801). Start the server or set KOOKR_PORT / KOOKR_API_BASE_URL.');
+  if (base.kind === 'none') return startFailed(EXIT_NO_SERVER, 'NO_SERVER', 'no Kookr server reachable (checked ports 4800, 4801). Start the server or set KOOKR_PORT / KOOKR_API_BASE_URL.');
 
   const path = args.kind === 'start' ? '/api/wisdom-review/start' : '/api/wisdom-review';
   let status: number;
@@ -244,11 +258,11 @@ export async function runWisdomReviewCli(argv: string[], io: WisdomReviewCliIo =
     const text = await res.text();
     try { body = text ? JSON.parse(text) as Record<string, unknown> : {}; } catch { /* keep the status */ }
   } catch (e) {
-    return fail(EXIT_NO_SERVER, 'NO_SERVER', `request failed: ${e instanceof Error ? e.message : String(e)}`);
+    return startFailed(EXIT_NO_SERVER, 'NO_SERVER', `request failed: ${e instanceof Error ? e.message : String(e)}`);
   }
-  if (status === 404 && body.error === undefined) return fail(EXIT_SERVER_ERROR, 'UNSUPPORTED', 'this Kookr server has no /api/wisdom-review (it predates issue #4316 M4).');
+  if (status === 404 && body.error === undefined) return startFailed(EXIT_SERVER_ERROR, 'UNSUPPORTED', 'this Kookr server has no /api/wisdom-review (it predates issue #4316 M4).');
   if (status < 200 || status >= 300) {
-    return fail(status === 401 ? EXIT_USER_ERROR : EXIT_SERVER_ERROR, status === 401 ? 'UNAUTHORIZED' : 'SERVER_ERROR',
+    return startFailed(status === 401 ? EXIT_USER_ERROR : EXIT_SERVER_ERROR, status === 401 ? 'UNAUTHORIZED' : 'SERVER_ERROR',
       typeof body.error === 'string' ? body.error : `server returned HTTP ${status}`, { status });
   }
   if (args.json) out.log(JSON.stringify({ ok: body.status !== 'store_error', ...body }));

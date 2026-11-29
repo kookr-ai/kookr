@@ -112,16 +112,20 @@ export function newReviewRecord(input: {
   };
 }
 
-/** Delivery is over (sent, failed, or no Telegram): the response window starts now. */
+/**
+ * A delivery attempt is over (sent, failed, or no Telegram). The response
+ * window starts now, and starts again when an open review that nobody rated
+ * yet is finally sent after a failed or unavailable first attempt: the 7 days
+ * count from the moment the review reached the phone.
+ */
 export function markDelivered(record: WisdomReviewRecord, now: Date, telegram: WisdomReviewRecord['telegram']): WisdomReviewRecord {
-  if (record.state !== 'sending') return { ...record, telegram };
-  return {
-    ...record,
-    state: 'open',
-    telegram,
+  const window = {
     deliveredAt: now.toISOString(),
     deadline: new Date(now.getTime() + WISDOM_REVIEW_RESPONSE_WINDOW_MS).toISOString(),
   };
+  if (record.state === 'sending') return { ...record, state: 'open', telegram, ...window };
+  const firstSent = record.state === 'open' && telegram.status === 'sent' && record.telegram.status !== 'sent' && ratedCount(record) === 0;
+  return firstSent ? { ...record, telegram, ...window } : { ...record, telegram };
 }
 
 export type RecordOutcome =
@@ -158,15 +162,17 @@ export function setComment(record: WisdomReviewRecord, text: string): RecordOutc
 
 /**
  * Close a review whose response window is over. With at least one rating it
- * closes as submitted: the operator answered, if not every item. With none it
- * is skipped, unless its Telegram delivery failed: a review the operator may
- * never have received does not count against them.
+ * closes as submitted: the operator answered, if not every item (on Telegram a
+ * tap is the answer; there is no separate submit step). With none it is
+ * skipped only when every message reached the operator's Telegram chat; a
+ * review that was never fully delivered there (failed, no bot, several
+ * allowed users) closes as undelivered and does not count against them.
  */
 export function expireIfDue(record: WisdomReviewRecord, now: Date): WisdomReviewRecord {
   if (record.state !== 'open' || !record.deadline) return record;
   if (now.getTime() < Date.parse(record.deadline)) return record;
   if (ratedCount(record) > 0) return close(record, 'submitted', 'deadline', now);
-  return close(record, record.telegram.status === 'failed' ? 'undelivered' : 'skipped', 'deadline', now);
+  return close(record, record.telegram.status === 'sent' ? 'skipped' : 'undelivered', 'deadline', now);
 }
 
 function close(record: WisdomReviewRecord, state: WisdomReviewState, via: WisdomReviewVia, now: Date): WisdomReviewRecord {

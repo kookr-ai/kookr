@@ -187,7 +187,10 @@ describe('wisdom review over Telegram', () => {
     await waitFor(() => expect(record().comment).toBe('the third one is a platitude'));
     await waitFor(() => expect(fake.outbound.sendMessage.some((m) => m.text === '📝 Comment recorded for the wisdom review.')).toBe(true));
     expect(launchTask).not.toHaveBeenCalled();
-    expect(audit()).not.toContain('platitude is');
+    // The review's own audit line says what happened, never the comment.
+    const line = audit().split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.kind === 'wisdom_review_comment');
+    expect(line).toEqual(expect.objectContaining({ kind: 'wisdom_review_comment', outcome: 'recorded' }));
+    expect(JSON.stringify(line)).not.toContain('platitude');
   });
 
   it('with several allowed users nothing is sent; the review is on the dashboard only', async () => {

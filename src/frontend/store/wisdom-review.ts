@@ -42,8 +42,22 @@ const REFUSAL_TEXT: Record<WisdomReviewRejection | 'unavailable' | 'failed', str
   failed: 'The server could not record that. Try again.',
 };
 
+/**
+ * How long an action may stay "sending" with no reply (as for `kookr ask`
+ * answers): a lost reply would otherwise disable every button until a reload.
+ * Trying again is safe, since the first rating of an item wins.
+ */
+export const WISDOM_REVIEW_REPLY_TIMEOUT_MS = 10_000;
+const NO_REPLY_TEXT = 'No reply from the server. Try again.';
+
 let snapshot: WisdomReviewSnapshot = { review: null, panelOpen: false, sending: false };
 const listeners = new Set<() => void>();
+let replyTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearReplyTimer(): void {
+  if (replyTimer !== undefined) clearTimeout(replyTimer);
+  replyTimer = undefined;
+}
 
 function set(next: Partial<WisdomReviewSnapshot>): void {
   snapshot = { ...snapshot, ...next };
@@ -70,6 +84,7 @@ export function handleWisdomReview(review: WisdomReviewView | null): void {
 
 /** `wisdomReviewResult`: the reply to this tab's last action. */
 export function handleWisdomReviewResult(ok: boolean, reason?: string): void {
+  clearReplyTimer();
   const refused = ok ? undefined : REFUSAL_TEXT[(reason ?? 'failed') as keyof typeof REFUSAL_TEXT] ?? REFUSAL_TEXT.failed;
   const { refused: _drop, ...rest } = snapshot;
   snapshot = { ...rest, sending: false, ...(refused ? { refused } : {}) };
@@ -89,6 +104,11 @@ export function markWisdomReviewSending(): void {
   const { refused: _drop, ...rest } = snapshot;
   snapshot = { ...rest, sending: true };
   for (const l of listeners) l();
+  clearReplyTimer();
+  replyTimer = setTimeout(() => {
+    replyTimer = undefined;
+    if (snapshot.sending) set({ sending: false, refused: NO_REPLY_TEXT });
+  }, WISDOM_REVIEW_REPLY_TIMEOUT_MS);
 }
 
 export function buildRateMessage(item: string, rating: WisdomRating): Extract<ClientMessage, { type: 'wisdomReviewRate' }> {
@@ -139,6 +159,7 @@ export function consumeWisdomReviewQuery(win: Pick<Window, 'location' | 'history
 
 /** Test seam. */
 export function resetWisdomReviewStore(): void {
+  clearReplyTimer();
   snapshot = { review: null, panelOpen: false, sending: false };
   for (const l of listeners) l();
 }

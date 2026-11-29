@@ -334,9 +334,10 @@ describe('weekly digest', () => {
       'Rejected: 1', 'Guards (ideas for a script or hook): 1', 'Hook: refuse a push without a review marker',
       'Errors: 1', 'notebook source timed out',
       'New entries: not paused.',
-      'Next review: 2027-01-03 (first Sunday of the month).',
       'Last review (2026-11): Entries: +1.00 (1 rated). Proverb controls: +1.00 (1 rated). The entries scored no better than the proverbs.',
     ]) expect(digest.detail).toContain(piece);
+    // The cron runs in the host's time zone, so the date depends on it; the form does not.
+    expect(digest.detail).toMatch(/Next review: \d{4}-\d{2}-\d{2} \(first Sunday of the month\)\./);
     // Ids never reach the signal.
     expect(digest.detail).not.toContain('w-new-1');
   });
@@ -370,6 +371,17 @@ describe('weekly digest', () => {
     expect(digest.detail).toContain('New entries: paused since 2026-12-06 (two reviews skipped).');
     expect(digest.detail).toContain('Review of 2026-12: open, 1 of 4 rated, closes 2026-12-13.');
     expect(digest.detail).toContain('Last review (2026-10): skipped, no rating within 7 days.');
+  });
+
+  test('a review start that failed is said, until a review of that month exists', () => {
+    const lastStart = { at: '2026-12-06T15:45:00Z', month: '2026-12', status: 'store_error', error: 'wisdom exited 1: core/ fingerprint mismatch' };
+    const reports = { dirExists: false, files: [] };
+    const failed = buildWisdomDigest({ now: NOW, reports, reviews: [], pause: null, lastStart });
+    expect(failed.detail).toContain('The review of 2026-12 did not start (2026-12-06): wisdom exited 1: core/ fingerprint mismatch.');
+    const later = buildWisdomDigest({ now: NOW, reports, reviews: [record('2026-12')], pause: null, lastStart });
+    expect(later.detail).not.toContain('did not start');
+    const fine = buildWisdomDigest({ now: NOW, reports, reviews: [], pause: null, lastStart: { ...lastStart, status: 'nothing_to_review' } });
+    expect(fine.detail).not.toContain('did not start');
   });
 
   test('long lists are cut with a count, and the detail stays under the cap', () => {

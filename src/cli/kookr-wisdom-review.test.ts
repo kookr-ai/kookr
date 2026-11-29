@@ -110,8 +110,15 @@ describe('start and status (server calls)', () => {
     expect(text).toContain('New entries: not paused.');
   });
 
-  test('no server: exit 3', async () => {
+  test('no server: exit 3; a real start that failed is recorded for the digest, a dry run or status is not', async () => {
     const fetchImpl = vi.fn(async () => { throw new Error('ECONNREFUSED'); });
     expect(await runWisdomReviewCli(['status'], io({ fetchImpl }))).toBe(3);
+    expect(await runWisdomReviewCli(['start', '--dry-run'], io({ fetchImpl }))).toBe(3);
+    expect(existsSync(join(reports, 'review-start.json'))).toBe(false);
+    expect(await runWisdomReviewCli(['start'], io({ fetchImpl }))).toBe(3);
+    expect(JSON.parse(readFileSync(join(reports, 'review-start.json'), 'utf8'))).toMatchObject({ month: '2026-12', status: 'failed', error: expect.stringContaining('ECONNREFUSED') });
+    lines.length = 0;
+    await runWisdomReviewCli(['digest', '--dry-run'], io());
+    expect(lines.join('\n')).toContain('The review of 2026-12 did not start');
   });
 });
