@@ -295,6 +295,11 @@ export const KOOKR_COMPLETION_COMMANDS: readonly CommandCompletion[] = [
     flags: ['--repo', '--category', '--grep', '--top', '--because', '--new', '--reason', '--note', '--json'],
   },
   {
+    name: 'wisdom-distill',
+    subcommands: ['collect', 'run'],
+    flags: ['--dry-run', '--json'],
+  },
+  {
     name: 'effort-split',
     flags: [
       '--repo',
@@ -605,6 +610,8 @@ function renderBashCompletion(): string {
   const lessonYieldFlags = shellWords(LESSON_YIELD_FLAGS);
   const ideaSubcommands = subcommandsFor('idea');
   const ideaFlags = flagsFor('idea');
+  const wisdomDistillSubcommands = subcommandsFor('wisdom-distill');
+  const wisdomDistillFlags = flagsFor('wisdom-distill');
   const effortSplitFlags = flagsFor('effort-split');
   const emissionSubcommands = subcommandsFor('emission');
   const emissionFlags = flagsFor('emission');
@@ -908,6 +915,13 @@ _kookr()
         COMPREPLY=( $(compgen -W "${ideaFlags}" -- "\${cur}") )
       fi
       ;;
+    wisdom-distill)
+      if [[ "\${COMP_CWORD}" == 2 ]]; then
+        COMPREPLY=( $(compgen -W "${wisdomDistillSubcommands}" -- "\${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "${wisdomDistillFlags}" -- "\${cur}") )
+      fi
+      ;;
     effort-split)
       COMPREPLY=( $(compgen -W "${effortSplitFlags}" -- "\${cur}") )
       ;;
@@ -1063,6 +1077,8 @@ function renderZshCompletion(): string {
   const lessonYieldFlags = shellWords(LESSON_YIELD_FLAGS);
   const ideaSubcommands = subcommandsFor('idea');
   const ideaFlags = flagsFor('idea');
+  const wisdomDistillSubcommands = subcommandsFor('wisdom-distill');
+  const wisdomDistillFlags = flagsFor('wisdom-distill');
   const effortSplitFlags = flagsFor('effort-split');
   const emissionSubcommands = subcommandsFor('emission');
   const emissionFlags = flagsFor('emission');
@@ -1307,6 +1323,13 @@ _kookr()
         compadd -- ${ideaSubcommands}
       else
         compadd -- ${ideaFlags}
+      fi
+      ;;
+    wisdom-distill)
+      if (( CURRENT == 3 )); then
+        compadd -- ${wisdomDistillSubcommands}
+      else
+        compadd -- ${wisdomDistillFlags}
       fi
       ;;
     effort-split)

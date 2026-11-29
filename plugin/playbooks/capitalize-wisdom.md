@@ -21,7 +21,7 @@ the **domain-general, transferable wisdom** and persist it to the knowledge base
 the next agent (here, or on an unrelated task in a different domain) inherits it.
 
 This playbook is **generative** — it captures NEW wisdom. It is distinct from its
-two siblings; pick the right one:
+three siblings; pick the right one:
 
 - `self-reflect` (skill) — **corrective**: a specific mistake/correction → a
   structural fix (hook / skill / CLAUDE.md). Use when the user corrected you.
@@ -30,6 +30,10 @@ two siblings; pick the right one:
 - **this playbook** — **knowledge capitalization**: distill what you LEARNED into
   durable, reusable knowledge notes. Use at the end of an experiment arc or any
   session where you acquired wisdom that would help future-you in other contexts.
+- `wisdom-distill` (playbook) — **scheduled, store-bound**: once a week, turns
+  the fleet's KB lessons and notebook shelves into gated entries of the
+  wisdom store (`wisdom apply`), not KB notes. Do not use this playbook to
+  write wisdom-store entries.
 
 The core discipline: **do not capitalize a wrong conclusion.** The value of a
 captured lesson is exactly its truth × generality. Verifying validity before

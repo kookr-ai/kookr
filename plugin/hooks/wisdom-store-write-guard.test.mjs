@@ -416,3 +416,42 @@ describe('the hook', () => {
     expect(commands('Bash')).toContain('${CLAUDE_PLUGIN_ROOT}/hooks/wisdom-store-write-guard.sh --bash');
   });
 });
+
+// The weekly distillation (slice M3) writes its reports, lock and work files
+// to ~/.kookr/wisdom-reports ($KOOKR_WISDOM_REPORTS_DIR). That directory shares
+// the store's name as a prefix but is not inside the store, so the guard must
+// let every write there through, by the edit tools and by Bash alike.
+describe('the distillation reports directory (slice M3)', () => {
+  const reports = () => join(home, '.kookr', 'wisdom-reports');
+
+  it('allows the edit tools there', () => {
+    mkdirSync(join(reports(), '.work', '2026-W48'), { recursive: true });
+    for (const p of [
+      join(reports(), 'distill-2026-W48.json'),
+      join(reports(), 'pause.json'),
+      join(reports(), '.work', '2026-W48', 'drafts.json'),
+      '~/.kookr/wisdom-reports/distill-2026-W48.dry-run.json',
+    ]) {
+      expect(edit('Write', { file_path: p }), p).toBeNull();
+      expect(hook(writeEvent(p.replace('~', home))), p).toBeNull();
+    }
+  });
+
+  it('allows Bash writes, moves and deletes there', () => {
+    for (const command of [
+      'echo "{}" > ~/.kookr/wisdom-reports/pause.json',
+      'cat > ~/.kookr/wisdom-reports/.work/2026-W48/drafts.json <<\'EOF\'\n{}\nEOF',
+      'mv /tmp/r.json ~/.kookr/wisdom-reports/distill-2026-W48.json',
+      'rm -f ~/.kookr/wisdom-reports/pause.json',
+      'rm -rf ~/.kookr/wisdom-reports/.work',
+      'kookr wisdom-distill run --dry-run',
+    ]) {
+      expect(bash(command), command).toBeNull();
+      expect(hook(bashEvent(command), { args: ['--bash'] }), command).toBeNull();
+    }
+  });
+
+  it('still denies the store itself next to it', () => {
+    expect(bash('mv ~/.kookr/wisdom-reports/distill-2026-W48.json ~/.kookr/wisdom/techniques/')).not.toBeNull();
+  });
+});
