@@ -44,6 +44,11 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/bash-wait-nudge.sh"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/wisdom-lookup-record.sh",
+            "timeout": 10
           }
         ]
       },
