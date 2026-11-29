@@ -3,7 +3,7 @@
 // in-process (bin/wisdom-lib.js) with a temp pin file that holds that store's
 // own fingerprint, exactly as src/cli/wisdom-bin.test.ts does. Telegram is a
 // fake. ~/.kookr/wisdom and the operator's reports directory are never read.
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -598,5 +598,63 @@ describe('show is the source of truth for eligibility', () => {
     await svc.idle();
     const ids = record().items.flatMap((i) => (i.origin.type === 'entry' ? [i.origin.id] : []));
     expect(ids).toEqual(['w-fine']);
+  });
+});
+
+describe('closing while a send is in flight', () => {
+  test('a message whose send finished during the cleanup loses its buttons too, and the result is sent once', async () => {
+    seedStore(2);
+    const sent: Array<{ text: string; messageId: number; buttons?: unknown }> = [];
+    const edits: Array<{ messageId: number; text: string }> = [];
+    let calls = 0;
+    let releaseItem!: () => void;
+    let releaseResult!: () => void;
+    const itemGate = new Promise<void>((r) => { releaseItem = r; });
+    const resultGate = new Promise<void>((r) => { releaseResult = r; });
+    let itemPending = false;
+    let resultPending = false;
+    const notifier: WisdomReviewNotifier = {
+      chat: () => ({ chatId: 42 }),
+      async send(chatId, text, buttons) {
+        calls += 1;
+        const messageId = 100 + calls;
+        if (calls === 3) { itemPending = true; await itemGate; }
+        if (text.includes(': result')) { resultPending = true; await resultGate; }
+        sent.push({ text, messageId, ...(buttons ? { buttons } : {}) });
+        return { chatId, messageId };
+      },
+      async edit(delivery, text) { edits.push({ messageId: delivery.messageId, text }); },
+    };
+    const { svc } = service({ notifier });
+    await svc.start();
+    await vi.waitFor(() => expect(itemPending).toBe(true));
+    // The second item's message is on its way; the operator rates the first one and submits on the dashboard.
+    const r = record();
+    await svc.rateFromDashboard(r.items[0]!.token, 'helpful');
+    expect((await svc.submitFromDashboard()).ok).toBe(true);
+    await vi.waitFor(() => expect(resultPending).toBe(true));
+    // The item send completes while the first cleanup is still sending the result.
+    releaseItem();
+    await vi.waitFor(() => expect(record().items[1]!.delivery).toBeDefined());
+    releaseResult();
+    await svc.idle();
+    const second = record().items[1]!.delivery!.messageId;
+    expect(edits.some((e) => e.messageId === second && e.text.endsWith('Not rated: the review is closed.'))).toBe(true);
+    expect(sent.filter((m) => m.text.includes(': result'))).toHaveLength(1);
+  });
+
+  test('Finish or Submit after the window closes the review and cleans up Telegram', async () => {
+    seedStore(2);
+    const tg = fakeTelegram();
+    const { svc } = service({ notifier: tg.notifier });
+    await svc.start();
+    await svc.idle();
+    const r = record();
+    now = new Date(Date.parse(r.deadline!) + 60 * 1000);
+    expect(await svc.finish({ token: r.finishToken, ...r.telegram.closing! })).toEqual({ ok: false, reason: 'closed' });
+    expect(await svc.submitFromDashboard('late')).toEqual({ ok: false, reason: 'no_review' });
+    await svc.idle();
+    expect(record().state).toBe('skipped');
+    expect(tg.edits.some((e) => e.delivery.messageId === r.telegram.closing!.messageId && e.text.includes('counts as skipped'))).toBe(true);
   });
 });

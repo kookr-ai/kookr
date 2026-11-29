@@ -135,8 +135,14 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly background = new Set<Promise<unknown>>();
   private delivering = new Set<string>();
-  /** Months whose closing Telegram cleanup is running, so two callers never send the result twice. */
-  private finalizing = new Set<string>();
+  /**
+   * Months whose closing Telegram cleanup is running, and whether another
+   * caller asked for one meanwhile. A second request never runs alongside the
+   * first (no double result message) and is never dropped either: the cleanup
+   * runs again on the freshly saved record once the first is done, so a
+   * message whose send finished during the first pass loses its buttons too.
+   */
+  private finalizing = new Map<string, { rerun: boolean }>();
   private view: WisdomReviewView | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -560,10 +566,22 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
   /** Edit the closing message, remove the buttons left on unrated items, and send the result. */
   private async finalizeTelegram(record: WisdomReviewRecord): Promise<void> {
     const notifier = this.deps.getNotifier();
-    if (!notifier || !isClosed(record.state) || this.finalizing.has(record.month)) return;
-    this.finalizing.add(record.month);
+    if (!notifier || !isClosed(record.state)) return;
+    const running = this.finalizing.get(record.month);
+    if (running) {
+      running.rerun = true;
+      return;
+    }
+    const mark = { rerun: false };
+    this.finalizing.set(record.month, mark);
     try {
-      await this.finalizeTelegramOnce(notifier, record);
+      let current: WisdomReviewRecord | undefined = record;
+      while (current) {
+        await this.finalizeTelegramOnce(notifier, current);
+        if (!mark.rerun) break;
+        mark.rerun = false;
+        current = await this.load(record.month);
+      }
     } finally {
       this.finalizing.delete(record.month);
     }
