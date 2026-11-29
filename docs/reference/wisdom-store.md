@@ -6,10 +6,12 @@ The wisdom store is a directory of *conditional entries*: short pieces of genera
 
 ## Where the command comes from
 
-`wisdom` is the published npm package [`agent-wisdom`](https://www.npmjs.com/package/agent-wisdom), pinned in `package.json` at `0.1.1`. Kookr no longer carries its own copy. `bin/wisdom.js` is a thin wrapper, like `bin/nb.js` for `agent-notebook`, and `bin/wisdom` is the `sh` shim that Kookr's `bin/` puts on every agent's `PATH`. The entry format, the commands, the scoring rules and the lookup log are documented with the package, not here:
+`wisdom` is the published npm package [`agent-wisdom`](https://www.npmjs.com/package/agent-wisdom), pinned in `package.json` at `0.2.0`. Kookr no longer carries its own copy. `bin/wisdom.js` is a thin wrapper, like `bin/nb.js` for `agent-notebook`, and `bin/wisdom` is the `sh` shim that Kookr's `bin/` puts on every agent's `PATH`. The entry format, the commands, the scoring rules and the lookup log are documented with the package, not here:
 
 - [README](https://github.com/jeanibarz/agent-wisdom/blob/main/README.md): install, quickstart, entry format, commands.
 - [Requirements](https://github.com/jeanibarz/agent-wisdom/blob/main/docs/requirements.md): the full behavior contract, including exit codes.
+
+Since 0.2.0, entries can link to each other by id (`supersedes`, `promotes`, and on a precedent `distinguishes` and `dissent`), `validate` checks those links, `lookup` stops serving an entry that a served entry supersedes, and `wisdom graph [--around <id>] [--hops N] [--format mermaid|json]` draws them. The fields are described in the package's [entry format](https://github.com/jeanibarz/agent-wisdom/blob/main/docs/entry-format.md) and the command in its [README](https://github.com/jeanibarz/agent-wisdom/blob/main/README.md).
 
 ## What Kookr adds
 
@@ -67,4 +69,4 @@ Each line also carries `task`, `repo`, `query` and the returned ids with their s
 
 ## What comes next
 
-The remaining slices of #4316 are still open: write commands with write protection for the locked layer, and a hook that shows matching entries to the agent at commit and PR time (U2). They will land in the package where they are generic and in Kookr where they depend on Kookr's task lifecycle.
+Slice M1b (typed links and the graph view) shipped in `agent-wisdom` 0.2.0, the version pinned here. The remaining slices of #4316 are still open: write commands with write protection for the locked layer, and a hook that shows matching entries to the agent at commit and PR time (U2). They will land in the package where they are generic and in Kookr where they depend on Kookr's task lifecycle.

@@ -148,3 +148,27 @@ describe('bin/wisdom exit codes', () => {
     expect(wisdom(['frobnicate'], { KOOKR_WISDOM_DIR: join(root, 'store') }).code).toBe(2);
   });
 });
+
+describe('bin/wisdom graph', () => {
+  test('graph --json on a synthetic store exits 0 and prints nodes and edges', () => {
+    const store = join(root, 'store');
+    seedStore(store, 'w-alpha');
+    // A second entry that names w-alpha as its opposite, so the graph has one edge.
+    const fm = {
+      id: 'w-beta', kind: 'technique', claim: 'Run the full suite before the narrow test',
+      applies_when: 'shared fixtures changed', fails_when: 'the change stays inside one module',
+      opposite: { text: 'Run the narrow test first', cue: 'the change stays inside one module', entry: 'w-alpha' },
+      triggers: ['commit'], tags: ['testing'], sources: SOURCES, status: 'active',
+      created: '2026-01-01', updated: '2026-01-02',
+    };
+    writeFileSync(join(store, 'techniques', 'w-beta.md'), `---\n${JSON.stringify(fm)}\n---\n`);
+    const r = wisdom(['graph', '--json'], { KOOKR_WISDOM_DIR: store });
+    expect(r.code, r.err).toBe(0);
+    const graph = JSON.parse(r.out) as {
+      nodes: Array<{ id: string }>;
+      edges: Array<{ from: string; to: string; type: string }>;
+    };
+    expect(graph.nodes.map((n) => n.id).sort()).toEqual(['w-alpha', 'w-beta']);
+    expect(graph.edges).toContainEqual(expect.objectContaining({ from: 'w-beta', to: 'w-alpha', type: 'opposes' }));
+  });
+});
