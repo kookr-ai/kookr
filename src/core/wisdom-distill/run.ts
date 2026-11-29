@@ -273,11 +273,15 @@ export function collect(deps: DistillDeps, opts: { dryRun: boolean }): StepResul
       collected: now.toISOString(),
       scanned: pool.scanned,
       excluded: pool.excluded,
-      errors,
+      // Source errors only: `run` lists the store again and reports its own error.
+      errors: pool.errors,
       existing: existing.entries.map((e) => ({ id: e.id, status: e.status, claim: e.claim })),
       items: pool.items,
     };
     const poolPath = join(dir, 'pool.json');
+    // Pool ids are positional, so drafts written against an earlier pool (a
+    // run that died after drafting) would cite the wrong items: drop them.
+    rmSync(join(dir, 'drafts.json'), { force: true });
     atomicWrite(poolPath, `${JSON.stringify(file, null, 2)}\n`, false);
     const draftsPath = join(dir, 'drafts.json');
     const paused = existsSync(join(reportsDir, 'pause.json'));
@@ -417,15 +421,16 @@ export async function run(deps: DistillDeps, opts: { dryRun: boolean }): Promise
   const reportName = reportFileName(week, opts.dryRun);
   const reportPath = join(reportsDir, reportName);
 
+  const pool = existsSync(poolPath) ? (JSON.parse(readFileSync(poolPath, 'utf8')) as PoolFile) : null;
+  const holdsLock = pool !== null && readLock(join(reportsDir, LOCK_FILE))?.token === pool.token;
   if (!opts.dryRun && existsSync(reportPath)) {
+    if (holdsLock) releaseLock(reportsDir, pool.token);
     return { code: 0, lines: [`already ran: ${week} has a report at ${reportPath}; nothing applied.`], json: { status: 'already-ran', week, report: reportPath } };
   }
-  if (!existsSync(poolPath)) {
+  if (pool === null) {
     return { code: 1, lines: [`no pool for ${week}${opts.dryRun ? ' (dry run)' : ''} at ${poolPath}: run \`kookr wisdom-distill collect${opts.dryRun ? ' --dry-run' : ''}\` first.`], json: { status: 'no-pool', week } };
   }
-  const pool = JSON.parse(readFileSync(poolPath, 'utf8')) as PoolFile;
-  const lock = readLock(join(reportsDir, LOCK_FILE));
-  if (!lock || lock.token !== pool.token) {
+  if (!holdsLock) {
     return { code: 3, lines: [`locked: this run no longer holds ${join(reportsDir, LOCK_FILE)} (it went stale and another run took it, or it was removed). Collect again.`], json: { status: 'lock-lost', week } };
   }
 
@@ -525,6 +530,14 @@ async function gateAndApply(deps: DistillDeps, ctx: GateContext): Promise<Distil
   const itemsById = new Map(pool.items.map((i) => [i.id, i]));
   const journalPath = join(ctx.dir, 'applied.jsonl');
   const journal = readJournal(journalPath);
+  // An entry applied by a run that died between `wisdom apply` and its journal
+  // line is still this week's: its id carries the week.
+  if (!ctx.dryRun) {
+    const prefix = `w-${week.toLowerCase()}-`;
+    for (const e of store.entries) {
+      if (e.id.startsWith(prefix) && !journal.some((j) => j.id === e.id)) journal.push({ id: e.id, kind: e.kind, status: e.status, claim: e.claim });
+    }
+  }
   for (const j of journal) {
     takenIds.add(j.id);
     report.applied.push({ id: j.id, kind: j.kind, status: j.status, claim: j.claim });
@@ -592,14 +605,14 @@ async function gateAndApply(deps: DistillDeps, ctx: GateContext): Promise<Distil
       continue;
     }
 
-    // Duplicates: the store (any status), this week's journal, this run.
+    // Duplicates: this week's journal (applied earlier this week), the store (any status), this run.
+    if (journal.some((j) => similarity(j.claim, d.claim) >= DUPLICATE_SIMILARITY)) continue;
     const dupStore = store.entries.find((e) => similarity(e.claim, d.claim) >= DUPLICATE_SIMILARITY)
       ?? lookupStore(deps.wisdom, `${d.claim} ${d.applies_when}`).find((e) => similarity(e.claim, d.claim) >= DUPLICATE_SIMILARITY);
     if (dupStore) {
       reject(d.claim, `duplicate of store entry ${dupStore.id}`);
       continue;
     }
-    if (journal.some((j) => similarity(j.claim, d.claim) >= DUPLICATE_SIMILARITY)) continue; // applied earlier this week
     const dupRun = accepted.find((a) => similarity(a.claim, d.claim) >= DUPLICATE_SIMILARITY);
     if (dupRun) {
       reject(d.claim, 'duplicate of another candidate in this run');
@@ -643,7 +656,12 @@ async function gateAndApply(deps: DistillDeps, ctx: GateContext): Promise<Distil
       reject(d.claim, `gate unavailable: ${gateUnavailable}`);
       continue;
     }
-    const outcome = await checker.check(blindPayload(d));
+    let outcome: Awaited<ReturnType<BlindChecker['check']>>;
+    try {
+      outcome = await checker.check(blindPayload(d));
+    } catch (err) {
+      outcome = { error: 'transient', detail: err instanceof Error ? err.name : 'error' };
+    }
     if ('error' in outcome) {
       if (outcome.error === 'unavailable') {
         gateUnavailable = `${checker.model} stopped answering (${outcome.detail})`;

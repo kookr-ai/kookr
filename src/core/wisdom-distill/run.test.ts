@@ -604,6 +604,61 @@ describe('idempotency and the lock', () => {
   });
 });
 
+describe('recovery after a run that died', () => {
+  it('a new collect drops drafts written against the earlier pool', () => {
+    const d = deps(fixture(), fakeChecker());
+    collect(d, { dryRun: false });
+    writeDrafts([technique(0)]);
+    const old = (NOW.getTime() - LOCK_STALE_MS - 60_000) / 1000;
+    utimesSync(join(reports, '.distill.lock'), old, old);
+    expect(collect(d, { dryRun: false }).code).toBe(0);
+    expect(existsSync(join(reports, '.work', WEEK, 'drafts.json'))).toBe(false);
+  });
+
+  it('counts an entry applied before the journal line was written as this week\'s', async () => {
+    // A previous run applied w-2026-w48-01 and died before journaling it.
+    writeFileSync(join(store, 'techniques', 'w-2026-w48-01.md'), fm({
+      id: 'w-2026-w48-01', kind: 'technique', claim: technique(0).claim, applies_when: technique(0).applies_when,
+      fails_when: technique(0).fails_when, opposite: technique(0).opposite, triggers: ['plan'], tags: ['planning'],
+      sources: BASE_SOURCES, status: 'active', created: '2026-11-29', updated: '2026-11-29',
+    }));
+    const checker = fakeChecker();
+    await cycle(fixture(), checker, [technique(0), technique(1)]);
+    const report = readReport();
+    expect(report.applied.map((a) => a.id)).toEqual(['w-2026-w48-01', 'w-2026-w48-02']);
+    expect(report.rejected).toEqual([]);
+    expect(checker.calls).toHaveLength(1);
+  });
+
+  it('a checker that throws rejects that candidate and the run still reports', async () => {
+    const checker = fakeChecker();
+    const throwing: CheckerResolver = (fam) => {
+      const c = checker.resolver(fam) as BlindChecker;
+      let first = true;
+      return { ...c, async check(p) {
+        if (first) {
+          first = false;
+          throw new TypeError('boom');
+        }
+        return c.check(p);
+      } };
+    };
+    await cycle(fixture(), checker, [technique(0), technique(1)], { over: { checker: throwing } });
+    const report = readReport();
+    expect(report.rejected[0]!.reason).toBe('blind check by deepseek/deepseek-v4.1-flash-1017 gave no verdict (TypeError)');
+    expect(report.applied).toHaveLength(1);
+  });
+
+  it('"already ran" in run releases the lock this run held', async () => {
+    const d = deps(fixture(), fakeChecker());
+    collect(d, { dryRun: false });
+    writeFileSync(join(reports, `distill-${WEEK}.json`), '{}\n');
+    const r = await run(d, { dryRun: false });
+    expect(r.lines[0]).toMatch(/^already ran/);
+    expect(existsSync(join(reports, '.distill.lock'))).toBe(false);
+  });
+});
+
 describe('dry run and pause', () => {
   it('a dry run applies nothing, writes only the dry-run report, and does not block the real run', async () => {
     const checker = fakeChecker();

@@ -48,10 +48,15 @@ A pause.json there makes a run apply nothing.
 
 Exit codes: 0 done or already ran; 1 error; 2 usage; 3 another run holds the lock.`;
 
-/** Blind checkers, in order of preference; the first of a family other than the drafter's is used. */
+/**
+ * Blind checkers, in order of preference; the first of a family other than the
+ * drafter's is used. Only DeepSeek: on this host's OpenRouter account, a data
+ * policy guardrail leaves no endpoint for the other families tried (Qwen,
+ * Gemini, Mistral answer 404), so listing them would only look like a
+ * fallback. A DeepSeek drafter therefore gets "gate unavailable".
+ */
 export const CHECKER_MODELS: ReadonlyArray<{ model: string; family: ModelFamily }> = [
   { model: 'deepseek/deepseek-v4.1-flash-1017', family: 'deepseek' },
-  { model: 'qwen/qwen3.8-flash', family: 'qwen' },
 ];
 
 export interface WisdomDistillIo {
@@ -149,22 +154,40 @@ export function productionSources(env: NodeJS.ProcessEnv, nbBin: string): Source
   };
 }
 
-export function openRouterChecker(env: NodeJS.ProcessEnv): CheckerResolver {
+/** Provider failures that mean the checker cannot be used this run: fail closed. */
+const UNAVAILABLE_CATEGORIES = new Set(['auth', 'unreachable', 'client_4xx']);
+
+export interface CheckerClient {
+  completeDetailed(req: { system: string; userMessage: string; maxTokens: number; timeoutMs: number }): Promise<{ text: string | null; finishReason: string | null; failureCategory?: string }>;
+}
+
+export function openRouterChecker(
+  env: NodeJS.ProcessEnv,
+  makeClient: (opts: { apiKey: string; model: string; timeoutMs: number }) => CheckerClient = (opts) => new OpenRouterLlmClient(opts),
+): CheckerResolver {
   return (drafterFamily) => {
     const key = env.KOOKR_OPENROUTER_API_KEY?.trim() || env.OPENROUTER_API_KEY?.trim();
     if (!key) return { unavailable: 'no OpenRouter key in the environment (KOOKR_OPENROUTER_API_KEY or OPENROUTER_API_KEY)' };
     const pick = CHECKER_MODELS.find((c) => c.family !== drafterFamily);
     if (!pick) return { unavailable: `no checker model of a family other than ${drafterFamily}` };
     // An explicit model, never KOOKR_LLM_MODEL: that could name the drafter's own family.
-    const client = new OpenRouterLlmClient({ apiKey: key, model: pick.model, timeoutMs: 60_000 });
+    const client = makeClient({ apiKey: key, model: pick.model, timeoutMs: 60_000 });
     const checker: BlindChecker = {
       model: pick.model,
       family: pick.family,
       async check(payload): Promise<CheckOutcome> {
-        const detail = await client.completeDetailed({ system: BLIND_CHECK_SYSTEM_PROMPT, userMessage: blindCheckUserMessage(payload), maxTokens: 400, timeoutMs: 60_000 });
+        let detail: Awaited<ReturnType<CheckerClient['completeDetailed']>>;
+        try {
+          detail = await client.completeDetailed({ system: BLIND_CHECK_SYSTEM_PROMPT, userMessage: blindCheckUserMessage(payload), maxTokens: 400, timeoutMs: 60_000 });
+        } catch (err) {
+          // The client throws on a failed request, with the category on the error.
+          const cat = (err as { providerFailureCategory?: string } | null)?.providerFailureCategory;
+          if (cat && UNAVAILABLE_CATEGORIES.has(cat)) return { error: 'unavailable', detail: cat };
+          return { error: 'transient', detail: cat ?? 'request failed' };
+        }
         if (detail.text === null) {
           const cat = detail.failureCategory;
-          if (cat === 'auth' || cat === 'unreachable' || cat === 'client_4xx') return { error: 'unavailable', detail: cat };
+          if (cat && UNAVAILABLE_CATEGORIES.has(cat)) return { error: 'unavailable', detail: cat };
           return { error: 'transient', detail: cat ?? detail.finishReason ?? 'no reply' };
         }
         return parseVerdict(detail.text);
