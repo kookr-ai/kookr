@@ -151,6 +151,113 @@ Each line also carries `task`, `repo`, `query` and the returned ids with their s
 
 Not covered. Kookr's Codex build takes `--plugin-dir`, but by its own `--help` it loads only the plugin's `skills/` from it, not `hooks/hooks.json`. The hooks that the Codex adapter writes into Codex's `--settings` (`src/adapters/codex-cli-adapter.ts`) are Kookr's own event observers. So plugin hooks, the record-only hook and the write guard included, do not run in Codex tasks.
 
+## Weekly distillation (M3)
+
+Once a week, the playbook `plugin/playbooks/wisdom-distill.md` turns what the fleet recorded into new store entries and leaves a report for the operator. It is the store's only scheduled writer. Its sibling `capitalize-wisdom` writes knowledge-base notes about one body of work, not store entries.
+
+A run has three steps. Only the middle one uses a model in the task itself:
+
+1. `kookr wisdom-distill collect` checks that the ISO week (UTC) has no report yet, takes the run's lock, and builds a **pool** of short items from the sources. It writes the pool, with the claims already in the store, to the week's work directory.
+2. The task's agent reads the pool and drafts at most 20 candidates into `drafts.json`, next to the pool. Each candidate is either a **guard** or a **judgment**. A guard is a mechanical, checkable rule that a script or hook could enforce, so it goes into the report only. A judgment becomes an entry.
+3. `kookr wisdom-distill run` sorts and checks each candidate, applies at most 5 entries with `wisdom apply`, and writes the report.
+
+The code is `src/core/wisdom-distill/` (pool, gate, run) and `src/cli/kookr-wisdom-distill.ts` (the production wiring). The tests are `src/core/wisdom-distill/*.test.ts`.
+
+### Sources
+
+They are read in this order, each with a bound, because a model reads the pool:
+
+| Source | What is read | Bound | Task recorded |
+| --- | --- | --- | --- |
+| `agent-task-lessons` | The KB shelf of post-task lessons, listed with `kb ls` (which applies the KB's quarantine) and read from `$KNOWLEDGE_BASES_ROOT_DIR` (default `~/knowledge_bases`). | 120 newest | No |
+| Notebook domain shelves | `nb show` of every shelf except project shelves (`<situation>@<slug>`, which are repo-specific) and `fleet-global` (written only by promotion from the others). | 10 per shelf, 250 in all; entries with a recorded task first, then by score | Yes, when the notebook usage log has the entry's `add` row |
+| `_wisdom` | The KB tier that `local-research-agent`'s `promote.py` fills on Sundays at 13:00 UTC, read-only. Active documents only. | 30 newest | No |
+
+Each item keeps its text cut to 700 characters, a pointer (`kb:agent-task-lessons/<file>`, `nb:<shelf>#<entry>`, `kb:_wisdom/<file>`) and a hash of its text. `run` reads the sources again and rejects a candidate whose cited items changed or disappeared, so a draft can cite only real items. The report's `sources` field counts the items read from each source.
+
+**Operator corrections are not a source.** The only structured record Kookr keeps is the task completion feedback: a thumbs-down with `downReason: agent_behavior` and a note. This host had no such record when M3 was built. The feedback bundles in `~/.kookr/feedback/` also carry raw transcript slices, which the distillation does not read. A later slice can add the completion feedback once there are records to read.
+
+**What is excluded.** An item whose text looks like a secret (tokens, keys, `Bearer` headers, `password=`), personal data (an e-mail address, a phone number) or a message between agents (`<teammate-message>`, `<task-notification>`) is dropped from the pool. Home directories in paths become `~`. A drafted entry that names a repository, an issue or PR number, or a source file path is rejected as repo-specific. A drafted text that looks like a secret is rejected and shown as `[withheld]` in the report.
+
+**Task provenance.** The package's source rule counts different tasks only from real `task` labels, so the run never invents one. A notebook entry gets the Kookr task that added it: Kookr sets `NB_SESSION` to the task id, and the usage log (`~/.kookr/notebooks/.nb-usage.log` and its rotated `.1`) records it on each accepted `add`. That log reaches back about two weeks, so older entries have no task. A KB lesson or a `_wisdom` document records no task at all. Such an item still counts as a source, but adds no task. In practice a judgment needs at least two notebook entries recorded by two different tasks.
+
+### The gate
+
+Every judgment goes through these checks, cheapest first. A failure rejects the candidate, with the reason in the report.
+
+- **Shape and substance.** The fields of the entry format are present. `fails_when` and `opposite` are real: not "never", "n/a" or another stock phrase, and not a restatement of the claim or of `applies_when`. `kind` is `technique` or `value`. A `core` draft is always rejected, because the core changes only by hand.
+- **(b) Source independence**, the package's rule ([DP-9](https://github.com/jeanibarz/agent-wisdom/blob/main/docs/requirements.md#dp-9)): at least 3 sources after de-duplication by (kind, ref, task), from at least 2 different tasks, with all `_wisdom` sources counting as one. It runs before anything that costs, so a weak candidate never reaches a model.
+- **Duplicates.** A claim close to an entry already in the store (any status, from `wisdom list` and `wisdom lookup --no-log`), or to another candidate of the run, is rejected.
+- **(a) `wisdom validate --strict`** on a temp copy of the store with the entry added. The copy holds the store's layer files, so its `core/` matches the pin. A problem the store already had in another file does not count, as with `wisdom apply` itself.
+- **(c) A blind check by a second model family.** A model of a different family than the drafter's reads only claim, applies_when, fails_when and opposite, with no sources, task ids, notebook text or reasoning, and answers keep or reject with a reason. The checker is DeepSeek V4.1 Flash (`deepseek/deepseek-v4.1-flash-1017`) on OpenRouter, the model kb-scout uses. If the drafter is itself a DeepSeek model, the checker is Qwen 3.8 Flash (`qwen/qwen3.8-flash`). The model id is fixed in the code, never read from `KOOKR_LLM_MODEL`, which could name the drafter's own family. The key is `KOOKR_OPENROUTER_API_KEY` or `OPENROUTER_API_KEY`. Families come from the model ids: the drafter writes its own id in `drafts.json`.
+
+**Fail closed.** The gate is unavailable when there is no OpenRouter key, when the drafter's family cannot be told from its model id, or when the provider refuses the key or cannot be reached. The run then applies nothing, says `gate unavailable: <why>` in the report's `errors`, and rejects each judgment that reached the check. When the provider stops answering in the middle of a run, the entries already applied stay, and nothing more is applied. A reply with no clear keep or reject rejects that one candidate.
+
+### What a candidate becomes
+
+| Outcome | What the run does |
+| --- | --- |
+| Guard | Listed in the report's `guards`, with `issue_url: null`. No issue is filed: this repository is public, and guards come from private notebooks. |
+| `technique` that passes | Applied with `status: active` through `bin/wisdom`, so the core pin applies. Its approval record has `method: "panel"`, names the drafter and the checker in `approved_by`, and lists in `evidence` the week, the source count, the validate result and the checker's verdict and reason. Entry ids are `w-<yyyy>-w<ww>-<nn>`, never derived from the text. |
+| `value` that passes | Listed in `values`, never applied: `wisdom apply` needs value probes for a value entry, and those are slice M5. |
+| `core` | Never drafted, never written. |
+| Anything else | Listed in `rejected` with the reason. |
+
+### Bounds and safety
+
+- At most 20 candidates are read from `drafts.json` (the rest are rejected as over the bound) and at most 5 entries are applied per run.
+- **One report per ISO week.** `collect` and `run` both stop with exit 0 and `already ran` when the week's report exists, and the report is created with an exclusive link, so a report is never overwritten. Entries applied by a run that died before its report are kept in the week's journal (`.work/<week>/applied.jsonl`) and count toward the 5.
+- **Lock.** `collect` creates `.distill.lock` with a token. `run` checks that it still holds that token and removes the lock at the end. A second run while the lock is held stops with exit 3. A lock older than 6 hours was left by a dead run, and the next run takes it over.
+- `--dry-run` applies nothing, and writes `distill-<YYYY>-W<ww>.dry-run.json`, never the real report name. A dry run does not count as the week's run.
+- **Pause (contract B).** While `pause.json` exists in the reports directory, a run still drafts, gates and reports, with `"paused": true`, and applies nothing. The M4 review flow writes this file.
+- A candidate that passed the gate but was not applied (dry run, paused, or over the bound of 5) is listed in `rejected`, with a reason that starts with `passed the gate; not applied`. `applied` lists only real writes.
+- After the report is written, the run removes the week's work directory, which holds copies of private source text.
+
+### The report (contract A)
+
+The weekly digest of slice M4 reads it. One file per run, written atomically to `$KOOKR_WISDOM_REPORTS_DIR` (default `~/.kookr/wisdom-reports/`), as `distill-<YYYY>-W<ww>.json`:
+
+```json
+{
+  "schema": 1,
+  "week": "2026-W48",
+  "started": "2026-11-29T15:30:00.000Z",
+  "finished": "2026-11-29T15:41:12.000Z",
+  "dry_run": false,
+  "paused": false,
+  "sources": { "agent-task-lessons": 120, "notebooks": 209, "_wisdom": 30 },
+  "applied": [{ "id": "w-2026-w48-01", "kind": "technique", "status": "active", "claim": "..." }],
+  "values": [{ "claim": "...", "reason": "passed the gate (...); value entries need value probes (slice M5), so this run never applies one" }],
+  "rejected": [{ "claim": "...", "reason": "source independence: 3 sources from 1 tasks (need 3 from 2)" }],
+  "guards": [{ "title": "...", "issue_url": null }],
+  "errors": []
+}
+```
+
+Other files in the directory: `pause.json` (contract B), `.distill.lock`, and `.work/`. Only the reports match `distill-*.json`. The [write guard](#writing-to-the-store) protects only the store, so it lets writes to this directory through. `plugin/hooks/wisdom-store-write-guard.test.mjs` tests that.
+
+### Schedule
+
+Schedules live in the server's `~/.kookr/schedules.json`, not in this repository, and nothing in the repository creates this one. Create the schedule only once M4's weekly digest is live, so that no entry lands without the operator hearing about it. With the server running:
+
+```bash
+curl -sS -X POST "${KOOKR_API_BASE_URL:-http://127.0.0.1:4800}/api/schedules" \
+  -H 'content-type: application/json' \
+  -d '{
+    "name": "Weekly Wisdom Distillation",
+    "enabled": true,
+    "cron": "30 16 * * 0",
+    "cwd": "/home/<user>/git/kookr",
+    "playbook": { "path": "wisdom-distill.md", "scope": "plugin", "parameters": { "dryRun": "no" } }
+  }'
+```
+
+`kookr schedule` has no create command; `list`, `run`, `enable` and `disable` work on the schedule once it exists. The scheduler reads cron in the server's local time zone. Sunday at 16:30 in Europe/Paris is 15:30 UTC in winter and 14:30 UTC in summer. Both are after `promote.py` (Sundays at 13:00 UTC) and still in the same ISO week. On a server in UTC, 16:30 is also after it. Leave `agentType` and `modelTier` out: drafting is synthesis across sources, which a small model does badly. The first time, launch the playbook by hand with `dryRun` set to `yes` and read the dry-run report.
+
+### A dry run over the real sources
+
+The dry run made when M3 was built used the real sources and the real checker. The store was a synthetic temp store reached through the test seam. It read 120 lessons, 209 notebook entries (160 of them with a recorded task) and 30 `_wisdom` documents, and dropped none. Seven judgments and two guards were drafted. Six judgments passed the gate, and one of them was a value. The seventh was rejected for independence: its 3 sources came from 1 task. DeepSeek answered all six checks with keep.
+
 ## What comes next
 
-Slice M1b (typed links and the graph view) shipped in `agent-wisdom` 0.2.0. Slice M2, write protection, is shipped: the write path `wisdom apply` with approval records and the core fingerprint (M2a, `agent-wisdom` 0.3.0, the version pinned here), the hook that blocks direct writes to the store (M2b), and the core pin in Kookr's source (M2c). No separate `wisdom propose` command was built: `apply` takes a complete entry file, so a proposal is that file plus its approval record. The remaining slices of #4316 are still open, including the hook that shows matching entries to the agent at commit and PR time (U2). They will land in the package where they are generic and in Kookr where they depend on Kookr's task lifecycle.
+Slice M1b (typed links and the graph view) shipped in `agent-wisdom` 0.2.0. Slice M2, write protection, is shipped: the write path `wisdom apply` with approval records and the core fingerprint (M2a, `agent-wisdom` 0.3.0, the version pinned here), the hook that blocks direct writes to the store (M2b), and the core pin in Kookr's source (M2c). No separate `wisdom propose` command was built: `apply` takes a complete entry file, so a proposal is that file plus its approval record. Slice M3, the [weekly distillation](#weekly-distillation-m3), is shipped. The remaining slices of #4316 are still open, including the hook that shows matching entries to the agent at commit and PR time (U2). They will land in the package where they are generic and in Kookr where they depend on Kookr's task lifecycle.

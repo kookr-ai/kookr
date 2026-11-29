@@ -346,6 +346,22 @@ kookr lesson yield    [--json] [--days N] [--kookr-dir PATH]
   `GET /api/diagnostics/lesson-yield?days=N` and the `lessonYield` block on
   `GET /api/health`. See [lesson-decision-gate](./lesson-decision-gate.md).
 
+## `kookr wisdom-distill`
+
+The deterministic half of the weekly wisdom distillation (issue #4316, slice M3), run by the `wisdom-distill` playbook around the one model step, drafting. See [wisdom-store](wisdom-store.md#weekly-distillation-m3).
+
+```bash
+kookr wisdom-distill collect [--dry-run] [--json]
+kookr wisdom-distill run     [--dry-run] [--json]
+```
+
+- `collect` checks that this ISO week (UTC) has no report, takes the run's lock, and writes the source pool to `$KOOKR_WISDOM_REPORTS_DIR/.work/<week>/pool.json` (default `~/.kookr/wisdom-reports`). It prints where the drafts go.
+- `run` reads `drafts.json` next to the pool, gates each candidate (source independence, `wisdom validate --strict` on a temp copy of the store, a blind check by a model of another family), applies at most 5 techniques with `wisdom apply` through `bin/wisdom`, and writes `distill-<YYYY>-W<ww>.json`.
+- `--dry-run` applies nothing and writes `distill-<YYYY>-W<ww>.dry-run.json`.
+- `--json` prints one JSON object with the step's status and counts.
+
+Exit codes: `0` done, or `already ran` (the week has a report, which is never overwritten); `1` error; `2` usage; `3` another run holds the lock, or this run lost it.
+
 ## `kookr idea`
 
 The idea store (issue #4250): simplification ideas that agents record, one
