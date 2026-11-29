@@ -113,8 +113,12 @@ export interface WisdomReviewAnswerPort {
   rate(input: { token: string; rating: WisdomRating; chatId: number; messageId: number }): Promise<WisdomReviewActionResult>;
   /** A tap on Finish under the closing message. */
   finish(input: { token: string; chatId: number; messageId: number }): Promise<WisdomReviewActionResult>;
-  /** A text reply to one of the review's messages: recorded as the comment. False when it is not a reply to a review message. */
-  comment(input: { chatId: number; replyToMessageId: number; text: string }): Promise<boolean>;
+  /**
+   * A text reply to one of the review's messages, recorded as the comment.
+   * `not_review`: the reply is to some other message, so the caller goes on with its own handling.
+   * `closed`: a review message, but the review no longer takes comments.
+   */
+  comment(input: { chatId: number; replyToMessageId: number; text: string }): Promise<'recorded' | 'closed' | 'not_review'>;
 }
 
 /** Telegram callback data: `wr:<token>:<h|n|w>` rates an item, `wr:<token>:f` finishes the review. */
