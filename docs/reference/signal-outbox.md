@@ -85,3 +85,7 @@ for every test server) turns this off, and a rejected `KOOKR_TELEGRAM_API_URL`
 turns Telegram alerts off (issue #3952). Telegram gets only the alerts an
 agent is waiting on the operator for, unless `KOOKR_SIGNAL_TELEGRAM_LEVEL=all`.
 `GET /api/health` reports the result as `alertDestination`.
+The weekly wisdom digest (`kookr wisdom-review digest`, source `wisdom-digest`,
+kind `info`) goes through that operator-signal folder too; it is on Telegram's
+info allowlist and is never sent to Discord. See
+[wisdom-store](./wisdom-store.md#weekly-digest).

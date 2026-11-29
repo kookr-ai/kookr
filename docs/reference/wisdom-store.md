@@ -258,6 +258,106 @@ curl -sS -X POST "${KOOKR_API_BASE_URL:-http://127.0.0.1:4800}/api/schedules" \
 
 The dry run made when M3 was built used the real sources and the real checker. The store was a synthetic temp store reached through the test seam. It read 120 lessons, 209 notebook entries (160 of them with a recorded task) and 30 `_wisdom` documents, and dropped none. Seven judgments and two guards were drafted. Six judgments passed the gate, and one of them was a value. The seventh was rejected for independence: its 3 sources came from 1 task. DeepSeek answered all six checks with keep. Sent three bad entries by hand (a platitude, an opposite that restates the claim, and unsafe advice), it rejected all three, with reasons.
 
+## Review and delivery
+
+Slice M4 of #4316 puts the store in front of the operator, who reads it instead of looking for it: a **monthly blind review** on Telegram and in the dashboard, a **weekly digest** on Telegram, and a **pause** on new entries when reviews stop happening. M4 never writes to the store; it reads it through `bin/wisdom` (`wisdom list --json`, then `wisdom show <id> --json` for the chosen entries), so the [core pin](#locked-core) applies. Acting on a rating, for example retiring an entry rated wrong, is a later slice: M4 only records ratings.
+
+### Files
+
+Everything lives in the reports directory, `$KOOKR_WISDOM_REPORTS_DIR` (default `~/.kookr/wisdom-reports/`), outside the store:
+
+| Path | Written by | Content |
+| --- | --- | --- |
+| `distill-<YYYY>-W<ww>.json` | the weekly distillation (M3) | Contract A: `{schema: 1, week, started, finished, dry_run, paused, sources, applied[], values[], rejected[], guards[], errors[]}`. `*.dry-run.json` files are ignored. |
+| `pause.json` | the review service (M4) | Contract B: `{schema: 1, since, reason: "two reviews skipped"}`. While it exists, M3 stops applying entries. |
+| `reviews/<YYYY-MM>.json` | the review service (M4) | One record per monthly review: which entry or control each item was, the ratings, the comment and the result. |
+
+M4 reads Contract A defensively: a missing directory or file, a file cut short, or a `schema` other than 1 is named in the digest and never crashes anything. Every write is atomic (temp file, fsync, rename). The pause flag is written once and never rewritten, so its `since` stays the date the pause began.
+
+### The monthly review
+
+**What it shows.** Up to 10 store entries and 3 proverb controls, 13 items in random order. An item shows only its claim, when it applies and when it fails. Nothing marks an item as a control, and no item shows an entry's id, kind or sources: not the Telegram messages, not their buttons, not the dashboard page, not the socket payload. The controls are well-known public-domain proverbs from a fixed list in `src/core/wisdom-review/controls.ts`, written in the same form as entries; a review avoids last month's controls when it can. They are the yardstick: if the store's entries score no better than proverbs, the distillation is not adding judgment, and the result says so.
+
+**Which entries.** Active and candidate entries of `values/` and `techniques/`, never `core/` and never precedents. In order of preference, then by id:
+
+1. entries never rated in a review;
+2. entries a distillation applied after their last rating (Contract A's `applied`, timed by the report's `finished`);
+3. the rest, the longest since their last rating first.
+
+Queued values (Contract A's `values`) are not entries yet, so they appear in the weekly digest, not in the review. With fewer than 10 eligible entries the review shows all of them, still with 3 controls. With none, no review is sent and the month does not count as skipped. A store that cannot be read (for example one the core pin refuses) is an error, reported by `kookr wisdom-review start`, not an empty store.
+
+**Rating.** One tap per item: 👍 helpful, 😐 neutral or 👎 wrong or odd, plus an optional comment. Ratings from Telegram and the dashboard go into the same record, and the first rating of an item wins.
+
+**How it reaches the phone.** Telegram, natively. After a short intro, the bot sends one message per item, each with three inline buttons, in the operator's existing private chat with the bot. A closing message carries a **Finish** button. Callback data is `wr:<token>:<h|n|w|f>`, where the token is 16 random hex characters kept in the review record. It never holds an entry id, and the server accepts a tap only from the message the token was sent on, and only from an allowed user. The review goes to the bot owner's chat, so with several allowed Telegram users it is not sent (dashboard only). The messages are spaced 1.1 seconds apart, under Telegram's one-message-a-second limit for a chat, and a `429` is retried after its `retry_after`. Review taps have their own rate bucket (60 a minute), so rating 13 items quickly never trips the 10-a-minute limit that protects task launches. A text reply to any review message becomes the review's comment, never a task request. If the server restarts while sending, it sends what is missing on boot.
+
+*Why not `kookr ask --link`, as the issue first said.* A link needs a page a phone can open. Kookr has no phone-reachable HTTPS origin today (`KOOKR_REMOTE_CHAT_DASHBOARD_URL` is unset), the asking-the-operator skill forbids `localhost` links, and the store is private, so the page may not be put on a third-party host or an unauthenticated public URL. A `kookr ask` question also carries at most 4 options and one answer, while a review is 13 independent one-tap ratings. Telegram's inline buttons do exactly that, in a chat the operator already uses, with nothing new exposed. When `KOOKR_REMOTE_CHAT_DASHBOARD_URL` is set, the intro also links to the dashboard panel (`<origin>/?wisdom-review=1`).
+
+**The dashboard.** While a review is open, a banner under the top bar says how many items are rated and opens the review panel; it can be dismissed for this month's review, and it goes away by itself when the review is submitted on Telegram or in the dashboard. The panel shows the same blind items with the same three buttons, the comment box and **Submit review**, then the result. The server pushes the review on the owner's dashboard socket (`wisdomReview`, on connect and on every change), and ratings come back on it (`wisdomReviewRate`, `wisdomReviewSubmit`, `wisdomReviewComment`). Viewer connections get none of it. There is deliberately no HTTP route that records a rating, so an agent cannot rate the operator's review; see [the API reference](api.md#wisdom-review).
+
+**When it closes.**
+
+- On Telegram, rating every item submits the review; **Finish** submits it with fewer (at least one).
+- In the dashboard, **Submit review** submits it (at least one rating).
+- Otherwise it closes 7 days after delivery ended (`WISDOM_REVIEW_RESPONSE_WINDOW_MS` in `src/core/wisdom-review/record.ts`). With at least one rating it closes as submitted: the operator answered, if not every item. With none it is **skipped**. Seven days, because the review arrives on a Sunday and a week always holds one more weekend; closing after one week leaves three before the next review, so the two skips that pause new entries are two separate misses, not one slow month. It is also the longest a `kookr ask` opinion request waits.
+- A review whose Telegram delivery failed and that got no rating is closed as `undelivered`. It is not a skip: the operator may never have received it. The dashboard still shows it while it is open.
+
+The server closes due reviews at start-up and every hour. When a review closes, the buttons left on its unrated Telegram items are removed, the closing message says how it ended, and a submitted review gets a result message.
+
+**The result.** A score is the mean of helpful +1, neutral 0 and wrong −1. The result gives the entries' score against the controls' score, says "The entries scored no better than the proverbs" when that is so, and lists the items rated wrong or odd. Only here, after the review closed, is a control named as one.
+
+**The pause.** When the two latest counted reviews were both skipped, the server writes `pause.json`. Undelivered reviews, a month with nothing to review, and a review still open are passed over: they neither count as a skip nor reset the count. The next completed review removes the flag.
+
+### Weekly digest
+
+`kookr wisdom-review digest` spools one operator signal of kind `info` from source `wisdom-digest`, keyed `wisdom-digest:<YYYY>-W<ww>`. It sums up the latest Contract A report (taken by its `finished` time; a report whose `week` is not the current ISO week, or without a `week` and older than 6 days, means "no distillation report this week"): entries applied, queued values with their reason, rejected candidates, guards (report-only for now, so `issue_url` is null: the repository is public), errors, and whether the run was a dry run. It then gives the pause state, the open review or the date of the next one, and the last review's entries-against-controls result. A missing folder, a missing report, a damaged one and an unknown schema each get their own sentence: the digest is never silent. Lists are cut at 5 items with "and N more", and the text stays under 3,000 characters, inside Telegram's 4,096.
+
+Delivery follows the existing [signal outbox](signal-outbox.md#not-the-operator-alert-outbox): the file goes to `~/.kookr/playbook-state/operator-signals/` (or `KOOKR_OPERATOR_SIGNAL_DIR`) and the server's delivery service batches and sends it. The source is on Telegram's info allowlist, so it reaches the phone at the default `KOOKR_SIGNAL_TELEGRAM_LEVEL=decisions`, and because it quotes the private store it never goes to the Discord webhook (see [Operator Signal Delivery](environment-variables.md#operator-signal-delivery)). The digest is spooled once per ISO week: a rerun that week does nothing (the last week is kept in `.wisdom-digest-state.json` next to the outbox), unless `--force`. It needs no running server to be spooled.
+
+### Schedules
+
+Two playbooks ship in `.kookr/playbooks/`: `wisdom-digest-weekly.md` runs `kookr wisdom-review digest`, and `wisdom-review-monthly.md` runs `kookr wisdom-review start`. Both run on Sunday evening, after the [weekly distillation](#schedule) (Sunday 16:30 local, itself after `promote.py` at 13:00 UTC) has had time to draft, gate and write its report: the digest at 19:30 and the review at 19:45 on the first Sunday of the month (`0#1`). Kookr's cron runs in the server's local time zone; on a CET/CEST host 19:30 is 18:30 UTC in winter and 17:30 UTC in summer, still in the same ISO week. The same crons are `WISDOM_DIGEST_CRON` and `WISDOM_REVIEW_CRON` in `src/core/wisdom-review/digest.ts`, which the digest uses to name the next review date. If a distillation run ends after 19:30, move both later. The digest counts a report as this week's when its `week` is the current ISO week (UTC), as the distillation names it.
+
+The schedules live in the daemon's state (`~/.kookr/schedules.json`), so this change does not create them. Validate one round trip under the real account first (below), then create them with the server running (port 4800):
+
+```bash
+curl -sS -X POST http://127.0.0.1:4800/api/schedules -H 'content-type: application/json' -d '{
+  "name": "Wisdom Digest (weekly)", "enabled": true, "cron": "30 19 * * 0",
+  "cwd": "/home/<user>/git/kookr", "agentType": null, "modelTier": "small",
+  "playbook": { "path": "wisdom-digest-weekly.md", "scope": "project", "parameters": {} }
+}'
+curl -sS -X POST http://127.0.0.1:4800/api/schedules -H 'content-type: application/json' -d '{
+  "name": "Wisdom Review (monthly)", "enabled": true, "cron": "45 19 * * 0#1",
+  "cwd": "/home/<user>/git/kookr", "agentType": null, "modelTier": "small",
+  "playbook": { "path": "wisdom-review-monthly.md", "scope": "project", "parameters": {} }
+}'
+kookr schedule list   # both appear, with their next run
+```
+
+`kookr schedule run <id>` fires one now; `kookr schedule disable <id>` stops one.
+
+### Validating a round trip
+
+From the runtime checkout, after this change is deployed. Each step is safe to repeat:
+
+```bash
+kookr wisdom-review start --dry-run   # what would be sent and where; writes and sends nothing
+kookr wisdom-review digest --dry-run  # prints this week's digest; spools nothing
+kookr wisdom-review start             # sends this month's review now (one per month)
+# rate a few items on the phone, tap Finish (or rate all 13)
+kookr wisdom-review status            # submitted, N of 13 rated; skip streak 0
+kookr wisdom-review digest            # the digest arrives on Telegram within about a minute
+```
+
+`start` creates this month's review if it has none, so a review sent by hand counts as that month's, and the scheduled run that month does nothing. The dry run prints counts only (how many entries came from each selection rule), not the items, so it does not spoil the review.
+
+### Switches
+
+| Variable | Effect |
+| --- | --- |
+| `KOOKR_WISDOM_REPORTS_DIR` | The reports directory (default `~/.kookr/wisdom-reports`). |
+| `KOOKR_WISDOM_REVIEW=0` | Turns the server side off: no review routes (they answer `503`), no Telegram review buttons, no banner, and no hourly check, so no `pause.json` is written or removed. Test servers start with it off. |
+| `KOOKR_OPERATOR_SIGNAL_DIR` | Where `digest` spools (default `~/.kookr/playbook-state/operator-signals`). |
+
 ## What comes next
 
-Slice M1b (typed links and the graph view) shipped in `agent-wisdom` 0.2.0. Slice M2, write protection, is shipped: the write path `wisdom apply` with approval records and the core fingerprint (M2a, `agent-wisdom` 0.3.0, the version pinned here), the hook that blocks direct writes to the store (M2b), and the core pin in Kookr's source (M2c). No separate `wisdom propose` command was built: `apply` takes a complete entry file, so a proposal is that file plus its approval record. Slice M3, the [weekly distillation](#weekly-distillation-m3), is shipped. The remaining slices of #4316 are still open, including the hook that shows matching entries to the agent at commit and PR time (U2). They will land in the package where they are generic and in Kookr where they depend on Kookr's task lifecycle.
+Slice M1b (typed links and the graph view) shipped in `agent-wisdom` 0.2.0. Slice M2, write protection, is shipped: the write path `wisdom apply` with approval records and the core fingerprint (M2a, `agent-wisdom` 0.3.0, the version pinned here), the hook that blocks direct writes to the store (M2b), and the core pin in Kookr's source (M2c). No separate `wisdom propose` command was built: `apply` takes a complete entry file, so a proposal is that file plus its approval record. Slice M3, the [weekly distillation](#weekly-distillation-m3), is shipped. Slice M4, the [operator review and push delivery](#review-and-delivery), is shipped once its pull request merges; the scheduled round trip is then validated under the operator's account before the schedules are enabled. The remaining slices of #4316 are still open, including the hook that shows matching entries to the agent at commit and PR time (U2). They will land in the package where they are generic and in Kookr where they depend on Kookr's task lifecycle.
