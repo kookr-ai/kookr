@@ -97,6 +97,13 @@ export function describeCron(cron: string): string {
 
   // Weekly on a specific day
   const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  // The Nth weekday of the month, e.g. `0#1` (first Sunday)
+  const nth = /^([0-7])#([1-5])$/.exec(dow);
+  if (nth && dom === '*' && month === '*' && !minute.includes('*') && !hour.includes('*')) {
+    const ordinals = ['', 'First', 'Second', 'Third', 'Fourth', 'Fifth'];
+    return `${ordinals[Number(nth[2])]} ${dayNames[Number(nth[1]) % 7]} of the month at ${pad(hour)}:${pad(minute)}`;
+  }
   if (dom === '*' && month === '*' && !dow.includes('*') && !minute.includes('*') && !hour.includes('*')) {
     const dayIndex = dow === '7' ? 0 : Number(dow);
     const dayName = dayNames[dayIndex] ?? dow;

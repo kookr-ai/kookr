@@ -13,6 +13,7 @@ import { DeltaSequenceTracker } from '../delta-sequence.js';
 import { measureSync } from '../debug-timeline.js';
 import { acknowledgeDictationLaunch, resumeDictationCorpusRetries } from '../store/dictation-corpus.js';
 import { handleOperatorAskResult, handleOperatorAsks } from '../store/operator-asks.js';
+import { handleWisdomReview, handleWisdomReviewResult } from '../store/wisdom-review.js';
 import {
   failPendingClaudeAccountSwitches,
   handleClaudeAccountSwitchResult,
@@ -428,6 +429,13 @@ export function useWebSocket() {
               break;
             case 'operatorAskResult':
               handleOperatorAskResult(msg.askId, msg.ok, msg.reason);
+              break;
+            // The monthly wisdom review (issue #4316): banner and panel, in their own small store.
+            case 'wisdomReview':
+              handleWisdomReview(msg.review);
+              break;
+            case 'wisdomReviewResult':
+              handleWisdomReviewResult(msg.ok, msg.reason);
               break;
             case 'claudeAccountSwitchResult':
               handleClaudeAccountSwitchResult(msg as Extract<ServerMessage, { type: 'claudeAccountSwitchResult' }>);

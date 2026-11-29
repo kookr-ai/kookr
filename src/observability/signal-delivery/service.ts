@@ -42,7 +42,7 @@ import {
   type ChannelName,
 } from './channels.js';
 import type { SignalDeliveryConfig } from './config.js';
-import { sendsToTelegram } from './decision-signals.js';
+import { sendsToDiscord, sendsToTelegram } from './decision-signals.js';
 import {
   loadDeliveredMarker,
   listSignalFiles,
@@ -166,7 +166,7 @@ export class SignalDeliveryService {
       ...(discord
         ? [{
           name: 'discord' as const,
-          takes: () => true,
+          takes: (signal: OperatorSignal) => sendsToDiscord(signal),
           deliver: (text: string) => deliverToDiscord(discord, text, { fetchImpl: this.fetchImpl }),
           ...fresh,
         }]

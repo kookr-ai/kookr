@@ -5,7 +5,8 @@
  * train halted, then recovered; a smoke tick failing, then recovered; a project
  * with nothing to build; schedules paused. None of those needs an answer, and
  * the stream buried the few messages that do. By default Telegram now gets only
- * the signals where an agent is stuck until the operator acts. Everything else
+ * the signals where an agent is stuck until the operator acts, plus a short
+ * allowlist of weekly `info` summaries (TELEGRAM_INFO_SIGNAL_SOURCES). Everything else
  * still reaches the dashboard, `operational-alerts.jsonl`, the outbox and
  * Discord. `KOOKR_SIGNAL_TELEGRAM_LEVEL=all` restores the full stream.
  *
@@ -43,6 +44,31 @@ export const DECISION_SIGNAL_SOURCES: ReadonlySet<string> = new Set([
   'agent_self_report',
 ]);
 
+/**
+ * Low-priority `info` signals the operator asked to read on the phone even at
+ * the default `decisions` level. Each is a scheduled summary, at most one a
+ * week, so it cannot bury a decision.
+ *
+ * - `wisdom-digest` (src/core/wisdom-review/digest.ts, `kookr wisdom-review
+ *   digest`): the weekly summary of the wisdom distillation and review
+ *   (issue #4316, M4). The operator's rule is that this information comes to
+ *   them; they do not go looking for it.
+ */
+export const TELEGRAM_INFO_SIGNAL_SOURCES: ReadonlySet<string> = new Set([
+  'wisdom-digest',
+]);
+
+/**
+ * Sources whose text comes from the operator's private stores, so they go only
+ * to the operator's own Telegram chat with the bot, never to the Discord
+ * webhook, which every other signal reaches.
+ *
+ * - `wisdom-digest`: quotes claims from the private wisdom store.
+ */
+export const PRIVATE_SIGNAL_SOURCES: ReadonlySet<string> = new Set([
+  'wisdom-digest',
+]);
+
 /** True when the signal asks the operator for a decision an agent is waiting on. */
 export function isDecisionSignal(signal: Pick<OperatorSignal, 'kind' | 'source'>): boolean {
   return signal.kind === 'alert' && DECISION_SIGNAL_SOURCES.has(signal.source);
@@ -53,5 +79,11 @@ export function sendsToTelegram(
   signal: Pick<OperatorSignal, 'kind' | 'source'>,
   level: TelegramSignalLevel,
 ): boolean {
-  return level === 'all' || isDecisionSignal(signal);
+  return level === 'all' || isDecisionSignal(signal)
+    || (signal.kind === 'info' && TELEGRAM_INFO_SIGNAL_SOURCES.has(signal.source));
+}
+
+/** Whether `signal` goes to Discord: every signal but those quoting a private store. */
+export function sendsToDiscord(signal: Pick<OperatorSignal, 'source'>): boolean {
+  return !PRIVATE_SIGNAL_SOURCES.has(signal.source);
 }

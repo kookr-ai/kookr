@@ -18,6 +18,7 @@ Usage:
   kookr reopen <taskId> [--json]  Reopen a terminal task; reports whether it resumes its conversation.
   kookr account list|add|remove|default|test|switch  Named Claude accounts; move a task to another account.
   kookr interrupted status|ask|decide [--json]  Tasks a crash or reboot interrupted: show, ask about, or resume them.
+  kookr wisdom-review start|status|digest [OPTIONS]  Monthly blind review of the wisdom store, and its weekly digest.
   kookr ask --question "<text>" --option "<label>" ... [--wait] [--json]  Ask the operator a multiple-choice question (Telegram).
   kookr supervise <taskRef...> [--goal <text>]... [--until <+Nh|HH:MM>] [--print-brief] [--json]  Attach a supervisor task to running tasks.
   kookr supervision status|end [id] [--json]  Show attached supervisions (health, next wake), or end one.
@@ -69,7 +70,7 @@ Options:
   -v, --version                 Print the installed Kookr version.
   -h, --help                    Show this help.
 
-Use --json for one machine-readable output envelope with: spawn, stop, keep-alive, queue, open, reply, reopen, account, interrupted, ask, supervise, supervision status, peek, status, doctor,
+Use --json for one machine-readable output envelope with: spawn, stop, keep-alive, queue, open, reply, reopen, account, interrupted, wisdom-review, ask, supervise, supervision status, peek, status, doctor,
 signal, ralph, issue, schedule, playbook, chain, drain, resume, brief, ops digest, ops timers, github, opinion, logs, containers,
 maintenance, lesson, idea, emission, queue-feeder, retro-verify, reflect, orchestration,
 migrate, context-pack, pr-checklist, effort-split, value-density, and wisdom-distill.
@@ -157,6 +158,12 @@ async function main({
   // parked for the operator's resume decision, over /api/interrupted-tasks.
   if (command === 'interrupted') {
     await runInterruptedCommand(rest, { env, out, err });
+    return exit(process.exitCode ?? 0);
+  }
+
+  // The monthly wisdom review and its weekly digest (issue #4316, M4).
+  if (command === 'wisdom-review') {
+    await runWisdomReviewCommand(rest, { env, out, err });
     return exit(process.exitCode ?? 0);
   }
 
@@ -910,6 +917,21 @@ async function runInterruptedCommand(argv, { env = process.env, out = console, e
   }
   const mod = await importMaybeTs(entry);
   process.exitCode = await mod.runInterruptedCli(argv, { env, out, err });
+}
+
+async function runWisdomReviewCommand(argv, { env = process.env, out = console, err = console } = {}) {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const distEntry = join(here, '..', 'dist', 'cli', 'kookr-wisdom-review.js');
+  const sourceEntry = join(here, '..', 'src', 'cli', 'kookr-wisdom-review.ts');
+  const entry = existsSync(distEntry) ? distEntry : sourceEntry;
+  if (!existsSync(entry)) {
+    err.error('[kookr] wisdom-review module not found at ' + entry);
+    err.error('[kookr] Run `pnpm build:server` (or `npm run build:server`) first.');
+    process.exitCode = 1;
+    return;
+  }
+  const mod = await importMaybeTs(entry);
+  process.exitCode = await mod.runWisdomReviewCli(argv, { env, out, err });
 }
 
 async function runAskCommand(argv, { env = process.env, out = console, err = console } = {}) {

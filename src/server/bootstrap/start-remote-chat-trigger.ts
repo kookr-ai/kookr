@@ -9,6 +9,7 @@ import type {
 } from '../../shared/contracts/telegram.js';
 import type { TelegramTaskBridge } from '../telegram-task-bridge.js';
 import type { AskAnswerPort } from '../../shared/contracts/asks.js';
+import type { WisdomReviewAnswerPort } from '../../shared/contracts/wisdom-review.js';
 import { parseAllowedUserIds } from '../../integrations/telegram/allowed-users.js';
 import type { OperatorInbox } from '../../shared/contracts/operator-inbox.js';
 
@@ -35,6 +36,7 @@ export interface TelegramTriggerModule {
     describePermissionPrompt?: (taskId: string) => Promise<PermissionPromptCardInfo | null>;
     permissionPromptClosedReason?: (taskId: string) => PermissionPromptClosedReason;
     asks?: AskAnswerPort;
+    wisdomReview?: WisdomReviewAnswerPort;
     getOperatorInbox?: () => OperatorInbox;
   }): Promise<TelegramHandle>;
   probeWhisperReachability(url: string): Promise<
@@ -55,6 +57,8 @@ export interface RemoteChatTriggerDeps {
   taskBridge?: TelegramTaskBridge;
   /** `kookr ask` answer port (the ask service). When set the handle carries the ask notifier. */
   asks?: AskAnswerPort;
+  /** The monthly wisdom review (issue #4316, M4): its buttons and replies. */
+  wisdomReview?: WisdomReviewAnswerPort;
   /** The operator's inbox for `/brief` (issue #3931). */
   getOperatorInbox?: () => OperatorInbox;
   env?: Env;
@@ -91,6 +95,23 @@ function sameSpeechEndpoint(left: string | undefined, right: string): boolean {
     return url.href.replace(/\/+$/, '');
   };
   try { return normalize(left) === normalize(right); } catch { return false; }
+}
+
+/**
+ * `KOOKR_REMOTE_CHAT_DASHBOARD_URL` as an origin, when it is a valid one: the
+ * only dashboard address a phone can open. Undefined when unset or invalid.
+ */
+export function configuredDashboardOrigin(env: Env): string | undefined {
+  const configured = env.KOOKR_REMOTE_CHAT_DASHBOARD_URL?.trim();
+  if (!configured) return undefined;
+  try {
+    const url = new URL(configured);
+    const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
+    const isOrigin = url.pathname === '/' && url.search === '' && url.hash === '' && url.username === '' && url.password === '';
+    return isHttp && isOrigin ? url.origin : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The dashboard URL Telegram links use, and whether the operator set it (a phone can open only a configured one). */
@@ -175,6 +196,7 @@ export async function startRemoteChatTrigger(deps: RemoteChatTriggerDeps): Promi
         ? deps.sttTranscription.model : undefined,
       lifecycleSignal: deps.lifecycleSignal,
       ...(deps.asks ? { asks: deps.asks } : {}),
+      ...(deps.wisdomReview ? { wisdomReview: deps.wisdomReview } : {}),
       ...(deps.getOperatorInbox ? { getOperatorInbox: deps.getOperatorInbox } : {}),
       ...(bridge
         ? {

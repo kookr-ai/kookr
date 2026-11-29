@@ -1,5 +1,6 @@
 import type { AgentState } from './agent-state.js';
 import type { AnswerRejection, OperatorAskView } from './asks.js';
+import type { WisdomRating, WisdomReviewRejection, WisdomReviewView } from './wisdom-review.js';
 import type { AgentSelection, AvailableAgentType } from './agent-types.js';
 import type { AnomalySeverity, AnomalyType } from './anomalies.js';
 import type { BuildInfo } from './build-info.js';
@@ -625,6 +626,22 @@ export type ServerMessage =
       serverNow?: number;
     }
   | {
+      /**
+       * The monthly wisdom review (issue #4316, M4) for the dashboard banner and
+       * panel: the open review, or one closed in the last week (with its result),
+       * else null. Blind while open: claims and conditions only, keyed by opaque
+       * item tokens. Owner connections only, on connect and on every change.
+       */
+      type: 'wisdomReview';
+      review: WisdomReviewView | null;
+    }
+  | {
+      /** Reply to the sender of a `wisdomReviewRate`, `wisdomReviewSubmit` or `wisdomReviewComment`. */
+      type: 'wisdomReviewResult';
+      ok: boolean;
+      reason?: WisdomReviewRejection | 'unavailable' | 'failed';
+    }
+  | {
       /** Reply to the sender of an `answerAsk`: whether the answer was recorded, and if not, why. */
       type: 'operatorAskResult';
       askId: string;
@@ -800,6 +817,12 @@ export type ClientMessage =
    * a button (`optionIndex`) or typed text. Owner connections only.
    */
   | { type: 'answerAsk'; askId: string; optionIndex?: number; text?: string }
+  /** The operator rates one item of the monthly wisdom review in the dashboard. Owner connections only. */
+  | { type: 'wisdomReviewRate'; item: string; rating: WisdomRating }
+  /** The operator submits the wisdom review from the dashboard, with an optional comment. Owner connections only. */
+  | { type: 'wisdomReviewSubmit'; comment?: string }
+  /** The operator saves a comment on the wisdom review. Owner connections only. */
+  | { type: 'wisdomReviewComment'; comment: string }
   /**
    * Move a claude-code task to another named Claude account, from the task's
    * account badge or the usage-limit banner. Same command as
@@ -849,6 +872,8 @@ export const SERVER_MESSAGE_TYPES = [
   'deployLifecycle',
   'operatorAsks',
   'operatorAskResult',
+  'wisdomReview',
+  'wisdomReviewResult',
   'lucyPermissionCards',
   'claudeAccountSwitchResult',
 ] as const satisfies readonly ServerMessage['type'][];
@@ -908,6 +933,9 @@ export const CLIENT_MESSAGE_TYPES = [
   'workspace:bulkRemoveProbablySafe',
   'worktree:inspectCleanup',
   'answerAsk',
+  'wisdomReviewRate',
+  'wisdomReviewSubmit',
+  'wisdomReviewComment',
   'switchClaudeAccount',
 ] as const satisfies readonly ClientMessage['type'][];
 

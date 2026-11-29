@@ -527,6 +527,17 @@ const lucyPermissionCardsMessage = z.object({
   serverNow: z.number().optional(),
 });
 
+const wisdomReviewMessage = z.object({
+  type: z.literal('wisdomReview'),
+  review: jsonObject.nullable(),
+});
+
+const wisdomReviewResultMessage = z.object({
+  type: z.literal('wisdomReviewResult'),
+  ok: z.boolean(),
+  reason: z.string().optional(),
+});
+
 const operatorAskResultMessage = z.object({
   type: z.literal('operatorAskResult'),
   askId: z.string(),
@@ -586,6 +597,8 @@ const ServerMessageSchemaImpl = z.union([
   deployLifecycleMessage,
   operatorAsksMessage,
   operatorAskResultMessage,
+  wisdomReviewMessage,
+  wisdomReviewResultMessage,
   lucyPermissionCardsMessage,
   claudeAccountSwitchResultMessage,
 ]);

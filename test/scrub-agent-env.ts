@@ -34,6 +34,7 @@ export const TEST_FEATURE_KILL_SWITCHES: Readonly<Record<string, string>> = {
   KOOKR_UMBRELLA_CHAIN_ADVANCER: 'off',
   KOOKR_FINDING_TRANSCRIPT_CONTEXT: '0',
   KOOKR_SIGNAL_DELIVERY: '0',
+  KOOKR_WISDOM_REVIEW: '0',
 };
 
 /** Keys preserved across the Vitest scrub. Mirrors vitest.config.ts `test.env`. */

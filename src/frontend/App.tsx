@@ -47,6 +47,9 @@ import { relaunchFromAgent } from './relaunch-from-agent.js';
 import { DrainModeBanner } from './components/DrainModeBanner.js';
 import { SafeModeBanner } from './components/SafeModeBanner.js';
 import { ConnectionBanner } from './components/ConnectionBanner.js';
+import { WisdomReviewBanner } from './components/WisdomReviewBanner.js';
+import { WisdomReviewPanel } from './components/WisdomReviewPanel.js';
+import { consumeWisdomReviewQuery, openWisdomReviewPanel } from './store/wisdom-review.js';
 import { HermesFleetObservedLane } from './components/HermesFleetLane/HermesFleetObservedLane.js';
 import { BugReportDialog } from './components/BugReportDialog.js';
 import { ShareViewerDialog } from './components/ShareViewerDialog.js';
@@ -368,6 +371,10 @@ export function App() {
   );
   useEffect(() => {
     installReadOnlyNoticeListener();
+  }, []);
+  // `?wisdom-review=1` (the link in the review's Telegram messages) opens the review panel once.
+  useEffect(() => {
+    if (consumeWisdomReviewQuery()) openWisdomReviewPanel();
   }, []);
   useNotifications();
   useTabAttentionBadge();
@@ -1809,6 +1816,7 @@ export function App() {
         <SafeModeBanner />
         <DrainModeBanner />
         <ConnectionBanner />
+        <WisdomReviewBanner />
         <SweepProgress />
         <SweepReport send={send} />
         <TopBar
@@ -2013,6 +2021,7 @@ export function App() {
         </AvatarErrorBoundary>
       )}
       <PluginInstallBanner />
+      <WisdomReviewPanel send={send} />
       <AchievementToasts />
       <SentOverlay />
       {showCommandPalette && (

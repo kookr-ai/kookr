@@ -322,7 +322,12 @@ import type { LucyEarsHandle } from './lucy-ears-manager.js';
 import { DEFAULT_TTS_VOICE } from './tts-manager.js';
 import type { SystemdNotifier } from './systemd-notify.js';
 import type { BootClassification } from './boot-marker.js';
-import { startRemoteChatTrigger } from './bootstrap/start-remote-chat-trigger.js';
+import { configuredDashboardOrigin, startRemoteChatTrigger } from './bootstrap/start-remote-chat-trigger.js';
+import { WisdomReviewService } from './wisdom-review/review-service.js';
+import { createBinWisdomRunner, WisdomStoreReader } from './wisdom-review/wisdom-reader.js';
+import { resolveWisdomReportsDir } from '../core/wisdom-review/paths.js';
+import { isDefaultOnFlagEnabled } from '../core/default-on-flag.js';
+import { wisdomReviewDashboardUrl, type WisdomReviewNotifier, type WisdomReviewView } from '../shared/contracts/wisdom-review.js';
 import { readOperatorInbox } from './operator-inbox.js';
 import { createLucyOperatorHolder } from './lucy-operator/holder.js';
 import { needsReasonOf } from './lucy-operator/launch-controller.js';
@@ -1393,6 +1398,24 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     // A broken ask store must never stop Kookr from starting: asks are simply unavailable.
     console.warn('[asks] disabled — could not open the ask store:', err);
   }
+
+  // The monthly wisdom review (issue #4316, M4). It reads the wisdom store
+  // through bin/wisdom (never writes it) and keeps its records and Contract B's
+  // pause flag in the reports directory. The Telegram transport and the push to
+  // dashboards are connected below, once they exist; until then, or without a
+  // bot, a review is open on the dashboard only. KOOKR_WISDOM_REVIEW=0 turns it off.
+  let wisdomReviewNotifierHolder: WisdomReviewNotifier | undefined;
+  let wisdomReviewPush: ((view: WisdomReviewView | null) => void) | undefined;
+  const wisdomReviewOrigin = configuredDashboardOrigin(process.env);
+  const wisdomReview = isDefaultOnFlagEnabled(process.env.KOOKR_WISDOM_REVIEW)
+    ? new WisdomReviewService({
+      reportsDir: resolveWisdomReportsDir(process.env),
+      reader: new WisdomStoreReader(createBinWisdomRunner()),
+      getNotifier: () => wisdomReviewNotifierHolder,
+      ...(wisdomReviewOrigin ? { dashboardUrl: wisdomReviewDashboardUrl(wisdomReviewOrigin) } : {}),
+      onChange: (view) => wisdomReviewPush?.(view),
+    })
+    : undefined;
 
   // Interrupted tasks (issue #4215): after a crash or reboot, ask the operator before resuming the
   // tasks it killed, and resume them anyway when nobody answers in time. The Reopen command is bound
@@ -3277,6 +3300,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   }
 
   const app = createRoutes({
+    ...(wisdomReview ? { wisdomReview } : {}),
     interruptedTasks: {
       service: interruptedTasks,
       bindReopen: (reopen) => { reopenForInterruptedTasks = reopen; },
@@ -4243,8 +4267,17 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     });
   }
 
+  wisdomReviewPush = (view) => {
+    const data = JSON.stringify({ type: 'wisdomReview', review: view } satisfies ServerMessage);
+    for (const { ws, actor } of connectionRegistry.snapshotDashboardConnections()) {
+      if (actor.kind !== 'owner' || ws.readyState !== 1) continue;
+      try { ws.send(data); } catch (err) { console.warn('[wisdom-review] could not push to a dashboard connection:', err); }
+    }
+  };
+
   const wsConnectionDeps: WsConnectionDeps = {
     ...(operatorAsksPort ? { operatorAsks: operatorAsksPort } : {}),
+    ...(wisdomReview ? { wisdomReview } : {}),
     lucyPermissionCards: () => lucyPermissionNotifier.list(),
     taskStore, queue, monitor, adapter, adapterRegistry,
     interactionLog, telemetryLog, buildInfo, serverStartedAt,
@@ -4823,6 +4856,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     lifecycleSignal,
     taskBridge: telegramTaskBridge,
     ...(askService ? { asks: askService } : {}),
+    ...(wisdomReview ? { wisdomReview } : {}),
     // `/brief` (issue #3931): the same inbox as GET /api/operator/inbox.
     getOperatorInbox: () => readOperatorInbox({
       taskStore,
@@ -4844,6 +4878,12 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       askBridgeHolder = telegramTaskBridge;
     }
     await askService.start();
+  }
+  // The wisdom review: connect its Telegram transport, then close what is due,
+  // apply the pause flag and send whatever an interrupted delivery left unsent.
+  if (wisdomReview) {
+    if (telegramHandle?.wisdomReview) wisdomReviewNotifierHolder = telegramHandle.wisdomReview;
+    try { await wisdomReview.init(); } catch (err) { console.warn('[wisdom-review] start failed:', err); }
   }
   // After asks are up, so the question can be sent: re-arm a batch an earlier process left pending,
   // then park what this boot's crash recovery left stopped (issue #4215).
@@ -5023,6 +5063,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       try { await telegramHandle.stop(); } catch (err) { console.warn('[telegram] stop failed:', err); }
     }
     interruptedTasks.stop();
+    wisdomReview?.stop();
     if (askService) {
       try { await askService.stop(); } catch (err) { console.warn('[asks] stop failed:', err); }
     }

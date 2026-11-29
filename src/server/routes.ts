@@ -25,6 +25,7 @@ import { applyDefaultAgentUpdate } from './settings-service.js';
 import { registerSessionTransportRoutes } from './routes/session-transport-routes.js';
 import { registerIssueClaimRoutes } from './routes/issue-claim-routes.js';
 import { registerAskRoutes } from './routes/ask-routes.js';
+import { registerWisdomReviewRoutes } from './routes/wisdom-review-routes.js';
 import { registerInterruptedTasksRoutes } from './routes/interrupted-tasks-routes.js';
 import { registerOperatorInboxRoutes } from './routes/operator-inbox-routes.js';
 import { registerEnvironmentBlockerRoutes } from './routes/environment-blocker-routes.js';
@@ -226,6 +227,7 @@ export function createRoutes(deps: RouteDeps): Hono {
   registerSupervisionRoutes(app, sharedDeps);
   if (sharedDeps.issueClaims) registerIssueClaimRoutes(app, sharedDeps.issueClaims);
   registerAskRoutes(app, sharedDeps.asks ?? {});
+  registerWisdomReviewRoutes(app, sharedDeps.wisdomReview ? { service: sharedDeps.wisdomReview } : {});
   registerOperatorInboxRoutes(app, {
     taskStore: sharedDeps.taskStore,
     monitor: sharedDeps.monitor,

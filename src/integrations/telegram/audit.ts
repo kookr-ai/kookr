@@ -23,6 +23,13 @@ export type AuditEvent =
   | { kind: 'message_received'; sender: number; text: string; len: number }
   | { kind: 'help_replied'; sender: number }
   | { kind: 'rate_limited'; sender: number }
+  // The monthly wisdom review (issue #4316, M4). These lines never carry the callback data
+  // (its token) or the comment; like every text message, a comment is in `message_received`.
+  | { kind: 'wisdom_review_sent'; chatId: number }
+  | { kind: 'wisdom_review_rated'; sender: number }
+  | { kind: 'wisdom_review_finished'; sender: number }
+  | { kind: 'wisdom_review_rejected'; sender: number; reason: string; err?: string }
+  | { kind: 'wisdom_review_comment'; sender: number; outcome: 'recorded' | 'closed' }
   | { kind: 'agent_default_changed'; sender: number; agentType: AgentType }
   | { kind: 'agent_default_rejected'; sender: number; agentType: AgentType; reason: string }
   | { kind: 'agent_status_replied'; sender: number; agentType: AgentType }
