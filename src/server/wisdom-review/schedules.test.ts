@@ -8,8 +8,8 @@ import { WISDOM_DIGEST_CRON, WISDOM_REVIEW_CRON } from '../../core/wisdom-review
 import { ScheduleValidator, validateCron } from '../schedule-validator.js';
 
 const DOCUMENTED = [
-  { name: 'Wisdom Digest (weekly)', cron: '30 16 * * 0', path: 'wisdom-digest-weekly.md' },
-  { name: 'Wisdom Review (monthly)', cron: '45 16 * * 0#1', path: 'wisdom-review-monthly.md' },
+  { name: 'Wisdom Digest (weekly)', cron: '30 19 * * 0', path: 'wisdom-digest-weekly.md' },
+  { name: 'Wisdom Review (monthly)', cron: '45 19 * * 0#1', path: 'wisdom-review-monthly.md' },
 ];
 
 describe('the wisdom schedules', () => {
@@ -34,7 +34,7 @@ describe('the wisdom schedules', () => {
   });
 
   it('describe the first-Sunday cron in words', () => {
-    expect(describeCron(WISDOM_REVIEW_CRON)).toBe('First Sun of the month at 16:45');
-    expect(describeCron(WISDOM_DIGEST_CRON)).toBe('Every Sun at 16:30');
+    expect(describeCron(WISDOM_REVIEW_CRON)).toBe('First Sun of the month at 19:45');
+    expect(describeCron(WISDOM_DIGEST_CRON)).toBe('Every Sun at 19:30');
   });
 });

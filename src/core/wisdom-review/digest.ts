@@ -23,16 +23,18 @@ export const WISDOM_DIGEST_SIGNAL_SOURCE = 'wisdom-digest';
 
 /**
  * The schedules, in the host's local time (Kookr's cron runs in the server's
- * time zone). Both run on Sunday after the weekly distillation (13:00 UTC plus
- * its run): 16:30 local is 15:30 UTC in winter and 14:30 UTC in summer on a
- * CET/CEST host. The review takes the first Sunday of the month, 15 minutes
- * after the digest. See docs/reference/wisdom-store.md#schedules.
+ * time zone). Both run on Sunday evening, three hours after the weekly
+ * distillation starts (16:30 local, after promote.py at 13:00 UTC), so its
+ * report is written: 19:30 local is 18:30 UTC in winter and 17:30 UTC in
+ * summer on a CET/CEST host, still in the same ISO week. The review takes the
+ * first Sunday of the month, 15 minutes after the digest.
+ * See docs/reference/wisdom-store.md#schedules.
  */
-export const WISDOM_DIGEST_CRON = '30 16 * * 0';
-export const WISDOM_REVIEW_CRON = '45 16 * * 0#1';
+export const WISDOM_DIGEST_CRON = '30 19 * * 0';
+export const WISDOM_REVIEW_CRON = '45 19 * * 0#1';
 
-/** A report older than this is not "this week's". Eight days, so a run that slipped a day still counts. */
-export const DIGEST_REPORT_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
+/** For a report with no `week`: older than this is not "this week's". */
+export const DIGEST_REPORT_MAX_AGE_MS = 6 * 24 * 60 * 60 * 1000;
 
 const MAX_LISTED = 5;
 /** The delivery batch is cut at Telegram's 4096 characters; keep the digest well inside it. */
@@ -94,7 +96,10 @@ function reportSection(file: DistillReportFile | undefined, listing: DistillRepo
     return { title: 'the latest report could not be read', lines: [`The latest distillation report, ${file.file}, was not summed up: ${why}.`] };
   }
   const r = file.report;
-  if (now.getTime() - reportTime(r) > DIGEST_REPORT_MAX_AGE_MS) {
+  // This week's report: its `week` is the current ISO week (UTC), the name the
+  // distillation itself gives it; a report without one counts by its age.
+  const thisWeek = r.week ? r.week === isoWeek(now) : now.getTime() - reportTime(r) <= DIGEST_REPORT_MAX_AGE_MS;
+  if (!thisWeek) {
     return {
       title: 'no distillation report this week',
       lines: [`No distillation report this week. The latest is ${file.file}${r.finished ? `, finished ${day(r.finished)}` : ''}.`],

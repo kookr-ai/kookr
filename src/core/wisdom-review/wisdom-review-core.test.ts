@@ -356,6 +356,19 @@ describe('weekly digest', () => {
     expect(digest.detail).toContain('The latest is distill-2026-W47.json, finished 2026-11-22.');
   });
 
+  test('last week’s report, a few days old, is not this week’s', async () => {
+    writeReport('distill-2026-W48.json', { ...FULL_REPORT, week: '2026-W48', finished: '2026-11-29T17:00:00Z' });
+    const digest = await readWisdomDigest(root, NOW);
+    expect(digest.title).toContain('no distillation report this week');
+    expect(digest.detail).toContain('The latest is distill-2026-W48.json');
+  });
+
+  test('a report without a week counts by its age', () => {
+    const noWeek = (finished: string) => ({ dirExists: true, files: [parseDistillReport('distill-2026-W49.json', JSON.stringify({ ...FULL_REPORT, week: '', finished }))] });
+    expect(buildWisdomDigest({ now: NOW, reports: noWeek('2026-12-06T13:40:00Z'), reviews: [], pause: null }).title).toContain('2 applied');
+    expect(buildWisdomDigest({ now: NOW, reports: noWeek('2026-11-29T13:40:00Z'), reviews: [], pause: null }).title).toContain('no distillation report');
+  });
+
   test('an unknown schema is named, not summed up', async () => {
     writeReport('distill-2026-W49.json', { ...FULL_REPORT, schema: 2 });
     const digest = await readWisdomDigest(root, NOW);
