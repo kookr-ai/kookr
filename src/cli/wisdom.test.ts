@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { runWisdomCli } from './wisdom.js';
+import { homedir } from 'node:os';
+import { resolveStoreDir, runWisdomCli } from './wisdom.js';
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'kookr-wisdom-')); });
@@ -83,6 +84,12 @@ describe('validate', () => {
     ['bad source kind', 'techniques', 'w-alpha', entry({ sources: [{ kind: 'x', ref: 'r' }] }), 'sources[0].kind'],
     ['bad date', 'techniques', 'w-alpha', entry({ created: 'yesterday' }), 'created'],
     ['missing opposite cue', 'techniques', 'w-alpha', entry({ opposite: { text: 't' } }), 'opposite.cue'],
+    ['impossible date', 'techniques', 'w-alpha', entry({ created: '2026-02-30' }), 'created must be an ISO date'],
+    ['impossible updated date', 'techniques', 'w-alpha', entry({ updated: '2026-13-01' }), 'updated must be an ISO date'],
+    ['bogus status', 'techniques', 'w-alpha', entry({ status: 'bogus' }), 'status must be one of'],
+    ['non-string source task', 'techniques', 'w-alpha', entry({ sources: [{ kind: 'lesson', ref: 'r', task: 5 }] }), 'sources[0].task must be a string'],
+    ['non-string opposite.entry', 'techniques', 'w-alpha', entry({ opposite: { text: 't', cue: 'c', entry: 5 } }), 'opposite.entry must be a string id'],
+    ['bad precedent ruling', 'precedents', 'p-x', { id: 'p-x', situation: 's', ruling: 'bogus', cue: 'c', created: '2026-01-01', sources: [] }, 'ruling must be one of win|draw|open'],
     ['dangling opposite.entry', 'techniques', 'w-alpha', entry({ opposite: { text: 't', cue: 'c', entry: 'w-ghost' } }), 'does not exist'],
   ])('reports %s', (_n, layer, id, fm, msg) => {
     write(layer, id, fm);
@@ -152,6 +159,23 @@ describe('validate', () => {
       expect(validateJson().warnings).toEqual([]);
     });
 
+    it('adds at most one task from wisdom-kb sources (kb adds exactly one)', () => {
+      const lessons = [1, 2, 3].map((i) => ({ kind: 'lesson', ref: `l${i}`, task: 't1' }));
+      const kb = ['t2', 't3', 't4'].map((t) => ({ kind: 'wisdom-kb', ref: `k${t}`, task: t }));
+      // t1 + one kb task (t2) = 2 distinct tasks: no task warning. Dropping the kb task would warn.
+      write('techniques', 'w-alpha', entry({ sources: [...lessons, ...kb] }));
+      expect(validateJson().warnings.map((w) => w.message).join()).not.toContain('distinct task');
+      // No real task: kb contributes exactly one task, so 1 distinct task (warns). Adding all kb tasks would not.
+      const untasked = [1, 2, 3].map((i) => ({ kind: 'lesson', ref: `u${i}` }));
+      write('techniques', 'w-alpha', entry({ sources: [...untasked, ...kb] }));
+      expect(validateJson().warnings.map((w) => w.message).join()).toContain('1 distinct task');
+    });
+
+    it('never warns for an active core entry with few sources', () => {
+      write('core', 'w-core', entry({ id: 'w-core', kind: 'core', opposite: undefined, sources: [] }));
+      expect(validateJson().warnings).toEqual([]);
+    });
+
     it('does not warn for candidate entries', () => {
       write('techniques', 'w-alpha', entry({ status: 'candidate', sources: [] }));
       expect(validateJson().warnings).toEqual([]);
@@ -173,6 +197,12 @@ describe('list and show', () => {
     expect(JSON.parse(run(['list', '--layer', 'values', '--json']).out).map((e: { id: string }) => e.id)).toEqual(['w-beta']);
     expect(JSON.parse(run(['list', '--status', 'candidate', '--json']).out).map((e: { id: string }) => e.id)).toEqual(['w-core']);
     expect(run(['list', '--layer', 'bogus']).code).toBe(2);
+  });
+
+  it('prints list rows tab-separated: id, layer, kind, status, claim', () => {
+    seed();
+    const lines = run(['list', '--layer', 'techniques']).out.trim().split('\n');
+    expect(lines).toEqual(['w-alpha\ttechniques\ttechnique\tactive\tRun the narrow test before the full suite']);
   });
 
   it('shows an entry in human and JSON form', () => {
@@ -205,6 +235,17 @@ describe('lookup', () => {
     write('techniques', 'w-c', entry({ id: 'w-c', claim: 'alpha', applies_when: 'x', tags: [] }));
     const r = ids(['alpha bravo charlie']);
     expect(r.map((x) => [x.id, x.score])).toEqual([['w-a', 3], ['w-b', 3], ['w-c', 1]]);
+  });
+
+  it('ranks a higher score above a lower one even when the id sorts later', () => {
+    write('techniques', 'w-0', entry({ id: 'w-0', claim: 'alpha', applies_when: 'x', tags: [] }));
+    write('techniques', 'w-z', entry({ id: 'w-z', claim: 'alpha bravo charlie', applies_when: 'x', tags: [] }));
+    expect(ids(['alpha bravo charlie']).map((x) => [x.id, x.score])).toEqual([['w-z', 3], ['w-0', 1]]);
+  });
+
+  it('lowercases tags before matching', () => {
+    write('techniques', 'w-a', entry({ claim: 'unrelated words', applies_when: 'x', tags: ['Testing'] }));
+    expect(ids(['testing']).map((x) => [x.id, x.score])).toEqual([['w-alpha', 2]]);
   });
 
   it('breaks ties by id', () => {
@@ -299,6 +340,13 @@ describe('lookup', () => {
     expect(r.code).toBe(0);
     expect(r.out.trim()).toBe('no matching entry');
     expect(existsSync(dir)).toBe(false);
+  });
+});
+
+describe('resolveStoreDir', () => {
+  it('defaults to ~/.kookr/wisdom and honours KOOKR_WISDOM_DIR', () => {
+    expect(resolveStoreDir({})).toBe(join(homedir(), '.kookr', 'wisdom'));
+    expect(resolveStoreDir({ KOOKR_WISDOM_DIR: '/x/y' })).toBe('/x/y');
   });
 });
 

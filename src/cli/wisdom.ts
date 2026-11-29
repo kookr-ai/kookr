@@ -43,7 +43,9 @@ const isStr = (v: unknown): v is string => typeof v === 'string' && v.trim() !==
 const isObj = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
 function isIsoDate(v: unknown): boolean {
   if (v instanceof Date) return !Number.isNaN(v.getTime());
-  return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(T[\w:.+-]+Z?)?$/.test(v) && !Number.isNaN(Date.parse(v));
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}(T[\w:.+-]+Z?)?$/.test(v)) return false;
+  const day = new Date(v.slice(0, 10));
+  return !Number.isNaN(Date.parse(v)) && !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === v.slice(0, 10);
 }
 
 function validateSources(fm: Record<string, any>, err: (m: string) => void, required: boolean): void {
