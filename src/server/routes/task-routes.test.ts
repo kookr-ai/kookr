@@ -33,7 +33,7 @@ vi.mock('../use-cases/delete-task.js', async (importActual) => {
   };
 });
 
-import { launchTask, CwdValidationError, DrainModeError, EffortValidationError, AgentBlacklistedError, GrokAuthUnavailableError, ModelValidationError, ProfileValidationError, PendingQueueFullError, SpawnBurstLimitError, HostLoadAdmissionError, QuotaHeadroomAdmissionError } from '../launch-service.js';
+import { launchTask, ChromeValidationError, CwdValidationError, DrainModeError, EffortValidationError, AgentBlacklistedError, GrokAuthUnavailableError, ModelValidationError, ProfileValidationError, PendingQueueFullError, SpawnBurstLimitError, HostLoadAdmissionError, QuotaHeadroomAdmissionError } from '../launch-service.js';
 import { deleteTask } from '../use-cases/delete-task.js';
 import { registerTaskRoutes } from './task-routes.js';
 import { buildCoordinatorSnapshotState } from '../coordinator/detectors.js';
@@ -1895,6 +1895,18 @@ Phase {{phase}}: {{prompt}}
     });
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ code: 'invalid_effort' });
+  });
+
+  test('maps ChromeValidationError to 400 with code chrome_requires_claude_code (#4329)', async () => {
+    vi.mocked(launchTask).mockRejectedValueOnce(new ChromeValidationError('This playbook sets chrome: true, which needs agentType "claude-code"'));
+    const taskStore = new TaskStore();
+    const res = await mkApp(mkLoopDeps(taskStore)).request('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'p', cwd: '/cwd', agentType: 'codex-cli' }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: 'chrome_requires_claude_code', error: expect.stringContaining('chrome: true') });
   });
 
   test('maps AgentBlacklistedError to 403 with code agent_blacklisted (issue #3025)', async () => {

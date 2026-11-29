@@ -794,6 +794,10 @@ export class ClaudeAccountValidationError extends Error {
   }
 }
 
+export function isClaudeAccountValidationError(err: unknown): err is ClaudeAccountValidationError {
+  return err instanceof ClaudeAccountValidationError;
+}
+
 /**
  * Thrown by {@link launchTask} when a playbook sets `chrome: true` (#4329) and
  * the launch resolves to an agent other than claude-code. The API maps this to
@@ -809,10 +813,6 @@ export class ChromeValidationError extends Error {
 
 export function isChromeValidationError(err: unknown): err is ChromeValidationError {
   return err instanceof ChromeValidationError;
-}
-
-export function isClaudeAccountValidationError(err: unknown): err is ClaudeAccountValidationError {
-  return err instanceof ClaudeAccountValidationError;
 }
 
 /**
