@@ -26,8 +26,10 @@
 //   - tee, rm, unlink, rmdir, shred, truncate, touch, mkdir, mkfifo, mknod,
 //     chmod, chown, chgrp, chattr, setfacl and mv with any operand in the
 //     store; `rm -r` and mv also when an operand holds the store (an ancestor);
-//   - cp, install, ln and rsync whose destination (last operand, or `-t`) is
-//     in the store; a source in the store is a read and is allowed;
+//   - cp, install, ln, rsync and mv whose destination (last operand, or
+//     `-t`) is in the store, or is a parent of the store that receives a
+//     source with the store's name (`cp -r /tmp/wisdom ~/.kookr/`); a source
+//     in the store is a read for cp and rsync and is allowed;
 //   - dd `of=`, `sed -i`, `perl -i`, `gawk -i inplace`, patch, unzip, tar (portability-ok)
 //     extraction, curl and wget into the store;
 //   - find over the store with `-delete` or `-exec <writer>`; `xargs <writer>`
@@ -291,6 +293,54 @@ function destination(name, args) {
   return [];
 }
 
+/**
+ * mv's sources and destination. The destination is the `-t` value (`-t DIR`,
+ * `-tDIR`, `-ft DIR`, `--target-directory[=]DIR`), else the last operand; with
+ * a `-t` form every operand is a source.
+ */
+function mvOperands(args) {
+  const sources = [];
+  const dest = [];
+  let ended = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!ended && a === '--') { ended = true; continue; }
+    if (!ended && a.startsWith('--')) {
+      if (a === '--target-directory') dest.push(args[++i] ?? '');
+      else if (a.startsWith('--target-directory=')) dest.push(a.slice('--target-directory='.length));
+      else if (a === '--suffix') i++;
+      continue;
+    }
+    if (!ended && a.startsWith('-') && a !== '-') {
+      // In a cluster, the first of t (target) or S (suffix) takes the rest of
+      // the word, or the next word, as its value.
+      const k = [...a.slice(1)].findIndex((ch) => ch === 't' || ch === 'S') + 1;
+      if (k > 0) {
+        const value = a.slice(k + 1) || (args[++i] ?? '');
+        if (a[k] === 't') dest.push(value);
+      }
+      continue;
+    }
+    sources.push(a);
+  }
+  if (dest.length === 0 && sources.length > 0) dest.push(sources.pop());
+  return { sources, dest };
+}
+
+/**
+ * True when copying or moving `sources` to `dest` writes in the store: `dest`
+ * is in it, or `dest` is a directory above it that receives a source with the
+ * store's own name (`cp -r /tmp/wisdom ~/.kookr/`). A source with a trailing
+ * slash keeps its name except for rsync, which copies its contents.
+ */
+function receivesIntoStore(dest, sources, name, dir, ctx) {
+  if (inStore(dest, dir, ctx)) return true;
+  return sources.some((src) => {
+    const b = base(name === 'rsync' ? src : src.replace(/\/+$/, ''));
+    return b !== '' && b !== '.' && b !== '..' && inStore(`${dest}/${b}`, dir, ctx);
+  });
+}
+
 /** tar: the archive it creates, or the directory it extracts into. */
 function tarTargets(args, dir) {
   const first = args[0] ?? '';
@@ -550,16 +600,17 @@ function examine(w0, state, ctx) {
     const p = parseArgs(args, ANY_OPERAND.get(name));
     if (name === 'mv') {
       // A source that holds the store moves it; the destination only receives.
-      const targetDir = p.values('-t', '--target-directory');
-      const sources = targetDir.length > 0 ? p.operands : p.operands.slice(0, -1);
-      const dest = targetDir.length > 0 ? targetDir : p.operands.slice(-1);
-      return sources.some((o) => holdsStore(o, dir, ctx)) || dest.some((o) => inStore(o, dir, ctx)) ? text : null;
+      const { sources, dest } = mvOperands(args);
+      return sources.some((o) => holdsStore(o, dir, ctx)) || dest.some((o) => receivesIntoStore(o, sources, name, dir, ctx)) ? text : null;
     }
     const recursive = name === 'rm' && (p.has('--recursive') || p.shortHas('r') || p.shortHas('R'));
     const hit = recursive ? p.operands.some((o) => holdsStore(o, dir, ctx)) : p.operands.some((o) => inStore(o, dir, ctx));
     return hit ? text : null;
   }
-  if (DEST_ONLY.has(name)) return destination(name, args).some((o) => inStore(o, dir, ctx)) ? text : null;
+  if (DEST_ONLY.has(name)) {
+    const sources = parseArgs(args).operands;
+    return destination(name, args).some((o) => receivesIntoStore(o, sources, name, dir, ctx)) ? text : null;
+  }
   if (name === 'dd') return args.some((a) => a.startsWith('of=') && inStore(a.slice(3), dir, ctx)) ? text : null;
 
   const edited = inPlaceTargets(name, args);
