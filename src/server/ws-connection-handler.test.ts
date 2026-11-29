@@ -661,3 +661,74 @@ describe('handleWsConnection — kookr ask in Lucy\'s panel (operatorAsks / answ
     expect(sentOf(ws).some((m) => m.type === 'alert' && /schema validation/.test(m.summary))).toBe(true);
   });
 });
+
+describe('handleWsConnection — the monthly wisdom review (wisdomReview / wisdomReviewRate)', () => {
+  const view = { month: '2026-12', state: 'open' as const, items: [{ item: '0123456789abcdef', claim: 'c', applies_when: 'a', fails_when: 'f' }], rated: 0, total: 1 };
+  const sentOf = (ws: FakeWs) => ws.send.mock.calls.map((c) => JSON.parse(c[0] as string));
+
+  function depsWithReview(rate = vi.fn(async () => ({ ok: true as const, view }))) {
+    const wisdomReview = {
+      currentView: vi.fn(() => view),
+      rateFromDashboard: rate,
+      submitFromDashboard: vi.fn(async () => ({ ok: true as const, view })),
+      commentFromDashboard: vi.fn(async () => ({ ok: true as const, view })),
+    };
+    return { deps: { ...makeDeps(), wisdomReview } as unknown as WsConnectionDeps, wisdomReview };
+  }
+
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('sends an owner the blind review on connect, and never a viewer', () => {
+    const ws = makeFakeWs();
+    handleWsConnection(ws as unknown as WebSocket, registrar, depsWithReview().deps, OWNER);
+    expect(sentOf(ws).filter((m) => m.type === 'wisdomReview')).toEqual([{ type: 'wisdomReview', review: view }]);
+    for (const viewer of [VIEWER, VIEWER_PROJECTS]) {
+      const vws = makeFakeWs();
+      const { deps, wisdomReview } = depsWithReview();
+      handleWsConnection(vws as unknown as WebSocket, registrar, deps, viewer);
+      expect(sentOf(vws).some((m) => m.type === 'wisdomReview')).toBe(false);
+      expect(wisdomReview.currentView).not.toHaveBeenCalled();
+    }
+  });
+
+  it('records an owner’s rating, submission and comment without the router', async () => {
+    const ws = makeFakeWs();
+    const { deps, wisdomReview } = depsWithReview();
+    handleWsConnection(ws as unknown as WebSocket, registrar, deps, OWNER);
+    ws.send.mockClear();
+    await dispatch(ws, { type: 'wisdomReviewRate', item: '0123456789abcdef', rating: 'wrong' });
+    await dispatch(ws, { type: 'wisdomReviewSubmit', comment: 'ok' });
+    await dispatch(ws, { type: 'wisdomReviewComment', comment: 'later thought' });
+    expect(wisdomReview.rateFromDashboard).toHaveBeenCalledWith('0123456789abcdef', 'wrong');
+    expect(wisdomReview.submitFromDashboard).toHaveBeenCalledWith('ok');
+    expect(wisdomReview.commentFromDashboard).toHaveBeenCalledWith('later thought');
+    expect(handleMessageSafe).not.toHaveBeenCalled();
+    expect(sentOf(ws)).toEqual([
+      { type: 'wisdomReviewResult', ok: true },
+      { type: 'wisdomReviewResult', ok: true },
+      { type: 'wisdomReviewResult', ok: true },
+    ]);
+  });
+
+  it('reports a refusal with a fresh view', async () => {
+    const ws = makeFakeWs();
+    const { deps } = depsWithReview(vi.fn(async () => ({ ok: false as const, reason: 'already_rated' as const })) as never);
+    handleWsConnection(ws as unknown as WebSocket, registrar, deps, OWNER);
+    ws.send.mockClear();
+    await dispatch(ws, { type: 'wisdomReviewRate', item: '0123456789abcdef', rating: 'helpful' });
+    expect(sentOf(ws)).toEqual([
+      { type: 'wisdomReviewResult', ok: false, reason: 'already_rated' },
+      { type: 'wisdomReview', review: view },
+    ]);
+  });
+
+  it('refuses a viewer’s rating before it reaches the review', async () => {
+    const ws = makeFakeWs();
+    const { deps, wisdomReview } = depsWithReview();
+    handleWsConnection(ws as unknown as WebSocket, registrar, deps, VIEWER);
+    ws.send.mockClear();
+    await dispatch(ws, { type: 'wisdomReviewRate', item: '0123456789abcdef', rating: 'helpful' });
+    expect(wisdomReview.rateFromDashboard).not.toHaveBeenCalled();
+    expect(isAllowedViewerInbound(VIEWER, 'wisdomReviewRate')).toBe(false);
+  });
+});

@@ -1,4 +1,5 @@
 import { ASK_LIMITS } from './asks.js';
+import { WISDOM_REVIEW_MAX_COMMENT_CHARS, WISDOM_REVIEW_TOKEN_PATTERN } from './wisdom-review.js';
 import { z } from 'zod';
 import { type ClientMessage, MAX_BATCH_ABORT_TASKS } from './messages.js';
 import { TELEMETRY_EVENT_TYPES } from './telemetry.js';
@@ -270,6 +271,14 @@ const ClientMessageSchemaImpl = z.union([
     optionIndex: z.number().int().min(0).max(ASK_LIMITS.maxOptions - 1).optional(),
     text: z.string().max(ASK_LIMITS.maxAnswerTextChars).optional(),
   }),
+  // The monthly wisdom review rated or submitted in the dashboard (issue #4316, M4).
+  z.object({
+    type: z.literal('wisdomReviewRate'),
+    item: z.string().regex(WISDOM_REVIEW_TOKEN_PATTERN),
+    rating: z.enum(['helpful', 'neutral', 'wrong']),
+  }),
+  z.object({ type: z.literal('wisdomReviewSubmit'), comment: z.string().max(WISDOM_REVIEW_MAX_COMMENT_CHARS).optional() }),
+  z.object({ type: z.literal('wisdomReviewComment'), comment: z.string().min(1).max(WISDOM_REVIEW_MAX_COMMENT_CHARS) }),
   z.object({
     type: z.literal('switchClaudeAccount'),
     requestId: z.string().min(1).max(64),

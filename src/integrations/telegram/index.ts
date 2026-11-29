@@ -8,6 +8,14 @@
 
 import { DEFAULT_ASK_LINK_LABEL, type AskAnswerPort, type AskNotifier, type AskRecord, type AnswerRejection } from '../../shared/contracts/asks.js';
 import { createHash } from 'node:crypto';
+import {
+  WISDOM_REVIEW_CALLBACK_PATTERN,
+  WISDOM_REVIEW_CALLBACK_PREFIX,
+  wisdomRatingFromCode,
+  type WisdomReviewAnswerPort,
+  type WisdomReviewNotifier,
+  type WisdomReviewRejection,
+} from '../../shared/contracts/wisdom-review.js';
 import { DEFAULT_AGENT_TYPE, type AgentType } from '../../core/agent-types.js';
 import type { LlmClient } from '../../core/llm-client.js';
 import type { LaunchOpts, LaunchResult } from '../../shared/contracts/launch.js';
@@ -137,6 +145,12 @@ export interface StartTelegramTriggerDeps {
    * are registered together so a question is never sent that cannot be answered.
    */
   asks?: AskAnswerPort;
+  /**
+   * The monthly wisdom review (issue #4316, M4). When set, the handle exposes a
+   * `wisdomReview` notifier and the `wr:` buttons and replies to review
+   * messages are handled; registered together, like `asks`.
+   */
+  wisdomReview?: WisdomReviewAnswerPort;
   /**
    * The operator's inbox for `/brief` (issue #3931), read in-process from the
    * server. When unset, `/brief` replies that it is unavailable.
@@ -337,6 +351,26 @@ function specHash(spec: ValidatedTaskSpec, chatId: number): string {
 /**
  * Backoff in ms for a poll-loop error. Honors Telegram's `retry_after` on 429.
  */
+/** What a refused review tap shows as its toast. */
+const WISDOM_REVIEW_REJECTION_TEXT: Record<WisdomReviewRejection, string> = {
+  no_review: 'This review no longer exists.',
+  closed: 'This review is closed.',
+  unknown_item: 'This item is not in the review.',
+  already_rated: 'Already rated: the first rating counts.',
+  nothing_rated: 'Rate at least one item first.',
+  wrong_chat: 'This button belongs to another message.',
+  invalid: 'Invalid button.',
+};
+
+/** A Telegram 429 as the review service reads it: the error, with how long to wait. */
+function withRetryAfter(err: unknown): Error {
+  const e = err instanceof Error ? err : new Error(String(err));
+  if (err instanceof TelegramApiError && err.status === 429) {
+    return Object.assign(e, { retryAfterMs: (err.retryAfter ?? 5) * 1000 });
+  }
+  return e;
+}
+
 function backoffMs(err: unknown, attempt: number): number {
   if (err instanceof TelegramApiError && err.retryAfter) {
     return Math.min(60_000, err.retryAfter * 1000);
@@ -362,6 +396,9 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
   const state = await StateStore.open(paths.state);
   const pending = await PendingStore.open(paths.pendingDir);
   const limiter: RateLimiter = createTokenBucket(deps.perMinuteRateLimit ?? 10);
+  // A review is 13 taps in a row: its own bucket, so rating it never trips the
+  // task-spawn limit (and a burst of taps never blocks the next task request).
+  const reviewLimiter: RateLimiter = createTokenBucket(60);
   const dailyCap = new DailyCap(deps.maxSpawnsPerDay ?? 50, state);
   const api = new TelegramApiClient(deps.token);
 
@@ -589,6 +626,16 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
       const hit = deps.asks.findByMessage(m.chat.id, replyToId);
       if (hit) {
         await handleAskText(m.chat.id, userId, replyToId, hit, text);
+        return;
+      }
+    }
+    // The wisdom review: a reply to one of its messages is the review's comment,
+    // never a task request.
+    if (replyToId !== undefined && deps.wisdomReview && !text.startsWith('/')) {
+      const outcome = await deps.wisdomReview.comment({ chatId: m.chat.id, replyToMessageId: replyToId, text });
+      if (outcome !== 'not_review') {
+        audit({ kind: 'wisdom_review_comment', sender: userId, outcome });
+        await sendMessageSafe(m.chat.id, outcome === 'recorded' ? '📝 Comment recorded for the wisdom review.' : 'This wisdom review is closed, so the comment was not recorded.');
         return;
       }
     }
@@ -893,8 +940,57 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
     }
   }
 
+  /**
+   * Wisdom review button (issue #4316, M4): `wr:<token>:<h|n|w>` rates an item,
+   * `wr:<token>:f` finishes the review. The token is opaque and server-side; the
+   * service checks that the tap came from the message the token was sent on.
+   */
+  async function handleWisdomReviewCallback(cb: NonNullable<TelegramUpdate['callback_query']>, data: string): Promise<void> {
+    if (!deps.allowedUserIds.has(cb.from.id)) {
+      audit({ kind: 'dropped_unauthorized' });
+      await api.answerCallbackQuery(cb.id).catch(() => undefined);
+      return;
+    }
+    if (!reviewLimiter.allow(cb.from.id)) {
+      audit({ kind: 'rate_limited', sender: cb.from.id });
+      await api.answerCallbackQuery(cb.id, 'Too many taps. Try again in a minute.').catch(() => undefined);
+      return;
+    }
+    const match = WISDOM_REVIEW_CALLBACK_PATTERN.exec(data);
+    const message = cb.message;
+    if (!deps.wisdomReview || !match || !message || message.chat.type !== 'private') {
+      audit({ kind: 'wisdom_review_rejected', sender: cb.from.id, reason: !deps.wisdomReview ? 'unavailable' : !match ? 'malformed' : 'wrong_chat' });
+      await api.answerCallbackQuery(cb.id, !deps.wisdomReview ? 'The wisdom review is unavailable.' : 'Invalid button.').catch(() => undefined);
+      return;
+    }
+    const [, token, code] = match as unknown as [string, string, string];
+    const binding = { token, chatId: message.chat.id, messageId: message.message_id };
+    const rating = wisdomRatingFromCode(code);
+    try {
+      const result = rating
+        ? await deps.wisdomReview.rate({ ...binding, rating })
+        : await deps.wisdomReview.finish(binding);
+      if (result.ok) {
+        audit({ kind: rating ? 'wisdom_review_rated' : 'wisdom_review_finished', sender: cb.from.id });
+        await api.answerCallbackQuery(cb.id, rating ? 'Recorded' : 'Review submitted').catch(() => undefined);
+      } else {
+        audit({ kind: 'wisdom_review_rejected', sender: cb.from.id, reason: result.reason });
+        await api.answerCallbackQuery(cb.id, WISDOM_REVIEW_REJECTION_TEXT[result.reason]).catch(() => undefined);
+      }
+    } catch (err) {
+      audit({ kind: 'wisdom_review_rejected', sender: cb.from.id, reason: 'failed', err: String(err) });
+      await api.answerCallbackQuery(cb.id, 'Could not record that. Try again.').catch(() => undefined);
+    }
+  }
+
   async function handleCallback(cb: NonNullable<TelegramUpdate['callback_query']>): Promise<void> {
     const data = cb.data ?? '';
+
+    // Wisdom review buttons: before every legacy path, like `kookr ask` below.
+    if (data.startsWith(WISDOM_REVIEW_CALLBACK_PREFIX)) {
+      await handleWisdomReviewCallback(cb, data);
+      return;
+    }
 
     // `kookr ask` buttons. Handled first and returns before every legacy path,
     // in particular before `callback_invalid`, which would log the raw data.
@@ -1389,11 +1485,43 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
     }
     : undefined;
 
+  // Wisdom review transport (issue #4316, M4). The review goes to the bot
+  // owner's private chat, which in Telegram has the user's id; with several
+  // allowed users nothing is guessed, as for the alert owner-chat fallback.
+  const wisdomReviewNotifier: WisdomReviewNotifier | undefined = deps.wisdomReview
+    ? {
+      chat() {
+        if (deps.allowedUserIds.size === 0) return { error: 'no Telegram user is allowed (KOOKR_TELEGRAM_ALLOWED_USERS is empty)' };
+        if (deps.allowedUserIds.size > 1) return { error: 'the Telegram bot has several allowed users, so the operator chat is not known' };
+        return { chatId: deps.allowedUserIds.values().next().value as number };
+      },
+      async send(chatId, text, buttons) {
+        try {
+          const markup = buttons ? { inline_keyboard: buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.callbackData }))) } : undefined;
+          const sent = await api.sendMessage(chatId, text, markup);
+          audit({ kind: 'wisdom_review_sent', chatId });
+          return { chatId, messageId: sent.message_id };
+        } catch (err) {
+          throw withRetryAfter(err);
+        }
+      },
+      async edit(delivery, text, buttons) {
+        try {
+          const markup = buttons ? { inline_keyboard: buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.callbackData }))) } : undefined;
+          await api.editMessageText(delivery.chatId, delivery.messageId, text, markup);
+        } catch (err) {
+          throw withRetryAfter(err);
+        }
+      },
+    }
+    : undefined;
+
   return {
     stop,
     onPermissionBlocked,
     onTaskOutcome,
     ...(askNotifier ? { ask: askNotifier } : {}),
+    ...(wisdomReviewNotifier ? { wisdomReview: wisdomReviewNotifier } : {}),
     ...(permissionCard ? { permissionCard } : {}),
   };
 }

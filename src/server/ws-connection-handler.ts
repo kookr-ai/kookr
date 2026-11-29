@@ -44,6 +44,8 @@ import type { TerminalInputCoordinatorPort } from './terminal-input-coordinator.
 import { lucyPermissionMessage } from './lucy-permission-notice.js';
 import type { LucyPermissionCardView } from '../shared/contracts/lucy-permission.js';
 import type { UserInputDeliveryService } from './user-input-delivery-service.js';
+import type { WisdomReviewService } from './wisdom-review/review-service.js';
+import type { WisdomReviewActionResult } from '../shared/contracts/wisdom-review.js';
 import {
   serializeServerMessageWithSnapshotPayloadPolicy,
   snapshotScopeKey,
@@ -223,6 +225,12 @@ export interface WsConnectionDeps {
    * chose in her panel. Absent when asks are unavailable (Telegram not configured).
    */
   operatorAsks?: OperatorAsksPort;
+  /**
+   * The monthly wisdom review (issue #4316, M4): its blind view is sent to an
+   * owner on connect, and the owner's ratings, submission and comment arrive
+   * here. Absent when `KOOKR_WISDOM_REVIEW=0`.
+   */
+  wisdomReview?: Pick<WisdomReviewService, 'currentView' | 'rateFromDashboard' | 'submitFromDashboard' | 'commentFromDashboard'>;
   /** Lucy's permission cards (issue #3932), sent to an owner on connect, without a sentence to say. */
   lucyPermissionCards?: () => LucyPermissionCardView[];
 }
@@ -422,6 +430,15 @@ export function handleWsConnection(
     }
   }
 
+  // The wisdom review for the dashboard banner and panel. Owner path only, like the questions above.
+  if (deps.wisdomReview && ws.readyState === 1) {
+    try {
+      ws.send(JSON.stringify({ type: 'wisdomReview', review: deps.wisdomReview.currentView() } satisfies ServerMessage));
+    } catch (err) {
+      console.warn('[wisdom-review] could not send the review on connect:', err);
+    }
+  }
+
   // Lucy's permission cards, so a reload shows them again. No `announce`: what she said is not said again.
   if (deps.lucyPermissionCards && ws.readyState === 1) {
     try {
@@ -612,6 +629,37 @@ function wireWsMessageHandlers(
           if (asks && result?.ok !== true) {
             ws.send(JSON.stringify({ type: 'operatorAsks', asks: asks.list(), serverNow: Date.now() } satisfies ServerMessage));
           }
+        }
+        return;
+      }
+
+      // The wisdom review rated, submitted or commented in the dashboard. Like
+      // `answerAsk`: owners only, handled before the router, and always answered.
+      if (msg.type === 'wisdomReviewRate' || msg.type === 'wisdomReviewSubmit' || msg.type === 'wisdomReviewComment') {
+        if (actor.kind !== 'owner') return;
+        const review = deps.wisdomReview;
+        let result: WisdomReviewActionResult | undefined;
+        let threw = false;
+        try {
+          if (review) {
+            result = msg.type === 'wisdomReviewRate'
+              ? await review.rateFromDashboard(msg.item, msg.rating)
+              : msg.type === 'wisdomReviewSubmit'
+                ? await review.submitFromDashboard(msg.comment)
+                : await review.commentFromDashboard(msg.comment);
+          }
+        } catch (err) {
+          threw = true;
+          console.warn('[wisdom-review] recording a dashboard action failed:', err);
+        }
+        if (ws.readyState === 1) {
+          ws.send(JSON.stringify({
+            type: 'wisdomReviewResult',
+            ok: result?.ok === true,
+            ...(result === undefined ? { reason: threw ? 'failed' as const : 'unavailable' as const } : result.ok ? {} : { reason: result.reason }),
+          } satisfies ServerMessage));
+          // A refused action usually means this tab is out of date: send the current view.
+          if (review && result?.ok !== true) ws.send(JSON.stringify({ type: 'wisdomReview', review: review.currentView() } satisfies ServerMessage));
         }
         return;
       }

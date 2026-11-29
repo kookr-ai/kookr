@@ -298,6 +298,11 @@ const serverMessageCases = [
     text: 'Docs link audit says it is finished and wants your review.',
   }),
   serverMessageCase({
+    type: 'wisdomReview',
+    review: { month: '2026-12', state: 'open', items: [{ item: '0123456789abcdef', claim: 'c', applies_when: 'a', fails_when: 'f' }], rated: 0, total: 1 },
+  }),
+  serverMessageCase({ type: 'wisdomReviewResult', ok: false, reason: 'already_rated' }),
+  serverMessageCase({
     type: 'lucy_action',
     conversationId: 'c1',
     outcome: { outcome: 'done', proposalId: 'p1', kind: 'reply', taskId: 't1' },

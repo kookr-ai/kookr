@@ -378,6 +378,8 @@ export interface RouteDeps {
   issueClaims?: import('./issue-claim-routes.js').IssueClaimRouteDeps;
   /** `kookr ask` service (rfc-kookr-ask); undefined when Telegram is not configured. */
   asks?: import('./ask-routes.js').AskRouteDeps;
+  /** The monthly wisdom review (issue #4316, M4); undefined when `KOOKR_WISDOM_REVIEW=0`. */
+  wisdomReview?: NonNullable<import('./wisdom-review-routes.js').WisdomReviewRouteDeps['service']>;
   /**
    * Interrupted-task batches (issue #4215). `bindReopen` receives the routes' own Reopen command,
    * which is what a batch decision runs for each task.

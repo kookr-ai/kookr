@@ -722,6 +722,9 @@ const clientMessageRoundTripCases = [
     }],
   }),
   clientMessageCase({ type: 'worktree:inspectCleanup', taskId: 'task-1' }),
+  clientMessageCase({ type: 'wisdomReviewRate', item: '0123456789abcdef', rating: 'wrong' }),
+  clientMessageCase({ type: 'wisdomReviewSubmit', comment: 'fine' }),
+  clientMessageCase({ type: 'wisdomReviewComment', comment: 'too vague' }),
   clientMessageCase({ type: 'requestResync', reason: 'seq_gap', haveSeq: 12 }),
 ] as const;
 

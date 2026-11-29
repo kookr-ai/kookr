@@ -1,4 +1,5 @@
 import type { AskNotifier } from './asks.js';
+import type { WisdomReviewNotifier } from './wisdom-review.js';
 
 export type TelegramTaskOutcome =
   | { kind: 'completion_ready'; note?: string }
@@ -63,6 +64,8 @@ export interface TelegramHandle {
    * ask service, so the sender and the callback handler are registered together.
    */
   ask?: AskNotifier;
+  /** Transport for the monthly wisdom review (issue #4316, M4); present only when started with the review service. */
+  wisdomReview?: WisdomReviewNotifier;
   /** Present when approval routing is wired (the reply bridge was passed in). */
   permissionCard?: PermissionPromptCardPort;
 }
