@@ -626,6 +626,21 @@ describe('idempotency and the lock', () => {
     expect(storeIds()).toEqual(['core/w-core-honest.md', 'techniques/w-existing.md']);
   });
 
+  it('a run after midnight UTC on Monday finishes the week that the Sunday collect started', async () => {
+    let now = new Date('2026-11-29T23:50:00Z'); // Sunday, the last day of 2026-W48
+    const d = deps(fixture(), fakeChecker(), { now: () => now });
+    expect(collect(d, { dryRun: false }).code).toBe(0);
+    writeDrafts([technique(0)]);
+    now = new Date('2026-11-30T00:20:00Z'); // Monday, 2026-W49 by the clock
+    const r = await run(d, { dryRun: false });
+    expect(r.code, r.lines.join('\n')).toBe(0);
+    const report = readReport();
+    expect(report.week).toBe('2026-W48');
+    expect(report.applied.map((a) => a.id)).toEqual(['w-2026-w48-01']);
+    expect(existsSync(join(reports, 'distill-2026-W49.json'))).toBe(false);
+    expect(existsSync(join(reports, '.distill.lock'))).toBe(false);
+  });
+
   it('releases the lock and removes the work files after a run', async () => {
     await cycle(fixture(), fakeChecker(), [technique(0)]);
     expect(existsSync(join(reports, '.distill.lock'))).toBe(false);

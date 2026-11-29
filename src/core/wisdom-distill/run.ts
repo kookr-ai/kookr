@@ -414,15 +414,20 @@ function nextEntryId(week: string, taken: Set<string>): string {
 export async function run(deps: DistillDeps, opts: { dryRun: boolean }): Promise<StepResult> {
   const clock = deps.now ?? (() => new Date());
   const startedAt = clock();
-  const week = isoWeek(startedAt);
   const reportsDir = deps.reportsDir;
+  // The week is the one collect recorded in the lock, not the clock's: a
+  // collect late on Sunday (the last day of an ISO week) and a run after
+  // midnight UTC belong to the same week. Without a lock of this mode, the
+  // clock's week only serves to find the report and say "already ran".
+  const lockBody = readLock(join(reportsDir, LOCK_FILE));
+  const week = lockBody && lockBody.dry_run === opts.dryRun && typeof lockBody.week === 'string' ? lockBody.week : isoWeek(startedAt);
   const dir = workDir(reportsDir, week, opts.dryRun);
   const poolPath = join(dir, 'pool.json');
   const reportName = reportFileName(week, opts.dryRun);
   const reportPath = join(reportsDir, reportName);
 
   const pool = existsSync(poolPath) ? (JSON.parse(readFileSync(poolPath, 'utf8')) as PoolFile) : null;
-  const holdsLock = pool !== null && readLock(join(reportsDir, LOCK_FILE))?.token === pool.token;
+  const holdsLock = pool !== null && lockBody?.token === pool.token;
   if (!opts.dryRun && existsSync(reportPath)) {
     if (holdsLock) releaseLock(reportsDir, pool.token);
     return { code: 0, lines: [`already ran: ${week} has a report at ${reportPath}; nothing applied.`], json: { status: 'already-ran', week, report: reportPath } };
