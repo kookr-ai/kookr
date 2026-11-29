@@ -51,6 +51,9 @@ importers:
       agent-notebook:
         specifier: 0.12.0
         version: 0.12.0
+      agent-wisdom:
+        specifier: 0.1.1
+        version: 0.1.1
       better-sqlite3:
         specifier: ^13.0.3
         version: 13.0.3
@@ -802,6 +805,11 @@ packages:
 
   agent-notebook@0.12.0:
     resolution: {integrity: sha512-z6RFWEI8TTQNa7AYblkTXhbU7vpkkE583KIG5ljHlcaZHx6xRqBzqBXT3qHLTDkLbX4bzIh2wQVbA7Y4WD+Pzw==}
+    engines: {node: '>=18'}
+    hasBin: true
+
+  agent-wisdom@0.1.1:
+    resolution: {integrity: sha512-1e45J5g4ROUhcc91PFxt73lJ3w/UFi9I33UbOg1E7wEdlASYv/fle5WQn/IOxvlUzezOil/jt5AYzxGQkY8Eyw==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -2023,6 +2031,10 @@ snapshots:
   agent-base@7.1.4: {}
 
   agent-notebook@0.12.0: {}
+
+  agent-wisdom@0.1.1:
+    dependencies:
+      yaml: 2.9.1
 
   asn1.js@5.4.1:
     dependencies:
