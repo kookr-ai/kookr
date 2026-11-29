@@ -18391,3 +18391,190 @@ button.avatar-desk-row:focus-visible { outline: 2px solid var(--teal); outline-o
 }
 /* An empty conversation (only her opening words): the hello and its chips sit right under her portrait, so the eye goes portrait, hello, chips. Once there is an exchange the thread is as before, newest at the bottom. */
 .avatar-dock-room[data-room-rail="true"] .avatar-thread-content[data-opening="true"] { justify-content: flex-start; min-height: 0; }
+
+/* The monthly wisdom review (issue #4316, M4): banner while a review is open, and its panel. */
+.wisdom-review-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  background: rgba(13, 148, 136, 0.16);
+  border-bottom: 1px solid rgba(45, 212, 191, 0.45);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.wisdom-review-banner__badge {
+  flex: 0 0 auto;
+  text-transform: uppercase;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(45, 212, 191, 0.18);
+  color: var(--text-bright);
+}
+
+.wisdom-review-banner__text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wisdom-review-banner__open,
+.wisdom-review-banner__dismiss {
+  flex: 0 0 auto;
+  font-size: 13px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-bright);
+  padding: 2px 10px;
+  cursor: pointer;
+}
+
+.wisdom-review-banner__dismiss {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  padding: 0 6px;
+}
+
+.wisdom-review-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  overflow-y: auto;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 24px 12px;
+}
+
+.wisdom-review-panel {
+  width: 100%;
+  max-width: 640px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.wisdom-review-panel__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.wisdom-review-panel__header h2 {
+  font-size: 16px;
+  margin: 0;
+  color: var(--text-bright);
+}
+
+.wisdom-review-panel__close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 20px;
+  cursor: pointer;
+}
+
+.wisdom-review-panel__intro,
+.wisdom-review-panel__result {
+  color: var(--text-secondary);
+}
+
+.wisdom-review-panel__items {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wisdom-review-item {
+  border: 1px solid var(--border-dim);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg-card);
+}
+
+.wisdom-review-item__claim {
+  margin: 0 0 6px;
+  color: var(--text-bright);
+  font-size: 14px;
+}
+
+.wisdom-review-item__when {
+  margin: 2px 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.wisdom-review-item__when span {
+  color: var(--text-muted);
+}
+
+.wisdom-review-item__ratings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.wisdom-review-item__rate,
+.wisdom-review-panel__submit {
+  font-size: 14px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-bright);
+  cursor: pointer;
+}
+
+.wisdom-review-item__rate:disabled,
+.wisdom-review-panel__submit:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.wisdom-review-item__rate--chosen,
+.wisdom-review-item__rate--chosen:disabled {
+  opacity: 1;
+  border-color: var(--teal);
+  color: var(--teal);
+}
+
+.wisdom-review-panel__footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wisdom-review-panel__footer textarea {
+  font-size: 14px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text);
+  padding: 6px 8px;
+}
+
+.wisdom-review-panel__actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.wisdom-review-panel__refused {
+  color: var(--red);
+  font-size: 13px;
+}
