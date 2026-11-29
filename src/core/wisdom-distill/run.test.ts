@@ -493,6 +493,43 @@ describe('what a candidate becomes', () => {
     expect(checker.calls).toHaveLength(0);
   });
 
+  it('withholds a secret or personal data on every rejection path, not only for well-formed judgments', async () => {
+    const email = 'someone@example.org';
+    const token = 'ghp_abcdefghijklmnopqrstuvwxyz0123'; // pragma: allowlist secret (fake token, a fixture for the filter)
+    const candidates: unknown[] = [
+      { outcome: 'judgment', kind: 'technique', claim: `Ask ${email} first`, applies_when: 'x' }, // malformed: fields missing
+      technique(1, { kind: `odd ${email}` }), // the kind is echoed in the reason
+      technique(2, { sources: ['N001', `N9 ${token}`] }), // the source ids are echoed in the reason
+      ...Array.from({ length: 17 }, (_, i) => technique(i + 3, { sources: ['L001'] })),
+      technique(21, { claim: `Rotate ${token} weekly` }), // the 21st, over the bound of 20
+    ];
+    const checker = fakeChecker();
+    await cycle(fixture(), checker, candidates);
+    const raw = readFileSync(join(reports, `distill-${WEEK}.json`), 'utf8');
+    expect(raw).not.toContain(email);
+    expect(raw).not.toContain(token);
+    const rejected = readReport().rejected;
+    expect(rejected[0]).toEqual({ claim: '[withheld]', reason: 'over the bound of 20 drafted candidates per run' });
+    expect(rejected[1]).toEqual({ claim: '[withheld]', reason: 'judgment needs a non-blank "fails_when"' });
+    expect(rejected[2]!.reason).toMatch(/^\[withheld: /);
+    expect(rejected[3]!.reason).toMatch(/^\[withheld: /);
+  });
+
+  it('a pause written while the run is gating stops the applies that follow', async () => {
+    const checker = fakeChecker();
+    const pausing: CheckerResolver = (fam) => {
+      const c = checker.resolver(fam) as BlindChecker;
+      return { ...c, async check(p) {
+        writeFileSync(join(reports, 'pause.json'), '{}');
+        return c.check(p);
+      } };
+    };
+    await cycle(fixture(), checker, [technique(0)], { over: { checker: pausing } });
+    const report = readReport();
+    expect(report.paused).toBe(true);
+    expect(report.applied).toEqual([]);
+  });
+
   it('repo-specific drafted text is rejected', async () => {
     await cycle(fixture(), fakeChecker(), [technique(0, { applies_when: 'editing src/core/run.ts in kookr' })]);
     expect(readReport().rejected[0]!.reason).toBe('drafted text names a repository, issue or file; entries must be general');

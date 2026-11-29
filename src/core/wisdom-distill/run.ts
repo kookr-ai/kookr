@@ -62,7 +62,7 @@ import {
   type CheckerResolver,
   type JudgmentDraft,
 } from './gate.js';
-import { buildPool, staleItems, type PoolItem, type PoolResult, type PoolSource, type SourceReaders } from './sources.js';
+import { buildPool, exclusionReason, staleItems, type PoolItem, type PoolResult, type PoolSource, type SourceReaders } from './sources.js';
 
 // ---------------------------------------------------------------------------
 // Contract A
@@ -489,7 +489,14 @@ async function gateAndApply(deps: DistillDeps, ctx: GateContext): Promise<Distil
     guards: [],
     errors: [...pool.errors],
   };
-  const reject = (claim: string, reason: string) => report.rejected.push({ claim, reason });
+  // Every drafted string that reaches the report goes through the secret and
+  // personal-data filter here, whichever path rejected it (a malformed draft,
+  // one over the bound, an echoed kind or source id).
+  const shown = (text: string) => (exclusionReason(text) ? '[withheld]' : text);
+  const reject = (claim: string, reason: string) => report.rejected.push({
+    claim: shown(claim),
+    reason: exclusionReason(reason) ? '[withheld: the reason quotes drafted text that looks like a secret or personal data]' : reason,
+  });
 
   // Drafts
   const draftsPath = join(ctx.dir, 'drafts.json');
@@ -497,7 +504,7 @@ async function gateAndApply(deps: DistillDeps, ctx: GateContext): Promise<Distil
   try {
     drafts = parseDraftsFile(readFileSync(draftsPath, 'utf8'));
   } catch (err) {
-    report.errors.push(existsSync(draftsPath) ? (err instanceof Error ? err.message : String(err)) : `no drafts file at ${draftsPath}`);
+    report.errors.push(existsSync(draftsPath) ? shown(err instanceof Error ? err.message : String(err)) : `no drafts file at ${draftsPath}`);
     report.finished = ctx.clock().toISOString();
     return report;
   }
@@ -681,10 +688,12 @@ async function gateAndApply(deps: DistillDeps, ctx: GateContext): Promise<Distil
 
     // What a passing candidate becomes.
     if (kind === 'value') {
-      report.values.push({ claim: d.claim, reason: `passed the gate (blind check by ${checker.model}: ${outcome.reason}); value entries need value probes (slice M5), so this run never applies one` });
+      report.values.push({ claim: d.claim, reason: `passed the gate (blind check by ${checker.model}: ${shown(outcome.reason)}); value entries need value probes (slice M5), so this run never applies one` });
       continue;
     }
-    if (ctx.dryRun || paused) {
+    // A pause written while the run was gating stops the applies that follow.
+    if (!report.paused && existsSync(join(deps.reportsDir, 'pause.json'))) report.paused = true;
+    if (ctx.dryRun || report.paused) {
       reject(d.claim, `passed the gate; not applied (${ctx.dryRun ? 'dry run' : 'paused: pause.json is present'})`);
       continue;
     }
