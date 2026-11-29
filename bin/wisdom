@@ -1,0 +1,5 @@
+#!/bin/sh
+# wisdom — PATH shim for Kookr-spawned agents (issue #4316). Read-only lookup
+# over the private wisdom store; execs the node entry next to this file.
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec node "$dir/wisdom.js" "$@"
