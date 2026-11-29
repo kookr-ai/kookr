@@ -52,8 +52,8 @@ importers:
         specifier: 0.12.0
         version: 0.12.0
       agent-wisdom:
-        specifier: 0.2.0
-        version: 0.2.0
+        specifier: 0.3.0
+        version: 0.3.0
       better-sqlite3:
         specifier: ^13.0.3
         version: 13.0.3
@@ -808,8 +808,8 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
-  agent-wisdom@0.2.0:
-    resolution: {integrity: sha512-tsc5rAlGzi0BoiexwuVANWSfYA536UZp7piiW2hd4Edh5tFHzRDPSXxWJFWqKtuBc2PhwW9b4TwVHFRhrVVEWQ==}
+  agent-wisdom@0.3.0:
+    resolution: {integrity: sha512-gDtJX85ENBhXhYx77sdTRvIxsjhDdZiNaLP7RaIB5ECDGAO0Aaj+YRPAy7Xd07w2Ibj98N9lVcAJBMbLRHCwKQ==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -2032,7 +2032,7 @@ snapshots:
 
   agent-notebook@0.12.0: {}
 
-  agent-wisdom@0.2.0:
+  agent-wisdom@0.3.0:
     dependencies:
       yaml: 2.9.1
 
