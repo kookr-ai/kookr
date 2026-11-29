@@ -131,6 +131,8 @@ describe('Bash', () => {
     `mv ${S}/core/a.md /tmp/`,
     `mv /tmp/a.md ${S}/core/`,
     'mv ~/.kookr ~/.kookr.old',
+    `mv -t /tmp ${S}/core/a.md`,
+    `mv -t ${S}/core /tmp/a.md`,
     `cp /tmp/a.md ${S}/core/`,
     `cp -t ${S}/core /tmp/a.md`,
     `cp --target-directory=${S} /tmp/a.md`,
@@ -138,7 +140,7 @@ describe('Bash', () => {
     `rsync -a /tmp/dir/ ${S}/`,
     `install -m 644 /tmp/a ${S}/a`,
     `ln -sf /tmp/evil ${S}/core/a.md`,
-    `sed -i s/a/b/ ${S}/core/a.md`,
+    `sed -i s/a/b/ ${S}/core/a.md`, // portability-ok: hook input, not run
     `sed -i.bak -e s/a/b/ ${S}/core/a.md`,
     `sed --in-place s/a/b/ ${S}/a`,
     `perl -pi -e s/a/b/ ${S}/a`,
@@ -152,7 +154,7 @@ describe('Bash', () => {
     `shred -u ${S}/a`,
     `find ${S} -name '*.md' -delete`,
     `find ${S} -type f -exec rm {} +`,
-    `find ${S} -type f -exec sed -i s/a/b/ {} \\;`,
+    `find ${S} -type f -exec sed -i s/a/b/ {} \\;`, // portability-ok: hook input, not run
     `find ${S} -name '*.md' | xargs rm`,
     `ls ${S}/core | xargs -I{} rm ${S}/core/{}`,
     `tar -xzf /tmp/a.tgz -C ${S}`,
@@ -178,7 +180,7 @@ describe('Bash', () => {
     `cd ${S} && rm core/a.md`,
     `cd ${S}; echo x > core/a.md`,
     `cd ${S} && git commit -m x`,
-    `cd ${S}/core && sed -i s/a/b/ a.md`,
+    `cd ${S}/core && sed -i s/a/b/ a.md`, // portability-ok: hook input, not run
     `cd ${S} && patch -p1 < /tmp/fix.diff`,
     // nested shells and one-liners
     `bash -c 'echo x >> ${S}/a'`,
@@ -248,6 +250,11 @@ describe('Bash', () => {
     // writes elsewhere, including the sibling with the same prefix
     'echo x > ~/.kookr/wisdom-backup/a',
     'rm -rf ~/.kookr/wisdom-backup',
+    // mv into a parent of the store only adds to that parent.
+    'mv build.log ~/',
+    'mv build.log ~/.kookr/',
+    'mv -t ~/.kookr build.log',
+    `mv ${S}-backup/a /tmp/`,
     'rm -rf /tmp/scratch',
     'rm ~/.kookr/hook-errors.log',
     'ls 2>&1 | tail -3',

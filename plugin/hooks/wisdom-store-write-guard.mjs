@@ -28,7 +28,7 @@
 //     store; `rm -r` and mv also when an operand holds the store (an ancestor);
 //   - cp, install, ln and rsync whose destination (last operand, or `-t`) is
 //     in the store; a source in the store is a read and is allowed;
-//   - dd `of=`, `sed -i`, `perl -i`, `gawk -i inplace`, patch, unzip, tar
+//   - dd `of=`, `sed -i`, `perl -i`, `gawk -i inplace`, patch, unzip, tar (portability-ok)
 //     extraction, curl and wget into the store;
 //   - find over the store with `-delete` or `-exec <writer>`; `xargs <writer>`
 //     when the command names the store;
@@ -242,7 +242,7 @@ const ANY_OPERAND = new Map([
 // Only the destination is written: `-t DIR`, else the last operand.
 const DEST_ONLY = new Set(['cp', 'install', 'ln', 'rsync']);
 
-/** The paths that an in-place editor (`sed -i`, `perl -i`, `gawk -i inplace`) rewrites, or null. */
+/** The paths that an in-place editor (`sed -i`, `perl -i`, `gawk -i inplace`) rewrites, or null. (portability-ok) */
 function inPlaceTargets(name, args) {
   if (name === 'sed' || name === 'gsed') {
     const p = parseArgs(args, ['-e', '-f', '--expression', '--file', '-l', '--line-length']);
@@ -548,9 +548,15 @@ function examine(w0, state, ctx) {
 
   if (ANY_OPERAND.has(name)) {
     const p = parseArgs(args, ANY_OPERAND.get(name));
-    const recursive = name === 'mv' || (name === 'rm' && (p.has('--recursive') || p.shortHas('r') || p.shortHas('R')));
-    const paths = [...p.operands, ...p.values('-t', '--target-directory')];
-    const hit = recursive ? paths.some((o) => holdsStore(o, dir, ctx)) : paths.some((o) => inStore(o, dir, ctx));
+    if (name === 'mv') {
+      // A source that holds the store moves it; the destination only receives.
+      const targetDir = p.values('-t', '--target-directory');
+      const sources = targetDir.length > 0 ? p.operands : p.operands.slice(0, -1);
+      const dest = targetDir.length > 0 ? targetDir : p.operands.slice(-1);
+      return sources.some((o) => holdsStore(o, dir, ctx)) || dest.some((o) => inStore(o, dir, ctx)) ? text : null;
+    }
+    const recursive = name === 'rm' && (p.has('--recursive') || p.shortHas('r') || p.shortHas('R'));
+    const hit = recursive ? p.operands.some((o) => holdsStore(o, dir, ctx)) : p.operands.some((o) => inStore(o, dir, ctx));
     return hit ? text : null;
   }
   if (DEST_ONLY.has(name)) return destination(name, args).some((o) => inStore(o, dir, ctx)) ? text : null;
