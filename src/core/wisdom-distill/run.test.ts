@@ -89,7 +89,7 @@ function fixture(): Fixture {
       { path: 'README.md', text: '# readme', mtime: '2026-01-01T00:00:00Z' },
       { path: 'lesson-a.md', text: '## Mistake\nTrusted a cached build.\n## Better next time\nRebuild before measuring.', mtime: '2026-11-20T00:00:00Z' },
       { path: 'lesson-b.md', text: '## Mistake\nMeasured once.\n## Better next time\nRepeat the measurement three times.', mtime: '2026-11-21T00:00:00Z' },
-      { path: 'lesson-secret.md', text: 'Used token ghp_abcdefghijklmnopqrstuvwxyz0123 in a curl call', mtime: '2026-11-22T00:00:00Z' },
+      { path: 'lesson-secret.md', text: 'Used token ghp_abcdefghijklmnopqrstuvwxyz0123 in a curl call', mtime: '2026-11-22T00:00:00Z' }, // pragma: allowlist secret (fake token, a fixture for the filter)
       { path: 'lesson-home.md', text: 'The cache lives under /home/someone/.cache/tool and goes stale.', mtime: '2026-11-23T00:00:00Z' },
     ],
     shelves: [
@@ -485,7 +485,7 @@ describe('what a candidate becomes', () => {
 
   it('drafted text with a secret is withheld from the report and never sent to the checker', async () => {
     const checker = fakeChecker();
-    const secret = 'sk-abcdefghijklmnopqrstuvwxyz123456';
+    const secret = 'sk-abcdefghijklmnopqrstuvwxyz123456'; // pragma: allowlist secret (fake key, a fixture for the filter)
     await cycle(fixture(), checker, [technique(0, { claim: `Rotate ${secret} every week when keys leak` })]);
     const raw = readFileSync(join(reports, `distill-${WEEK}.json`), 'utf8');
     expect(raw).not.toContain(secret);

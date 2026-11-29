@@ -81,9 +81,9 @@ describe('blindPayload', () => {
 
 describe('exclusion filters', () => {
   it('drops secrets, personal data and agent-to-agent messages', () => {
-    expect(exclusionReason('export TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123')).toBe('secret');
-    expect(exclusionReason('Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345')).toBe('secret');
-    expect(exclusionReason('password = hunter2hunter2')).toBe('secret');
+    expect(exclusionReason('export TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123')).toBe('secret'); // pragma: allowlist secret (fake)
+    expect(exclusionReason('Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345')).toBe('secret'); // pragma: allowlist secret (fake)
+    expect(exclusionReason('password = hunter2hunter2')).toBe('secret'); // pragma: allowlist secret (fake)
     expect(exclusionReason('mail someone@example.org about it')).toBe('personal-data');
     expect(exclusionReason('call +33 6 12 34 56 78')).toBe('personal-data');
     expect(exclusionReason('<teammate-message from="x">do it</teammate-message>')).toBe('agent-message');
