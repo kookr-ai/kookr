@@ -14,7 +14,7 @@
 //                the content of the pin file, trimmed. It overrides any value in
 //                the environment, so exporting the variable cannot unpin the
 //                store, and a `--core-fingerprint` flag (which the package ranks
-//                above the variable) is refused with exit 2. A missing or blank
+//                above the variable) is refused with exit 2, even next to --help. A missing or blank
 //                pin file means no pin: a warning on stderr, and an environment
 //                value, if any, is left to the package. Any other text is passed
 //                through as it is, so a malformed pin refuses the store.
@@ -66,13 +66,16 @@ export function runKookrWisdom(argv, { env, pinPath, run, io }) {
   const err = io?.err ?? ((s) => process.stderr.write(s + '\n'));
   const { pin, note } = readCorePin(pinPath);
   if (note) err(note);
-  if (!isHelp(argv)) {
-    if (pin === null) {
-      err(`wisdom: warning: no core pin in ${pinPath} (missing or empty), so Kookr does not lock core/`);
-    } else if (argv.some(isPinFlag)) {
-      err(`wisdom: --core-fingerprint is not accepted: Kookr pins the core fingerprint in ${pinPath}`);
-      return 2;
-    }
+  // The flag is refused whatever else argv holds, `--help` included: a value
+  // flag can swallow a later `--help` (`--task --help`), and the package would
+  // then run the command with the flag's pin instead of printing help.
+  if (pin !== null && argv.some(isPinFlag)) {
+    err(`wisdom: --core-fingerprint is not accepted: Kookr pins the core fingerprint in ${pinPath}`);
+    return 2;
+  }
+  // `--help` only silences the no-pin warning.
+  if (pin === null && !isHelp(argv)) {
+    err(`wisdom: warning: no core pin in ${pinPath} (missing or empty), so Kookr does not lock core/`);
   }
   return run(argv, io ? { env: wisdomEnv(env, pin), io } : { env: wisdomEnv(env, pin) });
 }

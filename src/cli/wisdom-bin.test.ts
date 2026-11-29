@@ -284,6 +284,12 @@ describe('bin/wisdom core pin', () => {
       [...QUERY, '--core-fingerprint', tampered],
       [...QUERY, `--core-fingerprint=${tampered}`],
       ['validate', '--core-fingerprint', tampered],
+      // With --help anywhere in argv: plain help, and a value flag that swallows
+      // --help (`--task --help`), after which the package would run the command.
+      ['list', `--core-fingerprint=${tampered}`, '--help'],
+      ['lookup', 'narrow test', '--task', '--help', '--core-fingerprint', tampered],
+      ['list', '--role', '--help', `--core-fingerprint=${tampered}`],
+      ['--help', '--core-fingerprint', tampered],
     ]) {
       const r = wisdom(args, env, pin);
       expect(r.code, args.join(' ')).toBe(2);
