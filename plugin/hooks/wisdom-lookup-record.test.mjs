@@ -119,6 +119,13 @@ describe('wisdom-lookup-record: what it records', () => {
     expect(runHook(bash('gh pr create', plain)).added.map((l) => l.query)).toEqual(['open pull request']);
   });
 
+  it('is registered as a PreToolUse Bash hook with a timeout', () => {
+    const manifest = JSON.parse(readFileSync(join(import.meta.dirname, 'hooks.json'), 'utf-8'));
+    const entry = manifest.hooks.PreToolUse.find((m) => m.matcher === 'Bash').hooks
+      .find((h) => h.command === '${CLAUDE_PLUGIN_ROOT}/hooks/wisdom-lookup-record.sh');
+    expect(entry).toMatchObject({ type: 'command', timeout: 10 });
+  });
+
   it('records nothing for other commands, other tools and gh pr merge', () => {
     for (const payload of [bash('ls -la'), bash('git status'), bash('gh pr merge 12 --squash'), bash('echo git commit'),
       { tool_name: 'Edit', tool_input: { file_path: 'commit.txt' }, cwd: repo }]) {
@@ -166,7 +173,7 @@ describe('wisdom-lookup-record: fails open', () => {
   });
 
   it('gives up on a slow lookup within the 5 s budget', () => {
-    const slow = binWith('sleep 20');
+    const slow = binWith('exec sleep 20');
     const r = runHook(bash('git commit -m x'), taskEnv({ PATH: `${slow}:${process.env.PATH}` }));
     expect(r).toMatchObject({ code: 0, out: '', err: '' });
     expect(r.ms).toBeLessThan(5_000);
@@ -279,15 +286,25 @@ describe('wisdom-lookup-record: the query (git state only)', () => {
     expect(queryFor('commit', odd)).toBe('commit résumé notes md say hi txt');
   });
 
-  it('caps the staged paths at 20 and the query at 200 characters', () => {
+  it('keeps only the first 20 staged paths', () => {
+    // 25 short names: the query stays far below 200 characters, so only the path cap can drop f20..f24.
     const many = mkdtempSync(join(tmp, 'many-'));
     git(['init', '-q', '-b', 'main'], many);
-    for (let i = 0; i < 30; i++) writeFileSync(join(many, `file${String(i).padStart(2, '0')}-${'x'.repeat(20)}.txt`), 'x');
+    for (let i = 0; i < 25; i++) writeFileSync(join(many, `f${String(i).padStart(2, '0')}`), 'x');
     git(['add', '.'], many);
     const q = queryFor('commit', many);
-    expect(q.length).toBeLessThanOrEqual(200);
-    expect(q).toContain('file00');
-    expect(q).not.toContain('file25');
+    expect(q).toBe(`commit ${Array.from({ length: 20 }, (_, i) => `f${String(i).padStart(2, '0')}`).join(' ')}`);
+  });
+
+  it('cuts the query at 200 characters', () => {
+    // 10 paths of 40-character words: about 420 characters before the cut.
+    const long = mkdtempSync(join(tmp, 'long-'));
+    git(['init', '-q', '-b', 'main'], long);
+    for (let i = 0; i < 10; i++) writeFileSync(join(long, `${String(i)}${'w'.repeat(39)}`), 'x');
+    git(['add', '.'], long);
+    const q = queryFor('commit', long);
+    expect(q).toHaveLength(200);
+    expect(q.startsWith(`commit 0${'w'.repeat(39)} 1`)).toBe(true);
   });
 
   it('keeps the path words when the staged names exceed 1 MiB of git output', () => {
