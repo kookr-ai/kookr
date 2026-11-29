@@ -363,3 +363,30 @@ remote-tracking ref, when `HEAD` already contains the branch, and on a
 compaction (`source: compact`), since the session was already told. It never
 blocks: it always exits 0, and a crash or a missing `node` or `git` prints
 nothing. Off with `KOOKR_UPSTREAM_LAG_SKIP=1`.
+
+## Wisdom Lookup Record
+
+`wisdom-lookup-record.sh` is a `PreToolUse` hook on `Bash` (issue #4316, slice
+U1). It only records. At `git commit` and `gh pr create` it runs
+`wisdom lookup "<query>" --point <commit|pr-create> --role hook` and throws the
+answer away. The `wisdom` command appends one line per call to the store's
+`lookups.jsonl`, so the log shows what the wisdom store would have returned at
+each decision point. It injects nothing into the agent's context, never prints
+a permission decision, and always exits 0. Its output is sent to `/dev/null`
+in the `.sh`, so even a bug cannot print anything.
+
+No text from the command reaches the query or the log. The command is used
+only to detect the decision point, with the rules of the `agent-wisdom`
+package's example hook (FR-HOOK-001..003). Detection fails closed: an
+unterminated quote means no record. The query is fixed words plus git state in
+the event's `cwd`: the staged paths for a commit (at most 20), the current
+branch for a pull request. Git runs without a shell with a 2-second timeout,
+the lookup with a 3-second timeout, and every failure is logged to
+`~/.kookr/hook-errors.log` without the command.
+
+It runs only in a Kookr task (`KOOKR_TASK_ID` set) and only in the task's own
+session (`CLAUDE_CODE_ENTRYPOINT=cli`); a child `claude -p` started from the
+task's shell runs as `sdk-cli` and is skipped. Off with
+`KOOKR_WISDOM_LOOKUP_RECORD_SKIP=1`. See
+[the wisdom-store reference](../../docs/reference/wisdom-store.md#the-record-only-hook-u1)
+for how to read the log.

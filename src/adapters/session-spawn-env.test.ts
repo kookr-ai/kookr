@@ -25,6 +25,12 @@ describe('stripNonInheritableAgentEnv', () => {
     expect('CLAUDE_CODE_CHILD_SESSION' in stripped).toBe(false);
   });
 
+  test('drops an inherited Claude Code entrypoint, so each task session sets its own', () => {
+    const stripped = stripNonInheritableAgentEnv({ PATH: '/usr/bin', CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' });
+    expect('CLAUDE_CODE_ENTRYPOINT' in stripped).toBe(false);
+    expect(stripped.PATH).toBe('/usr/bin');
+  });
+
   test('keeps everything an agent legitimately needs', () => {
     const stripped = stripNonInheritableAgentEnv({
       PATH: '/usr/bin',

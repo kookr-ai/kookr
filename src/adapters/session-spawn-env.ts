@@ -45,6 +45,12 @@ export const NON_INHERITABLE_AGENT_ENV_VARS: readonly string[] = [
   // Claude Code: suppresses transcript persistence for nested sessions, which
   // silently disables conversation resume for every task Kookr launches.
   'CLAUDE_CODE_CHILD_SESSION',
+  // Claude Code: names how the CLI was started (`cli` for an interactive
+  // session, `sdk-cli` under `-p`). Claude Code keeps an inherited value, so
+  // a server restarted from a `claude -p` or IDE shell would make every task
+  // report that entrypoint. The wisdom-lookup-record plugin hook (#4316) runs
+  // only where it is `cli`, to skip child `claude -p` sessions.
+  'CLAUDE_CODE_ENTRYPOINT',
 ];
 
 /**

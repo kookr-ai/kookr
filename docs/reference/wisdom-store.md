@@ -2,7 +2,7 @@
 
 Tracking issue: [kookr-ai/kookr#4316](https://github.com/kookr-ai/kookr/issues/4316).
 
-The wisdom store is a directory of *conditional entries*: short pieces of general judgment, each saying what to do, when it applies, when it fails, and what the opposite advice is plus the cue that picks between the two. An agent about to commit, open a PR or merge can run `wisdom lookup "<situation>"` and gets at most three entries, or none. Hooks that run it automatically come in later slices of #4316. The lookup is deterministic and read-only: no model call, no network.
+The wisdom store is a directory of *conditional entries*: short pieces of general judgment, each saying what to do, when it applies, when it fails, and what the opposite advice is plus the cue that picks between the two. An agent about to commit, open a PR or merge can run `wisdom lookup "<situation>"` and gets at most three entries, or none. A plugin hook already runs it at `git commit` and `gh pr create`, but only to record what it would return ([the record-only hook](#the-record-only-hook-u1)); a hook that shows entries to the agent is a later slice of #4316. The lookup is deterministic and read-only: no model call, no network.
 
 ## Where the command comes from
 
@@ -27,6 +27,44 @@ A blank value counts as unset. The log fields defer to an explicit `WISDOM_TASK`
 
 The store is `~/.kookr/wisdom` by default (see [the data directory](data-directory.md)). Entries are private to the operator and never live in this repository; the tests use synthetic fixtures in temp directories. The code is public, the content is not.
 
+## The record-only hook (U1)
+
+`plugin/hooks/wisdom-lookup-record.sh` (slice U1 of #4316) is a Claude Code `PreToolUse` hook on `Bash`. At `git commit` and `gh pr create` it runs `wisdom lookup "<query>" --point <commit|pr-create> --role hook` and discards the answer. The lookup itself appends the line to `lookups.jsonl`, so the log shows what the store would have returned at each decision point. The hook adds nothing to the agent's context, never prints a permission decision, and always exits 0. Its purpose is to measure, before any entry is shown to an agent, how often the store has nothing to say and whether what it returns is relevant.
+
+**What the query contains.** No text from the command reaches the query or the log, because a shell command can carry secrets (tokens, `Authorization` headers) and cannot be parsed safely enough to pick a safe part of it. The command is used only to detect the decision point, with the rules of the `agent-wisdom` example hook ([FR-HOOK-001..003](https://github.com/jeanibarz/agent-wisdom/blob/main/docs/requirements.md#fr-hook-001)). Detection is anchored at the start of a command segment and fails closed: an unterminated quote means no record. The query is built from:
+
+- fixed words: `commit`, or `open pull request`;
+- git state in the hook event's `cwd`, read with git run without a shell and a 2-second timeout: the staged paths for a commit (`git diff --cached --name-only -z`, at most 20) or the current branch name for a pull request, split into words. The query is at most 200 characters.
+
+If git fails or `cwd` is not a repository, the query is the fixed words alone.
+
+**Synchronous, with short timeouts.** The lookup runs with a 3-second timeout, so git (2 s) and the lookup stay under 5 seconds, and `hooks.json` gives the hook a 10-second ceiling. A lookup normally takes about 150 ms. The hook runs synchronously, not detached, for three reasons: the staged paths must be read before the commit runs anyway, every other Kookr `PreToolUse` hook is synchronous, and nothing is left running after the hook exits. A missing `wisdom`, a timeout or a non-zero exit is written to `~/.kookr/hook-errors.log`, without the command.
+
+**When it runs.**
+
+| Gate | Rule |
+| --- | --- |
+| Kookr task | `KOOKR_TASK_ID` set. |
+| Kill switch | `KOOKR_WISDOM_LOOKUP_RECORD_SKIP=1` turns it off. |
+| The task's own session | `CLAUDE_CODE_ENTRYPOINT=cli` only. Anything else, including unset, is skipped. |
+
+The last gate is how a child `claude -p` session is told apart from the task's own session. Kookr launches every Claude Code task as an interactive session. A `claude -p` started from the task's shell, for example a reviewer, inherits the task's environment, including `KOOKR_TASK_ID`, and loads the same plugin hooks. Inside a hook, the two sessions differ in `CLAUDE_CODE_ENTRYPOINT`. Claude Code sets it to `cli` for an interactive session when it is unset, and `claude -p` changes an inherited `cli` to `sdk-cli`. It keeps any other inherited value, so Kookr strips the variable from the environment it gives a task at launch (`NON_INHERITABLE_AGENT_ENV_VARS` in `src/adapters/session-spawn-env.ts`), and each task session sets its own. This was observed on Claude Code 2.1.332. `CLAUDE_CODE_CHILD_SESSION` cannot be used for this: Claude Code sets it to `1` in the hook environment of top-level sessions too. Kookr strips it from a task's launch environment too, but every session then sets it for its own children. Subagents that the task starts with the `Agent` tool are not exempt, because they belong to the task's session (same `session_id`) and an implementer subagent makes the task's real commits.
+
+**What the numbers mean.**
+
+- **Attempts, not commits.** The hook fires before the command runs, and before another guard can deny it. A denied commit that is retried is counted twice.
+- **The session directory, not the `cd` target.** The event's `cwd` is the session's working directory, not the directory that a `cd <worktree> && git commit` or `git -C <dir> commit` runs in. The hook does not read a directory out of the command either. For a task that starts in the main checkout and commits in a sibling worktree, the commit query is often just `commit` (nothing is staged in the main checkout), and the pull-request query names the main checkout's branch. This biases the "nothing matches" rate up. Read the rate per task, together with where the task's session started. Follow-up: [#4320](https://github.com/kookr-ai/kookr/issues/4320).
+
+**Reading the log.** The share of hook lookups that returned nothing, per decision point:
+
+```bash
+jq -s 'map(select(.role == "hook")) | group_by(.point) | map({point: .[0].point, lookups: length, empty: (map(select(.returned | length == 0)) | length)})' ~/.kookr/wisdom/lookups.jsonl
+```
+
+Each line also carries `task`, `repo`, `query` and the returned ids with their scores, so a labelled sample for relevance is `jq -c 'select(.role == "hook")'` on the same file.
+
+**Codex.** Not covered. Kookr's Codex build takes `--plugin-dir`, but by its own `--help` it loads only the plugin's `skills/` from it, not `hooks/hooks.json`. The hooks that the Codex adapter writes into Codex's `--settings` (`src/adapters/codex-cli-adapter.ts`) are Kookr's own event observers. So plugin hooks, this one included, do not run in Codex tasks.
+
 ## What comes next
 
-The remaining slices of #4316 are still open: write commands with write protection for the locked layer, and hooks that call `lookup` automatically at commit, PR and merge time. They will land in the package where they are generic and in Kookr where they depend on Kookr's task lifecycle.
+The remaining slices of #4316 are still open: write commands with write protection for the locked layer, and a hook that shows matching entries to the agent at commit and PR time (U2). They will land in the package where they are generic and in Kookr where they depend on Kookr's task lifecycle.

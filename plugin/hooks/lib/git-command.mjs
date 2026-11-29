@@ -1,4 +1,5 @@
-// Shared by git-add-all-guard.mjs and worktree-deps-hint.mjs: reads one simple
+// Shared by git-add-all-guard.mjs, worktree-deps-hint.mjs and
+// wisdom-lookup-record.mjs: reads one simple
 // command (a word list from splitCommands in merge-retarget-guard.mjs) as a git
 // invocation.
 import { homedir } from 'node:os';
