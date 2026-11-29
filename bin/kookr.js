@@ -72,7 +72,7 @@ Options:
 Use --json for one machine-readable output envelope with: spawn, stop, keep-alive, queue, open, reply, reopen, account, interrupted, ask, supervise, supervision status, peek, status, doctor,
 signal, ralph, issue, schedule, playbook, chain, drain, resume, brief, ops digest, ops timers, github, opinion, logs, containers,
 maintenance, lesson, idea, emission, queue-feeder, retro-verify, reflect, orchestration,
-migrate, context-pack, pr-checklist, effort-split, and value-density.
+migrate, context-pack, pr-checklist, effort-split, value-density, and wisdom-distill.
 
 Compatibility aliases:
   kookr-spawn, kookr-status, and kookr-ralph still work for now, but are deprecated.
