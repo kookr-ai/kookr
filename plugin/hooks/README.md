@@ -390,3 +390,35 @@ task's shell runs as `sdk-cli` and is skipped. Off with
 `KOOKR_WISDOM_LOOKUP_RECORD_SKIP=1`. See
 [the wisdom-store reference](../../docs/reference/wisdom-store.md#the-record-only-hook-u1)
 for how to read the log.
+
+## Wisdom Store Write Guard
+
+`wisdom-store-write-guard.sh` is a `PreToolUse` hook on
+`Edit|Write|MultiEdit|NotebookEdit` and on `Bash` (issue #4316, slice M2b). In
+a Kookr task it denies a direct write inside the private wisdom store
+(`KOOKR_WISDOM_DIR`, else `WISDOM_DIR`, else `~/.kookr/wisdom`, the precedence
+of `bin/wisdom.js`). The only writer left is
+`wisdom apply <entry-file> --approval <approval.json>`, which requires an
+approval record. The denial says so.
+
+For the edit tools, the target path is resolved the way the kernel does (`~`
+expanded, symlinks followed, `..` taken after them) and compared with the
+store's own path and real path, so a symlink under another name is caught.
+For Bash, it denies the common write forms aimed at the store: redirections,
+`tee`, `rm`, `mv`, `cp`/`rsync`/`install`/`ln` into it, `sed -i`, `truncate`,
+`chmod`/`chown`, `dd of=`, `find -delete`, `xargs rm`, tar and unzip
+extraction, downloads, nested `bash -c`/`eval`, one-liners whose code names the
+store and writes, and git run in the store with a subcommand outside a
+read-only list. Reads stay allowed (`cat`, `ls`, `grep`, `cp` out of the store,
+`git -C <store> log`), as does every `wisdom ...` command and text that only
+mentions the store. A redirection is checked even on a `wisdom` command.
+
+It is a heuristic, not a sandbox: a script file, a heredoc fed to an
+interpreter, an alias or a variable it does not expand gets past it. Slice
+M2c adds a pinned fingerprint of the store's core layer for that reason. The
+Bash registration (`--bash`) skips node unless the event mentions `wisdom` or
+the configured store's name; the edit registration always runs node. Off
+outside a Kookr task and with `KOOKR_WISDOM_STORE_WRITE_GUARD_SKIP=1`. It
+fails open: a crash or a missing `node` allows the call, and a crash is logged
+to `~/.kookr/hook-errors.log`. See
+[the wisdom-store reference](../../docs/reference/wisdom-store.md#writing-to-the-store).

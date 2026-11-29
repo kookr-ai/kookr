@@ -29,6 +29,32 @@ A blank value counts as unset. The log fields defer to an explicit `WISDOM_TASK`
 
 The store is `~/.kookr/wisdom` by default (see [the data directory](data-directory.md)). Entries are private to the operator and never live in this repository; the tests use synthetic fixtures in temp directories. The code is public, the content is not.
 
+## Writing to the store
+
+Kookr agents run with permission checks bypassed, and the store holds a locked core and approved entries. So writes go through one door: `wisdom apply <entry-file> --approval <approval.json>`, which arrives with `agent-wisdom` 0.3.0 (slice M2a of #4316). It writes an entry only when an approval record backs it. Until that version is pinned here, the store has no sanctioned writer inside a Kookr task, which is intended.
+
+To change the store from a task, write the entry file somewhere outside the store (the task's worktree or a scratch directory), get the approval record, then run `wisdom apply` on both files. Reading is free: `cat`, `ls`, `grep`, `wisdom list|show|lookup` and `git -C ~/.kookr/wisdom log` all work.
+
+**The write guard.** `plugin/hooks/wisdom-store-write-guard.sh` (slice M2b) is a Claude Code `PreToolUse` hook that closes the other doors. The store it protects is the same one `bin/wisdom.js` uses: `KOOKR_WISDOM_DIR`, else `WISDOM_DIR`, else `~/.kookr/wisdom`.
+
+- **Edit, Write, MultiEdit, NotebookEdit.** Denied when the target path is the store or inside it. The path is resolved as the kernel would: relative paths from the session's directory, `~` expanded, symlinks followed, and `..` taken after them. A symlink that reaches the store under another name is caught. So is a file in a directory that does not exist yet. A sibling such as `~/.kookr/wisdom-backup` is not inside.
+- **Bash.** Denied when a command writes, moves or deletes inside the store. That covers redirections, `tee`, `rm` and `unlink`, `mv` either way, `cp`/`rsync`/`install`/`ln` into the store, `sed -i`, `truncate`, `chmod`/`chown`, `dd of=`, `find -delete` and `find -exec rm`, `xargs rm`, tar and unzip extraction, `curl -o` and `wget`, nested `bash -c` and `eval`, and git run in the store (`-C`, `--git-dir`, `--work-tree`, `GIT_DIR` or the current directory) with any subcommand outside a read-only list. `rm -r` or `mv` of a parent of the store counts too. A Python, Node, Perl or Ruby one-liner (`-c` or `-e`) is denied when its code names the store and calls a write function. The directory follows `cd` within the command, and `$HOME`, `$KOOKR_WISDOM_DIR` and `$WISDOM_DIR` are expanded.
+- **Allowed.** Every `wisdom ...` command (`wisdom`, `bin/wisdom`, `node bin/wisdom.js`, `npx agent-wisdom`). Reads, including `cp` out of the store and `git -C <store> log`, `status`, `show` or `diff`. Commands that only mention the store, such as a commit message, a grep pattern or a heredoc body. A redirection into the store is denied even on a `wisdom` command, because the shell writes the file, not `wisdom`.
+
+The denial tells the agent to use `wisdom apply <entry-file> --approval <approval.json>` and points here.
+
+**When it runs.**
+
+| Gate | Rule |
+| --- | --- |
+| Kookr task | `KOOKR_TASK_ID` set. Child sessions, such as a `claude -p` reviewer, are guarded too. |
+| Kill switch | `KOOKR_WISDOM_STORE_WRITE_GUARD_SKIP=1` turns it off. Set it in the environment Kookr launches tasks with, not in a Bash command: a hook reads the session's environment, not the shell's. |
+| Fail open | An internal error, such as a symlink loop in a path, allows the call and is logged to `~/.kookr/hook-errors.log`. A missing `node` allows the call. |
+
+For Bash, a prefilter in the `.sh` skips node unless the event mentions `wisdom` or the last path component of the configured store or of its real path. The edit tools always reach node, because only resolving the path tells whether a symlink leads into the store.
+
+**Residual risk.** The Bash half is a heuristic over free-form shell, not a sandbox. A script file, a heredoc fed to an interpreter, an alias, a variable other than the three it expands, a symlink made by an earlier command under an unrelated name, or a hard link gets past it. Codex tasks do not run plugin hooks at all (see [Codex](#codex) below). A determined agent can therefore still change the store. That is why slice M2c pins a fingerprint of the `core/` layer in Kookr's source and the store refuses to serve a mismatch: the guard stops the ordinary mistakes, and the fingerprint catches what gets past it.
+
 ## The record-only hook (U1)
 
 `plugin/hooks/wisdom-lookup-record.sh` (slice U1 of #4316) is a Claude Code `PreToolUse` hook on `Bash`. At `git commit` and `gh pr create` it runs `wisdom lookup "<query>" --point <commit|pr-create> --role hook` and discards the answer. The lookup itself appends the line to `lookups.jsonl`, so the log shows what the store would have returned at each decision point. The hook adds nothing to the agent's context, never prints a permission decision, and always exits 0. Its purpose is to measure, before any entry is shown to an agent, how often the store has nothing to say and whether what it returns is relevant.
@@ -65,8 +91,10 @@ jq -s 'map(select(.role == "hook")) | group_by(.point) | map({point: .[0].point,
 
 Each line also carries `task`, `repo`, `query` and the returned ids with their scores, so a labelled sample for relevance is `jq -c 'select(.role == "hook")'` on the same file.
 
-**Codex.** Not covered. Kookr's Codex build takes `--plugin-dir`, but by its own `--help` it loads only the plugin's `skills/` from it, not `hooks/hooks.json`. The hooks that the Codex adapter writes into Codex's `--settings` (`src/adapters/codex-cli-adapter.ts`) are Kookr's own event observers. So plugin hooks, this one included, do not run in Codex tasks.
+### Codex
+
+Not covered. Kookr's Codex build takes `--plugin-dir`, but by its own `--help` it loads only the plugin's `skills/` from it, not `hooks/hooks.json`. The hooks that the Codex adapter writes into Codex's `--settings` (`src/adapters/codex-cli-adapter.ts`) are Kookr's own event observers. So plugin hooks, the record-only hook and the write guard included, do not run in Codex tasks.
 
 ## What comes next
 
-Slice M1b (typed links and the graph view) shipped in `agent-wisdom` 0.2.0, the version pinned here. The remaining slices of #4316 are still open: write commands with write protection for the locked layer, and a hook that shows matching entries to the agent at commit and PR time (U2). They will land in the package where they are generic and in Kookr where they depend on Kookr's task lifecycle.
+Slice M1b (typed links and the graph view) shipped in `agent-wisdom` 0.2.0, the version pinned here. The hook that blocks direct writes to the store (M2b) is in place; see [Writing to the store](#writing-to-the-store). The remaining slices of #4316 are still open: `wisdom propose` and `wisdom apply` with approval records (M2a, `agent-wisdom` 0.3.0), the pinned fingerprint of the core layer (M2c), and a hook that shows matching entries to the agent at commit and PR time (U2). They will land in the package where they are generic and in Kookr where they depend on Kookr's task lifecycle.
