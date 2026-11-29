@@ -2,7 +2,7 @@
 
 Tracking issue: [kookr-ai/kookr#4316](https://github.com/kookr-ai/kookr/issues/4316).
 
-The wisdom store is a directory of *conditional entries*: short pieces of general judgment, each saying what to do, when it applies, when it fails, and what the opposite advice is plus the cue that picks between the two. An agent about to commit, open a PR or merge runs `wisdom lookup "<situation>"` and gets at most three entries, or none. The lookup is deterministic and read-only: no model call, no network.
+The wisdom store is a directory of *conditional entries*: short pieces of general judgment, each saying what to do, when it applies, when it fails, and what the opposite advice is plus the cue that picks between the two. An agent about to commit, open a PR or merge can run `wisdom lookup "<situation>"` and gets at most three entries, or none. Hooks that run it automatically come in later slices of #4316. The lookup is deterministic and read-only: no model call, no network.
 
 ## Where the command comes from
 
@@ -21,7 +21,7 @@ The wisdom store is a directory of *conditional entries*: short pieces of genera
 | `WISDOM_TASK` | `$KOOKR_TASK_ID` | Only when `WISDOM_TASK` is unset. |
 | `WISDOM_REPO` | `$KOOKR_REPO_SLUG` | Only when `WISDOM_REPO` is unset. |
 
-A blank value counts as unset. `KOOKR_TASK_ID` and `KOOKR_REPO_SLUG` are injected into every task, so each line that `wisdom lookup` appends to `<store>/lookups.jsonl` records which task and repository asked. The exit code of the package passes through unchanged.
+A blank value counts as unset. The log fields defer to an explicit `WISDOM_TASK` or `WISDOM_REPO` because those name the caller on purpose, while the store location is Kookr's own setting. `KOOKR_TASK_ID` and `KOOKR_REPO_SLUG` are injected into every task, so each line that `wisdom lookup` appends to `<store>/lookups.jsonl` records which task and repository asked. The exit code of the package passes through unchanged.
 
 ## Where it lives, and why it is private
 

@@ -12,8 +12,6 @@
 // A blank value counts as unset. The package expands a leading `~` in
 // WISDOM_DIR itself, against the HOME of the environment it is given.
 
-import { runWisdomCli } from 'agent-wisdom';
-
 const filled = (value) => typeof value === 'string' && value.trim() !== '';
 
 /** The environment for the package: the process environment with Kookr's defaults pinned. */
@@ -24,6 +22,15 @@ function wisdomEnv(base) {
   if (!filled(env.WISDOM_TASK) && filled(env.KOOKR_TASK_ID)) env.WISDOM_TASK = env.KOOKR_TASK_ID;
   if (!filled(env.WISDOM_REPO) && filled(env.KOOKR_REPO_SLUG)) env.WISDOM_REPO = env.KOOKR_REPO_SLUG;
   return env;
+}
+
+let runWisdomCli;
+try {
+  ({ runWisdomCli } = await import('agent-wisdom'));
+} catch (err) {
+  console.error(`wisdom: cannot load the agent-wisdom package (${err instanceof Error ? err.message.split('\n')[0] : String(err)}).`);
+  console.error('wisdom: Run `pnpm install` so the agent-wisdom package is present.');
+  process.exit(1);
 }
 
 try {

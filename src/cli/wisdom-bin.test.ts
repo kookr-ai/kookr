@@ -87,6 +87,16 @@ describe('bin/wisdom store location', () => {
     expect(r.out).toContain('w-home');
     expect(existsSync(join(root, 'home', '.agent-wisdom'))).toBe(false);
   });
+
+  test('treats a blank KOOKR_WISDOM_DIR or WISDOM_DIR as unset and keeps the Kookr default', () => {
+    const store = join(root, 'home', '.kookr', 'wisdom');
+    seedStore(store, 'w-home');
+    for (const env of [{ KOOKR_WISDOM_DIR: '  ' }, { WISDOM_DIR: '' }, { KOOKR_WISDOM_DIR: ' ', WISDOM_DIR: '  ' }]) {
+      const r = wisdom(QUERY, env);
+      expect(r.out, JSON.stringify(env)).toContain('w-home');
+    }
+    expect(existsSync(join(root, 'home', '.agent-wisdom'))).toBe(false);
+  });
 });
 
 describe('bin/wisdom lookup log', () => {
@@ -109,6 +119,18 @@ describe('bin/wisdom lookup log', () => {
     const [line] = logLines(store);
     expect(line.task).toBe('explicit-task');
     expect(line.repo).toBe('explicit-repo');
+  });
+
+  test('treats a blank WISDOM_TASK or WISDOM_REPO as unset and uses the Kookr values', () => {
+    const store = join(root, 'store');
+    seedStore(store);
+    wisdom(QUERY, {
+      KOOKR_WISDOM_DIR: store, KOOKR_TASK_ID: 'task-42', KOOKR_REPO_SLUG: 'acme-widgets',
+      WISDOM_TASK: '  ', WISDOM_REPO: '',
+    });
+    const [line] = logLines(store);
+    expect(line.task).toBe('task-42');
+    expect(line.repo).toBe('acme-widgets');
   });
 });
 
