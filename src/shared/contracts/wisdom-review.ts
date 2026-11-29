@@ -90,9 +90,10 @@ export interface WisdomReviewDelivery {
   messageId: number;
 }
 
-/** A Telegram send refused for a rate limit carries how long to wait. */
+/** A Telegram send refused for a rate limit carries how long to wait; one that a retry cannot fix (a 4xx) says so. */
 export interface WisdomReviewSendError extends Error {
   retryAfterMs?: number;
+  permanent?: boolean;
 }
 
 /**
@@ -103,8 +104,8 @@ export interface WisdomReviewNotifier {
   /** The chat a review goes to, or why there is none (no allowed user, or several). */
   chat(): { chatId: number } | { error: string };
   send(chatId: number, text: string, buttons?: WisdomReviewButton[][]): Promise<WisdomReviewDelivery>;
-  /** Replace a message's text; no `buttons` removes them. */
-  edit(delivery: WisdomReviewDelivery, text: string, buttons?: WisdomReviewButton[][]): Promise<void>;
+  /** Replace a message's text and remove its buttons. */
+  edit(delivery: WisdomReviewDelivery, text: string): Promise<void>;
 }
 
 /** What the Telegram integration calls when the operator taps or replies. */

@@ -348,9 +348,6 @@ function specHash(spec: ValidatedTaskSpec, chatId: number): string {
 
 
 
-/**
- * Backoff in ms for a poll-loop error. Honors Telegram's `retry_after` on 429.
- */
 /** What a refused review tap shows as its toast. */
 const WISDOM_REVIEW_REJECTION_TEXT: Record<WisdomReviewRejection, string> = {
   no_review: 'This review no longer exists.',
@@ -362,15 +359,19 @@ const WISDOM_REVIEW_REJECTION_TEXT: Record<WisdomReviewRejection, string> = {
   invalid: 'Invalid button.',
 };
 
-/** A Telegram 429 as the review service reads it: the error, with how long to wait. */
+/** A Telegram error as the review service reads it: a 429 with how long to wait, another 4xx as not worth retrying. */
 function withRetryAfter(err: unknown): Error {
   const e = err instanceof Error ? err : new Error(String(err));
   if (err instanceof TelegramApiError && err.status === 429) {
     return Object.assign(e, { retryAfterMs: (err.retryAfter ?? 5) * 1000 });
   }
+  if (err instanceof TelegramApiError && err.status >= 400 && err.status < 500) return Object.assign(e, { permanent: true });
   return e;
 }
 
+/**
+ * Backoff in ms for a poll-loop error. Honors Telegram's `retry_after` on 429.
+ */
 function backoffMs(err: unknown, attempt: number): number {
   if (err instanceof TelegramApiError && err.retryAfter) {
     return Math.min(60_000, err.retryAfter * 1000);
@@ -1505,10 +1506,10 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
           throw withRetryAfter(err);
         }
       },
-      async edit(delivery, text, buttons) {
+      async edit(delivery, text) {
         try {
-          const markup = buttons ? { inline_keyboard: buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.callbackData }))) } : undefined;
-          await api.editMessageText(delivery.chatId, delivery.messageId, text, markup);
+          // No reply markup: Telegram removes the message's buttons.
+          await api.editMessageText(delivery.chatId, delivery.messageId, text);
         } catch (err) {
           throw withRetryAfter(err);
         }

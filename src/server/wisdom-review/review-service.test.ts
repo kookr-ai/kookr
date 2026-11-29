@@ -86,7 +86,7 @@ function pinnedRunner(): WisdomCliRunner {
 
 interface Sent { chatId: number; text: string; buttons?: WisdomReviewButton[][]; messageId: number }
 
-function fakeTelegram(opts: { chat?: { chatId: number } | { error: string }; failAt?: number; failFrom?: number; rateLimitAt?: number } = {}) {
+function fakeTelegram(opts: { chat?: { chatId: number } | { error: string }; failAt?: number; failFrom?: number; rateLimitAt?: number; permanentAt?: number } = {}) {
   const sent: Sent[] = [];
   const edits: Array<{ delivery: WisdomReviewDelivery; text: string; buttons?: WisdomReviewButton[][] }> = [];
   let calls = 0;
@@ -101,6 +101,7 @@ function fakeTelegram(opts: { chat?: { chatId: number } | { error: string }; fai
         throw Object.assign(new Error('Telegram rate-limited'), { retryAfterMs: 3000 });
       }
       if (opts.failAt === calls) throw new Error('socket hang up');
+      if (opts.permanentAt === calls) throw Object.assign(new Error('Telegram sendMessage 400: chat not found'), { permanent: true });
       if (opts.failFrom !== undefined && calls >= opts.failFrom && !fixed.value) throw new Error('chat not found');
       const messageId = 100 + sent.length;
       sent.push({ chatId, text, ...(buttons ? { buttons } : {}), messageId });
@@ -302,6 +303,31 @@ describe('Telegram delivery', () => {
     expect(r.deliveredAt).toBe(now.toISOString());
   });
 
+  test('a review rated while its delivery was failing keeps its first window', async () => {
+    seedStore(2);
+    const tg = fakeTelegram({ failFrom: 4 });
+    const { svc } = service({ notifier: tg.notifier });
+    await svc.start();
+    await svc.idle();
+    const first = record();
+    await svc.rateFromDashboard(first.items[0]!.token, 'helpful');
+    tg.fix();
+    now = new Date(now.getTime() + 2 * 60 * 60 * 1000);
+    await svc.refresh();
+    await svc.idle();
+    expect(record()).toMatchObject({ telegram: { status: 'sent' }, deliveredAt: first.deliveredAt, deadline: first.deadline });
+  });
+
+  test('a refusal a retry cannot fix (a 4xx) is not retried', async () => {
+    seedStore(2);
+    const tg = fakeTelegram({ permanentAt: 2 });
+    const { svc, sleeps } = service({ notifier: tg.notifier });
+    await svc.start();
+    await svc.idle();
+    expect(record().telegram).toMatchObject({ status: 'failed', error: expect.stringContaining('400') });
+    expect(sleeps).not.toContain(2000);
+  });
+
   test('no Telegram, or several allowed users: dashboard only', async () => {
     seedStore(2);
     const tg = fakeTelegram({ chat: { error: 'several allowed users' } });
@@ -387,6 +413,37 @@ describe('ratings from both surfaces', () => {
     await svc.idle();
     expect(record().items[0]!.rating).toMatchObject({ value: 'wrong', via: 'telegram' });
     expect(tg.edits.some((e) => e.delivery.messageId === item.delivery!.messageId && e.text.includes('Rated: 👎 Wrong or odd'))).toBe(true);
+  });
+
+  test('rating every item from the dashboard does not submit: the dashboard has its own Submit', async () => {
+    const { svc, r } = await started();
+    for (const item of r.items) await svc.rateFromDashboard(item.token, 'neutral');
+    expect(record().state).toBe('open');
+  });
+
+  test('a tap after the window closes the review first: refused, skipped, Telegram cleaned up', async () => {
+    const { svc, tg, r } = await started();
+    now = new Date(Date.parse(r.deadline!) + 30 * 60 * 1000); // before the hourly check
+    const item = r.items[0]!;
+    expect(await svc.rate({ token: item.token, rating: 'helpful', ...item.delivery! })).toEqual({ ok: false, reason: 'closed' });
+    expect(await svc.rateFromDashboard(r.items[1]!.token, 'helpful')).toEqual({ ok: false, reason: 'closed' });
+    await svc.idle();
+    const after = record();
+    expect(after.state).toBe('skipped');
+    expect(after.items.every((i) => !i.rating)).toBe(true);
+    expect(tg.edits.some((e) => e.delivery.messageId === r.telegram.closing!.messageId && e.text.includes('counts as skipped'))).toBe(true);
+    expect(tg.edits.filter((e) => e.text.endsWith('Not rated: the review is closed.'))).toHaveLength(r.items.length);
+  });
+
+  test('a late tap on a partly rated review closes it as submitted and sends the result', async () => {
+    const { svc, tg, r } = await started();
+    await svc.rate({ token: r.items[0]!.token, rating: 'wrong', ...r.items[0]!.delivery! });
+    await svc.idle();
+    now = new Date(Date.parse(r.deadline!) + 60 * 1000);
+    expect(await svc.rate({ token: r.items[1]!.token, rating: 'helpful', ...r.items[1]!.delivery! })).toEqual({ ok: false, reason: 'closed' });
+    await svc.idle();
+    expect(record()).toMatchObject({ state: 'submitted', closedVia: 'deadline' });
+    expect(tg.sent.filter((m) => m.text.includes(': result'))).toHaveLength(1);
   });
 
   test('a dashboard rating removes the buttons from the item’s Telegram message', async () => {
@@ -518,5 +575,28 @@ describe('the production reader', () => {
     const list = await reader.list();
     expect(list.ok).toBe(false);
     if (!list.ok) expect(list.error).toMatch(/wisdom exited 1: .*core/i);
+  });
+});
+
+describe('show is the source of truth for eligibility', () => {
+  test('an entry that list called eligible but show calls core or retired stays out', async () => {
+    const reader = {
+      list: async () => ({ ok: true as const, value: [
+        { id: 'w-now-core', layer: 'values', kind: 'value', status: 'active' },
+        { id: 'w-now-retired', layer: 'techniques', kind: 'technique', status: 'active' },
+        { id: 'w-fine', layer: 'techniques', kind: 'technique', status: 'candidate' },
+      ] }),
+      show: async (id: string) => ({ ok: true as const, value: {
+        id, claim: 'c', applies_when: 'a', fails_when: 'f',
+        ...(id === 'w-now-core' ? { layer: 'core', kind: 'core', status: 'active' }
+          : id === 'w-now-retired' ? { layer: 'techniques', kind: 'technique', status: 'retired' }
+            : { layer: 'techniques', kind: 'technique', status: 'candidate' }),
+      } }),
+    };
+    const svc = new WisdomReviewService({ reportsDir: reports, reader, getNotifier: () => undefined, now: () => now, sleep: async () => undefined, log: () => undefined });
+    expect(await svc.start()).toMatchObject({ status: 'started', entries: 1 });
+    await svc.idle();
+    const ids = record().items.flatMap((i) => (i.origin.type === 'entry' ? [i.origin.id] : []));
+    expect(ids).toEqual(['w-fine']);
   });
 });

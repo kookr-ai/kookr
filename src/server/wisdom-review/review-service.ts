@@ -44,7 +44,7 @@ import {
   type WisdomReviewRecord,
 } from '../../core/wisdom-review/record.js';
 import { appliedTimes, readDistillReports } from '../../core/wisdom-review/reports.js';
-import { ENTRIES_PER_REVIEW, rankEntries, type SelectionBucket } from '../../core/wisdom-review/selection.js';
+import { ENTRIES_PER_REVIEW, isEligibleEntry, rankEntries, type SelectionBucket } from '../../core/wisdom-review/selection.js';
 import {
   clearPauseFlag,
   ensurePauseFlag,
@@ -135,6 +135,8 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly background = new Set<Promise<unknown>>();
   private delivering = new Set<string>();
+  /** Months whose closing Telegram cleanup is running, so two callers never send the result twice. */
+  private finalizing = new Set<string>();
   private view: WisdomReviewView | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -260,8 +262,8 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
         this.log(`[wisdom-review] skipped an entry that could not be read: ${shown.error}`);
         continue;
       }
-      // `show` is the source of truth: an entry that turned core or retired since `list` stays out.
-      if (shown.value.kind === 'core' || shown.value.layer === 'core') continue;
+      // `show` is the source of truth: an entry that turned core, retired or moved layer since `list` stays out.
+      if (!isEligibleEntry(shown.value)) continue;
       entries.push({ entry: shown.value, bucket: candidate.bucket });
     }
     return { ok: true, entries };
@@ -312,7 +314,9 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
       for (let i = 0; i < record.items.length; i += 1) {
         const item = record.items[i]!;
         if (item.delivery) continue;
-        const fresh = (await this.load(month))?.items[i];
+        const latest = await this.load(month);
+        if (!latest || isClosed(latest.state)) break;
+        const fresh = latest.items[i];
         if (fresh?.delivery) continue;
         const delivery = await send(this.itemText(record, i), fresh?.rating ? undefined : this.ratingButtons(item.token));
         record = await this.mutate(month, (r) => ({ ...r, items: r.items.map((it, j) => (j === i ? { ...it, delivery } : it)) })) ?? record;
@@ -320,7 +324,8 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
         const after = record.items[i];
         if (after?.rating && !fresh?.rating) await this.editQuietly(notifier, delivery, this.ratedText(record, i));
       }
-      if (!record.telegram.closing) {
+      const beforeClosing = await this.load(month);
+      if (beforeClosing && !isClosed(beforeClosing.state) && !record.telegram.closing) {
         const closing = await send(this.closingText(record), [[{ text: '✅ Finish', callbackData: `${WISDOM_REVIEW_CALLBACK_PREFIX}${record.finishToken}:f` }]]);
         record = await this.mutate(month, (r) => ({ ...r, telegram: { ...r.telegram, closing } })) ?? record;
       }
@@ -335,13 +340,17 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
     if (closed && isClosed(closed.state)) await this.finalizeTelegram(closed);
   }
 
-  /** Up to three tries: after a 429, wait what Telegram asked; after any other error, 2 s then 4 s. */
+  /**
+   * Up to three tries: after a 429, wait what Telegram asked; after a network
+   * or server error, 2 s then 4 s. A refusal that cannot succeed on a retry
+   * (a 4xx such as "message is not modified") fails at once.
+   */
   private async withRetry<T>(fn: () => Promise<T>): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
       try {
         return await fn();
       } catch (err) {
-        if (attempt >= MAX_SEND_ATTEMPTS) throw err;
+        if (attempt >= MAX_SEND_ATTEMPTS || (err as WisdomReviewSendError).permanent) throw err;
         const wait = (err as WisdomReviewSendError).retryAfterMs ?? 2_000 * attempt;
         await this.sleep(Math.min(wait, 60_000));
       }
@@ -365,7 +374,7 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
       const record = await this.findByToken(token);
       if (!record) return { ok: false as const, reason: 'no_review' as const };
       const current = expireIfDue(record, this.now());
-      if (current !== record) await this.saveLocked(current);
+      if (current !== record) await this.closeExpiredLocked(current);
       const item = current.items.find((i) => i.token === token);
       if (binding && !sameMessage(item?.delivery, binding)) return { ok: false as const, reason: 'wrong_chat' as const };
       const rated = rateItem(current, token, rating, via, this.now());
@@ -411,7 +420,10 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
       }
       const done = submitReview(current, via, this.now());
       if (!done.ok) {
-        if (current !== record) await this.saveLocked(current);
+        if (current !== record) {
+          if (isClosed(current.state) && !isClosed(record.state)) await this.closeExpiredLocked(current);
+          else await this.saveLocked(current);
+        }
         return done;
       }
       await this.saveLocked(done.record);
@@ -450,6 +462,17 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
       await this.saveLocked(out.record);
       return { ok: true, view: toReviewView(out.record) };
     });
+  }
+
+  /**
+   * A tap or a dashboard action found the review past its window before the
+   * hourly check did: save it closed and do the Telegram cleanup the check
+   * would have done (buttons removed, closing message edited, result sent).
+   */
+  private async closeExpiredLocked(record: WisdomReviewRecord): Promise<void> {
+    await this.saveLocked(record);
+    this.log(`[wisdom-review] review ${record.month} closed after its window: ${record.state}`);
+    this.track(this.finalizeTelegram(record));
   }
 
   /** After a rating: show it on the item's Telegram message, and close the review there if that was the last one. */
@@ -537,7 +560,16 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
   /** Edit the closing message, remove the buttons left on unrated items, and send the result. */
   private async finalizeTelegram(record: WisdomReviewRecord): Promise<void> {
     const notifier = this.deps.getNotifier();
-    if (!notifier || !isClosed(record.state)) return;
+    if (!notifier || !isClosed(record.state) || this.finalizing.has(record.month)) return;
+    this.finalizing.add(record.month);
+    try {
+      await this.finalizeTelegramOnce(notifier, record);
+    } finally {
+      this.finalizing.delete(record.month);
+    }
+  }
+
+  private async finalizeTelegramOnce(notifier: WisdomReviewNotifier, record: WisdomReviewRecord): Promise<void> {
     let first = true;
     const pace = async () => { if (!first) await this.sleep(this.spacing); first = false; };
     if (record.telegram.closing) {
