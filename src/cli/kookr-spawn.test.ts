@@ -307,6 +307,20 @@ describe('parseArgs', () => {
     expect('claudeAccount' in buildTaskPostBody({ prompt: 'p', cwd: '/r' })).toBe(false);
   });
 
+  it('parses --chrome, implies claude-code, and puts chrome: true in the request body', () => {
+    expect(parseArgs(['do it']).chrome).toBe(false);
+    const parsed = parseArgs(['--chrome', 'set up a Gmail app password']);
+    expect(parsed.chrome).toBe(true);
+    expect(parsed.agent).toBe('claude-code');
+    expect(parseArgs(['-a', 'claude-code', '--chrome', 'x']).chrome).toBe(true);
+    expect(parseArgs(['--chrome', '--account', 'work', 'x'])).toMatchObject({ chrome: true, claudeAccount: 'work', agent: 'claude-code' });
+    for (const agent of ['codex-cli', 'grok-build', 'opencode']) {
+      expect(() => parseArgs(['-a', agent, '--chrome', 'x'])).toThrow('--chrome is only valid with --agent claude-code');
+    }
+    expect(buildTaskPostBody({ prompt: 'p', cwd: '/r', agent: 'claude-code', chrome: true }).chrome).toBe(true);
+    expect('chrome' in buildTaskPostBody({ prompt: 'p', cwd: '/r', agent: 'claude-code' })).toBe(false);
+  });
+
   it('keeps the --profile id charset in parity with OPENCODE_PROFILE_ID_PATTERN', () => {
     for (const id of ['a', 'scoped-fix', 'test-auditor', 'a1-b2', 'x'.repeat(40), 'x'.repeat(41), '1a', 'A', 'a_b', 'a.b', '-a', '']) {
       const cli = (() => { try { parseArgs(['-a', 'opencode', '--profile', id]); return true; } catch { return false; } })();
@@ -458,6 +472,7 @@ describe('deriveAutoIdempotencyKey', () => {
       { effort: 'high' },
       { model: 'claude-haiku-4-5' },
       { modelTier: 'small' },
+      { chrome: true },
     ]) {
       expect(deriveAutoIdempotencyKey({ ...base, ...patch })).not.toBe(ref);
     }
@@ -465,6 +480,7 @@ describe('deriveAutoIdempotencyKey', () => {
 
   it('preserves the pre-tier key when no model policy is supplied', () => {
     expect(deriveAutoIdempotencyKey({ ...base })).toBe('auto-f5986d30903fe868');
+    expect(deriveAutoIdempotencyKey({ ...base, chrome: false })).toBe('auto-f5986d30903fe868');
   });
 
   it('distinguishes playbook wrappers and their effective scopes', () => {

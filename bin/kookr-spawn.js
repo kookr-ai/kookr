@@ -171,7 +171,7 @@ function isTruthyEnv(value) {
  * @param {{ prompt: string|null, cwd: string, criteria?: string|null, agent?: string|null, effort?: string|null, model?: string|null, modelTier?: string|null, profile?: string|null, playbook?: string|null, playbookScope?: string|null, playbookParams?: Record<string, string>|null }} input
  * @returns {string} an `auto-<16-hex>` key, always ≤ MAX_IDEMPOTENCY_KEY_LENGTH.
  */
-function deriveAutoIdempotencyKey({ prompt, cwd, criteria = null, agent = null, effort = null, model = null, modelTier = null, profile = null, playbook = null, playbookScope = null, playbookParams = null }) {
+function deriveAutoIdempotencyKey({ prompt, cwd, criteria = null, agent = null, effort = null, model = null, modelTier = null, profile = null, chrome = false, playbook = null, playbookScope = null, playbookParams = null }) {
   // JSON.stringify gives unambiguous, printable field separation (no control
   // chars in the source) so distinct field splits can't collide.
   const hasModelPolicy = effort !== null || model !== null || modelTier !== null;
@@ -184,6 +184,8 @@ function deriveAutoIdempotencyKey({ prompt, cwd, criteria = null, agent = null, 
     // timeout retry that crosses a deploy must still find its ledger entry.
     ...(hasModelPolicy ? ['model-policy', effort ?? '', model ?? '', modelTier ?? ''] : []),
     ...(profile ? ['profile', profile] : []),
+    // Appended only when set so keys of non-chrome spawns stay unchanged.
+    ...(chrome ? ['chrome'] : []),
     ...(playbook ? [playbook, playbookScope ?? 'project'] : []),
     // #3644: two spawns that differ only in --param are different launches.
     // Appended only when present so keys without --param stay unchanged.
@@ -249,6 +251,9 @@ Options:
                            \`kookr account list\`. Implies --agent claude-code.
                            Default: the account set with
                            \`kookr account default\`.
+      --chrome             Turn on Claude in Chrome for the task (claude
+                           --chrome), as a playbook's \`chrome: true\` does.
+                           Implies --agent claude-code.
       --model-tier <tier>  Portable model intent resolved after agent choice.
                            small = Haiku, Luna/high, or Grok 4.6.
                            Codex requires the Kookr fork; stock/older binaries
@@ -402,6 +407,7 @@ function parseArgs(argv) {
     modelTier: null,
     profile: null,
     claudeAccount: null,
+    chrome: false,
     criteria: null,
     dedupe: 'warn',
     idempotencyKey: null,
@@ -462,6 +468,8 @@ function parseArgs(argv) {
       out.profile = eat();
     } else if (tok.startsWith('--profile=')) {
       out.profile = tok.slice('--profile='.length);
+    } else if (tok === '--chrome') {
+      out.chrome = true;
     } else if (tok === '--account') {
       out.claudeAccount = eat();
     } else if (tok.startsWith('--account=')) {
@@ -543,6 +551,8 @@ function parseArgs(argv) {
   // A Claude account only means something for Claude Code, so --account
   // without --agent picks it instead of letting round-robin land elsewhere.
   if (out.claudeAccount !== null && out.agent === null) out.agent = 'claude-code';
+  // Same for --chrome: Claude in Chrome exists only in Claude Code.
+  if (out.chrome && out.agent === null) out.agent = 'claude-code';
   if (out.agent !== null && !ACCEPTED_AGENTS.has(out.agent)) {
     throw new UsageError(
       `--agent must be "claude-code", "codex-cli", "grok-build", or "opencode" (got: ${out.agent})`,
@@ -596,6 +606,9 @@ function parseArgs(argv) {
     if (out.agent !== null && out.agent !== 'claude-code') {
       throw new UsageError('--account is only valid with --agent claude-code');
     }
+  }
+  if (out.chrome && out.agent !== 'claude-code') {
+    throw new UsageError('--chrome is only valid with --agent claude-code');
   }
   if (out.modelTier !== null && !MODEL_TIERS.has(out.modelTier)) {
     throw new UsageError(`--model-tier must be "small" (got: ${out.modelTier})`);
@@ -1621,6 +1634,7 @@ function buildTaskPostBody({
   modelTier = null,
   profile = null,
   claudeAccount = null,
+  chrome = false,
   criteria = null,
   disableDedup = false,
   metadataIntent = null,
@@ -1650,6 +1664,7 @@ function buildTaskPostBody({
   if (modelTier) body.modelTier = modelTier;
   if (profile) body.profile = profile;
   if (claudeAccount) body.claudeAccount = claudeAccount;
+  if (chrome) body.chrome = true;
   if (disableDedup) body.disableDedup = true;
   if (metadataIntent) body.metadata = { intent: metadataIntent };
   if (parentTaskId) body.parentTaskId = parentTaskId;
@@ -1850,7 +1865,7 @@ function formatDryRunPreview({ baseUrl, cwdAbs, promptSource, body, matchingTask
   return lines.join('\n');
 }
 
-async function postTask({ baseUrl, prompt, cwd, agent, effort = null, model = null, modelTier = null, profile = null, claudeAccount = null, criteria, disableDedup = false, metadataIntent = null, parentTaskId = null, autoCloseOnSignal = null, unattended = false, idempotencyKey = null, claimIssue = null, claimRepo = null, playbook = null, playbookScope = null, playbookParams = null }) {
+async function postTask({ baseUrl, prompt, cwd, agent, effort = null, model = null, modelTier = null, profile = null, claudeAccount = null, chrome = false, criteria, disableDedup = false, metadataIntent = null, parentTaskId = null, autoCloseOnSignal = null, unattended = false, idempotencyKey = null, claimIssue = null, claimRepo = null, playbook = null, playbookScope = null, playbookParams = null }) {
   const body = buildTaskPostBody({
     prompt,
     cwd,
@@ -1860,6 +1875,7 @@ async function postTask({ baseUrl, prompt, cwd, agent, effort = null, model = nu
     modelTier,
     profile,
     claudeAccount,
+    chrome,
     criteria,
     disableDedup,
     metadataIntent,
@@ -2925,6 +2941,7 @@ async function main({
       modelTier: args.modelTier,
       profile: args.profile,
       claudeAccount: args.claudeAccount,
+      chrome: args.chrome,
       playbook: args.playbook,
       playbookScope: args.playbookScope ?? (args.playbook ? 'project' : null),
       playbookParams: args.playbookParams,
@@ -2950,6 +2967,7 @@ async function main({
           modelTier: args.modelTier,
           profile: args.profile,
           claudeAccount: args.claudeAccount,
+          chrome: args.chrome,
           playbook: args.playbook,
           playbookScope: args.playbookScope ?? (args.playbook ? 'project' : null),
           playbookParams: args.playbookParams,
@@ -2985,6 +3003,7 @@ async function main({
       modelTier: args.modelTier,
       profile: args.profile,
       claudeAccount: args.claudeAccount,
+      chrome: args.chrome,
       criteria: args.criteria,
       disableDedup: args.dedupe === 'skip',
       metadataIntent: args.dedupe === 'skip' ? 'keep_as_duplicate' : null,
@@ -3024,6 +3043,7 @@ async function main({
       modelTier: args.modelTier,
       profile: args.profile,
       claudeAccount: args.claudeAccount,
+      chrome: args.chrome,
       criteria: args.criteria,
       disableDedup: args.dedupe === 'skip',
       metadataIntent: args.dedupe === 'skip' ? 'keep_as_duplicate' : null,
@@ -3053,6 +3073,7 @@ async function main({
         modelTier: args.modelTier,
         profile: args.profile,
         claudeAccount: args.claudeAccount,
+        chrome: args.chrome,
         criteria: args.criteria,
         disableDedup: args.dedupe === 'skip',
         metadataIntent: args.dedupe === 'skip' ? 'keep_as_duplicate' : null,
@@ -3258,6 +3279,7 @@ async function main({
           modelTier: args.modelTier,
           profile: args.profile,
           claudeAccount: args.claudeAccount,
+          chrome: args.chrome,
           criteria: args.criteria,
           disableDedup: true,
           metadataIntent: 'keep_as_duplicate',

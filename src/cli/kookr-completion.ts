@@ -69,6 +69,7 @@ export const KOOKR_COMPLETION_COMMANDS: readonly CommandCompletion[] = [
       // Keep in sync with bin/kookr-spawn.js help + parseArgs.
       '--model',
       '--account',
+      '--chrome',
       '--wait',
       '--idempotency-key',
       '--playbook',
