@@ -344,6 +344,22 @@ describe('parseArgs', () => {
     }
   });
 
+  it('postTask sends chrome on the wire only when set', async () => {
+    const bodies: any[] = [];
+    const { server, baseUrl } = await startFakeApi((_req, bodyText) => {
+      bodies.push(JSON.parse(bodyText));
+      return { status: 201, body: JSON.stringify({ id: 't' }) };
+    });
+    try {
+      await postTask({ baseUrl, prompt: 'p', cwd: '/tmp', agent: 'claude-code' as any, chrome: true, criteria: null });
+      await postTask({ baseUrl, prompt: 'p', cwd: '/tmp', agent: 'claude-code' as any, criteria: null });
+      expect(bodies[0].chrome).toBe(true);
+      expect(bodies[1]).not.toHaveProperty('chrome');
+    } finally {
+      await closeServer(server);
+    }
+  });
+
   it('parses --model and --model=<id>, defaulting to null (#1518)', () => {
     expect(parseArgs([]).model).toBeNull();
     expect(parseArgs(['--model', 'claude-fable-5']).model).toBe('claude-fable-5');
@@ -2218,6 +2234,33 @@ describe('main', () => {
     });
     expect(codes).toEqual([EXIT_OK]);
     expect(logs.join('\n')).toContain('Usage:');
+  });
+
+  it('sends chrome: true and agentType claude-code end to end for --chrome', async () => {
+    let bodySeen: any = null;
+    const { server, baseUrl } = await startFakeApi((_req, bodyText) => {
+      bodySeen = JSON.parse(bodyText);
+      return { status: 201, body: JSON.stringify({ id: 'chrome-1', cwd: tmpCwd }) };
+    });
+    try {
+      const { io } = makeConsoleCapture();
+      const errBucket = makeConsoleCapture();
+      const { codes, exit } = makeExitCapture();
+      await main({
+        argv: ['--json', '--chrome', 'set up a Gmail app password with me'],
+        env: { KOOKR_API_BASE_URL: baseUrl },
+        stdin: ttyStdin(),
+        cwd: tmpCwd,
+        out: io,
+        err: errBucket.io,
+        exit,
+        sleep: async () => {},
+      });
+      expect(codes).toEqual([EXIT_OK]);
+      expect(bodySeen).toMatchObject({ agentType: 'claude-code', chrome: true });
+    } finally {
+      await closeServer(server);
+    }
   });
 
   it('launches a prompt file through the requested playbook wrapper end to end', async () => {

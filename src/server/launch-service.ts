@@ -800,8 +800,8 @@ export function isClaudeAccountValidationError(err: unknown): err is ClaudeAccou
 
 /**
  * Thrown by {@link launchTask} when a playbook sets `chrome: true` (#4329), or
- * a launch passes `chrome: true`, and the launch resolves to an agent other than claude-code. The API maps this to
- * HTTP 400.
+ * a launch passes `chrome: true`, and the launch resolves to an agent other
+ * than claude-code. The API maps this to HTTP 400.
  */
 export class ChromeValidationError extends Error {
   readonly code = 'chrome_requires_claude_code';
@@ -1757,7 +1757,8 @@ async function launchTaskCore(
       playbookChrome
         ? `This playbook sets chrome: true, which needs agentType "claude-code" (resolved agent: ${agentType}). `
           + 'Launch it on Claude Code, or remove chrome from its frontmatter.'
-        : `chrome is only valid with agentType "claude-code" (resolved agent: ${agentType})`,
+        : `chrome is only valid with agentType "claude-code" (resolved agent: ${agentType}). `
+          + 'Launch with agentType "claude-code", or drop chrome.',
     );
   }
 

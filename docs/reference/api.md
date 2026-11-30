@@ -398,7 +398,7 @@ GET /api/tasks?limit=50&offset=100
 ### `POST /api/tasks` body fields
 
 `prompt` (required, except for a `playbook` launch, see below) and `cwd` (required) plus optional `criteria`, `parentTaskId`,
-`agentType`, `modelTier`, `effort`, `model`, `profile`, `claudeAccount`, `issue`, `disableDedup`, `metadata`,
+`agentType`, `modelTier`, `effort`, `model`, `profile`, `claudeAccount`, `chrome`, `issue`, `disableDedup`, `metadata`,
 `dependencies`, `autoCloseOnSignal`, `unattended`, `idempotencyKey`, and `playbook`.
 
 `agentType: "opencode"` launches the opt-in opencode agent. It is only
@@ -426,6 +426,15 @@ is stored as `metadata.claudeAccount`. Without it, once at least one account
 is registered, the task is pinned to the registry default at its first launch. A launch on an account other than `host`
 skips the host-only plan-quota admission gate. `kookr spawn --account <name>`
 maps to this field.
+
+`chrome` (optional, boolean) turns on Claude in Chrome for the task, the same
+as a playbook's `chrome: true`: the task is stored with `metadata.claudeChrome`,
+launched with `claude --chrome`, and never rotated off `claude-code` by
+plan-quota admission. A non-boolean value returns
+`400 {"error", "code": "invalid_chrome"}`; a launch that resolves to another
+agent returns `400` with `code: "chrome_requires_claude_code"`. The server
+does not pick `claude-code` for you, so send `agentType: "claude-code"` with
+it. `kookr spawn --chrome` maps to this field and sets the agent.
 
 `issue` (optional, positive integer) is the issue number an opencode task
 closes. A value that is not a positive
