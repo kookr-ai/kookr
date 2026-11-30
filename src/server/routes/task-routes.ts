@@ -768,6 +768,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
         model?: unknown;
         profile?: unknown;
         claudeAccount?: unknown;
+        chrome?: unknown;
         issue?: unknown;
         modelTier?: unknown;
         disableDedup?: unknown;
@@ -857,6 +858,9 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
       }
       if (body.claudeAccount !== undefined && (typeof body.claudeAccount !== 'string' || body.claudeAccount.trim() === '')) {
         return c.json({ error: 'claudeAccount must be a non-empty string', code: 'invalid_claude_account' }, 400);
+      }
+      if (body.chrome !== undefined && typeof body.chrome !== 'boolean') {
+        return c.json({ error: 'chrome must be a boolean', code: 'invalid_chrome' }, 400);
       }
       if (body.model !== undefined && typeof body.model !== 'string') {
         return c.json({ error: 'model must be a string' }, 400);
@@ -982,6 +986,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
         model: typeof body.model === 'string' ? body.model : undefined,
         profile: typeof body.profile === 'string' ? body.profile : undefined,
         claudeAccount: typeof body.claudeAccount === 'string' ? body.claudeAccount.trim() : undefined,
+        ...(body.chrome === true ? { chrome: true } : {}),
         issue: typeof body.issue === 'number' ? body.issue : undefined,
         disableDedup: body.disableDedup === true,
         metadataIntent,

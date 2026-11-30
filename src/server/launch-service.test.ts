@@ -533,6 +533,26 @@ describe('launchTask', () => {
         });
         expect(store.listTasks()).toHaveLength(0);
       });
+
+      it('stamps metadata.claudeChrome for an ad-hoc launch with chrome: true (kookr spawn --chrome)', async () => {
+        const result = await launchTask(deps, { prompt: 'p', cwd: '/tmp', agentType: 'claude-code', chrome: true });
+        expect(result.task.metadata?.claudeChrome).toBe(true);
+      });
+
+      it('stamps nothing for an ad-hoc launch with chrome: false', async () => {
+        const result = await launchTask(deps, { prompt: 'p', cwd: '/tmp', agentType: 'claude-code', chrome: false });
+        expect(result.task.metadata?.claudeChrome).toBeUndefined();
+      });
+
+      it('fails an ad-hoc chrome launch on another agent and creates no task', async () => {
+        await expect(launchTask(deps, {
+          prompt: 'p', cwd: '/tmp', agentType: 'codex-cli', chrome: true,
+        })).rejects.toMatchObject({
+          code: 'chrome_requires_claude_code',
+          message: expect.stringContaining('chrome is only valid with agentType "claude-code" (resolved agent: codex-cli)'),
+        });
+        expect(store.listTasks()).toHaveLength(0);
+      });
     });
 
     it('rejects an unknown model for claude-code without creating a task (#1518)', async () => {

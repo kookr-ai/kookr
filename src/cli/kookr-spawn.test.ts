@@ -307,6 +307,20 @@ describe('parseArgs', () => {
     expect('claudeAccount' in buildTaskPostBody({ prompt: 'p', cwd: '/r' })).toBe(false);
   });
 
+  it('parses --chrome, implies claude-code, and puts chrome: true in the request body', () => {
+    expect(parseArgs(['do it']).chrome).toBe(false);
+    const parsed = parseArgs(['--chrome', 'set up a Gmail app password']);
+    expect(parsed.chrome).toBe(true);
+    expect(parsed.agent).toBe('claude-code');
+    expect(parseArgs(['-a', 'claude-code', '--chrome', 'x']).chrome).toBe(true);
+    expect(parseArgs(['--chrome', '--account', 'work', 'x'])).toMatchObject({ chrome: true, claudeAccount: 'work', agent: 'claude-code' });
+    for (const agent of ['codex-cli', 'grok-build', 'opencode']) {
+      expect(() => parseArgs(['-a', agent, '--chrome', 'x'])).toThrow('--chrome is only valid with --agent claude-code');
+    }
+    expect(buildTaskPostBody({ prompt: 'p', cwd: '/r', agent: 'claude-code', chrome: true }).chrome).toBe(true);
+    expect('chrome' in buildTaskPostBody({ prompt: 'p', cwd: '/r', agent: 'claude-code' })).toBe(false);
+  });
+
   it('keeps the --profile id charset in parity with OPENCODE_PROFILE_ID_PATTERN', () => {
     for (const id of ['a', 'scoped-fix', 'test-auditor', 'a1-b2', 'x'.repeat(40), 'x'.repeat(41), '1a', 'A', 'a_b', 'a.b', '-a', '']) {
       const cli = (() => { try { parseArgs(['-a', 'opencode', '--profile', id]); return true; } catch { return false; } })();
@@ -325,6 +339,22 @@ describe('parseArgs', () => {
       await postTask({ baseUrl, prompt: 'p', cwd: '/tmp', agent: 'opencode' as any, criteria: null });
       expect(bodies[0].profile).toBe('scoped-fix');
       expect(bodies[1]).not.toHaveProperty('profile');
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it('postTask sends chrome on the wire only when set', async () => {
+    const bodies: any[] = [];
+    const { server, baseUrl } = await startFakeApi((_req, bodyText) => {
+      bodies.push(JSON.parse(bodyText));
+      return { status: 201, body: JSON.stringify({ id: 't' }) };
+    });
+    try {
+      await postTask({ baseUrl, prompt: 'p', cwd: '/tmp', agent: 'claude-code' as any, chrome: true, criteria: null });
+      await postTask({ baseUrl, prompt: 'p', cwd: '/tmp', agent: 'claude-code' as any, criteria: null });
+      expect(bodies[0].chrome).toBe(true);
+      expect(bodies[1]).not.toHaveProperty('chrome');
     } finally {
       await closeServer(server);
     }
@@ -458,6 +488,7 @@ describe('deriveAutoIdempotencyKey', () => {
       { effort: 'high' },
       { model: 'claude-haiku-4-5' },
       { modelTier: 'small' },
+      { chrome: true },
     ]) {
       expect(deriveAutoIdempotencyKey({ ...base, ...patch })).not.toBe(ref);
     }
@@ -465,6 +496,7 @@ describe('deriveAutoIdempotencyKey', () => {
 
   it('preserves the pre-tier key when no model policy is supplied', () => {
     expect(deriveAutoIdempotencyKey({ ...base })).toBe('auto-f5986d30903fe868');
+    expect(deriveAutoIdempotencyKey({ ...base, chrome: false })).toBe('auto-f5986d30903fe868');
   });
 
   it('distinguishes playbook wrappers and their effective scopes', () => {
@@ -2202,6 +2234,33 @@ describe('main', () => {
     });
     expect(codes).toEqual([EXIT_OK]);
     expect(logs.join('\n')).toContain('Usage:');
+  });
+
+  it('sends chrome: true and agentType claude-code end to end for --chrome', async () => {
+    let bodySeen: any = null;
+    const { server, baseUrl } = await startFakeApi((_req, bodyText) => {
+      bodySeen = JSON.parse(bodyText);
+      return { status: 201, body: JSON.stringify({ id: 'chrome-1', cwd: tmpCwd }) };
+    });
+    try {
+      const { io } = makeConsoleCapture();
+      const errBucket = makeConsoleCapture();
+      const { codes, exit } = makeExitCapture();
+      await main({
+        argv: ['--json', '--chrome', 'set up a Gmail app password with me'],
+        env: { KOOKR_API_BASE_URL: baseUrl },
+        stdin: ttyStdin(),
+        cwd: tmpCwd,
+        out: io,
+        err: errBucket.io,
+        exit,
+        sleep: async () => {},
+      });
+      expect(codes).toEqual([EXIT_OK]);
+      expect(bodySeen).toMatchObject({ agentType: 'claude-code', chrome: true });
+    } finally {
+      await closeServer(server);
+    }
   });
 
   it('launches a prompt file through the requested playbook wrapper end to end', async () => {

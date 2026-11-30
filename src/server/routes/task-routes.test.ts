@@ -1909,6 +1909,30 @@ Phase {{phase}}: {{prompt}}
     expect(await res.json()).toMatchObject({ code: 'chrome_requires_claude_code', error: expect.stringContaining('chrome: true') });
   });
 
+  test('passes chrome: true from the request body to launchTask', async () => {
+    const taskStore = new TaskStore();
+    mockRouteLaunchTask(taskStore);
+    const res = await mkApp(mkLoopDeps(taskStore)).request('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'p', cwd: '/cwd', agentType: 'claude-code', chrome: true }),
+    });
+    expect(res.status).toBe(201);
+    expect(launchTask).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ chrome: true }));
+  });
+
+  test('rejects a non-boolean chrome with 400 invalid_chrome', async () => {
+    const taskStore = new TaskStore();
+    const res = await mkApp(mkLoopDeps(taskStore)).request('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'p', cwd: '/cwd', agentType: 'claude-code', chrome: 'yes' }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: 'invalid_chrome' });
+    expect(launchTask).not.toHaveBeenCalled();
+  });
+
   test('maps AgentBlacklistedError to 403 with code agent_blacklisted (issue #3025)', async () => {
     vi.mocked(launchTask).mockRejectedValueOnce(new AgentBlacklistedError('claude-code'));
     const taskStore = new TaskStore();

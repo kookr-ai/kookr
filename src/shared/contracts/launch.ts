@@ -99,6 +99,12 @@ export interface LaunchOpts {
    * `metadata.claudeAccount`. When absent the registry default applies.
    */
   claudeAccount?: string;
+  /**
+   * Turn on Claude in Chrome for an ad-hoc launch (`kookr spawn --chrome`).
+   * Same effect as a playbook's `chrome: true` (`playbookDefaults.chrome`):
+   * claude-code only, never rotated off it, stamped as `metadata.claudeChrome`.
+   */
+  chrome?: boolean;
   /** When true, always create a new task instead of returning an existing active duplicate. */
   disableDedup?: boolean;
   /** Explicit operator intent for duplicate-preserving launches. */
