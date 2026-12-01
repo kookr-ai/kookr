@@ -197,6 +197,12 @@ On a **hard-gate** repo, the merge wrapper depends on:
   fresh `pass` clears a block.
 - The **latest** verdict comment wins **across heads**, so the fix-and-re-review
   loop is honored: block → fix (new commit) → post a fresh `pass` for the new head.
+- Only verdict comments written by someone with **write access** to the
+  repository count: GitHub's author association must be `OWNER`, `MEMBER` or
+  `COLLABORATOR`. On a public repository anyone can post a comment carrying the
+  marker, so a `pass` or `block` from anyone else is ignored. Post the verdict
+  from the operator's own `gh` account, never from an account without write
+  access.
 
 On an **advisory** repo those lines are evidence. Post them when the reviewer
 returns; do not refuse merge or stall the task if they are missing, stale, or
