@@ -1,6 +1,6 @@
 ---
 name: Goal Supervisor
-description: "Keeps a set of operator-stated GOALS progressing all day with no operator in the loop. Every run it (1) snapshots the Kookr task fleet, (2) UNBLOCKS tasks waiting on input/permission/questions by deciding the safe forward answer, (2b) VERIFIES DELIVERY LANDED by sweeping each goal repo's own open-PR list and spawning a merge/rebase child for any self-authored (computer-account) PR left open with no owning task — merging only its own account's PRs, never external contributors' PRs — so PRs never pile up unmerged, (3) SPAWNS work toward each goal when there is free capacity (weighted across goals) picking ready unowned issues that fit the goal's charter, (3b) when a goal has no implementable leaf auto-triggers idea-scout so the goal keeps generating its own next steps (scout to file to implement to benchmark), and (4) records + briefs. It drives and decides every TECHNICAL choice itself; it does not implement, merge, or deploy itself. Spawned children on the operator's own repos MUST merge when safe. It NEVER makes billing/quota/subscription/payment decisions and NEVER auto-approves destructive or irreversible actions — those are the only two things it escalates to the human. Time-bound and cadence are schedule-level (cron + maxTriggers); kill anytime by disabling the schedule or engaging SAFE MODE."
+description: "Keeps a set of operator-stated GOALS progressing all day with no operator in the loop. Every run it (1) snapshots the Kookr task fleet, (2) UNBLOCKS tasks waiting on input/permission/questions by deciding the safe forward answer, (2b) VERIFIES DELIVERY LANDED by sweeping each goal repo's own open-PR list (skipping any repo PR Watch already covers) and spawning a merge/rebase child for any self-authored (computer-account) PR left open with no owning task — merging only its own account's PRs, never external contributors' PRs — so PRs never pile up unmerged, (3) SPAWNS work toward each goal when there is free capacity (weighted across goals) picking ready unowned issues that fit the goal's charter, (3b) when a goal has no implementable leaf auto-triggers idea-scout so the goal keeps generating its own next steps (scout to file to implement to benchmark), and (4) records + briefs. It drives and decides every TECHNICAL choice itself; it does not implement, merge, or deploy itself. Spawned children on the operator's own repos MUST merge when safe. It NEVER makes billing/quota/subscription/payment decisions and NEVER auto-approves destructive or irreversible actions — those are the only two things it escalates to the human. Time-bound and cadence are schedule-level (cron + maxTriggers); kill anytime by disabling the schedule or engaging SAFE MODE."
 repo-tags: [github]
 tags: [workflow, orchestration]
 deliveryPreAuthorized: true
@@ -133,7 +133,7 @@ reason about "how many runs are left" or try to pace yourself across runs.
    leave the fleet and PRs outlive them — so **§2b independently sweeps each goal
    repo's open-PR list every run** to catch self-authored PRs orphaned open with
    no owning task, and spawns a merge/rebase child for them (still never merging
-   in-process).
+   in-process). A goal repo with PR Watch enabled is left to PR Watch.
 4. **No duplicates (hard).** Before spawning for an issue, confirm it has no
    owner: no open/linked PR, no branch, no running Kookr task, no issue-claim.
    Claim it before spawning. Never spawn a second task for an owned issue, and
@@ -214,6 +214,21 @@ PRs pile up open and unmerged. This step closes that loop by verifying the
 
 Once per run, for each goal repo in `{{goals}}`:
 
+0. **Skip a repo PR Watch already covers.** PR Watch (`kookr pr-watch enable`)
+   reviews and merges every eligible open PR on its repo, including this
+   account's, so sweeping that repo too would put two handlers on one PR. Ask it
+   with the goal's exact `repo` string (`owner/name`):
+   ```bash
+   node "$KOOKR_REPO/bin/kookr.js" pr-watch status --repo <repo> --json \
+     | jq -e '.scheduleEnabled == true' >/dev/null
+   ```
+   Exit 0 (the repo's PR Watch schedule exists and is enabled) → skip steps 1–3
+   for this repo and record `PR Watch covers this repo` for it in `prSweep` and
+   the run summary (add `, breaker tripped` when the same JSON has
+   `"tripped": true`: nothing merges there until the operator resets it).
+   Anything else — `false`, `null` (the schedule lookup failed), a missing
+   field, a non-zero exit, unparsable output — sweep the repo as below. Only a
+   positive answer skips. A skipped repo's PRs do not count toward step 3.
 1. Resolve the computer account once: `SELF=$(gh api user -q .login)`. List its
    open PRs:
    `gh pr list -R <repo> --state open --author "@me" --limit 60 --json number,title,mergeable,mergeStateStatus,isDraft,labels,headRefName`.
@@ -254,6 +269,8 @@ Once per run, for each goal repo in `{{goals}}`:
    contract (§0.3 / §3.4) is being violated upstream (children stopping at open
    PRs). Record the count and oldest-age in your log under `prSweep`. **Never**
    surface "self-authored PRs unmerged" in ESCALATIONS — §2b IS the auto-fix.
+   Repos skipped in step 0 are listed in `prSweep` as `PR Watch covers this
+   repo`, with no count.
 
 ## §3 Keep goals advancing — spawn for idle capacity (bounded, weighted by goal)
 
@@ -336,7 +353,7 @@ Once per run, for each goal repo in `{{goals}}`:
 ## §4 Record + brief
 
 Append one line to `~/.kookr/playbook-state/goal-supervisor/log.jsonl`:
-`{"ts":"<iso>","active":N,"byGoal":{"<id>":N,...},"unblocked":[{"task":"..","action":".."}],"prSweep":{"<repo>":{"openSelf":N,"spawnedMerge":[<prNums>],"oldestAgeH":H}},"spawned":[{"goal":"..","repo":"..","issue":N,"kind":"impl|idea-scout"}],"escalations":[{"what":"..","where":".."}],"split":{"<id>":N,...}}`.
+`{"ts":"<iso>","active":N,"byGoal":{"<id>":N,...},"unblocked":[{"task":"..","action":".."}],"prSweep":{"<repo>":{"openSelf":N,"spawnedMerge":[<prNums>],"oldestAgeH":H},"<watched repo>":{"skipped":"PR Watch covers this repo"}},"spawned":[{"goal":"..","repo":"..","issue":N,"kind":"impl|idea-scout"}],"escalations":[{"what":"..","where":".."}],"split":{"<id>":N,...}}`.
 
 The per-goal split lets the next run (and the operator) see whether every goal is
 getting movement or one is starving the others.
@@ -354,5 +371,6 @@ provider/model-billing, spend, and destructive/irreversible item there. Exclude
 CI/Actions-billing on a `{{ciDisabledRepos}}` repo (disabled by design, §0.1),
 empty-leaf / "needs idea-scout" conditions (auto-refilled via §3.5 — report under
 `spawned`/`noAction`), and self-authored open-PR backlog (auto-merged via §2b —
-report under `prSweep`). If there are no genuine escalations, write
+report under `prSweep`; a repo skipped because PR Watch covers it appears there
+as `PR Watch covers this repo`). If there are no genuine escalations, write
 `ESCALATIONS: none`. No slot held (auto-close-on-signal).

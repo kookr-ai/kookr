@@ -107,8 +107,10 @@ tick     The schedule's probe (every 10 minutes). Asks GitHub once for the open
 next     For the review task: prints the launch it owns (PR, head commit, URL,
          attempt 1 or 2, trusted: true|false). Exits 1 when there is none.
 done     For the review task: records the outcome for that PR and commit.
-status   Shows whether the breaker is tripped, the launches in the last 24 h,
-         the launches with no "done", and the latest errors.
+status   Shows whether the breaker is tripped, whether the repository's
+         schedule is enabled (--json: scheduleEnabled true|false, or null when
+         the schedule lookup failed), the launches in the last 24 h, the
+         launches with no "done", and the latest errors.
 reset    Re-arms a tripped breaker.
 enable   Creates or updates the repository's PR Watch schedule (cron
          "${PR_WATCH_CRON}", playbook ${PR_WATCH_PLAYBOOK}) and enables it.
@@ -341,7 +343,7 @@ export async function runPrWatchCli(argv: string[], ioIn: PrWatchCliIo = {}): Pr
       case 'tick': return await runTickRecordingErrors(repo, args, io);
       case 'next': return await runNext(repo, args, io);
       case 'done': return runDone(repo, args, io);
-      case 'status': return runStatus(repo, args, io);
+      case 'status': return await runStatus(repo, args, io);
       case 'reset': return await runReset(repo, io);
       case 'enable': return await runEnable(repo, args, io);
       case 'disable': return await runDisable(repo, io);
@@ -734,13 +736,33 @@ function runDone(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo): number 
 // status / reset
 // ---------------------------------------------------------------------------
 
-function runStatus(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo): number {
-  const status = buildStatus(repo, readLines(stateFile(repo, io)), io.now());
+/**
+ * Whether the repository's PR Watch schedule exists and is enabled: true or
+ * false, or null when the schedule API could not be asked. Other automation
+ * (goal-supervisor's own-PR sweep) reads it to stay off a watched repository,
+ * so "unknown" must never read as "off". A failed lookup never fails status:
+ * the breaker readout is local and must survive a down server.
+ */
+async function scheduleEnabled(repo: string, io: ResolvedIo): Promise<boolean | null> {
+  try {
+    const schedule = await findSchedule(repo, io);
+    return schedule !== null && schedule.enabled === true;
+  } catch {
+    return null;
+  }
+}
+
+async function runStatus(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo): Promise<number> {
+  const status = {
+    ...buildStatus(repo, readLines(stateFile(repo, io)), io.now()),
+    scheduleEnabled: await scheduleEnabled(repo, io),
+  };
   if (args.json) {
     io.out.log(JSON.stringify(status));
     return EXIT_OK;
   }
   io.out.log(`PR Watch ${repo}: ${status.tripped ? `TRIPPED since ${status.trip?.ts} (${status.trip?.reason})` : 'armed'}`);
+  io.out.log(`Schedule: ${status.scheduleEnabled === null ? 'unknown (the schedule lookup failed)' : status.scheduleEnabled ? 'enabled' : 'not enabled'}`);
   io.out.log(`Launches in the last 24 h: ${status.launchesLast24h.length}`);
   for (const l of status.launchesLast24h) io.out.log(`  #${l.pr} ${l.sha.slice(0, 12)} ${l.ts}`);
   io.out.log(`Launches with no "done": ${status.unfinished.length}`);

@@ -70,7 +70,7 @@ The file is `~/.kookr/pr-watch/<owner>__<repo>.jsonl`, append-only, one JSON obj
 - **`kookr pr-watch next --repo R [--json]`** prints the oldest `launch` that has no `done` for the same (PR, SHA), together with the PR URL and `trusted: true|false`. It exits 1 when there is none.
 - **`kookr pr-watch done --repo R --pr N --sha S --outcome …`** appends a `done` line.
 - **`kookr pr-watch reset --repo R`** appends `reset` and writes a `clear` signal. It refuses when `KOOKR_TASK_ID` is set, so an agent cannot re-arm the breaker. *(Amended after acceptance, see the note below.)*
-- **`kookr pr-watch status --repo R`** shows the tripped state, the launches in the last 24 h, the launches that have no `done` line, and the latest errors.
+- **`kookr pr-watch status --repo R`** shows the tripped state, whether the repository's schedule is enabled (`--json`: `scheduleEnabled` true, false, or null when the schedule lookup failed), the launches in the last 24 h, the launches that have no `done` line, and the latest errors.
 - **`kookr pr-watch enable --repo R --cwd PATH [--baseline]`** creates or updates the per-repo schedule: cron `*/10 * * * *`, playbook `pr-watch.md`, and parameters `repo`, `dailyCap`, `prCap`, `trustedBots`, `mailCommand`. It uses the existing schedule service or API. It also refuses when `KOOKR_TASK_ID` is set.
   - `--baseline` writes a `done` line (outcome `skipped`) for every open PR's current head, so the existing backlog is not reviewed.
   - Without `--baseline`, `enable` prints how many PRs are eligible now. If that number is at least `dailyCap`, it suggests `--baseline` or a higher cap.
@@ -116,7 +116,7 @@ The file is `~/.kookr/pr-watch/<owner>__<repo>.jsonl`, append-only, one JSON obj
 
 ## Out of scope
 
-- Turning off goal-supervisor's own-PR merging and the merge/rebase watchdog's merging on watched repos (a later slice, done with the operator).
+- Turning off the merge/rebase watchdog's merging on watched repos (a later slice, done with the operator). Goal-supervisor's own-PR sweep (§2b) already skips a goal repo whose PR Watch schedule is enabled, read from `kookr pr-watch status --json` (`scheduleEnabled`).
 - Gmail app-password setup (done with the operator).
 - A dashboard panel.
 
