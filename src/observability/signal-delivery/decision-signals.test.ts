@@ -14,6 +14,12 @@ describe('isDecisionSignal', () => {
     expect(isDecisionSignal({ kind: 'info', source: 'agent_self_report' })).toBe(false);
   });
 
+  test('a PR Watch alarm is a decision; its clear is not', () => {
+    expect(isDecisionSignal({ kind: 'alert', source: 'pr-watch' })).toBe(true);
+    expect(sendsToTelegram({ kind: 'alert', source: 'pr-watch' }, 'decisions')).toBe(true);
+    expect(isDecisionSignal({ kind: 'clear', source: 'pr-watch' })).toBe(false);
+  });
+
   test('a status alert is not a decision', () => {
     expect(isDecisionSignal({ kind: 'alert', source: 'integration-train' })).toBe(false);
     expect(isDecisionSignal({ kind: 'alert', source: 'auth_expired' })).toBe(false);

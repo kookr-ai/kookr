@@ -554,11 +554,12 @@ describe('SignalDeliveryService — Telegram gets decisions only', () => {
 
     const svc = new SignalDeliveryService({ dir, config: telegramOnly(), fetchImpl, now: () => new Date(0), log: () => {} });
     const r = await svc.tick();
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const text = sentText(fetchImpl, 0);
-    expect(text).toContain('waits on Bash');
-    expect(text).toContain('prompt unusable');
-    expect(text).not.toContain('answered');
+    // Each decision is a message of its own (issue #4336).
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const texts = [sentText(fetchImpl, 0), sentText(fetchImpl, 1)];
+    expect(texts.filter((t) => t.includes('waits on Bash'))).toHaveLength(1);
+    expect(texts.filter((t) => t.includes('prompt unusable'))).toHaveLength(1);
+    expect(texts.join('\n')).not.toContain('answered');
     expect(r.delivered).toHaveLength(2);
     expect(r.withheld).toEqual(['op-permission_prompt-t0-clear.json']);
   });
@@ -745,6 +746,47 @@ describe('SignalDeliveryService — each channel delivers and backs off on its o
     const svc = new SignalDeliveryService({ dir, config, fetchImpl: fetchImpl as unknown as typeof fetch, now: () => new Date(0), log: () => {} });
     expect((await svc.tick()).pending).toBe(0);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe('SignalDeliveryService — a decision is its own Telegram message (issue #4336)', () => {
+  const TELEGRAM = { botToken: 't', chatId: 'c' };
+  const texts = (fetchImpl: ReturnType<typeof okFetch>) =>
+    (fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>).map(([, init]) => (JSON.parse(String(init.body)) as { text: string }).text);
+
+  test('a PR Watch alarm is not cut off by a long batch of other signals', async () => {
+    const dir = await tempDir();
+    const fetchImpl = okFetch();
+    for (let i = 0; i < 40; i++) {
+      await writeOperatorSignal(dir, { key: `a-status-${String(i).padStart(2, '0')}`, kind: 'alert', source: 'integration-train', title: `status ${i}`, detail: 'x'.repeat(200) });
+    }
+    await writeOperatorSignal(dir, { key: 'z-pr-watch', kind: 'alert', source: 'pr-watch', title: 'PR Watch stopped launching on o/r', detail: 'kookr pr-watch reset --repo o/r' });
+    const config = baseConfig({ discord: undefined, telegram: TELEGRAM, telegramSignals: 'all' });
+    const svc = new SignalDeliveryService({ dir, config, fetchImpl, now: () => new Date(0), log: () => {} });
+    const r = await svc.tick();
+    expect(r.pending).toBe(0);
+    const sent = texts(fetchImpl);
+    expect(sent).toHaveLength(2);
+    const alarm = sent.find((t) => t.includes('PR Watch stopped'));
+    expect(alarm).toContain('kookr pr-watch reset --repo o/r');
+    expect(alarm).not.toContain('status 1');
+  });
+
+  test('a failed message leaves only the unsent signals pending, and the sent one is not resent', async () => {
+    const dir = await tempDir();
+    const clock = new Clock(0);
+    let n = 0;
+    const fetchImpl = vi.fn(async () => new Response(null, { status: ++n === 2 ? 500 : 200 }));
+    await writeOperatorSignal(dir, { key: 'a', kind: 'alert', source: 'pr-watch', title: 'first' });
+    await writeOperatorSignal(dir, { key: 'b', kind: 'alert', source: 'pr-watch', title: 'second' });
+    const config = baseConfig({ discord: undefined, telegram: TELEGRAM, telegramSignals: 'decisions' });
+    const svc = new SignalDeliveryService({ dir, config, fetchImpl, now: clock.now, log: () => {} });
+    expect((await svc.tick()).pending).toBe(1);
+    clock.advance(3_600_000);
+    expect((await svc.tick()).pending).toBe(0);
+    const sent = texts(fetchImpl as unknown as ReturnType<typeof okFetch>);
+    expect(sent.filter((t) => t.includes('first'))).toHaveLength(1);
+    expect(sent.filter((t) => t.includes('second'))).toHaveLength(2);
   });
 });
 

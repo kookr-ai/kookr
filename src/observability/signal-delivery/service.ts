@@ -42,7 +42,7 @@ import {
   type ChannelName,
 } from './channels.js';
 import type { SignalDeliveryConfig } from './config.js';
-import { sendsToDiscord, sendsToTelegram } from './decision-signals.js';
+import { isDecisionSignal, sendsToDiscord, sendsToTelegram } from './decision-signals.js';
 import {
   loadDeliveredMarker,
   listSignalFiles,
@@ -337,33 +337,52 @@ export class SignalDeliveryService {
         throttled = true;
         continue;
       }
-      const message = formatBatch(batch.map((p) => p.signal));
-      let result: ChannelDeliveryResult | null = null;
-      if (this.config.dryRun) {
-        this.log(`[signal-delivery] DRY-RUN would deliver to ${lane.name}:\n${message}`);
-      } else {
-        result = await lane.deliver(message);
-        channelResults.push(result);
+      // On Telegram, a decision signal (one the operator must act on, such as
+      // a PR Watch alarm) goes out as a message of its own (issue #4336): a
+      // batch is cut at the 4000-character limit, which could drop a decision
+      // placed at the end of a long batch. Everything else still shares one
+      // message, and Discord keeps one message per tick.
+      const ownMessage = (p: { signal: OperatorSignal }): boolean =>
+        lane.name === 'telegram' && isDecisionSignal(p.signal);
+      const messages = [
+        ...batch.filter(ownMessage).map((p) => [p]),
+        batch.filter((p) => !ownMessage(p)),
+      ].filter((group) => group.length > 0);
+      let sent = 0;
+      let failed = false;
+      for (const group of messages) {
+        const message = formatBatch(group.map((p) => p.signal));
+        let result: ChannelDeliveryResult | null = null;
+        if (this.config.dryRun) {
+          this.log(`[signal-delivery] DRY-RUN would deliver to ${lane.name}:\n${message}`);
+        } else {
+          result = await lane.deliver(message);
+          channelResults.push(result);
+        }
+        if (result && !result.ok) {
+          this.registerFailure(lane, nowMs, result);
+          const waitMs = lane.nextAttemptAt !== null ? Math.max(0, lane.nextAttemptAt - nowMs) : 0;
+          this.log(
+            `[signal-delivery] ${lane.name} failed (${lane.lastError}); ${batch.length - sent} signal(s) stay pending for it, `
+              + `backing off ${Math.round(waitMs / 1000)}s (failure #${lane.consecutiveFailures})`,
+          );
+          failed = true;
+          break;
+        }
+        // Mark each sent message at once, so a later failure in this tick does not resend it.
+        for (const { fileName, signal } of group) {
+          marker[laneKey(lane.name, fileName)] = signal.createdAt;
+          deliveredNow.add(fileName);
+        }
+        sent += group.length;
+        markerChanged = true;
       }
-      if (result && !result.ok) {
-        this.registerFailure(lane, nowMs, result);
-        const waitMs = lane.nextAttemptAt !== null ? Math.max(0, lane.nextAttemptAt - nowMs) : 0;
-        this.log(
-          `[signal-delivery] ${lane.name} failed (${lane.lastError}); ${batch.length} signal(s) stay pending for it, `
-            + `backing off ${Math.round(waitMs / 1000)}s (failure #${lane.consecutiveFailures})`,
-        );
-        continue;
-      }
+      if (sent > 0) lane.lastSendAt = nowMs;
+      if (failed) continue;
       // Success: clear this channel's back-off immediately so recovery is never delayed.
       lane.consecutiveFailures = 0;
       lane.lastError = null;
       lane.nextAttemptAt = null;
-      lane.lastSendAt = nowMs;
-      for (const { fileName, signal } of batch) {
-        marker[laneKey(lane.name, fileName)] = signal.createdAt;
-        deliveredNow.add(fileName);
-      }
-      markerChanged = true;
       this.log(`[signal-delivery] delivered ${batch.length} signal(s) via ${this.config.dryRun ? 'dry-run ' : ''}${lane.name}`);
     }
 
