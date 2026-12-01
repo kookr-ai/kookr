@@ -390,6 +390,7 @@ export const OPEN_PRS_QUERY = `query($owner: String!, $name: String!) {
         author { login __typename }
         commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
       }
+      pageInfo { hasNextPage }
     }
   }
 }`;
@@ -401,8 +402,17 @@ export const OPEN_PRS_QUERY = `query($owner: String!, $name: String!) {
  * API and the `trustedBots` list use.
  */
 export function parseOpenPrs(json: string): OpenPr[] {
+  return parseOpenPrsPage(json).prs;
+}
+
+/**
+ * Like {@link parseOpenPrs}, and also says whether GitHub has more than the
+ * first 100 open PRs (`truncated`). The tick then warns, and skips compaction
+ * so it never drops lines about a PR it could not see.
+ */
+export function parseOpenPrsPage(json: string): { prs: OpenPr[]; truncated: boolean } {
   const parsed = JSON.parse(json) as {
-    data?: { repository?: { pullRequests?: { nodes?: unknown[] } } | null };
+    data?: { repository?: { pullRequests?: { nodes?: unknown[]; pageInfo?: { hasNextPage?: boolean } } } | null };
     errors?: Array<{ message?: string }>;
   };
   if (parsed.errors && parsed.errors.length > 0) {
@@ -410,7 +420,8 @@ export function parseOpenPrs(json: string): OpenPr[] {
   }
   const nodes = parsed.data?.repository?.pullRequests?.nodes;
   if (!Array.isArray(nodes)) throw new Error('GraphQL answer has no pullRequests.nodes');
-  return nodes.map((node) => {
+  const truncated = parsed.data?.repository?.pullRequests?.pageInfo?.hasNextPage === true;
+  const prs = nodes.map((node) => {
     const n = node as Record<string, any>;
     if (!Number.isInteger(n.number) || typeof n.headRefOid !== 'string' || !n.headRefOid) {
       throw new Error('GraphQL answer has a pull request without number or headRefOid');
@@ -432,6 +443,7 @@ export function parseOpenPrs(json: string): OpenPr[] {
       checks,
     };
   });
+  return { prs, truncated };
 }
 
 // ---------------------------------------------------------------------------

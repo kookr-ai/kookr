@@ -1,9 +1,9 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parsePlaybook } from '../core/playbook-parser.js';
-import { parseStateLines } from '../core/pr-watch.js';
+import { COMPACT_THRESHOLD_BYTES, parseStateLines, serializeLine, tripState, type PrWatchLine } from '../core/pr-watch.js';
 import { resolveScheduleProbe } from '../core/schedule-probe.js';
 import { HELP_TEXT, main } from '../../bin/kookr.js';
 import {
@@ -36,6 +36,9 @@ class FakeHost {
   prs: FakePr[] = [];
   login = 'operator';
   failGraphql = false;
+  hasNextPage = false;
+  /** Runs once, while the tick waits on the GraphQL call. */
+  duringQuery: (() => void) | null = null;
   calls: Array<{ cmd: string; args: string[]; input?: string }> = [];
 
   run: CommandRunner = async (cmd, args, opts) => {
@@ -54,7 +57,10 @@ class FakeHost {
         commits: { nodes: [{ commit: { committedDate: p.committedDate ?? '2026-12-01T10:00:00Z', statusCheckRollup: p.checks === null ? null : { state: p.checks ?? 'SUCCESS' } } }] },
       });
       if (query.includes('pullRequests(')) {
-        return { code: 0, stdout: JSON.stringify({ data: { repository: { pullRequests: { nodes: this.prs.map(node) } } } }), stderr: '' };
+        const hook = this.duringQuery;
+        this.duringQuery = null;
+        hook?.();
+        return { code: 0, stdout: JSON.stringify({ data: { repository: { pullRequests: { nodes: this.prs.map(node), pageInfo: { hasNextPage: this.hasNextPage } } } } }), stderr: '' };
       }
       const number = Number(args.find((a) => a.startsWith('number='))?.slice('number='.length));
       const p = this.prs.find((x) => x.number === number);
@@ -239,6 +245,75 @@ describe('kookr pr-watch tick', () => {
     // An unresolved repo parameter never launches.
     const blank = resolveScheduleProbe({ playbookPath: 'pr-watch.md', probe: playbook.probe, parameters: { ...defaults, repo: '' } });
     expect(await runPrWatchCli(blank!.argv.slice(2), io())).toBe(1);
+  });
+});
+
+describe('kookr pr-watch tick: the state file', () => {
+  const statePath = () => join(home, '.kookr', 'pr-watch', 'acme__widgets.jsonl');
+  const old = (days: number) => new Date(clock.getTime() - days * 86_400_000).toISOString();
+
+  it('compacts a file over 1 MB atomically, keeping the trip, open-PR lines and a done appended mid-tick', async () => {
+    mkdirSync(join(home, '.kookr', 'pr-watch'), { recursive: true });
+    const filler: PrWatchLine[] = [];
+    for (let i = 0; filler.length * 110 < COMPACT_THRESHOLD_BYTES + 50_000; i++) {
+      filler.push({ t: 'launch', pr: 1000 + i, sha: `${'e'.repeat(39)}${i % 10}`, ts: old(60) });
+    }
+    const seeded: PrWatchLine[] = [
+      { t: 'trip', reason: 'old trip', ts: old(90) },
+      { t: 'reset', ts: old(89) },
+      ...filler,
+      { t: 'launch', pr: 7, sha: SHA1, ts: old(45) },
+    ];
+    writeFileSync(statePath(), seeded.map(serializeLine).join(''));
+    expect(statSync(statePath()).size).toBeGreaterThan(COMPACT_THRESHOLD_BYTES);
+
+    host.prs = [{ number: 7, headRefOid: SHA1 }, { number: 8, headRefOid: SHA2, isDraft: true }];
+    host.duringQuery = () => appendDurableSync(statePath(), serializeLine({ t: 'done', pr: 7, sha: SHA1, outcome: 'merged', ts: old(0) }));
+    expect(await tick()).toBe(0);
+
+    expect(statSync(statePath()).size).toBeLessThan(10_000);
+    const kept = stateLines();
+    expect(kept.some((l) => l.t === 'launch' && l.pr >= 1000)).toBe(false);
+    expect(kept).toContainEqual({ t: 'launch', pr: 7, sha: SHA1, ts: old(45) });
+    expect(kept.some((l) => l.t === 'done' && l.pr === 7)).toBe(true);
+    expect(kept.some((l) => l.t === 'reset')).toBe(true);
+    expect(tripState(kept).tripped).toBe(false);
+    expect(readdirSync(join(home, '.kookr', 'pr-watch')).filter((f) => f.includes('.compact-'))).toEqual([]);
+  });
+
+  it('does not compact when GitHub has more than 100 open PRs', async () => {
+    mkdirSync(join(home, '.kookr', 'pr-watch'), { recursive: true });
+    const filler = Array.from({ length: 12_000 }, (_, i): PrWatchLine => ({ t: 'launch', pr: 1000 + i, sha: 'e'.repeat(40), ts: old(60) }));
+    writeFileSync(statePath(), filler.map(serializeLine).join(''));
+    const before = statSync(statePath()).size;
+    host.hasNextPage = true;
+    await tick();
+    expect(statSync(statePath()).size).toBeGreaterThanOrEqual(before);
+    expect(errLines.join('\n')).toContain('more than 100 open PRs');
+  });
+
+  it('a torn last line does not swallow the next append', async () => {
+    mkdirSync(join(home, '.kookr', 'pr-watch'), { recursive: true });
+    writeFileSync(statePath(), '{"t":"launch","pr":3,"sh');
+    host.prs = [{ number: 7, headRefOid: SHA1 }];
+    expect(await tick()).toBe(EXIT_LAUNCH);
+    expect(stateLines()).toEqual([{ t: 'launch', pr: 7, sha: SHA1, ts: clock.toISOString() }]);
+  });
+
+  it('a local read failure is recorded as a tick error, never a launch', async () => {
+    mkdirSync(join(home, '.kookr', 'pr-watch'), { recursive: true });
+    writeFileSync(statePath(), '');
+    chmodSync(statePath(), 0o200); // write-only: reading fails, appending works
+    host.prs = [{ number: 7, headRefOid: SHA1 }];
+    try {
+      const code = await tick();
+      if (process.getuid?.() === 0) return; // root reads anyway
+      expect(code).toBe(1);
+      chmodSync(statePath(), 0o600);
+      expect(stateLines().map((l) => l.t)).toEqual(['tick-error']);
+    } finally {
+      chmodSync(statePath(), 0o600);
+    }
   });
 });
 

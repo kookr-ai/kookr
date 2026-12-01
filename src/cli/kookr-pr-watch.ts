@@ -21,7 +21,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
@@ -40,7 +40,7 @@ import {
   isDoneOutcome,
   isTrusted,
   isValidRepo,
-  parseOpenPrs,
+  parseOpenPrsPage,
   parseStateLines,
   parseTrustedBots,
   pendingLaunch,
@@ -259,12 +259,30 @@ const defaultRun: CommandRunner = (cmd, args, opts = {}) =>
     child.stdin?.end(opts.input ?? '');
   });
 
-/** Append and fsync, so the line is on disk before the caller acts on it (invariant I1). */
+/**
+ * Append and fsync, so the line is on disk before the caller acts on it
+ * (invariant I1). If the file ends in a torn line (no trailing newline, after
+ * a crash mid-write), a newline goes first so the new line stays parseable.
+ */
 export function appendDurableSync(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
+  let prefix = '';
+  if (existsSync(path)) {
+    const size = statSync(path).size;
+    if (size > 0) {
+      const rfd = openSync(path, 'r');
+      try {
+        const last = Buffer.alloc(1);
+        readSync(rfd, last, 0, 1, size - 1);
+        if (last[0] !== 0x0a) prefix = '\n';
+      } finally {
+        closeSync(rfd);
+      }
+    }
+  }
   const fd = openSync(path, 'a', 0o600);
   try {
-    writeSync(fd, text);
+    writeSync(fd, prefix + text);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
@@ -320,7 +338,7 @@ export async function runPrWatchCli(argv: string[], ioIn: PrWatchCliIo = {}): Pr
   }
   try {
     switch (args.verb) {
-      case 'tick': return await runTick(repo, args, io);
+      case 'tick': return await runTickRecordingErrors(repo, args, io);
       case 'next': return await runNext(repo, args, io);
       case 'done': return runDone(repo, args, io);
       case 'status': return runStatus(repo, args, io);
@@ -365,7 +383,7 @@ async function ghLogin(io: ResolvedIo): Promise<string> {
   return login;
 }
 
-async function ghOpenPrs(repo: string, io: ResolvedIo): Promise<OpenPr[]> {
+async function ghOpenPrs(repo: string, io: ResolvedIo): Promise<{ prs: OpenPr[]; truncated: boolean }> {
   const [owner, name] = repo.split('/');
   const res = await io.run(
     'gh',
@@ -373,7 +391,7 @@ async function ghOpenPrs(repo: string, io: ResolvedIo): Promise<OpenPr[]> {
     { timeoutMs: GH_QUERY_TIMEOUT_MS },
   );
   if (res.code !== 0) throw new Error(`gh api graphql failed: ${oneLine(res.stderr) || `exit ${res.code}`}`);
-  return parseOpenPrs(res.stdout);
+  return parseOpenPrsPage(res.stdout);
 }
 
 function oneLine(text: string): string {
@@ -459,6 +477,41 @@ function errMsg(err: unknown): string {
 // ---------------------------------------------------------------------------
 
 /**
+ * Run a tick; an unexpected failure (a local read, write or compaction error)
+ * is recorded as a `tick-error` too, as far as the disk allows, so a tick that
+ * keeps failing still reaches the 6-error alarm instead of going quiet.
+ */
+async function runTickRecordingErrors(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo): Promise<number> {
+  try {
+    return await runTick(repo, args, io);
+  } catch (err) {
+    const msg = `local error: ${errMsg(err)}`;
+    io.err.error(`kookr pr-watch tick: ${msg}`);
+    io.out.log(`error: ${msg}`);
+    try {
+      append(repo, io, { t: 'tick-error', msg, ts: nowIso(io) });
+      if (tickErrorAlarmDue(readLines(stateFile(repo, io)))) {
+        await raiseAlarm(alarmContext(repo, args, io), 'tick-errors', msg, io);
+      }
+    } catch (inner) {
+      io.err.error(`kookr pr-watch tick: could not record the error either: ${errMsg(inner)}`);
+    }
+    return EXIT_ERROR;
+  }
+}
+
+function alarmContext(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo): AlarmContext {
+  const dailyCap = parseCap(args.dailyCap, DEFAULT_DAILY_CAP, '--daily-cap');
+  const prCap = parseCap(args.prCap, DEFAULT_PR_CAP, '--pr-cap');
+  return {
+    repo,
+    dailyCap: typeof dailyCap === 'number' ? dailyCap : DEFAULT_DAILY_CAP,
+    prCap: typeof prCap === 'number' ? prCap : DEFAULT_PR_CAP,
+    mailCommand: args.mailCommand?.trim() || io.env.KOOKR_PR_WATCH_MAIL_COMMAND?.trim() || '',
+  };
+}
+
+/**
  * One tick. Prints exactly one line on stdout (the schedule receipt takes the
  * last stdout line); details go to stderr. Returns 42 only from the launch
  * branch, after the launch line is on disk.
@@ -492,9 +545,10 @@ async function runTick(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo): P
   // Step 2: one query (plus the cached operator login).
   let login: string;
   let prs: OpenPr[];
+  let truncated: boolean;
   try {
     login = await ghLogin(io);
-    prs = await ghOpenPrs(repo, io);
+    ({ prs, truncated } = await ghOpenPrs(repo, io));
   } catch (err) {
     const msg = errMsg(err);
     append(repo, io, { t: 'tick-error', msg, ts: nowIso(io) });
@@ -507,7 +561,11 @@ async function runTick(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo): P
     append(repo, io, { t: 'tick-recovered', ts: nowIso(io) });
     lines = readLines(path);
   }
-  lines = compactIfLarge(path, lines, prs, io);
+  if (truncated) {
+    io.err.error('kookr pr-watch tick: more than 100 open PRs; only the 100 oldest are considered, and compaction is skipped');
+  } else {
+    lines = compactIfLarge(path, lines, prs, io);
+  }
 
   // Steps 3 to 7.
   const decision = planTick(lines, prs, { now: io.now(), operatorLogin: login, dailyCap: ctx.dailyCap, prCap: ctx.prCap });
@@ -795,7 +853,8 @@ async function runEnable(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo):
 
   // Baseline (or count) before the schedule exists, so its first tick already sees it.
   const login = await ghLogin(io);
-  const prs = await ghOpenPrs(repo, io);
+  const { prs, truncated } = await ghOpenPrs(repo, io);
+  if (truncated) io.out.log('Note: more than 100 open PRs; only the 100 oldest are seen (and baselined).');
   const lines = readLines(stateFile(repo, io));
   if (args.baseline) {
     let marked = 0;
