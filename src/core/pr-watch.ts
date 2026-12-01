@@ -492,7 +492,8 @@ export function alarmTitle(repo: string, kind: AlarmKind): string {
  */
 export function alarmText(input: AlarmInput): string {
   const { repo, kind, lines, now } = input;
-  const out: string[] = [alarmTitle(repo, kind) + '.'];
+  // The title is sent separately (signal title, email Subject), so it is not repeated here.
+  const out: string[] = [`Repository: ${repo}`];
   if (kind === 'tick-errors') {
     out.push(`The last ${TICK_ERROR_ALARM_THRESHOLD}+ ticks failed. Last error: ${clip(input.reason, 300)}`);
     out.push(`Launches continue once GitHub answers again. Check: kookr pr-watch status --repo ${repo}`);

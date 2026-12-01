@@ -30,6 +30,7 @@ import {
   DEFAULT_PR_CAP,
   DEFAULT_TRUSTED_BOTS,
   DONE_OUTCOMES,
+  MAX_ATTEMPTS_PER_SHA,
   OPEN_PRS_QUERY,
   alarmText,
   alarmTitle,
@@ -104,7 +105,7 @@ tick     The schedule's probe (every 10 minutes). Asks GitHub once for the open
              "TRIPPED: <reason>".
          6 failed ticks in a row raise one alarm.
 next     For the review task: prints the launch it owns (PR, head commit, URL,
-         trusted: true|false). Exits 1 when there is none.
+         attempt 1 or 2, trusted: true|false). Exits 1 when there is none.
 done     For the review task: records the outcome for that PR and commit.
 status   Shows whether the breaker is tripped, the launches in the last 24 h,
          the launches with no "done", and the latest errors.
@@ -544,7 +545,10 @@ function compactIfLarge(path: string, lines: PrWatchLine[], prs: readonly OpenPr
     return lines;
   }
   if (size <= COMPACT_THRESHOLD_BYTES) return lines;
-  const kept = compactLines(lines, new Set(prs.map((p) => p.number)), io.now());
+  // Re-read just before the rewrite: a `done` or `reset` appended while the
+  // tick waited on GitHub must not be lost by the rename.
+  const current = readLines(path);
+  const kept = compactLines(current, new Set(prs.map((p) => p.number)), io.now());
   const tmp = `${path}.compact-${process.pid}`;
   const fd = openSync(tmp, 'w', 0o600);
   try {
@@ -554,7 +558,7 @@ function compactIfLarge(path: string, lines: PrWatchLine[], prs: readonly OpenPr
     closeSync(fd);
   }
   renameSync(tmp, path);
-  io.err.error(`kookr pr-watch tick: compacted the state file (${lines.length} → ${kept.length} lines)`);
+  io.err.error(`kookr pr-watch tick: compacted the state file (${current.length} → ${kept.length} lines)`);
   return kept;
 }
 
@@ -580,6 +584,8 @@ interface NextReport {
   pr: number;
   sha: string;
   launchedAt: string;
+  /** How many launches this (PR, SHA) has had, this one included (at most 2). */
+  attempt: number;
   url: string;
   trusted: boolean;
   author: string | null;
@@ -592,7 +598,8 @@ interface NextReport {
 }
 
 async function runNext(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo): Promise<number> {
-  const launch = pendingLaunch(readLines(stateFile(repo, io)));
+  const lines = readLines(stateFile(repo, io));
+  const launch = pendingLaunch(lines);
   if (!launch) {
     if (args.json) io.out.log(JSON.stringify({ repo, pending: null }));
     else io.out.log(`No pending PR Watch launch for ${repo}.`);
@@ -603,6 +610,7 @@ async function runNext(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo): P
     pr: launch.pr,
     sha: launch.sha,
     launchedAt: launch.ts,
+    attempt: lines.filter((l) => l.t === 'launch' && l.pr === launch.pr && l.sha === launch.sha).length,
     url: `https://github.com/${repo}/pull/${launch.pr}`,
     trusted: false,
     author: null,
@@ -641,7 +649,7 @@ async function runNext(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo): P
   if (args.json) {
     io.out.log(JSON.stringify(report));
   } else {
-    io.out.log(`#${report.pr} ${report.sha} ${report.url}`);
+    io.out.log(`#${report.pr} ${report.sha} ${report.url} (attempt ${report.attempt} of ${MAX_ATTEMPTS_PER_SHA})`);
     io.out.log(`trusted: ${report.trusted}`);
     io.out.log(`author: ${report.author ?? 'unknown'}  state: ${report.state ?? 'unknown'}  draft: ${report.isDraft ?? 'unknown'}`);
     if (report.currentSha && report.currentSha !== report.sha) io.out.log(`moved: head is now ${report.currentSha}`);
@@ -770,6 +778,12 @@ async function runEnable(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo):
     return EXIT_USAGE;
   }
   const cwd = isAbsolute(cwdRaw) ? cwdRaw : resolve(cwdRaw);
+  if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
+    // The probe runs in this directory; a missing one fails before the tick
+    // can record an error, so no alarm would ever fire.
+    io.err.error(`kookr pr-watch enable: --cwd ${cwd} is not a directory`);
+    return EXIT_USAGE;
+  }
   const dailyCap = parseCap(args.dailyCap, DEFAULT_DAILY_CAP, '--daily-cap');
   const prCap = parseCap(args.prCap, DEFAULT_PR_CAP, '--pr-cap');
   for (const cap of [dailyCap, prCap]) {

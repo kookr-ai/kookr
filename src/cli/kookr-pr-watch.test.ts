@@ -250,7 +250,7 @@ describe('kookr pr-watch next / done / status', () => {
     outLines = [];
     expect(await runPrWatchCli(['next', '--repo', REPO, '--json'], io())).toBe(0);
     const report = JSON.parse(outLines[0]);
-    expect(report).toMatchObject({ pr: 9, sha: SHA1, trusted: true, author: 'dependabot[bot]', state: 'OPEN', currentSha: SHA1 });
+    expect(report).toMatchObject({ pr: 9, sha: SHA1, attempt: 1, trusted: true, author: 'dependabot[bot]', state: 'OPEN', currentSha: SHA1 });
   });
 
   it('a fork PR is untrusted even from the operator', async () => {
@@ -293,13 +293,13 @@ describe('kookr pr-watch enable / disable', () => {
   it('creates the schedule on the plugin playbook, after writing the baseline', async () => {
     host.prs = [{ number: 1, headRefOid: SHA1 }, { number: 2, headRefOid: SHA2 }];
     const server = fakeServer();
-    const code = await runPrWatchCli(['enable', '--repo', REPO, '--cwd', '/work/widgets', '--baseline'], io(env, { fetchImpl: server.fetchImpl }));
+    const code = await runPrWatchCli(['enable', '--repo', REPO, '--cwd', home, '--baseline'], io(env, { fetchImpl: server.fetchImpl }));
     expect(code).toBe(0);
     expect(stateLines().filter((l) => l.t === 'done').map((l) => l.t === 'done' && l.outcome)).toEqual(['skipped', 'skipped']);
     const post = server.requests.find((r) => r.method === 'POST');
     expect(post?.body).toMatchObject({
       cron: '*/10 * * * *',
-      cwd: '/work/widgets',
+      cwd: home,
       enabled: true,
       playbook: { path: 'pr-watch.md', scope: 'plugin', parameters: { repo: REPO, dailyCap: '20', prCap: '4', mailCommand: '' } },
     });
@@ -309,7 +309,7 @@ describe('kookr pr-watch enable / disable', () => {
   it('updates an existing schedule and suggests --baseline for a large backlog', async () => {
     host.prs = [1, 2, 3].map((n) => ({ number: n, headRefOid: `${n}`.repeat(40) }));
     const server = fakeServer([{ id: 's1', playbook: { path: 'pr-watch.md', parameters: { repo: REPO } } }]);
-    const code = await runPrWatchCli(['enable', '--repo', REPO, '--cwd', '/w', '--daily-cap', '3'], io(env, { fetchImpl: server.fetchImpl }));
+    const code = await runPrWatchCli(['enable', '--repo', REPO, '--cwd', home, '--daily-cap', '3'], io(env, { fetchImpl: server.fetchImpl }));
     expect(code).toBe(0);
     expect(outLines.join('\n')).toContain('3 due for a review now');
     expect(outLines.join('\n')).toContain('--baseline');
@@ -319,6 +319,12 @@ describe('kookr pr-watch enable / disable', () => {
     ]);
   });
 
+  it('enable refuses a --cwd that is not a directory', async () => {
+    const server = fakeServer();
+    expect(await runPrWatchCli(['enable', '--repo', REPO, '--cwd', join(home, 'missing')], io(env, { fetchImpl: server.fetchImpl }))).toBe(2);
+    expect(server.requests).toHaveLength(0);
+  });
+
   it('enable and disable are refused inside a task', async () => {
     const server = fakeServer([{ id: 's1', playbook: { path: 'pr-watch.md', parameters: { repo: REPO } } }]);
     expect(await runPrWatchCli(['enable', '--repo', REPO, '--cwd', '/w'], io({ ...env, KOOKR_TASK_ID: 't' }, { fetchImpl: server.fetchImpl }))).toBe(1);
@@ -326,6 +332,18 @@ describe('kookr pr-watch enable / disable', () => {
     expect(server.requests).toHaveLength(0);
     expect(await runPrWatchCli(['disable', '--repo', REPO], io(env, { fetchImpl: server.fetchImpl }))).toBe(0);
     expect(server.requests.at(-1)).toEqual({ method: 'PATCH', path: '/api/schedules/s1', body: { enabled: false } });
+  });
+});
+
+describe('exit 42 has exactly one source', () => {
+  it('only the launch branch of tick returns EXIT_LAUNCH, right after the launch append', () => {
+    const src = readFileSync(join(__dirname, 'kookr-pr-watch.ts'), 'utf8');
+    expect(src.match(/return EXIT_LAUNCH\b/g)).toHaveLength(1);
+    expect(src).not.toMatch(/return\s+42\b|process\.exit|exitCode\s*=/);
+    const use = src.indexOf('return EXIT_LAUNCH;');
+    const launchAppend = src.lastIndexOf("append(repo, io, { t: 'launch'", use);
+    expect(launchAppend).toBeGreaterThan(0);
+    expect(src.slice(launchAppend, use)).not.toMatch(/\breturn\b(?! EXIT_ERROR)/);
   });
 });
 
