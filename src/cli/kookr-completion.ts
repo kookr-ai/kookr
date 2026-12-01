@@ -215,6 +215,14 @@ export const KOOKR_COMPLETION_COMMANDS: readonly CommandCompletion[] = [
     flags: ['--repo', '--cwd', '--dry-run', '--json', '-h', '--help'],
   },
   {
+    name: 'pr-watch',
+    subcommands: ['tick', 'next', 'done', 'status', 'reset', 'enable', 'disable'],
+    flags: [
+      '--repo', '--daily-cap', '--pr-cap', '--trusted-bots', '--mail-command', '--cwd',
+      '--pr', '--sha', '--outcome', '--baseline', '--json', '-h', '--help',
+    ],
+  },
+  {
     name: 'logs',
     flags: ['-n', '--lines', '--json', '--dir', '-h', '--help'],
   },
@@ -590,6 +598,8 @@ function renderBashCompletion(): string {
   const githubFlags = flagsFor('github');
   const opinionSubcommands = subcommandsFor('opinion');
   const opinionFlags = flagsFor('opinion');
+  const prWatchSubcommands = subcommandsFor('pr-watch');
+  const prWatchFlags = flagsFor('pr-watch');
   const containersSubcommands = subcommandsFor('containers');
   const containersFlags = flagsFor('containers');
   const issueSubcommands = subcommandsFor('issue');
@@ -829,6 +839,13 @@ _kookr()
         COMPREPLY=( $(compgen -W "${opinionFlags}" -- "\${cur}") )
       fi
       ;;
+    pr-watch)
+      if [[ "\${COMP_CWORD}" == 2 ]]; then
+        COMPREPLY=( $(compgen -W "${prWatchSubcommands} ${prWatchFlags}" -- "\${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "${prWatchFlags}" -- "\${cur}") )
+      fi
+      ;;
     doctor)
       COMPREPLY=( $(compgen -W "${doctorFlags}" -- "\${cur}") )
       ;;
@@ -1066,6 +1083,8 @@ function renderZshCompletion(): string {
   const githubFlags = flagsFor('github');
   const opinionSubcommands = subcommandsFor('opinion');
   const opinionFlags = flagsFor('opinion');
+  const prWatchSubcommands = subcommandsFor('pr-watch');
+  const prWatchFlags = flagsFor('pr-watch');
   const containersSubcommands = subcommandsFor('containers');
   const containersFlags = flagsFor('containers');
   const issueSubcommands = subcommandsFor('issue');
@@ -1265,6 +1284,13 @@ _kookr()
         compadd -- ${opinionSubcommands} ${opinionFlags}
       else
         compadd -- ${opinionFlags}
+      fi
+      ;;
+    pr-watch)
+      if (( CURRENT == 3 )); then
+        compadd -- ${prWatchSubcommands} ${prWatchFlags}
+      else
+        compadd -- ${prWatchFlags}
       fi
       ;;
     doctor)

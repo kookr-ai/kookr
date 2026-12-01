@@ -39,6 +39,7 @@ Usage:
   kookr ops timers [--json]              List lifecycle-timer lastFiredAt and overdue flags (GET /api/diagnostics/timer-health).
   kookr github status [--json]   Print GitHub scanner liveness, backoff, and tracked-ref count.
   kookr opinion sweep --repo OWNER/NAME [--dry-run] [--json]  Turn the operator's replies on needs-operator-opinion items into follow-up tasks.
+  kookr pr-watch tick|next|done|status|reset|enable|disable --repo OWNER/NAME  Review and merge a repo's PRs on a schedule, with a launch breaker.
   kookr logs <taskId> [OPTIONS]   Tail a task's recent hook-event activity.
   kookr containers ls|prune       List or clean up opencode worker containers.
   kookr command outcome [commandId] Inspect local/remote command outcomes as JSONL.
@@ -71,7 +72,7 @@ Options:
   -h, --help                    Show this help.
 
 Use --json for one machine-readable output envelope with: spawn, stop, keep-alive, queue, open, reply, reopen, account, interrupted, wisdom-review, ask, supervise, supervision status, peek, status, doctor,
-signal, ralph, issue, schedule, playbook, chain, drain, resume, brief, ops digest, ops timers, github, opinion, logs, containers,
+signal, ralph, issue, schedule, playbook, chain, drain, resume, brief, ops digest, ops timers, github, opinion, pr-watch, logs, containers,
 maintenance, lesson, idea, emission, queue-feeder, retro-verify, reflect, orchestration,
 migrate, context-pack, pr-checklist, effort-split, value-density, and wisdom-distill.
 
@@ -291,6 +292,13 @@ async function main({
   // Opinion requests (issue #3920): act on the operator's replies.
   if (command === 'opinion') {
     await runOpinionCommand(rest, { out, err });
+    return exit(process.exitCode ?? 0);
+  }
+
+  // PR Watch (issue #4336): the schedule probe `tick` exits 42 to launch a
+  // review task, so the exit code must pass through unchanged.
+  if (command === 'pr-watch') {
+    await runPrWatchCommand(rest, { env, out, err });
     return exit(process.exitCode ?? 0);
   }
 
@@ -827,6 +835,21 @@ async function runOpinionCommand(argv, { out = console, err = console } = {}) {
   }
   const mod = await importMaybeTs(entry);
   process.exitCode = await mod.runOpinionCli(argv, { out, err, spawnBin: join(here, 'kookr-spawn.js') });
+}
+
+async function runPrWatchCommand(argv, { env = process.env, out = console, err = console } = {}) {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const distEntry = join(here, '..', 'dist', 'cli', 'kookr-pr-watch.js');
+  const sourceEntry = join(here, '..', 'src', 'cli', 'kookr-pr-watch.ts');
+  const entry = existsSync(distEntry) ? distEntry : sourceEntry;
+  if (!existsSync(entry)) {
+    err.error('[kookr] pr-watch module not found at ' + entry);
+    err.error('[kookr] Run `pnpm build:server` (or `npm run build:server`) first.');
+    process.exitCode = 1;
+    return;
+  }
+  const mod = await importMaybeTs(entry);
+  process.exitCode = await mod.runPrWatchCli(argv, { env, out, err });
 }
 
 async function runOrchestrationCommand(argv, { env = process.env, out = console, err = console } = {}) {
