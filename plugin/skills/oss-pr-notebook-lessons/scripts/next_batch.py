@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Print small JSON workflow args for the next queued repositories that are ready.
 
-usage: next_batch.py --run-dir <dir> [--n 6] [--registry <path>]
+usage: next_batch.py --run-dir <dir> [--n 6] [--registry <path>] [--min-prs 50]
 
-Ready means: a dump with at least 50 PRs exists in <runDir>/dumps and the repository is neither
+Ready means: a dump with at least --min-prs (default 50) PRs exists in <runDir>/dumps and the repository is neither
 processed in this run nor in the registry. Dumps are matched by the canonical name stored in
 meta.json (or the name originally requested), so a renamed repository is not stuck waiting for
 a file name it will never get. Repositories that are not ready are explained on stderr.
@@ -15,6 +15,7 @@ sys.path.insert(0, HERE)
 ap = argparse.ArgumentParser()
 ap.add_argument('--run-dir', required=True)
 ap.add_argument('--n', type=int, default=6)
+ap.add_argument('--min-prs', type=int, default=50)
 ap.add_argument('--registry', default='~/.kookr/playbook-state/oss-pr-lessons-to-notebooks/registry.json')
 a = ap.parse_args()
 run = os.path.expanduser(a.run_dir)
@@ -47,8 +48,8 @@ for r in prog.get('queue', []):
         continue
     if m is None:
         print(f'not ready: {r}: ' + (f'prefetch failed ({failed[r.lower()]})' if r.lower() in failed else 'no dump yet'), file=sys.stderr)
-    elif m.get('prs', 0) < 50:
-        print(f"not ready: {r}: dump holds only {m.get('prs', 0)} PRs (record it as excluded)", file=sys.stderr)
+    elif m.get('prs', 0) < a.min_prs:
+        print(f"not ready: {r}: dump holds only {m.get('prs', 0)} PRs, need {a.min_prs} (record it as excluded)", file=sys.stderr)
     elif len(ready) < a.n:
         ready.append({'repo': canon, 'slug': m['slug']})
         seen.add(canon.lower())

@@ -80,6 +80,10 @@ def is_added(o):
 
 
 for r in res.get('repos', []):
+    if r.get('failed'):
+        # Mining or curation produced nothing: leave the repository unregistered so a later batch can retry it.
+        print(f"{r['repo']}: FAILED (no curated output); left in the queue and not registered")
+        continue
     mp = os.path.join(RUN, 'dumps', r['slug'] + '.meta.json')
     meta = json.load(open(mp)) if os.path.exists(mp) else {}
     if meta.get('prs', 0) == 0:
@@ -106,7 +110,9 @@ for r in res.get('repos', []):
                 subprocess.run(['nb', 'describe', shelf, '-'], input=d, capture_output=True, text=True)
     prog['processed'][r['repo']] = {'status': 'done', 'at': now, 'repo_lessons_added': added,
                                     'dropped_by_skeptic': r.get('dropped', 0), 'dry_run': a.dry_run}
-    prog['queue'] = [q for q in prog['queue'] if q.lower() != r['repo'].lower()]
+    # A repository queued under its old name (meta.requested) must leave the queue as well.
+    gone = {r['repo'].lower(), (meta.get('requested') or '').lower()}
+    prog['queue'] = [q for q in prog['queue'] if q.lower() not in gone]
     if not a.dry_run:
         subprocess.run([sys.executable, os.path.join(HERE, 'registry.py'), '--registry', REG, 'add', r['repo'],
                         '--lessons', str(added), '--prs', str(meta.get('prs', 0)), '--run', run_id], check=True)

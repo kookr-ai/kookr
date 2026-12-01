@@ -141,4 +141,23 @@ describe.skipIf(!hasPython)('oss-pr-notebook-lessons scripts', () => {
     expect(JSON.parse(r.stdout).repos).toEqual([{ repo: 'new/name', slug: 'new-name' }]);
     expect(r.stderr).toMatch(/no\/dump: no dump yet/);
   });
+  it('does not register a repository whose curation failed and honours --min-prs', () => {
+    const out = batch();
+    out.repos[0].failed = true;
+    out.repos[0].repo_lessons = [];
+    const r = apply(out);
+    expect(r.stdout).toMatch(/Foo\/Bar: FAILED/);
+    expect(py('registry.py', ['--registry', registry, 'has', 'foo/bar']).status).toBe(1);
+    expect(JSON.parse(readFileSync(join(run, 'progress.json'), 'utf8')).queue).toEqual(['Foo/Bar']);
+    expect(JSON.parse(py('next_batch.py', ['--run-dir', run, '--registry', registry, '--min-prs', '200']).stdout).repos).toEqual([]);
+  });
+
+  it('removes a repository queued under its old name once its renamed dump is applied', () => {
+    writeJson(join(run, 'progress.json'), { queue: ['old/name'], processed: {}, generic_pool: [] });
+    writeJson(join(run, 'dumps', 'new-name.meta.json'), { repo: 'new/name', requested: 'old/name', slug: 'new-name', prs: 90 });
+    const out = batch();
+    out.repos[0] = { repo: 'new/name', slug: 'new-name', repo_lessons: [], shelf_descriptions: {}, dropped: 0 };
+    apply(out);
+    expect(JSON.parse(readFileSync(join(run, 'progress.json'), 'utf8')).queue).toEqual([]);
+  });
 });

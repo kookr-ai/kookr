@@ -28,11 +28,11 @@ The playbook keeps durable state under `~/.kookr/playbook-state/oss-pr-lessons-t
 
 All scripts live in this skill's `scripts/` directory. Python scripts need only the standard library, `gh` and `nb`.
 
-- `fetch_prs.py <owner/repo> [N] --out <dumpsDir> [--filter '<search qualifiers>']` resolves the canonical repository name first, so a renamed repository is dumped under its current slug, then writes the dump. Bot accounts are filtered, and PRs closed by a merge bot are labelled MERGED.
-- `registry.py has|add|exclude|list|import-progress` manages `registry.json`. Lookups ignore case and writes are atomic.
-- `next_batch.py --run-dir <dir> [--n 6]` prints the small JSON args for the next ready repositories and explains on stderr why the others are not ready.
+- `fetch_prs.py <owner/repo> [N] --out <dumpsDir> [--filter '<search qualifiers>']` exits non-zero without writing a dump when the repository cannot be resolved, the rate limit is exhausted or no PR matches; it resolves the canonical repository name first, so a renamed repository is dumped under its current slug, then writes the dump. Bot accounts are filtered, and PRs closed by a merge bot (title, comment or a `Merged` label) are labelled MERGED.
+- `registry.py [--registry <path>] has|add|exclude|list|import-progress` manages `registry.json`. Lookups ignore case and writes are atomic.
+- `next_batch.py --run-dir <dir> [--n 6] [--registry <path>] [--min-prs 50]` prints the small JSON args for the next ready repositories and explains on stderr why the others are not ready.
 - `batch-workflow.js` is the script for the Workflow tool. It mines, curates, verifies and proposes promotions. Pass only small args (names, paths, limits, model).
-- `apply_batch.py <workflow-output.json> --run-dir <dir>` writes lessons with `nb add`, enforces the promotion rules, logs evictions, updates `progress.json` and the registry. With `--dry-run` it writes `candidates.jsonl` instead and makes no notebook or registry write.
+- `apply_batch.py <workflow-output.json> --run-dir <dir> [--registry <path>] [--promotion-min-repos 3] [--promotions-per-batch 1] [--domain-shelves a,b] [--max-lessons-per-repo 14]` writes lessons with `nb add`, enforces the promotion rules, logs evictions, updates `progress.json` and the registry. With `--dry-run` it writes `candidates.jsonl` instead and makes no notebook or registry write.
 - `prefetch.sh --run-dir <dir> [--ahead 12]` keeps dumps a few repositories ahead of the batches and exits when every queued repository has a dump or is recorded as failed.
 
 ## Tests

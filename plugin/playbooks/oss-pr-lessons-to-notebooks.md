@@ -109,6 +109,7 @@ This playbook differs from `oss-pr-lessons`, which studies five PRs of one repos
 - **runDir**: `<stateDir>/runs/<UTC timestamp>` where the timestamp looks like `20261201T213000Z`
 - **scripts**: the `scripts/` directory of the `oss-pr-notebook-lessons` skill. Find it with `ls ~/.claude/plugins/*/skills/oss-pr-notebook-lessons/scripts 2>/dev/null` or, in a Kookr checkout, `plugin/skills/oss-pr-notebook-lessons/scripts`. Call it `<scripts>` below.
 - **batchSize**: `floor({{maxConcurrentSubagents}} / 2)`, with a minimum of 1
+- **minPrs**: `min(50, {{prsPerRepo}})`, the smallest dump that is usable
 - **deadline**: start time plus `{{hours}}` hours
 - **dryFlag**: `--dry-run` when `{{dryRun}}` is `yes`, otherwise nothing
 
@@ -119,7 +120,7 @@ This playbook differs from `oss-pr-lessons`, which studies five PRs of one repos
 3. Create `<runDir>` and `<runDir>/dumps`.
 4. Snapshot every domain shelf into `<runDir>/domain-shelves-before/<shelf>.json` with `nb show <shelf> --json`. Evictions are audited and restored from this snapshot.
 5. Write `<runDir>/progress.json` as `{"started": "<ISO time>", "deadline": "<ISO time>", "queue": [], "processed": {}, "generic_pool": [], "skipped": {}}`.
-6. If `{{registryPath}}` does not exist and an ad hoc `progress.json` from an earlier manual run is available, import it with `python3 <scripts>/registry.py --registry {{registryPath}} import-progress <file>`.
+6. If `{{registryPath}}` does not exist, an ad hoc `progress.json` from an earlier manual run is available and `{{dryRun}}` is not `yes`, import it with `python3 <scripts>/registry.py --registry {{registryPath}} import-progress <file>`.
 7. Count the repositories already known with `python3 <scripts>/registry.py --registry {{registryPath}} list | wc -l`, so the report can say how many were skipped as already processed.
 
 ## Phase 1 - Resolve repositories and build the queue
@@ -150,13 +151,13 @@ bash <scripts>/prefetch.sh --run-dir <runDir> --ahead 12 --prs {{prsPerRepo}} --
 
 It keeps dumps a few repositories ahead of the batches and exits when every queued repository has a dump or is recorded in `<runDir>/prefetch-failed.txt`. A one-shot prefetch stalls after its first group, so check that the process is still alive (`pgrep -f prefetch.sh`) at the start of every batch and restart it if it died while repositories are still missing a dump.
 
-A dump with fewer than 50 PRs is not usable. Record such a repository with `python3 <scripts>/registry.py --registry {{registryPath}} exclude <owner/repo> --reason "<why>"` (skip this in dry-run), remove it from the queue, and list it in the final report.
+A dump with fewer than minPrs PRs is not usable. Record such a repository with `python3 <scripts>/registry.py --registry {{registryPath}} exclude <owner/repo> --reason "<why>"` (skip this in dry-run), remove it from the queue, and list it in the final report.
 
 ## Phase 3 - Batch loop
 
 Repeat until the queue is empty or less than one batch (about 5 minutes) remains before the deadline.
 
-1. Get the next batch: `python3 <scripts>/next_batch.py --run-dir <runDir> --n <batchSize> --registry {{registryPath}}`. The JSON on stdout holds only `dumpsDir`, `runDir` and `repos`. The explanation on stderr lists queued repositories that are not ready. If no repository is ready but some are still being fetched, wait a minute and retry; if every remaining one failed, record the skips.
+1. Get the next batch: `python3 <scripts>/next_batch.py --run-dir <runDir> --n <batchSize> --registry {{registryPath}} --min-prs <minPrs>`. The JSON on stdout holds only `dumpsDir`, `runDir` and `repos`. The explanation on stderr lists queued repositories that are not ready. If no repository is ready but some are still being fetched, wait a minute and retry; if every remaining one failed, record the skips.
 2. Run the Workflow tool with the script `<scripts>/batch-workflow.js` and these args, built from the JSON of step 1 plus the parameters:
 
    ```json
@@ -166,14 +167,14 @@ Repeat until the queue is empty or less than one batch (about 5 minutes) remains
     "domainShelves": ["patch-author", "code-review"]}
    ```
 
-   Pass only small values: names, directory paths, limits and the model. Never pass lesson payloads as args; the agents read files, and the promoter reads earlier candidates from `<runDir>/progress.json` itself. Fill `domainShelves` from `{{domainShelves}}`.
+   Pass only small values: names, directory paths, limits and the model. Never pass lesson payloads as args; the agents read files, and the promoter reads earlier candidates from `<runDir>/progress.json` itself. Replace the example `domainShelves` array with the entries of `{{domainShelves}}` as a JSON array of strings, and pass `maxLessonsPerRepo`, `promotionMinRepos` and `promotionsPerBatch` as numbers.
 3. Save the workflow output to `<runDir>/batch-<n>.json`.
 4. Apply it: `python3 <scripts>/apply_batch.py <runDir>/batch-<n>.json --run-dir <runDir> --registry {{registryPath}} --promotion-min-repos {{promotionMinRepos}} --promotions-per-batch {{promotionsPerBatch}} --domain-shelves {{domainShelves}} --max-lessons-per-repo {{maxLessonsPerRepo}} <dryFlag>`.
-5. Append one line to `<runDir>/log.jsonl` with the batch number, repositories, lessons added, skeptic drops, promotions, refusals and evictions, taken from the apply output. Read only the apply output, which is short.
+5. Append one line to `<runDir>/log.jsonl` with the batch number, repositories, lessons added, skeptic drops, promotions, refusals and evictions, taken from the apply output. Read only the apply output, which is short. A `<repo>: FAILED` line means mining or curation returned nothing for that repository; it stays in the queue unregistered, so retry it in a later batch and skip it after two failures.
 
 If the Workflow tool is unavailable, run the same stages with plain subagents using the prompts in `batch-workflow.js`, and say so in the report.
 
-When `{{dryRun}}` is `yes`, `apply_batch.py` writes `<runDir>/candidates.jsonl` and writes to no notebook and no registry. Everything else, including the queue, behaves the same.
+When `{{dryRun}}` is `yes`, `apply_batch.py` writes `<runDir>/candidates.jsonl` and writes to no notebook and no registry. Everything else behaves the same, except that the repositories of a dry-run batch are marked processed in that run's `progress.json`; use a fresh `<runDir>` for the real run.
 
 ## Phase 4 - Audits
 
@@ -205,7 +206,7 @@ These come from a supervised ad hoc run over about 45 repositories. Each one cos
 - **Generic etiquette does not belong in notebooks.** AI-use disclosure, checking for duplicate PRs, filling the template and keeping PRs small appeared on 14 to 18 repository shelves. They belong in the `pr-contribution-excellence` skill. A repository lesson must name something checkable in that repository (a file, command, tool, label, bot, API or documented rule) and be backed by at least 2 PRs.
 - **The two-shelf split is mostly topical.** About a third of sampled `code-review@<slug>` lessons were author conventions, and 20 of 29 such shelves held 4 or fewer lessons. Use `code-review@<slug>` only when at least 4 code-correctness traps exist; otherwise put everything on `patch-author@<slug>`.
 - **No PR numbers or lessons about reading dumps.** Lessons must not contain `#123`. Lessons about how to read PR outcomes (merge bots, CLOSED-UNMERGED) are advice for the miner, not for a patch author, so drop them.
-- **Merge bots close PRs instead of merging them.** bors (mathlib4) and Gerrit (sqlalchemy) close the PR after merging it elsewhere: 176 of 200 PRs shown as closed-unmerged in mathlib4 were merged, 141 of 200 in sqlalchemy and 39 in bevy. `fetch_prs.py` treats a `[Merged by Bors]` title or a "has been **merged**" comment as a merge.
+- **Merge bots close PRs instead of merging them.** bors (mathlib4) and Gerrit (sqlalchemy) close the PR after merging it elsewhere: 176 of 200 PRs shown as closed-unmerged in mathlib4 were merged, 141 of 200 in sqlalchemy and 39 in bevy. `fetch_prs.py` treats a `[Merged by Bors]` title, a "has been **merged**" comment or a label named exactly `Merged` (pytorch's merge bot) as a merge.
 - **Bot accounts without the `[bot]` suffix post most comments in some repositories.** About 2,200 bot comments passed as human review (sqla-tester 728, nodejs-github-bot 634, duckdb-bot 217, sympy-bot 200). `fetch_prs.py` treats logins ending in `bot`, `robot` or `-tester` as bots. If a new repository shows an automation account, extend the filter.
 - **Resolve renamed repositories before searching.** `google/jax` is `jax-ml/jax`; the queue looked for `google-jax.meta.json` while the dump was `jax-ml-jax`, so the repository could never become ready. `facebook/react` is `react/react` and its first dump was empty. Canonicalize with `gh api` first and name dumps by the canonical slug. `next_batch.py` also matches the name originally requested.
 - **Never pass large payloads as workflow args.** The earlier run passed candidate pools as args and the args files grew to 10 KB. Pass names, paths, limits and the model; let agents read files.

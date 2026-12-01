@@ -20,15 +20,19 @@ repo = requested
 
 # Repositories get renamed (facebook/react is now react/react). Search on the old name
 # returns nothing, and the dump would be filed under a slug the queue never looks for.
-_c = subprocess.run(['gh', 'api', f'repos/{repo}', '--jq', '.full_name'], capture_output=True, text=True).stdout.strip()
-if _c and _c.lower() != repo.lower():
+_r = subprocess.run(['gh', 'api', f'repos/{repo}', '--jq', '.full_name'], capture_output=True, text=True)
+_c = _r.stdout.strip()
+# gh prints the API error JSON on stdout for a 404, so trust the name only when the call succeeded.
+if _r.returncode != 0 or not re.fullmatch(r'[\w.-]+/[\w.-]+', _c):
+    raise SystemExit(f'cannot resolve repository {repo}: {(_r.stderr or _r.stdout).strip()[:200]}')
+if _c.lower() != repo.lower():
     print(f'renamed: {repo} -> {_c}', file=sys.stderr)
     repo = _c
 slug = repo.lower().replace('/', '-')
 os.makedirs(a.out, exist_ok=True)
 
 Q = '''query($q:String!,$after:String){search(query:$q,type:ISSUE,first:20,after:$after){issueCount pageInfo{hasNextPage endCursor}
-nodes{... on PullRequest{number title url state merged createdAt closedAt additions deletions changedFiles author{login __typename} labels(first:6){nodes{name}}
+nodes{... on PullRequest{number title url state merged createdAt closedAt additions deletions changedFiles author{login __typename} labels(first:20){nodes{name}}
 body reviews(first:8){nodes{state author{login __typename} body}}
 reviewThreads(first:14){nodes{path isResolved comments(first:4){nodes{author{login __typename} body}}}}
 comments(first:10){nodes{author{login __typename} body}}}}}
@@ -43,9 +47,17 @@ def gql(q, after):
     for k in range(4):
         r = subprocess.run(args, capture_output=True, text=True)
         if r.returncode == 0:
-            return json.loads(r.stdout)
+            try:
+                j = json.loads(r.stdout)
+            except ValueError:
+                j = None
+            if j and j.get('data'):
+                return j
+        msg = (r.stderr + r.stdout)
+        if re.search(r'rate limit', msg, re.I):
+            raise SystemExit(f'graphql rate limit exhausted: {msg.strip()[:300]}')
         time.sleep(5 * (k + 1))
-    raise SystemExit(f'graphql failed: {r.stderr[:300]}')
+    raise SystemExit(f'graphql failed: {(r.stderr + r.stdout).strip()[:300]}')
 
 
 # Some repositories run bot accounts without the "[bot]" suffix (sqla-tester, nodejs-github-bot,
@@ -96,8 +108,8 @@ while len(prs) < a.n:
         if len(human) < 2:
             continue
         # Merge bots (bors, Gerrit) close the PR instead of merging it, so state=CLOSED even when merged.
-        # Detect them from the title or a bot comment before judging the outcome.
-        botmerge = p['title'].startswith('[Merged by Bors]') or any(
+        # Detect them from the title, a bot comment or the "Merged" label (pytorch's merge bot) before judging the outcome.
+        botmerge = p['title'].startswith('[Merged by Bors]') or any(l['name'] == 'Merged' for l in p['labels']['nodes']) or any(
             ('has been **merged**' in (c['body'] or '')) or ('Pull request successfully merged' in (c['body'] or ''))
             for c in p['comments']['nodes'])
         outcome = 'MERGED' if (p['merged'] or botmerge) else 'CLOSED-UNMERGED'
@@ -109,6 +121,10 @@ while len(prs) < a.n:
     if not s['pageInfo']['hasNextPage']:
         break
     after = s['pageInfo']['endCursor']
+
+
+if not prs:
+    raise SystemExit(f'no closed PRs with human review found for {repo} (query: {q}); no dump written')
 
 
 def atomic_write(path, text):
