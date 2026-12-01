@@ -525,7 +525,7 @@ export function alarmText(input: AlarmInput): string {
       out.push(`  #${l.pr} ${l.sha.slice(0, 12)} ${l.ts} ${state}`);
     }
   }
-  out.push('No review task is launched until you re-arm it, from a terminal:');
+  out.push('No review task is launched until it is re-armed:');
   out.push(`  kookr pr-watch reset --repo ${repo}`);
   return clip(out.join('\n'), ALARM_TEXT_MAX_CHARS);
 }

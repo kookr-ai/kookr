@@ -1359,9 +1359,9 @@ kookr pr-watch disable --repo owner/name
 | `next --repo R [--trusted-bots a,b] [--json]` | For the review task: the newest launch with no `done` line, with its URL, `trusted: true\|false`, author, state and current head. Exits 1 when there is none. |
 | `done --repo R --pr N --sha S --outcome merged\|commented\|skipped\|failed` | For the review task: records how the launch ended. |
 | `status --repo R [--json]` | Whether the breaker is tripped, the launches in the last 24 h, the launches with no `done`, and tick errors since the last recovery. |
-| `reset --repo R` | Re-arms a tripped breaker and spools a `clear` signal. The repository cap counts launches from the reset on. Refused inside a Kookr task (`KOOKR_TASK_ID` set). |
-| `enable --repo R --cwd PATH [--baseline] [--daily-cap N] [--pr-cap N] [--trusted-bots a,b] [--mail-command CMD]` | Creates or updates the repository's schedule (cron `*/10 * * * *`, plugin playbook `pr-watch.md`) and enables it. `--baseline` marks every open pull request's current head as handled (`done`, outcome `skipped`). Without it, prints how many are due now and suggests `--baseline` when that reaches the daily cap. Refused inside a task. |
-| `disable --repo R` | Disables the schedule. Refused inside a task. |
+| `reset --repo R` | Re-arms a tripped breaker and spools a `clear` signal. The repository cap counts launches from the reset on. |
+| `enable --repo R --cwd PATH [--baseline] [--daily-cap N] [--pr-cap N] [--trusted-bots a,b] [--mail-command CMD]` | Creates or updates the repository's schedule (cron `*/10 * * * *`, plugin playbook `pr-watch.md`) and enables it. `--baseline` marks every open pull request's current head as handled (`done`, outcome `skipped`). Without it, prints how many are due now and suggests `--baseline` when that reaches the daily cap. |
+| `disable --repo R` | Disables the schedule. |
 
 A pull request is due when it is not a draft, its head commit is at least 15 minutes old (120 minutes when its author is the operator's own `gh` login, which Kookr agents also push with), and its checks are not pending, unless they have been pending for 2 hours. The limits are counted only from the state file `~/.kookr/pr-watch/<owner>__<repo>.jsonl`, never asked of GitHub:
 
@@ -1371,7 +1371,9 @@ A pull request is due when it is not a draft, its head commit is at least 15 min
 
 A pull request is **trusted** when its author is the operator's `gh` login or listed in `--trusted-bots` (default `dependabot[bot],renovate[bot]`) and its branch is not in a fork. The review task merges an untrusted pull request only when the review found nothing at all.
 
-Exit codes: `0` done (for `tick`: quiet or tripped); `1` error (GitHub unreachable, empty `--repo`, no pending launch for `next`, refused inside a task); `2` usage error; `42` (`tick` only) a launch line was written.
+`enable`, `disable` and `reset` work from a terminal and from inside a Kookr task, so an agent can set PR Watch up and re-arm it when the operator asks. Only the review task's playbook tells its own agent never to run them, so a review task cannot re-arm the breaker that limits it.
+
+Exit codes: `0` done (for `tick`: quiet or tripped); `1` error (GitHub unreachable, empty `--repo`, no pending launch for `next`, the schedule API unreachable); `2` usage error; `42` (`tick` only) a launch line was written.
 
 ## `kookr doctor`
 
