@@ -57,6 +57,26 @@ export interface ReviewComment {
   body: string;
   /** ISO timestamp; used to order verdicts when present. */
   createdAt?: string;
+  /**
+   * GitHub's `authorAssociation` for the comment author (`gh pr view --json
+   * comments` returns it). Only {@link TRUSTED_REVIEW_AUTHOR_ASSOCIATIONS} count.
+   */
+  authorAssociation?: string;
+}
+
+/**
+ * Comment authors whose verdicts the gate believes: people with write access to
+ * the repository. On a public repository anyone can post a comment carrying the
+ * verdict marker, so a verdict from any other author (a contributor, a
+ * first-timer, someone with no association) is ignored, whether it says `pass`
+ * or `block`. A comment with no association is ignored too (fail closed).
+ */
+export const TRUSTED_REVIEW_AUTHOR_ASSOCIATIONS: readonly string[] = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+
+/** True when the comment was written by someone whose verdict the gate believes. */
+export function isTrustedReviewComment(comment: ReviewComment): boolean {
+  const association = (comment.authorAssociation ?? '').trim().toUpperCase();
+  return TRUSTED_REVIEW_AUTHOR_ASSOCIATIONS.includes(association);
 }
 
 /**
@@ -100,6 +120,7 @@ export function parseVerdictComment(body: string): ParsedVerdict | null {
 export function latestVerdict(comments: ReviewComment[]): ParsedVerdict | null {
   const verdicts: Array<{ order: number; createdAt: string | null; parsed: ParsedVerdict }> = [];
   comments.forEach((comment, index) => {
+    if (!isTrustedReviewComment(comment)) return;
     const parsed = parseVerdictComment(comment.body);
     if (parsed) {
       verdicts.push({ order: index, createdAt: comment.createdAt ?? null, parsed });
@@ -231,6 +252,7 @@ export function evaluateMergeReviewGate(input: MergeReviewGateInput): MergeRevie
       // the block. A genuine fix changes the head and the diff, so its own PASS
       // meets no block bound to it.
       const headWasBlocked = input.comments.some((comment) => {
+        if (!isTrustedReviewComment(comment)) return false;
         const parsed = parseVerdictComment(comment.body);
         if (parsed?.verdict !== 'block') return false;
         // The third case covers a PASS accepted through its patch id after a

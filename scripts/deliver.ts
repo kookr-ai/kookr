@@ -549,7 +549,10 @@ export type VerdictState =
  * head cannot be tied to an older one, so it stops the run like a current one.
  */
 export function verdictState(viewJson: string): VerdictState {
-  let view: { comments?: Array<{ body?: string; createdAt?: string }>; commits?: Array<{ oid?: string }> };
+  let view: {
+    comments?: Array<{ body?: string; createdAt?: string; authorAssociation?: string }>;
+    commits?: Array<{ oid?: string }>;
+  };
   try {
     view = JSON.parse(viewJson);
   } catch {
@@ -557,7 +560,11 @@ export function verdictState(viewJson: string): VerdictState {
   }
   const head = (view.commits?.at(-1)?.oid ?? '').toLowerCase();
   if (!head) return { kind: 'wait', reason: 'PR head SHA unknown' };
-  const comments: ReviewComment[] = (view.comments ?? []).map((c) => ({ body: c.body ?? '', createdAt: c.createdAt }));
+  const comments: ReviewComment[] = (view.comments ?? []).map((c) => ({
+    body: c.body ?? '',
+    createdAt: c.createdAt,
+    authorAssociation: c.authorAssociation,
+  }));
   const gate = evaluateMergeReviewGate({ comments, labels: [], headSha: head });
   if (gate.allowed) return { kind: 'pass', head };
   if (gate.code === 'sticky-block' || (gate.code === 'blocked-finding' && (gate.verdict?.headSha === head || !gate.verdict?.headSha))) {

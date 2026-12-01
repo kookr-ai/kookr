@@ -95,12 +95,16 @@ async function main(): Promise<void> {
       ]);
       const view = JSON.parse(viewOut) as {
         number: number;
-        comments?: Array<{ body: string; createdAt?: string }>;
+        comments?: Array<{ body: string; createdAt?: string; authorAssociation?: string }>;
         labels?: Array<{ name: string }>;
       };
       records.push({
         number: view.number,
-        comments: (view.comments ?? []).map((c) => ({ body: c.body, createdAt: c.createdAt })),
+        comments: (view.comments ?? []).map((c) => ({
+          body: c.body,
+          createdAt: c.createdAt,
+          authorAssociation: c.authorAssociation,
+        })),
         labels: (view.labels ?? []).map((l) => l.name),
       });
     } catch (err) {

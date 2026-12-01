@@ -695,6 +695,7 @@ const REVIEW_VIEW = {
   commits: [{ oid: 'older-commit' }, { oid: REVIEWED_SHA }],
   labels: [],
   comments: [{
+    authorAssociation: 'OWNER',
     body: `<!-- kookr-independent-review -->\nkookr-review-verdict: pass\nreview-head-sha: ${REVIEWED_SHA}`,
   }],
 };
@@ -869,10 +870,10 @@ const PAGE2_REAL_RED =
   '{"total_count":101,"check_runs":[{"id":999,"name":"integration","status":"completed","conclusion":"failure","started_at":"2026-09-30T00:00:00Z","completed_at":"2026-09-30T00:03:00Z","output":{"annotations_count":0}}]}';
 
 function localGateComment(sha: string) {
-  return { body: `<!-- kookr-local-gate -->\npnpm verify: pass (3537 tests)\nlocal-gate-head-sha: ${sha}` };
+  return { authorAssociation: 'OWNER', body: `<!-- kookr-local-gate -->\npnpm verify: pass (3537 tests)\nlocal-gate-head-sha: ${sha}` };
 }
 function independentPassComment(sha: string) {
-  return { body: `<!-- kookr-independent-review -->\nkookr-review-verdict: pass\nreview-head-sha: ${sha}` };
+  return { authorAssociation: 'OWNER', body: `<!-- kookr-independent-review -->\nkookr-review-verdict: pass\nreview-head-sha: ${sha}` };
 }
 function localGateReview(overrides: {
   labels?: unknown[];
@@ -959,6 +960,27 @@ describe('never-executed check waiver (#3396)', () => {
       expect(merged).toBe(false);
       // Refused specifically by the head-binding check on a confirmed
       // never-executed classification — not an accidental classifier error path.
+      expect(stderr).toContain('local gate is not recorded on the current head');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a never-executed failure when the head-bound local-gate comment comes from a non-collaborator', () => {
+    const dir = makeStubDir({
+      checksResponses: [FAILED_ROLLUP],
+      headSha: NE_HEAD,
+      checkRunsJson: BILLING_CHECK_RUNS,
+      annotationsJson: BILLING_ANNOTATIONS,
+      // Label present and the comment names the current head, but anyone can comment.
+      reviewJson: localGateReview({
+        comments: [{ ...localGateComment(NE_HEAD), authorAssociation: 'NONE' }],
+      }),
+    });
+    try {
+      const { status, stderr, merged } = runMerge(dir, {}, ['123', '--repo', 'owner/repo']);
+      expect(status).toBe(3);
+      expect(merged).toBe(false);
       expect(stderr).toContain('local gate is not recorded on the current head');
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -2181,6 +2203,7 @@ describe('diff-bound review verdicts (#3788)', () => {
 
   const comment = (verdict: 'pass' | 'block', sha: string, pid?: string, createdAt = '2026-11-01T10:00:00Z') => ({
     createdAt,
+    authorAssociation: 'OWNER',
     body: [
       '<!-- kookr-independent-review -->',
       `kookr-review-verdict: ${verdict}`,
@@ -2327,7 +2350,7 @@ describe('summary block: what happened, why, what comes next (#3913)', () => {
   const STALE_VERDICT = {
     commits: [{ oid: REVIEWED_SHA }],
     labels: [],
-    comments: [{ body: '<!-- kookr-independent-review -->\nkookr-review-verdict: pass\nreview-head-sha: 0000000000000000000000000000000000000000' }],
+    comments: [{ authorAssociation: 'OWNER', body: '<!-- kookr-independent-review -->\nkookr-review-verdict: pass\nreview-head-sha: 0000000000000000000000000000000000000000' }],
   };
   const REFUSED = 'kookr-merge: summary: PR #123 was NOT merged';
 
@@ -2492,14 +2515,14 @@ describe('summary block: what happened, why, what comes next (#3913)', () => {
     },
     {
       name: 'a blocking review verdict',
-      opts: { reviewJson: { ...NO_VERDICT, comments: [{ body: `<!-- kookr-independent-review -->\nkookr-review-verdict: block\nreview-head-sha: ${REVIEWED_SHA}` }] } },
+      opts: { reviewJson: { ...NO_VERDICT, comments: [{ authorAssociation: 'OWNER', body: `<!-- kookr-independent-review -->\nkookr-review-verdict: block\nreview-head-sha: ${REVIEWED_SHA}` }] } },
       env: { KOOKR_MERGE_REQUIRE_REVIEW: '1' },
       code: 4, gate: 'the independent-review gate (blocked-finding)', evidence: "the latest verdict is 'block'",
       next: 'fix the findings first after a block',
     },
     {
       name: 'a pass verdict bound to no head',
-      opts: { reviewJson: { ...NO_VERDICT, comments: [{ body: '<!-- kookr-independent-review -->\nkookr-review-verdict: pass' }] } },
+      opts: { reviewJson: { ...NO_VERDICT, comments: [{ authorAssociation: 'OWNER', body: '<!-- kookr-independent-review -->\nkookr-review-verdict: pass' }] } },
       env: { KOOKR_MERGE_REQUIRE_REVIEW: '1' },
       code: 4, gate: 'the independent-review gate (unbound-verdict)', evidence: 'names no review-head-sha',
       next: `get a fresh verdict bound to head ${REVIEWED_SHA}`,
@@ -2542,8 +2565,8 @@ describe('summary block: what happened, why, what comes next (#3913)', () => {
         reviewJson: {
           ...NO_VERDICT,
           comments: [
-            { createdAt: '2026-11-01T10:00:00Z', body: `<!-- kookr-independent-review -->\nkookr-review-verdict: block\nreview-head-sha: ${REVIEWED_SHA}` },
-            { createdAt: '2026-11-01T11:00:00Z', body: `<!-- kookr-independent-review -->\nkookr-review-verdict: pass\nreview-head-sha: ${REVIEWED_SHA}` },
+            { authorAssociation: 'OWNER', createdAt: '2026-11-01T10:00:00Z', body: `<!-- kookr-independent-review -->\nkookr-review-verdict: block\nreview-head-sha: ${REVIEWED_SHA}` },
+            { authorAssociation: 'OWNER', createdAt: '2026-11-01T11:00:00Z', body: `<!-- kookr-independent-review -->\nkookr-review-verdict: pass\nreview-head-sha: ${REVIEWED_SHA}` },
           ],
         },
       },

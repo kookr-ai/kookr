@@ -69,7 +69,7 @@ describe('kookr-merge.sh review-gate literals stay in sync with independent-revi
 function gateView(opts: {
   headOid: string;
   labels?: Array<{ name: string }>;
-  comments?: Array<{ body: string; createdAt?: string }>;
+  comments?: Array<{ body: string; createdAt?: string; authorAssociation?: string }>;
 }): object {
   return {
     commits: [{ oid: opts.headOid }],
@@ -154,11 +154,48 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
   });
 
   test('BLOCK verdict stops the merge with exit 4 and never merges', () => {
-    setView(gateView({ headOid: 'abc123', comments: [{ body: verdictBody('block', 'abc123') }] }));
+    setView(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('block', 'abc123') }] }));
     const res = run();
     expect(res.status).toBe(4);
     expect(res.stdout + res.stderr).toMatch(/blocked-finding/i);
     expect(res.stdout).not.toContain('FAKE-GH-MERGED');
+  });
+
+  test('a forged PASS from a non-collaborator is ignored and the merge is refused', () => {
+    setView(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'NONE', body: verdictBody('pass', 'abc123') }] }));
+    const res = run();
+    expect(res.status).toBe(4);
+    expect(res.stdout + res.stderr).toMatch(/no-verdict/i);
+    expect(res.stderr).toContain('ignored 1 verdict comment(s) from authors without write access');
+    expect(res.stdout).not.toContain('FAKE-GH-MERGED');
+  });
+
+  test('a later forged PASS cannot override a trusted BLOCK', () => {
+    setView(gateView({
+      headOid: 'abc123',
+      comments: [
+        { authorAssociation: 'MEMBER', body: verdictBody('block', 'abc123'), createdAt: '2026-12-01T10:00:00Z' },
+        { authorAssociation: 'CONTRIBUTOR', body: verdictBody('pass', 'abc123'), createdAt: '2026-12-01T10:05:00Z' },
+      ],
+    }));
+    const res = run();
+    expect(res.status).toBe(4);
+    expect(res.stdout + res.stderr).toMatch(/blocked-finding/i);
+    expect(res.stdout).not.toContain('FAKE-GH-MERGED');
+  });
+
+  test('a forged BLOCK does not stop or sticky-block a trusted PASS', () => {
+    setView(gateView({
+      headOid: 'abc123',
+      comments: [
+        { authorAssociation: 'NONE', body: verdictBody('block', 'abc123'), createdAt: '2026-12-01T10:00:00Z' },
+        { authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123'), createdAt: '2026-12-01T10:05:00Z' },
+        { authorAssociation: 'NONE', body: verdictBody('block', 'abc123'), createdAt: '2026-12-01T10:09:00Z' },
+      ],
+    }));
+    const res = run();
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('FAKE-GH-MERGED');
   });
 
   test('no verdict and no label stops the merge with exit 4', () => {
@@ -170,14 +207,14 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
   });
 
   test('PASS verdict for the current head reaches the merge', () => {
-    setView(gateView({ headOid: 'abc123', comments: [{ body: verdictBody('pass', 'abc123') }] }));
+    setView(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123') }] }));
     const res = run();
     expect(res.status).toBe(0);
     expect(res.stdout).toContain('FAKE-GH-MERGED');
   });
 
   test('PASS merge pins --match-head-commit when gh supports it', () => {
-    setView(gateView({ headOid: 'abc123', comments: [{ body: verdictBody('pass', 'abc123') }] }));
+    setView(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123') }] }));
     writeFileSync(mergeArgsFile, '');
     const res = run();
     expect(res.status).toBe(0);
@@ -195,7 +232,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     setView({
       commits: [{ oid: 'first000' }, { oid: 'middle00' }, { oid: 'headsha1' }],
       labels: [],
-      comments: [{ body: verdictBody('pass', 'headsha1') }],
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'headsha1') }],
     });
     writeFileSync(mergeArgsFile, '');
     const res = run();
@@ -215,7 +252,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
   });
 
   test('a PASS bound to a stale head is refused (jq staleness guard)', () => {
-    setView(gateView({ headOid: 'newsha', comments: [{ body: verdictBody('pass', 'oldsha') }] }));
+    setView(gateView({ headOid: 'newsha', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'oldsha') }] }));
     const res = run();
     expect(res.status).toBe(4);
     expect(res.stdout + res.stderr).toMatch(/stale-verdict/i);
@@ -229,8 +266,8 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
       gateView({
         headOid: 'abc123',
         comments: [
-          { body: verdictBody('block', 'abc123'), createdAt: '2026-11-01T10:00:00Z' },
-          { body: verdictBody('pass', 'abc123'), createdAt: '2026-11-01T10:30:00Z' },
+          { authorAssociation: 'OWNER', body: verdictBody('block', 'abc123'), createdAt: '2026-11-01T10:00:00Z' },
+          { authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123'), createdAt: '2026-11-01T10:30:00Z' },
         ],
       }),
     );
@@ -247,8 +284,8 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
       gateView({
         headOid: 'newhead1',
         comments: [
-          { body: verdictBody('block', 'oldhead0'), createdAt: '2026-11-01T10:00:00Z' },
-          { body: verdictBody('pass', 'newhead1'), createdAt: '2026-11-01T11:00:00Z' },
+          { authorAssociation: 'OWNER', body: verdictBody('block', 'oldhead0'), createdAt: '2026-11-01T10:00:00Z' },
+          { authorAssociation: 'OWNER', body: verdictBody('pass', 'newhead1'), createdAt: '2026-11-01T11:00:00Z' },
         ],
       }),
     );
@@ -262,7 +299,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
       gateView({
         headOid: 'newsha',
         labels: [{ name: REVIEW_SKIPPED_TIMEOUT_LABEL }],
-        comments: [{ body: verdictBody('pass', 'oldsha') }],
+        comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'oldsha') }],
       }),
     );
     const res = run();
@@ -411,7 +448,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
 
   const passView = () =>
     JSON.stringify(
-      gateView({ headOid: 'abc123', comments: [{ body: verdictBody('pass', 'abc123') }] }),
+      gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123') }] }),
     );
 
   const apiCalls = () => readFileSync(apiArgsFile, 'utf-8');
@@ -543,7 +580,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
   test('BLOCK verdict still blocks on old gh', () => {
     writeFileSync(
       viewFile,
-      JSON.stringify(gateView({ headOid: 'abc123', comments: [{ body: verdictBody('block', 'abc123') }] })),
+      JSON.stringify(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('block', 'abc123') }] })),
     );
     const res = runCombined();
     expect(res.status).toBe(4);
@@ -554,7 +591,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
   test('stale PASS still blocks on old gh', () => {
     writeFileSync(
       viewFile,
-      JSON.stringify(gateView({ headOid: 'newsha', comments: [{ body: verdictBody('pass', 'oldsha') }] })),
+      JSON.stringify(gateView({ headOid: 'newsha', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'oldsha') }] })),
     );
     const res = runCombined();
     expect(res.status).toBe(4);
@@ -643,7 +680,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     rollupFile = join(binDir, 'rollup.json');
     writeFileSync(
       viewFile,
-      JSON.stringify(gateView({ headOid: 'abc123', comments: [{ body: verdictBody('pass', 'abc123') }] })),
+      JSON.stringify(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123') }] })),
     );
     const ghPath = join(binDir, 'gh');
     writeFileSync(ghPath, fakeGhNoWatch(viewFile, rollupFile));
@@ -746,7 +783,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     checksCalledFile = join(binDir, 'checks-called');
     writeFileSync(
       viewFile,
-      JSON.stringify(gateView({ headOid: 'abc123', comments: [{ body: verdictBody('pass', 'abc123') }] })),
+      JSON.stringify(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123') }] })),
     );
     const ghPath = join(binDir, 'gh');
     writeFileSync(ghPath, fakeGhWatchPoison(viewFile, rollupFile, checksCalledFile));

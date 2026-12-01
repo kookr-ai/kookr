@@ -274,7 +274,10 @@ retarget_to_integration_branch() {
 
 # require_review_verdict — enforce the independent merge-review gate (#1717).
 # Allows the merge only when the latest reviewer verdict comment is `pass` for
-# the current head SHA. Timeout labels are telemetry only. Returns 0 to allow,
+# the current head SHA. Only comments whose author has write access to the
+# repository (authorAssociation OWNER, MEMBER or COLLABORATOR) count: anyone can
+# comment on a public pull request, so any other verdict is ignored, pass or
+# block alike. Timeout labels are telemetry only. Returns 0 to allow,
 # 4 to block. Set KOOKR_MERGE_REQUIRE_REVIEW=0 to skip entirely for a human merge.
 require_review_verdict() {
   local require="${KOOKR_MERGE_REQUIRE_REVIEW:-1}"
@@ -306,8 +309,11 @@ require_review_verdict() {
     def field($lines; $prefix):
       ( [ $lines[] | select(ascii_downcase | startswith($prefix)) ] | last // "" )
       | ascii_downcase | ltrimstr($prefix) | strip;
+    def trusted: ((.authorAssociation // "") | ascii_upcase) as $a
+      | (["OWNER","MEMBER","COLLABORATOR"] | index($a)) != null;
     def verdicts:
       [ .comments[]
+        | select(trusted)
         | select(.body | contains($marker))
         | .createdAt as $ts
         | (.body | split("\n") | map(strip)) as $lines
@@ -384,6 +390,14 @@ require_review_verdict() {
     fi
   fi
   decision="$(run_gate_program decide)"
+  local ignored
+  ignored="$(printf '%s' "$view" | jq -r --arg marker "$KOOKR_REVIEW_MARKER" '
+    [ .comments[]? | select((.body // "") | contains($marker))
+      | select((((.authorAssociation // "") | ascii_upcase) as $a
+                | (["OWNER","MEMBER","COLLABORATOR"] | index($a))) == null) ] | length')"
+  if [[ "${ignored:-0}" != "0" ]]; then
+    echo "kookr-merge: ignored $ignored verdict comment(s) from authors without write access to the repository (only OWNER, MEMBER or COLLABORATOR verdicts count)" >&2
+  fi
 
   case "$decision" in
     allow:pass-patch-id)
@@ -554,8 +568,11 @@ local_gate_recorded_on_head() {
     --arg wantlabel "$KOOKR_LOCAL_VERIFIED_LABEL" \
     --arg head "$head_sha" '
     def strip: gsub("^\\s+|\\s+$"; "");
+    def trusted: ((.authorAssociation // "") | ascii_upcase) as $a
+      | (["OWNER","MEMBER","COLLABORATOR"] | index($a)) != null;
     ([ .labels[]?.name | ascii_downcase ] | index(($wantlabel | ascii_downcase))) as $hasLabel
     | ([ .comments[]?
+         | select(trusted)
          | select((.body // "") | contains($marker))
          | ((.body // "") | split("\n") | map(strip))[]
          | select(ascii_downcase | startswith("local-gate-head-sha:"))

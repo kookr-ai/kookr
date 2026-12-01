@@ -6,6 +6,7 @@ import {
   latestVerdict,
   evaluateMergeReviewGate,
   computeReviewCoverage,
+  isTrustedReviewComment,
 } from './independent-review.js';
 
 function verdictComment(opts: {
@@ -41,20 +42,72 @@ describe('parseVerdictComment', () => {
   });
 });
 
+describe('trusted verdict authors (forged-verdict guard)', () => {
+  const head = 'c'.repeat(40);
+  const at = (minute: number) => `2026-12-01T10:${String(minute).padStart(2, '0')}:00Z`;
+
+  test.each(['NONE', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'MANNEQUIN', undefined])(
+    'a PASS from author association %s is ignored, so the gate sees no verdict',
+    (association) => {
+      const result = evaluateMergeReviewGate({
+        comments: [{ authorAssociation: association, body: verdictComment({ verdict: 'pass', headSha: head }) }],
+        labels: [],
+        headSha: head,
+      });
+      expect(result.allowed).toBe(false);
+      expect(result.code).toBe('no-verdict');
+    },
+  );
+
+  test('a later forged PASS cannot override a trusted BLOCK on the same head', () => {
+    const result = evaluateMergeReviewGate({
+      comments: [
+        { authorAssociation: 'MEMBER', createdAt: at(0), body: verdictComment({ verdict: 'block', headSha: head }) },
+        { authorAssociation: 'NONE', createdAt: at(5), body: verdictComment({ verdict: 'pass', headSha: head }) },
+      ],
+      labels: [],
+      headSha: head,
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.code).toBe('blocked-finding');
+  });
+
+  test('a forged BLOCK neither overrides a trusted PASS nor makes the head sticky', () => {
+    const result = evaluateMergeReviewGate({
+      comments: [
+        { authorAssociation: 'CONTRIBUTOR', createdAt: at(0), body: verdictComment({ verdict: 'block', headSha: head }) },
+        { authorAssociation: 'OWNER', createdAt: at(5), body: verdictComment({ verdict: 'pass', headSha: head }) },
+        { authorAssociation: 'NONE', createdAt: at(9), body: verdictComment({ verdict: 'block', headSha: head }) },
+      ],
+      labels: [],
+      headSha: head,
+    });
+    expect(result.allowed).toBe(true);
+    expect(result.code).toBe('pass');
+  });
+
+  test('OWNER, MEMBER and COLLABORATOR are trusted, in any letter case', () => {
+    for (const association of ['OWNER', 'member', 'Collaborator']) {
+      expect(isTrustedReviewComment({ authorAssociation: association, body: '' })).toBe(true);
+    }
+    expect(isTrustedReviewComment({ body: '' })).toBe(false);
+  });
+});
+
 describe('latestVerdict', () => {
   test('last verdict wins by createdAt', () => {
     const comments = [
-      { body: verdictComment({ verdict: 'block' }), createdAt: '2026-07-31T10:00:00Z' },
-      { body: 'unrelated', createdAt: '2026-07-31T10:05:00Z' },
-      { body: verdictComment({ verdict: 'pass' }), createdAt: '2026-07-31T10:10:00Z' },
+      { authorAssociation: 'OWNER', body: verdictComment({ verdict: 'block' }), createdAt: '2026-07-31T10:00:00Z' },
+      { authorAssociation: 'OWNER', body: 'unrelated', createdAt: '2026-07-31T10:05:00Z' },
+      { authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass' }), createdAt: '2026-07-31T10:10:00Z' },
     ];
     expect(latestVerdict(comments)?.verdict).toBe('pass');
   });
 
   test('falls back to array order when timestamps are absent', () => {
     const comments = [
-      { body: verdictComment({ verdict: 'pass' }) },
-      { body: verdictComment({ verdict: 'block' }) },
+      { authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass' }) },
+      { authorAssociation: 'OWNER', body: verdictComment({ verdict: 'block' }) },
     ];
     expect(latestVerdict(comments)?.verdict).toBe('block');
   });
@@ -76,7 +129,7 @@ describe('evaluateMergeReviewGate', () => {
 
   test('allows a pass verdict bound to the current head', () => {
     const result = evaluateMergeReviewGate({
-      comments: [{ body: verdictComment({ verdict: 'pass', headSha: head }) }],
+      comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', headSha: head }) }],
       labels: [],
       headSha: head,
     });
@@ -85,7 +138,7 @@ describe('evaluateMergeReviewGate', () => {
 
   test('blocks a block verdict even when the timeout label is present', () => {
     const result = evaluateMergeReviewGate({
-      comments: [{ body: verdictComment({ verdict: 'block', headSha: head }) }],
+      comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'block', headSha: head }) }],
       labels: [REVIEW_SKIPPED_TIMEOUT_LABEL],
       headSha: head,
     });
@@ -96,7 +149,7 @@ describe('evaluateMergeReviewGate', () => {
   test('a seeded bug is unblocked only after a fresh pass on the fixed commit', () => {
     // Reviewer blocked the buggy commit...
     const blocked = evaluateMergeReviewGate({
-      comments: [{ body: verdictComment({ verdict: 'block', headSha: 'oldsha' }) }],
+      comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'block', headSha: 'oldsha' }) }],
       labels: [],
       headSha: 'newsha',
     });
@@ -105,8 +158,8 @@ describe('evaluateMergeReviewGate', () => {
     // ...implementer fixes and the reviewer re-runs, posting a pass for newsha.
     const fixed = evaluateMergeReviewGate({
       comments: [
-        { body: verdictComment({ verdict: 'block', headSha: 'oldsha' }), createdAt: '2026-07-31T10:00:00Z' },
-        { body: verdictComment({ verdict: 'pass', headSha: 'newsha' }), createdAt: '2026-07-31T10:20:00Z' },
+        { authorAssociation: 'OWNER', body: verdictComment({ verdict: 'block', headSha: 'oldsha' }), createdAt: '2026-07-31T10:00:00Z' },
+        { authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', headSha: 'newsha' }), createdAt: '2026-07-31T10:20:00Z' },
       ],
       labels: [],
       headSha: 'newsha',
@@ -120,8 +173,8 @@ describe('evaluateMergeReviewGate', () => {
     // The latest verdict is a current-head PASS, but the block is sticky.
     const result = evaluateMergeReviewGate({
       comments: [
-        { body: verdictComment({ verdict: 'block', headSha: head }), createdAt: '2026-11-01T10:00:00Z' },
-        { body: verdictComment({ verdict: 'pass', headSha: head }), createdAt: '2026-11-01T10:30:00Z' },
+        { authorAssociation: 'OWNER', body: verdictComment({ verdict: 'block', headSha: head }), createdAt: '2026-11-01T10:00:00Z' },
+        { authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', headSha: head }), createdAt: '2026-11-01T10:30:00Z' },
       ],
       labels: [],
       headSha: head,
@@ -137,8 +190,8 @@ describe('evaluateMergeReviewGate', () => {
     // on timestamps, complementing the createdAt-ordered case above.
     const result = evaluateMergeReviewGate({
       comments: [
-        { body: verdictComment({ verdict: 'block', headSha: head }) },
-        { body: verdictComment({ verdict: 'pass', headSha: head }) },
+        { authorAssociation: 'OWNER', body: verdictComment({ verdict: 'block', headSha: head }) },
+        { authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', headSha: head }) },
       ],
       labels: [],
       headSha: head,
@@ -152,8 +205,8 @@ describe('evaluateMergeReviewGate', () => {
     // sticky guard does not fire — the fix path still merges.
     const result = evaluateMergeReviewGate({
       comments: [
-        { body: verdictComment({ verdict: 'block', headSha: head }), createdAt: '2026-11-01T10:00:00Z' },
-        { body: verdictComment({ verdict: 'pass', headSha: 'cafef00d' }), createdAt: '2026-11-01T11:00:00Z' },
+        { authorAssociation: 'OWNER', body: verdictComment({ verdict: 'block', headSha: head }), createdAt: '2026-11-01T10:00:00Z' },
+        { authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', headSha: 'cafef00d' }), createdAt: '2026-11-01T11:00:00Z' },
       ],
       labels: [],
       headSha: 'cafef00d',
@@ -163,7 +216,7 @@ describe('evaluateMergeReviewGate', () => {
 
   test('a stale pass (old commit) is refused without the timeout label', () => {
     const result = evaluateMergeReviewGate({
-      comments: [{ body: verdictComment({ verdict: 'pass', headSha: 'oldsha' }) }],
+      comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', headSha: 'oldsha' }) }],
       labels: [],
       headSha: 'newsha',
     });
@@ -182,7 +235,7 @@ describe('evaluateMergeReviewGate', () => {
 
   test('a stale pass is not rescued by the timeout label', () => {
     const result = evaluateMergeReviewGate({
-      comments: [{ body: verdictComment({ verdict: 'pass', headSha: 'oldsha' }) }],
+      comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', headSha: 'oldsha' }) }],
       labels: [REVIEW_SKIPPED_TIMEOUT_LABEL],
       headSha: 'newsha',
     });
@@ -191,7 +244,7 @@ describe('evaluateMergeReviewGate', () => {
 
   test('a pass without a head-sha binding is refused', () => {
     const result = evaluateMergeReviewGate({
-      comments: [{ body: verdictComment({ verdict: 'pass' }) }],
+      comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass' }) }],
       labels: [],
       headSha: head,
     });
@@ -202,8 +255,8 @@ describe('evaluateMergeReviewGate', () => {
 describe('computeReviewCoverage', () => {
   test('classifies merged PRs and computes reviewed-before-merge %', () => {
     const summary = computeReviewCoverage([
-      { number: 1, comments: [{ body: verdictComment({ verdict: 'pass', lane: 'codex' }) }], labels: [] },
-      { number: 2, comments: [{ body: verdictComment({ verdict: 'pass', lane: 'claude' }) }], labels: [] },
+      { number: 1, comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', lane: 'codex' }) }], labels: [] },
+      { number: 2, comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', lane: 'claude' }) }], labels: [] },
       { number: 3, comments: [], labels: [REVIEW_SKIPPED_TIMEOUT_LABEL] },
       { number: 4, comments: [], labels: [] },
     ]);
@@ -220,7 +273,7 @@ describe('computeReviewCoverage', () => {
 
   test('a block verdict still counts as reviewed and % is rounded to one decimal', () => {
     const summary = computeReviewCoverage([
-      { number: 1, comments: [{ body: verdictComment({ verdict: 'block' }) }], labels: [] },
+      { number: 1, comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'block' }) }], labels: [] },
       { number: 2, comments: [], labels: [] },
       { number: 3, comments: [], labels: [] },
     ]);
@@ -238,6 +291,7 @@ describe('evaluateMergeReviewGate: diff-bound verdicts (patch id, #3788)', () =>
   const pid = '1'.repeat(40);
   const otherPid = '2'.repeat(40);
   const comment = (verdict: 'pass' | 'block', headSha: string, patchId?: string) => ({
+    authorAssociation: 'OWNER',
     body: verdictComment({ verdict, headSha, extra: patchId ? `review-patch-id: ${patchId}` : undefined }),
   });
 
