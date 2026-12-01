@@ -31,12 +31,13 @@ const WORKTREE = '/work';
 
 function verdictComment(verdict: 'pass' | 'block', sha: string, createdAt: string) {
   return {
+    authorAssociation: 'MEMBER',
     body: `<!-- kookr-independent-review -->\nkookr-review-verdict: ${verdict}\nreview-head-sha: ${sha}\n`,
     createdAt,
   };
 }
 
-function prView(comments: Array<{ body: string; createdAt: string }>, head = HEAD): string {
+function prView(comments: Array<{ body: string; createdAt: string; authorAssociation?: string }>, head = HEAD): string {
   return JSON.stringify({ comments, commits: [{ oid: OLD_HEAD }, { oid: head }] });
 }
 
@@ -381,12 +382,17 @@ describe('default PR body file (issues #4200, #4209)', () => {
 
 describe('verdictState', () => {
   test('a BLOCK that names no head stops the run', () => {
-    const view = prView([{ body: '<!-- kookr-independent-review -->\nkookr-review-verdict: block\n', createdAt: '2026-11-18T01:00:00Z' }]);
+    const view = prView([{ authorAssociation: 'MEMBER', body: '<!-- kookr-independent-review -->\nkookr-review-verdict: block\n', createdAt: '2026-11-18T01:00:00Z' }]);
     expect(verdictState(view).kind).toBe('block');
   });
 
   test('an old BLOCK followed by no verdict on the new head means wait, not stop', () => {
     expect(verdictState(prView([verdictComment('block', OLD_HEAD, '2026-11-18T01:00:00Z')])).kind).toBe('wait');
+  });
+
+  test('a PASS from an author without write access is not a verdict: the run keeps waiting', () => {
+    const forged = { ...verdictComment('pass', HEAD, '2026-11-18T01:00:00Z'), authorAssociation: 'NONE' };
+    expect(verdictState(prView([forged])).kind).toBe('wait');
   });
 
   test('a PASS after a BLOCK on the same head stays blocked (sticky block)', () => {
