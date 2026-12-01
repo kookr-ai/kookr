@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { posix } from 'node:path';
+import { delimiter, posix } from 'node:path';
+import { resolveAgentLauncherBinDir } from '../core/hook-writer-paths.js';
 import { nextRun } from '../core/cron.js';
 import {
   type ScheduleStore,
@@ -2065,6 +2066,22 @@ function playbookGitPath(playbookPath: string): string {
   return posix.join('.kookr', 'playbooks', playbookPath);
 }
 
+/**
+ * The probe's environment: the server's own, with Kookr's `bin/` directory
+ * first on PATH, exactly as agent sessions get it (issue #786). A probe such
+ * as `kookr pr-watch tick` must resolve the bare `kookr` command, and the
+ * server's inherited PATH usually does not have it: the PR Watch probe failed
+ * in production with `spawn kookr EACCES`.
+ */
+export function scheduleProbeEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  launcherBinDir: string | null | undefined = resolveAgentLauncherBinDir(),
+): NodeJS.ProcessEnv {
+  if (!launcherBinDir) return baseEnv;
+  const basePath = baseEnv.PATH ?? '';
+  return { ...baseEnv, PATH: basePath ? `${launcherBinDir}${delimiter}${basePath}` : launcherBinDir };
+}
+
 /** Default probe exec — `execFile` with array args, no shell (issue #2569). */
 export function defaultExecScheduleProbe(
   spec: ResolvedScheduleProbe,
@@ -2080,7 +2097,7 @@ export function defaultExecScheduleProbe(
       cwd,
       timeout: spec.timeoutMs,
       maxBuffer: 1024 * 1024,
-      env: process.env,
+      env: scheduleProbeEnv(),
     }, (err, stdout, stderr) => {
       const out = typeof stdout === 'string' ? stdout : '';
       const errOut = typeof stderr === 'string' ? stderr : '';

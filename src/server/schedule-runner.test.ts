@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, symlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ScheduleStore, ScheduleValidationError, type Schedule } from '../core/schedule.js';
 import {
   ScheduleRunner,
   defaultExecScheduleProbe,
+  scheduleProbeEnv,
   mapErrorToReasonCode,
   type ScheduleRunnerDeps,
   isTaskBlockingSchedule,
@@ -5194,6 +5195,24 @@ Custom body.
     expect(probes[0][0]).toBe('pnpm');
     expect(probes[0]).toContain('deploy:convergence');
     expect(store.get(schedule.id)!.latestExecution?.reasonCode).toBe('probe_quiet');
+  });
+
+  it('puts Kookr bin/ first on the probe PATH, so a bare `kookr` probe resolves', async () => {
+    expect(scheduleProbeEnv({ PATH: '/usr/bin', HOME: '/h' }, '/k/bin')).toEqual({ PATH: `/k/bin${delimiter}/usr/bin`, HOME: '/h' });
+    expect(scheduleProbeEnv({ HOME: '/h' }, '/k/bin').PATH).toBe('/k/bin');
+    expect(scheduleProbeEnv({ PATH: '/usr/bin' }, null).PATH).toBe('/usr/bin');
+    // Real resolution: this checkout ships bin/kookr, and a PATH without it still finds it.
+    const saved = process.env.PATH;
+    process.env.PATH = [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+    try {
+      const result = await defaultExecScheduleProbe(
+        { argv: ['kookr', '--version'], escalateOnExit: [42], timeoutMs: 15_000 },
+        dir,
+      );
+      expect(result.exitCode).toBe(0);
+    } finally {
+      process.env.PATH = saved;
+    }
   });
 
   it('maps a real execFile exit 2 through defaultExecScheduleProbe', async () => {
