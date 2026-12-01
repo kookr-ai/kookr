@@ -396,6 +396,32 @@ describe('kookr pr-watch enable / disable', () => {
     ]);
   });
 
+  it('status --json reports whether the schedule is enabled, and null when it cannot tell', async () => {
+    const statusOf = async (over: Partial<PrWatchCliIo>, extraEnv: NodeJS.ProcessEnv = {}) => {
+      outLines = [];
+      expect(await runPrWatchCli(['status', '--repo', REPO, '--json'], io({ ...env, ...extraEnv }, over))).toBe(0);
+      return JSON.parse(outLines[0]).scheduleEnabled;
+    };
+    const watched = (enabled: boolean, repo = REPO) => ({ id: 's1', enabled, playbook: { path: 'pr-watch.md', parameters: { repo } } });
+    // Read inside a task too: goal-supervisor calls it from its own task.
+    expect(await statusOf({ fetchImpl: fakeServer([watched(true)]).fetchImpl }, { KOOKR_TASK_ID: 't' })).toBe(true);
+    expect(await statusOf({ fetchImpl: fakeServer([watched(false)]).fetchImpl })).toBe(false);
+    expect(await statusOf({ fetchImpl: fakeServer([watched(true, 'acme/other')]).fetchImpl })).toBe(false);
+    expect(await statusOf({ fetchImpl: fakeServer([]).fetchImpl })).toBe(false);
+    // The default io() fetch throws: no server answered.
+    expect(await statusOf({})).toBeNull();
+    const failing = (async () => new Response('boom', { status: 500 })) as unknown as typeof fetch;
+    expect(await statusOf({ fetchImpl: failing })).toBeNull();
+  });
+
+  it('status prints the schedule state as text', async () => {
+    await runPrWatchCli(['status', '--repo', REPO], io(env, { fetchImpl: fakeServer([{ id: 's1', enabled: true, playbook: { path: 'pr-watch.md', parameters: { repo: REPO } } }]).fetchImpl }));
+    expect(outLines).toContain('Schedule: enabled');
+    outLines = [];
+    await runPrWatchCli(['status', '--repo', REPO], io());
+    expect(outLines).toContain('Schedule: unknown (the schedule lookup failed)');
+  });
+
   it('enable refuses a --cwd that is not a directory', async () => {
     const server = fakeServer();
     expect(await runPrWatchCli(['enable', '--repo', REPO, '--cwd', join(home, 'missing')], io(env, { fetchImpl: server.fetchImpl }))).toBe(2);
