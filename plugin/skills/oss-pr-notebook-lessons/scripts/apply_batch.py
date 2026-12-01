@@ -3,9 +3,12 @@
 
 usage: apply_batch.py <workflow-output.json> --run-dir <dir> [--registry <path>] [--dry-run]
          [--promotion-min-repos 3] [--promotions-per-batch 1] [--domain-shelves a,b,c] [--max-lessons-per-repo 14]
+         [--min-code-review-lessons 4]
 
 The prompts ask for few promotions, but a prompt is not enforcement: the shelf whitelist, the
-distinct-repository threshold and the per-batch cap are enforced here. Every add to a full shelf
+distinct-repository threshold and the per-batch cap are enforced here, and so are the per-repository
+lesson cap, the minimum of code-review lessons per repository (fewer go to patch-author@<slug>) and the
+removal of PR and issue numbers from lesson text. Every add to a full shelf
 evicts the lowest-scored entry, so evictions caused by a promotion are logged to
 <runDir>/evictions.jsonl for later restoration.
 """
@@ -20,6 +23,7 @@ ap.add_argument('--promotion-min-repos', type=int, default=3)
 ap.add_argument('--promotions-per-batch', type=int, default=1)
 ap.add_argument('--domain-shelves', default='patch-author,code-review,test-quality-reviewer,change-verifier,failure-mode-analyst')
 ap.add_argument('--max-lessons-per-repo', type=int, default=14)
+ap.add_argument('--min-code-review-lessons', type=int, default=4)
 a = ap.parse_args()
 
 RUN = os.path.expanduser(a.run_dir)
@@ -35,9 +39,30 @@ now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'
 run_id = os.path.basename(RUN.rstrip('/'))
 
 
+def strip_refs(t):
+    """Remove PR and issue numbers: parenthesised groups like "(see #123, #456)" first, then bare "in #63373"."""
+    t = re.sub(r'\s*\((?:[^()#]*?)#\d+[^)]*\)', '', t)
+    t = re.sub(r'\s*(?<![\w&])(?:\b(?:in|see|by|via|since|from|per)\s+)?#\d+\b', '', t, flags=re.I)
+    return re.sub(r'\s+([.,;:])', r'\1', t).strip()
+
+
 def clean(t):
-    t = re.sub(r'\s*\((?:see |e\.g\. )?#\d+[^)]*\)', '', t)
+    t = strip_refs(t)
     return t.replace('&gt;', '>').replace('&lt;', '<').replace('&amp;', '&').strip()
+
+
+def route_repo_lessons(lessons, slug, cap, min_cr):
+    """Apply the per-repository cap, force the batch repo's slug and move a thin code-review shelf to patch-author."""
+    kept = lessons[:cap]
+    base = lambda l: l['shelf'].strip().lower().split('@')[0]
+    n_cr = sum(base(l) == 'code-review' for l in kept)
+    out = []
+    for l in kept:
+        b = base(l)
+        if b == 'code-review' and n_cr < min_cr:
+            b = 'patch-author'
+        out.append((b + '@' + slug, l['lesson']))
+    return out
 
 
 def append_jsonl(name, obj):
@@ -90,16 +115,13 @@ for r in res.get('repos', []):
         print(f"{r['repo']}: SKIPPED (no dump; {len(r['repo_lessons'])} lessons discarded)")
         continue
     added = 0
-    for l in r['repo_lessons'][:a.max_lessons_per_repo]:
-        shelf = l['shelf'].strip().lower()
-        # A lesson placed on another repository's shelf would pollute it; force the batch repo's slug.
-        if not shelf.endswith('@' + r['slug']):
-            shelf = shelf.split('@')[0] + '@' + r['slug']
-        o = nbadd(shelf, l['lesson'], 'repo_lesson')
+    # A lesson placed on another repository's shelf would pollute it, so the batch repo's slug is forced.
+    for shelf, lesson in route_repo_lessons(r['repo_lessons'], r['slug'], a.max_lessons_per_repo, a.min_code_review_lessons):
+        o = nbadd(shelf, lesson, 'repo_lesson')
         if is_added(o):
             added += 1
         else:
-            print('  NOT-ADDED', shelf, o[:60], '|', l['lesson'][:60])
+            print('  NOT-ADDED', shelf, o[:60], '|', lesson[:60])
     for shelf, desc in (r.get('shelf_descriptions') or {}).items():
         shelf = shelf.strip().lower()
         if shelf.endswith('@' + r['slug']) and desc:

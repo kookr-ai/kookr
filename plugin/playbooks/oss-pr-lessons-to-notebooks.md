@@ -10,7 +10,7 @@ parameters:
     default: "20"
     type: textarea
   - name: hours
-    description: "Wall-clock budget in hours. The lead stops launching batches when less than one batch (about 5 minutes) remains, then does the final audit."
+    description: "Wall-clock budget in hours. The lead stops launching batches when less than one batch (about 5 minutes) remains, then does the final audit. Batches are fast (about 4 minutes for 6 repositories), so this mostly bounds the queue length; the GraphQL budget is the real limit."
     required: false
     default: "2"
   - name: prsPerRepo
@@ -81,7 +81,7 @@ checklist:
   - Promotions were capped and gated by the apply step
   - Every processed repository was added to the registry
   - Audits ran after the first batch and about every 20 minutes
-  - Final audit and curation of the domain shelves completed
+  - Final before/after audit against the preflight snapshot, with evictions listed, restores done after merging near-duplicates, and curation of the domain shelves completed
   - Final report lists repositories done, lessons added, promotions, evictions, restores and skipped repositories
   - Nothing was posted on GitHub
 ---
@@ -116,7 +116,7 @@ This playbook differs from `oss-pr-lessons`, which studies five PRs of one repos
 ## Phase 0 - Preflight
 
 1. Run `gh auth status` and `nb --version`. Stop with a clear message if either fails.
-2. Read the GraphQL budget with `gh api rate_limit --jq .resources.graphql`. Each repository dump records its GraphQL cost in `meta.json`; if the remaining budget cannot cover the planned repositories, plan fewer and say so in the report.
+2. Read the GraphQL budget with `gh api rate_limit --jq .resources.graphql`. Each repository dump records its GraphQL cost in `meta.json`; the budget is 5,000 points per hour, shared by every `gh` process of the account, and one dump of 200 PRs costs about 45 to 190 points, so one hour covers about 40 to 100 repositories. If the budget cannot cover the planned repositories, plan fewer and say so in the report.
 3. Create `<runDir>` and `<runDir>/dumps`.
 4. Snapshot every domain shelf into `<runDir>/domain-shelves-before/<shelf>.json` with `nb show <shelf> --json`. Evictions are audited and restored from this snapshot.
 5. Write `<runDir>/progress.json` as `{"started": "<ISO time>", "deadline": "<ISO time>", "queue": [], "processed": {}, "generic_pool": [], "skipped": {}}`.
@@ -146,10 +146,10 @@ Write the surviving names, in priority order, to `queue` in `<runDir>/progress.j
 Start the prefetcher in the background, once, as soon as the queue exists:
 
 ```bash
-bash <scripts>/prefetch.sh --run-dir <runDir> --ahead 12 --prs {{prsPerRepo}} --filter '{{prFilter}}' > <runDir>/prefetch.out 2>&1 &
+bash <scripts>/prefetch.sh --run-dir <runDir> --ahead 12 --prs {{prsPerRepo}} --rate-floor 300 --filter '{{prFilter}}' > <runDir>/prefetch.out 2>&1 &
 ```
 
-It keeps dumps a few repositories ahead of the batches and exits when every queued repository has a dump or is recorded in `<runDir>/prefetch-failed.txt`. A one-shot prefetch stalls after its first group, so check that the process is still alive (`pgrep -f prefetch.sh`) at the start of every batch and restart it if it died while repositories are still missing a dump.
+It keeps dumps a few repositories ahead of the batches and exits when every queued repository has a dump or is recorded in `<runDir>/prefetch-failed.txt`. Before each repository it reads `gh api rate_limit --jq .resources.graphql.remaining` and, when that is under the floor (`--rate-floor`, default 300), sleeps until the reset instead of failing. A repository that stopped on a rate limit is retried on a later pass; only a permanent failure (repository not found, no qualifying PRs) is written to `prefetch-failed.txt`. If `prefetch.out` shows a long sleep, that is the budget at work, not a hang. A one-shot prefetch stalls after its first group, so check that the process is still alive (`pgrep -f prefetch.sh`) at the start of every batch and restart it if it died while repositories are still missing a dump.
 
 A dump with fewer than minPrs PRs is not usable. Record such a repository with `python3 <scripts>/registry.py --registry {{registryPath}} exclude <owner/repo> --reason "<why>"` (skip this in dry-run), remove it from the queue, and list it in the final report.
 
@@ -169,8 +169,8 @@ Repeat until the queue is empty or less than one batch (about 5 minutes) remains
 
    Pass only small values: names, directory paths, limits and the model. Never pass lesson payloads as args; the agents read files, and the promoter reads earlier candidates from `<runDir>/progress.json` itself. Replace the example `domainShelves` array with the entries of `{{domainShelves}}` as a JSON array of strings, and pass `maxLessonsPerRepo`, `promotionMinRepos` and `promotionsPerBatch` as numbers.
 3. Save the workflow output to `<runDir>/batch-<n>.json`.
-4. Apply it: `python3 <scripts>/apply_batch.py <runDir>/batch-<n>.json --run-dir <runDir> --registry {{registryPath}} --promotion-min-repos {{promotionMinRepos}} --promotions-per-batch {{promotionsPerBatch}} --domain-shelves {{domainShelves}} --max-lessons-per-repo {{maxLessonsPerRepo}} <dryFlag>`.
-5. Append one line to `<runDir>/log.jsonl` with the batch number, repositories, lessons added, skeptic drops, promotions, refusals and evictions, taken from the apply output. Read only the apply output, which is short. A `<repo>: FAILED` line means mining or curation returned nothing for that repository; it stays in the queue unregistered, so retry it in a later batch and skip it after two failures.
+4. Apply it: `python3 <scripts>/apply_batch.py <runDir>/batch-<n>.json --run-dir <runDir> --registry {{registryPath}} --promotion-min-repos {{promotionMinRepos}} --promotions-per-batch {{promotionsPerBatch}} --domain-shelves {{domainShelves}} --max-lessons-per-repo {{maxLessonsPerRepo}} <dryFlag>`. The apply step also enforces the minimum of 4 lessons for a `code-review@<slug>` shelf (`--min-code-review-lessons`, fewer go to `patch-author@<slug>`) and strips PR and issue numbers from lesson text.
+5. Append one line to `<runDir>/log.jsonl` with the batch number, repositories, lessons added, skeptic drops, promotions, refusals and evictions, taken from the apply output. Read only the apply output, which is short. If a separate supervisor shares the run directory with you, only one of you writes `progress.json`: the lead edits it right after an apply, through a temporary file and an atomic rename, after re-reading it. A `<repo>: FAILED` line means mining or curation returned nothing for that repository; it stays in the queue unregistered, so retry it in a later batch and skip it after two failures.
 
 If the Workflow tool is unavailable, run the same stages with plain subagents using the prompts in `batch-workflow.js`, and say so in the report.
 
@@ -182,6 +182,7 @@ After the first batch and then about every 20 minutes, delegate a short audit to
 
 - sample 3 repository shelves from this run and check that each lesson is specific, checkable and not generic etiquette, and that its key term appears in at least two PRs of the dump;
 - diff each domain shelf against `<runDir>/domain-shelves-before/` and report added and missing entries;
+- check that no `code-review@<slug>` shelf of this run holds fewer than 4 lessons and that no lesson contains a PR number;
 - read the skeptic drop counts and every `NOT-ADDED` and `PROMOTE-REFUSED` line from the batch outputs.
 
 Adjust from the findings. Examples: tighten the curator wording through `extraInstruction`, lower `maxLessonsPerRepo`, or set promotions per batch to 0 when evictions look harmful. Edit shared scripts only through a checked copy and an atomic rename (see the lessons below).
@@ -189,31 +190,37 @@ Adjust from the findings. Examples: tighten the curator wording through `extraIn
 ## Phase 5 - Final audit, curation and report
 
 1. Run a final audit as in Phase 4.
-2. Curate the domain shelves, by a subagent or yourself, using `<runDir>/evictions.jsonl` and the snapshot.
-   - Merge near-duplicate promoted entries with `nb merge`.
-   - Restore evicted entries that were specific and valuable, by re-adding their text with `nb add`.
+2. Run a before/after audit of every domain shelf. Diff each shelf (`nb show <shelf> --json`) against its snapshot in `<runDir>/domain-shelves-before/<shelf>.json`, and list every eviction recorded in `<runDir>/evictions.jsonl`. Do this even when no promotion was applied, because it shows whether anything was lost.
+3. Curate the domain shelves, by a subagent or yourself, using that diff.
+   - Merge near-duplicate promoted entries with `nb merge` first, so the shelf has room and stays at 50 lines.
+   - Then restore evicted entries that were specific and valuable, by re-adding their text with `nb add`. Restoring without merging first just evicts another entry.
    - Remove filler that agents already follow by default with `nb rm`.
+   - Repeat the diff afterwards and confirm that each shelf holds 50 lines or fewer and that no valuable entry from the snapshot is missing.
    - Skip every notebook write when `{{dryRun}}` is `yes`.
-3. Write the final report to `<runDir>/report.md` and print it. It lists repositories done with lessons per repository, total lessons added, promotions, evictions and restores, repositories skipped and why, the skeptic drop rate, and anything that needs a human.
+4. Write the final report to `<runDir>/report.md` and print it. It lists repositories done with lessons per repository, total lessons added, promotions, evictions and restores, repositories skipped and why, the skeptic drop rate, and anything that needs a human.
 
 ## Lessons from earlier runs
 
 These come from a supervised ad hoc run over about 45 repositories. Each one cost real lessons or time.
 
 - **Promotions evict good entries.** In the first 4 batches, 21 older domain-shelf entries were evicted from `patch-author`, `code-review` and `test-quality-reviewer`. They were replaced mostly by advice agents already follow, such as "keep the diff scoped", "search for duplicates" and "add a regression test". Every promotion to a full shelf evicts an older entry, usually a score +1 lesson that is specific and valuable, so promotion is the exception. Require at least 3 distinct supporting repositories, cap promotions at 1 per batch, and accept returning none.
-- **Enforce in code, not in the prompt.** The prompt said 2 repositories and 3 promotions; neither was enforced. The whitelist, threshold and cap now live in `apply_batch.py`, which prints `PROMOTE-REFUSED` and keeps refused candidates in `generic_pool`. A prompt is not enforcement.
+- **Enforce in code, not in the prompt.** The prompt said 2 repositories and 3 promotions; neither was enforced. The whitelist, threshold and cap now live in `apply_batch.py`, which prints `PROMOTE-REFUSED` and keeps refused candidates in `generic_pool`. A prompt is not enforcement. After the cap, promotions fell from about 5 per batch to 2 in 8 batches.
 - **Make silent losses visible.** 7 of 489 curated lessons were lost silently because they exceeded 200 characters. `apply_batch.py` prints `NOT-ADDED` for every lesson `nb` did not add. Read those lines.
 - **Generic etiquette does not belong in notebooks.** AI-use disclosure, checking for duplicate PRs, filling the template and keeping PRs small appeared on 14 to 18 repository shelves. They belong in the `pr-contribution-excellence` skill. A repository lesson must name something checkable in that repository (a file, command, tool, label, bot, API or documented rule) and be backed by at least 2 PRs.
 - **The two-shelf split is mostly topical.** About a third of sampled `code-review@<slug>` lessons were author conventions, and 20 of 29 such shelves held 4 or fewer lessons. Use `code-review@<slug>` only when at least 4 code-correctness traps exist; otherwise put everything on `patch-author@<slug>`.
+- **Curator tightening worked, but the code-review minimum had to move into the apply step.** After the curator prompt demanded a checkable name and at least 2 supporting PRs, specific and checkable lessons rose from 86 percent to 91 percent and generic etiquette fell from 12 percent to 6 percent (samples of 133 and 132 lessons). The prompt alone still left 3 of 10 audited repositories with a `code-review@<slug>` shelf of fewer than 4 lessons and 2 lessons with a PR number, so `apply_batch.py` now moves a thin code-review set to `patch-author@<slug>`, strips PR numbers, and caps lessons per repository.
 - **No PR numbers or lessons about reading dumps.** Lessons must not contain `#123`. Lessons about how to read PR outcomes (merge bots, CLOSED-UNMERGED) are advice for the miner, not for a patch author, so drop them.
-- **Merge bots close PRs instead of merging them.** bors (mathlib4) and Gerrit (sqlalchemy) close the PR after merging it elsewhere: 176 of 200 PRs shown as closed-unmerged in mathlib4 were merged, 141 of 200 in sqlalchemy and 39 in bevy. `fetch_prs.py` treats a `[Merged by Bors]` title, a "has been **merged**" comment or a label named exactly `Merged` (pytorch's merge bot) as a merge.
+- **Merge bots close PRs instead of merging them.** bors (mathlib4) and Gerrit (sqlalchemy) close the PR after merging it elsewhere: 176 of 200 PRs shown as closed-unmerged in mathlib4 were merged, 141 of 200 in sqlalchemy and 39 in bevy. `fetch_prs.py` treats a `[Merged by Bors]` title, a "has been **merged**" or "Pull request successfully merged" comment, or a label named exactly `Merged` (pytorch's merge bot, 172 of 200 PRs against 1 shown as merged) as a merge. The decision lives in one pure function, `landed_outside_github`, checked by `python3 fetch_prs.py --self-test`.
+- **Some projects land commits by hand and close the PR.** openssl showed 1 merged of 200 while 122 had been applied by a committer ("Applied to master"), and node has 68 or more "Landed in" comments in half its dump. `fetch_prs.py` now also treats a comment that starts with Applied, Merged, Landed or Pushed followed by to, in, into, as or on as a merge. node was processed with the wrong labels, so its lessons about why PRs get closed deserve less trust. When a new repository shows a suspiciously low merged share, read a few closing comments before mining.
+- **The GraphQL budget is the real limit, not the clock.** GitHub gives 5,000 points per hour, shared by every `gh` process of the account, and one dump of 200 PRs costs about 45 to 190 points. In the earlier run the budget ran out just before its reset and 8 prefetches failed (roslyn, julia, flutter, openssl, jest, redis, envoy, ansible); 18 queued repositories had no dump until the reset. `prefetch.sh` now checks the remaining budget before each repository, sleeps until the reset when it is under `--rate-floor` (300), and retries rate-limited repositories on a later pass instead of recording them as failed. That budget allows about 40 to 100 repositories of 200 PRs per hour.
+- **A healthy run is fast, so `hours` mostly bounds the queue.** A healthy run yields about 13 lessons per repository, and a batch of 6 repositories takes about 4 minutes, roughly 80 to 90 repositories per hour. Plan the queue and the GraphQL budget first; the clock rarely stops the run.
 - **Bot accounts without the `[bot]` suffix post most comments in some repositories.** About 2,200 bot comments passed as human review (sqla-tester 728, nodejs-github-bot 634, duckdb-bot 217, sympy-bot 200). `fetch_prs.py` treats logins ending in `bot`, `robot` or `-tester` as bots. If a new repository shows an automation account, extend the filter.
 - **Resolve renamed repositories before searching.** `google/jax` is `jax-ml/jax`; the queue looked for `google-jax.meta.json` while the dump was `jax-ml-jax`, so the repository could never become ready. `facebook/react` is `react/react` and its first dump was empty. Canonicalize with `gh api` first and name dumps by the canonical slug. `next_batch.py` also matches the name originally requested.
 - **Never pass large payloads as workflow args.** The earlier run passed candidate pools as args and the args files grew to 10 KB. Pass names, paths, limits and the model; let agents read files.
-- **Edit shared scripts through a checked copy and an atomic rename.** A syntax error in the workflow script or an apply script kills every later batch. Copy it, edit the copy, run `node --check` or `python3 -m py_compile` on it (for the workflow script, wrap it in an async function after replacing `export const meta` by `const meta`), then `mv` it into place. Do not hand-edit `progress.json` between a batch and its apply without re-reading it first.
+- **Edit shared scripts through a checked copy and an atomic rename.** A syntax error in the workflow script or an apply script kills every later batch. Copy it, edit the copy, run `node --check` or `python3 -m py_compile` on it (for the workflow script, wrap it in an async function after replacing `export const meta` by `const meta`), then `mv` it into place. Do not hand-edit `progress.json` between a batch and its apply without re-reading it first. When the lead and a separate supervisor share state, only one of them writes `progress.json`, and edits go through a temporary file and an atomic rename right after an apply.
 - **The prefetcher must be re-triggered or looped.** The one-shot prefetcher stopped with 51 queued repositories undumped. `prefetch.sh` loops; still check that it is alive.
 - **Keep the processed-repositories registry durable and never reprocess.** The registry in `{{registryPath}}` outlives runs. `apply_batch.py` adds each finished repository, and Phase 1 drops known ones. Lookups ignore case.
-- **Skeptic and curator quality.** A sampled run had 24 percent REWORD; skeptic drops averaged 1.28 lessons per repository, 0 for 16 of 36. In a sample, 86 percent of lessons were specific and checkable, 12 percent generic etiquette. Only about 61 percent of PRs have a line-level review thread, and about 2 percent are stale-closed.
+- **The skeptic earns its cost.** It dropped 136 of about 1,250 curated lessons (11 percent) over 84 repositories, averaging 1.28 drops per repository (0 for 16 of 36 early repositories), and in one sampled run it reworded about a quarter of the lessons. Only about 61 percent of PRs have a line-level review thread, and about 2 percent are stale-closed.
 - **Curate after promotions.** A past curation merged 5 near-duplicate promoted pairs, removed 7 filler entries, restored 12 evicted entries verbatim and upvoted 3 strong promotions. Restored entries carry score +1 again, so a new promotion evicts one of them first, which is another reason to cap promotions.
 - **Audit subagents must treat `nb` as read-only.** Tell every audit and curator subagent explicitly, and check the domain shelves against the snapshot afterwards.
 

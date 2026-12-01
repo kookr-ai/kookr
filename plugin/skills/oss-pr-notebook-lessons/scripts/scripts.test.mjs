@@ -40,6 +40,7 @@ describe.skipIf(!hasPython)('oss-pr-notebook-lessons scripts', () => {
   const script = (n) => join(HERE, n);
   const py = (n, args) => sh('python3', [script(n), ...args], env);
   const nbLog = () => (existsSync(join(root, 'nb-calls.log')) ? readFileSync(join(root, 'nb-calls.log'), 'utf8') : '');
+  const nbLogReset = () => writeFileSync(join(root, 'nb-calls.log'), '');
   const writeJson = (p, o) => writeFileSync(p, JSON.stringify(o));
 
   beforeEach(() => {
@@ -131,6 +132,57 @@ describe.skipIf(!hasPython)('oss-pr-notebook-lessons scripts', () => {
     const r = apply(out);
     expect(r.stdout).toMatch(/NOT-ADDED patch-author@foo-bar skipped: over 200 characters/);
     expect(r.stdout).toMatch(/1 repo lessons added/);
+  });
+
+
+  const lessons = (shelves) => shelves.map((shelf, i) => ({ shelf, lesson: `Lesson number ${i} for the repo.` }));
+  const nbAdds = () => nbLog().split('\n').filter((l) => l.startsWith('add ')).map((l) => l.split(' ')[1]);
+
+  it('writes code-review lessons to patch-author when fewer than 4 are destined to code-review', () => {
+    const out = batch();
+    out.repos[0].repo_lessons = lessons(['code-review@foo-bar', 'code-review@foo-bar', 'code-review@foo-bar', 'patch-author@foo-bar']);
+    apply(out);
+    expect(nbAdds()).toEqual(['patch-author@foo-bar', 'patch-author@foo-bar', 'patch-author@foo-bar', 'patch-author@foo-bar']);
+  });
+
+  it('keeps the code-review shelf when at least the minimum of lessons is destined to it', () => {
+    const out = batch();
+    out.repos[0].repo_lessons = lessons(['code-review@foo-bar', 'code-review@foo-bar', 'code-review@foo-bar', 'code-review@foo-bar', 'patch-author@foo-bar']);
+    apply(out);
+    expect(nbAdds().filter((s) => s === 'code-review@foo-bar')).toHaveLength(4);
+    nbLogReset();
+    apply(out, ['--min-code-review-lessons', '5']);
+    expect(nbAdds().every((s) => s === 'patch-author@foo-bar')).toBe(true);
+  });
+
+  it('strips PR and issue numbers from lesson text', () => {
+    const out = batch();
+    out.repos[0].repo_lessons = [
+      { shelf: 'patch-author@foo-bar', lesson: 'Run the doc build before pushing (see #123, #456) or CI fails.' },
+      { shelf: 'patch-author@foo-bar', lesson: 'The flaky test was disabled in #63373 and stays skipped.' },
+    ];
+    apply(out);
+    const texts = JSON.parse(readFileSync(join(root, 'patch-author@foo-bar.json'), 'utf8')).map((e) => e.text);
+    expect(texts).toEqual(['Run the doc build before pushing or CI fails.', 'The flaky test was disabled and stays skipped.']);
+  });
+
+  it('caps repo lessons at --max-lessons-per-repo', () => {
+    const out = batch();
+    out.repos[0].repo_lessons = lessons(Array(5).fill('patch-author@foo-bar'));
+    const r = apply(out, ['--max-lessons-per-repo', '3']);
+    expect(nbAdds()).toHaveLength(3);
+    expect(r.stdout).toMatch(/Foo\/Bar: .* repo lessons added/);
+  });
+
+  it('fetch_prs.py merge detection passes its self-test', () => {
+    const r = py('fetch_prs.py', ['--self-test']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/self-test ok/);
+  });
+
+  it('prefetch.sh parses without errors and rejects unknown flags', () => {
+    expect(sh('bash', ['-n', script('prefetch.sh')], env).status).toBe(0);
+    expect(sh('bash', [script('prefetch.sh'), '--bogus'], env).status).toBe(2);
   });
 
   it('next_batch matches a renamed repository by its dump meta and skips registered ones', () => {

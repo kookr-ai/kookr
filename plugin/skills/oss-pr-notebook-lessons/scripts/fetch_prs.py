@@ -2,12 +2,53 @@
 """Dump recently closed PRs with substantive human review for one repository, condensed for LLM reading.
 
 usage: fetch_prs.py owner/repo [N=200] --out <dumpsDir> [--filter '<search qualifiers>']
+       fetch_prs.py --self-test
+
+Exit status: 0 on success, 75 when GitHub's rate limit stopped the fetch (retry after the reset), any
+other non-zero status for a permanent failure (repository not found, no qualifying PRs).
 
 Writes <out>/<slug>.part0.txt, <out>/<slug>.part1.txt and, last, <out>/<slug>.meta.json, where
 slug is the lowercased canonical owner-repo. The meta file is written last so its presence
 means the dump is complete.
 """
 import argparse, json, os, re, subprocess, sys, time
+
+MANUAL_LANDING = re.compile(r'\s*(Applied|Merged|Landed|Pushed) (to|in|into|as|on)\b', re.I)
+
+
+def landed_outside_github(title, labels, comments):
+    """True when a PR that GitHub shows as closed-unmerged was in fact merged.
+
+    Merge bots and Gerrit close the PR after landing it elsewhere, and some projects land commits by
+    hand: a bors title, the exact label "Merged" (pytorch), a Gerrit or bot comment ("has been **merged**",
+    "Pull request successfully merged") or a comment that STARTS with Applied/Merged/Landed/Pushed followed
+    by to|in|into|as|on (openssl "Applied to master", node "Landed in <sha>").
+    """
+    if (title or '').startswith('[Merged by Bors]') or 'Merged' in labels:
+        return True
+    return any('has been **merged**' in (b or '') or 'Pull request successfully merged' in (b or '') or bool(MANUAL_LANDING.match(b or ''))
+               for b in comments)
+
+
+def self_test():
+    f = landed_outside_github
+    assert f('[Merged by Bors] fix', [], [])
+    assert f('x', ['bug', 'Merged'], [])
+    assert not f('x', ['merged'], [])
+    assert f('x', [], ['Change 123 has been **merged** into master'])
+    assert f('x', [], ['Pull request successfully merged and closed'])
+    assert f('x', [], ['Applied to master'])
+    assert f('x', [], ['  Landed in 1a2b3c4'])
+    assert f('x', [], ['Pushed to main as abc'])
+    assert f('x', [], ['merged into the stable branch'])
+    assert not f('x', [], ['I have applied to master the idea of', 'Not merged yet', 'Applied patches look fine'])
+    assert not f('x', [], [None, ''])
+    print('self-test ok')
+
+
+if '--self-test' in sys.argv[1:]:
+    self_test()
+    raise SystemExit(0)
 
 ap = argparse.ArgumentParser()
 ap.add_argument('repo')
@@ -23,6 +64,9 @@ repo = requested
 _r = subprocess.run(['gh', 'api', f'repos/{repo}', '--jq', '.full_name'], capture_output=True, text=True)
 _c = _r.stdout.strip()
 # gh prints the API error JSON on stdout for a 404, so trust the name only when the call succeeded.
+if _r.returncode != 0 and re.search(r'rate limit', _r.stderr + _r.stdout, re.I):
+    print(f'rate limit while resolving {repo}: {(_r.stderr or _r.stdout).strip()[:200]}', file=sys.stderr)
+    raise SystemExit(75)
 if _r.returncode != 0 or not re.fullmatch(r'[\w.-]+/[\w.-]+', _c):
     raise SystemExit(f'cannot resolve repository {repo}: {(_r.stderr or _r.stdout).strip()[:200]}')
 if _c.lower() != repo.lower():
@@ -55,7 +99,8 @@ def gql(q, after):
                 return j
         msg = (r.stderr + r.stdout)
         if re.search(r'rate limit', msg, re.I):
-            raise SystemExit(f'graphql rate limit exhausted: {msg.strip()[:300]}')
+            print(f'graphql rate limit exhausted: {msg.strip()[:300]}', file=sys.stderr)
+            raise SystemExit(75)
         time.sleep(5 * (k + 1))
     raise SystemExit(f'graphql failed: {(r.stderr + r.stdout).strip()[:300]}')
 
@@ -107,11 +152,7 @@ while len(prs) < a.n:
                 human.append(f"  [comment {c['author']['login']}] {cut(c['body'], 300)}")
         if len(human) < 2:
             continue
-        # Merge bots (bors, Gerrit) close the PR instead of merging it, so state=CLOSED even when merged.
-        # Detect them from the title, a bot comment or the "Merged" label (pytorch's merge bot) before judging the outcome.
-        botmerge = p['title'].startswith('[Merged by Bors]') or any(l['name'] == 'Merged' for l in p['labels']['nodes']) or any(
-            ('has been **merged**' in (c['body'] or '')) or ('Pull request successfully merged' in (c['body'] or ''))
-            for c in p['comments']['nodes'])
+        botmerge = landed_outside_github(p['title'], [l['name'] for l in p['labels']['nodes']], [c['body'] for c in p['comments']['nodes']])
         outcome = 'MERGED' if (p['merged'] or botmerge) else 'CLOSED-UNMERGED'
         labels = ','.join(l['name'] for l in p['labels']['nodes'])
         prs.append(f"#{p['number']} {outcome} closed={(p.get('closedAt') or '')[:10]} +{p['additions']}/-{p['deletions']} files={p['changedFiles']} author={p['author']['login']} labels=[{labels}]\n"
