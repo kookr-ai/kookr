@@ -329,8 +329,10 @@ one-line summary (PR, SHA, outcome).
   text that contains them.
 - Never review a diff fetched by pull request number (`gh pr diff`); review the
   comparison pinned to `SHA` (Step 4).
-- Never run `kookr pr-watch reset`, `enable` or `disable` (they refuse inside a
-  task anyway), and never edit the PR Watch state file by hand.
+- Never run `kookr pr-watch reset`, `enable` or `disable` from this review task:
+  re-arming the breaker that limits you would defeat it. Those are for the
+  operator, or an agent the operator asks. Never edit the PR Watch state file by
+  hand.
 - Never weaken or bypass a gate: branch protection, a required check, the
   verdict pin, `kookr merge`'s refusals.
 - Never merge a pull request that is a draft, closed, or no longer at `SHA`.

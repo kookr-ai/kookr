@@ -200,14 +200,13 @@ describe('kookr pr-watch tick', () => {
     expect(stateLines().filter((l) => l.t === 'alarm').map((l) => l.t === 'alarm' && l.kind)).toEqual(['trip', 'reminder']);
   });
 
-  it('a reset re-arms; it is refused inside a task', async () => {
+  it('a reset re-arms, from a terminal or from inside a Kookr task', async () => {
     host.prs = [1, 2].map((n) => ({ number: n, headRefOid: `${n}`.repeat(40) }));
     await tick(['--daily-cap', '1']);
     expect(await tick(['--daily-cap', '1'])).toBe(0);
-    expect(await runPrWatchCli(['reset', '--repo', REPO], io({ KOOKR_TASK_ID: 't-1' }))).toBe(1);
     expect(await tick(['--daily-cap', '1'])).toBe(0);
 
-    expect(await runPrWatchCli(['reset', '--repo', REPO], io())).toBe(0);
+    expect(await runPrWatchCli(['reset', '--repo', REPO], io({ KOOKR_TASK_ID: 't-1' }))).toBe(0);
     expect(signals().some((s) => s.kind === 'clear' && s.source === 'pr-watch')).toBe(true);
     expect(await tick(['--daily-cap', '1'])).toBe(EXIT_LAUNCH);
   });
@@ -400,12 +399,12 @@ describe('kookr pr-watch enable / disable', () => {
     expect(server.requests).toHaveLength(0);
   });
 
-  it('enable and disable are refused inside a task', async () => {
+  it('enable and disable also work inside a Kookr task', async () => {
+    host.prs = [];
     const server = fakeServer([{ id: 's1', playbook: { path: 'pr-watch.md', parameters: { repo: REPO } } }]);
-    expect(await runPrWatchCli(['enable', '--repo', REPO, '--cwd', '/w'], io({ ...env, KOOKR_TASK_ID: 't' }, { fetchImpl: server.fetchImpl }))).toBe(1);
-    expect(await runPrWatchCli(['disable', '--repo', REPO], io({ ...env, KOOKR_TASK_ID: 't' }, { fetchImpl: server.fetchImpl }))).toBe(1);
-    expect(server.requests).toHaveLength(0);
-    expect(await runPrWatchCli(['disable', '--repo', REPO], io(env, { fetchImpl: server.fetchImpl }))).toBe(0);
+    expect(await runPrWatchCli(['enable', '--repo', REPO, '--cwd', home], io({ ...env, KOOKR_TASK_ID: 't' }, { fetchImpl: server.fetchImpl }))).toBe(0);
+    expect(server.requests.filter((r) => r.method === 'PATCH').at(-1)).toEqual({ method: 'PATCH', path: '/api/schedules/s1', body: { enabled: true } });
+    expect(await runPrWatchCli(['disable', '--repo', REPO], io({ ...env, KOOKR_TASK_ID: 't' }, { fetchImpl: server.fetchImpl }))).toBe(0);
     expect(server.requests.at(-1)).toEqual({ method: 'PATCH', path: '/api/schedules/s1', body: { enabled: false } });
   });
 });

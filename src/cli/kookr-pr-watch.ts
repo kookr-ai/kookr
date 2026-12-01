@@ -109,13 +109,13 @@ next     For the review task: prints the launch it owns (PR, head commit, URL,
 done     For the review task: records the outcome for that PR and commit.
 status   Shows whether the breaker is tripped, the launches in the last 24 h,
          the launches with no "done", and the latest errors.
-reset    Re-arms a tripped breaker. Refused inside a Kookr task.
+reset    Re-arms a tripped breaker.
 enable   Creates or updates the repository's PR Watch schedule (cron
-         "${PR_WATCH_CRON}", playbook ${PR_WATCH_PLAYBOOK}) and enables it. Refused inside a task.
+         "${PR_WATCH_CRON}", playbook ${PR_WATCH_PLAYBOOK}) and enables it.
          --baseline marks every open PR's current head as already handled, so the
          existing backlog is not reviewed. Without it, prints how many PRs are
          due now.
-disable  Disables the schedule. Refused inside a Kookr task.
+disable  Disables the schedule.
 
 Options:
   --repo <owner/name>   The watched repository (required).
@@ -359,17 +359,6 @@ function stateFile(repo: string, io: ResolvedIo): string {
 
 function append(repo: string, io: ResolvedIo, line: PrWatchLine): void {
   io.appendDurable(stateFile(repo, io), serializeLine(line));
-}
-
-function refuseInTask(verb: string, io: ResolvedIo): boolean {
-  if (io.env.KOOKR_TASK_ID?.trim()) {
-    io.err.error(
-      `kookr pr-watch ${verb}: refused inside a Kookr task (KOOKR_TASK_ID is set). `
-        + 'Only the operator may change PR Watch; run it from your own terminal.',
-    );
-    return true;
-  }
-  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -765,7 +754,6 @@ function runStatus(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo): numbe
 }
 
 async function runReset(repo: string, io: ResolvedIo): Promise<number> {
-  if (refuseInTask('reset', io)) return EXIT_ERROR;
   const ts = nowIso(io);
   append(repo, io, { t: 'reset', ts });
   try {
@@ -829,7 +817,6 @@ async function findSchedule(repo: string, io: ResolvedIo): Promise<ScheduleLike 
 }
 
 async function runEnable(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo): Promise<number> {
-  if (refuseInTask('enable', io)) return EXIT_ERROR;
   const cwdRaw = (args.cwd ?? '').trim();
   if (!cwdRaw) {
     io.err.error('kookr pr-watch enable: --cwd is required (the working directory for review tasks)');
@@ -901,7 +888,6 @@ async function runEnable(repo: string, args: ParsedPrWatchArgs, io: ResolvedIo):
 }
 
 async function runDisable(repo: string, io: ResolvedIo): Promise<number> {
-  if (refuseInTask('disable', io)) return EXIT_ERROR;
   const existing = await findSchedule(repo, io);
   if (!existing) {
     io.err.error(`kookr pr-watch disable: no PR Watch schedule for ${repo}`);
