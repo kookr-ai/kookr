@@ -1371,7 +1371,7 @@ A pull request is due when it is not a draft, its head commit is at least 15 min
 
 A pull request is **trusted** when its author is the operator's `gh` login or listed in `--trusted-bots` (default `dependabot[bot],renovate[bot]`) and its branch is not in a fork. The review task merges an untrusted pull request only when the review found nothing at all.
 
-`enable`, `disable` and `reset` work from a terminal and from inside a Kookr task, so an agent (for example one driving the dashboard through Claude in Chrome, or running these commands) can set PR Watch up and re-arm it when the operator asks. Only the review task's playbook tells its own agent never to run them, so a review task cannot re-arm the breaker that limits it.
+`enable`, `disable` and `reset` work from a terminal and from inside a Kookr task, so an agent can set PR Watch up and re-arm it when the operator asks. Only the review task's playbook tells its own agent never to run them, so a review task cannot re-arm the breaker that limits it.
 
 Exit codes: `0` done (for `tick`: quiet or tripped); `1` error (GitHub unreachable, empty `--repo`, no pending launch for `next`, the schedule API unreachable); `2` usage error; `42` (`tick` only) a launch line was written.
 

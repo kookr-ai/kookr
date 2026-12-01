@@ -206,6 +206,9 @@ describe('kookr pr-watch tick', () => {
     expect(await tick(['--daily-cap', '1'])).toBe(0);
     expect(await tick(['--daily-cap', '1'])).toBe(0);
 
+    expect(await runPrWatchCli(['reset', '--repo', REPO], io())).toBe(0);
+    expect(await tick(['--daily-cap', '1'])).toBe(EXIT_LAUNCH);
+    expect(await tick(['--daily-cap', '1'])).toBe(0); // tripped again: 1 launch since the reset
     expect(await runPrWatchCli(['reset', '--repo', REPO], io({ KOOKR_TASK_ID: 't-1' }))).toBe(0);
     expect(signals().some((s) => s.kind === 'clear' && s.source === 'pr-watch')).toBe(true);
     expect(await tick(['--daily-cap', '1'])).toBe(EXIT_LAUNCH);

@@ -36,8 +36,9 @@ export const DEFAULT_TELEGRAM_SIGNAL_LEVEL: TelegramSignalLevel = 'decisions';
  * - `agent_self_report` (src/server/routes/self-report-routes.ts): an agent
  *   stopped because its instructions are unusable and needs new ones.
  * - `pr-watch` (src/cli/kookr-pr-watch.ts): the PR Watch launch breaker
- *   tripped, is still tripped a day later, or its ticks keep failing; only the
- *   operator can re-arm it (`kookr pr-watch reset`).
+ *   tripped, is still tripped a day later, or its ticks keep failing; nothing
+ *   launches until the operator (or an agent they ask) re-arms it with
+ *   `kookr pr-watch reset`.
  *
  * The strings are copied, not imported: this module sits below src/server. The
  * tests build the real alerts and check that they still pass.
