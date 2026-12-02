@@ -16,6 +16,12 @@ Every repository shelf this script writes is appended to <runDir>/written-shelve
 only set of shelves the later distill and archive steps (build_corpus.py, archive_shelves.py) are allowed
 to read and remove, so a shelf that this process did not create can never be archived. Promotions go to
 domain shelves, which are not repository shelves, so they are never listed there.
+
+A repository lesson is never written to a shelf listed in <runDir>/preexisting-shelves.json (the shelves
+that existed before the run's first write): such a shelf holds the operator's own lessons, and an add to
+a full one would evict one. The lesson is reported as NOT-ADDED, and a repository whose lessons were all
+refused for that reason is dropped from the queue without being registered. Outside a dry-run, the
+script refuses to start when that file is missing.
 """
 import argparse, datetime, json, os, re, subprocess, sys
 
@@ -42,6 +48,13 @@ prog = json.load(open(PROG))
 prog.setdefault('processed', {}); prog.setdefault('queue', []); prog.setdefault('generic_pool', [])
 now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 run_id = os.path.basename(RUN.rstrip('/'))
+PRE_PATH = os.path.join(RUN, 'preexisting-shelves.json')
+if os.path.exists(PRE_PATH):
+    PRE = {x[:-3] if x.endswith('.md') else x for x in json.load(open(PRE_PATH))}
+elif a.dry_run:
+    PRE = set()
+else:
+    sys.exit(f'REFUSED: {PRE_PATH} is missing: preflight must record the shelves present before the run')
 
 
 def strip_refs(t):
@@ -85,6 +98,8 @@ def nb_show(shelf):
 
 def nbadd(shelf, text, kind):
     """Returns the first line nb printed, or 'ok'. 'skipped: ...' means nothing was sent."""
+    if kind == 'repo_lesson' and shelf in PRE:
+        return 'skipped: pre-existing shelf'
     text = clean(text)
     if len(text) > 200:
         return 'skipped: over 200 characters'
@@ -132,6 +147,7 @@ for r in res.get('repos', []):
         print(f"{r['repo']}: SKIPPED (no dump; {len(r['repo_lessons'])} lessons discarded)")
         continue
     added = 0
+    refused_pre = 0
     wrote = set()
     # A lesson placed on another repository's shelf would pollute it, so the batch repo's slug is forced.
     for shelf, lesson in route_repo_lessons(r['repo_lessons'], r['slug'], a.max_lessons_per_repo, a.min_code_review_lessons):
@@ -140,10 +156,16 @@ for r in res.get('repos', []):
             added += 1
             wrote.add(shelf)
         else:
+            refused_pre += o == 'skipped: pre-existing shelf'
             print('  NOT-ADDED', shelf, o[:60], '|', lesson[:60])
+    if refused_pre and not added:
+        print(f"{r['repo']}: SKIPPED (every shelf already existed before the run); not registered")
+        prog['queue'] = [q for q in prog['queue'] if q.lower() not in {r['repo'].lower(), (meta.get('requested') or '').lower()}]
+        prog['processed'][r['repo']] = {'status': 'skipped-preexisting', 'at': now, 'dry_run': a.dry_run}
+        continue
     for shelf, desc in (r.get('shelf_descriptions') or {}).items():
         shelf = shelf.strip().lower()
-        if shelf.endswith('@' + r['slug']) and desc:
+        if shelf.endswith('@' + r['slug']) and shelf not in PRE and desc:
             d = desc[:180].replace('\n', ' ')
             if a.dry_run:
                 append_jsonl('candidates.jsonl', {'kind': 'describe', 'shelf': shelf, 'description': d})

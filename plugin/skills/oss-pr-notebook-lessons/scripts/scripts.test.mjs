@@ -62,6 +62,7 @@ describe.skipIf(!hasPython)('oss-pr-notebook-lessons scripts', () => {
     run = join(root, 'run');
     mkdirSync(join(run, 'dumps'), { recursive: true });
     writeJson(join(run, 'progress.json'), { queue: ['Foo/Bar'], processed: {}, generic_pool: [] });
+    writeJson(join(run, 'preexisting-shelves.json'), []);
     writeJson(join(run, 'dumps', 'foo-bar.meta.json'), { repo: 'Foo/Bar', slug: 'foo-bar', prs: 120 });
   });
 
@@ -232,6 +233,31 @@ describe.skipIf(!hasPython)('oss-pr-notebook-lessons scripts', () => {
     expect(JSON.parse(readFileSync(join(run, 'written-shelves.json'), 'utf8'))).toHaveLength(2);
   });
 
+  it('apply_batch never writes a repository lesson to a shelf that existed before the run', () => {
+    const out = batch();
+    out.repos[0].repo_lessons = lessons(['patch-author@foo-bar', 'code-review@foo-bar']);
+    writeJson(join(run, 'preexisting-shelves.json'), ['patch-author@foo-bar.md']);
+    const r = apply(out, ['--min-code-review-lessons', '1']);
+    expect(r.stdout).toMatch(/NOT-ADDED patch-author@foo-bar skipped: pre-existing shelf/);
+    expect(nbAdds()).toEqual(['code-review@foo-bar']);
+    expect(JSON.parse(readFileSync(join(run, 'written-shelves.json'), 'utf8'))).toEqual(['code-review@foo-bar']);
+  });
+
+  it('apply_batch drops, without registering, a repository whose every shelf pre-existed, and refuses to run without the snapshot', () => {
+    writeJson(join(run, 'preexisting-shelves.json'), ['patch-author@foo-bar']);
+    const r = apply(batch());
+    expect(r.stdout).toMatch(/SKIPPED \(every shelf already existed/);
+    expect(nbAdds()).toEqual([]);
+    expect(existsSync(join(run, 'written-shelves.json'))).toBe(false);
+    expect(existsSync(registry)).toBe(false);
+    expect(JSON.parse(readFileSync(join(run, 'progress.json'), 'utf8')).queue).toEqual([]);
+    rmSyncSafe(join(run, 'preexisting-shelves.json'));
+    const missing = apply(batch());
+    expect(missing.status).not.toBe(0);
+    expect(missing.stderr).toMatch(/preexisting-shelves.json is missing/);
+    expect(apply(batch(), ['--dry-run']).status).toBe(0);
+  });
+
   describe('distill phase', () => {
     const rd = (p) => JSON.parse(readFileSync(p, 'utf8'));
     const shelfFile = (name, entries) => writeJson(join(root, `${name}.json`), entries);
@@ -320,6 +346,28 @@ describe.skipIf(!hasPython)('oss-pr-notebook-lessons scripts', () => {
         expect(nbLog()).toMatch(/describe new-traps -/);
         expect(rd(generalFile())).toEqual(['new-traps']);
         expect(rd(join(run, 'final-lessons.json')).applied).toBe(true);
+      });
+
+      it('treats a shelf listed in preexisting-shelves.json as existing even when nb reports it empty', () => {
+        writeJson(join(run, 'preexisting-shelves.json'), ['operator-notes.md']);
+        const r = general(gen([L('L1', 'new-traps', ['u0', 'u1', 'u2']), L('L2', 'operator-notes', ['u0', 'u1', 'u2'])], [K('L1'), K('L2')]), ['--apply']);
+        expect(r.stdout).toMatch(/REJECT L2 operator-notes: shelf already exists/);
+        expect(nbAdds()).toEqual(['new-traps']);
+        expect(nbLog()).not.toMatch(/describe operator-notes/);
+      });
+
+      it('with --apply, refuses to run without the snapshot or when nb show fails', () => {
+        const result = gen([L('L1', 'new-traps', ['u0', 'u1', 'u2'])], [K('L1')]);
+        rmSyncSafe(join(run, 'preexisting-shelves.json'));
+        let r = general(result, ['--apply']);
+        expect(r.status).not.toBe(0);
+        expect(r.stderr).toMatch(/preexisting-shelves.json is missing/);
+        writeJson(join(run, 'preexisting-shelves.json'), []);
+        writeFileSync(join(root, 'bin', 'nb'), '#!/bin/sh\nexit 2\n');
+        r = general(result, ['--apply']);
+        expect(r.status).not.toBe(0);
+        expect(r.stderr).toMatch(/REFUSED: nb show new-traps failed/);
+        expect(nbAdds()).toEqual([]);
       });
 
       it('rejects a lesson with 2 supporting repos, honours skeptic DROP and bad_uids', () => {

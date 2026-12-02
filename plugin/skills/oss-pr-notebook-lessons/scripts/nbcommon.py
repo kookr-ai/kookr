@@ -36,12 +36,20 @@ def nb_env(nbdir_arg):
     return env
 
 
-def nb_show(shelf, env=None):
-    """Returns the parsed `nb show <shelf> --json` object, or {'entries': [], 'exists': False} when unreadable."""
+def nb_show(shelf, env=None, strict=False):
+    """Returns the parsed `nb show <shelf> --json` object, or {'entries': [], 'exists': False} when unreadable.
+
+    With strict=True a failing `nb` or unreadable output raises RuntimeError instead, so a caller that
+    must not mistake a broken `nb` for an empty shelf can stop.
+    """
     r = subprocess.run(['nb', 'show', shelf, '--json'], capture_output=True, text=True, env=env)
+    if strict and r.returncode != 0:
+        raise RuntimeError(f'nb show {shelf} failed (exit {r.returncode}): {(r.stderr or r.stdout).strip()[:100]}')
     try:
         d = json.loads(r.stdout)
     except ValueError:
+        if strict:
+            raise RuntimeError(f'nb show {shelf} printed no readable JSON')
         return {'entries': [], 'exists': False}
     if isinstance(d, list):
         d = d[0] if d else {'entries': [], 'exists': False}

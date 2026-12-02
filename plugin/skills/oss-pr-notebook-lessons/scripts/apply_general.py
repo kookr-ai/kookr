@@ -12,7 +12,10 @@ lessons and shelf descriptions with `nb add` and `nb describe`.
 The gates live here, not in the prompts, because a prompt is not enforcement. A lesson is rejected when:
   * the skeptic's verdict is missing or DROP (KEEP and REWORD pass; REWORD replaces the text);
   * its shelf already exists and is not one of this playbook's own general shelves. Existing shelves hold
-    the operator's private lessons and every add to a full shelf evicts one, so they are never written;
+    the operator's private lessons and every add to a full shelf evicts one, so they are never written.
+    "Exists" is decided two ways: `nb show`, and <runDir>/preexisting-shelves.json (the shelves present
+    before the run). Either one is enough, so a wrong --notebooks-dir cannot make a private shelf look new.
+    With --apply, a failing `nb show` stops the script instead of reading as an empty shelf;
   * the shelf name is not [a-z0-9-]+, or the text is over 200 characters or has a line break, or it carries a PR number;
   * fewer than --min-repos distinct repositories remain after removing the skeptic's bad_uids.
 A new shelf left with fewer than --min-shelf-lessons lessons is skipped, because each unscoped shelf adds a
@@ -60,6 +63,11 @@ for line in open(os.path.join(DIST, 'corpus.jsonl')):
         r = json.loads(line)
         corpus[r['uid']] = r
 general_ok = set(load_json(GEN, []) or [])
+PRE_PATH = os.path.join(RUN, 'preexisting-shelves.json')
+pre = load_json(PRE_PATH)
+if pre is None and a.apply:
+    sys.exit(f'REFUSED: {PRE_PATH} is missing: preflight must record the shelves present before the run')
+preexisting = {x[:-3] if x.endswith('.md') else x for x in (pre or [])}
 checks = {c['id']: c for c in res.get('checks', [])}
 descriptions = {s['name']: html.unescape(s.get('description', '')).strip() for s in res.get('shelves', [])}
 
@@ -79,8 +87,11 @@ shelf_state = {}  # name -> (exists, entries) read once per shelf
 
 def state(sh):
     if sh not in shelf_state:
-        d = nb_show(sh, env)
-        shelf_state[sh] = (bool(d.get('exists')) or bool(d.get('entries')), len(d.get('entries', [])))
+        try:
+            d = nb_show(sh, env, strict=a.apply)
+        except RuntimeError as e:
+            sys.exit('REFUSED: ' + str(e))
+        shelf_state[sh] = (bool(d.get('exists')) or bool(d.get('entries')) or sh in preexisting, len(d.get('entries', [])))
     return shelf_state[sh]
 
 
