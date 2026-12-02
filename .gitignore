@@ -184,3 +184,6 @@ graphify-out/
 tts/.kookr-tts-build.hash
 tts/.kookr-tts-failed.hash
 stt/.kookr-stt-build.hash
+
+__pycache__/
+*.pyc
