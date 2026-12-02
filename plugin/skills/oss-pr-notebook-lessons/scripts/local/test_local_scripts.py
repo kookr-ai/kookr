@@ -101,9 +101,10 @@ class Paths(unittest.TestCase):
 class BuildQueue(unittest.TestCase):
     def test_name_filter(self):
         for n in ["donnemartin/system-design-primer", "sindresorhus/awesome", "mathiasbynens/dotfiles", "powerline/fonts", "x/coding-interview-university"]:
-            self.assertTrue(B.NON_CODE.search(n), n)
-        for n in ["rust-lang/rust", "golang/go", "django/django", "microsoft/terminal", "opencv/opencv"]:
-            self.assertFalse(B.NON_CODE.search(n), n)
+            self.assertTrue(B.looks_non_code(n), n)
+        # the owner name must not count: `facebook` contains `book`
+        for n in ["rust-lang/rust", "golang/go", "django/django", "microsoft/terminal", "opencv/opencv", "facebook/react", "facebook/jest", "facebookresearch/faiss"]:
+            self.assertFalse(B.looks_non_code(n), n)
 
     def test_names_in_reads_keys_and_strings(self):
         out = set()
@@ -113,7 +114,7 @@ class BuildQueue(unittest.TestCase):
     def test_appends_only_new_code_repositories(self):
         with tempfile.TemporaryDirectory() as d:
             gh = pathlib.Path(d) / "gh"
-            gh.write_text("#!/bin/sh\necho '[{\"fullName\":\"new/repo\"},{\"fullName\":\"Old/Repo\"},{\"fullName\":\"x/awesome-list\"},{\"fullName\":\"reg/done\"}]'\n")
+            gh.write_text("#!/bin/sh\necho '[{\"fullName\":\"new/repo\"},{\"fullName\":\"Old/Repo\"},{\"fullName\":\"x/awesome-list\"},{\"fullName\":\"reg/done\"},{\"fullName\":\"facebook/react\"}]'\n")
             gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
             q = pathlib.Path(d) / "queue.txt"; q.write_text("old/repo\n")
             reg = pathlib.Path(d) / "registry.json"; reg.write_text(json.dumps({"processed": {"reg/done": {}}}))
@@ -121,8 +122,65 @@ class BuildQueue(unittest.TestCase):
             r = subprocess.run([sys.executable, str(HERE / "build_queue.py"), "--queue", str(q), "--registry", str(reg), "--languages", "Rust,Go"],
                                capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(q.read_text().split(), ["old/repo", "new/repo"])          # second language adds nothing twice
+            self.assertEqual(q.read_text().split(), ["old/repo", "new/repo", "facebook/react"])   # second language adds nothing twice
             self.assertIn("x/awesome-list", (pathlib.Path(d) / "queue_dropped.txt").read_text())
+
+
+class QueueLoopRouting(unittest.TestCase):
+    """The daemon's contract: what each run_repo.py exit status does to the staged registry and to the loop."""
+
+    def loop(self, queue, codes, in_registry=(), argv=()):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "queue.txt").write_text("".join(r + "\n" for r in queue))
+            calls, sleeps = [], []
+
+            def run_one(repo, args, deadline, stop_file):
+                calls.append(repo)
+                return codes[len(calls) - 1]
+            with mock.patch.object(Q, "STAGED", d / "staged-registry.json"), mock.patch.object(Q, "run_one", run_one), \
+                 mock.patch.object(Q, "in_main_registry", lambda r: r in in_registry), mock.patch.object(Q, "graphql_state", lambda: (5000, 0)), \
+                 mock.patch.object(Q, "last_stats", lambda r: {"lessons_kept": 7, "prs": 200, "run": "t"}), \
+                 mock.patch.object(Q, "sleep_until", lambda ts, dl, sf: sleeps.append(ts)), mock.patch.object(Q, "_stop", {"flag": False, "child": None}), \
+                 mock.patch.object(sys, "argv", ["queue_loop.py", "--base-url", "http://x/v1", "--model", "m", "--queue", str(d / "queue.txt"),
+                                                 "--stop-file", str(d / "STOP"), *argv]), \
+                 mock.patch.object(Q.signal, "signal", lambda *a: None), mock.patch.object(Q, "log", lambda m: None):
+                Q.main()
+                reg = Q.load_staged()
+            return reg, calls, sleeps
+
+    def test_exit_0_stages_and_exit_1_fails_permanently(self):
+        reg, calls, _ = self.loop(["a/ok", "b/bad", "c/ok"], [0, 1, 0])
+        self.assertEqual(calls, ["a/ok", "b/bad", "c/ok"])
+        self.assertEqual(sorted(reg["staged"]), ["a/ok", "c/ok"])
+        self.assertEqual(reg["staged"]["a/ok"]["lessons"], 7)
+        self.assertEqual(reg["failed"], {"b/bad": "run_repo exit 1"})
+
+    def test_rate_limit_waits_and_retries_without_recording_a_failure(self):
+        # exit 75 any number of times must never use up the 3 attempts or mark the repository failed
+        reg, calls, sleeps = self.loop(["a/b"], [75, 75, 75, 75, 0])
+        self.assertEqual(calls, ["a/b"] * 5)
+        self.assertEqual((sorted(reg["staged"]), reg["failed"]), (["a/b"], {}))
+        self.assertEqual(len(sleeps), 4)
+
+    def test_five_endpoint_failures_in_a_row_stop_the_loop_and_fail_nothing(self):
+        reg, calls, _ = self.loop(["a/1", "a/2", "a/3"], [2] * 9)
+        self.assertEqual(calls, ["a/1"] * 3 + ["a/2"] * 2)       # 3 attempts per repository, 5 failures in a row in all
+        self.assertEqual((reg["staged"], reg["failed"]), ({}, {}))
+
+    def test_a_success_resets_the_endpoint_failure_count(self):
+        reg, calls, _ = self.loop(["a/1", "a/2", "a/3"], [2, 2, 0, 2, 2, 0, 2, 2, 0])
+        self.assertEqual(sorted(reg["staged"]), ["a/1", "a/2", "a/3"])
+
+    def test_repositories_of_the_main_registry_or_already_staged_are_skipped(self):
+        reg, calls, _ = self.loop(["done/x", "a/new"], [0], in_registry={"done/x"})
+        self.assertEqual(calls, ["a/new"])
+        self.assertEqual(reg["failed"], {"done/x": "in main registry"})
+
+    def test_max_repos_stops_after_that_many_staged(self):
+        reg, calls, _ = self.loop(["a/1", "a/2", "a/3"], [0, 0, 0], argv=["--max-repos", "2"])
+        self.assertEqual(calls, ["a/1", "a/2"])
 
 
 class SplitParts(unittest.TestCase):

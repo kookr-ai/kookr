@@ -22,6 +22,11 @@ NON_CODE = re.compile(r"primer|awesome|interview|book|tutorial|roadmap|cheat|gui
                       r"patterns|hosts$|gitignore|algorithms|list$", re.I)
 
 
+def looks_non_code(full_name):
+    """Match the repository part only: the owner `facebook` contains `book` and must not drop facebook/react."""
+    return bool(NON_CODE.search(full_name.split("/", 1)[-1]))
+
+
 def names_in(obj, out):
     """Every 'owner/repo'-looking key or string of a JSON value, lower-cased (registries differ in shape)."""
     if isinstance(obj, dict):
@@ -83,7 +88,7 @@ def main():
             if n.lower() in known:
                 continue
             known.add(n.lower())
-            (dropped if NON_CODE.search(n) else new).append(n)
+            (dropped if looks_non_code(n) else new).append(n)
     print(f"{len(new)} new repositories, {len(dropped)} dropped as non-code by name, {failed} language searches failed")
     if a.dry_run:
         print("\n".join(new)); return

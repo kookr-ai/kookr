@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the distill corpus from the local-lessons STAGING folder (read-only on staging).
 
-usage: staging_corpus.py --run-dir <dir> [--staging ~/.kookr/local-lessons] [--since <ISO ts>]
+usage: staging_corpus.py --run-dir <dir> [--staging <dir, default $LOCAL_LESSONS_DIR or ~/.kookr/local-lessons>] [--since <ISO ts>]
                          [--slugs a,b,c] [--no-network]
 
 Only repos whose newest _stats.jsonl row has complete=true are read (a daemon may be mid-mine on others).
@@ -131,7 +131,8 @@ def build(staging, run_dir, since=None, slugs=None, network=True, lang_lookup=No
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--run-dir', required=True)
-    ap.add_argument('--staging', default='~/.kookr/local-lessons')
+    ap.add_argument('--staging', default=os.environ.get('LOCAL_LESSONS_DIR') or '~/.kookr/local-lessons',
+                    help='staging folder; default $LOCAL_LESSONS_DIR, else ~/.kookr/local-lessons (the folder the daemon writes)')
     ap.add_argument('--since')
     ap.add_argument('--slugs')
     ap.add_argument('--no-network', action='store_true', help='do not call gh; languages come from lang.json or become unknown')

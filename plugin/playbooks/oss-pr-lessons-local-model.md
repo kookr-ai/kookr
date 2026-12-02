@@ -97,7 +97,8 @@ Mode for this launch: `{{mode}}`. Mining budget: `{{hours}}` hours.
   `general-shelves.json`).
 - **state**: `<root>/local`, also exported as `LOCAL_LESSONS_STATE`. Holds `queue.txt`, `staged-registry.json`,
   `daemon.pid`, `daemon.log`, `STOP`, `dumps/`, `cache/`.
-- **staging**: `~/.kookr/local-lessons` (`LOCAL_LESSONS_DIR`). One `<slug>.jsonl` per repository plus `_stats.jsonl`.
+- **staging**: `$LOCAL_LESSONS_DIR`, default `~/.kookr/local-lessons`. One `<slug>.jsonl` per repository plus `_stats.jsonl`.
+  The mining scripts and `staging_corpus.py` all read this variable, so set it once for the whole task or not at all.
 - **run**: `<state>/cycles/<UTC timestamp>` for one consolidation cycle. Keep it: it is the audit trail.
 - **deadline**: now plus `{{hours}}` hours, as local `YYYY-MM-DDTHH:MM`.
 
@@ -120,7 +121,8 @@ Mode for this launch: `{{mode}}`. Mining budget: `{{hours}}` hours.
 Repeat `build_queue.py` with a higher `--per-language` or a lower `--min-stars` until the queue holds at least
 `{{queueSize}}` repositories that are neither staged nor failed. The script skips repositories in the main registry,
 in the staged registry and already queued, and drops non-code projects by name (lists, books, tutorials, dotfiles,
-fonts). Read `<state>/queue_dropped.txt` once: the name filter is a heuristic. Apply the operator's extra instruction
+fonts). Read `<state>/queue_dropped.txt` once and put back by hand any real code repository it lists: the name
+filter is a heuristic and also catches names such as `scikit-learn` or `storybook`. Apply the operator's extra instruction
 here if it restricts the repositories. A repository staged by an earlier cycle is not mined again.
 
 ## Phase 2 - Mine
@@ -143,15 +145,20 @@ lessons or only parse failures, stop the daemon and diagnose the model before sp
 The mining runs for hours without you. Kookr closes a task that stays silent (25 minutes by default), and the daemon
 or the model server can die. Two mechanisms keep this task alive and looking; arm both right after the daemon starts.
 
-1. **A supervisor task.** `kookr supervise "$KOOKR_TASK_ID" --until <deadline plus 30 minutes> --goal "Keep the
-   local lesson mining task awake until its deadline: it must check its daemon every 30 minutes. If it is idle with
-   no pending timer, reply telling it to run its watch check."` Kookr wakes that supervisor about every 45 minutes;
-   it reads this task with `kookr peek` and nudges it with `kookr reply` when it has gone quiet. If the command is
-   refused (exit 2: this task is already supervised), keep the existing supervision.
+1. **A supervisor task.** `kookr supervise "$KOOKR_TASK_ID" --until +<N>h --goal "Keep the local lesson mining
+   task awake until its deadline: it must check its daemon every 30 minutes. If it is idle with no pending timer,
+   reply telling it to run its watch check."`, where `<N>` is `{{hours}}` rounded up to a whole number, plus 1.
+   `--until` accepts only `+Nh` (whole hours, 1 to 168) or `HH:MM`; the `YYYY-MM-DDTHH:MM` deadline of the daemon is
+   rejected. Kookr wakes that supervisor about every 45 minutes; it reads this task with `kookr peek` and nudges it
+   with `kookr reply` when it has gone quiet. Exit 2 means the command was refused: read the message. Keep going
+   without a new supervisor only when it says this task is already supervised; a message about a flag means the
+   command was wrong, so fix it and run it again. Confirm with `kookr supervision status`.
 2. **One self-wake timer.** Before ending each turn, start exactly one background command with the Bash tool and
-   `run_in_background: true`: `sleep 1800; echo wake`. A turn that ends while its own background command runs counts
-   as parked and is excused for up to 45 minutes, and the command's exit starts your next turn. Never arm a second
-   timer while one is pending, and never sleep longer than 40 minutes in one command.
+   `run_in_background: true` and `timeout: 1900000`: `sleep 1800; echo wake`. The explicit timeout matters: without
+   it the tool may stop a background command after its default limit (10 minutes) and wake you three times as often.
+   A turn that ends while its own background command runs counts as parked and is excused for up to 45 minutes, and
+   the command's exit starts your next turn. Never arm a second timer while one is pending, and never sleep longer
+   than 40 minutes in one command.
 
 If the session is restarted (a message says the conversation was resumed in a new process), background timers are
 gone: re-check the real state and arm the timer again. The daemon and the model server are separate processes and
@@ -161,7 +168,7 @@ On every wake, run this check and act on it:
 
     <skill>/local/daemon.sh status          # running?, staged and failed counts, last log lines
     curl -sf -m 10 {{baseUrl}}/models       # model server alive?
-    cat ~/.kookr/local-lessons/*.jsonl | wc -l
+    ls "${LOCAL_LESSONS_DIR:-$HOME/.kookr/local-lessons}" | grep -v '^_stats' | wc -l     # staged repositories
 
 - Model server down: start it again with `{{serveCommand}}` (if empty, report to the operator), then check the daemon.
 - Daemon not running, no `<state>/STOP` file, deadline not reached: read the end of `<state>/daemon.log` to see why,
@@ -187,7 +194,7 @@ need it. In `mine` mode, go to Phase 7.
 The daemon must be stopped: the archive step moves staged files, and a file the daemon rewrites in between is skipped.
 
     RUN=<state>/cycles/$(date -u +%Y%m%dT%H%M%SZ); mkdir -p $RUN
-    ls ~/.kookr/notebooks | grep '\.md$' | sed 's/\.md$//' \
+    ls "$(nb path)" | grep '\.md$' | sed 's/\.md$//' \
       | python3 -c 'import sys,json;json.dump([l.strip() for l in sys.stdin if l.strip()],open(sys.argv[1],"w"))' $RUN/preexisting-shelves.json
     python3 <skill>/local/staging_corpus.py --run-dir $RUN       # corpus.jsonl, slice files, manifest.json
     python3 <skill>/cluster_lessons.py --run-dir $RUN --min-repos 3 --threshold 1.0
@@ -353,7 +360,7 @@ Small models change fast: before a long run, benchmark current candidates the sa
 1. A repository in the main registry or in `<state>/staged-registry.json` is never mined again.
 2. Mined chunks are cached under `<state>/cache/<slug>/`; a restarted daemon resumes the repository it was on.
 3. Each consolidation cycle has its own `$RUN` directory. Never reuse one for a second apply.
-4. `apply_general.py` and `archive_staging.py` are dry-run by default; the archive refuses when the apply did not happen.
+4. `apply_general.py` and `archive_staging.py` are dry-run by default; given `--final-lessons`, as in Phase 6, the archive refuses when the apply did not happen.
 5. A resumed workflow (`resumeFromRunId`) reuses finished agents; do not start a second run from scratch after a partial failure.
 
 ## Anti-patterns

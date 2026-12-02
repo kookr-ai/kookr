@@ -63,6 +63,26 @@ class StagingCorpus(Base):
         self.assertEqual(before, {n: open(os.path.join(self.st, n), 'rb').read() for n in os.listdir(self.st)})
 
 
+class StagingCorpusCli(Base):
+    def test_default_staging_folder_follows_LOCAL_LESSONS_DIR(self):
+        # the daemon writes to $LOCAL_LESSONS_DIR; the corpus must be built from the same folder when --staging is not given
+        import subprocess
+        env = dict(os.environ, LOCAL_LESSONS_DIR=self.st, HOME=self.t.name)
+        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'staging_corpus.py'),
+                            '--run-dir', self.run, '--no-network'], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        m = json.load(open(os.path.join(self.run, 'manifest.json')))
+        self.assertEqual({f['slug'] for f in m['files']}, {'a-a', 'b-b'})
+
+    def test_without_the_variable_the_default_is_the_home_staging_folder(self):
+        import subprocess
+        env = {k: v for k, v in os.environ.items() if k != 'LOCAL_LESSONS_DIR'}
+        env['HOME'] = self.t.name                                   # empty home: no staged files, so an empty corpus and exit 1
+        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'staging_corpus.py'),
+                            '--run-dir', self.run, '--no-network'], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 1, r.stderr + r.stdout)
+
+
 class Archive(Base):
     def setUp(self):
         super().setUp()
