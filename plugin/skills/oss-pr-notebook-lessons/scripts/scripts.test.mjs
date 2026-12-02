@@ -4,7 +4,7 @@
 // shelf holds 2 entries, which mimics the real 50-line cap.
 import { describe, expect, it, beforeEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -19,7 +19,7 @@ cmd = sys.argv[1]
 def path(s): return os.path.join(d, s + '.json')
 def load(s): return json.load(open(path(s))) if os.path.exists(path(s)) else []
 if cmd == 'show':
-    print(json.dumps({'shelf': sys.argv[2], 'entries': load(sys.argv[2]), 'exists': True}))
+    print(json.dumps({'shelf': sys.argv[2], 'entries': load(sys.argv[2]), 'exists': os.path.exists(path(sys.argv[2]))}))
 elif cmd == 'add':
     text = sys.stdin.read().strip()
     es = load(sys.argv[2])
@@ -30,6 +30,12 @@ elif cmd == 'add':
     json.dump(es, open(path(sys.argv[2]), 'w'))
     print('added ' + sys.argv[2])
 `;
+
+// A fake `gh` that always fails, so language lookups never reach the network and fall back to "unknown".
+const FAKE_GH = '#!/bin/sh\nexit 1\n';
+const hasSklearn = hasPython && spawnSync('python3', ['-c', 'import sklearn, numpy']).status === 0;
+
+const rmSyncSafe = (p, recursive = false) => rmSync(p, { recursive, force: true });
 
 function sh(cmd, args, env) {
   return spawnSync(cmd, args, { encoding: 'utf8', env });
@@ -49,6 +55,8 @@ describe.skipIf(!hasPython)('oss-pr-notebook-lessons scripts', () => {
     mkdirSync(bin);
     writeFileSync(join(bin, 'nb'), FAKE_NB);
     chmodSync(join(bin, 'nb'), 0o755);
+    writeFileSync(join(bin, 'gh'), FAKE_GH);
+    chmodSync(join(bin, 'gh'), 0o755);
     env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, NB_DIR: root };
     registry = join(root, 'registry.json');
     run = join(root, 'run');
@@ -211,5 +219,209 @@ describe.skipIf(!hasPython)('oss-pr-notebook-lessons scripts', () => {
     out.repos[0] = { repo: 'new/name', slug: 'new-name', repo_lessons: [], shelf_descriptions: {}, dropped: 0 };
     apply(out);
     expect(JSON.parse(readFileSync(join(run, 'progress.json'), 'utf8')).queue).toEqual([]);
+  });
+
+  it('apply_batch records the repository shelves it wrote in written-shelves.json, not promotions or dry-runs', () => {
+    const out = batch({ promote: [promo('code-review', ['a/a', 'b/b', 'c/c'])] });
+    out.repos[0].repo_lessons = lessons(['patch-author@foo-bar', 'code-review@foo-bar']);
+    apply(out, ['--dry-run', '--min-code-review-lessons', '1']);
+    expect(existsSync(join(run, 'written-shelves.json'))).toBe(false);
+    apply(out, ['--min-code-review-lessons', '1']);
+    expect(JSON.parse(readFileSync(join(run, 'written-shelves.json'), 'utf8'))).toEqual(['code-review@foo-bar', 'patch-author@foo-bar']);
+    apply(out, ['--min-code-review-lessons', '1']);
+    expect(JSON.parse(readFileSync(join(run, 'written-shelves.json'), 'utf8'))).toHaveLength(2);
+  });
+
+  describe('distill phase', () => {
+    const rd = (p) => JSON.parse(readFileSync(p, 'utf8'));
+    const shelfFile = (name, entries) => writeJson(join(root, `${name}.json`), entries);
+    const entries = (...texts) => texts.map((text, i) => ({ id: `e${i}`, score: 0, text }));
+
+    describe('build_corpus and cluster_lessons', () => {
+      beforeEach(() => {
+        writeJson(join(run, 'progress.json'), { queue: [], processed: { 'a/alpha': {}, 'b/beta': {}, 'c/gamma': {} }, generic_pool: [{ lesson: 'Pool lesson about locks.', shelf: 'patch-author', repo: 'a/alpha' }] });
+        for (const [slug, text] of [['a-alpha', 'Hold the mutex while reading the shared cache.'], ['b-beta', 'Hold the mutex while updating the shared cache.'], ['c-gamma', 'Never hold the mutex across an await of the shared cache.']]) {
+          shelfFile(`patch-author@${slug}`, entries(text, `${text} Second.`));
+        }
+        shelfFile('patch-author', entries('operator private lesson'));
+        writeJson(join(run, 'written-shelves.json'), ['patch-author@a-alpha', 'patch-author@b-beta', 'patch-author@c-gamma']);
+      });
+
+      it('builds corpus and slices from the written shelves, with unknown language falling back to other', () => {
+        const r = py('build_corpus.py', ['--run-dir', run]);
+        expect(r.status).toBe(0);
+        const rows = readFileSync(join(run, 'distill', 'corpus.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+        expect(rows).toHaveLength(7);
+        expect(rows.find((x) => x.uid === 'patch-author@a-alpha:e0')).toMatchObject({ repo: 'a/alpha', lang: 'unknown', eco: 'other' });
+        expect(rows.filter((x) => x.eco === 'pool').map((x) => x.uid)).toEqual(['pool:0']);
+        expect(existsSync(join(run, 'distill', 'slice-other.txt'))).toBe(true);
+        expect(rows.some((x) => x.text.includes('operator private'))).toBe(false);
+      });
+
+      it('refuses a shelf that is not in written-shelves.json', () => {
+        const f = join(root, 'shelves.json');
+        writeJson(f, ['patch-author@a-alpha', 'patch-author']);
+        const r = py('build_corpus.py', ['--run-dir', run, '--shelves-file', f]);
+        expect(r.status).not.toBe(0);
+        expect(r.stderr).toMatch(/did not write.*patch-author\s*$/);
+        expect(existsSync(join(run, 'distill', 'corpus.jsonl'))).toBe(false);
+      });
+
+      it('selects shelves by registry run id, and refuses to run without written-shelves.json', () => {
+        py('registry.py', ['--registry', registry, 'add', 'a/alpha', '--run', '20260101T000000Z']);
+        py('registry.py', ['--registry', registry, 'add', 'b/beta', '--run', '20250101T000000Z']);
+        const r = py('build_corpus.py', ['--run-dir', run, '--registry', registry, '--since-run', '20260101T000000Z']);
+        expect(r.stdout).toMatch(/from 1 shelves/);
+        const bare = join(root, 'bare');
+        mkdirSync(bare);
+        expect(py('build_corpus.py', ['--run-dir', bare]).status).not.toBe(0);
+      });
+
+      it.skipIf(!hasSklearn)('clusters the corpus into clusters.txt', () => {
+        py('build_corpus.py', ['--run-dir', run]);
+        const r = py('cluster_lessons.py', ['--run-dir', run, '--min-repos', '3', '--threshold', '1.1']);
+        expect(r.status).toBe(0);
+        expect(r.stdout).toMatch(/clusters: \d+ written/);
+        expect(existsSync(join(run, 'distill', 'clusters.txt'))).toBe(true);
+      });
+    });
+
+    describe('apply_general', () => {
+      const generalFile = () => join(root, 'general-shelves.json');
+      const corpusRows = ['a/a', 'b/b', 'c/c', 'd/d'].map((repo, i) => ({ uid: `u${i}`, repo, text: 'x' }));
+      beforeEach(() => {
+        mkdirSync(join(run, 'distill'), { recursive: true });
+        writeFileSync(join(run, 'distill', 'corpus.jsonl'), corpusRows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+      });
+      const gen = (lessons, checks, extra = {}) => ({ shelves: [{ name: 'new-traps', description: 'Reviewing things.' }, { name: 'operator-notes', description: 'x' }], lessons, checks, dropped: [], candidateCount: 9, ...extra });
+      const L = (id, shelf, uids, lesson = `General lesson ${id}.`) => ({ id, shelf, lesson, uids });
+      const K = (id, verdict = 'KEEP', extra = {}) => ({ id, verdict, why: 'ok', ...extra });
+      const general = (result, args = []) => {
+        const f = join(root, 'wf.json');
+        writeJson(f, { result });
+        return py('apply_general.py', [f, '--run-dir', run, '--general-shelves', generalFile(), '--min-shelf-lessons', '1', ...args]);
+      };
+
+      it('is a dry-run by default: no nb write, final-lessons.json written with applied=false', () => {
+        const r = general(gen([L('L1', 'new-traps', ['u0', 'u1', 'u2'])], [K('L1')]));
+        expect(r.status).toBe(0);
+        expect(nbLog()).not.toMatch(/^(add|describe)/m);
+        const f = rd(join(run, 'final-lessons.json'));
+        expect(f.applied).toBe(false);
+        expect(f.shelves['new-traps']).toHaveLength(1);
+      });
+
+      it('accepts a new shelf and refuses an existing foreign shelf', () => {
+        shelfFile('operator-notes', entries('private'));
+        writeFileSync(join(root, 'operator-notes.md'), 'private');
+        const r = general(gen([L('L1', 'new-traps', ['u0', 'u1', 'u2']), L('L2', 'operator-notes', ['u0', 'u1', 'u2'])], [K('L1'), K('L2')]), ['--apply']);
+        expect(r.stdout).toMatch(/REJECT L2 operator-notes: shelf already exists/);
+        expect(nbAdds()).toEqual(['new-traps']);
+        expect(nbLog()).toMatch(/describe new-traps -/);
+        expect(rd(generalFile())).toEqual(['new-traps']);
+        expect(rd(join(run, 'final-lessons.json')).applied).toBe(true);
+      });
+
+      it('rejects a lesson with 2 supporting repos, honours skeptic DROP and bad_uids', () => {
+        const r = general(gen([
+          L('L1', 'new-traps', ['u0', 'u1']),
+          L('L2', 'new-traps', ['u0', 'u1', 'u2']),
+          L('L3', 'new-traps', ['u0', 'u1', 'u2', 'u3']),
+          L('L4', 'new-traps', ['u0', 'u1', 'u2', 'u3']),
+          L('L5', 'new-traps', ['u0', 'u1', 'u2']),
+        ], [K('L1'), K('L2', 'DROP'), K('L3', 'KEEP', { bad_uids: ['u3', 'u2'] }), K('L4', 'REWORD', { reword: 'Reworded lesson.', bad_uids: ['u3'] })]));
+        expect(r.stdout).toMatch(/REJECT L1 .*support 2 distinct repos/);
+        expect(r.stdout).toMatch(/REJECT L2 .*skeptic DROP/);
+        expect(r.stdout).toMatch(/REJECT L3 .*support 2 distinct repos/);
+        expect(r.stdout).toMatch(/REJECT L5 .*no skeptic verdict/);
+        const f = rd(join(run, 'final-lessons.json'));
+        expect(f.shelves['new-traps'].map((x) => [x.id, x.text])).toEqual([['L4', 'Reworded lesson.']]);
+      });
+
+      it('skips a new shelf with fewer than --min-shelf-lessons lessons', () => {
+        const r = general(gen([L('L1', 'new-traps', ['u0', 'u1', 'u2'])], [K('L1')]), ['--min-shelf-lessons', '4']);
+        expect(r.stdout).toMatch(/new shelf would hold only 1 lessons, need 4/);
+        expect(rd(join(run, 'final-lessons.json')).shelves).toEqual({});
+      });
+
+      it('adds to an earlier general shelf but refuses what would exceed the line limit, without evicting', () => {
+        shelfFile('rust-traps', entries('one', 'two'));
+        writeFileSync(join(root, 'rust-traps.md'), 'x');
+        writeJson(generalFile(), ['rust-traps']);
+        const r = general(gen([L('L1', 'rust-traps', ['u0', 'u1', 'u2']), L('L2', 'rust-traps', ['u0', 'u1', 'u2'])], [K('L1'), K('L2')]), ['--apply', '--max-shelf-lines', '3']);
+        expect(r.stdout).toMatch(/REJECT L2 rust-traps: would exceed 3 lines/);
+        expect(nbAdds()).toEqual(['rust-traps']);
+        expect(nbLog()).not.toMatch(/describe rust-traps/);
+      });
+    });
+
+    describe('archive_shelves', () => {
+      let nbrepo, arc;
+      const git = (...a) => spawnSync('git', ['-C', nbrepo, ...a], { encoding: 'utf8', env });
+      const archive = (args = []) => py('archive_shelves.py', ['--run-dir', run, '--archive-dir', arc, '--notebooks-dir', nbrepo, ...args]);
+      beforeEach(() => {
+        nbrepo = join(root, 'nbrepo');
+        arc = join(root, 'archive');
+        mkdirSync(nbrepo);
+        env = { ...env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+        git('init', '-q');
+        writeFileSync(join(nbrepo, 'patch-author@a-alpha.md'), 'alpha lessons\n');
+        writeFileSync(join(nbrepo, 'code-review@a-alpha.md'), 'alpha review\n');
+        writeFileSync(join(nbrepo, 'patch-author.md'), 'operator private\n');
+        writeFileSync(join(nbrepo, 'patch-author@my-own-repo.md'), 'my own repo\n');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'init');
+        writeJson(join(run, 'written-shelves.json'), ['patch-author@a-alpha', 'code-review@a-alpha']);
+        writeJson(join(run, 'preexisting-shelves.json'), ['patch-author', 'patch-author@my-own-repo']);
+        writeJson(join(run, 'final-lessons.json'), { applied: true, shelves: {} });
+        mkdirSync(join(run, 'distill'), { recursive: true });
+        writeFileSync(join(run, 'distill', 'corpus.jsonl'), '{}\n');
+      });
+
+      it('refuses when a listed shelf existed before the run, or the distillation was not applied', () => {
+        writeJson(join(run, 'preexisting-shelves.json'), ['patch-author', 'patch-author@a-alpha.md']);
+        let r = archive(['--apply']);
+        expect(r.status).toBe(1);
+        expect(r.stderr).toMatch(/existed before the run.*patch-author@a-alpha/);
+        expect(existsSync(join(nbrepo, 'patch-author@a-alpha.md'))).toBe(true);
+        writeJson(join(run, 'preexisting-shelves.json'), []);
+        writeJson(join(run, 'final-lessons.json'), { applied: false });
+        r = archive(['--apply']);
+        expect(r.stderr).toMatch(/dry-run/);
+        rmSyncSafe(join(run, 'final-lessons.json'));
+        expect(archive(['--apply']).stderr).toMatch(/final-lessons.json is missing/);
+        expect(existsSync(arc)).toBe(false);
+      });
+
+      it('dry-run changes nothing', () => {
+        const r = archive();
+        expect(r.status).toBe(0);
+        expect(r.stdout).toMatch(/2 shelf files to archive/);
+        expect(existsSync(arc)).toBe(false);
+        expect(existsSync(join(nbrepo, 'patch-author@a-alpha.md'))).toBe(true);
+      });
+
+      it('in a git repo removes only the listed files in one commit and leaves the others byte-identical', () => {
+        const before = git('rev-list', '--count', 'HEAD').stdout.trim();
+        const r = archive(['--apply']);
+        expect(r.status).toBe(0);
+        expect(readdirSync(nbrepo).filter((f) => f.endsWith('.md')).sort()).toEqual(['patch-author.md', 'patch-author@my-own-repo.md']);
+        expect(readFileSync(join(nbrepo, 'patch-author.md'), 'utf8')).toBe('operator private\n');
+        expect(readFileSync(join(nbrepo, 'patch-author@my-own-repo.md'), 'utf8')).toBe('my own repo\n');
+        expect(Number(git('rev-list', '--count', 'HEAD').stdout.trim())).toBe(Number(before) + 1);
+        expect(git('status', '--porcelain').stdout).toBe('');
+        expect(readFileSync(join(arc, 'shelves', 'patch-author@a-alpha.md'), 'utf8')).toBe('alpha lessons\n');
+        expect(readFileSync(join(arc, 'README.md'), 'utf8')).toMatch(/Restore one repository/);
+        expect(existsSync(join(arc, 'corpus.jsonl'))).toBe(true);
+        expect(existsSync(join(arc, 'final-lessons.json'))).toBe(true);
+      });
+
+      it('deletes plainly when the notebooks directory is not a git repository', () => {
+        rmSyncSafe(join(nbrepo, '.git'), true);
+        expect(archive(['--apply']).status).toBe(0);
+        expect(existsSync(join(nbrepo, 'patch-author@a-alpha.md'))).toBe(false);
+        expect(existsSync(join(nbrepo, 'patch-author.md'))).toBe(true);
+      });
+    });
   });
 });

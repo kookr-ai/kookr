@@ -11,6 +11,11 @@ lesson cap, the minimum of code-review lessons per repository (fewer go to patch
 removal of PR and issue numbers from lesson text. Every add to a full shelf
 evicts the lowest-scored entry, so evictions caused by a promotion are logged to
 <runDir>/evictions.jsonl for later restoration.
+
+Every repository shelf this script writes is appended to <runDir>/written-shelves.json. That list is the
+only set of shelves the later distill and archive steps (build_corpus.py, archive_shelves.py) are allowed
+to read and remove, so a shelf that this process did not create can never be archived. Promotions go to
+domain shelves, which are not repository shelves, so they are never listed there.
 """
 import argparse, datetime, json, os, re, subprocess, sys
 
@@ -93,6 +98,18 @@ def nbadd(shelf, text, kind):
     return out.splitlines()[0][:80] if out else 'ok'
 
 
+def record_written(shelves):
+    """Append repository shelves that nb really wrote to <runDir>/written-shelves.json (sorted, no duplicates)."""
+    if a.dry_run or not shelves:
+        return
+    path = os.path.join(RUN, 'written-shelves.json')
+    cur = json.load(open(path)) if os.path.exists(path) else []
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(sorted(set(cur) | set(shelves)), f, indent=1)
+    os.replace(tmp, path)
+
+
 def write_progress():
     tmp = PROG + '.tmp'
     with open(tmp, 'w') as f:
@@ -115,11 +132,13 @@ for r in res.get('repos', []):
         print(f"{r['repo']}: SKIPPED (no dump; {len(r['repo_lessons'])} lessons discarded)")
         continue
     added = 0
+    wrote = set()
     # A lesson placed on another repository's shelf would pollute it, so the batch repo's slug is forced.
     for shelf, lesson in route_repo_lessons(r['repo_lessons'], r['slug'], a.max_lessons_per_repo, a.min_code_review_lessons):
         o = nbadd(shelf, lesson, 'repo_lesson')
         if is_added(o):
             added += 1
+            wrote.add(shelf)
         else:
             print('  NOT-ADDED', shelf, o[:60], '|', lesson[:60])
     for shelf, desc in (r.get('shelf_descriptions') or {}).items():
@@ -130,6 +149,7 @@ for r in res.get('repos', []):
                 append_jsonl('candidates.jsonl', {'kind': 'describe', 'shelf': shelf, 'description': d})
             else:
                 subprocess.run(['nb', 'describe', shelf, '-'], input=d, capture_output=True, text=True)
+    record_written(wrote)
     prog['processed'][r['repo']] = {'status': 'done', 'at': now, 'repo_lessons_added': added,
                                     'dropped_by_skeptic': r.get('dropped', 0), 'dry_run': a.dry_run}
     # A repository queued under its old name (meta.requested) must leave the queue as well.
