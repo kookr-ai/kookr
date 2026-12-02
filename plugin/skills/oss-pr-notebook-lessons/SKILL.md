@@ -1,8 +1,8 @@
 ---
 name: oss-pr-notebook-lessons
 group: oss-contribution
-description: Helper scripts for the OSS PR Lessons to Notebooks playbook — dump reviewed PRs of one repository, queue repositories, run the mining workflow, write verified lessons to nb shelves with promotion limits, eviction logging and a durable registry, then distill the repository lessons into new general shelves and archive the repository shelves the run wrote
-keywords: oss, pr, lessons, notebook, nb, shelf, registry, prefetch, batch, workflow, promotion, distill, archive
+description: Helper scripts for the OSS PR Lessons to Notebooks and OSS PR Lessons with a Local Model playbooks — dump reviewed PRs of one repository, queue repositories, run the mining workflow, write verified lessons to nb shelves with promotion limits, eviction logging and a durable registry, then distill the repository lessons into new general shelves and archive the repository shelves the run wrote; for the local-model route, mine with a model served on this machine into a staging folder, watch the daemon, consolidate the staged lessons and archive them
+keywords: oss, pr, lessons, notebook, nb, shelf, registry, prefetch, batch, workflow, promotion, distill, archive, local model, staging, consolidate, daemon, inkling, llama.cpp, OpenAI-compatible
 related: [oss-pr-critic, notebook-role-reuse]
 ---
 
@@ -46,6 +46,36 @@ All scripts live in this skill's `scripts/` directory. Python scripts need only 
 - `nbcommon.py` holds the helpers the scripts above share (notebooks directory lookup, `nb show --json`, atomic JSON writes).
 - `prefetch.sh --run-dir <dir> [--ahead 12] [--rate-floor 300]` keeps dumps a few repositories ahead of the batches and exits when every queued repository has a dump or is recorded as permanently failed. It sleeps until the GraphQL reset when the remaining budget is under the floor, and retries rate-limited repositories instead of recording them as failed.
 
+## Local-model route (`scripts/local/`)
+
+The `OSS PR Lessons with a Local Model` playbook mines with a model served on the machine instead of Claude subagents. Mining writes only to a staging folder; the notebooks change only in the consolidation step, through `apply_general.py`. Read that playbook for the process and the measured results.
+
+State lives under `$LOCAL_LESSONS_STATE` (default `~/.kookr/playbook-state/oss-pr-lessons-to-notebooks/local`) and staged lessons under `$LOCAL_LESSONS_DIR` (default `~/.kookr/local-lessons`).
+
+| Path | Purpose |
+|------|---------|
+| `<state>/queue.txt` | Repositories to mine, one `owner/repo` per line. The daemon re-reads it before each repository. |
+| `<state>/staged-registry.json` | Repositories staged or failed by this route. They are never mined again. The main `registry.json` is only read. |
+| `<state>/dumps/`, `<state>/cache/<slug>/` | PR dumps and the model's raw answer per chunk. They make a restart resume. |
+| `<state>/daemon.pid`, `daemon.log`, `STOP` | PID file, log, and the stop flag the loop checks. |
+| `<staging>/<slug>.jsonl`, `_stats.jsonl` | One lesson per line (uid, repo, text, evidence PR numbers and verbatim quotes) and one stats row per mined repository. |
+| `<state>/cycles/<ts>/` | One consolidation cycle: `distill/` (corpus, slices, clusters, `parts/`, `out/`), `manifest.json`, `workflow-result.json`, `final-lessons.json`. |
+| `~/.kookr/local-lessons-archive/<date>/` | Staged files moved out after a successful apply, with the corpus and the lesson-to-source map. |
+
+Scripts, Python standard library only (plus `gh`):
+
+- `local/build_queue.py [--queue <file>] [--languages a,b] [--per-language 60] [--min-stars 8000] [--dry-run]` appends the most-starred repositories per language that are not queued, staged or in the main registry, and drops non-code projects by name into `queue_dropped.txt`.
+- `local/run_repo.py <owner/repo> --base-url <url> --model <name> [--judge]` mines one repository end to end: dump (one retry on a transient GitHub error), chunks of 35 PRs, at most 12 lessons per chunk from the model, deterministic filters, staged file and stats row. Exit 0 done, 75 rate limit, 2 model endpoint failing, 1 permanent failure. The LLM judge stage is off unless `--judge` is given.
+- `local/filters.py` holds the filters (tolerant JSON parsing, length, evidence quote found in the PR text, banned platitudes, PR-title copies, near-duplicates); `local/judge_local.py` is the optional judge stage.
+- `local/queue_loop.py` mines the queue until a deadline, a STOP file or an empty queue, and waits when the GraphQL budget is low. `local/daemon.sh start|stop|status` runs it in the background by PID file; `BASE_URL`, `MODEL` and optionally `DEADLINE` come from the environment, and arguments after `--` go to `run_repo.py`. It never starts the model server.
+- `local/staging_corpus.py --run-dir <dir>` builds the distill corpus from the staged files of completed repositories and writes `manifest.json` (file hashes). It only reads staging.
+- `local/split_parts.py --run-dir <dir>` cuts the corpus into reader-sized parts (about 900 lessons per slice part, on repository boundaries; about 110,000 characters per cluster part) and leaves out lessons with no evidence quote.
+- `local/consolidate-workflow.js` is the script for the Workflow tool: one reader per part, a shelf planner, assigners, one synthesizer per shelf, and a source skeptic plus an expert skeptic per lesson. Pass only small args (`distillDir`, `parts`, `existingGeneral`, `model` (default sonnet), `corpusNote`, `newShelfCap`, `existingShelfCap`, `minShelfLessons`, `minRepos`). Its result has the shape `apply_general.py` reads; each check also carries `wisdom_candidate` and `tradeoff`, which mark judgment-call lessons for the operator to consider for the wisdom store (the workflow writes nothing there). The agent count grows with the corpus: 43 readers and about 290 agents in all at 17,800 lessons.
+- `local/rank_cap.py <workflow-result.json> --run-dir <dir> --existing-lines <json> --out <ranked.json>` orders each shelf's lessons by supporting repositories so that `apply_general.py` refuses the weakest when a shelf has no room.
+- `local/archive_staging.py --manifest <manifest.json> --run-dir <dir> --final-lessons <file> [--apply]` moves exactly the manifest's files to the archive. It skips a file whose hash changed and refuses when the general lessons were not applied. Dry-run by default.
+
+The model server is host-specific and not shipped. Any OpenAI-compatible server works. On the first host it was Inkling 2 Mini on the maya engine, started by a small script that warms the page cache, starts the server detached with `setsid`, records its PID and waits for `/v1/models`; llama.cpp's `llama-server --jinja` with thinking turned off served the other candidates.
+
 ## Tests
 
-`scripts.test.mjs` runs the scripts against a fake `nb` on `PATH`. Run it with `pnpm exec vitest run plugin/skills/oss-pr-notebook-lessons`.
+`scripts.test.mjs` runs the scripts against a fake `nb` on `PATH`, and `local/local.test.mjs` runs the Python unit tests of the local route (`local/test_*.py`) and checks `daemon.sh` and the workflow script. Run both with `pnpm exec vitest run plugin/skills/oss-pr-notebook-lessons`.
