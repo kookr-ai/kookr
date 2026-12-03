@@ -196,6 +196,10 @@ function atOrAfter(at: Date | undefined, notBeforeMs: number): boolean {
  * - `ralph_active` — an active Ralph loop owns the lifecycle.
  * - `already_signaled` — a `completion_ready` signal is already pending; the
  *   normal auto-close / TTL path owns it.
+ * - `new_work_after_delivery` — the PR merged before new work was asked of
+ *   the task (`newWorkRequestedAt`: a reopen, or a user prompt after it said
+ *   "finished"). That merge is the old delivery, not a reason to close a task
+ *   the operator is still using; the budget path does not fire on it.
  * - `provider_paused` — agent is stalled on billing/quota (issue #1667); a
  *   pause is neither delivery nor a hang, so auto-complete must not fire.
  */
@@ -209,6 +213,7 @@ export type DeliveredCompletionReason =
   | 'not_opted_in'
   | 'ralph_active'
   | 'already_signaled'
+  | 'new_work_after_delivery'
   | 'provider_paused';
 
 export interface DeliveredCompletionDecision {
@@ -264,10 +269,15 @@ export function finishedSettleStartMs(
  *   7. otherwise no pending `completion_ready` signal (the normal
  *      auto-close/TTL path owns a pending signal the settle path cannot
  *      time, for example when the merge time is unknown),
- *   8. `now - firstObservedMergedAt >= budget`.
+ *   8. no new work asked for since the merge (`newWorkRequestedAt`); an
+ *      unknown merge time counts as before it,
+ *   9. `now - firstObservedMergedAt >= budget`.
  */
 export function classifyDeliveredCompletion(
-  task: Pick<Task, 'status' | 'ralphLoop' | 'pendingSignal' | 'autoCloseOnSignal' | 'finishedSignalAt'>,
+  task: Pick<
+    Task,
+    'status' | 'ralphLoop' | 'pendingSignal' | 'autoCloseOnSignal' | 'finishedSignalAt' | 'newWorkRequestedAt'
+  >,
   merged: MergedPrAttribution | null,
   opts: {
     now: Date;
@@ -314,6 +324,10 @@ export function classifyDeliveredCompletion(
     return { autoComplete: false, reason: 'already_signaled' };
   }
 
+  if (mergedBeforeNewWork(task, merged)) {
+    return { autoComplete: false, reason: 'new_work_after_delivery' };
+  }
+
   const budgetMs = opts.budgetMs ?? DEFAULT_POST_MERGE_CLEANUP_BUDGET_MS;
   // The budget clock starts when the merge was FIRST observed by the sweep.
   // Absent a recorded observation (first sighting this tick), elapsed is 0 —
@@ -328,6 +342,22 @@ export function classifyDeliveredCompletion(
     return { autoComplete: false, reason: 'within_budget', elapsedSinceMergeMs };
   }
   return { autoComplete: true, reason: 'post_merge_budget_exceeded', elapsedSinceMergeMs };
+}
+
+/**
+ * True when new work was asked of the task (`newWorkRequestedAt`) at or after
+ * this PR merged. An unknown merge time counts as before: the stamp means the
+ * operator is using the task, so unprovable evidence must not close it.
+ */
+function mergedBeforeNewWork(
+  task: Pick<Task, 'newWorkRequestedAt'>,
+  merged: Pick<MergedPrAttribution, 'mergedAt'>,
+): boolean {
+  if (typeof task.newWorkRequestedAt !== 'string') return false;
+  const requestedMs = Date.parse(task.newWorkRequestedAt);
+  if (!Number.isFinite(requestedMs)) return false;
+  if (!(merged.mergedAt instanceof Date) || !Number.isFinite(merged.mergedAt.getTime())) return true;
+  return merged.mergedAt.getTime() <= requestedMs;
 }
 
 /** Which delivered-completion path fired: the settle path (#3930) or the budget path (#1560). */

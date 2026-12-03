@@ -367,6 +367,13 @@ export class TaskLifecycleCommands {
       if (!(err instanceof TaskCleanupInProgressError)) throw err;
       return { outcome: 'invalid', code: 'task_cleanup_in_progress', error: err.message };
     }
+    // Reopening a done task asks it for more work. Its merged pull request and
+    // its "finished" signal describe the work it already did, so the
+    // delivered-completion sweep must not close it again over them: without
+    // this a reopened task was closed ~10 minutes later while still in use.
+    // Stamped here, not in TaskStore.reopenTask, because crash recovery and
+    // account switches call that one for tasks nobody asked more of.
+    this.deps.taskStore.markNewWorkRequested(taskId);
     // Set after the reopen succeeded, so a refused reopen leaves no request.
     // Likewise the operator's note: a refused reopen must not rewrite or clear it.
     if (typeof note === 'string') this.deps.taskStore.setReopenNote(taskId, note);

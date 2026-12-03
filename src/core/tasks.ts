@@ -787,6 +787,22 @@ export class TaskStore {
   }
 
   /**
+   * Record that new work was asked of this task (see `Task.newWorkRequestedAt`)
+   * and forget its "finished" signal, which described the earlier work. Called
+   * when a user prompt follows a "finished" signal and when the operator
+   * reopens the task. Returns false when the task does not exist.
+   */
+  markNewWorkRequested(taskId: string, at: Date = new Date()): boolean {
+    const task = this.tasks.get(taskId);
+    if (!task) return false;
+    delete task.finishedSignalAt;
+    task.newWorkRequestedAt = at.toISOString();
+    task.updatedAt = new Date();
+    this.markTaskDirty(taskId);
+    return true;
+  }
+
+  /**
    * Flag a task operator-needed after an unattended agent's interactive-tool
    * call was denied (issue #1562). First-write-wins: a repeated denied call on
    * the same task keeps the original marker rather than churning `updatedAt`
