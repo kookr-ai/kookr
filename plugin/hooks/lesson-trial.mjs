@@ -148,11 +148,20 @@ function newState(taskId, arm, repoSlug) {
     edited: false, tested: false, shipped: false, shown: [], midInjections: 0, lastDeliveredCall: 0 };
 }
 
+/** True when the session transcript exists only up to its first prompt (no assistant turn yet). */
+export function freshSession(transcriptPath) {
+  if (typeof transcriptPath !== 'string' || !transcriptPath) return false;
+  if (!existsSync(transcriptPath)) return true;
+  return !/"type"\s*:\s*"assistant"/.test(readFileSync(transcriptPath, 'utf-8'));
+}
+
 function enroll(dir, cfg, taskId, repoSlug, ev, now) {
   const inWindow = (!cfg.startsAt || now >= Date.parse(cfg.startsAt)) && (!cfg.endsAt || now < Date.parse(cfg.endsAt));
   // Only a task whose first prompt arrives while the trial is open is enrolled,
-  // so a task already running when the trial starts is never half-treated.
-  if (!inWindow || ev.hook_event_name !== 'UserPromptSubmit') return { taskId, enrolled: false };
+  // so a task already running when the trial starts is never half-treated. The
+  // hook writes no state while it is off, so "first prompt" is read from the
+  // session transcript: a session that already has an assistant turn is not new.
+  if (!inWindow || ev.hook_event_name !== 'UserPromptSubmit' || !freshSession(ev.transcript_path)) return { taskId, enrolled: false };
   const file = join(dir, 'enrolled.jsonl');
   const n = existsSync(file) ? readFileSync(file, 'utf-8').split('\n').filter(Boolean).length : 0;
   if (n >= cfg.maxTasks) return { taskId, enrolled: false };
@@ -201,7 +210,16 @@ export async function handle(ev, env = process.env, now = Date.now(), coin = () 
       try {
         const r = await retrieve(cfg, { query: point.query, repoSlug: st.repoSlug, excludeShelves: st.opened, excludeLessonIds: st.shown, k });
         rec.latency_ms = Date.now() - t0;
-        const lessons = (r.lessons || []).slice(0, k);
+        // Re-check what the retriever returned: never repeat a lesson, never one
+        // from a shelf the agent opened, and never a malformed entry.
+        const seen = new Set(st.shown);
+        const lessons = [];
+        for (const l of Array.isArray(r.lessons) ? r.lessons : []) {
+          if (!l || typeof l.id !== 'string' || typeof l.shelf !== 'string' || typeof l.text !== 'string') continue;
+          if (seen.has(l.id) || st.opened.includes(l.shelf)) continue;
+          seen.add(l.id); lessons.push(l);
+          if (lessons.length >= k) break;
+        }
         rec.lesson_ids = lessons.map((l) => l.id); rec.scores = lessons.map((l) => l.score); rec.ranker_version = r.ranker_version ?? null;
         if (rec.p_inject > 0) rec.coin = coin() < rec.p_inject ? 1 : 0;
         if (rec.coin === 1 && lessons.length > 0) {

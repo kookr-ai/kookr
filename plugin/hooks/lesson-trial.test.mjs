@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { armFor, eligible, handle, renderBlock, shelvesShown, step } from './lesson-trial.mjs';
+import { armFor, eligible, freshSession, handle, renderBlock, shelvesShown, step } from './lesson-trial.mjs';
 
 const HOOK = join(import.meta.dirname, 'lesson-trial.sh');
 let server; let url; const requests = [];
@@ -20,7 +20,8 @@ beforeAll(async () => {
       const body = JSON.parse(raw); requests.push(body);
       const out = reply(body);
       if (out === null) { res.statusCode = 500; res.end('{}'); return; }
-      res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(out));
+      const send = () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(out.body ?? out)); };
+      if (out.delayMs) setTimeout(send, out.delayMs); else send();
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -35,7 +36,7 @@ function config(over = {}) {
     startsAt: '2026-12-04T00:00:00Z', endsAt: '2026-12-14T00:00:00Z', maxTasks: 200, ...over }));
 }
 const env = (taskId = 'task-1') => ({ KOOKR_TASK_ID: taskId, KOOKR_REPO_SLUG: 'org-repo', KOOKR_LESSON_TRIAL_DIR: dir, HOME: dir });
-const prompt = (text) => ({ hook_event_name: 'UserPromptSubmit', session_id: 'sess', prompt: text });
+const prompt = (text, transcript = join(dir, 'no-transcript-yet.jsonl')) => ({ hook_event_name: 'UserPromptSubmit', session_id: 'sess', prompt: text, transcript_path: transcript });
 const tool = (name, input = {}, extra = {}) => ({ hook_event_name: 'PostToolUse', session_id: 'sess', tool_name: name, tool_input: input, tool_use_id: `t${Math.random()}`, ...extra });
 const events = () => (existsSync(join(dir, 'events.jsonl')) ? readFileSync(join(dir, 'events.jsonl'), 'utf-8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
@@ -132,6 +133,93 @@ describe('lesson-trial', () => {
     expect(await handle(fail('make'), env(), NOW, () => 0)).toBeNull();
     expect(await handle(fail('make'), env(), NOW, () => 0)).toBeNull();
     expect(events().at(-1)).toMatchObject({ trigger: 'T3', p_inject: 0, delivered: false, eligible: true });
+  });
+
+  it('never enrolls a task that was already running while the trial was off', async () => {
+    const transcript = join(dir, 'running.jsonl');
+    writeFileSync(transcript, '{"type":"user","message":{"content":"brief"}}\n{"type":"assistant","message":{"content":[]}}\n');
+    expect(await handle(prompt('first prompt, trial off'), env('running'), NOW)).toBeNull();
+    config();
+    expect(await handle(prompt('a follow-up message long enough to count', transcript), env('running'), NOW, () => 0)).toBeNull();
+    expect(events()).toHaveLength(0);
+    expect(await handle(tool('Read', { file_path: 'a' }), env('running'), NOW, () => 0)).toBeNull();
+    expect(events()).toHaveLength(0);
+    expect(freshSession(undefined)).toBe(false);
+    expect(freshSession(join(dir, 'absent.jsonl'))).toBe(true);
+  });
+
+  it('never repeats a lesson or shows one from an opened shelf, even when the retriever does', async () => {
+    config({ minGapCalls: 1, periodicEvery: 2 });
+    reply = () => ({ ranker_version: 'bad', lessons: [
+      { id: 'x#1', shelf: 'opened-shelf', text: 'from an opened shelf', score: 1 },
+      { id: 'x#2', shelf: 'other', text: 'two', score: 0.9 }, { id: 'x#2', shelf: 'other', text: 'two again', score: 0.9 },
+      { id: 'x#3', shelf: 'other', text: 'three', score: 0.8 }, { shelf: 'other', text: 'no id' }, { id: 'x#4', shelf: 'other', text: 'four', score: 0.7 } ] });
+    await handle(prompt('Fix the parser bug'), env(), NOW, () => 0);
+    await handle(tool('Bash', { command: 'nb show opened-shelf' }), env(), NOW, () => 0);
+    await handle(tool('Read', { file_path: 'a' }), env(), NOW, () => 0);
+    const all = events().filter((e) => e.delivered).flatMap((e) => e.lesson_ids);
+    expect(events()[0].lesson_ids).toEqual(['x#1', 'x#2', 'x#3', 'x#4']);
+    expect(new Set(all).size).toBe(all.length);
+    expect(events().at(-1).lesson_ids).toEqual([]);
+  });
+
+  it('caps the number of mid-session points on its own', async () => {
+    config({ maxMidInjections: 1, maxLessons: 100, launchLessons: 1, periodicEvery: 10 });
+    await handle(prompt('Fix the parser bug'), env(), NOW, () => 0);
+    for (let i = 0; i < 20; i += 1) await handle(tool('Read', { file_path: `r${i}` }), env(), NOW, () => 0);
+    const t4 = events().filter((e) => e.trigger === 'T4');
+    expect(t4.map((e) => [e.call_index, e.eligible, e.delivered])).toEqual([[10, true, true], [20, false, false]]);
+  });
+
+  it('caps the number of lessons per task on its own', async () => {
+    config({ maxMidInjections: 10, maxLessons: 5, periodicEvery: 10 });
+    await handle(prompt('Fix the parser bug'), env(), NOW, () => 0);
+    for (let i = 0; i < 20; i += 1) await handle(tool('Read', { file_path: `r${i}` }), env(), NOW, () => 0);
+    const t4 = events().filter((e) => e.trigger === 'T4');
+    expect(t4.map((e) => [e.call_index, e.eligible, e.lesson_ids.length])).toEqual([[10, true, 1], [20, false, 0]]);
+  });
+
+  it('fires T1 on a later user message of 20 characters or more, with the message in the query', async () => {
+    config({ minGapCalls: 0 });
+    await handle(prompt('Fix the parser bug'), env(), NOW, () => 0);
+    expect(await handle(prompt('ok go on'), env(), NOW, () => 0)).toBeNull();
+    expect(events()).toHaveLength(1);
+    expect(await handle(prompt('Also handle the Windows path separators please'), env(), NOW, () => 0)).toContain('<kookr-lessons>');
+    expect(events().at(-1)).toMatchObject({ trigger: 'T1', delivered: true });
+    expect(requests.at(-1).query).toContain('Windows path separators');
+    expect(requests.at(-1).k).toBe(2);
+  });
+
+  it('fires T2-ship once, at the first commit, push or PR', async () => {
+    config({ minGapCalls: 0 });
+    await handle(prompt('Fix the parser bug'), env(), NOW, () => 0);
+    await handle(tool('Bash', { command: 'git commit -m "fix: parser"' }), env(), NOW, () => 0);
+    await handle(tool('Bash', { command: 'git push origin HEAD' }), env(), NOW, () => 0);
+    expect(events().filter((e) => e.trigger === 'T2-ship').map((e) => e.call_index)).toEqual([1]);
+  });
+
+  it('gives up on a slow retriever at timeoutMs and shows nothing', async () => {
+    config({ timeoutMs: 200 });
+    reply = (body) => ({ delayMs: 1500, body: { lessons: [{ id: 'late#1', shelf: 's', text: 't', score: 1 }] } });
+    const t0 = Date.now();
+    expect(await handle(prompt('Fix the parser bug'), env(), NOW, () => 0)).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(events()[0]).toMatchObject({ delivered: false });
+    expect(events()[0].error).toBeTruthy();
+  });
+
+  it('keeps per-task state intact under parallel tool-call hooks', async () => {
+    config({ periodicEvery: 1000 });
+    await handle(prompt('Fix the parser bug'), env('par'), NOW, () => 0);
+    const run = (i) => new Promise((resolve) => {
+      const p = spawn('bash', [HOOK], { env: { ...process.env, ...env('par') } });
+      p.on('close', resolve);
+      p.stdin.end(JSON.stringify(tool('Read', { file_path: `p${i}` })));
+    });
+    await Promise.all(Array.from({ length: 12 }, (_, i) => run(i)));
+    const st = JSON.parse(readFileSync(join(dir, 'tasks', 'par.json'), 'utf-8'));
+    expect(st.calls).toBe(12);
+    expect(st.window).toHaveLength(12);
   });
 
   it('runs through the shell wrapper and prints Claude Code hook output', async () => {

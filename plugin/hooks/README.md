@@ -433,8 +433,10 @@ help or hurt its task? It is off unless the operator writes
 Kookr task sessions (`KOOKR_TASK_ID` set). Subagent tool calls are ignored.
 
 **Arms.** A task is enrolled when its first prompt arrives while the trial is
-open (`startsAt` to `endsAt`, at most `maxTasks` tasks); a task that was already
-running is never enrolled. A hash of `salt` and the task id puts it in the
+open (`startsAt` to `endsAt`, at most `maxTasks` tasks). "First prompt" means
+the session transcript has no assistant turn yet, so a task that was already
+running when the trial started or resumed is never enrolled. A relaunch that
+starts a fresh session counts as a new start. A hash of `salt` and the task id puts it in the
 holdout arm `C` (share `holdoutShare`, default 0.2), which never sees lessons,
 or arm `I`.
 
@@ -472,6 +474,7 @@ holds: `ts`, `taskId`, `session_id`, `tool_use_id`, `call_index`, `trigger`,
 `enrolled.jsonl`, and per-task state to `tasks/<taskId>.json`.
 
 **Safety.** It never blocks a session: it always exits 0, and the retriever
-call times out after `timeoutMs` (900). On a timeout or any other failure it
-shows nothing and logs the error. To stop the trial at once, create an empty
+call times out after `timeoutMs` (900). On a retriever timeout or error it
+shows nothing and logs the error in `events.jsonl`; any other failure shows
+nothing. The 10-call gap counts from launch even when launch showed nothing. To stop the trial at once, create an empty
 `~/.kookr/lesson-trial/OFF` file, or set `"enabled": false`.

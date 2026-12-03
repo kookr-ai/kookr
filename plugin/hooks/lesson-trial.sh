@@ -8,7 +8,7 @@
 set -u
 
 [ -n "${KOOKR_TASK_ID:-}" ] || exit 0
-dir="${KOOKR_LESSON_TRIAL_DIR:-$HOME/.kookr/lesson-trial}"
+dir="${KOOKR_LESSON_TRIAL_DIR:-${HOME:-}/.kookr/lesson-trial}"
 [ -f "$dir/config.json" ] || exit 0
 [ -e "$dir/OFF" ] && exit 0
 command -v node >/dev/null 2>&1 || exit 0
