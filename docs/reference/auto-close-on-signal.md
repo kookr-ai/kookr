@@ -199,7 +199,8 @@ each tick), instead of waiting the 10-minute cleanup budget.
 - **The signal.** It can come before or after the PR's GitHub `mergedAt`. A
   "finished" raised before the merge (for example when GitHub auto-merge merges
   the PR later) starts the settle time at the merge. A new user prompt ends the
-  record, because the task is working again. Without a known `mergedAt` the
+  record, because the task is working again (see [New work after
+  delivery](#new-work-after-delivery)). Without a known `mergedAt` the
   task stays on the cleanup budget.
 - **Protections.** Before completing, the sweep re-reads the task and defers
   while a turn is running, the pane shows a human prompt or permission dialog,
@@ -213,6 +214,23 @@ each tick), instead of waiting the 10-minute cleanup budget.
   merge). Budget-path rows carry
   `reason: 'post_merge_budget_exceeded'`, `budgetMs` and `elapsedSinceMergeMs`.
   The completion digest and the info alert name the PR and the settle time.
+
+### New work after delivery
+
+A delivered task can be put back to work: the operator reopens it, or sends it
+a new message after it said it was finished. Its merged pull request still
+belongs to it, but it describes the work already done. So both actions record
+when new work was asked for (`newWorkRequestedAt` on the task), and the
+cleanup-budget path no longer completes the task over a pull request merged at
+or before that time (classifier reason `new_work_after_delivery`). Before this,
+such a task was closed seconds after the operator's message, or about
+10 minutes after every reopen, while still in use.
+
+The task still completes normally when it says it is finished again (the settle
+path above, or the signal paths), or when a pull request it opens later
+merges and the cleanup budget runs out. Only the operator's reopen
+(`kookr reopen`, the dashboard) records new work; crash recovery and account
+switches, which reopen a task internally, do not.
 
 A "finished" signal with no merged PR is unchanged: it goes through the
 signal-based paths in the table above. Tasks launched without auto-close are
