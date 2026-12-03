@@ -148,19 +148,18 @@ describe('lesson-trial', () => {
     expect(freshSession(join(dir, 'absent.jsonl'))).toBe(true);
   });
 
-  it('never repeats a lesson or shows one from an opened shelf, even when the retriever does', async () => {
+  it('never repeats a lesson, never shows one from an opened shelf, and keeps at most k, even when the retriever does not', async () => {
     config({ minGapCalls: 1, periodicEvery: 2 });
-    reply = () => ({ ranker_version: 'bad', lessons: [
-      { id: 'x#1', shelf: 'opened-shelf', text: 'from an opened shelf', score: 1 },
-      { id: 'x#2', shelf: 'other', text: 'two', score: 0.9 }, { id: 'x#2', shelf: 'other', text: 'two again', score: 0.9 },
-      { id: 'x#3', shelf: 'other', text: 'three', score: 0.8 }, { shelf: 'other', text: 'no id' }, { id: 'x#4', shelf: 'other', text: 'four', score: 0.7 } ] });
+    const L = (id, shelf = 'other') => ({ id, shelf, text: `text ${id}`, score: 0.5 });
+    // launch (k = 4): six valid lessons plus a duplicate and a malformed entry
+    reply = () => ({ ranker_version: 'bad', lessons: [L('x#1'), L('x#1'), { shelf: 'other', text: 'no id' }, L('x#2'), L('x#3'), L('x#4'), L('x#5'), L('x#6')] });
     await handle(prompt('Fix the parser bug'), env(), NOW, () => 0);
-    await handle(tool('Bash', { command: 'nb show opened-shelf' }), env(), NOW, () => 0);
-    await handle(tool('Read', { file_path: 'a' }), env(), NOW, () => 0);
-    const all = events().filter((e) => e.delivered).flatMap((e) => e.lesson_ids);
     expect(events()[0].lesson_ids).toEqual(['x#1', 'x#2', 'x#3', 'x#4']);
-    expect(new Set(all).size).toBe(all.length);
-    expect(events().at(-1).lesson_ids).toEqual([]);
+    // mid point (k = 2): an already-shown lesson, a never-shown lesson from a shelf the agent opened, then three valid ones
+    await handle(tool('Bash', { command: 'nb show opened-shelf' }), env(), NOW, () => 0);
+    reply = () => ({ ranker_version: 'bad', lessons: [L('x#2'), L('y#1', 'opened-shelf'), L('x#7'), L('x#8'), L('x#9')] });
+    expect(await handle(tool('Read', { file_path: 'a' }), env(), NOW, () => 0)).not.toContain('opened-shelf');
+    expect(events().at(-1)).toMatchObject({ trigger: 'T4', delivered: true, lesson_ids: ['x#7', 'x#8'] });
   });
 
   it('caps the number of mid-session points on its own', async () => {
