@@ -75,6 +75,7 @@ ALLOWLIST=(
   "plugin/skills/oss-fork-manager/SKILL.md # follow-up: NONE — load-bearing user-scope path"
   "plugin/skills/oss-pr-critic/SKILL.md # follow-up: NONE — load-bearing user-scope path"
   "plugin/skills/oss-pr-distill/SKILL.md # follow-up: NONE — load-bearing user-scope path"
+  "plugin/skills/oss-pr-notebook-lessons/SKILL.md # follow-up: NONE — load-bearing user-scope path"
   "plugin/skills/oss-pr-plan/SKILL.md # follow-up: NONE — load-bearing user-scope path"
   "plugin/skills/oss-pr-threshold/SKILL.md # follow-up: NONE — load-bearing user-scope path"
   "plugin/skills/placement-picker/SKILL.md # follow-up: NONE — load-bearing user-scope path"
