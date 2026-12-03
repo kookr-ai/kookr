@@ -422,3 +422,56 @@ outside a Kookr task and with `KOOKR_WISDOM_STORE_WRITE_GUARD_SKIP=1`. It
 fails open: a crash or a missing `node` allows the call, and a crash is logged
 to `~/.kookr/hook-errors.log`. See
 [the wisdom-store reference](../../docs/reference/wisdom-store.md#writing-to-the-store).
+
+## Notebook Lesson Trial
+
+`lesson-trial.sh` runs on `UserPromptSubmit`, `PostToolUse` and
+`PostToolUseFailure` (all tools). It supports a randomized trial of one
+question: does showing an agent notebook lessons from shelves it did not open
+help or hurt its task? It is off unless the operator writes
+`~/.kookr/lesson-trial/config.json` with `"enabled": true`, and it only acts in
+Kookr task sessions (`KOOKR_TASK_ID` set). Subagent tool calls are ignored.
+
+**Arms.** A task is enrolled when its first prompt arrives while the trial is
+open (`startsAt` to `endsAt`, at most `maxTasks` tasks); a task that was already
+running is never enrolled. A hash of `salt` and the task id puts it in the
+holdout arm `C` (share `holdoutShare`, default 0.2), which never sees lessons,
+or arm `I`.
+
+**Decision points.**
+- `T0`: the first prompt (the task brief).
+- `T1`: a later user or operator message of 20 characters or more.
+- `T2`: a phase change: the first edit after at least `minReadsBeforeEdit`
+  other calls (`T2-edit`), the first test run (`T2-test`), or the first
+  commit, push, `gh pr create` or `pnpm deliver` (`T2-ship`).
+- `T4`: every `periodicEvery` tool calls (default 30).
+- `T3`: the same tool failing twice within 3 calls. It is logged only, and
+  lessons are never shown there.
+
+At each point the hook posts the query (the brief, the new message, or the
+brief plus the last 30 tool calls) to `retrieverUrl`. It passes the repo slug,
+the shelves the agent opened with `nb show`, and the lessons already shown.
+The retriever is a local service the operator runs; it answers
+`{lessons: [{id, shelf, text, score}], ranker_version}`.
+
+In arm `I`, a coin flip with probability `pInject` (default 0.5) decides
+whether the lessons are shown. Shown lessons are added to the agent's context
+inside `<kookr-lessons>` … `</kookr-lessons>` markers, so a later blind review
+of the session can remove them.
+
+**Caps.** At launch, at most `launchLessons` (4) lessons. After launch, at most
+`midLessons` (2) per point, at most `maxMidInjections` (3) such points, and
+`maxLessons` (8) in all. Points must be at least `minGapCalls` (10) calls apart,
+and a lesson is never shown twice. Context is only ever appended.
+
+**Log.** Every point, in both arms and including the ones the caps made
+ineligible, is appended to `~/.kookr/lesson-trial/events.jsonl`. Each record
+holds: `ts`, `taskId`, `session_id`, `tool_use_id`, `call_index`, `trigger`,
+`arm`, `p_inject`, `eligible`, `coin`, `delivered`, `lesson_ids`, `scores`,
+`ranker_version`, `tokens`, `latency_ms` and `error`. Enrolments go to
+`enrolled.jsonl`, and per-task state to `tasks/<taskId>.json`.
+
+**Safety.** It never blocks a session: it always exits 0, and the retriever
+call times out after `timeoutMs` (900). On a timeout or any other failure it
+shows nothing and logs the error. To stop the trial at once, create an empty
+`~/.kookr/lesson-trial/OFF` file, or set `"enabled": false`.
