@@ -707,10 +707,21 @@ describe('wireEventPipeline – stale suggestion clearing (integration)', () => 
     // A replayed user prompt (restart hydration) is history, not new work.
     adapter.injectHookEvent(tmuxName, makeUserPromptHook(), undefined, { origin: 'replay' });
     expect(taskStore.getTask(task.id)?.finishedSignalAt).toBe(raisedAt);
+    expect(taskStore.getTask(task.id)?.newWorkRequestedAt).toBeUndefined();
 
-    // A live user prompt is new work: the record ends.
+    // A live user prompt is new work: the record ends, and the delivered-
+    // completion sweep stops counting the earlier merge as a reason to close.
     adapter.injectHookEvent(tmuxName, makeUserPromptHook());
     expect(taskStore.getTask(task.id)?.finishedSignalAt).toBeUndefined();
+    expect(typeof taskStore.getTask(task.id)?.newWorkRequestedAt).toBe('string');
+  });
+
+  test('a user prompt to a task that never said "finished" records no new work', async () => {
+    setup();
+    const tmuxName = await launchAgent();
+    const task = taskStore.findTaskBySession(tmuxName)!;
+    adapter.injectHookEvent(tmuxName, makeUserPromptHook());
+    expect(taskStore.getTask(task.id)?.newWorkRequestedAt).toBeUndefined();
   });
 
   test('retains a pending completion_ready during replay hydration (no wipe on restart)', async () => {

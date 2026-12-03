@@ -338,6 +338,39 @@ describe('TaskLifecycleCommands.reopenTask (resume prior conversation)', () => {
     return { taskStore, taskId: task.id };
   }
 
+  test('records that new work was asked for and forgets the old "finished" signal', async () => {
+    const { taskStore, taskId } = await reopenTerminated((store, id) => {
+      store.setPendingSignal(id, { kind: 'completion_ready', raisedAt: new Date(0).toISOString() });
+      store.clearPendingSignal(id);
+    });
+    const task = taskStore.getTask(taskId)!;
+    expect(task.finishedSignalAt).toBeUndefined();
+    expect(typeof task.newWorkRequestedAt).toBe('string');
+  });
+
+  test('a reopen with recordNewWork false (interrupted-tasks recovery) records no new work', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask('Interrupted by a restart', '/repo');
+    addSession(taskStore, task.id, 'kookr-prior');
+    taskStore.setPendingSignal(task.id, { kind: 'completion_ready', raisedAt: new Date(0).toISOString() });
+    taskStore.clearPendingSignal(task.id);
+    taskStore.terminateTask(task.id);
+    const { deps } = makeDeps(taskStore);
+    const result = await new TaskLifecycleCommands(deps).reopenTask(task.id, { recordNewWork: false });
+    expect(result.outcome).toBe('reopened');
+    expect(taskStore.getTask(task.id)?.newWorkRequestedAt).toBeUndefined();
+    expect(taskStore.getTask(task.id)?.finishedSignalAt).toBe(new Date(0).toISOString());
+  });
+
+  test('a refused reopen of a running task records no new work', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask('Still running', '/repo');
+    addSession(taskStore, task.id, 'kookr-live');
+    const { deps } = makeDeps(taskStore);
+    expect((await new TaskLifecycleCommands(deps).reopenTask(task.id)).outcome).toBe('invalid');
+    expect(taskStore.getTask(task.id)?.newWorkRequestedAt).toBeUndefined();
+  });
+
   test('requests resume when the task has a recoverable provider conversation', async () => {
     const { taskStore, taskId } = await reopenTerminated((store, id) => {
       store.updateSession(id, 'kookr-prior', { claudeSessionId: 'sess-resumable' });

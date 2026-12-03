@@ -285,6 +285,16 @@ export interface Task {
    */
   finishedSignalAt?: string;
   /**
+   * When new work was last asked of this task after it was done, as an ISO
+   * timestamp: the operator reopened it, or a user prompt arrived after it
+   * said "finished". The delivered-completion sweep no longer counts a pull
+   * request merged at or before this time as the reason to complete the task,
+   * so a task the operator keeps using is not closed again over its old
+   * delivery. A later "finished" signal, or a pull request merged later,
+   * completes it as usual.
+   */
+  newWorkRequestedAt?: string;
+  /**
    * Set when this self-continuation task was completed with no child task and
    * no recorded signal (issue #3678): its chain ended there without a
    * successor or a stop reason. The completion digest carries a bullet saying

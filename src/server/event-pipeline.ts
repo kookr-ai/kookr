@@ -744,8 +744,16 @@ export function wireEventPipeline(deps: EventPipelineDeps): {
         // call after signalling (and agent types still on the original rule
         // clear on any live event). A new user prompt is real new work, so it
         // does end the record.
-        if (meta.origin !== 'replay' && pipelineEvent.type === 'user_prompt') {
-          taskStore.clearFinishedSignal(ownerTask.id);
+        // That prompt also asks for work beyond the delivery the "finished"
+        // signal described, so the delivered-completion sweep must stop
+        // counting the already-merged pull request as a reason to close the
+        // task (`newWorkRequestedAt`).
+        if (
+          meta.origin !== 'replay'
+          && pipelineEvent.type === 'user_prompt'
+          && taskStore.clearFinishedSignal(ownerTask.id)
+        ) {
+          taskStore.markNewWorkRequested(ownerTask.id);
         }
       }
     }

@@ -302,14 +302,27 @@ export class TaskLifecycleCommands {
    */
   async reopenTask(
     taskId: string,
-    opts: { note?: string | null } & TaskDeletionAuditOpts = {},
+    opts: {
+      note?: string | null;
+      /**
+       * Whether this reopen asks the task for more work (default true): an
+       * operator reopen. The interrupted-tasks recovery passes false, because
+       * resuming a task a restart interrupted asks nothing new of it, and the
+       * stamp would keep a hung delivered task from being completed (#1560).
+       */
+      recordNewWork?: boolean;
+    } & TaskDeletionAuditOpts = {},
   ): Promise<TaskLifecycleCommandResult> {
-    const result = await this.reopenTaskInner(taskId, opts.note);
+    const result = await this.reopenTaskInner(taskId, opts.note, opts.recordNewWork !== false);
     await this.writeTaskCommandAudit('task.reopen', taskId, result, opts.actor);
     return result;
   }
 
-  private async reopenTaskInner(taskId: string, note: string | null | undefined): Promise<TaskLifecycleCommandResult> {
+  private async reopenTaskInner(
+    taskId: string,
+    note: string | null | undefined,
+    recordNewWork: boolean,
+  ): Promise<TaskLifecycleCommandResult> {
     // Only a terminal task can be reopened. The store also allows
     // `inProgress -> open`, so without this guard a reopen of a running task
     // would pend and promote it, launching a second agent beside the live one.
@@ -367,6 +380,14 @@ export class TaskLifecycleCommands {
       if (!(err instanceof TaskCleanupInProgressError)) throw err;
       return { outcome: 'invalid', code: 'task_cleanup_in_progress', error: err.message };
     }
+    // Reopening a done task asks it for more work. Its merged pull request and
+    // its "finished" signal describe the work it already did, so the
+    // delivered-completion sweep must not close it again over them: without
+    // this a reopened task was closed ~10 minutes later while still in use.
+    // Stamped here, not in TaskStore.reopenTask, because crash recovery and
+    // account switches call that one for tasks nobody asked more of; the
+    // interrupted-tasks recovery opts out with `recordNewWork: false`.
+    if (recordNewWork) this.deps.taskStore.markNewWorkRequested(taskId);
     // Set after the reopen succeeded, so a refused reopen leaves no request.
     // Likewise the operator's note: a refused reopen must not rewrite or clear it.
     if (typeof note === 'string') this.deps.taskStore.setReopenNote(taskId, note);

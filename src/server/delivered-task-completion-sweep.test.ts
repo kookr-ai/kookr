@@ -869,13 +869,91 @@ describe('autoCompleteDeliveredTasks — settle path after a post-merge "finishe
     expect(next.completedTaskIds).toEqual([ids[3]]);
     expect(taskStore.getTask(attended)?.status).toBe('inProgress');
   });
+});
 
-  test('a new user prompt after the "finished" signal returns the task to the cleanup budget', async () => {
+describe('autoCompleteDeliveredTasks — a task the operator keeps using after delivery', () => {
+  const MERGED_AT = T0;
+  const MERGED_WITH_TIME: MergedPrAttribution = { ...MERGED, mergedAt: MERGED_AT };
+  const resolveMergedPr = () => MERGED_WITH_TIME;
+  const BUDGET = DEFAULT_POST_MERGE_CLEANUP_BUDGET_MS;
+
+  async function sweep(taskStore: TaskStore, tracker: ReturnType<typeof createDeliveredCompletionTracker>, now: Date) {
+    return (await autoCompleteDeliveredTasks(baseDeps(taskStore, resolveMergedPr, { tracker, now: () => now })))
+      .completedTaskIds;
+  }
+
+  // The event pipeline's handling of a live user prompt (event-pipeline.ts).
+  function operatorPrompt(taskStore: TaskStore, id: string, at: Date): void {
+    if (taskStore.clearFinishedSignal(id)) taskStore.markNewWorkRequested(id, at);
+  }
+
+  test.each([
+    ['is not closed again over the old merge', true, []],
+    ['control: without the stamp the old merge closes it 10 minutes after the reopen', false, ['id']],
+  ])('a reopened task %s', async (_label, stamp, expected) => {
     const taskStore = new TaskStore();
     const id = makeRunningTask(taskStore);
-    saidFinished(taskStore, id);
-    taskStore.clearFinishedSignal(id);
-    expect((await sweepAt(taskStore, AFTER_SETTLE)).completedTaskIds).toEqual([]);
+    const tracker = createDeliveredCompletionTracker();
+
+    // Delivery: the PR merged, cleanup ran past the budget, the sweep completed the task.
+    expect(await sweep(taskStore, tracker, T0)).toEqual([]);
+    expect(await sweep(taskStore, tracker, plus(T0, BUDGET))).toEqual([id]);
+
+    // The operator reopens it (TaskLifecycleCommands.reopenTask) and it relaunches.
+    const reopenedAt = plus(T0, 60 * 60_000);
+    taskStore.reopenTask(id);
+    if (stamp) taskStore.markNewWorkRequested(id, reopenedAt);
+    // Before the fix only the resumed conversation's first prompt cleared the
+    // "finished" record (the sweep's own raise set it).
+    else taskStore.clearFinishedSignal(id);
+    taskStore.addSession(id, { tmuxSession: `kookr-${id}-2`, agentType: 'claude-code', cwd: '/tmp', createdAt: reopenedAt });
+    expect(taskStore.getTask(id)?.status).toBe('inProgress');
+
+    expect(await sweep(taskStore, tracker, reopenedAt)).toEqual([]);
+    expect(await sweep(taskStore, tracker, plus(reopenedAt, BUDGET * 3))).toEqual(expected.map(() => id));
+  });
+
+  test.each([
+    ['is not closed while the operator works with it', true, []],
+    ['control: without the stamp it is closed at once', false, ['id']],
+  ])('a task that said "finished" and then got an operator message %s', async (_label, stamp, expected) => {
+    const taskStore = new TaskStore();
+    const id = makeRunningTask(taskStore);
+    const tracker = createDeliveredCompletionTracker();
+    // The merge is seen, the task says "finished", and a turn stays live, so
+    // the settle path waits (task 7b2be3f3: 75 minutes).
+    expect(await sweep(taskStore, tracker, T0)).toEqual([]);
+    taskStore.setPendingSignal(id, { kind: 'completion_ready', raisedAt: plus(T0, 60_000).toISOString() });
+    taskStore.clearPendingSignal(id);
+    const promptAt = plus(T0, 75 * 60_000);
+    if (stamp) operatorPrompt(taskStore, id, promptAt);
+    else taskStore.clearFinishedSignal(id);
+
+    // 22 seconds later the budget clock (from T0) is long past its 10 minutes.
+    expect(await sweep(taskStore, tracker, plus(promptAt, 22_000))).toEqual(expected.map(() => id));
+  });
+
+  test('a new "finished" signal after the new work completes the task through the settle path', async () => {
+    const taskStore = new TaskStore();
+    const id = makeRunningTask(taskStore);
+    const tracker = createDeliveredCompletionTracker();
+    taskStore.markNewWorkRequested(id, plus(T0, 30 * 60_000));
+    const signalAt = plus(T0, 50 * 60_000);
+    taskStore.setPendingSignal(id, { kind: 'completion_ready', raisedAt: signalAt.toISOString() });
+    taskStore.clearPendingSignal(id);
+
+    expect(await sweep(taskStore, tracker, plus(signalAt, DEFAULT_FINISHED_MERGED_SETTLE_MS))).toEqual([id]);
+    expect(taskStore.getTask(id)?.completionDigest?.bullets[0]).toContain('settle time');
+  });
+
+  test('a PR merged after the new work was asked for still completes the task through the budget path', async () => {
+    const taskStore = new TaskStore();
+    const id = makeRunningTask(taskStore);
+    const tracker = createDeliveredCompletionTracker();
+    taskStore.markNewWorkRequested(id, plus(T0, -60_000));
+
+    expect(await sweep(taskStore, tracker, T0)).toEqual([]);
+    expect(await sweep(taskStore, tracker, plus(T0, BUDGET))).toEqual([id]);
   });
 });
 

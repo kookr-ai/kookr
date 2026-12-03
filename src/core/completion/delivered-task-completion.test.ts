@@ -526,3 +526,42 @@ describe('selectDeliveredMergedPr — base branch and authorship (issues #3983, 
     ])?.prNumber).toBe(7);
   });
 });
+
+describe('classifyDeliveredCompletion — new work asked for after the delivery', () => {
+  const PAST_BUDGET = {
+    now: new Date(T0 + 3 * DEFAULT_POST_MERGE_CLEANUP_BUDGET_MS),
+    firstObservedMergedAtMs: T0,
+  };
+  const at = (ms: number) => new Date(ms).toISOString();
+
+  it.each([
+    ['after the merge', T0 + 60_000],
+    ['at the very time of the merge', T0],
+  ])('refuses the budget path when new work was asked for %s', (_label, requestedMs) => {
+    const task = runningTask({ newWorkRequestedAt: at(requestedMs) } as Partial<Task>);
+    expect(classifyDeliveredCompletion(task as never, { ...MERGED, mergedAt: new Date(T0) }, PAST_BUDGET))
+      .toEqual({ autoComplete: false, reason: 'new_work_after_delivery' });
+  });
+
+  it('still completes on a PR merged after the new work was asked for', () => {
+    const task = runningTask({ newWorkRequestedAt: at(T0 - 1) } as Partial<Task>);
+    expect(classifyDeliveredCompletion(task as never, { ...MERGED, mergedAt: new Date(T0) }, PAST_BUDGET).reason)
+      .toBe('post_merge_budget_exceeded');
+  });
+
+  it('refuses when the merge time is unknown and new work was asked for', () => {
+    const task = runningTask({ newWorkRequestedAt: at(T0) } as Partial<Task>);
+    expect(classifyDeliveredCompletion(task as never, MERGED, PAST_BUDGET).reason).toBe('new_work_after_delivery');
+  });
+
+  it('a "finished" signal after the new work still completes through the settle path', () => {
+    const task = runningTask({
+      newWorkRequestedAt: at(T0 + 60_000),
+      finishedSignalAt: at(T0 + 120_000),
+    } as Partial<Task>);
+    const decision = classifyDeliveredCompletion(task as never, { ...MERGED, mergedAt: new Date(T0) }, {
+      now: new Date(T0 + 120_000 + DEFAULT_FINISHED_MERGED_SETTLE_MS),
+    });
+    expect(decision.reason).toBe('finished_after_merge');
+  });
+});
