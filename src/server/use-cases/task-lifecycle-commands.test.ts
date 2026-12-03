@@ -348,6 +348,20 @@ describe('TaskLifecycleCommands.reopenTask (resume prior conversation)', () => {
     expect(typeof task.newWorkRequestedAt).toBe('string');
   });
 
+  test('a reopen with recordNewWork false (interrupted-tasks recovery) records no new work', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask('Interrupted by a restart', '/repo');
+    addSession(taskStore, task.id, 'kookr-prior');
+    taskStore.setPendingSignal(task.id, { kind: 'completion_ready', raisedAt: new Date(0).toISOString() });
+    taskStore.clearPendingSignal(task.id);
+    taskStore.terminateTask(task.id);
+    const { deps } = makeDeps(taskStore);
+    const result = await new TaskLifecycleCommands(deps).reopenTask(task.id, { recordNewWork: false });
+    expect(result.outcome).toBe('reopened');
+    expect(taskStore.getTask(task.id)?.newWorkRequestedAt).toBeUndefined();
+    expect(taskStore.getTask(task.id)?.finishedSignalAt).toBe(new Date(0).toISOString());
+  });
+
   test('a refused reopen of a running task records no new work', async () => {
     const taskStore = new TaskStore();
     const task = taskStore.createTask('Still running', '/repo');

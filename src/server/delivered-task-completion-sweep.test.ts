@@ -869,7 +869,6 @@ describe('autoCompleteDeliveredTasks — settle path after a post-merge "finishe
     expect(next.completedTaskIds).toEqual([ids[3]]);
     expect(taskStore.getTask(attended)?.status).toBe('inProgress');
   });
-
 });
 
 describe('autoCompleteDeliveredTasks — a task the operator keeps using after delivery', () => {

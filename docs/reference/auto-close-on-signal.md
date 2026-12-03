@@ -228,9 +228,10 @@ such a task was closed seconds after the operator's message, or about
 
 The task still completes normally when it says it is finished again (the settle
 path above, or the signal paths), or when a pull request it opens later
-merges and the cleanup budget runs out. Only the operator's reopen
-(`kookr reopen`, the dashboard) records new work; crash recovery and account
-switches, which reopen a task internally, do not.
+merges and the cleanup budget runs out. If it goes idle without saying so,
+only the hung-task reaper ends it. Only the operator's reopen (`kookr reopen`,
+the dashboard) records new work; crash recovery, the interrupted-tasks resume
+after a restart and account switches, which reopen a task internally, do not.
 
 A "finished" signal with no merged PR is unchanged: it goes through the
 signal-based paths in the table above. Tasks launched without auto-close are

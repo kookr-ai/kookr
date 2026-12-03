@@ -196,6 +196,9 @@ describe('server boot: interrupted-tasks wiring', () => {
     const { batch: relaunched } = (await decide.json()) as { batch: InterruptedBatch };
     expect(relaunched.decision?.outcomes).toMatchObject([{ taskId: stopped.id, outcome: 'restarted' }]);
     expect(server.taskStore.getTask(stopped.id)!.status).not.toBe('terminated');
+    // Resuming an interrupted task asks no new work of it, so the delivered-
+    // completion sweep keeps counting its merged PR (recordNewWork: false).
+    expect(server.taskStore.getTask(stopped.id)!.newWorkRequestedAt).toBeUndefined();
   });
   test('a parked task with a live twin is skipped by the decision, and the decision is recorded as superseded', { timeout: 30_000 }, async () => {
     const crashedCwd = join(tempDir, 'project-crashed');

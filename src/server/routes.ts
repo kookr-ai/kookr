@@ -202,7 +202,11 @@ export function createRoutes(deps: RouteDeps): Hono {
   });
   if (sharedDeps.interruptedTasks) {
     sharedDeps.interruptedTasks.bindReopen((taskId) =>
-      taskLifecycleCommands.reopenTask(taskId, { actor: { source: 'api', actorId: 'kookr:interrupted-tasks' } }));
+      // A restart interrupted this task; resuming it asks no new work of it.
+      taskLifecycleCommands.reopenTask(taskId, {
+        recordNewWork: false,
+        actor: { source: 'api', actorId: 'kookr:interrupted-tasks' },
+      }));
     registerInterruptedTasksRoutes(app, { service: sharedDeps.interruptedTasks.service, taskStore: sharedDeps.taskStore });
   }
   // Ready queue (issue #3933). Registered after task routes, which wire the
