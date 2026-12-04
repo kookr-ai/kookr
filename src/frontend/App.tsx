@@ -179,6 +179,13 @@ const WIDE_DETAIL_BREAKPOINT_PX = 1200;
 // An open dialog rendered by a component inside the dashboard: the shared `.dialog-overlay`, or a modal of its own
 // (the sweep report's confirm, the dependency editor) that only says `aria-modal`.
 const DASHBOARD_DIALOG_SELECTOR = '.dialog-overlay, [aria-modal="true"]';
+const PORTALLED_DASHBOARD_DIALOG_SELECTOR = '[data-kookr-modal-portal="dialog"]';
+
+function hasDashboardDialogOpen(dashboardEl: HTMLElement | null): boolean {
+  if (dashboardEl?.querySelector(DASHBOARD_DIALOG_SELECTOR) != null) return true;
+  if (typeof document === 'undefined' || !document.body) return false;
+  return document.body.querySelector(PORTALLED_DASHBOARD_DIALOG_SELECTOR) != null;
+}
 // Horizontal space (project sidebar + divider + minimum terminal viewport)
 // reserved when the findings panel is resized, so the terminal can never be
 // squeezed to an unusable width on narrow desktops.
@@ -514,7 +521,7 @@ export function App() {
   // dialog closes, so its buttons keep working: an inert dialog on top of her would be a dead end (#4166).
   const dashboardRef = useRef<HTMLDivElement>(null);
   const dashboardDialogOpen = useCallback(
-    () => dashboardRef.current?.querySelector(DASHBOARD_DIALOG_SELECTOR) != null,
+    () => hasDashboardDialogOpen(dashboardRef.current),
     [],
   );
   const [dialogOverLucy, setDialogOverLucy] = useState(false);
@@ -524,11 +531,14 @@ export function App() {
       setDialogOverLucy(false);
       return undefined;
     }
-    const check = (): void => setDialogOverLucy(wrapper.querySelector(DASHBOARD_DIALOG_SELECTOR) !== null);
+    const check = (): void => setDialogOverLucy(hasDashboardDialogOpen(wrapper));
     check();
-    // Only nodes added or removed matter, and only while she covers the page; the check is one query.
+    // Observe document.body when available so portalled dialogs (ConfirmDialog,
+    // SnoozeDialog, TaskDependencyEditor, etc.) mounted outside dashboardRef
+    // also keep the dashboard live above Lucy until closed.
+    const target = typeof document !== 'undefined' && document.body ? document.body : wrapper;
     const observer = new MutationObserver(check);
-    observer.observe(wrapper, { childList: true, subtree: true });
+    observer.observe(target, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, [lucyCoversDashboard]);
   const dashboardInert = lucyCoversDashboard && !dialogOverLucy;

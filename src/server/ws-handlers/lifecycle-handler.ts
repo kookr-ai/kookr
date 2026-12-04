@@ -428,11 +428,20 @@ export class LifecycleHandler {
       case 'clearCompleted': {
         const rawProjectId = msg.projectId;
         const projectId = rawProjectId?.trim();
-        await this.commands.clearFinishedTasks({
+        const result = await this.commands.clearFinishedTasks({
           includeTerminated: msg.includeTerminated === true,
           projectId: rawProjectId !== undefined ? rawProjectId : projectId,
           actor: this.deps.deletionAuditActor?.(),
         });
+        if (result.outcome === 'snapshot_failed') {
+          this.deps.send({
+            type: 'alert',
+            agentId: '',
+            summary: 'Clear completed aborted',
+            details: `Pre-delete safety snapshot failed (${result.error}); no tasks were deleted.`,
+            severity: 'critical',
+          });
+        }
         return { duplicate: false };
       }
 

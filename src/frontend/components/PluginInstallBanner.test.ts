@@ -141,7 +141,7 @@ describe('PluginInstallBanner', () => {
     });
 
     // Dialog should be visible
-    const dialog = container.querySelector('.dialog');
+    const dialog = document.querySelector('.dialog');
     expect(dialog).not.toBeNull();
     const dialogText = dialog?.textContent ?? '';
     expect(dialogText).toContain('Install kookr-toolkit plugin?');
@@ -192,7 +192,7 @@ describe('PluginInstallBanner', () => {
     const installBtn = container.querySelector('.btn-install') as HTMLButtonElement | null;
     await act(async () => { installBtn?.click(); });
 
-    const confirmBtn = container.querySelector('.dialog .btn-primary') as HTMLButtonElement | null;
+    const confirmBtn = document.querySelector('.dialog .btn-primary') as HTMLButtonElement | null;
     expect(confirmBtn).not.toBeNull();
     await act(async () => {
       confirmBtn?.click();
@@ -241,14 +241,14 @@ describe('PluginInstallBanner', () => {
     const installBtn = container.querySelector('.btn-install') as HTMLButtonElement | null;
     await act(async () => { installBtn?.click(); });
 
-    const confirmBtn = container.querySelector('.dialog .btn-primary') as HTMLButtonElement | null;
+    const confirmBtn = document.querySelector('.dialog .btn-primary') as HTMLButtonElement | null;
     await act(async () => { confirmBtn?.click(); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
     // Banner is still shown (install failed)
     expect(container.querySelector('.plugin-install-banner')).not.toBeNull();
     // Dialog remains open with error
-    const dialog = container.querySelector('.dialog');
+    const dialog = document.querySelector('.dialog');
     expect(dialog).not.toBeNull();
     const dialogText = dialog?.textContent ?? '';
     expect(dialogText).toContain('marketplace add failed: network error');
@@ -268,8 +268,8 @@ function sendTab(shiftKey = false): KeyboardEvent {
   return event;
 }
 
-function focusablesInDialog(el: HTMLElement): HTMLElement[] {
-  const dialog = el.querySelector<HTMLElement>('[role="dialog"]');
+function focusablesInDialog(_el: HTMLElement): HTMLElement[] {
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
   if (!dialog) return [];
   const selector = [
     'button:not([disabled])',
@@ -296,7 +296,7 @@ async function openInstallDialog(root: Root, container: HTMLElement): Promise<vo
   await act(async () => {
     installBtn?.click();
   });
-  expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
 }
 
 describe('PluginInstallBanner dialog focus management', () => {
@@ -320,7 +320,7 @@ describe('PluginInstallBanner dialog focus management', () => {
   test('initial focus lands on Cancel', async () => {
     await openInstallDialog(root, container);
 
-    const cancel = Array.from(container.querySelectorAll<HTMLButtonElement>('.dialog button'))
+    const cancel = Array.from(document.querySelectorAll<HTMLButtonElement>('.dialog button'))
       .find((b) => b.textContent?.trim() === 'Cancel');
     expect(cancel).not.toBeUndefined();
     expect(document.activeElement).toBe(cancel);
@@ -376,16 +376,16 @@ describe('PluginInstallBanner dialog focus management', () => {
     await act(async () => {
       installBtn!.click();
     });
-    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(document.activeElement).not.toBe(installBtn);
 
-    const cancel = Array.from(container.querySelectorAll<HTMLButtonElement>('.dialog button'))
+    const cancel = Array.from(document.querySelectorAll<HTMLButtonElement>('.dialog button'))
       .find((b) => b.textContent?.trim() === 'Cancel');
     await act(async () => {
       cancel?.click();
     });
 
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(installBtn);
   });
 
@@ -396,7 +396,7 @@ describe('PluginInstallBanner dialog focus management', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
 
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   test('while installing, Tab still pulls focus back into the dialog container', async () => {
@@ -432,7 +432,7 @@ describe('PluginInstallBanner dialog focus management', () => {
       installBtn?.click();
     });
 
-    const confirmBtn = container.querySelector('.dialog .btn-primary') as HTMLButtonElement | null;
+    const confirmBtn = document.querySelector('.dialog .btn-primary') as HTMLButtonElement | null;
     expect(confirmBtn).not.toBeNull();
     await act(async () => {
       confirmBtn?.click();
@@ -442,7 +442,7 @@ describe('PluginInstallBanner dialog focus management', () => {
       await Promise.resolve();
     });
 
-    const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog?.getAttribute('tabindex')).toBe('-1');
     // All action buttons are disabled while installing.

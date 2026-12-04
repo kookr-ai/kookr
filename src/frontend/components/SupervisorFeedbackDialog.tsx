@@ -2,6 +2,7 @@ import React, { useId, useRef, useState } from 'react';
 import type { AnomalyType } from '../../shared/contracts/anomalies.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
+import { ModalPortal } from './ModalPortal.js';
 
 const SUSPECTED_TYPE_OPTIONS: ReadonlyArray<{ value: AnomalyType; label: string }> = [
   { value: 'needs_input', label: 'Waiting for input' },
@@ -66,6 +67,7 @@ export function SupervisorFeedbackDialog({
   }
 
   return (
+    <ModalPortal>
     <div
       className="dialog-overlay"
       onClick={(e) => {
@@ -140,5 +142,6 @@ export function SupervisorFeedbackDialog({
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }

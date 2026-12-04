@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef } from 'react';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
+import { ModalPortal } from './ModalPortal.js';
 
 interface Props {
   title: string;
@@ -78,33 +79,35 @@ export function ConfirmDialog({
   };
 
   return (
-    <div className="dialog-overlay" onClick={handleOverlayClick}>
-      <div
-        ref={dialogRef}
-        className="confirm-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="confirm-dialog-title" id={titleId}>{title}</div>
-        <div className="confirm-dialog-message">{message}</div>
-        {children && <div className="confirm-dialog-extra">{children}</div>}
-        {footer && <div className="confirm-dialog-footer">{footer}</div>}
-        <div className="confirm-dialog-actions">
-          <button ref={cancelButtonRef} className="btn-secondary" onClick={onClose}>Cancel</button>
-          <button
-            className={confirmClass ?? 'btn-primary'}
-            onClick={onConfirm}
-            disabled={confirmDisabled}
-          >
-            {confirmLabel}
-          </button>
-        </div>
-        <div className="confirm-dialog-hint">
-          <kbd>Esc</kbd> cancel
+    <ModalPortal>
+      <div className="dialog-overlay" onClick={handleOverlayClick}>
+        <div
+          ref={dialogRef}
+          className="confirm-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="confirm-dialog-title" id={titleId}>{title}</div>
+          <div className="confirm-dialog-message">{message}</div>
+          {children && <div className="confirm-dialog-extra">{children}</div>}
+          {footer && <div className="confirm-dialog-footer">{footer}</div>}
+          <div className="confirm-dialog-actions">
+            <button ref={cancelButtonRef} className="btn-secondary" onClick={onClose}>Cancel</button>
+            <button
+              className={confirmClass ?? 'btn-primary'}
+              onClick={onConfirm}
+              disabled={confirmDisabled}
+            >
+              {confirmLabel}
+            </button>
+          </div>
+          <div className="confirm-dialog-hint">
+            <kbd>Esc</kbd> cancel
+          </div>
         </div>
       </div>
-    </div>
+    </ModalPortal>
   );
 }

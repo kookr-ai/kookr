@@ -1808,16 +1808,17 @@ describe('WebSocket MessageRouter', () => {
     expect(taskStore.listTasks()).toHaveLength(1);
   });
 
-  test('clearCompleted aborts delete when takePredeleteSnapshot rejects', async () => {
+  test('clearCompleted aborts delete when takePredeleteSnapshot rejects and alerts the client', async () => {
     // Data-safety contract: if we cannot put the rollback point on disk,
-    // the destructive delete must NOT proceed.
+    // the destructive delete must NOT proceed, and the client must be told.
     const t = taskStore.createTask('Done', '/cwd');
     taskStore.startTask(t.id);
     taskStore.completeTask(t.id);
 
+    const sent: ServerMessage[] = [];
     const failingSnapshot = vi.fn().mockRejectedValue(new Error('ENOSPC: no space'));
     const r = new MessageRouter({
-      taskStore, queue, monitor, adapter, send: () => {},
+      taskStore, queue, monitor, adapter, send: (m) => sent.push(m),
       takePredeleteSnapshot: failingSnapshot,
     });
     // Silence the expected console.error for this test path.
@@ -1829,6 +1830,35 @@ describe('WebSocket MessageRouter', () => {
     // Task still exists — delete was aborted.
     expect(taskStore.listTasks()).toHaveLength(1);
     expect(taskStore.getTask(t.id)!.status).toBe('completed');
+    expect(sent).toContainEqual(expect.objectContaining({
+      type: 'alert',
+      severity: 'critical',
+      summary: 'Clear completed aborted',
+    }));
+  });
+
+  test('clearCompleted does not delete a task reopened to inProgress during takePredeleteSnapshot', async () => {
+    const reopened = taskStore.createTask('Reopened mid-clear', '/cwd');
+    taskStore.startTask(reopened.id);
+    taskStore.completeTask(reopened.id);
+
+    const stillDone = taskStore.createTask('Still done', '/cwd');
+    taskStore.startTask(stillDone.id);
+    taskStore.completeTask(stillDone.id);
+
+    const r = new MessageRouter({
+      taskStore, queue, monitor, adapter, send: () => {},
+      takePredeleteSnapshot: async () => {
+        // Simulate concurrent reopen -> launch while predelete snapshot awaits disk I/O.
+        taskStore.reopenTask(reopened.id);
+        taskStore.startTask(reopened.id);
+      },
+    });
+    await r.handleMessage({ type: 'clearCompleted' });
+
+    // Reopened live task MUST survive; still-completed sibling IS cleared.
+    expect(taskStore.getTask(reopened.id)?.status).toBe('inProgress');
+    expect(taskStore.getTask(stillDone.id)).toBeUndefined();
   });
 
   test('clearCompleted with includeTerminated sweeps completed, cancelled, AND terminated', async () => {

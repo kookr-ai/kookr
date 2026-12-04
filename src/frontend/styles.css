@@ -14021,6 +14021,13 @@ a.oss-productivity-empty-docs-link:visited:hover {
     padding: 0;
   }
 
+  .confirm-dialog,
+  .snooze-dialog,
+  .supervisor-feedback-dialog {
+    align-self: center;
+    margin: auto;
+  }
+
   .dialog {
     width: 100%;
     max-width: none;

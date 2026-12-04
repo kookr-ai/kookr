@@ -6,6 +6,7 @@ import { patchTaskEdges } from '../api/index.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import { isTerminalStatus } from '../../shared/contracts/task-status.js';
+import { ModalPortal } from './ModalPortal.js';
 
 type EdgeField = 'blocked_by' | 'blocks';
 
@@ -363,6 +364,7 @@ function TaskDependencyModal({
   useEscapeToClose(onClose);
 
   return (
+    <ModalPortal>
     <div className="dependency-modal-backdrop" role="presentation" onClick={onClose}>
       <div
         ref={dialogRef}
@@ -444,6 +446,7 @@ function TaskDependencyModal({
         {error && <div className="dependency-error" role="alert">{error}</div>}
       </div>
     </div>
+    </ModalPortal>
   );
 }
 

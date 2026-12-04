@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ConfirmDialog } from '../ConfirmDialog.js';
 import type { QueueClearCompletedHandler } from './shared.js';
 
@@ -27,6 +27,16 @@ export function ClearCompletedButton({
 }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [includeTerminated, setIncludeTerminated] = useState(false);
+
+  // Reset confirmation state if finishedCount drops to 0 while the dialog is
+  // open (e.g., cleared from another tab or project switched) so the modal
+  // cannot auto-open when a later task finishes.
+  useEffect(() => {
+    if (finishedCount === 0) {
+      setConfirmOpen(false);
+      setIncludeTerminated(false);
+    }
+  }, [finishedCount]);
 
   // Hide when there is nothing we would sweep by default. The "Clear completed"
   // label would otherwise promise an action that produces a silent no-op —
@@ -66,7 +76,11 @@ export function ClearCompletedButton({
       {confirmOpen && (
         <ConfirmDialog
           title="Clear completed tasks"
-          message={`Delete ${finishedCount} finished task${finishedCount === 1 ? '' : 's'}?`}
+          message={
+            includeTerminated && terminatedCount > 0
+              ? `Delete ${finishedCount} finished and ${terminatedCount} terminated task${terminatedCount === 1 ? '' : 's'}?`
+              : `Delete ${finishedCount} finished task${finishedCount === 1 ? '' : 's'}?`
+          }
           confirmLabel="Delete"
           confirmClass="btn-danger"
           onConfirm={confirmClear}

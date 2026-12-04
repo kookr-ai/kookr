@@ -334,10 +334,24 @@ export class TaskStore {
    * export / import cutovers.
    */
   markAllDirtyForPersistence(): void {
-    for (const id of this.tasks.keys()) this.dirtyTaskIds.add(id);
-    this.deletedTaskIds.clear();
+    for (const id of this.tasks.keys()) {
+      this.dirtyTaskIds.add(id);
+      this.deletedTaskIds.delete(id);
+    }
     this.relationsDirty = true;
     this.metaDirty = true;
+  }
+
+  /**
+   * Re-queue deleted task IDs after a failed persistence flush so the retry
+   * still removes those rows from SQLite instead of resurrecting deleted tasks.
+   */
+  restoreDeletedTaskIdsForPersistence(deletedTaskIds: readonly string[]): void {
+    for (const id of deletedTaskIds) {
+      if (!this.tasks.has(id)) {
+        this.deletedTaskIds.add(id);
+      }
+    }
   }
 
   /** Clear dirty tracking without writing (e.g. after a bulk load). */
