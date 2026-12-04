@@ -8,6 +8,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { CleanupCandidateAssessment } from '../../shared/protocol.js';
+import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import { createKookrStore, useKookrStore } from '../store/useStore.js';
 import { getWisdomReviewSnapshot, openWisdomReviewPanel, resetWisdomReviewStore } from '../store/wisdom-review.js';
@@ -144,24 +145,28 @@ describe('modal dialogs (#4361)', () => {
     // Escape must close only the confirm, not the panel behind it.
     function renderInWorkspacePanel(panelClose: () => void, onClearDetail = vi.fn()) {
       function WorkspacePanel() {
+        const panelRef = React.useRef<HTMLDivElement>(null);
         useEscapeToClose(panelClose);
+        useDialogFocus({ dialogRef: panelRef });
         return (
-          <CleanupCandidateTable
-            candidates={[candidate]}
-            recentAttempts={[]}
-            activeLeases={[]}
-            projectId="p"
-            cleanupDetail={null}
-            cleanupDetailLoading={false}
-            cleanupDetailError={null}
-            onRequestDetail={() => {}}
-            onCleanup={() => {}}
-            onBulkSafeCleanup={() => {}}
-            onRunDiagnostic={() => {}}
-            onClearDetail={onClearDetail}
-            onRefresh={() => {}}
-            loading={false}
-          />
+          <div ref={panelRef}>
+            <CleanupCandidateTable
+              candidates={[candidate]}
+              recentAttempts={[]}
+              activeLeases={[]}
+              projectId="p"
+              cleanupDetail={null}
+              cleanupDetailLoading={false}
+              cleanupDetailError={null}
+              onRequestDetail={() => {}}
+              onCleanup={() => {}}
+              onBulkSafeCleanup={() => {}}
+              onRunDiagnostic={() => {}}
+              onClearDetail={onClearDetail}
+              onRefresh={() => {}}
+              loading={false}
+            />
+          </div>
         );
       }
       return render(<WorkspacePanel />);
@@ -177,6 +182,25 @@ describe('modal dialogs (#4361)', () => {
       pressEscape();
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(panelClose).not.toHaveBeenCalled();
+    });
+
+    test('Tab and Shift+Tab wrap inside the confirm, not into the panel behind it', async () => {
+      await renderInWorkspacePanel(vi.fn());
+      clickButton(/Remove all 1 safe cleanup candidates/);
+      const dialog = expectAccessibleModal(/Remove all safe worktrees/);
+      const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'));
+      const first = buttons[0];
+      const last = buttons[buttons.length - 1];
+      const tab = (shiftKey: boolean) => act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }));
+      });
+
+      last.focus();
+      tab(false);
+      expect(document.activeElement).toBe(first);
+
+      tab(true);
+      expect(document.activeElement).toBe(last);
     });
 
     test('the per-candidate review is a modal; Escape closes it, not the panel', async () => {

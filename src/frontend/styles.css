@@ -44,15 +44,13 @@
   --state-work: var(--teal);
   --state-neutral: var(--text-secondary);
   --font-mono: 'JetBrains Mono', 'Fira Code', 'SF Mono', monospace;
-}
-
-:root {
-  /* Stacking scale (#4361). Kept in its own :root block, not the colour tokens' one, because critical.css (first paint, no overlays) mirrors that block
-     exactly. Only GLOBAL layers use these: fixed or absolute surfaces that must sort against each
-     other across the app. Order, low to high: in-panel overlays and popovers < panels < Lucy's dock < bubbles <
-     menus < modal dialogs < full-screen overlays < toasts < tooltips < the skip link. Modals sit above the dock
-     and bubbles; toasts (incl. undo and achievement toasts) sit above every modal. Local stacking inside one
-     component (sticky headers, focus rings: 0..5) stays a literal number. */
+  /* Stacking scale (#4361); critical.css mirrors these tokens. Only GLOBAL
+     layers use them: fixed or absolute surfaces that sort against each other
+     across the app. Low to high: in-panel overlays and popovers < panels <
+     Lucy's dock < bubbles < menus < modal dialogs < full-screen overlays <
+     the command palette < toasts (incl. undo and achievement toasts) <
+     tooltips < the skip link. Local stacking inside one component (sticky
+     headers, focus rings: 0..5) stays a literal number. */
   --z-dropdown: 10;
   --z-panel-overlay: 40;
   --z-panel-overlay-raised: 45;
@@ -68,6 +66,7 @@
   --z-hint: 220;
   --z-fullscreen: 230;
   --z-fullscreen-raised: 240;
+  --z-command-palette: 250;
   --z-toast: 500;
   --z-tooltip: 600;
   --z-skip-link: 700;
@@ -6506,7 +6505,7 @@ label.task-share-row {
   top: 38px;
   left: calc(50% - var(--lucy-column-width, 0px) / 2);
   transform: translateX(-50%);
-  z-index: var(--z-dock);
+  z-index: var(--z-menu); /* above the dock and bubbles, as before #4361; below modals */
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -16870,11 +16869,11 @@ button.coordinator-chain-member:focus-visible {
    while another dialog or panel is open (e.g. toggling the Achievements panel
    shut, #3407). Both reuse .dialog-overlay (--z-modal), and DOM order would
    otherwise let a later-rendered panel's backdrop paint over the palette and
-   swallow its clicks. Lift the palette overlay above dialog-overlay (the same
-   --z-modal-raised the first-run overlay uses to sit above dialogs) so the palette
-   stays clickable on top. */
+   swallow its clicks. Lift the palette overlay above every dialog, including
+   the full-screen cost and wisdom overlays (--z-command-palette), so the
+   palette stays visible and clickable on top. */
 .command-palette-overlay {
-  z-index: var(--z-modal-raised);
+  z-index: var(--z-command-palette);
 }
 /* The palette itself — reuses .dialog-overlay but anchors near the top. */
 .command-palette {

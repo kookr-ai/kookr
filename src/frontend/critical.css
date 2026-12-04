@@ -33,6 +33,32 @@
   --state-work: var(--teal);
   --state-neutral: var(--text-secondary);
   --font-mono: 'JetBrains Mono', 'Fira Code', 'SF Mono', monospace;
+  /* Stacking scale (#4361); mirrors styles.css. Only GLOBAL
+     layers use them: fixed or absolute surfaces that sort against each other
+     across the app. Low to high: in-panel overlays and popovers < panels <
+     Lucy's dock < bubbles < menus < modal dialogs < full-screen overlays <
+     the command palette < toasts (incl. undo and achievement toasts) <
+     tooltips < the skip link. Local stacking inside one component (sticky
+     headers, focus rings: 0..5) stays a literal number. */
+  --z-dropdown: 10;
+  --z-panel-overlay: 40;
+  --z-panel-overlay-raised: 45;
+  --z-popover: 50;
+  --z-panel: 60;
+  --z-debug-panel: 80;
+  --z-dock: 90;
+  --z-bubble: 100;
+  --z-bubble-raised: 110;
+  --z-menu: 120;
+  --z-modal: 200;
+  --z-modal-raised: 210;
+  --z-hint: 220;
+  --z-fullscreen: 230;
+  --z-fullscreen-raised: 240;
+  --z-command-palette: 250;
+  --z-toast: 500;
+  --z-tooltip: 600;
+  --z-skip-link: 700;
 }
 
 html, body, #root { height: 100%; }
@@ -74,7 +100,7 @@ code, kbd { font-family: var(--font-mono); }
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
-  z-index: 10000;
+  z-index: var(--z-skip-link);
 }
 .skip-link:focus,
 .skip-link:focus-visible {
