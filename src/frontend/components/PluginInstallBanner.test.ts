@@ -140,7 +140,11 @@ describe('PluginInstallBanner', () => {
       installBtn?.click();
     });
 
-    // Dialog should be visible
+    // Dialog should be visible and portalled outside the transformed banner
+    const overlay = document.querySelector('.dialog-overlay');
+    expect(overlay).not.toBeNull();
+    expect(overlay?.closest('.plugin-install-banner')).toBeNull();
+    expect(overlay?.classList.contains('plugin-install-dialog-overlay')).toBe(true);
     const dialog = document.querySelector('.dialog');
     expect(dialog).not.toBeNull();
     const dialogText = dialog?.textContent ?? '';

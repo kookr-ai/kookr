@@ -101,7 +101,7 @@ describe('CompletedRow completion-rating pill', () => {
     expect(container.querySelector('[data-testid="completed-row-rating"]')).toBeNull();
     const up = container.querySelector<HTMLButtonElement>('[aria-label="Thumbs up"]');
     expect(up).not.toBeNull();
-    expect(container.querySelector('.confirm-dialog')).toBeNull();
+    expect(document.querySelector('.confirm-dialog')).toBeNull();
     act(() => {
       up!.click();
     });

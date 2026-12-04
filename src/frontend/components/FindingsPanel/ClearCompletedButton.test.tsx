@@ -74,7 +74,7 @@ describe('ClearCompletedButton', () => {
     act(() => checkbox.click());
 
     expect(document.querySelector('.confirm-dialog-message')?.textContent).toBe(
-      'Delete 1 finished and 2 terminated tasks?',
+      'Delete 1 finished task and 2 terminated tasks?',
     );
 
     const deleteBtn = document.querySelector<HTMLButtonElement>('.confirm-dialog-actions .btn-danger')!;
@@ -135,7 +135,7 @@ describe('ClearCompletedButton', () => {
     )!;
     act(() => checkbox.click());
     expect(document.querySelector('.confirm-dialog-message')?.textContent).toBe(
-      'Delete 1 finished and 1 terminated task?',
+      'Delete 1 finished task and 1 terminated task?',
     );
 
     // Live update removes the terminated task before Delete is clicked.
@@ -152,5 +152,41 @@ describe('ClearCompletedButton', () => {
       taskIds: ['fin-1'],
       count: 1,
     });
+  });
+
+  test('closes open confirmation and clears includeTerminated when projectId changes', () => {
+    const propsA = {
+      finishedCount: 2,
+      terminatedCount: 1,
+      finishedTaskIds: ['a-1', 'a-2'],
+      terminatedTaskIds: ['a-term'],
+      projectId: 'github.com/acme/project-a',
+    };
+
+    act(() => {
+      root.render(React.createElement(ClearCompletedButton, propsA));
+    });
+    act(() => container.querySelector<HTMLButtonElement>('button.btn-clear-completed')!.click());
+
+    const checkbox = document.querySelector<HTMLInputElement>(
+      '.clear-completed-include-terminated input[type="checkbox"]',
+    )!;
+    act(() => checkbox.click());
+    expect(document.querySelector('.confirm-dialog-message')?.textContent).toBe(
+      'Delete 2 finished tasks and 1 terminated task?',
+    );
+
+    // Switching projects must dismiss the confirmation so it cannot rebind to Project B.
+    act(() => {
+      root.render(
+        React.createElement(ClearCompletedButton, {
+          ...propsA,
+          finishedTaskIds: ['b-1', 'b-2'],
+          terminatedTaskIds: ['b-term'],
+          projectId: 'github.com/acme/project-b',
+        }),
+      );
+    });
+    expect(document.querySelector('.confirm-dialog')).toBeNull();
   });
 });

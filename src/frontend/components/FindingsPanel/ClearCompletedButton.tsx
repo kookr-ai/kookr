@@ -44,6 +44,13 @@ export function ClearCompletedButton({
     }
   }, [terminatedCount]);
 
+  // Close confirmation when switching projects so a pending confirmation for
+  // Project A cannot silently rebind to Project B (or All Projects).
+  useEffect(() => {
+    setConfirmOpen(false);
+    setIncludeTerminated(false);
+  }, [projectId]);
+
   // Hide when there is nothing we would sweep by default. The "Clear completed"
   // label would otherwise promise an action that produces a silent no-op —
   // the exact failure mode this PR set out to eliminate. Terminated-only cases
@@ -85,7 +92,7 @@ export function ClearCompletedButton({
           title="Clear completed tasks"
           message={
             includeTerminated && terminatedCount > 0
-              ? `Delete ${finishedCount} finished and ${terminatedCount} terminated task${terminatedCount === 1 ? '' : 's'}?`
+              ? `Delete ${finishedCount} finished task${finishedCount === 1 ? '' : 's'} and ${terminatedCount} terminated task${terminatedCount === 1 ? '' : 's'}?`
               : `Delete ${finishedCount} finished task${finishedCount === 1 ? '' : 's'}?`
           }
           confirmLabel="Delete"
