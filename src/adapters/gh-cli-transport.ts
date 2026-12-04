@@ -102,8 +102,12 @@ export function spawnGhWithStdinOnce(
 ): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const child = spawnFn('gh', args, { stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
+    // Collect raw bytes and decode once: decoding each chunk on its own turns
+    // a multi-byte UTF-8 char split across two pipe reads into U+FFFD pairs.
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    const stdoutText = () => Buffer.concat(stdoutChunks).toString('utf8');
+    const stderrText = () => Buffer.concat(stderrChunks).toString('utf8');
     let settled = false;
     const finish = (err: Error | null, out: string) => {
       if (settled) return;
@@ -117,10 +121,16 @@ export function spawnGhWithStdinOnce(
       finish(new Error(`gh ${args.join(' ')} timed out after ${timeoutMs}ms`), '');
     }, timeoutMs);
     timer.unref?.();
-    child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
-    child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
+    child.stdout?.on('data', (chunk: Buffer | string) => { stdoutChunks.push(Buffer.from(chunk)); });
+    child.stderr?.on('data', (chunk: Buffer | string) => { stderrChunks.push(Buffer.from(chunk)); });
     child.on('error', (err) => finish(err, ''));
+    // When gh exits before reading all of stdin, the write fails with EPIPE.
+    // Without a listener that 'error' crashes the process; the exit code
+    // reported on 'close' already carries the real failure, so swallow it.
+    child.stdin?.on('error', () => {});
     child.on('close', (code) => {
+      const stdout = stdoutText();
+      const stderr = stderrText();
       if (code === 0) finish(null, stdout);
       else finish(Object.assign(new Error(`gh exited ${code}: ${stderr.trim() || '(no stderr)'}`), { stdout, stderr }), '');
     });

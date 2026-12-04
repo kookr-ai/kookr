@@ -4,6 +4,7 @@ import {
   sanitizeProviderErrorDetail,
 } from './openai-compatible-client.js';
 import type { LlmCompletionRequest } from '../../core/llm-types.js';
+import { startStalledBodyServer } from '../../test-utils/stalled-body-server.js';
 
 const API_KEY = 'req_test-secret-key';
 
@@ -455,5 +456,70 @@ describe('sanitizeProviderErrorDetail', () => {
     expect(detail).not.toContain('req_1234567890abcdef');
     expect(detail).not.toContain('prompt echo');
     expect(detail).not.toContain('full prompt');
+  });
+});
+
+describe('OpenAiCompatibleLlmClient — stalled response bodies (issue #4357)', () => {
+  test('a fetch rejecting with the timeout abort reason is reported as a timeout, not a pre-response failure', async () => {
+    // Real fetch rejects with `signal.reason` when the controller aborts with
+    // a reason, so the timeout reason itself must look abort-like.
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+      const signal = init.signal as AbortSignal;
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    }));
+    const client = new OpenAiCompatibleLlmClient({
+      provider: 'requesty', apiKey: API_KEY, model: 'm', baseUrl: 'https://router.requesty.ai/v1', timeoutMs: 50,
+    });
+    await expect(client.completeDetailed(baseReq)).rejects.toMatchObject({
+      providerFailureCategory: 'network_timeout',
+      message: expect.stringContaining('Requesty request timed out after 50ms'),
+    });
+  });
+
+  test('times out when the provider sends headers and then stalls the body', async () => {
+    const server = await startStalledBodyServer(200);
+    try {
+      const client = new OpenAiCompatibleLlmClient({
+        provider: 'requesty', apiKey: API_KEY, model: 'm', baseUrl: server.url, timeoutMs: 100,
+      });
+      const started = Date.now();
+      await expect(client.completeDetailed(baseReq)).rejects.toMatchObject({
+        providerFailureCategory: 'network_timeout',
+      });
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('times out on a stalled error body too', async () => {
+    const server = await startStalledBodyServer(500);
+    try {
+      const client = new OpenAiCompatibleLlmClient({
+        provider: 'requesty', apiKey: API_KEY, model: 'm', baseUrl: server.url, timeoutMs: 100,
+      });
+      const started = Date.now();
+      await expect(client.completeDetailed(baseReq)).rejects.toMatchObject({ providerFailureCategory: expect.any(String) });
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('a caller abort during the body read rejects as an AbortError', async () => {
+    const server = await startStalledBodyServer(200);
+    try {
+      const client = new OpenAiCompatibleLlmClient({
+        provider: 'requesty', apiKey: API_KEY, model: 'm', baseUrl: server.url, timeoutMs: 60_000,
+      });
+      const ac = new AbortController();
+      const pending = client.completeDetailed({ ...baseReq, signal: ac.signal });
+      setTimeout(() => ac.abort(), 100);
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    } finally {
+      await server.close();
+    }
   });
 });

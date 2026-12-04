@@ -95,19 +95,37 @@ export class PluginMutationService {
    * is made and `restore()` simply removes whatever the mutation created; when
    * it exists, a timestamped sibling copy is made and `restore()` moves the
    * partial aside, restores the backup, then removes the partial.
+   *
+   * Throws (with nothing to undo) when the existing dir cannot be checked or
+   * copied: the caller must not mutate without a usable backup.
    */
   async backupPluginsDir(pluginsDir: string): Promise<PluginsDirBackup> {
     const ts = Date.now();
     const rand = Math.random().toString(36).slice(2, 7);
     const backupPath = `${pluginsDir}.kookr-install-backup-${ts}-${process.pid}-${rand}`;
-    let existedBefore = false;
+    let existedBefore: boolean;
     try {
       await access(pluginsDir);
       existedBefore = true;
-      await cp(pluginsDir, backupPath, { recursive: true });
-    } catch {
-      // plugins dir doesn't exist yet — no backup needed; record that fact.
+    } catch (err) {
+      // Only a genuinely absent dir means "nothing to back up". Any other
+      // failure (EACCES, EIO…) leaves existence unknown: fail closed so a
+      // later restore() can never `rm -rf` a directory we did not create.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       existedBefore = false;
+    }
+    if (existedBefore) {
+      try {
+        await cp(pluginsDir, backupPath, { recursive: true });
+      } catch (err) {
+        // A partial copy is useless as a backup; remove it and abort the
+        // mutation before it starts (the live dir is still untouched).
+        await rm(backupPath, { recursive: true, force: true }).catch(() => {});
+        throw new Error(
+          `Could not back up ${pluginsDir} before the plugin mutation: ${String(err)}`,
+          { cause: err },
+        );
+      }
     }
 
     const restore = async (): Promise<{ ok: boolean; backupPath?: string }> => {

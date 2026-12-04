@@ -406,6 +406,49 @@ describe('CommandJournal and pipeline', () => {
     expect(rejected.outcome).toBe('rejected-pre-audit');
   });
 
+  it('serializes concurrent appends across compaction without ENOENT or lost tombstones (issue #4357)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kookr-command-concurrent-rotate-'));
+    const journal = await CommandJournal.open({
+      kookrDir: dir,
+      nodeId: asNodeId('node-1'),
+      nodeEpoch: asNodeEpoch('1'),
+      compactAfterBytes: 256,
+    });
+    const writes: Array<Promise<void>> = [];
+    const grants: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      writes.push(journal.appendIntent(command({
+        commandId: asCommandId(`cmd-race-${i}`),
+        idempotencyKey: asIdempotencyKey(`idem-race-${i}`),
+      })));
+      grants.push(`grant-race-${i}`);
+      writes.push(journal.revokeGrant(asGrantId(`grant-race-${i}`)));
+    }
+    const settled = await Promise.allSettled(writes);
+    expect(settled.filter((r) => r.status === 'rejected')).toEqual([]);
+
+    // Every row survives in the audit chain (archives + active tail) ...
+    const auditFiles = [...await archiveNames(dir), 'audit.jsonl'];
+    const rows = (await Promise.all(auditFiles.map((name) => readFile(join(dir, name), 'utf8'))))
+      .join('')
+      .split('\n')
+      .filter((line) => line.trim())
+      .map((line) => JSON.parse(line) as { type: string; grantId?: string; commandId?: string });
+    expect(rows.filter((r) => r.type === 'grant.revoke').map((r) => r.grantId).sort()).toEqual([...grants].sort());
+    expect(rows.filter((r) => r.type === 'command.intent')).toHaveLength(40);
+    // ... no snapshot temp files are left behind ...
+    expect((await readdir(dir)).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+
+    // ... and a restart restores every tombstone.
+    const restarted = await CommandJournal.open({
+      kookrDir: dir,
+      nodeId: asNodeId('node-1'),
+      nodeEpoch: asNodeEpoch('1'),
+      compactAfterBytes: Number.MAX_SAFE_INTEGER,
+    });
+    for (const grant of grants) expect(restarted.hasTombstone(asGrantId(grant))).toBe(true);
+  });
+
   it('replays the compacted snapshot plus rows appended after the snapshot offset', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kookr-command-snapshot-tail-'));
     const compacted = await CommandJournal.open({

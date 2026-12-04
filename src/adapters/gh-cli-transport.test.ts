@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_GH_MAX_ATTEMPTS,
@@ -140,7 +141,7 @@ describe('isTransientGhError — classification matrix', () => {
 class FakeChild extends EventEmitter {
   stdout = new EventEmitter();
   stderr = new EventEmitter();
-  stdin = { write: vi.fn(), end: vi.fn() };
+  stdin = Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn() });
   kill = vi.fn();
 }
 
@@ -204,6 +205,42 @@ describe('spawnGhWithStdinOnce — stdin, exit code, and stderr mapping', () => 
     child.emit('error', spawnErr);
 
     await expect(promise).rejects.toBe(spawnErr);
+  });
+
+  it('decodes a multi-byte UTF-8 char split across stdout/stderr chunks intact (issue #4357)', async () => {
+    const child = new FakeChild();
+    const { spawnFn } = fakeSpawn(child);
+    const bytes = Buffer.from('a\u2014b', 'utf8'); // em dash is 3 bytes
+    const promise = spawnGhWithStdinOnce(['api'], 'body', 30_000, spawnFn);
+    child.stdout.emit('data', bytes.subarray(0, 2));
+    child.stdout.emit('data', bytes.subarray(2));
+    child.emit('close', 0);
+    await expect(promise).resolves.toBe('a\u2014b');
+
+    const failing = new FakeChild();
+    const failingSpawn = fakeSpawn(failing).spawnFn;
+    const rejected = spawnGhWithStdinOnce(['api'], 'body', 30_000, failingSpawn);
+    failing.stderr.emit('data', bytes.subarray(0, 3));
+    failing.stderr.emit('data', bytes.subarray(3));
+    failing.emit('close', 1);
+    await expect(rejected).rejects.toThrow('gh exited 1: a\u2014b');
+  });
+
+  it('handles an EPIPE on stdin and still reports the exit code (issue #4357)', async () => {
+    const child = new FakeChild();
+    const { spawnFn } = fakeSpawn(child);
+    const promise = spawnGhWithStdinOnce(['api'], 'body', 30_000, spawnFn);
+    // An EventEmitter with no 'error' listener throws synchronously here.
+    expect(() => child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))).not.toThrow();
+    child.emit('close', 1);
+    await expect(promise).rejects.toThrow('gh exited 1');
+  });
+
+  it('survives a real child that exits before reading a large stdin (issue #4357)', async () => {
+    const realSpawn = ((_cmd: string, _args: string[], opts: Parameters<typeof spawn>[2]) =>
+      spawn(process.execPath, ['-e', 'process.exit(3)'], opts)) as unknown as SpawnFn;
+    const big = 'x'.repeat(2 * 1024 * 1024);
+    await expect(spawnGhWithStdinOnce(['api'], big, 30_000, realSpawn)).rejects.toThrow('gh exited 3');
   });
 
   it('SIGKILLs and rejects on timeout', async () => {

@@ -422,6 +422,43 @@ function emptyDrainResult(remaining = 0): DrainLessonResult {
 type ReleaseSpoolLock = () => Promise<void>;
 const heldLocalSpoolLocks = new Set<string>();
 
+const inProcessSpoolQueues = new Map<string, Promise<void>>();
+
+/**
+ * Run `fn` while holding the directory lock at `lockPath`. Callers in this
+ * process queue FIFO on a promise chain first (no polling, so a burst of
+ * writers never exhausts `waitMs`); only the head of that queue contends for
+ * the cross-process lock, waiting up to `waitMs` before throwing
+ * `busyMessage`. Shared with the other user-scoped spools (signal outbox,
+ * retro-verify queue) so their read-modify-write of `pending.jsonl` is
+ * serialized across the CLI and the server.
+ */
+export async function withSpoolLock<T>(
+  lockPath: string,
+  waitMs: number,
+  busyMessage: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const previous = inProcessSpoolQueues.get(lockPath) ?? Promise.resolve();
+  let done!: () => void;
+  const mine = new Promise<void>((resolve) => { done = resolve; });
+  const tail = previous.then(() => mine);
+  inProcessSpoolQueues.set(lockPath, tail);
+  await previous;
+  try {
+    const release = await acquireSpoolLock(lockPath, waitMs);
+    if (!release) throw new Error(busyMessage);
+    try {
+      return await fn();
+    } finally {
+      await release();
+    }
+  } finally {
+    done();
+    if (inProcessSpoolQueues.get(lockPath) === tail) inProcessSpoolQueues.delete(lockPath);
+  }
+}
+
 async function acquireSpoolLock(lockPath: string, waitMs: number): Promise<ReleaseSpoolLock | null> {
   const deadline = Date.now() + waitMs;
   const releaseLocal = await acquireLocalSpoolLock(lockPath, deadline);

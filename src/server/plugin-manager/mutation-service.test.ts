@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, mkdir, writeFile, readFile, access } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, readFile, access, chmod, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -130,6 +130,27 @@ describe('PluginMutationService backup', () => {
     expect(result.ok).toBe(false);
     expect(result.backupPath).toBe(backup.backupPath);
   });
+
+  it.skipIf(process.getuid?.() === 0 || process.platform === 'win32')(
+    'fails closed when the copy fails, leaving the live dir and no partial backup (issue #4357)',
+    async () => {
+      await mkdir(pluginsDir, { recursive: true });
+      await writeFile(join(pluginsDir, 'important.json'), '{"keep":true}');
+      const locked = join(pluginsDir, 'locked');
+      await writeFile(locked, 'secret');
+      await chmod(locked, 0o000);
+      try {
+        const svc = new PluginMutationService();
+        await expect(svc.backupPluginsDir(pluginsDir)).rejects.toThrow(/Could not back up/);
+        // The live dir is untouched and no partial backup sibling is left.
+        expect(await readFile(join(pluginsDir, 'important.json'), 'utf8')).toBe('{"keep":true}');
+        const siblings = await readdir(dir);
+        expect(siblings.filter((n) => n.includes('kookr-install-backup'))).toEqual([]);
+      } finally {
+        await chmod(locked, 0o600);
+      }
+    },
+  );
 
   it('discard removes the backup after a successful mutation', async () => {
     await mkdir(pluginsDir, { recursive: true });

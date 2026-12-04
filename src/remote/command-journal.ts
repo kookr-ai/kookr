@@ -167,6 +167,15 @@ export class CommandJournal {
   private readonly commandLastSeenAt = new Map<CommandId, number>();
   private lastCompactedAuditSize = 0;
   private archiveCounter = 0;
+  private snapshotTmpCounter = 0;
+  /**
+   * Tail of the single-writer queue. Every append (and the rotation it may
+   * trigger) runs strictly after the previous one settles, so a rotation's
+   * rename + truncate can never interleave with another append: rows are never
+   * written into an archived segment's inode and then lost, and the rotation
+   * never stats/renames an audit file that another rotation just moved.
+   */
+  private writeQueue: Promise<void> = Promise.resolve();
 
   private constructor(
     private readonly auditPath: string,
@@ -431,10 +440,16 @@ export class CommandJournal {
     }
   }
 
-  private async append(row: CommandAuditRow): Promise<void> {
-    await mkdir(dirname(this.auditPath), { recursive: true });
-    await appendFile(this.auditPath, `${JSON.stringify(row)}\n`, 'utf8');
-    await this.compactIfNeeded();
+  private append(row: CommandAuditRow): Promise<void> {
+    const line = `${JSON.stringify(row)}\n`;
+    const run = this.writeQueue.then(async () => {
+      await mkdir(dirname(this.auditPath), { recursive: true });
+      await appendFile(this.auditPath, line, 'utf8');
+      await this.compactIfNeeded();
+    });
+    // A failed write must reject its own caller but not wedge later writers.
+    this.writeQueue = run.catch(() => {});
+    return run;
   }
 
   private async readSnapshot(): Promise<CommandJournalSnapshot | null> {
@@ -630,7 +645,10 @@ export class CommandJournal {
       tombstones: [...this.tombstones],
     };
     await mkdir(dirname(this.snapshotPath), { recursive: true });
-    const tmp = `${this.snapshotPath}.${process.pid}.tmp`;
+    // Unique per write: a fixed name lets two writers rename the same temp
+    // file, and the loser fails with ENOENT.
+    this.snapshotTmpCounter += 1;
+    const tmp = `${this.snapshotPath}.${process.pid}.${this.snapshotTmpCounter}.${Math.random().toString(36).slice(2, 8)}.tmp`;
     let renamed = false;
     try {
       await writeFile(tmp, `${JSON.stringify(snapshot)}\n`, 'utf8');

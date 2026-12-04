@@ -80,6 +80,12 @@ export function readQuotaFetchTimeoutMs(env: NodeJS.ProcessEnv = process.env): n
  * QuotaAdapter polls the Anthropic OAuth usage endpoint for quota utilization.
  * Read-only credential access — never attempts token refresh.
  */
+/** A usage response whose body was already consumed under the fetch deadline. */
+interface UsageFetchResult {
+  response: Response;
+  body: { kind: 'json'; value: unknown } | { kind: 'invalid-json' } | { kind: 'unread' };
+}
+
 export class QuotaAdapter {
   private latest: QuotaStatus | null = null;
   private state: PollerState = 'idle';
@@ -100,16 +106,18 @@ export class QuotaAdapter {
   }
 
   /**
-   * Fetch the usage endpoint with a bounded deadline. On timeout the
-   * AbortController aborts the request, so `fetch` rejects with an AbortError
-   * that the caller's catch routes into the normal failure/backoff path — the
-   * poll always settles instead of hanging forever.
+   * Fetch the usage endpoint with a bounded deadline that covers the body
+   * read too. On timeout the AbortController aborts the request (or the body
+   * stream), so the promise rejects into the caller's normal failure/backoff
+   * path: the poll always settles, even when the server sends headers and
+   * then stalls the body (issue #4357). A 2xx body is read here, under the
+   * deadline; any other body is cancelled unread so the socket is released.
    */
-  private async fetchUsage(token: string): Promise<Response> {
+  private async fetchUsage(token: string): Promise<UsageFetchResult> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.fetchTimeoutMs);
     try {
-      return await fetch(USAGE_API, {
+      const response = await fetch(USAGE_API, {
         headers: {
           'Authorization': `Bearer ${token}`,
           'anthropic-beta': BETA_HEADER,
@@ -117,6 +125,17 @@ export class QuotaAdapter {
         },
         signal: controller.signal,
       });
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        return { response, body: { kind: 'unread' } };
+      }
+      try {
+        return { response, body: { kind: 'json', value: await response.json() as unknown } };
+      } catch (err) {
+        // A deadline hit mid-body is a network failure, not bad JSON.
+        if (controller.signal.aborted) throw err;
+        return { response, body: { kind: 'invalid-json' } };
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -206,7 +225,7 @@ export class QuotaAdapter {
 
     try {
       this.lastAttemptedToken = token;
-      const response = await this.fetchUsage(token);
+      const { response, body } = await this.fetchUsage(token);
 
       if (response.status === 401) {
         // Token expired — try re-reading (Claude Code may have refreshed it)
@@ -214,11 +233,11 @@ export class QuotaAdapter {
         if (refreshedToken && refreshedToken !== token) {
           // Token was refreshed, retry once
           this.lastAttemptedToken = refreshedToken;
-          const retryResponse = await this.fetchUsage(refreshedToken);
-          if (retryResponse.status === 401) {
+          const retry = await this.fetchUsage(refreshedToken);
+          if (retry.response.status === 401) {
             return this.handleAuthFailure('OAuth token expired and re-read failed');
           }
-          return this.handleResponse(retryResponse);
+          return this.handleResponse(retry);
         }
         return this.handleAuthFailure('OAuth token expired');
       }
@@ -242,7 +261,7 @@ export class QuotaAdapter {
         return false;
       }
 
-      return this.handleResponse(response);
+      return this.handleResponse({ response, body });
     } catch (err) {
       this.consecutiveFailures++;
       this.consecutiveSuccesses = 0;
@@ -254,7 +273,7 @@ export class QuotaAdapter {
     }
   }
 
-  private async handleResponse(response: Response): Promise<boolean> {
+  private async handleResponse({ response, body: read }: UsageFetchResult): Promise<boolean> {
     if (!response.ok) {
       this.consecutiveFailures++;
       this.consecutiveSuccesses = 0;
@@ -265,10 +284,7 @@ export class QuotaAdapter {
       return false;
     }
 
-    let body: unknown;
-    try {
-      body = await response.json();
-    } catch {
+    if (read.kind !== 'json') {
       this.consecutiveFailures++;
       this.consecutiveSuccesses = 0;
       this.doublePollInterval();
@@ -277,6 +293,7 @@ export class QuotaAdapter {
       console.warn('[quota] Invalid JSON in usage response');
       return false;
     }
+    const body = read.value;
 
     // Schema validation: expect an object with five_hour and/or seven_day
     if (!body || typeof body !== 'object') {

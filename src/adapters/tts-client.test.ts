@@ -1,5 +1,6 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { synthesize, TTSClientError } from './tts-client.js';
+import { startStalledBodyServer } from '../test-utils/stalled-body-server.js';
 
 describe('synthesize', () => {
   let originalFetch: typeof globalThis.fetch;
@@ -51,5 +52,31 @@ describe('synthesize', () => {
 
     await synthesize({ ttsUrl: 'http://tts/', text: 'x', voice: 'v' });
     expect(fetchSpy).toHaveBeenCalledWith('http://tts/synthesize', expect.anything());
+  });
+});
+
+describe('synthesize — stalled response bodies (issue #4357)', () => {
+  test('times out when the server sends headers and then stalls the body', async () => {
+    const server = await startStalledBodyServer(200);
+    try {
+      const started = Date.now();
+      await expect(synthesize({ ttsUrl: server.url, text: 'x', voice: 'v', timeoutMs: 100 }))
+        .rejects.toMatchObject({ kind: 'timeout' });
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('times out on a stalled error body too', async () => {
+    const server = await startStalledBodyServer(503);
+    try {
+      const started = Date.now();
+      await expect(synthesize({ ttsUrl: server.url, text: 'x', voice: 'v', timeoutMs: 100 }))
+        .rejects.toMatchObject({ kind: 'timeout' });
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      await server.close();
+    }
   });
 });
