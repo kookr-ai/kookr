@@ -627,7 +627,9 @@ describe('stacking scale (#4361)', () => {
       // The palette opens over any dialog (⌘K), so it must never hide under one.
       expect(z(modal), modal).toBeLessThan(z('--z-command-palette'));
     }
-    expect(z('--z-command-palette')).toBeLessThan(z('--z-toast'));
+    expect(z('--z-command-palette')).toBeLessThan(z('--z-banner'));
+    expect(z('--z-banner')).toBeLessThan(z('--z-banner-dialog'));
+    expect(z('--z-banner-dialog')).toBeLessThan(z('--z-toast'));
     expect(z('--z-toast')).toBeLessThan(z('--z-tooltip'));
   });
 

@@ -37,8 +37,8 @@
      layers use them: fixed or absolute surfaces that sort against each other
      across the app. Low to high: in-panel overlays and popovers < panels <
      Lucy's dock < bubbles < menus < modal dialogs < full-screen overlays <
-     the command palette < toasts (incl. undo and achievement toasts) <
-     tooltips < the skip link. Local stacking inside one component (sticky
+     the command palette < the plugin banner and its confirm < toasts
+     (incl. undo and achievement toasts) < tooltips < the skip link. Local stacking inside one component (sticky
      headers, focus rings: 0..5) stays a literal number. */
   --z-dropdown: 10;
   --z-panel-overlay: 40;
@@ -56,6 +56,8 @@
   --z-fullscreen: 230;
   --z-fullscreen-raised: 240;
   --z-command-palette: 250;
+  --z-banner: 260;
+  --z-banner-dialog: 270;
   --z-toast: 500;
   --z-tooltip: 600;
   --z-skip-link: 700;
