@@ -233,6 +233,36 @@ describe('StateStore + DailyCap', () => {
     const b = await StateStore.open(path);
     expect(b.get().agentDefaultsByUser['123']).toBe('grok-build');
   });
+
+  // Issue #4358: concurrent updates shared one state.json.tmp, so 19 of 20
+  // rejected with ENOENT (one writer's rename stole another's temp file).
+  it('concurrent updates all resolve, leave no temp files and persist the final state', async () => {
+    const fs = await import('node:fs/promises');
+    const path = join(tmp, 'state.json');
+    const a = await StateStore.open(path);
+    const results = await Promise.allSettled(
+      Array.from({ length: 20 }, (_, i) => a.update((s) => { s.offset = i + 1; s.spawnsByMs.push(i); })),
+    );
+    expect(results.filter((r) => r.status === 'rejected')).toEqual([]);
+    expect((await fs.readdir(tmp)).sort()).toEqual(['state.json']);
+    const b = await StateStore.open(path);
+    expect(b.get().offset).toBe(20);
+    expect(b.get().spawnsByMs).toHaveLength(20);
+  });
+
+  it('a failed write rejects its caller but does not wedge later updates', async () => {
+    const fs = await import('node:fs/promises');
+    const dir = join(tmp, 'gone');
+    await fs.mkdir(dir);
+    const path = join(dir, 'state.json');
+    const a = await StateStore.open(path);
+    await fs.rm(dir, { recursive: true });
+    await expect(a.update((s) => { s.offset = 1; })).rejects.toThrow();
+    await fs.mkdir(dir);
+    await a.update((s) => { s.offset = 2; });
+    const b = await StateStore.open(path);
+    expect(b.get().offset).toBe(2);
+  });
 });
 
 describe('PendingStore', () => {

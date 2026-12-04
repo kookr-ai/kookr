@@ -20,10 +20,11 @@
  * All persistence is in <dataDir>/telegram/.
  */
 
-import { mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isAgentType, type AgentType } from '../../shared/contracts/agent-types.js';
 import { readProcessStartTimeMs } from '../../adapters/process-tree.js';
+import { atomicWriteFile } from '../../core/persistence-utils.js';
 
 // ---------------------------------------------------------------------------
 // Token bucket (per-sender, in-memory, simple)
@@ -273,6 +274,7 @@ export function pruneSentNotifications(
 
 export class StateStore {
   private state: IntegrationState;
+  private writeQueue: Promise<void> = Promise.resolve();
   constructor(private readonly path: string, initial: IntegrationState) {
     this.state = initial;
   }
@@ -312,18 +314,20 @@ export class StateStore {
     mut(this.state);
     await this.persist();
   }
-  private async persist(): Promise<void> {
-    const tmp = `${this.path}.tmp`;
-    let renamed = false;
-    try {
-      await writeFile(tmp, JSON.stringify(this.state), { mode: 0o600 });
-      await rename(tmp, this.path);
-      renamed = true;
-    } finally {
-      if (!renamed) {
-        try { await unlink(tmp); } catch { /* best-effort temp cleanup */ }
-      }
-    }
+  /**
+   * Writes are serialized through one queue and each uses a unique temp file
+   * (`atomicWriteFile`). Concurrent `update()` calls used to share one
+   * `state.json.tmp`, so one writer's rename stole another's temp file and the
+   * loser rejected with ENOENT, which halts the poll loop (issue #4358). Each
+   * queued write snapshots the state when it runs, so the last write on disk
+   * always reflects every mutation applied before it.
+   */
+  private persist(): Promise<void> {
+    const write = (): Promise<void> => atomicWriteFile(this.path, JSON.stringify(this.state), { mode: 0o600 });
+    const next = this.writeQueue.then(write, write);
+    // Keep the queue alive after a failed write; the caller still sees the error.
+    this.writeQueue = next.catch(() => undefined);
+    return next;
   }
 }
 

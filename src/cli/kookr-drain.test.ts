@@ -108,6 +108,49 @@ describe('runDrainCli', () => {
     expect(errors).toEqual(['Usage: kookr <drain|resume|drain status> [--json]']);
   });
 
+  // Issue #4358: help and unknown arguments must never reach the server, since
+  // the default action (POST /api/admin/drain|resume) mutates live state.
+  it.each([
+    [['drain', '--help']],
+    [['drain', '-h']],
+    [['resume', '--help']],
+    [['resume', '-h']],
+    [['drain', 'status', '--help']],
+    [['drain', 'help']],
+  ])('%j prints usage, exits 0 and sends no request', async (argv) => {
+    const fetchImpl = vi.fn();
+    const { out, logs } = mkOut();
+    const code = await runDrainCli(argv, { env: ENV, out, fetchImpl: fetchImpl as never });
+    expect(code).toBe(0);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(logs.join('\n')).toContain('Usage: kookr <drain|resume|drain status> [--json]');
+  });
+
+  it.each([
+    [['drain', 'statu']],
+    [['drain', '--force']],
+    [['resume', 'now']],
+    [['resume', 'status']],
+    [['drain', 'status', 'extra']],
+    [['drain', '--jsn']],
+  ])('%j rejects the unknown argument with exit 2 and sends no request', async (argv) => {
+    const fetchImpl = vi.fn();
+    const { out, errors } = mkOut();
+    const code = await runDrainCli(argv, { env: ENV, out, fetchImpl: fetchImpl as never });
+    expect(code).toBe(2);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(errors.join('\n')).toContain(`Unknown argument(s) for kookr ${argv[0]}: ${argv.slice(1).join(' ')}`);
+  });
+
+  it('unknown argument with --json emits a USER_ERROR envelope', async () => {
+    const fetchImpl = vi.fn();
+    const { out, logs } = mkOut();
+    const code = await runDrainCli(['drain', 'statu', '--json'], { env: ENV, out, fetchImpl: fetchImpl as never });
+    expect(code).toBe(2);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(JSON.parse(logs[0])).toMatchObject({ ok: false, code: 'USER_ERROR' });
+  });
+
   it('drain --json → prints a single JSON envelope instead of human text', async () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse(200, { accepting: false, draining: true, since: '2026-05-29T12:00:00.000Z', runningTasks: 3, changed: true }),

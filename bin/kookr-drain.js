@@ -23,6 +23,18 @@ import { resolvePort } from './kookr-status.js';
 
 const ADMIN_TOKEN_HEADER = 'x-kookr-admin-token';
 
+const USAGE_LINE = 'Usage: kookr <drain|resume|drain status> [--json]';
+
+const USAGE = `${USAGE_LINE}
+
+  kookr drain          Stop accepting new task launches (running tasks finish).
+  kookr resume         Accept new task launches again.
+  kookr drain status   Show the current drain state without changing it.
+
+Options:
+  --json       Print one machine-readable JSON envelope.
+  -h, --help   Show this help.`;
+
 function adminHeaders(env) {
   const token = env.KOOKR_ADMIN_TOKEN?.trim();
   return token ? { [ADMIN_TOKEN_HEADER]: token } : {};
@@ -60,15 +72,29 @@ async function runDrainCli(argv, { env = process.env, out = console, fetchImpl =
   const json = argv.includes('--json');
   const positional = argv.filter((tok) => tok !== '--json');
   const verb = positional[0];
+  // Help must never reach the server: `kookr drain --help` used to fall through
+  // to POST /api/admin/drain and silently cordon a live node (issue #4358).
+  if (positional.some((tok) => tok === '-h' || tok === '--help' || tok === 'help')) {
+    out.log(USAGE);
+    return 0;
+  }
   if (verb !== 'drain' && verb !== 'resume') {
+    return fail(out, json, { code: 'USER_ERROR', message: USAGE_LINE, exitCode: 2 });
+  }
+  // Only the exact shapes `drain`, `drain status` and `resume` are accepted. Any
+  // other token (an unknown flag, a typo like `drain statu`) is rejected before
+  // any request is sent, because the default action mutates server state.
+  const extra = positional.slice(1);
+  const isStatus = verb === 'drain' && extra.length === 1 && extra[0] === 'status';
+  if (extra.length > 0 && !isStatus) {
     return fail(out, json, {
       code: 'USER_ERROR',
-      message: 'Usage: kookr <drain|resume|drain status> [--json]',
+      message: `Unknown argument(s) for kookr ${verb}: ${extra.join(' ')}\n${USAGE_LINE}`,
       exitCode: 2,
     });
   }
   // `kookr drain status` reads state without mutating; `kookr drain` / `kookr resume` mutate.
-  const action = verb === 'drain' && positional[1] === 'status' ? 'status' : verb;
+  const action = isStatus ? 'status' : verb;
 
   const resolved = await resolvePort(env);
   if (resolved.kind === 'invalid') {

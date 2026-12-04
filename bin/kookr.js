@@ -357,8 +357,10 @@ async function main({
   // Operator drain / resume control (issue #659). Runs as a thin HTTP client
   // against the running server rather than booting one, so it dispatches here.
   if (command === 'drain' || command === 'resume') {
+    // `--help` and unknown arguments are rejected inside runDrainCli before any
+    // request, so `kookr drain --help` never cordons the node (issue #4358).
     const { runDrainCli } = await import('./kookr-drain.js');
-    return exit(await runDrainCli(argv));
+    return exit(await runDrainCli(argv, { env, out }));
   }
 
   // Orchestration pause/resume/status (issue #2672). Thin HTTP client against

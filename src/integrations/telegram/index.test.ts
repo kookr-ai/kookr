@@ -323,7 +323,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       data: cbData,
       messageId: sent.chat_id ?? 1, // anything; not asserted
     })]);
-    await sleep(200);
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled(), 5000);
 
     expect(launchTaskMock).toHaveBeenCalledTimes(1);
     const launchOpts = launchTaskMock.mock.calls[0][0] as LaunchOpts;
@@ -334,6 +334,34 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     expect(launchOpts.prompt).toBe('Investigate sweep button placement.');
   });
 
+  // Issue #4358: a user removed from the allowlist could still launch a task
+  // from a confirmation persisted before the removal, because the check was
+  // `from.id !== chatId && !allowed` and ran after consume().
+  it('revoked user cannot launch from a persisted confirmation, and the confirmation is not consumed', async () => {
+    const REVOKED = 222;
+    fake.queueUpdates([makeMessage({ update_id: 1, userId: REVOKED, text: 'fix it' })]);
+    handle = await startTelegramTrigger(makeDeps({ allowedUserIds: new Set([REVOKED]) }));
+    await waitFor(() => expect(fake.outbound.sendMessage.length).toBeGreaterThan(0));
+    const sent = fake.outbound.sendMessage[fake.outbound.sendMessage.length - 1] as any;
+    const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
+    expect(cbData).toMatch(/^[0-9a-f]{32}:y$/);
+    await handle.stop();
+
+    // Restart with the user revoked; they click their own old button.
+    handle = await startTelegramTrigger(makeDeps({ allowedUserIds: new Set([ALLOWED_USER_ID]) }));
+    fake.queueUpdates([makeCallback({ update_id: 2, userId: REVOKED, data: cbData, messageId: 1 })]);
+    await waitFor(() => expect(fake.outbound.answerCallbackQuery.length).toBeGreaterThan(0));
+    await sleep(100);
+    expect(launchTaskMock).not.toHaveBeenCalled();
+    await handle.stop();
+
+    // The confirmation must still be pending: once the user is allowed again,
+    // the same button launches exactly one task.
+    handle = await startTelegramTrigger(makeDeps({ allowedUserIds: new Set([REVOKED]) }));
+    fake.queueUpdates([makeCallback({ update_id: 3, userId: REVOKED, data: cbData, messageId: 1 })]);
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalledTimes(1));
+  });
+
   it('callback "n" cancels without spawning', async () => {
     fake.queueUpdates([makeMessage({ update_id: 1, userId: ALLOWED_USER_ID, text: 'fix it' })]);
     handle = await startTelegramTrigger(makeDeps());
@@ -342,9 +370,8 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     const noData = cbData.replace(/:y$/, ':n');
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: noData, messageId: 1 })]);
-    await sleep(200);
+    await waitFor(() => expect(fake.outbound.editMessageText.some((e) => /Cancelled/.test(e.text))).toBe(true), 5000);
     expect(launchTaskMock).not.toHaveBeenCalled();
-    expect(fake.outbound.editMessageText.some((e) => /Cancelled/.test(e.text))).toBe(true);
   });
 
   it('expired callback gets explicit UX', async () => {
@@ -383,7 +410,8 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
 
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
-    await sleep(200);
+    // State writes fsync (atomicWriteFile), so wait for the launch instead of a fixed sleep.
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled(), 5000);
 
     expect(launchTaskMock).toHaveBeenCalledTimes(1);
     expect((launchTaskMock.mock.calls[0][0] as LaunchOpts).agentType).toBe('codex-cli');
@@ -568,7 +596,8 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
 
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 3, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
-    await sleep(200);
+    // State writes fsync (atomicWriteFile), so wait for the launch instead of a fixed sleep.
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled(), 5000);
 
     expect(launchTaskMock).toHaveBeenCalledTimes(1);
     expect((launchTaskMock.mock.calls[0][0] as LaunchOpts).agentType).toBe('codex-cli');
@@ -633,14 +662,15 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const sent = fake.outbound.sendMessage[fake.outbound.sendMessage.length - 1] as any;
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
-    await sleep(200);
-    expect(launchTaskMock).not.toHaveBeenCalled();
     // The dry-run reply should appear (either as edit or callback answer).
-    const allText = [
-      ...fake.outbound.editMessageText.map((e) => e.text),
-      ...fake.outbound.answerCallbackQuery.map((a) => a.text ?? ''),
-    ].join(' ');
-    expect(allText).toMatch(/DRY-RUN/);
+    await waitFor(() => {
+      const allText = [
+        ...fake.outbound.editMessageText.map((e) => e.text),
+        ...fake.outbound.answerCallbackQuery.map((a) => a.text ?? ''),
+      ].join(' ');
+      expect(allText).toMatch(/DRY-RUN/);
+    }, 5000);
+    expect(launchTaskMock).not.toHaveBeenCalled();
   });
 
   it('block-alert (R16) sends a Telegram message for a remote-spawned task', async () => {
@@ -650,7 +680,8 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const sent = fake.outbound.sendMessage[fake.outbound.sendMessage.length - 1] as any;
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
-    await sleep(200);
+    // State writes fsync (atomicWriteFile), so wait for the launch instead of a fixed sleep.
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled(), 5000);
     // The launch was real (not dry-run); the integration should have recorded
     // the (taskId → chatId) mapping. Now fire a permission-blocked event.
     handle!.onPermissionBlocked('t-test-123', 'Bash(git push origin feat-x)');
@@ -670,7 +701,8 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const sent = fake.outbound.sendMessage[fake.outbound.sendMessage.length - 1] as any;
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
-    await sleep(200);
+    // State writes fsync (atomicWriteFile), so wait for the launch instead of a fixed sleep.
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled(), 5000);
     // Credential-shaped prompt — the integration must replace the body with the redaction sentinel.
     handle!.onPermissionBlocked('t-test-123', 'Bash(curl "https://example.invalid/?api_key=fake-test-value")');
     await sleep(50);
@@ -755,7 +787,8 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const sent = fake.outbound.sendMessage[fake.outbound.sendMessage.length - 1] as any;
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
-    await sleep(200);
+    // State writes fsync (atomicWriteFile), so wait for the launch instead of a fixed sleep.
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled(), 5000);
 
     await handle!.onTaskOutcome('t-test-123', {
       kind: 'completion_ready',
