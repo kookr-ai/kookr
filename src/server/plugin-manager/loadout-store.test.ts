@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   LoadoutStore,
   LOADOUT_STORE_FILENAME,
+  ReservedLoadoutKeyError,
   PLUGIN_FLEET_FILENAME,
   partitionByInstalled,
   prepareSpawnLoadout,
@@ -84,6 +85,43 @@ describe('LoadoutStore', () => {
     expect(parsed.version).toBe(1);
     expect(parsed.levels['task-type']['claude-code']).toEqual({ plugins: { 'a@m': true } });
   });
+
+  // Issue #4358: '__proto__' replaced the level map's prototype instead of
+  // storing an entry, so the write "succeeded" and was dropped from disk.
+  test.each(['__proto__', 'constructor', 'prototype'])(
+    'setLevelState rejects the reserved key %s and leaves the file and Object.prototype untouched',
+    async (key) => {
+      await store.setLevelState('project', 'proj', { plugins: { 'a@m': true } });
+      const before = readFileSync(join(dir, LOADOUT_STORE_FILENAME), 'utf8');
+      await expect(store.setLevelState('project', key, { plugins: { 'b@m': true } })).rejects.toBeInstanceOf(
+        ReservedLoadoutKeyError,
+      );
+      expect(readFileSync(join(dir, LOADOUT_STORE_FILENAME), 'utf8')).toBe(before);
+      expect(({} as Record<string, unknown>).plugins).toBeUndefined();
+    },
+  );
+
+  test('read skips reserved keys in a hand-edited file and keeps the rest', async () => {
+    writeFileSync(
+      join(dir, LOADOUT_STORE_FILENAME),
+      '{"version":1,"levels":{"project":{"__proto__":{"plugins":{"x@m":true}},"constructor":{"plugins":{"y@m":true}},"ok":{"plugins":{"z@m":true}}}}}',
+    );
+    const data = await store.read();
+    expect(Object.keys(data.levels.project)).toEqual(['ok']);
+    expect(Object.getPrototypeOf(data.levels.project)).toBe(Object.prototype);
+  });
+
+  test.each(['__proto__', 'constructor', 'prototype', 'toString', 'hasOwnProperty'])(
+    'resolveForLaunch never matches an inherited Object.prototype member (%s)',
+    async (key) => {
+      const { loadout, provenance } = await store.resolveForLaunch(
+        { projectId: key, playbookId: key, taskType: key },
+        { mode: 'bypass' },
+      );
+      expect(loadout.enabledOverrides).toEqual({});
+      expect(provenance.winningLevel).toBe('none');
+    },
+  );
 });
 
 describe('LoadoutStore — fleet file (plugin-fleet.json)', () => {

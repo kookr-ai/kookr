@@ -55,7 +55,7 @@ import type { CollaborationAuditLog } from '../collaboration-audit-log.js';
 import type { AuditSinkMetricsSnapshot } from '../prometheus-exposition.js';
 import type { SessionAuthConfig } from '../auth-session.js';
 import { bodyLimit } from 'hono/body-limit';
-import type { MiddlewareHandler } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import type { RequestDurationMetrics } from '../request-duration-metrics.js';
 import type { ControlPlaneLatencyMetrics } from '../control-plane-latency-metrics.js';
 import type { HotPathSampler } from '../../core/hot-path-sampler.js';
@@ -1154,4 +1154,25 @@ export function createJsonRequestBodyLimitMiddleware(limitBytes: number): Middle
       limitBytes,
     }, 413),
   });
+}
+
+/**
+ * Read the request body as a JSON object (`{...}`). Returns `null` when the body
+ * is not valid JSON, is empty, or is valid JSON that is not an object (`null`,
+ * an array, a string, a number or a boolean). Routes answer 400 on `null`
+ * instead of crashing with 500 on `body.field` (issue #4358): JSON `null`
+ * passes a bare `try { await c.req.json() } catch` and then throws a TypeError.
+ *
+ * A route whose body is optional can use `(await parseJsonObject(c)) ?? {}`.
+ */
+export async function parseJsonObject(c: Context): Promise<Record<string, unknown> | null> {
+  let parsed: unknown;
+  try {
+    parsed = await c.req.json();
+  } catch {
+    return null;
+  }
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
 }
