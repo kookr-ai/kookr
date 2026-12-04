@@ -23,7 +23,7 @@ import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { LocalDtachBackend, buildDtachSpawn } from './local-dtach-backend.js';
 import { DtachRingStore, RING_IDLE_CAPACITY_BYTES, createDtachRingState } from './dtach-ring-store.js';
-import { findDtachMasterPidSync, verifyMasterIdentity } from './local-dtach-process-identity.js';
+import { findDtachMasterPidSync, findDtachMasterPidWithPs, verifyMasterIdentity } from './local-dtach-process-identity.js';
 import { type BackendError, SessionGoneError, WriteTimeoutError } from './terminal-backend.js';
 import { isTestSuiteDtachCmdline, reapDtachReferencing } from '../test-utils/reap-dtach.js';
 
@@ -773,6 +773,8 @@ describe('LocalDtachBackend', () => {
       // binary, but is not the master: identity must reject it (#4352).
       expect(verifyMasterIdentity(masters[0]!.pid, sock, DTACH!)).toBe(true);
       for (const attach of attaches) expect(verifyMasterIdentity(attach.pid, sock, DTACH!)).toBe(false);
+      // The macOS `ps` scan parses the same argv shape; `ps` exists on Linux too, so pin it here.
+      expect(findDtachMasterPidWithPs(sock, DTACH!)).toBe(masters[0]!.pid);
 
       await backend.killSession(id);
     },
@@ -2827,6 +2829,7 @@ describe('LocalDtachBackend master-identity safety (issue #4352)', () => {
     });
 
     expect(findDtachMasterPidSync(sock, 'dtach')).toBe(-1);
+    expect(findDtachMasterPidWithPs(sock, 'dtach')).toBe(-1);
     expect(verifyMasterIdentity(decoyPid, sock, 'dtach')).toBe(false);
 
     writeEntry('id4352-decoy', -1, sock);

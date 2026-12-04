@@ -155,6 +155,24 @@ describe('extractDeliverable refuses a .git that redirects to another host repos
     await expectRefused('sec-bare', 'not a valid repository');
   });
 
+  // The bare-repo fallback with a `.git` that every structural check accepts: git refuses it only because
+  // `objects`/`refs` are not searchable. Root bypasses the permission, and so would git, so the case needs non-root.
+  test.skipIf(process.getuid?.() === 0)('non-searchable .git/objects and .git/refs (mode 0644) are refused', async () => {
+    for (const n of ['objects', 'refs']) {
+      rmSync(join(clone, '.git', n), { recursive: true, force: true });
+      mkdirSync(join(clone, '.git', n), { mode: 0o644 });
+    }
+    writeFileSync(join(clone, 'HEAD'), 'ref: refs/heads/main\n');
+    for (const n of ['objects', 'refs']) symlinkSync(join(secret, '.git', n), join(clone, n));
+    await expectRefused('sec-noexec', 'not a valid repository');
+  });
+
+  test('a garbage .git/HEAD (with valid objects and refs) is refused', async () => {
+    writeFileSync(join(clone, '.git', 'HEAD'), 'garbage\n');
+    for (const n of ['HEAD', 'objects', 'refs']) symlinkSync(join(secret, '.git', n), join(clone, n));
+    await expectRefused('sec-badhead', 'not a valid repository');
+  });
+
   test('a regular clone still extracts after the checks', async () => {
     renameSync(join(clone, 'a.txt'), join(clone, 'b.txt'));
     g(clone, 'add', '-A');

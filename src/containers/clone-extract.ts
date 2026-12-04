@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { constants as fsConstants } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile } from 'node:fs/promises';
+import { access, lstat, mkdir, open, readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 const execFileAsync = promisify(execFile);
@@ -50,8 +50,10 @@ async function lstatOrUndefined(path: string) {
  * - `commondir` redirects `objects/` and `refs/`, `objects/info/alternates` / `http-alternates` add another object store;
  * - no symlink anywhere under `.git` (a fresh clone has none): `objects`, `objects/pack`, `refs`, `HEAD`, … could each
  *   point into a host repo;
- * - `HEAD`, `objects/` and `refs/` must be valid, or git's repository discovery skips `.git` and serves the clone
- *   directory itself as a bare repository, whose top-level `objects`/`HEAD` the checks above never looked at.
+ * - `.git` must pass git's own `is_git_directory` test (a valid `HEAD`, and `objects/` and `refs/` directories it can
+ *   search, checked with the same `access(X_OK)` git uses), or upload-pack's discovery skips `.git` and serves the
+ *   clone directory itself as a bare repository, whose top-level `HEAD`/`objects`/`refs` the checks above never see.
+ *   A worker can trigger that fallback with directories that exist but are not searchable (mode 0644).
  * The worker's container is expected to be stopped before extraction; these checks do not defend against a swap racing
  * the fetch.
  */
@@ -79,7 +81,11 @@ async function assertSafeGitDir(cloneDir: string): Promise<void> {
   }
   const [head, objects, refs] = await Promise.all(['HEAD', 'objects', 'refs'].map((n) => lstatOrUndefined(join(gitDir, n))));
   const headText = head?.isFile() && head.size < 4096 ? await readFile(join(gitDir, 'HEAD'), 'utf8').catch(() => '') : '';
-  if (!VALID_HEAD.test(headText) || !objects?.isDirectory() || !refs?.isDirectory()) {
+  const searchable = async (n: string) => access(join(gitDir, n), fsConstants.X_OK).then(() => true, () => false);
+  if (
+    !VALID_HEAD.test(headText) || !objects?.isDirectory() || !refs?.isDirectory()
+    || !(await searchable('objects')) || !(await searchable('refs'))
+  ) {
     throw new Error('clone .git is not a valid repository (HEAD, objects or refs missing); refusing to fetch from it');
   }
 }

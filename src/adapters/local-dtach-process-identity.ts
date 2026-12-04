@@ -10,8 +10,8 @@ import type { DtachManifestEntry } from './dtach-manifest-store.js';
 
 /**
  * Verify a manifest entry's pid is actually our dtach master, not a
- * recycled pid that happens to be alive. Checks `/proc/<pid>/exe` resolves
- * to the dtach binary AND `/proc/<pid>/cmdline` contains the socket path.
+ * recycled pid that happens to be alive. See {@link verifyMasterIdentity}:
+ * the executable is dtach and argv is exactly `dtach -n <sock> …`.
  */
 export function verifyEntryOwnership(entry: DtachManifestEntry, dtachBinary: string): boolean {
   const pid = entry.pid > 0 ? entry.pid : findDtachMasterPidSync(entry.sock, dtachBinary);
@@ -181,7 +181,9 @@ export function findDtachMasterPidWithPs(sock: string, dtachBinary: string): num
     for (const line of output.split('\n')) {
       const match = /^\s*(\d+)\s+(.+)$/.exec(line);
       if (!match || !match[2].includes(sock)) continue;
-      if (isDtachMasterArgv(match[2].trim().split(/\s+/), sock, dtachBinary)) return Number(match[1]);
+      if (!isDtachMasterArgv(match[2].trim().split(/\s+/), sock, dtachBinary)) continue;
+      const pid = Number(match[1]);
+      if (isDtachMasterProcess(pid, sock, dtachBinary)) return pid;
     }
     return -1;
   } catch {
