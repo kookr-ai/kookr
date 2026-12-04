@@ -1097,7 +1097,7 @@ function reparkPendingAfterFailedProbe(
   if (!decision.probe) return false;
   const current = taskStore.getTask(taskId);
   if (!current) return false;
-  if (current.status === 'completed' || current.status === 'terminated' || current.status === 'cancelled') {
+  if (isTerminalStatus(current.status)) {
     taskStore.setLaunchAdmission(taskId, undefined);
     return false;
   }

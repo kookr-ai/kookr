@@ -183,6 +183,12 @@ export interface TimerDeps {
   shadowRegistry?: ShadowDetectorRegistry;
   /** Agent lifecycle deps — needed for pending task promotion. */
   agentLifecycleDeps?: AgentLifecycleDeps;
+  /**
+   * The server's canonical lifecycle deps (issue #4360), built once by
+   * `createServerLifecycleDeps`. When present, every sweep tears tasks down
+   * through it; the per-field wiring below is a fallback for timer unit tests.
+   */
+  lifecycleDeps?: LifecycleDeps;
   /** Durable terminal-tail store for auto-close / liveness completion paths. */
   taskTailStore?: import('../core/task-tail-store.js').TaskTailStore;
   /** Optional quota adapter for plan usage polling. */
@@ -1767,7 +1773,7 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
   }, 5_000);
 
   // --- Periodic liveness check ---
-  const lifecycleDeps: LifecycleDeps = {
+  const lifecycleDeps: LifecycleDeps = deps.lifecycleDeps ?? {
     adapter, monitor, taskStore, hookWatcher, watchdog, shadowRegistry, tokenTracker,
     queue,
     suppressionTracker: deps.suppressionTracker,

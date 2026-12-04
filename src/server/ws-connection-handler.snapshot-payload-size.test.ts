@@ -69,10 +69,7 @@ function makeDeps(tempDir: string, observations: SnapshotPayloadSizeObservation[
     serverStartedAt: '2000-01-01T00:00:00.000Z',
     serverCwd: '/repo',
     abortPendingSuggestion: () => {},
-    lifecycleExtras: {
-      hookWatcher: { stop() {} },
-      watchdog: { unregisterAgent() {} },
-    },
+    lifecycleDeps: {} as WsConnectionDeps['lifecycleDeps'],
     agentLifecycleDeps: {} as WsConnectionDeps['agentLifecycleDeps'],
     broadcastToAll: () => {},
     broadcastProjectSummaries: () => {},

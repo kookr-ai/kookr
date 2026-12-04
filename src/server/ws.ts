@@ -1,3 +1,4 @@
+import { withoutAutoRetry } from './bootstrap/create-lifecycle-deps.js';
 import type { AgentActivityMeta, Anomaly } from '../core/types.js';
 import type { TaskStore } from '../core/tasks.js';
 import type { AttentionQueue } from '../core/attention-queue.js';
@@ -62,23 +63,16 @@ export interface MessageRouterDeps {
   getStreamPosition?: () => StreamPosition | undefined;
   onRespond?: (agentId: string, outcome?: 'used' | 'cleared') => void;
   telemetryLog?: DeferredTelemetryLogWriter;
-  lifecycleExtras?: {
-    hookWatcher?: { stop(tmuxName: string): void };
-    watchdog?: { unregisterAgent(agentId: string): void; recordInputReceived?(agentId: string): void };
-    shadowRegistry?: { unregisterAgent(agentId: string): void };
-    tokenTracker?: { unregister(transcriptPath: string): void };
-    /** Releases issue-ownership claims on terminal transitions (RFC R8). */
-    issueClaimRegistry?: import('./agent-lifecycle.js').LifecycleDeps['issueClaimRegistry'];
-    /** Optional remote-chat back-channel for terminal task outcomes. */
-    onTaskOutcome?: import('./agent-lifecycle.js').LifecycleDeps['onTaskOutcome'];
-    /**
-     * Shared audit.jsonl path (issue #1712) so a would-be completion that
-     * reclassifies to `provider_transient` on a WS-driven complete is audited.
-     */
-    auditLogPath?: import('./agent-lifecycle.js').LifecycleDeps['auditLogPath'];
-    /** Drop GitHub refs when a task is deleted over the dashboard (issue #2485). */
-    githubStateStore?: import('./agent-lifecycle.js').LifecycleDeps['githubStateStore'];
-  };
+  /**
+   * The server's canonical lifecycle deps (issue #4360), built once by
+   * `createServerLifecycleDeps`. Dashboard completions are operator actions,
+   * so the router strips the provider-transient auto-retry from it. Absent
+   * only in lightweight test wirings, which get a minimal object built from
+   * the router's own fields.
+   */
+  lifecycleDeps?: LifecycleDeps;
+  /** Records operator input so the watchdog does not count it as silence. */
+  watchdog?: { recordInputReceived?(agentId: string): void };
   sttUrl?: string;
   ttsUrl?: string;
   agentLifecycleDeps?: import('./agent-lifecycle.js').AgentLifecycleDeps;
@@ -197,8 +191,8 @@ export class MessageRouter {
       interactionLog: this.deps.interactionLog,
       launchTask: this.deps.launchTask,
     });
-    const recordWatchdogInputReceived = this.deps.lifecycleExtras?.watchdog?.recordInputReceived
-      ?.bind(this.deps.lifecycleExtras.watchdog);
+    const recordWatchdogInputReceived = this.deps.watchdog?.recordInputReceived
+      ?.bind(this.deps.watchdog);
     this.anomalyHandler = new AnomalyHandler({
       send: this.deps.send,
       adapter: this.deps.adapter,
@@ -294,8 +288,9 @@ export class MessageRouter {
     return this._lastLaunchDuplicate;
   }
 
-  /** Build full lifecycle deps from router fields + extras. */
+  /** The canonical lifecycle deps without auto-retry, or a minimal test fallback. */
   private get lifecycleDeps(): LifecycleDeps {
+    if (this.deps.lifecycleDeps) return withoutAutoRetry(this.deps.lifecycleDeps);
     return {
       adapter: this.deps.adapter,
       monitor: this.deps.monitor,
@@ -307,7 +302,7 @@ export class MessageRouter {
       suppressionTracker: this.deps.suppressionTracker,
       leaseService: this.deps.leaseService,
       attemptRepository: this.deps.attemptRepository,
-      ...this.deps.lifecycleExtras,
+      terminalInputCoordinator: this.deps.terminalInputCoordinator,
     };
   }
 

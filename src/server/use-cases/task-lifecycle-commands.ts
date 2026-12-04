@@ -940,7 +940,7 @@ export class TaskLifecycleCommands {
   private inFlightReflectSourceIds(): Set<string> {
     const ids = new Set<string>();
     for (const task of this.deps.taskStore.viewTasks()) {
-      if (task.reflectMeta?.sourceTaskId && !isTerminalStatusForReflect(task.status)) {
+      if (task.reflectMeta?.sourceTaskId && !isTerminalStatus(task.status)) {
         ids.add(task.reflectMeta.sourceTaskId);
       }
     }
@@ -1184,10 +1184,6 @@ function sanitizeFeedback(input: TaskCompletionFeedback): TaskCompletionFeedback
     out.note = note;
   }
   return out;
-}
-
-function isTerminalStatusForReflect(status: string): boolean {
-  return status === 'completed' || status === 'cancelled' || status === 'terminated';
 }
 
 async function findLatestBundleDir(

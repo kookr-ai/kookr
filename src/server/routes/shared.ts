@@ -79,6 +79,14 @@ export type { RemoteShareDeps } from '../remote-share-deps.js';
  * `coordinatorSuppressions` + `kookrDir` appear here too.
  */
 export interface TaskRouteDeps {
+  /** Stops a Ralph loop when its task is cancelled over REST, as the WS path does. */
+  ralphLoopService?: Pick<RalphLoopService, 'cancelLoop'>;
+  /**
+   * The server's canonical lifecycle deps (issue #4360), built once by
+   * `createServerLifecycleDeps`. Production always passes it; route unit tests
+   * may omit it and get a minimal object built from the route's own fields.
+   */
+  lifecycleDeps?: import('../agent-lifecycle.js').LifecycleDeps;
   taskStore: TaskStore;
   monitor: Monitor;
   /**
@@ -203,6 +211,12 @@ export interface TaskRouteDeps {
 
 /** Narrower deps for coordinator suppression / acknowledgement / mark-prior-done routes. */
 export interface CoordinatorRouteDeps {
+  /**
+   * The server's canonical lifecycle deps (issue #4360), built once by
+   * `createServerLifecycleDeps`. Production always passes it; route unit tests
+   * may omit it and get a minimal object built from the route's own fields.
+   */
+  lifecycleDeps?: import('../agent-lifecycle.js').LifecycleDeps;
   taskStore: TaskStore;
   monitor: Monitor;
   queue?: AttentionQueue;
@@ -360,6 +374,12 @@ export interface DeployRouteDeps {
 }
 
 export interface RouteDeps {
+  /**
+   * The server's canonical lifecycle deps (issue #4360), built once by
+   * `createServerLifecycleDeps`. Production always passes it; route unit tests
+   * may omit it and get a minimal object built from the route's own fields.
+   */
+  lifecycleDeps?: import('../agent-lifecycle.js').LifecycleDeps;
   /** Named Claude accounts registry access for `/api/claude-accounts`; defaults to `~/.kookr/claude-accounts.json`. */
   claudeAccounts?: import('./claude-account-routes.js').ClaudeAccountStore;
   /**

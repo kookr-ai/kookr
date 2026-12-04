@@ -94,11 +94,8 @@ describe('WebSocket MessageRouter', () => {
       send: (msg) => { sentMessages.push(msg); },
       serverCwd: '/test/cwd',
       launchTask: testLaunchTask,
-      lifecycleExtras: {
-        watchdog: {
-          unregisterAgent: vi.fn(),
-          recordInputReceived: watchdogRecordInputReceived,
-        },
+      watchdog: {
+        recordInputReceived: watchdogRecordInputReceived,
       },
       ralphLoopService: { cancelLoop } as unknown as RalphLoopService,
     });
@@ -1037,11 +1034,8 @@ describe('WebSocket MessageRouter', () => {
         feedbackDir: join(tempRoot, 'feedback'),
         hooksDir: join(tempRoot, 'hooks'),
         reflectWorktreesDir: join(tempRoot, 'reflect-worktrees'),
-        lifecycleExtras: {
-          watchdog: {
-            unregisterAgent: vi.fn(),
-            recordInputReceived: watchdogRecordInputReceived,
-          },
+        watchdog: {
+          recordInputReceived: watchdogRecordInputReceived,
         },
         ralphLoopService: { cancelLoop } as unknown as RalphLoopService,
       });
@@ -1096,11 +1090,8 @@ describe('WebSocket MessageRouter', () => {
         feedbackDir: join(tempRoot, 'feedback'),
         hooksDir: join(tempRoot, 'hooks'),
         reflectWorktreesDir: join(tempRoot, 'reflect-worktrees'),
-        lifecycleExtras: {
-          watchdog: {
-            unregisterAgent: vi.fn(),
-            recordInputReceived: watchdogRecordInputReceived,
-          },
+        watchdog: {
+          recordInputReceived: watchdogRecordInputReceived,
         },
         ralphLoopService: { cancelLoop } as unknown as RalphLoopService,
       });
@@ -2549,11 +2540,8 @@ describe('WebSocket MessageRouter — permissionChoice', () => {
       send: (msg) => { sentMessages.push(msg); },
       serverCwd: '/test/cwd',
       onRespond: (agentId) => { respondedAgents.push(agentId); },
-      lifecycleExtras: {
-        watchdog: {
-          unregisterAgent: vi.fn(),
-          recordInputReceived: watchdogRecordInputReceived,
-        },
+      watchdog: {
+        recordInputReceived: watchdogRecordInputReceived,
       },
     });
   });

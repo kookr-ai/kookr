@@ -31,6 +31,20 @@ export function isActiveStatus(s: TaskStatus): boolean {
   return !isTerminalStatus(s);
 }
 
+const TASK_STATUSES: ReadonlySet<string> = new Set<TaskStatus>([
+  'open', 'pending', 'inProgress', 'completed', 'terminated', 'cancelled',
+]);
+
+/**
+ * Narrow an untyped status string (CLI JSON, wire payloads) to a TaskStatus,
+ * so callers can use {@link isTerminalStatus} / {@link isActiveStatus} instead
+ * of re-spelling the status sets. An unknown string is neither active nor
+ * terminal: guard with this before calling either predicate.
+ */
+export function isTaskStatus(value: string): value is TaskStatus {
+  return TASK_STATUSES.has(value);
+}
+
 /**
  * Why a task ended in `status: terminated`. Recorded on the task so an operator
  * (or the recovery path) can tell "killed by a restart, should resume" apart

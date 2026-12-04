@@ -10,7 +10,7 @@ import { nowISO } from '../../core/interaction-log.js';
 import { normalizeAgentType } from '../../core/agent-types.js';
 import { LaunchPreflightError } from '../../core/launch-dependency-preflight.js';
 import { resolveRalphCostSignal, resolveStallConfig } from '../../shared/contracts/ralph.js';
-import { cancelTask as cancelTaskLifecycle } from '../agent-lifecycle.js';
+import { cancelTask as cancelTaskLifecycle, type LifecycleDeps } from '../agent-lifecycle.js';
 import { launchTask, DrainModeError } from '../launch-service.js';
 import {
   launchLoopedPlaybook,
@@ -20,6 +20,8 @@ import {
 import type { RouteDeps } from '../routes/shared.js';
 
 export interface RalphRouteDeps {
+  /** Canonical lifecycle deps (issue #4360); see `createServerLifecycleDeps`. */
+  lifecycleDeps?: RouteDeps['lifecycleDeps'];
   adapter: RouteDeps['adapter'];
   hookIngestion?: RouteDeps['hookIngestion'];
   hookWatcher: RouteDeps['hookWatcher'];
@@ -486,7 +488,9 @@ function ralphPlaybookLaunchOptions(body: RalphPlaybookLaunchBody) {
   };
 }
 
-function lifecycleOpts(deps: RalphRouteDeps) {
+/** The canonical lifecycle deps, or a minimal fallback for route unit tests. */
+function lifecycleOpts(deps: RalphRouteDeps): LifecycleDeps {
+  if (deps.lifecycleDeps) return deps.lifecycleDeps;
   return {
     adapter: deps.adapter,
     monitor: deps.monitor,

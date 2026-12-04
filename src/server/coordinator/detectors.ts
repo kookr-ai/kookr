@@ -14,6 +14,7 @@ import type {
   CoordinatorTaskChip,
 } from '../../shared/contracts/coordinator.js';
 import type { CoordinatorSuppressionReader } from './suppression-store.js';
+import { isActiveStatus } from '../../core/task-status.js';
 
 export interface CoordinatorAuditTailProvider {
   getCoordinatorAuditTail(): CoordinatorAuditTailRow[];
@@ -59,7 +60,6 @@ export interface RunDetectorsOptions {
 }
 
 const DEFAULT_STALE_AFTER_MS = 30 * 60 * 1000;
-const ACTIVE_STATUSES = new Set(['open', 'pending', 'inProgress']);
 
 export function runDetectors(
   snapshot: CoordinatorSnapshot,
@@ -171,7 +171,7 @@ function detectStaleTasks(
 }
 
 function detectDuplicateTasks(tasks: readonly CoordinatorTask[]): CoordinatorDetectorOutput[] {
-  const activeTasks = tasks.filter((task) => ACTIVE_STATUSES.has(task.status));
+  const activeTasks = tasks.filter((task) => isActiveStatus(task.status));
   const groups = new Map<string, { promptHash: string; tasks: CoordinatorTask[] }>();
 
   for (const task of activeTasks) {

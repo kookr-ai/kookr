@@ -298,6 +298,8 @@ import { type OssSourceWatcherFs } from './oss-source-watcher.js';
 import { migrateLegacyProtectedWorktree } from '../adapters/worktree-marker.js';
 import { cleanupReconciledTaskWorktrees, reclaimEndedChainWorktree } from '../adapters/git-worktree.js';
 import { createContributionWorkspaceServices } from './bootstrap/create-contribution-workspace-services.js';
+import { createServerLifecycleDeps, withoutAutoRetry } from './bootstrap/create-lifecycle-deps.js';
+import type { ScheduleService } from './schedule-service.js';
 import { createAgentRuntime, type AgentRuntimeDeps } from './bootstrap/create-agent-runtime.js';
 import type { CodexRolloutScanner } from '../adapters/codex-rollout-scanner.js';
 import { createCoreStores } from './bootstrap/create-core-stores.js';
@@ -1985,6 +1987,68 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     homeDir: homedir(),
     liveTasks: () => taskStore.viewLiveTasks(),
   });
+  // Created before the lifecycle deps (issue #4360) so every completion path
+  // releases workspace leases; it only needs the already-loaded task store.
+  const {
+    leaseService,
+    serverProjectId,
+    policyResolver,
+    attemptRepository,
+  } = await createContributionWorkspaceServices({ kookrDir, serverCwd, taskStore });
+
+  // The schedule service is built later in boot; terminations before then have
+  // no schedule to record against.
+  let scheduleServiceForLifecycle: Pick<ScheduleService, 'recordTaskTerminalOutcome'> | undefined;
+
+  // The one LifecycleDeps object every complete/cancel/terminate path uses
+  // (issue #4360). Paths that must behave differently derive from it with the
+  // helpers in bootstrap/create-lifecycle-deps.ts; never build a new literal.
+  const serverLifecycleDeps = createServerLifecycleDeps({
+    adapter,
+    monitor,
+    taskStore,
+    interactionLog,
+    hookWatcher,
+    watchdog,
+    shadowRegistry,
+    tokenTracker,
+    suppressionTracker,
+    queue,
+    terminalInputCoordinator,
+    leaseService,
+    attemptRepository,
+    issueClaimRegistry: issueClaimServices?.registry,
+    getCleanupWorktreeOnComplete,
+    reflectWorktreesDir,
+    onTaskOutcome: (taskId, outcome) => {
+      onTaskOutcomeHolder?.(taskId, outcome);
+    },
+    // Live terminate → schedule consecutiveFailures (issue #2353).
+    recordScheduleTaskTerminal: (taskId, status, terminationReason) =>
+      scheduleServiceForLifecycle?.recordTaskTerminalOutcome(taskId, status, terminationReason),
+    taskTailStore,
+    githubStateStore,
+    auditLogPath: join(kookrDir, 'audit.jsonl'),
+    // Silent-failure integrity (issue #1712): bounded auto-retry + operator
+    // alert for schedule-provenance provider_transient failures. Operator-driven
+    // completions strip these with withoutAutoRetry().
+    providerTransientRetry: createProviderTransientRetryHandler({
+      taskStore,
+      launchTask: (opts, serverOpts) => launchTask(launchServiceDeps, opts, serverOpts),
+    }),
+    providerTransientAlert: createProviderTransientAlertHandler({
+      enqueueAlert: ({ note }) => {
+        broadcastToAll({
+          type: 'alert',
+          agentId: '',
+          summary: 'Scheduled task failed (provider-transient) — auto-retries exhausted',
+          details: note,
+          severity: 'critical',
+        });
+      },
+    }),
+  });
+
   const lifecycleDeps: AgentLifecycleDeps = {
     monitor, watchdog, hookWatcher, interactionLog, githubScanner, autoNameTask, taskStore,
     projectConfigStore,
@@ -2315,23 +2379,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     relaunchArbiter,
     terminalRelaunchEnabled: process.env.KOOKR_LOOP_TERMINAL_RELAUNCH !== 'false',
     ...(terminalRelaunchMax !== undefined ? { terminalRelaunchMax } : {}),
-    completeTask: (taskId) => completeTask(taskId, {
-      adapter,
-      monitor,
-      taskStore,
-      interactionLog,
-      hookWatcher,
-      watchdog,
-      shadowRegistry,
-      tokenTracker,
-      onTaskOutcome: (taskId, outcome) => {
-        onTaskOutcomeHolder?.(taskId, outcome);
-      },
-      suppressionTracker,
-      terminalInputCoordinator,
-      getCleanupWorktreeOnComplete,
-      reflectWorktreesDir,
-    }),
+    // The loop owns relaunch, so no provider-transient auto-retry beside it.
+    completeTask: (taskId) => completeTask(taskId, withoutAutoRetry(serverLifecycleDeps)),
   });
 
   // Playbook chains (RFC rfc-playbook-chains): repeats a playbook launch as a
@@ -2362,23 +2411,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       });
       // The dirty-worktree check awaited git; re-validate before completing.
       if (!stillValid()) return false;
-      await completeTask(task.id, {
-        adapter,
-        monitor,
-        taskStore,
-        interactionLog,
-        hookWatcher,
-        watchdog,
-        shadowRegistry,
-        tokenTracker,
-        onTaskOutcome: (taskId, outcome) => {
-          onTaskOutcomeHolder?.(taskId, outcome);
-        },
-        suppressionTracker,
-        terminalInputCoordinator,
-        getCleanupWorktreeOnComplete,
-        reflectWorktreesDir,
-      }, {
+      // The chain launches the next iteration itself: no auto-retry beside it.
+      await completeTask(task.id, withoutAutoRetry(serverLifecycleDeps), {
         actorSource: 'system',
         completionPath: how === 'signalled' ? 'normal' : 'recovery',
         lessonGateExempt: how === 'signalled' ? 'chain_signal_complete' : 'chain_idle_complete',
@@ -2597,24 +2631,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       );
       return { taskId: result.task.id };
     },
-    abortTask: (taskId) => cancelTask(taskId, {
-      adapter,
-      monitor,
-      taskStore,
-      interactionLog,
-      hookWatcher,
-      watchdog,
-      shadowRegistry,
-      tokenTracker,
-      suppressionTracker,
-      terminalInputCoordinator,
-      onTaskOutcome: (id, outcome) => {
-        onTaskOutcomeHolder?.(id, outcome);
-      },
-      getCleanupWorktreeOnComplete,
-      reflectWorktreesDir,
-      ...(issueClaimServices ? { issueClaimRegistry: issueClaimServices.registry } : {}),
-    }),
+    abortTask: (taskId) => cancelTask(taskId, serverLifecycleDeps),
   });
 
   // hungSuspect residual page after TTL reclaim (issue #1993). Page-only;
@@ -2866,25 +2883,9 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     // issue #1899 / #1699 WS2.1: arm always-running Ralph loops from schedules
     // that carry a loop config (gated behind the WS0.5 relaunch arbiter).
     ralphLoopService,
-    cleanupFailedTask: (taskId) => cancelTask(taskId, {
-      adapter,
-      monitor,
-      taskStore,
-      interactionLog,
-      hookWatcher,
-      watchdog,
-      shadowRegistry,
-      tokenTracker,
-      suppressionTracker,
-      terminalInputCoordinator,
-      onTaskOutcome: (id, outcome) => {
-        onTaskOutcomeHolder?.(id, outcome);
-      },
-      getCleanupWorktreeOnComplete,
-      reflectWorktreesDir,
-      ...(issueClaimServices ? { issueClaimRegistry: issueClaimServices.registry } : {}),
-    }),
+    cleanupFailedTask: (taskId) => cancelTask(taskId, serverLifecycleDeps),
   });
+  scheduleServiceForLifecycle = scheduleService;
   realtime.setScheduleStore(scheduleStore);
   realtime.setSnapshotAchievementsReady(true);
 
@@ -3059,21 +3060,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     bypassAllPermissions: config.bypassAllPermissions,
     remoteLaunchBroker,
     markDone: async (taskId) => {
-      await completeTask(taskId, {
-        adapter,
-        monitor,
-        taskStore,
-        interactionLog,
-        hookWatcher,
-        watchdog,
-        shadowRegistry,
-        tokenTracker,
-        suppressionTracker,
-        terminalInputCoordinator,
-        queue,
-        getCleanupWorktreeOnComplete,
-        reflectWorktreesDir,
-      });
+      // A remote operator marked it done: no provider-transient auto-retry.
+      await completeTask(taskId, withoutAutoRetry(serverLifecycleDeps));
     },
   });
   await remoteRelayRuntime.startConfigured();
@@ -3302,6 +3290,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   }
 
   const app = createRoutes({
+    lifecycleDeps: serverLifecycleDeps,
     ...(wisdomReview ? { wisdomReview } : {}),
     interruptedTasks: {
       service: interruptedTasks,
@@ -3732,13 +3721,6 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     pluginObserveTimer.unref?.();
     console.log(`[fleet] external plugin change detection enabled (every ${Math.round(observeMs / 60000)}m)`);
   }
-
-  const {
-    leaseService,
-    serverProjectId,
-    policyResolver,
-    attemptRepository,
-  } = await createContributionWorkspaceServices({ kookrDir, serverCwd, taskStore });
 
   const umbrellaServerRepoParts = serverProjectId ? projectIdToOwnerRepo(serverProjectId) : null;
   const umbrellaRepo = umbrellaServerRepoParts
@@ -4285,18 +4267,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     interactionLog, telemetryLog, buildInfo, serverStartedAt,
     serverCwd, sttUrl, ttsUrl, abortPendingSuggestion,
     lucyInteractionLog,
-    lifecycleExtras: {
-      hookWatcher, watchdog, shadowRegistry, tokenTracker,
-      taskTailStore,
-      onTaskOutcome: (taskId, outcome) => {
-        onTaskOutcomeHolder?.(taskId, outcome);
-      },
-      // Silent-failure integrity (issue #1712): audit a WS-driven complete that
-      // reclassifies to provider_transient.
-      auditLogPath: join(kookrDir, 'audit.jsonl'),
-      githubStateStore,
-      ...(issueClaimServices ? { issueClaimRegistry: issueClaimServices.registry } : {}),
-    },
+    lifecycleDeps: serverLifecycleDeps, watchdog,
     agentLifecycleDeps: lifecycleDeps, broadcastToAll,
     broadcastProjectSummaries,
     // issue #1526 Phase C / C3: launches arriving over this wiring come from
@@ -4424,6 +4395,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       // Coalesced + load-shed path: timer ticks must never force full snapshots.
       requestSnapshotBroadcast,
       shadowRegistry, agentLifecycleDeps: lifecycleDeps, taskTailStore,
+      lifecycleDeps: serverLifecycleDeps,
       // Live terminate (hung reaper) → schedule consecutiveFailures (issue #2353).
       scheduleService,
       quotaAdapter, getMaxActiveTasks, getAutoCloseCompletionReadyDelayMs, suppressionTracker,
@@ -4537,24 +4509,6 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       loopDeliveryWatchdog,
       signalOutboxSpoolDir: defaultSignalOutboxDir(process.env),
       auditLogPath: join(kookrDir, 'audit.jsonl'),
-      // Silent-failure integrity (issue #1712): bounded auto-retry + operator
-      // alert for schedule-provenance provider_transient failures the auto-close
-      // sweep would otherwise mask as `completed`.
-      providerTransientRetry: createProviderTransientRetryHandler({
-        taskStore,
-        launchTask: (opts, serverOpts) => launchTask(launchServiceDeps, opts, serverOpts),
-      }),
-      providerTransientAlert: createProviderTransientAlertHandler({
-        enqueueAlert: ({ note }) => {
-          broadcastToAll({
-            type: 'alert',
-            agentId: '',
-            summary: 'Scheduled task failed (provider-transient) — auto-retries exhausted',
-            details: note,
-            severity: 'critical',
-          });
-        },
-      }),
       dispositionLedgerPath: join(kookrDir, 'disposition.jsonl'),
       reportsDir: join(kookrDir, 'reports'),
       getHungTaskReapEnabled, getHungTaskReapMs,
