@@ -265,6 +265,10 @@ export class OpenAiCompatibleLlmClient implements LlmClient {
       if (!response.ok) {
         const detail = sanitizeProviderErrorDetail(await response.text().catch(() => ''));
         if (callerAborted) throw abortError();
+        // A stalled error body that hit the deadline is a timeout, not an HTTP verdict.
+        if (timedOut) {
+          throw providerFailure('network_timeout', `${providerLabel(this.provider)} response body timed out after ${timeoutMs}ms`);
+        }
         throw providerFailure(
           classifyLlmProviderHttpStatus(response.status),
           `${providerLabel(this.provider)} request failed: ${response.status} ${response.statusText}${detail ? ` - ${detail}` : ''}`,

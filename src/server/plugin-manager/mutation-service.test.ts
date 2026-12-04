@@ -152,6 +152,23 @@ describe('PluginMutationService backup', () => {
     },
   );
 
+  it.skipIf(process.getuid?.() === 0 || process.platform === 'win32')(
+    'fails closed when existence cannot be checked (EACCES), never treating the dir as absent (issue #4357)',
+    async () => {
+      await mkdir(pluginsDir, { recursive: true });
+      await writeFile(join(pluginsDir, 'important.json'), '{"keep":true}');
+      // A parent with no permissions makes access(pluginsDir) fail with EACCES.
+      await chmod(dir, 0o000);
+      try {
+        const svc = new PluginMutationService();
+        await expect(svc.backupPluginsDir(pluginsDir)).rejects.toMatchObject({ code: 'EACCES' });
+      } finally {
+        await chmod(dir, 0o700);
+      }
+      expect(await readFile(join(pluginsDir, 'important.json'), 'utf8')).toBe('{"keep":true}');
+    },
+  );
+
   it('discard removes the backup after a successful mutation', async () => {
     await mkdir(pluginsDir, { recursive: true });
     await writeFile(join(pluginsDir, 'original.json'), '{"keep":true}');

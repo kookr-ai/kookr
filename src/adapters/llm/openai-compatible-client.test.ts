@@ -476,6 +476,9 @@ describe('OpenAiCompatibleLlmClient — stalled response bodies (issue #4357)', 
       providerFailureCategory: 'network_timeout',
       message: expect.stringContaining('Requesty request timed out after 50ms'),
     });
+    await expect(client.completeDetailed(baseReq)).rejects.toMatchObject({
+      message: expect.not.stringContaining('before a response'),
+    });
   });
 
   test('times out when the provider sends headers and then stalls the body', async () => {
@@ -501,7 +504,7 @@ describe('OpenAiCompatibleLlmClient — stalled response bodies (issue #4357)', 
         provider: 'requesty', apiKey: API_KEY, model: 'm', baseUrl: server.url, timeoutMs: 100,
       });
       const started = Date.now();
-      await expect(client.completeDetailed(baseReq)).rejects.toMatchObject({ providerFailureCategory: expect.any(String) });
+      await expect(client.completeDetailed(baseReq)).rejects.toMatchObject({ providerFailureCategory: 'network_timeout' });
       expect(Date.now() - started).toBeLessThan(2_000);
     } finally {
       await server.close();
