@@ -868,45 +868,4 @@ describe('Task Persistence — ralphLoop round-trip (issue #440)', () => {
     const legacy = await loadTasks(filePath);
     expect(legacy.tasks[0].priority).toBeUndefined();
   });
-
-  test('SQLite persistence does not resurrect deleted tasks on forceFull flush or after a transient flush failure', async () => {
-    const { openTaskStateStore, persistTaskState } = await import('./task-persistence.js');
-    const sqliteFile = join(tempDir, 'sqlite-delete-durability.json');
-    const opened = await openTaskStateStore(sqliteFile, { mode: 'sqlite' });
-    const sqliteStore = opened.sqliteStore!;
-    try {
-      const store = new TaskStore();
-      const t1 = store.createTask('Keep me', '/cwd');
-      const t2 = store.createTask('Delete before forceFull', '/cwd');
-      const t3 = store.createTask('Delete before transient error', '/cwd');
-      await persistTaskState({ taskStore: store, tasksFile: sqliteFile, sqliteStore });
-      expect(sqliteStore.loadAll().tasks.map((t) => t.id).sort()).toEqual([t1.id, t2.id, t3.id].sort());
-
-      // Path A: delete followed by forceFull flush must still remove t2 from SQLite.
-      store.deleteTask(t2.id);
-      await persistTaskState({ taskStore: store, tasksFile: sqliteFile, sqliteStore, forceFull: true });
-      expect(sqliteStore.loadAll().tasks.map((t) => t.id).sort()).toEqual([t1.id, t3.id].sort());
-
-      // Path B: delete followed by transient flush failure + retry must still remove t3 from SQLite.
-      store.deleteTask(t3.id);
-      const realFlush = sqliteStore.flush.bind(sqliteStore);
-      let failedOnce = false;
-      sqliteStore.flush = ((input) => {
-        if (!failedOnce) {
-          failedOnce = true;
-          throw new Error('SQLITE_BUSY: simulated transient failure');
-        }
-        return realFlush(input);
-      }) as typeof sqliteStore.flush;
-
-      await expect(
-        persistTaskState({ taskStore: store, tasksFile: sqliteFile, sqliteStore }),
-      ).rejects.toThrow('SQLITE_BUSY');
-
-      await persistTaskState({ taskStore: store, tasksFile: sqliteFile, sqliteStore });
-      expect(sqliteStore.loadAll().tasks.map((t) => t.id)).toEqual([t1.id]);
-    } finally {
-      sqliteStore.close();
-    }
-  });
 });

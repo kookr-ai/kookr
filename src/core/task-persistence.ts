@@ -549,10 +549,8 @@ export async function persistTaskState(opts: PersistTaskStateOptions): Promise<v
         });
       }
     } catch (err) {
-      // Re-mark so a retry rewrites authoritative state without losing
-      // pending deletes (which would otherwise resurrect removed tasks).
+      // Re-mark so a retry rewrites authoritative state.
       opts.taskStore.markAllDirtyForPersistence();
-      opts.taskStore.restoreDeletedTaskIdsForPersistence(dirty.deletedTaskIds);
       throw err;
     }
   } else {
