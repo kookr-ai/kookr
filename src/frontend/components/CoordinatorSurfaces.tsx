@@ -28,7 +28,7 @@ export function coordinatorChipForTask(
 }
 
 export function CoordinatorTaskChipView({
-  chip,
+  chip: maybeChip,
   agent,
   send,
 }: {
@@ -37,7 +37,9 @@ export function CoordinatorTaskChipView({
   send: (msg: ClientMessage) => boolean | void;
 }): React.ReactElement | null {
   const [busy, setBusy] = useState(false);
-  if (!chip) return null;
+  if (!maybeChip) return null;
+  // A const binding keeps the non-null narrowing inside the handlers below.
+  const chip = maybeChip;
 
   async function suppressChip(scope: 'class' | 'task'): Promise<void> {
     if (busy) return;

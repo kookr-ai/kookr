@@ -1,4 +1,5 @@
-import type { AgentState, FocusZone, NarrowTab, TransportSessionSlice, StoreGet, StoreSet } from '../store-types.js';
+import type { AgentState } from '../../../shared/protocol.js';
+import type { FocusZone, NarrowTab, TransportSessionSlice, StoreGet, StoreSet } from '../store-types.js';
 import { SEVERITY_ORDER } from '../store-types.js';
 import { loadSTTLanguage, saveSTTLanguage } from '../stt-language.js';
 import { mergeActivityAgent } from '../activity-history.js';

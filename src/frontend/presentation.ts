@@ -256,7 +256,7 @@ export function projectColor(cwd: string | undefined): number {
  * Determine the CSS class for a healthy agent's status dot.
  * Green for running agents, grey for completed (last event is 'stop' with no anomaly).
  */
-export function healthyDotClass(events: AgentEvent[]): string {
+export function healthyDotClass(events: AgentEvent[]): 'done' | 'running' {
   if (events.length === 0) return 'running';
   const lastEvent = events[events.length - 1];
   const doneTypes: string[] = ['stop', 'stop_failure', 'session_end'];

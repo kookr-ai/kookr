@@ -161,7 +161,8 @@ export async function retryDynamicImport<T>(
  * code-split chunks after a server rebuild. Apply it to every lazily loaded
  * dialog/panel, not just the one that was reported failing.
  */
-export function lazyWithReload<T extends ComponentType<unknown>>(
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- `any` is required: `unknown` props make every lazy component reject its real props (issue #4361).
+export function lazyWithReload<T extends ComponentType<any>>(
   importFn: () => Promise<{ default: T }>,
   opts?: RetryDynamicImportOptions,
 ): LazyExoticComponent<T> {

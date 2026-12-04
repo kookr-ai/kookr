@@ -70,7 +70,7 @@ function CompletedRowRatingControl({
   taskId: string;
   persisted: TaskCompletionFeedback | undefined;
   send: (msg: ClientMessage) => boolean | void;
-}): JSX.Element {
+}): React.JSX.Element {
   const [local, setLocal] = useState<TaskCompletionFeedback | undefined>(undefined);
   const [editorOpen, setEditorOpen] = useState(persisted === undefined);
   const wrapRef = useRef<HTMLDivElement>(null);

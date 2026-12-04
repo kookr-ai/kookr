@@ -32,7 +32,7 @@ export interface UseSoundPreferenceResult extends SoundPreferenceState {
 
 let memoryEnabled = true;
 let memoryVolume = DEFAULT_VOLUME;
-let memoryChimeSound = DEFAULT_CHIME_SOUND;
+let memoryChimeSound: ChimeSound = DEFAULT_CHIME_SOUND;
 const listeners = new Set<() => void>();
 
 function safeStorage(): Storage | null {

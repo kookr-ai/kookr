@@ -82,7 +82,7 @@ export function buildFindingDisplayItems(findings: AgentState[]): FindingDisplay
     if (!root.anomaly?.likelyRootCause) continue;
     const related = (root.anomaly.relatedFindingIds ?? [])
       .map((id) => byAgentId.get(id))
-      .filter((agent): agent is AgentState => Boolean(agent) && agentRowKey(agent) !== agentRowKey(root));
+      .filter((agent): agent is AgentState => agent !== undefined && agentRowKey(agent) !== agentRowKey(root));
     if (related.length === 0) continue;
 
     rootRelatedByKey.set(agentRowKey(root), related);

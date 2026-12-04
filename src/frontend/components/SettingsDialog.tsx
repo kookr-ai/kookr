@@ -683,8 +683,10 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
   const bodyRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<SettingsTab, HTMLButtonElement | null>>({
     general: null,
+    accounts: null,
     sharing: null,
     hooks: null,
+    corpus: null,
   });
   const maxActiveTasksInputRef = useRef<HTMLInputElement>(null);
   const quotaHeadroomInputRef = useRef<HTMLInputElement>(null);
