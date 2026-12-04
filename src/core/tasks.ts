@@ -299,7 +299,9 @@ export class TaskStore {
    * re-reads current store state via a full re-mark path.
    *
    * Callers that need crash-safe re-flush after a failed write should call
-   * {@link markAllDirtyForPersistence} before retrying.
+   * {@link markAllDirtyForPersistence} and pass the drained `deletedTaskIds`
+   * to {@link restoreDeletedTaskIdsForPersistence} before retrying; the full
+   * re-mark alone cannot recover deletes, since deleted ids are not in memory.
    */
   drainDirtyState(): {
     dirtyTaskIds: string[];
@@ -331,13 +333,30 @@ export class TaskStore {
   /**
    * Mark every in-memory task + relations + meta dirty. Used after a failed
    * flush so the next write re-upserts authoritative state, and for full
-   * export / import cutovers.
+   * export / import cutovers. Pending deletes of tasks no longer in memory
+   * are kept.
    */
   markAllDirtyForPersistence(): void {
-    for (const id of this.tasks.keys()) this.dirtyTaskIds.add(id);
-    this.deletedTaskIds.clear();
+    for (const id of this.tasks.keys()) {
+      this.dirtyTaskIds.add(id);
+      this.deletedTaskIds.delete(id);
+    }
+    // Keep pending deletes of ids no longer in memory: a full rewrite only
+    // upserts live rows, so dropping them would leave deleted tasks in SQLite
+    // to resurrect on the next load (issue #4378).
     this.relationsDirty = true;
     this.metaDirty = true;
+  }
+
+  /**
+   * Re-queue deletes drained by {@link drainDirtyState} whose flush failed, so
+   * the retry still removes those rows. Ids that are back in memory are
+   * skipped: the live record wins.
+   */
+  restoreDeletedTaskIdsForPersistence(deletedTaskIds: Iterable<string>): void {
+    for (const id of deletedTaskIds) {
+      if (!this.tasks.has(id)) this.deletedTaskIds.add(id);
+    }
   }
 
   /** Clear dirty tracking without writing (e.g. after a bulk load). */

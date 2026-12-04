@@ -428,11 +428,23 @@ export class LifecycleHandler {
       case 'clearCompleted': {
         const rawProjectId = msg.projectId;
         const projectId = rawProjectId?.trim();
-        await this.commands.clearFinishedTasks({
+        const result = await this.commands.clearFinishedTasks({
           includeTerminated: msg.includeTerminated === true,
           projectId: rawProjectId !== undefined ? rawProjectId : projectId,
           actor: this.deps.deletionAuditActor?.(),
         });
+        if (result.outcome === 'snapshot_failed') {
+          // Nothing was deleted; tell the operator why instead of a silent no-op (#4378).
+          this.deps.send({
+            type: 'alert',
+            agentId: '',
+            summary: 'Clear completed aborted',
+            details:
+              'Kookr could not save the pre-delete backup, so no task was deleted. '
+              + `Free disk space or check the data directory, then try again. Error: ${result.error}`,
+            severity: 'critical',
+          });
+        }
         return { duplicate: false };
       }
 

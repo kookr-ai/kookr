@@ -2,7 +2,7 @@ import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { saveTasks, loadTasks, loadTasksWithRecovery, CorruptTaskFileError, serializeSnoozed, deserializeSnoozed, saveTasksWithSnapshotPolicy } from './task-persistence.js';
+import { saveTasks, loadTasks, loadTasksWithRecovery, CorruptTaskFileError, serializeSnoozed, deserializeSnoozed, saveTasksWithSnapshotPolicy, openTaskStateStore, persistTaskState } from './task-persistence.js';
 import { getHotPathSampler, resetHotPathSamplerForTests } from './hot-path-sampler.js';
 import { TaskStore } from './tasks.js';
 import { AttentionQueue } from './attention-queue.js';
@@ -867,5 +867,113 @@ describe('Task Persistence — ralphLoop round-trip (issue #440)', () => {
 
     const legacy = await loadTasks(filePath);
     expect(legacy.tasks[0].priority).toBeUndefined();
+  });
+});
+
+describe('persistTaskState — deleted tasks stay deleted in SQLite (issue #4378)', () => {
+  let tempDir: string;
+  let tasksFile: string;
+  let prevMode: string | undefined;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'kookr-delete-durability-'));
+    tasksFile = join(tempDir, 'tasks.json');
+    prevMode = process.env.KOOKR_TASK_STORE;
+    delete process.env.KOOKR_TASK_STORE;
+  });
+
+  afterEach(() => {
+    if (prevMode === undefined) delete process.env.KOOKR_TASK_STORE;
+    else process.env.KOOKR_TASK_STORE = prevMode;
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  async function seeded(names: string[]) {
+    const mem = new TaskStore();
+    const tasks = names.map((name) => mem.createTask(name, '/repo'));
+    const opened = await openTaskStateStore(tasksFile);
+    const db = opened.sqliteStore!;
+    db.importSnapshot({ tasks: mem.getAllTasks() });
+    mem.clearDirtyPersistence();
+    return { mem, db, ids: tasks.map((t) => t.id) };
+  }
+
+  test('a forceFull flush still removes a task deleted since the last flush', async () => {
+    const { mem, db, ids: [keep, gone] } = await seeded(['Keep', 'Gone']);
+
+    mem.deleteTask(gone!);
+    await persistTaskState({ taskStore: mem, tasksFile, sqliteStore: db, forceFull: true });
+
+    expect(db.loadAll().tasks.map((t) => t.id)).toEqual([keep]);
+    expect(mem.hasDirtyPersistence()).toBe(false);
+    db.close();
+  });
+
+  test('a delete survives a failed flush and is applied on the retry', async () => {
+    const { mem, db, ids: [keep, gone] } = await seeded(['Keep', 'Gone']);
+
+    mem.deleteTask(gone!);
+    const realFlush = db.flush.bind(db);
+    const flushSpy = vi.spyOn(db, 'flush')
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+      })
+      .mockImplementation(realFlush);
+
+    await expect(persistTaskState({ taskStore: mem, tasksFile, sqliteStore: db }))
+      .rejects.toThrow('database is locked');
+    expect(db.loadAll().tasks.map((t) => t.id).sort()).toEqual([keep, gone].sort());
+
+    await persistTaskState({ taskStore: mem, tasksFile, sqliteStore: db });
+
+    expect(flushSpy).toHaveBeenCalledTimes(2);
+    expect(flushSpy.mock.calls[1]![0].deletedTaskIds).toEqual([gone]);
+    expect(db.loadAll().tasks.map((t) => t.id)).toEqual([keep]);
+    flushSpy.mockRestore();
+    db.close();
+  });
+
+  test('a delete survives a failed forceFull flush and is applied on the forceFull retry', async () => {
+    const { mem, db, ids: [keep, gone] } = await seeded(['Keep', 'Gone']);
+
+    mem.deleteTask(gone!);
+    const realFlush = db.flush.bind(db);
+    const flushSpy = vi.spyOn(db, 'flush')
+      .mockImplementationOnce(() => { throw new Error('SQLITE_BUSY'); })
+      .mockImplementation(realFlush);
+
+    await expect(persistTaskState({ taskStore: mem, tasksFile, sqliteStore: db, forceFull: true }))
+      .rejects.toThrow('SQLITE_BUSY');
+    await persistTaskState({ taskStore: mem, tasksFile, sqliteStore: db, forceFull: true });
+
+    expect(db.loadAll().tasks.map((t) => t.id)).toEqual([keep]);
+    flushSpy.mockRestore();
+    db.close();
+  });
+});
+
+describe('TaskStore delete bookkeeping for persistence (issue #4378)', () => {
+  test('markAllDirtyForPersistence keeps pending deletes of tasks no longer in memory', () => {
+    const mem = new TaskStore();
+    const keep = mem.createTask('Keep', '/repo');
+    const gone = mem.createTask('Gone', '/repo');
+    mem.clearDirtyPersistence();
+
+    mem.deleteTask(gone.id);
+    mem.markAllDirtyForPersistence();
+
+    const dirty = mem.drainDirtyState();
+    expect(dirty.deletedTaskIds).toEqual([gone.id]);
+    expect(dirty.dirtyTaskIds).toEqual([keep.id]);
+  });
+
+  test('restoreDeletedTaskIdsForPersistence skips ids that are live again', () => {
+    const mem = new TaskStore();
+    const live = mem.createTask('Live', '/repo');
+    mem.clearDirtyPersistence();
+
+    mem.restoreDeletedTaskIdsForPersistence([live.id, 'gone-id']);
+
+    expect(mem.drainDirtyState().deletedTaskIds).toEqual(['gone-id']);
   });
 });
