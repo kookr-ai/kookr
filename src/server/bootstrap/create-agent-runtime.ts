@@ -5,6 +5,7 @@ import { ClaudeCodeAdapter } from '../../adapters/claude-code-adapter.js';
 import { CodexCliAdapter } from '../../adapters/codex-cli-adapter.js';
 import { GrokBuildAdapter } from '../../adapters/grok-build-adapter.js';
 import type { GrokInstalledState } from '../../adapters/grok-build-preflight.js';
+import { AgyCliAdapter } from '../../adapters/agy-cli-adapter.js';
 import { OpenCodeAdapter } from '../../adapters/opencode-adapter.js';
 import { createOpenCodeContainerRuntime, type OpenCodeContainerRuntime } from '../../adapters/opencode-container-runtime.js';
 import { OpenCodeRoutingAdapter } from '../../adapters/opencode-routing-adapter.js';
@@ -54,6 +55,12 @@ export interface AgentRuntimeDeps {
   grokProbeExec?: ProbeExecRunner;
   /** Test seam: bypass the Grok binary probe with a fixed installed state. */
   grokInstalledState?: GrokInstalledState;
+  /** Antigravity CLI binary path/command (`KOOKR_AGY_BIN`). */
+  agyBin?: string;
+  /** Env source for Antigravity model resolution (`KOOKR_AGY_MODEL`). Defaults to `process.env`. */
+  agyEnv?: NodeJS.ProcessEnv;
+  /** Test seam: probe runner for the Antigravity CLI binary preflight. */
+  agyProbeExec?: ProbeExecRunner;
   /** opencode binary path/command (`KOOKR_OPENCODE_BIN`). */
   opencodeBin?: string;
   /** Env source for opencode binary/version-pin resolution. Defaults to `process.env`. */
@@ -86,6 +93,8 @@ export interface AgentRuntime {
   codexCliAdapter: CodexCliAdapter;
   /** Always constructed; registered (and thus launchable) only when its binary preflight passed. */
   grokBuildAdapter: GrokBuildAdapter;
+  /** Always constructed; registered (and thus launchable) only when its binary preflight passed. */
+  agyCliAdapter: AgyCliAdapter;
   /** Constructed only when `KOOKR_OPENCODE_ENABLED=1`; registered (and thus launchable) only when its pinned-version preflight passed. */
   openCodeAdapter?: OpenCodeAdapter;
   /** Set only when `KOOKR_OPENCODE_CONTAINERS` is on and configured (RFC #3541 S2d). */
@@ -224,6 +233,42 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
     );
   }
 
+  // Antigravity CLI (`agy`) adapter. Registered by default when its binary
+  // preflight passes — identical policy to codex-cli and grok-build: missing
+  // default PATH binary degrades to warn-and-skip, while an explicitly
+  // configured KOOKR_AGY_BIN that is unreachable fails loud.
+  const agyCliAdapter = new AgyCliAdapter(deps.terminalBackend, deps.taskStore, {
+    terminalInputWriter,
+    hooksDir: deps.hooksDir,
+    serverPort: deps.serverPort,
+    agentBin: deps.agyBin,
+    bypassAllPermissions: deps.bypassAllPermissions,
+    env: deps.agyEnv ?? process.env,
+    resolveDefaultEffort: () => deps.getAgentEffort?.()['agy-cli'],
+    probeExec: deps.agyProbeExec,
+  });
+  const agyPreflight = await agyCliAdapter.preflight();
+  if (agyPreflight.kind === 'ok') {
+    adapterRegistry.register(agyCliAdapter);
+  } else if (agyPreflight.configuredVia === 'env') {
+    preflightLogger.error(
+      `[fatal] agy-cli binary unreachable: ${agyPreflight.reason}\n` +
+        `  Set ${agyPreflight.envVarName}=<path> or unset it to fall back to PATH.`,
+    );
+    (deps.preflightOnFatal ?? ((): never => process.exit(1)))({
+      agentType: 'agy-cli',
+      status: 'absent',
+      reason: agyPreflight.reason,
+      configuredVia: agyPreflight.configuredVia,
+      envVarName: agyPreflight.envVarName,
+    });
+  } else {
+    preflightLogger.warn(
+      `[startup] warning: agy binary not found on PATH (${agyPreflight.reason}); ` +
+        `agy-cli is not registered — it stays out of the agent picker and round-robin.`,
+    );
+  }
+
   // opencode adapter (RFC rfc-opencode-agent-integration). Opt-in: nothing is
   // constructed or probed unless KOOKR_OPENCODE_ENABLED=1, so default Kookr
   // behaviour is unchanged. When enabled it is registered only if the pinned
@@ -304,6 +349,7 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
     claudeCodeAdapter,
     codexCliAdapter,
     grokBuildAdapter,
+    agyCliAdapter,
     openCodeAdapter,
     openCodeContainers,
     adapterRegistry,

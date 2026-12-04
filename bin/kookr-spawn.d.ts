@@ -18,7 +18,7 @@ export interface ParsedArgs {
   prompt: string | null;
   positional: string[];
   cwd: string | null;
-  agent: 'claude-code' | 'codex-cli' | 'grok-build' | null;
+  agent: 'claude-code' | 'codex-cli' | 'grok-build' | 'agy-cli' | 'opencode' | null;
   effort: string | null;
   model: string | null;
   modelTier: 'small' | null;
@@ -160,7 +160,7 @@ export interface PostTaskArgs {
   /** null: a playbook launch with no prompt (#3644); the body omits `prompt`. */
   prompt: string | null;
   cwd: string;
-  agent: 'claude-code' | 'codex-cli' | 'grok-build' | null;
+  agent: 'claude-code' | 'codex-cli' | 'grok-build' | 'agy-cli' | 'opencode' | null;
   effort?: string | null;
   model?: string | null;
   modelTier?: 'small' | null;

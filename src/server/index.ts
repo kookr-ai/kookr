@@ -438,6 +438,7 @@ export interface KookrConfig {
   codexBin?: string;
   /** Path or command name for the experimental Grok Build binary. Defaults to 'grok'. */
   grokBin?: string;
+  agyBin?: string;
   /**
    * Opt-in: bypass ALL permission prompts in spawned agents. When true,
    * Claude Code launches with --dangerously-skip-permissions and Codex
@@ -460,7 +461,7 @@ export interface KookrConfig {
   /** Test seam for capturing preflight log lines. */
   preflightLogger?: PreflightLogger;
   /** Fake-server fixtures for agent availability. Production probes installed binaries. */
-  agentPreflight?: Pick<AgentRuntimeDeps, 'claudeProbeExec' | 'codexProbeExec' | 'grokInstalledState'>;
+  agentPreflight?: Pick<AgentRuntimeDeps, 'claudeProbeExec' | 'codexProbeExec' | 'grokInstalledState' | 'agyProbeExec'>;
   /** Test-owned rollout scanner so browser tests do not read the operator's sessions. */
   costComparisonScanner?: Pick<CodexRolloutScanner, 'scan' | 'bindTasks'>;
   /** Test seam for OSS source fs.watch wiring. */
@@ -595,7 +596,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   const {
     port, host, kookrDir, tasksFile, hooksDir, settingsDir,
     serverCwd, frontendDir, saveIntervalMs, livenessIntervalMs,
-    terminalBackend, terminalInstanceDir, sttUrl, ttsUrl, useFakeTerminalBridge, agentBin, codexBin, grokBin, bypassAllPermissions,
+    terminalBackend, terminalInstanceDir, sttUrl, ttsUrl, useFakeTerminalBridge, agentBin, codexBin, grokBin, agyBin, bypassAllPermissions,
     claudeDir, preflightOnFatal, preflightLogger,
     ossSourceWatcherFs, ossSourceWatcherDebounceMs,
     resourceStatusSampler,
@@ -896,6 +897,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     agentBin,
     codexBin,
     grokBin,
+    agyBin,
     bypassAllPermissions,
     preflightOnFatal,
     preflightLogger,

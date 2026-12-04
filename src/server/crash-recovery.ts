@@ -633,7 +633,7 @@ export async function recoverCrashedSessions(
           relaunchCount: chain.relaunchCount + 1,
           lastRelaunchedAt: Date.now(),
         };
-        const adapterSupportsResume = task.agentType === 'claude-code';
+        const adapterSupportsResume = task.agentType === 'claude-code' || task.agentType === 'agy-cli';
         const actuallyResumed = !!resumeContext && adapterSupportsResume;
         if (actuallyResumed) {
           updates.resumedFromCrash = true;

@@ -10,7 +10,7 @@
  * derive from AVAILABLE ∩ registry). A launchable integration, if ever wanted,
  * is a separate opt-in slice (gated by `KOOKR_HERMES_FLEET`).
  */
-export const AGENT_TYPES = ['claude-code', 'codex-cli', 'grok-build', 'opencode', 'hermes-fleet'] as const;
+export const AGENT_TYPES = ['claude-code', 'codex-cli', 'grok-build', 'agy-cli', 'opencode', 'hermes-fleet'] as const;
 
 export type AgentType = (typeof AGENT_TYPES)[number];
 
@@ -55,6 +55,7 @@ export const AVAILABLE_AGENT_TYPES: AvailableAgentType[] = [
   { type: 'claude-code', label: 'Claude Code' },
   { type: 'codex-cli', label: 'Codex CLI' },
   { type: 'grok-build', label: 'Grok Build' },
+  { type: 'agy-cli', label: 'Antigravity CLI' },
   { type: 'opencode', label: 'opencode' },
 ];
 
@@ -113,6 +114,7 @@ export const AGENT_SELECTION_HINTS: { readonly [K in AgentSelection]: string } =
   'claude-code': 'Anthropic Claude; native Kookr hooks and the bundled toolkit plugin',
   'codex-cli': "OpenAI Codex (Kookr's Claude-compatible fork)",
   'grok-build': 'xAI Grok, using the signed-in subscription session',
+  'agy-cli': 'Google Antigravity CLI (agy); native hooks, skills, and bridged toolkit plugin',
   opencode: 'opencode (open-source TUI agent); cheap, fast worker for small scoped tasks on provider/model ids',
   'hermes-fleet': 'Hermes fleet (DeepSeek via bash harness); ledger/verdict interop identity, not a launchable agent',
   'round-robin': 'Spreads launches across whatever runtimes are available',
@@ -163,6 +165,11 @@ export const CODEX_GPT_6_ASTRA_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'
  * the adapter never emits an effort flag.
  */
 export const GROK_BUILD_EFFORT_LEVELS = [] as const;
+/**
+ * Antigravity CLI (`agy --effort <level>`) accepts: low, medium, high, xhigh, max
+ * (verified against `agy --help`).
+ */
+export const AGY_CLI_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 /** opencode exposes NO Kookr-side effort levels (RFC opencode-agent-integration); the model id selects the behaviour. */
 export const OPENCODE_EFFORT_LEVELS = [] as const;
 /**
@@ -176,11 +183,12 @@ export const HERMES_FLEET_EFFORT_LEVELS = [] as const;
 export type ClaudeCodeEffort = (typeof CLAUDE_CODE_EFFORT_LEVELS)[number];
 export type CodexCliEffort = (typeof CODEX_CLI_EFFORT_LEVELS)[number];
 export type GrokBuildEffort = (typeof GROK_BUILD_EFFORT_LEVELS)[number];
+export type AgyCliEffort = (typeof AGY_CLI_EFFORT_LEVELS)[number];
 export type OpenCodeEffort = (typeof OPENCODE_EFFORT_LEVELS)[number];
 export type HermesFleetEffort = (typeof HERMES_FLEET_EFFORT_LEVELS)[number];
 
 /** Any effort token. Validity is agent-specific — see {@link isValidEffortForAgent}. */
-export type EffortLevel = ClaudeCodeEffort | CodexCliEffort | GrokBuildEffort | OpenCodeEffort | HermesFleetEffort;
+export type EffortLevel = ClaudeCodeEffort | CodexCliEffort | GrokBuildEffort | AgyCliEffort | OpenCodeEffort | HermesFleetEffort;
 
 /**
  * Per-agent-type effort defaults, as persisted in kookr settings (`agentEffort`).
@@ -210,6 +218,8 @@ export function effortLevelsForAgent(agent: AgentType, model?: string): readonly
         : CODEX_CLI_EFFORT_LEVELS;
     case 'grok-build':
       return GROK_BUILD_EFFORT_LEVELS;
+    case 'agy-cli':
+      return AGY_CLI_EFFORT_LEVELS;
     case 'opencode':
       return OPENCODE_EFFORT_LEVELS;
     case 'hermes-fleet':
@@ -244,6 +254,7 @@ export const ALL_EFFORT_LEVELS: readonly string[] = [
     ...CLAUDE_CODE_EFFORT_LEVELS,
     ...CODEX_CLI_EFFORT_LEVELS,
     ...GROK_BUILD_EFFORT_LEVELS,
+    ...AGY_CLI_EFFORT_LEVELS,
     ...OPENCODE_EFFORT_LEVELS,
     ...HERMES_FLEET_EFFORT_LEVELS,
   ]),
@@ -281,6 +292,32 @@ export const CLAUDE_CODE_MODEL_IDS = [
 export const CODEX_CLI_MODEL_IDS = ['gpt-6-astra'] as const;
 export const GROK_BUILD_MODEL_IDS = [] as const;
 /**
+ * Antigravity CLI (`agy --model <id>`) model ids advertised by `agy models`.
+ * Covers Gemini 4 families, Orchestrator variants, and Antigravity-hosted Claude ids.
+ */
+export const AGY_CLI_MODEL_IDS = [
+  'gemini-4-neon-xhigh',
+  'gemini-4-neon-high',
+  'gemini-4-neon-medium',
+  'gemini-4-neon-low',
+  'gemini-4-carbon-high',
+  'gemini-4-carbon-medium',
+  'gemini-4-carbon-low',
+  'gemini-4-hydrogen-xhigh',
+  'gemini-4-hydrogen-high',
+  'gemini-4-hydrogen-medium',
+  'gemini-4-hydrogen-low',
+  'gemini-pro-orchestrator-neon',
+  'gemini-pro-orchestrator',
+  'gemini-pro-orchestrator-argon',
+  'claude-opus-5-5-high',
+  'claude-opus-5-5-medium',
+  'claude-opus-5-5-low',
+  'claude-sonnet-5-5-high',
+  'claude-sonnet-5-5-medium',
+  'claude-sonnet-5-5-low',
+] as const;
+/**
  * opencode models are free-form `provider/model` ids (e.g.
  * `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017`), so there is no fixed
  * allowlist; {@link isValidOpenCodeModelId} validates the shape instead.
@@ -292,11 +329,12 @@ export const HERMES_FLEET_MODEL_IDS = [] as const;
 export type ClaudeCodeModel = (typeof CLAUDE_CODE_MODEL_IDS)[number];
 export type CodexCliModel = (typeof CODEX_CLI_MODEL_IDS)[number];
 export type GrokBuildModel = (typeof GROK_BUILD_MODEL_IDS)[number];
+export type AgyCliModel = (typeof AGY_CLI_MODEL_IDS)[number];
 export type OpenCodeModel = (typeof OPENCODE_MODEL_IDS)[number];
 export type HermesFleetModel = (typeof HERMES_FLEET_MODEL_IDS)[number];
 
 /** Any model id. Validity is agent-specific — see {@link isValidModelForAgent}. */
-export type ModelId = ClaudeCodeModel | CodexCliModel | GrokBuildModel | OpenCodeModel | HermesFleetModel | string;
+export type ModelId = ClaudeCodeModel | CodexCliModel | GrokBuildModel | AgyCliModel | OpenCodeModel | HermesFleetModel | string;
 
 /**
  * The allowed model ids for a given agent type. Exhaustive switch so a new
@@ -310,6 +348,8 @@ export function modelsForAgent(agent: AgentType): readonly string[] {
       return CODEX_CLI_MODEL_IDS;
     case 'grok-build':
       return GROK_BUILD_MODEL_IDS;
+    case 'agy-cli':
+      return AGY_CLI_MODEL_IDS;
     case 'opencode':
       return OPENCODE_MODEL_IDS;
     case 'hermes-fleet':
@@ -352,6 +392,7 @@ export const ALL_MODEL_IDS: readonly string[] = [
     ...CLAUDE_CODE_MODEL_IDS,
     ...CODEX_CLI_MODEL_IDS,
     ...GROK_BUILD_MODEL_IDS,
+    ...AGY_CLI_MODEL_IDS,
     ...HERMES_FLEET_MODEL_IDS,
   ]),
 ];
@@ -380,6 +421,11 @@ export function normalizeAgentType(value: string | undefined | null): AgentType 
     case 'grok':
     case 'grok-build':
       return 'grok-build';
+    case 'agy':
+    case 'agy-cli':
+    case 'antigravity':
+    case 'antigravity-cli':
+      return 'agy-cli';
     case 'opencode':
       return 'opencode';
     case 'hermes':

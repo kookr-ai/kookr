@@ -358,8 +358,24 @@ function summarizeEvent(event: unknown): string {
     return '<unparseable hook record>';
   }
   const obj = event as Record<string, unknown>;
-  const name = typeof obj.hook_event_name === 'string' ? obj.hook_event_name : 'unknown';
-  const tool = typeof obj.tool_name === 'string' ? obj.tool_name : undefined;
+  const name =
+    typeof obj.hook_event_name === 'string'
+      ? obj.hook_event_name
+      : typeof obj.hookEventName === 'string'
+        ? obj.hookEventName
+        : 'unknown';
+  const toolCall =
+    obj.toolCall && typeof obj.toolCall === 'object' && !Array.isArray(obj.toolCall)
+      ? (obj.toolCall as Record<string, unknown>)
+      : undefined;
+  const tool =
+    typeof obj.tool_name === 'string'
+      ? obj.tool_name
+      : typeof obj.toolName === 'string'
+        ? obj.toolName
+        : typeof toolCall?.name === 'string'
+          ? toolCall.name
+          : undefined;
   return tool ? `${name} (${tool})` : name;
 }
 

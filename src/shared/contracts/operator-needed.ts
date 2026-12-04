@@ -18,7 +18,7 @@
  * the server processor (which recognizes the observed call), and tests all agree.
  * Extend here if additional blocking tools are identified per adapter.
  */
-export const INTERACTIVE_TOOL_NAMES = ['AskUserQuestion'] as const;
+export const INTERACTIVE_TOOL_NAMES = ['AskUserQuestion', 'ask_question'] as const;
 
 /** True when `name` is a known interactive/blocking tool. */
 export function isInteractiveToolName(name: string): boolean {

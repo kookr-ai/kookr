@@ -1,0 +1,139 @@
+/**
+ * Antigravity CLI (`agy`) launch argv and ephemeral `--settings` builder.
+ *
+ * Pure helpers, unit-testable without spawning `agy`. Every flag here is
+ * grounded in `agy 1.5.23 --help` and live PTY smoke verification:
+ *   - `--add-dir <sessionDir>`: injects Kookr's per-session `.agents/hooks.json`
+ *     and `.agents/plugins.json` without mutating the user's repo or `~/.gemini`.
+ *   - `--settings <settingsPath>`: ephemeral per-session settings JSON
+ *     (`altScreenMode: "never"` for dtach scrollback + translated permission
+ *     allowlist).
+ *   - `--dangerously-skip-permissions`: opt-in permission bypass.
+ *   - `--model <id>` / `--effort <level>`: per-task or configured overrides.
+ *   - `--resume <conversationId>`: native session continuation.
+ */
+
+/** Env var overriding the Antigravity CLI binary path (default: `agy`). */
+export const AGY_AGENT_BIN_ENV = 'KOOKR_AGY_BIN';
+
+/** Env var overriding the default Antigravity CLI model (unset = CLI default). */
+export const AGY_MODEL_ENV = 'KOOKR_AGY_MODEL';
+
+export interface AgyEphemeralSettings {
+  altScreenMode: 'never';
+  permissions?: {
+    allow?: string[];
+  };
+}
+
+export interface BuildAgyLaunchArgsOptions {
+  /** Per-session directory carrying `.agents/hooks.json` and `.agents/plugins.json`. */
+  sessionDir: string;
+  /** Path to the per-session ephemeral settings JSON file passed to `--settings`. */
+  settingsPath: string;
+  /** Opt-in permission bypass (`--dangerously-skip-permissions`). */
+  bypassAllPermissions?: boolean;
+  /** Validated model pin (`--model <id>`). */
+  model?: string;
+  /** Validated reasoning effort (`--effort <level>`). */
+  effort?: string;
+  /** Prior Antigravity conversation ID to resume (`--resume <id>`). */
+  resumeSessionId?: string;
+}
+
+/**
+ * Resolve the model for an Antigravity launch: explicit per-task pin >
+ * `KOOKR_AGY_MODEL` env > `undefined` (let `agy` use its own default).
+ */
+export function resolveAgyModel(
+  requestedModel?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (requestedModel && requestedModel.trim()) return requestedModel.trim();
+  const fromEnv = env[AGY_MODEL_ENV]?.trim();
+  return fromEnv && fromEnv.length > 0 ? fromEnv : undefined;
+}
+
+/**
+ * Translate Kookr's Claude-style `permissionAllowlist` entries (e.g.,
+ * `Bash(git *)`, `Read(/path/**)`, `Write(/path/**)`) into Antigravity's
+ * `action(target)` permission rule syntax (`command(git)`, `read_file(...)`,
+ * `write_file(...)`).
+ *
+ * Security invariant: never widen an argument-scoped `Bash(...)` rule (such as
+ * `Bash(curl *http://127.0.0.1:4800/api/tasks*)`) into an unrestricted
+ * `command(curl)`. Only rules with safe literal command/subcommand tokens and
+ * an optional trailing wildcard `*` are translated; complex globs are skipped
+ * fail-closed so `agy` prompts unless `bypassAllPermissions` is explicitly on.
+ */
+export function translateAllowlistForAgy(claudeAllowlist: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const rule of claudeAllowlist) {
+    const bashMatch = /^Bash\((.+)\)$/.exec(rule);
+    if (bashMatch) {
+      const inner = bashMatch[1].trim();
+      const parts = inner.split(/\s+/);
+      const trailingWildcard = parts.length > 1 && parts[parts.length - 1] === '*';
+      const prefixTokens = trailingWildcard ? parts.slice(0, -1) : parts;
+      if (
+        prefixTokens.length > 0 &&
+        prefixTokens.every((tok) => /^[A-Za-z0-9._/@:-]+$/.test(tok))
+      ) {
+        out.add(`command(${prefixTokens.join(' ')})`);
+      }
+      continue;
+    }
+    const readMatch = /^Read\((.+)\)$/.exec(rule);
+    if (readMatch) {
+      const target = readMatch[1].replace(/\/\*\*$/, '').replace(/^\/\//, '/');
+      if (target) out.add(`read_file(${target})`);
+      continue;
+    }
+    const writeMatch = /^Write\((.+)\)$/.exec(rule);
+    if (writeMatch) {
+      const target = writeMatch[1].replace(/\/\*\*$/, '').replace(/^\/\//, '/');
+      if (target) out.add(`write_file(${target})`);
+    }
+  }
+  return [...out];
+}
+
+/**
+ * Build the ephemeral `--settings` JSON object for a managed `agy` session.
+ * Always disables alternate-screen mode (`altScreenMode: "never"`) so dtach
+ * captures linear scrollback and pane semantics stay readable.
+ */
+export function buildAgySettings(opts: { permissionAllowlist?: readonly string[] } = {}): AgyEphemeralSettings {
+  const allow = opts.permissionAllowlist ? translateAllowlistForAgy(opts.permissionAllowlist) : [];
+  return {
+    altScreenMode: 'never',
+    ...(allow.length > 0 ? { permissions: { allow } } : {}),
+  };
+}
+
+/**
+ * Build the interactive argv for `agy` under `LocalDtachBackend`. The initial
+ * prompt is delivered through the terminal after readiness (never on argv) so
+ * large prompts cannot hit `ARG_MAX` or leak into process lists.
+ */
+export function buildAgyLaunchArgs(opts: BuildAgyLaunchArgsOptions): string[] {
+  const args: string[] = [
+    '--add-dir',
+    opts.sessionDir,
+    '--settings',
+    opts.settingsPath,
+  ];
+  if (opts.bypassAllPermissions) {
+    args.push('--dangerously-skip-permissions');
+  }
+  if (opts.model) {
+    args.push('--model', opts.model);
+  }
+  if (opts.effort) {
+    args.push('--effort', opts.effort);
+  }
+  if (opts.resumeSessionId) {
+    args.push('--resume', opts.resumeSessionId);
+  }
+  return args;
+}

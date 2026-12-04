@@ -7,6 +7,7 @@ import { AdapterRegistry, type AgentAdapter } from './agent-adapter.js';
 import { ClaudeCodeAdapter } from './claude-code-adapter.js';
 import { CodexCliAdapter } from './codex-cli-adapter.js';
 import { GrokBuildAdapter } from './grok-build-adapter.js';
+import { AgyCliAdapter } from './agy-cli-adapter.js';
 import { OpenCodeAdapter } from './opencode-adapter.js';
 import type { GrokInstalledState } from './grok-build-preflight.js';
 import { TaskStore } from '../core/tasks.js';
@@ -152,6 +153,23 @@ describe('AdapterLaunchOptions contract — every registered adapter honors it',
         },
       },
       {
+        agentType: 'agy-cli',
+        bypassArgMarker: '--dangerously-skip-permissions',
+        make() {
+          const backend = new FakeTerminalBackend();
+          const taskStore = new TaskStore();
+          const adapter = new AgyCliAdapter(backend, taskStore, {
+            agentBin: '/fake/agy',
+            sessionRoot: sessionHomeRoot,
+            pluginDir: '',
+            promptBracketedPaste: false,
+            promptReadyTimeoutMs: 0,
+            bypassAllPermissions: bypassDefault,
+          });
+          return { adapter, backend, taskStore };
+        },
+      },
+      {
         agentType: 'opencode',
         make() {
           const backend = new FakeTerminalBackend();
@@ -191,7 +209,7 @@ describe('AdapterLaunchOptions contract — every registered adapter honors it',
   test('the registry actually holds all shipping adapters', () => {
     const { registry } = buildRegistry(adapterCases());
     expect(registry.getAll().map((a) => a.agentType).sort()).toEqual(
-      ['claude-code', 'codex-cli', 'grok-build', 'opencode'],
+      ['agy-cli', 'claude-code', 'codex-cli', 'grok-build', 'opencode'],
     );
   });
 

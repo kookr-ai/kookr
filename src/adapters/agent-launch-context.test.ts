@@ -161,7 +161,7 @@ describe('agent-launch-context', () => {
       cwd: makeTempDir(),
     });
 
-    expect(context.permissionDenylist).toEqual(['AskUserQuestion']);
+    expect(context.permissionDenylist).toEqual(['AskUserQuestion', 'ask_question']);
   });
 
   test('does not add deny rules for attended tasks', async () => {

@@ -119,23 +119,80 @@ function blockText(content: unknown): string {
 }
 
 /**
- * Map Claude transcript JSONL lines to provider-neutral messages. Malformed
- * lines are skipped. Unlike `parseTranscriptLine` (which drops text and user
- * turns because it only feeds the event pipeline), this keeps the prose.
+ * Map Claude Code and Antigravity CLI (`USER_INPUT` / `PLANNER_RESPONSE`)
+ * transcript JSONL lines to provider-neutral messages. Malformed lines are
+ * skipped. Unlike `parseTranscriptLine` (which drops text and user turns
+ * because it only feeds the event pipeline), this keeps the prose.
  */
 export function normalizeVendorLines(lines: string[], limits?: NormalizeLimits): TranscriptMessage[] {
   const out = makeCollector(limits);
   const toolNames = new Map<string, string>();
+  const agySeenStepIndices = new Set<number>();
   for (const line of lines) {
     if (out.full) break;
     const trimmed = line.trim();
     if (!trimmed) continue;
-    let entry: { type?: string; role?: string; timestamp?: unknown; message?: { role?: string; content?: unknown }; content?: unknown };
+    let entry: {
+      type?: string;
+      role?: string;
+      timestamp?: unknown;
+      created_at?: unknown;
+      step_index?: unknown;
+      message?: { role?: string; content?: unknown };
+      content?: unknown;
+      response?: unknown;
+      tool_calls?: unknown;
+    };
     try {
       entry = JSON.parse(trimmed);
     } catch {
       continue;
     }
+
+    // Antigravity CLI (`transcript_full.jsonl`) records
+    if (entry.type === 'USER_INPUT' || entry.type === 'PLANNER_RESPONSE') {
+      if (typeof entry.step_index === 'number') {
+        if (agySeenStepIndices.has(entry.step_index)) continue;
+        agySeenStepIndices.add(entry.step_index);
+      }
+      const timestamp = sourceTimestamp(entry.created_at ?? entry.timestamp);
+      if (entry.type === 'USER_INPUT') {
+        const text = typeof entry.content === 'string' ? entry.content : '';
+        if (text.trim()) {
+          out.push((clip) => ({ kind: 'text', role: 'user', text: clip(text), ...(timestamp ? { timestamp } : {}) }));
+        }
+        continue;
+      }
+      const assistantText =
+        typeof entry.content === 'string'
+          ? entry.content
+          : typeof entry.response === 'string'
+            ? entry.response
+            : '';
+      if (assistantText.trim()) {
+        out.push((clip) => ({
+          kind: 'text',
+          role: 'assistant',
+          text: clip(assistantText),
+          ...(timestamp ? { timestamp } : {}),
+        }));
+      }
+      if (Array.isArray(entry.tool_calls)) {
+        for (const tc of entry.tool_calls as Array<{ name?: unknown; args?: unknown }>) {
+          if (!tc || typeof tc !== 'object') continue;
+          const name = typeof tc.name === 'string' && tc.name ? tc.name : 'unknown';
+          const input = stringify(tc.args);
+          out.push((clip) => ({
+            kind: 'tool_call',
+            name,
+            ...(input !== undefined ? { input: clip(input) } : {}),
+            ...(timestamp ? { timestamp } : {}),
+          }));
+        }
+      }
+      continue;
+    }
+
     const type = entry.type ?? entry.role;
     if (type !== 'user' && type !== 'assistant') continue;
     const role: 'user' | 'assistant' = type;

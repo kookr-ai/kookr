@@ -72,6 +72,11 @@ describe('createAgentRuntime — grok-build registration policy', () => {
       opencodeProbeExec: async () => {
         throw Object.assign(new Error('spawn opencode ENOENT'), { code: 'ENOENT' });
       },
+      // Hermetic agy probe: never spawn host-installed agy inside grok-build tests.
+      agyEnv: {},
+      agyProbeExec: async () => {
+        throw Object.assign(new Error('spawn agy ENOENT'), { code: 'ENOENT' });
+      },
       preflightLogger: logger,
       preflightOnFatal: ((): never => {
         throw new Error('fatal preflight');
@@ -111,20 +116,24 @@ describe('createAgentRuntime — grok-build registration policy', () => {
   test('registers all fake agents without requiring installed agent executables', async () => {
     const claudeProbeExec = vi.fn(async () => ({ stdout: 'claude 1.0.0\n', stderr: '' }));
     const codexProbeExec = vi.fn(async () => ({ stdout: 'codex 1.0.0\n', stderr: '' }));
+    const agyProbeExec = vi.fn(async () => ({ stdout: '1.5.23\n', stderr: '' }));
     const runtime = await createAgentRuntime(baseDeps({
       agentBin: '/missing/e2e-claude',
       codexBin: '/missing/e2e-codex',
       grokBin: '/missing/e2e-grok',
+      agyBin: '/missing/e2e-agy',
       claudeProbeExec,
       codexProbeExec,
+      agyProbeExec,
       grokEnv: {},
       grokInstalledState: grokTestedState(),
     }));
 
-    expect(runtime.adapterRegistry.getTypes()).toEqual(['claude-code', 'codex-cli', 'grok-build']);
-    expect(Object.values(runtime.agentPreflight).map((preflight) => preflight.status)).toEqual(['ok', 'ok', 'ok']);
+    expect(runtime.adapterRegistry.getTypes()).toEqual(['claude-code', 'codex-cli', 'grok-build', 'agy-cli']);
+    expect(Object.values(runtime.agentPreflight).map((preflight) => preflight.status)).toEqual(['ok', 'ok', 'ok', 'ok']);
     expect(claudeProbeExec).toHaveBeenCalledWith('/missing/e2e-claude', ['--version'], expect.any(Object));
     expect(codexProbeExec).toHaveBeenCalledWith('/missing/e2e-codex', ['--version'], expect.any(Object));
+    expect(agyProbeExec).toHaveBeenCalledWith('/missing/e2e-agy', ['--version'], expect.any(Object));
   });
 
   test('opencode is opt-in: without KOOKR_OPENCODE_ENABLED=1 nothing is probed, registered or logged', async () => {
@@ -241,6 +250,12 @@ describe('createAgentRuntime — codex-cli registration policy', () => {
         e.code = 'ENOENT';
         throw e;
       },
+      agyEnv: {} as NodeJS.ProcessEnv,
+      agyProbeExec: async () => {
+        const e = new Error('spawn agy ENOENT') as NodeJS.ErrnoException;
+        e.code = 'ENOENT';
+        throw e;
+      },
       preflightLogger: logger,
       preflightOnFatal: ((): never => {
         throw new Error('fatal preflight');
@@ -314,6 +329,12 @@ describe('createAgentRuntime — hermes-fleet opt-in (jeanibarz/hermes-fleet#15)
       agentBin: '/bin/echo',
       codexBin: '/bin/echo',
       codexProbeExec: async () => ({ stdout: 'codex 1.0.0\n', stderr: '' }),
+      agyEnv: {} as NodeJS.ProcessEnv,
+      agyProbeExec: async () => {
+        const e = new Error('spawn agy ENOENT') as NodeJS.ErrnoException;
+        e.code = 'ENOENT';
+        throw e;
+      },
       preflightLogger: logger,
       preflightOnFatal: ((): never => {
         throw new Error('fatal preflight');
@@ -335,6 +356,85 @@ describe('createAgentRuntime — hermes-fleet opt-in (jeanibarz/hermes-fleet#15)
     // the agent picker or round-robin), even with the opt-in on.
     expect(runtime.adapterRegistry.getTypes()).not.toContain('hermes-fleet');
     expect(logger.log).toHaveBeenCalledWith(expect.stringContaining('hermes-fleet: opt-in ENABLED'));
+  });
+});
+
+describe('createAgentRuntime — agy-cli registration policy', () => {
+  let settingsDir: string;
+  let logger: { log: ReturnType<typeof vi.fn>; warn: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn> };
+
+  beforeEach(() => {
+    settingsDir = mkdtempSync(join(tmpdir(), 'agent-runtime-agy-'));
+    logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  });
+  afterEach(() => {
+    rmSync(settingsDir, { recursive: true, force: true });
+  });
+
+  function agyDeps(overrides: Partial<AgentRuntimeDeps> = {}): AgentRuntimeDeps {
+    return {
+      terminalBackend: new FakeTerminalBackend(),
+      taskStore: new TaskStore(),
+      hooksDir: settingsDir,
+      settingsDir,
+      serverPort: 0,
+      agentBin: '/bin/echo',
+      codexBin: '/bin/echo',
+      codexProbeExec: async () => ({ stdout: 'codex 1.0.0\n', stderr: '' }),
+      grokEnv: {} as NodeJS.ProcessEnv,
+      grokProbeExec: async () => {
+        throw Object.assign(new Error('spawn grok ENOENT'), { code: 'ENOENT' });
+      },
+      opencodeEnv: {},
+      opencodeProbeExec: async () => {
+        throw Object.assign(new Error('spawn opencode ENOENT'), { code: 'ENOENT' });
+      },
+      preflightLogger: logger,
+      preflightOnFatal: ((): never => {
+        throw new Error('fatal preflight');
+      }) as AgentRuntimeDeps['preflightOnFatal'],
+      ...overrides,
+    };
+  }
+
+  test('registers agy-cli when preflight passes', async () => {
+    const runtime = await createAgentRuntime(
+      agyDeps({
+        agyBin: '/fake/agy',
+        agyProbeExec: async () => ({ stdout: '1.5.23\n', stderr: '' }),
+      }),
+    );
+    expect(runtime.adapterRegistry.getTypes()).toContain('agy-cli');
+    expect(runtime.agentPreflight['agy-cli']?.status).toBe('ok');
+  });
+
+  test('skips registration with a warning when default agy binary is absent', async () => {
+    const runtime = await createAgentRuntime(
+      agyDeps({
+        agyBin: undefined,
+        agyEnv: {},
+        agyProbeExec: async () => {
+          throw Object.assign(new Error('spawn agy ENOENT'), { code: 'ENOENT' });
+        },
+      }),
+    );
+    expect(runtime.adapterRegistry.getTypes()).not.toContain('agy-cli');
+    expect(runtime.agentPreflight['agy-cli']).toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('agy-cli is not registered'));
+  });
+
+  test('is fatal when KOOKR_AGY_BIN is explicitly set but unreachable', async () => {
+    await expect(
+      createAgentRuntime(
+        agyDeps({
+          agyBin: '/missing/agy',
+          agyProbeExec: async () => {
+            throw Object.assign(new Error('spawn /missing/agy ENOENT'), { code: 'ENOENT' });
+          },
+        }),
+      ),
+    ).rejects.toThrow('fatal preflight');
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('agy-cli binary unreachable'));
   });
 });
 

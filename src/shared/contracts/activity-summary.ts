@@ -88,22 +88,32 @@ export type ActivityItem =
 
 // ── Tool categorization ──────────────────────────────────────────────
 
-const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LSP']);
-const EDIT_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit']);
+const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LSP', 'read_file', 'find_by_name', 'grep_search', 'list_dir']);
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit', 'edit_file', 'write_file']);
+const SHELL_TOOLS = new Set(['Bash', 'run_command']);
 const GIT_TOOLS_PATTERN = /^(git\s|gh\s)/;
 
 export type ToolCategory = 'read' | 'edit' | 'bash' | 'git' | 'agent' | 'search' | 'other';
 
+function readInputStr(toolInput: unknown, ...keys: string[]): string | undefined {
+  if (typeof toolInput !== 'object' || toolInput === null) return undefined;
+  const obj = toolInput as Record<string, unknown>;
+  for (const key of keys) {
+    if (key in obj && obj[key] !== undefined && obj[key] !== null) {
+      return String(obj[key]);
+    }
+  }
+  return undefined;
+}
+
 export function categorizeTool(toolName: string, toolInput?: unknown): ToolCategory {
   if (READ_TOOLS.has(toolName)) return 'read';
   if (EDIT_TOOLS.has(toolName)) return 'edit';
-  if (toolName === 'Agent') return 'agent';
-  if (toolName === 'WebSearch' || toolName === 'WebFetch') return 'search';
-  if (toolName === 'Bash') {
-    // 'command' must be in DESCRIPTOR_KEYS in src/server/event-projection.ts
-    const cmd = typeof toolInput === 'object' && toolInput !== null && 'command' in toolInput
-      ? String((toolInput as { command: string }).command)
-      : '';
+  if (toolName === 'Agent' || toolName === 'invoke_subagent') return 'agent';
+  if (toolName === 'WebSearch' || toolName === 'WebFetch' || toolName === 'search_web') return 'search';
+  if (SHELL_TOOLS.has(toolName)) {
+    // 'command' and 'CommandLine' must be in DESCRIPTOR_KEYS in src/server/event-projection.ts
+    const cmd = readInputStr(toolInput, 'command', 'CommandLine') ?? '';
     if (GIT_TOOLS_PATTERN.test(cmd)) return 'git';
     return 'bash';
   }
@@ -116,29 +126,30 @@ export function categorizeTool(toolName: string, toolInput?: unknown): ToolCateg
  * src/server/event-projection.ts so it survives transport-size truncation.
  */
 export function toolLabel(toolName: string, toolInput?: unknown): string {
-  if (toolName === 'Read' || toolName === 'Edit' || toolName === 'Write') {
-    // 'file_path' must be in DESCRIPTOR_KEYS in src/server/event-projection.ts
-    const path = typeof toolInput === 'object' && toolInput !== null && 'file_path' in toolInput
-      ? String((toolInput as { file_path: string }).file_path)
-      : undefined;
+  if (
+    toolName === 'Read' ||
+    toolName === 'Edit' ||
+    toolName === 'Write' ||
+    toolName === 'read_file' ||
+    toolName === 'edit_file' ||
+    toolName === 'write_file'
+  ) {
+    // 'file_path' and 'Path' must be in DESCRIPTOR_KEYS in src/server/event-projection.ts
+    const path = readInputStr(toolInput, 'file_path', 'Path');
     if (path) {
       const base = path.split('/').pop() ?? path;
       return `${toolName} ${base}`;
     }
   }
-  if (toolName === 'Bash') {
-    // 'command' must be in DESCRIPTOR_KEYS in src/server/event-projection.ts
-    const cmd = typeof toolInput === 'object' && toolInput !== null && 'command' in toolInput
-      ? String((toolInput as { command: string }).command)
-      : '';
+  if (SHELL_TOOLS.has(toolName)) {
+    // 'command' and 'CommandLine' must be in DESCRIPTOR_KEYS in src/server/event-projection.ts
+    const cmd = readInputStr(toolInput, 'command', 'CommandLine') ?? '';
     const short = cmd.length > 60 ? cmd.slice(0, 57) + '...' : cmd;
-    return short || 'Bash';
+    return short || toolName;
   }
-  if (toolName === 'Grep' || toolName === 'Glob') {
-    // 'pattern' must be in DESCRIPTOR_KEYS in src/server/event-projection.ts
-    const pattern = typeof toolInput === 'object' && toolInput !== null && 'pattern' in toolInput
-      ? String((toolInput as { pattern: string }).pattern)
-      : '';
+  if (toolName === 'Grep' || toolName === 'Glob' || toolName === 'grep_search' || toolName === 'find_by_name') {
+    // 'pattern', 'Query', and 'Pattern' must be in DESCRIPTOR_KEYS in src/server/event-projection.ts
+    const pattern = readInputStr(toolInput, 'pattern', 'Query', 'Pattern') ?? '';
     return pattern ? `${toolName} "${pattern}"` : toolName;
   }
   return toolName;

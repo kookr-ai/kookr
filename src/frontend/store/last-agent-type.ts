@@ -1,4 +1,4 @@
-import type { AgentSelection } from '../../shared/protocol.js';
+import { AGENT_SELECTIONS, type AgentSelection } from '../../shared/protocol.js';
 
 /**
  * Persists the user's last-used agent selection from the Launch dialog
@@ -9,7 +9,7 @@ import type { AgentSelection } from '../../shared/protocol.js';
  */
 export const LAST_AGENT_TYPE_KEY = 'kookr:lastAgentType';
 
-const KNOWN_SELECTIONS: readonly string[] = ['claude-code', 'codex-cli', 'round-robin'];
+const KNOWN_SELECTIONS: readonly string[] = AGENT_SELECTIONS;
 
 export function loadLastAgentType(): AgentSelection | null {
   try {

@@ -90,6 +90,7 @@ export function collectTriggers(
       'grok',
       'codex',
       'opencode',
+      'agy',
     ];
     for (const family of families) {
       const count = sample.processCounts[family] ?? 0;

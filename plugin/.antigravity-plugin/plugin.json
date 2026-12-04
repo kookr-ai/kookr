@@ -1,0 +1,14 @@
+{
+  "name": "kookr-toolkit",
+  "version": "0.16.173",
+  "description": "Curated skills and subagents for AI-assisted development: TypeScript, async, error handling, DI, DDD, TDD, git hygiene, OSS contribution, reviewer distillation, iterative RFC review, communication-quality paper review, and product-onboarding assessment (product-owner + user-test-simulator).",
+  "author": {
+    "name": "Jean Ibarz",
+    "url": "https://github.com/jeanibarz"
+  },
+  "homepage": "https://github.com/kookr-ai/kookr",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kookr-ai/kookr"
+  }
+}

@@ -255,6 +255,26 @@ describe('analyzePaneSemantics', () => {
     expect(analyzePaneSemantics('some output\n   ctrl+p commands').state).not.toBe('input_prompt');
   });
 
+  test('classifies the Antigravity CLI idle composer as input_prompt, and a busy turn as not idle', () => {
+    const idle = [
+      'Antigravity CLI 1.5.23',
+      '────────────────────────────────────────────────────────────────────────────────',
+      '',
+      '────────────────────────────────────────────────────────────────────────────────',
+      '? for shortcuts          Gemini 4 Carbon (Low)',
+      'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
+    ].join('\n');
+    expect(analyzePaneSemantics(idle)).toMatchObject({ state: 'input_prompt', confidence: 'high' });
+
+    const busy = [
+      '────────────────────────────────────────────────────────────────────────────────',
+      '⣷  Generating...',
+      '────────────────────────────────────────────────────────────────────────────────',
+      'esc to cancel   auto · Gemini 4 Carbon · low',
+    ].join('\n');
+    expect(analyzePaneSemantics(busy).state).not.toBe('input_prompt');
+  });
+
   test('classifies Claude Allow/Deny permission dialog as high confidence', () => {
     const result = analyzePaneSemantics('● Bash(ls)\n  Allow  Deny  allow-always');
     expect(result.state).toBe('permission_dialog');

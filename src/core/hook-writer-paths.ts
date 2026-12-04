@@ -30,6 +30,16 @@ export function resolveStopNudgePath(baseDir: string = moduleDir): string | unde
 }
 
 /**
+ * Resolve the on-disk path of the bundled Antigravity <-> Claude hook bridge
+ * (`bin/kookr-agy-hook-bridge.js`). Returns `undefined` when absent so the
+ * Agy adapter omits bridged hooks rather than wiring a broken command.
+ */
+export function resolveAgyHookBridgePath(baseDir: string = moduleDir): string | undefined {
+  const candidate = resolve(baseDir, '..', '..', 'bin', 'kookr-agy-hook-bridge.js');
+  return existsSync(candidate) ? candidate : undefined;
+}
+
+/**
  * Soft writing/review reminder used by isolated Grok sessions on `gh pr create`
  * (issue #2455). Returns `undefined` when the script is absent so composition
  * can omit the nudge rather than wire a broken command.

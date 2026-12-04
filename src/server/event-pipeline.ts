@@ -285,9 +285,15 @@ function readLiveAgentCount(monitor: Monitor): number {
 const KOOKR_SIGNAL_COMMAND_RE = /\bkookr(?:\s+signal\b|-signal\b)/;
 
 function isKookrSignalToolUse(event: AgentEvent): boolean {
-  if (event.type !== 'tool_use' || event.toolName !== 'Bash') return false;
+  if (event.type !== 'tool_use' || (event.toolName !== 'Bash' && event.toolName !== 'run_command')) {
+    return false;
+  }
   const input = event.toolInput;
-  const command = input && typeof input === 'object' ? (input as { command?: unknown }).command : undefined;
+  const command =
+    input && typeof input === 'object'
+      ? ((input as { command?: unknown; CommandLine?: unknown }).command ??
+        (input as { command?: unknown; CommandLine?: unknown }).CommandLine)
+      : undefined;
   return typeof command === 'string' && KOOKR_SIGNAL_COMMAND_RE.test(command);
 }
 
@@ -296,18 +302,20 @@ function isKookrSignalToolUse(event: AgentEvent): boolean {
  * raised `completion_ready`, so the signal is stale (issue #3954).
  *
  * The agent raises the signal from inside a tool call (`kookr signal
- * completion-ready` via Bash), so that call's own hook events arrive around the
- * signal POST and also derive to a live turn. Clearing on them dropped every
- * agent-raised signal before the closing Stop arrived.
+ * completion-ready` via Bash / Antigravity `run_command`), so that call's own
+ * hook events arrive around the signal POST and also derive to a live turn.
+ * Clearing on them dropped every agent-raised signal before the closing Stop
+ * arrived.
  *
  * - opencode: only a new prompt ends the signal.
- * - claude-code: a new prompt, or a tool call that starts after the signal
- *   (a PreToolUse other than the `kookr signal` call itself). The closing
- *   PostToolUse, tool errors, permission requests and a background-parked Stop
- *   do not. An agent that keeps working loses the signal at its next tool call,
- *   so it is never counted as finished while it works. The signal call's own
- *   PreToolUse is recognised by its command, so a late delivery of it (the
- *   hook's HTTP push failed and the file tail caught up) does not clear it.
+ * - claude-code / agy-cli: a new prompt, or a tool call that starts after the
+ *   signal (a PreToolUse other than the `kookr signal` call itself). The
+ *   closing PostToolUse, tool errors, permission requests and a
+ *   background-parked Stop do not. An agent that keeps working loses the signal
+ *   at its next tool call, so it is never counted as finished while it works.
+ *   The signal call's own PreToolUse is recognised by its command, so a late
+ *   delivery of it (the hook's HTTP push failed and the file tail caught up)
+ *   does not clear it.
  * - other agent types keep the original rule (any live turn clears it) until it
  *   is verified for them.
  */
@@ -315,7 +323,7 @@ function eventEndsPendingCompletionSignal(event: AgentEvent, agentType: Task['ag
   if (event.type === 'user_prompt') return true;
   if (agentType === 'opencode') return false;
   // A task with no recorded agentType is a legacy Claude Code task.
-  if (agentType === undefined || agentType === 'claude-code') {
+  if (agentType === undefined || agentType === 'claude-code' || agentType === 'agy-cli') {
     return event.type === 'tool_use' && !isKookrSignalToolUse(event);
   }
   return true;

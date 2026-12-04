@@ -123,9 +123,11 @@ async function main() {
     agentBin: '/e2e/claude',
     codexBin: '/e2e/codex',
     grokBin: '/e2e/grok',
+    agyBin: '/e2e/agy',
     agentPreflight: {
       claudeProbeExec: async () => ({ stdout: 'claude 1.0.0\n', stderr: '' }),
       codexProbeExec: async () => ({ stdout: 'codex 1.0.0\n', stderr: '' }),
+      agyProbeExec: async () => ({ stdout: '1.5.23\n', stderr: '' }),
       grokInstalledState: {
         kind: 'ok',
         version: '1.0.0',

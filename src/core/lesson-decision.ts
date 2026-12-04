@@ -181,10 +181,11 @@ export function stampTaskCompletionProvenance(
   return { completionPath: path, lessonGateExempt: exempt };
 }
 
-/** Shell tools whose `command` field can carry a lesson decision. */
+/** Shell tools whose `command` / `CommandLine` field can carry a lesson decision. */
 const SHELL_TOOL_NAMES = new Set([
   'Bash', // Claude Code
   'run_terminal_command', // Grok Build
+  'run_command', // Antigravity CLI
   'shell',
 ]);
 
@@ -208,9 +209,30 @@ const POST_TOOL_EVENTS = new Set([
   'post_tool_use_failure', // Grok Build, non-zero exit
 ]);
 
+function extractToolAndCommand(evt: {
+  tool_name?: unknown;
+  toolName?: unknown;
+  tool_input?: unknown;
+  toolInput?: unknown;
+  toolCall?: unknown;
+}): { toolName: string; command: string } | null {
+  const toolCall =
+    evt.toolCall && typeof evt.toolCall === 'object' && !Array.isArray(evt.toolCall)
+      ? (evt.toolCall as { name?: unknown; args?: unknown })
+      : undefined;
+  const toolName = evt.tool_name ?? evt.toolName ?? toolCall?.name;
+  if (typeof toolName !== 'string' || !SHELL_TOOL_NAMES.has(toolName)) return null;
+  const toolInput = evt.tool_input ?? evt.toolInput ?? toolCall?.args;
+  if (!toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput)) return null;
+  const inputObj = toolInput as { command?: unknown; CommandLine?: unknown };
+  const command = inputObj.command ?? inputObj.CommandLine;
+  if (typeof command !== 'string') return null;
+  return { toolName, command };
+}
+
 /**
- * Extract a shell command from one hook JSONL line, accepting both Claude
- * Code (snake_case) and Grok Build (camelCase) payload shapes.
+ * Extract a shell command from one hook JSONL line, accepting Claude Code
+ * (snake_case), Grok Build (camelCase), and Antigravity CLI (`toolCall`) shapes.
  * Returns null when the line is not a pre-tool shell invocation.
  */
 export function extractShellCommandFromHookLine(evt: {
@@ -220,15 +242,11 @@ export function extractShellCommandFromHookLine(evt: {
   toolName?: unknown;
   tool_input?: unknown;
   toolInput?: unknown;
+  toolCall?: unknown;
 }): string | null {
   const hookEvent = evt.hook_event_name ?? evt.hookEventName;
-  const toolName = evt.tool_name ?? evt.toolName;
-  if (typeof hookEvent !== 'string' || typeof toolName !== 'string') return null;
-  if (!PRE_TOOL_EVENTS.has(hookEvent) || !SHELL_TOOL_NAMES.has(toolName)) return null;
-  const toolInput = evt.tool_input ?? evt.toolInput;
-  if (!toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput)) return null;
-  const command = (toolInput as { command?: unknown }).command;
-  return typeof command === 'string' ? command : null;
+  if (typeof hookEvent !== 'string' || !PRE_TOOL_EVENTS.has(hookEvent)) return null;
+  return extractToolAndCommand(evt)?.command ?? null;
 }
 
 /** A shell hook line resolved to its phase, command, and (post) output text. */
@@ -299,26 +317,25 @@ export function extractShellHookLine(evt: {
   toolName?: unknown;
   tool_input?: unknown;
   toolInput?: unknown;
+  toolCall?: unknown;
   tool_response?: unknown;
   toolResponse?: unknown;
   toolResult?: unknown;
   tool_result?: unknown;
+  result?: unknown;
   error?: unknown;
 }): ShellHookLine | null {
   const hookEvent = evt.hook_event_name ?? evt.hookEventName;
-  const toolName = evt.tool_name ?? evt.toolName;
-  if (typeof hookEvent !== 'string' || typeof toolName !== 'string') return null;
-  if (!SHELL_TOOL_NAMES.has(toolName)) return null;
+  if (typeof hookEvent !== 'string') return null;
   const isPre = PRE_TOOL_EVENTS.has(hookEvent);
   const isPost = POST_TOOL_EVENTS.has(hookEvent);
   if (!isPre && !isPost) return null;
-  const toolInput = evt.tool_input ?? evt.toolInput;
-  if (!toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput)) return null;
-  const command = (toolInput as { command?: unknown }).command;
-  if (typeof command !== 'string') return null;
+  const extracted = extractToolAndCommand(evt);
+  if (!extracted) return null;
+  const { command } = extracted;
   if (isPre) return { phase: 'pre', command, output: '' };
   const rawResponse =
-    evt.tool_response ?? evt.toolResponse ?? evt.toolResult ?? evt.tool_result;
+    evt.tool_response ?? evt.toolResponse ?? evt.toolResult ?? evt.tool_result ?? evt.result;
   const responseText = rawResponse === undefined ? '' : extractToolResponseText(rawResponse);
   const errorText = typeof evt.error === 'string' ? evt.error : '';
   const output = responseText && errorText ? `${responseText}\n${errorText}` : responseText || errorText;

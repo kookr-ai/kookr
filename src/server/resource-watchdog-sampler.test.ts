@@ -35,6 +35,7 @@ describe('classifyProcessCommand / countAgentFamilies', () => {
     expect(classifyProcessCommand('grok-build agent')).toMatchObject({ family: 'grok' });
     expect(classifyProcessCommand('/home/u/.kookr/tools/opencode-1.19.5/node_modules/.bin/opencode /work')).toMatchObject({ family: 'opencode' });
     expect(classifyProcessCommand('opencode serve --stdio')).toMatchObject({ family: 'opencode' });
+    expect(classifyProcessCommand('/usr/local/bin/agy --add-dir /tmp/x')).toMatchObject({ family: 'agy' });
     expect(classifyProcessCommand('dtach -n /tmp/x.sock -E claude')).toMatchObject({
       family: 'claude',
       isDtach: true,
@@ -49,8 +50,9 @@ describe('classifyProcessCommand / countAgentFamilies', () => {
       { pid: 4, command: 'dtach -a /tmp/kookr.sock' },
       { pid: 5, command: 'bash' },
       { pid: 6, command: 'opencode serve --stdio' },
+      { pid: 7, command: 'agy --settings /tmp/s.json' },
     ]);
-    expect(counts).toEqual({ claude: 2, grok: 0, codex: 1, opencode: 1, dtach: 1 });
+    expect(counts).toEqual({ claude: 2, grok: 0, codex: 1, opencode: 1, agy: 1, dtach: 1 });
   });
 });
 

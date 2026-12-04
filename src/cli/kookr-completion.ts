@@ -82,7 +82,7 @@ export const KOOKR_COMPLETION_COMMANDS: readonly CommandCompletion[] = [
       '--help',
     ],
     flagValues: {
-      '--agent': ['claude-code', 'codex-cli', 'grok-build', 'opencode'],
+      '--agent': ['claude-code', 'codex-cli', 'grok-build', 'agy-cli', 'opencode'],
       '--effort': ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
       '--dedupe': ['warn', 'block', 'skip'],
       '--playbook-scope': ['project', 'user', 'plugin'],

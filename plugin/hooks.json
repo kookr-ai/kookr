@@ -1,0 +1,132 @@
+{
+  "kookr-toolkit": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/reflect-memory-frontmatter-gate.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/placement-gate.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/wisdom-store-write-guard.sh",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/merge-retarget-guard.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/closes-keyword-guard.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/rm-dynamic-path-guard.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/git-add-all-guard.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/placement-gate.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/block-memory-bash-writes.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/wisdom-store-write-guard.sh --bash",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/bash-wait-nudge.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/wisdom-lookup-record.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/pr-create-delivery-note.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/worktree-deps-hint.sh",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/lesson-trial.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/nb-inject.sh",
+        "timeout": 15
+      },
+      {
+        "type": "command",
+        "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/upstream-lag-notice.sh",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/delivery-step-stop.sh",
+        "timeout": 15
+      },
+      {
+        "type": "command",
+        "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/chain-handoff-stop.sh",
+        "timeout": 15
+      },
+      {
+        "type": "command",
+        "command": "node ./hooks/agy-hook-bridge.mjs -- ./hooks/nb-retro.sh",
+        "timeout": 15
+      }
+    ]
+  }
+}

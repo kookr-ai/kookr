@@ -213,7 +213,7 @@ export function extractRefsFromEvents(
  * `grep`, …) are never scanned — their bodies routinely mention historical PR
  * URLs that must not attach to the task.
  */
-const SHELL_TOOL_NAMES = new Set(['Bash', 'run_terminal_command']);
+const SHELL_TOOL_NAMES = new Set(['Bash', 'run_terminal_command', 'run_command']);
 
 function isShellToolName(toolName: string | undefined): boolean {
   return typeof toolName === 'string' && SHELL_TOOL_NAMES.has(toolName);
@@ -338,7 +338,8 @@ function extractCommand(toolInput: unknown): string | null {
   if (typeof toolInput === 'string') return toolInput;
   if (!toolInput || typeof toolInput !== 'object') return null;
 
-  const command = (toolInput as Record<string, unknown>).command;
+  const input = toolInput as Record<string, unknown>;
+  const command = input.command ?? input.CommandLine;
   return typeof command === 'string' ? command : null;
 }
 
