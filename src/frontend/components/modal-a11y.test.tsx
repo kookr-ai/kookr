@@ -7,7 +7,7 @@ import React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import type { CleanupCandidateAssessment } from '../../shared/protocol.js';
+import type { CleanupCandidateAssessment, ScheduleResponse } from '../../shared/protocol.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import { createKookrStore, useKookrStore } from '../store/useStore.js';
@@ -95,6 +95,55 @@ describe('modal dialogs (#4361)', () => {
     expectAccessibleModal(title);
     pressEscape();
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  test("Tab reaches the delete confirm's buttons over SchedulesDialog (portalled confirm, nested traps)", async () => {
+    const schedule = {
+      id: 'sched-1',
+      name: 'Nightly triage',
+      enabled: true,
+      cron: '0 9 * * *',
+      playbook: { path: 'triage.md', parameters: {} },
+      cwd: '/repo',
+      executionLedger: [],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      nextRunAt: '2026-01-02T09:00:00.000Z',
+      cronDescription: 'At 09:00 every day',
+    } as ScheduleResponse;
+    useKookrStore.setState({
+      schedules: [schedule],
+      scheduleRevision: 1,
+      scheduleStatus: { timezone: 'UTC', catchUpMode: 'auto', catchUpEnabled: true, schedulerHealthy: true },
+      serverCwd: '/repo',
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ revision: 1, schedules: [schedule], status: { timezone: 'UTC', catchUpMode: 'auto', catchUpEnabled: true, schedulerHealthy: true } }),
+    })));
+    await render(<SchedulesDialog onClose={() => {}} />);
+
+    const deleteRow = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.trim() === 'Delete');
+    expect(deleteRow).toBeTruthy();
+    act(() => deleteRow!.click());
+    const confirm = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'))
+      .find((d) => /Delete Schedule/.test(d.textContent ?? ''))!;
+    expect(confirm).toBeTruthy();
+    const buttons = Array.from(confirm.querySelectorAll<HTMLButtonElement>('button'));
+    const cancel = buttons.find((b) => b.textContent?.trim() === 'Cancel')!;
+    const del = buttons.find((b) => b.textContent?.trim() === 'Delete')!;
+    expect(document.activeElement).toBe(cancel);
+
+    const tab = (shiftKey: boolean) => act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }));
+    });
+    // Tab from the last control wraps to the first, and back: focus stays in
+    // the confirm, and its own trap (not the host's) decides where it goes.
+    del.focus();
+    tab(false);
+    expect(document.activeElement).toBe(cancel);
+    tab(true);
+    expect(document.activeElement).toBe(del);
   });
 
   test('WisdomReviewPanel is a labelled modal that takes focus and closes on Escape', async () => {
