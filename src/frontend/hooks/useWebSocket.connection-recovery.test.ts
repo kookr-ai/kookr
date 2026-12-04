@@ -235,6 +235,37 @@ describe('in-progress flags when the connection is lost', () => {
     expect(getLucyPermissionSnapshot().pressed.size).toBe(0);
   });
 
+  const sweepComplete = {
+    type: 'workspaceSweepComplete',
+    runId: 'run-1',
+    startedAt: '2026-12-01T00:00:00.000Z',
+    finishedAt: '2026-12-01T00:01:00.000Z',
+    projects: [{ kind: 'ok', projectId: 'github.com/acme/repo', summaries: [] }],
+  };
+
+  async function connectedWithWorkspaceOpen(): Promise<FakeWebSocket> {
+    await mountHook();
+    const socket = FakeWebSocket.instances[0]!;
+    socket.emitOpen();
+    socket.emitSnapshot();
+    useKookrStore.setState({ workspaceView: { projectId: 'github.com/acme/repo' } as never, workspaceLoading: false });
+    return socket;
+  }
+
+  it('shows the workspace loading while the post-sweep refresh it sent is pending', async () => {
+    const socket = await connectedWithWorkspaceOpen();
+    socket.emit(sweepComplete);
+    expect(useKookrStore.getState().workspaceLoading).toBe(true);
+  });
+
+  it('does not leave the workspace loading when the post-sweep refresh cannot be sent', async () => {
+    const socket = await connectedWithWorkspaceOpen();
+    // The socket is closing: the sweep result still arrives, but nothing can be sent back.
+    socket.readyState = 2;
+    socket.emit(sweepComplete);
+    expect(useKookrStore.getState().workspaceLoading).toBe(false);
+  });
+
   it('marks a bulk reclaim running again when the server reports it is still going after reconnect', async () => {
     await mountHook();
     const first = FakeWebSocket.instances[0]!;
