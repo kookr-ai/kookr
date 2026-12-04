@@ -72,7 +72,7 @@ import type { IdempotencyLedger } from '../core/idempotency-ledger.js';
 import { LoadoutStore, replayRecordedLoadout, prepareSpawnLoadout } from './plugin-manager/loadout-store.js';
 import type { PluginMutationService } from './plugin-manager/mutation-service.js';
 import { ConfigEpochStore, stampSessionConfigEpoch } from './plugin-manager/config-epoch.js';
-import { isTerminalStatus } from '../core/task-status.js';
+import { isActiveStatus, isTerminalStatus } from '../core/task-status.js';
 import { buildCapacityLedger, isReservedSlotLaunch, type CapacityLedger } from '../core/capacity-ledger.js';
 import { spawnBudgetKey, type SpawnRateLimiter, type SpawnRateVerdict } from '../core/spawn-rate-limiter.js';
 import { evaluateHostLoadAdmission, type HostLoadSample } from '../core/host-load-admission.js';
@@ -1080,9 +1080,6 @@ async function assertLaunchCwdExists(cwd: string): Promise<void> {
   }
 }
 
-/** Active statuses — tasks in these states block duplicate submissions. */
-const ACTIVE_STATUSES = new Set(['open', 'pending', 'inProgress']);
-
 function allowRemoteChatCodex(): boolean {
   return process.env.KOOKR_REMOTE_CHAT_ALLOW_CODEX === '1';
 }
@@ -1119,7 +1116,7 @@ export function checkSubmission(
   // Live objects only — do not mutate. listTasks() would clone every historical
   // record on the spawn admission path (issue #2435).
   for (const task of taskStore.viewLiveTasks()) {
-    if (!ACTIVE_STATUSES.has(task.status)) continue;
+    if (!isActiveStatus(task.status)) continue;
     if (task.agentType !== agentType) continue;
     if (hashPrompt(task.prompt) !== hash) continue;
     if (canonicalizeCwd(task.cwd) !== canonicalIncoming) continue;
@@ -1129,7 +1126,7 @@ export function checkSubmission(
     if (!sameLaunchIntent(task.launchIntent, agentType, intent)) continue;
     // Verify live status — don't rely on cached state
     const liveTask = taskStore.getTask(task.id);
-    if (liveTask && liveTask.agentType === agentType && ACTIVE_STATUSES.has(liveTask.status)) {
+    if (liveTask && liveTask.agentType === agentType && isActiveStatus(liveTask.status)) {
       return liveTask;
     }
   }
@@ -2866,9 +2863,7 @@ async function launchTaskCore(
       const currentAfterCleanup = taskStore.getTask(task.id);
       if (
         !currentAfterCleanup
-        || currentAfterCleanup.status === 'completed'
-        || currentAfterCleanup.status === 'terminated'
-        || currentAfterCleanup.status === 'cancelled'
+        || isTerminalStatus(currentAfterCleanup.status)
       ) {
         deps.launchDependencyAdmission?.releaseProbe(dependencyAdmissionDecision.probe);
         if (currentAfterCleanup?.launchAdmission?.status === 'probing') {
@@ -3229,7 +3224,7 @@ function reparkAfterFailedProbe(
   if (!decision.probe) throw new Error('Cannot repark a launch without a recovery probe');
   const live = taskStore.getTask(taskId);
   if (!live) throw new Error(`Task not found: ${taskId}`);
-  if (live.status === 'completed' || live.status === 'terminated' || live.status === 'cancelled') {
+  if (isTerminalStatus(live.status)) {
     taskStore.setLaunchAdmission(taskId, undefined);
     return undefined;
   }

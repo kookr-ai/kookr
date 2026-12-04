@@ -4,6 +4,7 @@ import type { AgentEvent } from '../shared/contracts/agent-events.js';
 import type { NodeId, SessionId } from '../remote/ids.js';
 import type { RemoteTaskProjectionStatus, RemoteTaskProjectionV1 } from '../shared/contracts/remote-share.js';
 import { buildPermissionRequestBinding, latestPermissionRequestEvent } from './permission-request-binding.js';
+import { isActiveStatus } from '../core/task-status.js';
 
 export const REMOTE_TASK_LABEL_MAX_LENGTH = 80;
 
@@ -27,7 +28,7 @@ export function sanitizeRemoteTaskLabel(input: string | undefined, taskId: strin
 }
 
 function toProjectionStatus(task: Task, needsInput: boolean): RemoteTaskProjectionStatus {
-  if (needsInput && task.status !== 'completed' && task.status !== 'terminated' && task.status !== 'cancelled') {
+  if (needsInput && isActiveStatus(task.status)) {
     return 'needsInput';
   }
   switch (task.status) {

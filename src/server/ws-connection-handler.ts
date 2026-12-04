@@ -105,22 +105,10 @@ export interface WsConnectionDeps {
   sttUrl?: string;
   ttsUrl?: string;
   abortPendingSuggestion: (agentId: string, outcome?: 'used' | 'cleared') => void;
-  lifecycleExtras: {
-    hookWatcher: { stop(tmuxName: string): void };
-    watchdog: { unregisterAgent(agentId: string): void; recordInputReceived?(agentId: string): void };
-    shadowRegistry?: { unregisterAgent(agentId: string): void };
-    tokenTracker?: { unregister(transcriptPath: string): void };
-    /** Releases issue-ownership claims on terminal transitions (RFC R8). */
-    issueClaimRegistry?: import('./agent-lifecycle.js').LifecycleDeps['issueClaimRegistry'];
-    /** Optional remote-chat back-channel for terminal task outcomes. */
-    onTaskOutcome?: import('./agent-lifecycle.js').LifecycleDeps['onTaskOutcome'];
-    /** Durable terminal-tail store (rfc-task-tail-retrieval). */
-    taskTailStore?: import('./agent-lifecycle.js').LifecycleDeps['taskTailStore'];
-    /** Shared audit.jsonl path for silent-failure reclassification audit (issue #1712). */
-    auditLogPath?: import('./agent-lifecycle.js').LifecycleDeps['auditLogPath'];
-    /** Drop GitHub refs when a task is deleted over the dashboard (issue #2485). */
-    githubStateStore?: import('./agent-lifecycle.js').LifecycleDeps['githubStateStore'];
-  };
+  /** Canonical lifecycle deps (issue #4360); see `createServerLifecycleDeps`. */
+  lifecycleDeps: import('./agent-lifecycle.js').LifecycleDeps;
+  /** Records operator input so the watchdog does not count it as silence. */
+  watchdog?: { recordInputReceived?(agentId: string): void };
   agentLifecycleDeps: AgentLifecycleDeps;
   broadcastToAll: (msg: ServerMessage) => void;
   broadcastProjectSummaries: () => void;
@@ -261,7 +249,7 @@ export function handleWsConnection(
     taskStore, queue, monitor, adapter,
     interactionLog, telemetryLog, buildInfo, serverStartedAt,
     serverCwd, sttUrl, ttsUrl, abortPendingSuggestion,
-    lifecycleExtras, agentLifecycleDeps, broadcastToAll,
+    agentLifecycleDeps, broadcastToAll,
     broadcastProjectSummaries, launchTask,
     githubStateStore, ledgerAnalytics, projectConfigStore,
     achievementWatcher,
@@ -283,7 +271,7 @@ export function handleWsConnection(
     serverCwd, interactionLog, buildInfo, serverStartedAt,
     getStreamPosition: deps.getStreamPosition,
     onRespond: abortPendingSuggestion, telemetryLog,
-    lifecycleExtras, sttUrl, ttsUrl,
+    lifecycleDeps: deps.lifecycleDeps, watchdog: deps.watchdog, sttUrl, ttsUrl,
     agentLifecycleDeps, broadcastToAll, launchTask,
     playbookChainService: deps.playbookChainService,
     circuitBreakerRegistry: deps.circuitBreakerRegistry,

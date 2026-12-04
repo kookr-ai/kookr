@@ -51,7 +51,6 @@ describe('MessageRouter: switchClaudeAccount', () => {
       serverCwd: '/repo',
       launchTask: vi.fn(),
       auditLogPath: join(dir, 'audit.jsonl'),
-      lifecycleExtras: { hookWatcher: { stop: vi.fn() }, watchdog: { unregisterAgent: vi.fn() } },
       ralphLoopService: {} as RalphLoopService,
       ...(withRegistry ? { loadClaudeAccounts: () => withAccount(emptyClaudeAccountRegistry(), 'work', TOKEN_WORK) } : {}),
     });

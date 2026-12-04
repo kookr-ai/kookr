@@ -10,9 +10,9 @@ import {
   type PreparePlaybookLaunchInput,
   type PreparedPlaybookLaunch,
 } from './playbook-launch.js';
+import { isActiveStatus, isTerminalStatus } from '../../core/task-status.js';
 
 const inFlightLoopedPlaybooks = new Set<string>();
-const ACTIVE_TASK_STATUSES = new Set(['open', 'pending', 'inProgress']);
 const ACTIVE_RALPH_STATUSES = new Set(['running', 'paused']);
 
 export class LoopedPlaybookLaunchError extends Error {
@@ -234,7 +234,7 @@ export async function replaceLoopedPlaybook(
       { code: 'replacedTaskId_no_loop', replacedTaskId: input.replacedTaskId },
     );
   }
-  if (oldTask.status === 'completed' || oldTask.status === 'cancelled' || oldTask.status === 'terminated') {
+  if (isTerminalStatus(oldTask.status)) {
     throw new LoopedPlaybookLaunchError(
       `task ${input.replacedTaskId} is in terminal status (${oldTask.status}); nothing to replace`,
       400,
@@ -468,7 +468,7 @@ function standalonePluginConflictDetails(coexistence: CoexistenceResult): Record
 
 function findActiveLoopedPlaybook(taskStore: TaskStore, key: string): Task | undefined {
   for (const task of taskStore.listTasks()) {
-    if (!ACTIVE_TASK_STATUSES.has(task.status)) continue;
+    if (!isActiveStatus(task.status)) continue;
     if (!task.ralphLoop || !ACTIVE_RALPH_STATUSES.has(task.ralphLoop.status)) continue;
     if (!task.playbookId) continue;
     const candidateKey = stableLoopedPlaybookKey({

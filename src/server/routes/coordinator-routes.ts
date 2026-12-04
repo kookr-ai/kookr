@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import { buildCoordinatorDetectorTasks, createSnapshotMessage, getSnapshotAgentsRaw } from '../use-cases/get-snapshot.js';
 import { completeTask as completeTaskLifecycle } from '../agent-lifecycle.js';
+import { withoutAutoRetry } from '../bootstrap/create-lifecycle-deps.js';
 import { buildCoordinatorSnapshotState } from '../coordinator/detectors.js';
 import { CoordinatorSuppressionStore } from '../coordinator/suppression-store.js';
 import { isAgentType } from '../../shared/contracts/agent-types.js';
@@ -119,7 +120,8 @@ export function registerCoordinatorRoutes(app: Hono, deps: CoordinatorRouteDeps)
     for (const priorTaskId of body.priorTaskIds) {
       const prior = taskStore.getTask(priorTaskId);
       if (prior && prior.status !== 'completed') {
-        await completeTaskLifecycle(priorTaskId, {
+        // Operator-driven batch complete: canonical deps minus auto-retry.
+        await completeTaskLifecycle(priorTaskId, deps.lifecycleDeps ? withoutAutoRetry(deps.lifecycleDeps) : {
           adapter,
           monitor,
           taskStore,

@@ -15,6 +15,7 @@ import { bindOperationalAlertSink, OperationalAlertSink } from '../operational-a
 import type { RalphLoopService } from '../ralph-loop-service.js';
 import { launchLoopedPlaybook } from '../use-cases/looped-playbook-launch.js';
 import { isServerRestartingActive } from '../server-restart-marker.js';
+import { isActiveStatus } from '../../core/task-status.js';
 
 export interface ScheduleRuntimeDeps {
   kookrDir: string;
@@ -238,7 +239,6 @@ export async function createScheduleRuntime(deps: ScheduleRuntimeDeps): Promise<
   // deployed fix may have cleared. Pure logging; no auto-flip.
   scheduleService.logConsecutiveFailureHoldsAfterDeploy(deps.getBuildTimestamp?.());
 
-  const activeStatuses = new Set(['open', 'pending', 'inProgress']);
   // Late-bound reference so the dead-man's self-heal action can drive re-fires
   // on the runner that owns it (issue #1903). The runner is constructed with the
   // switch, so the switch cannot capture the runner directly — this holder is
@@ -264,7 +264,7 @@ export async function createScheduleRuntime(deps: ScheduleRuntimeDeps): Promise<
     isTaskBlockingSchedule: (taskId) => {
       const task = deps.taskStore.getTask(taskId);
       const blocking = isTaskBlockingSchedule(task);
-      if (task && !blocking && activeStatuses.has(task.status)) {
+      if (task && !blocking && isActiveStatus(task.status)) {
         const ageHours = (Date.now() - task.updatedAt.getTime()) / 3_600_000;
         console.warn(
           `[schedule] Task ${taskId} treated as abandoned (${ageHours.toFixed(1)}h since update); allowing next run`,

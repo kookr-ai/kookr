@@ -30,6 +30,7 @@ vi.mock('../agent-lifecycle.js', async (importActual) => {
 });
 
 import { launchTask, DrainModeError } from '../launch-service.js';
+import { cancelTask } from '../agent-lifecycle.js';
 import { registerRalphRoutes } from './routes.js';
 
 function mkApp(deps: Partial<RouteDeps>): Hono {
@@ -625,6 +626,43 @@ Loop {{target}}.
       expect.objectContaining({ effort: 'high', model: 'claude-fable-5-2' }),
       expect.anything(),
     );
+  });
+
+  test('cancels the replaced task with the canonical server lifecycle deps (issue #4360)', async () => {
+    const taskStore = new TaskStore();
+    const old = createTaskForMutation(taskStore, {
+      prompt: 'old loop',
+      cwd: targetCwd,
+      playbookParameterValues: { target: 'repo' },
+    });
+    taskStore.getTaskForMutation(old.id)!.playbookId = 'workflow.md';
+    taskStore.getTaskForMutation(old.id)!.ralphLoop = {
+      prompt: 'old loop',
+      iterationCap: 6,
+      currentIteration: 2,
+      status: 'running',
+      lastIterationStartedAt: Date.now(),
+      cumulativeIterations: 2,
+    };
+    mockRouteLaunchTask(taskStore);
+    const lifecycleDeps = { taskStore } as unknown as NonNullable<RouteDeps['lifecycleDeps']>;
+
+    const res = await mkApp({ ...mkRalphDeps(taskStore), lifecycleDeps }).request(
+      `/api/tasks/${old.id}/ralph-loop/replace-with-new`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          playbookPath: 'workflow.md',
+          playbookSourceCwd: sourceCwd,
+          taskTargetCwd: targetCwd,
+          parameterValues: { target: 'repo' },
+        }),
+      },
+    );
+
+    expect(res.status).toBe(201);
+    expect(vi.mocked(cancelTask)).toHaveBeenCalledWith(old.id, lifecycleDeps);
   });
 
   test('keeps playbook replace available by default and matches keys against target cwd', async () => {

@@ -1,4 +1,5 @@
 import type { AgentSelection } from './contracts/agent-types.js';
+import { isTaskStatus, isTerminalStatus } from './contracts/task-status.js';
 
 /**
  * Client-side launch-directory matching — same equality `kookr spawn` uses
@@ -49,9 +50,9 @@ export interface LaunchDuplicateQuery {
   agentType?: AgentSelection | string | null;
 }
 
-/** Same terminal set `kookr spawn` uses (`TERMINAL_TASK_STATUSES`). */
+/** Same terminal set `kookr spawn` uses (`TERMINAL_TASK_STATUSES`). Unknown strings are not terminal. */
 function isTerminalLaunchStatus(status: string): boolean {
-  return status === 'completed' || status === 'cancelled' || status === 'terminated';
+  return isTaskStatus(status) && isTerminalStatus(status);
 }
 
 // Mirror of bin/kookr-spawn.js FILE_REFERENCE_PATTERN. Existing relative file

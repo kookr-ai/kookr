@@ -60,6 +60,7 @@ import { isSharedTaskId } from '../../shared/contracts/contact-share.js';
 import { MAX_BATCH_ABORT_TASKS } from '../../shared/contracts/messages.js';
 import { CoordinatorSuppressionStore } from '../coordinator/suppression-store.js';
 import { promotePendingTasks } from '../agent-lifecycle.js';
+import { withLifecycleOverrides, withoutAutoRetry } from '../bootstrap/create-lifecycle-deps.js';
 import type { TaskRouteDeps } from './shared.js';
 import type { AttentionQueue } from '../../core/attention-queue.js';
 import type { Watchdog } from '../../core/watchdog.js';
@@ -170,30 +171,40 @@ export function createTaskRouteLifecycleCommands(deps: TaskRouteDeps): TaskLifec
     auditLogPath,
     // Read lazily: the server wires the loader after the routes are built.
     loadClaudeAccounts: () => (deps.launchServiceDeps?.loadClaudeAccounts ?? emptyClaudeAccountRegistry)(),
-    getLifecycleDeps: () => ({
-      adapter,
-      monitor,
-      taskStore,
-      getCleanupWorktreeOnComplete: deps.getCleanupWorktreeOnComplete,
-      hookWatcher,
-      watchdog,
-      // Silent-failure integrity (issue #1712): audit a would-be completion
-      // that reclassifies to `provider_transient`. A manual/UI complete keeps
-      // the reclassification (never `completed`) but no auto-retry — an operator
-      // is present, so retry/alert hooks are deliberately left unwired here.
-      ...(auditLogPath ? { auditLogPath } : {}),
-      ...(deps.issueClaimRegistry ? { issueClaimRegistry: deps.issueClaimRegistry } : {}),
-      ...(deps.onTaskOutcome ? { onTaskOutcome: deps.onTaskOutcome } : {}),
-      ...(deps.taskTailStore ? { taskTailStore: deps.taskTailStore } : {}),
-      ...(deps.githubStateStore ? { githubStateStore: deps.githubStateStore } : {}),
-      shadowRegistry: deps.shadowRegistry,
-      suppressionTracker: deps.suppressionTracker,
-      tokenTracker: deps.tokenTracker,
-      queue: deps.queue,
-      interactionLog: deps.interactionLog,
-      activityLedger: deps.activityLedger,
-      hookIngestion: deps.hookIngestion,
-    }),
+    // A REST cancel of a looped task stops the loop too, as the WS path does.
+    ...(deps.ralphLoopService ? { ralphLoopService: deps.ralphLoopService } : {}),
+    getLifecycleDeps: () => (deps.lifecycleDeps
+      // A manual/UI complete keeps the provider_transient reclassification but
+      // gets no auto-retry (issue #1712): an operator is present.
+      ? withLifecycleOverrides(withoutAutoRetry(deps.lifecycleDeps), {
+          activityLedger: deps.activityLedger,
+          hookIngestion: deps.hookIngestion,
+        })
+      // Minimal fallback for route unit tests; production passes lifecycleDeps.
+      : {
+          adapter,
+          monitor,
+          taskStore,
+          getCleanupWorktreeOnComplete: deps.getCleanupWorktreeOnComplete,
+          hookWatcher,
+          watchdog,
+          // Silent-failure integrity (issue #1712): audit a would-be completion
+          // that reclassifies to `provider_transient`. A manual/UI complete keeps
+          // the reclassification (never `completed`) but no auto-retry — an operator
+          // is present, so retry/alert hooks are deliberately left unwired here.
+          ...(auditLogPath ? { auditLogPath } : {}),
+          ...(deps.issueClaimRegistry ? { issueClaimRegistry: deps.issueClaimRegistry } : {}),
+          ...(deps.onTaskOutcome ? { onTaskOutcome: deps.onTaskOutcome } : {}),
+          ...(deps.taskTailStore ? { taskTailStore: deps.taskTailStore } : {}),
+          ...(deps.githubStateStore ? { githubStateStore: deps.githubStateStore } : {}),
+          shadowRegistry: deps.shadowRegistry,
+          suppressionTracker: deps.suppressionTracker,
+          tokenTracker: deps.tokenTracker,
+          queue: deps.queue,
+          interactionLog: deps.interactionLog,
+          activityLedger: deps.activityLedger,
+          hookIngestion: deps.hookIngestion,
+        }),
     tryPromotePending: async (opts) => {
       const launchDeps = deps.launchServiceDeps;
       if (!launchDeps?.adapterRegistry || !launchDeps.lifecycleDeps) return;

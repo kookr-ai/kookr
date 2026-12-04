@@ -73,6 +73,7 @@ import {
   toSchedulePlaybookSource,
   type PlaybookCheckoutDrift,
 } from './checkout-auto-sync.js';
+import { isActiveStatus } from '../core/task-status.js';
 
 /**
  * Synthetic relaunch-arbiter identity for a schedule unit (issue #1900 catch-up
@@ -164,12 +165,6 @@ export interface ScheduleRunResult {
   reasonCode?: 'dependency_degraded';
 }
 
-const SCHEDULE_GATE_ACTIVE_STATUSES: ReadonlySet<TaskStatus> = new Set([
-  'open',
-  'pending',
-  'inProgress',
-]);
-
 /**
  * Returns true iff `task` should still block its schedule's next firing.
  *
@@ -184,7 +179,7 @@ export function isTaskBlockingSchedule(
   now: Date = new Date(),
   staleAfterMs: number = SCHEDULE_GATE_MAX_TASK_AGE_MS,
 ): boolean {
-  if (!task || !SCHEDULE_GATE_ACTIVE_STATUSES.has(task.status)) return false;
+  if (!task || !isActiveStatus(task.status)) return false;
   // Dependency-blocked tasks are intentionally durable until recovery; age
   // does not make the original scheduled work obsolete. Letting this marker
   // fall through the generic 12h abandonment gate would create a second task
