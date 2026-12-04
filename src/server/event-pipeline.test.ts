@@ -716,6 +716,23 @@ describe('wireEventPipeline – stale suggestion clearing (integration)', () => 
     expect(typeof taskStore.getTask(task.id)?.newWorkRequestedAt).toBe('string');
   });
 
+  test('issue #4355: a live hook event persists session.lastEventAt; a replayed one does not', async () => {
+    setup();
+    const tmuxName = await launchAgent();
+    const task = taskStore.findTaskBySession(tmuxName)!;
+    const lastEventAt = () =>
+      taskStore.getTask(task.id)!.sessions.find((s) => s.tmuxSession === tmuxName)!.lastEventAt;
+    taskStore.updateSession(task.id, tmuxName, { lastEventAt: 1 });
+
+    // Replayed history after a restart is not activity now.
+    adapter.injectHookEvent(tmuxName, makeToolUseHook(), undefined, { origin: 'replay' });
+    expect(lastEventAt()).toBe(1);
+
+    const before = Date.now();
+    adapter.injectHookEvent(tmuxName, makeToolUseHook());
+    expect(lastEventAt()).toBeGreaterThanOrEqual(before);
+  });
+
   test('a user prompt to a task that never said "finished" records no new work', async () => {
     setup();
     const tmuxName = await launchAgent();
