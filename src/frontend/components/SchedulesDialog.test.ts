@@ -139,6 +139,36 @@ describe('SchedulesDialog execution ledger', () => {
     expect(container.textContent).not.toContain('Startup catch-up is disabled for this session.');
   });
 
+  test('labels a provider_backoff ledger row instead of rendering "undefined" (#4359)', async () => {
+    const schedule = makeSchedule();
+    schedule.executionLedger = [{
+      id: 'sched-1:cron:2026-01-01T03:00:00.000Z',
+      scheduleId: 'sched-1',
+      trigger: 'cron',
+      decision: 'cron_due',
+      scheduledFor: '2026-01-01T03:00:00.000Z',
+      evaluatedAt: '2026-01-01T03:00:00.000Z',
+      completedAt: '2026-01-01T03:00:01.000Z',
+      outcome: 'completed',
+      reasonCode: 'provider_backoff',
+    }];
+    const status = { timezone: 'UTC', catchUpMode: 'auto' as const, catchUpEnabled: true, schedulerHealthy: true };
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ revision: 1, schedules: [schedule], status }),
+    })));
+    useKookrStore.setState({ schedules: [schedule], scheduleRevision: 1, scheduleStatus: status, serverCwd: '/repo' });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(SchedulesDialog, { onClose: () => {} }));
+    });
+
+    const ledger = container.querySelector('.schedule-ledger')?.textContent ?? '';
+    expect(ledger).toContain('provider backoff');
+    expect(ledger).not.toContain('undefined');
+  });
+
   test('uses distinct copy when startup catch-up is fully disabled', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({
       ok: true,

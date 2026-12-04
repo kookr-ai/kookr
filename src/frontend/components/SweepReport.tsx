@@ -7,7 +7,8 @@ import { ClassificationBadge } from './cleanup-classification-badge.js';
 import { formatAge } from './cleanup-row-format.js';
 
 interface Props {
-  send: (msg: ClientMessage) => void;
+  /** Returns false when the message could not be sent (no open connection). */
+  send: (msg: ClientMessage) => boolean;
 }
 
 type SortMode = 'default' | 'footprint-desc';
@@ -163,6 +164,7 @@ export function SweepReport({ send }: Props) {
   const closeSweepReport = useKookrStore((s) => s.closeSweepReport);
   const bulkRemoveRunning = useKookrStore((s) => s.bulkRemoveRunning);
   const startBulkRemove = useKookrStore((s) => s.startBulkRemove);
+  const cancelBulkRemove = useKookrStore((s) => s.cancelBulkRemove);
 
   const [sortMode, setSortMode] = useState<SortMode>('default');
   const [pending, setPending] = useState<{ projectId: string; worktreePath: string } | null>(null);
@@ -285,7 +287,8 @@ export function SweepReport({ send }: Props) {
     setConfirmingBulk(false);
     if (rows.length === 0) return;
     startBulkRemove();
-    send({ type: 'workspace:bulkRemoveProbablySafe', rows });
+    // No progress can arrive for a request that never left: don't stay "running".
+    if (!send({ type: 'workspace:bulkRemoveProbablySafe', rows })) cancelBulkRemove();
   }
 
   function renderRow(row: SweepReportRow, showDiagnostic: boolean, selectable = false) {

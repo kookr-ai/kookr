@@ -279,6 +279,12 @@ export function createTransportSessionSlice(set: StoreSet, get: StoreGet): Trans
             ...(defaultAgentType !== undefined ? { defaultAgentType } : {}),
             ...(build !== undefined ? { buildInfo: build } : {}),
             ...(serverStartedAt !== undefined ? { serverStartedAt } : {}),
+            // A new server boot restarts its schedule revision counter at 1, so a
+            // revision kept from the previous boot would drop every fresh push
+            // (issue #4359).
+            ...(serverStartedAt !== undefined && prev.serverStartedAt !== null && serverStartedAt !== prev.serverStartedAt
+              ? { scheduleRevision: 0 }
+              : {}),
             ...(nextSttUrl ? { sttUrl: nextSttUrl } : {}),
             ...(ttsUrl !== undefined ? { ttsUrl } : {}),
             ...(speechCapabilities !== undefined ? { speechCapabilities } : {}),

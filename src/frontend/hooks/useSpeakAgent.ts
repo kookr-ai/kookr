@@ -39,6 +39,8 @@ interface SpeakAgentDeps {
 
 const DEFAULT_VERBOSITY: VerbosityScale = 'medium';
 const CLIENT_TIMEOUT_MS = 20_000;
+/** Shared so resetting an already idle hook is a no-op render. */
+const IDLE_STATE: SpeakAgentHookState = Object.freeze({ status: 'idle' });
 
 // Module-level snapshot of the user's effective verbosity preference.
 // App.tsx loads it from /api/settings at startup; the SettingsDialog
@@ -151,7 +153,7 @@ export function useSpeakAgent(
   const { agentId, anomalyType, ttsAvailable, endpoint } = args;
   const fetcher = deps.fetcher ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
 
-  const [state, setState] = useState<SpeakAgentHookState>({ status: 'idle' });
+  const [state, setState] = useState<SpeakAgentHookState>(IDLE_STATE);
   const abortRef = useRef<AbortController | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
@@ -203,10 +205,12 @@ export function useSpeakAgent(
     setState({ status: 'idle' });
   }, [cleanup]);
 
-  // Cancel any in-flight work when the selected agent changes.
+  // Cancel any in-flight work when the selected agent changes, and forget the
+  // previous agent's status so its error or "playing" does not show on the new one.
   useEffect(() => {
     return () => {
       cleanup();
+      setState(IDLE_STATE);
     };
   }, [agentId, cleanup]);
 
@@ -333,6 +337,8 @@ export function useSpeakAgent(
 
       if (!response.ok) {
         const body = (await response.json().catch(() => ({}))) as SpeakAgentErrorResponse;
+        // Stopped or superseded while the error body was read: a newer request may own the shared refs now.
+        if (ac.signal.aborted) return;
         const errorReason = body.error ?? 'http-error';
         logDecision(context, 'audio_context_error', `http_${response.status}:${errorReason}`);
         cleanup();
@@ -411,6 +417,12 @@ export function useSpeakAgent(
         // decodeAudioData takes ownership of the bytes, so give it a copy; the original stays for replay.
         buffer = await ctx.decodeAudioData(audioBytes.slice(0));
       } catch (err) {
+        // Stopped or superseded while decoding (decodeAudioData rejects once its context is closed):
+        // cleanup() here would tear down the newer request's playback.
+        if (ac.signal.aborted) {
+          try { void ctx.close(); } catch {}
+          return;
+        }
         const reason = err instanceof Error ? err.message : String(err);
         // Undecodable audio cannot be replayed either.
         discardLastClip(clip.clipId);

@@ -19,7 +19,7 @@ import {
   handleClaudeAccountSwitchResult,
   refreshLoadedClaudeAccounts,
 } from '../store/claude-accounts.js';
-import { handleLucyPermissionCards } from '../store/lucy-permission.js';
+import { clearPermissionPresses, handleLucyPermissionCards } from '../store/lucy-permission.js';
 import { handleLucySays } from '../store/lucy-says.js';
 import { handleLucyLaunch } from '../store/lucy-launch.js';
 import { handleLucyAction } from '../store/lucy-action.js';
@@ -207,6 +207,10 @@ export function useWebSocket() {
       establishOn: 'first-message',
       onOpen: () => {
         hasFetchedSchedulesForConnectionRef.current = false;
+        // The server may have restarted, and a new boot counts schedule
+        // revisions from 1 again: accept whatever this connection sends
+        // (issue #4359).
+        useKookrStore.getState().resetScheduleRevision();
       },
       onEstablished: () => {
         resumeDictationCorpusRetries();
@@ -238,6 +242,13 @@ export function useWebSocket() {
         // outlives the connection. A flag-on server re-sends within ~2s of
         // reconnect; a flag-off server sends nothing, so the lane stays hidden.
         useKookrStore.getState().clearObservedActivity();
+        // Replies to requests sent on the lost socket cannot arrive either, so
+        // nothing may stay "in progress" waiting for them (issue #4359). A bulk
+        // reclaim the server is still running sets its flag again from the
+        // next progress message.
+        useKookrStore.getState().setWorkspaceLoading(false);
+        useKookrStore.getState().cancelBulkRemove();
+        clearPermissionPresses();
         hasHydratedProjectSidebarRef.current = false;
         if (disconnectedAtRef.current === null) {
           disconnectedAtRef.current = Date.now();
@@ -273,9 +284,14 @@ export function useWebSocket() {
               }
               if (!hasHydratedProjectSidebarRef.current) {
                 hasHydratedProjectSidebarRef.current = true;
-                store.hydrateProjectSidebarFromServer().catch(() => {
-                  hasHydratedProjectSidebarRef.current = false;
-                });
+                // A failed hydration retries on the next snapshot.
+                store.hydrateProjectSidebarFromServer()
+                  .then((hydrated) => {
+                    if (!hydrated) hasHydratedProjectSidebarRef.current = false;
+                  })
+                  .catch(() => {
+                    hasHydratedProjectSidebarRef.current = false;
+                  });
               }
               // Refresh schedules once per connection (the first snapshot marks
               // the connection as serving); pushed 'schedules'/'scheduleFired'
@@ -478,6 +494,7 @@ export function useWebSocket() {
                   store.setWorkspaceLoading(true);
                   const sent = controllerRef.current?.send(JSON.stringify(refresh)) ?? false;
                   if (sent) recordClientMessageForSend(refresh);
+                  else store.setWorkspaceLoading(false);
                 }
               }
               break;

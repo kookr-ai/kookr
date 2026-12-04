@@ -176,12 +176,12 @@ export function createProjectSidebarSlice(set: StoreSet, get: StoreGet): Project
         const res = await fetch('/api/projects/sidebar');
         if (!res.ok) {
           set({ projectSidebarError: `HTTP ${res.status}` });
-          return;
+          return false;
         }
         const data: unknown = await res.json();
         if (!isProjectSidebarState(data)) {
           set({ projectSidebarError: 'Invalid project sidebar state' });
-          return;
+          return false;
         }
 
         const prev = get();
@@ -207,9 +207,11 @@ export function createProjectSidebarSlice(set: StoreSet, get: StoreGet): Project
         if (nextState === localState) {
           saveProjectSidebarToServer(nextSnapshot, set);
         }
+        return true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         set({ projectSidebarError: msg });
+        return false;
       }
     },
 

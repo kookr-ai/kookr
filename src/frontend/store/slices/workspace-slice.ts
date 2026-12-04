@@ -224,6 +224,10 @@ export function createWorkspaceSlice(set: StoreSet, get: StoreGet): WorkspaceSli
       set({ bulkRemoveRunning: true, bulkRemoveProgress: null });
     },
 
+    cancelBulkRemove: () => {
+      set({ bulkRemoveRunning: false });
+    },
+
     handleBulkRemoveProgress: (msg) => {
       // A terminal event for the final row (or a synthetic 0/0 terminal the
       // server emits on an early/error exit) ends the run — one predicate,

@@ -140,7 +140,7 @@ describe('SweepReport', () => {
     document.body.innerHTML = '';
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     syncGlobalStore();
-    send = vi.fn();
+    send = vi.fn(() => true);
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -333,6 +333,43 @@ describe('SweepReport', () => {
       }],
     });
     expect(useKookrStore.getState().bulkRemoveRunning).toBe(true);
+  });
+
+  test('bulk-remove: a request that could not be sent does not leave the run marked as running (#4359)', () => {
+    send.mockReturnValue(false);
+    useKookrStore.setState({
+      sweepReport: makeReport({
+        rows: [makeRow({
+          bucket: 'probably_safe',
+          projectId: 'github.com/acme/proj-safe',
+          worktreePath: '/repos/acme/wt-clean',
+          branch: 'feat/clean',
+          classification: 'unique_commits',
+          reason: 'Stale, clean.',
+          fingerprint: 'fp-clean',
+        })],
+        buckets: {
+          removed: { count: 0, footprintBytesUpperBound: 0, unknownFootprintCount: 0 },
+          removal_failed: { count: 0, footprintBytesUpperBound: 0, unknownFootprintCount: 0 },
+          probably_safe: { count: 1, footprintBytesUpperBound: 0, unknownFootprintCount: 1 },
+          needs_call: { count: 0, footprintBytesUpperBound: 0, unknownFootprintCount: 0 },
+          blocked: { count: 0, footprintBytesUpperBound: 0, unknownFootprintCount: 0 },
+        },
+      }),
+      sweepReportOpen: true,
+    });
+
+    render();
+
+    const bulkButton = container.querySelector<HTMLButtonElement>('[data-testid="sweep-report-bulk-remove"]');
+    act(() => bulkButton?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    const go = container.querySelector('[data-testid="sweep-report-bulk-confirm-go"]');
+    act(() => go?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(useKookrStore.getState().bulkRemoveRunning).toBe(false);
+    // The button is usable again for a retry.
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="sweep-report-bulk-remove"]')?.disabled).toBe(false);
   });
 
   test('bulk-remove confirm names the gitignored risk strongly when a sensitive row is selected', () => {

@@ -381,7 +381,8 @@ export interface ProjectSidebarSlice {
 
   selectProject: (project: string | null, options?: { source?: 'manual' | 'auto-advance' }) => void;
   toggleProjectSidebar: () => void;
-  hydrateProjectSidebarFromServer: () => Promise<void>;
+  /** Resolves true once the server's sidebar state is applied, false when the fetch or its payload failed. */
+  hydrateProjectSidebarFromServer: () => Promise<boolean>;
   handleProjectSummaries: (projects: ProjectSummary[]) => void;
   pinProjectToTop: (project: string) => void;
   unpinSidebarProject: (project: string) => void;
@@ -449,6 +450,8 @@ export interface AchievementsSystemSlice {
   handleCircuitBreakerStatus: (breakers: CircuitBreakerSnapshot[]) => void;
   handleDiagnosticReport: (report: DiagnosticReport) => void;
   handleSchedules: (payload: ScheduleListResponse) => void;
+  /** Forget the last schedule revision: the next payload is accepted whatever its revision (new connection or server boot). */
+  resetScheduleRevision: () => void;
 }
 
 export interface WorkspaceSlice {
@@ -515,6 +518,8 @@ export interface WorkspaceSlice {
   closeSweepReport: () => void;
   /** Optimistically mark a bulk reclaim as started when the client sends it. */
   startBulkRemove: () => void;
+  /** End the bulk reclaim locally: its request was not sent or the connection was lost. */
+  cancelBulkRemove: () => void;
   /**
    * Fold a `workspaceBulkRemoveProgress` broadcast into the cursor. A `done`
    * row is dropped from the in-memory report (and its bucket recount) so the

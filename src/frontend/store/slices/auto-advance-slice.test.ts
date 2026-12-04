@@ -311,7 +311,7 @@ describe('evaluateAutoAdvance', () => {
       settleMs: 0, now: () => 1000, scheduleSwitch, cancelPending: vi.fn(),
     });
     expect(store.getState().lastTickReason).toBe('settling');
-    expect(scheduleSwitch).toHaveBeenCalledWith('queue_head_changed');
+    expect(scheduleSwitch).toHaveBeenCalledWith('queue_head_changed', 'org/b');
   });
 
   test('cascade non-regression: auto-advance landing does NOT establish engagement', () => {
@@ -336,7 +336,7 @@ describe('evaluateAutoAdvance', () => {
     // If the guard regresses to "selectedAgentId is a finding => engaged",
     // outcome would be 'engaged' and scheduleSwitch would not be called.
     expect(store.getState().lastTickReason).toBe('settling');
-    expect(scheduleSwitch).toHaveBeenCalledWith('queue_head_changed');
+    expect(scheduleSwitch).toHaveBeenCalledWith('queue_head_changed', 'org/b');
   });
 
   test('clears autoAdvanceError on the next successful tick', () => {
@@ -567,6 +567,52 @@ describe('attachAutoAdvanceSubscribers', () => {
     await vi.advanceTimersByTimeAsync(60);
     // The fire-time recompute should put us on org/b, not org/c.
     expect(store.getState().selectedProject).toBe('org/b');
+  });
+
+  test('unrelated fleet updates faster than the settle window do not starve the switch (#4359)', async () => {
+    attachAutoAdvanceSubscribers(store, { settleMs: 50 });
+    const finding = makeFinding('x', 'org/b');
+    hydrateWith({
+      projects: [makeProject('org/a'), makeProject('org/b')],
+      pinned: ['org/b'],
+      agents: [finding, makeAgent({ agentId: 'busy', projectId: 'org/a' })],
+      selectedProject: 'org/a',
+    });
+    expect(store.getState().lastTickReason).toBe('settling');
+
+    // A healthy agent elsewhere in the fleet updates every 20ms, well inside
+    // the 50ms settle window; the queue head stays org/b throughout.
+    for (let i = 0; i < 4; i += 1) {
+      await vi.advanceTimersByTimeAsync(20);
+      store.setState({ agents: [finding, makeAgent({ agentId: `busy-${i}`, projectId: 'org/a' })] });
+    }
+
+    // 80ms elapsed: the timer armed at t=0 has fired despite the updates.
+    expect(store.getState().selectedProject).toBe('org/b');
+    expect(store.getState().lastAutoSwitch?.to).toBe('org/b');
+  });
+
+  test('an unchanged tick outcome is not written to the store again (#4359)', () => {
+    attachAutoAdvanceSubscribers(store, { settleMs: 50 });
+    const finding = makeFinding('x', 'org/b');
+    hydrateWith({
+      projects: [makeProject('org/a'), makeProject('org/b')],
+      pinned: ['org/b'],
+      agents: [finding],
+      selectedProject: 'org/a',
+    });
+    expect(store.getState().lastTickReason).toBe('settling');
+
+    let notifications = 0;
+    const unsubscribe = store.subscribe(() => { notifications += 1; });
+    for (let i = 0; i < 3; i += 1) {
+      store.setState({ agents: [finding, makeAgent({ agentId: `other-${i}`, projectId: 'org/a' })] });
+    }
+    unsubscribe();
+
+    // One notification per agents update; a redundant lastTickReason write would add one each.
+    expect(notifications).toBe(3);
+    expect(store.getState().lastTickReason).toBe('settling');
   });
 });
 
