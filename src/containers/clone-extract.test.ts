@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readdirSync, appendFileSync, existsSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readdirSync, appendFileSync, existsSync, statSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -86,5 +86,80 @@ describe('clone + extract', () => {
     symlinkSync('/etc/hostname', join(clone, 'REVIEW.md'));
     expect(await readDeliverableFile(clone, 'REVIEW.md')).toBeUndefined();
     await expect(readDeliverableFile(clone, '../x')).rejects.toThrow('invalid deliverable name');
+  });
+});
+
+/**
+ * kookr-ai/kookr#4352: the worker owns everything under the clone, including `.git`. Each layout below redirects the
+ * host's `git fetch <clone>` to an unrelated host repo (`secret`), whose HEAD would land in the source repo. Each case
+ * must be refused BEFORE the fetch runs, so the task ref is never created.
+ */
+describe('extractDeliverable refuses a .git that redirects to another host repository (#4352)', () => {
+  let secret: string;
+  let clone: string;
+  beforeEach(async () => {
+    secret = join(root, 'secret');
+    mkdirSync(secret);
+    execFileSync('git', ['init', '-q', '-b', 'main', secret], { env: gitExecEnv() });
+    writeFileSync(join(secret, 'SECRET.txt'), 'top secret\n');
+    g(secret, 'add', '.');
+    g(secret, 'commit', '-qm', 'secret');
+    clone = join(root, 'clone');
+    await cloneForWorker(src, clone);
+  });
+
+  const expectRefused = async (taskId: string, message: string | RegExp) => {
+    await expect(extractDeliverable(src, clone, taskId)).rejects.toThrow(message);
+    expect(() => g(src, 'rev-parse', '--verify', '--quiet', `refs/kookr/opencode/${taskId}`)).toThrow();
+  };
+
+  test('a .git gitfile (gitdir: <host repo>) is refused', async () => {
+    rmSync(join(clone, '.git'), { recursive: true, force: true });
+    writeFileSync(join(clone, '.git'), `gitdir: ${join(secret, '.git')}\n`);
+    await expectRefused('sec-gitfile', 'not a real directory');
+  });
+
+  test('a symlinked .git is refused', async () => {
+    rmSync(join(clone, '.git'), { recursive: true, force: true });
+    symlinkSync(join(secret, '.git'), join(clone, '.git'));
+    await expectRefused('sec-symlink', 'not a real directory');
+  });
+
+  test('a .git/commondir file is refused', async () => {
+    writeFileSync(join(clone, '.git', 'commondir'), `${join(secret, '.git')}\n`);
+    await expectRefused('sec-commondir', 'commondir');
+  });
+
+  test('an objects/info/http-alternates file is refused', async () => {
+    writeFileSync(join(clone, '.git', 'objects', 'info', 'http-alternates'), 'http://127.0.0.1:1/objects\n');
+    await expectRefused('sec-http-alt', 'http-alternates');
+  });
+
+  test.each([
+    ['objects', ['objects']],
+    ['refs', ['refs']],
+    ['HEAD', ['HEAD']],
+    ['nested objects/pack', ['objects', 'pack']],
+  ])('a symlinked .git/%s is refused', async (_label, parts) => {
+    const target = join(clone, '.git', ...parts);
+    rmSync(target, { recursive: true, force: true });
+    symlinkSync(join(secret, '.git', ...parts), target);
+    await expectRefused('sec-link', `symlink at .git/${parts.join('/')}`);
+  });
+
+  test('an invalid .git that makes git serve the clone directory as a bare repo is refused', async () => {
+    // With .git present but not a valid repository, git's discovery falls back to `<clone>` itself as a bare repo.
+    rmSync(join(clone, '.git'), { recursive: true, force: true });
+    mkdirSync(join(clone, '.git'));
+    for (const n of ['HEAD', 'objects', 'refs', 'config']) symlinkSync(join(secret, '.git', n), join(clone, n));
+    await expectRefused('sec-bare', 'not a valid repository');
+  });
+
+  test('a regular clone still extracts after the checks', async () => {
+    renameSync(join(clone, 'a.txt'), join(clone, 'b.txt'));
+    g(clone, 'add', '-A');
+    g(clone, 'commit', '-qm', 'rename');
+    const r = await extractDeliverable(src, clone, 'sec-ok');
+    expect(g(src, 'show', `${r.ref}:b.txt`)).toBe('one');
   });
 });

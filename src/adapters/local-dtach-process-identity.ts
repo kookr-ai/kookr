@@ -19,17 +19,48 @@ export function verifyEntryOwnership(entry: DtachManifestEntry, dtachBinary: str
 }
 
 /**
- * Strict identity check for a dtach master `pid` + `sock` on Linux: the pid
- * is alive, its `/proc/<pid>/exe` resolves to a dtach binary, its cmdline
- * references `sock`, and the socket file exists. macOS has no `/proc`, so a
- * `ps` command-line check provides the equivalent identity guard there.
- * Returns false (not throw) when neither identity path can verify the session.
+ * Strict identity check for a dtach master `pid` + `sock`: the socket file
+ * exists and {@link isDtachMasterProcess} holds. Returns false (not throw)
+ * when the session cannot be verified.
  */
 export function verifyMasterIdentity(pid: number, sock: string, dtachBinary: string): boolean {
   if (!existsSync(sock)) return false;
-  // A PID is required on every platform; macOS resolves it through `ps`
-  // before reaching this check because it has no `/proc`.
-  if (pid <= 0) return false;
+  return isDtachMasterProcess(pid, sock, dtachBinary);
+}
+
+/**
+ * True when `argv` is exactly a dtach master for `sock`: `<dtach> -n <sock> …`.
+ * `createSession` spawns the master with `-n` and the socket as argv[1..2],
+ * so the position is fixed. An attach client (`dtach -a <sock>`) or any other
+ * process that merely mentions the socket (an agent argument, a `grep`) is not
+ * a master (kookr-ai/kookr#4352).
+ */
+export function isDtachMasterArgv(argv: readonly string[], sock: string, dtachBinary: string): boolean {
+  if (argv.length < 3 || argv[1] !== '-n' || argv[2] !== sock) return false;
+  return isDtachName(argv[0]!, dtachBinary);
+}
+
+/** Basename of a path, minus the ` (deleted)` suffix `/proc/<pid>/exe` shows once the binary was replaced. */
+function exeBasename(path: string): string {
+  return (path.replace(/ \(deleted\)$/, '').split('/').pop() ?? '');
+}
+
+function isDtachName(path: string, dtachBinary: string): boolean {
+  const base = exeBasename(path);
+  return base === 'dtach' || base === exeBasename(dtachBinary);
+}
+
+/**
+ * Process-only identity check (no socket-file requirement): `pid` is alive,
+ * its executable is dtach, and its argv is `dtach -n <sock> …` with the exact
+ * socket path. `killSession` uses this directly so a live master whose socket
+ * file was deleted is still reaped, while a recycled pid (or a `dtach -a`
+ * attach client) is never signalled (kookr-ai/kookr#4352). Linux reads
+ * `/proc/<pid>/exe` + `/proc/<pid>/cmdline`; macOS has no `/proc`, so the
+ * `ps` command line stands in for both.
+ */
+export function isDtachMasterProcess(pid: number, sock: string, dtachBinary: string): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
   } catch {
@@ -41,28 +72,19 @@ export function verifyMasterIdentity(pid: number, sock: string, dtachBinary: str
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
       });
-      return command.includes(sock) && command.includes(dtachBinary);
+      return isDtachMasterArgv(command.trim().split(/\s+/), sock, dtachBinary);
     } catch {
       return false;
     }
   }
-
-  const procDir = `/proc/${pid}`;
   try {
-    const exe = readlinkSync(`${procDir}/exe`);
-    const exeBase = exe.split('/').pop() ?? '';
-    if (!exeBase.includes('dtach')) return false;
+    if (!isDtachName(readlinkSync(`/proc/${pid}/exe`), dtachBinary)) return false;
+    const argv = readFileSync(`/proc/${pid}/cmdline`, 'utf-8').split('\0');
+    return isDtachMasterArgv(argv, sock, dtachBinary);
   } catch {
-    // /proc unreadable — treat as unverified.
+    // /proc unreadable or the process exited — treat as unverified.
     return false;
   }
-  try {
-    const cmdline = readFileSync(`${procDir}/cmdline`, 'utf-8').replace(/\0/g, ' ');
-    if (!cmdline.includes(sock)) return false;
-  } catch {
-    return false;
-  }
-  return true;
 }
 
 /**
@@ -120,8 +142,10 @@ export async function findDtachMasterPid(sock: string, dtachBinary: string): Pro
  * allocation-light and spawns nothing, so it stays correct under load.
  *
  * Both the master (`dtach -n <sock> …`) and the read-side attach
- * (`dtach -a <sock> …`) carry the socket in their cmdline, so the master is
- * disambiguated by its `-n` flag; a sock-only match is used as a fallback.
+ * (`dtach -a <sock> …`) carry the socket in their cmdline, so only a process
+ * that passes {@link isDtachMasterProcess} (dtach executable, `-n`, exact
+ * socket) is returned. There is no socket-substring fallback: a non-dtach or
+ * `-a` process is never reported as the master (kookr-ai/kookr#4352).
  */
 export function findDtachMasterPidSync(sock: string, dtachBinary: string): number {
   if (process.platform !== 'linux') return findDtachMasterPidWithPs(sock, dtachBinary);
@@ -131,7 +155,6 @@ export function findDtachMasterPidSync(sock: string, dtachBinary: string): numbe
   } catch {
     return -1; // defensive fallback; non-Linux uses findDtachMasterPidWithPs.
   }
-  let fallback = -1;
   for (const name of names) {
     if (!/^\d+$/.test(name)) continue;
     let cmdline: string;
@@ -141,11 +164,11 @@ export function findDtachMasterPidSync(sock: string, dtachBinary: string): numbe
       continue; // process exited between readdir and read, or unreadable
     }
     if (!cmdline.includes(sock)) continue;
-    const tokens = cmdline.split('\0');
-    if (tokens.includes('-n')) return Number(name);
-    if (fallback < 0) fallback = Number(name);
+    if (!isDtachMasterArgv(cmdline.split('\0'), sock, dtachBinary)) continue;
+    const pid = Number(name);
+    if (isDtachMasterProcess(pid, sock, dtachBinary)) return pid;
   }
-  return fallback;
+  return -1;
 }
 
 /** Portable process lookup for macOS, which does not provide `/proc`. */
@@ -155,15 +178,12 @@ export function findDtachMasterPidWithPs(sock: string, dtachBinary: string): num
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-    let fallback = -1;
     for (const line of output.split('\n')) {
       const match = /^\s*(\d+)\s+(.+)$/.exec(line);
-      if (!match || !match[2].includes(sock) || !match[2].includes(dtachBinary)) continue;
-      const pid = Number(match[1]);
-      if (/(?:^|\s)-n(?:\s|$)/.test(match[2])) return pid;
-      if (fallback < 0) fallback = pid;
+      if (!match || !match[2].includes(sock)) continue;
+      if (isDtachMasterArgv(match[2].trim().split(/\s+/), sock, dtachBinary)) return Number(match[1]);
     }
-    return fallback;
+    return -1;
   } catch {
     return -1;
   }

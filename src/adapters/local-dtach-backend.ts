@@ -91,6 +91,7 @@ import {
   findAgentPidSync as findAgentPidSyncImpl,
   findDtachMasterPid,
   findDtachMasterPidSync as findDtachMasterPidSyncImpl,
+  isDtachMasterProcess,
   verifyMasterIdentity,
 } from './local-dtach-process-identity.js';
 import { LocalDtachRecovery } from './local-dtach-recovery.js';
@@ -509,11 +510,18 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
 
     if (!entry) return;
 
-    // Resolve the dtach master pid. Recovered/rebuilt entries can carry pid -1
-    // (the cmdline scan failed at create/recovery time); fall back to a live
-    // scan keyed on the socket path so we still have a tree root to reap.
-    let masterPid = entry.pid;
-    if (masterPid <= 0) {
+    // Resolve the dtach master pid, and only ever signal a VERIFIED master
+    // (dtach executable, `-n`, exact socket): the manifest pid may have been
+    // recycled by an unrelated host process since the session started
+    // (kookr-ai/kookr#4352). Recovered/rebuilt entries can also carry pid -1
+    // (the cmdline scan failed at create/recovery time). In both cases fall
+    // back to a live scan keyed on the socket path so a real master is still
+    // reaped. The socket file is not required: a live master whose socket was
+    // deleted must not leak (kookr-ai/kookr#784).
+    let masterPid = -1;
+    if (entry.pid > 0 && isDtachMasterProcess(entry.pid, entry.sock, this.dtachBinary)) {
+      masterPid = entry.pid;
+    } else {
       masterPid = this.findDtachMasterPidSync(entry.sock);
     }
 

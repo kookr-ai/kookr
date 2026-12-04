@@ -611,7 +611,9 @@ export class LocalDtachRecovery {
       manifest = recovery.manifest;
 
       const now = Date.now();
-      const before = manifest.entries.length;
+      // Set when an entry is dropped OR its status flips (active <-> recovered):
+      // a status change with no deletion must still reach disk (kookr-ai/kookr#4352).
+      let changed = false;
       const staleRings: string[] = [];
 
       manifest.entries = manifest.entries.flatMap((e) => {
@@ -626,24 +628,30 @@ export class LocalDtachRecovery {
           // future session reusing this id would inherit stale scrollback
           // from a different agent process).
           staleRings.push(e.sessionId);
+          changed = true;
           return [];
         }
         // Active or recovered: verify pid ownership. Unverifiable entries
         // go to 'recovered' (visible but flagged) rather than silent deletion.
         const ok = verifyEntryOwnership(e, this.host.dtachBinary);
-        if (ok) return [{ ...e, status: 'active' as const }];
+        if (ok) {
+          if (e.status !== 'active') changed = true;
+          return [{ ...e, status: 'active' as const }];
+        }
         if (!existsSync(e.sock)) {
           // Manifest entry whose dtach master and socket are both gone — the
           // session is dead. Clean up its ring snapshot for the same reason
           // as the pending-aged-out branch above.
           staleRings.push(e.sessionId);
+          changed = true;
           return [];
         }
+        if (e.status !== 'recovered') changed = true;
         return [{ ...e, status: 'recovered' as const }];
       });
 
       for (const id of staleRings) await this.host.ringStore.remove(id);
-      if (manifest.entries.length !== before) {
+      if (changed) {
         this.host.manifestStore.writeAtomic(manifest);
       }
     });
