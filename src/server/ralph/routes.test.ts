@@ -724,3 +724,26 @@ Loop {{target}}.
     expect(launchTask).not.toHaveBeenCalled();
   });
 });
+
+describe('Ralph routes with a non-object JSON body (issue #4358)', () => {
+  test.each([
+    ['PATCH', '/api/tasks/:id/ralph-loop/burned-targets'],
+    ['PATCH', '/api/tasks/:id/ralph-loop/prompt'],
+    ['POST', '/api/playbooks/ralph-loop'],
+    ['POST', '/api/tasks/:id/ralph-loop/replace-with-new'],
+  ])('%s %s answers 400 for a JSON null and for malformed JSON', async (method, template) => {
+    const taskStore = new TaskStore();
+    const task = createTaskForMutation(taskStore, 'loop', '/cwd');
+    task.ralphLoop = { prompt: 'loop', iterationCap: 10, currentIteration: 1, status: 'running' } as never;
+    const app = mkApp(mkRalphDeps(taskStore));
+    for (const raw of ['null', '{"a":']) {
+      const res = await app.request(template.replace(':id', task.id), {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: raw,
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid JSON body' });
+    }
+  });
+});

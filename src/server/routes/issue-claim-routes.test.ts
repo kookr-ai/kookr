@@ -379,4 +379,22 @@ describe('issue-claim routes', () => {
       expect(await byNumber.json()).toHaveLength(0);
     });
   });
+
+  describe('non-object JSON bodies (issue #4358)', () => {
+    test.each([
+      ['POST', '/api/issue-claims'],
+      ['DELETE', '/api/issue-claims'],
+      ['POST', '/api/issue-claims/exhausted'],
+    ])('%s %s answers 400 for a JSON null and for malformed JSON', async (method, path) => {
+      for (const raw of ['null', '{"a":']) {
+        const res = await mkApp(deps).request(path, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: raw,
+        });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toEqual({ error: 'invalid JSON body' });
+      }
+    });
+  });
 });

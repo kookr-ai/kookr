@@ -179,4 +179,13 @@ describe('task-relation graph (issue #599)', () => {
       expect(json.error.toLowerCase()).toContain(c.messageHint.toLowerCase());
     }
   });
+
+  test.each([['null', 'null'], ['an array', '[]'], ['malformed JSON', '{"a":']])('a %s body answers 400, not 500 (#4358)', async (_name, raw) => {
+    const res = await mkApp(mkRelationDeps(new TaskStore())).request('/api/task-relations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: raw,
+    });
+    expect(res.status).toBe(400);
+  });
 });

@@ -17,7 +17,7 @@ import {
   validateRecoveryConfirmation,
   type SessionSharingRecoveryDeps,
 } from '../session-sharing-recovery.js';
-import type { RouteDeps } from './shared.js';
+import { parseJsonObject, type RouteDeps } from './shared.js';
 import { evaluateShareMutationGuard, SHARE_CSRF_HEADER } from './share-routes.js';
 
 function guardRecoveryMutation(c: Context, deps: RouteDeps) {
@@ -60,12 +60,8 @@ export function registerSessionSharingRecoveryRoutes(app: Hono, deps: RouteDeps)
     const guard = guardRecoveryMutation(c, deps);
     if (!guard.ok) return c.json({ error: guard.error }, guard.status);
 
-    let body: Record<string, unknown>;
-    try {
-      body = await c.req.json() as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'invalid-json-body' }, 400);
-    }
+    const body = await parseJsonObject(c);
+    if (!body) return c.json({ error: 'invalid-json-body' }, 400);
 
     const confirmationError = validateRecoveryConfirmation(actionParam, body.confirmation);
     if (confirmationError) return c.json({ error: confirmationError }, 400);

@@ -11,7 +11,7 @@
  */
 
 import type { Hono } from 'hono';
-import type { RouteDeps } from './shared.js';
+import { parseJsonObject, type RouteDeps } from './shared.js';
 import type {
   CreateTaskShareApiResponse,
   ListTaskSharesApiResponse,
@@ -145,13 +145,9 @@ export function registerShareRoutes(app: Hono, deps: RouteDeps): void {
     });
     if (!guard.ok) return c.json({ error: guard.error }, guard.status);
 
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid-json-body' }, 400);
-    }
-    const taskId = (body as { taskId?: unknown }).taskId;
+    const body = await parseJsonObject(c);
+    if (!body) return c.json({ error: 'invalid-json-body' }, 400);
+    const taskId = body.taskId;
     if (typeof taskId !== 'string' || taskId.length === 0) {
       return c.json({ error: 'taskId is required' }, 400);
     }
@@ -161,7 +157,7 @@ export function registerShareRoutes(app: Hono, deps: RouteDeps): void {
     if (!deps.taskStore.getTask(taskId)) {
       return c.json({ error: 'task-not-found' }, 404);
     }
-    const ttlRaw = (body as { ttlMs?: unknown }).ttlMs;
+    const ttlRaw = body.ttlMs;
     let ttlMs = TASK_SHARE_DEFAULT_TTL_MS;
     const maxTtlMs = shareMaxTtlMs();
     if (ttlRaw !== undefined) {
@@ -178,7 +174,7 @@ export function registerShareRoutes(app: Hono, deps: RouteDeps): void {
       }
       ttlMs = ttlRaw;
     }
-    const displayLabelRaw = (body as { displayLabel?: unknown }).displayLabel;
+    const displayLabelRaw = body.displayLabel;
     if (displayLabelRaw !== undefined && typeof displayLabelRaw !== 'string') {
       return c.json({ error: 'displayLabel must be a string' }, 400);
     }

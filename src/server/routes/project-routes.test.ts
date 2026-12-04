@@ -383,3 +383,17 @@ describe('isUnderDir path boundary', () => {
     expect(isUnderDir('/tmpfoo', `/tmp${sep}`)).toBe(false);
   });
 });
+
+describe('POST /api/projects/configs non-object body (issue #4358)', () => {
+  test.each(['null', '[]', '{"a":'])('body %s returns 400', async (raw) => {
+    const res = await mkApp({
+      projectConfigStore: {} as never,
+      broadcastProjectSummaries: () => {},
+    }).request('/api/projects/configs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: raw,
+    });
+    expect(res.status).toBe(400);
+  });
+});

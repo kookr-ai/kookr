@@ -348,4 +348,13 @@ describe('session sharing recovery routes', () => {
       await new Promise<void>((resolve, reject) => blocker.close((err) => err ? reject(err) : resolve()));
     }
   });
+
+  it.each([['null', 'null'], ['an array', '[]'], ['malformed JSON', '{"a":']])('a %s body answers 400, not 500 (#4358)', async (_name, raw) => {
+    const res = await (await app()).request(`${ORIGIN}/api/session-sharing/recovery/revokeAllShares`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Origin: ORIGIN, [SHARE_CSRF_HEADER]: CSRF },
+      body: raw,
+    });
+    expect(res.status).toBe(400);
+  });
 });

@@ -311,4 +311,18 @@ describe('relay connection routes', () => {
     expect(bodyText).toContain('relay-pairing-auth-failed');
     expect(bodyText).not.toContain('super-secret-admin-token');
   });
+
+  it.each([
+    'connect', 'pair', 'hosted/pair', 'rotate',
+  ])('answers 400 invalid-json-body for a null or malformed %s body (issue #4358)', async (action) => {
+    for (const raw of ['null', '{"a":']) {
+      const res = await app().request(`${ORIGIN}/api/relay-connection/${action}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Origin: ORIGIN, [SHARE_CSRF_HEADER]: CSRF },
+        body: raw,
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid-json-body' });
+    }
+  });
 });

@@ -187,3 +187,21 @@ describe('self-report routes (#2977)', () => {
     expect(seen).toHaveLength(1);
   });
 });
+
+describe('self-report routes — non-object JSON bodies (#4358)', () => {
+  test.each([['null', 'null'], ['an array', '[]'], ['a string', '"x"'], ['a number', '1'], ['malformed JSON', '{"a":']])(
+    '%s answers 400, not 500',
+    async (_name, raw) => {
+      const app = new Hono();
+      const emitOperationalAlert = vi.fn();
+      registerSelfReportRoutes(app, { emitOperationalAlert, broadcastOnly: true, log: { warn: vi.fn() } });
+      const res = await app.request(SELF_REPORT_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: raw,
+      });
+      expect(res.status).toBe(400);
+      expect(emitOperationalAlert).not.toHaveBeenCalled();
+    },
+  );
+});

@@ -192,4 +192,16 @@ describe('contact share routes', () => {
     const deleted = await app.request('/api/tasks/shared%3Ashare-1', { method: 'DELETE' });
     expect(deleted.status).toBe(403);
   });
+
+  it.each([
+    ['/api/contact-share/shares', 400],
+    ['/api/contact-share/inbox/share-1/decrypted-invite', 400],
+    ['/api/contact-share/inbox/share-1/accept', 409],
+    ['/api/contact-share/inbox/share-1/refuse', 200],
+  ])('treats a JSON null body on %s as an empty body, not a 500 (issue #4358)', async (path, status) => {
+    const app = new Hono();
+    registerContactShareRoutes(app, deps());
+    const res = await post(app, path, null);
+    expect(res.status).toBe(status);
+  });
 });

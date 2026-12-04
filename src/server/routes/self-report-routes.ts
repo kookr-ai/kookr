@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { parseJsonObject } from './shared.js';
 import type { ServerMessage } from '../../shared/contracts/messages.js';
 
 type AlertMessage = Extract<ServerMessage, { type: 'alert' }>;
@@ -84,12 +85,8 @@ export function registerSelfReportRoutes(app: Hono, deps: SelfReportRouteDeps): 
   }
 
   app.post(SELF_REPORT_PATH, async (c) => {
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'body must be JSON' }, 400);
-    }
+    const body = await parseJsonObject(c);
+    if (!body) return c.json({ error: 'body must be JSON' }, 400);
 
     const agentId = body.agentId;
     if (typeof agentId !== 'string' || agentId.length === 0) {

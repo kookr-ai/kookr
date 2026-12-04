@@ -284,3 +284,22 @@ describe('POST /api/coordinator/mark-prior-done', () => {
     expect(broadcastToAll).toHaveBeenCalledOnce();
   });
 });
+
+describe('coordinator POST routes with a non-object JSON body (issue #4358)', () => {
+  test.each([
+    '/api/coordinator/suppressions',
+    '/api/coordinator/acknowledgements',
+    '/api/coordinator/mark-prior-done',
+  ])('%s answers 400 for a JSON null and for malformed JSON', async (path) => {
+    const app = mkApp(mkLoopDeps());
+    for (const raw of ['null', '{"a":']) {
+      const res = await app.request(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: raw,
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid JSON body' });
+    }
+  });
+});

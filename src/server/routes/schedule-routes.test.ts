@@ -923,4 +923,33 @@ Do not schedule.
       expect(res.status).toBe(500);
     });
   });
+
+  describe('non-object JSON bodies (issue #4358)', () => {
+    const bodies = ['null', '[]', '{"a":'];
+    const routes: Array<[string, string, string]> = [
+      ['POST', '/api/schedules', 'create'],
+      ['PATCH', '/api/schedules/sched-1', 'patch'],
+      ['POST', '/api/schedules/preview', 'preview'],
+    ];
+    const cases = routes.flatMap(([method, path]) => bodies.map((raw) => [method, path, raw] as const));
+
+    test.each(cases)('%s %s with body %s returns 400', async (method, path, raw) => {
+      const res = await mkApp({ scheduleService: service }).request(path, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: raw,
+      });
+      expect(res.status).toBe(400);
+    });
+
+    test.each(['null', '', '{"a":'])('POST /api/schedules/recover tolerates body %j (validation 400, not 500)', async (raw) => {
+      const res = await mkApp({ scheduleService: service }).request('/api/schedules/recover', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        ...(raw === '' ? {} : { body: raw }),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: 'validation' });
+    });
+  });
 });

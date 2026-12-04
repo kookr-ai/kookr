@@ -6,7 +6,7 @@ import {
   isTaskRelationType,
   type TaskRelationInput,
 } from '../../shared/contracts/task-relations.js';
-import type { TaskRelationsRouteDeps } from './shared.js';
+import { parseJsonObject, type TaskRelationsRouteDeps } from './shared.js';
 
 // ---------------------------------------------------------------------------
 // Typed task-relation graph (issue #599). Read endpoint returns the full
@@ -38,12 +38,8 @@ export function registerTaskRelationsRoutes(app: Hono, deps: TaskRelationsRouteD
   });
 
   app.post('/api/task-relations', async (c) => {
-    let body: Record<string, unknown>;
-    try {
-      body = await c.req.json() as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = await parseJsonObject(c);
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
     const input = parseTaskRelationInput(body);
     if (input instanceof Error) return c.json({ error: input.message }, 400);
     if (!taskStore.getTask(input.sourceTaskId)) {

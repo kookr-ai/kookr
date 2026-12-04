@@ -11,6 +11,7 @@ import {
 import type { PlaybookScope } from "../../core/playbook.js";
 import { assessScheduleYield, LOW_YIELD_HINT, type ScheduleRollup } from "../../core/schedule-rollup.js";
 import type { RouteDeps } from "./shared.js";
+import { parseJsonObject } from "./shared.js";
 
 function fieldErrorsFrom(err: unknown): Record<string, string> | undefined {
   if (err instanceof Error && "fieldErrors" in err) {
@@ -103,7 +104,9 @@ export function registerScheduleRoutes(app: Hono, deps: RouteDeps): void {
   app.post("/api/schedules", async (c) => {
     if (!deps.scheduleService) return c.json({ error: "Scheduling not configured" }, 500);
     try {
-      const body = await c.req.json() as CreateScheduleInput;
+      const parsedBody = await parseJsonObject(c);
+      if (!parsedBody) return c.json({ error: "Invalid JSON body" }, 400);
+      const body = parsedBody as unknown as CreateScheduleInput;
       const schedule = await deps.scheduleService.createDefinition(body);
       return c.json(schedule, 201);
     } catch (err) {
@@ -118,7 +121,8 @@ export function registerScheduleRoutes(app: Hono, deps: RouteDeps): void {
     if (!deps.scheduleService) return c.json({ error: "Scheduling not configured" }, 500);
     const id = c.req.param("id");
     try {
-      const body = await c.req.json() as Record<string, unknown>;
+      const body = await parseJsonObject(c);
+      if (!body) return c.json({ error: "Invalid JSON body" }, 400);
       // enabled-only (or enabled + operatorHold) — issue #2196 hold marker for
       // critical-schedule re-arm. Keep this short-path so UI toggles stay cheap.
       if (typeof body.enabled === "boolean") {
@@ -223,12 +227,7 @@ export function registerScheduleRoutes(app: Hono, deps: RouteDeps): void {
   // recovery to holds established before a fix-commit / deploy watermark.
   app.post("/api/schedules/recover", async (c) => {
     if (!deps.scheduleService) return c.json({ error: "Scheduling not configured" }, 500);
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      body = {};
-    }
+    const body = (await parseJsonObject(c)) ?? {};
     if (body.stopReason !== "consecutive_failures") {
       return c.json(
         { error: "stopReason must be 'consecutive_failures'", code: "validation" },
@@ -320,7 +319,9 @@ export function registerScheduleRoutes(app: Hono, deps: RouteDeps): void {
   app.post("/api/schedules/preview", async (c) => {
     if (!deps.scheduleService) return c.json({ error: "Scheduling not configured" }, 500);
     try {
-      const body = await c.req.json() as { cron?: string };
+      const parsedBody = await parseJsonObject(c);
+      if (!parsedBody) return c.json({ error: "Invalid JSON body" }, 400);
+      const body = parsedBody as { cron?: string };
       if (!body.cron || typeof body.cron !== "string") {
         return c.json({ error: "cron is required" }, 400);
       }
