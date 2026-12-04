@@ -425,6 +425,39 @@ describe('App passes the Talk shortcut and the shortcut block to Lucy’s panel 
       expect(ask()).toBe(false);
     });
 
+    test('detects portalled dashboard dialogs on document.body while ignoring portalled popovers', async () => {
+      await renderApp();
+      const ask = dock.props!.dashboardDialogOpen!;
+      await coverAsSheet(true);
+      expect(topBarInert()).toBe(true);
+      expect(ask()).toBe(false);
+
+      // Non-modal popover portal (e.g. AccountSwitcherChip) must NOT keep dashboard live or report as modal dialog.
+      const popoverPortal = document.createElement('div');
+      popoverPortal.setAttribute('data-kookr-modal-portal', 'popover');
+      await act(async () => { document.body.appendChild(popoverPortal); });
+      await flush();
+      expect(ask()).toBe(false);
+      expect(topBarInert()).toBe(true);
+
+      // Modal dialog portal (e.g. ConfirmDialog) mounted directly under document.body keeps dashboard live until closed.
+      const dialogPortal = document.createElement('div');
+      dialogPortal.setAttribute('data-kookr-modal-portal', 'dialog');
+      await act(async () => { document.body.appendChild(dialogPortal); });
+      await flush();
+      expect(ask()).toBe(true);
+      expect(topBarInert()).toBe(false);
+      expect(dock.props!.dialogOpen).toBe(true);
+
+      await act(async () => { dialogPortal.remove(); });
+      await flush();
+      expect(ask()).toBe(false);
+      expect(topBarInert()).toBe(true);
+
+      popoverPortal.remove();
+      await coverAsSheet(false);
+    });
+
     test('tells the dock while a dialog is open over the page, so it can take focus back when the last one closes', async () => {
       await renderApp();
       expect(dock.props!.dialogOpen).toBe(false);

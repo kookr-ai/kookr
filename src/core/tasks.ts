@@ -299,7 +299,9 @@ export class TaskStore {
    * re-reads current store state via a full re-mark path.
    *
    * Callers that need crash-safe re-flush after a failed write should call
-   * {@link markAllDirtyForPersistence} before retrying.
+   * {@link markAllDirtyForPersistence} and
+   * {@link restoreDeletedTaskIdsForPersistence} (passing `dirty.deletedTaskIds`)
+   * before retrying so pending deletes are not lost.
    */
   drainDirtyState(): {
     dirtyTaskIds: string[];

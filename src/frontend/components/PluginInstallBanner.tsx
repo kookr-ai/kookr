@@ -52,7 +52,7 @@ function PluginInstallConfirmDialog({
   return (
     <ModalPortal>
     <div
-      className="dialog-overlay"
+      className="dialog-overlay plugin-install-dialog-overlay"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

@@ -114,4 +114,43 @@ describe('ClearCompletedButton', () => {
     });
     expect(document.querySelector('.confirm-dialog')).toBeNull();
   });
+
+  test('clears stale includeTerminated when terminatedCount drops to 0 while dialog is open', () => {
+    const onQueueClearCompleted = vi.fn();
+    const baseProps = {
+      finishedCount: 1,
+      terminatedCount: 1,
+      finishedTaskIds: ['fin-1'],
+      terminatedTaskIds: ['term-1'],
+      onQueueClearCompleted,
+    };
+
+    act(() => {
+      root.render(React.createElement(ClearCompletedButton, baseProps));
+    });
+    act(() => container.querySelector<HTMLButtonElement>('button.btn-clear-completed')!.click());
+
+    const checkbox = document.querySelector<HTMLInputElement>(
+      '.clear-completed-include-terminated input[type="checkbox"]',
+    )!;
+    act(() => checkbox.click());
+    expect(document.querySelector('.confirm-dialog-message')?.textContent).toBe(
+      'Delete 1 finished and 1 terminated task?',
+    );
+
+    // Live update removes the terminated task before Delete is clicked.
+    act(() => {
+      root.render(React.createElement(ClearCompletedButton, { ...baseProps, terminatedCount: 0, terminatedTaskIds: [] }));
+    });
+    expect(document.querySelector('.confirm-dialog-message')?.textContent).toBe(
+      'Delete 1 finished task?',
+    );
+
+    act(() => document.querySelector<HTMLButtonElement>('.confirm-dialog-actions .btn-danger')!.click());
+    expect(onQueueClearCompleted).toHaveBeenCalledWith({
+      includeTerminated: false,
+      taskIds: ['fin-1'],
+      count: 1,
+    });
+  });
 });

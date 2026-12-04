@@ -1,5 +1,9 @@
-import { describe, expect, test } from 'vitest';
-import { msUntilClockTime, END_OF_DAY } from './SnoozeDialog.js';
+// @vitest-environment happy-dom
+
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { SnoozeDialog, msUntilClockTime, END_OF_DAY } from './SnoozeDialog.js';
 
 // Fixed reference instant: 2026-08-12 10:00:00 local time.
 const NOW = new Date(2026, 7, 12, 10, 0, 0, 0).getTime();
@@ -62,5 +66,50 @@ describe('msUntilClockTime', () => {
     expect(rolled.getHours()).toBe(9);
     expect(rolled.getMinutes()).toBe(0);
     expect(rolled.getDate()).toBe(new Date(NOW).getDate() + 1);
+  });
+});
+
+describe('SnoozeDialog portal and backdrop click isolation', () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    container?.remove();
+    container = null;
+    root = null;
+  });
+
+  test('portals overlay to document.body and stops backdrop click bubbling into parent row', () => {
+    const onRowClick = vi.fn();
+    const onClose = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(
+        React.createElement(
+          'div',
+          { className: 'healthy-row', onClick: onRowClick },
+          React.createElement(SnoozeDialog, {
+            agentName: 'agent-1',
+            onSnooze: vi.fn(),
+            onClose,
+          }),
+        ),
+      );
+    });
+
+    const overlay = document.body.querySelector<HTMLElement>('.dialog-overlay');
+    expect(overlay).not.toBeNull();
+    expect(overlay!.closest('.healthy-row')).toBeNull();
+    expect(overlay!.closest('[data-kookr-modal-portal="dialog"]')?.parentElement).toBe(document.body);
+
+    act(() => {
+      overlay!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onRowClick).not.toHaveBeenCalled();
   });
 });

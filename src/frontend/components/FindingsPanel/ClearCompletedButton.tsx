@@ -38,6 +38,12 @@ export function ClearCompletedButton({
     }
   }, [finishedCount]);
 
+  useEffect(() => {
+    if (terminatedCount === 0) {
+      setIncludeTerminated(false);
+    }
+  }, [terminatedCount]);
+
   // Hide when there is nothing we would sweep by default. The "Clear completed"
   // label would otherwise promise an action that produces a silent no-op —
   // the exact failure mode this PR set out to eliminate. Terminated-only cases
@@ -51,11 +57,12 @@ export function ClearCompletedButton({
   };
   const cancelConfirm = () => setConfirmOpen(false);
   const confirmClear = () => {
-    const taskIds = includeTerminated
+    const effectiveIncludeTerminated = includeTerminated && terminatedCount > 0;
+    const taskIds = effectiveIncludeTerminated
       ? [...finishedTaskIds, ...terminatedTaskIds]
       : finishedTaskIds;
     onQueueClearCompleted?.({
-      includeTerminated,
+      includeTerminated: effectiveIncludeTerminated,
       ...(projectId ? { projectId } : {}),
       taskIds,
       count: taskIds.length,
