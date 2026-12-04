@@ -299,7 +299,9 @@ export class TaskStore {
    * re-reads current store state via a full re-mark path.
    *
    * Callers that need crash-safe re-flush after a failed write should call
-   * {@link markAllDirtyForPersistence} before retrying.
+   * {@link markAllDirtyForPersistence} and pass the drained `deletedTaskIds`
+   * to {@link restoreDeletedTaskIdsForPersistence} before retrying; the full
+   * re-mark alone cannot recover deletes, since deleted ids are not in memory.
    */
   drainDirtyState(): {
     dirtyTaskIds: string[];
@@ -331,7 +333,8 @@ export class TaskStore {
   /**
    * Mark every in-memory task + relations + meta dirty. Used after a failed
    * flush so the next write re-upserts authoritative state, and for full
-   * export / import cutovers.
+   * export / import cutovers. Pending deletes of tasks no longer in memory
+   * are kept.
    */
   markAllDirtyForPersistence(): void {
     for (const id of this.tasks.keys()) {
