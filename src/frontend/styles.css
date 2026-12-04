@@ -46,6 +46,33 @@
   --font-mono: 'JetBrains Mono', 'Fira Code', 'SF Mono', monospace;
 }
 
+:root {
+  /* Stacking scale (#4361). Kept in its own :root block, not the colour tokens' one, because critical.css (first paint, no overlays) mirrors that block
+     exactly. Only GLOBAL layers use these: fixed or absolute surfaces that must sort against each
+     other across the app. Order, low to high: in-panel overlays and popovers < panels < Lucy's dock < bubbles <
+     menus < modal dialogs < full-screen overlays < toasts < tooltips < the skip link. Modals sit above the dock
+     and bubbles; toasts (incl. undo and achievement toasts) sit above every modal. Local stacking inside one
+     component (sticky headers, focus rings: 0..5) stays a literal number. */
+  --z-dropdown: 10;
+  --z-panel-overlay: 40;
+  --z-panel-overlay-raised: 45;
+  --z-popover: 50;
+  --z-panel: 60;
+  --z-debug-panel: 80;
+  --z-dock: 90;
+  --z-bubble: 100;
+  --z-bubble-raised: 110;
+  --z-menu: 120;
+  --z-modal: 200;
+  --z-modal-raised: 210;
+  --z-hint: 220;
+  --z-fullscreen: 230;
+  --z-fullscreen-raised: 240;
+  --z-toast: 500;
+  --z-tooltip: 600;
+  --z-skip-link: 700;
+}
+
 html, body, #root { height: 100%; }
 
 /* Browser defaults shrink h5/h6 (0.83em / 0.67em) and <small> ("smaller")
@@ -94,7 +121,7 @@ kbd {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
-  z-index: 10000;
+  z-index: var(--z-skip-link);
 }
 .skip-link:focus,
 .skip-link:focus-visible {
@@ -240,7 +267,7 @@ kbd {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  z-index: 100;
+  z-index: var(--z-menu);
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -294,7 +321,6 @@ kbd {
 /* On a compact (phone) top bar the System indicator sits near the left of the
    second row, so a right-anchored panel would run off-screen. Anchor it to the
    whole top bar with the 16 px page gutter instead. */
-.topbar.compact { position: relative; }
 /* The compact top bar shows only its last control group. With the mode chip
    and System indicator in it, that group is wider than a 320-390 px phone,
    so let it wrap instead of pushing Launch off-screen. */
@@ -580,6 +606,8 @@ kbd {
 .btn-launch:hover { opacity: 0.9; }
 
 .topbar.compact {
+  /* Anchors the System popover to the whole compact top bar (see the comment above). */
+  position: relative;
   height: auto;
   padding: 8px 10px;
   gap: 8px;
@@ -848,7 +876,7 @@ kbd {
   /* Open toward the rail body: the trigger sits near the rail's left edge,
      and a right-anchored popup would slide under the project sidebar. */
   left: 0;
-  z-index: 50;
+  z-index: var(--z-popover);
   display: flex;
   flex-direction: column;
   min-width: 200px;
@@ -984,7 +1012,7 @@ kbd {
 /* --- Tooltip (portal) --- */
 .tooltip-portal {
   position: fixed;
-  z-index: 1000;
+  z-index: var(--z-tooltip);
   pointer-events: none;
   background: var(--bg-terminal);
   color: var(--text);
@@ -1400,6 +1428,8 @@ kbd {
   border-radius: 50%;
   background: transparent;
   border: 2px solid currentColor;
+  /* `running` pulses to read as live work; an idle completed turn stays static (keyframes below). */
+  animation: turn-state-pulse 2s ease-in-out infinite;
 }
 .finding-turn-state.turn-state--complete::before,
 .detail-badge.pending::before {
@@ -1424,9 +1454,7 @@ kbd {
 /* `blocked` is a pending permission prompt or a failed API turn: either way
    the agent waits on the operator, so it reads as "waiting on you". */
 .finding-turn-state.turn-state--blocked { color: var(--state-need); }
-/* `running` pulses to read as live work; an idle completed turn stays static. */
 @keyframes turn-state-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-.finding-turn-state.turn-state--running::before { animation: turn-state-pulse 2s ease-in-out infinite; }
 
 .finding-task {
   font-size: 13px; font-weight: 600; color: var(--text-bright); margin-bottom: 4px; cursor: default;
@@ -2586,8 +2614,6 @@ a.overview-tour-link:visited:hover {
   align-items: center;
   justify-content: space-between;
   flex-shrink: 0;
-}
-.detail-header {
   gap: 16px;
 }
 /* #3561 4b: the title sits over one meta line, left-aligned. */
@@ -2720,7 +2746,7 @@ a.overview-tour-link:visited:hover {
   top: calc(100% + 4px);
   /* The trigger sits at the pane's right edge, so open toward the pane. */
   right: 0;
-  z-index: 50;
+  z-index: var(--z-popover);
   display: flex;
   flex-direction: column;
   min-width: 180px;
@@ -2780,7 +2806,7 @@ a.overview-tour-link:visited:hover {
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 40;
+  z-index: var(--z-panel-overlay);
   width: min(300px, 100%);
   box-shadow: -16px 0 32px rgba(0,0,0,0.45);
 }
@@ -2844,11 +2870,10 @@ a.overview-tour-link:visited:hover {
 .detail-facts-section { display: flex; flex-direction: column; gap: 8px; }
 .detail-agent-provider { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .detail-agent-provider-icon { width: 14px; height: 14px; flex-shrink: 0; fill: currentColor; }
-.detail-facts .task-dependencies-summary { flex-wrap: wrap; gap: 4px 8px; }
+.detail-facts .task-dependencies-summary { flex-wrap: wrap; gap: 4px 8px; padding: 0; min-height: 0; }
 .detail-facts .dependency-muted-copy,
 .detail-facts .dependency-blocking-copy { min-width: 0; flex-wrap: wrap; }
 .detail-facts .task-dependencies--compact { background: transparent; border: 0; }
-.detail-facts .task-dependencies-summary { padding: 0; min-height: 0; }
 /* The column scrolls, so the relationships menu opens in flow, not as a popover. */
 .detail-facts .dependency-menu { position: static; width: auto; margin-top: 8px; box-shadow: none; }
 .detail-facts .task-dependency-rail { padding: 0; border: 0; background: transparent; flex-wrap: wrap; }
@@ -3138,7 +3163,7 @@ a.overview-tour-link:visited:hover {
   position: absolute;
   top: calc(100% - 1px);
   right: 12px;
-  z-index: 35;
+  z-index: var(--z-panel-overlay);
   width: min(440px, calc(100vw - 32px));
   padding: 10px;
   border: 1px solid var(--border);
@@ -3256,7 +3281,7 @@ a.overview-tour-link:visited:hover {
 .dependency-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 120;
+  z-index: var(--z-modal);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3492,7 +3517,7 @@ a.overview-tour-link:visited:hover {
   position: absolute;
   top: 10px;
   right: 12px;
-  z-index: 40;
+  z-index: var(--z-panel-overlay);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -3530,7 +3555,7 @@ a.overview-tour-link:visited:hover {
 .terminal-drop-overlay {
   position: absolute;
   inset: 6px;
-  z-index: 50;
+  z-index: var(--z-popover);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3635,7 +3660,7 @@ a.overview-tour-link:visited:hover {
   position: absolute;
   top: 8px;
   right: 8px;
-  z-index: 45;
+  z-index: var(--z-panel-overlay-raised);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -3698,7 +3723,7 @@ a.overview-tour-link:visited:hover {
 
 .terminal-context-menu {
   position: absolute;
-  z-index: 50;
+  z-index: var(--z-popover);
   min-width: 140px;
   padding: 4px 0;
   background: var(--bg-panel);
@@ -4556,7 +4581,7 @@ a.playbook-empty-docs-link:visited:hover {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  z-index: 100;
+  z-index: var(--z-modal);
 }
 
 .dialog {
@@ -6438,7 +6463,7 @@ label.task-share-row {
   list-style: none;
   max-height: 180px;
   overflow-y: auto;
-  z-index: 10;
+  z-index: var(--z-dropdown);
   box-shadow: 0 8px 24px rgba(0,0,0,0.3);
 }
 
@@ -6481,7 +6506,7 @@ label.task-share-row {
   top: 38px;
   left: calc(50% - var(--lucy-column-width, 0px) / 2);
   transform: translateX(-50%);
-  z-index: 150;
+  z-index: var(--z-dock);
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -6560,7 +6585,7 @@ label.task-share-row {
   position: fixed;
   top: 90px;
   right: calc(16px + var(--lucy-column-width, 0px));
-  z-index: 300;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -6665,7 +6690,7 @@ label.task-share-row {
   top: 90px;
   left: calc(50% - var(--lucy-column-width, 0px) / 2);
   transform: translateX(-50%);
-  z-index: 300;
+  z-index: var(--z-toast);
   width: calc(100% - 32px);
   max-width: 560px;
 }
@@ -6749,7 +6774,7 @@ label.task-share-row {
   position: fixed;
   bottom: 24px;
   right: calc(24px + var(--lucy-column-width, 0px));
-  z-index: 150;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -6801,7 +6826,7 @@ label.task-share-row {
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.5);
-  z-index: 200;
+  z-index: var(--z-modal-raised);
   animation: overlay-in 0.2s ease-out;
   pointer-events: none;
 }
@@ -8893,7 +8918,9 @@ button.completed-row-rating:focus-visible {
   font-size: 13px;
   line-height: 1.6;
   color: var(--text);
-  white-space: pre-wrap;
+  /* Markdown block elements manage their own whitespace (the .md-* rules below restore pre-wrap
+     where needed), so bullet lists and fenced code look right. */
+  white-space: normal;
   word-break: break-word;
   max-width: 72ch;
 }
@@ -9530,7 +9557,7 @@ button.completed-row-rating:focus-visible {
   position: absolute;
   left: 0;
   bottom: calc(100% + 8px);
-  z-index: 40;
+  z-index: var(--z-panel-overlay);
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -9818,29 +9845,6 @@ button.ops-health-pill.ops-health-timer-overdue:focus-visible {
 .findings-panel > .completed-history-control {
   padding: 8px 10px 4px;
 }
-.completed-section .clear-completed-confirm {
-  flex-basis: 100%;
-  flex-wrap: wrap;
-  margin-left: 0;
-  row-gap: 4px;
-}
-
-/* Inline confirmation for Clear completed (rfc-task-loss-prevention D2). */
-.clear-completed-confirm {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: 6px;
-  padding: 2px 8px;
-  background: var(--bg-card, rgba(255,255,255,0.03));
-  border: 1px solid rgba(255,255,255,0.15);
-  border-radius: 4px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.clear-completed-confirm-copy {
-  white-space: nowrap;
-}
 .clear-completed-include-terminated {
   display: inline-flex;
   align-items: center;
@@ -9850,27 +9854,6 @@ button.ops-health-pill.ops-health-timer-overdue:focus-visible {
 }
 .clear-completed-include-terminated input[type="checkbox"] {
   cursor: pointer;
-}
-.btn-clear-completed-confirm,
-.btn-clear-completed-cancel {
-  background: none;
-  border: 1px solid rgba(255,255,255,0.25);
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--text-secondary);
-  padding: 1px 6px;
-}
-.btn-clear-completed-confirm {
-  border-color: var(--red);
-  color: var(--red);
-}
-.btn-clear-completed-confirm:hover {
-  background: rgba(255,68,68,0.1);
-}
-.btn-clear-completed-cancel:hover {
-  border-color: rgba(255,255,255,0.45);
-  color: var(--text-primary);
 }
 
 /* --- Project Sidebar --- */
@@ -9935,7 +9918,7 @@ button.ops-health-pill.ops-health-timer-overdue:focus-visible {
 
 .project-sidebar-filter-input:focus {
   width: 168px;
-  z-index: 30;
+  z-index: var(--z-panel-overlay);
   outline: 2px solid var(--teal);
   outline-offset: -1px;
 }
@@ -10653,7 +10636,7 @@ button.usage-quotas .usage-bar {
 
 .project-sidebar-menu {
   position: fixed;
-  z-index: 1200;
+  z-index: var(--z-menu);
   display: flex;
   flex-direction: column;
   min-width: 170px;
@@ -12993,7 +12976,7 @@ a.project-drawer-stat-row-link:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 200;
+  z-index: var(--z-modal-raised);
 }
 
 .workspace-panel {
@@ -14069,11 +14052,6 @@ a.oss-productivity-empty-docs-link:visited:hover {
 
 /* ── Activity panel — markdown rendering ─────────────────────────── */
 
-.act-msg-text {
-  /* Markdown block elements manage their own whitespace; disable the
-     inherited pre-wrap so bullet lists and fenced code look right. */
-  white-space: normal;
-}
 .act-msg-text .md-p {
   margin: 0 0 6px 0;
   white-space: pre-wrap;
@@ -14763,7 +14741,7 @@ button.act-tool-entry:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
+  z-index: var(--z-modal);
 }
 .sweep-confirm-dialog {
   background: var(--bg-panel, #1f2937);
@@ -15114,7 +15092,7 @@ button.act-tool-entry:focus-visible {
   border-radius: 8px;
   padding: 8px;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
-  z-index: 100;
+  z-index: var(--z-menu);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -15295,7 +15273,7 @@ button.act-tool-entry:focus-visible {
   border-radius: 8px;
   padding: 6px;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
-  z-index: 100;
+  z-index: var(--z-menu);
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -15453,8 +15431,8 @@ button.act-tool-entry:focus-visible {
 
 .onboarding-overlay {
   /* Keep z-index above other dialogs so the tour is the topmost surface
-     during first-run and replay. Existing dialog-overlay is z-index: 100. */
-  z-index: 200;
+     during first-run and replay (above --z-modal, which .dialog-overlay uses). */
+  z-index: var(--z-modal-raised);
 }
 
 .onboarding-tour {
@@ -15780,7 +15758,7 @@ body.kookr-tour-active-findings .kookr-tour-target-findings {
   position: fixed;
   top: 52px;
   right: calc(16px + var(--lucy-column-width, 0px));
-  z-index: 210;
+  z-index: var(--z-hint);
   width: min(320px, calc(100vw - 32px));
   padding: 14px 16px;
   background: var(--bg-elevated, #1a1d23);
@@ -15869,7 +15847,7 @@ body.kookr-tour-active-findings .kookr-tour-target-findings {
   align-items: stretch;
   justify-content: center;
   padding: 32px;
-  z-index: 1000;
+  z-index: var(--z-fullscreen-raised);
   overflow: hidden;
 }
 
@@ -16706,7 +16684,7 @@ button.coordinator-chain-member:focus-visible {
   position: fixed;
   right: calc(14px + var(--lucy-column-width, 0px));
   bottom: 46px;
-  z-index: 80;
+  z-index: var(--z-debug-panel);
   width: min(520px, calc(100vw - 28px - var(--lucy-column-width, 0px)));
   max-height: min(520px, calc(100vh - 96px));
   display: flex;
@@ -16890,13 +16868,13 @@ button.coordinator-chain-member:focus-visible {
 
 /* The palette is a launcher opened with ⌘K/Ctrl+K from anywhere — including
    while another dialog or panel is open (e.g. toggling the Achievements panel
-   shut, #3407). Both reuse .dialog-overlay (z-index: 100), and DOM order would
+   shut, #3407). Both reuse .dialog-overlay (--z-modal), and DOM order would
    otherwise let a later-rendered panel's backdrop paint over the palette and
    swallow its clicks. Lift the palette overlay above dialog-overlay (the same
-   z-index: 200 the first-run overlay uses to sit above dialogs) so the palette
+   --z-modal-raised the first-run overlay uses to sit above dialogs) so the palette
    stays clickable on top. */
 .command-palette-overlay {
-  z-index: 200;
+  z-index: var(--z-modal-raised);
 }
 /* The palette itself — reuses .dialog-overlay but anchors near the top. */
 .command-palette {
@@ -17105,7 +17083,7 @@ button.coordinator-chain-member:focus-visible {
   position: fixed;
   right: calc(16px + var(--lucy-column-width, 0px));
   bottom: 16px;
-  z-index: 60;
+  z-index: var(--z-panel);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -17268,7 +17246,7 @@ button.coordinator-chain-member:focus-visible {
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 90;
+  z-index: var(--z-dock);
   display: flex;
   flex-direction: column;
   background: var(--bg-panel);
@@ -17522,7 +17500,7 @@ button.coordinator-chain-member:focus-visible {
    repeat of the bubble's label, so it must never take the pointer or the focus. */
 .avatar-bubble-card {
   position: fixed;
-  z-index: 121;
+  z-index: var(--z-bubble-raised);
   /* Above the bubble, with its right edge on the bubble's right edge (the bubble is 58px tall, 44px up, with a 10px gap). */
   right: 16px;
   bottom: 112px;
@@ -17544,7 +17522,7 @@ button.coordinator-chain-member:focus-visible {
   /* The bubble's place, where the window used to start out: 16px from the right, 44px from the bottom, clear of the pill below it. */
   right: 16px;
   bottom: 44px;
-  z-index: 120;
+  z-index: var(--z-bubble);
   width: 58px;
   height: 58px;
   padding: 0;
@@ -17734,7 +17712,7 @@ button.coordinator-chain-member:focus-visible {
   bottom: 39px;
   width: 22px;
   height: 22px;
-  z-index: 121;
+  z-index: var(--z-bubble-raised);
   display: grid;
   place-items: center;
   padding: 0;
@@ -17904,7 +17882,7 @@ button.coordinator-chain-member:focus-visible {
    (`data-room-rail="true"`) it is a grid: a slim header across the top, the conversation in the middle with the
    composer under it (both at most 760px wide, centred in the room the rail leaves), and a side rail on the right
    with her 3D view above what waits on the operator. Narrower, it is the column's own stack at full width.
-   It sits where the column does (z-index 90), so dialogs, menus and toasts stay above it, and it does not set
+   It sits where the column does (--z-dock), so dialogs, menus and toasts stay above it, and it does not set
    `--lucy-column-width`: it covers the page instead of taking room from it. */
 /* The button that enters and leaves the desk: "Desk" in the column's header, "Back to dashboard" in the desk's. */
 .avatar-room-toggle {
@@ -18090,7 +18068,7 @@ button.coordinator-chain-member:focus-visible {
 }
 .account-popover {
   position: fixed;
-  z-index: 60;
+  z-index: var(--z-panel);
   width: 300px;
   max-width: calc(100vw - 16px);
   display: flex;
@@ -18136,7 +18114,7 @@ button.coordinator-chain-member:focus-visible {
   position: absolute;
   top: 100%;
   left: 0;
-  z-index: 60;
+  z-index: var(--z-panel);
   min-width: 240px;
   margin-top: 4px;
   display: flex;
@@ -18219,16 +18197,16 @@ button.coordinator-chain-member:focus-visible {
 /* --- The minimised bubble grows into a decision (BubbleDecisionCard.tsx, bubble-decision.ts) ---
    A card attached to the bubble, above it with its right edge on the bubble's: the 58px bubble sits 44px from the
    bottom, so the card starts 10px above it (112px), clear of the "awaiting" pill under the bubble. It is as wide as
-   a column (390px) and never wider than the window minus 32px. z-index 99: BELOW the dashboard's modal dialogs and
-   their backdrop (.dialog-overlay, 100), so a card that appears on its own can never float over an open dialog and
-   take presses meant for it. Toasts (150) are above dialogs too, so the card cannot be above them as well; below
-   dialogs wins, and a toast may briefly cover the card's lower edge (toasts do not take the pointer). The bubble
-   itself (120) stays above dialogs, as before; the card is also not shown at all while a dialog is open
+   a column (390px) and never wider than the window minus 32px. z-index one below --z-bubble: BELOW the dashboard's modal dialogs and
+   their backdrop (.dialog-overlay, --z-modal), so a card that appears on its own can never float over an open dialog
+   and take presses meant for it. Toasts (--z-toast) are above dialogs too, so the card cannot be above them as well;
+   a toast may briefly cover the card's lower edge (toasts do not take the pointer). The bubble itself is now also
+   below dialogs (--z-bubble < --z-modal, #4361); the card is also not shown at all while a dialog is open
    (AvatarDock passes `blocked` to useBubbleDecision). */
 .lucy-bubble-card-anchor { display: contents; }
 .lucy-bubble-card {
   position: fixed;
-  z-index: 99;
+  z-index: calc(var(--z-bubble) - 1);
   right: 16px;
   bottom: 112px;
   box-sizing: border-box;
@@ -18461,7 +18439,7 @@ button.avatar-desk-row:focus-visible { outline: 2px solid var(--teal); outline-o
 .wisdom-review-overlay {
   position: fixed;
   inset: 0;
-  z-index: 400;
+  z-index: var(--z-fullscreen);
   display: flex;
   justify-content: center;
   align-items: flex-start;
