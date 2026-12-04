@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, mkdir, writeFile, readFile, access } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, access, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   ClaudeSettingsStore,
   ConcurrentSettingsWriteError,
+  MalformedSettingsFileError,
   applyEnabledPluginEdit,
   resolveEnablementFromScopes,
   defaultScopeFiles,
@@ -149,6 +150,60 @@ describe('ClaudeSettingsStore (fs-backed)', () => {
     const store = new ClaudeSettingsStore(scopeFiles);
     const result = await store.writeEnablement('a@m', false, { scope: 'user', withLock: (fn) => fn() });
     expect(result.previousValue).toBe(true);
+  });
+
+  describe('malformed settings file fails closed (#4354)', () => {
+    // A trailing comma: the operator's hand edit, with permissions and hooks
+    // that a `{ enabledPlugins }` overwrite would silently drop.
+    const malformed = `{
+  "permissions": { "deny": ["Bash(rm -rf *)"] },
+  "hooks": { "PreToolUse": [] },
+}
+`;
+    const lock = <T>(fn: () => Promise<T>) => fn();
+
+    it.each([
+      ['writeEnablement', (store: ClaudeSettingsStore) => store.writeEnablement('b@m', false, { scope: 'user', withLock: lock })],
+      ['writeAutoUpdate', (store: ClaudeSettingsStore) => store.writeAutoUpdate('mkt', false, { scope: 'user', withLock: lock })],
+    ] as const)('%s refuses to overwrite a syntax-error file and leaves it byte-identical', async (_name, write) => {
+      await writeFile(userSettings(), malformed);
+      const store = new ClaudeSettingsStore(scopeFiles);
+      await expect(write(store)).rejects.toBeInstanceOf(MalformedSettingsFileError);
+      expect(await readFile(userSettings(), 'utf8')).toBe(malformed);
+      // No backup and no temp file were left behind for a refused write.
+      expect(await readdir(join(home, '.claude'))).toEqual(['settings.json']);
+    });
+
+    it('refuses a top-level JSON array instead of treating it as an object', async () => {
+      await writeFile(userSettings(), '[1, 2]');
+      const store = new ClaudeSettingsStore(scopeFiles);
+      await expect(
+        store.writeEnablement('b@m', true, { scope: 'user', withLock: lock }),
+      ).rejects.toBeInstanceOf(MalformedSettingsFileError);
+      expect(await readFile(userSettings(), 'utf8')).toBe('[1, 2]');
+    });
+
+    it.skipIf(process.getuid?.() === 0)('does not treat an unreadable file as absent and overwrite it', async () => {
+      await writeFile(userSettings(), JSON.stringify({ permissions: { deny: ['Bash'] } }));
+      await chmod(userSettings(), 0o000);
+      try {
+        const store = new ClaudeSettingsStore(scopeFiles);
+        await expect(
+          store.writeEnablement('b@m', true, { scope: 'user', withLock: lock }),
+        ).rejects.toMatchObject({ code: 'EACCES' });
+      } finally {
+        await chmod(userSettings(), 0o600);
+      }
+      expect(JSON.parse(await readFile(userSettings(), 'utf8'))).toEqual({ permissions: { deny: ['Bash'] } });
+    });
+
+    it('creates the parent directory when the settings file does not exist yet', async () => {
+      await rm(join(home, '.claude'), { recursive: true });
+      const store = new ClaudeSettingsStore(scopeFiles);
+      const result = await store.writeEnablement('b@m', true, { scope: 'user', withLock: lock });
+      expect(result.backupPath).toBeNull();
+      expect(JSON.parse(await readFile(userSettings(), 'utf8'))).toEqual({ enabledPlugins: { 'b@m': true } });
+    });
   });
 
   it('throws ConcurrentSettingsWriteError when the file changes under the lock', async () => {

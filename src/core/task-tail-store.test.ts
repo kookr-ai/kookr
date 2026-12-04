@@ -253,6 +253,68 @@ describe('TaskTailStore', () => {
     expect(await store.getBySessionId('kookr-s')).toBeNull();
   });
 
+  describe('superseded by-session files (#4354)', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const sessionFile = (id: string) => join(dir, 'by-session', `${id}.json`);
+
+    test('a superseded session tail stays readable until it expires', async () => {
+      await store.save({ taskId: 'task-1', sessionId: 'sess-old', text: 'old' });
+      await store.save({ taskId: 'task-1', sessionId: 'sess-new', text: 'new' });
+      expect((await store.getBySessionId('sess-old'))?.text).toBe('old');
+    });
+
+    test('removeByTaskId also removes every earlier session of the task, and only that task', async () => {
+      await store.save({ taskId: 'task-1', sessionId: 'sess-old', text: 'old' });
+      await store.save({ taskId: 'task-1', sessionId: 'sess-mid', text: 'mid' });
+      await store.save({ taskId: 'task-1', sessionId: 'sess-new', text: 'new' });
+      await store.save({ taskId: 'task-2', sessionId: 'sess-other', text: 'other' });
+
+      await store.removeByTaskId('task-1');
+
+      expect(existsSync(sessionFile('sess-old'))).toBe(false);
+      expect(existsSync(sessionFile('sess-mid'))).toBe(false);
+      expect(existsSync(sessionFile('sess-new'))).toBe(false);
+      expect(existsSync(join(dir, 'task-1.json'))).toBe(false);
+      expect((await store.getBySessionId('sess-other'))?.text).toBe('other');
+      expect((await store.getByTaskId('task-2'))?.text).toBe('other');
+    });
+
+    test('removeByTaskId cleans earlier sessions even when the primary file is already gone', async () => {
+      await store.save({ taskId: 'task-1', sessionId: 'sess-old', text: 'old' });
+      await store.save({ taskId: 'task-1', sessionId: 'sess-new', text: 'new' });
+      rmSync(join(dir, 'task-1.json'));
+
+      await store.removeByTaskId('task-1');
+
+      expect(existsSync(sessionFile('sess-old'))).toBe(false);
+      expect(existsSync(sessionFile('sess-new'))).toBe(false);
+    });
+
+    test('purgeExpired removes an expired superseded session file but keeps live tails', async () => {
+      await store.save({
+        taskId: 'task-1', sessionId: 'sess-old', text: 'old', capturedAt: new Date(nowMs - 10 * DAY),
+      });
+      await store.save({
+        taskId: 'task-1', sessionId: 'sess-new', text: 'new', capturedAt: new Date(nowMs - 1 * DAY),
+      });
+      await store.save({
+        taskId: 'task-2', sessionId: 'sess-a', text: 'a', capturedAt: new Date(nowMs - 3 * DAY),
+      });
+      await store.save({
+        taskId: 'task-2', sessionId: 'sess-b', text: 'b', capturedAt: new Date(nowMs - 2 * DAY),
+      });
+
+      // No primary expired, so the count of removed primaries stays 0.
+      expect(await store.purgeExpired()).toBe(0);
+
+      expect(existsSync(sessionFile('sess-old'))).toBe(false);
+      // Superseded but still within retention: kept.
+      expect(existsSync(sessionFile('sess-a'))).toBe(true);
+      expect((await store.getByTaskId('task-1'))?.text).toBe('new');
+      expect((await store.getBySessionId('sess-new'))?.text).toBe('new');
+    });
+  });
+
   test('default retention is 7 days for expiresAt math', () => {
     const expires = store.retentionExpiresAt('2026-07-23T12:00:00.000Z');
     expect(expires).toBe('2026-07-30T12:00:00.000Z');

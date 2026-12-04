@@ -98,9 +98,16 @@ export function hydrateTaskFromPersistedJson(raw: unknown): Task {
 
 function iso(value: Date | string | undefined | null): string | null {
   if (value == null) return null;
-  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Date) {
+    // An Invalid Date (e.g. hydrated from a malformed timestamp) would make
+    // toISOString() throw RangeError and abort the whole flush transaction.
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
   return String(value);
 }
+
+/** Wait this long on a locked DB (another process / backup) before SQLITE_BUSY. */
+export const TASK_SQLITE_BUSY_TIMEOUT_MS = 5_000;
 
 function isTerminalFlag(status: Task['status']): number {
   return isTerminalStatus(status) ? 1 : 0;
@@ -130,77 +137,85 @@ export class TaskSqliteStore {
     } catch (err) {
       throw new Error(`failed to open task store database at ${dbPath}`, { cause: err });
     }
-    this.db.pragma('journal_mode = WAL');
-    const journalMode = String(
-      (this.db.pragma('journal_mode', { simple: true }) as string | undefined) ?? '',
-    ).toLowerCase();
-    if (dbPath !== ':memory:' && journalMode !== 'wal') {
-      throw new Error(`task store database did not enter WAL mode; journal_mode=${journalMode || 'unknown'}`);
-    }
-    this.db.pragma('foreign_keys = ON');
-    this.db.pragma('synchronous = NORMAL');
-    this.migrate();
-    this.assertIntegrity();
+    try {
+      this.db.pragma(`busy_timeout = ${TASK_SQLITE_BUSY_TIMEOUT_MS}`);
+      this.db.pragma('journal_mode = WAL');
+      const journalMode = String(
+        (this.db.pragma('journal_mode', { simple: true }) as string | undefined) ?? '',
+      ).toLowerCase();
+      if (dbPath !== ':memory:' && journalMode !== 'wal') {
+        throw new Error(`task store database did not enter WAL mode; journal_mode=${journalMode || 'unknown'}`);
+      }
+      this.db.pragma('foreign_keys = ON');
+      this.db.pragma('synchronous = NORMAL');
+      this.migrate();
+      this.assertIntegrity();
 
-    this.upsertTaskStmt = this.db.prepare(`
-      INSERT INTO tasks (
-        id, status, parent_task_id, project_id, agent_type,
-        created_at, updated_at, finished_at, is_terminal, data
-      ) VALUES (
-        @id, @status, @parent_task_id, @project_id, @agent_type,
-        @created_at, @updated_at, @finished_at, @is_terminal, @data
-      )
-      ON CONFLICT(id) DO UPDATE SET
-        status = excluded.status,
-        parent_task_id = excluded.parent_task_id,
-        project_id = excluded.project_id,
-        agent_type = excluded.agent_type,
-        created_at = excluded.created_at,
-        updated_at = excluded.updated_at,
-        finished_at = excluded.finished_at,
-        is_terminal = excluded.is_terminal,
-        data = excluded.data
-    `);
-    this.deleteTaskStmt = this.db.prepare('DELETE FROM tasks WHERE id = ?');
-    this.deleteSessionsForTaskStmt = this.db.prepare('DELETE FROM task_sessions WHERE task_id = ?');
-    this.insertSessionStmt = this.db.prepare(`
-      INSERT INTO task_sessions (tmux_session, task_id, last_status)
-      VALUES (@tmux_session, @task_id, @last_status)
-      ON CONFLICT(tmux_session) DO UPDATE SET
-        task_id = excluded.task_id,
-        last_status = excluded.last_status
-    `);
-    this.clearRelationsStmt = this.db.prepare('DELETE FROM task_relations');
-    this.upsertRelationStmt = this.db.prepare(`
-      INSERT INTO task_relations (
-        source_task_id, target_task_id, type, confidence, source,
-        lifecycle, created_at, updated_at, data
-      ) VALUES (
-        @source_task_id, @target_task_id, @type, @confidence, @source,
-        @lifecycle, @created_at, @updated_at, @data
-      )
-      ON CONFLICT(source_task_id, target_task_id, type) DO UPDATE SET
-        confidence = excluded.confidence,
-        source = excluded.source,
-        lifecycle = excluded.lifecycle,
-        created_at = excluded.created_at,
-        updated_at = excluded.updated_at,
-        data = excluded.data
-    `);
-    this.setMetaStmt = this.db.prepare(`
-      INSERT INTO store_meta (key, value) VALUES (?, ?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value
-    `);
-    this.getMetaStmt = this.db.prepare('SELECT value FROM store_meta WHERE key = ?');
-    this.clearSnoozesStmt = this.db.prepare('DELETE FROM task_snoozes');
-    this.insertSnoozeStmt = this.db.prepare(`
-      INSERT INTO task_snoozes (task_id, kind, agent_id, expires_at, data)
-      VALUES (@task_id, @kind, @agent_id, @expires_at, @data)
-    `);
-    this.clearSuppressionStmt = this.db.prepare('DELETE FROM suppression_state');
-    this.insertSuppressionStmt = this.db.prepare(`
-      INSERT INTO suppression_state (key, data) VALUES (@key, @data)
-    `);
+      this.upsertTaskStmt = this.db.prepare(`
+        INSERT INTO tasks (
+          id, status, parent_task_id, project_id, agent_type,
+          created_at, updated_at, finished_at, is_terminal, data
+        ) VALUES (
+          @id, @status, @parent_task_id, @project_id, @agent_type,
+          @created_at, @updated_at, @finished_at, @is_terminal, @data
+        )
+        ON CONFLICT(id) DO UPDATE SET
+          status = excluded.status,
+          parent_task_id = excluded.parent_task_id,
+          project_id = excluded.project_id,
+          agent_type = excluded.agent_type,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at,
+          finished_at = excluded.finished_at,
+          is_terminal = excluded.is_terminal,
+          data = excluded.data
+      `);
+      this.deleteTaskStmt = this.db.prepare('DELETE FROM tasks WHERE id = ?');
+      this.deleteSessionsForTaskStmt = this.db.prepare('DELETE FROM task_sessions WHERE task_id = ?');
+      this.insertSessionStmt = this.db.prepare(`
+        INSERT INTO task_sessions (tmux_session, task_id, last_status)
+        VALUES (@tmux_session, @task_id, @last_status)
+        ON CONFLICT(tmux_session) DO UPDATE SET
+          task_id = excluded.task_id,
+          last_status = excluded.last_status
+      `);
+      this.clearRelationsStmt = this.db.prepare('DELETE FROM task_relations');
+      this.upsertRelationStmt = this.db.prepare(`
+        INSERT INTO task_relations (
+          source_task_id, target_task_id, type, confidence, source,
+          lifecycle, created_at, updated_at, data
+        ) VALUES (
+          @source_task_id, @target_task_id, @type, @confidence, @source,
+          @lifecycle, @created_at, @updated_at, @data
+        )
+        ON CONFLICT(source_task_id, target_task_id, type) DO UPDATE SET
+          confidence = excluded.confidence,
+          source = excluded.source,
+          lifecycle = excluded.lifecycle,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at,
+          data = excluded.data
+      `);
+      this.setMetaStmt = this.db.prepare(`
+        INSERT INTO store_meta (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      `);
+      this.getMetaStmt = this.db.prepare('SELECT value FROM store_meta WHERE key = ?');
+      this.clearSnoozesStmt = this.db.prepare('DELETE FROM task_snoozes');
+      this.insertSnoozeStmt = this.db.prepare(`
+        INSERT INTO task_snoozes (task_id, kind, agent_id, expires_at, data)
+        VALUES (@task_id, @kind, @agent_id, @expires_at, @data)
+      `);
+      this.clearSuppressionStmt = this.db.prepare('DELETE FROM suppression_state');
+      this.insertSuppressionStmt = this.db.prepare(`
+        INSERT INTO suppression_state (key, data) VALUES (@key, @data)
+      `);
+    } catch (err) {
+      // Do not leak the native handle (and its WAL/SHM locks) when schema
+      // setup, the WAL check, or integrity_check fails.
+      try { this.db.close(); } catch { /* already failing */ }
+      throw err;
+    }
   }
 
   get path(): string {
@@ -286,7 +301,7 @@ export class TaskSqliteStore {
     }
 
     const relations: TaskRelation[] = [];
-    const relRows = this.db.prepare('SELECT data FROM task_relations').all() as Array<{ data: string }>;
+    const relRows = this.db.prepare('SELECT rowid, data FROM task_relations').all() as Array<{ rowid: number; data: string }>;
     for (const row of relRows) {
       try {
         const rel = parseRelation(row.data);
@@ -295,15 +310,17 @@ export class TaskSqliteStore {
         quarantinedRows += 1;
         this.quarantine(
           'task_relations',
-          'unknown',
+          String(row.rowid),
           row.data,
           err instanceof Error ? err.message : String(err),
         );
+        // Remove the source row, or every boot re-quarantines it (#4354).
+        this.db.prepare('DELETE FROM task_relations WHERE rowid = ?').run(row.rowid);
       }
     }
 
     const snoozes: PersistedSnooze[] = [];
-    const snoozeRows = this.db.prepare('SELECT data FROM task_snoozes').all() as Array<{ data: string }>;
+    const snoozeRows = this.db.prepare('SELECT rowid, data FROM task_snoozes').all() as Array<{ rowid: number; data: string }>;
     for (const row of snoozeRows) {
       try {
         snoozes.push(JSON.parse(row.data) as PersistedSnooze);
@@ -311,10 +328,11 @@ export class TaskSqliteStore {
         quarantinedRows += 1;
         this.quarantine(
           'task_snoozes',
-          'unknown',
+          String(row.rowid),
           row.data,
           err instanceof Error ? err.message : String(err),
         );
+        this.db.prepare('DELETE FROM task_snoozes WHERE rowid = ?').run(row.rowid);
       }
     }
 

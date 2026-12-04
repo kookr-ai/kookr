@@ -4,7 +4,10 @@ import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
+import Database from 'better-sqlite3';
+
 import { isTerminalStatus, type TaskStatus } from './task-status.js';
+import { resolveTaskStoreMode, TASK_SQLITE_BUSY_TIMEOUT_MS } from './task-sqlite-store.js';
 
 /**
  * Data-directory retention/compaction maintenance sweep.
@@ -135,6 +138,11 @@ const execFileAsync = promisify(execFile);
 export interface MaintenancePruneOptions {
   /** Absolute path to the Kookr data directory (e.g. `~/.kookr`). */
   dataDir: string;
+  /**
+   * Environment used to pick the task backend (`KOOKR_TASK_STORE`), exactly as
+   * the server does. Defaults to `process.env`.
+   */
+  env?: NodeJS.ProcessEnv;
   /**
    * Remove artifacts for terminal tasks whose last activity is older than this
    * many days. Defaults to {@link DEFAULT_MAX_AGE_DAYS}. Values <= 0 are
@@ -326,7 +334,7 @@ export interface MaintenancePruneResult {
  */
 export const PRESERVED_STORES: readonly PreservedStore[] = [
   {
-    store: 'tasks.json (+ .daily / .predelete snapshots)',
+    store: 'tasks.sqlite / tasks.json (+ .daily / .predelete snapshots)',
     reason:
       'Source of truth for task history and startup recovery; snapshots already have their own bounded retention.',
   },
@@ -397,17 +405,61 @@ function sessionsOf(task: TaskLike): SessionLike[] {
 }
 
 /**
- * Read and tolerantly parse `tasks.json`. Returns `undefined` when the file is
- * missing or unparseable — callers MUST treat that as "cannot determine which
- * sessions are active" and prune nothing, rather than risk deleting live state.
+ * Read the authoritative task list the same way the server does: from
+ * `tasks.sqlite` by default, from `tasks.json` when `KOOKR_TASK_STORE=json`,
+ * and from `tasks.json` in SQLite mode only while the one-shot migration has
+ * not created the DB yet.
+ *
+ * Returns `undefined` when the task state is missing, unreadable or
+ * unparseable — callers MUST treat that as "cannot determine which sessions
+ * are active" and prune nothing, rather than risk deleting live state (#4354).
  */
-async function readTasks(dataDir: string): Promise<TaskLike[] | undefined> {
-  const path = join(dataDir, 'tasks.json');
+async function readTasks(
+  dataDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<TaskLike[] | undefined> {
+  if (resolveTaskStoreMode(env) === 'sqlite') {
+    const dbPath = join(dataDir, 'tasks.sqlite');
+    try {
+      await stat(dbPath);
+      return readTasksFromSqlite(dbPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
+      // Not migrated yet: the server will import tasks.json on its next boot.
+    }
+  }
+  return readTasksFromJson(join(dataDir, 'tasks.json'));
+}
+
+/** Read every task blob from tasks.sqlite read-only; undefined on any failure. */
+function readTasksFromSqlite(dbPath: string): TaskLike[] | undefined {
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    db.pragma(`busy_timeout = ${TASK_SQLITE_BUSY_TIMEOUT_MS}`);
+    const rows = db.prepare('SELECT data FROM tasks').all() as Array<{ data: unknown }>;
+    const tasks: TaskLike[] = [];
+    for (const row of rows) {
+      if (typeof row.data !== 'string') return undefined;
+      const parsed: unknown = JSON.parse(row.data);
+      // An unreadable row could be a live task: fail closed for the whole sweep.
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+      tasks.push(parsed as TaskLike);
+    }
+    return tasks;
+  } catch {
+    return undefined;
+  } finally {
+    try { db?.close(); } catch { /* best effort */ }
+  }
+}
+
+async function readTasksFromJson(path: string): Promise<TaskLike[] | undefined> {
   let raw: string;
   try {
     raw = await readFile(path, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+  } catch {
+    // Missing tasks.json is not "no tasks": it is "task state unavailable".
     return undefined;
   }
   let parsed: unknown;
@@ -1344,14 +1396,14 @@ export async function planAndPruneMaintenance(
     skippedFreshCount: atomicWriteTempPlan.skippedFreshCount,
   };
 
-  const tasks = await readTasks(dataDir);
+  const tasks = await readTasks(dataDir, options.env);
   if (tasks === undefined) {
     // We cannot tell active sessions from dead ones — refuse to delete any
     // session-keyed or task-keyed artifact. server.log generations, the
     // operator-signal spool, and first-hook-miss reports are process/outbox
     // diagnostics with no task dependency, so they can still be pruned.
     warnings.push(
-      'tasks.json is unreadable or malformed; skipping hook-log, activity-ledger, and playbook-state pruning to avoid deleting live state.',
+      'task state (tasks.sqlite / tasks.json) is missing, unreadable or malformed; skipping hook-log, activity-ledger, and playbook-state pruning to avoid deleting live state.',
     );
     result.planned.push(
       ...(await planServerLogGenerationRemovals({ dataDir, maxAgeDays, now, warnings })),
