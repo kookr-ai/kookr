@@ -1,6 +1,7 @@
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useId, useRef } from 'react';
 import { useKookrStore } from '../store/useStore.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
+import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { ACHIEVEMENT_CATALOG } from '../../shared/contracts/achievement-catalog.js';
 import type { AchievementDefinition } from '../../shared/contracts/achievement-catalog.js';
 import type { ClientMessage } from '../../shared/protocol.js';
@@ -64,7 +65,10 @@ export function AchievementsPanel({ onClose, send, shortcutBindings = defaultSho
   const unlockedCount = Object.keys(achievements).length;
   const totalCount = ACHIEVEMENT_CATALOG.length;
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   useEscapeToClose(onClose);
+  useDialogFocus({ dialogRef });
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
@@ -122,10 +126,17 @@ export function AchievementsPanel({ onClose, send, shortcutBindings = defaultSho
 
   return (
     <div className="dialog-overlay" onClick={onClose}>
-      <div className="achievements-panel" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="achievements-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        ref={dialogRef}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="achievements-header">
           <div>
-            <h3>Achievements</h3>
+            <h3 id={titleId}>Achievements</h3>
             <span className="achievements-progress">
               {unlockedCount} of {totalCount} unlocked
             </span>

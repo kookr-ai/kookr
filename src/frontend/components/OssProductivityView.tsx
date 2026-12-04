@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useKookrStore } from '../store/useStore.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
+import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import type {
   ContributionAttempt,
   AttemptState,
@@ -202,7 +203,10 @@ function formatDateTime(iso: string): string {
 }
 
 export function OssProductivityView({ onClose, onBrowsePlaybooks }: Props) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   useEscapeToClose(onClose);
+  useDialogFocus({ dialogRef });
 
   const {
     ossAttempts,
@@ -263,11 +267,13 @@ export function OssProductivityView({ onClose, onBrowsePlaybooks }: Props) {
         className="dialog oss-productivity-dialog"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
-        aria-label="OSS contribution productivity"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        ref={dialogRef}
       >
         <div className="oss-productivity-header">
           <div>
-            <h2 className="oss-productivity-title">OSS Contribution Productivity</h2>
+            <h2 id={titleId} className="oss-productivity-title">OSS Contribution Productivity</h2>
             <div className="oss-productivity-subtitle">
               External repos only · Kookr-observed · local time
               {ossLastRefreshAt && (
