@@ -5,7 +5,8 @@ import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import { CleanupCandidateTable } from './CleanupCandidateTable.js';
 
 interface Props {
-  send: (msg: ClientMessage) => void;
+  /** Returns false when the message could not be sent (no open connection). */
+  send: (msg: ClientMessage) => boolean;
   projectId: string;
   onClose: () => void;
 }
@@ -22,10 +23,16 @@ export function ContributionWorkspace({ send, projectId, onClose }: Props) {
   const clearWorkspaceCleanupDetail = useKookrStore((s) => s.clearWorkspaceCleanupDetail);
   const panelRef = useRef<HTMLDivElement>(null);
 
-  const refreshView = useCallback(() => {
+  // Show the loading state for a request, unless it could not be sent: no reply
+  // would ever clear it (issue #4359).
+  const sendWhileLoading = useCallback((msg: ClientMessage) => {
     setWorkspaceLoading(true);
-    send({ type: 'workspace:getView', projectId });
-  }, [send, projectId, setWorkspaceLoading]);
+    if (!send(msg)) setWorkspaceLoading(false);
+  }, [send, setWorkspaceLoading]);
+
+  const refreshView = useCallback(() => {
+    sendWhileLoading({ type: 'workspace:getView', projectId });
+  }, [sendWhileLoading, projectId]);
 
   useEffect(() => {
     if (!view || view.projectId !== projectId) {
@@ -118,8 +125,7 @@ export function ContributionWorkspace({ send, projectId, onClose }: Props) {
               onRequestDetail={requestCleanupDetail}
               onCleanup={(candidate, options) => {
                 if (!candidate.worktreePath) return;
-                setWorkspaceLoading(true);
-                send({
+                sendWhileLoading({
                   type: 'workspace:cleanupCandidate',
                   projectId,
                   worktreePath: candidate.worktreePath,
@@ -132,16 +138,14 @@ export function ContributionWorkspace({ send, projectId, onClose }: Props) {
                 });
               }}
               onBulkSafeCleanup={() => {
-                setWorkspaceLoading(true);
-                send({
+                sendWhileLoading({
                   type: 'workspace:bulkSafeCleanup',
                   projectId,
                 });
               }}
               onRunDiagnostic={(candidate, reviewFingerprint) => {
                 if (!candidate.worktreePath) return;
-                setWorkspaceLoading(true);
-                send({
+                sendWhileLoading({
                   type: 'workspace:runCleanupDiagnostic',
                   projectId,
                   worktreePath: candidate.worktreePath,

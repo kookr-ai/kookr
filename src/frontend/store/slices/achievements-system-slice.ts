@@ -72,6 +72,10 @@ export function createAchievementsSystemSlice(set: StoreSet, get: StoreGet): Ach
       set({ diagnosticReport: report });
     },
 
+    resetScheduleRevision: () => {
+      set({ scheduleRevision: 0 });
+    },
+
     handleSchedules: (payload) => {
       const { revision, schedules, status } = payload;
       if (revision < get().scheduleRevision) return;

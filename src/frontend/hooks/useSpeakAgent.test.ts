@@ -819,4 +819,102 @@ describe('useSpeakAgent request shape', () => {
       expect(FakeAudioContext.instances).toHaveLength(2);
     });
   });
+
+  describe('a stopped request settling late (#4359)', () => {
+    const okPayload = {
+      text: 'hi',
+      audioBase64: 'AA==',
+      mimeType: 'audio/wav',
+      durationMs: 1,
+      usedFallback: false,
+      fallbackReason: null,
+      llmMs: 0,
+      ttsMs: 0,
+      cached: false,
+      resolvedMode: 'activity',
+      requestId: 'req-late',
+      cacheKey: 'k',
+    };
+
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (err: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    }
+
+    /** Stop request A, start request B (whose fetch never settles), and return B's abort signal. */
+    async function stopAndStartNewRequest(fetchMock: ReturnType<typeof vi.fn>): Promise<AbortSignal> {
+      act(() => { probeHandle!.stop(); });
+      expect(probeHandle!.state.status).toBe('idle');
+      fetchMock.mockImplementationOnce(() => new Promise<Response>(() => {}));
+      act(() => { probeHandle!.speak(); });
+      expect(probeHandle!.state.status).toBe('generating');
+      return (fetchMock.mock.calls[1]![1] as RequestInit).signal!;
+    }
+
+    test('a decode that fails after stop does not tear down the newer request', async () => {
+      const decode = deferred<AudioBuffer>();
+      const fetchMock = vi.fn(async () => ({ ok: true, json: async () => okPayload }) as unknown as Response);
+      const mounted = mountProbe(fetchMock as unknown as typeof fetch);
+      root = mounted.root;
+      container = mounted.container;
+
+      act(() => { probeHandle!.speak(); });
+      const ctxA = FakeAudioContext.instances[0]!;
+      ctxA.decodeAudioData.mockImplementationOnce(() => decode.promise);
+      await vi.waitFor(() => expect(ctxA.decodeAudioData).toHaveBeenCalledTimes(1));
+
+      const signalB = await stopAndStartNewRequest(fetchMock);
+      const ctxB = FakeAudioContext.instances[1]!;
+
+      await act(async () => {
+        decode.reject(new Error('context closed'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(probeHandle!.state.status).toBe('generating');
+      expect(signalB.aborted).toBe(false);
+      expect(ctxB.close).not.toHaveBeenCalled();
+    });
+
+    test('an error body read after stop does not tear down the newer request', async () => {
+      const body = deferred<unknown>();
+      const fetchMock = vi.fn(async () => ({ ok: false, status: 503, json: () => body.promise }) as unknown as Response);
+      const mounted = mountProbe(fetchMock as unknown as typeof fetch);
+      root = mounted.root;
+      container = mounted.container;
+
+      act(() => { probeHandle!.speak(); });
+      await act(async () => { await Promise.resolve(); });
+
+      const signalB = await stopAndStartNewRequest(fetchMock);
+
+      await act(async () => {
+        body.resolve({ error: 'tts-unavailable' });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(probeHandle!.state.status).toBe('generating');
+      expect(signalB.aborted).toBe(false);
+    });
+  });
+
+  test('selecting another agent clears the previous agent\'s error (#4359)', async () => {
+    const fetchMock = vi.fn(async () => { throw new Error('offline'); });
+    const mounted = mountProbe(fetchMock as unknown as typeof fetch);
+    root = mounted.root;
+    container = mounted.container;
+
+    await speakAndSettle();
+    expect(probeHandle!.state).toMatchObject({ status: 'error', errorReason: 'fetch-failed' });
+
+    act(() => {
+      root!.render(React.createElement(Probe, { fetcher: fetchMock as unknown as typeof fetch, agentId: 'agent-2' }));
+    });
+
+    expect(probeHandle!.state).toEqual({ status: 'idle' });
+  });
 });

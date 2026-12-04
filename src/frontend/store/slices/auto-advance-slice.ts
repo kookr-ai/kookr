@@ -168,11 +168,14 @@ export function attachAutoAdvanceSubscribers(
   const now = options.now ?? (() => Date.now());
 
   let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+  // The project the armed timer will switch to.
+  let pendingTarget: string | null = null;
   const clearTimer = () => {
     if (pendingTimer !== null) {
       clearTimeout(pendingTimer);
       pendingTimer = null;
     }
+    pendingTarget = null;
   };
 
   const unsubscribe = store.subscribe((state, prevState) => {
@@ -202,10 +205,17 @@ export function attachAutoAdvanceSubscribers(
     evaluateAutoAdvance(state, store, {
       settleMs,
       now,
-      scheduleSwitch: (cause) => {
+      scheduleSwitch: (cause, target) => {
+        // Already settling toward this project: keep the running timer, or
+        // unrelated fleet updates arriving faster than settleMs would re-arm
+        // it forever and the switch would never happen (issue #4359).
+        // fireSwitch re-checks the queue when the timer fires.
+        if (pendingTimer !== null && pendingTarget === target) return;
         clearTimer();
+        pendingTarget = target;
         pendingTimer = setTimeout(() => {
           pendingTimer = null;
+          pendingTarget = null;
           fireSwitch(store, cause, now);
         }, settleMs);
       },
@@ -251,7 +261,8 @@ export function __resetAutoAdvanceForTests(): void {
 interface TickContext {
   settleMs: number;
   now: () => number;
-  scheduleSwitch: (cause: AutoAdvanceSwitchCause) => void;
+  /** Arm the settle timer to switch to `target`; a no-op while it is already armed for that target. */
+  scheduleSwitch: (cause: AutoAdvanceSwitchCause, target: string) => void;
   cancelPending: () => void;
 }
 
@@ -287,15 +298,18 @@ export function evaluateAutoAdvance(
       // Distinguish activation (no current selectedProject in the queue) from
       // a queue-head-changed event purely for telemetry; the switch fires the
       // same way either way.
-      ctx.scheduleSwitch(state.selectedProject === null ? 'activation' : 'queue_head_changed');
+      ctx.scheduleSwitch(state.selectedProject === null ? 'activation' : 'queue_head_changed', head);
     }
 
-    const patch: Partial<KookrStore> = { lastTickReason: outcome };
+    // Write only what changed: an identical write still notifies every store
+    // subscriber, and this runs on every fleet update.
+    const patch: Partial<KookrStore> = {};
+    if (state.lastTickReason !== outcome) patch.lastTickReason = outcome;
     if (state.autoAdvanceError !== null) {
       // Tick succeeded — clear any prior error.
       patch.autoAdvanceError = null;
     }
-    store.setState(patch);
+    if (Object.keys(patch).length > 0) store.setState(patch);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const prev = state.autoAdvanceError;

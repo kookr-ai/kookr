@@ -173,11 +173,12 @@ describe('useWebSocket schedule refresh via typed API', () => {
     // keep an in-flight HTTP refresh from clobbering newer pushed state: a
     // 'schedules' message already advanced the store to revision 9 when an
     // earlier listSchedules() call resolves with the older revision 3.
-    useKookrStore.setState({ scheduleRevision: 9, schedules: [], scheduleStatus: undefined });
     listSchedulesMock.mockResolvedValue(scheduleResponse(3));
     await mountHook();
     const socket = FakeWebSocket.instances[0];
     socket.emitOpen();
+    // Pushed on this connection, after the open reset the revision (#4359).
+    useKookrStore.setState({ scheduleRevision: 9, schedules: [], scheduleStatus: undefined });
     socket.emitSnapshot();
     await act(async () => {
       await Promise.resolve();
@@ -187,11 +188,11 @@ describe('useWebSocket schedule refresh via typed API', () => {
   });
 
   it('swallows a listSchedules() rejection without throwing or clobbering state', async () => {
-    useKookrStore.setState({ scheduleRevision: 9 });
     listSchedulesMock.mockRejectedValue(new Error('network'));
     await mountHook();
     const socket = FakeWebSocket.instances[0];
     socket.emitOpen();
+    useKookrStore.setState({ scheduleRevision: 9 });
     socket.emitSnapshot();
     await act(async () => {
       await Promise.resolve();

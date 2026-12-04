@@ -208,6 +208,8 @@ function reasonLabel(reason: NonNullable<ScheduleResponse['executionLedger'][num
       return 'relaunch lease held';
     case 'agent_substituted':
       return 'agent substituted';
+    case 'provider_backoff':
+      return 'provider backoff';
     case 'provider_paused':
       return 'provider paused';
     case 'auth_expired':
@@ -224,6 +226,11 @@ function reasonLabel(reason: NonNullable<ScheduleResponse['executionLedger'][num
       return 'probe failed (no agent)';
     case 'playbook_cwd_lag':
       return 'playbook cwd lags upstream';
+    default: {
+      // A new reason code fails to compile here instead of rendering "undefined".
+      const unhandled: never = reason;
+      return String(unhandled);
+    }
   }
 }
 
