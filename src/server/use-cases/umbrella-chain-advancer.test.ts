@@ -894,6 +894,24 @@ describe('UmbrellaChainAdvancer', () => {
     }
   });
 
+  test('global self-advancing kill switch prevents review-correction launches (issue #4356)', async () => {
+    vi.stubEnv('KOOKR_SELF_ADVANCING_DISABLED', '1');
+    try {
+      const harness = makeHarness(makeLedger({
+        phases: [
+          { id: 'P1', dependsOn: [], prNumber: 10, status: 'merged', taskId: 'owner-1', ownerTerminal: true, mergedAt: '2026-08-22T00:00:00.000Z', reviewVerdict: 'block', reviewedAt: '2026-08-23T09:00:00.000Z', reviewerTaskId: 'review-1', reviewAttempts: 1, reviewHeadSha: 'test-head' },
+          { id: 'P2', dependsOn: ['P1'], status: 'pending' },
+        ],
+      }), { mode: 'spawn', reachable: new Set([10]) });
+      await harness.advancer.sweep();
+      expect(harness.calls.filter((call) => call.startsWith('launch:'))).toHaveLength(0);
+      expect(harness.issue.body).toContain('"reviewVerdict": "block"');
+      expect(harness.issue.body).toContain('"blockedReason": "review-block"');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test('off mode does not start a sweep', async () => {
     const harness = makeHarness(makeLedger(), { mode: 'off' });
     harness.advancer.start();

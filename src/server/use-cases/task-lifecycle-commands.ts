@@ -237,7 +237,7 @@ export class TaskLifecycleCommands {
     const actorSource = opts.actor?.source;
 
     try {
-      await completeTaskImpl(taskId, this.deps.getLifecycleDeps(), {
+      await completeTaskImpl(taskId, this.lifecycleDepsWithScheduleReporting(), {
         cleanupWorktree: opts.cleanupWorktree,
         actorSource,
         completionPath: opts.completionPath,
@@ -255,7 +255,6 @@ export class TaskLifecycleCommands {
       throw err;
     }
 
-    await this.deps.scheduleService?.recordTaskTerminalOutcome(taskId, 'completed');
     this.finalizeCompletionMetadata(task, preEvents);
 
     if (opts.feedback) {
@@ -271,6 +270,24 @@ export class TaskLifecycleCommands {
     };
   }
 
+  /**
+   * Lifecycle deps whose schedule hook reports to this command's schedule
+   * service. The lifecycle wrappers report the outcome they actually reached,
+   * once: a completion the silent-failure guard reclassified as
+   * `provider_transient` is reported as that failure, never as `completed`
+   * (issue #4356). Reporting here as well would count the run twice.
+   */
+  private lifecycleDepsWithScheduleReporting(): RuntimeLifecycleDeps {
+    const base = this.deps.getLifecycleDeps();
+    const scheduleService = this.deps.scheduleService;
+    if (!scheduleService) return base;
+    return {
+      ...base,
+      recordScheduleTaskTerminal: (taskId, status, terminationReason) =>
+        scheduleService.recordTaskTerminalOutcome(taskId, status, terminationReason),
+    };
+  }
+
   async cancelTask(taskId: string): Promise<TaskLifecycleCommandResult> {
     const task = this.deps.taskStore.getTask(taskId);
     if (!task) return { outcome: 'not_found', error: `Task not found: ${taskId}` };
@@ -280,8 +297,7 @@ export class TaskLifecycleCommands {
     }
 
     this.deps.taskStore.clearPendingSignal(taskId);
-    await cancelTaskImpl(taskId, this.deps.getLifecycleDeps());
-    await this.deps.scheduleService?.recordTaskTerminalOutcome(taskId, 'cancelled');
+    await cancelTaskImpl(taskId, this.lifecycleDepsWithScheduleReporting());
     await this.deps.tryPromotePending?.();
     return {
       outcome: 'cancelled',

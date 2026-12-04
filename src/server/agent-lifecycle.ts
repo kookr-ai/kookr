@@ -696,6 +696,7 @@ export async function completeTask(
   // Release issue-ownership claims (RFC R8; safeReleaseAllFor never throws, R9b)
   deps.issueClaimRegistry?.safeReleaseAllFor(taskId, 'released');
   notifyTaskOutcome(deps, taskId, { kind: 'completed' });
+  await reportScheduleTerminal(deps, taskId, 'completed');
 
   // Fire-and-forget worktree cleanup — does not block the caller. The explicit
   // completion choice wins over the live setting; the historical default is
@@ -854,6 +855,30 @@ async function reclassifyProviderTransientFailure(
 }
 
 /**
+ * Tell the schedule service a task reached a terminal outcome, so a
+ * schedule-launched run closes its ledger row and its failure streak stays
+ * right. Every terminal wrapper here (complete, cancel, terminate) reports
+ * through this one hook, so autonomous sweeps that call them directly no
+ * longer leave the ledger `running` (issue #4356). Schedule I/O never blocks
+ * or fails the lifecycle transition.
+ */
+async function reportScheduleTerminal(
+  deps: LifecycleDeps,
+  taskId: string,
+  status: 'completed' | 'cancelled',
+  terminationReason?: TerminationReason,
+): Promise<void> {
+  try {
+    await deps.recordScheduleTaskTerminal?.(taskId, status, terminationReason);
+  } catch (err) {
+    console.warn(
+      `[lifecycle] recordScheduleTaskTerminal failed for ${taskId}:`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
+/**
  * Terminate a task: session(s) died without user ack. Mirrors completeTask
  * but transitions to 'terminated' so the user must acknowledge (→ completed)
  * or reopen (→ open) before the task is sweepable by "Clear completed".
@@ -900,15 +925,7 @@ export async function terminateTask(
   // crash that must still fail-close (issue #2521). Reading the stamped value
   // keeps this live path classifying identically to the liveness reconcile sweep
   // (lifecycle-timers.ts), which also reads `getTask(id)?.terminationReason`.
-  try {
-    const resolvedReason = deps.taskStore.getTask(taskId)?.terminationReason;
-    await deps.recordScheduleTaskTerminal?.(taskId, 'cancelled', resolvedReason);
-  } catch (err) {
-    console.warn(
-      `[lifecycle] recordScheduleTaskTerminal failed for ${taskId}:`,
-      err instanceof Error ? err.message : err,
-    );
-  }
+  await reportScheduleTerminal(deps, taskId, 'cancelled', deps.taskStore.getTask(taskId)?.terminationReason);
 
   // Fire-and-forget worktree cleanup — does not block the caller
   cleanupTaskWorktrees(deps.taskStore, taskId, deps.interactionLog).catch(() => {});
@@ -938,6 +955,9 @@ export async function cancelTask(
   // Structured receipt records the `user` initiator (issue #2847).
   deps.taskStore.cancelTask(taskId, { source: 'user', reason: 'manual' });
   notifyTaskOutcome(deps, taskId, { kind: 'cancelled' });
+  // A deliberate cancel carries no termination reason, so it never counts as
+  // an execution failure in the schedule's streak.
+  await reportScheduleTerminal(deps, taskId, 'cancelled');
 
   await deps.interactionLog?.append({
     type: 'task_cancelled',

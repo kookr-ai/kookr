@@ -710,7 +710,10 @@ export class UmbrellaChainAdvancer {
     phase: PhaseLedgerPhase,
     currentHeadByPr: ReadonlyMap<number, string>,
   ): Promise<boolean> {
-    if (this.mode !== 'spawn' || !this.deps.launch || phase.reviewVerdict !== 'block' || phase.prNumber === undefined) return false;
+    // The emergency kill switch stops correction launches exactly as it stops
+    // phase launches (issue #4356); the phase then stays `review-block`.
+    if (this.mode !== 'spawn' || !this.deps.launch || isSelfAdvancingDisabled()) return false;
+    if (phase.reviewVerdict !== 'block' || phase.prNumber === undefined) return false;
     const decision = evaluatePhaseReview(phase, currentHeadByPr.get(phase.prNumber));
     if (decision.decision !== 'retry-review') return false;
     if (this.deps.isReviewTaskIndependent && phase.taskId && phase.reviewerTaskId

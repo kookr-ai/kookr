@@ -289,6 +289,46 @@ describe('cleanupTaskWorktrees', () => {
     });
   });
 
+  // Issue #4356: a reopened or crash-recovered task can be past 'open' by the
+  // time git inspection finishes; checking only 'open' deleted its worktree.
+  test.each([
+    ['pending', (store: TaskStore, id: string) => { store.reopenTask(id); store.pendTask(id); }],
+    ['inProgress', (store: TaskStore, id: string) => { store.reopenTask(id); store.startTask(id); }],
+    ['deleted', (store: TaskStore, id: string) => { store.deleteTask(id); }],
+  ] as const)('task %s by the time inspection ends → worktree kept', async (_label, advance) => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask('Fix bug', '/project');
+    taskStore.addSession(task.id, {
+      tmuxSession: 's1',
+      agentType: 'claude-code',
+      cwd: '/wt/relaunched',
+      createdAt: new Date(),
+      gitIsWorktree: true,
+      gitBranch: 'feat',
+    });
+    taskStore.completeTask(task.id);
+
+    const { log, events } = makeFakeLog();
+    mockExistsSync.mockImplementation((p: string) => !p.toString().endsWith('.kookr-protected'));
+    let advanced = false;
+    mockGitResponses({
+      'status --porcelain': '',
+      'log': '',
+      'symbolic-ref': 'refs/remotes/origin/main\n',
+    }, (args) => {
+      if (!advanced && args.includes('status')) {
+        advanced = true;
+        advance(taskStore, task.id);
+      }
+    });
+
+    expect(await cleanupTaskWorktrees(taskStore, task.id, log)).toBe(0);
+
+    expect(advanced).toBe(true);
+    expect(mockRemoveRegisteredWorktree).not.toHaveBeenCalled();
+    expect(events).toContainEqual(expect.objectContaining({ type: 'worktree_skipped', reason: 'task reopened' }));
+  });
+
   test('protected worktree → skipped', async () => {
     const taskStore = new TaskStore();
     const task = taskStore.createTask('Fix bug', '/project');
@@ -1708,11 +1748,56 @@ describe('cleanupTaskWorktrees — playbook chain tips (issue #3743)', () => {
     expect(mockRemoveRegisteredWorktree).not.toHaveBeenCalled();
   });
 
-  test('a session-less task outside any chain does not hold a worktree by its cwd', async () => {
+  test('a queued session-less task outside any chain holds the worktree by its cwd', async () => {
+    // Issue #4356: the queued task will launch in its cwd, so removing the
+    // worktree now makes its launch fail.
     const taskStore = new TaskStore();
     const done = completedTask(taskStore, 's1');
     const queued = taskStore.createTask({ prompt: 'Queued work', cwd: CHAIN_CWD });
     taskStore.pendTask(queued.id);
+    setupCleanWorktree();
+
+    expect(await cleanupTaskWorktrees(taskStore, done.id)).toBe(0);
+    expect(mockRemoveRegisteredWorktree).not.toHaveBeenCalled();
+    expect((await inspectWorktreeCleanup(taskStore, done.id, CHAIN_CWD)).blocker).toBe('shared-with-active-task');
+  });
+
+  test('a running task with no session yet holds the worktree by its cwd', async () => {
+    const taskStore = new TaskStore();
+    const done = completedTask(taskStore, 's1');
+    const running = taskStore.createTask({ prompt: 'Running work', cwd: CHAIN_CWD });
+    taskStore.startTask(running.id);
+    setupCleanWorktree();
+
+    const verdict = await inspectWorktreeCleanup(taskStore, done.id, CHAIN_CWD);
+
+    expect(verdict.removable).toBe(false);
+    expect(verdict.blocker).toBe('shared-with-active-task');
+  });
+
+  test('a pending task with a session in the worktree holds it', async () => {
+    const taskStore = new TaskStore();
+    const done = completedTask(taskStore, 's1');
+    const parked = taskStore.createTask({ prompt: 'Parked work', cwd: '/elsewhere' });
+    taskStore.addSession(parked.id, {
+      tmuxSession: 's2', agentType: 'claude-code', cwd: CHAIN_CWD, createdAt: new Date(),
+      gitIsWorktree: true, gitBranch: 'feature',
+    });
+    // A reopened task queued for relaunch: it keeps its earlier session.
+    taskStore.completeTask(parked.id);
+    taskStore.reopenTask(parked.id);
+    taskStore.pendTask(parked.id);
+    setupCleanWorktree();
+
+    expect(taskStore.getTask(parked.id)?.status).toBe('pending');
+    expect((await inspectWorktreeCleanup(taskStore, done.id, CHAIN_CWD)).blocker).toBe('shared-with-active-task');
+  });
+
+  test('a session-less task that has finished does not hold a worktree by its cwd', async () => {
+    const taskStore = new TaskStore();
+    const done = completedTask(taskStore, 's1');
+    const finished = taskStore.createTask({ prompt: 'Finished work', cwd: CHAIN_CWD });
+    taskStore.terminateTask(finished.id);
     setupCleanWorktree();
 
     expect(await cleanupTaskWorktrees(taskStore, done.id)).toBe(1);
