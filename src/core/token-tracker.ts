@@ -195,6 +195,13 @@ export class TokenTracker {
   private transcripts = new Map<string, TranscriptState>();
   /** task id → transcript paths */
   private taskToTranscripts = new Map<string, Set<string>>();
+  /**
+   * transcript path → tail of its scan queue. Scans of one path run one at a
+   * time: two overlapping scans (scanAll on the timer, scanTask on an event)
+   * would both read from the same parseByteOffset and count the appended
+   * lines twice (issue #4355).
+   */
+  private scanQueues = new Map<string, Promise<void>>();
 
   /**
    * Number of times {@link scanOne} has actually read bytes off disk. A
@@ -394,7 +401,20 @@ export class TokenTracker {
     return null;
   }
 
-  private async scanOne(path: string, state: TranscriptState): Promise<void> {
+  private scanOne(path: string, state: TranscriptState): Promise<void> {
+    const previous = this.scanQueues.get(path) ?? Promise.resolve();
+    const run = previous.then(() => this.scanOneNow(path, state));
+    // The queue never holds a rejection, so one failed scan does not fail the next.
+    const tail = run.then(() => undefined, () => undefined);
+    this.scanQueues.set(path, tail);
+    void tail.then(() => {
+      if (this.scanQueues.get(path) === tail) this.scanQueues.delete(path);
+    });
+    return run;
+  }
+
+  /** Scan one transcript. Call only through {@link scanOne}, which serializes per path. */
+  private async scanOneNow(path: string, state: TranscriptState): Promise<void> {
     let size: number;
     try {
       size = (await stat(path)).size;
@@ -474,14 +494,16 @@ export class TokenTracker {
       const trimmed = line.trim();
       if (!trimmed) continue;
 
-      let entry: TranscriptCostEntry;
+      let parsed: unknown;
       try {
-        entry = JSON.parse(trimmed) as TranscriptCostEntry;
+        parsed = JSON.parse(trimmed);
       } catch {
         continue;
       }
+      // A valid JSON line need not be an object (`null`, `42`, `"x"`, `[]`).
+      if (!isJsonObject(parsed)) continue;
 
-      this.processEntry(state, entry);
+      this.processEntry(state, parsed as TranscriptCostEntry);
     }
   }
 
@@ -576,3 +598,7 @@ export class TokenTracker {
 // `./token-tracker`. New code SHOULD import from `./pricing-tables` directly; in particular,
 // the cost-comparison surface uses `lookupPricing` (strict null) instead of `getPricing`.
 export { estimateCost, getPricing, resolvePricing, type ModelPricing } from './pricing-tables.js';
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}

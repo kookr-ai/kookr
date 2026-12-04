@@ -43,6 +43,59 @@ describe('TokenTracker', () => {
     expect(tracker.getUsage('unknown-task')).toBeUndefined();
   });
 
+  describe('concurrent scans and non-object JSON lines (#4355)', () => {
+    test('overlapping scanAll and scanTask count each line once', async () => {
+      const path = join(dir, 'transcript.jsonl');
+      // Legacy shape: no message.id, top-level cost_usd.
+      writeJsonl(path, [
+        { type: 'assistant', model: 'claude-sonnet-4-6', usage: { input_tokens: 100, output_tokens: 50 }, cost_usd: 0.1 },
+        { type: 'assistant', model: 'claude-sonnet-4-6', usage: { input_tokens: 200, output_tokens: 70 }, cost_usd: 0.15 },
+      ]);
+      tracker.register(path, 'task-1');
+
+      await Promise.all([tracker.scanAll(), tracker.scanTask('task-1'), tracker.scanAll()]);
+
+      const usage = tracker.getUsage('task-1')!;
+      expect(usage.inputTokens).toBe(300);
+      expect(usage.outputTokens).toBe(120);
+      expect(usage.costUsd).toBeCloseTo(0.25, 6);
+    });
+
+    test('overlapping scans of message.id entries do not double explicit cost', async () => {
+      const path = join(dir, 'transcript.jsonl');
+      writeJsonl(path, [
+        { type: 'assistant', message: { id: 'msg_1', model: 'claude-sonnet-4-6', usage: { input_tokens: 100, output_tokens: 50 } }, cost_usd: 0.25 },
+      ]);
+      tracker.register(path, 'task-1');
+
+      await Promise.all([tracker.scanAll(), tracker.scanTask('task-1')]);
+
+      expect(tracker.getUsage('task-1')!.costUsd).toBeCloseTo(0.25, 6);
+    });
+
+    test('a null or primitive JSON line is skipped and does not stop later transcripts', async () => {
+      const first = join(dir, 'first.jsonl');
+      const second = join(dir, 'second.jsonl');
+      writeFileSync(first, [
+        'null',
+        '42',
+        '"text"',
+        '[1,2]',
+        JSON.stringify({ type: 'assistant', model: 'claude-sonnet-4-6', usage: { input_tokens: 10, output_tokens: 5 } }),
+      ].join('\n') + '\n', 'utf-8');
+      writeJsonl(second, [
+        { type: 'assistant', model: 'claude-sonnet-4-6', usage: { input_tokens: 30, output_tokens: 7 } },
+      ]);
+      tracker.register(first, 'task-1');
+      tracker.register(second, 'task-2');
+
+      await expect(tracker.scanAll()).resolves.toBeUndefined();
+
+      expect(tracker.getUsage('task-1')!.inputTokens).toBe(10);
+      expect(tracker.getUsage('task-2')!.inputTokens).toBe(30);
+    });
+  });
+
   describe('real Claude Code format (message.usage)', () => {
     test('scans usage tokens from assistant messages', async () => {
       const path = join(dir, 'transcript.jsonl');

@@ -364,6 +364,17 @@ export class Watchdog {
         state.mcpStartupAt = now;
       }
 
+      // A turn boundary proves no tool call of the previous turn is still
+      // running: an unmatched PreToolUse left behind is a lost PostToolUse.
+      // Keeping it would report `tool_running` for every later turn until
+      // the 10-minute tool override (issue #4355). Child-session events are
+      // filtered out before they reach the watchdog, so a parent's open Task
+      // call is not cleared by a subagent's Stop.
+      if (isTurnBoundary(event)) {
+        state.unmatchedToolUses.clear();
+        state.unmatchedToolCountFallback = 0;
+      }
+
       if (event.type === 'permission_request') {
         state.pendingPermissionRequest = {
           toolName: event.toolName,
@@ -487,7 +498,10 @@ export class Watchdog {
    * Run one watchdog tick for a single agent.
    *
    * The caller provides:
-   * - currentPaneContent: result of tmux capture-pane (or empty string if unavailable)
+   * - currentPaneContent: result of tmux capture-pane, or null when the capture
+   *   failed or timed out. A failed capture is "no evidence", not an empty
+   *   pane: it leaves the pane baseline alone and never counts as pane
+   *   activity (issue #4355).
    * - hookFileEvents: new events found by directly reading the hook file (bypassing watcher)
    * - now: current timestamp (for testing)
    *
@@ -495,7 +509,7 @@ export class Watchdog {
    */
   tick(
     agentId: string,
-    currentPaneContent: string,
+    currentPaneContent: string | null,
     hookFileEvents: AgentEvent[],
     now = Date.now(),
   ): WatchdogVerdict {
@@ -515,11 +529,17 @@ export class Watchdog {
     // Strip volatile UI rows first so elapsed-time redraws do not look like progress.
     // Reuse one reconstruction for activity and prompt detection. A retained
     // terminal ring can contain a megabyte of redraws even when its screen is small.
-    const visibleLines = visibleLinesFromTerminalText(currentPaneContent);
-    const currentHash = simpleHash(normalizeVisiblePaneLines(visibleLines));
-    const paneChanged = state.lastPaneHash !== '' && currentHash !== state.lastPaneHash;
-    state.lastPaneHash = currentHash;
-    if (paneChanged) state.lastPaneChangeAt = now;
+    // A failed capture (null) keeps the previous baseline, so neither this
+    // tick nor the next successful one sees a spurious pane change.
+    const paneCaptured = currentPaneContent !== null;
+    const visibleLines = paneCaptured ? visibleLinesFromTerminalText(currentPaneContent) : [];
+    let paneChanged = false;
+    if (paneCaptured) {
+      const currentHash = simpleHash(normalizeVisiblePaneLines(visibleLines));
+      paneChanged = state.lastPaneHash !== '' && currentHash !== state.lastPaneHash;
+      state.lastPaneHash = currentHash;
+      if (paneChanged) state.lastPaneChangeAt = now;
+    }
 
     // Grace period: don't flag agents that were just registered
     if (timeSinceRegistration < this.config.gracePeriodMs) {
@@ -702,6 +722,14 @@ function formatActivityGap(ms: number): string {
   const h = Math.floor(mins / 60);
   const m = mins % 60;
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+function isTurnBoundary(event: AgentEvent): boolean {
+  return event.type === 'stop'
+    || event.type === 'stop_failure'
+    || event.type === 'user_prompt'
+    || event.type === 'session_start'
+    || event.type === 'session_end';
 }
 
 /**

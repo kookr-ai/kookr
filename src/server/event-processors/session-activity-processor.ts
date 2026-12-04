@@ -1,15 +1,17 @@
 import type { SessionInfo, Task } from '../../core/tasks.js';
 
-type SessionActivityTask = Pick<Task, 'sessions'> & {
-  sessions: Pick<SessionInfo, 'tmuxSession' | 'lastEventAt'>[];
+type SessionActivityTask = Pick<Task, 'id'> & {
+  sessions: Pick<SessionInfo, 'tmuxSession'>[];
 };
 
-interface SessionActivityTaskLookup {
+interface SessionActivityTaskStore {
+  /** Returns a snapshot (a clone): writes to it are lost, so persist via updateSession. */
   findTaskBySession(tmuxName: string): SessionActivityTask | null | undefined;
+  updateSession(taskId: string, tmuxName: string, patch: Pick<SessionInfo, 'lastEventAt'>): unknown;
 }
 
 export interface SessionActivityProcessorDeps {
-  taskLookup: SessionActivityTaskLookup;
+  taskLookup: SessionActivityTaskStore;
   now?: () => number;
 }
 
@@ -24,10 +26,13 @@ export function createSessionActivityProcessor({
   return {
     process(tmuxName) {
       // Persist lastEventAt in session metadata for watchdog restart recovery.
+      // findTaskBySession returns a clone, so the write must go through the
+      // store (issue #4355). updateSession throws on an unknown session, hence
+      // the lookup guard first.
       const ownerTask = taskLookup.findTaskBySession(tmuxName);
       if (!ownerTask) return;
-      const session = ownerTask.sessions.find((s) => s.tmuxSession === tmuxName);
-      if (session) session.lastEventAt = now();
+      if (!ownerTask.sessions.some((s) => s.tmuxSession === tmuxName)) return;
+      taskLookup.updateSession(ownerTask.id, tmuxName, { lastEventAt: now() });
     },
   };
 }

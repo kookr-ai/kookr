@@ -612,6 +612,83 @@ describe('Watchdog', () => {
     });
   });
 
+  describe('failed pane capture (#4355)', () => {
+    test('a failed capture neither moves the pane baseline nor reports hook_disconnected', () => {
+      const t0 = 0;
+      watchdog.registerAgent(agentId, t0, t0);
+      watchdog.recordEvents(agentId, [makeSessionStart('s1')], t0);
+      watchdog.tick(agentId, 'frozen pane', [], t0 + 5_000);
+      const baseline = { ...watchdog.getState(agentId)! };
+
+      const failed = watchdog.tick(agentId, null, [], t0 + 31_000);
+      expect(failed.status).not.toBe('hook_disconnected');
+      expect(failed.status).toBe('stale_agent');
+      expect(watchdog.getState(agentId)!.lastPaneHash).toBe(baseline.lastPaneHash);
+      expect(watchdog.getState(agentId)!.lastPaneChangeAt).toBe(baseline.lastPaneChangeAt);
+
+      // The next successful capture of the same frozen pane is no change either.
+      const recovered = watchdog.tick(agentId, 'frozen pane', [], t0 + 36_000);
+      expect(recovered.status).toBe('stale_agent');
+      expect(watchdog.getState(agentId)!.lastPaneChangeAt).toBe(baseline.lastPaneChangeAt);
+    });
+
+    test('an empty string is still a real capture, distinct from a failed one', () => {
+      const t0 = 0;
+      watchdog.registerAgent(agentId, t0, t0);
+      watchdog.recordEvents(agentId, [makeSessionStart('s1')], t0);
+      watchdog.tick(agentId, 'pane v1', [], t0 + 5_000);
+
+      expect(watchdog.tick(agentId, '', [], t0 + 31_000).status).toBe('hook_disconnected');
+    });
+  });
+
+  describe('turn boundaries clear unmatched tool uses (#4355)', () => {
+    const boundaries: Array<[string, AgentEvent]> = [
+      ['stop', makeStop('s1', 'done')],
+      ['stop_failure', { type: 'stop_failure', sessionId: 's1', error: 'rate_limit', lastMessage: '' }],
+      ['user_prompt', { type: 'user_prompt', sessionId: 's1', prompt: 'next' }],
+      ['session_start', makeSessionStart('s1')],
+      ['session_end', { type: 'session_end', sessionId: 's1', reason: 'exit' }],
+    ];
+
+    test.each(boundaries)('%s clears both id-tracked and fallback unmatched tool uses', (_name, boundary) => {
+      watchdog.registerAgent(agentId, 0, 0);
+      watchdog.recordEvents(agentId, [
+        makeToolUse('s1', 'Bash', 'lost-post'),
+        { type: 'tool_use', sessionId: 's1', toolName: 'Read' },
+      ], 0);
+      expect(watchdog.hasToolInProgress(agentId)).toBe(true);
+
+      watchdog.recordEvents(agentId, [boundary], 100);
+
+      expect(watchdog.hasToolInProgress(agentId)).toBe(false);
+      expect(watchdog.getState(agentId)!.unmatchedToolCountFallback).toBe(0);
+    });
+
+    test('a lost PostToolUse in one turn does not hide a stale next turn', () => {
+      const t0 = 0;
+      watchdog.registerAgent(agentId, t0, t0);
+      watchdog.recordEvents(agentId, [
+        makeToolUse('s1', 'Bash', 'lost-post'),
+        makeStop('s1', 'done'),
+        { type: 'user_prompt', sessionId: 's1', prompt: 'continue' },
+      ], t0);
+      watchdog.tick(agentId, 'frozen pane', [], t0 + 5_000);
+
+      const verdict = watchdog.tick(agentId, 'frozen pane', [], t0 + 45_000);
+      expect(verdict.status).toBe('stale_agent');
+    });
+
+    test('a tool started after the boundary is still tracked', () => {
+      watchdog.registerAgent(agentId, 0, 0);
+      watchdog.recordEvents(agentId, [
+        { type: 'user_prompt', sessionId: 's1', prompt: 'go' },
+        makeToolUse('s1', 'Bash', 'live'),
+      ], 0);
+      expect(watchdog.hasToolInProgress(agentId)).toBe(true);
+    });
+  });
+
   describe('pane snapshot edge cases', () => {
     // T7.1: Truly frozen pane
     test('frozen pane detected across multiple ticks', () => {

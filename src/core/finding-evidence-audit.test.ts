@@ -87,6 +87,29 @@ describe('FindingEvidenceAuditor', () => {
     expect(record.notes.join('\n')).toContain('Terminal pane changed while the finding was active');
   });
 
+  test('repeated_error ending on a tool_error (PostToolUseFailure) still supports the finding (#4355)', () => {
+    const auditor = new FindingEvidenceAuditor({ supportAgeMs: 5_000 });
+    const a = anomaly('repeated_error');
+    const failure = (seq: number): AgentEvent => ({
+      type: 'tool_error', sessionId: 's1', toolName: 'Bash', error: 'Exit code 1', isInterrupt: false, eventSeq: seq,
+    });
+
+    auditor.observe('agent-1', a, [failure(1)], {
+      source: 'event',
+      paneText: 'Exit code 1',
+      now: new Date('2026-05-18T10:00:00.000Z'),
+    });
+    auditor.observe('agent-1', a, [failure(1), failure(2)], {
+      source: 'watchdog_tick',
+      paneText: 'Exit code 1 (retry)',
+      now: new Date('2026-05-18T10:00:08.000Z'),
+    });
+
+    const [record] = auditor.getRecords();
+    expect(record.verdict).toBe('supports_finding');
+    expect(record.notes.join('\n')).not.toContain('no longer matches');
+  });
+
   test('trailing overlay events do not make a valid finding suspicious', () => {
     const auditor = new FindingEvidenceAuditor({ supportAgeMs: 5_000 });
     const a = anomaly('permission_blocked');

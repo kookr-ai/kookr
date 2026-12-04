@@ -82,7 +82,7 @@ function lastEventLooksBlocking(anomaly: Anomaly, event: AgentEvent | undefined)
       || (event.type === 'tool_use' && event.toolName === 'AskUserQuestion');
   }
   if (anomaly.type === 'api_error') return event.type === 'stop_failure';
-  if (anomaly.type === 'repeated_error') return event.type === 'error';
+  if (anomaly.type === 'repeated_error') return event.type === 'error' || event.type === 'tool_error';
   if (anomaly.type === 'merge_conflict') return event.type === 'tool_result';
   return true;
 }

@@ -1575,7 +1575,9 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
 
           // Hook events have already propagated into watchdog via recordEvents
           // in the event-pipeline; the tick only evaluates state now.
-          const verdict = watchdog.tick(agentId, paneContent, []);
+          // A failed capture passes null: it must not read as an empty pane
+          // that changed (issue #4355).
+          const verdict = watchdog.tick(agentId, paneCaptureSucceeded ? paneContent : null, []);
 
           // Monitor is the single owner of the Anomaly union. Hand the verdict
           // to it and let Monitor decide whether to enqueue, suppress, or clear —

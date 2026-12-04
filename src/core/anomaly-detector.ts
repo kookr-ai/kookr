@@ -433,20 +433,60 @@ function repeatedErrorFingerprint(message: string): string {
     .toLowerCase();
 }
 
+/**
+ * Events that end the current failure streak: a turn boundary, or a tool call
+ * that succeeded. Errors before one of these must not count again, or a
+ * finished loop would re-fire on every later event (issue #4355).
+ */
+function endsErrorStreak(event: AgentEvent): boolean {
+  return event.type === 'tool_result'
+    || event.type === 'user_prompt'
+    || event.type === 'stop'
+    || event.type === 'stop_failure'
+    || event.type === 'session_start'
+    || event.type === 'session_end';
+}
+
+/**
+ * Error text of an event that counts toward `repeated_error`, or null.
+ * Hook failures arrive as `tool_error` (PostToolUseFailure); `error` is the
+ * older generic shape. Operator interrupts and empty messages are skipped:
+ * they are not the agent failing, and empty text would share one fingerprint.
+ */
+function repeatedErrorMessage(event: AgentEvent): string | null {
+  let message: string;
+  if (event.type === 'tool_error') {
+    if (event.isInterrupt) return null;
+    message = event.error;
+  } else if (event.type === 'error') {
+    message = event.message;
+  } else {
+    return null;
+  }
+  return message.trim() ? message : null;
+}
+
 function detectRepeatedError(
   events: AgentEvent[],
   agentId: string,
   threshold: number,
 ): Anomaly | null {
-  const errors = events.filter((e) => e.type === 'error') as Array<
-    Extract<AgentEvent, { type: 'error' }>
-  >;
-  if (errors.length < threshold) return null;
+  // Count only the current failure streak: errors since the last successful
+  // tool result or turn boundary.
+  const messages: string[] = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    if (endsErrorStreak(event)) break;
+    const message = repeatedErrorMessage(event);
+    if (message !== null) messages.push(message);
+  }
+  if (messages.length < threshold) return null;
+  messages.reverse();
 
   // Count on a stable key so request IDs, paths, and timestamps do not hide loops.
   const counts = new Map<string, number>();
-  for (const err of errors) {
-    const fingerprint = repeatedErrorFingerprint(err.message);
+  for (const message of messages) {
+    const fingerprint = repeatedErrorFingerprint(message);
     const count = (counts.get(fingerprint) ?? 0) + 1;
     counts.set(fingerprint, count);
     if (count >= threshold) {
@@ -454,7 +494,7 @@ function detectRepeatedError(
         agentId,
         type: 'repeated_error',
         severity: 'warning',
-        explanation: `Same error repeated ${count} times: "${err.message.slice(0, 100)}"`,
+        explanation: `Same error repeated ${count} times: "${message.slice(0, 100)}"`,
         detectedAt: new Date(),
         count,
       };

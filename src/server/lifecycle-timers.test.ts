@@ -1496,6 +1496,35 @@ describe('startLifecycleTimers hung-task reaper wiring (issue #1526 Phase A)', (
     }
   });
 
+  test('a failed pane capture reaches the watchdog as null, not an empty pane (#4355)', async () => {
+    vi.useFakeTimers();
+    const agentId = 'agent-capture-fails';
+    const { taskStore, deps } = baseTimerDeps({
+      adapter: {
+        captureDisplay: vi.fn(async () => { throw new Error('capture failed'); }),
+        stop: vi.fn(async () => undefined),
+      } as any,
+    });
+    const task = taskStore.createTask({ prompt: 'work', cwd: '/tmp' });
+    taskStore.addSession(task.id, { tmuxSession: agentId, agentType: 'claude-code', cwd: '/tmp', createdAt: new Date() });
+    deps.watchdog.registerAgent(agentId, Date.now(), Date.now());
+    const tick = vi.spyOn(deps.watchdog, 'tick');
+
+    const handles = startLifecycleTimers(deps);
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(tick).toHaveBeenCalled());
+      expect(tick).toHaveBeenCalledWith(agentId, null, []);
+      expect(deps.monitor.applyWatchdogVerdict).toHaveBeenCalledWith(
+        agentId,
+        expect.anything(),
+        expect.objectContaining({ paneCaptureSucceeded: false }),
+      );
+    } finally {
+      clearAllTimers(handles);
+    }
+  });
+
   test('stale_agent (fully silent) IS reaped', async () => {
     vi.useFakeTimers();
     const agentId = 'agent-stale';
