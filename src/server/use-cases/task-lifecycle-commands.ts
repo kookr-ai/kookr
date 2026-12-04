@@ -589,15 +589,16 @@ export class TaskLifecycleCommands {
     // records. With hundreds of completed tasks, listTasks() alone was ~50ms+
     // of event-loop block before the predelete export even started.
     const allTasks = this.deps.taskStore.viewTasks();
-    const toClear = allTasks.filter((task) => {
+    const isClearable = (task: Task, chainContext: readonly Task[]): boolean => {
       if (projectId && task.projectId !== projectId) return false;
       if (task.launchAdmission?.status === 'probing') return false;
       // Never sweep a playbook chain's live tip; it is still needed to launch
       // the next iteration (RFC rfc-playbook-chains).
-      if (isLiveChainTip(task, allTasks)) return false;
+      if (isLiveChainTip(task, chainContext)) return false;
       if (task.status === 'completed' || task.status === 'cancelled') return true;
       return opts.includeTerminated === true && task.status === 'terminated';
-    });
+    };
+    const toClear = allTasks.filter((task) => isClearable(task, allTasks));
     if (toClear.length === 0) {
       await this.writeTaskDeletionAudit({
         action: 'clearCompleted',
@@ -640,15 +641,26 @@ export class TaskLifecycleCommands {
     // while sweeping hundreds of finished tasks (otherwise the dashboard
     // connection dies mid-clear and the operator sees a disconnect).
     const CLEAR_BATCH_SIZE = 25;
+    // `toClear` was chosen before the awaits above and below. Another handler
+    // can reopen a task (completed -> open -> inProgress) while we wait, so
+    // re-read the live store after every await and delete only tasks that are
+    // still clearable now (issue #4378). Chain-tip context stays the original
+    // listing: deleting an older finished iteration mid-sweep must not turn a
+    // predecessor into a "live tip" and change what the sweep keeps.
+    let liveById = new Map<string, Task>();
     for (let i = 0; i < toClear.length; i++) {
       if (i > 0 && i % CLEAR_BATCH_SIZE === 0) {
         await yieldToEventLoop();
       }
-      const task = toClear[i]!;
-      const shouldGcFeedbackBundle = !inFlightReflectSourceIds.has(task.id);
+      if (i % CLEAR_BATCH_SIZE === 0) {
+        liveById = new Map(this.deps.taskStore.viewTasks().map((t) => [t.id, t]));
+      }
+      const current = liveById.get(toClear[i]!.id);
+      if (!current || !isClearable(current, allTasks)) continue;
+      const shouldGcFeedbackBundle = !inFlightReflectSourceIds.has(current.id);
       try {
-        this.deleteFinishedTaskRecord(task, { gcFeedbackBundle: shouldGcFeedbackBundle });
-        deletedTaskIds.push(task.id);
+        this.deleteFinishedTaskRecord(current, { gcFeedbackBundle: shouldGcFeedbackBundle });
+        deletedTaskIds.push(current.id);
       } catch {
         // Concurrent delete/race: task already gone — skip.
       }

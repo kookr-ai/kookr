@@ -334,10 +334,26 @@ export class TaskStore {
    * export / import cutovers.
    */
   markAllDirtyForPersistence(): void {
-    for (const id of this.tasks.keys()) this.dirtyTaskIds.add(id);
-    this.deletedTaskIds.clear();
+    for (const id of this.tasks.keys()) {
+      this.dirtyTaskIds.add(id);
+      this.deletedTaskIds.delete(id);
+    }
+    // Keep pending deletes of ids no longer in memory: a full rewrite only
+    // upserts live rows, so dropping them would leave deleted tasks in SQLite
+    // to resurrect on the next load (issue #4378).
     this.relationsDirty = true;
     this.metaDirty = true;
+  }
+
+  /**
+   * Re-queue deletes drained by {@link drainDirtyState} whose flush failed, so
+   * the retry still removes those rows. Ids that are back in memory are
+   * skipped: the live record wins.
+   */
+  restoreDeletedTaskIdsForPersistence(deletedTaskIds: Iterable<string>): void {
+    for (const id of deletedTaskIds) {
+      if (!this.tasks.has(id)) this.deletedTaskIds.add(id);
+    }
   }
 
   /** Clear dirty tracking without writing (e.g. after a bulk load). */

@@ -549,8 +549,10 @@ export async function persistTaskState(opts: PersistTaskStateOptions): Promise<v
         });
       }
     } catch (err) {
-      // Re-mark so a retry rewrites authoritative state.
+      // Re-mark so a retry rewrites authoritative state, including the
+      // deletes this failed flush drained (issue #4378).
       opts.taskStore.markAllDirtyForPersistence();
+      opts.taskStore.restoreDeletedTaskIdsForPersistence(dirty.deletedTaskIds);
       throw err;
     }
   } else {

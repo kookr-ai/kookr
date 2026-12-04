@@ -1831,6 +1831,111 @@ describe('WebSocket MessageRouter', () => {
     expect(taskStore.getTask(t.id)!.status).toBe('completed');
   });
 
+  test('clearCompleted sends a critical alert when takePredeleteSnapshot rejects (issue #4378)', async () => {
+    const t = taskStore.createTask('Done', '/cwd');
+    taskStore.startTask(t.id);
+    taskStore.completeTask(t.id);
+
+    const sent: ServerMessage[] = [];
+    const r = new MessageRouter({
+      taskStore, queue, monitor, adapter, send: (m: ServerMessage) => { sent.push(m); },
+      takePredeleteSnapshot: vi.fn().mockRejectedValue(new Error('ENOSPC: no space')),
+    });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await r.handleMessage({ type: 'clearCompleted' });
+    errSpy.mockRestore();
+
+    const alerts = sent.filter((m) => m.type === 'alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      type: 'alert',
+      summary: 'Clear completed aborted',
+      severity: 'critical',
+    });
+    expect((alerts[0] as { details: string }).details).toContain('ENOSPC: no space');
+  });
+
+  test('clearCompleted sends no alert when the sweep succeeds', async () => {
+    const t = taskStore.createTask('Done', '/cwd');
+    taskStore.startTask(t.id);
+    taskStore.completeTask(t.id);
+
+    const sent: ServerMessage[] = [];
+    const r = new MessageRouter({
+      taskStore, queue, monitor, adapter, send: (m: ServerMessage) => { sent.push(m); },
+      takePredeleteSnapshot: vi.fn().mockResolvedValue(undefined),
+    });
+    await r.handleMessage({ type: 'clearCompleted' });
+
+    expect(sent.filter((m) => m.type === 'alert')).toHaveLength(0);
+    expect(taskStore.getTask(t.id)).toBeUndefined();
+  });
+
+  test('clearCompleted keeps a task reopened while the predelete snapshot is in flight (issue #4378)', async () => {
+    const reopened = taskStore.createTask('Reopened', '/cwd');
+    taskStore.startTask(reopened.id);
+    taskStore.completeTask(reopened.id);
+    const stillDone = taskStore.createTask('Still done', '/cwd');
+    taskStore.startTask(stillDone.id);
+    taskStore.completeTask(stillDone.id);
+
+    // The operator reopens and relaunches the task while the snapshot awaits.
+    const snapshot = vi.fn(async () => {
+      taskStore.reopenTask(reopened.id);
+      taskStore.pendTask(reopened.id);
+      taskStore.startTask(reopened.id);
+    });
+    const r = new MessageRouter({
+      taskStore, queue, monitor, adapter, send: () => {},
+      takePredeleteSnapshot: snapshot,
+    });
+    await r.handleMessage({ type: 'clearCompleted' });
+
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(taskStore.getTask(reopened.id)?.status).toBe('inProgress');
+    expect(taskStore.getTask(stillDone.id)).toBeUndefined();
+  });
+
+  test('clearCompleted keeps a task reopened between delete batches (issue #4378)', async () => {
+    // 30 finished tasks: the sweep yields to the event loop after the first 25.
+    const ids: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      const t = taskStore.createTask(`Done ${i}`, '/cwd');
+      taskStore.startTask(t.id);
+      taskStore.completeTask(t.id);
+      ids.push(t.id);
+    }
+    const lateId = ids[ids.length - 1]!;
+
+    const r = new MessageRouter({
+      taskStore, queue, monitor, adapter, send: () => {},
+      takePredeleteSnapshot: vi.fn().mockResolvedValue(undefined),
+    });
+    // On the 25th delete, queue a reopen of a second-batch task. The sweep's
+    // own setImmediate yield is queued after this one, so the reopen lands
+    // exactly while the sweep is yielded between batches.
+    let deletes = 0;
+    let statusWhenReopened: string | undefined;
+    const realDelete = taskStore.deleteTask.bind(taskStore);
+    const deleteSpy = vi.spyOn(taskStore, 'deleteTask').mockImplementation((id: string) => {
+      deletes++;
+      if (deletes === 25) {
+        setImmediate(() => {
+          statusWhenReopened = taskStore.getTask(lateId)?.status;
+          taskStore.reopenTask(lateId);
+        });
+      }
+      return realDelete(id);
+    });
+    await r.handleMessage({ type: 'clearCompleted' });
+    deleteSpy.mockRestore();
+
+    expect(statusWhenReopened).toBe('completed');
+
+    expect(taskStore.listTasks().map((t) => t.id)).toEqual([lateId]);
+    expect(taskStore.getTask(lateId)?.status).toBe('open');
+  });
+
   test('clearCompleted with includeTerminated sweeps completed, cancelled, AND terminated', async () => {
     const t1 = taskStore.createTask('Done', '/cwd');
     const t2 = taskStore.createTask('Cancelled', '/cwd');
