@@ -7,7 +7,7 @@
 import { z } from 'zod';
 import type { AgentType } from '../../core/agent-types.js';
 
-export const AgentTypeSchema = z.enum(['claude-code', 'codex-cli']);
+export const AgentTypeSchema = z.enum(['claude-code', 'codex-cli', 'agy-cli']);
 
 /**
  * Result of rephrasing a free-form Telegram message into a structured task

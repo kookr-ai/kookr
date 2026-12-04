@@ -29,6 +29,8 @@ export interface AgentFamilyProcessCounts {
    * so persisted pre-opencode audit samples stay valid.
    */
   opencode?: number;
+  /** Google Antigravity CLI (`agy`) processes. Optional for legacy audit samples. */
+  agy?: number;
   /** `dtach` masters + attach clients (both ends of a session socket). */
   dtach: number;
 }

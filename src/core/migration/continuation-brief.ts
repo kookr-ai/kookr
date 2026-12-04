@@ -23,6 +23,7 @@ const AGENT_LABELS: Record<AgentType, string> = {
   'claude-code': 'Claude Code',
   'codex-cli': 'Codex CLI',
   'grok-build': 'Grok Build',
+  'agy-cli': 'Antigravity CLI',
   opencode: 'opencode',
   'hermes-fleet': 'Hermes fleet',
 };

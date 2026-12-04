@@ -854,7 +854,7 @@ describe('ClaudeCodeAdapter', () => {
     const task = taskStore.createTask({ prompt: 'Autonomous work', cwd: '/cwd', unattended: true });
     const sessionId = await adapter.launch(task.id, 'Autonomous work', '/cwd');
     const settings = adapter.getGeneratedSettings(sessionId);
-    expect(settings?.permissions?.deny).toEqual(['AskUserQuestion']);
+    expect(settings?.permissions?.deny).toEqual(['AskUserQuestion', 'ask_question']);
   });
 
   test('launch does NOT inject deny rules for attended tasks', async () => {

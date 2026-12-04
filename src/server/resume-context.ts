@@ -72,7 +72,7 @@ export async function buildResumeContext(
     return { resumeContext: undefined, fallbackReason: 'no claudeSessionId persisted' };
   }
   if (
-    session.agentType === 'claude-code' &&
+    (session.agentType === 'claude-code' || session.agentType === 'agy-cli') &&
     session.transcriptPath &&
     !(await fileExists(session.transcriptPath))
   ) {
@@ -174,7 +174,7 @@ export async function buildTaskResumeContext(
  * Build ignore it and launch fresh (see their adapters); Hermes has no launch
  * adapter at all.
  */
-const RESUME_CAPABLE_AGENT_TYPES: ReadonlySet<string> = new Set(['claude-code', 'opencode']);
+const RESUME_CAPABLE_AGENT_TYPES: ReadonlySet<string> = new Set(['claude-code', 'agy-cli', 'opencode']);
 
 /**
  * Predict whether reopening `task` resumes its conversation (the report's

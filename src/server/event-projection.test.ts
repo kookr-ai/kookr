@@ -205,10 +205,15 @@ describe('projectEventForClient — toolInput truncation', () => {
       toolName: 'CustomTool',
       toolInput: {
         file_path: '/a',
+        Path: '/a',
         command: 'go',
+        CommandLine: 'go',
         pattern: 'foo',
+        Pattern: 'foo',
+        Query: 'foo',
         url: 'https://example.com',
         prompt: 'go do a thing',
+        Prompt: 'go do a thing',
         extra_bulk: 'y'.repeat(TOOL_INPUT_MAX_BYTES * 2),
       },
     };

@@ -63,10 +63,21 @@ export const COMPLETION_DIGEST_MAX_COMMANDS = 20;
  * resolution. An invariant test in event-projection.test.ts asserts that
  * `file_path` stays in the array.
  */
-export const DESCRIPTOR_KEYS = ['file_path', 'command', 'pattern', 'url', 'prompt'] as const;
+export const DESCRIPTOR_KEYS = [
+  'file_path',
+  'Path',
+  'command',
+  'CommandLine',
+  'pattern',
+  'Pattern',
+  'Query',
+  'url',
+  'prompt',
+  'Prompt',
+] as const;
 
-const SUBAGENT_TOOL_NAMES = new Set(['Agent', 'Task', 'spawn_agent']);
-const SUBAGENT_PROMPT_KEYS = new Set(['prompt', 'instructions']);
+const SUBAGENT_TOOL_NAMES = new Set(['Agent', 'Task', 'spawn_agent', 'invoke_subagent']);
+const SUBAGENT_PROMPT_KEYS = new Set(['prompt', 'Prompt', 'instructions']);
 
 export function projectEventForClient(event: AgentEvent): AgentEvent {
   switch (event.type) {

@@ -109,7 +109,7 @@ interface Held {
   view: LucyLaunchProposalView;
   prompt: string;
   cwd: string;
-  agentType?: 'claude-code' | 'codex-cli';
+  agentType?: 'claude-code' | 'codex-cli' | 'agy-cli';
   kind: LucyLaunchKind;
   /** When she has finished saying the read-back, by estimate; spoken words that began before are ignored. */
   speakingUntil: number;

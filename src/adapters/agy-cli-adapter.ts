@@ -1,0 +1,884 @@
+/**
+ * Antigravity CLI (`agy`) agent adapter.
+ *
+ * Coordinator over focused pure helpers (`agy-hook-decoder`,
+ * `agy-transcript-scanner`, `agy-launch-args`, `agy-readiness`,
+ * `agy-session-composer`) following the same architecture as
+ * `GrokBuildAdapter` and `OpenCodeAdapter` — no `ClaudeCodeAdapter`
+ * subclassing.
+ *
+ * Per-session isolation:
+ * - Monitoring hooks, bridged stop-nudge, unattended `ask_question` deny,
+ *   staged `kookr-toolkit` (skills, hooks, translated agents), and optional
+ *   workspace `.claude/{skills,agents}` compat are composed into an ephemeral
+ *   directory (`<tmpdir>/~kookr-agy-<session>-*`) attached via `--add-dir`.
+ * - Ephemeral `--settings <sessionDir>/settings.json` sets
+ *   `altScreenMode: "never"` and translated permission allowlist rules.
+ * - Neither the workspace checkout nor `~/.gemini/config/` is mutated.
+ */
+import { randomUUID } from 'node:crypto';
+import { access, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { SendInputOptions } from '../core/ports/agent-interaction-port.js';
+import {
+  asTerminalInputWriterPort,
+  type TerminalInputWriterPort,
+} from '../core/ports/terminal-input-writer-port.js';
+import type { TaskStore } from '../core/tasks.js';
+import type {
+  AgentEvent,
+  EventMeta,
+  EventOrigin,
+  EventParentage,
+  InjectHookEventResult,
+} from '../core/types.js';
+import type {
+  AdapterEventHandler,
+  AdapterLaunchOptions,
+  AgentAdapter,
+  EffectiveHookSettings,
+  PreflightResult,
+  ResumeContext,
+} from './agent-adapter.js';
+import { DEFAULT_RESUME_CONTINUATION_MESSAGE } from './agent-adapter.js';
+import { probeAgentBinary, type ProbeExecRunner } from './probe-agent-binary.js';
+import { HookParseError } from '../core/hook-parser.js';
+import {
+  childSessionStorageKey,
+  classifyHookParentage,
+  createSessionRuntimeIdentity,
+  recordSessionStart,
+  type SessionRuntimeIdentity,
+} from '../core/hook-parentage.js';
+import {
+  resolveAgyHookBridgePath,
+  resolveHookWriterPath,
+  resolveStopNudgePath,
+} from '../core/hook-writer-paths.js';
+import { resolvePluginDir } from '../core/plugin-paths.js';
+import { withTimeout } from '../core/with-timeout.js';
+import { isValidEffortForAgent, isValidModelForAgent } from '../shared/contracts/agent-types.js';
+import { normalizePaneForActivity } from '../shared/pane-semantics.js';
+import {
+  buildAgentLaunchContext,
+  DEFAULT_PROMPT_SUBMIT_DELAY_MS,
+  deliverInitialPromptToSession,
+  isBracketedPasteModeEnabled,
+  resolveBracketedPasteSubmit,
+  toPromptDeliveryHealth,
+  type InitialPromptDeliveryResult,
+} from './agent-launch-context.js';
+import { writeComposerInput } from './composer-input.js';
+import { getGitInfo, isGitBranchCommand } from './git-info.js';
+import { translateKeystroke } from './keystroke.js';
+import { LaunchAbortedError, raceAgainstLaunchAbort, throwIfLaunchAborted } from './launch-abort.js';
+import type { TerminalBackend } from './terminal-backend.js';
+import { extractAgyHookHeader, parseAgyHookEvent, type RawAgyHookHeader } from './agy-hook-decoder.js';
+import {
+  mapAgyUsageToTokenUsage,
+  readAgyTranscriptUsage,
+  readLastAgyAssistantMessage,
+} from './agy-transcript-scanner.js';
+import {
+  AGY_AGENT_BIN_ENV,
+  buildAgyLaunchArgs,
+  resolveAgyModel,
+} from './agy-launch-args.js';
+import {
+  detectAgyBlockingStartupUI,
+  dismissAgyWorkspaceTrustDialog,
+  formatAgyPaneExcerpt,
+  isAgyBusyOrResponding,
+  isAgyComposerReady,
+  isAgyWorkspaceTrustBlocking,
+} from './agy-readiness.js';
+import {
+  composeAgySession,
+  type AgyHooksConfig,
+  type AgySessionFs,
+} from './agy-session-composer.js';
+
+const textDecoder = new TextDecoder('utf-8', { fatal: false });
+
+const DEFAULT_READY_TIMEOUT_MS = 20_000;
+const DEFAULT_READY_POLL_MS = 100;
+const DEFAULT_AGY_PROMPT_SUBMIT_CONFIRM_TIMEOUT_MS = 15_000;
+const DEFAULT_AGY_PROMPT_SUBMIT_RETRIES = 1;
+const TRUST_DISMISS_SETTLE_MS = 300;
+export const AGY_STOP_LAST_MESSAGE_MAX_CHARS = 2_000;
+
+/** Thrown when an Antigravity launch cannot proceed (e.g., blocking auth screen). */
+export class AgyLaunchRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AgyLaunchRefusedError';
+  }
+}
+
+export interface AgyCliAdapterOptions {
+  terminalInputWriter?: TerminalInputWriterPort;
+  /** Directory for durable per-session JSONL hook files. */
+  hooksDir?: string;
+  /** Server port for HTTP push hook fan-out. */
+  serverPort?: number;
+  /** Binary path or command name for Antigravity CLI. Defaults to `agy`. */
+  agentBin?: string;
+  /** Opt-in: pass `--dangerously-skip-permissions`. Defaults to false. */
+  bypassAllPermissions?: boolean;
+  /**
+   * Absolute path to the `kookr-toolkit` plugin directory. Resolution order:
+   * explicit option > `KOOKR_PLUGIN_DIR` env > auto-resolved `<repo>/plugin`.
+   * Empty string disables toolkit injection.
+   */
+  pluginDir?: string;
+  /** Root under which ephemeral per-session `--add-dir` trees are created. Defaults to `os.tmpdir()`. */
+  sessionRoot?: string;
+  /** Env source for `KOOKR_AGY_MODEL` resolution. Defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
+  /** Live getter for configured per-agent-type effort default (`agentEffort['agy-cli']`). */
+  resolveDefaultEffort?: () => string | undefined;
+  /** Test seam for binary preflight probing. */
+  probeExec?: ProbeExecRunner;
+  /** Test seam for ephemeral session directory composition. */
+  sessionFs?: Partial<AgySessionFs>;
+  /** Whether to submit the initial prompt via bracketed paste. Defaults to env/true. */
+  promptBracketedPaste?: boolean;
+  promptReadyTimeoutMs?: number;
+  promptReadyPollMs?: number;
+  promptSubmitConfirmTimeoutMs?: number;
+  promptSubmitRetries?: number;
+}
+
+export class AgyCliAdapter implements AgentAdapter {
+  readonly agentType = 'agy-cli' as const;
+  private eventHandlers: Array<AdapterEventHandler> = [];
+  private refreshHandlers: Array<() => void> = [];
+  private tmuxToTaskId = new Map<string, string>();
+  private identities = new Map<string, SessionRuntimeIdentity>();
+  private sequenceCounters = new Map<string, number>();
+  private hookSettings = new Map<string, { config: AgyHooksConfig; path: string }>();
+  private sessionDirs = new Map<string, string>();
+  private transcriptPaths = new Map<string, string>();
+  private lastDisplays = new Map<string, string>();
+  private initialPromptSubmitResolvers = new Map<string, () => void>();
+
+  private inputWriter: TerminalInputWriterPort;
+  private hooksDir: string;
+  private serverPort?: number;
+  private agentBin: string;
+  private agentBinConfiguredVia: 'env' | 'default';
+  private bypassAllPermissions: boolean;
+  private pluginDir?: string;
+  private sessionRoot: string;
+  private env: NodeJS.ProcessEnv;
+  private resolveDefaultEffort?: () => string | undefined;
+  private probeExec?: ProbeExecRunner;
+  private sessionFs?: Partial<AgySessionFs>;
+  private promptBracketedPaste: boolean;
+  private promptReadyTimeoutMs: number;
+  private promptReadyPollMs: number;
+  private promptSubmitConfirmTimeoutMs: number;
+  private promptSubmitRetries: number;
+
+  constructor(
+    private backend: TerminalBackend,
+    private taskStore: TaskStore,
+    options?: AgyCliAdapterOptions,
+  ) {
+    this.inputWriter = options?.terminalInputWriter ?? asTerminalInputWriterPort(backend);
+    this.hooksDir = options?.hooksDir ?? '~/.kookr/hooks';
+    this.serverPort = options?.serverPort;
+    this.agentBin = options?.agentBin ?? 'agy';
+    this.agentBinConfiguredVia = options?.agentBin ? 'env' : 'default';
+    this.bypassAllPermissions = options?.bypassAllPermissions ?? false;
+    this.pluginDir = resolvePluginDir(options?.pluginDir);
+    this.sessionRoot = options?.sessionRoot ?? tmpdir();
+    this.env = options?.env ?? process.env;
+    this.resolveDefaultEffort = options?.resolveDefaultEffort;
+    this.probeExec = options?.probeExec;
+    this.sessionFs = options?.sessionFs;
+    this.promptBracketedPaste = resolveBracketedPasteSubmit(options?.promptBracketedPaste);
+    this.promptReadyTimeoutMs = options?.promptReadyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+    this.promptReadyPollMs = options?.promptReadyPollMs ?? DEFAULT_READY_POLL_MS;
+    this.promptSubmitConfirmTimeoutMs =
+      options?.promptSubmitConfirmTimeoutMs ?? DEFAULT_AGY_PROMPT_SUBMIT_CONFIRM_TIMEOUT_MS;
+    this.promptSubmitRetries = options?.promptSubmitRetries ?? DEFAULT_AGY_PROMPT_SUBMIT_RETRIES;
+  }
+
+  async preflight(): Promise<PreflightResult> {
+    const probe = await probeAgentBinary(this.agentBin, { exec: this.probeExec });
+    if (probe.kind === 'ok') return probe;
+    return {
+      kind: 'absent',
+      reason: probe.reason,
+      configuredVia: this.agentBinConfiguredVia,
+      envVarName: AGY_AGENT_BIN_ENV,
+    };
+  }
+
+  async launch(
+    taskId: string,
+    prompt: string,
+    cwd: string,
+    resume?: ResumeContext,
+    opts?: AdapterLaunchOptions,
+  ): Promise<string> {
+    const tmuxName = opts?.tmuxName ?? `kookr-${randomUUID().slice(0, 8)}`;
+    this.tmuxToTaskId.set(tmuxName, taskId);
+
+    opts?.onPhase?.('session-create');
+    const launchContext = await buildAgentLaunchContext({
+      taskStore: this.taskStore,
+      taskId,
+      cwd,
+      serverPort: this.serverPort,
+      sessionName: tmuxName,
+    });
+
+    const task = this.taskStore.getTask(taskId);
+    const unattended = task?.unattended === true;
+
+    // Leading `~` (ASCII 126) sorts AFTER `/tmp/<normal-name>` and paths under
+    // `/home/...`, `/Users/...`, `/opt/...` so `agy`'s alphabetical
+    // workspacePaths[0] stays on the user's real `cwd`. Note: paths starting
+    // with `/u`..`/z` (e.g. `/var/...`, `/workspace/...`) still sort after
+    // `/tmp/...` when `sessionRoot` is under `/tmp`.
+    const sessionDir = await mkdtemp(join(this.sessionRoot, `~kookr-agy-${tmuxName}-`));
+    this.sessionDirs.set(tmuxName, sessionDir);
+    if (sessionDir < cwd) {
+      console.warn(
+        `[agy-cli-adapter] sessionDir "${sessionDir}" sorts lexicographically before cwd "${cwd}"; ` +
+          'set sessionRoot or place workspaces under /home, /Users, or /opt to keep workspacePaths[0] on cwd',
+      );
+    }
+
+    const hookFile = `${this.hooksDir}/${tmuxName}.jsonl`;
+    let composed;
+    try {
+      composed = await composeAgySession({
+        sessionDir,
+        cwd,
+        hooks: {
+          tmuxName,
+          hookFile,
+          serverPort: this.serverPort,
+          writerPath: resolveHookWriterPath(),
+          stopNudgePath: resolveStopNudgePath(),
+          hookBridgePath: resolveAgyHookBridgePath(),
+          unattended,
+        },
+        permissionAllowlist: launchContext.permissionAllowlist,
+        toolkitPluginDir: this.pluginDir,
+        fs: this.sessionFs,
+      });
+    } catch (err) {
+      await this.cleanupFailedLaunch(tmuxName);
+      throw err;
+    }
+
+    this.hookSettings.set(tmuxName, {
+      config: composed.hooksConfig,
+      path: composed.hooksPath,
+    });
+
+    // Resolve resume eligibility.
+    const useResume =
+      Boolean(resume?.sessionId) &&
+      (!resume?.transcriptPath || (await fileExists(resume.transcriptPath)));
+
+    const bypassPermissions = opts?.bypassPermissions ?? this.bypassAllPermissions;
+
+    // Resolve reasoning effort: per-task override > configured default > unset.
+    let effort: string | undefined;
+    const rawEffort = opts?.effort ?? this.resolveDefaultEffort?.();
+    if (rawEffort) {
+      if (isValidEffortForAgent(this.agentType, rawEffort)) {
+        effort = rawEffort;
+      } else {
+        console.warn(
+          `[agy-cli-adapter] ignoring invalid effort "${rawEffort}" for ${this.agentType}; ` +
+            'valid: low, medium, high, xhigh, max',
+        );
+      }
+    }
+
+    // Resolve model pin: per-task override (validated) > KOOKR_AGY_MODEL env > CLI default.
+    let model: string | undefined;
+    if (opts?.model) {
+      if (isValidModelForAgent(this.agentType, opts.model)) {
+        model = opts.model;
+      } else {
+        console.warn(
+          `[agy-cli-adapter] ignoring invalid model "${opts.model}" for ${this.agentType}`,
+        );
+      }
+    } else {
+      model = resolveAgyModel(undefined, this.env);
+    }
+
+    const args = buildAgyLaunchArgs({
+      sessionDir,
+      settingsPath: composed.settingsPath,
+      bypassAllPermissions: bypassPermissions,
+      model,
+      effort,
+      resumeSessionId: useResume ? resume!.sessionId : undefined,
+    });
+
+    const env: Record<string, string> = {
+      ...launchContext.env,
+      ...(opts?.extraEnv ?? {}),
+    };
+
+    const submitConfirmed = this.armInitialPromptSubmitSignal(tmuxName);
+
+    try {
+      throwIfLaunchAborted(opts?.signal);
+      await this.backend.createSession({
+        id: tmuxName,
+        command: this.agentBin,
+        args,
+        cwd,
+        env,
+      });
+    } catch (err) {
+      await this.cleanupFailedLaunch(tmuxName);
+      throw err;
+    }
+    try {
+      opts?.onSessionCreated?.(tmuxName);
+    } catch {
+      /* onSessionCreated must never break launch */
+    }
+    if (opts?.signal?.aborted) {
+      await this.cleanupFailedLaunch(tmuxName);
+      throw new LaunchAbortedError(tmuxName);
+    }
+
+    opts?.onPhase?.('agent-boot');
+    const promptToSend = useResume
+      ? (resume?.continuationMessage ?? DEFAULT_RESUME_CONTINUATION_MESSAGE)
+      : prompt;
+
+    let deliveryResult: InitialPromptDeliveryResult | undefined;
+    try {
+      deliveryResult = await raceAgainstLaunchAbort(
+        this.runAgentBootSequence(tmuxName, promptToSend, submitConfirmed),
+        opts?.signal,
+        tmuxName,
+      );
+    } catch (err) {
+      await this.cleanupFailedLaunch(tmuxName);
+      throw err;
+    } finally {
+      this.initialPromptSubmitResolvers.delete(tmuxName);
+    }
+
+    if (opts?.signal?.aborted) {
+      await this.cleanupFailedLaunch(tmuxName);
+      throw new LaunchAbortedError(tmuxName);
+    }
+
+    opts?.onPhase?.('ack');
+    // SessionStart may have arrived during agent-boot (before addSession ran)
+    // and populated `this.identities`; carry its conversationId + transcriptPath
+    // into the persisted SessionInfo so resume and transcript reads always find them.
+    const observedIdentity = this.identities.get(tmuxName);
+    this.taskStore.addSession(taskId, {
+      tmuxSession: tmuxName,
+      agentType: 'agy-cli',
+      cwd,
+      createdAt: new Date(),
+      ...(observedIdentity?.parentSessionId ? { claudeSessionId: observedIdentity.parentSessionId } : {}),
+      ...(observedIdentity?.parentTranscriptPath
+        ? { transcriptPath: observedIdentity.parentTranscriptPath }
+        : {}),
+      ...(deliveryResult ? { promptDelivery: toPromptDeliveryHealth(deliveryResult) } : {}),
+    });
+
+    getGitInfo(cwd)
+      .then((info) => {
+        if (info) {
+          this.taskStore.updateSessionGitInfo(taskId, tmuxName, info);
+          for (const handler of this.refreshHandlers) handler();
+        }
+      })
+      .catch(() => { /* graceful degradation */ });
+
+    return tmuxName;
+  }
+
+  private async runAgentBootSequence(
+    tmuxName: string,
+    prompt: string,
+    submitConfirmed: Promise<void>,
+  ): Promise<InitialPromptDeliveryResult | undefined> {
+    await this.waitForReadyOrAbort(tmuxName);
+    if (!prompt.trim()) return undefined;
+
+    const awaitSubmit = (timeoutMs: number) =>
+      withTimeout(submitConfirmed.then(() => true), timeoutMs, false);
+
+    const delivery = await deliverInitialPromptToSession(this.backend, tmuxName, prompt, {
+      inputWriter: this.inputWriter,
+      bracketedPaste: this.promptBracketedPaste,
+      // Adapter already waited for composer chrome + trust dismissal above.
+      waitForReady: false,
+      awaitSubmit: this.promptBracketedPaste ? awaitSubmit : undefined,
+      submitConfirmTimeoutMs: this.promptSubmitConfirmTimeoutMs,
+      submitRetries: this.promptSubmitRetries,
+      readyTimeoutMs: this.promptReadyTimeoutMs,
+      readyPollMs: this.promptReadyPollMs,
+    });
+
+    if (delivery.status !== 'unconfirmed') return delivery;
+
+    let display = '';
+    try {
+      display = textDecoder.decode(await this.backend.captureBytes(tmuxName));
+    } catch {
+      /* best-effort diagnosis */
+    }
+    if (display && isAgyBusyOrResponding(display)) {
+      console.warn(
+        `[agy-cli-adapter] assuming initial prompt submitted for ${tmuxName}: ` +
+          `pane is busy/responding without hook ack; excerpt: ${formatAgyPaneExcerpt(display)}`,
+      );
+      return {
+        status: 'assumed-submitted',
+        confirmationAttempts: delivery.confirmationAttempts,
+        enterWrites: delivery.enterWrites,
+      };
+    }
+
+    throw new Error(
+      `[agy-cli-adapter] Antigravity CLI did not acknowledge the initial prompt within ` +
+        `${this.promptSubmitConfirmTimeoutMs}ms for session ${tmuxName}. ` +
+        `Pane excerpt: ${formatAgyPaneExcerpt(display)}`,
+    );
+  }
+
+  /**
+   * Poll the PTY until Antigravity's composer chrome is visible (auto-confirming
+   * the workspace-trust dialog once if shown), or fail closed on an auth screen.
+   * When `promptReadyTimeoutMs <= 0` or bracketed paste is disabled, only the
+   * auth-screen check runs.
+   */
+  private async waitForReadyOrAbort(tmuxName: string): Promise<void> {
+    if (this.promptBracketedPaste && this.promptReadyTimeoutMs > 0) {
+      const deadline = Date.now() + this.promptReadyTimeoutMs;
+      let dismissedTrust = false;
+      let ready = false;
+
+      while (Date.now() <= deadline) {
+        const bytes = await this.backend.captureBytes(tmuxName);
+        if (isAgyComposerReady(bytes)) {
+          ready = true;
+          break;
+        }
+        if (!dismissedTrust && isAgyWorkspaceTrustBlocking(bytes)) {
+          dismissedTrust = true;
+          await dismissAgyWorkspaceTrustDialog(tmuxName, { inputWriter: this.inputWriter });
+          await sleep(Math.min(TRUST_DISMISS_SETTLE_MS, Math.max(0, deadline - Date.now())));
+          continue;
+        }
+        if (isBracketedPasteModeEnabled(bytes)) {
+          // Wait briefly for composer chrome after paste mode enables; check blocker first.
+          const text = textDecoder.decode(bytes);
+          const blocker = detectAgyBlockingStartupUI(text);
+          if (blocker) {
+            throw new AgyLaunchRefusedError(blocker);
+          }
+        }
+        await sleep(Math.min(this.promptReadyPollMs, Math.max(0, deadline - Date.now())));
+      }
+
+      if (!ready) {
+        console.warn(
+          `[agy-cli-adapter] composer-ready poll timed out after ${this.promptReadyTimeoutMs}ms ` +
+            `for ${tmuxName}; proceeding fail-open`,
+        );
+      }
+    }
+
+    const display = textDecoder.decode(await this.backend.captureBytes(tmuxName));
+    const blocker = detectAgyBlockingStartupUI(display);
+    if (blocker) {
+      throw new AgyLaunchRefusedError(blocker);
+    }
+  }
+
+  private armInitialPromptSubmitSignal(tmuxName: string): Promise<void> {
+    const existing = this.initialPromptSubmitResolvers.get(tmuxName);
+    if (existing) existing();
+    return new Promise<void>((resolve) => {
+      this.initialPromptSubmitResolvers.set(tmuxName, resolve);
+    });
+  }
+
+  private async cleanupFailedLaunch(tmuxName: string): Promise<void> {
+    this.initialPromptSubmitResolvers.delete(tmuxName);
+    this.hookSettings.delete(tmuxName);
+    this.tmuxToTaskId.delete(tmuxName);
+    this.identities.delete(tmuxName);
+    this.sequenceCounters.delete(tmuxName);
+    this.transcriptPaths.delete(tmuxName);
+    this.lastDisplays.delete(tmuxName);
+    try {
+      await this.backend.killSession(tmuxName);
+    } catch {
+      /* preserve original failure */
+    }
+    await this.cleanupSessionDir(tmuxName);
+  }
+
+  private async cleanupSessionDir(tmuxName: string): Promise<void> {
+    const dir = this.sessionDirs.get(tmuxName);
+    this.sessionDirs.delete(tmuxName);
+    if (!dir) return;
+    try {
+      await rm(dir, { recursive: true, force: true });
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  async sendInput(tmuxName: string, text: string, opts?: SendInputOptions): Promise<void> {
+    await writeComposerInput(this.inputWriter, tmuxName, text, DEFAULT_PROMPT_SUBMIT_DELAY_MS, opts);
+  }
+
+  async sendKeystroke(tmuxName: string, key: string): Promise<void> {
+    await this.inputWriter.writeInput(tmuxName, translateKeystroke(key), {
+      reason: 'adapter-send-keystroke',
+    });
+  }
+
+  async stop(tmuxName: string): Promise<void> {
+    const resolver = this.initialPromptSubmitResolvers.get(tmuxName);
+    if (resolver) resolver();
+    this.initialPromptSubmitResolvers.delete(tmuxName);
+
+    await this.recordSessionTokenUsage(tmuxName);
+    try {
+      await this.backend.killSession(tmuxName);
+    } finally {
+      this.hookSettings.delete(tmuxName);
+      this.tmuxToTaskId.delete(tmuxName);
+      this.identities.delete(tmuxName);
+      this.sequenceCounters.delete(tmuxName);
+      this.transcriptPaths.delete(tmuxName);
+      this.lastDisplays.delete(tmuxName);
+      await this.cleanupSessionDir(tmuxName);
+    }
+  }
+
+  async captureDisplay(tmuxName: string): Promise<string> {
+    const display = textDecoder.decode(await this.backend.captureBytes(tmuxName));
+    this.lastDisplays.set(tmuxName, display);
+    return display;
+  }
+
+  onEvent(handler: AdapterEventHandler): void {
+    this.eventHandlers.push(handler);
+  }
+
+  onRefreshNeeded(handler: () => void): void {
+    this.refreshHandlers.push(handler);
+  }
+
+  /**
+   * Decode and dispatch an Antigravity hook JSON payload line. Never throws on
+   * malformed JSON — returns `{ parseStatus: 'malformed' }` for the activity
+   * ledger. Classifies subagent hooks via `conversationId !== rootConversationId`
+   * in addition to Kookr's standard frozen-parent identity table.
+   */
+  injectHookEvent(
+    tmuxName: string,
+    rawJson: string,
+    externalSequence?: number,
+    options?: { origin?: EventOrigin },
+  ): InjectHookEventResult {
+    const observedAt = Date.now();
+    const observedAtIso = new Date(observedAt).toISOString();
+
+    let header: RawAgyHookHeader;
+    try {
+      header = extractAgyHookHeader(rawJson);
+    } catch (err) {
+      const reason = err instanceof HookParseError ? err.message : String(err);
+      return { parseStatus: 'malformed', agentType: this.agentType, error: reason };
+    }
+
+    let event: AgentEvent | null;
+    try {
+      event = parseAgyHookEvent(rawJson);
+    } catch (err) {
+      const reason = err instanceof HookParseError ? err.message : String(err);
+      return {
+        parseStatus: 'malformed',
+        agentType: this.agentType,
+        rawSessionId: header.rawSessionId,
+        rawTurnId: header.rawTurnId,
+        rawHookEventName: header.rawHookEventName,
+        error: reason,
+      };
+    }
+
+    if (!event) {
+      return {
+        parseStatus: 'dropped',
+        agentType: this.agentType,
+        rawSessionId: header.rawSessionId,
+        rawTurnId: header.rawTurnId,
+        rawHookEventName: header.rawHookEventName,
+        parentage: 'unknown',
+      };
+    }
+
+    const isReplay = options?.origin === 'replay';
+
+    // Record transcript path for live token usage and Stop lastMessage lookup.
+    if (!header.isSubagent && header.rawTranscriptPath) {
+      this.transcriptPaths.set(tmuxName, header.rawTranscriptPath);
+    }
+
+    // Enrich Stop / StopFailure lastMessage from Antigravity's transcript tail
+    // (or bounded pane tail fallback) on live events.
+    if (!isReplay && (event.type === 'stop' || event.type === 'stop_failure') && !event.lastMessage) {
+      const transcriptPath = event.transcriptPath ?? this.transcriptPaths.get(tmuxName);
+      const fromTranscript = transcriptPath ? readLastAgyAssistantMessage(transcriptPath) : null;
+      const resolvedMsg = fromTranscript ?? this.paneTailLastMessage(tmuxName);
+      if (resolvedMsg) {
+        event = { ...event, lastMessage: resolvedMsg };
+      }
+    }
+
+    const parentage = this.updateParentage(tmuxName, event, header, observedAtIso);
+
+    const sequence = externalSequence ?? this.nextSequence(tmuxName);
+    const meta: EventMeta = {
+      parentage,
+      observedAt,
+      sequence,
+      ...(options?.origin ? { origin: options.origin } : {}),
+      ...(event.sessionId ? { rawSessionId: event.sessionId } : {}),
+    };
+
+    // Unblock initial prompt confirmation ONLY on non-child user_prompt
+    // (PreInvocation invocationNum === 0). Never resolve on SessionStart,
+    // which fires during CLI boot before the initial prompt is delivered.
+    if (parentage !== 'child' && !isReplay && event.type === 'user_prompt') {
+      const resolver = this.initialPromptSubmitResolvers.get(tmuxName);
+      if (resolver) {
+        this.initialPromptSubmitResolvers.delete(tmuxName);
+        resolver();
+      }
+    }
+
+    // Refresh git info after git branch/checkout commands finish.
+    if (
+      parentage === 'parent' &&
+      !isReplay &&
+      event.type === 'tool_result' &&
+      event.toolName === 'run_command'
+    ) {
+      const cmd = extractCommandLine(rawJson);
+      if (cmd && isGitBranchCommand({ command: cmd })) {
+        this.refreshGitInfo(tmuxName, event.cwd);
+      }
+    }
+
+    // Update token usage from transcript on parent Stop/StopFailure.
+    if (
+      parentage === 'parent' &&
+      !isReplay &&
+      (event.type === 'stop' || event.type === 'stop_failure')
+    ) {
+      void this.recordSessionTokenUsage(tmuxName);
+    }
+
+    for (const handler of this.eventHandlers) {
+      handler(tmuxName, event, meta);
+    }
+
+    return {
+      parseStatus: 'ok',
+      agentType: this.agentType,
+      rawSessionId: header.rawSessionId,
+      rawTurnId: header.rawTurnId,
+      rawHookEventName: header.rawHookEventName,
+      parentage,
+      sequence,
+    };
+  }
+
+  getEffectiveHookSettings(tmuxName: string): EffectiveHookSettings | undefined {
+    return this.getActiveHookSettings(tmuxName);
+  }
+
+  getActiveHookSettings(tmuxName: string): EffectiveHookSettings | undefined {
+    const entry = this.hookSettings.get(tmuxName);
+    if (!entry) return undefined;
+    return {
+      content: entry.config,
+      agentType: this.agentType,
+      settingsPath: entry.path,
+    };
+  }
+
+  private async recordSessionTokenUsage(tmuxName: string): Promise<void> {
+    const task =
+      (this.tmuxToTaskId.get(tmuxName)
+        ? this.taskStore.getTask(this.tmuxToTaskId.get(tmuxName)!)
+        : undefined) ?? this.taskStore.findTaskBySession(tmuxName);
+    if (!task) return;
+    const transcriptPath =
+      this.transcriptPaths.get(tmuxName) ??
+      task.sessions.find((s) => s.tmuxSession === tmuxName)?.transcriptPath;
+    if (!transcriptPath) return;
+    try {
+      const usage = await readAgyTranscriptUsage(transcriptPath);
+      if (!usage) return;
+      if (!this.taskStore.getTask(task.id)) return;
+      this.taskStore.updateTokenUsage(task.id, mapAgyUsageToTokenUsage(usage));
+      for (const handler of this.refreshHandlers) handler();
+    } catch {
+      /* best-effort telemetry */
+    }
+  }
+
+  private paneTailLastMessage(tmuxName: string): string {
+    const display = this.lastDisplays.get(tmuxName);
+    if (!display) return '';
+    const normalized = normalizePaneForActivity(display);
+    return normalized.slice(-AGY_STOP_LAST_MESSAGE_MAX_CHARS).trim();
+  }
+
+  private getOrHydrateIdentity(tmuxName: string, taskId: string | undefined): SessionRuntimeIdentity {
+    let identity = this.identities.get(tmuxName);
+    if (identity) return identity;
+    identity = createSessionRuntimeIdentity();
+    if (taskId) {
+      const task = this.taskStore.getTask(taskId);
+      const session = task?.sessions.find((s) => s.tmuxSession === tmuxName);
+      if (session?.claudeSessionId) {
+        identity.parentSessionId = session.claudeSessionId;
+        identity.parentTranscriptPath = session.transcriptPath;
+      }
+      if (session?.childSessionIds) {
+        for (const [id, info] of Object.entries(session.childSessionIds)) {
+          identity.childSessionIds.set(id, info);
+        }
+      }
+    }
+    this.identities.set(tmuxName, identity);
+    return identity;
+  }
+
+  private updateParentage(
+    tmuxName: string,
+    event: AgentEvent,
+    header: RawAgyHookHeader,
+    observedAtIso: string,
+  ): EventParentage {
+    const taskId = this.tmuxToTaskId.get(tmuxName) ?? this.taskStore.findTaskBySession(tmuxName)?.id;
+    if (taskId && !this.tmuxToTaskId.has(tmuxName)) this.tmuxToTaskId.set(tmuxName, taskId);
+    const identity = this.getOrHydrateIdentity(tmuxName, taskId);
+    const rawSessionId = 'sessionId' in event ? event.sessionId : header.rawSessionId;
+
+    if (header.isSubagent) {
+      if (rawSessionId) {
+        const storageKey = childSessionStorageKey(identity, rawSessionId, header.rawTranscriptPath);
+        if (!identity.childSessionIds.has(storageKey)) {
+          const childInfo = {
+            firstSeenAt: observedAtIso,
+            ...(header.rawTranscriptPath ? { transcriptPath: header.rawTranscriptPath } : {}),
+            reason: 'inherited_settings' as const,
+          };
+          identity.childSessionIds.set(storageKey, childInfo);
+          if (taskId) {
+            this.taskStore.recordChildSession(taskId, tmuxName, storageKey, childInfo);
+          }
+        }
+      }
+      return 'child';
+    }
+
+    if (event.type === 'session_start' && rawSessionId) {
+      const parentage = recordSessionStart(identity, rawSessionId, event.transcriptPath, observedAtIso);
+      if (taskId) {
+        if (parentage === 'parent') {
+          const task = this.taskStore.getTask(taskId);
+          const session = task?.sessions.find((s) => s.tmuxSession === tmuxName);
+          if (session && !session.claudeSessionId) {
+            this.taskStore.updateSession(taskId, tmuxName, {
+              claudeSessionId: rawSessionId,
+              ...(event.transcriptPath ? { transcriptPath: event.transcriptPath } : {}),
+            });
+          }
+        } else if (parentage === 'child') {
+          this.taskStore.recordChildSession(
+            taskId,
+            tmuxName,
+            childSessionStorageKey(identity, rawSessionId, event.transcriptPath),
+            {
+              firstSeenAt: observedAtIso,
+              ...(event.transcriptPath ? { transcriptPath: event.transcriptPath } : {}),
+              reason: 'inherited_settings',
+            },
+          );
+        }
+      }
+      return parentage;
+    }
+
+    return classifyHookParentage(rawSessionId, identity, header.rawTranscriptPath);
+  }
+
+  private refreshGitInfo(tmuxName: string, eventCwd?: string): void {
+    const task = this.taskStore.findTaskBySession(tmuxName);
+    const taskId = task?.id ?? this.tmuxToTaskId.get(tmuxName);
+    const cwd = eventCwd ?? task?.sessions.find((s) => s.tmuxSession === tmuxName)?.cwd;
+    if (!taskId || !cwd) return;
+    getGitInfo(cwd)
+      .then((info) => {
+        if (info) {
+          this.taskStore.updateSessionGitInfo(taskId, tmuxName, info);
+          for (const handler of this.refreshHandlers) handler();
+        }
+      })
+      .catch(() => { /* graceful degradation */ });
+  }
+
+  private nextSequence(tmuxName: string): number {
+    const next = (this.sequenceCounters.get(tmuxName) ?? 0) + 1;
+    this.sequenceCounters.set(tmuxName, next);
+    return next;
+  }
+}
+
+function extractCommandLine(rawJson: string): string | undefined {
+  try {
+    const parsed = JSON.parse(rawJson) as { toolCall?: { args?: { CommandLine?: unknown; command?: unknown } } };
+    const args = parsed.toolCall?.args;
+    if (typeof args?.CommandLine === 'string') return args.CommandLine;
+    if (typeof args?.command === 'string') return args.command;
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+}

@@ -26,6 +26,11 @@ function parseAgentAlias(value: string): AgentType | null {
     case 'codex':
     case 'codex-cli':
       return 'codex-cli';
+    case 'agy':
+    case 'agy-cli':
+    case 'antigravity':
+    case 'antigravity-cli':
+      return 'agy-cli';
     default:
       return null;
   }
@@ -40,15 +45,15 @@ function parseAgentOption(rawPrompt: string): { prompt: string; agentType?: Agen
   const spaced = prompt.match(/^--agent\s+([^\s]+)\s+([\s\S]+)$/);
   const match = equals ?? spaced;
   if (!match) {
-    return { error: 'Usage: --agent <claude|codex> must be followed by a prompt' };
+    return { error: 'Usage: --agent <claude|codex|agy> must be followed by a prompt' };
   }
   const agentType = parseAgentAlias(match[1]);
   if (!agentType) {
-    return { error: `Unknown agent: ${match[1]}. Allowed: claude, codex` };
+    return { error: `Unknown agent: ${match[1]}. Allowed: claude, codex, agy` };
   }
   const rest = match[2].trim();
   if (!rest) {
-    return { error: 'Empty prompt. Usage: /task --agent <claude|codex> <prompt>' };
+    return { error: 'Empty prompt. Usage: /task --agent <claude|codex|agy> <prompt>' };
   }
   return { prompt: rest, agentType };
 }

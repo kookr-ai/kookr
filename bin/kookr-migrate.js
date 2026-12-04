@@ -22,7 +22,7 @@ import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { resolvePort } from './kookr-status.js';
 
-const ACCEPTED_AGENTS = new Set(['claude-code', 'codex-cli', 'grok-build']);
+const ACCEPTED_AGENTS = new Set(['claude-code', 'codex-cli', 'grok-build', 'agy-cli']);
 // Migratable-preview reads can shell out to `git` per candidate task; migrate
 // POST launches (possibly several) real agent sessions in sequence, so it
 // gets a much longer budget than a plain status/snapshot read.
@@ -44,8 +44,8 @@ Usage:
   kookr-migrate --to <agent> ... [OPTIONS]        Same as \`kookr migrate ...\`.
 
 Options:
-      --to <agent>          Target agent: claude-code, codex-cli, or
-                             grok-build. Required.
+      --to <agent>          Target agent: claude-code, codex-cli, grok-build,
+                             or agy-cli. Required.
       --from <agent>        Source-agent filter, only meaningful with --all.
       --all                 Migrate every migratable task (optionally
                              filtered by --from). Mutually exclusive with
@@ -160,11 +160,13 @@ function parseArgs(argv) {
   if (out.to === null) {
     throw new UsageError('--to is required');
   }
+  if (out.to === 'agy' || out.to === 'antigravity' || out.to === 'antigravity-cli') out.to = 'agy-cli';
+  if (out.from === 'agy' || out.from === 'antigravity' || out.from === 'antigravity-cli') out.from = 'agy-cli';
   if (!ACCEPTED_AGENTS.has(out.to)) {
-    throw new UsageError(`--to must be "claude-code", "codex-cli", or "grok-build" (got: ${out.to})`);
+    throw new UsageError(`--to must be "claude-code", "codex-cli", "grok-build", or "agy-cli" (got: ${out.to})`);
   }
   if (out.from !== null && !ACCEPTED_AGENTS.has(out.from)) {
-    throw new UsageError(`--from must be "claude-code", "codex-cli", or "grok-build" (got: ${out.from})`);
+    throw new UsageError(`--from must be "claude-code", "codex-cli", "grok-build", or "agy-cli" (got: ${out.from})`);
   }
   if (out.all && out.taskIds.length > 0) {
     throw new UsageError('--all and explicit task ids are mutually exclusive');

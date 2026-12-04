@@ -107,9 +107,32 @@ const CLAUDE_MODEL_IDS = [
   'claude-haiku-5-5',
   'claude-haiku-4-5',
 ];
+const AGY_MODEL_IDS = [
+  'gemini-4-neon-xhigh',
+  'gemini-4-neon-high',
+  'gemini-4-neon-medium',
+  'gemini-4-neon-low',
+  'gemini-4-carbon-high',
+  'gemini-4-carbon-medium',
+  'gemini-4-carbon-low',
+  'gemini-4-hydrogen-xhigh',
+  'gemini-4-hydrogen-high',
+  'gemini-4-hydrogen-medium',
+  'gemini-4-hydrogen-low',
+  'gemini-pro-orchestrator-neon',
+  'gemini-pro-orchestrator',
+  'gemini-pro-orchestrator-argon',
+  'claude-opus-5-5-high',
+  'claude-opus-5-5-medium',
+  'claude-opus-5-5-low',
+  'claude-sonnet-5-5-high',
+  'claude-sonnet-5-5-medium',
+  'claude-sonnet-5-5-low',
+];
 const MODEL_IDS = [
   ...CLAUDE_MODEL_IDS,
   'gpt-6-astra',
+  ...AGY_MODEL_IDS,
 ];
 // opencode takes free-form `provider/model` ids, validated by shape. Keep in
 // sync with OPENCODE_MODEL_ID_PATTERN / isValidOpenCodeModelId in
@@ -226,13 +249,14 @@ Usage:
 
 Options:
   -C, --cwd <path>         Working directory for the task (default: cwd).
-  -a, --agent <type>       claude-code, codex-cli, grok-build, or opencode
-                           (default: server default).
+  -a, --agent <type>       claude-code, codex-cli, grok-build, agy-cli, or
+                           opencode (default: server default).
       --effort <level>     Reasoning effort for this task (default: server's
                            per-agent-type setting, else the agent CLI default).
                            claude-code: low|medium|high|xhigh|max.
                            codex-cli:   none|minimal|low|medium|high|xhigh|max|ultra.
                            gpt-6-astra: low|medium|high|xhigh|max|ultra.
+                           agy-cli:     low|medium|high|xhigh|max.
                            grok-build:  omit --effort (server rejects any value).
       --model <id>         Pin the model for this task (default: agent CLI /
                            env default). claude-code accepts known Claude ids
@@ -240,10 +264,13 @@ Options:
                            claude-opus-4-8, claude-sonnet-5,
                            claude-haiku-4-5 and dated
                            suffixes). codex-cli accepts gpt-6-astra.
-                           grok-build rejects --model (use --model-tier for
-                           portable model intent). opencode (scoped worker,
-                           never auto-selected) takes a provider/model id,
-                           e.g. deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017.
+                           agy-cli accepts Antigravity model ids (e.g.
+                           gemini-4-carbon-low, gemini-4-carbon-high,
+                           claude-sonnet-4-6). grok-build rejects --model
+                           (use --model-tier for portable model intent).
+                           opencode (scoped worker, never auto-selected) takes
+                           a provider/model id, e.g.
+                           deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017.
       --profile <id>       opencode worker profile (scoped-fix, reviewer,
                            test-auditor); requires --agent opencode. The
                            server validates the id.
@@ -547,7 +574,11 @@ function parseArgs(argv) {
       out.positional.push(tok);
     }
   }
-  const ACCEPTED_AGENTS = new Set(['claude-code', 'codex-cli', 'grok-build', 'opencode']);
+  const ACCEPTED_AGENTS = new Set(['claude-code', 'codex-cli', 'grok-build', 'agy-cli', 'opencode']);
+  // Accept short aliases like `--agent agy` or `--agent antigravity`.
+  if (out.agent === 'agy' || out.agent === 'antigravity' || out.agent === 'antigravity-cli') {
+    out.agent = 'agy-cli';
+  }
   // A Claude account only means something for Claude Code, so --account
   // without --agent picks it instead of letting round-robin land elsewhere.
   if (out.claudeAccount !== null && out.agent === null) out.agent = 'claude-code';
@@ -555,7 +586,7 @@ function parseArgs(argv) {
   if (out.chrome && out.agent === null) out.agent = 'claude-code';
   if (out.agent !== null && !ACCEPTED_AGENTS.has(out.agent)) {
     throw new UsageError(
-      `--agent must be "claude-code", "codex-cli", "grok-build", or "opencode" (got: ${out.agent})`,
+      `--agent must be "claude-code", "codex-cli", "grok-build", "agy-cli", or "opencode" (got: ${out.agent})`,
     );
   }
   if (!DEDUPE_MODES.has(out.dedupe)) {

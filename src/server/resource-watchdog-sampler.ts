@@ -114,13 +114,16 @@ export function classifyProcessCommand(command: string): {
   if (/(^|\/|\s)opencode(\s|$)/.test(lower)) {
     return { family: 'opencode', isDtach };
   }
+  if (/(^|\/|\s)agy(\s|$)/.test(lower) || lower.includes('antigravity-cli')) {
+    return { family: 'agy', isDtach };
+  }
   return { family: null, isDtach };
 }
 
 export function countAgentFamilies(
   entries: readonly ProcessTableEntry[],
 ): AgentFamilyProcessCounts {
-  const counts: AgentFamilyProcessCounts = { claude: 0, grok: 0, codex: 0, opencode: 0, dtach: 0 };
+  const counts: AgentFamilyProcessCounts = { claude: 0, grok: 0, codex: 0, opencode: 0, agy: 0, dtach: 0 };
   for (const entry of entries) {
     const { family, isDtach } = classifyProcessCommand(entry.command);
     if (family) counts[family] = (counts[family] ?? 0) + 1;

@@ -350,6 +350,13 @@ const OPENCODE_COMPOSER_FOOTER_RE = /ctrl\+p\s+commands\s*$/i;
 const OPENCODE_COMPOSER_FRAME_RE = /^\s*╹▀{3,}/;
 const OPENCODE_BUSY_RE = /esc\s+(?:again\s+)?(?:to\s+)?interrupt/i;
 
+// Antigravity CLI (`agy`) idle composer: horizontal rule framing the prompt box
+// plus the `? for shortcuts` footer (and `shift+tab to cycle` or `auto ·` / `plan ·`
+// mode indicator), without an active `esc to cancel` / `Generating...` busy line.
+const AGY_COMPOSER_FOOTER_RE = /\?\s+for\s+shortcuts/i;
+const AGY_COMPOSER_RULE_RE = /^\s*─{20,}\s*$/;
+const AGY_BUSY_RE = /\besc\s+to\s+cancel\b|\bGenerating\.{1,3}|\bRunning\s+command\.{1,3}/i;
+
 export function analyzePaneSemantics(paneText: string): PaneSemantics {
   return analyzeVisiblePaneLines(visibleLinesFromTerminalText(paneText));
 }
@@ -420,6 +427,12 @@ export function analyzeVisiblePaneLines(visibleLines: readonly string[]): PaneSe
   const opencodeFrame = lastLines.slice(-8).some((line) => OPENCODE_COMPOSER_FRAME_RE.test(line));
   if (opencodeFooter && opencodeFrame && !lastLines.some((line) => OPENCODE_BUSY_RE.test(line))) {
     return { state: 'input_prompt', confidence: 'high', matchedText: 'opencode composer idle' };
+  }
+
+  const agyFooter = lastLines.slice(-6).find((line) => AGY_COMPOSER_FOOTER_RE.test(line));
+  const agyFrame = lastLines.slice(-10).some((line) => AGY_COMPOSER_RULE_RE.test(line));
+  if (agyFooter && agyFrame && !lastLines.slice(-6).some((line) => AGY_BUSY_RE.test(line))) {
+    return { state: 'input_prompt', confidence: 'high', matchedText: 'agy composer idle' };
   }
 
   for (let i = lastLines.length - 1; i >= Math.max(0, lastLines.length - 5); i--) {

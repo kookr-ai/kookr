@@ -49,9 +49,10 @@ export function createTokenAccountingProcessor({
   // all-zero usage (empty Claude-format buckets), which the periodic/stop token
   // scans then write over the adapter's real counts. Skip non-Claude transcripts.
   const registerClaudeTranscript = (task: TokenOwnerTask, transcriptPath: string): void => {
-    // opencode hook payloads carry no token counts; its usage is read from the per-session
-    // opencode DB by the adapter on stop (opencode-usage-scanner), so skip it here.
-    if (task.agentType === 'grok-build' || task.agentType === 'opencode') return;
+    // opencode, grok-build, and agy-cli use non-Claude transcript schemas and
+    // meter token usage directly inside their own adapters; skip them here so
+    // Claude's TokenTracker does not overwrite real counts with zeros.
+    if (task.agentType === 'grok-build' || task.agentType === 'opencode' || task.agentType === 'agy-cli') return;
     transcriptRegistry.register(transcriptPath, task.id);
   };
 

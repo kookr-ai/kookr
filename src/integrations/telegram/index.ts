@@ -246,6 +246,8 @@ function agentLabel(agentType: AgentType): string {
       return 'Codex CLI';
     case 'grok-build':
       return 'Grok Build';
+    case 'agy-cli':
+      return 'Antigravity CLI';
     case 'opencode':
       return 'opencode';
     case 'hermes-fleet':
