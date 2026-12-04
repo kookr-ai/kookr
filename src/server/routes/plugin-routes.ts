@@ -14,6 +14,7 @@ import { OwnSessionAssist, OwnSessionMutationError } from '../plugin-manager/own
 import {
   ClaudeSettingsStore,
   ConcurrentSettingsWriteError,
+  MalformedSettingsFileError,
   defaultScopeFiles,
   type SettingsScope,
 } from '../../core/claude-settings/settings-store.js';
@@ -114,6 +115,12 @@ function ownSessionErrorResponse(
   if (err instanceof ConcurrentSettingsWriteError) {
     return c.json<OwnSessionActionError>(
       { error: `${err.message}. Retry after reviewing the file.` },
+      409,
+    );
+  }
+  if (err instanceof MalformedSettingsFileError) {
+    return c.json<OwnSessionActionError>(
+      { error: `${err.message}. Fix the JSON syntax, then retry.` },
       409,
     );
   }

@@ -3,7 +3,11 @@ import { mkdtemp, rm, mkdir, unlink, writeFile, readFile, stat, utimes, open } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import Database from 'better-sqlite3';
+
 import { planAndPruneMaintenance, PRESERVED_STORES } from './maintenance-prune.js';
+import { TaskSqliteStore } from './task-sqlite-store.js';
+import type { Task } from './tasks.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 // Fixed "now" so age math is deterministic regardless of wall clock.
@@ -444,7 +448,7 @@ describe('planAndPruneMaintenance', () => {
 
     const result = await planAndPruneMaintenance({ dataDir, maxAgeDays: 30, now });
 
-    expect(result.warnings.join('\n')).toMatch(/tasks\.json is unreadable/);
+    expect(result.warnings.join('\n')).toMatch(/task state \(tasks\.sqlite \/ tasks\.json\) is missing, unreadable or malformed/);
     expect(result.planned.filter((p) => p.kind === 'first-hook-miss-report')).toHaveLength(1);
     expect(await exists(aged)).toBe(false);
     expect(await exists(orphan)).toBe(true); // session-keyed still skipped
@@ -457,22 +461,118 @@ describe('planAndPruneMaintenance', () => {
 
     const result = await planAndPruneMaintenance({ dataDir, maxAgeDays: 30, now });
 
-    expect(result.warnings.join('\n')).toMatch(/tasks\.json is unreadable/);
+    expect(result.warnings.join('\n')).toMatch(/task state \(tasks\.sqlite \/ tasks\.json\) is missing, unreadable or malformed/);
     expect(result.planned).toHaveLength(1);
     expect(result.planned[0]).toMatchObject({ kind: 'server-log-generation' });
     expect(await exists(orphan)).toBe(true);
     expect(await exists(agedGeneration)).toBe(false);
   });
 
-  test('absent tasks.json still prunes aged orphans (ENOENT != malformed)', async () => {
-    // No tasks.json at all → readTasks returns [] (not undefined), so orphan
-    // pruning proceeds and no "unreadable" warning is emitted.
+  test('absent task state (no tasks.sqlite, no tasks.json) fails closed (#4354)', async () => {
+    // Neither store on disk means "cannot tell live sessions from dead ones",
+    // not "zero tasks": an aged hook log must survive.
     const orphan = await writeHook('kookr-orphan-old', 60);
     const result = await planAndPruneMaintenance({ dataDir, maxAgeDays: 30, now });
-    expect(result.warnings).toHaveLength(0);
-    expect(result.removed).toHaveLength(1);
-    expect(result.removed[0].reason).toBe('orphan-aged');
-    expect(await exists(orphan)).toBe(false);
+    expect(result.warnings.join('\n')).toMatch(/is missing, unreadable or malformed/);
+    expect(result.planned.filter((p) => p.kind === 'hook-log')).toHaveLength(0);
+    expect(await exists(orphan)).toBe(true);
+  });
+
+  describe('SQLite task store (#4354)', () => {
+    async function seedSqlite(tasks: SeedTask[]): Promise<void> {
+      const store = new TaskSqliteStore(join(dataDir, 'tasks.sqlite'));
+      try {
+        store.flush({
+          tasks: tasks.map((t) => ({
+            agentType: 'claude',
+            createdAt: new Date(t.createdAt ?? daysAgo(100)),
+            ...t,
+            updatedAt: new Date(t.updatedAt ?? daysAgo(100)),
+          }) as unknown as Task),
+          deletedTaskIds: [],
+        });
+      } finally {
+        store.close();
+      }
+    }
+
+    test('reads active sessions from tasks.sqlite and keeps a live session\'s hook, activity and playbook state', async () => {
+      // Default SQLite data dir: no tasks.json at all, as after migration.
+      await seedSqlite([
+        { id: 'run-live', status: 'inProgress', updatedAt: daysAgo(90), sessions: [{ tmuxSession: 'kookr-live' }] },
+        { id: 't-done', status: 'completed', updatedAt: daysAgo(90), sessions: [{ tmuxSession: 'kookr-done' }] },
+      ]);
+      const liveHook = await writeHook('kookr-live', 90);
+      const liveActivity = await writeActivity('kookr-live', { mtimeDaysAgo: 90 });
+      const liveRun = await writePlaybookRun('scout', 'run-live', 90);
+      const doneHook = await writeHook('kookr-done', 90);
+
+      const result = await planAndPruneMaintenance({ dataDir, maxAgeDays: 30, now, env: {} });
+
+      expect(result.warnings).toHaveLength(0);
+      expect(await exists(liveHook)).toBe(true);
+      expect(await exists(liveActivity)).toBe(true);
+      expect(await exists(liveRun)).toBe(true);
+      // The sweep still works: the aged terminal task's hook log is removed.
+      expect(result.removed.map((r) => r.path)).toEqual([doneHook]);
+      expect(await exists(doneHook)).toBe(false);
+    });
+
+    test('tasks.sqlite wins over a stale tasks.json in SQLite mode', async () => {
+      await seedSqlite([
+        { id: 't-live', status: 'inProgress', updatedAt: daysAgo(90), sessions: [{ tmuxSession: 'kookr-live' }] },
+      ]);
+      // A stale json that no longer knows about the live task.
+      await writeTasks([]);
+      const liveHook = await writeHook('kookr-live', 90);
+
+      const result = await planAndPruneMaintenance({ dataDir, maxAgeDays: 30, now, env: {} });
+
+      expect(result.planned.filter((p) => p.kind === 'hook-log')).toHaveLength(0);
+      expect(await exists(liveHook)).toBe(true);
+    });
+
+    test('KOOKR_TASK_STORE=json reads tasks.json and ignores tasks.sqlite', async () => {
+      await seedSqlite([
+        { id: 't-live', status: 'inProgress', updatedAt: daysAgo(90), sessions: [{ tmuxSession: 'kookr-live' }] },
+      ]);
+      await writeTasks([
+        { id: 't-done', status: 'completed', updatedAt: daysAgo(90), sessions: [{ tmuxSession: 'kookr-live' }] },
+      ]);
+      const hook = await writeHook('kookr-live', 90);
+
+      const result = await planAndPruneMaintenance({
+        dataDir, maxAgeDays: 30, now, env: { KOOKR_TASK_STORE: 'json' },
+      });
+
+      expect(result.removed.map((r) => r.path)).toEqual([hook]);
+    });
+
+    test('an unreadable tasks.sqlite fails closed', async () => {
+      await writeFile(join(dataDir, 'tasks.sqlite'), 'not a sqlite database', 'utf8');
+      await writeTasks([]); // a json fallback must not be used when the DB exists
+      const orphan = await writeHook('kookr-orphan-old', 60);
+
+      const result = await planAndPruneMaintenance({ dataDir, maxAgeDays: 30, now, env: {} });
+
+      expect(result.warnings.join('\n')).toMatch(/is missing, unreadable or malformed/);
+      expect(await exists(orphan)).toBe(true);
+    });
+
+    test('a corrupt task row in tasks.sqlite fails closed', async () => {
+      await seedSqlite([
+        { id: 't-done', status: 'completed', updatedAt: daysAgo(90), sessions: [{ tmuxSession: 'kookr-done' }] },
+      ]);
+      const db = new Database(join(dataDir, 'tasks.sqlite'));
+      db.prepare('UPDATE tasks SET data = ? WHERE id = ?').run('{ not json', 't-done');
+      db.close();
+      const hook = await writeHook('kookr-done', 90);
+
+      const result = await planAndPruneMaintenance({ dataDir, maxAgeDays: 30, now, env: {} });
+
+      expect(result.warnings.join('\n')).toMatch(/is missing, unreadable or malformed/);
+      expect(await exists(hook)).toBe(true);
+    });
   });
 
   test('skips a non-regular-file entry that looks like a hook log', async () => {
@@ -887,7 +987,7 @@ describe('planAndPruneMaintenance', () => {
 
     const result = await planAndPruneMaintenance({ dataDir, maxAgeDays: 30, now });
 
-    expect(result.warnings.join('\n')).toMatch(/tasks\.json is unreadable/);
+    expect(result.warnings.join('\n')).toMatch(/task state \(tasks\.sqlite \/ tasks\.json\) is missing, unreadable or malformed/);
     expect(result.planned.filter((p) => p.kind === 'activity-ledger')).toHaveLength(0);
     expect(result.planned.filter((p) => p.kind === 'playbook-state-run')).toHaveLength(0);
     expect(result.planned.filter((p) => p.kind === 'server-log-generation')).toHaveLength(1);
@@ -1135,7 +1235,7 @@ describe('planAndPruneMaintenance', () => {
 
     const result = await planAndPruneMaintenance({ dataDir, maxAgeDays: 30, now });
 
-    expect(result.warnings.join('\n')).toMatch(/tasks\.json is unreadable/);
+    expect(result.warnings.join('\n')).toMatch(/task state \(tasks\.sqlite \/ tasks\.json\) is missing, unreadable or malformed/);
     expect(result.planned.filter((p) => p.kind === 'operator-signal')).toHaveLength(1);
     expect(await exists(aged)).toBe(false);
   });

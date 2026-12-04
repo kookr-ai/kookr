@@ -301,10 +301,37 @@ export class TaskTailStore {
       const record = await this.readRaw(this.taskPath(taskId));
       if (record) {
         await this.removeRecord(record);
-        return;
+      } else {
+        await this.safeUnlink(this.taskPath(taskId));
       }
-      await this.safeUnlink(this.taskPath(taskId));
+      // Earlier sessions of the same task (relaunch, Ralph loop) keep their
+      // own by-session file after the primary moved on; the primary only
+      // names the latest one, so find them by scanning (#4354).
+      for (const { path, record: sessionRecord } of await this.listSessionRecords()) {
+        if (sessionRecord.taskId === taskId) {
+          await this.removeMatchingFile(path, sessionRecord);
+        }
+      }
     });
+  }
+
+  /** Every parseable by-session record. Unparseable files are left alone. */
+  private async listSessionRecords(): Promise<Array<{ path: string; record: TaskTailRecord }>> {
+    let names: string[];
+    try {
+      names = await readdir(this.bySessionDir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw err;
+    }
+    const records: Array<{ path: string; record: TaskTailRecord }> = [];
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue;
+      const path = join(this.bySessionDir, name);
+      const record = await this.readRaw(path);
+      if (record) records.push({ path, record });
+    }
+    return records;
   }
 
   private async readRaw(path: string): Promise<TaskTailRecord | null> {
@@ -343,7 +370,8 @@ export class TaskTailStore {
   }
 
   /**
-   * Delete every expired primary task-tail file (and its session index).
+   * Delete every expired primary task-tail file (and its session index), then
+   * every expired by-session file a newer session of its task superseded.
    * Returns the number of primary records removed.
    */
   async purgeExpired(): Promise<number> {
@@ -366,6 +394,13 @@ export class TaskTailStore {
         const taskRemoved = await this.withTaskMutation(record.taskId, () => this.removeRecord(record));
         if (taskRemoved) removed += 1;
       }
+    }
+
+    for (const { path, record } of await this.listSessionRecords()) {
+      if (!this.isExpired(record)) continue;
+      // Same per-task lock as save(), and removeMatchingFile re-reads, so a
+      // fresh save landing on this session id is never deleted.
+      await this.withTaskMutation(record.taskId, () => this.removeMatchingFile(path, record));
     }
     return removed;
   }

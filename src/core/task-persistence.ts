@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, renameSync, rmSync } from 'node:fs';
 import { readFile, access, copyFile, readdir, unlink, rename } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -327,6 +327,75 @@ export interface OpenTaskStateStoreResult {
   loadedFrom: string;
 }
 
+/** Remove a SQLite database file and its WAL/SHM side files, if present. */
+function removeSqliteFiles(path: string, opts: { mainFile?: boolean } = {}): void {
+  const files = opts.mainFile === false
+    ? [`${path}-wal`, `${path}-shm`]
+    : [path, `${path}-wal`, `${path}-shm`];
+  for (const file of files) rmSync(file, { force: true });
+}
+
+/** Scratch path the one-shot JSON → SQLite migration imports into before its atomic rename. */
+export function resolveTaskSqliteMigrationTempPath(dbPath: string): string {
+  return `${dbPath}.migrating`;
+}
+
+/**
+ * Build a complete `tasks.sqlite` from the validated tasks.json payload.
+ *
+ * The import goes to a temporary database that is renamed onto `dbPath` only
+ * after the import and the cutover counts succeed. `dbPath` therefore never
+ * exists in a partial state: if the import throws or the process dies, the
+ * next boot still sees "no DB + tasks.json" and re-imports, instead of
+ * booting an empty DB with 0 tasks and $0 lifetime spend (#4354).
+ */
+function migrateTasksJsonToSqlite(
+  dbPath: string,
+  tasksFile: string,
+  fromJson: LoadTasksResult,
+): void {
+  const tmpPath = resolveTaskSqliteMigrationTempPath(dbPath);
+  // Leftovers from an attempt that crashed before its rename.
+  removeSqliteFiles(tmpPath);
+  let tmpStore: TaskSqliteStore | null = null;
+  try {
+    tmpStore = new TaskSqliteStore(tmpPath);
+    tmpStore.importSnapshot({
+      tasks: fromJson.tasks,
+      lifetimeSpendUsd: fromJson.lifetimeSpendUsd,
+      snoozes: fromJson.snoozes ?? fromJson.snoozedFindings as PersistedSnooze[] | undefined,
+      suppressionState: fromJson.suppressionState,
+      relations: fromJson.relations,
+      migratedFrom: tasksFile,
+    });
+    // Cutover verification before the DB becomes authoritative.
+    if (tmpStore.countTasks() !== fromJson.tasks.length) {
+      throw new Error(
+        `sqlite migration task count mismatch: db=${tmpStore.countTasks()} json=${fromJson.tasks.length}`,
+      );
+    }
+    const relCount = fromJson.relations?.length ?? 0;
+    if (tmpStore.countRelations() !== relCount) {
+      throw new Error(
+        `sqlite migration relation count mismatch: db=${tmpStore.countRelations()} json=${relCount}`,
+      );
+    }
+    // Fold the WAL into the main file so the rename moves every row.
+    tmpStore.checkpoint();
+    tmpStore.close();
+    tmpStore = null;
+    // dbPath does not exist, so any -wal/-shm beside it are orphans that must
+    // not be paired with the new main file.
+    removeSqliteFiles(dbPath, { mainFile: false });
+    renameSync(tmpPath, dbPath);
+    removeSqliteFiles(tmpPath);
+  } catch (err) {
+    try { tmpStore?.close(); } catch { /* already failing */ }
+    removeSqliteFiles(tmpPath);
+    throw err;
+  }
+}
+
 /**
  * Boot-time open of the task state backend.
  *
@@ -354,28 +423,10 @@ export async function openTaskStateStore(tasksFile: string): Promise<OpenTaskSta
   if (!dbExists && jsonExists) {
     // One-shot migration: load via the existing validated path, import, rename.
     const fromJson = await loadTasksWithRecovery(tasksFile);
+    migrateTasksJsonToSqlite(dbPath, tasksFile, fromJson);
+    const relCount = fromJson.relations?.length ?? 0;
     const store = new TaskSqliteStore(dbPath);
     try {
-      store.importSnapshot({
-        tasks: fromJson.tasks,
-        lifetimeSpendUsd: fromJson.lifetimeSpendUsd,
-        snoozes: fromJson.snoozes ?? fromJson.snoozedFindings as PersistedSnooze[] | undefined,
-        suppressionState: fromJson.suppressionState,
-        relations: fromJson.relations,
-        migratedFrom: tasksFile,
-      });
-      // Cutover verification before renaming the JSON backup.
-      if (store.countTasks() !== fromJson.tasks.length) {
-        throw new Error(
-          `sqlite migration task count mismatch: db=${store.countTasks()} json=${fromJson.tasks.length}`,
-        );
-      }
-      const relCount = fromJson.relations?.length ?? 0;
-      if (store.countRelations() !== relCount) {
-        throw new Error(
-          `sqlite migration relation count mismatch: db=${store.countRelations()} json=${relCount}`,
-        );
-      }
       // loadTasksWithRecovery may have quarantined a corrupt file without
       // restoring a live tasks.json (no valid daily snapshot). Only rename
       // when a live file still exists after recovery.

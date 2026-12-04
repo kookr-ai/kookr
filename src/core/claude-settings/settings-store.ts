@@ -1,7 +1,7 @@
-import { readFile, writeFile, rename, copyFile, stat } from 'node:fs/promises';
+import { readFile, writeFile, rename, copyFile, stat, mkdir, unlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /**
  * ClaudeSettingsStore — the single owner of Claude Code's *scoped* settings
@@ -65,6 +65,18 @@ export class ConcurrentSettingsWriteError extends Error {
   constructor(public readonly path: string) {
     super(`Settings file changed under the lock before write: ${path}`);
     this.name = 'ConcurrentSettingsWriteError';
+  }
+}
+
+/**
+ * The settings file exists but is not a JSON object (syntax error, array,
+ * scalar). Writing our single key over it would replace every permission,
+ * hook and MCP setting the operator has, so the write is refused (#4354).
+ */
+export class MalformedSettingsFileError extends Error {
+  constructor(public readonly path: string) {
+    super(`Settings file is not a valid JSON object; refusing to overwrite it: ${path}`);
+    this.name = 'MalformedSettingsFileError';
   }
 }
 
@@ -172,7 +184,7 @@ function parseSettings(raw: string): SettingsFileData | null {
   } catch {
     return null;
   }
-  if (typeof parsed !== 'object' || parsed === null) return null;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
   return parsed as SettingsFileData;
 }
 
@@ -302,7 +314,7 @@ export class ClaudeSettingsStore {
         throw new ConcurrentSettingsWriteError(path);
       }
 
-      const current = guard.data ?? {};
+      const current = editableSettings(path, guard);
       const previousRaw = current.enabledPlugins?.[pluginId];
       const previousValue = typeof previousRaw === 'boolean' ? previousRaw : undefined;
 
@@ -348,7 +360,7 @@ export class ClaudeSettingsStore {
         throw new ConcurrentSettingsWriteError(path);
       }
 
-      const current = guard.data ?? {};
+      const current = editableSettings(path, guard);
       const previousRaw = current.extraKnownMarketplaces?.[marketplace]?.autoUpdate;
       const previousValue = typeof previousRaw === 'boolean' ? previousRaw : undefined;
 
@@ -376,18 +388,36 @@ async function readTarget(path: string): Promise<ReadTargetResult> {
   let raw: string;
   try {
     raw = await readFile(path, 'utf8');
-  } catch {
-    return { exists: false, hash: null, data: null };
+  } catch (err) {
+    // Only a missing file is "absent". EACCES/EISDIR/EIO must not be mistaken
+    // for an empty file and then overwritten.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { exists: false, hash: null, data: null };
+    }
+    throw err;
   }
   const hash = createHash('sha256').update(raw).digest('hex');
   return { exists: true, hash, data: parseSettings(raw) };
 }
 
+/** The object to edit: `{}` for an absent file, refusal for an unparseable one. */
+function editableSettings(path: string, target: ReadTargetResult): SettingsFileData {
+  if (!target.exists) return {};
+  if (target.data === null) throw new MalformedSettingsFileError(path);
+  return target.data;
+}
+
 async function atomicWriteJson(path: string, data: SettingsFileData): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.kookr-tmp-${Date.now()}-${process.pid}`;
   const serialized = `${JSON.stringify(data, null, 2)}\n`;
-  await writeFile(tmp, serialized, 'utf8');
-  await rename(tmp, path);
+  try {
+    await writeFile(tmp, serialized, 'utf8');
+    await rename(tmp, path);
+  } catch (err) {
+    await unlink(tmp).catch(() => { /* never created, or already renamed */ });
+    throw err;
+  }
 }
 
 /** Exposed for tests that assert mtime semantics without touching internals. */
