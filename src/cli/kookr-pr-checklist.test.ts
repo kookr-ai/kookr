@@ -488,6 +488,64 @@ describe('runPrChecklistCli doctor', () => {
     }
   });
 
+  // Issue #4358: a diff over MAX_DIFF_BYTES (8 MiB) overflowed execFile's
+  // maxBuffer, was read as an empty diff, and let a secret through (exit 0).
+  it('fails CLOSED (2) on a real diff larger than the 8 MiB read cap', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'kookr-prc-big-'));
+    const saved: Record<string, string | undefined> = {};
+    for (const name of GIT_REDIRECT_VARS) {
+      saved[name] = process.env[name];
+      delete process.env[name];
+    }
+    try {
+      const git = (...a: string[]) => {
+        const r = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf-8' });
+        if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
+      };
+      git('init', '-q', '-b', 'main');
+      await mkdir(join(repo, '.github'), { recursive: true });
+      await writeFile(join(repo, '.github', 'pull_request_template.md'), '- [ ] <!-- kookr:check:tests --> t\n');
+      git('add', '.');
+      git('commit', '-q', '-m', 'base');
+      git('checkout', '-q', '-b', 'feature');
+      const line = 'filler line that is not a secret, just padding to pass the cap\n';
+      await writeFile(join(repo, 'big.txt'), line.repeat(Math.ceil((9 * 1024 * 1024) / line.length)));
+      git('add', 'big.txt');
+      git('commit', '-q', '-m', 'big');
+      const o = out();
+      const code = await runPrChecklistCli(['verify', '--pr-body', '-'], {
+        out: o,
+        cwd: repo,
+        readStdin: async () => '- [ ] <!-- kookr:check:tests --> t',
+      });
+      expect(code).toBe(EXIT_VERIFICATION_FAILURE);
+      expect(o.error.mock.calls.flat().join('\n')).toMatch(/input guard.*git diff --(name-status|unified=0) failed/);
+    } finally {
+      for (const name of GIT_REDIRECT_VARS) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+      await rm(repo, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('fails CLOSED (2) when git diff fails, instead of reading it as an empty diff', async () => {
+    const git = fakeGit({
+      'merge-base origin/main HEAD': { stdout: 'B' },
+      'diff --name-status B...HEAD': { stdout: 'M\tsrc/x.ts' },
+      'diff --unified=0 B...HEAD': { exitCode: 1 },
+    });
+    const o = out();
+    const code = await runPrChecklistCli(['verify', '--pr-body', '-'], {
+      out: o,
+      cwd: '/repo',
+      gitRunner: git,
+      readStdin: async () => '- [ ] <!-- kookr:check:tests --> t',
+    });
+    expect(code).toBe(EXIT_VERIFICATION_FAILURE);
+    expect(o.error.mock.calls.flat().join('\n')).toMatch(/git diff --unified=0 failed/);
+  });
+
   it('a --body-file outside the repo root fails closed (2) with an actionable message', async () => {
     const repo = await mkdtemp(join(tmpdir(), 'kookr-prc-repo-'));
     const elsewhere = await mkdtemp(join(tmpdir(), 'kookr-prc-else-'));
