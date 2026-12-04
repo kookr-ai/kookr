@@ -23,7 +23,7 @@ import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { LocalDtachBackend, buildDtachSpawn } from './local-dtach-backend.js';
 import { DtachRingStore, RING_IDLE_CAPACITY_BYTES, createDtachRingState } from './dtach-ring-store.js';
-import { findDtachMasterPidSync, verifyMasterIdentity } from './local-dtach-process-identity.js';
+import { findDtachMasterPidSync, findDtachMasterPidWithPs, verifyMasterIdentity } from './local-dtach-process-identity.js';
 import { type BackendError, SessionGoneError, WriteTimeoutError } from './terminal-backend.js';
 import { isTestSuiteDtachCmdline, reapDtachReferencing } from '../test-utils/reap-dtach.js';
 
@@ -769,6 +769,12 @@ describe('LocalDtachBackend', () => {
         readFileSync(join(tmpDir, 'test', 'manifest.json'), 'utf-8'),
       ) as { entries: Array<{ pid: number }> };
       expect(resolved).toBe(manifest.entries[0]!.pid);
+      // The `-a` attach client references the same socket and runs the dtach
+      // binary, but is not the master: identity must reject it (#4352).
+      expect(verifyMasterIdentity(masters[0]!.pid, sock, DTACH!)).toBe(true);
+      for (const attach of attaches) expect(verifyMasterIdentity(attach.pid, sock, DTACH!)).toBe(false);
+      // The macOS `ps` scan parses the same argv shape; `ps` exists on Linux too, so pin it here.
+      expect(findDtachMasterPidWithPs(sock, DTACH!)).toBe(masters[0]!.pid);
 
       await backend.killSession(id);
     },
@@ -2732,3 +2738,139 @@ describe('LocalDtachBackend error-bus health recovery (issue #2810)', () => {
     expect(stats.lastRecoveredAt).toBeNull();
   });
 });
+
+/**
+ * kookr-ai/kookr#4352: a manifest pid can be recycled by an unrelated host
+ * process; only a verified `dtach -n <sock>` master may ever be signalled, and
+ * startup recovery must persist status flips even when no entry is removed.
+ */
+describe('LocalDtachBackend master-identity safety (issue #4352)', () => {
+  let dir: string;
+  const children: ReturnType<typeof spawn>[] = [];
+  const backends: LocalDtachBackend[] = [];
+  const instanceDir = () => join(dir, 'test');
+  const manifestPath = () => join(instanceDir(), 'manifest.json');
+  const readManifest = () => JSON.parse(readFileSync(manifestPath(), 'utf-8')) as {
+    entries: Array<{ sessionId: string; pid: number; status: string; sock: string }>;
+  };
+  const writeEntry = (sessionId: string, pid: number, sock: string, status = 'active') => {
+    mkdirSync(instanceDir(), { recursive: true });
+    writeFileSync(manifestPath(), JSON.stringify({
+      version: 1,
+      instanceId: 'test',
+      entries: [{ sessionId, pid, startedAt: new Date().toISOString(), status, sock }],
+    }));
+  };
+  const makeBackend = (dtachBinary = DTACH ?? 'dtach') => {
+    const b = new LocalDtachBackend({ socketDir: dir, instanceId: 'test', dtachBinary });
+    backends.push(b);
+    return b;
+  };
+  const spawnUnrelated = (cmd: string, args: string[]) => {
+    const child = spawn(cmd, args, { stdio: 'ignore' });
+    children.push(child);
+    return child.pid!;
+  };
+  const cmdlineOf = (pid: number) => readFileSync(`/proc/${pid}/cmdline`, 'utf-8').split('\0').filter(Boolean);
+  async function waitFor(cond: () => boolean, timeoutMs = 5_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (!cond()) {
+      if (Date.now() > deadline) throw new Error('condition not met in time');
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+
+  afterEach(async () => {
+    for (const b of backends.splice(0)) {
+      for (const id of await b.listSessions().catch(() => [] as string[])) {
+        if (id.startsWith('id4352-real')) await b.killSession(id).catch(() => undefined);
+      }
+      b.close();
+    }
+    for (const c of children.splice(0)) {
+      try { c.kill('SIGKILL'); } catch { /* already exited */ }
+    }
+    if (dir) {
+      reapDtachReferencing(dir);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  (HAS_PROC ? it : it.skip)('killSession does not signal an unrelated process holding the manifest pid', async () => {
+    dir = mkdtempSync(join(tmpdir(), LDB_TMP_PREFIX));
+    const backend = makeBackend();
+    await backend.whenStartupRecoverySettled();
+    const unrelatedPid = spawnUnrelated('/bin/sleep', ['600']);
+    await waitFor(() => cmdlineOf(unrelatedPid)[0] === '/bin/sleep');
+    const sock = join(instanceDir(), 'id4352-recycled.sock');
+    writeFileSync(sock, '');
+    writeEntry('id4352-recycled', unrelatedPid, sock);
+
+    await backend.killSession('id4352-recycled');
+
+    expect(isPidAlive(unrelatedPid)).toBe(true);
+    // The session itself is still torn down: entry dropped, socket unlinked.
+    expect(readManifest().entries).toEqual([]);
+    expect(existsSync(sock)).toBe(false);
+  });
+
+  (HAS_PROC ? it : it.skip)('a non-dtach process whose argv is `-n <sock>` is never taken for the master', async () => {
+    dir = mkdtempSync(join(tmpdir(), LDB_TMP_PREFIX));
+    const backend = makeBackend();
+    await backend.whenStartupRecoverySettled();
+    const sock = join(instanceDir(), 'id4352-decoy.sock');
+    mkdirSync(instanceDir(), { recursive: true });
+    // A FIFO keeps `cat -n <sock>` blocked in open(), so the decoy stays alive
+    // with argv exactly `dtach -n <sock>` while its executable is cat.
+    execFileSync('mkfifo', [sock]);
+    const decoyPid = spawnUnrelated('/bin/bash', ['-c', `exec -a dtach /bin/cat -n ${sock}`]);
+    await waitFor(() => {
+      try { return cmdlineOf(decoyPid).join(' ') === `dtach -n ${sock}`; } catch { return false; }
+    });
+
+    expect(findDtachMasterPidSync(sock, 'dtach')).toBe(-1);
+    expect(findDtachMasterPidWithPs(sock, 'dtach')).toBe(-1);
+    expect(verifyMasterIdentity(decoyPid, sock, 'dtach')).toBe(false);
+
+    writeEntry('id4352-decoy', -1, sock);
+    await backend.killSession('id4352-decoy');
+    expect(isPidAlive(decoyPid)).toBe(true);
+  });
+
+  (HAS_PROC ? it : it.skip)('startup recovery persists active -> recovered when no entry is removed', async () => {
+    dir = mkdtempSync(join(tmpdir(), LDB_TMP_PREFIX));
+    const unrelatedPid = spawnUnrelated('/bin/sleep', ['600']);
+    const sock = join(instanceDir(), 'id4352-flip.sock');
+    mkdirSync(instanceDir(), { recursive: true });
+    writeFileSync(sock, '');
+    writeEntry('id4352-flip', unrelatedPid, sock, 'active');
+
+    const backend = makeBackend();
+    await backend.whenStartupRecoverySettled();
+
+    expect(readManifest().entries).toMatchObject([{ sessionId: 'id4352-flip', status: 'recovered' }]);
+    expect(isPidAlive(unrelatedPid)).toBe(true);
+  });
+
+  skipIfNoProc('startup recovery persists recovered -> active for a verified live master', async () => {
+    dir = mkdtempSync(join(tmpdir(), LDB_TMP_PREFIX));
+    const id = 'id4352-real-flip';
+    const first = makeBackend(DTACH!);
+    await first.whenStartupRecoverySettled();
+    await first.createSession({ id, command: '/bin/sh', args: ['-c', 'exec cat'] });
+    await waitForMasterIdentity(dir, id);
+    first.close();
+    backends.splice(backends.indexOf(first), 1);
+
+    // Mark the live session `recovered` on disk, as a previous startup would
+    // have when its master was momentarily unverifiable.
+    const manifest = readManifest();
+    for (const e of manifest.entries) e.status = 'recovered';
+    writeFileSync(manifestPath(), JSON.stringify({ version: 1, instanceId: 'test', ...manifest }));
+
+    const second = makeBackend(DTACH!);
+    await second.whenStartupRecoverySettled();
+    expect(readManifest().entries).toMatchObject([{ sessionId: id, status: 'active' }]);
+  });
+});
+

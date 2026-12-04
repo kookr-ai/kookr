@@ -171,6 +171,9 @@ describe('server boot: interrupted-tasks wiring', () => {
       },
     } as unknown as TelegramUpdate]);
     await expect.poll(async () => (await batches()).find((b) => b.id === restartBatch.id)?.state, { timeout: 10_000 }).toBe('decided');
+    // The batch is persisted `decided` before its outcomes are applied; on a loaded host the first read can land
+    // in between, so wait for the outcome too rather than asserting on the first `decided` snapshot.
+    await expect.poll(async () => (await batches()).find((b) => b.id === restartBatch.id)?.decision?.outcomes?.length ?? 0, { timeout: 10_000 }).toBeGreaterThan(0);
     const decided = (await batches()).find((b) => b.id === restartBatch.id)!;
     expect(decided.decision).toMatchObject({ choice: 'leave', outcomes: [{ taskId: 'crashed-task', outcome: 'left_stopped' }] });
     expect(server.taskStore.getTask('crashed-task')!.status).toBe('terminated');

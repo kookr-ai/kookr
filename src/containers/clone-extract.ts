@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { constants as fsConstants } from 'node:fs';
-import { lstat, mkdir, open } from 'node:fs/promises';
+import { access, lstat, mkdir, open, readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 const execFileAsync = promisify(execFile);
@@ -33,19 +33,74 @@ export interface ExtractResult {
   head: string;
 }
 
+/** Max entries the `.git` symlink walk visits before refusing (a fresh clone has a few hundred). */
+const MAX_GIT_DIR_ENTRIES = 200_000;
+
+/** `HEAD` content git accepts (`validate_headref`): a symref into `refs/`, or a detached SHA-1/SHA-256. */
+const VALID_HEAD = /^(?:ref: refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})\s*$/;
+
+async function lstatOrUndefined(path: string) {
+  return lstat(path).catch(() => undefined);
+}
+
+/**
+ * Refuse a clone whose `.git` could point the host's `git fetch` at another repository (kookr-ai/kookr#4352). Everything
+ * under the clone is worker-writable, and every indirection below makes upload-pack read a host repo the worker names:
+ * - `.git` must be a real directory: a gitfile (`gitdir: /host/repo/.git`) or a symlink redirects the whole repository;
+ * - `commondir` redirects `objects/` and `refs/`, `objects/info/alternates` / `http-alternates` add another object store;
+ * - no symlink anywhere under `.git` (a fresh clone has none): `objects`, `objects/pack`, `refs`, `HEAD`, … could each
+ *   point into a host repo;
+ * - `.git` must pass git's own `is_git_directory` test (a valid `HEAD`, and `objects/` and `refs/` directories it can
+ *   search, checked with the same `access(X_OK)` git uses), or upload-pack's discovery skips `.git` and serves the
+ *   clone directory itself as a bare repository, whose top-level `HEAD`/`objects`/`refs` the checks above never see.
+ *   A worker can trigger that fallback with directories that exist but are not searchable (mode 0644).
+ * The worker's container is expected to be stopped before extraction; these checks do not defend against a swap racing
+ * the fetch.
+ */
+async function assertSafeGitDir(cloneDir: string): Promise<void> {
+  const gitDir = join(cloneDir, '.git');
+  const top = await lstatOrUndefined(gitDir);
+  if (!top || !top.isDirectory()) {
+    throw new Error('clone .git is not a real directory (gitfile or symlink); refusing to fetch from it');
+  }
+  for (const name of ['commondir', join('objects', 'info', 'alternates'), join('objects', 'info', 'http-alternates')]) {
+    if (await lstatOrUndefined(join(gitDir, name))) throw new Error(`clone has a .git/${name} file; refusing to fetch from it`);
+  }
+  // Iterative walk, never following links: any symlink (or other non-file, non-directory entry) is refused.
+  const pending = [gitDir];
+  let visited = 0;
+  while (pending.length > 0) {
+    const dir = pending.pop()!;
+    for (const ent of await readdir(dir, { withFileTypes: true })) {
+      if (++visited > MAX_GIT_DIR_ENTRIES) throw new Error('clone .git has too many entries; refusing to fetch from it');
+      const rel = join(dir, ent.name).slice(gitDir.length + 1);
+      if (ent.isSymbolicLink()) throw new Error(`clone has a symlink at .git/${rel}; refusing to fetch from it`);
+      if (ent.isDirectory()) pending.push(join(dir, ent.name));
+      else if (!ent.isFile()) throw new Error(`clone has a special file at .git/${rel}; refusing to fetch from it`);
+    }
+  }
+  const [head, objects, refs] = await Promise.all(['HEAD', 'objects', 'refs'].map((n) => lstatOrUndefined(join(gitDir, n))));
+  const headText = head?.isFile() && head.size < 4096 ? await readFile(join(gitDir, 'HEAD'), 'utf8').catch(() => '') : '';
+  const searchable = async (n: string) => access(join(gitDir, n), fsConstants.X_OK).then(() => true, () => false);
+  if (
+    !VALID_HEAD.test(headText) || !objects?.isDirectory() || !refs?.isDirectory()
+    || !(await searchable('objects')) || !(await searchable('refs'))
+  ) {
+    throw new Error('clone .git is not a valid repository (HEAD, objects or refs missing); refusing to fetch from it');
+  }
+}
+
 /**
  * Pull the worker's result into the SOURCE repo under `refs/kookr/opencode/<taskId>`, without ever running git inside
  * the clone as a trusted repository: the clone's own config (hooks, fsmonitor, aliases) is worker-controlled, so the host
  * runs `git fetch <clone-path>` from the source repo with global/system config disabled. A fetch needs only the clone's
- * object store through `upload-pack`, which does not execute repo-configured hooks.
+ * object store through `upload-pack`, which does not execute repo-configured hooks. {@link assertSafeGitDir} first
+ * refuses any `.git` layout that would redirect that read to another host repository.
  */
 export async function extractDeliverable(sourceRepo: string, cloneDir: string, taskId: string): Promise<ExtractResult> {
   if (!TASK_ID.test(taskId)) throw new Error(`invalid task id ${JSON.stringify(taskId)}`);
   const ref = `refs/kookr/opencode/${taskId}`;
-  // `objects/info/alternates` is repo DATA a worker can write: it would make the fetch read another host repo's objects.
-  if (await lstat(join(cloneDir, '.git', 'objects', 'info', 'alternates')).then(() => true, () => false)) {
-    throw new Error('clone has an objects/info/alternates file; refusing to fetch from it');
-  }
+  await assertSafeGitDir(cloneDir);
   await execFileAsync('git', ['-C', sourceRepo, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--', cloneDir, `+HEAD:${ref}`], { env: SAFE_GIT_ENV(), timeout: 120_000 });
   const { stdout } = await execFileAsync('git', ['-C', sourceRepo, 'rev-parse', '--verify', ref], { env: SAFE_GIT_ENV() });
   return { ref, head: stdout.trim() };
