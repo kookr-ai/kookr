@@ -228,6 +228,8 @@ export interface RelayServerHandle {
   invitations(): InvitationRecord[];
   nodeStatuses(): RelayNodeStatus[];
   pushSubscriptions(): StoredPushSubscription[];
+  /** Guest approval-notification subscriptions, kept apart from owner node alerts (#4353). */
+  memberPushSubscriptions(): StoredPushSubscription[];
   streamMetrics(): { clientDropped: { backpressure: number } };
   rotateVapidKeys(): { publicKey: string; version: number; invalidated: number };
   sendTestPush(deviceId: string): Promise<PushDeliveryOutcome>;
@@ -399,6 +401,14 @@ function bearer(req: IncomingMessage): string | null {
   return header.slice('Bearer '.length).trim();
 }
 
+function parseRequestUrl(req: IncomingMessage): URL | null {
+  try {
+    return new URL(req.url ?? '/', 'http://127.0.0.1');
+  } catch {
+    return null;
+  }
+}
+
 function cookieValue(req: IncomingMessage, name: string): string | null {
   const cookie = req.headers.cookie;
   if (!cookie) return null;
@@ -472,7 +482,9 @@ function authenticateClient(
   if (memberToken) {
     const invitation = invitations.authenticateMember(memberToken);
     if (invitation && invitation.nodeId === nodeId) {
-      const deviceId = invitation.memberDeviceId ?? cookieValue(req, RELAY_MEMBER_DEVICE_COOKIE) ?? undefined;
+      // The device id is bound server-side to the member session; the
+      // kookr_relay_device_id cookie is client-controlled and never trusted (#4353).
+      const deviceId = invitation.memberDeviceId;
       return {
         kind: 'member',
         actorId: invitation.acceptedBy ?? invitation.memberId ?? invitation.invitationId,
@@ -1139,7 +1151,28 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
     sender: opts.pushSender,
     subject: opts.pushSubject,
   });
+  // Guest (invitation member) push subscriptions live in their own store so the
+  // owner fan-out of node `push.alert` deltas (sendToNode) can never reach a
+  // view-only guest, and a guest can never overwrite an owner's subscription by
+  // reusing its deviceId. Keys are `${invitationId}/${deviceId}`; invitation ids never contain '/' (#4353).
+  const memberPushSubscriptions: PushSubscriptionStore = createPushSubscriptionStore();
+  const memberPushFanout: PushFanout = createPushFanout({
+    subscriptions: memberPushSubscriptions,
+    vapidKeys,
+    disabled: opts.pushDisabled ?? process.env.KOOKR_PUSH_DISABLED === 'true',
+    sender: opts.pushSender,
+    subject: opts.pushSubject,
+  });
+  const memberPushKey = (invitationId: string, deviceId: string): string => `${invitationId}/${deviceId}`;
   const approvalNotificationDevices = new Map<string, Set<string>>();
+  const evictMemberPush = (invitationId: string): void => {
+    for (const deviceId of approvalNotificationDevices.get(invitationId) ?? []) {
+      memberPushSubscriptions.remove(memberPushKey(invitationId, deviceId));
+    }
+    approvalNotificationDevices.delete(invitationId);
+  };
+  const invalidatePushVersion = (version: number): number =>
+    pushSubscriptions.invalidateVersion(version) + memberPushSubscriptions.invalidateVersion(version);
   const ownerId = opts.ownerId ?? 'local-owner';
 
   for (const registration of stateSnapshot.registrations) {
@@ -1402,8 +1435,8 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
     return tokenIndex.get(tokenHash(token)) ?? null;
   };
 
-  const acceptInvitation = (token: string, acceptedBy?: string, deviceId?: string) => {
-    const accepted = invitations.accept(token, acceptedBy, deviceId);
+  const acceptInvitation = (token: string, acceptedBy?: string) => {
+    const accepted = invitations.accept(token, acceptedBy);
     if (accepted.ok) {
       relayMetrics.ticketsAccepted += 1;
       sendPolicyDelta(accepted.accepted.invitation.nodeId, accepted.accepted.policyGrant);
@@ -1413,8 +1446,8 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
     return accepted;
   };
 
-  const acceptShareTicket = (shareId: string, password: string, acceptedBy?: string, deviceId?: string) => {
-    const accepted = invitations.acceptTicket(shareId, password, acceptedBy, deviceId);
+  const acceptShareTicket = (shareId: string, password: string, acceptedBy?: string) => {
+    const accepted = invitations.acceptTicket(shareId, password, acceptedBy);
     if (accepted.ok) {
       relayMetrics.ticketsAccepted += 1;
       sendPolicyDelta(accepted.accepted.invitation.nodeId, accepted.accepted.policyGrant);
@@ -1453,6 +1486,7 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
     if (revoked.ok) {
       if (!revoked.alreadyRevoked) relayMetrics.ticketsRevoked += 1;
       closeRevokedSubscribers(revoked.invitation);
+      evictMemberPush(revoked.invitation.invitationId);
       sendPolicyRevoke(revoked.invitation);
       relayMetrics.lastRevokePropagationLatencyMs = Date.now() - startedAt;
     }
@@ -1708,20 +1742,39 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
     deviceId,
   });
 
+  const memberInvitationActive = (invitation: InvitationRecord | undefined): boolean => Boolean(
+    invitation && !invitation.revokedAt && Date.parse(invitation.expiresAt) > Date.now(),
+  );
+
+  // Drop guest push registrations whose invitation is gone, revoked or expired.
+  // Runs on every guest registration so expired entries cannot accumulate.
+  const pruneInactiveMemberPush = (): void => {
+    if (approvalNotificationDevices.size === 0) return;
+    const byId = new Map(invitations.list().map((invitation) => [invitation.invitationId, invitation]));
+    for (const invitationId of [...approvalNotificationDevices.keys()]) {
+      if (!memberInvitationActive(byId.get(invitationId))) evictMemberPush(invitationId);
+    }
+  };
+
   const rememberApprovalNotificationDevice = (invitationId: string, deviceId: string): void => {
+    pruneInactiveMemberPush();
     const devices = approvalNotificationDevices.get(invitationId) ?? new Set<string>();
     devices.add(deviceId);
     approvalNotificationDevices.set(invitationId, devices);
   };
 
   const notifyApprovalWatchers = (invitation: InvitationRecord, requestId: string, resolution: 'approved' | 'denied'): void => {
+    if (!memberInvitationActive(invitation)) {
+      evictMemberPush(invitation.invitationId);
+      return;
+    }
     const devices = approvalNotificationDevices.get(invitation.invitationId);
     if (!devices || devices.size === 0) return;
     const node = registrations.get(invitation.nodeId);
     const taskId = invitation.subject.kind === 'task' ? invitation.subject.taskId : invitation.invitationId;
     const taskLabel = invitation.redactedShareLabel ?? defaultRedactedShareLabel(invitation.shareId);
     for (const deviceId of devices) {
-      observePushDelivery('approval-update', pushFanout.sendToDevice(deviceId, makeRedactedPushPayload({
+      observePushDelivery('approval-update', memberPushFanout.sendToDevice(memberPushKey(invitation.invitationId, deviceId), makeRedactedPushPayload({
         nodeDisplayName: node?.displayName,
         taskId,
         taskLabel,
@@ -1805,7 +1858,13 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
   };
 
   const server = createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    // A malformed request target (e.g. `GET //:bad`) makes `new URL` throw;
+    // outside a guard that is an unhandled rejection that kills the relay (#4353).
+    const url = parseRequestUrl(req);
+    if (!url) {
+      sendJson(res, 400, { error: 'bad request target' });
+      return;
+    }
     try {
       if (req.method === 'GET' && url.pathname === '/health') {
         // Probe first so a recovered DB clears the write-failure latch (#1423).
@@ -2132,7 +2191,7 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
           return;
         }
         const rotated = vapidKeys.rotate();
-        const invalidated = pushSubscriptions.invalidateVersion(rotated.version);
+        const invalidated = invalidatePushVersion(rotated.version);
         sendJson(res, 200, { publicKey: rotated.publicKey, version: rotated.version, rotatedAt: rotated.rotatedAt, invalidated });
         return;
       }
@@ -2292,7 +2351,6 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
         const accepted = acceptInvitation(
           token,
           typeof body.displayName === 'string' ? body.displayName : undefined,
-          cookieValue(req, RELAY_MEMBER_DEVICE_COOKIE) ?? undefined,
         );
         if (!accepted.ok) {
           sendJson(res, accepted.reason === 'not-found' ? 404 : 409, { error: accepted.reason });
@@ -2338,7 +2396,6 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
           shareId,
           password,
           typeof body.displayName === 'string' ? body.displayName : undefined,
-          cookieValue(req, RELAY_MEMBER_DEVICE_COOKIE) ?? undefined,
         );
         if (!accepted.ok) {
           recordTicketFailure(sourceKey);
@@ -2374,7 +2431,7 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
         const browserSession = invitation
           ? invitations.ensureMemberBrowserSession({
               invitationId: invitation.invitationId,
-              deviceId: invitation.memberDeviceId ?? cookieValue(req, RELAY_MEMBER_DEVICE_COOKIE) ?? undefined,
+              deviceId: invitation.memberDeviceId,
               csrfToken: cookieValue(req, RELAY_MEMBER_CSRF_COOKIE) ?? undefined,
             })
           : null;
@@ -2429,15 +2486,15 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
             sendJson(res, 409, { error: 'vapid key version mismatch', currentVersion: current.version });
             return;
           }
-          const stored = pushSubscriptions.upsert({
-            deviceId: auth.deviceId,
+          const stored = memberPushSubscriptions.upsert({
+            deviceId: memberPushKey(auth.invitationId, auth.deviceId),
             nodeId: asNodeId(body.nodeId),
             subscription: body.subscription,
             vapidKeyVersion: current.version,
           });
           sendJson(res, 201, {
             mode: 'push',
-            deviceId: stored.deviceId,
+            deviceId: auth.deviceId,
             nodeId: stored.nodeId,
             vapidKeyVersion: stored.vapidKeyVersion,
           });
@@ -2917,7 +2974,12 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
     socket.on('error', () => {
       if (!socket.destroyed) socket.destroy();
     });
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const url = parseRequestUrl(req);
+    if (!url) {
+      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     if (url.pathname === '/relay/node') {
       const token = bearer(req);
       const registration = token ? tokenIndex.get(tokenHash(token)) : undefined;
@@ -3183,6 +3245,7 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
     set?.delete(sub);
     if (set?.size === 0) subscribers.delete(nodeId);
     if (sub.auth.invitationId) {
+      evictMemberPush(sub.auth.invitationId);
       const byNode = presence.get(nodeId);
       for (const [clientId, member] of byNode ?? []) {
         if (member.invitationId === sub.auth.invitationId) byNode?.delete(clientId);
@@ -3930,6 +3993,7 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
     invitations: () => invitations.list(),
     nodeStatuses,
     pushSubscriptions: () => pushSubscriptions.list(),
+    memberPushSubscriptions: () => memberPushSubscriptions.list(),
     streamMetrics: () => ({
       clientDropped: { ...streamMetrics.clientDropped },
     }),
@@ -3938,7 +4002,7 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
       return {
         publicKey: rotated.publicKey,
         version: rotated.version,
-        invalidated: pushSubscriptions.invalidateVersion(rotated.version),
+        invalidated: invalidatePushVersion(rotated.version),
       };
     },
     sendTestPush,
