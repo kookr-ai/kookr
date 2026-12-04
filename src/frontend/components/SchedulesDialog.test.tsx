@@ -419,9 +419,9 @@ describe('SchedulesDialog search', () => {
     await act(async () => button('Run Now').click());
     await act(async () => button(enabled ? 'Pause' : 'Resume').click());
     await act(async () => button('Delete').click());
-    expect(container.querySelector('.confirm-dialog-message')?.textContent).toContain('Weekly review');
+    expect(document.querySelector('.confirm-dialog-message')?.textContent).toContain('Weekly review');
     search('nightly');
-    await act(async () => button('Delete', container.querySelector('.confirm-dialog')!).click());
+    await act(async () => button('Delete', document.querySelector('.confirm-dialog')!).click());
 
     expect(fetchMock.mock.calls).toEqual([
       ['/api/schedules/sched-second/run', { method: 'POST' }],

@@ -59,8 +59,8 @@ async function renderDialog(options: RenderOptions = {}) {
   return { container, root, opener };
 }
 
-function buttonNamed(container: HTMLElement, name: string): HTMLButtonElement {
-  const button = Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
+function buttonNamed(_container: HTMLElement, name: string): HTMLButtonElement {
+  const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
     .find((candidate) => candidate.textContent?.trim() === name);
   if (!button) throw new Error(`Missing button: ${name}`);
   return button;
@@ -122,7 +122,7 @@ describe('ConfirmDialog focus management', () => {
     const { container, root } = await renderDialog(options);
     roots.push(root);
 
-    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(document.activeElement).toBe(buttonNamed(container, 'Cancel'));
   });
 
@@ -163,7 +163,7 @@ describe('ConfirmDialog focus management', () => {
     });
     roots.push(root);
 
-    const firstFocusable = container.querySelector<HTMLAnchorElement>('a[href="/details"]');
+    const firstFocusable = document.querySelector<HTMLAnchorElement>('a[href="/details"]');
     const confirm = buttonNamed(container, 'Delete');
 
     confirm.focus();
@@ -183,7 +183,7 @@ describe('ConfirmDialog focus management', () => {
     });
     roots.push(root);
 
-    const editable = container.querySelector<HTMLElement>('[contenteditable="true"]');
+    const editable = document.querySelector<HTMLElement>('[contenteditable="true"]');
     const confirm = buttonNamed(container, 'Delete');
 
     confirm.focus();
@@ -236,7 +236,7 @@ describe('ConfirmDialog focus management', () => {
     });
     await flush();
 
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(opener);
   });
 
@@ -265,7 +265,7 @@ describe('ConfirmDialog focus management', () => {
     const { container, root } = await renderDialog({ children: control, onConfirm });
     roots.push(root);
 
-    const target = container.querySelector<HTMLElement>(selector);
+    const target = document.querySelector<HTMLElement>(selector);
     expect(target).not.toBeNull();
 
     target!.focus();
@@ -301,7 +301,7 @@ describe('ConfirmDialog focus management', () => {
     const { container, root } = await renderDialog();
     roots.push(root);
 
-    const hint = container.querySelector('.confirm-dialog-hint');
+    const hint = document.querySelector('.confirm-dialog-hint');
     expect(hint?.textContent).toBe('Esc cancel');
   });
 });

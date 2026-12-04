@@ -19,7 +19,7 @@ describe('footer account switcher', () => {
   let container: HTMLDivElement;
   let root: Root;
   let server: FakeAccountsServer;
-  const q = <T extends Element>(sel: string) => container.querySelector<T>(sel);
+  const q = <T extends Element>(sel: string) => document.querySelector<T>(sel);
   const click = async (el: Element | null | undefined) => {
     await act(async () => { el!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); });
     await flush();
@@ -88,7 +88,7 @@ describe('footer account switcher', () => {
     await click(row.querySelector('input[type="radio"]'));
     expect(server.calls).toContainEqual({ method: 'PUT', url: '/api/claude-accounts/default', body: { name: 'pro' } });
     expect(q('[data-testid="account-chip"]')!.textContent).toContain('New tasks: pro');
-    const manage = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.startsWith('Manage accounts in Settings'));
+    const manage = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.startsWith('Manage accounts in Settings'));
     await click(manage);
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(q('[data-testid="account-popover"]')).toBeNull();

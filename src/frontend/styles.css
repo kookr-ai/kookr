@@ -6669,6 +6669,10 @@ label.task-share-row {
   width: calc(100% - 32px);
   max-width: 560px;
 }
+/* Confirm modal portalled from the banner must paint above the z-index: 300 banner itself. */
+.plugin-install-dialog-overlay {
+  z-index: 310;
+}
 .plugin-install-banner code {
   background: rgba(0,0,0,0.3);
   padding: 1px 5px;
@@ -14019,6 +14023,13 @@ a.oss-productivity-empty-docs-link:visited:hover {
     align-items: stretch;
     justify-content: stretch;
     padding: 0;
+  }
+
+  .confirm-dialog,
+  .snooze-dialog,
+  .supervisor-feedback-dialog {
+    align-self: center;
+    margin: auto;
   }
 
   .dialog {

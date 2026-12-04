@@ -103,7 +103,7 @@ describe('TaskDependencyEditor', () => {
     });
 
     expect(container.querySelector('#task-dependency-menu')).toBeNull();
-    const modal = container.querySelector('[data-testid="dependency-modal"]');
+    const modal = document.querySelector('[data-testid="dependency-modal"]');
     expect(modal).not.toBeNull();
     const activeToggle = modal?.querySelector('.dependency-field-toggle button.active');
     expect(activeToggle?.textContent).toContain('Blocks');
@@ -214,7 +214,7 @@ describe('TaskDependencyEditor', () => {
       addDownstream.click();
     });
 
-    const result = Array.from(container.querySelectorAll('.dependency-result'))
+    const result = Array.from(document.querySelectorAll('.dependency-result'))
       .find((button) => button.textContent?.includes('Production update')) as HTMLButtonElement;
     await act(async () => {
       result.click();

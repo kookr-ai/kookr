@@ -3,6 +3,7 @@ import { track } from '../telemetry.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import { SNOOZE_UNTIL_NEXT_CHANGE_DURATION_MS } from '../../shared/contracts/messages.js';
+import { ModalPortal } from './ModalPortal.js';
 
 const PRESETS = [
   { key: '1', label: '5m', ms: 5 * 60 * 1000 },
@@ -130,7 +131,14 @@ export function SnoozeDialog({ agentId, agentName, title, telemetry, onSnooze, o
   }
 
   return (
-    <div className="dialog-overlay" onClick={onClose}>
+    <ModalPortal>
+      <div
+        className="dialog-overlay"
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+      >
       <div
         ref={dialogRef}
         className="snooze-dialog"
@@ -207,6 +215,7 @@ export function SnoozeDialog({ agentId, agentName, title, telemetry, onSnooze, o
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }
 

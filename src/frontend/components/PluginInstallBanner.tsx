@@ -8,6 +8,7 @@ import {
 import { getToolkitStatus, installToolkitPlugin } from '../api/index.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
+import { ModalPortal } from './ModalPortal.js';
 
 export const PLUGIN_INSTALL_DISMISS_KEY = 'kookr-plugin-install-banner-dismissed';
 
@@ -49,8 +50,9 @@ function PluginInstallConfirmDialog({
   useDialogFocus({ dialogRef, initialFocusRef: cancelButtonRef });
 
   return (
+    <ModalPortal>
     <div
-      className="dialog-overlay"
+      className="dialog-overlay plugin-install-dialog-overlay"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -130,6 +132,7 @@ function PluginInstallConfirmDialog({
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }
 

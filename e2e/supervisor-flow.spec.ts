@@ -631,6 +631,47 @@ test.describe('Supervisor flow — task lifecycle', () => {
     expect(remainingTasks).toHaveLength(1);
     expect(remainingTasks[0].status).toBe('inProgress');
   });
+
+  test('Clear completed confirm dialog stays clickable above sticky headers and overlays, and compact on mobile', async ({ page, request }, testInfo) => {
+    testInfo.setTimeout(30_000);
+    await page.setViewportSize({ width: 820, height: 900 });
+    await launchViaUI(page, 'Keep active task', '/test/project');
+    await launchViaUI(page, 'Completed task for portal check', '/test/project');
+    await waitForAgentCount(page, 2);
+
+    const res = await request.get('/api/tasks');
+    const allTasks = (await res.json()) as Array<{ id: string; status: string }>;
+    await request.post(`/api/test/complete-task/${allTasks[1].id}`);
+
+    const completedSection = page.locator('.completed-section');
+    await expect(completedSection).toBeVisible({ timeout: 5000 });
+    const clearBtn = completedSection.locator('.btn-clear-completed');
+    await expect(clearBtn).toBeVisible();
+    await clearBtn.click();
+
+    const dialog = page.getByRole('dialog', { name: 'Clear completed tasks' });
+    await expect(dialog).toBeVisible({ timeout: 2000 });
+
+    // ConfirmDialog must portal outside the sticky z-index:1 section header.
+    const insideHeader = await dialog.evaluate((el) => el.closest('.completed-section-header-row') !== null);
+    expect(insideHeader).toBe(false);
+
+    // Real pointer clicks on Cancel and Delete must succeed even at narrow widths.
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).not.toBeVisible();
+
+    // Mobile viewport check: compact confirm dialog must remain centered, not full-height stretched.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await clearBtn.click();
+    await expect(dialog).toBeVisible({ timeout: 2000 });
+    const box = await dialog.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.height).toBeLessThan(500);
+    expect(box!.y).toBeGreaterThan(50);
+
+    await dialog.getByRole('button', { name: 'Delete' }).click();
+    await expect(page.locator('.toast-undo')).toContainText('Deleting 1 finished task');
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -104,7 +104,7 @@ describe('DetailPanel migrate action (RFC: rfc-cross-agent-task-migration)', () 
 
     // The control now opens a centered confirm dialog; its confirm button is
     // labelled "Migrate" (not an inline "Go").
-    const confirmButton = Array.from(container.querySelectorAll('button'))
+    const confirmButton = Array.from(document.querySelectorAll('button'))
       .find((b) => b.textContent === 'Migrate') as HTMLButtonElement | undefined;
     expect(confirmButton).toBeInstanceOf(HTMLButtonElement);
 

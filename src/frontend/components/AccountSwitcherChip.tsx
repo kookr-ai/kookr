@@ -8,6 +8,7 @@ import {
   useClaudeAccounts,
 } from '../store/claude-accounts.js';
 import { AccountTestQuota } from './AccountTestQuota.js';
+import { ModalPortal } from './ModalPortal.js';
 
 /**
  * Footer chip naming the account new tasks launch on, with a popover to change
@@ -60,6 +61,7 @@ export function AccountSwitcherChip({ onOpenAccountSettings }: { onOpenAccountSe
         <span className="account-chip-short" aria-hidden="true">{currentName.slice(0, 2)}</span>
       </button>
       {open && (
+        <ModalPortal kind="popover">
         <div
           ref={popoverRef}
           className="account-popover"
@@ -114,6 +116,7 @@ export function AccountSwitcherChip({ onOpenAccountSettings }: { onOpenAccountSe
             </button>
           )}
         </div>
+        </ModalPortal>
       )}
     </div>
   );

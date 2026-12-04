@@ -93,4 +93,56 @@ describe('useEscapeToClose', () => {
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledOnce();
   });
+
+  test('closes only the topmost nested modal on Escape (LIFO)', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    const closeParent = vi.fn();
+    const closeChild = vi.fn();
+
+    function Layer({ onClose }: { onClose: () => void }) {
+      useEscapeToClose(onClose);
+      return null;
+    }
+
+    act(() => {
+      root = createRoot(container);
+      root.render(
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(Layer, { onClose: closeParent }),
+          React.createElement(Layer, { onClose: closeChild }),
+        ),
+      );
+    });
+
+    act(() => fireEscape());
+    expect(closeChild).toHaveBeenCalledTimes(1);
+    expect(closeParent).not.toHaveBeenCalled();
+
+    // After the child unmounts, the next Escape closes the parent.
+    act(() => {
+      root.render(React.createElement(Layer, { onClose: closeParent }));
+    });
+    act(() => fireEscape());
+    expect(closeParent).toHaveBeenCalledTimes(1);
+  });
+
+  test('stops immediate propagation so global window Escape handlers do not fire', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    const closeModal = vi.fn();
+    const globalHandler = vi.fn();
+    window.addEventListener('keydown', globalHandler);
+
+    try {
+      mount(closeModal);
+      act(() => fireEscape());
+      expect(closeModal).toHaveBeenCalledTimes(1);
+      expect(globalHandler).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', globalHandler);
+    }
+  });
 });

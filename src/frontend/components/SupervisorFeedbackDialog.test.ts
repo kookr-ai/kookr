@@ -31,7 +31,7 @@ describe('SupervisorFeedbackDialog', () => {
   }
 
   function findSubmitButton(): HTMLButtonElement {
-    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('button'));
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('button'));
     const submit = buttons.find((b) => b.textContent === 'Not a real issue' || b.textContent === 'Missed a real issue');
     if (!submit) throw new Error('submit button not found');
     return submit;
@@ -80,7 +80,7 @@ describe('SupervisorFeedbackDialog', () => {
     const submit = findSubmitButton();
     expect(submit.disabled).toBe(true);
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!;
     await act(async () => setValue(textarea, '   '));
     expect(submit.disabled).toBe(true);
 
@@ -105,8 +105,8 @@ describe('SupervisorFeedbackDialog', () => {
       }));
     });
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
-    const select = container.querySelector<HTMLSelectElement>('select')!;
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!;
+    const select = document.querySelector<HTMLSelectElement>('select')!;
     await act(async () => setValue(textarea, 'visibly stuck'));
     await act(async () => setValue(select, 'stale_agent'));
 
@@ -132,7 +132,7 @@ describe('SupervisorFeedbackDialog', () => {
       }));
     });
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!;
     await act(async () => setValue(textarea, 'something off'));
 
     await act(async () => {
@@ -155,7 +155,7 @@ describe('SupervisorFeedbackDialog', () => {
       }));
     });
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!;
     await act(async () => setValue(textarea, 'real reason'));
     await act(async () => {
       textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
@@ -181,7 +181,7 @@ describe('SupervisorFeedbackDialog', () => {
       }));
     });
 
-    const overlay = container.querySelector<HTMLDivElement>('.dialog-overlay')!;
+    const overlay = document.querySelector<HTMLDivElement>('.dialog-overlay')!;
     await act(async () => {
       overlay.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
@@ -201,7 +201,7 @@ describe('SupervisorFeedbackDialog', () => {
       }));
     });
 
-    const dialog = container.querySelector<HTMLDivElement>('.supervisor-feedback-dialog')!;
+    const dialog = document.querySelector<HTMLDivElement>('.supervisor-feedback-dialog')!;
     await act(async () => {
       dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
@@ -237,7 +237,7 @@ describe('SupervisorFeedbackDialog', () => {
       }));
     });
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!;
     expect(document.activeElement).toBe(textarea);
   });
 
@@ -252,7 +252,7 @@ describe('SupervisorFeedbackDialog', () => {
       }));
     });
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!;
     // In FP mode the submit button is always enabled, so it is the last focusable.
     const submit = findSubmitButton();
     expect(submit.disabled).toBe(false);
@@ -286,7 +286,7 @@ describe('SupervisorFeedbackDialog', () => {
     expect(document.activeElement).toBe(outside);
 
     const escapedFocus = sendTab();
-    expect(container.querySelector('.supervisor-feedback-dialog')!.contains(document.activeElement)).toBe(true);
+    expect(document.querySelector('.supervisor-feedback-dialog')!.contains(document.activeElement)).toBe(true);
     expect(escapedFocus.defaultPrevented).toBe(true);
 
     outside.remove();
@@ -307,7 +307,7 @@ describe('SupervisorFeedbackDialog', () => {
         onClose: vi.fn(),
       }));
     });
-    expect(document.activeElement).toBe(container.querySelector('textarea'));
+    expect(document.activeElement).toBe(document.querySelector('textarea'));
 
     await act(async () => root.unmount());
     expect(document.activeElement).toBe(opener);
@@ -327,8 +327,8 @@ describe('SupervisorFeedbackDialog', () => {
         onClose: vi.fn(),
       }));
     });
-    expect(container.textContent).toContain('Specific supervisor text');
-    expect(container.querySelector('select')).toBeNull();
+    expect(document.body.textContent).toContain('Specific supervisor text');
+    expect(document.querySelector('select')).toBeNull();
 
     await act(async () => {
       root.render(React.createElement(SupervisorFeedbackDialog, {
@@ -339,7 +339,7 @@ describe('SupervisorFeedbackDialog', () => {
         onClose: vi.fn(),
       }));
     });
-    expect(container.textContent).not.toContain('should not appear');
-    expect(container.querySelector('select')).not.toBeNull();
+    expect(document.body.textContent).not.toContain('should not appear');
+    expect(document.querySelector('select')).not.toBeNull();
   });
 });

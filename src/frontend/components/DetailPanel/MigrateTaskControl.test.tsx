@@ -38,12 +38,12 @@ function migratableOk(candidates: MigratableResponse['candidates']): ApiResult<M
   return { ok: true, status: 200, body: { targetAgent: 'codex-cli', candidates } };
 }
 
-function findEligibilityLine(container: HTMLElement): string {
-  return container.querySelector('[data-testid="migrate-eligibility"]')?.textContent ?? '';
+function findEligibilityLine(_container: HTMLElement): string {
+  return document.querySelector('[data-testid="migrate-eligibility"]')?.textContent ?? '';
 }
 
-function confirmButton(container: HTMLElement): HTMLButtonElement {
-  const buttons = Array.from(container.querySelectorAll('.confirm-dialog-actions button'));
+function confirmButton(_container: HTMLElement): HTMLButtonElement {
+  const buttons = Array.from(document.querySelectorAll('.confirm-dialog-actions button'));
   const btn = buttons.find((b) => b.textContent === 'Migrate' || b.textContent === 'Migrating…');
   if (!(btn instanceof HTMLButtonElement)) throw new Error('confirm button not found');
   return btn;

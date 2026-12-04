@@ -108,7 +108,7 @@ async function waitForElement<T extends Element>(container: Element, selector: s
   // panel can take ~1.2s to mount when 380+ test files compete for the CPU).
   while (Date.now() - startedAt < 5_000) {
     await flush();
-    const element = container.querySelector<T>(selector);
+    const element = container.querySelector<T>(selector) ?? document.body.querySelector<T>(selector);
     if (element) return element;
   }
   throw new Error(`Timed out waiting for ${selector}`);
@@ -255,9 +255,9 @@ describe('App operations modal shortcuts', () => {
     });
     await settleCleanupVerdicts();
 
-    expect(container.textContent).toContain('Complete Task');
-    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Thumbs up"]')).toBeInstanceOf(HTMLButtonElement);
-    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Thumbs down"]')).toBeInstanceOf(HTMLButtonElement);
+    expect(document.body.textContent).toContain('Complete Task');
+    expect(document.querySelector<HTMLButtonElement>('button[aria-label="Thumbs up"]')).toBeInstanceOf(HTMLButtonElement);
+    expect(document.querySelector<HTMLButtonElement>('button[aria-label="Thumbs down"]')).toBeInstanceOf(HTMLButtonElement);
     const cleanupCheckbox = await waitForElement<HTMLInputElement>(
       container,
       '.complete-cleanup-checkbox input[type="checkbox"]',
@@ -452,11 +452,11 @@ describe('App operations modal shortcuts', () => {
     // The server reports the worktree as removable; the live loop still vetoes it.
     await settleCleanupVerdicts();
 
-    const cleanupCheckbox = container.querySelector<HTMLInputElement>('.complete-cleanup-checkbox input[type="checkbox"]');
+    const cleanupCheckbox = document.querySelector<HTMLInputElement>('.complete-cleanup-checkbox input[type="checkbox"]');
     expect(cleanupCheckbox).not.toBeNull();
     expect(cleanupCheckbox!.disabled).toBe(true);
     expect(cleanupCheckbox!.checked).toBe(false);
-    expect(container.textContent).toContain('Ralph loop still active');
+    expect(document.body.textContent).toContain('Ralph loop still active');
 
     const confirmButton = await waitForElement<HTMLButtonElement>(container, '.confirm-dialog-actions .btn-primary');
     await act(async () => {
@@ -656,7 +656,7 @@ describe('App operations modal shortcuts', () => {
       clearButton.click();
     });
 
-    expect(container.querySelector('.confirm-dialog-message')?.textContent).toContain('Delete 1 finished task?');
+    expect(document.querySelector('.confirm-dialog-message')?.textContent).toContain('Delete 1 finished task?');
 
     const deleteButton = await waitForElement<HTMLButtonElement>(container, '.confirm-dialog-actions .btn-danger');
     websocketMock.send.mockClear();
@@ -711,7 +711,7 @@ describe('App operations modal shortcuts', () => {
     await act(async () => {
       clearButton.click();
     });
-    expect(container.querySelector('.confirm-dialog-message')?.textContent).toContain('Delete 2 finished tasks?');
+    expect(document.querySelector('.confirm-dialog-message')?.textContent).toContain('Delete 2 finished tasks?');
 
     const deleteButton = await waitForElement<HTMLButtonElement>(container, '.confirm-dialog-actions .btn-danger');
     websocketMock.send.mockClear();
@@ -810,7 +810,7 @@ describe('App operations modal shortcuts', () => {
       thumbsDown.click();
     });
 
-    const checkboxes = Array.from(container.querySelectorAll<HTMLInputElement>('.complete-feedback-checkbox input[type="checkbox"]'));
+    const checkboxes = Array.from(document.querySelectorAll<HTMLInputElement>('.complete-feedback-checkbox input[type="checkbox"]'));
     expect(checkboxes).toHaveLength(2);
     expect(checkboxes[1]!.checked).toBe(true);
 

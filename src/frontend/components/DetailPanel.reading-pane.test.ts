@@ -509,6 +509,6 @@ describe('DetailPanel reading pane header and facts (#3561 slice 4b)', () => {
   test('Snooze in the decision card opens the snooze dialog', () => {
     render(makeAgent({ anomaly: { type: 'needs_input', severity: 'info', explanation: 'x', detectedAt: new Date().toISOString() } } as unknown as Partial<AgentState>));
     act(() => q('finding-snooze')!.click());
-    expect(container.querySelector('.snooze-dialog')).not.toBeNull();
+    expect(document.querySelector('.snooze-dialog')).not.toBeNull();
   });
 });

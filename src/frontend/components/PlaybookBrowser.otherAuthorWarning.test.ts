@@ -131,7 +131,7 @@ describe('PlaybookBrowser other-author warning', () => {
     await act(async () => { submitForm(); });
     await flush();
 
-    expect(container.querySelector('.confirm-dialog')).toBeNull();
+    expect(document.querySelector('.confirm-dialog')).toBeNull();
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ type: 'launchPlaybook', playbookPath: 'implement-github-issue.md' });
     expect(closeCount).toBe(1);
@@ -168,8 +168,8 @@ describe('PlaybookBrowser other-author warning', () => {
     await act(async () => { submitForm(); });
     await flush();
 
-    expect(container.querySelector('.confirm-dialog')).toBeTruthy();
-    expect(container.textContent).toContain('Implementing issues from other authors');
+    expect(document.querySelector('.confirm-dialog')).toBeTruthy();
+    expect(document.body.textContent).toContain('Implementing issues from other authors');
     expect(sent).toHaveLength(0);
     expect(closeCount).toBe(0);
     expect(localStorage.getItem(SUPPRESS_KEY)).toBeNull();
@@ -187,7 +187,7 @@ describe('PlaybookBrowser other-author warning', () => {
     await act(async () => { submitForm(); });
     await flush();
 
-    expect(container.querySelector('.confirm-dialog')).toBeTruthy();
+    expect(document.querySelector('.confirm-dialog')).toBeTruthy();
     expect(sent).toHaveLength(0);
   });
 
@@ -197,7 +197,7 @@ describe('PlaybookBrowser other-author warning', () => {
     await act(async () => { submitForm(); });
     await flush();
 
-    const confirmBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.confirm-dialog-actions button'))
+    const confirmBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.confirm-dialog-actions button'))
       .find((b) => b.textContent === 'Continue anyway')!;
     await act(async () => { confirmBtn.click(); });
     await flush();
@@ -214,10 +214,10 @@ describe('PlaybookBrowser other-author warning', () => {
     await act(async () => { submitForm(); });
     await flush();
 
-    const checkbox = container.querySelector<HTMLInputElement>('.confirm-dialog-checkbox input[type="checkbox"]')!;
+    const checkbox = document.querySelector<HTMLInputElement>('.confirm-dialog-checkbox input[type="checkbox"]')!;
     await act(async () => { checkbox.click(); });
 
-    const confirmBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.confirm-dialog-actions button'))
+    const confirmBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.confirm-dialog-actions button'))
       .find((b) => b.textContent === 'Continue anyway')!;
     await act(async () => { confirmBtn.click(); });
     await flush();
@@ -232,12 +232,12 @@ describe('PlaybookBrowser other-author warning', () => {
     await act(async () => { submitForm(); });
     await flush();
 
-    const cancelBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.confirm-dialog-actions button'))
+    const cancelBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.confirm-dialog-actions button'))
       .find((b) => b.textContent === 'Cancel')!;
     await act(async () => { cancelBtn.click(); });
     await flush();
 
-    expect(container.querySelector('.confirm-dialog')).toBeNull();
+    expect(document.querySelector('.confirm-dialog')).toBeNull();
     expect(sent).toHaveLength(0);
     expect(closeCount).toBe(0);
     // The detail form is still on screen.
@@ -251,7 +251,7 @@ describe('PlaybookBrowser other-author warning', () => {
     await act(async () => { submitForm(); });
     await flush();
 
-    expect(container.querySelector('.confirm-dialog')).toBeNull();
+    expect(document.querySelector('.confirm-dialog')).toBeNull();
     expect(sent).toHaveLength(1);
   });
 
@@ -269,7 +269,7 @@ describe('PlaybookBrowser other-author warning', () => {
     await act(async () => { submitForm(); });
     await flush();
 
-    expect(container.querySelector('.confirm-dialog')).toBeNull();
+    expect(document.querySelector('.confirm-dialog')).toBeNull();
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ playbookPath: 'other.md' });
   });
