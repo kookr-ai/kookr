@@ -50,12 +50,12 @@ function mockGhSpawn(stdout: string): void {
     const child = new EventEmitter() as EventEmitter & {
       stdout: EventEmitter;
       stderr: EventEmitter;
-      stdin: { write: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
+      stdin: EventEmitter & { write: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
       kill: ReturnType<typeof vi.fn>;
     };
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
-    child.stdin = {
+    child.stdin = Object.assign(new EventEmitter(), {
       write: vi.fn(),
       end: vi.fn(() => {
         queueMicrotask(() => {
@@ -63,7 +63,7 @@ function mockGhSpawn(stdout: string): void {
           child.emit('close', 0);
         });
       }),
-    };
+    });
     child.kill = vi.fn();
     return child;
   });
@@ -74,12 +74,12 @@ function mockGhSpawnFailure(stdout: string, stderr: string): void {
     const child = new EventEmitter() as EventEmitter & {
       stdout: EventEmitter;
       stderr: EventEmitter;
-      stdin: { write: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
+      stdin: EventEmitter & { write: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
       kill: ReturnType<typeof vi.fn>;
     };
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
-    child.stdin = {
+    child.stdin = Object.assign(new EventEmitter(), {
       write: vi.fn(),
       end: vi.fn(() => {
         queueMicrotask(() => {
@@ -88,7 +88,7 @@ function mockGhSpawnFailure(stdout: string, stderr: string): void {
           child.emit('close', 1);
         });
       }),
-    };
+    });
     child.kill = vi.fn();
     return child;
   });
@@ -99,12 +99,12 @@ function mockGhSpawnOnce(result: { stdout?: string; stderr?: string; code: numbe
     const child = new EventEmitter() as EventEmitter & {
       stdout: EventEmitter;
       stderr: EventEmitter;
-      stdin: { write: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
+      stdin: EventEmitter & { write: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
       kill: ReturnType<typeof vi.fn>;
     };
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
-    child.stdin = {
+    child.stdin = Object.assign(new EventEmitter(), {
       write: vi.fn(),
       end: vi.fn(() => {
         queueMicrotask(() => {
@@ -113,7 +113,7 @@ function mockGhSpawnOnce(result: { stdout?: string; stderr?: string; code: numbe
           child.emit('close', result.code);
         });
       }),
-    };
+    });
     child.kill = vi.fn();
     return child;
   });
