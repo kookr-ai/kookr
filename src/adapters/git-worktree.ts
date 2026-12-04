@@ -400,10 +400,11 @@ function getWorktreePaths(task: Task): string[] {
 
 /**
  * Find a live user, other than this cleanup, that still needs the worktree:
- * another open/inProgress task with a session in it
+ * another non-terminal task (open, pending or inProgress) with a session in
+ * it, or with no session yet and the path as its cwd
  * (`shared-with-active-task`), or a playbook chain that will run another
- * iteration in it (`reserved-for-chain`). Another active task wins when both
- * hold the path, since it is the more immediate user.
+ * iteration in it (`reserved-for-chain`). A task with a session there wins
+ * over the chain, since it is the more immediate user.
  *
  * A chain tip counts even once it is terminal, and even when it is the task
  * being cleaned up: a finished iteration stays the tip until the chain service's
@@ -420,11 +421,17 @@ function findWorktreeHolder(
   worktreePath: string,
 ): 'shared-with-active-task' | 'reserved-for-chain' | undefined {
   const allTasks = taskStore.viewTasks();
-  for (const task of allTasks) {
-    const otherActiveTask = task.id !== taskId && (task.status === 'open' || task.status === 'inProgress');
-    if (otherActiveTask && hasWorktreeSessionAt(task, worktreePath)) return 'shared-with-active-task';
-  }
-  return chainReservesPath(allTasks, worktreePath, taskId) ? 'reserved-for-chain' : undefined;
+  const liveOthers = allTasks.filter((task) => task.id !== taskId && !isTerminalStatus(task.status));
+  if (liveOthers.some((task) => hasWorktreeSessionAt(task, worktreePath))) return 'shared-with-active-task';
+  if (chainReservesPath(allTasks, worktreePath, taskId)) return 'reserved-for-chain';
+  // A live task with no session yet (a queued `pending` launch, a reopened
+  // task awaiting relaunch) will run in its cwd, so it holds that path too
+  // (issue #4356). Checked after the chain, so a queued chain successor is
+  // still reported as the chain's hold.
+  const sessionlessHolder = liveOthers.some(
+    (task) => task.sessions.length === 0 && samePath(task.cwd, worktreePath),
+  );
+  return sessionlessHolder ? 'shared-with-active-task' : undefined;
 }
 
 /**
@@ -654,6 +661,17 @@ export async function reclaimEndedChainWorktree(
   return reaped.length > 0;
 }
 
+/**
+ * True when cleanup must stop touching this task's worktree: the task is gone,
+ * or it is no longer terminal. Checking only `'open'` missed a reopened or
+ * crash-recovered task that had already advanced to `pending`/`inProgress`
+ * while git inspection ran, and deleted its live worktree (issue #4356).
+ */
+function isTaskLiveOrGone(taskStore: TaskStore, taskId: string): boolean {
+  const status = taskStore.getTask(taskId)?.status;
+  return !status || !isTerminalStatus(status);
+}
+
 // Returns true only when the worktree directory was actually removed from
 // disk (so callers can report an honest reap count); false when it was
 // preserved, skipped, already gone, or removal failed.
@@ -696,8 +714,9 @@ async function cleanupSingleWorktree(
 
   // --- Destructive steps: check task status before each ---
 
-  // Guard: abort if task was reopened
-  if (taskStore.getTask(taskId)?.status === 'open') {
+  // Guard: abort if the task is live again (reopened, or relaunched by crash
+  // recovery and already `pending`/`inProgress`) or no longer exists.
+  if (isTaskLiveOrGone(taskStore, taskId)) {
     await interactionLog?.append({
       type: 'worktree_skipped',
       taskId,
@@ -739,7 +758,7 @@ async function cleanupSingleWorktree(
   markWorktreeCleanedUp(taskStore, taskId, task, worktreePath);
 
   // Guard again before prune + branch delete
-  if (taskStore.getTask(taskId)?.status === 'open') {
+  if (isTaskLiveOrGone(taskStore, taskId)) {
     await interactionLog?.append({
       type: 'worktree_skipped',
       taskId,
@@ -760,7 +779,7 @@ async function cleanupSingleWorktree(
       cleanedBranch,
       {
         baselineRef: verdict.baselineRef ?? '',
-        shouldAbort: () => taskStore.getTask(taskId)?.status === 'open',
+        shouldAbort: () => isTaskLiveOrGone(taskStore, taskId),
       },
     );
     if (!branchDeleted) {

@@ -1670,7 +1670,7 @@ export class ScheduleService {
         reasonCode: 'none',
         ...terminalReasonPatch,
       },
-      executionLedger: updateLedgerEntryForTask(schedule.executionLedger, taskId, {
+      executionLedger: closeMidFlightLedgerRowsForTask(schedule.executionLedger, taskId, {
         outcome: status,
         reasonCode: 'none',
         completedAt: new Date().toISOString(),
@@ -1788,7 +1788,7 @@ export class ScheduleService {
             reasonCode: 'unknown_after_restart',
             message: 'Task state could not be reconciled after restart',
           },
-          executionLedger: updateLedgerEntryForTask(schedule.executionLedger, latest.taskId, {
+          executionLedger: closeMidFlightLedgerRowsForTask(schedule.executionLedger, latest.taskId, {
             outcome: 'unknown_after_restart',
             reasonCode: 'unknown_after_restart',
             message: 'Task state could not be reconciled after restart',
@@ -1888,7 +1888,7 @@ export class ScheduleService {
             reasonCode: 'reconciled_after_restart',
             ...reconciledTerminalReasonPatch,
           },
-          executionLedger: updateLedgerEntryForTask(schedule.executionLedger, task.id, {
+          executionLedger: closeMidFlightLedgerRowsForTask(schedule.executionLedger, task.id, {
             outcome: scheduleOutcome,
             reasonCode: 'reconciled_after_restart',
             completedAt: task.updatedAt.toISOString(),
@@ -2042,23 +2042,12 @@ function ledgerEntryFromReceipt(
   };
 }
 
-function updateLedgerEntryForTask(
-  ledger: ScheduleExecutionLedgerEntry[],
-  taskId: string,
-  patch: Pick<ScheduleExecutionLedgerEntry, 'outcome' | 'reasonCode' | 'completedAt'> & Partial<Pick<ScheduleExecutionLedgerEntry, 'message' | 'tokenUsage' | 'artifacts' | 'mergeCommit' | 'terminalReason'>>,
-): ScheduleExecutionLedgerEntry[] {
-  let updated = false;
-  const next = ledger.map((entry) => {
-    if (entry.taskId !== taskId) return entry;
-    updated = true;
-    return { ...entry, ...patch };
-  });
-  return updated ? next : ledger;
-}
-
 /**
  * Close the original fire's mid-flight ledger row without rewriting overlap
  * skip rows that borrowed the same taskId as a blocking pointer (issue #2458).
+ * Every terminal write goes through here: rewriting those skip rows to
+ * `completed` multiplied the rollup's completed count, cost, tokens and merges
+ * by (1 + skip count) (issue #4356).
  */
 function closeMidFlightLedgerRowsForTask(
   ledger: ScheduleExecutionLedgerEntry[],

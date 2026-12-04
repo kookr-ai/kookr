@@ -884,6 +884,58 @@ describe('completeTask', () => {
   });
 });
 
+describe('schedule terminal reporting from complete/cancel (issue #4356)', () => {
+  beforeEach(() => {
+    mockCleanupTaskWorktrees.mockReset().mockResolvedValue(undefined);
+  });
+
+  function liveTask(): Task {
+    return lifecycleTask({
+      id: 'task-4356',
+      status: 'inProgress',
+      sessions: [{ tmuxSession: 'kookr-s1', lastStatus: 'inProgress' }] as any,
+    });
+  }
+
+  test('completeTask reports completed to the schedule hook once', async () => {
+    const recordScheduleTaskTerminal = vi.fn();
+    const deps = makeLifecycleDeps({ recordScheduleTaskTerminal });
+    (deps.taskStore.getTask as ReturnType<typeof vi.fn>).mockReturnValue(liveTask());
+
+    await completeTask('task-4356', deps);
+
+    expect(recordScheduleTaskTerminal.mock.calls).toEqual([['task-4356', 'completed', undefined]]);
+  });
+
+  test('cancelTask reports cancelled with no failure reason to the schedule hook once', async () => {
+    const recordScheduleTaskTerminal = vi.fn();
+    const deps = makeLifecycleDeps({ recordScheduleTaskTerminal });
+    (deps.taskStore.getTask as ReturnType<typeof vi.fn>).mockReturnValue(liveTask());
+
+    await cancelTask('task-4356', deps);
+
+    expect(recordScheduleTaskTerminal.mock.calls).toEqual([['task-4356', 'cancelled', undefined]]);
+  });
+
+  test('a failing schedule hook never fails the transition or skips worktree cleanup', async () => {
+    const recordScheduleTaskTerminal = vi.fn().mockRejectedValue(new Error('schedules.json unwritable'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const run of [completeTask, cancelTask]) {
+        mockCleanupTaskWorktrees.mockClear();
+        const deps = makeLifecycleDeps({ recordScheduleTaskTerminal });
+        (deps.taskStore.getTask as ReturnType<typeof vi.fn>).mockReturnValue(liveTask());
+
+        await expect(run('task-4356', deps)).resolves.toBeUndefined();
+        expect(mockCleanupTaskWorktrees).toHaveBeenCalled();
+      }
+      expect(recordScheduleTaskTerminal).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 describe('cancelTask', () => {
   beforeEach(() => {
     mockCleanupTaskWorktrees.mockReset().mockResolvedValue(undefined);

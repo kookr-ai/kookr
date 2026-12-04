@@ -206,9 +206,80 @@ describe('TaskLifecycleCommands.completeTask', () => {
       expect.objectContaining({ id: task.id }),
       [expect.objectContaining({ type: 'tool_use' })],
     );
-    expect(deps.scheduleService?.recordTaskTerminalOutcome).toHaveBeenCalledWith(task.id, 'completed');
+    expect(deps.scheduleService?.recordTaskTerminalOutcome).toHaveBeenCalledWith(task.id, 'completed', undefined);
     expect(deps.tryPromotePending).toHaveBeenCalledOnce();
     expect(taskStore.getPendingSignal(task.id)).toBeUndefined();
+  });
+});
+
+describe('TaskLifecycleCommands schedule reporting (issue #4356)', () => {
+  beforeEach(() => {
+    mockBuildTaskCompletionMetadata.mockReset().mockResolvedValue({ digest: undefined, taskTokenUsage: undefined });
+    mockCleanupTaskWorktrees.mockReset().mockResolvedValue(undefined);
+  });
+
+  function depsWithBaseHook(taskStore: TaskStore) {
+    const baseHook = vi.fn(async () => undefined);
+    const { deps, monitor } = makeDeps(taskStore);
+    const baseDeps = deps.getLifecycleDeps;
+    deps.getLifecycleDeps = () => ({ ...baseDeps(), recordScheduleTaskTerminal: baseHook });
+    return { deps, monitor, baseHook };
+  }
+
+  test('a provider_transient reclassification is reported as that failure, never as completed', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask('Scheduled run', '/repo');
+    addSession(taskStore, task.id);
+    const { deps, monitor } = makeDeps(taskStore);
+    vi.spyOn(monitor, 'getAgentEvents').mockReturnValue([
+      { type: 'session_start', sessionId: 'kookr-session' },
+      { type: 'stop', sessionId: 'kookr-session', lastMessage: 'API Error: 529 Overloaded' },
+    ] as never);
+
+    await new TaskLifecycleCommands(deps).completeTask(task.id);
+
+    expect(taskStore.getTask(task.id)?.status).toBe('terminated');
+    const record = deps.scheduleService!.recordTaskTerminalOutcome as ReturnType<typeof vi.fn>;
+    expect(record.mock.calls).toEqual([[task.id, 'cancelled', 'provider_transient']]);
+  });
+
+  test('a completion is reported to the schedule service exactly once', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask('Complete once', '/repo');
+    addSession(taskStore, task.id);
+    const { deps, baseHook } = depsWithBaseHook(taskStore);
+
+    await new TaskLifecycleCommands(deps).completeTask(task.id);
+
+    expect(deps.scheduleService?.recordTaskTerminalOutcome).toHaveBeenCalledTimes(1);
+    expect(deps.scheduleService?.recordTaskTerminalOutcome).toHaveBeenCalledWith(task.id, 'completed', undefined);
+    expect(baseHook).not.toHaveBeenCalled();
+  });
+
+  test('a cancel is reported to the schedule service exactly once', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask('Cancel once', '/repo');
+    addSession(taskStore, task.id);
+    const { deps, baseHook } = depsWithBaseHook(taskStore);
+
+    await new TaskLifecycleCommands(deps).cancelTask(task.id);
+
+    expect(deps.scheduleService?.recordTaskTerminalOutcome).toHaveBeenCalledTimes(1);
+    expect(deps.scheduleService?.recordTaskTerminalOutcome).toHaveBeenCalledWith(task.id, 'cancelled', undefined);
+    expect(baseHook).not.toHaveBeenCalled();
+  });
+
+  test('without a schedule service the lifecycle deps\' own hook still reports', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask('No schedule service', '/repo');
+    addSession(taskStore, task.id);
+    const { deps, baseHook } = depsWithBaseHook(taskStore);
+    delete deps.scheduleService;
+
+    await new TaskLifecycleCommands(deps).completeTask(task.id);
+
+    expect(baseHook).toHaveBeenCalledTimes(1);
+    expect(baseHook).toHaveBeenCalledWith(task.id, 'completed', undefined);
   });
 });
 
@@ -320,7 +391,7 @@ describe('TaskLifecycleCommands.cancelTask', () => {
     expect(order).toEqual(['cancelLoop', 'stop']);
     expect(taskStore.getTask(task.id)?.status).toBe('cancelled');
     expect(taskStore.getPendingSignal(task.id)).toBeUndefined();
-    expect(deps.scheduleService?.recordTaskTerminalOutcome).toHaveBeenCalledWith(task.id, 'cancelled');
+    expect(deps.scheduleService?.recordTaskTerminalOutcome).toHaveBeenCalledWith(task.id, 'cancelled', undefined);
   });
 });
 
@@ -1091,7 +1162,7 @@ describe('TaskLifecycleCommands.batchAbortTasks', () => {
     expect(taskStore.getTask(b.id)?.status).toBe('cancelled');
     expect(stop).toHaveBeenCalledWith('kookr-a');
     expect(stop).toHaveBeenCalledWith('kookr-b');
-    expect(deps.scheduleService?.recordTaskTerminalOutcome).toHaveBeenCalledWith(a.id, 'cancelled');
+    expect(deps.scheduleService?.recordTaskTerminalOutcome).toHaveBeenCalledWith(a.id, 'cancelled', undefined);
   });
 
   test('reports mixed live / terminal / missing tasks per task', async () => {

@@ -16,6 +16,7 @@ import {
   type ScheduleLedgerEnrichment,
 } from './schedule-service.js';
 import { ScheduleValidator } from './schedule-validator.js';
+import { computeScheduleRollup } from '../core/schedule-rollup.js';
 import type { ServerMessage } from '../shared/contracts/messages.js';
 
 function withService(testFn: (service: ScheduleService, store: ScheduleStore, dir: string) => void | Promise<void>): Promise<void> | void {
@@ -1902,6 +1903,113 @@ describe('ScheduleService consecutive-failure alerting (issue #1665)', () => {
     } finally {
       cleanup();
     }
+  });
+});
+
+describe('ScheduleService overlap-skip rows survive the run closing (issue #4356)', () => {
+  const RUN_COST: ScheduleLedgerEnrichment = {
+    tokenUsage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 2 },
+    mergeCommit: 'abc1234',
+  };
+
+  async function withRunAndTwoSkips(
+    taskId: string,
+    testFn: (service: ScheduleService, store: ScheduleStore, scheduleId: string) => Promise<void>,
+  ): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), 'schedule-skip-rollup-4356-'));
+    try {
+      const store = new ScheduleStore(dir);
+      const service = new ScheduleService({
+        store,
+        validator: new ScheduleValidator(),
+        resolveLedgerEnrichment: (id) => (id === taskId ? RUN_COST : undefined),
+      });
+      const schedule = store.create({
+        name: 'Overlapping belt',
+        cron: '*/15 * * * *',
+        playbook: { path: 'daily.md', parameters: {} },
+        cwd: '/tmp',
+      });
+      const run = await service.reserveExecution(schedule, 'cron', '2026-12-01T10:00:00.000Z');
+      await service.markExecutionAccepted(schedule.id, run.id, taskId, false);
+      // The next two cron ticks find the run still active; each skip row
+      // carries the blocking run's taskId as its pointer.
+      for (const scheduledFor of ['2026-12-01T10:15:00.000Z', '2026-12-01T10:30:00.000Z']) {
+        const skip = await service.reserveExecution(store.get(schedule.id)!, 'cron', scheduledFor);
+        await service.markExecutionOutcome(
+          schedule.id,
+          skip.id,
+          'skipped_active',
+          'previous_run_active',
+          'Previous run still active',
+          { blockingTaskId: taskId },
+        );
+      }
+      const skips = store.get(schedule.id)!.executionLedger.filter((row) => row.outcome === 'skipped_active');
+      expect(skips.map((row) => row.taskId)).toEqual([taskId, taskId]);
+      await testFn(service, store, schedule.id);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Startup reconcile only closes a run whose latest execution is still
+  // mid-flight. Put the latest pointer back on the run, as a ledger persisted
+  // with the run still `running` and skip rows behind it reads at boot.
+  function latestBackOnTheRun(store: ScheduleStore, scheduleId: string): void {
+    const schedule = store.get(scheduleId)!;
+    store.replace({ ...schedule, latestExecution: { ...schedule.latestExecution!, outcome: 'running', reasonCode: 'none' } });
+  }
+
+  function expectOneCountedRun(
+    store: ScheduleStore,
+    scheduleId: string,
+    outcome: ScheduleExecutionOutcome,
+    { withCost }: { withCost: boolean },
+  ): void {
+    const schedule = store.get(scheduleId)!;
+    const rollup = computeScheduleRollup(schedule, '2026-12-01T12:00:00.000Z');
+    expect(rollup.outcomes[outcome]).toBe(1);
+    expect(rollup.outcomes.skipped_active).toBe(2);
+    if (withCost) {
+      expect(rollup.costUsd).toBe(2);
+      expect(rollup.merged).toBe(1);
+    }
+  }
+
+  it('a live completion closes only the run row, not the overlap-skip rows', async () => {
+    await withRunAndTwoSkips('task-run', async (service, store, scheduleId) => {
+      await service.recordTaskTerminalOutcome('task-run', 'completed');
+
+      expectOneCountedRun(store, scheduleId, 'completed', { withCost: true });
+    });
+  });
+
+  it('startup reconcile closes only the run row, not the overlap-skip rows', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask('Scheduled work', '/tmp');
+    taskStore.startTask(task.id);
+    taskStore.completeTask(task.id);
+    await withRunAndTwoSkips(task.id, async (service, store, scheduleId) => {
+      latestBackOnTheRun(store, scheduleId);
+
+      await service.reconcileOnStartup(taskStore);
+
+      // Reconcile joins cost from the task record, which has none here.
+      expectOneCountedRun(store, scheduleId, 'completed', { withCost: false });
+    });
+  });
+
+  it('startup reconcile of a vanished task marks only the run row unknown', async () => {
+    await withRunAndTwoSkips('task-gone', async (service, store, scheduleId) => {
+      latestBackOnTheRun(store, scheduleId);
+
+      await service.reconcileOnStartup(new TaskStore());
+
+      const outcomes = store.get(scheduleId)!.executionLedger.map((row) => row.outcome);
+      expect(outcomes.filter((o) => o === 'unknown_after_restart')).toHaveLength(1);
+      expect(outcomes.filter((o) => o === 'skipped_active')).toHaveLength(2);
+    });
   });
 });
 
