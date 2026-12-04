@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { access, chmod, mkdtemp, rm, mkdir, readlink, writeFile, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -530,6 +530,31 @@ describe('deploy-routes', () => {
       // Handler code places it before spawn as well (see deploy-routes.ts).
       expect(events).toEqual(['broadcast', 'http-response']);
       expect(messages).toEqual([{ type: 'deployLifecycle', phase: 'starting' }]);
+    });
+
+    it('survives an async spawn error and releases the in-flight flag (issue #4357)', async () => {
+      await mkdir(prodDir, { recursive: true });
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      // An empty PATH makes spawn('bash') fail asynchronously with ENOENT.
+      vi.stubEnv('PATH', '');
+      try {
+        const app = makeApp(mainDir);
+        const res1 = await app.request('/api/deploy/trigger', { method: 'POST' });
+        expect(res1.status).toBe(200);
+        await vi.waitFor(() => {
+          expect(errSpy.mock.calls.some((c) => String(c[0]).includes('spawn failed'))).toBe(true);
+        });
+        // Without the 'error' listener the process would crash; with it, the
+        // deploying flag is released so a retry is not stuck on 409.
+        const res2 = await app.request('/api/deploy/trigger', { method: 'POST' });
+        expect(res2.status).toBe(200);
+        await vi.waitFor(() => {
+          expect(errSpy.mock.calls.filter((c) => String(c[0]).includes('spawn failed'))).toHaveLength(2);
+        });
+      } finally {
+        vi.unstubAllEnvs();
+        errSpy.mockRestore();
+      }
     });
 
     it('does not broadcast deployLifecycle when the prod dir is missing', async () => {

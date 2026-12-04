@@ -25,9 +25,11 @@
  * the same trust boundary as the signal outbox and lesson-write spool.
  */
 
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { withSpoolLock } from './lesson-write-spool.js';
+import { atomicWriteFile } from './persistence-utils.js';
 
 export const RETRO_VERIFY_QUEUE_SCHEMA = 'retro-verify-queue.v1' as const;
 export const RETRO_VERIFY_QUEUE_DIR_REL = join('playbook-state', 'retro-verify-queue');
@@ -252,21 +254,54 @@ export function boundRetroVerifyQueue(
 
 async function rewritePending(spoolDir: string, entries: RetroVerifyEntry[]): Promise<void> {
   await mkdir(spoolDir, { recursive: true });
-  const path = retroVerifyQueuePendingPath(spoolDir);
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
   const body = entries.length === 0
     ? ''
     : `${entries.map((e) => JSON.stringify(e)).join('\n')}\n`;
-  let renamed = false;
-  try {
-    await writeFile(tmp, body, 'utf8');
-    await rename(tmp, path);
-    renamed = true;
-  } finally {
-    if (!renamed) {
-      try { await unlink(tmp); } catch { /* best-effort temp cleanup */ }
+  // atomicWriteFile: unique temp → fsync → rename.
+  await atomicWriteFile(retroVerifyQueuePendingPath(spoolDir), body);
+}
+
+const MUTATION_LOCK_DIR = 'mutation.lock';
+const MUTATION_LOCK_WAIT_MS = 5_000;
+
+/**
+ * Run one read-modify-write of `pending.jsonl` under the queue's mutation
+ * lock (cross-process: CLI and server both write it). Never hold it across a
+ * verify or P1-filing call.
+ */
+async function withPendingLock<T>(spoolDir: string, fn: () => Promise<T>): Promise<T> {
+  await mkdir(spoolDir, { recursive: true });
+  return withSpoolLock(
+    join(spoolDir, MUTATION_LOCK_DIR),
+    MUTATION_LOCK_WAIT_MS,
+    'retro-verify queue mutation lock remained busy',
+    fn,
+  );
+}
+
+/**
+ * Write back a drain's outcome for the SHAs it read (`seenShas`) without
+ * losing concurrent changes: re-read the current file, keep entries the drain
+ * never saw, replace seen ones with their `retained` version, drop the rest.
+ * Returns the number of entries left pending.
+ */
+async function mergePendingAfterDrain(
+  spoolDir: string,
+  seenShas: ReadonlySet<string>,
+  retained: ReadonlyMap<string, RetroVerifyEntry>,
+): Promise<number> {
+  return withPendingLock(spoolDir, async () => {
+    const current = await readPendingRetroVerify(spoolDir);
+    const merged = current.flatMap((entry) => {
+      if (!seenShas.has(entry.sha)) return [entry];
+      const kept = retained.get(entry.sha);
+      return kept ? [kept] : [];
+    });
+    if (merged.length !== current.length || retained.size > 0) {
+      await rewritePending(spoolDir, merged);
     }
-  }
+    return merged.length;
+  });
 }
 
 /**
@@ -283,25 +318,26 @@ export async function enqueueRetroVerify(
     maxAgeMs?: number;
   } = {},
 ): Promise<EnqueueRetroVerifyResult> {
-  await mkdir(spoolDir, { recursive: true });
   const path = retroVerifyQueuePendingPath(spoolDir);
-  const existing = await readPendingRetroVerify(spoolDir);
-  if (existing.some((e) => e.sha === entry.sha)) {
-    return { enqueued: false, reason: 'duplicate', sha: entry.sha, path, pruned: 0 };
-  }
-  const { kept, pruned } = boundRetroVerifyQueue([...existing, entry], opts);
-  // If the brand-new entry was itself pruned (queue at cap with equal-age
-  // edge-cases), force-keep it by dropping one more oldest non-self entry.
-  if (!kept.some((e) => e.sha === entry.sha)) {
-    const withoutSelf = boundRetroVerifyQueue(existing, {
-      ...opts,
-      maxEntries: Math.max(0, (opts.maxEntries ?? DEFAULT_RETRO_VERIFY_MAX_ENTRIES) - 1),
-    }).kept;
-    await rewritePending(spoolDir, [...withoutSelf, entry]);
-    return { enqueued: true, reason: 'enqueued', sha: entry.sha, path, pruned: pruned + 1 };
-  }
-  await rewritePending(spoolDir, kept);
-  return { enqueued: true, reason: 'enqueued', sha: entry.sha, path, pruned };
+  return withPendingLock(spoolDir, async () => {
+    const existing = await readPendingRetroVerify(spoolDir);
+    if (existing.some((e) => e.sha === entry.sha)) {
+      return { enqueued: false, reason: 'duplicate', sha: entry.sha, path, pruned: 0 };
+    }
+    const { kept, pruned } = boundRetroVerifyQueue([...existing, entry], opts);
+    // If the brand-new entry was itself pruned (queue at cap with equal-age
+    // edge-cases), force-keep it by dropping one more oldest non-self entry.
+    if (!kept.some((e) => e.sha === entry.sha)) {
+      const withoutSelf = boundRetroVerifyQueue(existing, {
+        ...opts,
+        maxEntries: Math.max(0, (opts.maxEntries ?? DEFAULT_RETRO_VERIFY_MAX_ENTRIES) - 1),
+      }).kept;
+      await rewritePending(spoolDir, [...withoutSelf, entry]);
+      return { enqueued: true, reason: 'enqueued', sha: entry.sha, path, pruned: pruned + 1 };
+    }
+    await rewritePending(spoolDir, kept);
+    return { enqueued: true, reason: 'enqueued', sha: entry.sha, path, pruned };
+  });
 }
 
 /**
@@ -310,11 +346,13 @@ export async function enqueueRetroVerify(
  */
 export async function removeRetroVerifyEntry(spoolDir: string, sha: string): Promise<boolean> {
   const key = normalizeSha(sha);
-  const pending = await readPendingRetroVerify(spoolDir);
-  const next = pending.filter((e) => e.sha !== key);
-  if (next.length === pending.length) return false;
-  await rewritePending(spoolDir, next);
-  return true;
+  return withPendingLock(spoolDir, async () => {
+    const pending = await readPendingRetroVerify(spoolDir);
+    const next = pending.filter((e) => e.sha !== key);
+    if (next.length === pending.length) return false;
+    await rewritePending(spoolDir, next);
+    return true;
+  });
 }
 
 /**
@@ -342,8 +380,10 @@ export async function drainRetroVerifyQueue(opts: {
     maxEntries: opts.maxEntries,
     maxAgeMs: opts.maxAgeMs,
   });
+  const seenShas = new Set(raw.map((e) => e.sha));
   if (pending.length !== raw.length) {
-    await rewritePending(opts.spoolDir, pending);
+    // Merge, not overwrite: an enqueue may have landed since the read.
+    await mergePendingAfterDrain(opts.spoolDir, seenShas, new Map(pending.map((e) => [e.sha, e])));
   }
 
   const empty: DrainRetroVerifyResult = {
@@ -446,7 +486,13 @@ export async function drainRetroVerifyQueue(opts: {
     });
   }
 
-  await rewritePending(opts.spoolDir, remaining);
+  // verify/fileP1 ran without the lock, so commits may have been enqueued
+  // meanwhile: merge into the current file instead of overwriting it.
+  const remainingCount = await mergePendingAfterDrain(
+    opts.spoolDir,
+    seenShas,
+    new Map(remaining.map((e) => [e.sha, e])),
+  );
 
   return {
     attempted: pending.length,
@@ -454,7 +500,7 @@ export async function drainRetroVerifyQueue(opts: {
     failed,
     unavailable,
     p1Filed,
-    remaining: remaining.length,
+    remaining: remainingCount,
     passedShas,
     failedShas,
     p1FiledShas,

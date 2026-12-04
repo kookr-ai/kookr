@@ -269,3 +269,50 @@ describe('boundSignalOutbox', () => {
     expect(DEFAULT_SIGNAL_OUTBOX_MAX_AGE_MS).toBe(48 * 60 * 60 * 1000);
   });
 });
+
+describe('drainSignalOutbox — concurrent writers (issue #4357)', () => {
+  test('keeps an entry appended while a delivery is in flight', async () => {
+    const spoolDir = await tempSpoolDir();
+    const e1 = buildSignalOutboxEntry({ taskId: 'task-1', kind: 'completion_ready' });
+    const e2 = buildSignalOutboxEntry({ taskId: 'task-2', kind: 'completion_ready' });
+    await appendSignalOutbox(spoolDir, e1);
+
+    const result = await drainSignalOutbox({
+      spoolDir,
+      deliver: async () => {
+        // Another writer appends while delivery of e1 is awaited.
+        await appendSignalOutbox(spoolDir, e2);
+        return { outcome: 'delivered' };
+      },
+    });
+
+    expect(result.deliveredIds).toEqual([e1.signalId]);
+    expect((await readPendingSignals(spoolDir)).map((e) => e.signalId)).toEqual([e2.signalId]);
+    expect(result.remaining).toBe(1);
+  });
+
+  test('does not resurrect an entry removed while a delivery is in flight', async () => {
+    const spoolDir = await tempSpoolDir();
+    const e1 = buildSignalOutboxEntry({ taskId: 'task-1', kind: 'completion_ready' });
+    await appendSignalOutbox(spoolDir, e1);
+
+    await drainSignalOutbox({
+      spoolDir,
+      deliver: async () => {
+        await removeSignalOutboxEntry(spoolDir, e1.signalId);
+        return { outcome: 'transient_fail', error: 'daemon down' };
+      },
+    });
+
+    expect(await readPendingSignals(spoolDir)).toEqual([]);
+  });
+
+  test('concurrent appends all survive', async () => {
+    const spoolDir = await tempSpoolDir();
+    const entries = Array.from({ length: 20 }, (_, i) =>
+      buildSignalOutboxEntry({ taskId: `task-${i}`, kind: 'completion_ready' }));
+    await Promise.all(entries.map((e) => appendSignalOutbox(spoolDir, e)));
+    expect((await readPendingSignals(spoolDir)).map((e) => e.signalId).sort())
+      .toEqual(entries.map((e) => e.signalId).sort());
+  });
+});

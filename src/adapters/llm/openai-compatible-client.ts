@@ -87,8 +87,15 @@ function abortError(): Error {
   return err;
 }
 
+function timeoutError(message: string): Error {
+  const err = new Error(message);
+  err.name = 'TimeoutError';
+  return err;
+}
+
 function isAbortLike(err: unknown): boolean {
-  return (err as { name?: string } | null)?.name === 'AbortError';
+  const name = (err as { name?: string } | null)?.name;
+  return name === 'AbortError' || name === 'TimeoutError';
 }
 
 function providerFailure(category: LlmProviderFailureCategory, message: string): LlmProviderFailureError {
@@ -212,7 +219,7 @@ export class OpenAiCompatibleLlmClient implements LlmClient {
       ?? Math.max(req.timeoutMs ?? this.defaultTimeoutMs, this.defaultTimeoutMs);
     const timer = setTimeout(() => {
       timedOut = true;
-      controller.abort(new Error(`${providerLabel(this.provider)} request timed out after ${timeoutMs}ms`));
+      controller.abort(timeoutError(`${providerLabel(this.provider)} request timed out after ${timeoutMs}ms`));
     }, timeoutMs);
     const onAbort = (): void => {
       callerAborted = true;
@@ -223,52 +230,66 @@ export class OpenAiCompatibleLlmClient implements LlmClient {
       else req.signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    let response: Response;
+    // The timer and the caller's signal stay armed until the body is fully
+    // read: a provider that flushes headers and then stalls the body must
+    // still time out (issue #4357), not hang the caller forever.
+    let data: ChatCompletionResponse;
     try {
-      response = await fetch(this.endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...this.extraHeaders,
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-    } catch (err) {
-      if (callerAborted || req.signal?.aborted) {
-        throw abortError();
+      let response: Response;
+      try {
+        response = await fetch(this.endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...this.extraHeaders,
+            Authorization: `Bearer ${this.apiKey}`,
+          },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+      } catch (err) {
+        if (callerAborted || req.signal?.aborted) {
+          throw abortError();
+        }
+        if (timedOut && isAbortLike(err)) {
+          throw providerFailure('network_timeout', `${providerLabel(this.provider)} request timed out after ${timeoutMs}ms`);
+        }
+        // `fetch` reports every connection failure as "fetch failed"; the code
+        // on its `cause` tells a refused or unresolvable endpoint from a slow one.
+        throw providerFailure(
+          isLlmProviderEndpointUnreachable(err) ? 'unreachable' : 'network_timeout',
+          `${providerLabel(this.provider)} request failed before a response was received: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
-      if (timedOut && isAbortLike(err)) {
-        throw providerFailure('network_timeout', `${providerLabel(this.provider)} request timed out after ${timeoutMs}ms`);
+
+      if (!response.ok) {
+        const detail = sanitizeProviderErrorDetail(await response.text().catch(() => ''));
+        if (callerAborted) throw abortError();
+        // A stalled error body that hit the deadline is a timeout, not an HTTP verdict.
+        if (timedOut) {
+          throw providerFailure('network_timeout', `${providerLabel(this.provider)} response body timed out after ${timeoutMs}ms`);
+        }
+        throw providerFailure(
+          classifyLlmProviderHttpStatus(response.status),
+          `${providerLabel(this.provider)} request failed: ${response.status} ${response.statusText}${detail ? ` - ${detail}` : ''}`,
+        );
       }
-      // `fetch` reports every connection failure as "fetch failed"; the code
-      // on its `cause` tells a refused or unresolvable endpoint from a slow one.
-      throw providerFailure(
-        isLlmProviderEndpointUnreachable(err) ? 'unreachable' : 'network_timeout',
-        `${providerLabel(this.provider)} request failed before a response was received: ${err instanceof Error ? err.message : String(err)}`,
-      );
+
+      try {
+        data = (await response.json()) as ChatCompletionResponse;
+      } catch (err) {
+        if (callerAborted || req.signal?.aborted) throw abortError();
+        if (timedOut) {
+          throw providerFailure('network_timeout', `${providerLabel(this.provider)} response body timed out after ${timeoutMs}ms`);
+        }
+        throw providerFailure(
+          'malformed_response',
+          `${providerLabel(this.provider)} response was not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     } finally {
       clearTimeout(timer);
       req.signal?.removeEventListener('abort', onAbort);
-    }
-
-    if (!response.ok) {
-      const detail = sanitizeProviderErrorDetail(await response.text().catch(() => ''));
-      throw providerFailure(
-        classifyLlmProviderHttpStatus(response.status),
-        `${providerLabel(this.provider)} request failed: ${response.status} ${response.statusText}${detail ? ` - ${detail}` : ''}`,
-      );
-    }
-
-    let data: ChatCompletionResponse;
-    try {
-      data = (await response.json()) as ChatCompletionResponse;
-    } catch (err) {
-      throw providerFailure(
-        'malformed_response',
-        `${providerLabel(this.provider)} response was not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
-      );
     }
 
     const choice = data.choices?.[0];

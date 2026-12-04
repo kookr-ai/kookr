@@ -7,6 +7,7 @@ import {
   readQuotaFetchTimeoutMs,
   sanitizeQuotaPollerLastError,
 } from './quota-adapter.js';
+import { startStalledBodyServer } from '../test-utils/stalled-body-server.js';
 
 // Mock fetch and fs
 vi.mock('node:fs/promises', () => ({
@@ -426,6 +427,29 @@ describe('QuotaAdapter', () => {
     expect(mockFetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
       signal: expect.any(AbortSignal),
     }));
+  });
+
+  test.each([200, 503])('a %i response whose body stalls still settles within the deadline (issue #4357)', async (status) => {
+    mockReadFile.mockResolvedValue(JSON.stringify({
+      claudeAiOauth: { accessToken: 'test-token' },
+    }));
+    const server = await startStalledBodyServer(status);
+    vi.unstubAllGlobals(); // earlier tests leave a fetch mock stubbed
+    const realFetch = globalThis.fetch;
+    // Redirect the hard-coded usage URL to the local server, keeping real fetch.
+    vi.stubGlobal('fetch', (_url: string, init: RequestInit) => realFetch(server.url, init));
+    try {
+      const timedAdapter = new QuotaAdapter(120_000, 100);
+      const started = Date.now();
+      const changed = await timedAdapter.poll();
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(changed).toBe(false);
+      expect(timedAdapter.getState()).toBe('backoff');
+      expect(timedAdapter.getLastError()).toMatch(status === 200 ? /Network error/ : /HTTP 503/);
+    } finally {
+      vi.unstubAllGlobals();
+      await server.close();
+    }
   });
 
   test('a fetch that never resolves aborts within the deadline and settles as a failure', async () => {

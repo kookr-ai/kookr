@@ -427,13 +427,22 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
     child.unref();
 
     // Reset deploying flag when the child exits or after a timeout safety net
-    child.on('exit', () => {
-      deploying = false;
-    });
     const safetyTimer = setTimeout(() => {
       deploying = false;
     }, 5 * 60 * 1000);
     safetyTimer.unref();
+    child.on('exit', () => {
+      deploying = false;
+      clearTimeout(safetyTimer);
+    });
+    // spawn() reports ENOENT/EACCES asynchronously via 'error' (no 'exit'
+    // follows). Without a listener the EventEmitter throws and crashes the
+    // live server, so log it and release the in-flight flag instead.
+    child.on('error', (err) => {
+      deploying = false;
+      clearTimeout(safetyTimer);
+      console.error(`[deploy] prod update spawn failed prodDir=${prodDir}: ${err.message}`);
+    });
 
     return c.json({ status: 'deploying', prodDir });
   });

@@ -337,3 +337,47 @@ describe('drainRetroVerifyQueue', () => {
     expect((await readPendingRetroVerify(spoolDir)).map((e) => e.sha)).toEqual([SHA_C]);
   });
 });
+
+describe('drainRetroVerifyQueue — concurrent writers (issue #4357)', () => {
+  test('keeps a commit enqueued while a verification is in flight', async () => {
+    const spoolDir = await tempSpoolDir();
+    await enqueueRetroVerify(spoolDir, buildRetroVerifyEntry({ sha: SHA_A, repo: 'o/r', reason: 'x' }));
+
+    const result = await drainRetroVerifyQueue({
+      spoolDir,
+      verify: async () => {
+        await enqueueRetroVerify(spoolDir, buildRetroVerifyEntry({ sha: SHA_B, repo: 'o/r', reason: 'x' }));
+        return { outcome: 'pass' };
+      },
+    });
+
+    expect(result.passedShas).toEqual([SHA_A]);
+    expect((await readPendingRetroVerify(spoolDir)).map((e) => e.sha)).toEqual([SHA_B]);
+    expect(result.remaining).toBe(1);
+  });
+
+  test('keeps a commit enqueued while a P1 filing is in flight, and the retained entry', async () => {
+    const spoolDir = await tempSpoolDir();
+    await enqueueRetroVerify(spoolDir, buildRetroVerifyEntry({ sha: SHA_A, repo: 'o/r', reason: 'x' }));
+
+    await drainRetroVerifyQueue({
+      spoolDir,
+      verify: async () => ({ outcome: 'fail', error: 'tests red' }),
+      fileP1: async () => {
+        await enqueueRetroVerify(spoolDir, buildRetroVerifyEntry({ sha: SHA_C, repo: 'o/r', reason: 'x' }));
+        return { filed: false };
+      },
+    });
+
+    const pending = await readPendingRetroVerify(spoolDir);
+    expect(pending.map((e) => e.sha).sort()).toEqual([SHA_A, SHA_C].sort());
+    expect(pending.find((e) => e.sha === SHA_A)?.verifyFailed).toBe(true);
+  });
+
+  test('concurrent enqueues all survive', async () => {
+    const spoolDir = await tempSpoolDir();
+    const shas = Array.from({ length: 20 }, (_, i) => i.toString(16).padStart(40, '0'));
+    await Promise.all(shas.map((sha) => enqueueRetroVerify(spoolDir, buildRetroVerifyEntry({ sha, repo: 'o/r', reason: 'x' }))));
+    expect((await readPendingRetroVerify(spoolDir)).map((e) => e.sha).sort()).toEqual([...shas].sort());
+  });
+});

@@ -14,7 +14,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { appendFile, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
+import { withSpoolLock } from './lesson-write-spool.js';
+import { atomicWriteFile } from './persistence-utils.js';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import type { AgentSignalKind } from '../shared/contracts/agent-signal.js';
@@ -219,21 +221,57 @@ export function boundSignalOutbox(
 
 async function rewritePending(spoolDir: string, entries: SignalOutboxEntry[]): Promise<void> {
   await mkdir(spoolDir, { recursive: true });
-  const path = signalOutboxPendingPath(spoolDir);
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
   const body = entries.length === 0
     ? ''
     : `${entries.map((e) => JSON.stringify(e)).join('\n')}\n`;
-  let renamed = false;
-  try {
-    await writeFile(tmp, body, 'utf8');
-    await rename(tmp, path);
-    renamed = true;
-  } finally {
-    if (!renamed) {
-      try { await unlink(tmp); } catch { /* best-effort temp cleanup */ }
+  // atomicWriteFile: unique temp → fsync → rename.
+  await atomicWriteFile(signalOutboxPendingPath(spoolDir), body);
+}
+
+const MUTATION_LOCK_DIR = 'mutation.lock';
+const MUTATION_LOCK_WAIT_MS = 5_000;
+
+/**
+ * Run one read-modify-write of `pending.jsonl` under the spool's mutation
+ * lock. The CLI (`kookr signal`) and the server both write this file, so every
+ * writer must hold the lock from its read to its rename; otherwise a write
+ * based on an older read silently drops entries appended in between.
+ * Never hold it across a network call.
+ */
+async function withPendingLock<T>(spoolDir: string, fn: () => Promise<T>): Promise<T> {
+  await mkdir(spoolDir, { recursive: true });
+  return withSpoolLock(
+    join(spoolDir, MUTATION_LOCK_DIR),
+    MUTATION_LOCK_WAIT_MS,
+    'signal outbox mutation lock remained busy',
+    fn,
+  );
+}
+
+/**
+ * Write back the result of processing `seenIds` (the drain's raw read) without
+ * losing concurrent changes: re-read the current file, keep entries the drain
+ * never saw, replace seen ones with their `retained` version, and drop the
+ * rest. Iterating the current file means an entry removed meanwhile is not
+ * resurrected. Returns the number of entries left pending.
+ */
+async function mergePendingAfterDrain(
+  spoolDir: string,
+  seenIds: ReadonlySet<string>,
+  retained: ReadonlyMap<string, SignalOutboxEntry>,
+): Promise<number> {
+  return withPendingLock(spoolDir, async () => {
+    const current = await readPendingSignals(spoolDir);
+    const merged = current.flatMap((entry) => {
+      if (!seenIds.has(entry.signalId)) return [entry];
+      const kept = retained.get(entry.signalId);
+      return kept ? [kept] : [];
+    });
+    if (merged.length !== current.length || retained.size > 0) {
+      await rewritePending(spoolDir, merged);
     }
-  }
+    return merged.length;
+  });
 }
 
 /**
@@ -250,31 +288,32 @@ export async function appendSignalOutbox(
     maxAgeMs?: number;
   } = {},
 ): Promise<AppendSignalResult> {
-  await mkdir(spoolDir, { recursive: true });
   const path = signalOutboxPendingPath(spoolDir);
-  const existing = await readPendingSignals(spoolDir);
-  if (existing.some((e) => e.signalId === entry.signalId)) {
-    return { appended: false, reason: 'duplicate', signalId: entry.signalId, path, pruned: 0 };
-  }
-  const { kept, pruned } = boundSignalOutbox([...existing, entry], opts);
-  // If the brand-new entry was itself pruned (spool at cap with equal age
-  // edge-cases), force-keep it by dropping one more oldest non-self entry.
-  if (!kept.some((e) => e.signalId === entry.signalId)) {
-    const withoutSelf = boundSignalOutbox(existing, {
-      ...opts,
-      maxEntries: Math.max(0, (opts.maxEntries ?? DEFAULT_SIGNAL_OUTBOX_MAX_ENTRIES) - 1),
-    }).kept;
-    await rewritePending(spoolDir, [...withoutSelf, entry]);
-    return {
-      appended: true,
-      reason: 'appended',
-      signalId: entry.signalId,
-      path,
-      pruned: pruned + 1,
-    };
-  }
-  await rewritePending(spoolDir, kept);
-  return { appended: true, reason: 'appended', signalId: entry.signalId, path, pruned };
+  return withPendingLock(spoolDir, async () => {
+    const existing = await readPendingSignals(spoolDir);
+    if (existing.some((e) => e.signalId === entry.signalId)) {
+      return { appended: false, reason: 'duplicate', signalId: entry.signalId, path, pruned: 0 };
+    }
+    const { kept, pruned } = boundSignalOutbox([...existing, entry], opts);
+    // If the brand-new entry was itself pruned (spool at cap with equal age
+    // edge-cases), force-keep it by dropping one more oldest non-self entry.
+    if (!kept.some((e) => e.signalId === entry.signalId)) {
+      const withoutSelf = boundSignalOutbox(existing, {
+        ...opts,
+        maxEntries: Math.max(0, (opts.maxEntries ?? DEFAULT_SIGNAL_OUTBOX_MAX_ENTRIES) - 1),
+      }).kept;
+      await rewritePending(spoolDir, [...withoutSelf, entry]);
+      return {
+        appended: true,
+        reason: 'appended',
+        signalId: entry.signalId,
+        path,
+        pruned: pruned + 1,
+      };
+    }
+    await rewritePending(spoolDir, kept);
+    return { appended: true, reason: 'appended', signalId: entry.signalId, path, pruned };
+  });
 }
 
 /**
@@ -285,11 +324,13 @@ export async function removeSignalOutboxEntry(
   spoolDir: string,
   signalId: string,
 ): Promise<boolean> {
-  const pending = await readPendingSignals(spoolDir);
-  const next = pending.filter((e) => e.signalId !== signalId);
-  if (next.length === pending.length) return false;
-  await rewritePending(spoolDir, next);
-  return true;
+  return withPendingLock(spoolDir, async () => {
+    const pending = await readPendingSignals(spoolDir);
+    const next = pending.filter((e) => e.signalId !== signalId);
+    if (next.length === pending.length) return false;
+    await rewritePending(spoolDir, next);
+    return true;
+  });
 }
 
 /**
@@ -310,9 +351,11 @@ export async function drainSignalOutbox(opts: {
     maxEntries: opts.maxEntries,
     maxAgeMs: opts.maxAgeMs,
   });
-  // Persist bound result when age/size dropped anything even before deliver.
+  const seenIds = new Set(raw.map((e) => e.signalId));
+  // Persist bound result when age/size dropped anything even before deliver,
+  // merged with whatever was appended since the read.
   if (pending.length !== raw.length) {
-    await rewritePending(opts.spoolDir, pending);
+    await mergePendingAfterDrain(opts.spoolDir, seenIds, new Map(pending.map((e) => [e.signalId, e])));
   }
 
   if (pending.length === 0) {
@@ -364,14 +407,21 @@ export async function drainSignalOutbox(opts: {
     });
   }
 
-  await rewritePending(opts.spoolDir, remaining);
+  // Deliveries are awaited above without the lock, so entries may have been
+  // appended (or removed) meanwhile: merge into the current file rather than
+  // overwriting it with this drain's stale view.
+  const remainingCount = await mergePendingAfterDrain(
+    opts.spoolDir,
+    seenIds,
+    new Map(remaining.map((e) => [e.signalId, e])),
+  );
 
   return {
     attempted: pending.length,
     delivered,
     permanentFailed,
     transientFailed,
-    remaining: remaining.length,
+    remaining: remainingCount,
     deliveredIds,
     failedIds,
   };

@@ -29,6 +29,21 @@ export interface SynthesizeOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Map a fetch/body-read failure to the error to throw: our own abort reason
+ * (the timeout error) when the controller fired with one, else
+ * `fallback(message)` so callers always get a TTSClientError.
+ */
+function abortReasonOr(
+  signal: AbortSignal,
+  err: unknown,
+  fallback: (reason: string) => TTSClientError,
+): unknown {
+  if (err instanceof TTSClientError) return err;
+  if (signal.aborted && signal.reason instanceof TTSClientError) return signal.reason;
+  return fallback(err instanceof Error ? err.message : String(err));
+}
+
 export async function synthesize(opts: SynthesizeOptions): Promise<TTSSynthesisResult> {
   const { ttsUrl, text, voice, timeoutMs = DEFAULT_TIMEOUT_MS, signal } = opts;
 
@@ -40,34 +55,37 @@ export async function synthesize(opts: SynthesizeOptions): Promise<TTSSynthesisR
     else signal.addEventListener('abort', upstreamAbort, { once: true });
   }
 
-  let res: Response;
+  // Keep the timeout and caller signal armed until the body is read: a server
+  // that sends headers and then stalls the body must still time out.
+  let json: unknown;
   try {
-    res = await fetch(`${ttsUrl.replace(/\/+$/, '')}/synthesize`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text, voice }),
-      signal: controller.signal,
-    });
-  } catch (err) {
-    if (err instanceof TTSClientError) throw err;
-    const reason = err instanceof Error ? err.message : String(err);
-    throw new TTSClientError('network', `TTS request failed: ${reason}`);
+    let res: Response;
+    try {
+      res = await fetch(`${ttsUrl.replace(/\/+$/, '')}/synthesize`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text, voice }),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      throw abortReasonOr(controller.signal, err, (reason) => new TTSClientError('network', `TTS request failed: ${reason}`));
+    }
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      // A stalled error body that hit the deadline is a timeout, not an HTTP verdict.
+      if (controller.signal.reason instanceof TTSClientError) throw controller.signal.reason;
+      throw new TTSClientError('http', `TTS returned HTTP ${res.status}: ${body.slice(0, 200)}`);
+    }
+
+    try {
+      json = await res.json();
+    } catch (err) {
+      throw abortReasonOr(controller.signal, err, (reason) => new TTSClientError('bad-response', `TTS body not JSON: ${reason}`));
+    }
   } finally {
     clearTimeout(timeoutId);
     signal?.removeEventListener('abort', upstreamAbort);
-  }
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new TTSClientError('http', `TTS returned HTTP ${res.status}: ${body.slice(0, 200)}`);
-  }
-
-  let json: unknown;
-  try {
-    json = await res.json();
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    throw new TTSClientError('bad-response', `TTS body not JSON: ${reason}`);
   }
 
   if (!json || typeof json !== 'object') {
