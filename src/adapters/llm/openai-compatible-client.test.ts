@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   OpenAiCompatibleLlmClient,
   sanitizeProviderErrorDetail,
@@ -460,6 +460,10 @@ describe('sanitizeProviderErrorDetail', () => {
 });
 
 describe('OpenAiCompatibleLlmClient — stalled response bodies (issue #4357)', () => {
+  // Earlier tests stub fetch; these need the real one against a local server.
+  beforeEach(() => { vi.unstubAllGlobals(); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
   test('a fetch rejecting with the timeout abort reason is reported as a timeout, not a pre-response failure', async () => {
     // Real fetch rejects with `signal.reason` when the controller aborts with
     // a reason, so the timeout reason itself must look abort-like.
@@ -485,13 +489,15 @@ describe('OpenAiCompatibleLlmClient — stalled response bodies (issue #4357)', 
     const server = await startStalledBodyServer(200);
     try {
       const client = new OpenAiCompatibleLlmClient({
-        provider: 'requesty', apiKey: API_KEY, model: 'm', baseUrl: server.url, timeoutMs: 100,
+        // 1s leaves room for headers on a loaded host, so the deadline lands in the body read.
+        provider: 'requesty', apiKey: API_KEY, model: 'm', baseUrl: server.url, timeoutMs: 1_000,
       });
       const started = Date.now();
       await expect(client.completeDetailed(baseReq)).rejects.toMatchObject({
         providerFailureCategory: 'network_timeout',
+        message: expect.stringContaining('response body timed out after 1000ms'),
       });
-      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(Date.now() - started).toBeLessThan(5_000);
     } finally {
       await server.close();
     }
@@ -501,11 +507,15 @@ describe('OpenAiCompatibleLlmClient — stalled response bodies (issue #4357)', 
     const server = await startStalledBodyServer(500);
     try {
       const client = new OpenAiCompatibleLlmClient({
-        provider: 'requesty', apiKey: API_KEY, model: 'm', baseUrl: server.url, timeoutMs: 100,
+        provider: 'requesty', apiKey: API_KEY, model: 'm', baseUrl: server.url, timeoutMs: 1_000,
       });
       const started = Date.now();
-      await expect(client.completeDetailed(baseReq)).rejects.toMatchObject({ providerFailureCategory: 'network_timeout' });
-      expect(Date.now() - started).toBeLessThan(2_000);
+      // A 500 would classify as server_5xx; a stalled error body must report the timeout.
+      await expect(client.completeDetailed(baseReq)).rejects.toMatchObject({
+        providerFailureCategory: 'network_timeout',
+        message: expect.stringContaining('response body timed out after 1000ms'),
+      });
+      expect(Date.now() - started).toBeLessThan(5_000);
     } finally {
       await server.close();
     }
