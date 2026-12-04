@@ -41,13 +41,20 @@ export type StaleSocketEventKind = 'open' | 'message' | 'close' | 'error';
 
 /** The subset of the browser WebSocket surface the controller manages. */
 export interface SocketLike {
-  send(data: string | ArrayBufferLike | ArrayBufferView): void;
+  send(data: string): void;
   close(code?: number, reason?: string): void;
   readonly readyState: number;
-  onopen: (() => void) | null;
-  onmessage: ((event: MessageEventLike) => void) | null;
-  onclose: ((event?: CloseEventLike) => void) | null;
-  onerror: (() => void) | null;
+  // The controller only installs handlers, never reads them back, so each is a
+  // write-only accessor: the browser WebSocket (whose handlers take an Event
+  // and a `this`) satisfies it, and a test fake can declare plain fields.
+  get onopen(): unknown;
+  set onopen(handler: (() => void) | null);
+  get onmessage(): unknown;
+  set onmessage(handler: ((event: MessageEventLike) => void) | null);
+  get onclose(): unknown;
+  set onclose(handler: ((event?: CloseEventLike) => void) | null);
+  get onerror(): unknown;
+  set onerror(handler: (() => void) | null);
 }
 
 const SOCKET_OPEN = 1; // WebSocket.OPEN — constant inlined so tests can stub minimal fakes.
@@ -126,7 +133,7 @@ export interface ReconnectingSocket {
   /** Close the current socket and cancel any pending retry. Idempotent. */
   stop(): void;
   /** Send if the current socket is open; returns whether it was sent. */
-  send(data: string | ArrayBufferLike | ArrayBufferView): boolean;
+  send(data: string): boolean;
   isEstablished(): boolean;
   /** Consecutive failed attempts since the last established connection. */
   failedAttempts(): number;

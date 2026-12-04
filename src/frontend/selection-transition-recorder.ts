@@ -320,7 +320,7 @@ function recentWebSocketCounts(nowMs: number): Record<string, number> {
 function toTelemetryIncident(
   incident: SelectionFlickerIncidentSummary,
   recent: SelectionTransitionRecord[],
-): Record<string, unknown> {
+): Parameters<typeof track>[0] {
   return {
     type: 'selection_flicker_incident',
     pairKey: fingerprint(incident.pairKey),

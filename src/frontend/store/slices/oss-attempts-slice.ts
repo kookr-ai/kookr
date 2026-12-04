@@ -1,3 +1,4 @@
+import type { OssAttemptsSnapshot } from '../../../shared/contracts/messages.js';
 import type { OssAttemptsSlice, StoreGet, StoreSet } from '../store-types.js';
 
 interface RefreshResponse {

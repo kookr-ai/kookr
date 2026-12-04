@@ -750,7 +750,17 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   }
 
   // Combine pattern-matched quick actions and AI suggestions into a unified button list
-  const quickActions = suggestion
+  // One shape for both sources, so permission handling can read keystroke /
+  // permissionRequest on any entry (AI suggestions simply leave them unset).
+  type QuickActionItem = {
+    label: string;
+    value: string;
+    isAi: boolean;
+    shortcut?: string;
+    keystroke?: string;
+    permissionRequest?: PermissionRequestBinding;
+  };
+  const quickActions: QuickActionItem[] = suggestion
     ? [
         ...suggestion.quickActions.map(qa => ({ ...qa, isAi: false })),
         ...suggestion.suggestions
@@ -1087,6 +1097,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   }
 
   function handleNextStepAction(recommendation: NextStepRecommendation) {
+    if (!agent) return;
     track({
       type: 'quick_action_clicked',
       agentId: agent.agentId,

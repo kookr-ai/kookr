@@ -8,6 +8,7 @@ import {
   type AgentSelection,
 } from '../../shared/protocol.js';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 import { RecentPaths } from '../store/recent-paths.js';
 import { loadLastAgentType, saveLastAgentType } from '../store/last-agent-type.js';
 import { saveLastLaunchPins } from '../store/last-launch-pins.js';
@@ -72,7 +73,7 @@ export function QuickLaunch({ send, onClose, sttShortcutBinding }: Props) {
   const hasManualAgentChoiceRef = useRef(false);
   const hasManualCwdRef = useRef(false);
   const submitAttemptRef = useRef(0);
-  const { selectedAgentId, serverCwd, sttUrl, activeSTTInputId, agents, availableAgentTypes, defaultAgentType, roundRobinIndex } = useKookrStore();
+  const { selectedAgentId, serverCwd, sttUrl, activeSTTInputId, agents, availableAgentTypes, defaultAgentType, roundRobinIndex } = useKookrStore(useShallow((state) => ({ selectedAgentId: state.selectedAgentId, serverCwd: state.serverCwd, sttUrl: state.sttUrl, activeSTTInputId: state.activeSTTInputId, agents: state.agents, availableAgentTypes: state.availableAgentTypes, defaultAgentType: state.defaultAgentType, roundRobinIndex: state.roundRobinIndex })));
   const dictationOwner = `${dictationOwnerPrefix}${selectedAgentId}:${cwd}`;
   const hiddenRecoveries = listDictationRecoveries(dictationOwnerPrefix).filter(entry => entry.owner !== dictationOwner);
   // Same preflight the Launch dialog uses: it advertises whether a grok-build

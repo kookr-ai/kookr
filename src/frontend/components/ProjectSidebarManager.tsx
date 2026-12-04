@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
+import { useDialogFocus } from '../hooks/useDialogFocus.js';
 
 interface Props {
   onClose: () => void;
@@ -35,7 +37,28 @@ export function ProjectSidebarManager({ onClose }: Props) {
     untrackOssError,
     untrackOssBusy,
     clearUntrackOssError,
-  } = useKookrStore();
+  } = useKookrStore(useShallow((state) => ({
+    projectSidebarRows: state.projectSidebarRows,
+    projectSidebarError: state.projectSidebarError,
+    pinProjectToTop: state.pinProjectToTop,
+    unpinSidebarProject: state.unpinSidebarProject,
+    hideSidebarProject: state.hideSidebarProject,
+    showSidebarProject: state.showSidebarProject,
+    resetProjectSidebar: state.resetProjectSidebar,
+    clearProjectSidebarError: state.clearProjectSidebarError,
+    discoveryStatus: state.discoveryStatus,
+    discoveryBusy: state.discoveryBusy,
+    fetchDiscoveryStatus: state.fetchDiscoveryStatus,
+    rescanSkills: state.rescanSkills,
+    trackOssProject: state.trackOssProject,
+    trackOssError: state.trackOssError,
+    trackOssBusy: state.trackOssBusy,
+    clearTrackOssError: state.clearTrackOssError,
+    untrackOssProject: state.untrackOssProject,
+    untrackOssError: state.untrackOssError,
+    untrackOssBusy: state.untrackOssBusy,
+    clearUntrackOssError: state.clearUntrackOssError,
+  })));
 
   const [trackInput, setTrackInput] = useState('');
 
@@ -46,7 +69,10 @@ export function ProjectSidebarManager({ onClose }: Props) {
     }
   }, [discoveryStatus, fetchDiscoveryStatus]);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   useEscapeToClose(onClose);
+  useDialogFocus({ dialogRef });
 
   const visibleRows = useMemo(
     () => projectSidebarRows.filter((row) => !row.hidden && !row.offline),
@@ -71,10 +97,17 @@ export function ProjectSidebarManager({ onClose }: Props) {
 
   return (
     <div className="dialog-overlay" onClick={onClose}>
-      <div className="dialog project-sidebar-manager" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="dialog project-sidebar-manager"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        ref={dialogRef}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="project-sidebar-manager-header">
           <div>
-            <h3>Customize Sidebar</h3>
+            <h3 id={titleId}>Customize Sidebar</h3>
             <p>Pin, hide, restore, and reset project icons.</p>
           </div>
           <button className="btn-secondary btn-xs" onClick={onClose}>Close</button>

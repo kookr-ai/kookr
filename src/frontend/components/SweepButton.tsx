@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import type { ClientMessage } from '../../shared/protocol.js';
@@ -83,7 +84,7 @@ function SweepConfirmDialog({ projectCount, onCancel, onConfirm }: SweepConfirmD
  * refresh restores the disabled state.
  */
 export function SweepButton({ send, projectCount }: Props) {
-  const { sweepRunning, setSweepRunning } = useKookrStore();
+  const { sweepRunning, setSweepRunning } = useKookrStore(useShallow((state) => ({ sweepRunning: state.sweepRunning, setSweepRunning: state.setSweepRunning })));
   const [confirming, setConfirming] = useState(false);
 
   const disabled = sweepRunning || projectCount === 0;

@@ -20,13 +20,14 @@ export function RalphLoopControls({
 
   const isActive = loop.status === 'running' || loop.status === 'paused';
 
-  async function runCommand(command: RalphLoopCommand) {
+  // An arrow (not a hoisted function declaration) keeps the non-null narrowing above.
+  const runCommand = async (command: RalphLoopCommand) => {
     try {
       await sendRalphLoopCommand(taskId, command);
     } catch (err) {
       handleAlert('', err instanceof Error ? err.message : String(err), 'error');
     }
-  }
+  };
 
   if (!isActive) return null;
 

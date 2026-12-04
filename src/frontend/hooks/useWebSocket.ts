@@ -258,7 +258,7 @@ export function useWebSocket() {
         const parsed = recordAndParseServerMessageForClient(String(event.data));
         if (!parsed || typeof parsed !== 'object' || !('type' in parsed)) return;
         try {
-          const msg = parsed as Record<string, any>;
+          const msg = parsed as ServerMessage;
           const store = useKookrStore.getState();
           // Freshness clock (#2803): a well-formed, typed frame just arrived, so
           // the inbound stream is demonstrably live. Stamp it here — after the
@@ -454,7 +454,7 @@ export function useWebSocket() {
               handleWisdomReviewResult(msg.ok, msg.reason);
               break;
             case 'claudeAccountSwitchResult':
-              handleClaudeAccountSwitchResult(msg as Extract<ServerMessage, { type: 'claudeAccountSwitchResult' }>);
+              handleClaudeAccountSwitchResult(msg);
               break;
             case 'diagnosticReport':
               store.handleDiagnosticReport(msg.report);

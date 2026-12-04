@@ -1698,7 +1698,7 @@ export function App() {
   // to be their own top-bar icons. Diagnostics + Coordinator findings stay as
   // quick icons too (they carry glanceable alert/badge state), so the palette is
   // a superset, not a replacement.
-  const commandActions: CommandAction[] = [
+  const allCommandActions: CommandAction[] = [
     // #2754: per-task share, mirroring the DetailPanel header "Share this task"
     // button. Present only when a task is selected (bumps a nonce DetailPanel
     // watches); the instance-wide "Share read-only view" below is separate.
@@ -1770,7 +1770,8 @@ export function App() {
     { id: 'achievements', label: 'Achievements', section: 'session', shortcut: formatShortcutBinding(shortcutBindings.toggle_achievements), keywords: ['trophy', 'badge', 'unlock', 'awards'], run: () => toggleAchievementsPanel() },
     { id: 'tour', label: 'Take the tour', section: 'session', keywords: ['onboarding', 'walkthrough', 'product tour'], run: () => openOnboardingTour() },
     { id: 'shortcuts', label: 'Help & shortcuts', section: 'session', shortcut: formatShortcutBinding(shortcutBindings.toggle_shortcuts_help), keywords: ['help', 'keys', 'keyboard'], run: () => openModal('shortcuts') },
-  ].filter((action) =>
+  ];
+  const commandActions = allCommandActions.filter((action) =>
     // #811: a read-only viewer cannot run owner-only / mutating commands (the
     // server would 403 / drop them); drop them from the palette so they are not
     // active controls. View-only commands (diagnostics, findings, help, …) stay.

@@ -593,3 +593,57 @@ describe('labelled navigation first paint (#3617)', () => {
     }
   });
 });
+
+describe('stacking scale (#4361)', () => {
+  const css = stripComments(STYLESHEETS['styles.css']);
+  const tokens = Object.fromEntries(
+    [...css.matchAll(/(--z-[\w-]+)\s*:\s*(\d+)\s*;/g)].map((m) => [m[1], Number(m[2])]),
+  );
+  const z = (name: string): number => {
+    expect(tokens[name], name).toBeDefined();
+    return tokens[name];
+  };
+
+  test('global layers use --z-* tokens; only local stacking (0..5, auto) stays a literal', () => {
+    // Anything above 5 is a cross-component layer and must come from the scale.
+    const literals = declarations('z-index').filter(
+      (d) => d.where.startsWith('styles.css') && /^-?\d+$/.test(d.value) && Number(d.value) > 5,
+    );
+    expect(literals).toEqual([]);
+  });
+
+  test('every z-index var() reference resolves to a defined token', () => {
+    for (const d of declarations('z-index').filter((x) => x.where.startsWith('styles.css'))) {
+      for (const m of d.value.matchAll(/var\((--z-[\w-]+)\)/g)) expect(tokens[m[1]], `${d.where} ${m[1]}`).toBeDefined();
+    }
+  });
+
+  test('dock and bubbles < menus < modals < toasts < tooltips', () => {
+    expect(z('--z-dock')).toBeLessThan(z('--z-bubble'));
+    expect(z('--z-bubble-raised')).toBeLessThan(z('--z-modal'));
+    expect(z('--z-menu')).toBeLessThan(z('--z-modal'));
+    for (const modal of ['--z-modal', '--z-modal-raised', '--z-hint', '--z-fullscreen', '--z-fullscreen-raised']) {
+      expect(z(modal), modal).toBeLessThan(z('--z-toast'));
+      // The palette opens over any dialog (⌘K), so it must never hide under one.
+      expect(z(modal), modal).toBeLessThan(z('--z-command-palette'));
+    }
+    expect(z('--z-command-palette')).toBeLessThan(z('--z-banner'));
+    expect(z('--z-banner')).toBeLessThan(z('--z-banner-dialog'));
+    expect(z('--z-banner-dialog')).toBeLessThan(z('--z-toast'));
+    expect(z('--z-toast')).toBeLessThan(z('--z-tooltip'));
+  });
+
+  test('toasts, undo toasts and achievement toasts all sit on --z-toast', () => {
+    const r = rules(css);
+    expect(r.lookup('.toasts', 'z-index')).toBe('var(--z-toast)');
+    expect(r.lookup('.achievement-toasts', 'z-index')).toBe('var(--z-toast)');
+    expect(r.lookup('.destructive-undo-toasts', 'z-index')).toBeUndefined(); // shares .toasts in markup
+    expect(r.lookup('.dialog-overlay', 'z-index')).toBe('var(--z-modal)');
+    expect(r.lookup('.avatar-bubble', 'z-index')).toBe('var(--z-bubble)');
+    expect(r.lookup('.avatar-dock', 'z-index')).toBe('var(--z-dock)');
+  });
+
+  test('the dead .clear-completed-confirm rules are gone', () => {
+    expect(css).not.toMatch(/\.clear-completed-confirm|\.btn-clear-completed-(confirm|cancel)/);
+  });
+});

@@ -11,14 +11,11 @@ import {
 /** Empty string means "use server default" (no schedule pin). */
 export type AgentTypeSelectorValue = AgentSelection | '';
 
-interface Props {
+interface CommonProps {
   value: AgentTypeSelectorValue;
-  onChange: (value: AgentTypeSelectorValue) => void;
   options: AvailableAgentSelection[];
   label?: string;
   compact?: boolean;
-  /** Label for the empty/server-default option. When set, prepends that choice. */
-  defaultOptionLabel?: string;
   /**
    * Server-advertised concrete agent for the next round-robin launch. When it
    * is still in `options`, the preview uses this instead of resolving from
@@ -34,6 +31,23 @@ interface Props {
   grokAuthUsable?: boolean;
 }
 
+/**
+ * The picker can only emit `''` when it renders the server-default option, so
+ * `onChange` is typed by whether `defaultOptionLabel` is set: without it,
+ * callers receive a concrete {@link AgentSelection} and need no `''` check.
+ */
+type Props = CommonProps & (
+  | {
+    /** Label for the empty/server-default option. When set, prepends that choice. */
+    defaultOptionLabel: string;
+    onChange: (value: AgentTypeSelectorValue) => void;
+  }
+  | {
+    defaultOptionLabel?: undefined;
+    onChange: (value: AgentSelection) => void;
+  }
+);
+
 export function AgentTypeSelector({
   value,
   onChange,
@@ -45,6 +59,9 @@ export function AgentTypeSelector({
   roundRobinIndex,
   grokAuthUsable,
 }: Props) {
+  // Every rendered <option> value is either '' (only when defaultOptionLabel
+  // is set) or an AgentSelection, so the widest callback type is safe here.
+  const emitChange = onChange as (value: AgentTypeSelectorValue) => void;
   const selectId = useId();
   const hintId = useId();
   const nextId = useId();
@@ -70,7 +87,7 @@ export function AgentTypeSelector({
         id={selectId}
         value={value}
         aria-describedby={describedBy}
-        onChange={(e) => onChange(e.target.value as AgentTypeSelectorValue)}
+        onChange={(e) => emitChange(e.target.value as AgentTypeSelectorValue)}
       >
         {defaultOptionLabel !== undefined && (
           <option value="">{defaultOptionLabel}</option>

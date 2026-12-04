@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 import type { ClientMessage } from '../../shared/contracts/messages.js';
 import {
@@ -7,6 +7,8 @@ import {
   WISDOM_REVIEW_MAX_COMMENT_CHARS,
   type WisdomReviewResult,
 } from '../../shared/contracts/wisdom-review.js';
+import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import {
   buildRateMessage,
   buildSubmitMessage,
@@ -58,13 +60,50 @@ export function WisdomReviewPanel({ send }: { send: (msg: ClientMessage) => bool
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [review?.comment]);
   if (!panelOpen) return null;
+  // The comment lives here, not in the dialog, so a draft survives closing and reopening the panel.
+  return (
+    <WisdomReviewDialog
+      send={send}
+      review={review}
+      sending={sending}
+      refused={refused}
+      comment={comment}
+      setComment={setComment}
+    />
+  );
+}
+
+type WisdomReviewState = ReturnType<typeof useWisdomReview>;
+
+/**
+ * The open panel. A separate component so the Escape and focus-trap hooks are
+ * active only while the panel is shown: WisdomReviewPanel is always mounted.
+ */
+function WisdomReviewDialog({
+  send,
+  review,
+  sending,
+  refused,
+  comment,
+  setComment,
+}: {
+  send: (msg: ClientMessage) => boolean;
+  review: WisdomReviewState['review'];
+  sending: WisdomReviewState['sending'];
+  refused: WisdomReviewState['refused'];
+  comment: string;
+  setComment: (comment: string) => void;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEscapeToClose(closeWisdomReviewPanel);
+  useDialogFocus({ dialogRef });
 
   const open = review !== null && (review.state === 'open' || review.state === 'sending');
   const act = (msg: ClientMessage) => { if (send(msg)) markWisdomReviewSending(); };
 
   return (
     <div className="wisdom-review-overlay" data-testid="wisdom-review-panel">
-      <div className="wisdom-review-panel" role="dialog" aria-modal="true" aria-labelledby="wisdom-review-title">
+      <div className="wisdom-review-panel" role="dialog" aria-modal="true" aria-labelledby="wisdom-review-title" ref={dialogRef}>
         <div className="wisdom-review-panel__header">
           <h2 id="wisdom-review-title">Wisdom review{review ? `, ${review.month}` : ''}</h2>
           <button type="button" className="wisdom-review-panel__close" aria-label="Close" onClick={closeWisdomReviewPanel}>&times;</button>

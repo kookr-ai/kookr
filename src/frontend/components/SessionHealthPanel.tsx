@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   COORDINATED_STALL_ROOT_CAUSES,
   SESSION_HEALTH_CLASSIFICATIONS,
+  type CoordinatedStallFinding,
   type SessionHealthDiagnostics,
   type SessionHealthSnapshot,
 } from '../../shared/protocol.js';
@@ -122,7 +123,7 @@ async function fetchSessionHealth(): Promise<SessionHealthDiagnostics> {
   return body;
 }
 
-function formatClassification(value: SessionHealthSnapshot['classification']): string {
+function formatClassification(value: SessionHealthSnapshot['classification'] | CoordinatedStallFinding['rootCause']): string {
   return formatDiagnosticIdentifier(value);
 }
 

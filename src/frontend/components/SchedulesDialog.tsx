@@ -2,8 +2,10 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { AgentSelection, AgentState, Playbook, PlaybookSourceIdentity, ScheduleResponse, ScheduleRollup } from '../../shared/protocol.js';
 import { buildAgentSelectionOptions } from '../../shared/protocol.js';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 import { isTerminalTaskStatus } from '../agent-buckets.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
+import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { PlaybookSelector, playbookSelectionKey } from './PlaybookSelector.js';
 import { matchesPlaybookSource } from '../playbook-source-identity.js';
 import { PlaybookParameterForm } from './PlaybookParameterForm.js';
@@ -271,7 +273,10 @@ function ScheduleTaskRef({
 }
 
 export function SchedulesDialog({ onClose, prefill, onCreated }: Props) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   useEscapeToClose(onClose);
+  useDialogFocus({ dialogRef });
   const {
     schedules,
     scheduleStatus,
@@ -282,7 +287,17 @@ export function SchedulesDialog({ onClose, prefill, onCreated }: Props) {
     handleSchedules,
     agents,
     selectAgent,
-  } = useKookrStore();
+  } = useKookrStore(useShallow((state) => ({
+    schedules: state.schedules,
+    scheduleStatus: state.scheduleStatus,
+    serverCwd: state.serverCwd,
+    availableAgentTypes: state.availableAgentTypes,
+    defaultAgentType: state.defaultAgentType,
+    roundRobinIndex: state.roundRobinIndex,
+    handleSchedules: state.handleSchedules,
+    agents: state.agents,
+    selectAgent: state.selectAgent,
+  })));
   const agentOptions = buildAgentSelectionOptions(availableAgentTypes);
   const [showCreate, setShowCreate] = useState(schedules.length === 0 || Boolean(prefill));
   const [searchQuery, setSearchQuery] = useState('');
@@ -540,9 +555,16 @@ export function SchedulesDialog({ onClose, prefill, onCreated }: Props) {
 
   return (
     <div className="dialog-overlay" onClick={onClose}>
-      <div className="dialog schedules-dialog" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="dialog schedules-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        ref={dialogRef}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="schedules-dialog-header">
-          <h3>Schedules</h3>
+          <h3 id={titleId}>Schedules</h3>
           <button type="button" className="btn-secondary" onClick={() => setShowCreate((value) => !value)}>
             {showCreate ? 'Hide Form' : 'Create Schedule'}
           </button>

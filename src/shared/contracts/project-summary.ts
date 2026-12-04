@@ -53,6 +53,12 @@ export interface ProjectSummary {
    */
   costUsd?: number;
   /**
+   * True when `costUsd` is surfaced but at least one agent has token usage with
+   * no recorded cost (un-priced model / cost not yet computed), so the total
+   * under-states spend. Omitted when every agent with usage is priced.
+   */
+  costPartial?: boolean;
+  /**
    * Contribution attempts currently in Kookr's `pr_open` state. This is scoped
    * to Kookr agent attempts; repo-wide open PRs live at `repoHealth.openPullRequests`.
    */

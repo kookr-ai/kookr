@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type {
   CleanupCandidateAssessment,
   CleanupCandidateDetail,
@@ -6,6 +6,8 @@ import type {
   WorktreeLease,
 } from '../../shared/protocol.js';
 import { formatCleanupSubtext } from './cleanup-row-format.js';
+import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import { ClassificationBadge } from './cleanup-classification-badge.js';
 import { isProtectedBranch } from '../../shared/contracts/worktree-protection.js';
 
@@ -50,6 +52,40 @@ const FILTER_OPTIONS = [
 
 /** Render a lease row for the "Held by" block. Marks stale heartbeats
  *  (older than 120 s — matching the lease service's own default).  */
+/**
+ * A confirm-style modal over the workspace panel: dialog semantics, a focus
+ * trap, and Escape closing only this layer (the panel stays open).
+ */
+function CleanupModal({
+  title,
+  onClose,
+  children,
+}: {
+  title: React.ReactNode;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useEscapeToClose(onClose);
+  useDialogFocus({ dialogRef });
+  return (
+    <div className="dialog-overlay" onClick={onClose}>
+      <div
+        className="confirm-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        ref={dialogRef}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="confirm-dialog-title" id={titleId}>{title}</div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function HeldByDetail({ lease }: { lease: WorktreeLease }) {
   const now = Date.now();
   const heartbeatAgeMs = now - new Date(lease.lastHeartbeatAt).getTime();
@@ -409,183 +445,177 @@ export function CleanupCandidateTable({
       </div>
 
       {reviewCandidate && (
-        <div className="dialog-overlay" onClick={closeReview}>
-          <div className="confirm-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="confirm-dialog-title">Review cleanup for {reviewCandidate.branch}</div>
-            <div className="confirm-dialog-message">
-              {cleanupDetailLoading && <p>Loading cleanup evidence...</p>}
-              {!cleanupDetailLoading && cleanupDetailError && <p>{cleanupDetailError}</p>}
-              {!cleanupDetailLoading && reviewDetail && (
-                <>
-                  <p>{reviewDetail.capabilities.riskSummary}</p>
-                  <p>Reason: <code>{reviewDetail.reasonCode}</code></p>
-                  <p>Worktree: <code>{reviewDetail.worktreePath}</code></p>
-                  {reviewDetail.commitSummary && (
-                    <>
-                      <p>Ahead/behind: <code>{reviewDetail.commitSummary.aheadCount}</code> ahead, <code>{reviewDetail.commitSummary.behindCount}</code> behind.</p>
-                      {reviewDetail.commitSummary.lastCommitSubject && (
-                        <p>Last commit: <code>{reviewDetail.commitSummary.lastCommitSubject}</code></p>
-                      )}
-                    </>
-                  )}
-                  {reviewDetail.dirtySummary && (
-                    <>
-                      <p>
-                        Dirty files: modified <code>{reviewDetail.dirtySummary.modified}</code>,
-                        added <code>{reviewDetail.dirtySummary.added}</code>,
-                        deleted <code>{reviewDetail.dirtySummary.deleted}</code>,
-                        renamed <code>{reviewDetail.dirtySummary.renamed}</code>,
-                        untracked <code>{reviewDetail.dirtySummary.untracked}</code>.
-                      </p>
-                      {reviewDetail.dirtyFilesSample && reviewDetail.dirtyFilesSample.length > 0 && (
-                        <ul className="cleanup-attempt-list">
-                          {reviewDetail.dirtyFilesSample.slice(0, 5).map((file) => (
-                            <li key={`${file.status}:${file.path}`}>
-                              <strong>{file.status}</strong> <span>{file.path}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </>
-                  )}
-                  {reviewDetail.classification === 'dirty' && (
-                    <>
-                      <p>Dirty cleanup creates a recovery stash before removing the worktree path.</p>
-                      <p>That recovery stash includes tracked, untracked, and ignored files.</p>
-                    </>
-                  )}
-                  {reviewDetail.capabilities.canSafeRemove && (
-                    <p>Branch deletion is skipped automatically if the branch ref changed after review.</p>
-                  )}
-                  {(reviewDetail.protectedBranch ?? isProtectedBranch(reviewDetail.branch)) && (
-                    <label style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginTop: '0.75rem' }}>
-                      <input
-                        type="checkbox"
-                        checked={confirmProtectedBranch}
-                        onChange={(e) => setConfirmProtectedBranch(e.target.checked)}
-                      />
-                      <span>I confirm this worktree is on a protected branch and want to remove it.</span>
-                    </label>
-                  )}
-                  {(reviewDetail.classification === 'unique_commits'
-                    || (reviewDetail.classification === 'dirty' && (reviewDetail.commitSummary?.aheadCount ?? 0) > 0))
-                    && reviewDetail.capabilities.canReviewedDiscard && (
-                    <label style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginTop: '0.75rem' }}>
-                      <input
-                        type="checkbox"
-                        checked={riskAccepted}
-                        onChange={(e) => setRiskAccepted(e.target.checked)}
-                      />
-                      <span>I understand deleting this branch will discard local-only commits.</span>
-                    </label>
-                  )}
-                </>
-              )}
-            </div>
-            <div className="confirm-dialog-actions">
-              <button className="btn-secondary" onClick={closeReview}>Keep worktree</button>
-              {reviewDetail && ['dirty', 'unique_commits'].includes(reviewDetail.classification) && (
-                <button
-                  className="btn-secondary"
-                  onClick={() => {
-                    onRunDiagnostic(reviewCandidate, reviewDetail.fingerprint);
-                    closeReview();
-                  }}
-                  disabled={loading || cleanupDetailLoading}
-                >
-                  Run diagnostic
-                </button>
-              )}
-              {reviewDetail?.capabilities.canRemovePathKeepBranch && (
-                <button
-                  className="btn-secondary"
-                  onClick={() => submitCleanup(reviewCandidate, {
-                    deleteBranch: false,
-                    riskAccepted: false,
-                    discardDirtyState: reviewDetail.classification === 'dirty',
-                    confirmProtectedBranch,
-                    reviewFingerprint: reviewDetail.fingerprint,
-                  })}
-                  disabled={loading || cleanupDetailLoading || ((reviewDetail.protectedBranch ?? isProtectedBranch(reviewDetail.branch)) && !confirmProtectedBranch)}
-                >
-                  {reviewDetail.classification === 'dirty' ? 'Create stash and remove path' : 'Keep branch, remove path'}
-                </button>
-              )}
-              {reviewDetail?.capabilities.canSafeRemove && (
-                <button
-                  className="btn-danger"
-                  onClick={() => submitCleanup(reviewCandidate, {
-                    deleteBranch: true,
-                    confirmProtectedBranch,
-                    reviewFingerprint: reviewDetail.fingerprint,
-                  })}
-                  disabled={loading || cleanupDetailLoading || ((reviewDetail.protectedBranch ?? isProtectedBranch(reviewDetail.branch)) && !confirmProtectedBranch)}
-                >
-                  Remove path and delete branch
-                </button>
-              )}
-              {reviewDetail?.classification === 'unique_commits' && reviewDetail.capabilities.canReviewedDiscard && (
-                <button
-                  className="btn-danger"
-                  onClick={() => submitCleanup(reviewCandidate, {
-                    deleteBranch: true,
-                    riskAccepted,
-                    confirmProtectedBranch,
-                    reviewFingerprint: reviewDetail.fingerprint,
-                  })}
-                  disabled={loading || cleanupDetailLoading || !riskAccepted || ((reviewDetail.protectedBranch ?? isProtectedBranch(reviewDetail.branch)) && !confirmProtectedBranch)}
-                >
-                  Remove path and delete branch
-                </button>
-              )}
-              {reviewDetail?.classification === 'dirty' && reviewDetail.capabilities.canReviewedDiscard && (
-                <button
-                  className="btn-danger"
-                  onClick={() => submitCleanup(reviewCandidate, {
-                    deleteBranch: true,
-                    riskAccepted,
-                    discardDirtyState: true,
-                    confirmProtectedBranch,
-                    reviewFingerprint: reviewDetail.fingerprint,
-                  })}
-                  disabled={
-                    loading
-                    || cleanupDetailLoading
-                    || ((reviewDetail.protectedBranch ?? isProtectedBranch(reviewDetail.branch)) && !confirmProtectedBranch)
-                    || ((reviewDetail.commitSummary?.aheadCount ?? 0) > 0 && !riskAccepted)
-                    || reviewDetail.commitSummary?.aheadCount === undefined
-                  }
-                >
-                  Create stash, remove path, and delete branch
-                </button>
-              )}
-            </div>
+        <CleanupModal title={<>Review cleanup for {reviewCandidate.branch}</>} onClose={closeReview}>
+          <div className="confirm-dialog-message">
+            {cleanupDetailLoading && <p>Loading cleanup evidence...</p>}
+            {!cleanupDetailLoading && cleanupDetailError && <p>{cleanupDetailError}</p>}
+            {!cleanupDetailLoading && reviewDetail && (
+              <>
+                <p>{reviewDetail.capabilities.riskSummary}</p>
+                <p>Reason: <code>{reviewDetail.reasonCode}</code></p>
+                <p>Worktree: <code>{reviewDetail.worktreePath}</code></p>
+                {reviewDetail.commitSummary && (
+                  <>
+                    <p>Ahead/behind: <code>{reviewDetail.commitSummary.aheadCount}</code> ahead, <code>{reviewDetail.commitSummary.behindCount}</code> behind.</p>
+                    {reviewDetail.commitSummary.lastCommitSubject && (
+                      <p>Last commit: <code>{reviewDetail.commitSummary.lastCommitSubject}</code></p>
+                    )}
+                  </>
+                )}
+                {reviewDetail.dirtySummary && (
+                  <>
+                    <p>
+                      Dirty files: modified <code>{reviewDetail.dirtySummary.modified}</code>,
+                      added <code>{reviewDetail.dirtySummary.added}</code>,
+                      deleted <code>{reviewDetail.dirtySummary.deleted}</code>,
+                      renamed <code>{reviewDetail.dirtySummary.renamed}</code>,
+                      untracked <code>{reviewDetail.dirtySummary.untracked}</code>.
+                    </p>
+                    {reviewDetail.dirtyFilesSample && reviewDetail.dirtyFilesSample.length > 0 && (
+                      <ul className="cleanup-attempt-list">
+                        {reviewDetail.dirtyFilesSample.slice(0, 5).map((file) => (
+                          <li key={`${file.status}:${file.path}`}>
+                            <strong>{file.status}</strong> <span>{file.path}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                )}
+                {reviewDetail.classification === 'dirty' && (
+                  <>
+                    <p>Dirty cleanup creates a recovery stash before removing the worktree path.</p>
+                    <p>That recovery stash includes tracked, untracked, and ignored files.</p>
+                  </>
+                )}
+                {reviewDetail.capabilities.canSafeRemove && (
+                  <p>Branch deletion is skipped automatically if the branch ref changed after review.</p>
+                )}
+                {(reviewDetail.protectedBranch ?? isProtectedBranch(reviewDetail.branch)) && (
+                  <label style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginTop: '0.75rem' }}>
+                    <input
+                      type="checkbox"
+                      checked={confirmProtectedBranch}
+                      onChange={(e) => setConfirmProtectedBranch(e.target.checked)}
+                    />
+                    <span>I confirm this worktree is on a protected branch and want to remove it.</span>
+                  </label>
+                )}
+                {(reviewDetail.classification === 'unique_commits'
+                  || (reviewDetail.classification === 'dirty' && (reviewDetail.commitSummary?.aheadCount ?? 0) > 0))
+                  && reviewDetail.capabilities.canReviewedDiscard && (
+                  <label style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginTop: '0.75rem' }}>
+                    <input
+                      type="checkbox"
+                      checked={riskAccepted}
+                      onChange={(e) => setRiskAccepted(e.target.checked)}
+                    />
+                    <span>I understand deleting this branch will discard local-only commits.</span>
+                  </label>
+                )}
+              </>
+            )}
           </div>
-        </div>
+          <div className="confirm-dialog-actions">
+            <button className="btn-secondary" onClick={closeReview}>Keep worktree</button>
+            {reviewDetail && ['dirty', 'unique_commits'].includes(reviewDetail.classification) && (
+              <button
+                className="btn-secondary"
+                onClick={() => {
+                  onRunDiagnostic(reviewCandidate, reviewDetail.fingerprint);
+                  closeReview();
+                }}
+                disabled={loading || cleanupDetailLoading}
+              >
+                Run diagnostic
+              </button>
+            )}
+            {reviewDetail?.capabilities.canRemovePathKeepBranch && (
+              <button
+                className="btn-secondary"
+                onClick={() => submitCleanup(reviewCandidate, {
+                  deleteBranch: false,
+                  riskAccepted: false,
+                  discardDirtyState: reviewDetail.classification === 'dirty',
+                  confirmProtectedBranch,
+                  reviewFingerprint: reviewDetail.fingerprint,
+                })}
+                disabled={loading || cleanupDetailLoading || ((reviewDetail.protectedBranch ?? isProtectedBranch(reviewDetail.branch)) && !confirmProtectedBranch)}
+              >
+                {reviewDetail.classification === 'dirty' ? 'Create stash and remove path' : 'Keep branch, remove path'}
+              </button>
+            )}
+            {reviewDetail?.capabilities.canSafeRemove && (
+              <button
+                className="btn-danger"
+                onClick={() => submitCleanup(reviewCandidate, {
+                  deleteBranch: true,
+                  confirmProtectedBranch,
+                  reviewFingerprint: reviewDetail.fingerprint,
+                })}
+                disabled={loading || cleanupDetailLoading || ((reviewDetail.protectedBranch ?? isProtectedBranch(reviewDetail.branch)) && !confirmProtectedBranch)}
+              >
+                Remove path and delete branch
+              </button>
+            )}
+            {reviewDetail?.classification === 'unique_commits' && reviewDetail.capabilities.canReviewedDiscard && (
+              <button
+                className="btn-danger"
+                onClick={() => submitCleanup(reviewCandidate, {
+                  deleteBranch: true,
+                  riskAccepted,
+                  confirmProtectedBranch,
+                  reviewFingerprint: reviewDetail.fingerprint,
+                })}
+                disabled={loading || cleanupDetailLoading || !riskAccepted || ((reviewDetail.protectedBranch ?? isProtectedBranch(reviewDetail.branch)) && !confirmProtectedBranch)}
+              >
+                Remove path and delete branch
+              </button>
+            )}
+            {reviewDetail?.classification === 'dirty' && reviewDetail.capabilities.canReviewedDiscard && (
+              <button
+                className="btn-danger"
+                onClick={() => submitCleanup(reviewCandidate, {
+                  deleteBranch: true,
+                  riskAccepted,
+                  discardDirtyState: true,
+                  confirmProtectedBranch,
+                  reviewFingerprint: reviewDetail.fingerprint,
+                })}
+                disabled={
+                  loading
+                  || cleanupDetailLoading
+                  || ((reviewDetail.protectedBranch ?? isProtectedBranch(reviewDetail.branch)) && !confirmProtectedBranch)
+                  || ((reviewDetail.commitSummary?.aheadCount ?? 0) > 0 && !riskAccepted)
+                  || reviewDetail.commitSummary?.aheadCount === undefined
+                }
+              >
+                Create stash, remove path, and delete branch
+              </button>
+            )}
+          </div>
+        </CleanupModal>
       )}
 
       {confirmBulkSafeCleanup && (
-        <div className="dialog-overlay" onClick={() => setConfirmBulkSafeCleanup(false)}>
-          <div className="confirm-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="confirm-dialog-title">Remove all safe worktrees</div>
-            <div className="confirm-dialog-message">
-              Remove all currently safe worktrees? Only the server-authorized safe set will run, and branch deletion is skipped automatically if a ref changes before execution.
-            </div>
-            <div className="confirm-dialog-actions">
-              <button className="btn-secondary" onClick={() => setConfirmBulkSafeCleanup(false)}>Cancel</button>
-              <button
-                className="btn-danger"
-                onClick={() => {
-                  onBulkSafeCleanup();
-                  setConfirmBulkSafeCleanup(false);
-                }}
-                disabled={loading}
-              >
-                Remove all safe
-              </button>
-            </div>
+        <CleanupModal title="Remove all safe worktrees" onClose={() => setConfirmBulkSafeCleanup(false)}>
+          <div className="confirm-dialog-message">
+            Remove all currently safe worktrees? Only the server-authorized safe set will run, and branch deletion is skipped automatically if a ref changes before execution.
           </div>
-        </div>
+          <div className="confirm-dialog-actions">
+            <button className="btn-secondary" onClick={() => setConfirmBulkSafeCleanup(false)}>Cancel</button>
+            <button
+              className="btn-danger"
+              onClick={() => {
+                onBulkSafeCleanup();
+                setConfirmBulkSafeCleanup(false);
+              }}
+              disabled={loading}
+            >
+              Remove all safe
+            </button>
+          </div>
+        </CleanupModal>
       )}
     </div>
   );

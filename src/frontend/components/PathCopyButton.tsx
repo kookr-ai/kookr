@@ -43,7 +43,8 @@ export function PathCopyButton({ cwd }: Props): React.ReactElement | null {
 
   if (!cwd) return null;
 
-  async function handleCopy(e: React.MouseEvent<HTMLButtonElement>) {
+  // An arrow (not a hoisted function declaration) keeps the non-null narrowing above.
+  const handleCopy = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
     try {
@@ -52,7 +53,7 @@ export function PathCopyButton({ cwd }: Props): React.ReactElement | null {
     } catch {
       setCopied(false);
     }
-  }
+  };
 
   return (
     <button

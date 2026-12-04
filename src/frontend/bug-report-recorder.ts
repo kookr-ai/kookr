@@ -68,7 +68,7 @@ export function recordOutbound(message: ClientMessage): void {
   pruneWireObservations(Date.now());
 }
 
-export function recordReportableAlert(alert: Omit<BugReportRecordedAlert, 'id' | 'recordedAt'>): void {
+export function recordReportableAlert(alert: Omit<BugReportRecordedAlert, 'id' | 'recordedAt' | 'summaryCategory'>): void {
   const recorded: BugReportRecordedAlert = {
     ...alert,
     summaryCategory: classifyAlert(alert.summary, alert.details),

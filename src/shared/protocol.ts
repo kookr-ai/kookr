@@ -165,6 +165,8 @@ export type {
   CleanupCandidateAssessment,
   CleanupCandidateDetail,
   CleanupClassification,
+  CleanupCommitSummary,
+  CleanupDirtySummary,
   CleanupDiagnosticLaunch,
   CleanupResultSummary,
   RepoPolicy,

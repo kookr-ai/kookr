@@ -26,7 +26,7 @@ interface Props {
  * the worktree is already gone, where the detail only interests someone who
  * doubts the answer.
  */
-export function WorktreeCleanupVerdictRow({ verdict, tone }: Props): JSX.Element {
+export function WorktreeCleanupVerdictRow({ verdict, tone }: Props): React.JSX.Element {
   // Already gone is not a refusal: the directory is in exactly the state
   // removal would have left it in, and the cleanup treats it as success.
   const alreadyGone = verdict.blocker !== undefined && isAlreadyGoneBlocker(verdict.blocker);

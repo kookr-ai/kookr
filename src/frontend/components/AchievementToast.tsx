@@ -1,10 +1,11 @@
 import React, { useEffect, useRef } from 'react';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 
 const AUTO_DISMISS_MS = 5_000;
 
 export function AchievementToasts() {
-  const { achievementToasts, achievementsEnabled } = useKookrStore();
+  const { achievementToasts, achievementsEnabled } = useKookrStore(useShallow((state) => ({ achievementToasts: state.achievementToasts, achievementsEnabled: state.achievementsEnabled })));
   const timersRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {

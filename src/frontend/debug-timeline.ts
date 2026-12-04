@@ -2,7 +2,16 @@ import type { AgentState } from '../shared/protocol.js';
 
 export type DebugTimelineKind = 'websocket' | 'store' | 'finding-lifecycle' | 'longtask';
 export type DebugTimelineDirection = 'inbound' | 'outbound';
-export type LongTaskSource = 'snapshot-apply' | 'xterm-write' | 'browser-longtask';
+export type LongTaskSource = 'snapshot-apply' | 'delta-apply' | 'xterm-write' | 'browser-longtask';
+
+/** Optional size hints recorded with a long-task sample. */
+export interface LongTaskExtra {
+  byteLength?: number;
+  agentCount?: number;
+  /** Delta frames: agents upserted / removed by the frame. */
+  upsertCount?: number;
+  removedCount?: number;
+}
 
 export interface DebugTimelineEntry {
   sequence: number;
@@ -116,7 +125,7 @@ export function clearDebugTimeline(): void {
 export function recordMeasuredDuration(
   source: LongTaskSource,
   durationMs: number,
-  extra?: { byteLength?: number; agentCount?: number; name?: string },
+  extra?: LongTaskExtra & { name?: string },
 ): void {
   if (!Number.isFinite(durationMs) || durationMs < LONG_TASK_THRESHOLD_MS) return;
   const rounded = Math.round(durationMs * 100) / 100;
@@ -129,6 +138,8 @@ export function recordMeasuredDuration(
       durationMs: rounded,
       ...(typeof extra?.byteLength === 'number' ? { byteLength: extra.byteLength } : {}),
       ...(typeof extra?.agentCount === 'number' ? { agentCount: extra.agentCount } : {}),
+      ...(typeof extra?.upsertCount === 'number' ? { upsertCount: extra.upsertCount } : {}),
+      ...(typeof extra?.removedCount === 'number' ? { removedCount: extra.removedCount } : {}),
       ...(typeof extra?.name === 'string' ? { name: extra.name } : {}),
     },
   });
@@ -138,7 +149,7 @@ export function recordMeasuredDuration(
 export function measureSync<T>(
   source: Exclude<LongTaskSource, 'browser-longtask'>,
   fn: () => T,
-  extra?: { byteLength?: number; agentCount?: number },
+  extra?: LongTaskExtra,
 ): T {
   const now = typeof performance !== 'undefined' && typeof performance.now === 'function'
     ? () => performance.now()

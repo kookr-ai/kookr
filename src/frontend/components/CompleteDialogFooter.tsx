@@ -45,7 +45,7 @@ export function CompleteDialogFooter({
   onChange,
   onRequestReflectChange,
   onCleanupWorktreeChange,
-}: Props): JSX.Element {
+}: Props): React.JSX.Element {
   const [showNoteInput, setShowNoteInput] = useState(feedback !== undefined);
 
   function setRating(rating: 'up' | 'down') {

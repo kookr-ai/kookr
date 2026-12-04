@@ -115,7 +115,7 @@ export function CleanupWorktreeOption({
   refreshing,
   onRefresh,
   onChange,
-}: Props): JSX.Element | null {
+}: Props): React.JSX.Element | null {
   // The single source of truth for what this option is saying. Everything below
   // — including the hooks — reads `mode`, never the raw props: deriving state
   // twice is what previously let the checkbox and the wire disagree.

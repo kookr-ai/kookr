@@ -44,7 +44,8 @@ export function TaskIdCopyButton({ taskId, compact = false, iconOnly = false }: 
 
   if (!taskId) return null;
 
-  async function handleCopy(e: React.MouseEvent<HTMLButtonElement>) {
+  // An arrow (not a hoisted function declaration) keeps the non-null narrowing above.
+  const handleCopy = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
     try {
@@ -53,7 +54,7 @@ export function TaskIdCopyButton({ taskId, compact = false, iconOnly = false }: 
     } catch {
       setCopied(false);
     }
-  }
+  };
 
   if (iconOnly) {
     return (

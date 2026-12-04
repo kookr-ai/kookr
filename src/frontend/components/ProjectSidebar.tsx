@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 import { useProjectNotificationMute } from '../hooks/useProjectNotificationMute.js';
 import type { ProjectSummary } from '../../shared/protocol.js';
 import { Tooltip } from './Tooltip.js';
@@ -504,7 +505,21 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
     agents,
     maxActiveTasks,
     schedules,
-  } = useKookrStore();
+  } = useKookrStore(useShallow((state) => ({
+    visibleProjectSummaries: state.visibleProjectSummaries,
+    projectSummaries: state.projectSummaries,
+    projectSidebarRows: state.projectSidebarRows,
+    selectedProject: state.selectedProject,
+    selectProject: state.selectProject,
+    projectSidebarVisible: state.projectSidebarVisible,
+    pinProjectToTop: state.pinProjectToTop,
+    unpinSidebarProject: state.unpinSidebarProject,
+    hideSidebarProject: state.hideSidebarProject,
+    reorderSidebarProject: state.reorderSidebarProject,
+    agents: state.agents,
+    maxActiveTasks: state.maxActiveTasks,
+    schedules: state.schedules,
+  })));
   const enabledScheduleCount = useMemo(
     () => schedules.filter((schedule) => schedule.enabled).length,
     [schedules],

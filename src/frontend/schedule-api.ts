@@ -17,7 +17,8 @@ export interface CreateScheduleRequest {
   maxTriggers?: number;
   cwd: string;
   enabled: boolean;
-  agentType: AgentSelection;
+  /** Omitted means "use the server default" (no schedule pin); the route accepts that. */
+  agentType?: AgentSelection;
   modelTier?: ModelTier;
   /** Optional per-schedule reasoning-effort pin (#1518). */
   effort?: string;

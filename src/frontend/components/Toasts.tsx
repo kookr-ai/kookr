@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 import type { Alert } from '../store/useStore.js';
 import { useAvatarPageCovered, useAvatarRoom } from '../store/avatar-panel-prefs.js';
 
@@ -34,7 +35,7 @@ function alertAnnouncementText(alert: Alert): string {
  * double-read.
  */
 export function Toasts() {
-  const { alerts, dismissAlert, selectAgent } = useKookrStore();
+  const { alerts, dismissAlert, selectAgent } = useKookrStore(useShallow((state) => ({ alerts: state.alerts, dismissAlert: state.dismissAlert, selectAgent: state.selectAgent })));
   const timersRef = useRef<Map<string, DismissTimer>>(new Map());
   // While Lucy's desk covers the window the toasts move out of the way of her cards, her 3D view and the composer.
   const inRoom = useAvatarRoom();
