@@ -21,6 +21,8 @@ import type { CoordinatorRouteDeps } from './routes/shared.js';
 import { buildCoordinatorSnapshotState } from './coordinator/detectors.js';
 import { buildCoordinatorDetectorTasks } from './use-cases/get-snapshot.js';
 import { startLifecycleTimers, clearAllTimers } from './lifecycle-timers.js';
+import { createTaskRouteLifecycleCommands } from './routes/task-routes.js';
+import type { TaskRouteDeps } from './routes/shared.js';
 
 const SESSION = 'agent-teardown';
 const TRANSCRIPT = '/transcripts/agent-teardown.jsonl';
@@ -95,8 +97,38 @@ function expectFullTeardown(spies: ReturnType<typeof spyLifecycleDeps>['spies'],
   expect(spies.releaseLease).toHaveBeenCalledWith(WORKTREE, taskId);
 }
 
+/**
+ * Make the next completion of `taskId` look like a scheduled run that died on
+ * a provider error, which the lifecycle reclassifies as `provider_transient`
+ * and, when the retry hook is wired, relaunches (issue #1712).
+ */
+function failOnProvider(taskStore: TaskStore, monitor: Monitor, taskId: string): void {
+  taskStore.getTaskForMutation(taskId)!.provenance = { kind: 'schedule', sourceId: 'sched-1' } as never;
+  vi.spyOn(monitor, 'getAgentEvents').mockReturnValue([
+    { type: 'session_start', sessionId: SESSION },
+    { type: 'stop', sessionId: SESSION, lastMessage: 'API Error: 529 Overloaded' },
+  ] as never);
+}
+
+function restLifecycleCommands(h: ReturnType<typeof harness>, extra: Partial<TaskRouteDeps> = {}) {
+  return createTaskRouteLifecycleCommands({
+    taskStore: h.taskStore,
+    monitor: h.monitor,
+    queue: h.queue,
+    adapter: h.lifecycleDeps.adapter as never,
+    hookWatcher: { stop: vi.fn() } as never,
+    watchdog: { unregisterAgent: vi.fn() } as never,
+    serverCwd: '/repo',
+    broadcastToAll: () => {},
+    launchServiceDeps: {} as never,
+    lifecycleDeps: h.lifecycleDeps,
+    ...extra,
+  } as TaskRouteDeps);
+}
+
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('canonical lifecycle deps reach every completion path (issue #4360)', () => {
@@ -117,6 +149,36 @@ describe('canonical lifecycle deps reach every completion path (issue #4360)', (
 
     expect(taskStore.getTask(taskId)?.status).toBe('completed');
     expectFullTeardown(spies, taskId);
+  });
+
+  test('REST complete through the task-route lifecycle commands', async () => {
+    const h = harness();
+    const taskId = liveTask(h.taskStore);
+
+    const result = await restLifecycleCommands(h).completeTask(taskId);
+
+    expect(result.outcome).not.toBe('not_found');
+    expect(h.taskStore.getTask(taskId)?.status).toBe('completed');
+    expectFullTeardown(h.spies, taskId);
+  });
+
+  test('REST cancel of a looped task stops its Ralph loop, as the WS path does', async () => {
+    const h = harness();
+    const taskId = liveTask(h.taskStore);
+    h.taskStore.getTaskForMutation(taskId)!.ralphLoop = {
+      prompt: 'loop',
+      iterationCap: 5,
+      currentIteration: 1,
+      status: 'running',
+      lastIterationStartedAt: Date.now(),
+      cumulativeIterations: 1,
+    };
+    const cancelLoop = vi.fn();
+
+    await restLifecycleCommands(h, { ralphLoopService: { cancelLoop } as never }).cancelTask(taskId);
+
+    expect(cancelLoop).toHaveBeenCalledWith(expect.objectContaining({ id: taskId }));
+    expect(h.taskStore.getTask(taskId)?.status).toBe('cancelled');
   });
 
   test('coordinator mark-prior-done batch complete', async () => {
@@ -211,5 +273,49 @@ describe('canonical lifecycle deps reach every completion path (issue #4360)', (
 
     expect(taskStore.getTask(taskId)?.status).toBe('completed');
     expectFullTeardown(spies, taskId);
+  });
+});
+
+describe('operator completions never auto-retry a provider failure (issue #1712 behaviour kept)', () => {
+  test('control: the canonical object alone does retry the scenario', async () => {
+    const { taskStore, monitor, lifecycleDeps, spies } = harness();
+    const taskId = liveTask(taskStore);
+    failOnProvider(taskStore, monitor, taskId);
+
+    await completeTask(taskId, lifecycleDeps);
+
+    expect(taskStore.getTask(taskId)?.status).toBe('terminated');
+    expect(spies.providerTransientRetry).toHaveBeenCalled();
+  });
+
+  test('WS completeTask message', async () => {
+    const { taskStore, queue, monitor, lifecycleDeps, spies } = harness();
+    const taskId = liveTask(taskStore);
+    failOnProvider(taskStore, monitor, taskId);
+    const router = new MessageRouter({
+      taskStore,
+      queue,
+      monitor,
+      adapter: lifecycleDeps.adapter as never,
+      send: () => {},
+      serverCwd: '/repo',
+      lifecycleDeps,
+    });
+
+    await router.handleMessage({ type: 'completeTask', taskId });
+
+    expect(taskStore.getTask(taskId)?.status).toBe('terminated');
+    expect(spies.providerTransientRetry).not.toHaveBeenCalled();
+  });
+
+  test('REST complete', async () => {
+    const h = harness();
+    const taskId = liveTask(h.taskStore);
+    failOnProvider(h.taskStore, h.monitor, taskId);
+
+    await restLifecycleCommands(h).completeTask(taskId);
+
+    expect(h.taskStore.getTask(taskId)?.status).toBe('terminated');
+    expect(h.spies.providerTransientRetry).not.toHaveBeenCalled();
   });
 });

@@ -1080,8 +1080,6 @@ async function assertLaunchCwdExists(cwd: string): Promise<void> {
   }
 }
 
-/** Active statuses — tasks in these states block duplicate submissions. */
-
 function allowRemoteChatCodex(): boolean {
   return process.env.KOOKR_REMOTE_CHAT_ALLOW_CODEX === '1';
 }
