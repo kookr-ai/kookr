@@ -18,6 +18,7 @@ import type {
 import { isSamePlaybookResource } from '../playbook-source-identity.js';
 import type { ProjectSummary } from '../../shared/protocol.js';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 
 import { projectLabel, projectColor } from '../presentation.js';
 import { PlaybookUsageTracker, matchesUsageKey, snapshotKey } from '../store/playbook-usage.js';
@@ -349,7 +350,16 @@ export function PlaybookBrowser({
     projectSummaries,
     hostCapabilities,
     roundRobinIndex,
-  } = useKookrStore();
+  } = useKookrStore(useShallow((state) => ({
+    playbooks: state.playbooks,
+    playbooksLoading: state.playbooksLoading,
+    playbooksCheckoutMissing: state.playbooksCheckoutMissing,
+    availableAgentTypes: state.availableAgentTypes,
+    defaultAgentType: state.defaultAgentType,
+    projectSummaries: state.projectSummaries,
+    hostCapabilities: state.hostCapabilities,
+    roundRobinIndex: state.roundRobinIndex,
+  })));
   const agentOptions = buildAgentSelectionOptions(availableAgentTypes);
   const [selected, setSelected] = useState<Playbook | null>(null);
   const [paramValues, setParamValues] = useState<Record<string, string>>({});

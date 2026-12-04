@@ -2,6 +2,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { AgentSelection, AgentState, Playbook, PlaybookSourceIdentity, ScheduleResponse, ScheduleRollup } from '../../shared/protocol.js';
 import { buildAgentSelectionOptions } from '../../shared/protocol.js';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 import { isTerminalTaskStatus } from '../agent-buckets.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import { PlaybookSelector, playbookSelectionKey } from './PlaybookSelector.js';
@@ -282,7 +283,17 @@ export function SchedulesDialog({ onClose, prefill, onCreated }: Props) {
     handleSchedules,
     agents,
     selectAgent,
-  } = useKookrStore();
+  } = useKookrStore(useShallow((state) => ({
+    schedules: state.schedules,
+    scheduleStatus: state.scheduleStatus,
+    serverCwd: state.serverCwd,
+    availableAgentTypes: state.availableAgentTypes,
+    defaultAgentType: state.defaultAgentType,
+    roundRobinIndex: state.roundRobinIndex,
+    handleSchedules: state.handleSchedules,
+    agents: state.agents,
+    selectAgent: state.selectAgent,
+  })));
   const agentOptions = buildAgentSelectionOptions(availableAgentTypes);
   const [showCreate, setShowCreate] = useState(schedules.length === 0 || Boolean(prefill));
   const [searchQuery, setSearchQuery] = useState('');

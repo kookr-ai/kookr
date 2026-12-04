@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { type AgentType } from '../../../shared/protocol.js';
 import { useKookrStore } from '../../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 import { ConfirmDialog } from '../ConfirmDialog.js';
 import { AgentTypeSelector, type AgentTypeSelectorValue } from '../AgentTypeSelector.js';
 import { getMigratableTasks, migrateTasks } from '../../api/tasks.js';
@@ -15,7 +16,7 @@ import { getMigratableTasks, migrateTasks } from '../../api/tasks.js';
  * starts from the defaults.
  */
 export function MigrateInterruptedDialog({ onClose }: { onClose: () => void }) {
-  const { availableAgentTypes, handleAlert } = useKookrStore();
+  const { availableAgentTypes, handleAlert } = useKookrStore(useShallow((state) => ({ availableAgentTypes: state.availableAgentTypes, handleAlert: state.handleAlert })));
   const [target, setTarget] = useState<AgentTypeSelectorValue>(() => availableAgentTypes[0]?.type ?? '');
   const [fromAgent, setFromAgent] = useState<AgentType | ''>('');
   const [includeCancelled, setIncludeCancelled] = useState(false);

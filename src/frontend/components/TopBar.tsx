@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 import { DndPill } from './DndPill.js';
 import { FollowPill } from './FollowPill.js';
 import {
@@ -131,7 +132,17 @@ export function TopBar({
     deploying,
     setDeploying,
     bypassAllPermissions,
-  } = useKookrStore();
+  } = useKookrStore(useShallow((state) => ({
+    connected: state.connected,
+    buildInfo: state.buildInfo,
+    serverStartedAt: state.serverStartedAt,
+    circuitBreakers: state.circuitBreakers,
+    diagnosticReport: state.diagnosticReport,
+    coordinator: state.coordinator,
+    deploying: state.deploying,
+    setDeploying: state.setDeploying,
+    bypassAllPermissions: state.bypassAllPermissions,
+  })));
   const attentionReasons = useSystemAttentionReasons();
   const quietNotes = useSystemQuietNotes();
   const paletteHint = commandPaletteHint(detectShortcutPlatform());

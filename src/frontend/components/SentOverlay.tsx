@@ -1,8 +1,9 @@
 import React, { useEffect } from 'react';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 
 export function SentOverlay() {
-  const { sentOverlay, clearSentOverlay } = useKookrStore();
+  const { sentOverlay, clearSentOverlay } = useKookrStore(useShallow((state) => ({ sentOverlay: state.sentOverlay, clearSentOverlay: state.clearSentOverlay })));
 
   useEffect(() => {
     if (!sentOverlay) return;

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 
 interface Props {
@@ -35,7 +36,28 @@ export function ProjectSidebarManager({ onClose }: Props) {
     untrackOssError,
     untrackOssBusy,
     clearUntrackOssError,
-  } = useKookrStore();
+  } = useKookrStore(useShallow((state) => ({
+    projectSidebarRows: state.projectSidebarRows,
+    projectSidebarError: state.projectSidebarError,
+    pinProjectToTop: state.pinProjectToTop,
+    unpinSidebarProject: state.unpinSidebarProject,
+    hideSidebarProject: state.hideSidebarProject,
+    showSidebarProject: state.showSidebarProject,
+    resetProjectSidebar: state.resetProjectSidebar,
+    clearProjectSidebarError: state.clearProjectSidebarError,
+    discoveryStatus: state.discoveryStatus,
+    discoveryBusy: state.discoveryBusy,
+    fetchDiscoveryStatus: state.fetchDiscoveryStatus,
+    rescanSkills: state.rescanSkills,
+    trackOssProject: state.trackOssProject,
+    trackOssError: state.trackOssError,
+    trackOssBusy: state.trackOssBusy,
+    clearTrackOssError: state.clearTrackOssError,
+    untrackOssProject: state.untrackOssProject,
+    untrackOssError: state.untrackOssError,
+    untrackOssBusy: state.untrackOssBusy,
+    clearUntrackOssError: state.clearUntrackOssError,
+  })));
 
   const [trackInput, setTrackInput] = useState('');
 

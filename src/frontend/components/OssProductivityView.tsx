@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useKookrStore } from '../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import type {
   ContributionAttempt,
@@ -213,7 +214,17 @@ export function OssProductivityView({ onClose, onBrowsePlaybooks }: Props) {
     ossLastRefreshIssueCheckErrors,
     fetchOssAttempts,
     refreshOssAttempts,
-  } = useKookrStore();
+  } = useKookrStore(useShallow((state) => ({
+    ossAttempts: state.ossAttempts,
+    ossRegistryActiveRepos: state.ossRegistryActiveRepos,
+    ossLastRefreshAt: state.ossLastRefreshAt,
+    ossRefreshLoading: state.ossRefreshLoading,
+    ossRefreshError: state.ossRefreshError,
+    ossTruncatedRepos: state.ossTruncatedRepos,
+    ossLastRefreshIssueCheckErrors: state.ossLastRefreshIssueCheckErrors,
+    fetchOssAttempts: state.fetchOssAttempts,
+    refreshOssAttempts: state.refreshOssAttempts,
+  })));
 
   const [timeWindow, setTimeWindow] = useState<TimeWindow>('30d');
 

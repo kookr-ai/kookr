@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { AgentType } from '../../../shared/protocol.js';
 import { useKookrStore } from '../../store/useStore.js';
+import { useShallow } from 'zustand/react/shallow';
 import { ConfirmDialog } from '../ConfirmDialog.js';
 import { AgentTypeSelector, type AgentTypeSelectorValue } from '../AgentTypeSelector.js';
 import { getMigratableTasks, migrateTasks } from '../../api/tasks.js';
@@ -52,7 +53,7 @@ export function MigrateTaskControl({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
-  const { availableAgentTypes, handleAlert } = useKookrStore();
+  const { availableAgentTypes, handleAlert } = useKookrStore(useShallow((state) => ({ availableAgentTypes: state.availableAgentTypes, handleAlert: state.handleAlert })));
   const [ownOpen, setOwnOpen] = useState(false);
   const controlled = controlledOpen !== undefined;
   const open = controlled ? controlledOpen : ownOpen;
