@@ -40,16 +40,27 @@ const DEFAULT_LAST_ASSISTANT_MAX_BYTES = 256 * 1024;
 const DEFAULT_LAST_ASSISTANT_MAX_CHARS = 1_000;
 
 /**
+ * Parse one JSONL line into an entry object, or null. A valid JSON line need
+ * not be an object (`null`, `42`, `[]`), and reading fields off `null` throws.
+ */
+function parseTranscriptEntry(line: string): RawTranscriptEntry | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  return parsed as RawTranscriptEntry;
+}
+
+/**
  * Parse a single JSONL line from a Claude Code transcript into an AgentEvent.
  * Returns null for non-actionable entries (user messages, system messages, text-only assistant).
  */
 export function parseTranscriptLine(line: string): AgentEvent | null {
-  let entry: RawTranscriptEntry;
-  try {
-    entry = JSON.parse(line) as RawTranscriptEntry;
-  } catch {
-    return null;
-  }
+  const entry = parseTranscriptEntry(line);
+  if (!entry) return null;
 
   const sessionId = entry.session_id ?? '';
   const eventType = entry.type ?? entry.role;
@@ -182,12 +193,8 @@ export function lastAssistantMessage(
 }
 
 function extractAssistantText(line: string): string | null {
-  let entry: RawTranscriptEntry;
-  try {
-    entry = JSON.parse(line) as RawTranscriptEntry;
-  } catch {
-    return null;
-  }
+  const entry = parseTranscriptEntry(line);
+  if (!entry) return null;
 
   const eventType = entry.type ?? entry.role ?? entry.message?.role;
   if (eventType === 'result') return cleanAssistantText(entry.result ?? '');

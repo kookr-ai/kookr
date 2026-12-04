@@ -194,6 +194,32 @@ describe('Transcript JSONL Parser', () => {
   });
 });
 
+describe('non-object JSON lines (#4355)', () => {
+  test.each(['null', '42', '"text"', 'true', '[1,2]'])('parseTranscriptLine(%s) returns null without throwing', (line) => {
+    expect(parseTranscriptLine(line)).toBeNull();
+  });
+
+  test('parseTranscriptLines skips null lines between real entries', () => {
+    const result = JSON.stringify({ type: 'result', session_id: 's1', result: 'done' });
+    expect(parseTranscriptLines(['null', result, '7']).map((e) => e.type)).toEqual(['stop']);
+  });
+
+  test('lastAssistantMessage skips a trailing null line', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kookr-transcript-'));
+    const path = join(dir, 'transcript.jsonl');
+    const assistant = JSON.stringify({
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'final answer' }] },
+    });
+    writeFileSync(path, `${assistant}\nnull\n`, 'utf-8');
+    try {
+      expect(lastAssistantMessage(path)?.excerpt).toContain('final answer');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('lastAssistantMessage', () => {
   function withTempTranscript(content: string, fn: (path: string) => void) {
     const dir = mkdtempSync(join(tmpdir(), 'kookr-transcript-'));

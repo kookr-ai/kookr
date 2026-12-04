@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach } from 'vitest';
 import type { AgentEvent, Anomaly } from './types.js';
 import type { PublishMergeReconciliationEvidence } from './anomaly-types.js';
 import { detectAnomalies, prioritizeAnomalies, classifyPublishMergeReconciliation } from './anomaly-detector.js';
+import { parseHookEvent } from './hook-parser.js';
 import {
   getDetectionStats,
   resetDetectionStats,
@@ -168,6 +169,79 @@ describe('Anomaly Detector', () => {
 
       const anomaly = detectAnomalies(events, agentId, { repeatedErrorThreshold: 3 });
       expect(anomaly).toBeNull();
+    });
+
+    describe('PostToolUseFailure (tool_error) hooks (#4355)', () => {
+      let hookSeq = 0;
+      function hook(payload: Record<string, unknown>): AgentEvent {
+        const event = parseHookEvent(JSON.stringify({ session_id: 's1', cwd: '/repo', ...payload }));
+        if (!event) throw new Error(`unparsed hook ${String(payload.hook_event_name)}`);
+        return event;
+      }
+      function failedBash(error: string, extra: Record<string, unknown> = {}): AgentEvent[] {
+        const id = `toolu_fail_${++hookSeq}`;
+        const toolInput = { command: 'pnpm test' };
+        return [
+          hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: toolInput, tool_use_id: id }),
+          hook({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: toolInput, tool_use_id: id, error, ...extra }),
+        ];
+      }
+      function succeededRead(): AgentEvent[] {
+        const id = `toolu_ok_${++hookSeq}`;
+        return [
+          hook({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {}, tool_use_id: id }),
+          hook({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_response: 'ok', tool_use_id: id }),
+        ];
+      }
+      const ERR = 'Exit code 1\nError: Cannot find module /tmp/run-1/dist/index.js';
+
+      test('repeated identical tool failures produce repeated_error', () => {
+        const events = [...failedBash(ERR), ...failedBash(ERR), ...failedBash(ERR)];
+        expect(events.filter((e) => e.type === 'tool_error')).toHaveLength(3);
+
+        const anomaly = detectAnomalies(events, agentId, { repeatedErrorThreshold: 3 });
+        expect(anomaly?.type).toBe('repeated_error');
+        expect(anomaly?.count).toBe(3);
+      });
+
+      test('still fires while the next retry is in flight (trailing PreToolUse)', () => {
+        const events = [
+          ...failedBash(ERR), ...failedBash(ERR), ...failedBash(ERR),
+          hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: {}, tool_use_id: 'toolu_next' }),
+        ];
+        expect(detectAnomalies(events, agentId, { repeatedErrorThreshold: 3 })?.type).toBe('repeated_error');
+      });
+
+      test('errors from a previous turn do not count after a new user prompt', () => {
+        const events = [
+          ...failedBash(ERR), ...failedBash(ERR),
+          hook({ hook_event_name: 'Stop', last_assistant_message: 'giving up' }),
+          hook({ hook_event_name: 'UserPromptSubmit', prompt: 'try again' }),
+          ...failedBash(ERR),
+        ];
+        expect(detectAnomalies(events, agentId, { repeatedErrorThreshold: 3 })).toBeNull();
+      });
+
+      test('a successful tool call ends the failure streak', () => {
+        const events = [...failedBash(ERR), ...failedBash(ERR), ...succeededRead(), ...failedBash(ERR)];
+        expect(detectAnomalies(events, agentId, { repeatedErrorThreshold: 3 })).toBeNull();
+      });
+
+      test('a finished streak does not re-fire once a tool succeeds', () => {
+        const events = [...failedBash(ERR), ...failedBash(ERR), ...failedBash(ERR), ...succeededRead()];
+        expect(detectAnomalies(events, agentId, { repeatedErrorThreshold: 3 })).toBeNull();
+      });
+
+      test('operator interrupts and empty error text are not counted', () => {
+        const interrupts = [
+          ...failedBash(ERR, { is_interrupt: true }),
+          ...failedBash(ERR, { is_interrupt: true }),
+          ...failedBash(ERR, { is_interrupt: true }),
+        ];
+        expect(detectAnomalies(interrupts, agentId, { repeatedErrorThreshold: 3 })).toBeNull();
+        const empty = [...failedBash(''), ...failedBash(''), ...failedBash('')];
+        expect(detectAnomalies(empty, agentId, { repeatedErrorThreshold: 3 })).toBeNull();
+      });
     });
 
     test('different normalized error templates produce no anomaly', () => {

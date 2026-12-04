@@ -765,7 +765,9 @@ export function wireEventPipeline(deps: EventPipelineDeps): {
         }
       }
     }
-    sessionActivityProcessor.process(tmuxName);
+    // Replayed history is not activity happening now: stamping it would
+    // persist the restart time as the session's last event.
+    if (meta.origin !== 'replay') sessionActivityProcessor.process(tmuxName);
     broadcastSnapshot();
     // Attention transition: an anomaly that newly becomes (or escalates to a
     // different type/severity within) warning/critical is a low-frequency,
