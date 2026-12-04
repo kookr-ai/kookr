@@ -123,6 +123,7 @@ import { readOpenCodeTaskTranscript } from '../../adapters/opencode-transcript.j
 import { resolveOpenCodeDataRoot } from '../../adapters/opencode-task-data.js';
 import { readSnapshotMeta, readStoredTranscript } from '../use-cases/transcript-store.js';
 import type { TranscriptResponse } from '../../shared/contracts/transcript.js';
+import { parseJsonObject } from './shared.js';
 
 const MAX_TASK_EDGE_COUNT = 64;
 const MAX_TASK_EDGE_LENGTH = 240;
@@ -658,12 +659,8 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
     const task = taskStore.getTask(id);
     if (!task) return c.json({ error: 'Task not found' }, 404);
 
-    let body: { name?: unknown };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as { name?: unknown } | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
     if (typeof body.name !== 'string') {
       return c.json({ error: 'name is required and must be a string' }, 400);
     }
@@ -679,12 +676,8 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
     const task = taskStore.getTask(id);
     if (!task) return c.json({ error: 'Task not found' }, 404);
 
-    let body: { blocks?: unknown; blocked_by?: unknown };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as { blocks?: unknown; blocked_by?: unknown } | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
 
     const patch: { blocks?: TaskDependencyEdge[]; blocked_by?: TaskDependencyEdge[] } = {};
     try {
@@ -769,7 +762,9 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
       return c.json(diskAdmission.rejection, 503);
     }
     try {
-      const body = await c.req.json() as {
+      const parsedBody = await parseJsonObject(c);
+      if (!parsedBody) return c.json({ error: 'invalid JSON body' }, 400);
+      const body = parsedBody as {
         prompt?: string;
         cwd?: string;
         criteria?: string;
@@ -1312,12 +1307,8 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
     }
     const id = c.req.param('id');
     if (isSharedTaskId(id)) return c.json({ error: 'SharedTask IDs are remote-owned' }, 403);
-    let body: { account?: unknown };
-    try {
-      body = await c.req.json() as { account?: unknown };
-    } catch {
-      return c.json({ error: 'body must be JSON: { "account": "<name>" }' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as { account?: unknown } | null;
+    if (!body) return c.json({ error: 'body must be JSON: { "account": "<name>" }' }, 400);
     if (typeof body.account !== 'string' || body.account.trim() === '') {
       return c.json({ error: 'account must be a non-empty string', code: 'invalid_claude_account' }, 400);
     }
@@ -1526,12 +1517,8 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
       );
     }
 
-    let body: { kind?: unknown; note?: unknown; signalId?: unknown };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as { kind?: unknown; note?: unknown; signalId?: unknown } | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
     if (!isAgentSignalKind(body.kind)) {
       return c.json({ error: `kind must be one of: ${AGENT_SIGNAL_KINDS.join(', ')}` }, 400);
     }

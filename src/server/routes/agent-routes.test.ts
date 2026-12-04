@@ -169,3 +169,14 @@ describe('POST /api/agents/:id/message — choice-dialog guard (issue #3513)', (
     expect(adapter.sendInput).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('POST /api/agents/:id/message — non-object JSON bodies (#4358)', () => {
+  test.each([['null', 'null'], ['an array', '[]'], ['malformed JSON', '{"a":']])('%s answers 400, not 500', async (_name, raw) => {
+    const res = await mkApp({ broadcastToAll: vi.fn(), serverCwd: '/repo' }).request('/api/agents/agent-1/message', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: raw,
+    });
+    expect(res.status).toBe(400);
+  });
+});

@@ -3783,9 +3783,11 @@ Do the plugin thing.
       // one-shot recovery fire, independent of the steady-state tick budget.
       const runner = createRunner({ maxFiresPerTick: 1 });
       runner.start();
+      // Four catch-up fires each persist the store; the 1 s default wait is too
+      // short on a loaded host.
       await vi.waitFor(() => {
         expect(launched).toHaveLength(scheds.length);
-      });
+      }, { timeout: 10_000 });
       await runner.stop();
 
       for (const x of scheds) {

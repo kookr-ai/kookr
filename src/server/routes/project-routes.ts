@@ -8,6 +8,7 @@ import { getProjectSummaries } from '../use-cases/get-snapshot.js';
 import { parseOwnerRepoSlug } from '../../shared/repo-slug.js';
 import { normalizeProjectWebhookRoutingSettings } from '../../shared/contracts/project-config.js';
 import type { RouteDeps } from './shared.js';
+import { parseJsonObject } from './shared.js';
 
 /**
  * Every project Kookr knows, as `GET /api/projects` returns them. Empty when the project
@@ -77,7 +78,9 @@ export function registerProjectRoutes(app: Hono, deps: RouteDeps): void {
 
   app.post('/api/projects/configs', async (c) => {
     if (!deps.projectConfigStore) return c.json({ error: 'Not configured' }, 500);
-    const body = await c.req.json() as {
+    const parsedBody = await parseJsonObject(c);
+    if (!parsedBody) return c.json({ error: 'invalid JSON body' }, 400);
+    const body = parsedBody as {
       project?: string;
       tracked?: boolean;
       dailyPrLimit?: number;

@@ -304,6 +304,37 @@ describe('loadout authoring + dry-run (RFC Layer 2 / slice 2a)', () => {
     expect(badBody.status).toBe(400);
   });
 
+  // Issue #4358: PUT .../project/__proto__ returned 200 but mutated the level
+  // map's prototype and dropped the entry from disk.
+  it.each(['__proto__', 'constructor', 'prototype'])('PUT rejects the reserved key %s with 400', async (key) => {
+    env = await setup([]);
+    const app = makeApp(env);
+    await app.request('/api/plugins/loadouts/project/proj', {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ plugins: { 'a@m': true } }),
+    });
+    const res = await app.request(`/api/plugins/loadouts/project/${key}`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ plugins: { 'b@m': true } }),
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(/Reserved loadout key/);
+    const store = (await (await app.request('/api/plugins/loadouts')).json()) as {
+      levels: Record<string, Record<string, unknown>>;
+    };
+    expect(Object.keys(store.levels.project)).toEqual(['proj']);
+    expect(({} as Record<string, unknown>).plugins).toBeUndefined();
+  });
+
+  it('PUT with a JSON null body is a 400, not a 500', async () => {
+    env = await setup([]);
+    const app = makeApp(env);
+    const res = await app.request('/api/plugins/loadouts/project/proj', {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: 'null',
+    });
+    expect(res.status).toBe(400);
+  });
+
   it('empty plugins map removes an entry', async () => {
     env = await setup([]);
     const app = makeApp(env);

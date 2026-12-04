@@ -5,6 +5,7 @@ import type { IssueClaimRegistry } from '../../core/issue-claim-registry.js';
 import type { ClaimOwnerRecord } from '../../core/issue-claim-types.js';
 import type { DecoratedClaim } from '../issue-claim-decorator.js';
 import type { ResolveClaimRepoResult } from '../use-cases/resolve-claim-repo.js';
+import { parseJsonObject } from './shared.js';
 
 export type { ResolveClaimRepoResult } from '../use-cases/resolve-claim-repo.js';
 
@@ -50,12 +51,8 @@ export function registerIssueClaimRoutes(app: Hono, deps: IssueClaimRouteDeps): 
   app.post(ISSUE_CLAIMS_PATH, async (c) => {
     if (!deps.enabled) return disabledResponse(c);
 
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as (Record<string, unknown>) | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
 
     const number = body.number;
     if (typeof number !== 'number' || !Number.isInteger(number) || number <= 0) {
@@ -138,12 +135,8 @@ export function registerIssueClaimRoutes(app: Hono, deps: IssueClaimRouteDeps): 
   app.delete(ISSUE_CLAIMS_PATH, async (c) => {
     if (!deps.enabled) return disabledResponse(c);
 
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as (Record<string, unknown>) | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
 
     const number = body.number;
     if (typeof number !== 'number' || !Number.isInteger(number) || number <= 0) {
@@ -223,12 +216,8 @@ export function registerIssueClaimRoutes(app: Hono, deps: IssueClaimRouteDeps): 
   app.post(`${ISSUE_CLAIMS_PATH}/exhausted`, async (c) => {
     if (!deps.enabled) return disabledResponse(c);
 
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as (Record<string, unknown>) | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
 
     const number = body.number;
     if (typeof number !== 'number' || !Number.isInteger(number) || number <= 0) {

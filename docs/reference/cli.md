@@ -1649,6 +1649,8 @@ Drain mode refuses new task launches while already-running agents continue. Use 
 
 `kookr drain status` is read-only. `kookr drain` and `kookr resume` POST to the server admin endpoints and print the resulting state, including the number of running tasks when the server reports it.
 
+`kookr drain --help` (or `-h`) prints usage without contacting the server. Any other extra argument (for example a typo like `kookr drain statu`) exits with code 2 and sends no request, because the default action changes the server's state.
+
 Pass `--json` to any of these (`kookr drain --json`, `kookr resume --json`, `kookr drain status --json`) to emit a single machine-readable envelope instead of human text — useful for scripting a maintenance restart. On success:
 
 ```json

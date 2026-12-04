@@ -386,6 +386,35 @@ export interface FleetFileRead {
   status: 'missing' | 'ok' | 'malformed';
 }
 
+/**
+ * Scope keys that name `Object.prototype` machinery. The level maps are plain
+ * objects, so `levels.project['__proto__'] = ...` replaced the map's prototype
+ * instead of storing an entry: the write returned 200 and was silently dropped
+ * from disk (issue #4358), and a `constructor` lookup returned a function.
+ * They are rejected on write, skipped on read and never matched on resolve.
+ */
+const RESERVED_LOADOUT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isReservedLoadoutKey(key: string): boolean {
+  return RESERVED_LOADOUT_KEYS.has(key);
+}
+
+/** Thrown by {@link LoadoutStore.setLevelState} for a reserved scope key. */
+export class ReservedLoadoutKeyError extends Error {
+  constructor(key: string) {
+    super(`Loadout key "${key}" is reserved and cannot be used`);
+    this.name = 'ReservedLoadoutKeyError';
+  }
+}
+
+/** An own entry of a level map, never an inherited `Object.prototype` member. */
+function ownLevelEntry(
+  map: Record<string, LoadoutDesiredState>,
+  key: string | undefined,
+): LoadoutDesiredState | undefined {
+  return key !== undefined && !isReservedLoadoutKey(key) && Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
 function emptyStoreData(): LoadoutStoreData {
   return { version: LOADOUT_STORE_VERSION, levels: { 'task-type': {}, playbook: {}, project: {} } };
 }
@@ -408,6 +437,7 @@ function coerceStoreData(parsed: unknown): LoadoutStoreData {
     const map = levelsIn[level];
     if (typeof map !== 'object' || map === null) continue;
     for (const [key, state] of Object.entries(map as Record<string, unknown>)) {
+      if (isReservedLoadoutKey(key)) continue;
       const clean = cleanPluginMap((state as { plugins?: unknown })?.plugins);
       if (clean) out.levels[level][key] = { plugins: clean };
     }
@@ -487,6 +517,7 @@ export class LoadoutStore {
 
   /** Overwrite the desired state at one scope key (authoring route). Empty `plugins` removes the entry. */
   async setLevelState(level: ScopedLoadoutLevel, key: string, state: LoadoutDesiredState): Promise<LoadoutStoreData> {
+    if (isReservedLoadoutKey(key)) throw new ReservedLoadoutKeyError(key);
     const data = await this.read();
     const clean = cleanPluginMap(state.plugins) ?? {};
     if (Object.keys(clean).length === 0) {
@@ -512,9 +543,9 @@ export class LoadoutStore {
     const [data, fleet] = await Promise.all([this.read(), this.readFleet()]);
     return resolveLoadout(
       {
-        'task-type': ctx.taskType ? data.levels['task-type'][ctx.taskType] : undefined,
-        playbook: ctx.playbookId ? data.levels.playbook[ctx.playbookId] : undefined,
-        project: ctx.projectId ? data.levels.project[ctx.projectId] : undefined,
+        'task-type': ownLevelEntry(data.levels['task-type'], ctx.taskType),
+        playbook: ownLevelEntry(data.levels.playbook, ctx.playbookId),
+        project: ownLevelEntry(data.levels.project, ctx.projectId),
         fleet: { plugins: fleet.plugins },
       },
       opts,

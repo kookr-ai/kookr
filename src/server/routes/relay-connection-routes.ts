@@ -1,6 +1,7 @@
 import type { Context, Hono } from 'hono';
 import type { RelayConnectionStatusResponse } from '../../shared/contracts/relay-connection.js';
 import type { RouteDeps } from './shared.js';
+import { parseJsonObject } from './shared.js';
 import { evaluateShareMutationGuard, SHARE_CSRF_HEADER } from './share-routes.js';
 
 function guardRelayMutation(c: Context, deps: RouteDeps) {
@@ -25,12 +26,8 @@ export function registerRelayConnectionRoutes(app: Hono, deps: RouteDeps): void 
     if (!deps.relayConnection) return c.json({ error: 'relay-connection-not-configured' }, 500);
     const guard = guardRelayMutation(c, deps);
     if (!guard.ok) return c.json({ error: guard.error }, guard.status);
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid-json-body' }, 400);
-    }
+    const body = await parseJsonObject(c);
+    if (!body) return c.json({ error: 'invalid-json-body' }, 400);
     try {
       const status = await deps.relayConnection.connect(body as never);
       const response: RelayConnectionStatusResponse = { status };
@@ -49,12 +46,8 @@ export function registerRelayConnectionRoutes(app: Hono, deps: RouteDeps): void 
     if (!deps.relayConnection) return c.json({ error: 'relay-connection-not-configured' }, 500);
     const guard = guardRelayMutation(c, deps);
     if (!guard.ok) return c.json({ error: guard.error }, guard.status);
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid-json-body' }, 400);
-    }
+    const body = await parseJsonObject(c);
+    if (!body) return c.json({ error: 'invalid-json-body' }, 400);
     try {
       const status = await deps.relayConnection.pair(body as never);
       const response: RelayConnectionStatusResponse = { status };
@@ -70,12 +63,8 @@ export function registerRelayConnectionRoutes(app: Hono, deps: RouteDeps): void 
     if (!deps.relayConnection) return c.json({ error: 'relay-connection-not-configured' }, 500);
     const guard = guardRelayMutation(c, deps);
     if (!guard.ok) return c.json({ error: guard.error }, guard.status);
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid-json-body' }, 400);
-    }
+    const body = await parseJsonObject(c);
+    if (!body) return c.json({ error: 'invalid-json-body' }, 400);
     try {
       const status = await deps.relayConnection.pairHosted(body as never);
       const response: RelayConnectionStatusResponse = { status };
@@ -91,12 +80,8 @@ export function registerRelayConnectionRoutes(app: Hono, deps: RouteDeps): void 
     if (!deps.relayConnection) return c.json({ error: 'relay-connection-not-configured' }, 500);
     const guard = guardRelayMutation(c, deps);
     if (!guard.ok) return c.json({ error: guard.error }, guard.status);
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid-json-body' }, 400);
-    }
+    const body = await parseJsonObject(c);
+    if (!body) return c.json({ error: 'invalid-json-body' }, 400);
     try {
       const status = await deps.relayConnection.rotate(body as never);
       const response: RelayConnectionStatusResponse = { status };

@@ -510,3 +510,15 @@ describe('share routes — create and revoke', () => {
     expect(await res.json()).toEqual({ error: 'already-resolved' });
   });
 });
+
+describe('share routes — non-object JSON bodies (#4358)', () => {
+  it.each([['null', 'null'], ['an array', '[]'], ['malformed JSON', '{"a":']])('create with a %s body answers 400, not 500', async (_name, raw) => {
+    const app = mkApp({ csrfToken: CSRF, client: fakeClient() });
+    const res = await app.request(`${ORIGIN}/api/share/task`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Origin: ORIGIN, 'x-kookr-csrf': CSRF },
+      body: raw,
+    });
+    expect(res.status).toBe(400);
+  });
+});

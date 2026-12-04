@@ -1112,18 +1112,22 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
     }
     const [, hash, action] = m;
 
+    // The clicker must be on the allowlist now, checked before the pending
+    // confirmation is consumed. Pending confirmations outlive a restart, so a
+    // user removed from the allowlist (or anyone in the confirmation's chat)
+    // could otherwise still launch a task from an old button, and an
+    // unauthorized click would burn the operator's confirmation (issue #4358).
+    if (!deps.allowedUserIds.has(cb.from.id)) {
+      audit({ kind: 'dropped_unauthorized' });
+      await api.answerCallbackQuery(cb.id).catch(() => undefined);
+      return;
+    }
+
     // Round-2 N6: explicit UX for expired/GC'd callback.
     const consumed = await pending.consume(hash);
     if (!consumed) {
       audit({ kind: 'callback_expired', hash });
       await api.answerCallbackQuery(cb.id, 'This confirmation expired. Send the message again.').catch(() => undefined);
-      return;
-    }
-
-    if (cb.from.id !== consumed.chatId && !deps.allowedUserIds.has(cb.from.id)) {
-      // The chatId equality is best-effort; for private chats with the bot, chat.id == from.id
-      // for the user's own DM. We additionally allowlist-check the clicker.
-      audit({ kind: 'dropped_unauthorized' });
       return;
     }
     audit({ kind: 'callback_received', hash, action, sender: cb.from.id });

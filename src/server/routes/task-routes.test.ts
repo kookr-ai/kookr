@@ -4728,3 +4728,27 @@ describe('GET /api/tasks/:id/transcript (RFC transcript-capture phase 1)', () =>
     expect(emptyStore.getTask(task.id)).toBeUndefined();
   });
 });
+
+describe('non-object JSON bodies answer 400, not 500 (issue #4358)', () => {
+  const badBodies: Array<[string, string]> = [['JSON null', 'null'], ['malformed JSON', '{"a":']];
+  const routes: Array<[string, string, (id: string) => string]> = [
+    ['PATCH name', 'PATCH', (id) => `/api/tasks/${id}/name`],
+    ['PATCH edges', 'PATCH', (id) => `/api/tasks/${id}/edges`],
+    ['POST signal', 'POST', (id) => `/api/tasks/${id}/signal`],
+    ['POST launch', 'POST', () => '/api/tasks'],
+  ];
+  const cases = routes.flatMap(([label, method, path]) =>
+    badBodies.map(([bodyLabel, raw]) => [label, bodyLabel, method, path, raw] as const));
+
+  test.each(cases)('%s with %s returns 400', async (_label, _bodyLabel, method, path, raw) => {
+    const taskStore = new TaskStore();
+    const app = mkApp(mkLoopDeps(taskStore));
+    const task = taskStore.createTask('Ship it', '/repo');
+    const res = await app.request(path(task.id), {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: raw,
+    });
+    expect(res.status).toBe(400);
+  });
+});

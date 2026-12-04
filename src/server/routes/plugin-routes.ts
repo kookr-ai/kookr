@@ -8,7 +8,7 @@ import { ClaudePluginCli, execFilePluginCliRunner } from '../plugin-manager/cli.
 import { assembleManagedPlugins } from '../plugin-manager/read-model.js';
 import { readInstalledVersionFromRegistry } from '../plugin-manager/registry.js';
 import { getPluginVersionStatus } from '../plugin-version-status.js';
-import { LoadoutStore } from '../plugin-manager/loadout-store.js';
+import { isReservedLoadoutKey, LoadoutStore } from '../plugin-manager/loadout-store.js';
 import { ConfigEpochStore } from '../plugin-manager/config-epoch.js';
 import { OwnSessionAssist, OwnSessionMutationError } from '../plugin-manager/own-session.js';
 import {
@@ -461,6 +461,9 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
     }
     if (!key) {
       return c.json({ error: 'Missing loadout key' }, 400);
+    }
+    if (isReservedLoadoutKey(key)) {
+      return c.json({ error: `Reserved loadout key: ${key}` }, 400);
     }
     let body: unknown;
     try {

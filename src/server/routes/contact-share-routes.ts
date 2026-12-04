@@ -16,6 +16,7 @@ import { isSharedTaskId } from '../../shared/contracts/contact-share.js';
 import { sanitizeRemoteTaskLabel } from '../share-projection.js';
 import { evaluateShareMutationGuard, SHARE_CSRF_HEADER } from './share-routes.js';
 import type { RouteDeps } from './shared.js';
+import { parseJsonObject } from './shared.js';
 
 function parseContact(value: unknown): KookrContact | null {
   const contact = value as Partial<KookrContact>;
@@ -107,7 +108,7 @@ export function registerContactShareRoutes(app: Hono, deps: RouteDeps): void {
     const remoteClient = deps.remoteShare?.client;
     if (!remoteClient) return c.json({ error: 'relay-not-configured' }, 409);
 
-    const body = await c.req.json().catch(() => ({})) as {
+    const body = (await parseJsonObject(c) ?? {}) as {
       taskId?: unknown;
       contactId?: unknown;
       recipientDeviceId?: unknown;
@@ -157,7 +158,7 @@ export function registerContactShareRoutes(app: Hono, deps: RouteDeps): void {
     const guard = guardMutation(c);
     if (!guard.ok) return c.json({ error: guard.error }, guard.status);
 
-    const body = await c.req.json().catch(() => ({})) as Partial<DecryptedContactShareInvite>;
+    const body = (await parseJsonObject(c) ?? {}) as Partial<DecryptedContactShareInvite>;
     const shareId = c.req.param('shareId');
     if (
       typeof body.ownerContactId !== 'string'
@@ -189,7 +190,7 @@ export function registerContactShareRoutes(app: Hono, deps: RouteDeps): void {
     const guard = guardMutation(c);
     if (!guard.ok) return c.json({ error: guard.error }, guard.status);
 
-    const body = await c.req.json().catch(() => ({})) as { recipientDeviceId?: unknown };
+    const body = (await parseJsonObject(c) ?? {}) as { recipientDeviceId?: unknown };
     const deviceId = typeof body.recipientDeviceId === 'string' ? body.recipientDeviceId : 'local-device';
     const sharedTask = contactShare.acceptShare(c.req.param('shareId'), deviceId);
     if (!sharedTask) return c.json({ error: 'share not acceptable' }, 409);
@@ -201,7 +202,7 @@ export function registerContactShareRoutes(app: Hono, deps: RouteDeps): void {
     const guard = guardMutation(c);
     if (!guard.ok) return c.json({ error: guard.error }, guard.status);
 
-    const body = await c.req.json().catch(() => ({})) as { recipientDeviceId?: unknown };
+    const body = (await parseJsonObject(c) ?? {}) as { recipientDeviceId?: unknown };
     const deviceId = typeof body.recipientDeviceId === 'string' ? body.recipientDeviceId : 'local-device';
     contactShare.refuseShare(c.req.param('shareId'), deviceId);
     return c.json({ ok: true });

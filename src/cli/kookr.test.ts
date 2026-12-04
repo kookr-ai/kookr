@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { HELP_TEXT, main } from '../../bin/kookr.js';
 import { HELP_TEXT as RALPH_HELP_TEXT } from '../../bin/kookr-ralph.js';
 import { HELP_TEXT as SPAWN_HELP_TEXT } from '../../bin/kookr-spawn.js';
@@ -263,6 +263,38 @@ describe('kookr dispatcher', () => {
       message: 'Help',
     });
     expect(envelope.details.help).toContain('kookr status');
+  });
+});
+
+// Issue #4358: `kookr drain --help` used to POST /api/admin/drain and cordon
+// the live node. Help and unknown arguments must never reach the server.
+describe('kookr drain / resume dispatch', () => {
+  it.each([[['drain', '--help']], [['resume', '-h']]])('%j prints usage and exits 0 without a request', async (argv) => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const deps = makeDeps();
+      await main({ argv, env: { KOOKR_PORT: '4800' }, out: deps.out, err: deps.err, exit: deps.exit });
+      expect(deps.codes).toEqual([0]);
+      expect(deps.logs.join('\n')).toContain('Usage: kookr <drain|resume|drain status> [--json]');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([[['drain', 'statu']], [['resume', '--force']]])('%j exits non-zero without a request', async (argv) => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const deps = makeDeps();
+      await main({ argv, env: { KOOKR_PORT: '4800' }, out: deps.out, err: deps.err, exit: deps.exit });
+      expect(deps.codes).toEqual([2]);
+      expect(deps.errors.join('\n')).toContain('Unknown argument(s)');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

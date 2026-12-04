@@ -18,6 +18,7 @@ import {
   replaceLoopedPlaybook,
 } from '../use-cases/looped-playbook-launch.js';
 import type { RouteDeps } from '../routes/shared.js';
+import { parseJsonObject } from '../routes/shared.js';
 
 export interface RalphRouteDeps {
   /** Canonical lifecycle deps (issue #4360); see `createServerLifecycleDeps`. */
@@ -148,12 +149,8 @@ export function registerRalphRoutes(app: Hono, deps: RalphRouteDeps): void {
    */
   app.patch('/api/tasks/:id/ralph-loop/burned-targets', async (c) => {
     const id = c.req.param('id');
-    let body: { remove?: unknown; clear?: unknown };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as { remove?: unknown; clear?: unknown } | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
     if (body.remove !== undefined && !Array.isArray(body.remove)) {
       return c.json({ error: 'remove, when present, must be an array of strings' }, 400);
     }
@@ -205,12 +202,8 @@ export function registerRalphRoutes(app: Hono, deps: RalphRouteDeps): void {
     if (!task) return c.json({ error: 'Task not found' }, 404);
     if (!task.ralphLoop) return c.json({ error: 'task has no Ralph loop attached' }, 404);
 
-    let body: { prompt?: unknown };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as { prompt?: unknown } | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
 
     const result = await ralphLoopService.updatePrompt(task, body.prompt);
     if (!result.ok) return c.json(result.body, result.status);
@@ -247,12 +240,8 @@ export function registerRalphRoutes(app: Hono, deps: RalphRouteDeps): void {
   });
 
   app.post('/api/playbooks/ralph-loop', async (c) => {
-    let body: RalphPlaybookLaunchBody;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as RalphPlaybookLaunchBody | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
 
     const validationError = validateRalphPlaybookBody(body);
     if (validationError) return c.json({ error: validationError }, 400);
@@ -294,12 +283,8 @@ export function registerRalphRoutes(app: Hono, deps: RalphRouteDeps): void {
   app.post('/api/tasks/:taskId/ralph-loop/replace-with-new', async (c) => {
     const replacedTaskId = c.req.param('taskId');
 
-    let body: RalphPlaybookLaunchBody;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as RalphPlaybookLaunchBody | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
 
     const validationError = validateRalphPlaybookBody(body);
     if (validationError) return c.json({ error: validationError }, 400);

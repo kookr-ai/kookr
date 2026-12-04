@@ -52,6 +52,22 @@ async function ok(runner: GitRunner, args: readonly string[]): Promise<string | 
   return r.exitCode === 0 ? r.stdout.trim() : null;
 }
 
+/**
+ * Run a git command whose output the verdict depends on. A failure here (a
+ * non-zero exit, a diff over `MAX_DIFF_BYTES`, which `execFile` reports as an
+ * error with truncated stdout, or the 30 s timeout) must fail CLOSED: treating
+ * it as an empty diff made the secret and env-var scans pass on exactly the
+ * largest diffs (issue #4358).
+ */
+async function required(runner: GitRunner, args: readonly string[]): Promise<string> {
+  const r = await runner(args);
+  if (r.exitCode !== 0) {
+    const detail = r.stderr.trim().split('\n')[0]?.slice(0, 300) || `exit code ${r.exitCode}`;
+    throw new ChecklistInputError(`git ${args.slice(0, 2).join(' ')} failed: ${detail}`);
+  }
+  return r.stdout.trim();
+}
+
 /** Resolve a merge-base for the diff, falling back conservatively. Null ⇒ unresolved. */
 export async function resolveBase(runner: GitRunner, base: string): Promise<string | null> {
   for (const ref of [`origin/${base}`, base]) {
@@ -83,7 +99,7 @@ export async function collectDiffFacts(
   }
   const range = `${baseSha}...HEAD`;
 
-  const nameStatus = (await ok(runner, ['diff', '--name-status', range])) ?? '';
+  const nameStatus = await required(runner, ['diff', '--name-status', range]);
   const changedPaths: string[] = [];
   const addedFiles: string[] = [];
   for (const line of nameStatus.split('\n').filter(Boolean)) {
@@ -94,7 +110,7 @@ export async function collectDiffFacts(
     if (status === 'A') addedFiles.push(path);
   }
 
-  const unified = (await ok(runner, ['diff', '--unified=0', range])) ?? '';
+  const unified = await required(runner, ['diff', '--unified=0', range]);
   const addedSourceLines: string[] = [];
   const addedScannableLines: { file: string; text: string }[] = [];
   let currentFile: string | null = null;

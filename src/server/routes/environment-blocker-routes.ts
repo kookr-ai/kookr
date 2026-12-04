@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import type { EnvironmentBlockerRegistry } from '../../core/environment-blocker-registry.js';
+import { parseJsonObject } from './shared.js';
 
 export interface EnvironmentBlockerRouteDeps {
   registry: EnvironmentBlockerRegistry;
@@ -59,12 +60,8 @@ export function registerEnvironmentBlockerRoutes(app: Hono, deps: EnvironmentBlo
   });
 
   app.post(ENVIRONMENT_BLOCKERS_PATH, async (c) => {
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as (Record<string, unknown>) | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
     const validationError = validateTypeScope(body);
     if (validationError) {
       return c.json({ error: validationError }, 400);
@@ -86,12 +83,8 @@ export function registerEnvironmentBlockerRoutes(app: Hono, deps: EnvironmentBlo
   });
 
   app.post(`${ENVIRONMENT_BLOCKERS_PATH}/regime`, async (c) => {
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as (Record<string, unknown>) | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
     const validationError = validateTypeScope(body);
     if (validationError) {
       return c.json({ error: validationError }, 400);
@@ -105,12 +98,8 @@ export function registerEnvironmentBlockerRoutes(app: Hono, deps: EnvironmentBlo
   });
 
   app.post(`${ENVIRONMENT_BLOCKERS_PATH}/probe`, async (c) => {
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as (Record<string, unknown>) | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
     const validationError = validateTypeScope(body);
     if (validationError) {
       return c.json({ error: validationError }, 400);
@@ -124,12 +113,8 @@ export function registerEnvironmentBlockerRoutes(app: Hono, deps: EnvironmentBlo
   });
 
   app.delete(ENVIRONMENT_BLOCKERS_PATH, async (c) => {
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as (Record<string, unknown>) | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
     const validationError = validateTypeScope(body);
     if (validationError) {
       return c.json({ error: validationError }, 400);

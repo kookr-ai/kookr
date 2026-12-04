@@ -152,3 +152,12 @@ describe('POST /api/tasks claudeAccount field', () => {
     }
   });
 });
+
+describe('POST /api/tasks/:id/claude-account non-object body (issue #4358)', () => {
+  test.each(['null', '{"a":'])('body %s returns 400', async (raw) => {
+    const taskStore = new TaskStore();
+    const id = runningTask(taskStore);
+    const res = await post(mkApp(taskStore).app, id, raw);
+    expect(res.status).toBe(400);
+  });
+});

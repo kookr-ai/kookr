@@ -6,6 +6,7 @@ import { buildCoordinatorSnapshotState } from '../coordinator/detectors.js';
 import { CoordinatorSuppressionStore } from '../coordinator/suppression-store.js';
 import { isAgentType } from '../../shared/contracts/agent-types.js';
 import type { CoordinatorRouteDeps } from './shared.js';
+import { parseJsonObject } from './shared.js';
 
 export function registerCoordinatorRoutes(app: Hono, deps: CoordinatorRouteDeps): void {
   const { taskStore, monitor, adapter, hookWatcher, watchdog, interactionLog, broadcastToAll, serverCwd, hookIngestion } = deps;
@@ -31,12 +32,8 @@ export function registerCoordinatorRoutes(app: Hono, deps: CoordinatorRouteDeps)
   }
 
   app.post('/api/coordinator/suppressions', async (c) => {
-    let body: { taskId?: unknown; detectorId?: unknown; agentType?: unknown };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as { taskId?: unknown; detectorId?: unknown; agentType?: unknown } | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
     if (!isCoordinatorDetectorId(body.detectorId)) return c.json({ error: 'detectorId is required' }, 400);
     const task = typeof body.taskId === 'string' ? taskStore.getTask(body.taskId) : undefined;
     const agentType = body.agentType === undefined ? task?.agentType : body.agentType;
@@ -48,12 +45,8 @@ export function registerCoordinatorRoutes(app: Hono, deps: CoordinatorRouteDeps)
   });
 
   app.post('/api/coordinator/acknowledgements', async (c) => {
-    let body: { taskId?: unknown; detectorId?: unknown; agentType?: unknown };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as { taskId?: unknown; detectorId?: unknown; agentType?: unknown } | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
     if (typeof body.taskId !== 'string') return c.json({ error: 'taskId is required' }, 400);
     if (!isCoordinatorDetectorId(body.detectorId)) return c.json({ error: 'detectorId is required' }, 400);
     const task = taskStore.getTask(body.taskId);
@@ -67,12 +60,8 @@ export function registerCoordinatorRoutes(app: Hono, deps: CoordinatorRouteDeps)
   });
 
   app.post('/api/coordinator/mark-prior-done', async (c) => {
-    let body: { taskId?: unknown; priorTaskIds?: unknown; concurrencyToken?: unknown };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'invalid JSON body' }, 400);
-    }
+    const body = (await parseJsonObject(c)) as { taskId?: unknown; priorTaskIds?: unknown; concurrencyToken?: unknown } | null;
+    if (!body) return c.json({ error: 'invalid JSON body' }, 400);
     if (typeof body.taskId !== 'string') return c.json({ error: 'taskId is required' }, 400);
     if (!Array.isArray(body.priorTaskIds) || !body.priorTaskIds.every((id) => typeof id === 'string')) {
       return c.json({ error: 'priorTaskIds must be a string array' }, 400);

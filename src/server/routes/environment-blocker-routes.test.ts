@@ -202,4 +202,19 @@ describe('environment-blocker routes', () => {
     expect((await res.json()).cleared).toBe(true);
     expect(registry.size()).toBe(0);
   });
+
+  test.each([
+    ['/api/environment-blockers', 'POST'],
+    ['/api/environment-blockers/regime', 'POST'],
+    ['/api/environment-blockers/probe', 'POST'],
+    ['/api/environment-blockers', 'DELETE'],
+  ] as const)('%s %s answers 400 for a JSON null body (issue #4358)', async (path, method) => {
+    const res = await app.request(path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: 'null',
+    });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('invalid JSON body');
+  });
 });

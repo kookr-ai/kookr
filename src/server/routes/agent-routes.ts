@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 import { createSnapshotMessage, getAgentStateProjected } from '../use-cases/get-snapshot.js';
 import { AgentInputRefusedError, sendDirectAgentInput } from '../use-cases/agent-input.js';
 import { ACTOR_HEADER, resolveLifecycleActor } from '../actor-attribution.js';
-import type { AgentRouteDeps } from './shared.js';
+import { parseJsonObject, type AgentRouteDeps } from './shared.js';
 
 /** Shape of the /api/agents/:id/edit-events/:toolUseId response.
  *  See docs/rfc/rfc-activity-panel-ux.md §3. */
@@ -100,8 +100,9 @@ export function registerAgentRoutes(app: Hono, deps: AgentRouteDeps): void {
 
   app.post('/api/agents/:id/message', async (c) => {
     const agentId = c.req.param('id');
+    const body = await parseJsonObject(c) as { input?: string } | null;
+    if (!body) return c.json({ error: 'body must be a JSON object' }, 400);
     try {
-      const body = await c.req.json() as { input?: string };
       if (!body.input || typeof body.input !== 'string') {
         return c.json({ error: 'input is required and must be a string' }, 400);
       }

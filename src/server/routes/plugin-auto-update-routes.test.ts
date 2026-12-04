@@ -83,6 +83,16 @@ describe('plugin auto-update routes', () => {
     expect(res.status).toBe(400);
   });
 
+  it.each([['null', 'null'], ['an array', '[]'], ['a number', '1']])('rejects a %s JSON body with 400 (#4358)', async (_name, raw) => {
+    const { app } = makeApp();
+    const res = await app.request('/api/plugins/a@m/auto-update', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: raw,
+    });
+    expect(res.status).toBe(400);
+  });
+
   it('dismiss-banner returns ok for a plugin with no banner', async () => {
     const { app } = makeApp();
     const res = await app.request('/api/plugins/a@m/auto-update/dismiss-banner', { method: 'POST' });

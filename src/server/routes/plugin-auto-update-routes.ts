@@ -21,7 +21,7 @@ import {
   type AutoUpdatePolicy,
   type AutoUpdateSurface,
 } from '../../shared/contracts/plugins.js';
-import type { DeployRouteDeps } from './shared.js';
+import { parseJsonObject, type DeployRouteDeps } from './shared.js';
 
 export interface PluginAutoUpdateRouteDeps extends DeployRouteDeps {
   taskStore: TaskStore;
@@ -61,12 +61,8 @@ export function registerPluginAutoUpdateRoutes(app: Hono, deps: PluginAutoUpdate
   app.put('/api/plugins/:id/auto-update', async (c) => {
     const id = c.req.param('id');
     if (!validId(id)) return c.json<AutoUpdateActionError>({ error: 'Invalid plugin id', pluginId: id }, 400);
-    let body: { policy?: unknown };
-    try {
-      body = (await c.req.json()) as { policy?: unknown };
-    } catch {
-      return c.json<AutoUpdateActionError>({ error: 'Invalid JSON body', pluginId: id }, 400);
-    }
+    const body = await parseJsonObject(c);
+    if (!body) return c.json<AutoUpdateActionError>({ error: 'Invalid JSON body', pluginId: id }, 400);
     if (!isPolicy(body.policy)) {
       return c.json<AutoUpdateActionError>(
         { error: `policy must be one of ${AUTO_UPDATE_POLICIES.join(' | ')}`, pluginId: id },
