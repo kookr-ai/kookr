@@ -42,6 +42,13 @@
 #
 # After the merge, any issue the PR declares as closing (closingIssuesReferences)
 # that is still open is reported, so a missed auto-close is seen, not assumed.
+# When the PR merged directly into its base branch (not an integration branch)
+# and the current checkout belongs to the same repository, the wrapper also
+# fetches `origin/<base>` and fast-forwards the local `<base>` checkout (or
+# local branch ref when no worktree has `<base>` checked out) if it is clean
+# and not marked `.kookr-protected`. Dirty, diverged, or protected checkouts
+# are left untouched with a warning, and sync failures never change the exit
+# code.
 #
 # Integration branch (issue #3788): when the current checkout's repository
 # configures one (.kookr/delivery-gate.json, read by scripts/lib/delivery-gate.sh)
@@ -113,9 +120,12 @@ Usage: kookr-merge <pr-number> [--repo OWNER/NAME] [--preserve-branch | --delete
 Watches the PR's checks via `gh pr checks --watch` and squash-merges once they
 pass. By default the source branch is deleted through the GitHub API after the
 merge is confirmed (never with `gh pr merge --delete-branch`, whose local
-cleanup fails in a linked worktree). Afterwards, any issue the PR declares as
-closing that is still open is reported. When the repository configures an
-integration branch, a PR aimed at the default branch is retargeted to it first.
+cleanup fails in a linked worktree). When merging directly into the base branch
+from a matching local checkout, `origin/<base>` is fetched and the local base
+checkout (or branch ref) is fast-forwarded if clean and unprotected. Afterwards,
+any issue the PR declares as closing that is still open is reported. When the
+repository configures an integration branch, a PR aimed at the default branch is
+retargeted to it first.
 Aborts before merging if the PR is closed, a draft, has changes requested,
 conflicts with its base branch, or any check fails.
 
@@ -950,6 +960,109 @@ delete_head_branch() {
   return 0
 }
 
+# sync_local_base_branch — after a confirmed merge directly into the base branch
+# (not an integration branch), fetch `origin/<base>` and fast-forward the local
+# `<base>` checkout (typically the main checkout) to the latest commit.
+#
+# Safety invariants:
+# - Only runs when the current directory is inside a git checkout of the merged
+#   repository (`checkout_matches_repo`) and `origin` is configured.
+# - Skips when `MERGE_INTO_INTEGRATION` is set (the default branch has not moved
+#   yet; the integration train promotes it later).
+# - Never touches a worktree carrying `.kookr-protected` (e.g. `kookr-prod`).
+# - Never modifies a worktree with uncommitted tracked changes (`--untracked-files=no`)
+#   or diverged local commits (`--ff-only` only; fails closed if `git status` errors).
+# - If no worktree has `<base>` checked out, fast-forwards `refs/heads/<base>` via
+#   `git update-ref` only when the existing ref is strictly an ancestor.
+# - Best-effort: never changes the exit code after a confirmed merge.
+sync_local_base_branch() {
+  [[ -z "$MERGE_INTO_INTEGRATION" ]] || return 0
+  checkout_matches_repo || return 0
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  git remote get-url origin >/dev/null 2>&1 || return 0
+
+  local base=""
+  base="$(gh pr view "$PR" ${REPO_ARG[@]+"${REPO_ARG[@]}"} --json baseRefName --jq .baseRefName 2>/dev/null)" || base=""
+  [[ -n "$base" ]] || return 0
+  git check-ref-format "refs/heads/$base" >/dev/null 2>&1 || return 0
+
+  local fetch_out=""
+  if ! fetch_out="$(GIT_TERMINAL_PROMPT=0 git fetch --quiet origin "$base" 2>&1)"; then
+    echo "kookr-merge: could not fetch origin/$base to update local $base: ${fetch_out%%$'\n'*}" >&2
+    return 0
+  fi
+
+  local remote_sha=""
+  remote_sha="$(git rev-parse --verify --quiet "refs/remotes/origin/$base" 2>/dev/null || true)"
+  [[ -n "$remote_sha" ]] || return 0
+
+  # Find whether any worktree currently has `refs/heads/$base` checked out.
+  local wt_path="" cur_wt="" line=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      "worktree "*)
+        cur_wt="${line#worktree }"
+        ;;
+      "branch refs/heads/$base")
+        wt_path="$cur_wt"
+        break
+        ;;
+      "")
+        cur_wt=""
+        ;;
+    esac
+  done < <(git worktree list --porcelain 2>/dev/null || true)
+
+  if [[ -n "$wt_path" && -d "$wt_path" ]]; then
+    if [[ -e "$wt_path/.kookr-protected" ]]; then
+      echo "kookr-merge: local $base checkout $wt_path is protected (.kookr-protected); left untouched" >&2
+      return 0
+    fi
+
+    local local_sha=""
+    local_sha="$(git -C "$wt_path" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+    if [[ -n "$local_sha" && "$local_sha" == "$remote_sha" ]]; then
+      return 0
+    fi
+
+    local dirty_status=""
+    if ! dirty_status="$(git -C "$wt_path" status --porcelain --untracked-files=no 2>/dev/null)"; then
+      echo "kookr-merge: could not inspect local $base checkout $wt_path; left untouched" >&2
+      return 0
+    fi
+    if [[ -n "$dirty_status" ]]; then
+      echo "kookr-merge: local $base checkout $wt_path has uncommitted changes; left untouched (fast-forward manually: git -C \"$wt_path\" pull --ff-only)" >&2
+      return 0
+    fi
+
+    local ff_out=""
+    if ff_out="$(git -C "$wt_path" merge --ff-only --quiet "refs/remotes/origin/$base" 2>&1)"; then
+      echo "kookr-merge: updated $base in $wt_path to ${remote_sha:0:12}"
+    else
+      echo "kookr-merge: could not fast-forward $base in $wt_path (diverged or untracked collision); left untouched: ${ff_out%%$'\n'*}" >&2
+    fi
+    return 0
+  fi
+
+  # No worktree has $base checked out: fast-forward the local branch ref if it exists.
+  local local_sha=""
+  local_sha="$(git rev-parse --verify --quiet "refs/heads/$base" 2>/dev/null || true)"
+  [[ -n "$local_sha" ]] || return 0
+  if [[ "$local_sha" == "$remote_sha" ]]; then
+    return 0
+  fi
+  if git merge-base --is-ancestor "$local_sha" "$remote_sha" 2>/dev/null; then
+    if git update-ref "refs/heads/$base" "$remote_sha" "$local_sha" 2>/dev/null; then
+      echo "kookr-merge: fast-forwarded local branch $base to ${remote_sha:0:12}"
+    else
+      echo "kookr-merge: could not update local branch $base; left untouched" >&2
+    fi
+  else
+    echo "kookr-merge: local branch $base has diverged from origin/$base; left untouched" >&2
+  fi
+  return 0
+}
+
 # unclosed_issues — read "OWNER/NAME NUMBER" lines on stdin and print
 # "OWNER/NAME NUMBER STATE" for each issue that is not closed: STATE is `open`,
 # or `unknown` when the state could not be read. An unreadable issue is kept, so
@@ -1171,6 +1284,7 @@ fi
 
 # The merge is confirmed. Nothing below may change the exit code.
 delete_head_branch || true
+sync_local_base_branch || true
 report_open_closing_issues || true
 summary_merged || true
 exit 0

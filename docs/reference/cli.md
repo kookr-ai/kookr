@@ -807,6 +807,14 @@ reviewed head. Then:
   is reported as gone. `--preserve-branch` skips deletion. The configured
   integration branch is never deleted (merging its promotion PR into `main` says
   it was left in place).
+- **Local base branch is fast-forwarded.** When the PR merged directly into its
+  base branch (not into an integration branch) and the current checkout matches
+  the merged repository, the wrapper fetches `origin/<base>` and fast-forwards
+  the worktree that has `<base>` checked out (usually the main checkout) with
+  `git merge --ff-only`. If no worktree has `<base>` checked out, it
+  fast-forwards the local `refs/heads/<base>` ref when strictly behind. Dirty,
+  diverged, or `.kookr-protected` checkouts are left untouched with a warning;
+  sync failures never change the exit code.
 - **Closing issues are checked.** Each issue the PR declares as closing (a
   `Closes #N` keyword or a manual link) that is still open is reported on stderr,
   after one re-check `KOOKR_MERGE_CHECK_INTERVAL_SECONDS` later, because GitHub

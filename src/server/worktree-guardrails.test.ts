@@ -78,6 +78,7 @@ describe('applyWorktreeGuardrails', () => {
       expect(prompt).not.toContain('ask the user whether to push the branch and open a PR');
       expect(prompt).toContain('git worktree add');
       expect(prompt).toContain('Do NOT commit to main');
+      expect(prompt).toContain('ensure the local main checkout is updated to the latest `origin/<base>` commit');
       // OSS playbooks share this preamble; the merge-required 409 gate must
       // stay opt-in via TERMINAL-STATE CONTRACT / mergeAfterImplementation=true.
       expect(promptDeclaresMergeAuthority(PREAUTHORIZED_DELIVERY_GATE_SENTENCE)).toBe(false);
