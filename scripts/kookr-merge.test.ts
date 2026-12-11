@@ -2267,7 +2267,11 @@ describe('diff-bound review verdicts (#3788)', () => {
     const result = gate(pr, [comment('pass', pr.newSha, pr.oldPid)]);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).not.toContain('patch id');
-    expect(result.calls.some((c) => c.includes('--json baseRefName'))).toBe(false);
+    // review-patch-id.sh reads baseRefName before the merge; post-merge local
+    // base sync reads it only after the merge lands.
+    const mergeIdx = result.calls.findIndex((c) => c.startsWith('pr merge 123'));
+    expect(mergeIdx).toBeGreaterThan(-1);
+    expect(result.calls.slice(0, mergeIdx).some((c) => c.includes('--json baseRefName'))).toBe(false);
   });
 
   it('blocks when the latest verdict is a block whose patch id matches the current diff', () => {
@@ -2623,6 +2627,175 @@ describe('summary block: what happened, why, what comes next (#3913)', () => {
     for (const args of [['--bogus'], ['--help'], []]) {
       const r = spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8', cwd: repo, env: gitExecEnv() });
       expect(`${r.stdout}${r.stderr}`).not.toContain('kookr-merge: summary:');
+    }
+  });
+});
+
+describe('post-merge local base branch sync', () => {
+  /**
+   * Build a main checkout + linked feature worktree backed by a local bare
+   * origin, then push a new commit onto origin/main from a separate clone
+   * (modeling the squash-merge GitHub just landed) while `mainRepo` stays at
+   * the older commit.
+   */
+  function makeWorktreePair(config?: object): {
+    mainRepo: string;
+    featureWt: string;
+    oldSha: string;
+    newSha: string;
+    bare: string;
+  } {
+    const mainRepo = makeCheckout(config);
+    const root = join(mainRepo, '..');
+    const bare = join(root, 'origin.git');
+    const oldSha = git(mainRepo, 'rev-parse', 'HEAD');
+
+    const featureWt = join(root, 'wt-feature');
+    git(mainRepo, 'worktree', 'add', '-q', '-b', 'feat/work', featureWt, 'main');
+
+    // Advance origin/main without touching mainRepo or featureWt.
+    const pusher = join(root, 'pusher');
+    git(root, 'clone', '-q', bare, pusher);
+    const newSha = commitFile(pusher, 'landed.txt', 'merged from PR\n');
+    git(pusher, 'push', '-q', 'origin', 'main');
+
+    return { mainRepo, featureWt, oldSha, newSha, bare };
+  }
+
+  it('fast-forwards a clean main checkout when merging from a linked worktree', () => {
+    const { mainRepo, featureWt, newSha } = makeWorktreePair();
+    const dir = makeStubDir({ checksResponses: [CLEAN], modernGh: true, headRef: 'feat/work', baseRef: 'main' });
+    try {
+      const result = runMerge(dir, {}, ['123', '--repo', 'owner/repo'], featureWt);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.merged).toBe(true);
+      expect(git(mainRepo, 'rev-parse', 'HEAD')).toBe(newSha);
+      expect(readFileSync(join(mainRepo, 'landed.txt'), 'utf8')).toBe('merged from PR\n');
+      expect(result.stdout).toContain(`updated main in ${realpathSync(mainRepo)} to ${newSha.slice(0, 12)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a dirty main checkout untouched with a warning and still exits 0', () => {
+    const { mainRepo, featureWt, oldSha } = makeWorktreePair();
+    writeFileSync(join(mainRepo, 'base.txt'), 'dirty local edit\n');
+    const dir = makeStubDir({ checksResponses: [CLEAN], modernGh: true, headRef: 'feat/work', baseRef: 'main' });
+    try {
+      const result = runMerge(dir, {}, ['123', '--repo', 'owner/repo'], featureWt);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.merged).toBe(true);
+      expect(git(mainRepo, 'rev-parse', 'HEAD')).toBe(oldSha);
+      expect(readFileSync(join(mainRepo, 'base.txt'), 'utf8')).toBe('dirty local edit\n');
+      expect(result.stderr).toContain('has uncommitted changes; left untouched');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never touches a worktree marked with .kookr-protected', () => {
+    const { mainRepo, featureWt, oldSha } = makeWorktreePair();
+    writeFileSync(join(mainRepo, '.kookr-protected'), 'prod\n');
+    const dir = makeStubDir({ checksResponses: [CLEAN], modernGh: true, headRef: 'feat/work', baseRef: 'main' });
+    try {
+      const result = runMerge(dir, {}, ['123', '--repo', 'owner/repo'], featureWt);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.merged).toBe(true);
+      expect(git(mainRepo, 'rev-parse', 'HEAD')).toBe(oldSha);
+      expect(result.stderr).toContain('is protected (.kookr-protected); left untouched');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a diverged main checkout untouched with a warning and still exits 0', () => {
+    const { mainRepo, featureWt } = makeWorktreePair();
+    const localSha = commitFile(mainRepo, 'local-only.txt', 'unpushed\n');
+    const dir = makeStubDir({ checksResponses: [CLEAN], modernGh: true, headRef: 'feat/work', baseRef: 'main' });
+    try {
+      const result = runMerge(dir, {}, ['123', '--repo', 'owner/repo'], featureWt);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.merged).toBe(true);
+      expect(git(mainRepo, 'rev-parse', 'HEAD')).toBe(localSha);
+      expect(result.stderr).toContain('could not fast-forward main');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a colliding untracked file in main untouched with a warning and exits 0', () => {
+    const { mainRepo, featureWt, oldSha } = makeWorktreePair();
+    writeFileSync(join(mainRepo, 'landed.txt'), 'local untracked scratch\n');
+    const dir = makeStubDir({ checksResponses: [CLEAN], modernGh: true, headRef: 'feat/work', baseRef: 'main' });
+    try {
+      const result = runMerge(dir, {}, ['123', '--repo', 'owner/repo'], featureWt);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.merged).toBe(true);
+      expect(git(mainRepo, 'rev-parse', 'HEAD')).toBe(oldSha);
+      expect(readFileSync(join(mainRepo, 'landed.txt'), 'utf8')).toBe('local untracked scratch\n');
+      expect(result.stderr).toContain('could not fast-forward main');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fast-forwards refs/heads/main when no worktree has main checked out', () => {
+    const { mainRepo, featureWt, newSha } = makeWorktreePair();
+    git(mainRepo, 'checkout', '-q', '-b', 'other-branch');
+    const otherSha = git(mainRepo, 'rev-parse', 'HEAD');
+    const dir = makeStubDir({ checksResponses: [CLEAN], modernGh: true, headRef: 'feat/work', baseRef: 'main' });
+    try {
+      const result = runMerge(dir, {}, ['123', '--repo', 'owner/repo'], featureWt);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.merged).toBe(true);
+      expect(git(mainRepo, 'rev-parse', 'refs/heads/main')).toBe(newSha);
+      // The checkout parked on other-branch stays undisturbed.
+      expect(git(mainRepo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('other-branch');
+      expect(git(mainRepo, 'rev-parse', 'HEAD')).toBe(otherSha);
+      expect(result.stdout).toContain(`fast-forwarded local branch main to ${newSha.slice(0, 12)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not touch local main when merging a different repository via --repo', () => {
+    const { mainRepo, featureWt, oldSha } = makeWorktreePair();
+    const dir = makeStubDir({ checksResponses: [CLEAN], modernGh: true, headRef: 'feat/work', baseRef: 'main' });
+    try {
+      const result = runMerge(dir, {}, ['123', '--repo', 'someone/else'], featureWt);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.merged).toBe(true);
+      expect(git(mainRepo, 'rev-parse', 'HEAD')).toBe(oldSha);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not touch local main when the PR merged into an integration branch', () => {
+    const { mainRepo, featureWt, oldSha } = makeWorktreePair(INTEGRATION);
+    const dir = makeStubDir({ checksResponses: [CLEAN], modernGh: true, headRef: 'feat/work', baseRef: 'main' });
+    try {
+      const result = runMerge(dir, {}, ['123', '--repo', 'owner/repo'], featureWt);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.merged).toBe(true);
+      expect(git(mainRepo, 'rev-parse', 'HEAD')).toBe(oldSha);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps exit 0 with a warning when fetching origin fails', () => {
+    const { mainRepo, featureWt, oldSha, bare } = makeWorktreePair();
+    rmSync(bare, { recursive: true, force: true });
+    const dir = makeStubDir({ checksResponses: [CLEAN], modernGh: true, headRef: 'feat/work', baseRef: 'main' });
+    try {
+      const result = runMerge(dir, {}, ['123', '--repo', 'owner/repo'], featureWt);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.merged).toBe(true);
+      expect(git(mainRepo, 'rev-parse', 'HEAD')).toBe(oldSha);
+      expect(result.stderr).toContain('could not fetch origin/main');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
