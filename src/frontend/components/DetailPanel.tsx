@@ -660,18 +660,25 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   useEffect(() => {
     if (agent?.taskId) composerDraftReporterRef.current?.report(agent.taskId, input);
   }, [agent?.taskId, input]);
-  // Text sent to the session from elsewhere (Lucy, `kookr reply`, another tab)
-  // went into the same prompt as a terminal draft of this task, so a draft
-  // written before that delivery is no longer unsent.
+  // Text delivered to this session from elsewhere (Lucy, another tab) went into
+  // the same prompt as a terminal draft of this session, so a draft written
+  // before that delivery is no longer unsent. Drafts of other sessions of the
+  // task stay: an ended one is still recoverable. (`kookr reply` leaves no
+  // delivery record, so the browser cannot see it.)
   const latestDeliveryAt = (agent?.userInputDeliveries ?? []).reduce(
-    (latest, d) => Math.max(latest, Date.parse(d.createdAt) || 0),
+    (latest, d) => (d.sessionId === agent?.agentId && d.status !== 'failed'
+      ? Math.max(latest, Date.parse(d.createdAt) || 0)
+      : latest),
     0,
   );
   useEffect(() => {
     if (agent?.taskId && latestDeliveryAt > 0) {
-      clearUnsentTerminalDraftsForTask(agent.taskId, { savedAtOrBeforeMs: latestDeliveryAt });
+      clearUnsentTerminalDraftsForTask(agent.taskId, {
+        savedAtOrBeforeMs: latestDeliveryAt,
+        sessionName: agent.agentId,
+      });
     }
-  }, [agent?.taskId, latestDeliveryAt]);
+  }, [agent?.taskId, agent?.agentId, latestDeliveryAt]);
   // The server forgets these reports on restart. When the dashboard reconnects,
   // send the current answer again instead of waiting for the next edit.
   const connected = useKookrStore((s) => s.connected);
@@ -820,7 +827,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     }
     setInput('');
     clearDetailReplyDraft(replyDraftScope);
-    if (agent.taskId) clearUnsentTerminalDraftsForTask(agent.taskId);
+    if (agent.taskId) clearUnsentTerminalDraftsForTask(agent.taskId, { sessionName: agent.agentId });
     clearSuggestion(agent.agentId);
     showSentOverlay(agentName);
     if (!isDirectReply) {
@@ -889,7 +896,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     }
     setInput('');
     clearDetailReplyDraft(replyDraftScope);
-    if (agent.taskId) clearUnsentTerminalDraftsForTask(agent.taskId);
+    if (agent.taskId) clearUnsentTerminalDraftsForTask(agent.taskId, { sessionName: agent.agentId });
     clearSuggestion(agent.agentId);
     showSentOverlay(agentName);
     if (andNext && !isDirectReply) {

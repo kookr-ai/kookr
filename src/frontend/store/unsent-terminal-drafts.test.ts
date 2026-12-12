@@ -6,6 +6,7 @@ import {
   clearUnsentTerminalDraftsForTask,
   discardRecoverableTerminalDrafts,
   findRecoverableTerminalDraft,
+  loadUnsentTerminalDraft,
   saveUnsentTerminalDraft,
 } from './unsent-terminal-drafts.js';
 
@@ -35,6 +36,16 @@ describe('unsent terminal drafts', () => {
     expect(findRecoverableTerminalDraft('task-1', 'kookr-view', () => false)).toMatchObject({
       sessionName: 'kookr-other-live',
     });
+  });
+
+  it('limits the drop to one session when asked, keeping the drafts of ended sessions recoverable', () => {
+    saveUnsentTerminalDraft('task-1', 'kookr-live', 'dans la session ouverte', 1_000);
+    saveUnsentTerminalDraft('task-1', 'kookr-ended', 'fermé en écrivant', 1_000);
+
+    clearUnsentTerminalDraftsForTask('task-1', { sessionName: 'kookr-live' });
+
+    expect(loadUnsentTerminalDraft('task-1', 'kookr-live')).toBe('');
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-live')).toMatchObject({ sessionName: 'kookr-ended' });
   });
 
   it('drops only drafts written before a delivery from elsewhere', () => {

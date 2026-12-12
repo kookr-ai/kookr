@@ -982,13 +982,17 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
     setRecoveredDraftRestored(false);
   }, [taskId, tmuxName]);
 
-  // The prompt was sent from the reply box: what this panel remembers as
-  // unsent is gone, and nothing is left to recover.
+  // Text was sent to this session from outside the terminal (the reply box,
+  // Lucy): drafts stored for it may be gone. Reload this session's copy from
+  // storage instead of blanking it, so a draft written after the delivery
+  // (still in storage) is not overwritten by the next keystroke.
   useEffect(() => {
     function onCleared(event: Event) {
       if ((event as CustomEvent<{ taskId?: string }>).detail?.taskId !== taskIdRef.current) return;
-      operatorDraftRef.current = '';
-      setRecoveredDraft(null);
+      const owner = taskIdRef.current;
+      const session = currentTmuxRef.current;
+      operatorDraftRef.current = owner && session ? loadUnsentTerminalDraft(owner, session) : '';
+      setRecoveredDraft(owner ? findRecoverableTerminalDraft(owner, session, isLiveSessionOf(owner)) : null);
     }
     window.addEventListener(UNSENT_DRAFTS_CLEARED_EVENT, onCleared);
     return () => window.removeEventListener(UNSENT_DRAFTS_CLEARED_EVENT, onCleared);

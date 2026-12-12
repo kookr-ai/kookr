@@ -164,19 +164,20 @@ export const UNSENT_DRAFTS_CLEARED_EVENT = 'kookr:unsent-terminal-drafts-cleared
 
 /**
  * The operator's prompt was sent without going through the terminal (the reply
- * box, Lucy, `kookr reply`), so a stored draft of this task, written no later
+ * box, Lucy), so a stored draft of this task, written no later
  * than `savedAtOrBeforeMs` when given, is no longer unsent. Removes those drafts and tells the open terminal panel to forget its in-memory
  * copy, so a later keystroke does not resurrect the sent text.
  */
 export function clearUnsentTerminalDraftsForTask(
   taskId: string,
-  opts: { savedAtOrBeforeMs?: number } = {},
+  opts: { savedAtOrBeforeMs?: number; sessionName?: string } = {},
 ): void {
   const store = storage();
   try {
     if (store) {
       for (const { key, draft } of allEntries(store)) {
         if (!draft || draft.taskId !== taskId) continue;
+        if (opts.sessionName !== undefined && draft.sessionName !== opts.sessionName) continue;
         if (opts.savedAtOrBeforeMs !== undefined && draft.savedAt > opts.savedAtOrBeforeMs) continue;
         store.removeItem(key);
       }
