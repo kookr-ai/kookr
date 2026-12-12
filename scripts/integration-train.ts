@@ -47,6 +47,12 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * What `pnpm install` leaves in the worktree, as `git clean -e` patterns
+ * anchored at its root. Each verify cleans everything else (issue #4347).
+ */
+const INSTALL_OUTPUTS = ['/node_modules/', '/vendor/'];
+
 interface Options {
   command: string;
   intervalSec: number;
@@ -463,6 +469,15 @@ function buildDeps(opts: Options, dir: string, root: string, wt: string): TrainD
     // A failed checkout or install means the suite never ran. Report it as an
     // infrastructure failure so the train halts instead of blaming the commit.
     if (!checkout.ok) return { ok: false, infra: true, tail: `checkout failed: ${checkout.stderr}` };
+    // A checkout leaves untracked and ignored files behind, so files one run
+    // created would still be there for the next SHA (issue #4347: a skill's
+    // `__pycache__/` outlived its SKILL.md and made a green main verify red,
+    // halting the train base-red). Remove them, ignored ones too, except what
+    // `pnpm install` produced: the install below is skipped while the lockfile
+    // is unchanged, so its output must survive (node_modules/, and vendor/,
+    // which the `prepare` script builds).
+    const clean = await git(['clean', '-ffdxq', ...INSTALL_OUTPUTS.flatMap((p) => ['-e', p])]);
+    if (!clean.ok) return { ok: false, infra: true, tail: `clean failed: ${clean.stderr}` };
     // Same environment a developer's `pnpm verify` gets, plus the worker count:
     // no CI flag, so the train checks exactly what the local gate used to.
     // KOOKR_VERIFY_FLAKY_RERUN: scripts/verify.sh then applies the pre-push

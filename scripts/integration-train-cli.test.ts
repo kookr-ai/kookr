@@ -270,6 +270,35 @@ describe('integration train CLI', () => {
     expect(byFileName).toEqual(['alert', 'clear']);
   }, 120_000);
 
+  it('removes the files one verify left behind before the next, but keeps the install (#4347)', () => {
+    const s = makeSandbox();
+    // `cache/` is ignored, like a skill's `__pycache__/`: only a clean that
+    // includes ignored files removes it. Promote the .gitignore first.
+    s.commit('staging', { '.gitignore': 'cache/\n' }, 'ignore the cache (#1)');
+    expect(s.cycle().status).toBe(0);
+    // Every run marks node_modules/ (what `pnpm install` leaves). A tree with
+    // SKILL.md writes cache/; a tree with cache/ but no SKILL.md fails, the
+    // way validate:skills fails on a skill directory missing its SKILL.md.
+    const verifyCmd = [
+      'mkdir -p node_modules && touch "node_modules/ran-$(git rev-parse HEAD)"',
+      'if [ -e cache ] && [ ! -e SKILL.md ]; then echo "skill directory is missing SKILL.md"; exit 1; fi',
+      'if [ -e SKILL.md ]; then mkdir -p cache && touch cache/x.pyc; fi',
+      'test ! -e bad.txt',
+    ].join('\n');
+    const main = s.ref('main');
+    const bad = s.commit('staging', { 'SKILL.md': 'skill\n', 'bad.txt': 'x' }, 'add a skill, broken (#7)');
+
+    expect(s.cli(['cycle', '--verify-cmd', verifyCmd, '--worktree', s.worktree]).status).toBe(0);
+    // main re-checked green after the red head, so the culprit was reverted:
+    // no base-red halt
+    const head = s.ref('staging');
+    expect(git(s.origin, 'log', '-1', '--format=%B', head)).toContain(`This reverts commit ${bad}`);
+    expect(s.signals().map((x) => [x.kind, x.title])).toEqual([['alert', 'integration train: reverted']]);
+    expect(s.ref('main')).toBe(head);
+    // the install survived every clean: each run's mark is still there
+    for (const sha of [main, bad, head]) expect(existsSync(join(s.worktree, 'node_modules', `ran-${sha}`))).toBe(true);
+  }, 120_000);
+
   it('counts a fix task the server replays for this failure as started, and spawns no other (#3986)', () => {
     const s = makeSandbox();
     writeFileSync(join(s.ghData, 'replay'), '');
