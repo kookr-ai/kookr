@@ -11,6 +11,7 @@ export async function copyText(text: string): Promise<void> {
     return;
   }
 
+  const previousActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const textarea = document.createElement('textarea');
   textarea.value = text;
   textarea.setAttribute('readonly', '');
@@ -24,6 +25,9 @@ export async function copyText(text: string): Promise<void> {
     ok = document.execCommand('copy');
   } finally {
     document.body.removeChild(textarea);
+    if (previousActive && previousActive.isConnected) {
+      previousActive.focus({ preventScroll: true });
+    }
   }
   // `execCommand('copy')` returns false when the copy was blocked (e.g. the
   // command is disabled in the context). Surface that as a rejection so callers

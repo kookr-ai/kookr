@@ -44,6 +44,12 @@ export interface RunAdapterPreflightsOptions {
    */
   onFatal: (snapshot: AgentPreflightSnapshot & { status: 'absent' }) => never;
   logger?: PreflightLogger;
+  /**
+   * Optional preflight outcomes already computed earlier in the same boot
+   * (e.g. registration gating in `createAgentRuntime`), so startup logs and
+   * health snapshots reuse them instead of spawning each CLI twice.
+   */
+  preflightCache?: ReadonlyMap<AgentType, PreflightResult>;
 }
 
 const defaultLogger: PreflightLogger = {
@@ -77,7 +83,7 @@ export async function runAdapterPreflights(
   const out: Record<string, AgentPreflightSnapshot> = {};
 
   for (const adapter of registry.getAll()) {
-    const snapshot = await runOneAdapterPreflight(adapter);
+    const snapshot = await runOneAdapterPreflight(adapter, options.preflightCache?.get(adapter.agentType));
     if (!snapshot) continue;
     out[snapshot.agentType] = snapshot;
     if (snapshot.status === 'ok') {
@@ -106,20 +112,25 @@ export async function runAdapterPreflights(
 
 async function runOneAdapterPreflight(
   adapter: AgentAdapter,
+  cachedResult?: PreflightResult,
 ): Promise<AgentPreflightSnapshot | null> {
   if (!adapter.preflight) return null;
   let result: PreflightResult;
-  try {
-    result = await adapter.preflight();
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return {
-      agentType: adapter.agentType,
-      status: 'absent',
-      reason: `preflight() threw: ${message}`,
-      configuredVia: 'default',
-      envVarName: '',
-    };
+  if (cachedResult) {
+    result = cachedResult;
+  } else {
+    try {
+      result = await adapter.preflight();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        agentType: adapter.agentType,
+        status: 'absent',
+        reason: `preflight() threw: ${message}`,
+        configuredVia: 'default',
+        envVarName: '',
+      };
+    }
   }
   if (result.kind === 'ok') {
     return {

@@ -123,10 +123,15 @@ function extractVersion(stdout: string): string {
 
 function describeProbeError(bin: string, err: unknown): string {
   if (!(err instanceof Error)) return `${bin} probe failed: ${String(err)}`;
-  const code = (err as NodeJS.ErrnoException).code;
+  const execErr = err as NodeJS.ErrnoException & { killed?: boolean; signal?: NodeJS.Signals | null };
+  const code = execErr.code;
   if (code === 'ENOENT') return `binary "${bin}" not found on PATH`;
   if (code === 'EACCES') return `binary "${bin}" not executable (permission denied)`;
-  if (code === 'ETIMEDOUT') return `binary "${bin}" timed out responding to probe`;
+  // Node's `execFile` kills a timed-out child with SIGTERM and sets `killed: true`
+  // + `signal: 'SIGTERM'` with `code: null` rather than `ETIMEDOUT`.
+  if (code === 'ETIMEDOUT' || (execErr.killed === true && (execErr.signal === 'SIGTERM' || execErr.signal === 'SIGKILL'))) {
+    return `binary "${bin}" timed out responding to probe`;
+  }
   return `${bin} probe failed: ${err.message}`;
 }
 

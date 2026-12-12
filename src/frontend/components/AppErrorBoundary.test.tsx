@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 
-import React from 'react';
-import { act } from 'react';
+import React, { act, Suspense } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { __setAppErrorBoundaryReloadDashboardForTests, AppErrorBoundary } from './AppErrorBoundary.js';
+import { lazyWithReload } from '../lazy-with-reload.js';
 
 function ThrowingPanel(): React.ReactElement {
   throw new Error('Bad finding payload');
@@ -125,6 +125,44 @@ describe('AppErrorBoundary', () => {
     });
 
     expect(reloadDashboard).toHaveBeenCalledOnce();
+  });
+
+  test('shows reload-first recovery for chunk load errors and resets failed lazy components on Try again', async () => {
+    let shouldFail = true;
+    const Panel = (): React.ReactElement => <div>Launch dialog ready</div>;
+    const LazyPanel = lazyWithReload(
+      async () => {
+        if (shouldFail) {
+          throw new Error('Failed to fetch dynamically imported module: http://localhost:4800/assets/LaunchTaskDialog-abc.js');
+        }
+        return { default: Panel };
+      },
+      { retries: 0, retryDelayMs: 0, storage: null },
+    );
+
+    await act(async () => {
+      root.render(
+        <AppErrorBoundary>
+          <Suspense fallback={<div>Loading…</div>}>
+            <LazyPanel />
+          </Suspense>
+        </AppErrorBoundary>,
+      );
+    });
+
+    expect(container.textContent).toContain('Kookr could not load a panel');
+    expect(container.textContent).toContain('Failed to fetch dynamically imported module');
+    const buttons = Array.from(container.querySelectorAll('button'));
+    expect(buttons[0]?.textContent).toBe('Reload dashboard');
+    expect(buttons[0]?.className).toContain('btn-primary');
+    expect(buttons[1]?.textContent).toBe('Try again');
+
+    shouldFail = false;
+    await act(async () => {
+      buttons[1]?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+    expect(container.textContent).toContain('Launch dialog ready');
   });
 
   test('renders children normally when no render error occurs', () => {

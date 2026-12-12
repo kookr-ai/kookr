@@ -335,13 +335,18 @@ export function createRoutes(deps: RouteDeps): Hono {
 
   // Dashboard response headers:
   // - security headers apply to HTML and static assets
-  // - /assets/* have content hashes in filenames → cache forever
+  // - /assets/* have content hashes in filenames → cache forever ONLY when a real
+  //   non-HTML 2xx asset was served; never stamp `immutable` onto a 404 or an
+  //   HTML fallback (otherwise browsers permanently cache the broken body and
+  //   even a full reload keeps failing dynamic imports)
   // - everything else (index.html) → always revalidate so deploys take effect
   app.use('/*', createDashboardSecurityHeadersMiddleware());
   app.use('/*', async (c, next) => {
     await next();
     if (c.req.path.startsWith('/assets/')) {
-      c.header('Cache-Control', 'public, max-age=31536000, immutable');
+      const contentType = (c.res.headers.get('content-type') ?? '').toLowerCase();
+      const isValidAsset = c.res.status >= 200 && c.res.status < 300 && !contentType.includes('text/html');
+      c.header('Cache-Control', isValidAsset ? 'public, max-age=31536000, immutable' : 'no-store');
     } else if (!c.req.path.startsWith('/api/') && !c.req.path.startsWith('/ws')) {
       c.header('Cache-Control', 'no-cache');
     }
@@ -362,6 +367,13 @@ export function createRoutes(deps: RouteDeps): Hono {
     // API routes should return 404 JSON, not the SPA HTML
     if (c.req.path.startsWith('/api/')) {
       return c.json({ error: 'Not Found' }, 404);
+    }
+    // Missing hashed assets must return 404 (never index.html). Returning 200
+    // HTML for a missing JS/CSS chunk confuses module loaders and, if paired
+    // with aggressive caching, poisons the browser cache across reloads.
+    if (c.req.path.startsWith('/assets/')) {
+      c.header('Cache-Control', 'no-store');
+      return c.text('Asset not found', 404);
     }
     try {
       const indexPath = join(deps.frontendDir, 'index.html');

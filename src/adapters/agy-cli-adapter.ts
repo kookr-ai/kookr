@@ -106,6 +106,15 @@ const DEFAULT_READY_POLL_MS = 100;
 const DEFAULT_AGY_PROMPT_SUBMIT_CONFIRM_TIMEOUT_MS = 15_000;
 const DEFAULT_AGY_PROMPT_SUBMIT_RETRIES = 1;
 const TRUST_DISMISS_SETTLE_MS = 300;
+/**
+ * `agy` is a ~345 MB self-contained binary: even warm on an idle host,
+ * `agy --version` takes ~2.3 s and `agy --help` takes ~3.9 s, so the generic
+ * 5 s / 2 s probe defaults time out on cold server startup and silently drop
+ * `agy-cli` from the adapter registry. Missing binaries still fail immediately
+ * with ENOENT, so wider probe budgets add zero delay when `agy` is absent.
+ */
+export const AGY_VERSION_PROBE_TIMEOUT_MS = 15_000;
+export const AGY_HELP_PROBE_TIMEOUT_MS = 10_000;
 export const AGY_STOP_LAST_MESSAGE_MAX_CHARS = 2_000;
 
 /** Thrown when an Antigravity launch cannot proceed (e.g., blocking auth screen). */
@@ -207,7 +216,11 @@ export class AgyCliAdapter implements AgentAdapter {
   }
 
   async preflight(): Promise<PreflightResult> {
-    const probe = await probeAgentBinary(this.agentBin, { exec: this.probeExec });
+    const probe = await probeAgentBinary(this.agentBin, {
+      exec: this.probeExec,
+      versionTimeoutMs: AGY_VERSION_PROBE_TIMEOUT_MS,
+      timeoutMs: AGY_HELP_PROBE_TIMEOUT_MS,
+    });
     if (probe.kind === 'ok') return probe;
     return {
       kind: 'absent',

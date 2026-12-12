@@ -65,7 +65,7 @@
     "typecheck": "tsc --noEmit --incremental false && pnpm check:e2e && pnpm check:frontend",
     "check:e2e": "tsc -p tsconfig.e2e.json",
     "check:frontend": "node --import tsx scripts/check-frontend-types.ts",
-    "build:frontend": "vite build",
+    "build:frontend": "node scripts/build-frontend.mjs",
     "start": "pnpm build:dtach && node dist/server/start.js",
     "start:dev": "pnpm build:dtach && KOOKR_PORT=4801 node dist/server/start.js",
     "status": "node bin/kookr.js status",

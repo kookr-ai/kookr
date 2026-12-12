@@ -2,7 +2,12 @@ import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AgyCliAdapter, AgyLaunchRefusedError } from './agy-cli-adapter.js';
+import {
+  AGY_HELP_PROBE_TIMEOUT_MS,
+  AGY_VERSION_PROBE_TIMEOUT_MS,
+  AgyCliAdapter,
+  AgyLaunchRefusedError,
+} from './agy-cli-adapter.js';
 import { FakeTerminalBackend } from './fake-terminal-backend.js';
 import { TaskStore } from '../core/tasks.js';
 import type { AgentEvent, EventMeta } from '../core/types.js';
@@ -50,6 +55,29 @@ describe('AgyCliAdapter', () => {
       configuredVia: 'env',
       envVarName: 'KOOKR_AGY_BIN',
     });
+  });
+
+  test('preflight passes agy-sized probe timeouts for both --version and --help', async () => {
+    const seen: Array<{ args: readonly string[]; timeout: number }> = [];
+    const adapter = new AgyCliAdapter(backend, taskStore, {
+      probeExec: async (_file, args, options) => {
+        seen.push({ args, timeout: options.timeout });
+        if (args[0] === '--version') {
+          throw Object.assign(new Error('Command failed: agy --version'), {
+            code: null,
+            killed: true,
+            signal: 'SIGTERM',
+          });
+        }
+        return { stdout: 'Usage: agy\n', stderr: '' };
+      },
+    });
+    const res = await adapter.preflight();
+    expect(res.kind).toBe('ok');
+    expect(seen).toEqual([
+      { args: ['--version'], timeout: AGY_VERSION_PROBE_TIMEOUT_MS },
+      { args: ['--help'], timeout: AGY_HELP_PROBE_TIMEOUT_MS },
+    ]);
   });
 
   test('launches with --add-dir (~ prefix), --settings, --model, --effort, --dangerously-skip-permissions, and --resume', async () => {

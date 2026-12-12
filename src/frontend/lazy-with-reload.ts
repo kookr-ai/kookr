@@ -1,4 +1,11 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
+import {
+  createElement,
+  lazy,
+  type ComponentProps,
+  type ComponentType,
+  type LazyExoticComponent,
+  type ReactElement,
+} from 'react';
 
 // Resilience for the dashboard's code-split dialogs.
 //
@@ -118,6 +125,37 @@ function triggerReload(reload?: () => void): void {
 }
 
 /**
+ * Number of `retryDynamicImport` attempts currently awaiting `importFn()`.
+ *
+ * Vite wraps dynamic `import()` calls in `__vitePreload`, which dispatches a
+ * synchronous `vite:preloadError` window event before rejecting the promise.
+ * While `retryDynamicImport` owns an attempt, `installPreloadErrorReload` must
+ * stay out of the way so:
+ *  1. `retryDynamicImport` gets its transient-blip retry instead of burning
+ *     the one-reload window on attempt 0;
+ *  2. `__vitePreload` rejects cleanly instead of resolving to `undefined` when
+ *     the event's default is prevented.
+ */
+let activeLazyImportDepth = 0;
+
+/** Reset callbacks for `lazyWithReload` cells whose last import rejected. */
+const failedLazyResets = new Set<() => void>();
+
+/**
+ * Reset every `lazyWithReload` component whose last dynamic import rejected.
+ *
+ * `React.lazy()` permanently caches a rejected promise on its module-level
+ * singleton, so clicking "Try again" in an error boundary would otherwise
+ * re-throw the stale error forever without ever re-fetching. Replacing the
+ * cached cell lets the next render perform a fresh import attempt.
+ */
+export function resetFailedLazyComponents(): void {
+  const resets = [...failedLazyResets];
+  failedLazyResets.clear();
+  for (const reset of resets) reset();
+}
+
+/**
  * Run a dynamic-import factory with one retry, and on a persistent
  * chunk-fetch failure trigger a single guarded full reload. On the reload path
  * the returned promise stays pending forever so the Suspense fallback (null)
@@ -137,10 +175,13 @@ export async function retryDynamicImport<T>(
     if (attempt > 0 && retryDelayMs > 0) {
       await sleep(retryDelayMs);
     }
+    activeLazyImportDepth += 1;
     try {
       return await importFn();
     } catch (error) {
       lastError = error;
+    } finally {
+      activeLazyImportDepth -= 1;
     }
   }
 
@@ -158,15 +199,35 @@ export async function retryDynamicImport<T>(
 
 /**
  * Drop-in replacement for `React.lazy(importFn)` that is resilient to stale
- * code-split chunks after a server rebuild. Apply it to every lazily loaded
+ * code-split chunks after a server rebuild and recoverable after a rejected
+ * import via {@link resetFailedLazyComponents}. Apply it to every lazily loaded
  * dialog/panel, not just the one that was reported failing.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- `any` is required: `unknown` props make every lazy component reject its real props (issue #4361).
 export function lazyWithReload<T extends ComponentType<any>>(
   importFn: () => Promise<{ default: T }>,
   opts?: RetryDynamicImportOptions,
-): LazyExoticComponent<T> {
-  return lazy(() => retryDynamicImport(importFn, opts));
+): ComponentType<ComponentProps<T>> {
+  let cell: LazyExoticComponent<T> | null = null;
+  const resetCell = (): void => {
+    cell = null;
+  };
+  const createCell = (): LazyExoticComponent<T> =>
+    lazy(() =>
+      retryDynamicImport(importFn, opts).catch((error: unknown) => {
+        failedLazyResets.add(resetCell);
+        throw error;
+      }),
+    );
+
+  function RecoverableLazy(props: ComponentProps<T>): ReactElement {
+    if (cell === null) {
+      cell = createCell();
+    }
+    const Target = cell as ComponentType<ComponentProps<T>>;
+    return createElement(Target, props);
+  }
+  return RecoverableLazy;
 }
 
 /**
@@ -180,6 +241,10 @@ export function installPreloadErrorReload(
 ): () => void {
   const now = opts.now ?? Date.now;
   const handler = (event: Event): void => {
+    // Let `retryDynamicImport` own preload errors raised inside a `lazyWithReload`
+    // call so its retry loop runs and `__vitePreload` rejects cleanly instead of
+    // resolving to `undefined`.
+    if (activeLazyImportDepth > 0) return;
     const storage = resolveStorage(opts);
     // When we are NOT going to reload (already reloaded this window, or the
     // guard can't be persisted → fail-closed), do not preventDefault: let Vite
