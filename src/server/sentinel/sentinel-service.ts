@@ -16,6 +16,7 @@
  *
  * State lives in the sentinel's own directory, which supervision code never scans. Nothing is
  * kept in memory between ticks, so a restarted server resumes from the files.
+ * `guard-log.jsonl` is not rotated: a sentinel lives at most 7 days, about 6 lines a minute.
  */
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
@@ -279,7 +280,9 @@ export class SentinelService {
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           try {
-            this.write({ ...record, lastTickAtMs: nowMs, lastTickError: { atMs: nowMs, message } });
+            // Re-read: a stop() that landed during the tick must not be undone.
+            const fresh = this.read(record.state.sentinelId);
+            if (fresh?.status === 'active') this.write({ ...fresh, lastTickAtMs: nowMs, lastTickError: { atMs: nowMs, message } });
           } catch {
             // The error itself cannot be saved (disk full?); the next tick tries again.
           }
@@ -294,6 +297,8 @@ export class SentinelService {
     // P0: no duty is live, whatever state.json says.
     const state: SentinelState = { ...record.state, liveDuties: [] };
     const facts = await this.deps.facts(state, nowMs);
+    // Gathering facts awaits I/O. A stop() that landed meanwhile wins: write nothing over it.
+    if (this.read(record.state.sentinelId)?.status !== 'active') return;
     if (!facts) {
       this.end(record, 'ended', 'the lead task no longer exists', nowMs);
       return;
@@ -311,7 +316,8 @@ export class SentinelService {
       lastTickError: undefined,
       duties,
       contextTokens: facts.transcript.contextTokens,
-      wouldHaveDone: record.wouldHaveDone + routed.actions.length,
+      // Ending the sentinel's own record is the one thing that really happens.
+      wouldHaveDone: record.wouldHaveDone + routed.actions.filter((a) => a.channel !== 'end-sentinel').length,
     };
     this.write(next);
     this.log(record.state.sentinelId, routed.log);

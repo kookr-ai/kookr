@@ -166,6 +166,28 @@ describe('SentinelService.tick', () => {
     expect(expiry.actions.map((a) => a.channel)).toEqual(['lead-line', 'end-sentinel']);
   });
 
+  it('a stop() that lands while facts are being gathered is not undone by the tick, even when the tick then fails', async () => {
+    for (const failing of [false, true]) {
+      let service!: SentinelService;
+      let sentinelId = '';
+      lead = { id: failing ? 'lead-f' : 'lead-1', name: 'x', live: true };
+      service = new SentinelService({
+        dataDir, now: () => nowMs, findLead: () => lead,
+        facts: async () => {
+          service.stop(sentinelId);
+          if (failing) throw new Error('late failure');
+          return sentinelFacts();
+        },
+      });
+      sentinelId = service.start({ targetTaskId: lead.id }).sentinelId;
+      nowMs += 60_000;
+      await service.tick();
+      expect(service.get(sentinelId)).toMatchObject({ status: 'stopped' });
+      expect(service.get(sentinelId)!.tick.lastError).toBeUndefined();
+      expect(readLog(sentinelId).map((l) => l.event ?? l.duty)).toEqual(['started', 'stopped']);
+    }
+  });
+
   it('stop is idempotent and writes one final "stopped" line; an unknown id reads as undefined', async () => {
     const service = make();
     const { sentinelId } = service.start({ targetTaskId: 'lead-1' });
