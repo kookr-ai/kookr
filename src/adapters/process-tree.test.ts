@@ -133,7 +133,7 @@ describe('killProcessTree', () => {
     // The root prints "ready" only after `trap` is installed. Signalling it
     // earlier (a loaded host starts bash slowly) lets SIGTERM kill it, and the
     // test then sees SIGTERM instead of SIGKILL, after about 300 ms.
-    const root = spawn('bash', ['-c', 'trap "" TERM; echo ready; sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const root = spawn('bash', ['-c', 'trap "" TERM; echo ready; exec sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] });
     const rootExited = new Promise<NodeJS.Signals | null>((resolve) =>
       root.on('exit', (_code, sig) => resolve(sig)),
     );
