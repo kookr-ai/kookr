@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { readChildren, seedChildren, type ChildRecord } from './delivery-ownership-rehearsal';
+import { deliverUnit, readChildren, seedChildren, type ChildRecord } from './delivery-ownership-rehearsal';
 import {
   type FallbackRecord,
   REQUIRED_FALLBACK_DOC_PATTERNS,
@@ -12,6 +12,7 @@ import {
   auditFallbackAccounting,
   mergeSweep,
   rehearseFallback,
+  runInlineBundleDelivery,
   runParentImplementerFallback,
   simulateSpawn,
   transitionStatus,
@@ -220,6 +221,42 @@ describe('end-to-end fallback rehearsal (spawn fail -> takeover -> deliver -> me
       // `-e` makes jq exit non-zero when the result is false.
       expect(jq.status).not.toBe(0);
       expect(jq.stdout.trim()).toBe('false');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// --- A2: the second trigger, an approved inline bundle ---------------------
+describe('inline bundle is the second fallback trigger (RFC unified-issue-delivery A2)', () => {
+  it('records an inline-bundle trail with no spawn-failed step, delivered by the parent owner', () => {
+    const dir = freshStateDir();
+    try {
+      seedUnit(dir, 'u-200-201');
+      const outcome = runInlineBundleDelivery(dir, 'u-200-201', STAMPS);
+      expect(outcome.delivered).toBe(true);
+      expect(outcome.deliveryOwner).toBe('parent');
+      expect(outcome.statusTrail.map((t) => t.status)).toEqual([
+        'spawned', 'inline-bundle', 'parent-takeover', 'delivering', 'delivered',
+      ]);
+      expect(outcome.statusTrail.find((t) => t.status === 'inline-bundle')?.note).toContain('approved plan');
+      mergeSweep(dir, STAMPS[3]);
+      const records = readChildren(dir) as FallbackRecord[];
+      expect(auditFallbackAccounting(records)).toEqual([]);
+      expect(records[0].merged).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('stands down when another actor already owns delivery', () => {
+    const dir = freshStateDir();
+    try {
+      seedUnit(dir, 'u-200-201');
+      expect(deliverUnit(dir, 'u-200-201', 'kookr-other-task', '2026-07-26T09:30:00Z').delivered).toBe(true);
+      const outcome = runInlineBundleDelivery(dir, 'u-200-201', STAMPS);
+      expect(outcome.delivered).toBe(false);
+      expect(outcome.standDownLine).toContain('standing down');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

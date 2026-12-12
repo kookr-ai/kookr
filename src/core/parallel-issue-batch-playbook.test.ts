@@ -601,3 +601,386 @@ describe('parallel-issue-batch playbook: kookr merge for every repository (#4107
     expect(content).toContain('delete the head branch');
   });
 });
+
+/**
+ * RFC unified-issue-delivery A2 (#3739): uncontested interactive bundles. The
+ * contention check and the assignment ledger are real shell in the playbook, so
+ * these tests extract and RUN them against stubbed `curl` / `gh`.
+ */
+describe('parallel-issue-batch playbook: uncontested interactive bundles (RFC unified-issue-delivery A2)', () => {
+  const playbookPath = join(import.meta.dirname, '..', '..', 'plugin', 'playbooks', 'parallel-issue-batch.md');
+  const content = readFileSync(playbookPath, 'utf-8');
+  const between = (name: string): string => {
+    const start = content.indexOf(`# ${name}:begin`);
+    const end = content.indexOf(`# ${name}:end`);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    return content.slice(start, end);
+  };
+
+  const REPO = 'owner/repo';
+  const LOCAL = '/work/repo';
+  const SELF = 'task-self';
+
+  function runContention(opts: {
+    schedules?: unknown;
+    tasks?: unknown;
+    failSchedules?: boolean;
+    failTasks?: boolean;
+    selfId?: string;
+  }): { status: number; out: string } {
+    const dir = mkdtempSync(join(tmpdir(), 'kookr-bundle-contention-'));
+    try {
+      const write = (name: string, body: string) => execFileSync('sh', ['-c', `cat > "${dir}/${name}"`], { input: body });
+      write('schedules.json', JSON.stringify(opts.schedules ?? { revision: 1, schedules: [], status: {} }));
+      write('tasks.json', JSON.stringify(opts.tasks ?? []));
+      write('curl', [
+        '#!/bin/sh',
+        'for a in "$@"; do url="$a"; done',
+        `case "$url" in`,
+        `  */api/schedules) ${opts.failSchedules ? 'exit 22' : `cat "${dir}/schedules.json"`} ;;`,
+        `  */api/tasks) ${opts.failTasks ? 'exit 22' : `cat "${dir}/tasks.json"`} ;;`,
+        '  *) exit 22 ;;',
+        'esac',
+        '',
+      ].join('\n'));
+      execFileSync('chmod', ['+x', `${dir}/curl`]);
+      const script = `${between('bundle-contention-check')}\nbundle_contention_check`;
+      let out = '';
+      let status = 0;
+      try {
+        out = execFileSync('bash', ['-c', script], {
+          encoding: 'utf-8',
+          env: { PATH: `${dir}:${process.env.PATH}`, REPO, LOCAL, KOOKR_TASK_ID: opts.selfId ?? SELF },
+        });
+      } catch (err) {
+        const e = err as { status: number; stdout: string };
+        status = e.status;
+        out = e.stdout;
+      }
+      return { status, out: out.trim() };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const schedule = (over: Record<string, unknown>) => ({
+    id: 's1', name: 's', enabled: true, cwd: '/elsewhere', playbook: { path: 'x.md', parameters: {} }, ...over,
+  });
+  const task = (over: Record<string, unknown>) => ({ id: 't', status: 'inProgress', prompt: '', cwd: '/elsewhere', ...over });
+
+  test('an empty schedule list and only this run\'s own tree is uncontested', () => {
+    const r = runContention({
+      tasks: [
+        task({ id: 'root', prompt: `run batch for ${REPO}` }),
+        task({ id: SELF, parentTaskId: 'root', prompt: `batch ${REPO}` }),
+        task({ id: 'child', parentTaskId: SELF, prompt: `fix ${REPO}` }),
+      ],
+    });
+    expect(r).toEqual({ status: 0, out: 'uncontested' });
+  });
+
+  test('a sibling launcher under a shared parent, or a queued one, is contention', () => {
+    const tree = [task({ id: 'root', prompt: 'supervisor' }), task({ id: SELF, parentTaskId: 'root' })];
+    const sibling = runContention({ tasks: [...tree, task({ id: 'sib', parentTaskId: 'root', prompt: `batch ${REPO}` })] });
+    expect(sibling.status).toBe(1);
+    for (const status of ['pending', 'open']) {
+      expect(runContention({ tasks: [...tree, task({ id: 'q', status, prompt: `batch ${REPO}` })] }).status).toBe(1);
+    }
+    // A descendant of a sibling is still outside this run's tree.
+    expect(runContention({ tasks: [...tree, task({ id: 'sib', parentTaskId: 'root' }), task({ id: 'nephew', parentTaskId: 'sib', prompt: REPO })] }).status).toBe(1);
+  });
+
+  test('an enabled schedule naming the repo in a parameter, or running in this checkout, is contested', () => {
+    for (const s of [
+      schedule({ playbook: { path: 'x.md', parameters: { repoFullName: 'Owner/Repo' } } }),
+      schedule({ cwd: LOCAL }),
+    ]) {
+      const r = runContention({ schedules: { schedules: [s] } });
+      expect(r.status).toBe(1);
+      expect(r.out).toContain('contested: an enabled schedule');
+    }
+  });
+
+  test('a disabled or archived schedule, or one for another repo, does not count', () => {
+    const r = runContention({
+      schedules: {
+        schedules: [
+          schedule({ enabled: false, cwd: LOCAL }),
+          schedule({ archived: true, cwd: LOCAL }),
+          schedule({ playbook: { path: 'x.md', parameters: { repoFullName: 'other/thing' } } }),
+        ],
+      },
+    });
+    expect(r.out).toBe('uncontested');
+  });
+
+  test('a schedule running in ANOTHER checkout of the same repo is contested; a non-git cwd is not', () => {
+    const root = mkdtempSync(join(tmpdir(), 'kookr-bundle-checkouts-'));
+    try {
+      const gitEnv = { PATH: process.env.PATH ?? '', HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+      const mk = (name: string, origin?: string): string => {
+        const dir = join(root, name);
+        execFileSync('git', ['init', '-q', dir], { env: gitEnv });
+        if (origin) execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', origin], { env: gitEnv });
+        return dir;
+      };
+      const same = mk('prod-checkout', 'git@github.com:Owner/Repo.git');
+      const sameHttps = mk('https-checkout', 'https://github.com/owner/repo');
+      const other = mk('other-repo', 'git@github.com:owner/repo-two.git');
+      const noOrigin = mk('no-origin');
+      const plain = join(root, 'not-a-checkout');
+      execFileSync('mkdir', ['-p', plain]);
+
+      for (const cwd of [same, sameHttps]) {
+        const r = runContention({ schedules: { schedules: [schedule({ cwd })] } });
+        expect(r.status, cwd).toBe(1);
+        expect(r.out).toContain('another checkout');
+      }
+      const ok = runContention({ schedules: { schedules: [schedule({ cwd: other }), schedule({ cwd: noOrigin }), schedule({ cwd: plain })] } });
+      expect(ok).toEqual({ status: 0, out: 'uncontested' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('another inProgress task outside the run tree that references the repo is contested', () => {
+    for (const t of [
+      task({ id: 'x1', prompt: `implement an issue in ${REPO}` }),
+      task({ id: 'x2', launchIntent: { prompt: `work on ${REPO}` } }),
+      task({ id: 'x3', playbookParameterValues: { repoFullName: REPO } }),
+      task({ id: 'x4', projectId: `github.com/${REPO}` }),
+      task({ id: 'x5', cwd: LOCAL }),
+    ]) {
+      const r = runContention({ tasks: [task({ id: SELF }), t] });
+      expect(r.status, JSON.stringify(t)).toBe(1);
+      expect(r.out).toContain('contested: another in-progress task');
+    }
+  });
+
+  test('a finished task, or an unrelated task, is not contention', () => {
+    const r = runContention({
+      tasks: [
+        task({ id: SELF }),
+        task({ id: 'done', status: 'completed', prompt: `old work in ${REPO}` }),
+        task({ id: 'other', prompt: 'unrelated work in another/repo' }),
+      ],
+    });
+    expect(r.out).toBe('uncontested');
+  });
+
+  test('every failure mode is contested (fail closed)', () => {
+    expect(runContention({ failSchedules: true }).status).toBe(1);
+    expect(runContention({ failTasks: true }).status).toBe(1);
+    expect(runContention({ schedules: { schedules: 'nope' } }).status).toBe(1);
+    expect(runContention({ tasks: { not: 'an array' } }).status).toBe(1);
+    expect(runContention({ selfId: '' }).out).toContain('no KOOKR_TASK_ID');
+    expect(runContention({ selfId: '' }).status).toBe(1);
+  });
+
+  describe('assignment ledger', () => {
+    function runLedger(assignees: string, body: string): { out: string; calls: string[]; ledger: any } {
+      const dir = mkdtempSync(join(tmpdir(), 'kookr-bundle-ledger-'));
+      try {
+        const calls = join(dir, 'gh.calls');
+        execFileSync('sh', ['-c', `cat > "${dir}/gh"`], {
+          input: [
+            '#!/bin/sh',
+            `echo "$@" >> "${calls}"`,
+            'case "$1 $2" in',
+            `  "issue view") printf '%s' "$GH_ASSIGNEES" ;;`,
+            'esac',
+            '',
+          ].join('\n'),
+        });
+        execFileSync('chmod', ['+x', `${dir}/gh`]);
+        const bundle = join(dir, 'bundle.json');
+        const script = [
+          between('bundle-assignment-ledger'),
+          `BUNDLE_FILE="${bundle}"`,
+          `echo '{"run_task_id":"t","members":[{"issue":12,"added_assignee":false,"state":"assigning"},{"issue":15,"added_assignee":false,"state":"assigning"}]}' > "$BUNDLE_FILE"`,
+          body,
+        ].join('\n');
+        const out = execFileSync('bash', ['-c', script], {
+          encoding: 'utf-8',
+          env: { PATH: `${dir}:${process.env.PATH}`, REPO, CURRENT_USER: 'me', GH_ASSIGNEES: assignees },
+        });
+        const callLog = (() => { try { return readFileSync(calls, 'utf-8').trim().split('\n'); } catch { return []; } })();
+        return { out: out.trim(), calls: callLog, ledger: JSON.parse(readFileSync(bundle, 'utf-8')) };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    const edits = (calls: string[], flag: string) => calls.filter((c) => c.startsWith('issue edit') && c.includes(flag));
+
+    test('assigns an unassigned member and records that this run added it', () => {
+      const r = runLedger('', 'assign_bundle_member 12');
+      expect(edits(r.calls, '--add-assignee me')).toHaveLength(1);
+      expect(r.ledger.members[0]).toMatchObject({ issue: 12, added_assignee: true, state: 'assigned' });
+    });
+
+    test('a member already assigned to the current user is protected but never un-assigned by this run', () => {
+      const r = runLedger('me', 'assign_bundle_member 12; release_bundle_assignment 12');
+      expect(edits(r.calls, '--add-assignee')).toHaveLength(0);
+      expect(edits(r.calls, '--remove-assignee')).toHaveLength(0);
+      expect(r.ledger.members[0]).toMatchObject({ added_assignee: false, state: 'released' });
+    });
+
+    test('a member assigned to someone else is refused and left untouched', () => {
+      const r = runLedger('someone', 'assign_bundle_member 12 || echo refused');
+      expect(r.out).toContain('refused');
+      expect(edits(r.calls, '--add-assignee')).toHaveLength(0);
+    });
+
+    test('the terminal-path release frees only members that did not ship', () => {
+      const r = runLedger('', 'assign_bundle_member 12; assign_bundle_member 15; ledger_set 12 delivered; release_unshipped_bundle_assignments');
+      expect(edits(r.calls, '--remove-assignee me')).toHaveLength(1);
+      expect(r.calls.find((c) => c.includes('--remove-assignee'))).toContain('issue edit 15');
+      expect(r.ledger.members.map((m: any) => m.state)).toEqual(['delivered', 'released']);
+    });
+
+    test('crash path: a PRIOR run\'s ledger is released only when that run is verifiably not running', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'kookr-bundle-orphan-'));
+      try {
+        const calls = join(dir, 'gh.calls');
+        execFileSync('sh', ['-c', `cat > "${dir}/gh"`], { input: `#!/bin/sh\necho "$@" >> "${calls}"\ncase "$*" in *"--state all"*) printf '%s' "\${GH_ALL_PRS:-[]}" ;; *"pr list"*) printf '%s' "\${GH_OPEN_PRS:-0}" ;; esac\n` });
+        execFileSync('sh', ['-c', `cat > "${dir}/curl"`], {
+          input: [
+            '#!/bin/sh',
+            '[ "$CURL_CODE" = fail ] && exit 7',
+            'printf \'{"status":"%s"}\\n%s\' "$CURL_STATUS" "$CURL_CODE"',
+            '',
+          ].join('\n'),
+        });
+        execFileSync('chmod', ['+x', `${dir}/gh`, `${dir}/curl`]);
+        const ledger = JSON.stringify({
+          run_task_id: 'dead-run',
+          branch: 'fix-issue-12-issue-15-x',
+          members: [
+            { issue: 12, added_assignee: true, state: 'assigned' },
+            { issue: 15, added_assignee: false, state: 'assigned' },
+            { issue: 20, added_assignee: true, state: 'delivered' },
+          ],
+        });
+        const attempt = (curlCode: string, curlStatus: string, openPrs = '0', allPrs = '[]') => {
+          execFileSync('sh', ['-c', `rm -f "${calls}"; cat > "${dir}/prior.json"`], { input: ledger });
+          execFileSync('bash', ['-c', `${between('bundle-assignment-ledger')}\nrelease_orphaned_bundle_assignments "${dir}/prior.json"`], {
+            encoding: 'utf-8',
+            env: { PATH: `${dir}:${process.env.PATH}`, REPO, CURRENT_USER: 'me', KOOKR_TASK_ID: 'this-run', CURL_CODE: curlCode, CURL_STATUS: curlStatus, GH_OPEN_PRS: openPrs, GH_ALL_PRS: allPrs },
+          });
+          let log: string[] = [];
+          try { log = readFileSync(calls, 'utf-8').trim().split('\n'); } catch { /* no gh calls */ }
+          return { log, ledger: JSON.parse(readFileSync(`${dir}/prior.json`, 'utf-8')) };
+        };
+
+        // Dead run (404): un-assigns only the member this run added, keeps the delivered one assigned.
+        const dead = attempt('404', '');
+        expect(dead.log.filter((c) => c.startsWith('issue edit'))).toEqual(['issue edit 12 -R owner/repo --remove-assignee me']);
+        expect(dead.ledger.members.map((m: { state: string }) => m.state)).toEqual(['released', 'released', 'delivered']);
+        // Terminal task status: also released.
+        const edits = (r: { log: string[] }) => r.log.filter((c) => c.startsWith('issue edit'));
+        expect(edits(attempt('200', 'terminated'))).toHaveLength(1);
+        // Running, queued, unreadable or unknown: nothing is touched.
+        for (const [code, status] of [['200', 'inProgress'], ['200', 'pending'], ['200', 'open'], ['200', ''], ['500', ''], ['fail', '']]) {
+          expect(edits(attempt(code, status)), `${code} ${status}`).toEqual([]);
+        }
+        // Dead run, and the delivered member's PR was closed unmerged: that member is freed too.
+        const closed = attempt('404', '', '0', '[{"state":"CLOSED","mergedAt":null}]');
+        expect(edits(closed).sort()).toEqual(['issue edit 12 -R owner/repo --remove-assignee me', 'issue edit 20 -R owner/repo --remove-assignee me']);
+        // The run is dead but its bundle PR is still open: that PR's members stay protected.
+        expect(edits(attempt('404', '', '1'))).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test('a delivered member is released only when the bundle PR was closed without merging', () => {
+      const run = (prs: string) => {
+        const dir = mkdtempSync(join(tmpdir(), 'kookr-bundle-closed-'));
+        try {
+          execFileSync('sh', ['-c', `cat > "${dir}/gh"`], {
+            input: `#!/bin/sh\necho "$@" >> "${dir}/calls"\ncase "$1 $2" in "pr list") printf '%s' "$GH_PRS" ;; esac\n`,
+          });
+          execFileSync('chmod', ['+x', `${dir}/gh`]);
+          const script = [
+            between('bundle-assignment-ledger'),
+            `BUNDLE_FILE="${dir}/b.json"`,
+            `echo '{"branch":"fix-issue-12-issue-15-x","members":[{"issue":12,"added_assignee":true,"state":"delivered"}]}' > "$BUNDLE_FILE"`,
+            'release_if_bundle_pr_closed_unmerged',
+          ].join('\n');
+          execFileSync('bash', ['-c', script], { env: { PATH: `${dir}:${process.env.PATH}`, REPO, CURRENT_USER: 'me', GH_PRS: prs } });
+          let calls: string[] = [];
+          try { calls = readFileSync(`${dir}/calls`, 'utf-8').trim().split('\n'); } catch { /* none */ }
+          return calls.filter((c) => c.startsWith('issue edit'));
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      };
+      expect(run('[{"state":"CLOSED","mergedAt":null}]')).toHaveLength(1);
+      expect(run('[{"state":"MERGED","mergedAt":"2026-01-01T00:00:00Z"}]')).toEqual([]);
+      expect(run('[{"state":"OPEN","mergedAt":null}]')).toEqual([]);
+      expect(run('[]')).toEqual([]);
+    });
+
+    test('release is idempotent: a second pass removes nothing more', () => {
+      const r = runLedger('', 'assign_bundle_member 12; release_unshipped_bundle_assignments; release_unshipped_bundle_assignments');
+      expect(edits(r.calls, '--remove-assignee')).toHaveLength(1);
+    });
+  });
+
+  test('a bundle branch matches IGI\'s duplicate-PR regex for every member and has no slash', () => {
+    const igi = readFileSync(join(import.meta.dirname, '..', '..', 'plugin', 'playbooks', 'implement-github-issue.md'), 'utf-8');
+    // The regex under test must be the one IGI really uses.
+    expect(igi).toContain('grep -qE "(^|[-_./])issue[-_.]${N}([-_.]|$)"');
+    const branch = 'fix-issue-12-issue-15-auth-header';
+    const re = (n: number) => new RegExp(`(^|[-_./])issue[-_.]${n}([-_.]|$)`);
+    expect(branch).not.toContain('/');
+    expect(re(12).test(branch)).toBe(true);
+    expect(re(15).test(branch)).toBe(true);
+    expect(re(1).test(branch)).toBe(false);
+    expect(re(5).test(branch)).toBe(false);
+    expect(content).toContain('"branch": "fix-issue-200-issue-201-auth-header-claim"');
+    expect(content).toContain('It must contain every member as `issue-<N>` and must not contain `/`');
+  });
+
+  test('bundles need approval AND an interactive run, and a contested repo says why in the plan row', () => {
+    const rules = content.slice(content.indexOf('### 3.2 Bundle related issues'), content.indexOf('### 3.3 Selection matrix shape'));
+    expect(rules).toContain('`approvePlan` is `true` **and** `HEADLESS=0`');
+    expect(rules).toContain('Any `contested` result, including a failed lookup');
+    expect(rules).toContain('bundle skipped: contested repo (multi-issue PRs there need server multi-claim, RFC Follow-up B)');
+    expect(rules).toContain('A bundle is never given to a child');
+  });
+
+  test('the unit-count spawn guard and the child template are unchanged, and Phase 4 skips inline bundles', () => {
+    expect(content).toContain('if [ "$UNIT_COUNT" -gt 1 ]; then');
+    expect(content).toContain('multi-issue unit requires atomic claims for every issue before spawn');
+    expect(content).toContain('a unit with `execution: "inline-bundle"` is never spawned: skip it here and deliver it in **Phase 4b**');
+  });
+
+  test('the fallback names the inline bundle as its explicit second trigger', () => {
+    const fallback = content.slice(content.indexOf('### Parent-implementer fallback'), content.indexOf('## Phase 4b'));
+    expect(fallback).toContain('There are exactly two triggers');
+    expect(fallback).toContain('The second is an **approved inline bundle**');
+    expect(fallback).toContain('inline-bundle → parent-takeover → delivering');
+    expect(fallback).toContain('Outside these two triggers the parent never');
+  });
+
+  test('every terminal path and a crash release the assignments', () => {
+    const phase = content.slice(content.indexOf('## Phase 4b'), content.indexOf('## Phase 5: Monitor'));
+    for (const path of ['Member dropped or demoted', 'Delivered member', 'Plan declined, `STOP`, `BLOCKED`', 'killed, crashes, or is reaped']) {
+      expect(phase).toContain(path);
+    }
+    expect(content).toContain('Release orphaned bundle assignments');
+    expect(content).toContain('runs `release_unshipped_bundle_assignments` (Phase 4b), so no member that did not ship stays assigned');
+  });
+
+  test('the bundle is delivered as a coding fleet with one commit per issue, one gate, one PR, Closes only for delivered members', () => {
+    const phase = content.slice(content.indexOf('## Phase 4b'), content.indexOf('## Phase 5: Monitor'));
+    expect(phase).toContain('agent-fleet-orchestration');
+    expect(phase).toContain('one **spec-only** test-writer subagent');
+    expect(phase).toContain('**one commit per issue**');
+    expect(phase).toContain('deliver the members one at a time instead');
+    expect(phase).toContain('`Closes #N` **only for delivered members**');
+    expect(phase).toContain('`kookr issue owner "$PRIMARY"` read-before-push');
+  });
+});

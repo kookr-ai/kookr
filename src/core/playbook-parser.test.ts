@@ -683,10 +683,10 @@ Body.
     ]);
     expect(parsed.body).toContain('grok-build');
 
-    // Multi-issue work units: one child/PR may cover several tightly related issues.
+    // Multi-issue work units: an inline bundle (never a child) may cover several tightly related issues.
     expect(parsed.body).toContain('work unit');
     expect(parsed.body).toContain('reason_bundled');
-    expect(parsed.body).toContain('Bundle related issues into multi-issue work units');
+    expect(parsed.body).toContain('Bundle related issues into one inline work unit');
   });
 
   test('shipped Repository Idea Scout playbook grounds ideas in the knowledge base', async () => {
