@@ -632,12 +632,14 @@ describe('parallel-issue-batch playbook: uncontested interactive bundles (RFC un
     failSchedules?: boolean;
     failTasks?: boolean;
     selfId?: string;
+    rawSchedules?: string;
+    rawTasks?: string;
   }): { status: number; out: string } {
     const dir = mkdtempSync(join(tmpdir(), 'kookr-bundle-contention-'));
     try {
       const write = (name: string, body: string) => execFileSync('sh', ['-c', `cat > "${dir}/${name}"`], { input: body });
-      write('schedules.json', JSON.stringify(opts.schedules ?? { revision: 1, schedules: [], status: {} }));
-      write('tasks.json', JSON.stringify(opts.tasks ?? []));
+      write('schedules.json', opts.rawSchedules ?? JSON.stringify(opts.schedules ?? { revision: 1, schedules: [], status: {} }));
+      write('tasks.json', opts.rawTasks ?? JSON.stringify(opts.tasks ?? []));
       write('curl', [
         '#!/bin/sh',
         'for a in "$@"; do url="$a"; done',
@@ -771,6 +773,31 @@ describe('parallel-issue-batch playbook: uncontested interactive bundles (RFC un
       ],
     });
     expect(r.out).toBe('uncontested');
+  });
+
+  test('an empty 200 body from either endpoint is contested, not uncontested', () => {
+    // jq -e exits 0 on empty input, so without a guard this used to pass.
+    for (const empty of ['', '\n', '  \n']) {
+      const sched = runContention({ rawSchedules: empty });
+      expect(sched, JSON.stringify(empty)).toEqual({ status: 1, out: 'contested: schedule or task lookup returned an empty body' });
+      const tasks = runContention({ rawTasks: empty });
+      expect(tasks, JSON.stringify(empty)).toEqual({ status: 1, out: 'contested: schedule or task lookup returned an empty body' });
+    }
+    // Sanity: a non-empty valid pair is still uncontested.
+    expect(runContention({}).out).toBe('uncontested');
+  });
+
+  test('the repo match is exact: owner/repo-two and other-owner/repo are different repos', () => {
+    const other = [`work on ${REPO}-two`, `work on other-${REPO}`, `${REPO}_two`, `${REPO}2`];
+    for (const prompt of other) {
+      expect(runContention({ tasks: [task({ id: SELF }), task({ id: 'x', prompt })] }).out, prompt).toBe('uncontested');
+    }
+    expect(runContention({ schedules: { schedules: [schedule({ playbook: { path: 'x.md', parameters: { repoFullName: 'Owner/Repo-Two' } } })] } }).out).toBe('uncontested');
+    // Real references, in the shapes that appear in prompts and URLs, still count.
+    for (const prompt of [REPO, `Fix ${REPO}.`, `see https://github.com/${REPO}/issues/3`, `${REPO},other/x`, `git@github.com:${REPO}.git`, `(${REPO})`, `OWNER/REPO`]) {
+      const r = runContention({ tasks: [task({ id: SELF }), task({ id: 'x', prompt })] });
+      expect(r.status, prompt).toBe(1);
+    }
   });
 
   test('every failure mode is contested (fail closed)', () => {
