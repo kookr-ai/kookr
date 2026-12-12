@@ -320,6 +320,8 @@ const COPY_VALUED = new Map([
     '--skip-compress', '--info', '--debug', '--remote-option', '--outbuf', '--max-alloc',
     '--stop-after', '--stop-at', '--write-batch', '--only-write-batch', '--read-batch',
     '--protocol', '--checksum-seed', '--confine-root', '--copy-as', '--early-input', '--stderr',
+    // aliases that `rsync --help` does not list
+    '--log-format', '--zl', '--cc', '--zc', '--time-limit',
   ]]],
 ]);
 
