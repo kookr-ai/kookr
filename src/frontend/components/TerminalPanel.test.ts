@@ -1879,7 +1879,7 @@ describe('TerminalPanel', () => {
   });
 
   test('a restored recovered draft sent from outside the terminal is not offered again (issue #4268)', () => {
-    saveUnsentTerminalDraft('task-1', 'kookr-ended', 'prompt perdu', 1_000);
+    saveUnsentTerminalDraft('task-1', 'kookr-ended', 'prompt perdu', Date.now() - 60_000);
     act(() => {
       root.render(React.createElement(TerminalPanel, { tmuxName: 'kookr-test', visible: true, taskId: 'task-1' }));
     });
@@ -1888,6 +1888,7 @@ describe('TerminalPanel', () => {
     expect(restore).toBeTruthy();
     act(() => { emitTerminalData(mocks.webSocketInstances[0], '\r\n❯ \r\n'); });
     act(() => { restore!.click(); });
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-test')).not.toBeNull();
 
     act(() => {
       clearUnsentTerminalDraftsForTask('task-1', { sessionName: 'kookr-test' });
