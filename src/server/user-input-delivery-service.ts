@@ -138,9 +138,9 @@ export class UserInputDeliveryService {
     prompt: string,
     hookLineId: string,
     observedAtMs = Date.now(),
-  ): void {
+  ): UserInputDeliverySource | undefined {
     const hookKey = `${sessionId}:${hookLineId}`;
-    if (this.observedHookIds.has(hookKey)) return;
+    if (this.observedHookIds.has(hookKey)) return undefined;
     this.observedHookIds.add(hookKey);
 
     const deliveries = this.deliveriesBySession.get(sessionId) ?? [];
@@ -152,7 +152,7 @@ export class UserInputDeliveryService {
       && observedAtMs > Date.parse(delivery.createdAt)
       && normalizePrompt(delivery.text) === normalizedPrompt
     ));
-    if (!match) return;
+    if (!match) return undefined;
 
     const submittedAt = this.nowIso();
     this.replaceDelivery(sessionId, match.deliveryId, {
@@ -161,6 +161,7 @@ export class UserInputDeliveryService {
       submittedHookLineId: hookLineId,
       updatedAt: submittedAt,
     });
+    return match.source;
   }
 
   finalizeSession(sessionId: string): void {

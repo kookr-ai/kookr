@@ -1523,11 +1523,22 @@ async function launchTaskCore(
       );
     }
   }
+  // A launch that asks for Claude-only features (`chrome`, a Claude account, or
+  // the playbook frontmatter equivalents) and names no agent runs on Claude Code,
+  // as `kookr spawn --account` already does, instead of failing or losing the
+  // account whenever the default or round-robin rotation lands on another agent.
+  // An explicit agent pin always wins, and a blacklisted/unavailable Claude Code
+  // leaves the configured default in charge.
+  const wantsClaudeFeatures = opts.chrome === true
+    || opts.claudeAccount !== undefined
+    || opts.playbookDefaults?.chrome === true
+    || opts.playbookDefaults?.account !== undefined;
   const requestedAgent: AgentSelection =
-    opts.agentType ??
-    deps.getDefaultAgentType?.() ??
-    adapterRegistry.getDefaultType() ??
-    DEFAULT_AGENT_TYPE;
+    opts.agentType
+    ?? (wantsClaudeFeatures && implicitClaudeCodeLaunchable(deps, adapterRegistry) ? 'claude-code' : undefined)
+    ?? deps.getDefaultAgentType?.()
+    ?? adapterRegistry.getDefaultType()
+    ?? DEFAULT_AGENT_TYPE;
   const isRoundRobin = requestedAgent === ROUND_ROBIN_AGENT_TYPE;
   const blacklistedTypes = deps.getBlacklistedAgentTypes?.() ?? [];
   // Auth-launchable first (issues #2194 / #3178): an expired Grok session
@@ -3177,6 +3188,20 @@ export function applyPlaybookDefaults(
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
   };
+}
+
+/** True when Claude Code is registered, not blacklisted and not auth-excluded. */
+function implicitClaudeCodeLaunchable(
+  deps: LaunchServiceDeps,
+  adapterRegistry: AdapterRegistry,
+): boolean {
+  const launchable = excludeBlacklistedAgents(
+    filterLaunchableAgentTypes(adapterRegistry.getTypes(), {
+      grokAuthUsable: deps.isGrokAuthUsable?.() ?? true,
+    }),
+    deps.getBlacklistedAgentTypes?.() ?? [],
+  );
+  return launchable.includes('claude-code');
 }
 
 /**

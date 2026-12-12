@@ -98,6 +98,36 @@ describe('createProviderTransientRetryHandler', () => {
     }), expect.anything()));
   });
 
+  it('carries the stamped Claude account and Chrome choice so the retry keeps them (#4332)', async () => {
+    const mk = (id: string, metadata?: { claudeAccount?: string; claudeChrome?: true }) => aTask({
+      id,
+      agentType: 'claude-code',
+      provenance: { kind: 'schedule', sourceId: 'sched-chrome' },
+      launchIntent: buildTaskLaunchIntent('claude-code'),
+      ...(metadata ? { metadata } : {}),
+    });
+    const chromed = mk('orig-chrome', { claudeAccount: 'host', claudeChrome: true });
+    const plain = mk('orig-plain-cc');
+    const taskStore = {
+      getTask: vi.fn((id: string) => (id === 'orig-chrome' ? chromed : plain)),
+      setRetryLineage: vi.fn(),
+    };
+    const launchTask = vi.fn().mockResolvedValue({ task: aTask({ id: 'retry-x' }) });
+    const handler = createProviderTransientRetryHandler({
+      taskStore: taskStore as any,
+      launchTask,
+      setTimeoutFn: immediateTimer,
+      logger: silentLogger,
+    });
+    handler({ originalTaskId: 'orig-chrome', failedTaskId: 'orig-chrome', attempt: 1, delayMs: 0 });
+    await vi.waitFor(() => expect(launchTask).toHaveBeenCalledTimes(1));
+    expect(launchTask.mock.calls[0]?.[0]).toMatchObject({ claudeAccount: 'host', chrome: true });
+    handler({ originalTaskId: 'orig-plain-cc', failedTaskId: 'orig-plain-cc', attempt: 1, delayMs: 0 });
+    await vi.waitFor(() => expect(launchTask).toHaveBeenCalledTimes(2));
+    expect(launchTask.mock.calls[1]?.[0]).not.toHaveProperty('claudeAccount');
+    expect(launchTask.mock.calls[1]?.[0]).not.toHaveProperty('chrome');
+  });
+
   it('carries profile and issue from the persisted intent and omits them otherwise', async () => {
     const mk = (id: string, intent: ReturnType<typeof buildTaskLaunchIntent>) => aTask({
       id,

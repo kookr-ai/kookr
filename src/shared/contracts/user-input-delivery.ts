@@ -14,6 +14,18 @@ export type UserInputDeliverySource =
   | 'sentinel'
   | 'operator-via-sentinel';
 
+/**
+ * True when a delivery carries the operator's own words (a dashboard reply, a
+ * Lucy-typed reply the operator confirmed, an answer relayed by the sentinel).
+ * Kookr's own nudges (`github_watcher`, `sentinel`) are not operator activity.
+ */
+export function isOperatorDeliverySource(source: UserInputDeliverySource): boolean {
+  return source === 'respond'
+    || source === 'directReply'
+    || source === 'lucy_operator'
+    || source === 'operator-via-sentinel';
+}
+
 export const DELIVERY_SOURCE_LABEL: Record<UserInputDeliverySource, string> = {
   respond: 'You',
   directReply: 'You',

@@ -377,6 +377,38 @@ describe('LifecycleHandler lifecycle commands', () => {
   });
 });
 
+describe('relaunch keeps the Claude-only launch choices (#4332)', () => {
+  function relaunchOf(agentType: 'claude-code' | 'codex-cli', msgAgent?: 'claude-code' | 'codex-cli') {
+    const taskStore = new TaskStore();
+    const original = taskStore.createTask('Original attempt', '/tmp/work');
+    const live = taskStore.getTaskForMutation(original.id)!;
+    live.agentType = agentType;
+    live.metadata = { claudeAccount: 'work', claudeChrome: true };
+    const launchTask = vi.fn(async () => ({ task: { id: 't1' }, queued: false }));
+    const { deps } = makeDeps(taskStore, { launchTask });
+    return {
+      launchTask,
+      run: () => new LifecycleHandler(deps).handle({
+        type: 'relaunch', taskId: original.id, prompt: 'Retry', ...(msgAgent ? { agentType: msgAgent } : {}),
+      }),
+    };
+  }
+
+  test('forwards the account and chrome of a claude-code task', async () => {
+    const { launchTask, run } = relaunchOf('claude-code');
+    await run();
+    expect(launchTask).toHaveBeenCalledWith(expect.objectContaining({ claudeAccount: 'work', chrome: true }));
+  });
+
+  test('drops them when the relaunch switches to another agent, which would refuse them', async () => {
+    const { launchTask, run } = relaunchOf('claude-code', 'codex-cli');
+    await run();
+    const opts = (launchTask.mock.calls[0] as unknown as [Record<string, unknown>])[0];
+    expect(opts).not.toHaveProperty('claudeAccount');
+    expect(opts).not.toHaveProperty('chrome');
+  });
+});
+
 describe('worktree:inspectCleanup', () => {
   // The git-worktree mocks are module-level and shared with the suites above,
   // which complete tasks; without a reset, "was never called" assertions here

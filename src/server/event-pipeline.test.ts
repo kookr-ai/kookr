@@ -29,6 +29,8 @@ import { HookIngestion, mintEventId } from './hook-ingestion.js';
 import type { AgentEvent, EventMeta } from '../core/types.js';
 import type { ServerMessage } from '../shared/protocol.js';
 import { TaskStore } from '../core/tasks.js';
+import type { UserInputDeliverySource } from '../shared/contracts/user-input-delivery.js';
+import type { UserInputDeliveryService } from './user-input-delivery-service.js';
 import { AttentionQueue } from '../core/attention-queue.js';
 import { Monitor } from '../core/monitor.js';
 import { FakeTerminalBackend } from '../adapters/fake-terminal-backend.js';
@@ -447,11 +449,12 @@ describe('wireEventPipeline – stale suggestion clearing (integration)', () => 
     broadcastMessages = [];
   });
 
-  function setup(overrides: Partial<Pick<EventPipelineDeps, 'llmClient'>> = {}) {
+  function setup(overrides: Partial<Pick<EventPipelineDeps, 'llmClient' | 'userInputDeliveries'>> = {}) {
     const broadcastToAll = (msg: ServerMessage) => { broadcastMessages.push(msg); };
     return wireEventPipeline({
       adapter, monitor, taskStore, tokenTracker, watchdog,
       githubScanner, llmClient: overrides.llmClient ?? null, serverCwd: '/test',
+      ...(overrides.userInputDeliveries ? { userInputDeliveries: overrides.userInputDeliveries } : {}),
       broadcastToAll,
       ralphLoopService: new RalphLoopService({
         taskStore,
@@ -739,6 +742,53 @@ describe('wireEventPipeline – stale suggestion clearing (integration)', () => 
     const task = taskStore.findTaskBySession(tmuxName)!;
     adapter.injectHookEvent(tmuxName, makeUserPromptHook());
     expect(taskStore.getTask(task.id)?.newWorkRequestedAt).toBeUndefined();
+  });
+
+  describe('issue #4349: an operator prompt on a task that never said finished', () => {
+    function deliveriesObserving(source: UserInputDeliverySource | undefined) {
+      return {
+        observeProviderUserPrompt: vi.fn(() => source),
+        getSnapshot: vi.fn(() => []),
+        finalizeSession: vi.fn(),
+      } as unknown as UserInputDeliveryService;
+    }
+
+    test.each(['respond', 'directReply', 'lucy_operator', 'operator-via-sentinel'] as const)(
+      'a live %s delivery records new work without any finished signal',
+      async (source) => {
+        setup({ userInputDeliveries: deliveriesObserving(source) });
+        const tmuxName = await launchAgent();
+        const task = taskStore.findTaskBySession(tmuxName)!;
+        expect(task.finishedSignalAt).toBeUndefined();
+
+        adapter.injectHookEvent(tmuxName, makeUserPromptHook());
+
+        expect(typeof taskStore.getTask(task.id)?.newWorkRequestedAt).toBe('string');
+      },
+    );
+
+    test.each(['github_watcher', 'sentinel', undefined] as const)(
+      'a Kookr nudge or unmatched prompt (%s) does not record new work, so a hung agent still completes',
+      async (source) => {
+        setup({ userInputDeliveries: deliveriesObserving(source) });
+        const tmuxName = await launchAgent();
+        const task = taskStore.findTaskBySession(tmuxName)!;
+
+        adapter.injectHookEvent(tmuxName, makeUserPromptHook());
+
+        expect(taskStore.getTask(task.id)?.newWorkRequestedAt).toBeUndefined();
+      },
+    );
+
+    test('a replayed operator prompt is history, not new work', async () => {
+      setup({ userInputDeliveries: deliveriesObserving('respond') });
+      const tmuxName = await launchAgent();
+      const task = taskStore.findTaskBySession(tmuxName)!;
+
+      adapter.injectHookEvent(tmuxName, makeUserPromptHook(), undefined, { origin: 'replay' });
+
+      expect(taskStore.getTask(task.id)?.newWorkRequestedAt).toBeUndefined();
+    });
   });
 
   test('retains a pending completion_ready during replay hydration (no wipe on restart)', async () => {

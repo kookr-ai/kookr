@@ -11,6 +11,7 @@ import type { CircuitBreaker } from '../core/circuit-breaker.js';
 import type { AgentEvent, EventMeta } from '../core/types.js';
 import type { Anomaly } from '../shared/contracts/anomalies.js';
 import type { ServerMessage } from '../shared/contracts/messages.js';
+import { isOperatorDeliverySource } from '../shared/contracts/user-input-delivery.js';
 import type { LlmClient } from '../core/llm-client.js';
 import type { DeferredTelemetryLogWriter } from '../core/telemetry.js';
 import { createSnapshotMessage } from './use-cases/get-snapshot.js';
@@ -618,16 +619,24 @@ export function wireEventPipeline(deps: EventPipelineDeps): {
       });
     };
     const inputState = deps.terminalInputCoordinator?.getSnapshot(tmuxName);
+    // True when this live prompt is the operator's own message, delivered by
+    // Kookr on their behalf. A prompt with no matching delivery (the agent's own
+    // scheduled wake-up, a hook-injected line) and Kookr's own nudges are not.
+    let operatorPrompt = false;
     switch (pipelineEvent.type) {
-      case 'user_prompt':
-        deps.userInputDeliveries?.observeProviderUserPrompt(
+      case 'user_prompt': {
+        const deliverySource = deps.userInputDeliveries?.observeProviderUserPrompt(
           tmuxName,
           pipelineEvent.prompt,
           pipelineEvent.hookLineId ?? String(meta.sequence),
           meta.observedAt,
         );
+        operatorPrompt = meta.origin !== 'replay'
+          && deliverySource !== undefined
+          && isOperatorDeliverySource(deliverySource);
         observeInputUpdate(deps.terminalInputCoordinator?.markUserPromptSubmitted(tmuxName));
         break;
+      }
       case 'session_end':
         deps.userInputDeliveries?.finalizeSession(tmuxName);
         observeInputUpdate(deps.terminalInputCoordinator?.markSessionEnded(tmuxName));
@@ -756,12 +765,17 @@ export function wireEventPipeline(deps: EventPipelineDeps): {
         // signal described, so the delivered-completion sweep must stop
         // counting the already-merged pull request as a reason to close the
         // task (`newWorkRequestedAt`).
-        if (
-          meta.origin !== 'replay'
-          && pipelineEvent.type === 'user_prompt'
-          && taskStore.clearFinishedSignal(ownerTask.id)
-        ) {
-          taskStore.markNewWorkRequested(ownerTask.id);
+        // A task that never signalled "finished" is covered too when the
+        // operator themselves keeps prompting it after its PR merged (issue
+        // #4349): their message is live work, so the post-merge budget path
+        // must not close the task mid-conversation. Only operator-delivered
+        // prompts count; Kookr's nudges and the agent's own wake-ups do not, so
+        // a hung agent still completes (#1560). Stamping before any merge is
+        // harmless: the sweep compares the stamp with the merge time.
+        if (meta.origin !== 'replay' && pipelineEvent.type === 'user_prompt') {
+          if (taskStore.clearFinishedSignal(ownerTask.id) || operatorPrompt) {
+            taskStore.markNewWorkRequested(ownerTask.id);
+          }
         }
       }
     }

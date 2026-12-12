@@ -278,11 +278,21 @@ export class LifecycleHandler {
         let result: LaunchResult | undefined;
         let err: unknown;
         try {
+          const relaunchAgent = msg.agentType ?? originalTask.agentType;
+          // Keep the Claude-only choices the task launched with; another agent
+          // has no account or Chrome, and would refuse the launch.
+          const claudeOnly = relaunchAgent === 'claude-code'
+            ? {
+                ...(originalTask.metadata?.claudeAccount ? { claudeAccount: originalTask.metadata.claudeAccount } : {}),
+                ...(originalTask.metadata?.claudeChrome ? { chrome: true } : {}),
+              }
+            : {};
           result = await this.deps.launchTask?.({
             prompt: msg.prompt,
             cwd: originalTask.cwd,
             criteria: originalTask.criteria,
-            agentType: msg.agentType ?? originalTask.agentType,
+            agentType: relaunchAgent,
+            ...claudeOnly,
             dependencies: msg.dependencies,
             disableDedup: true,
             parentTaskId: originalTask.id,
