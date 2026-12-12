@@ -125,21 +125,21 @@ checklist:
 
   it('treats brace-expanded README names as listed', () => {
     const root = makeRepo({
-      'plugin/skills/oss-pr-critic/SKILL.md': `---
-name: oss-pr-critic
+      'plugin/skills/sample-critic/SKILL.md': `---
+name: sample-critic
 description: Critic skill.
 ---
 
 # Critic
 `,
-      'plugin/skills/oss-pr-plan/SKILL.md': `---
-name: oss-pr-plan
+      'plugin/skills/sample-plan/SKILL.md': `---
+name: sample-plan
 description: Plan skill.
 ---
 
 # Plan
 `,
-      'plugin/README.md': `# Plugin\n\n## What's included\n\n**OSS:** \`oss-pr-{critic,plan}\`.\n`,
+      'plugin/README.md': `# Plugin\n\n## What's included\n\n**OSS:** \`sample-{critic,plan}\`.\n`,
     });
     try {
       const { errors } = validateSkills(root);

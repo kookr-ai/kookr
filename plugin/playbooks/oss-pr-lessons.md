@@ -57,7 +57,7 @@ If no recon report exists, at minimum fetch CONTRIBUTING.md:
 gh api "repos/{{repoFullName}}/contents/CONTRIBUTING.md" --jq '.content' 2>/dev/null | base64 -d || echo "(no CONTRIBUTING.md)"
 ```
 
-## Phase 1: Plan (use skill `oss-pr-plan`)
+## Phase 1: Plan (use skill `oss-pr-lessons`, plan phase)
 
 Load state, determine which PRs to fetch next. Use cursor-based pagination. Select 5 closed PRs per batch.
 
@@ -65,7 +65,7 @@ The skill references:
 - State path: `~/.claude/<repoSlug>-pr-lessons/`
 - API target: `repos/{{repoFullName}}/pulls`
 
-## Phase 2: Analyze (use skill `oss-pr-critic`)
+## Phase 2: Analyze (use skill `oss-pr-lessons`, critic phase)
 
 For each PR in the batch:
 1. Fetch PR metadata, reviews, review comments, and PR comments from `{{repoFullName}}`
@@ -77,11 +77,11 @@ For each PR in the batch:
 
 Write observations to `~/.claude/<repoSlug>-pr-lessons/learnings-raw.md` and update `state.json`.
 
-## Phase 4: Threshold check (use skill `oss-pr-threshold`)
+## Phase 4: Threshold check (use skill `oss-pr-lessons`, threshold phase)
 
 Count lines in `~/.claude/<repoSlug>-pr-lessons/learnings-raw.md`. If > 200 lines AND total_processed >= 10, trigger distillation.
 
-## Phase 5: Distill (use skill `oss-pr-distill`, only if threshold met)
+## Phase 5: Distill (use skill `oss-pr-lessons`, distill phase, only if threshold met)
 
 Compress raw learnings into:
 1. Repo-specific patterns -> `~/.claude/<repoSlug>-pr-lessons/patterns.md`

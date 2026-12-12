@@ -1,12 +1,6 @@
----
-name: oss-pr-distill
-group: oss-contribution
-description: Distillation phase for oss-pr-lessons playbook — compress raw learnings into repo-specific patterns and update shared general skill
-keywords: oss, pr, distill, patterns, generalize, skill, synthesis, open source
-related: [oss-pr-threshold, oss-pr-state, oss-pr-critic]
----
+# OSS PR lessons: Distill phase
 
-# OSS PR Distill
+Part of the [`oss-pr-lessons`](../SKILL.md) skill.
 
 > **Requires:** the `pr-contribution-excellence` skill at `~/.claude/skills/pr-contribution-excellence/SKILL.md` (bundled with the `kookr-toolkit` plugin since 0.5 — see `docs/hooks-setup.md`). If absent, the plugin is not installed; stop and report the missing dependency rather than fabricating distilled patterns.
 
@@ -14,7 +8,7 @@ Read all accumulated raw learnings, identify patterns, and write them to repo-sp
 
 ## When to Use
 
-Invoked when `oss-pr-threshold` returns `DISTILL`.
+Runs when the threshold phase ([threshold.md](threshold.md)) returns `DISTILL`.
 
 ## Non-Negotiable Rules
 
@@ -105,7 +99,7 @@ Update `~/.claude/skills/pr-contribution-excellence/SKILL.md` with **universal p
 name: pr-contribution-excellence
 description: Patterns for excellent open-source PR contributions, distilled from analyzing real PRs across repositories
 keywords: pr, contribution, review, open source, pull request, code review
-related: [[oss-pr-distill]], [[pr-lifecycle]], [[pre-pr-review]]
+related: [[oss-pr-lessons]], [[pr-lifecycle]], [[pre-pr-review]]
 ---
 
 # PR Contribution Excellence

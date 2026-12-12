@@ -1,18 +1,12 @@
----
-name: oss-pr-plan
-group: oss-contribution
-description: Plan phase for oss-pr-lessons playbook — load state, determine next batch of PRs to analyze for any repository
-keywords: oss, pr, plan, batch, pagination, state, open source, contribution, analyze
-related: [oss-pr-critic, oss-pr-state, oss-pr-threshold, oss-pr-distill]
----
+# OSS PR lessons: Plan phase
 
-# OSS PR Plan
+Part of the [`oss-pr-lessons`](../SKILL.md) skill.
 
 Load state and determine the next batch of PRs to analyze. Generalized version of the plan phase of `codex-pr-lessons` that works for any repository.
 
 ## When to Use
 
-Invoked at the start of each `oss-pr-lessons` iteration.
+Runs at the start of each `oss-pr-lessons` iteration.
 
 ## Non-Negotiable Rules
 
@@ -144,7 +138,7 @@ jq --argjson selected "${SELECTED}" '
 Correct pattern:
 1. Print the final batch manifest
 2. Confirm `processed_hits` and `skipped_hits` are both empty
-3. Only then hand the batch to `oss-pr-critic`
+3. Only then hand the batch to the critic phase ([critic.md](critic.md))
 
 If any selected PR appears in `processed_prs` or `skipped_prs`, stop and re-filter before analysis.
 

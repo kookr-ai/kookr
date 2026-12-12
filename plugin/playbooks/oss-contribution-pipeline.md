@@ -195,7 +195,7 @@ Run the full reconnaissance workflow from the `oss-repo-recon` skill. This produ
 - Key maintainers
 - Contribution guidelines
 
-## Phase 2: Learn (use skill pipeline `oss-pr-plan` -> `oss-pr-critic` -> `oss-pr-state` -> `oss-pr-threshold` -> `oss-pr-distill`)
+## Phase 2: Learn (use skill pipeline `oss-pr-lessons` (plan, critic phases) -> `oss-pr-state` -> `oss-pr-lessons` (threshold, distill phases))
 
 Run one iteration of the PR analysis pipeline:
 1. **Plan**: Load state, fetch next 5 closed PRs from {{repoFullName}}
