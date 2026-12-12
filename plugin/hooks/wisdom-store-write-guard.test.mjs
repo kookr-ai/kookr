@@ -148,6 +148,15 @@ describe('Bash', () => {
     `cp -rt ${S} /tmp/dir`,
     `rsync -a /tmp/dir/ ${S}/`,
     `install -m 644 /tmp/a ${S}/a`,
+    // an option value is not taken for a source or the destination (#4324)
+    'rsync -a --exclude x /tmp/wisdom ~/.kookr/',
+    'rsync -avze ssh /tmp/wisdom ~/.kookr/',
+    `rsync -a /tmp/dir/ ${S}/ --exclude x`,
+    'rsync -a --remove-source-files /tmp/wisdom ~/.kookr/',
+    'cp -S .bak -r /tmp/wisdom ~/.kookr/',
+    `install -Dm644 /tmp/a ${S}/a`,
+    `install -d -m 755 ${S}/new`,
+    `ln -s -S .old /tmp/evil ${S}/a.md`,
     `ln -sf /tmp/evil ${S}/core/a.md`,
     `sed -i s/a/b/ ${S}/core/a.md`, // portability-ok: hook input, not run
     `sed -i.bak -e s/a/b/ ${S}/core/a.md`,
@@ -267,6 +276,19 @@ describe('Bash', () => {
     'cp -r /tmp/notes ~/.kookr/',
     // rsync copies a trailing-slash source's contents, not the directory.
     'rsync -a /tmp/wisdom/ ~/.kookr/',
+    // an option's value equal to the store's name is not a source (#4324)
+    'rsync -a --exclude wisdom /a/ ~/.kookr/',
+    'rsync -a --include wisdom --exclude x /a/ ~/.kookr/',
+    'rsync -a --filter wisdom /a/ ~/.kookr/',
+    'rsync -a -e wisdom /a/ ~/.kookr/',
+    'rsync -avze wisdom /a/ ~/.kookr/',
+    'cp -r -S wisdom /tmp/notes ~/.kookr/',
+    'cp -r --suffix wisdom /tmp/notes ~/.kookr/',
+    'install -m wisdom /tmp/a ~/.kookr/',
+    'install -o wisdom -g wisdom /tmp/a ~/.kookr/',
+    'ln -s -S wisdom /tmp/a ~/.kookr/',
+    // a lone rsync operand only lists
+    `rsync ${S}/`,
     `mv ${S}-backup/a /tmp/`,
     'rm -rf /tmp/scratch',
     'rm ~/.kookr/hook-errors.log',
