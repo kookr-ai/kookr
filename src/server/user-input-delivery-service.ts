@@ -73,6 +73,18 @@ export function paneShowsUnsubmittedDelivery(pane: string, deliveryText: string)
   return false;
 }
 
+/**
+ * True when a delivery carries the operator's own words (a dashboard reply, a
+ * Lucy-typed reply the operator confirmed, an answer relayed by the sentinel).
+ * Kookr's own nudges (`github_watcher`, `sentinel`) are not operator activity.
+ */
+export function isOperatorDeliverySource(source: UserInputDeliverySource): boolean {
+  return source === 'respond'
+    || source === 'directReply'
+    || source === 'lucy_operator'
+    || source === 'operator-via-sentinel';
+}
+
 export class UserInputDeliveryService {
   private readonly deliveriesBySession = new Map<string, UserInputDeliverySnapshot[]>();
   private readonly nextSeqBySession = new Map<string, number>();

@@ -11,7 +11,6 @@ import type { CircuitBreaker } from '../core/circuit-breaker.js';
 import type { AgentEvent, EventMeta } from '../core/types.js';
 import type { Anomaly } from '../shared/contracts/anomalies.js';
 import type { ServerMessage } from '../shared/contracts/messages.js';
-import { isOperatorDeliverySource } from '../shared/contracts/user-input-delivery.js';
 import type { LlmClient } from '../core/llm-client.js';
 import type { DeferredTelemetryLogWriter } from '../core/telemetry.js';
 import { createSnapshotMessage } from './use-cases/get-snapshot.js';
@@ -28,7 +27,7 @@ import { createStopTokenScanProcessor } from './event-processors/stop-token-scan
 import { createSkillListingCheckProcessor } from './event-processors/skill-listing-check-processor.js';
 import { createTokenAccountingProcessor } from './event-processors/token-accounting-processor.js';
 import type { TerminalInputCoordinatorPort } from './terminal-input-coordinator.js';
-import type { UserInputDeliveryService } from './user-input-delivery-service.js';
+import { isOperatorDeliverySource, type UserInputDeliveryService } from './user-input-delivery-service.js';
 import { buildSnapshotProjection } from './use-cases/snapshot-projection.js';
 
 /**
