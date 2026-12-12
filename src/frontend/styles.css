@@ -17643,6 +17643,7 @@ button.coordinator-chain-member:focus-visible {
 .avatar-ask-pending { background: var(--bg-card); box-shadow: inset 2px 0 0 var(--amber); }
 .avatar-ask-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .avatar-ask-who { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-bright); font-weight: 600; }
+.avatar-ask-default { margin: 0; color: var(--text-secondary); font-size: 12px; }
 .avatar-ask-time { flex: none; font-family: var(--font-mono); color: var(--text-muted); }
 .avatar-ask-question { margin: 0; color: var(--text-bright); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
 .avatar-ask-question-closed { color: var(--text-secondary); font-size: 12px; line-height: 16px; }
@@ -17876,6 +17877,9 @@ button.coordinator-chain-member:focus-visible {
 .avatar-talk-on { border-color: var(--teal); background: rgba(45, 212, 191, 0.10); }
 .avatar-talk[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .avatar-talk[aria-disabled="true"]:hover { border-color: var(--border); }
+/* In the side column the composer is a narrow row: Talk is an icon there (its name stays for a screen reader and a tooltip), so the text box takes the row (R8-F7). */
+.avatar-composer .avatar-talk { padding: 0 8px; }
+.avatar-composer .avatar-talk span { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 .avatar-typed-level { margin: 0; color: var(--text-muted); }
 
 /* --- Lucy's room: she takes the whole window (AvatarDock.tsx, `data-column-mode="room"`) ---
@@ -17971,7 +17975,10 @@ button.coordinator-chain-member:focus-visible {
 .avatar-dock[data-room-switch="enter"] .avatar-desk-conversation > .avatar-composer { animation: avatar-room-enter 180ms ease-out; }
 .avatar-dock[data-room-switch="leave"] { animation: avatar-room-leave 160ms ease-out; }
 @media (prefers-reduced-motion: reduce) {
-  .avatar-dock[data-room-switch], .avatar-dock[data-room-switch] > *, .avatar-dock[data-room-switch] .avatar-desk-conversation > * { animation: none; }
+  /* As specific as the rule that sets it (it names the room switch's value and both children), or it loses. */
+  .avatar-dock[data-room-switch], .avatar-dock[data-room-switch] > *, .avatar-dock[data-room-switch] .avatar-desk-conversation > *,
+  .avatar-dock[data-room-switch="enter"] .avatar-desk-conversation > .avatar-thread,
+  .avatar-dock[data-room-switch="enter"] .avatar-desk-conversation > .avatar-composer { animation: none; }
 }
 /* A room in a narrow window: the header keeps its controls and drops their words (the names stay for a screen reader). */
 @media (max-width: 560px) {

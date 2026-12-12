@@ -1,7 +1,8 @@
 // Shared, side-effect-free scrub predicate for ambient agent/provider env.
 //
 // A local developer's shell (with a live Kookr daemon / Claude Code session)
-// exports KOOKR_*, CLAUDE_*, and ANTHROPIC_* variables. Both the Vitest suite
+// exports KOOKR_*, CLAUDE_*, and ANTHROPIC_* variables (and, with a provider key, GROQ_*, GEMINI_*,
+// OPENROUTER_*, REQUESTY_* and BASETEN_* ones). Both the Vitest suite
 // (test/setup-env.ts, #1372) and the Playwright child servers
 // (e2e/child-server-env.ts, #2814) must run against the same clean environment
 // as CI, so both scrub those variables. This module holds the shared prefixes
@@ -57,8 +58,15 @@ export const ALLOWED_ENV_PREFIX_VARS: ReadonlySet<string> = new Set([
 /** An empty allowlist: scrub every matching key (used by E2E child servers). */
 export const NO_ENV_ALLOWLIST: ReadonlySet<string> = new Set<string>();
 
-/** Env-var prefixes that carry ambient project/agent/provider overrides. */
-const SCRUB_PREFIXES = ['KOOKR_', 'CLAUDE_', 'ANTHROPIC_'] as const;
+/**
+ * Env-var prefixes that carry ambient project/agent/provider overrides. The last five are the helper-model
+ * providers the LLM factory reads without a `KOOKR_` prefix: a key left in the shell would give a test that
+ * starts a real server a live helper model (R8-F12, #4279). A test that wants one sets it itself.
+ */
+const SCRUB_PREFIXES = [
+  'KOOKR_', 'CLAUDE_', 'ANTHROPIC_',
+  'GROQ_', 'GEMINI_', 'OPENROUTER_', 'REQUESTY_', 'BASETEN_',
+] as const;
 
 /** True when `key` matches a scrub prefix and is not on `allowlist`. */
 export function shouldScrubEnvKey(

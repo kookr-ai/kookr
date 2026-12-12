@@ -142,6 +142,9 @@ describe('Lucy interaction log wiring (real server, fake TTS)', () => {
     const lines = readFileSync(logPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     expect(lines.map((l) => l.kind).sort()).toEqual(['said', 'ui']);
     expect(lines.find((l) => l.kind === 'said').clipId).toBe(clipId);
+    // The wording is the template's, because no helper model is configured. A new provider key that is not
+    // in MODEL_ENV would give the server a live model and fail here, by name, rather than as a timeout.
+    expect(lines.find((l) => l.kind === 'said')).toMatchObject({ usedFallback: true, fallbackReason: 'no-llm-client' });
     const uiLine = lines.find((l) => l.kind === 'ui');
     expect(uiLine.event.clipId).toBe(clipId);
     expect('smuggled' in uiLine.event).toBe(false);
