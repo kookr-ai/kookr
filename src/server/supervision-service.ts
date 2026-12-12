@@ -58,6 +58,7 @@ import {
 import { isRecoverableTermination } from '../shared/contracts/task-status.js';
 import { deriveTurnStateDetails } from '../core/turn-state.js';
 import type { TaskStore } from '../core/tasks.js';
+import type { SessionInfo } from '../shared/contracts/session.js';
 import type { AgentAdapter } from '../adapters/agent-adapter.js';
 import type { ServerMessage } from '../shared/contracts/messages.js';
 import { isTerminalStatus } from '../shared/contracts/task-status.js';
@@ -232,10 +233,21 @@ export class SupervisionService {
     return run;
   }
 
+  /**
+   * The supervisor's live session. A task keeps old session records, and one with no recorded
+   * status passes the "not completed or aborted" filter, so the first match can be a leftover.
+   * Sessions are appended as the task relaunches, so the newest one is the live one; typing into
+   * a leftover would make the wake undeliverable.
+   */
   private activeSessionId(taskId: string | null): string | undefined {
     if (taskId === null) return undefined;
     const task = this.deps.taskStore.getTask(taskId);
-    return task?.sessions.find((s) => s.lastStatus !== 'completed' && s.lastStatus !== 'aborted')?.tmuxSession;
+    let newest: SessionInfo | undefined;
+    for (const s of task?.sessions ?? []) {
+      if (s.lastStatus === 'completed' || s.lastStatus === 'aborted') continue;
+      if (!newest || new Date(s.createdAt).getTime() >= new Date(newest.createdAt).getTime()) newest = s;
+    }
+    return newest?.tmuxSession;
   }
 
   /** Classify a supervisor that is no longer serving; undefined while it is. Only `crashed` may be revived. */
@@ -281,6 +293,7 @@ export class SupervisionService {
       hasLiveSession,
       deliverable,
       allTargetsTerminal,
+      ...(!taskTerminal && sessionId === undefined && (task?.status === 'open' || task?.status === 'pending') ? { neverLaunched: true } : {}),
       ...(exit ? { exit } : {}),
       ...(state.supervisorEventAt ? { lastActivityAt: state.supervisorEventAt } : {}),
     };

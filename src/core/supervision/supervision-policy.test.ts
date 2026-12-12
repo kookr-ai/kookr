@@ -151,6 +151,34 @@ describe('decide: undeliverable / busy supervisor', () => {
   });
 });
 
+describe('decide: supervisor that never launched', () => {
+  const never: SupervisorView = { ...busy, neverLaunched: true };
+
+  it('counts ticks quietly, then degrades with ONE alert on the third overdue tick', () => {
+    const s = state({ nextHeartbeatAt: iso(45), undeliverableTicks: 2, undeliverableSince: iso(45) });
+    expect(decide(s, never, at(47), cfg())).toEqual([
+      { type: 'markHealth', health: 'degraded:undeliverable', undeliverableTicks: 3, undeliverableSince: iso(45) },
+      { type: 'alertOperator', reason: 'supervisor-not-launched' },
+    ]);
+    expect(decide(state({ nextHeartbeatAt: iso(45) }), never, at(45), cfg()).some((a) => a.type === 'alertOperator')).toBe(false);
+  });
+
+  it('does not repeat the alert once raised', () => {
+    const s = state({ nextHeartbeatAt: iso(45), health: 'degraded:undeliverable', undeliverableTicks: 3, undeliverableSince: iso(45), lastAlertReason: 'supervisor-not-launched' });
+    expect(decide(s, never, at(48), cfg()).some((a) => a.type === 'alertOperator')).toBe(false);
+  });
+
+  it('a plain busy supervisor never raises this alert', () => {
+    const s = state({ nextHeartbeatAt: iso(45), undeliverableTicks: 2, undeliverableSince: iso(45) });
+    expect(decide(s, busy, at(47), cfg()).some((a) => a.type === 'alertOperator')).toBe(false);
+  });
+
+  it('closes a deadline wake that nothing can take, like a hung supervisor', () => {
+    const s = state({ deadlineAt: iso(60), undeliverableTicks: 2, undeliverableSince: iso(58) });
+    expect(decide(s, never, at(60), cfg()).map((a) => a.type)).toEqual(['markHealth', 'alertOperator', 'markEnded']);
+  });
+});
+
 describe('decide: recovering supervisor and deadline-attempted marker', () => {
   it('a recovering supervisor is never restarted, alerted about or ended: re-check next tick', () => {
     const recovering: SupervisorView = { ...gone, recovering: true };

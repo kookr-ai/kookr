@@ -17,6 +17,8 @@
  *    retrying each tick. A busy supervisor is never restarted or cancelled: after
  *    3 ticks (or heartbeat + 15 min of silence) it is `degraded:undeliverable`; with
  *    no new hook events for 30 min it is `degraded:possibly-hung` with one alert;
+ *    a supervisor task that never got a session (`neverLaunched`) raises one
+ *    `supervisor-not-launched` alert once it is undeliverable;
  *  - the deadline wake and the "targets finished" wake are each delivered once
  *    and the NEXT tick then ends the mandate, so the end is recorded only after
  *    the recap prompt actually reached the supervisor.
@@ -70,6 +72,12 @@ export interface SupervisorView {
   deliverable: boolean;
   /** Every explicit target of the supervision is terminal. */
   allTargetsTerminal: boolean;
+  /**
+   * The supervisor task is still `open` or `pending` and has no session at all:
+   * recovery reopened it (or a launch was recorded) but nothing ever started it.
+   * It reads as alive yet can never be at a prompt, so it needs a human.
+   */
+  neverLaunched?: boolean;
 }
 
 export interface PolicyConfig {
@@ -220,7 +228,16 @@ export function decide(
       ...closing,
     ];
   }
-  if (ticks >= config.undeliverableTicks || silent) return healthAction('degraded:undeliverable', ticks, since);
+  const undeliverable = ticks >= config.undeliverableTicks || silent;
+  if (undeliverable && supervisor.neverLaunched) {
+    // Nothing is running that could ever take the wake: alert once, and close a closing wake like a hung one.
+    return [
+      ...healthAction('degraded:undeliverable', ticks, since),
+      ...alertOnce('supervisor-not-launched'),
+      ...closing,
+    ];
+  }
+  if (undeliverable) return healthAction('degraded:undeliverable', ticks, since);
   return healthAction(currentHealth, ticks, since);
 }
 
