@@ -4,6 +4,7 @@ import {
   classifyEmptyEnterScreen,
   emptyEnterAdvances,
   looksLikeInteractiveMenu,
+  readTerminalRow,
   terminalContentTail,
 } from './terminal-input-draft.js';
 
@@ -205,5 +206,65 @@ describe('Enter after a question was dismissed with Esc', () => {
     expect(tail).not.toContain('Enter to select');
     expect(classifyEmptyEnterScreen(tail)).toBe('input_box');
     expect(emptyEnterAdvances(classifyEmptyEnterScreen(tail), 'waiting_for_input')).toBe(true);
+  });
+});
+
+// The idle screen after a turn, captured with `tmux capture-pane -e` from Claude
+// Code v2.1.346 (#4045). The input box holds the dim suggested next prompt.
+const DIM = '\x1b[2m';
+const RESET = '\x1b[0m';
+const SUGGESTION_SCREEN = [
+  '\x1b[38;5;246m\u273b\x1b[39m \x1b[38;5;246mBrewed for 13s \u00b7 done 7:01 AM\x1b[39m',
+  '',
+  `\x1b[38;5;244m${RULE}`,
+  `\x1b[39m\u276f ${DIM}add a subtract function with a test${RESET}\x1b[39m\x1b[49m`,
+  `\x1b[38;5;244m${RULE}`,
+  '\x1b[39m  \x1b[1m\x1b[32mjean@host\x1b[0m\x1b[38;5;246m\x1b[49m:\x1b[1m\x1b[34m/work/dir\x1b[0m\x1b[39m\x1b[49m',
+  '  \x1b[38;5;220m\u23f5\u23f5 auto mode on\x1b[38;5;246m (shift+tab to cycle)\x1b[39m',
+];
+
+async function dimAwareTailOf(screen: readonly string[]): Promise<string> {
+  const terminal = new Terminal({ cols: 120, rows: SCREEN_ROWS, scrollback: 1000 });
+  try {
+    await new Promise<void>((resolve) => {
+      terminal.write(screen.join('\r\n'), resolve);
+    });
+    const buffer = terminal.buffer.active;
+    return terminalContentTail(buffer.length, terminal.rows, (index) => readTerminalRow(buffer.getLine(index)));
+  } finally {
+    terminal.dispose();
+  }
+}
+
+describe("Claude Code's dim suggested prompt in the idle input box (#4045)", () => {
+  it('reads as plain text that looks like a draft, which is why attributes matter', async () => {
+    const terminal = new Terminal({ cols: 120, rows: SCREEN_ROWS });
+    try {
+      await new Promise<void>((resolve) => terminal.write(SUGGESTION_SCREEN.join('\r\n'), resolve));
+      const buffer = terminal.buffer.active;
+      const plain = terminalContentTail(buffer.length, terminal.rows, (i) => buffer.getLine(i)?.translateToString(true) ?? '');
+      expect(classifyEmptyEnterScreen(plain)).toBe('draft');
+    } finally {
+      terminal.dispose();
+    }
+  });
+
+  it('classifies the dim suggestion as an empty input box, so Enter advances', async () => {
+    expect(classifyEmptyEnterScreen(await dimAwareTailOf(SUGGESTION_SCREEN))).toBe('input_box');
+  });
+
+  it('still classifies typed (non-dim) text in the input box as a draft', async () => {
+    const typed = SUGGESTION_SCREEN.map((row) => row.replace(DIM, ''));
+    expect(classifyEmptyEnterScreen(await dimAwareTailOf(typed))).toBe('draft');
+  });
+
+  it('classifies partly typed text followed by a dim remainder as a draft', async () => {
+    const screen = SUGGESTION_SCREEN.map((row) => row.replace(`${DIM}add a subtract`, `add a ${DIM}subtract`));
+    expect(classifyEmptyEnterScreen(await dimAwareTailOf(screen))).toBe('draft');
+  });
+
+  it('keeps a menu row recognized even when its option text is dim', async () => {
+    const menu = ['\x1b[39m\u276f 1. ' + DIM + 'Yes' + RESET, '  2. No', '', 'Enter to select \u00b7 Esc to cancel'];
+    expect(classifyEmptyEnterScreen(await dimAwareTailOf(menu))).toBe('menu');
   });
 });

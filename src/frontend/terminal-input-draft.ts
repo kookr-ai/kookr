@@ -70,6 +70,37 @@ const COMPOSER_PLACEHOLDER_RE = /^Try\s+["“]|^[─━╌\-—]+$/i;
 
 const TAIL_ROWS = 15;
 
+/** The slice of xterm's `IBufferLine` / `IBufferCell` that `readTerminalRow` needs. */
+export interface TerminalRowLike {
+  readonly length: number;
+  translateToString(trimRight?: boolean): string;
+  getCell(x: number): { getChars(): string; isDim(): number } | undefined;
+}
+
+/**
+ * One buffer row as text for the menu and composer checks.
+ *
+ * Claude Code draws its suggested next prompt as dim text after the `❯` in the
+ * idle input box (captured on v2.1.346: `❯ ESC[2madd a subtract function…`).
+ * Plain text cannot tell that suggestion from a typed draft, so on a composer
+ * row the dim cells are blanked and the row reads as an empty input box (#4045).
+ * Typed text is never dim. Menu rows (`❯ 2. Dark mode`) and every other row are
+ * returned as-is: dim is common in hints and footers the menu check relies on.
+ */
+export function readTerminalRow(line: TerminalRowLike | undefined): string {
+  if (!line) return '';
+  const plain = line.translateToString(true);
+  if (MENU_SELECTION_ROW_RE.test(plain) || !COMPOSER_ROW_RE.test(plain)) return plain;
+  let text = '';
+  for (let x = 0; x < line.length; x += 1) {
+    const cell = line.getCell(x);
+    if (!cell) break;
+    const chars = cell.getChars();
+    text += cell.isDim() ? ' ' : chars === '' ? ' ' : chars;
+  }
+  return text.trimEnd();
+}
+
 /**
  * The last rows the agent drew, for the menu and composer checks below.
  *

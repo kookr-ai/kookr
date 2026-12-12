@@ -37,6 +37,7 @@ import {
 } from '../store/unsent-terminal-drafts.js';
 import {
   classifyEmptyEnterScreen,
+  readTerminalRow,
   emptyEnterAdvances,
   terminalContentTail,
   updateTerminalInputDraft,
@@ -130,15 +131,15 @@ function isTerminalAtBottom(terminal: Terminal): boolean {
 }
 
 // Last rows the agent drew — used only as a menu backstop, not to decide draft
-// emptiness (that stays byte-tracked). `translateToString(true)` trims trailing
-// whitespace per row.
+// emptiness (that stays byte-tracked). Rows are trimmed of trailing whitespace,
+// and dim text on the input-box row (Claude's suggested prompt) is blanked.
 function getVisibleTerminalTail(terminal: Terminal): string {
   try {
     const buffer = terminal.buffer.active;
     return terminalContentTail(
       buffer.length,
       terminal.rows,
-      (index) => buffer.getLine(index)?.translateToString(true) ?? '',
+      (index) => readTerminalRow(buffer.getLine(index)),
     );
   } catch {
     return '';
