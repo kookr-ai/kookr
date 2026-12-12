@@ -229,6 +229,9 @@ async function main(): Promise<void> {
   // their own state files or reach GitHub from this server; the smoke checks the
   // core local-only contract, so it starts them switched off like the test suites.
   Object.assign(process.env, TEST_FEATURE_KILL_SWITCHES);
+  // Outside Vitest the resource watchdog still switches itself on under host pressure (20 or more dtach
+  // sessions), then writes its state files and launches an investigation task inside this server.
+  process.env.KOOKR_RESOURCE_WATCHDOG_AUTO_ENABLE = '0';
 
   const tempRoot = mkdtempSync(join(tmpdir(), 'kookr-local-only-smoke-'));
   const home = join(tempRoot, 'home');

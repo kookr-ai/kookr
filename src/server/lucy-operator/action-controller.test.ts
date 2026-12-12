@@ -104,6 +104,14 @@ function nothingDone(t: ReturnType<typeof setup>): void {
   expect(t.closes).toEqual([]);
 }
 
+describe('which task a card is about', () => {
+  test('a reply card carries the project and short id, so two tasks with one name can be told apart (#4149)', async () => {
+    const t = setup();
+    const result = await t.propose(REPLY, ['tell it to rebase']);
+    expect(result.ok && result.proposal.taskRef).toBe('kookr · task-1');
+  });
+});
+
 describe('propose an answer', () => {
   test('a listed choice becomes a held card that names the task, the question and the choice; nothing is sent', async () => {
     const t = setup();
@@ -111,7 +119,7 @@ describe('propose an answer', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.proposal).toEqual({
-      id: 'a1', kind: 'answer', taskId: 'task-1', taskName: 'Billing migration', title: 'Answer Billing migration',
+      id: 'a1', kind: 'answer', taskId: 'task-1', taskName: 'Billing migration', taskRef: 'kookr · task-1', title: 'Answer Billing migration',
       askId: 'ask000000001', question: 'Which database should the migration use?', answer: { kind: 'option', index: 0, label: 'Postgres' },
       asked: 'answer the billing question with postgres', expiresAt: START + ACTION_PROPOSAL_TTL_MS,
       readBack: 'I will give the choice "Postgres" as your answer to the question from "Billing migration". Say go to send.',

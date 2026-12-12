@@ -163,6 +163,14 @@ function cardName(task: Pick<LucyActionTask, 'name' | 'project'> | undefined, fa
   return project ? `an unnamed task in ${project}` : 'an unnamed task';
 }
 
+/** "Billing · 1a2b3c4d": the project and the id's first characters, so two tasks with one name can be told apart on the card. */
+function cardRef(task: Pick<LucyActionTask, 'id' | 'project'> | undefined): string | undefined {
+  if (!task) return undefined;
+  const project = boardText(task.project, 40);
+  const shortId = task.id.replace(/[^A-Za-z0-9-]/g, '').slice(0, 8);
+  return [project, shortId].filter(Boolean).join(' · ') || undefined;
+}
+
 function sameOptions(a: readonly string[], b: readonly string[] | undefined): boolean {
   return b !== undefined && a.length === b.length && a.every((option, index) => option === b[index]);
 }
@@ -411,11 +419,13 @@ export function createLucyActionController(deps: LucyActionControllerDeps): Lucy
       }
 
       const createdAt = now();
+      const taskRef = cardRef(deps.getTask(proposed.taskId));
       const readBack = buildActionReadBack(proposed.who, proposed.body);
       const view: LucyActionProposalView = {
         id: newId(),
         taskId: proposed.taskId,
         taskName: proposed.taskName,
+        ...(taskRef ? { taskRef } : {}),
         title: buildActionTitle(proposed.body.kind, proposed.taskName),
         asked: words[words.length - 1] ?? '',
         readBack,

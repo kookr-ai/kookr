@@ -140,9 +140,17 @@ describe('announceOrWrite', () => {
 });
 
 describe('writtenAsk', () => {
+
   const ask = (over: Partial<OperatorAskView> = {}): OperatorAskView => ({
     id: 'a1', taskId: 't1', taskName: 'Billing migration', question: 'Run the table rename on production now?', options: ['Yes', 'No', 'Later'],
     allowText: false, state: 'pending', createdAt: 1, expiresAt: 2, ...over,
+  });
+
+  test('hides a secret in the question before it is written into the thread (#4149)', () => {
+    const secret = ['sk', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('-');
+    const words = writtenAsk(ask({ question: `Use key ${secret} for the deploy?` }), [ask({ question: `Use key ${secret} for the deploy?` })]);
+    expect(words?.text).not.toContain(secret);
+    expect(words?.text).toContain('[REDACTED]');
   });
 
   test('says who asks and the question, without the choices', () => {

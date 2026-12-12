@@ -19,6 +19,7 @@
  * too. Her words in the conversation and that clip cannot both be in the thread: the conversation
  * shows a question's words only once she has begun to say it, and from then on it is never given back.
  */
+import { redactSecrets } from '../../core/redact-secrets.js';
 import type { OperatorAskView } from '../../shared/contracts/asks.js';
 import type { LucyPermissionAnnouncement, LucyPermissionCardView } from '../../shared/contracts/lucy-permission.js';
 import type { AskAnnouncementResult } from '../audio/ask-announcement.js';
@@ -45,7 +46,8 @@ export interface WrittenWords {
  */
 export function writtenAsk(ask: OperatorAskView, asks: readonly OperatorAskView[]): WrittenWords | null {
   if (!asks.some((current) => current.id === ask.id && current.state === 'pending')) return null;
-  const flat = ask.question.replace(/\s+/g, ' ').trim();
+  // The spoken sentence has its secrets hidden on the server; this one is kept in localStorage with the thread, so it gets the same treatment here.
+  const flat = redactSecrets(ask.question).replace(/\s+/g, ' ').trim();
   if (!flat) return null;
   const question = flat.length > MAX_WRITTEN_QUESTION_CHARS ? `${flat.slice(0, MAX_WRITTEN_QUESTION_CHARS - 1).trimEnd()}…` : flat;
   return { id: `ask-text:${ask.id}`, text: `${ask.taskName ?? 'A task'} asks: ${question}`, taskId: ask.taskId };

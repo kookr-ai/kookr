@@ -21,6 +21,11 @@ interface LucyActionProposalBase {
   taskId: string;
   /** The task's name as the card shows it; a description such as "an unnamed task" when it has none. */
   taskName: string;
+  /**
+   * Which task, when two live tasks share a name: its project and the first characters of its id
+   * ("Billing · 1a2b3c4d"). Absent from an older server, and when the task is gone.
+   */
+  taskRef?: string;
   /** The card's heading: "Answer Billing migration", "Reply to Billing migration", "Close Billing migration". */
   title: string;
   /** The operator's own words that this proposal was made from. */
