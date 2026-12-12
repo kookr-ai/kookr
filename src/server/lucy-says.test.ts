@@ -824,3 +824,82 @@ describe('pushLucySays', () => {
     warn.mockRestore();
   });
 });
+
+describe('no dashboard open: the offline hand-off (issue #4393)', () => {
+  function offlineHarness(takes: boolean) {
+    let nowMs = T0;
+    const timers: Array<{ at: number; fn: () => void; cancelled: boolean }> = [];
+    const offered: Array<{ id: string; text: string; needsOperator: boolean }> = [];
+    const written: string[] = [];
+    const muted = new Set<string>();
+    const notifier = new LucySaysNotifier({
+      push: () => 0,
+      offline: (line) => { offered.push({ id: line.id, text: line.text, needsOperator: line.needsOperator }); return takes; },
+      onWritten: (line) => { written.push(line.text); },
+      isMuted: (kind) => muted.has(kind),
+      now: () => nowMs,
+      newId: () => `says-${offered.length + 1}`,
+      setTimer: (fn, ms) => { const timer = { at: nowMs + ms, fn, cancelled: false }; timers.push(timer); return timer; },
+      clearTimer: (handle) => { (handle as { cancelled: boolean }).cancelled = true; },
+    });
+    const advance = (ms: number): void => {
+      nowMs += ms;
+      for (const timer of timers.filter((t) => !t.cancelled && t.at <= nowMs)) { timer.cancelled = true; timer.fn(); }
+    };
+    return { notifier, offered, written, muted, advance };
+  }
+
+  test('a line no dashboard took is offered, and counts as written when taken', () => {
+    const h = offlineHarness(true);
+    h.notifier.note({ taskId: 't1', taskName: 'Docs link audit', kind: 'failed' });
+    expect(h.offered).toEqual([{ id: 'says-1', text: 'Docs link audit failed.', needsOperator: true }]);
+    expect(h.written).toEqual(['Docs link audit failed.']);
+    // A window is open now: the next event waits instead of being offered at once.
+    h.notifier.note({ taskId: 't2', taskName: 'Other', kind: 'failed' });
+    expect(h.offered).toHaveLength(1);
+  });
+
+  test('news that waits on nobody is offered as such', () => {
+    const h = offlineHarness(true);
+    h.notifier.note({ taskId: 't1', taskName: 'Build', kind: 'stalled' });
+    expect(h.offered[0]?.needsOperator).toBe(false);
+  });
+
+  test('a blocked API error needs the operator, a passing one does not', () => {
+    const blocked = offlineHarness(true);
+    blocked.notifier.note({ taskId: 't1', taskName: 'Build', kind: 'api_error', blocked: true });
+    expect(blocked.offered[0]?.needsOperator).toBe(true);
+    const passing = offlineHarness(true);
+    passing.notifier.note({ taskId: 't1', taskName: 'Build', kind: 'api_error' });
+    expect(passing.offered[0]?.needsOperator).toBe(false);
+  });
+
+  test('a line the phone declines is dropped as before: not written, no window', () => {
+    const h = offlineHarness(false);
+    h.notifier.note({ taskId: 't1', taskName: 'Build', kind: 'failed' });
+    h.notifier.note({ taskId: 't2', taskName: 'Other', kind: 'failed' });
+    expect(h.offered).toHaveLength(2);
+    expect(h.written).toEqual([]);
+  });
+
+  test('a muted kind is never offered', () => {
+    const h = offlineHarness(true);
+    h.muted.add('task_failed');
+    h.notifier.note({ taskId: 't1', taskName: 'Build', kind: 'failed' });
+    expect(h.offered).toEqual([]);
+  });
+
+  test('a throwing hand-off is ignored', () => {
+    const notifier = new LucySaysNotifier({ push: () => 0, offline: () => { throw new Error('boom'); } });
+    expect(() => notifier.note({ taskId: 't1', taskName: 'Build', kind: 'failed' })).not.toThrow();
+    notifier.dispose();
+  });
+
+  test('a line a dashboard took is not offered', () => {
+    const offered: string[] = [];
+    const notifier = new LucySaysNotifier({ push: () => 1, offline: (line) => { offered.push(line.id); return true; } });
+    notifier.note({ taskId: 't1', taskName: 'Build', kind: 'failed' });
+    expect(offered).toEqual([]);
+    notifier.dispose();
+  });
+});

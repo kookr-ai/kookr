@@ -42,6 +42,9 @@
  * - Nothing is kept for later. A line is sent to the dashboards open at that moment; a dashboard
  *   that connects or reloads afterwards is sent nothing, and a line that reached nobody is dropped
  *   without opening a window (the briefing she writes when the panel opens covers that case).
+ *   The one exception is the `offline` hand-off (issue #4393): when no dashboard is open, the line
+ *   is offered to the operator's phone, which takes it or not by its own rules (the Telegram alert
+ *   policy and a rate cap, in lucy-says-offline.ts). A line it takes counts as written.
  *
  * The sentences are fixed patterns. A task is named when its title may be said aloud (the rules of
  * the board's names), cut to its first words when it is only too long; a task whose title cannot be
@@ -137,6 +140,15 @@ export function taskEventForOutcome(outcomeKind: string, terminationReason?: str
   return undefined;
 }
 
+/**
+ * Whether the event is one the operator has to act on (a failure to retry or drop, a conflict to
+ * settle, a review to take, a billing or sign-in error to fix), as opposed to news (gone quiet,
+ * over budget, same error again). Only these go to the phone at Telegram's default alert level.
+ */
+export function eventNeedsOperator(event: Pick<LucyTaskEvent, 'kind' | 'blocked'>): boolean {
+  return event.kind === 'failed' || event.kind === 'merge_conflict' || event.kind === 'wants_review' || (event.kind === 'api_error' && event.blocked === true);
+}
+
 /** The finding type that each finding-based event is about. */
 const FINDING_OF_KIND: Partial<Record<LucyTaskEventKind, string>> = {
   stalled: 'stale_agent',
@@ -179,6 +191,13 @@ export function taskEventStillTrue(
 export interface LucySaysNotifierDeps {
   /** Send the line to the owner's open dashboards. Returns how many it reached. Must not throw. */
   push: (message: LucySaysMessage) => number;
+  /**
+   * Offered a line that no dashboard took (issue #4393), so it can go to the operator's phone.
+   * `needsOperator` is true when something in the line is waiting on the operator (see
+   * {@link eventNeedsOperator}). Returns true when the line was taken; then it counts as written.
+   * Must not throw; a failure counts as not taken.
+   */
+  offline?: (line: { id: string; text: string; kind: LucySaysKind; taskIds: string[]; needsOperator: boolean }) => boolean;
   /** True for a task Lucy launched herself; its events are left to the launch controller. */
   isOwnLaunch?: (taskId: string) => boolean;
   /** Asked when a window closes, and when a held "wants review" comes due: is this still true of the task? Absent means yes. */
@@ -423,7 +442,7 @@ export class LucySaysNotifier {
     if (events.length > 0) this.write(events, windowLine(events));
   }
 
-  /** Send one line. Only a line that reached a dashboard counts as written and opens the next window. */
+  /** Send one line. Only a line that reached a dashboard (or the phone) counts as written and opens the next window. */
   private write(events: readonly LucyTaskEvent[], line: { text: string; kind: LucySaysKind; taskIds: string[]; kinds?: LucySaysMutableKind[] }): void {
     const nowMs = this.now();
     // The line tells its worst news first; the buttons follow that kind for the first task it names.
@@ -435,6 +454,14 @@ export class LucySaysNotifier {
       reached = this.deps.push(message);
     } catch (err) {
       console.warn('[lucy-says] push threw (ignored):', err instanceof Error ? err.message : String(err));
+    }
+    if (reached === 0 && this.deps.offline) {
+      try {
+        const needsOperator = events.some(eventNeedsOperator);
+        if (this.deps.offline({ id: message.id, text: line.text, kind: line.kind, taskIds: line.taskIds, needsOperator })) reached = 1;
+      } catch (err) {
+        console.warn('[lucy-says] offline hand-off threw (ignored):', err instanceof Error ? err.message : String(err));
+      }
     }
     if (reached === 0) return;
     try {
