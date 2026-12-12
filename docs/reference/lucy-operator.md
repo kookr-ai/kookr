@@ -525,6 +525,25 @@ remembered there either: it is a note next to the board, treated like the board
 The route is for the owner only. Like every route except the sign-in route, it is refused to
 read-only viewers, because her answers draw on every task.
 
+## Lucy in Telegram
+
+A free-text or voice message to the Telegram bot is a turn of this conversation (issue #4393), unless
+`KOOKR_TELEGRAM_LUCY=0` or her conversation is off or unavailable, when the bot rephrases it into a task as before.
+The conversation id is `tg-<your Telegram user id>`, so she remembers the exchange. These turns are look-only and
+limited to the projects in `KOOKR_REMOTE_CHAT_PROJECTS`:
+
+- She is given no tool that proposes a launch or an action, and "go" or "yes" confirms nothing.
+- Her board, her task look-ups, the questions and permission cards she can see, and her list of projects hold only
+  tasks whose folder is inside those projects, as `/tasks` and `/brief` already do; she is shown nothing she said
+  unprompted. The lifetime spend and the quota are not tied to a project and are still shown.
+- When her model fails on the first call she does not fall back to the board's briefing there: the bot says she
+  could not answer and points to `/spawn`.
+- A turn runs for up to 30 seconds, and the bot handles one message at a time, so a button tap sent while she is answering waits for her.
+- The reply goes through the same credential hiding as other Telegram messages and is cut under Telegram's limit.
+
+`/spawn <request>` takes the rephrase path by name (the confirmation message with its Spawn and Cancel buttons and every
+Telegram guard), and `/task <project> <prompt>` skips the model.
+
 ## What leaves the machine
 
 The model runs at Baseten (the default) or OpenRouter, so each turn sends text out. It sends more than hands-free talk does:
@@ -534,6 +553,7 @@ that sends what you said and the task names, and never a task's request.
 |---|---|
 | The operator's sentence and the earlier exchanges of the conversation | Every turn |
 | The board: task names, project names, states, costs, spend, quota | Every turn |
+| The same, limited to the tasks of the projects in `KOOKR_REMOTE_CHAT_PROJECTS`, and the sentence | Every turn from Telegram (`KOOKR_TELEGRAM_LUCY`) |
 | For a task blocked on a permission prompt whose card is on her panel: the tool and the command, file path or URL of the prompt (secrets hidden, cut to 160 characters) | Every turn, while the card is there |
 | What she said unprompted in the last fifteen minutes: up to six sentences, which can quote a task name or the start of a task's question (secrets hidden, cut to 200 characters) | Every turn |
 | The operator's own messages of the conversation, the names of the launchable projects and which of them is Kookr itself, to the call that writes a task | When she proposes a launch |

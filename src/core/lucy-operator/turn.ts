@@ -142,6 +142,8 @@ export interface LucyTurnInput {
    * proposal's hands-off launch waits until its read-back has been heard.
    */
   spoken?: boolean;
+  /** The reply goes to a remote chat (Telegram), not the dashboard: the prompt says where a task is started from there. */
+  remoteChat?: boolean;
   history: readonly LucyHistoryMessage[];
   /**
    * What she said or wrote to the operator without being asked, lately (a permission notice, a task's
@@ -288,7 +290,7 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
       return result;
     }
     const messages: LucyChatMessage[] = [
-      { role: 'system', content: buildLucyOperatorPrompt(board, { canLaunch: Boolean(deps.launch), canAct: Boolean(actions), canSetOrders: Boolean(standingOrder), spoken: input.spoken === true, unprompted, focus, standingOrders: readStandingOrders(deps) }) },
+      { role: 'system', content: buildLucyOperatorPrompt(board, { canLaunch: Boolean(deps.launch), canAct: Boolean(actions), canSetOrders: Boolean(standingOrder), spoken: input.spoken === true, remoteChat: input.remoteChat === true, unprompted, focus, standingOrders: readStandingOrders(deps) }) },
       // The question and the remembered exchanges leave the machine too, so they get the same
       // secret hiding as the board and the look-ups (a key pasted into a question is not sent on).
       ...input.history.map((message) => ({ role: message.role, content: redactSpeechSecrets(message.content) })),

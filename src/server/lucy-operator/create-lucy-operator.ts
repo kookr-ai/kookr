@@ -18,6 +18,7 @@ import type { RouteDeps } from '../routes/shared.js';
 import type { LucyLookSource } from '../../core/lucy-operator/tools.js';
 import { renderTerminalScreenTextIsolated } from '../terminal-snapshot-worker.js';
 import { createLucyModelHealth } from '../../core/lucy-operator/model-health.js';
+import { isWithinAllowedProject } from '../../integrations/telegram/tasks-command.js';
 import { createLucyLookSource } from './look-source.js';
 import { operatorBriefingInput } from './briefing-source.js';
 import { createStandingOrderProposals } from './standing-order-proposals.js';
@@ -28,15 +29,27 @@ import type { LucyActionController } from './action-controller.js';
 import type { LucyLaunchController } from './launch-controller.js';
 
 /** Connect her look-ups to the server's stores. Exported so the connections can be tested one by one. */
-export function buildLucyLookSource(deps: RouteDeps, options: { launching?: boolean } = {}): LucyLookSource {
+export function buildLucyLookSource(deps: RouteDeps, options: { launching?: boolean; allowedCwds?: readonly string[] } = {}): LucyLookSource {
+  // A scoped source (a remote chat, issue #4393) shows only the tasks inside the allowed folders, and only
+  // the findings, questions and permission cards of those tasks: what `/tasks` and `/brief` already do.
+  const scope = options.allowedCwds ? [...options.allowedCwds] : undefined;
+  const getTasks = () => (scope ? deps.taskStore.viewTasks().filter((task) => isWithinAllowedProject(task.cwd, scope)) : deps.taskStore.viewTasks());
+  const inScope = (taskId: string): boolean => !scope || getTasks().some((task) => task.id === taskId);
   return createLucyLookSource({
-    getTasks: () => deps.taskStore.viewTasks(),
+    getTasks,
     // `inspectActive` only reads; `getAll` would also bring expired snoozes back as a side effect.
-    getFindings: () => deps.queue.inspectActive(),
-    getLifetimeSpendUsd: () => deps.taskStore.getLifetimeSpendUsd(),
+    getFindings: () => {
+      const findings = deps.queue.inspectActive();
+      if (!scope) return findings;
+      const sessions = new Set(getTasks().flatMap((task) => task.sessions.map((session) => session.tmuxSession)));
+      return findings.filter((finding) => sessions.has(finding.agentId));
+    },
+    // The all-time total covers every project, so a scoped source leaves it out rather than show it.
+    ...(scope ? {} : { getLifetimeSpendUsd: () => deps.taskStore.getLifetimeSpendUsd() }),
     // The dashboard's own 24h/7d figure (the outcome ledger window) over the live task list, so it needs no disk read.
+    // A scoped source sums only the tasks it can see: another project's cost or name never reaches a remote chat.
     getSpend: (window) => {
-      const tasks = [...deps.taskStore.viewTasks()];
+      const tasks = [...getTasks()];
       const liveUsage = new Map<string, TokenUsage>();
       for (const task of tasks) {
         const usage = deps.tokenTracker?.getUsage(task.id);
@@ -45,9 +58,11 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
       return summarizeLucySpend(tasks, window, Date.now(), liveUsage);
     },
     // The same list the panel and the spoken briefing use, so she and the card agree on what is waiting.
-    getAsks: () => (deps.asks?.service ? listOperatorAsks(deps.asks.service.all(), Date.now(), (taskId) => deps.taskStore.getTask(taskId)?.name, (taskId) => deps.taskStore.getTask(taskId)?.status) : []),
+    getAsks: () => (deps.asks?.service
+      ? listOperatorAsks(deps.asks.service.all(), Date.now(), (taskId) => deps.taskStore.getTask(taskId)?.name, (taskId) => deps.taskStore.getTask(taskId)?.status).filter((ask) => !scope || inScope(ask.taskId))
+      : []),
     // The cards on her panel, so the board says what a blocked task wants to run and whether its buttons still work.
-    getPermissionCards: () => deps.lucyPermissionNotices?.list() ?? [],
+    getPermissionCards: () => (deps.lucyPermissionNotices?.list() ?? []).filter((card) => !scope || inScope(card.taskId)),
     getQuota: () => deps.getQuotaStatus?.() ?? null,
     getReferences: (taskId) => deps.githubStateStore.getReferences(taskId),
     // Delivery facts: the pull requests seen in the task's own work and whether each merged. One that is
@@ -69,7 +84,8 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
       return stored ? { text: stored.text, live: false } : null;
     },
     renderScreenText: renderTerminalScreenTextIsolated,
-    listProjects: deps.ledgerAnalytics && deps.projectConfigStore
+    // A scoped source lists the projects of the tasks it can see (the look source's own fallback).
+    listProjects: !scope && deps.ledgerAnalytics && deps.projectConfigStore
       ? async () => {
         const summaries = await listProjectSummaries(deps);
         // Only when launching is on is the marking meaningful; otherwise she is not told where she may launch.
@@ -103,6 +119,7 @@ export function buildLucyOperator(deps: RouteDeps, wiring: LucyActionWiring = {}
     model,
     modelName: config.model.model,
     source: buildLucyLookSource(deps, { launching: Boolean(config.launch) }),
+    scopeSource: (allowedCwds) => buildLucyLookSource(deps, { allowedCwds }),
     // The facts of the opening briefing (the same ones its route reads): her answer when the model is not.
     briefing: () => operatorBriefingInput(
       deps.taskStore.viewTasks(),

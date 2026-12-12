@@ -342,6 +342,7 @@ import { readOperatorInbox } from './operator-inbox.js';
 import { createLucyOperatorHolder } from './lucy-operator/holder.js';
 import { needsReasonOf } from './lucy-operator/launch-controller.js';
 import { operatorNeeds, projectOf } from './lucy-operator/look-source.js';
+import { createTelegramLucyPort } from './telegram-lucy-port.js';
 import { createAskTaskPorts, createTelegramTaskBridge, type TelegramTaskBridge } from './telegram-task-bridge.js';
 import { AskStore } from './asks/ask-store.js';
 import { AskService } from './asks/ask-service.js';
@@ -4925,6 +4926,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     llmClient,
     lifecycleSignal,
     taskBridge: telegramTaskBridge,
+    // Free-text messages go to Lucy's conversation (look-only); read when a message arrives, as she is built later.
+    lucy: createTelegramLucyPort(() => lucyOperatorHolder.get()),
     ...(askService ? { asks: askService } : {}),
     ...(wisdomReview ? { wisdomReview } : {}),
     // `/brief` (issue #3931): the same inbox as GET /api/operator/inbox.

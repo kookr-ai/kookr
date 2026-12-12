@@ -180,7 +180,7 @@ describe('startRemoteChatTrigger', () => {
       whisperUrl: 'http://127.0.0.1:8010',
       launchTask,
     }));
-    expect(logs).toContain('[telegram] active — allowedUsers=2 projects=2 dryRun=true codex=enabled audio=enabled');
+    expect(logs).toContain('[telegram] active — allowedUsers=2 projects=2 dryRun=true codex=enabled audio=enabled lucy=off');
     expect(warnings).toEqual([
       '[telegram] KOOKR_REMOTE_CHAT_DASHBOARD_URL is unset; Telegram dashboard links will use http://localhost:4800 and may not open from a phone.',
     ]);
@@ -188,6 +188,38 @@ describe('startRemoteChatTrigger', () => {
     await vi.waitFor(() => {
       expect(probeWhisperReachability).toHaveBeenCalledWith('http://127.0.0.1:8010');
       expect(logs).toContain('[telegram] voice probe: 200 OK (2 models)');
+    });
+  });
+
+  describe('Lucy answers free text (issue #4393)', () => {
+    async function start(env: Record<string, string>, lucy?: { ask: () => never }) {
+      const startTelegramTrigger = vi.fn(async (_deps: unknown) => ({ stop: vi.fn(), onPermissionBlocked: vi.fn(), onTaskOutcome: vi.fn() }));
+      const logs: string[] = [];
+      await startRemoteChatTrigger({
+        host: '127.0.0.1', port: 4801, kookrDir: '/tmp/kookr', launchTask: vi.fn(), llmClient: null,
+        ...(lucy ? { lucy } : {}),
+        env: { KOOKR_TELEGRAM_BOT_TOKEN: 'token', KOOKR_TELEGRAM_ALLOWED_USERS: '101', KOOKR_REMOTE_CHAT_PROJECTS: '/repo', ...env },
+        loadTelegramModule: async () => ({ startTelegramTrigger, probeWhisperReachability: vi.fn() }),
+        log: (message) => logs.push(message), warn: () => {},
+      });
+      return { deps: startTelegramTrigger.mock.calls[0]![0] as { lucy?: unknown }, logs };
+    }
+    const lucy = { ask: (() => undefined) as never };
+
+    test('is on when the variable is unset', async () => {
+      const { deps, logs } = await start({}, lucy);
+      expect(deps.lucy).toBe(lucy);
+      expect(logs.some((line) => line.endsWith('lucy=on'))).toBe(true);
+    });
+
+    test.each(['0', 'false', 'OFF', ' no '])('KOOKR_TELEGRAM_LUCY=%j switches back to the rephrase path', async (value) => {
+      const { deps, logs } = await start({ KOOKR_TELEGRAM_LUCY: value }, lucy);
+      expect(deps.lucy).toBeUndefined();
+      expect(logs.some((line) => line.endsWith('lucy=off'))).toBe(true);
+    });
+
+    test('stays on for any other value', async () => {
+      expect((await start({ KOOKR_TELEGRAM_LUCY: '1' }, lucy)).deps.lucy).toBe(lucy);
     });
   });
 

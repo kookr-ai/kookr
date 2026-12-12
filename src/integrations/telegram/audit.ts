@@ -72,6 +72,9 @@ export type AuditEvent =
   | { kind: 'loop_died'; err: string }
   | { kind: 'dropped_non_private' }
   | { kind: 'dropped_forwarded' }
+  // Lucy answering a free-text message (issue #4393). Never the reply text: only its length.
+  | { kind: 'lucy_replied'; sender: number; len: number }
+  | { kind: 'lucy_unanswered'; sender: number; outcome: 'busy' | 'unavailable' | 'failed'; reason?: string }
   | { kind: 'dropped_non_text' }
   | { kind: 'dropped_unauthorized' }
   // Telegram audio-message handling — see issues #574, #585 and integrations/telegram/transcribe.ts.

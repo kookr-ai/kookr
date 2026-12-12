@@ -69,3 +69,21 @@ export interface TelegramHandle {
   /** Present when approval routing is wired (the reply bridge was passed in). */
   permissionCard?: PermissionPromptCardPort;
 }
+
+/**
+ * Lucy's conversation, as the Telegram integration sees it (issue #4393): one sentence in, her
+ * reply as text out. She may only look things up here; she makes no proposal on this path. She sees
+ * only the tasks inside `allowedCwds` (the projects the bot may touch), like `/tasks` and `/brief`.
+ */
+export interface TelegramLucyPort {
+  /**
+   * Ask Lucy. `unavailable` means her conversation is off or not ready on this server, so the
+   * caller may use the old path; `failed` means she was tried and could not answer. Never rejects.
+   */
+  ask(text: string, conversationId: string, options: { allowedCwds: readonly string[]; signal?: AbortSignal }): Promise<
+    | { kind: 'reply'; text: string }
+    | { kind: 'busy' }
+    | { kind: 'unavailable' }
+    | { kind: 'failed'; reason: string }
+  >;
+}

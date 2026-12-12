@@ -26,6 +26,7 @@ import type {
   PermissionPromptClosedReason,
   TelegramHandle,
   TelegramTaskOutcome,
+  TelegramLucyPort,
   TelegramReplyResult,
 } from '../../shared/contracts/telegram.js';
 import {
@@ -67,6 +68,9 @@ import { startVoiceWarmup } from './warmup.js';
  * full 30 s to each leg independently would allow ~60 s worst-case.
  */
 const TRANSCRIBE_TIMEOUT_MS = 30_000;
+
+/** Telegram refuses a message over 4096 characters; Lucy's reply is cut a little under that. */
+const LUCY_REPLY_MAX_CHARS = 3900;
 
 export interface StartTelegramTriggerDeps {
   /** Bot API token (from BotFather). */
@@ -156,6 +160,13 @@ export interface StartTelegramTriggerDeps {
    * server. When unset, `/brief` replies that it is unavailable.
    */
   getOperatorInbox?: () => OperatorInbox;
+  /**
+   * Lucy's conversation (issue #4393). When set, a free-text or voice message is answered by Lucy, who
+   * can look at the board, instead of being rephrased into a task to confirm. `/spawn <request>` still
+   * takes the rephrase path and `/task` the deterministic one. Unset: every free-text message is
+   * rephrased, as before.
+   */
+  lucy?: TelegramLucyPort;
 }
 
 /**
@@ -259,15 +270,20 @@ function agentLabel(agentType: AgentType): string {
  * Friendly first-touch reply for `/start` and `/help`. Lists the configured
  * projects so the user knows what they can spawn against. See issue #583.
  */
-function helpText(allowedProjects: ProjectInfo[]): string {
+function helpText(allowedProjects: ProjectInfo[], lucy = false): string {
   const projects = allowedProjects.length === 0
     ? '  (no projects configured)'
     : allowedProjects.map((p) => `  • ${p.name} — ${p.cwd}`).join('\n');
   return [
     'Kookr remote-chat trigger.',
     '',
-    'Type a free-text request — I will rephrase it into a task spec and ask you to confirm.',
-    'Reply ✓ Spawn or ✗ Cancel on the confirmation message.',
+    lucy
+      ? 'Type a question or a request: Lucy answers from the live board and can look at a task. She does not start tasks from here.'
+      : 'Type a free-text request — I will rephrase it into a task spec and ask you to confirm.',
+    lucy
+      ? 'Use /spawn <request> to rephrase a request into a task spec and confirm it.'
+      : 'Reply ✓ Spawn or ✗ Cancel on the confirmation message.',
+    ...(lucy ? ['Reply ✓ Spawn or ✗ Cancel on the confirmation message.'] : []),
     '',
     'Or use /task <project> <prompt> to bypass the LLM.',
     'Use /tasks to see active tasks and their blockers.',
@@ -666,7 +682,7 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
 
     if (isHelpCommand(text)) {
       audit({ kind: 'help_replied', sender: userId });
-      await sendMessageSafe(m.chat.id, helpText(deps.allowedProjects));
+      await sendMessageSafe(m.chat.id, helpText(deps.allowedProjects, deps.lucy !== undefined));
       return;
     }
 
@@ -712,9 +728,22 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
       return;
     }
 
+    // `/spawn <request>`: the rephrase path by name, whatever answers free text.
+    const spawn = /^\/spawn(?:@\w+)?(?:\s+([\s\S]*))?$/.exec(text);
+    let rephraseText = text;
+    if (spawn) {
+      rephraseText = (spawn[1] ?? '').trim();
+      if (!rephraseText) {
+        await sendMessageSafe(m.chat.id, 'Usage: /spawn <request> - I will rephrase it into a task spec and ask you to confirm.');
+        return;
+      }
+    } else if (deps.lucy) {
+      if (await handleLucyText(m.chat.id, userId, text)) return;
+    }
+
     // Rephrase path.
     const defaultAgentType = getDefaultAgentType(userId);
-    const result = await rephrase(text, {
+    const result = await rephrase(rephraseText, {
       allowedProjects: deps.allowedProjects,
       llm: deps.llmClient,
       defaultAgentType,
@@ -746,6 +775,33 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
       source: result.spec.agentType === defaultAgentType ? 'default' : 'rephrase',
     });
     await sendConfirmation(m.chat.id, result.spec);
+  }
+
+  /**
+   * A free-text message goes to Lucy (issue #4393). Returns false when her conversation is not available on
+   * this server, so the caller uses the rephrase path as before. She only looks things up here: a task is
+   * still made with `/task` or `/spawn`, which keep every guard on the confirmation message.
+   */
+  async function handleLucyText(chatId: number, userId: number, text: string): Promise<boolean> {
+    const outcome = await deps.lucy!.ask(text, `tg-${userId}`, { allowedCwds: deps.allowedProjects.map((p) => p.cwd), signal: deps.lifecycleSignal });
+    if (outcome.kind === 'unavailable') {
+      audit({ kind: 'lucy_unanswered', sender: userId, outcome: 'unavailable' });
+      return false;
+    }
+    if (outcome.kind === 'reply') {
+      const reply = truncate(redactCredentials(outcome.text), LUCY_REPLY_MAX_CHARS);
+      audit({ kind: 'lucy_replied', sender: userId, len: reply.length });
+      await sendMessageSafe(chatId, reply);
+      return true;
+    }
+    if (outcome.kind === 'busy') {
+      audit({ kind: 'lucy_unanswered', sender: userId, outcome: 'busy' });
+      await sendMessageSafe(chatId, 'Lucy is still answering your last message. Try again in a moment.');
+      return true;
+    }
+    audit({ kind: 'lucy_unanswered', sender: userId, outcome: 'failed', reason: outcome.reason });
+    await sendMessageSafe(chatId, `Lucy could not answer: ${truncate(redactCredentials(outcome.reason), 200)}\nTo make a task from this message, send /spawn <request>.`);
+    return true;
   }
 
   function getDefaultAgentType(userId: number): AgentType {
