@@ -44,6 +44,8 @@ import { ClaudeAccountsSection } from './ClaudeAccountsSection.js';
 import { HookInventorySection } from './HookInventorySection.js';
 import { DictationCorpusPanel } from './DictationCorpusPanel.js';
 import { QUOTA_NO_HEADROOM_UTILIZATION } from '../../shared/quota-headroom-admission.js';
+import type { LucySaysMutableKind } from '../../shared/contracts/lucy-says.js';
+import { LUCY_SAYS_KIND_TOPIC, setLucySaysMuted } from '../avatar/lucy-says-mute.js';
 import type {
   RelayConnectionStatus,
 } from '../../shared/contracts/relay-connection.js';
@@ -81,6 +83,7 @@ interface ServerSettings {
   speakVoice?: SpeakVoiceId;
   /** Keep a local log of Lucy's interactions (server default true; absent = on). */
   lucyInteractionLog?: boolean;
+  lucySaysMutedKinds?: LucySaysMutableKind[];
   /** How much confirmation Lucy needs to start a task (absent = balanced). Owner-only, changed here by a click. */
   lucyAutonomy?: LucyAutonomy;
   quietHours?: QuietHoursWindow[];
@@ -910,6 +913,19 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
     saveLucyAutonomy(level);
   }
 
+  const lucySaysMuted = settings?.lucySaysMutedKinds ?? [];
+
+  // Through the same one-kind route as the "Less like this" button, so it cannot overwrite a change made in another tab.
+  async function handleLucySaysUnmute(kind: LucySaysMutableKind) {
+    const mutedKinds = await setLucySaysMuted(kind, false);
+    if (!mutedKinds) return;
+    setSettings((current) => {
+      if (!current) return current;
+      const { lucySaysMutedKinds: _old, ...rest } = current;
+      return { ...rest, ...(mutedKinds.length > 0 ? { lucySaysMutedKinds: mutedKinds } : {}) };
+    });
+  }
+
   function handleLucyLogToggle() {
     if (!settings) return;
     const updated = { ...settings, lucyInteractionLog: !lucyLogEnabled };
@@ -1370,6 +1386,21 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
                         <span className="settings-toggle-knob" />
                       </button>
                     </div>
+                    {lucySaysMuted.length > 0 && (
+                      <div className="settings-row settings-row-fieldset" data-testid="lucy-says-muted">
+                        <div className="settings-row-info">
+                          <span className="settings-label">Lines Lucy no longer writes</span>
+                          <span className="settings-desc">
+                            You pressed &ldquo;Less like this&rdquo; on these. Her briefing and the findings panel still cover them.
+                          </span>
+                        </div>
+                        {lucySaysMuted.map((kind) => (
+                          <button key={kind} type="button" className="settings-button secondary" onClick={() => void handleLucySaysUnmute(kind)}>
+                            Turn back on: {LUCY_SAYS_KIND_TOPIC[kind]}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     <div className="settings-row settings-row-fieldset">
                       <fieldset className="settings-radio-group" data-testid="lucy-autonomy">
                         <legend className="settings-label">Lucy autonomy</legend>

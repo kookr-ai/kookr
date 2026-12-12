@@ -179,6 +179,17 @@ describe('lucy-conversation', () => {
       expect(reply).toMatchObject({ kind: 'typed-lucy', looked: 3, chips: ['More'] });
     });
 
+    test('a saved line with a kind that can not be muted is not read back, so no button for it is shown', async () => {
+      localStorage.setItem(LUCY_CONVERSATION_KEY, JSON.stringify([
+        { id: 'a', at: 1, kind: 'typed-lucy', status: 'done', text: 'ok', saysKinds: ['task_failed'] },
+        { id: 'b', at: 2, kind: 'typed-lucy', status: 'done', text: 'bad', saysKinds: ['bogus'] },
+      ]));
+      vi.resetModules();
+      const fresh = await import('./lucy-conversation.js');
+      expect(fresh.getConversationEntries().map((entry) => entry.id)).toEqual(['a']);
+      fresh.__resetLucyConversationForTests();
+    });
+
     test('suggestion buttons are trimmed, emptied ones dropped, and there are never more than six', () => {
       const id = appendConversationEntry({ kind: 'lucy', text: 'x', chips: ['  Brief me  ', '', '   ', ...Array.from({ length: 9 }, (_, n) => `chip ${n}`)] });
       const entry = getConversationEntries().find((e) => e.id === id) as Extract<ConversationEntry, { kind: 'lucy' }>;

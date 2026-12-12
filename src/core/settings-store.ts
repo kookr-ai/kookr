@@ -31,6 +31,7 @@ import {
   validateReplySnippets,
   type ReplySnippet,
 } from '../shared/contracts/reply-snippets.js';
+import { isLucySaysMutableKind, type LucySaysMutableKind } from '../shared/contracts/lucy-says.js';
 import { DEFAULT_LUCY_AUTONOMY, isLucyAutonomy, type LucyAutonomy } from '../shared/contracts/lucy-launch.js';
 import {
   DEFAULT_LUCY_PERMISSION_NOTICE_AFTER_SECONDS,
@@ -129,6 +130,12 @@ export interface KookrSettings {
    * more the card's Approve once / Deny have already passed the 5-minute dashboard binding limit.
    */
   lucyPermissionNoticeAfterSeconds?: number;
+  /**
+   * The kinds of unprompted line (`lucy_says`) Lucy no longer writes ("Less like this", issue #4183).
+   * Absent means none. Unknown kinds are dropped with a warning. Read live. The briefing and the
+   * findings panel still cover a muted kind. Changed through `POST /api/lucy/says-mute`.
+   */
+  lucySaysMutedKinds?: LucySaysMutableKind[];
   /**
    * Keep a local JSONL log of what the avatar ("Lucy") says and how the operator
    * reacts (`<kookrDir>/lucy-interactions.jsonl`, issue #3605). Default true; the
@@ -1095,6 +1102,20 @@ export function validateSettingsWithWarnings(raw: Record<string, unknown>): { se
     }
   }
 
+  let lucySaysMutedKinds: LucySaysMutableKind[] | undefined;
+  if (raw.lucySaysMutedKinds !== undefined && raw.lucySaysMutedKinds !== null) {
+    if (Array.isArray(raw.lucySaysMutedKinds)) {
+      const kept = new Set<LucySaysMutableKind>();
+      for (const value of raw.lucySaysMutedKinds) {
+        if (isLucySaysMutableKind(value)) kept.add(value);
+        else verbosityWarnings.push(`Unknown lucySaysMutedKinds entry ${JSON.stringify(value)}; dropped`);
+      }
+      if (kept.size > 0) lucySaysMutedKinds = [...kept];
+    } else {
+      verbosityWarnings.push('lucySaysMutedKinds must be a list; dropped (no kind muted)');
+    }
+  }
+
   const lucyInteractionLog = typeof raw.lucyInteractionLog === 'boolean'
     ? raw.lucyInteractionLog
     : DEFAULT_SETTINGS.lucyInteractionLog;
@@ -1139,6 +1160,7 @@ export function validateSettingsWithWarnings(raw: Record<string, unknown>): { se
       ...(speakVoice !== undefined ? { speakVoice } : {}),
       ...(lucyAutonomy !== undefined ? { lucyAutonomy } : {}),
       ...(lucyPermissionNoticeAfterSeconds !== undefined ? { lucyPermissionNoticeAfterSeconds } : {}),
+      ...(lucySaysMutedKinds !== undefined ? { lucySaysMutedKinds } : {}),
       lucyInteractionLog,
       agentEffort,
       quietHours: quietHoursValidation.windows,

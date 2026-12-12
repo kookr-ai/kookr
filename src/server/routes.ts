@@ -56,6 +56,7 @@ import { lucyLaunchTaskSource, registerSpeechRoutes } from './routes/speech-rout
 import { registerLucyLiveRoutes } from './routes/lucy-live-routes.js';
 import { registerLucyOperatorRoutes } from './routes/lucy-operator-routes.js';
 import { registerLucyPermissionRoutes } from './routes/lucy-permission-routes.js';
+import { registerLucySaysMuteRoutes } from './routes/lucy-says-mute-routes.js';
 import { registerLucyBriefingRoutes } from './routes/lucy-briefing-routes.js';
 import { mergedPrsIn, operatorBriefingInput } from './lucy-operator/briefing-source.js';
 import { createLucyModelHealth } from '../core/lucy-operator/model-health.js';
@@ -324,6 +325,7 @@ export function createRoutes(deps: RouteDeps): Hono {
       away ? { ...away, mergedPrs: mergedPrsIn(sharedDeps.githubStateStore.getAllPRStates(), away.sinceMs, Date.now()) } : undefined,
     ),
   });
+  registerLucySaysMuteRoutes(app, { settings: sharedDeps.settings });
   registerLucyPermissionRoutes(app, {
     ...(sharedDeps.lucyPermissionNotices ? { notices: sharedDeps.lucyPermissionNotices } : {}),
     ...(sharedDeps.asks?.speech ? { speech: sharedDeps.asks.speech } : {}),

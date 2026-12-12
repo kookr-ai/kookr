@@ -7,6 +7,7 @@
  * the operator is not looking is in the thread when they open it.
  */
 import { useEffect } from 'react';
+import { isLucySaysMutableKind } from '../../shared/contracts/lucy-says.js';
 import { appendConversationEntry } from '../store/lucy-conversation.js';
 import { onLucySays } from '../store/lucy-says.js';
 
@@ -18,8 +19,10 @@ export function lucySaysEntryId(messageId: string): string {
 export function useLucySaysThreadSync(): void {
   useEffect(() => onLucySays((message) => {
     const taskId = message.taskIds[0];
+    // A single line is of one kind; a grouped one lists the kinds it covers. A kind this bundle does not know is not offered.
+    const saysKinds = (message.kind === 'several' ? message.kinds ?? [] : [message.kind]).filter(isLucySaysMutableKind);
     // Every open tab receives the same message: the entry's id comes from the message's, so a thread
     // shared between tabs gets the line once.
-    appendConversationEntry({ id: lucySaysEntryId(message.id), kind: 'typed-lucy', status: 'done', text: message.text.trim(), ...(taskId ? { taskId } : {}) });
+    appendConversationEntry({ id: lucySaysEntryId(message.id), kind: 'typed-lucy', status: 'done', text: message.text.trim(), ...(taskId ? { taskId } : {}), ...(saysKinds.length > 0 ? { saysKinds } : {}) });
   }), []);
 }

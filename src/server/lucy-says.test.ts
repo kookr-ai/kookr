@@ -26,6 +26,7 @@ function harness(opts: { ownLaunches?: string[] } = {}) {
   let dashboards = 1;
   let ids = 0;
   const noLongerTrue = new Set<string>();
+  const muted = new Set<string>();
   const timers: Array<{ at: number; fn: () => void; cancelled: boolean }> = [];
   const sent: LucySaysMessage[] = [];
   const written: Array<{ id: string; text: string; tasks: Array<{ id: string; name?: string }> }> = [];
@@ -33,6 +34,7 @@ function harness(opts: { ownLaunches?: string[] } = {}) {
     onWritten: (line) => { written.push(line); },
     push: (message) => { if (dashboards > 0) sent.push(message); return dashboards; },
     isOwnLaunch: (taskId) => (opts.ownLaunches ?? []).includes(taskId),
+    isMuted: (kind) => muted.has(kind),
     stillTrue: (event) => !noLongerTrue.has(`${event.taskId}:${event.kind}`),
     now: () => nowMs,
     newId: () => `says-${++ids}`,
@@ -55,6 +57,7 @@ function harness(opts: { ownLaunches?: string[] } = {}) {
   return {
     notifier, sent, written, note, advance,
     texts: () => sent.map((message) => message.text),
+    mute: (kind: string) => muted.add(kind),
     setDashboards: (n: number) => { dashboards = n; },
     resolve: (taskId: string, kind: LucyTaskEventKind) => noLongerTrue.add(`${taskId}:${kind}`),
     pendingTimers: () => timers.filter((timer) => !timer.cancelled).length,
@@ -179,7 +182,7 @@ describe('the sentences', () => {
       { taskId: 'f1', kind: 'failed', taskName: 'C' },
       { taskId: 'r2', kind: 'wants_review', taskName: 'B' },
     ]);
-    expect(line).toEqual({ text: 'C failed. Two more tasks want your review: A and B.', kind: 'several', taskIds: ['f1', 'r1', 'r2'] });
+    expect(line).toEqual({ text: 'C failed. Two more tasks want your review: A and B.', kind: 'several', kinds: ['task_failed', 'task_wants_review'], taskIds: ['f1', 'r1', 'r2'] });
   });
 
   test('going over budget is told after going quiet and before a review, and never with an amount', () => {
@@ -191,6 +194,7 @@ describe('the sentences', () => {
     expect(line).toEqual({
       text: 'C has gone quiet. B has gone over its budget. A says it is finished and wants your review.',
       kind: 'several',
+      kinds: ['task_stalled', 'task_over_budget', 'task_wants_review'],
       taskIds: ['q1', 'b1', 'r1'],
     });
     expect(line.text).not.toMatch(/\$|\d/);
@@ -645,6 +649,70 @@ describe('which events are worth a word', () => {
       expect(taskEventStillTrue({ kind: 'over_budget' }, { status, sessions }, () => 'budget_exceeded')).toBe(false);
     }
     expect(taskEventStillTrue({ kind: 'over_budget' }, undefined, none)).toBe(false);
+  });
+});
+
+describe('Less like this: a muted kind', () => {
+  test('is not written, and does not open a window, while other kinds still arrive', () => {
+    const h = harness();
+    h.mute('task_stalled');
+    h.note('t1', 'stalled', 'Docs link audit');
+    expect(h.texts()).toEqual([]);
+    h.note('t2', 'failed', 'iOS build');
+    expect(h.texts()).toEqual(['iOS build failed.']);
+  });
+
+  test('a muted event does not restart the repeat clock', () => {
+    const h = harness();
+    h.mute('task_stalled');
+    h.note('t1', 'stalled', 'Docs link audit');
+    h.advance(MIN);
+    h.notifier.note({ taskId: 't1', kind: 'failed', taskName: 'Docs link audit' });
+    h.advance(LUCY_SAYS_GROUP_WINDOW_MS);
+    h.note('t1', 'stalled', 'Docs link audit');
+    expect(h.texts()).toEqual(['Docs link audit failed.']);
+  });
+
+  test('a held "wants review" whose kind is muted during the hold is not written', () => {
+    const h = harness();
+    h.note('t1', 'wants_review', 'Docs link audit');
+    h.mute('task_wants_review');
+    h.advance(LUCY_SAYS_REVIEW_HOLD_MS + SEC);
+    expect(h.texts()).toEqual([]);
+  });
+
+  test('a grouped line built while a kind is muted leaves that kind out, and names no kind it did not cover', () => {
+    const h = harness();
+    h.note('t1', 'failed', 'iOS build');
+    h.note('t2', 'stalled', 'Docs link audit');
+    h.note('t3', 'lost_contact', 'Search index');
+    h.note('t4', 'failed', 'Android build');
+    h.mute('task_stalled');
+    h.advance(LUCY_SAYS_GROUP_WINDOW_MS);
+    expect(h.sent).toHaveLength(2);
+    const grouped = h.sent[1]!;
+    expect(grouped.text).not.toContain('Docs link audit');
+    expect(grouped.text).toContain('Android build');
+    expect(grouped.kind).toBe('several');
+    expect(grouped.kinds).toEqual(['task_failed', 'task_lost_contact']);
+  });
+
+  test('a grouped line that ends up of one kind says which, and carries no kinds list', () => {
+    const h = harness();
+    h.note('t1', 'failed', 'iOS build');
+    h.note('t2', 'stalled', 'Docs link audit');
+    h.mute('task_stalled');
+    h.note('t3', 'failed', 'Android build');
+    h.advance(LUCY_SAYS_GROUP_WINDOW_MS);
+    expect(h.sent[1]).toMatchObject({ kind: 'task_failed' });
+    expect(h.sent[1]!.kinds).toBeUndefined();
+  });
+
+  test('a mute check that throws never hides a line', () => {
+    const sent: LucySaysMessage[] = [];
+    const notifier = new LucySaysNotifier({ push: (m) => { sent.push(m); return 1; }, isMuted: () => { throw new Error('boom'); }, setTimer: () => 0, clearTimer: () => {} });
+    notifier.note({ taskId: 't1', kind: 'failed', taskName: 'iOS build' });
+    expect(sent).toHaveLength(1);
   });
 });
 

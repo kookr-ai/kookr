@@ -33,6 +33,7 @@
  * from the dock, which stays mounted while the panel is minimised; this file only holds the list.
  */
 import { useSyncExternalStore } from 'react';
+import { isLucySaysMutableKind, type LucySaysMutableKind } from '../../shared/contracts/lucy-says.js';
 
 /** How many entries are kept; older ones fall off the top of the thread. */
 export const MAX_CONVERSATION_ENTRIES = 200;
@@ -59,6 +60,8 @@ interface LucyExtras {
   taskId?: string;
   /** The names of the look-ups used to answer (read_board, read_task...); the follow-up buttons are chosen from them. */
   tools?: string[];
+  /** The kinds of unprompted line this one is made of: each gets a "Less like this" button (issue #4183). */
+  saysKinds?: LucySaysMutableKind[];
   /** Set on a briefing: its signature, which changes only when what waits on the operator changes. */
   briefing?: string;
 }
@@ -110,6 +113,8 @@ export interface ConversationEntryPatch {
   /** A launch or action outcome line replaced by the server's real outcome. */
   started?: boolean;
   taskId?: string;
+  /** The "Less like this" buttons still on offer; `[]` takes them away. */
+  saysKinds?: LucySaysMutableKind[];
 }
 
 const EMPTY: readonly ConversationEntry[] = Object.freeze([]);
@@ -142,12 +147,16 @@ function validChips(value: unknown): boolean {
   return value === undefined || (Array.isArray(value) && value.every((chip) => typeof chip === 'string'));
 }
 
+function validSaysKinds(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(isLucySaysMutableKind));
+}
+
 function isEntry(value: unknown): value is ConversationEntry {
   if (typeof value !== 'object' || value === null) return false;
   const entry = value as Record<string, unknown>;
   if (typeof entry.id !== 'string' || typeof entry.at !== 'number' || typeof entry.text !== 'string') return false;
   if (!optional(entry.rev, 'number')) return false;
-  const lucyExtras = validChips(entry.chips) && validChips(entry.tools) && optional(entry.taskId, 'string') && optional(entry.briefing, 'string');
+  const lucyExtras = validChips(entry.chips) && validChips(entry.tools) && optional(entry.taskId, 'string') && optional(entry.briefing, 'string') && validSaysKinds(entry.saysKinds);
   switch (entry.kind) {
     case 'typed-you':
     case 'notice':

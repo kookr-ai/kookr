@@ -46,6 +46,15 @@ describe('useLucySaysThreadSync', () => {
     ]);
   });
 
+  test('a line remembers which kinds it can be muted by; a grouped one lists each', () => {
+    act(() => { handleLucySays(says({ id: 'a', kind: 'task_stalled' })); });
+    act(() => { handleLucySays(says({ id: 'b', kind: 'several', kinds: ['task_failed', 'task_wants_review'] })); });
+    act(() => { handleLucySays(says({ id: 'c', kind: 'several' })); });
+    expect(getConversationEntries().map((entry) => (entry as { saysKinds?: string[] }).saysKinds)).toEqual([
+      ['task_stalled'], ['task_failed', 'task_wants_review'], undefined,
+    ]);
+  });
+
   test('a line received twice is written once, and one about no task has no task on it', () => {
     act(() => { handleLucySays(says({ taskIds: [] })); });
     act(() => { handleLucySays(says({ taskIds: [] })); });

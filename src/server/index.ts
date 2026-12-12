@@ -2710,6 +2710,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     // Asked when a grouping window closes and when a held "wants review" comes due: a task that picked
     // up again, or that Kookr closed in the meantime, is left out.
     stillTrue: (event) => taskEventStillTrue(event, taskStore.getTask(event.taskId), (sessionId) => queue.getAnomaly(sessionId)?.type),
+    // "Less like this": read live, so a kind muted from any tab applies to the next event.
+    isMuted: (kind) => currentSettings.lucySaysMutedKinds?.includes(kind) === true,
   });
   const stopLucySaysObserver = queue.addObserver({
     admitted: (event) => {

@@ -11,6 +11,7 @@ import {
 } from '../../core/settings-mutation-audit.js';
 import { resolveSafeModeStatus } from '../../core/automation-kill-switch.js';
 import { advertisedAgentTypes } from '../../core/agent-types.js';
+import { runSettingsExclusive } from '../settings-exclusive.js';
 
 /**
  * Narrow dependency contract for the settings routes (issue #1463). Reuses the
@@ -57,12 +58,19 @@ export function registerSettingsRoutes(app: Hono, deps: SettingsRouteDeps): void
         return c.json({ error: 'Body must be a JSON object' }, 400);
       }
 
-      const prev = deps.settings.get();
-      const { settings: validated, warnings: validationWarnings } = validateSettingsWithWarnings(body);
-      const warnings = [
-        ...validationWarnings,
-        ...await deps.settings.update(validated),
-      ];
+      const settingsStore = deps.settings;
+      const { settings: validatedBody, warnings: validationWarnings } = validateSettingsWithWarnings(body);
+      // Taking turns with the one-kind mute: the saved muted list is read and the settings written without
+      // another change landing in between.
+      const { prev, updateWarnings } = await runSettingsExclusive(settingsStore, async () => {
+        const saved = settingsStore.get();
+        // The muted kinds of Lucy's own lines belong to `POST /api/lucy/says-mute`. A whole-settings body
+        // from a dialog opened before a mute was pressed must not undo it, so the saved list always stays.
+        const { lucySaysMutedKinds: _fromBody, ...rest } = validatedBody;
+        const validated: KookrSettings = { ...rest, ...(saved.lucySaysMutedKinds ? { lucySaysMutedKinds: saved.lucySaysMutedKinds } : {}) };
+        return { prev: saved, updateWarnings: await settingsStore.update(validated) };
+      });
+      const warnings = [...validationWarnings, ...updateWarnings];
 
       // Durable settings-mutation audit (issue #1710). Best-effort; never
       // blocks the commit. Actor from X-Kookr-Actor when present.

@@ -33,6 +33,10 @@
  *   already over budget is reported once more on the first token scan after start (one line, or one
  *   grouped line for several), which is still true and is kept on purpose rather than hidden by a
  *   quiet period that would also hide a real first breach.
+ * - A kind the operator muted ("Less like this", `lucySaysMutedKinds`) is never written, as a single
+ *   line or inside a grouped one: it is dropped when noted, and again when its window closes or its
+ *   review hold comes due, so a kind muted while an event waits is left out too. The briefing still
+ *   covers it.
  * - Nothing is kept for later. A line is sent to the dashboards open at that moment; a dashboard
  *   that connects or reloads afterwards is sent nothing, and a line that reached nobody is dropped
  *   without opening a window (the briefing she writes when the panel opens covers that case).
@@ -52,6 +56,7 @@ import {
   LUCY_SAYS_REVIEW_HOLD_MS,
   type LucySaysKind,
   type LucySaysMessage,
+  type LucySaysMutableKind,
 } from '../shared/contracts/lucy-says.js';
 import type { Actor } from './auth.js';
 
@@ -149,6 +154,12 @@ export interface LucySaysNotifierDeps {
   /** Asked when a window closes, and when a held "wants review" comes due: is this still true of the task? Absent means yes. */
   stillTrue?: (event: LucyTaskEvent) => boolean;
   /**
+   * True when the operator turned this kind off ("Less like this", issue #4183). Asked when an event
+   * is noted, when a window closes and when a held "wants review" comes due, so a kind muted while an
+   * event waits is still left out. Read live. Absent means nothing is muted.
+   */
+  isMuted?: (kind: LucySaysMutableKind) => boolean;
+  /**
    * Called once for each line that reached a dashboard, with the tasks it is about, so her next turn
    * knows what she just wrote (issue #4143). Must not throw; a failure is ignored.
    */
@@ -161,7 +172,7 @@ export interface LucySaysNotifierDeps {
 
 /** The order kinds are told in a grouped line: the worst news first. */
 const KIND_ORDER: readonly LucyTaskEventKind[] = ['failed', 'lost_contact', 'stalled', 'over_budget', 'wants_review'];
-const WIRE_KIND: Record<LucyTaskEventKind, LucySaysKind> = {
+const WIRE_KIND: Record<LucyTaskEventKind, LucySaysMutableKind> = {
   failed: 'task_failed',
   lost_contact: 'task_lost_contact',
   stalled: 'task_stalled',
@@ -256,7 +267,7 @@ export function groupedEventSentence(kind: LucyTaskEventKind, events: readonly L
 }
 
 /** The one line for everything that waited in a window: a sentence per kind, the worst news first. */
-export function windowLine(events: readonly LucyTaskEvent[]): { text: string; kind: LucySaysKind; taskIds: string[] } {
+export function windowLine(events: readonly LucyTaskEvent[]): { text: string; kind: LucySaysKind; taskIds: string[]; kinds?: LucySaysMutableKind[] } {
   const sentences: string[] = [];
   const taskIds: string[] = [];
   const kinds: LucyTaskEventKind[] = [];
@@ -267,7 +278,8 @@ export function windowLine(events: readonly LucyTaskEvent[]): { text: string; ki
     sentences.push(ofKind.length === 1 ? singleEventSentence(ofKind[0]!) : groupedEventSentence(kind, ofKind));
     for (const event of ofKind) if (!taskIds.includes(event.taskId)) taskIds.push(event.taskId);
   }
-  return { text: sentences.join(' '), kind: kinds.length === 1 ? WIRE_KIND[kinds[0]!] : 'several', taskIds };
+  if (kinds.length === 1) return { text: sentences.join(' '), kind: WIRE_KIND[kinds[0]!], taskIds };
+  return { text: sentences.join(' '), kind: 'several', taskIds, kinds: kinds.map((kind) => WIRE_KIND[kind]) };
 }
 
 export class LucySaysNotifier {
@@ -288,7 +300,7 @@ export class LucySaysNotifier {
 
   /** Something happened to a task. Safe to call for every event: the rules in the file header decide. */
   note(event: LucyTaskEvent): void {
-    if (this.isOwnLaunch(event.taskId)) return;
+    if (this.isOwnLaunch(event.taskId) || this.muted(event)) return;
     const key = keyOf(event);
     const nowMs = this.now();
     const last = this.lastSaid.get(key);
@@ -322,7 +334,7 @@ export class LucySaysNotifier {
     held.timer = this.setTimer(() => {
       if (this.heldReviews.get(key) !== held) return;
       this.heldReviews.delete(key);
-      if (this.stillTrue(event)) this.admit(key, event);
+      if (!this.muted(event) && this.stillTrue(event)) this.admit(key, event);
     }, LUCY_SAYS_REVIEW_HOLD_MS);
     this.heldReviews.set(key, held);
   }
@@ -339,15 +351,15 @@ export class LucySaysNotifier {
   private closeWindow(): void {
     this.windowTimer = undefined;
     this.windowOpen = false;
-    const events = this.waiting.filter((event) => this.stillTrue(event));
+    const events = this.waiting.filter((event) => !this.muted(event) && this.stillTrue(event));
     this.waiting = [];
     if (events.length > 0) this.write(events, windowLine(events));
   }
 
   /** Send one line. Only a line that reached a dashboard counts as written and opens the next window. */
-  private write(events: readonly LucyTaskEvent[], line: { text: string; kind: LucySaysKind; taskIds: string[] }): void {
+  private write(events: readonly LucyTaskEvent[], line: { text: string; kind: LucySaysKind; taskIds: string[]; kinds?: LucySaysMutableKind[] }): void {
     const nowMs = this.now();
-    const message: LucySaysMessage = { type: 'lucy_says', id: (this.deps.newId ?? randomUUID)(), kind: line.kind, text: line.text, taskIds: line.taskIds, at: nowMs };
+    const message: LucySaysMessage = { type: 'lucy_says', id: (this.deps.newId ?? randomUUID)(), kind: line.kind, ...(line.kinds ? { kinds: line.kinds } : {}), text: line.text, taskIds: line.taskIds, at: nowMs };
     let reached = 0;
     try {
       reached = this.deps.push(message);
@@ -383,6 +395,15 @@ export class LucySaysNotifier {
   private isOwnLaunch(taskId: string): boolean {
     try {
       return this.deps.isOwnLaunch?.(taskId) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Whether the operator muted this kind. A failing check never hides a line. */
+  private muted(event: Pick<LucyTaskEvent, 'kind'>): boolean {
+    try {
+      return this.deps.isMuted?.(WIRE_KIND[event.kind]) === true;
     } catch {
       return false;
     }

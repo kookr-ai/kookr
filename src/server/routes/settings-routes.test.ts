@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { DEFAULT_SETTINGS, type KookrSettings } from '../../core/settings-store.js';
 import type { AgentType } from '../../shared/contracts/agent-types.js';
 import { applyKillSwitchTransition } from '../../core/automation-kill-switch.js';
+import { registerLucySaysMuteRoutes } from './lucy-says-mute-routes.js';
 import { registerSettingsRoutes, type SettingsRouteDeps } from './settings-routes.js';
 
 function mkApp(deps: SettingsRouteDeps): Hono {
@@ -327,6 +328,42 @@ describe('GET /api/settings alertDestination (issue #3924)', () => {
     expect(res.status).toBe(200);
     const body = await res.json() as Record<string, unknown>;
     expect(body.alertDestination).toEqual(destination);
+  });
+
+  test('PUT keeps the muted kinds of Lucy\'s lines: a stale whole-settings body cannot undo a "Less like this"', async () => {
+    const app = mkApp(mkRouteDeps({ initialSettings: mkSettings({ lucySaysMutedKinds: ['task_stalled'] }) }));
+    const res = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ githubPollingEnabled: false }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ lucySaysMutedKinds: ['task_stalled'] });
+    const sent = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lucySaysMutedKinds: [] }),
+    });
+    expect(await sent.json()).toMatchObject({ lucySaysMutedKinds: ['task_stalled'] });
+  });
+
+  test('a mute that lands while a whole-settings save is being written is not undone by it', async () => {
+    const deps = mkRouteDeps({ initialSettings: mkSettings() });
+    const realUpdate = deps.settings.update;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    // Only the save's write is held back; the mute's own write, if it were allowed to start, goes straight through.
+    deps.settings.update = vi.fn(async (settings: KookrSettings) => { calls += 1; if (calls === 1) await gate; return realUpdate(settings); });
+    const app = mkApp(deps);
+    registerLucySaysMuteRoutes(app, { settings: deps.settings });
+    const save = app.request('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ githubPollingEnabled: false }) });
+    await vi.waitFor(() => expect(calls).toBe(1));
+    const mute = app.request('/api/lucy/says-mute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'task_stalled', muted: true }) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await Promise.all([save, mute]);
+    expect(deps.settings.get().lucySaysMutedKinds).toEqual(['task_stalled']);
   });
 
   test('omits the field when the getter is not wired', async () => {

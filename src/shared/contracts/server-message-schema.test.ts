@@ -328,6 +328,13 @@ describe('ServerMessageSchema', () => {
     }).success).toBe(true);
   });
 
+  test('keeps the kinds of a grouped lucy_says line, so each can be muted', () => {
+    const parsed = ServerMessageSchema.parse({
+      type: 'lucy_says', id: 'says-2', kind: 'several', kinds: ['task_failed', 'task_wants_review'], text: 'Two things.', taskIds: ['t1'], at: 1790000000000,
+    });
+    expect(parsed).toMatchObject({ kinds: ['task_failed', 'task_wants_review'] });
+  });
+
   test('accepts partial playbook capability records', () => {
     const result = ServerMessageSchema.safeParse(serverMessageCase({
       type: 'playbooks',

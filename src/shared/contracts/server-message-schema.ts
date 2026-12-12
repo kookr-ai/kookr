@@ -152,6 +152,8 @@ const lucySaysMessage = z.object({
   type: z.literal('lucy_says'),
   id: z.string(),
   kind: z.enum(LUCY_SAYS_KINDS),
+  // Only on a grouped line: the kinds it covers, one "Less like this" button each.
+  kinds: z.array(z.enum(LUCY_SAYS_KINDS)).optional(),
   text: z.string(),
   taskIds: z.array(z.string()),
   at: z.number(),
