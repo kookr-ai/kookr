@@ -126,6 +126,8 @@ import {
 } from '../adapters/grok-auth-availability.js';
 import { DrainController } from './drain-state.js';
 import { handleWsConnection, type WsConnectionDeps } from './ws-connection-handler.js';
+import { createLucyStateStore, defaultLucyStatePath } from './lucy-operator/lucy-state-store.js';
+import { CONVERSATION_TTL_MS } from './lucy-operator/service.js';
 import { createLucyInteractionLog, defaultLucyInteractionLogPath } from './lucy-interaction-log.js';
 import { resolveLucyOperatorConfig, type LucyOperatorConfigResult } from './lucy-operator/config.js';
 import { QuotaAdapter } from '../adapters/quota-adapter.js';
@@ -3264,6 +3266,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   // Shared by the speak routes (what she said) and the websocket handler (how
   // the operator reacted); the `lucyInteractionLog` setting is read live.
   const lucyInteractionLogPath = defaultLucyInteractionLogPath(kookrDir);
+  // Her remembered conversation and the maps that tie a launched task to who asked: kept across a restart (issue #4394).
+  const lucyStateStore = createLucyStateStore({ filePath: defaultLucyStatePath(kookrDir), retentionMs: CONVERSATION_TTL_MS });
   const lucyInteractionLog = createLucyInteractionLog({
     filePath: lucyInteractionLogPath,
     isEnabled: () => currentSettings.lucyInteractionLog,
@@ -3336,6 +3340,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     },
     lucyInteractionLog,
     lucyInteractionLogPath,
+    lucyStateStore,
     lucyOperatorConfig,
     lucyOperatorHolder,
     // Her launch cards carry the operator's words and the whole task description: owner connections only, like `kookr ask` questions.
@@ -5013,6 +5018,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     } catch (err) {
       console.error('Error flushing pending task-state save on shutdown:', err);
     }
+    await lucyStateStore.flush();
     stopWebhookObserver?.();
     stopDeliveryTraceObserver();
     stopLucyNeedsInputObserver();

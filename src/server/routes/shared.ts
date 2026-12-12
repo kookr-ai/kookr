@@ -554,6 +554,8 @@ export interface RouteDeps {
   /** Whether Lucy live can be switched on, decided at startup (see lucy-live/config.ts). */
   lucyLiveStatus?: import('../../shared/contracts/lucy-live.js').LucyLiveStatus;
   getLucyLiveStatus?: () => import('../../shared/contracts/lucy-live.js').LucyLiveStatus;
+  /** Lucy's conversation and launch records on disk, so a restart does not wipe them (issue #4394). */
+  lucyStateStore?: import('../lucy-operator/lucy-state-store.js').LucyStateStore;
   /**
    * Lucy's operator conversation (`POST /api/lucy/turn`, issue #3660), as resolved from
    * the environment at start-up. Absent or `{ enabled: false }`: the route answers 404.

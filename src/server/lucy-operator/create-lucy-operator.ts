@@ -100,6 +100,7 @@ export function buildLucyOperator(deps: RouteDeps, wiring: LucyActionWiring = {}
     ...(launch ? { launch } : {}),
     ...(actions ? { actions } : {}),
     log: deps.lucyInteractionLog,
+    ...(deps.lucyStateStore ? { store: deps.lucyStateStore } : {}),
     // One record for the whole server of what she said without being asked; every turn is shown it.
     ...(deps.lucyUnprompted ? { unprompted: (conversationId: string) => deps.lucyUnprompted!.recent(conversationId) } : {}),
   });

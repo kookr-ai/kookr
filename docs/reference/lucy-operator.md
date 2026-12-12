@@ -648,7 +648,7 @@ with whole turns between 0.6 and 3.1 s.
   pointing at controls that do not exist) was not measured against a model. The rules about what she
   said unprompted and about the permission card were tried on a throwaway server against the real
   model on 2026-11-17, three runs per sentence, typed only: see issue #4143.
-- Conversations are kept in memory: the last ten exchanges, for two hours, and not across a restart.
+- Conversations keep the last ten exchanges, for a day of silence, and survive a restart (`lucy-conversations.json`, issue #4394). Talk (`live-...`) and every typed tab (`typed-...`) share one history; their cards and running turns stay per conversation. The tasks she launched, and the sentence last said for each, are kept in the same file, so a task started before a restart still reports back after it.
   What she said unprompted is kept apart: six items, fifteen minutes, one record for all conversations.
 - She reads a task's terminal only as a rendered screen: the last 40 lines, not its full history.
   A task that has ended and kept no saved tail (never captured, expired, or retention off) has no

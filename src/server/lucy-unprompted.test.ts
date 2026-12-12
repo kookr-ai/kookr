@@ -98,7 +98,9 @@ describe('createLucyUnpromptedLog', () => {
     // The clip route records the same question again, without a conversation: the mark is kept.
     log.record({ key: 'ask:q1', text: 'The task Deploy needs your input: ship it?', tasks: [{ id: 't1' }], sameSaying: true });
     expect(log.recent('live-1')).toEqual([expect.objectContaining({ inHistory: true })]);
-    expect(log.recent('typed-1')).toEqual([expect.not.objectContaining({ inHistory: true })]);
+    // Talk and typed conversations share one history (issue #4394); another conversation id does not.
+    expect(log.recent('typed-1')).toEqual([expect.objectContaining({ inHistory: true })]);
+    expect(log.recent('c9')).toEqual([expect.not.objectContaining({ inHistory: true })]);
     expect(log.recent()).toEqual([expect.not.objectContaining({ inHistory: true })]);
   });
 

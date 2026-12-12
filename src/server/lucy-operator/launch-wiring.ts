@@ -153,6 +153,7 @@ export function buildLucyLaunchController(
   options: { onHeld?: () => void } = {},
 ): LucyLaunchController {
   return createLucyLaunchController({
+    ...(deps.lucyStateStore ? { store: deps.lucyStateStore } : {}),
     ...(options.onHeld ? { onHeld: options.onHeld } : {}),
     // Read here, at launch time, from the server's settings. No request can set it.
     getAutonomy: () => deps.settings?.get().lucyAutonomy ?? DEFAULT_LUCY_AUTONOMY,

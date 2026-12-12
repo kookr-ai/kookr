@@ -392,3 +392,49 @@ describe('when her model fails (R8-F10)', () => {
     }
   });
 });
+
+describe('one thread, kept across a restart (#4394)', () => {
+  const memoryStore = () => {
+    let saved: ReadonlyArray<{ id: string; messages: Array<{ role: 'user' | 'assistant'; content: string; note?: true }>; lastUsedAt: number; lastReplyAt?: number }> = [];
+    return {
+      loadConversations: () => saved.map((c) => ({ ...c, messages: [...c.messages] })),
+      saveConversations: (list: typeof saved) => { saved = list; },
+      get saved() { return saved; },
+    };
+  };
+  const build = (store: ReturnType<typeof memoryStore>, steps: ScriptedStep[], clock = { now: 1_000_000 }) => {
+    const model = scriptedModel(steps);
+    const service = createLucyOperator({ model: model.port, modelName: 'test/model', source: fakeSource({ tasks: [boardTask({ id: 'aaaa1111', name: 'Bake-off report' })] }), store, now: () => clock.now, warn: () => {} });
+    return { service, model };
+  };
+
+  test('Talk and a typed tab share what was said; an unrelated id does not', async () => {
+    const store = memoryStore();
+    const { service, model } = build(store, [{ text: 'Fine.' }, { text: 'Yes.' }, { text: 'Hi.' }]);
+    await drain(service.runTurn({ text: 'Is it done?', conversationId: 'live-1111' }));
+    await drain(service.runTurn({ text: 'And now?', conversationId: 'typed-abcd' }));
+    await drain(service.runTurn({ text: 'Other', conversationId: 'c9' }));
+    expect(model.requests[1]!.messages.slice(1).map((m) => m.content)).toEqual(['Is it done?', 'Fine.', 'And now?']);
+    expect(model.requests[2]!.messages.slice(1).map((m) => m.content)).toEqual(['Other']);
+  });
+
+  test('a restarted service still has the conversation, under a new voice or typed id', async () => {
+    const store = memoryStore();
+    const first = build(store, [{ text: 'It waits for review.' }]);
+    await drain(first.service.runTurn({ text: 'Is the report done?', conversationId: 'live-1111' }));
+    expect(store.saved).toHaveLength(1);
+
+    const second = build(store, [{ text: 'Yes.' }]);
+    await drain(second.service.runTurn({ text: 'Really?', conversationId: 'typed-zzzz' }));
+    expect(second.model.requests[0]!.messages.slice(1).map((m) => m.content)).toEqual(['Is the report done?', 'It waits for review.', 'Really?']);
+  });
+
+  test('a conversation older than the retention period is not restored', async () => {
+    const store = memoryStore();
+    const first = build(store, [{ text: 'Old answer.' }], { now: 1_000_000 });
+    await drain(first.service.runTurn({ text: 'Old question', conversationId: 'typed-a' }));
+    const second = build(store, [{ text: 'Fresh.' }], { now: 1_000_000 + CONVERSATION_TTL_MS + 1 });
+    await drain(second.service.runTurn({ text: 'New question', conversationId: 'typed-a' }));
+    expect(second.model.requests[0]!.messages.slice(1).map((m) => m.content)).toEqual(['New question']);
+  });
+});

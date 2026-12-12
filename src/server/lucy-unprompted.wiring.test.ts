@@ -135,7 +135,12 @@ describe('what Lucy said unprompted reaches her next turn (issue #4143)', () => 
     await w.turn('typed-1', 'what was that?');
     await w.turn('typed-2', 'make it proceed');
     await w.turn('live-1', 'yes do it', 'voice');
-    for (const n of [0, 1, 2]) expect(w.system(n)).toContain(`(NEW), about [aaaa] "Staging fixture refresh": ${NOTICE}`);
+    // Talk and typed tabs share one history (issue #4394): once she has answered in one, the others are not told it is NEW.
+    expect(w.system(0)).toContain(`(NEW), about [aaaa] "Staging fixture refresh": ${NOTICE}`);
+    for (const n of [1, 2]) {
+      expect(w.system(n)).toContain(`about [aaaa] "Staging fixture refresh": ${NOTICE}`);
+      expect(w.system(n)).not.toContain('(NEW)');
+    }
   });
 
   test('once the prompt is answered the notice is gone, so "it" no longer points at it', async () => {
@@ -258,7 +263,7 @@ describe('a question Talk read out (the hands-free path) is not shown twice', ()
     w.log.record({ key: 'ask:q1', text: QUESTION, tasks: [{ id: 'bbbb2222', name: 'Billing migration' }], inConversation: 'live-1' });
   }
 
-  test('the Talk conversation has it in its history and not in the note; a typed conversation has it in the note', async () => {
+  test('the shared history has it, so neither Talk nor a typed conversation gets it again in the note (issue #4394)', async () => {
     const w = world();
     heardInTalk(w);
     w.at(20 * SEC);
@@ -275,8 +280,10 @@ describe('a question Talk read out (the hands-free path) is not shown twice', ()
     expect(w.system(0)).not.toContain('Run it on production now?');
     expect(JSON.stringify(w.model.requests[0]!.messages).split('Run it on production now?')).toHaveLength(2);
 
-    expect(w.system(1)).toContain(`- 20 seconds ago (NEW), about [bbbb] "Billing migration": ${QUESTION}`);
-    expect(w.rest(1)).toEqual([{ role: 'user', content: 'what did you ask me?' }]);
+    // A typed turn shares the Talk history, so the question is in what it is sent and not repeated in the note.
+    expect(w.system(1)).not.toContain(HEADER);
+    expect(w.rest(1).map((m) => (m as { content: string }).content)).toContain(QUESTION);
+    expect(w.rest(1).at(-1)).toEqual({ role: 'user', content: 'what did you ask me?' });
   });
 
   test('in the Talk conversation a notice said before that question is not NEW, and one said after it is', async () => {
