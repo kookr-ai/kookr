@@ -146,8 +146,8 @@ function resolveMaxFiresPerTick(): number {
   return 16;
 }
 
-// A task is treated as still blocking its schedule only if its `updatedAt` is
-// within this window. Beyond it, the prior run is presumed abandoned and the
+// A task is treated as still blocking its schedule only if its last activity
+// (`updatedAt` or a session's `lastEventAt`) is within this window. Beyond it, the prior run is presumed abandoned and the
 // next cron tick is allowed to fire — preventing a hung task from permanently
 // blocking the schedule (see PR description for the codex-rebase incident).
 // Calibrated for schedules with daily-or-longer cadence; sub-daily schedules

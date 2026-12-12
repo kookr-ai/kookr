@@ -738,14 +738,17 @@ describe('wireEventPipeline – stale suggestion clearing (integration)', () => 
     setup();
     const tmuxName = await launchAgent();
     const task = taskStore.findTaskBySession(tmuxName)!;
-    taskStore.updateSession(task.id, tmuxName, { lastEventAt: 1 });
+    const session = () => taskStore.getTask(task.id)!.sessions.find((s) => s.tmuxSession === tmuxName)!;
     const updatedAt = () => taskStore.getTask(task.id)!.updatedAt.getTime();
+    // The first tool_use flips the turn state, which legitimately bumps updatedAt.
+    adapter.injectHookEvent(tmuxName, makeToolUseHook());
+    taskStore.updateSession(task.id, tmuxName, { lastEventAt: 1 });
     const before = updatedAt();
 
     await new Promise((resolve) => setTimeout(resolve, 5));
     adapter.injectHookEvent(tmuxName, makeToolUseHook());
 
-    expect(taskStore.getTask(task.id)!.sessions.find((s) => s.tmuxSession === tmuxName)!.lastEventAt).toBeGreaterThan(1);
+    expect(session().lastEventAt).toBeGreaterThan(1);
     expect(updatedAt()).toBe(before);
   });
 

@@ -130,10 +130,13 @@ describe('Codex provider progress through the real hook pipeline', () => {
   });
 
   test('delayed delivery keeps the original timestamp in watchdog and persisted session metadata', () => {
+    const updatedAtBefore = taskStore.getTask(taskId)!.updatedAt.getTime();
     vi.setSystemTime(START + 20_000);
     progress({ observed_at_ms: START + 10_000 });
     expect(watchdog.getState(SESSION)!.lastEventAt).toBe(START + 10_000);
     expect(taskStore.getTask(taskId)!.sessions[0].lastEventAt).toBe(START + 10_000);
+    // Liveness, not a task change (#4389).
+    expect(taskStore.getTask(taskId)!.updatedAt.getTime()).toBe(updatedAtBefore);
     vi.setSystemTime(START + 45_000);
     expect(check().warning).toBe('stale_agent');
   });
