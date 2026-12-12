@@ -21,9 +21,10 @@
  */
 import { useEffect } from 'react';
 import type { RefObject } from 'react';
+import { ASK_PRESS_GUARD_MS } from './WaitingTray.js';
 
-/** Decision keys are ignored for this long after the list of items changes. Same as the cards' press guard. */
-export const DESK_KEY_GUARD_MS = 400;
+/** Decision keys are ignored for this long after the list of items changes: the cards' own press guard. */
+export const DESK_KEY_GUARD_MS = ASK_PRESS_GUARD_MS;
 /** The one line under the Fleet column that says which keys work. */
 export const DESK_HINT_TEXT = '\u2191\u2193 select \u00b7 \u21b5 open \u00b7 1\u20139 answer \u00b7 R reply \u00b7 Y/N permit \u00b7 / ask Lucy';
 export const DESK_CURSOR_CLASS = 'avatar-desk-cursor';
@@ -151,10 +152,12 @@ export function useDeskKeyboardTriage(enabled: boolean, dockRef: RefObject<HTMLE
         return;
       }
 
-      // Everything below acts on the item the operator put the cursor on, and only once the list has settled.
+      // Everything below acts on the item the operator put the cursor on, and only once the list has settled
+      // (a key aimed at one item must not reach another that just took its place).
       const { items, index } = current();
       if (index < 0) return;
       const item = items[index];
+      if (Date.now() < guardUntil) return;
       if (key === 'Enter') {
         if (target?.closest('button, a, [role="button"]')) return;
         const open = item.matches(FLEET_SELECTOR) ? item : item.querySelector(OPEN_SELECTOR);
@@ -163,7 +166,6 @@ export function useDeskKeyboardTriage(enabled: boolean, dockRef: RefObject<HTMLE
         click(open);
         return;
       }
-      if (Date.now() < guardUntil) return;
       if (/^[1-9]$/.test(key)) {
         const option = item.querySelectorAll('[data-testid="avatar-ask-option"]')[Number(key) - 1];
         if (!option) return;

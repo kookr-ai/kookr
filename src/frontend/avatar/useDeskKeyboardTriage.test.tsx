@@ -16,18 +16,6 @@ vi.mock('./avatar-stage.js', () => ({
 }));
 vi.mock('./assets/lucy-bust.glb?url', () => ({ default: '/lucy-bust.glb' }));
 vi.mock('../telemetry.js', () => ({ track: vi.fn() }));
-// Counts how often a Fleet ROW draws: each draw builds its one-line meta.
-const rowDraws = vi.hoisted(() => ({ n: 0 }));
-vi.mock('./desk.js', async (importOriginal) => {
-  const original = await importOriginal<typeof import('./desk.js')>();
-  return { ...original, fleetRowMeta: (...args: Parameters<typeof original.fleetRowMeta>) => { rowDraws.n += 1; return original.fleetRowMeta(...args); } };
-});
-// Counts how often the Fleet column works out a row's "how long": that happens only when it draws again.
-const durationCalls = vi.hoisted(() => ({ n: 0 }));
-vi.mock('../presentation.js', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../presentation.js')>();
-  return { ...original, formatDuration: (...args: Parameters<typeof original.formatDuration>) => { durationCalls.n += 1; return original.formatDuration(...args); } };
-});
 vi.mock('../lucy-live/useLucyLive.js', () => ({
   SOUND_OFF_REASON: 'Sound is off in Settings',
   useLucyLive: () => ({
@@ -225,6 +213,39 @@ describe('AvatarDock: keyboard triage in the desk', () => {
     afterGuard();
     key('1');
     expect(onAnswerAsk).toHaveBeenCalledOnce();
+  });
+
+  test('the hook alone holds a decision key right after a card arrived: Y never reaches Approve inside the guard', async () => {
+    const sent = vi.fn(() => true);
+    render({ onPermissionChoice: sent });
+    await settle();
+    pushPermissions([permission()]);
+    await settle();
+    const approve = q('avatar-permission-approve')!;
+    const clicked = vi.fn();
+    approve.addEventListener('click', clicked);
+    key('j');
+    // The click event itself is watched, so the tray's own press guard (which acts after the click) cannot hide a miss.
+    key('y');
+    key('Y');
+    expect(clicked).not.toHaveBeenCalled();
+    afterGuard();
+    key('y');
+    expect(clicked).toHaveBeenCalledOnce();
+  });
+
+  test('Enter is held by the guard too: a row that took the cursor\'s place is not opened', async () => {
+    render({ running: [agent('a', { taskName: 'Same' })] });
+    await settle();
+    afterGuard();
+    key('j');
+    act(() => { root!.render(<AvatarDock attentionCount={0} onOpenTask={onOpenTask} running={[agent('b', { taskName: 'Same' }), agent('a', { taskName: 'Same' })]} />); });
+    await settle();
+    key('Enter');
+    expect(onOpenTask).not.toHaveBeenCalled();
+    afterGuard();
+    key('Enter');
+    expect(onOpenTask).toHaveBeenCalledOnce();
   });
 
   test('Y approves and N denies the permission prompt under the cursor, after the guard', async () => {

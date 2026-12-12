@@ -18586,5 +18586,4 @@ button.avatar-desk-row:focus-visible { outline: 2px solid var(--teal); outline-o
 .avatar-entity:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
 /* Keyboard triage in the desk (issue #4370): the item under the cursor, and the one line that lists the keys. */
 .avatar-desk-cursor { outline: 2px solid var(--teal); outline-offset: -2px; border-radius: 8px; }
-@media (prefers-reduced-motion: reduce) { .avatar-desk-flash.avatar-desk-cursor { outline: 2px solid var(--teal); } }
 .avatar-desk-hints { flex: none; margin: 0; padding: 6px 16px; border-top: 1px solid var(--border-dim); color: var(--text-secondary); font-size: 12px; line-height: 16px; }

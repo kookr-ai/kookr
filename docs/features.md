@@ -467,7 +467,12 @@ says out loud, and a one-line strip above it holds what is waiting on you.
   before the desk). While she covers the dashboard, in the desk
   and as the open full-width sheet of a narrow window, the
   dashboard's own keyboard shortcuts do nothing (so a stray Enter cannot act on a task you cannot see); Ctrl+K
-  and her own two shortcuts still work. The dashboard underneath is also inert then: Tab cannot reach it and
+  and her own two shortcuts still work. In the two-column desk the keyboard has its own triage keys (a line
+  under the Fleet column lists them): J/K or the arrows move a cursor through Decisions and Fleet, Alt+1/2 jump
+  to the first of each, `/` or Alt+3 focus her text box, 1 to 9 answer the question under the cursor, R focuses
+  its text field, Y/N approve once or deny the permission prompt under the cursor, and Enter opens the item's
+  task. Decision keys act only on an item the cursor was moved to, are ignored for 400 ms after a card arrives
+  or is replaced, and do nothing while a text field, a dialog or the command palette has the keyboard. The dashboard underneath is also inert then: Tab cannot reach it and
   screen readers skip it, while the command palette, notifications, Diagnostics and Settings stay usable, and
   keyboard focus left in the dashboard moves to her text box. The desk is not entered while a dialog opened from
   the dashboard (Share task, a confirm) is open; if the sheet comes up under one, the dashboard stays live until it closes. The desk belongs to one browser tab: it is remembered until the tab is
