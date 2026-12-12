@@ -44,6 +44,7 @@ import { PipelineStarvationService } from './pipeline-starvation-service.js';
 import { InventPriorityHealthRefresher } from './invent-priority-health-refresher.js';
 import { cancelTask, promotePendingTasks, type AgentLifecycleDeps, type TerminalInputDeps } from './agent-lifecycle.js';
 import { switchClaudeAccount } from './use-cases/switch-claude-account.js';
+import { ClaudeAccountQuotaStore } from './claude-account-quota-store.js';
 import { FinishedAwaitingAckTtlReclaimMetrics } from './finished-awaiting-ack-ttl-sweep.js';
 import { HungSuspectTtlReclaimMetrics } from './hung-suspect-ttl-sweep.js';
 import { createSessionJobSnapshotter } from './session-job-snapshot.js';
@@ -3319,8 +3320,15 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     else console.log(`[lucy-operator] enabled: ${lucyOperatorConfig.model.model} on OpenRouter, providers ${lucyOperatorConfig.model.providers.join(' then ') || 'any'}, reasoning ${lucyOperatorConfig.model.reasoning}`);
   }
 
+  // Per-account out-of-quota state for automatic Claude account failover
+  // (issue #4240). Under Vitest it stays in memory so no test writes a file.
+  const claudeAccountQuota = new ClaudeAccountQuotaStore(
+    process.env.VITEST ? undefined : join(kookrDir, 'claude-account-quota.json'),
+  );
+
   const app = createRoutes({
     lifecycleDeps: serverLifecycleDeps,
+    claudeAccountQuota,
     ...(wisdomReview ? { wisdomReview } : {}),
     interruptedTasks: {
       service: interruptedTasks,
@@ -4423,6 +4431,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
         taskStore,
         getFailoverOrder: () => currentSettings.claudeAccountFailoverOrder,
         loadClaudeAccounts: () => (launchServiceDeps.loadClaudeAccounts ?? emptyClaudeAccountRegistry)(),
+        quota: claudeAccountQuota,
         switchClaudeAccount: (taskId, account, opts) => switchClaudeAccount(
           {
             taskStore,

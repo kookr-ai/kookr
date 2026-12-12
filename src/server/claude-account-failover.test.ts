@@ -10,6 +10,7 @@ import { classifyProviderPause } from '../core/provider-pause.js';
 import { emptyClaudeAccountRegistry, withAccount } from '../core/claude-accounts.js';
 import { switchClaudeAccount } from './use-cases/switch-claude-account.js';
 import { createClaudeAccountFailover } from './claude-account-failover.js';
+import { ClaudeAccountQuotaStore } from './claude-account-quota-store.js';
 
 const TOKEN = (c: string) => 'sk-ant-oat01-' + c.repeat(40);
 const dirs: string[] = [];
@@ -71,7 +72,11 @@ function harness(
       o,
     ));
 
+  const quota = new ClaudeAccountQuotaStore();
+  const clock = { now: Date.UTC(2026, 11, 9, 10, 0, 0) };
   const failover = createClaudeAccountFailover({
+    quota,
+    now: () => clock.now,
     taskStore,
     getFailoverOrder: () => order,
     loadClaudeAccounts: () => registry,
@@ -87,6 +92,8 @@ function harness(
     return extra.id;
   };
   return {
+    quota,
+    clock,
     addTask,
     taskId: task.id,
     taskStore,
@@ -109,7 +116,7 @@ describe('automatic Claude account failover', () => {
 
     expect(result.switched).toEqual([{ taskId: h.taskId, from: 'host', to: 'pro', outcome: 'relaunched' }]);
     expect(h.metadata()?.claudeAccount).toBe('pro');
-    expect(h.metadata()?.claudeFailover).toEqual({ tried: ['host', 'pro'] });
+    expect(h.metadata()?.claudeFailover).toMatchObject({ tried: ['host', 'pro'] });
     expect(h.taskStore.getTask(h.taskId)?.status).toBe('inProgress');
     expect(h.audit()).toEqual([
       expect.objectContaining({
@@ -273,5 +280,205 @@ describe('automatic Claude account failover', () => {
     const second = await h.pass();
     expect(second.switched).toHaveLength(2);
     expect(h.switchSpy).toHaveBeenCalledTimes(5);
+  });
+
+  describe('per-account quota state and moving back', () => {
+    const HOUR = 3_600_000;
+
+    test('a usage limit marks the account out of quota for the default 5 hours', async () => {
+      const h = harness(['pro']);
+      h.pause('kookr-0', stopFailure('rate_limit', 'limit reached'));
+      await h.pass();
+      expect(h.quota.isOutOfQuota('host', h.clock.now + 4 * HOUR)).toBe(true);
+      expect(h.quota.isOutOfQuota('host', h.clock.now + 5 * HOUR + 1)).toBe(false);
+    });
+
+    test('an account marked out of quota is not a target', async () => {
+      const h = harness(['pro', 'team']);
+      h.quota.markOutOfQuota('pro', h.clock.now + 2 * HOUR, h.clock.now);
+      h.pause('kookr-0', stopFailure('rate_limit'));
+      await h.pass();
+      expect(h.switchSpy.mock.calls.map((c) => c[1])).toEqual(['team']);
+    });
+
+    test('when every listed account is out the task is left where it is', async () => {
+      const h = harness(['pro']);
+      h.quota.markOutOfQuota('pro', h.clock.now + 2 * HOUR, h.clock.now);
+      h.pause('kookr-0', stopFailure('rate_limit'));
+      await h.pass();
+      expect(h.switchSpy).not.toHaveBeenCalled();
+    });
+
+    test('does nothing while the list is empty, not even the quota mark', async () => {
+      const h = harness([]);
+      h.pause('kookr-0', stopFailure('rate_limit'));
+      await h.pass();
+      expect(h.quota.isOutOfQuota('host', h.clock.now)).toBe(false);
+    });
+
+    test('a task stopped on a limit is moved back to the account it left once that account has reset', async () => {
+      const h = harness(['pro']);
+      h.pause('kookr-0', stopFailure('rate_limit'));
+      await h.pass(); // host -> pro; host held for 5 hours
+      expect(h.metadata()?.claudeFailover?.reclaim?.account).toBe('host');
+      h.pause('kookr-1', stopFailure('rate_limit')); // pro runs out too; nothing untried is left
+      h.switchSpy.mockClear();
+
+      h.clock.now += 4 * HOUR;
+      await h.pass();
+      expect(h.switchSpy).not.toHaveBeenCalled(); // host is still out
+
+      h.clock.now += 2 * HOUR; // host has reset
+      const back = await h.pass();
+
+      expect(back.switched).toEqual([{ taskId: h.taskId, from: 'pro', to: 'host', outcome: 'relaunched', reclaim: true }]);
+      expect(h.switchSpy.mock.calls[0]?.[2]).toEqual({ actor: { source: 'auto-failover-reclaim' } });
+      expect(h.metadata()?.claudeAccount).toBe('host');
+      expect(h.metadata()?.claudeFailover).toEqual({ tried: ['host'] });
+      expect(h.audit().map((r) => r.actor)).toEqual([{ source: 'auto-failover' }, { source: 'auto-failover-reclaim' }]);
+
+      h.switchSpy.mockClear();
+      await h.pass();
+      expect(h.switchSpy).not.toHaveBeenCalled();
+    });
+
+    test('a task running fine on the second account is not restarted when the first one returns', async () => {
+      const h = harness(['pro']);
+      h.pause('kookr-0', stopFailure('rate_limit'));
+      await h.pass();
+      h.switchSpy.mockClear();
+      h.clock.now += 6 * HOUR;
+
+      await h.pass();
+
+      expect(h.switchSpy).not.toHaveBeenCalled();
+      expect(h.metadata()?.claudeAccount).toBe('pro');
+    });
+
+    test('a task on an account that is itself out of quota is moved back', async () => {
+      const h = harness(['pro']);
+      h.pause('kookr-0', stopFailure('rate_limit'));
+      await h.pass();
+      h.switchSpy.mockClear();
+      h.clock.now += 6 * HOUR;
+      h.quota.markOutOfQuota('pro', h.clock.now + HOUR, h.clock.now); // other tasks ran pro dry
+
+      await h.pass();
+
+      expect(h.switchSpy.mock.calls.map((c) => c[1])).toEqual(['host']);
+    });
+
+    test('it stays on the second account while the first is out of quota again', async () => {
+      const h = harness(['pro']);
+      h.pause('kookr-0', stopFailure('rate_limit'));
+      await h.pass();
+      h.pause('kookr-1', stopFailure('rate_limit'));
+      h.switchSpy.mockClear();
+      h.clock.now += 6 * HOUR;
+      h.quota.markOutOfQuota('host', h.clock.now + HOUR, h.clock.now); // another task hit host's limit again
+
+      await h.pass();
+
+      expect(h.switchSpy).not.toHaveBeenCalled();
+    });
+
+    test('a successful test that clears the mark lets the task go back early', async () => {
+      const h = harness(['pro']);
+      h.pause('kookr-0', stopFailure('rate_limit'));
+      await h.pass();
+      h.pause('kookr-1', stopFailure('rate_limit'));
+      h.switchSpy.mockClear();
+      h.clock.now += HOUR;
+      await h.pass();
+      expect(h.switchSpy).not.toHaveBeenCalled(); // the hold's end is 4 hours out
+
+      h.quota.clear('host');
+      await h.pass();
+
+      expect(h.switchSpy.mock.calls.map((c) => c[1])).toEqual(['host']);
+    });
+
+    test('a failed move back turns auto-recovery off instead of retrying every tick', async () => {
+      const h = harness(['pro']);
+      h.pause('kookr-0', stopFailure('rate_limit'));
+      await h.pass();
+      h.pause('kookr-1', stopFailure('rate_limit'));
+      h.clock.now += 6 * HOUR;
+      h.switchSpy.mockRejectedValueOnce(new Error('boom'));
+
+      const back = await h.pass();
+
+      expect(back.failed).toHaveLength(1);
+      expect(h.metadata()?.claudeFailover?.autoRecoveryOff).toBe(true);
+      expect(h.metadata()?.claudeFailover?.reclaim).toBeUndefined();
+    });
+
+    test('a task whose forward move failed is never moved back, though its move-back note remains', async () => {
+      const h = harness(['pro']);
+      h.pause('kookr-0', stopFailure('rate_limit'));
+      h.switchSpy.mockRejectedValueOnce(new Error('no slot'));
+      await h.pass();
+      expect(h.metadata()?.claudeFailover).toMatchObject({ autoRecoveryOff: true, reclaim: { account: 'host' } });
+      h.taskStore.setClaudeAccount(h.taskId, 'pro');
+      h.pause('kookr-0');
+      h.switchSpy.mockClear();
+      h.clock.now += 6 * HOUR;
+      h.quota.markOutOfQuota('pro', h.clock.now + HOUR, h.clock.now);
+
+      await h.pass();
+
+      expect(h.switchSpy).not.toHaveBeenCalled();
+    });
+
+    test('a task is not moved forward and back in the same pass', async () => {
+      const h = harness(['pro', 'team']);
+      h.taskStore.recordClaudeFailover(h.taskId, { tried: ['team', 'host'], reclaim: { account: 'team', after: new Date(h.clock.now).toISOString() } });
+      h.pause('kookr-0', stopFailure('rate_limit'));
+
+      const result = await h.pass();
+
+      expect(result.switched.map((m) => m.to)).toEqual(['pro']);
+    });
+
+    test('after a move back the next failover remembers where to go back to again', async () => {
+      const h = harness(['pro']);
+      h.pause('kookr-0', stopFailure('rate_limit'));
+      await h.pass(); // host -> pro (session kookr-1)
+      h.pause('kookr-1', stopFailure('rate_limit'));
+      h.clock.now += 6 * HOUR;
+      await h.pass(); // pro limited, host back: pro -> host (session kookr-2)
+      expect(h.metadata()?.claudeAccount).toBe('host');
+      h.pause('kookr-2', stopFailure('rate_limit'));
+
+      await h.pass(); // host limited again: host -> pro
+
+      expect(h.metadata()?.claudeAccount).toBe('pro');
+      expect(h.metadata()?.claudeFailover?.reclaim?.account).toBe('host');
+    });
+
+    test('the same stopped agent does not push the hold forward on every tick', async () => {
+      const h = harness(['pro']);
+      h.quota.markOutOfQuota('pro', h.clock.now + 24 * HOUR, h.clock.now); // nowhere to go: the task stays paused
+      h.pause('kookr-0', stopFailure('rate_limit', "You've hit your limit"));
+      await h.pass();
+      const first = h.quota.snapshot().accounts.host!.until;
+      h.clock.now += 6 * HOUR; // the hold is over, but the old stop_failure is still the newest event
+
+      await h.pass();
+
+      expect(h.quota.snapshot().accounts.host!.until).toBe(first);
+      expect(h.quota.isOutOfQuota('host', h.clock.now)).toBe(false);
+    });
+
+    test('a task whose first account was removed forgets the move back', async () => {
+      const h = harness(['pro'], { accounts: ['pro'] });
+      h.taskStore.setClaudeAccount(h.taskId, 'pro');
+      h.taskStore.recordClaudeFailover(h.taskId, { tried: ['gone', 'pro'], reclaim: { account: 'gone', after: new Date(h.clock.now - HOUR).toISOString() } });
+
+      await h.pass();
+
+      expect(h.switchSpy).not.toHaveBeenCalled();
+      expect(h.metadata()?.claudeFailover?.reclaim).toBeUndefined();
+    });
   });
 });

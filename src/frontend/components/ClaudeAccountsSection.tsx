@@ -12,6 +12,7 @@ import {
 import type { ClaudeAccountView } from '../../shared/contracts/claude-accounts.js';
 import { QuotaRows } from './QuotaRows.js';
 import { AccountTestQuota } from './AccountTestQuota.js';
+import { ClaudeFailoverOrder } from './ClaudeFailoverOrder.js';
 
 /**
  * Settings → Accounts. Lists the host login and every registered Claude
@@ -229,6 +230,7 @@ export function ClaudeAccountsSection(): React.ReactElement {
           {accounts.map((account) => <AccountRow key={account.name} account={account} />)}
         </div>
       </div>
+      {hasRegistered && <ClaudeFailoverOrder accountNames={accounts.map((a) => a.name)} />}
       <AddAccountForm onlyHost={!hasRegistered} />
     </>
   );

@@ -83,6 +83,12 @@ describe('decideClaudeAccountFailover', () => {
       .toEqual({ action: 'none', reason: 'no_untried_account' });
   });
 
+  it('skips accounts that are out of quota', () => {
+    expect(decideClaudeAccountFailover({ ...base, outOfQuotaAccounts: ['pro'] })).toEqual({ action: 'switch', to: 'team' });
+    expect(decideClaudeAccountFailover({ ...base, outOfQuotaAccounts: ['pro', 'team'] }))
+      .toEqual({ action: 'none', reason: 'no_untried_account' });
+  });
+
   it('does nothing once auto-recovery was turned off after a switch error', () => {
     expect(decideClaudeAccountFailover({ ...base, autoRecoveryOff: true }))
       .toEqual({ action: 'none', reason: 'auto_recovery_off' });
