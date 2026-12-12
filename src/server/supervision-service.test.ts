@@ -421,6 +421,43 @@ describe('attention digest (P2b)', () => {
     expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen![worker]).toBe('completed_turn:9');
   });
 
+  it('a blocked target (API error or a tool permission prompt) wakes the supervisor', async () => {
+    setup([stop(5)]);
+    const svc = settledService();
+    await tickAt(1, svc);
+    h.events.set('kookr-w1', [stop(5), ev('stop_failure', 8, { error: 'overloaded', lastMessage: '' })]);
+    await tickAt(2, svc);
+    expect(attentionLines()).toHaveLength(1);
+    expect(attentionLines()[0]).toContain('is blocked: look before acting');
+    h.events.set('kookr-w1', [stop(5), ev('stop_failure', 8, { error: 'x', lastMessage: '' }), ev('permission_request', 12, { toolName: 'Bash' })]);
+    await tickAt(3, svc);
+    expect(attentionLines()).toHaveLength(2);
+  });
+
+  it('targets beyond the five named stay unseen and are reported by the next wake', async () => {
+    const sv = h.liveTask('sup', 'kookr-sv');
+    const targets = Array.from({ length: 7 }, (_, i) => {
+      const t = h.store.createTask(`w${i}`, '/cwd');
+      h.store.startTask(t.id);
+      h.store.addSession(t.id, { tmuxSession: `kookr-t${i}`, agentType: 'claude-code', cwd: '/cwd', createdAt: new Date(T0) });
+      h.events.set(`kookr-t${i}`, [toolUse(1)]);
+      return { taskId: t.id, name: `w${i}` };
+    });
+    h.seed({ supervisorTaskId: sv, targets });
+    const svc = settledService();
+    await tickAt(1, svc);
+    targets.forEach((_, i) => h.events.set(`kookr-t${i}`, [toolUse(1), stop(5 + i)]));
+    await tickAt(2, svc);
+    expect(attentionLines()[0]).toContain('; +2 more');
+    expect(Object.keys(readSupervisionState(h.dir, 'sup-1')!.attentionSeen!).filter((id) => readSupervisionState(h.dir, 'sup-1')!.attentionSeen![id].startsWith('completed_turn'))).toHaveLength(5);
+    await tickAt(3, svc);
+    expect(attentionLines()).toHaveLength(2);
+    expect(attentionLines()[1]).toContain('w5');
+    expect(attentionLines()[1]).toContain('w6');
+    await tickAt(4, svc);
+    expect(attentionLines()).toHaveLength(2);
+  });
+
   it('a busy supervisor is retried quietly and then told; the wait is not an undeliverable tick', async () => {
     setup([stop(5)]);
     const svc = settledService();
