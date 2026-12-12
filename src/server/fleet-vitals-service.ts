@@ -191,6 +191,7 @@ export class FleetVitalsService {
         memoryTotalBytes,
         gpu: toGpu(gpuSnapshot),
         gpuUnavailable: gpuSnapshot.unavailable,
+        resourceSamplerHeld: held,
         serverLoopDelayP95Ms: held ? null : finiteOrNull(status.server.eventLoopDelayP95Ms),
       },
       fleet: {

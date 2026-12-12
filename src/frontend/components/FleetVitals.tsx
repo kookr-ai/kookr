@@ -28,6 +28,7 @@ import {
   vramLevel,
   type VitalsLevel,
   type VitalsSeries,
+  unmeasuredWords,
 } from '../fleet-vitals.js';
 import { formatBytes } from '../resource-status.js';
 import { setVitalsPinned, useVitalsPinned } from '../vitals-pin-preference.js';
@@ -109,6 +110,7 @@ function Meter({
   level,
   tickPercent,
   problem,
+  unmeasured = 'not measured yet',
 }: {
   label: string;
   detail: string;
@@ -118,11 +120,13 @@ function Meter({
   tickPercent?: number;
   /** Word spoken when the reading is under pressure: "busy", "nearly full". On screen the verdict line says it. */
   problem?: string;
+  /** What a screen reader hears when the reading is empty. */
+  unmeasured?: string;
 }) {
   const value = formatVitalsPercent(percent);
   const pressured = level === 'watch' || level === 'bad';
   // What a screen reader says after the name: the value, the state word, the amount.
-  const spoken = [percent === null ? 'not measured yet' : value, pressured ? problem : null, detail]
+  const spoken = [percent === null ? unmeasured : value, pressured ? problem : null, detail]
     .filter(Boolean)
     .join(', ');
   return (
@@ -298,6 +302,7 @@ export function FleetVitalsBlock({ needYouCount = 0 }: FleetVitalsBlockProps) {
       <div className="vitals-machine">
         <Meter
           label="CPU"
+          unmeasured={unmeasuredWords(sample)}
           detail={details.cpu}
           percent={machine.cpuUsagePercent}
           level={cpu}
@@ -306,6 +311,7 @@ export function FleetVitalsBlock({ needYouCount = 0 }: FleetVitalsBlockProps) {
         />
         <Meter
           label="RAM"
+          unmeasured={unmeasuredWords(sample)}
           detail={details.ram}
           percent={machine.memoryUsedPercent}
           level={ram}
@@ -545,7 +551,7 @@ export function fleetVitalsStripCells(sample: FleetVitalsSample, staleSeconds: n
     label: 'CPU',
     value: formatVitalsPercent(machine.cpuUsagePercent),
     level: cpu,
-    spoken: `CPU ${machine.cpuUsagePercent === null ? 'not measured yet' : formatVitalsPercent(machine.cpuUsagePercent)}${problemWord('cpu', cpu) ? `, ${problemWord('cpu', cpu)}` : ''}`,
+    spoken: `CPU ${machine.cpuUsagePercent === null ? unmeasuredWords(sample) : formatVitalsPercent(machine.cpuUsagePercent)}${problemWord('cpu', cpu) ? `, ${problemWord('cpu', cpu)}` : ''}`,
     group: 'machine',
   });
   if (machine.gpu) {

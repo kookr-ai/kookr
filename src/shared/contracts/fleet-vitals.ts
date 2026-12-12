@@ -51,6 +51,12 @@ export interface FleetVitalsMachine {
   /** `null` when `gpuUnavailable` is set. */
   gpu: FleetVitalsGpu | null;
   gpuUnavailable: FleetVitalsGpuUnavailable | null;
+  /**
+   * True while the resource sampler is failing: CPU, memory and loop delay are
+   * `null` because the only values left are held over from an earlier tick.
+   * Absent from older servers, which read as false.
+   */
+  resourceSamplerHeld?: boolean;
   /** How late the server's own timers run (95th percentile, milliseconds): the dashboard's responsiveness. */
   serverLoopDelayP95Ms: number | null;
 }

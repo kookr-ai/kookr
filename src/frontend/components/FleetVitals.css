@@ -408,10 +408,11 @@
 /* --- Out-of-date readings ---------------------------------------------- */
 
 /* No fresh sample for ten seconds: the last values stay, visibly not current.
-   The verdict line says so in words and stays at full strength. */
-.vitals--stale .vitals-machine,
-.vitals--stale .vitals-fleet,
-.vitals--stale .vitals-rates { opacity: 0.7; }
+   The verdict line says so in words and stays at full strength. Only the
+   drawings fade: dimming the text too took it below the 4.5:1 contrast an
+   axe scan requires (#4278), and the numbers must stay readable. */
+.vitals--stale .vitals-meter-track,
+.vitals--stale .vitals-spark { opacity: 0.7; }
 
 /* --- Strip in the top bar ---------------------------------------------- */
 
@@ -479,5 +480,6 @@
 .vitals-cell--bad .vitals-cell-label { color: var(--text-bright); }
 .vitals-cell--watch .vitals-cell-value,
 .vitals-cell--bad .vitals-cell-value { font-weight: 700; }
-.vitals-strip--stale .vitals-cell--machine,
-.vitals-strip--stale .vitals-cell--fleet { opacity: 0.7; }
+/* Old readings: the values lean instead of fading, which kept the 4.5:1 text contrast (#4278). */
+.vitals-strip--stale .vitals-cell--machine .vitals-cell-value,
+.vitals-strip--stale .vitals-cell--fleet .vitals-cell-value { font-style: italic; }

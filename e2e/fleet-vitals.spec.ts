@@ -5,6 +5,7 @@
  * The readings are fixtures (see fleet-vitals-fixtures.ts), so the spec does
  * not depend on the host it runs on having a GPU or being idle.
  */
+import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures.js';
 import {
@@ -163,5 +164,47 @@ test.describe('Fleet vitals', () => {
     await page.getByTestId('system-indicator').click();
     await expect(page.getByTestId('fleet-vitals').getByRole('meter')).toHaveCount(2);
     await expect(page.getByTestId('fleet-vitals')).not.toContainText('VRAM');
+  });
+
+  test('the open System detail and the strip pass an axe scan, contrast included, in every state (#4278)', async ({ page }) => {
+    await page.addInitScript(() => {
+      try { window.localStorage.setItem('kookr:vitalsPinned', 'true'); } catch { /* ignore */ }
+    });
+    await page.clock.install();
+    const vitals = await openDashboard(page);
+    await page.getByTestId('system-indicator').click();
+    await expect(page.getByTestId('fleet-vitals')).toBeVisible();
+
+    const scan = async (name: string) => {
+      const results = await new AxeBuilder({ page })
+        .include('[data-testid="fleet-vitals"]')
+        .include('[data-testid="fleet-vitals-strip"]')
+        .withTags(['wcag2a', 'wcag2aa'])
+        .analyze();
+      const violations = results.violations.map((v) => ({
+        id: v.id,
+        help: v.help,
+        nodes: v.nodes.map((node) => node.target.join(' ') + ' ' + (node.any[0]?.message ?? '')),
+      }));
+      expect(violations, `${name} accessibility violations`).toEqual([]);
+    };
+
+    await scan('calm');
+
+    vitals.send(vitalsSample({ cpu: 96, ramPercent: 93, vramPercent: 97.1, gpuLoad: 100, lagMs: 800 }));
+    await expect(page.getByTestId('fleet-vitals-verdict')).toContainText('CPU saturated');
+    await scan('pressure');
+
+    const failing = vitalsSample({ cpu: null, lagMs: null });
+    failing.machine.memoryUsedPercent = null;
+    failing.machine.resourceSamplerHeld = true;
+    vitals.send(failing);
+    await expect(page.getByTestId('fleet-vitals-verdict')).toContainText('Sampler failing');
+    await scan('sampler failing');
+
+    // No new sample for ten seconds: the readings are called old.
+    await page.clock.fastForward(11_000);
+    await expect(page.getByTestId('fleet-vitals-verdict')).toContainText('Readings are old');
+    await scan('old readings');
   });
 });

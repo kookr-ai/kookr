@@ -85,8 +85,39 @@ describe('TokenRateMeter', () => {
     meter.observe(new Map([['a', totals({ outputTokens: 5_000 })]]), 0);
     meter.observe(new Map([['a', totals({ outputTokens: 200 })]]), 5_000);
     expect(meter.rates(5_000)?.generatedPerSec).toBe(0);
-    meter.observe(new Map([['a', totals({ outputTokens: 700 })]]), 10_000);
+    meter.observe(new Map([['a', totals({ outputTokens: 5_500 })]]), 10_000);
     expect(meter.rates(10_000)?.generatedPerSec).toBe(50);
+  });
+
+  test('growth back to the level before a dip is catching up, not throughput (restart replay, #4278)', () => {
+    const meter = new TokenRateMeter(300_000);
+    meter.observe(new Map([['a', totals({ outputTokens: 9_000, cacheReadTokens: 90_000 })]]), 0);
+    // First token scan after a restart: subagent transcripts are not registered yet.
+    meter.observe(new Map([['a', totals({ outputTokens: 6_000, cacheReadTokens: 60_000 })]]), 5_000);
+    // Hook replay registers them again: the total jumps back.
+    meter.observe(new Map([['a', totals({ outputTokens: 9_000, cacheReadTokens: 90_000 })]]), 10_000);
+    expect(meter.rates(10_000)?.generatedPerSec).toBe(0);
+    expect(meter.rates(10_000)?.readPerSec).toBe(0);
+    // Only work past the old level counts.
+    meter.observe(new Map([['a', totals({ outputTokens: 9_500, cacheReadTokens: 90_000 })]]), 15_000);
+    expect(meter.rates(15_000)?.generatedPerSec).toBeCloseTo(500 / 15, 5);
+  });
+
+  test('a second dip while catching up keeps the highest level as the ceiling', () => {
+    const meter = new TokenRateMeter(300_000);
+    meter.observe(new Map([['a', totals({ outputTokens: 9_000 })]]), 0);
+    meter.observe(new Map([['a', totals({ outputTokens: 6_000 })]]), 5_000);
+    meter.observe(new Map([['a', totals({ outputTokens: 3_000 })]]), 10_000);
+    meter.observe(new Map([['a', totals({ outputTokens: 9_000 })]]), 15_000);
+    expect(meter.rates(15_000)?.generatedPerSec).toBe(0);
+  });
+
+  test('a total that stays lower stops hiding new work after the grace period', () => {
+    const meter = new TokenRateMeter(300_000);
+    meter.observe(new Map([['a', totals({ outputTokens: 9_000 })]]), 0);
+    meter.observe(new Map([['a', totals({ outputTokens: 100 })]]), 5_000);
+    meter.observe(new Map([['a', totals({ outputTokens: 200 })]]), 70_000);
+    expect(meter.rates(70_000)?.generatedPerSec).toBeCloseTo(100 / 70, 5);
   });
 
   test('a task that disappears and comes back starts from a fresh baseline', () => {

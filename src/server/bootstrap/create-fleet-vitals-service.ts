@@ -18,13 +18,21 @@ export interface CreateFleetVitalsServiceDeps {
    * so the trend lines are already filled when a dashboard opens.
    */
   hasDashboardClients: () => boolean;
-  /** Test seam. Defaults to the real `nvidia-smi` probe. */
+  /** Test seam. Defaults to the real `nvidia-smi` probe, or an inert one under Vitest. */
   gpuProbe?: FleetVitalsGpuSource;
 }
 
+const INERT_GPU_PROBE: FleetVitalsGpuSource = {
+  refresh: async () => undefined,
+  snapshot: () => ({ devices: [], ageMs: null, unavailable: 'not_installed' }),
+};
+
 /**
  * The live tasks the fleet vitals count as running agents: tasks whose agent
- * session has started and not reached a terminal state.
+ * session has started and not reached a terminal state. A task waiting on the
+ * operator is counted on purpose: its agent session is still open and holds
+ * memory and processes, and these are machine vitals. The "need you" count
+ * beside it says how many of them are waiting.
  */
 export function listLiveAgentTasks(tasks: readonly Task[]): FleetVitalsLiveTask[] {
   const live: FleetVitalsLiveTask[] = [];
@@ -59,7 +67,9 @@ function readLogicalCpuCount(): number | null {
 }
 
 export function createFleetVitalsService(deps: CreateFleetVitalsServiceDeps): FleetVitalsService {
-  const probe = deps.gpuProbe ?? new GpuProbe();
+  // Under Vitest every server that connects a dashboard would otherwise run the
+  // real `nvidia-smi`; a test that wants a reading passes its own `gpuProbe`.
+  const probe = deps.gpuProbe ?? (process.env.VITEST ? INERT_GPU_PROBE : new GpuProbe());
   return new FleetVitalsService({
     broadcastToAll: deps.broadcastToAll,
     gpu: probe,

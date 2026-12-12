@@ -116,6 +116,7 @@ describe('FleetVitalsService', () => {
       loadAverage1m: 18.2,
       logicalCpuCount: 16,
       memoryUsedPercent: 32,
+      resourceSamplerHeld: false,
       memoryUsedBytes: 10 * GIB,
       memoryTotalBytes: 31 * GIB,
       gpu: {
@@ -241,6 +242,7 @@ describe('FleetVitalsService', () => {
       stale: { reason: 'sampler_error', lastGoodAt: '2026-11-27T17:59:00.000Z', ageMs: 60_000 },
     };
     const sample = h.tick(held);
+    expect(sample.machine.resourceSamplerHeld).toBe(true);
     expect(sample.machine.cpuUsagePercent).toBeNull();
     expect(sample.machine.memoryUsedPercent).toBeNull();
     expect(sample.machine.memoryUsedBytes).toBeNull();
@@ -251,6 +253,7 @@ describe('FleetVitalsService', () => {
     expect(sample.machine.loadAverage1m).toBe(18.2);
     // The next good sample is shown again.
     expect(h.tick().machine.cpuUsagePercent).toBe(66);
+    expect(h.tick().machine.resourceSamplerHeld).toBe(false);
   });
 
   test('past the cap on distinct tool names a call still counts, only its name is left out', () => {
