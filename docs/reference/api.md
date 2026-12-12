@@ -1538,8 +1538,9 @@ Error bodies are `{ error, code }`.
 `GET`/`PUT /api/settings` persist `claudeAccountFailoverOrder`, the opt-in automatic
 Claude account failover list (issue #4240): an array of registered account names
 (`host` included), trimmed and de-duplicated, in the order a usage-limited task
-is moved through them. Absent or empty means off, and only listed accounts are
-ever used. Read live, no restart. See
+is moved through them (and a new launch whose default account is out of quota
+starts on the first one that is not). Absent or empty means off, and only listed
+accounts are ever used. Read live, no restart. See
 [claude-accounts](./claude-accounts.md#automatic-failover-opt-in).
 
 `GET`/`PUT /api/settings` persist `blacklistedAgentTypes` (an array of concrete

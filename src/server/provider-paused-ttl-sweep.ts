@@ -646,10 +646,10 @@ export async function reclaimAgedProviderPausedTasks(
   const resetStates = new Map<string, ProviderResetState>();
   if (deps.getProviderResetSource) {
     for (const task of tasks) {
-      const resetSource = readProviderResetSource(deps, task);
-      if (!resetSource) continue;
       const latchedStartMs = getPauseStartedAtMs(task);
       if (latchedStartMs === undefined || !taskUsesClaudeQuota(task)) continue;
+      const resetSource = readProviderResetSource(deps, task);
+      if (!resetSource) continue;
       if (isFirstPartyProviderPauseDetail(readProviderPauseDetail(deps, task))) {
         deps.pauseStartTracker.latchFirstPartyEvidence(task.id);
       }

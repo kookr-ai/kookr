@@ -104,12 +104,12 @@ account is the way out.
 
 When new tasks default to another account, the soft-quota orchestration pause
 no longer reads the host's usage either: `GET /api/orchestration/status`
-reports the quota sample as unsupported. Two places read the host's reset times and so can be off for a task on another
-account unless automatic failover has marked that account (see below): the
-quota gate and the quota bars. The timers that reclaim a provider-paused task use
-the reset time of the account the task runs on when that account is marked out
-of quota; for an account with no mark they have no reset to wait for and apply
-their usual limits (never past the hard limit, 2 hours by default).
+reports the quota sample as unsupported. The sidebar quota bars and the soft-quota orchestration sample still show the
+host's usage only. The timers that reclaim a provider-paused task use the reset
+time of the account the task runs on when automatic failover has marked that
+account out of quota (below). For an account with no mark they have no reset to
+wait for and apply their usual limits (never past the hard limit, 2 hours by
+default).
 
 ## Automatic failover (opt-in)
 
@@ -164,7 +164,7 @@ now with no other account to go to, or the account it is on is itself marked out
 A task running fine on the second account is not restarted when the first one
 returns. If A is marked out again meanwhile, the task stays where it is, and a
 failed move back turns automatic recovery off for the task. Moves and moves back
-share the limit of three tasks per tick.
+share the limit of three tasks per tick. A move you make yourself (the dashboard's Move back, `kookr account switch`) starts that history over, so a later limit can fail the task over again.
 
 New launches. With a failover list set, a launch that names no account and whose
 default account is marked out of quota starts on the first account in the list

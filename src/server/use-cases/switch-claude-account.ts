@@ -81,6 +81,15 @@ export async function switchClaudeAccount(
   opts: SwitchClaudeAccountOpts = {},
 ): Promise<SwitchClaudeAccountResult> {
   const result = await switchInner(deps, taskId, account);
+  // A move by the operator (the dashboard's "Move back", `kookr account
+  // switch`) starts the automatic-failover history over, as the automatic move
+  // back does: otherwise the account the task left stays in its tried list and
+  // the next usage limit could not fail it over there again (issue #4240).
+  const automatic = opts.actor?.source.startsWith('auto-failover') === true;
+  if (!automatic && (result.outcome === 'relaunched' || result.outcome === 'queued' || result.outcome === 'pinned')
+    && deps.taskStore.getTask(taskId)?.metadata?.claudeFailover) {
+    deps.taskStore.recordClaudeFailover(taskId, { resetTried: [account], reclaim: null });
+  }
   await writeAudit(deps, taskId, account, result, opts);
   return result;
 }
