@@ -46,7 +46,7 @@ describe('entity pills and follow-up chips in the thread', () => {
   );
 
   test('an unambiguous task name opens that task; a PR mention links to its page, in every kind of reply', () => {
-    useKookrStore.setState({ agents: [agent('t1', 'Fix login'), agent('t2', 'Fix login')].slice(0, 1).concat(agent('t3', 'Add search')), githubState: { t1: prState(42, 'https://github.com/o/r/pull/42') } });
+    useKookrStore.setState({ agents: [agent('t1', 'Fix login'), agent('t3', 'Add search')], githubState: { t1: prState(42, 'https://github.com/o/r/pull/42') } });
     for (const kind of ['typed-lucy', 'talk-lucy', 'lucy'] as const) {
       render([lucy('Fix login is waiting on PR #42, then Add search.', kind)]);
       const buttons = [...container.querySelectorAll<HTMLButtonElement>('[data-testid="avatar-entity-task"]')];
@@ -59,6 +59,15 @@ describe('entity pills and follow-up chips in the thread', () => {
     }
   });
 
+  test('a spoken clip of hers gets the same pills', () => {
+    useKookrStore.setState({ agents: [agent('t1', 'Fix login')], githubState: {} });
+    render([{ id: 'c1', at: 1, kind: 'clip', clipId: 'clip-1', text: 'Fix login is done.' }]);
+    const pill = container.querySelector<HTMLButtonElement>('[data-testid="avatar-entity-task"]')!;
+    expect(pill.textContent).toBe('Fix login');
+    act(() => { pill.click(); });
+    expect(openLucyTask).toHaveBeenLastCalledWith('t1');
+  });
+
   test('two tasks with one name stay plain text, and markup in a reply stays text', () => {
     useKookrStore.setState({ agents: [agent('t1', 'Fix login'), agent('t2', 'Fix login')] });
     render([lucy('Fix login <b>now</b>')]);
@@ -69,11 +78,14 @@ describe('entity pills and follow-up chips in the thread', () => {
 
   test('the empty thread offers buttons from the board, with no request made', () => {
     const fetcher = vi.fn();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = fetcher as never;
     useKookrStore.setState({ agents: [agent('t1', 'Fix login', { anomaly: { type: 'stuck' } })], githubState: {} });
     render([]);
     const chips = [...container.querySelectorAll('[data-testid="avatar-chip"]')].map((c) => c.textContent);
     expect(chips).toEqual(['What needs me right now?', 'Brief me', 'What can you do?']);
     expect(fetcher).not.toHaveBeenCalled();
+    globalThis.fetch = realFetch;
   });
 
   test('a finished typed reply gets board and tool aware buttons, and none on an empty board', async () => {
@@ -89,6 +101,7 @@ describe('entity pills and follow-up chips in the thread', () => {
     __resetLucyTypedForTests();
     useKookrStore.setState({ agents: [], githubState: {} });
     await act(async () => { sendLucyTypedText('look', { fetcher: async () => stream('read_board') }); await new Promise((r) => setTimeout(r, 20)); });
-    expect(getConversationEntries().find((e) => e.kind === 'typed-lucy')!.kind === 'typed-lucy' && (getConversationEntries().find((e) => e.kind === 'typed-lucy') as { chips?: string[] }).chips).toBeUndefined();
+    const bare = getConversationEntries().find((e) => e.kind === 'typed-lucy') as { chips?: string[] };
+    expect(bare.chips).toBeUndefined();
   });
 });

@@ -19,6 +19,8 @@ describe('computeFollowups', () => {
 
   it('ignores ended tasks and suppressed findings', () => {
     expect(computeFollowups({ agents: [agent({ taskStatus: 'completed', anomaly: { type: 'x' } })], githubState: {} })).toEqual([]);
+    const chips = computeFollowups({ agents: [agent({ anomaly: { type: 'x' }, suppressed: true })], githubState: {} });
+    expect(chips).not.toContain('What needs me right now?');
   });
 
   it('adds a tool-aware chip and never offers back the sentence just asked', () => {
