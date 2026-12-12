@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { createLucyStateStore, MAX_STATE_BYTES, MAX_STORED_MESSAGES } from './lucy-state-store.js';
 
-const SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
+const SECRET = ['ghp', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('_'); // pragma: allowlist secret
 const DAY = 24 * 60 * 60 * 1000;
 let dir: string;
 let file: string;

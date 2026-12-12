@@ -167,7 +167,7 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
     conversations.set(conversationId, { messages, lastUsedAt: at, ...(lastReplyAt !== undefined ? { lastReplyAt } : {}) });
     for (const id of conversations.keys()) {
       if (conversations.size <= MAX_CONVERSATIONS) break;
-      if (!running.has(id)) conversations.delete(id);
+      if (![...running].some((r) => historyKeyOf(r) === id)) conversations.delete(id);
     }
     persist();
   };
