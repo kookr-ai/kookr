@@ -549,8 +549,15 @@ bundle_contention_check() {
   if ! schedules=$(curl -fsS --max-time 20 "$base/api/schedules") || ! tasks=$(curl -fsS --max-time 20 "$base/api/tasks"); then
     echo "contested: schedule or task lookup failed"; return 1
   fi
+  # jq -e exits 0 on empty input (jq 1.6), so an empty 200 body must be refused here.
+  if [ -z "${schedules//[[:space:]]/}" ] || [ -z "${tasks//[[:space:]]/}" ]; then
+    echo "contested: schedule or task lookup returned an empty body"; return 1
+  fi
   if ! printf '%s' "$schedules" | jq -e --arg repo "$REPO" --arg local "${LOCAL:-}" '
-      def mentions: tostring | ascii_downcase | contains($repo | ascii_downcase);
+      # Exact repo match: not preceded by a name character (so other-owner/repo is a different
+      # repo) and not followed by one (so owner/repo-two is a different repo).
+      def mentions: tostring | ascii_downcase
+        | test("(^|[^a-z0-9_.-])" + ($repo | ascii_downcase | gsub("\\."; "\\.")) + "($|[^a-z0-9_-])");
       (.schedules | type) == "array"
       and ([ .schedules[]
              | select(.enabled == true and ((.archived // false) | not))
@@ -571,7 +578,10 @@ bundle_contention_check() {
     esac
   done < <(printf '%s' "$schedules" | jq -r '.schedules[] | select(.enabled == true and ((.archived // false) | not)) | .cwd // empty')
   if ! printf '%s' "$tasks" | jq -e --arg repo "$REPO" --arg local "${LOCAL:-}" --arg self "$KOOKR_TASK_ID" '
-      def mentions: tostring | ascii_downcase | contains($repo | ascii_downcase);
+      # Exact repo match: not preceded by a name character (so other-owner/repo is a different
+      # repo) and not followed by one (so owner/repo-two is a different repo).
+      def mentions: tostring | ascii_downcase
+        | test("(^|[^a-z0-9_.-])" + ($repo | ascii_downcase | gsub("\\."; "\\.")) + "($|[^a-z0-9_-])");
       type == "array"
       and ( (map({key: .id, value: (.parentTaskId // "")}) | from_entries) as $parent
             | def chain($id): [ limit(32; $id | recurse(if ($parent[.] // "") != "" then $parent[.] else empty end)) ];
