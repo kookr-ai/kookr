@@ -1436,6 +1436,24 @@ describe('SettingsDialog tabs', () => {
     expect(JSON.parse(String(putCall![1]!.body))).toMatchObject({ lucyInteractionLog: false });
   });
 
+  test('muted kinds of Lucy\'s own lines are listed and can be turned back on through the one-kind route', async () => {
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      if (input === '/api/lucy/says-mute') return { ok: true, status: 200, json: async () => ({ mutedKinds: ['task_failed'] }) } as Response;
+      return { ok: true, status: 200, json: async () => ({ ...DEFAULT_SETTINGS, lucySaysMutedKinds: ['task_stalled', 'task_failed'] }) } as Response;
+    });
+    await act(async () => { root.unmount(); });
+    root = renderDialog(container);
+    await flush();
+    const list = container.querySelector('[data-testid="lucy-says-muted"]')!;
+    const buttons = Array.from(list.querySelectorAll('button'));
+    expect(buttons.map((b) => b.textContent)).toEqual(['Turn back on: tasks going quiet', 'Turn back on: tasks that fail']);
+    await act(async () => { buttons[0]!.click(); });
+    await flush();
+    const call = vi.mocked(fetch).mock.calls.find(([url]) => url === '/api/lucy/says-mute')!;
+    expect(JSON.parse(String(call[1]!.body))).toEqual({ kind: 'task_stalled', muted: false });
+    expect(Array.from(container.querySelectorAll('[data-testid="lucy-says-muted"] button')).map((b) => b.textContent)).toEqual(['Turn back on: tasks that fail']);
+  });
+
   test('Lucy autonomy: three levels, and Hands-off needs the warning step before anything is saved', async () => {
     await flush();
     const radios = () => Array.from(container.querySelectorAll<HTMLInputElement>('input[name="lucyAutonomy"]'));

@@ -578,6 +578,31 @@ describe('validateSettings', () => {
     });
   });
 
+  describe('lucySaysMutedKinds', () => {
+    it('is absent by default, which means nothing is muted', () => {
+      expect('lucySaysMutedKinds' in validateSettings({})).toBe(false);
+      expect('lucySaysMutedKinds' in DEFAULT_SETTINGS).toBe(false);
+    });
+
+    it('keeps known kinds once each, without a warning', () => {
+      const result = validateSettingsWithWarnings({ lucySaysMutedKinds: ['task_stalled', 'task_failed', 'task_stalled'] });
+      expect(result.settings.lucySaysMutedKinds).toEqual(['task_stalled', 'task_failed']);
+      expect(result.warnings).toEqual([]);
+    });
+
+    it('drops an unknown kind, and "several" (a grouped line is not a kind to mute), with a warning', () => {
+      const result = validateSettingsWithWarnings({ lucySaysMutedKinds: ['task_stalled', 'nonsense', 'several', 3] });
+      expect(result.settings.lucySaysMutedKinds).toEqual(['task_stalled']);
+      expect(result.warnings.filter((w) => w.includes('lucySaysMutedKinds'))).toHaveLength(3);
+    });
+
+    it('drops a value that is not a list, with a warning', () => {
+      const result = validateSettingsWithWarnings({ lucySaysMutedKinds: 'task_failed' });
+      expect('lucySaysMutedKinds' in result.settings).toBe(false);
+      expect(result.warnings.join('\n')).toContain('lucySaysMutedKinds must be a list');
+    });
+  });
+
   describe('lucyPermissionNoticeAfterSeconds', () => {
     it('is absent by default, which means 60 seconds', () => {
       expect('lucyPermissionNoticeAfterSeconds' in validateSettings({})).toBe(false);

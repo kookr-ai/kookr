@@ -25,6 +25,24 @@ export const LUCY_SAYS_KINDS = [
 /** What the sentence is about. */
 export type LucySaysKind = (typeof LUCY_SAYS_KINDS)[number];
 
+/** The kinds an operator can mute: every one but `several`, which is only a grouped line made of the others. */
+export const LUCY_SAYS_MUTABLE_KINDS = LUCY_SAYS_KINDS.filter(
+  (kind): kind is Exclude<LucySaysKind, 'several'> => kind !== 'several',
+);
+export type LucySaysMutableKind = (typeof LUCY_SAYS_MUTABLE_KINDS)[number];
+
+export function isLucySaysMutableKind(value: unknown): value is LucySaysMutableKind {
+  return typeof value === 'string' && (LUCY_SAYS_MUTABLE_KINDS as readonly string[]).includes(value);
+}
+
+/** `POST` here with `{ kind, muted }` to mute or unmute one kind ("Less like this"). Owner only. */
+export const LUCY_SAYS_MUTE_PATH = '/api/lucy/says-mute';
+
+export interface LucySaysMuteResponse {
+  /** Every kind now muted, so a client can show the whole list. */
+  mutedKinds: LucySaysMutableKind[];
+}
+
 /** The first event is written at once; the ones that follow within this window are written together when it closes. */
 export const LUCY_SAYS_GROUP_WINDOW_MS = 2 * 60_000;
 /**
@@ -43,6 +61,8 @@ export interface LucySaysMessage {
   /** Unique per message, so a browser that receives one twice writes it once. */
   id: string;
   kind: LucySaysKind;
+  /** Only on a grouped line (`kind: 'several'`): the kinds it covers, so "Less like this" can be offered for each. */
+  kinds?: LucySaysMutableKind[];
   /** One line, ready to be written: a task's title when it may be said aloud, else its project and the start of its id; never a path or a prompt. */
   text: string;
   /** The tasks the line is about, in the order it mentions them; the first is the one to offer to open. */

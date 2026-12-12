@@ -182,6 +182,31 @@ describe('AvatarDock: she writes first', () => {
       expect(selectAgent).toHaveBeenCalledWith('ag9', 't9');
     });
 
+    test('"Less like this" mutes that kind on the server, says so in the thread and goes away', async () => {
+      const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+        if (String(input) === '/api/lucy/says-mute') return new Response(JSON.stringify({ mutedKinds: JSON.parse(String(init?.body)).kind ? ['task_stalled'] : [] }), { status: 200 });
+        return new Response('{}', { status: 404 });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      await render();
+      act(() => { handleLucySays({ type: 'lucy_says', id: 'says-less', kind: 'task_stalled', text: 'Docs link audit has gone quiet.', taskIds: ['t9'], at: 1 }); });
+      const less = container.querySelector<HTMLElement>('[data-testid="avatar-typed-lucy-less"]')!;
+      expect(less.textContent).toBe('Less like this');
+      await act(async () => { less.click(); });
+      const call = fetchMock.mock.calls.find(([url]) => String(url) === '/api/lucy/says-mute')!;
+      expect(JSON.parse(String(call[1]?.body))).toEqual({ kind: 'task_stalled', muted: true });
+      expect(container.querySelector('[data-testid="avatar-typed-lucy-less"]')).toBeNull();
+      expect(written().at(-1)!.text).toContain("I won't mention tasks going quiet any more");
+      expect(written().at(-1)!.text).toContain('briefing');
+    });
+
+    test('a grouped line offers one button per kind it covers', async () => {
+      await render();
+      act(() => { handleLucySays({ type: 'lucy_says', id: 'says-many', kind: 'several', kinds: ['task_failed', 'task_wants_review'], text: 'Two things.', taskIds: ['t9'], at: 1 }); });
+      const labels = Array.from(container.querySelectorAll('[data-testid="avatar-typed-lucy-less"]')).map((b) => b.textContent);
+      expect(labels).toEqual(['Less like this: tasks that fail', 'Less like this: tasks waiting for your review']);
+    });
+
     test('a line of hers with no task offers no Open task', async () => {
       await render();
       act(() => { handleLucySays({ type: 'lucy_says', id: 'says-none', kind: 'task_failed', text: 'Something happened.', taskIds: [], at: 1 }); });
