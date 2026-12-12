@@ -9,6 +9,8 @@
 
 import { createBasetenChatStream } from '../../adapters/llm/baseten-chat-stream.js';
 import { createOpenRouterChatStream } from '../../adapters/llm/openrouter-chat-stream.js';
+import { summarizeLucySpend } from '../../core/lucy-operator/spend.js';
+import type { TokenUsage } from '../../core/usage-types.js';
 import { listOperatorAsks } from '../../core/operator-asks.js';
 import { listProjectSummaries } from '../routes/project-routes.js';
 import type { LucyOperatorRouteDeps } from '../routes/lucy-operator-routes.js';
@@ -32,6 +34,16 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
     // `inspectActive` only reads; `getAll` would also bring expired snoozes back as a side effect.
     getFindings: () => deps.queue.inspectActive(),
     getLifetimeSpendUsd: () => deps.taskStore.getLifetimeSpendUsd(),
+    // The dashboard's own 24h/7d figure (the outcome ledger window) over the live task list, so it needs no disk read.
+    getSpend: (window) => {
+      const tasks = deps.taskStore.listTasks();
+      const liveUsage = new Map<string, TokenUsage>();
+      for (const task of tasks) {
+        const usage = deps.tokenTracker?.getUsage(task.id);
+        if (usage) liveUsage.set(task.id, usage);
+      }
+      return summarizeLucySpend(tasks, window, Date.now(), liveUsage);
+    },
     // The same list the panel and the spoken briefing use, so she and the card agree on what is waiting.
     getAsks: () => (deps.asks?.service ? listOperatorAsks(deps.asks.service.all(), Date.now(), (taskId) => deps.taskStore.getTask(taskId)?.name, (taskId) => deps.taskStore.getTask(taskId)?.status) : []),
     // The cards on her panel, so the board says what a blocked task wants to run and whether its buttons still work.
@@ -63,7 +75,7 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
         // Only when launching is on is the marking meaningful; otherwise she is not told where she may launch.
         if (!options.launching) return summaries;
         const launchable = new Set(selectLaunchableProjects(summaries).map((entry) => entry.summary));
-        return summaries.map((summary) => ({ displayName: summary.displayName, activeAgents: summary.activeAgents, findingCount: summary.findingCount, launchable: launchable.has(summary) }));
+        return summaries.map((summary) => ({ displayName: summary.displayName, activeAgents: summary.activeAgents, findingCount: summary.findingCount, launchable: launchable.has(summary), ...(summary.costUsd !== undefined ? { costUsd: summary.costUsd } : {}) }));
       }
       : undefined,
   });

@@ -5,6 +5,7 @@
 
 import type { LucyBoardInput, LucyBoardTask } from '../board.js';
 import { LucyModelError, type LucyModelEvent, type LucyModelPort, type LucyModelRequest } from '../model-port.js';
+import type { LucySpendReport } from '../spend.js';
 import type { LucyLookSource, LucyTaskDetail, LucyTaskOutput } from '../tools.js';
 
 /** One scripted model call: say some text, ask for look-ups, or fail. */
@@ -79,7 +80,9 @@ export function fakeSource(options: {
   tasks?: LucyBoardTask[];
   details?: Record<string, LucyTaskDetail>;
   board?: Partial<Omit<LucyBoardInput, 'tasks'>>;
-  projects?: Array<{ name: string; activeTasks: number; findings: number; launchable?: boolean }>;
+  projects?: Array<{ name: string; activeTasks: number; findings: number; launchable?: boolean; costUsd?: number }>;
+  /** What `read_spend` reads, by window; absent means the source cannot tell. */
+  spend?: Partial<Record<'24h' | '7d', LucySpendReport>>;
   /** Make the project list throw, to exercise a look-up that fails inside Kookr. */
   failProjects?: boolean;
   /** Rendered terminal output by task id; a task without an entry has none. */
@@ -97,6 +100,9 @@ export function fakeSource(options: {
     taskDetail(taskId) {
       calls.taskDetail.push(taskId);
       return options.details?.[taskId] ?? null;
+    },
+    spend(window) {
+      return options.spend?.[window] ?? null;
     },
     async taskOutput(taskId) {
       outputCalls.push(taskId);

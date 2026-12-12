@@ -102,6 +102,7 @@ operator to a snooze control that does not exist.
 | `read_task` | One task: what it was asked to do, where it runs, what it waits for, its closing summary. When Kookr knows the state of the pull requests from the task's own work, it says so on a line of its own facts, outside the marked block of task text: `Pull requests from its work: PR #12 merged, PR #15 open`. A pull request that the task's request only cites is not listed there (it is not the task's delivery); it stays a plain link with no state. The board says the same, more briefly, on the task lines it shows |
 | `read_task_output` | What a task's terminal shows: the last 40 lines of the rendered screen (a running task), or of the tail saved when it ended |
 | `read_questions` | Every `kookr ask` question still waiting for the operator, not only the few the board shows: those whose task is still waiting first, then the one that closes soonest. Each line says who asked, how long ago, when it closes, whether its task has finished (then nothing is blocked on it, it only asks for an opinion), and the question and choices, which are task text and arrive marked as untrusted. At most 40 questions and about 8,000 characters; a cut is stated ("and N more questions not listed"). The board lists its few questions in the same order and ends with a line that points here. When she may act, each question also carries a short code (`qf00d`, from the question's id), its choices are numbered, and its line says whether it takes only a listed choice or also the operator's own words: that is what `propose_answer` points at |
+| `read_spend` | `window` (`24h` or `7d`, default `24h`). What the agents cost in that span: the total from tasks that started in it, the change against the span before, the share of those tasks with a known cost, how many older tasks were also worked on (their spend is not split), the spend by project (ten largest) and the five costliest tasks. Project and task names are marked untrusted |
 | `show_task` | A short confirmation; it asks the dashboard to open the task (a `screen` event in the stream) |
 | `list_projects` | The projects Kookr knows, with how many tasks are active in each. With launching on, each line also says `can launch here` or `cannot launch here (no folder of its own on this machine)`, and the projects she may launch in come first so the 30-line cap never hides them. When she cannot place a launch request, she names the project she understood and up to five she can launch in |
 
@@ -658,7 +659,13 @@ with whole turns between 0.6 and 3.1 s.
 - She reads a task's terminal only as a rendered screen: the last 40 lines, not its full history.
   A task that has ended and kept no saved tail (never captured, expired, or retention off) has no
   output to read.
-- The spend figure on the board is the all-time total. The last-24-hours figure the dashboard shows
-  is not on the board yet, and she is told so.
+- The board carries the all-time spend and the spend of the last 24 hours. The 24-hour figure is the
+  dashboard's own (the outcome ledger window, over the tasks Kookr still holds): the cost reported by
+  tasks that started in the window, with the change against the 24 hours before and the share of those
+  tasks whose cost is known. A task started earlier that is still working is counted apart and its
+  spend is not split by day. `read_spend` (`24h` or `7d`) gives the same figure with the spend by
+  project (ten largest) and the five costliest tasks, names inside the untrusted block.
+  `list_projects` shows each project's all-time cost when Kookr has one. The board says "not available
+  here" only when no figure can be told: no task has reported a cost, or the server cannot compute it.
 - The reasoning level is sent as OpenRouter's `reasoning.effort`, or as Baseten's `reasoning_effort`. A model that does not accept it will
   fail each turn on OpenRouter; on Baseten a refusal (HTTP 400) is asked again once without the field, and the field is then left out until restart; choose `KOOKR_LUCY_OPERATOR_REASONING` to suit the model.

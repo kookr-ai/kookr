@@ -111,7 +111,7 @@ describe('buildLucyLookSource', () => {
     source.board();
     source.taskDetail('t1');
     await source.projects();
-    expect(Object.keys(source).sort()).toEqual(['board', 'projects', 'taskDetail', 'taskOutput']);
+    expect(Object.keys(source).sort()).toEqual(['board', 'projects', 'spend', 'taskDetail', 'taskOutput']);
   });
 
   describe('taskOutput (issue #3683)', () => {

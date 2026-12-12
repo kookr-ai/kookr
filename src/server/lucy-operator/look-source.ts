@@ -19,6 +19,7 @@ import type { BriefingNeed } from '../../core/lucy-live/briefing.js';
 import type { LucyBoardInput, LucyBoardPermission, LucyBoardTask, LucyTaskPullRequest } from '../../core/lucy-operator/board.js';
 import type { LucyPermissionCardView } from '../../shared/contracts/lucy-permission.js';
 import { TASK_OUTPUT_LINES } from '../../core/lucy-operator/tools.js';
+import type { LucySpendReport, LucySpendWindow } from '../../core/lucy-operator/spend.js';
 import type { LucyLookSource, LucyProjectLine, LucyTaskDetail, LucyTaskOutput } from '../../core/lucy-operator/tools.js';
 
 /** The task fields this file reads; Kookr's full task record satisfies it. */
@@ -50,6 +51,8 @@ export interface LucyLookSourceDeps {
   /** Findings waiting on the operator, keyed by the session that raised them. */
   getFindings: () => readonly AttentionFinding[];
   getLifetimeSpendUsd?: () => number;
+  /** Spend of one window, computed from the live task list; absent when this install cannot tell. */
+  getSpend?: (window: LucySpendWindow) => LucySpendReport | null;
   /** Questions tasks asked the operator (`kookr ask`): the pending ones and the recently closed. */
   getAsks?: () => readonly OperatorAskView[];
   /**
@@ -72,7 +75,7 @@ export interface LucyLookSourceDeps {
   readTerminalStream?: (task: LookTask) => Promise<{ text: string; live: boolean } | null>;
   /** Replays a raw stream through a terminal emulator off the main thread; the server wires the worker. */
   renderScreenText?: (bytes: Uint8Array, options: TerminalScreenTextOptions) => Promise<TerminalScreenTextResult>;
-  listProjects?: () => Promise<ReadonlyArray<{ displayName: string; activeAgents: number; findingCount: number; launchable?: boolean }>>;
+  listProjects?: () => Promise<ReadonlyArray<{ displayName: string; activeAgents: number; findingCount: number; launchable?: boolean; costUsd?: number }>>;
 }
 
 /** Why a task waits on the operator, in words she can repeat. The finding's own text is not used: an agent may have shaped it. */
@@ -174,6 +177,15 @@ export function operatorNeeds(tasks: readonly LookTask[], findings: readonly Att
 const RENDER_COLS = 200;
 const RENDER_ROWS = 50;
 
+/** The spend of a window; null when it cannot be told. A failure here must not cost her the board. */
+function safeSpend(deps: Pick<LucyLookSourceDeps, 'getSpend'>, window: LucySpendWindow): LucySpendReport | null {
+  try {
+    return deps.getSpend?.(window) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function createLucyLookSource(deps: LucyLookSourceDeps): LucyLookSource {
   const findTask = (taskId: string): LookTask | undefined => deps.getTasks().find((task) => task.id === taskId);
 
@@ -182,6 +194,7 @@ export function createLucyLookSource(deps: LucyLookSourceDeps): LucyLookSource {
       const findings = deps.getFindings();
       const quota = deps.getQuota?.() ?? null;
       const spend = deps.getLifetimeSpendUsd?.();
+      const spend24h = safeSpend(deps, '24h');
       const asks = deps.getAsks?.() ?? [];
       let cards: readonly LucyPermissionCardView[] = [];
       try {
@@ -191,6 +204,7 @@ export function createLucyLookSource(deps: LucyLookSourceDeps): LucyLookSource {
       }
       return {
         tasks: deps.getTasks().map((task) => toBoardTask(task, findings, cards)),
+        ...(spend24h ? { spend24h } : {}),
         lifetimeSpendUsd: typeof spend === 'number' && Number.isFinite(spend) ? spend : null,
         quota: quota ? { fiveHour: quota.fiveHour, sevenDay: quota.sevenDay } : null,
         ...(asks.length > 0 ? { asks } : {}),
@@ -222,6 +236,10 @@ export function createLucyLookSource(deps: LucyLookSourceDeps): LucyLookSource {
       };
     },
 
+    spend(window) {
+      return safeSpend(deps, window);
+    },
+
     async taskOutput(taskId): Promise<LucyTaskOutput | null> {
       const task = findTask(taskId);
       if (!task || !deps.readTerminalStream || !deps.renderScreenText) return null;
@@ -241,7 +259,7 @@ export function createLucyLookSource(deps: LucyLookSourceDeps): LucyLookSource {
     async projects(): Promise<readonly LucyProjectLine[]> {
       if (deps.listProjects) {
         const projects = await deps.listProjects();
-        return projects.map((project) => ({ name: project.displayName, activeTasks: project.activeAgents, findings: project.findingCount, ...(project.launchable !== undefined ? { launchable: project.launchable } : {}) }));
+        return projects.map((project) => ({ name: project.displayName, activeTasks: project.activeAgents, findings: project.findingCount, ...(project.launchable !== undefined ? { launchable: project.launchable } : {}), ...(typeof project.costUsd === 'number' ? { costUsd: project.costUsd } : {}) }));
       }
       // No project registry wired: fall back to the projects that have tasks on the board.
       const findings = deps.getFindings();

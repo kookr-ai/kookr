@@ -448,11 +448,11 @@ describe('proposing something for an existing task', () => {
   test('she has the three tools, next to her look-ups, only when she may act', async () => {
     const off = setup([{ text: 'Hi.' }]);
     await run(off.deps, { text: 'hi', conversationId: 'c1' });
-    expect(off.model.requests[0]!.tools.map((t) => t.function.name)).toEqual(['read_board', 'read_task', 'read_task_output', 'read_questions', 'show_task', 'list_projects']);
+    expect(off.model.requests[0]!.tools.map((t) => t.function.name)).toEqual(['read_board', 'read_task', 'read_task_output', 'read_questions', 'show_task', 'list_projects', 'read_spend']);
 
     const on = acting([{ text: 'Hi.' }]);
     await run(on.deps, { text: 'hi', conversationId: 'c1' });
-    expect(on.model.requests[0]!.tools.map((t) => t.function.name)).toEqual(['read_board', 'read_task', 'read_task_output', 'read_questions', 'show_task', 'list_projects', 'propose_answer', 'propose_reply', 'propose_close']);
+    expect(on.model.requests[0]!.tools.map((t) => t.function.name)).toEqual(['read_board', 'read_task', 'read_task_output', 'read_questions', 'show_task', 'list_projects', 'read_spend', 'propose_answer', 'propose_reply', 'propose_close']);
   });
 
   test('without a conversation to hold a proposal against, she does not have the tools and a call is refused', async () => {

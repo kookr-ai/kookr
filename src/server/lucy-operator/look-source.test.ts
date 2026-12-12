@@ -34,6 +34,23 @@ describe('createLucyLookSource', () => {
     expect(board.quota).toEqual({ fiveHour: null, sevenDay: { utilization: 42, resetsAt: '2026-11-15T00:00:00Z' } });
   });
 
+  test('board and spend(): carry the spend a deps function computes, and survive its failure (issue #4365)', () => {
+    const report = { window: '24h' as const, spentUsd: 3, tasks: 1, costKnownTasks: 1, coverage: 1, priorUsd: null, carriedOver: { tasks: 0, lifetimeUsd: 0 }, byProject: [], top: [] };
+    const asked: string[] = [];
+    const ok = source({ tasks: [], getSpend: (window) => { asked.push(window); return report; } });
+    expect(ok.board().spend24h).toEqual(report);
+    expect(ok.spend?.('7d')).toEqual(report);
+    expect(asked).toEqual(['24h', '7d']);
+    const broken = source({ tasks: [], getSpend: () => { throw new Error('boom'); } });
+    expect(broken.board()).toEqual({ tasks: [], lifetimeSpendUsd: null, quota: null });
+    expect(broken.spend?.('24h')).toBeNull();
+  });
+
+  test('projects(): passes a project cost through', async () => {
+    const lines = await source({ tasks: [], listProjects: async () => [{ displayName: 'kookr', activeAgents: 1, findingCount: 0, costUsd: 9.5 }, { displayName: 'bare', activeAgents: 0, findingCount: 0 }] }).projects();
+    expect(lines).toEqual([{ name: 'kookr', activeTasks: 1, findings: 0, costUsd: 9.5 }, { name: 'bare', activeTasks: 0, findings: 0 }]);
+  });
+
   test('board: spend and quota are null when nothing provides them', () => {
     const board = source({ tasks: [] }).board();
     expect(board).toEqual({ tasks: [], lifetimeSpendUsd: null, quota: null });

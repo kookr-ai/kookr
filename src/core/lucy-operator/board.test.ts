@@ -507,3 +507,18 @@ describe('buildLucyOperatorPrompt', () => {
     expect(buildLucyOperatorPrompt('BOARD-TEXT', { unprompted: '  ' }).endsWith('BOARD-TEXT')).toBe(true);
   });
 });
+
+describe('the spend line of the last 24 hours (issue #4365)', () => {
+  const report = { window: '24h' as const, spentUsd: 14.8, tasks: 12, costKnownTasks: 11, coverage: 11 / 12, priorUsd: 18, carriedOver: { tasks: 0, lifetimeUsd: 0 }, byProject: [], top: [] };
+
+  test('shows the rolling figure, its change and its coverage when the server provides it', () => {
+    const board = buildLucyBoard({ tasks: [], lifetimeSpendUsd: 1, quota: null, spend24h: report }, NOW);
+    expect(board).toContain('- Spend over the last 24 hours: $14.80 from 12 tasks started in the 24 hours (-18% against the span before; cost known for 92% of them)');
+    expect(board).not.toContain('not available here');
+  });
+
+  test.each([['unwired', undefined], ['null', null], ['no cost reported by any task', { ...report, costKnownTasks: 0, coverage: 0 }]])('says it is not available when %s', (_name, spend24h) => {
+    const board = buildLucyBoard({ tasks: [], lifetimeSpendUsd: 1, quota: null, ...(spend24h === undefined ? {} : { spend24h }) }, NOW);
+    expect(board).toContain('- Spend over the last 24 hours: not available here');
+  });
+});

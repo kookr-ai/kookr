@@ -1,0 +1,95 @@
+import { describe, expect, test } from 'vitest';
+import { aSession, aTask } from '../__fixtures__/task-builders.js';
+import type { Task } from '../tasks.js';
+import type { TokenUsage } from '../usage-types.js';
+import { spendWords, summarizeLucySpend, type LucySpendReport } from './spend.js';
+
+const NOW = new Date('2026-06-20T12:00:00.000Z').getTime();
+const HOUR = 3_600_000;
+
+function usage(costUsd: number): TokenUsage {
+  return { inputTokens: 100, outputTokens: 25, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd } as TokenUsage;
+}
+
+function spendTask(id: string, hoursAgo: number, costUsd: number | null, extra: Partial<Task> = {}): Task {
+  const createdAt = new Date(NOW - hoursAgo * HOUR);
+  return aTask({
+    id, cwd: '/repo', status: 'completed', createdAt, updatedAt: new Date(createdAt.getTime() + 600_000),
+    sessions: [aSession({ tmuxSession: `s-${id}`, cwd: '/repo', createdAt })],
+    ...(costUsd === null ? {} : { tokenUsage: usage(costUsd) }),
+    ...extra,
+  });
+}
+
+describe('summarizeLucySpend', () => {
+  test('sums the tasks started in the window and compares with the span before', () => {
+    const report = summarizeLucySpend([spendTask('a', 2, 10), spendTask('b', 5, 4.8), spendTask('old', 30, 18)], '24h', NOW);
+    expect(report).toMatchObject({ spentUsd: 14.8, tasks: 2, costKnownTasks: 2, coverage: 1, priorUsd: 18 });
+    expect(spendWords(report, '24 hours')).toBe('$14.80 from 2 tasks started in the 24 hours (-18% against the span before; cost known for 100% of them)');
+  });
+
+  test('a task exactly 24h old is in the window, not in the span before', () => {
+    const report = summarizeLucySpend([spendTask('edge', 24, 3)], '24h', NOW);
+    expect(report).toMatchObject({ spentUsd: 3, tasks: 1, priorUsd: null });
+  });
+
+  test('breaks the spend down by project and ranks the costliest tasks', () => {
+    const report = summarizeLucySpend(
+      [spendTask('a', 1, 1, { projectId: 'github.com/o/small' }), spendTask('b', 1, 9, { projectId: 'github.com/o/big' }), spendTask('c', 1, 2, { projectId: 'github.com/o/big' }), spendTask('d', 1, null)],
+      '24h', NOW,
+    );
+    expect(report.byProject).toEqual([
+      { project: 'o/big', usd: 11, tasks: 2 },
+      { project: 'o/small', usd: 1, tasks: 1 },
+      { project: 'no project', usd: 0, tasks: 1 },
+    ]);
+    expect(report.top.map((t) => t.taskId)).toEqual(['b', 'c', 'a']);
+    expect(report.coverage).toBe(0.75);
+  });
+
+  test('counts a long-running task started before the window apart, never in the window total', () => {
+    const running = spendTask('long', 40, 50, { status: 'inProgress', updatedAt: new Date(NOW - 60_000) });
+    const finishedEarlier = spendTask('done', 40, 7);
+    const report = summarizeLucySpend([running, finishedEarlier, spendTask('new', 1, 2)], '24h', NOW);
+    expect(report.spentUsd).toBe(2);
+    expect(report.carriedOver).toEqual({ tasks: 1, lifetimeUsd: 50 });
+    expect(spendWords(report, '24 hours')).toContain('1 older task was also worked on in that time: their spend is not split by day');
+  });
+
+  test('uses the live usage of a task over its saved total', () => {
+    const report = summarizeLucySpend([spendTask('a', 1, 1)], '24h', NOW, new Map([['a', usage(6)]]));
+    expect(report.spentUsd).toBe(6);
+  });
+
+  test('7d reads a week and compares with the week before', () => {
+    const report = summarizeLucySpend([spendTask('a', 30, 5), spendTask('b', 200, 10)], '7d', NOW);
+    expect(report).toMatchObject({ window: '7d', spentUsd: 5, tasks: 1, priorUsd: 10 });
+  });
+});
+
+describe('spendWords', () => {
+  const base: LucySpendReport = { window: '24h', spentUsd: 0, tasks: 0, costKnownTasks: 0, coverage: null, priorUsd: null, carriedOver: { tasks: 0, lifetimeUsd: 0 }, byProject: [], top: [] };
+
+  test('no wiring gives no figure, so the board falls back', () => {
+    expect(spendWords(null, '24 hours')).toBeNull();
+    expect(spendWords(undefined, '24 hours')).toBeNull();
+  });
+
+  test('tasks started but none reported a cost is not a "$0.00"', () => {
+    expect(spendWords({ ...base, tasks: 3 }, '24 hours')).toBeNull();
+  });
+
+  test('no task started is a real zero', () => {
+    expect(spendWords(base, '24 hours')).toBe('$0.00, no task started in the 24 hours');
+  });
+
+  test('a prior span with no spend, and a partial coverage, are stated', () => {
+    expect(spendWords({ ...base, spentUsd: 3, tasks: 4, costKnownTasks: 3, coverage: 0.75, priorUsd: 0 }, '24 hours')).toBe(
+      '$3.00 from 4 tasks started in the 24 hours (nothing was spent in the span before; cost known for 75% of them)',
+    );
+  });
+
+  test('a rise carries a plus sign', () => {
+    expect(spendWords({ ...base, spentUsd: 15, tasks: 1, costKnownTasks: 1, coverage: 1, priorUsd: 10 }, '24 hours')).toContain('+50% against');
+  });
+});
