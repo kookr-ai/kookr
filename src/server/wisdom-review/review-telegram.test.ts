@@ -21,7 +21,11 @@ const USER = 4242;
 const OTHER = 999;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function waitFor(assertion: () => void, timeoutMs = 4000): Promise<void> {
+// The deadline is generous on purpose: these waits poll real timers, sockets
+// and files, and on a loaded host a 1 to 4 second deadline expired before the
+// work was done. A wait returns as soon as its assertion holds, so a long
+// deadline costs nothing when the code is healthy.
+async function waitFor(assertion: () => void, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let last: unknown;
   while (Date.now() < deadline) {
@@ -114,7 +118,11 @@ afterEach(async () => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-describe('wisdom review over Telegram', () => {
+// The tests that wait first send about fifteen messages (5 to 7 seconds on a
+// loaded host), so a wait that runs to its deadline would pass the default
+// 15 second test timeout and Vitest would report a bare timeout instead of the
+// failed assertion. 60 seconds is what the integration train gives every test.
+describe('wisdom review over Telegram', { timeout: 60_000 }, () => {
   it('sends 15 messages to the owner chat; item buttons carry opaque tokens only', async () => {
     await boot();
     expect(await service.start()).toMatchObject({ status: 'started', entries: 10, controls: 3 });
@@ -143,7 +151,9 @@ describe('wisdom review over Telegram', () => {
     await service.idle();
     const r = record();
     for (const item of r.items) tap(`wr:${item.token}:h`, item.delivery!.messageId);
-    await waitFor(() => expect(record().state).toBe('submitted'));
+    // Thirteen taps are thirteen poll, record and edit round trips: the slowest
+    // wait of the file, so it gets a longer deadline.
+    await waitFor(() => expect(record().state).toBe('submitted'), 20_000);
     await waitFor(() => expect(toasts().filter((t) => t === 'Recorded')).toHaveLength(13));
     expect(toasts()).not.toContain('Too many taps. Try again in a minute.');
     await waitFor(() => expect(fake.outbound.editMessageText.some((e) => e.text.includes('Rated: 👍 Helpful'))).toBe(true));
@@ -187,10 +197,13 @@ describe('wisdom review over Telegram', () => {
     await waitFor(() => expect(record().comment).toBe('the third one is a platitude'));
     await waitFor(() => expect(fake.outbound.sendMessage.some((m) => m.text === '📝 Comment recorded for the wisdom review.')).toBe(true));
     expect(launchTask).not.toHaveBeenCalled();
-    // The review's own audit line says what happened, never the comment.
-    const line = audit().split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.kind === 'wisdom_review_comment');
-    expect(line).toEqual(expect.objectContaining({ kind: 'wisdom_review_comment', outcome: 'recorded' }));
-    expect(JSON.stringify(line)).not.toContain('platitude');
+    // The review's own audit line says what happened, never the comment. The
+    // audit writer queues the line and appends it to the file asynchronously,
+    // so wait for it instead of reading the file once: on a loaded host the
+    // single read ran before the append and found no line.
+    const auditLine = () => audit().split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.kind === 'wisdom_review_comment');
+    await waitFor(() => expect(auditLine()).toEqual(expect.objectContaining({ kind: 'wisdom_review_comment', outcome: 'recorded' })));
+    expect(JSON.stringify(auditLine())).not.toContain('platitude');
   });
 
   it('with several allowed users nothing is sent; the review is on the dashboard only', async () => {

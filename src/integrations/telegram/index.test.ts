@@ -170,7 +170,13 @@ async function startFakeWhisper(): Promise<FakeWhisper> {
   };
 }
 
-async function waitFor(assertion: () => void, timeoutMs = 1000): Promise<void> {
+// The deadline is generous on purpose: these waits poll real timers, sockets
+// and files, and on a loaded host a 1 to 4 second deadline expired before the
+// work was done. A wait returns as soon as its assertion holds, so a long
+// deadline costs nothing when the code is healthy.
+const WAIT_DEADLINE_MS = 10_000;
+
+async function waitFor(assertion: () => void, timeoutMs = WAIT_DEADLINE_MS): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
   while (Date.now() < deadline) {
@@ -188,7 +194,7 @@ async function waitFor(assertion: () => void, timeoutMs = 1000): Promise<void> {
 async function waitForAudit(
   dataDir: string,
   assertion: (events: Array<Record<string, unknown>>) => void,
-  timeoutMs = 1000,
+  timeoutMs = WAIT_DEADLINE_MS,
 ): Promise<void> {
   await waitFor(() => assertion(readAuditEvents(dataDir)), timeoutMs);
 }
@@ -323,7 +329,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       data: cbData,
       messageId: sent.chat_id ?? 1, // anything; not asserted
     })]);
-    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled(), 5000);
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled());
 
     expect(launchTaskMock).toHaveBeenCalledTimes(1);
     const launchOpts = launchTaskMock.mock.calls[0][0] as LaunchOpts;
@@ -370,7 +376,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     const noData = cbData.replace(/:y$/, ':n');
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: noData, messageId: 1 })]);
-    await waitFor(() => expect(fake.outbound.editMessageText.some((e) => /Cancelled/.test(e.text))).toBe(true), 5000);
+    await waitFor(() => expect(fake.outbound.editMessageText.some((e) => /Cancelled/.test(e.text))).toBe(true));
     expect(launchTaskMock).not.toHaveBeenCalled();
   });
 
@@ -411,7 +417,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
     // State writes fsync (atomicWriteFile), so wait for the launch instead of a fixed sleep.
-    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled(), 5000);
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled());
 
     expect(launchTaskMock).toHaveBeenCalledTimes(1);
     expect((launchTaskMock.mock.calls[0][0] as LaunchOpts).agentType).toBe('codex-cli');
@@ -597,7 +603,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 3, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
     // State writes fsync (atomicWriteFile), so wait for the launch instead of a fixed sleep.
-    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled(), 5000);
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled());
 
     expect(launchTaskMock).toHaveBeenCalledTimes(1);
     expect((launchTaskMock.mock.calls[0][0] as LaunchOpts).agentType).toBe('codex-cli');
@@ -669,7 +675,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
         ...fake.outbound.answerCallbackQuery.map((a) => a.text ?? ''),
       ].join(' ');
       expect(allText).toMatch(/DRY-RUN/);
-    }, 5000);
+    });
     expect(launchTaskMock).not.toHaveBeenCalled();
   });
 
@@ -681,7 +687,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
     // State writes fsync (atomicWriteFile), so wait for the launch instead of a fixed sleep.
-    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled(), 5000);
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled());
     // The launch was real (not dry-run); the integration should have recorded
     // the (taskId → chatId) mapping. Now fire a permission-blocked event.
     handle!.onPermissionBlocked('t-test-123', 'Bash(git push origin feat-x)');
@@ -702,7 +708,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
     // State writes fsync (atomicWriteFile), so wait for the launch instead of a fixed sleep.
-    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled(), 5000);
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled());
     // Credential-shaped prompt — the integration must replace the body with the redaction sentinel.
     handle!.onPermissionBlocked('t-test-123', 'Bash(curl "https://example.invalid/?api_key=fake-test-value")');
     await sleep(50);
@@ -788,7 +794,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
     // State writes fsync (atomicWriteFile), so wait for the launch instead of a fixed sleep.
-    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled(), 5000);
+    await waitFor(() => expect(launchTaskMock).toHaveBeenCalled());
 
     await handle!.onTaskOutcome('t-test-123', {
       kind: 'completion_ready',
@@ -1136,7 +1142,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     }));
     await waitForAudit(tmp, (events) => {
       expect(events.some((e) => e.kind === 'dropped_audio_too_large' && e.source === 'audio')).toBe(true);
-    }, 2000);
+    });
 
     expect(transcribeSpy).not.toHaveBeenCalled();
     expect(fake.outbound.downloadFile).toContainEqual({ filePath: 'audio/downloaded-large.mp3' });
