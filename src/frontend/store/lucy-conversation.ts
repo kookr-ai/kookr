@@ -330,6 +330,23 @@ export function appendConversationEntry(entry: NewConversationEntry, options: { 
 }
 
 /**
+ * Put earlier entries at the top of the thread, in the order given, skipping any whose id is already there.
+ * For the conversation another device had before this one opened (issue #4394), which must sit above what
+ * this page has already written (a briefing). Returns how many were added.
+ */
+export function prependConversationEntries(list: ReadonlyArray<NewConversationEntry & { id: string; at: number }>): number {
+  const fresh = list.filter((entry) => !entries.some((existing) => existing.id === entry.id));
+  if (fresh.length === 0) return 0;
+  const added = fresh.map((entry) => ({ ...entry }) as ConversationEntry);
+  for (const entry of added) {
+    addedHere.add(entry.id);
+    removedHere.delete(entry.id);
+  }
+  commit([...added, ...entries], true);
+  return added.length;
+}
+
+/**
  * Change an entry (more streamed text, a draft that became final). The write to storage is delayed a
  * moment, so a long answer arriving word by word is not written word by word. An unknown id is ignored.
  */

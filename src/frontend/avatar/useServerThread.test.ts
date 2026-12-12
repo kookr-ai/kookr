@@ -2,7 +2,7 @@
 
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { LUCY_THREAD_PATH } from '../../shared/contracts/lucy-turn.js';
-import { __resetLucyConversationForTests, appendConversationEntry, getConversationEntries } from '../store/lucy-conversation.js';
+import { __reloadLucyConversationForTests, __resetLucyConversationForTests, appendConversationEntry, getConversationEntries } from '../store/lucy-conversation.js';
 import { hydrateFromServerThread } from './useServerThread.js';
 
 const THREAD = {
@@ -21,7 +21,7 @@ describe('hydrateFromServerThread', () => {
 
   test('an empty thread takes the server conversation; a note becomes her own line', async () => {
     const fetcher = serving(THREAD);
-    expect(await hydrateFromServerThread(fetcher)).toBe(4);
+    expect(await hydrateFromServerThread(fetcher)).toBe(3);
     expect((fetcher as unknown as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toBe(LUCY_THREAD_PATH);
     expect(getConversationEntries().map((e) => [e.kind, (e as { text: string }).text])).toEqual([
       ['typed-you', 'Is the report done?'],
@@ -48,7 +48,18 @@ describe('hydrateFromServerThread', () => {
 
   test('a briefing alone does not count as an exchange', async () => {
     appendConversationEntry({ kind: 'typed-lucy', status: 'done', text: 'Two tasks wait.', briefing: 'sig' });
-    expect(await hydrateFromServerThread(serving(THREAD))).toBe(4);
+    expect(await hydrateFromServerThread(serving(THREAD))).toBe(3);
+    // The server's history sits above the briefing, which stays the newest entry (it keeps its buttons).
+    expect(getConversationEntries().map((e) => e.kind)).toEqual(['typed-you', 'typed-lucy', 'lucy', 'typed-lucy']);
+    expect((getConversationEntries().at(-1) as { briefing?: string }).briefing).toBe('sig');
+  });
+
+  test('after a reload, a thread holding only server lines is not filled again, even when the server moved on', async () => {
+    await hydrateFromServerThread(serving({ lastUsedAt: THREAD.lastUsedAt, messages: [{ role: 'user', text: '[Nobody spoke.]', note: true }, { role: 'assistant', text: 'Cleanup needs you.' }] }));
+    __reloadLucyConversationForTests();
+    expect(getConversationEntries().map((e) => e.kind)).toEqual(['lucy']);
+    expect(await hydrateFromServerThread(serving({ ...THREAD, lastUsedAt: THREAD.lastUsedAt + 5000 }))).toBe(0);
+    expect(getConversationEntries()).toHaveLength(1);
   });
 
   test('an error, an empty conversation or a malformed body adds nothing and does not throw', async () => {

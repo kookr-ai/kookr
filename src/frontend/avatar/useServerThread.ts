@@ -10,12 +10,16 @@
  */
 import { useEffect } from 'react';
 import { LUCY_THREAD_PATH, type LucyThreadResponse } from '../../shared/contracts/lucy-turn.js';
-import { appendConversationEntry, getConversationEntries } from '../store/lucy-conversation.js';
+import { getConversationEntries, prependConversationEntries, type NewConversationEntry } from '../store/lucy-conversation.js';
 
 let askedThisLoad = false;
 
+const SERVER_ID_PREFIX = 'server-thread:';
+
 function hasOwnExchange(): boolean {
-  return getConversationEntries().some((entry) => entry.kind === 'typed-you' || entry.kind === 'talk-you' || entry.kind === 'talk-lucy' || (entry.kind === 'typed-lucy' && entry.briefing === undefined));
+  // An entry written from the server before (its id says so) counts too: the server's ids change when the
+  // conversation is used, so asking again after a reload would write the same lines a second time.
+  return getConversationEntries().some((entry) => entry.id.startsWith(SERVER_ID_PREFIX) || entry.kind === 'typed-you' || entry.kind === 'talk-you' || entry.kind === 'talk-lucy' || (entry.kind === 'typed-lucy' && entry.briefing === undefined));
 }
 
 function readThread(value: unknown): LucyThreadResponse | null {
@@ -41,22 +45,20 @@ export async function hydrateFromServerThread(fetcher: typeof fetch = (input, in
     // The thread may have gained an exchange while the request was away.
     if (!thread || thread.messages.length === 0 || hasOwnExchange()) return 0;
     const count = thread.messages.length;
-    let added = 0;
+    const list: Array<NewConversationEntry & { id: string; at: number }> = [];
     thread.messages.forEach((message, i) => {
-      // Spaced a second apart, ending at the time of the last use, so they sort before anything written now.
+      // Spaced a second apart, ending at the time of the last use.
       const at = thread.lastUsedAt - (count - i) * 1000;
-      const id = `server-thread:${thread.lastUsedAt}:${i}`;
+      const id = `${SERVER_ID_PREFIX}${thread.lastUsedAt}:${i}`;
       if (message.role === 'user') {
         // A note stands in for words nobody said; the answer that follows it is shown as her own line.
-        if (!message.note) appendConversationEntry({ kind: 'typed-you', text: message.text, at }, { id });
+        if (!message.note) list.push({ kind: 'typed-you', text: message.text, at, id });
       } else {
-        appendConversationEntry(
-          i > 0 && thread.messages[i - 1]!.note ? { kind: 'lucy', text: message.text, at } : { kind: 'typed-lucy', status: 'done', text: message.text, at },
-          { id },
-        );
+        list.push(i > 0 && thread.messages[i - 1]!.note ? { kind: 'lucy', text: message.text, at, id } : { kind: 'typed-lucy', status: 'done', text: message.text, at, id });
       }
-      added += 1;
     });
+    // At the top: what this page wrote while the request was away (a briefing) is newer than all of it.
+    const added = prependConversationEntries(list);
     return added;
   } catch {
     return 0;
