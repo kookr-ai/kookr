@@ -154,7 +154,30 @@ describe('DetailPanel reply draft persistence', () => {
     expect(composer.at(-1)).toEqual({ type: 'composerDraft', taskId: agent.taskId, hasDraft: false });
   });
 
-    test('preserves the draft when send fails', () => {
+  test('re-reports a held reply-box draft when the dashboard reconnects (the server forgets it on restart)', () => {
+    const agent = makeAgent('agent-1');
+    const composer: ClientMessage[] = [];
+    act(() => {
+      root.render(React.createElement(DetailPanel, {
+        agent,
+        send: () => true,
+        sendComposerDraft: (msg: ClientMessage) => { composer.push(msg); return true; },
+        onLaunch: vi.fn(),
+        onRequestComplete: vi.fn(),
+      }));
+    });
+    act(() => useKookrStore.setState({ connected: true }));
+    act(() => setInputValue(responseInput(container), 'a draft held across the restart'));
+    const before = composer.length;
+
+    act(() => useKookrStore.setState({ connected: false }));
+    act(() => useKookrStore.setState({ connected: true }));
+
+    expect(composer.length).toBe(before + 1);
+    expect(composer.at(-1)).toEqual({ type: 'composerDraft', taskId: agent.taskId, hasDraft: true });
+  });
+
+  test('preserves the draft when send fails', () => {
     const agent = makeAgent('agent-1');
     renderDetailPanel(root, agent, () => false);
 

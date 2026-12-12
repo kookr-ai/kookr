@@ -74,4 +74,13 @@ describe('isMeaningfulOperatorDraft', () => {
     expect(isMeaningfulOperatorDraft('🍕')).toBe(false);
     expect(isMeaningfulOperatorDraft('ok')).toBe(true);
   });
+
+  it('ignores several menu answers typed in a row (1 then 2 leaves "12")', () => {
+    expect(typed('1', '2')).toBe('12');
+    expect(isMeaningfulOperatorDraft('12')).toBe(false);
+    expect(isMeaningfulOperatorDraft('1 2 3')).toBe(false);
+    // Longer numbers and digits mixed with text are real writing.
+    expect(isMeaningfulOperatorDraft('1234')).toBe(true);
+    expect(isMeaningfulOperatorDraft('1a')).toBe(true);
+  });
 });

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { operatorDraftRegistry } from './operator-draft-registry.js';
 import type { Task } from '../core/tasks.js';
 import type { HungTaskLivenessEvidence } from '../core/hung-task-reaper.js';
 import { aSession, aTask } from '../core/__fixtures__/task-builders.js';
@@ -164,6 +165,33 @@ describe('reclaimAgedProviderPausedTasks (issue #2079)', () => {
         summary: expect.stringContaining('provider_paused'),
       }),
     );
+  });
+
+  it('leaves a past-TTL paused task alone while the operator holds an unsent draft in it (issue #4268)', async () => {
+    const task = makePausedTask();
+    const taskStore = makeMockTaskStore([task]);
+    const tracker = new ProviderPausedStartTracker();
+    tracker.observe(task, true, NOW.getTime() - (TTL_MS + 60_000));
+    const run = () => reclaimAgedProviderPausedTasks(
+      {
+        taskStore,
+        lifecycleDeps: makeLifecycleDeps(taskStore),
+        isProviderPaused: () => true,
+        pauseStartTracker: tracker,
+        isHoldingOpenPr: () => false,
+      },
+      { now: NOW, ttlMs: TTL_MS },
+    );
+
+    operatorDraftRegistry.record('kookr-paused', { text: 'une réponse en cours' }, NOW.getTime() - 5 * 60_000);
+    try {
+      expect((await run()).reclaimedTaskIds).toEqual([]);
+      expect(taskStore.terminateTask).not.toHaveBeenCalled();
+    } finally {
+      operatorDraftRegistry.clear('kookr-paused');
+    }
+
+    expect((await run()).reclaimedTaskIds).toEqual(['task-1']);
   });
 
   it('does not reclaim under hard TTL (skip vs escalate)', async () => {

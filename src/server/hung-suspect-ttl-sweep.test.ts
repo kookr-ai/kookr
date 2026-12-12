@@ -17,6 +17,7 @@ import type { HungTaskLivenessEvidence } from '../core/hung-task-reaper.js';
 import * as dispositionLedger from '../core/disposition-ledger.js';
 import * as auditLog from '../core/audit-log.js';
 import { reapHungTask } from './hung-task-reaper.js';
+import { operatorDraftRegistry } from './operator-draft-registry.js';
 import { storeResolverWithMergedPr, type MergedPrFixture } from './__fixtures__/delivered-pr-resolver.js';
 
 // Mock cleanupTaskWorktrees (fire-and-forget in terminateTask)
@@ -1395,5 +1396,40 @@ describe('resolveReapDeliveredPr (issue #3578)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('reclaimAgedHungSuspectTasks operator draft veto (issue #4268)', () => {
+  afterEach(() => {
+    operatorDraftRegistry.clear('kookr-hung');
+  });
+
+  function sweep(task: Task) {
+    const taskStore = makeMockTaskStore([task]);
+    const lifecycleDeps = makeLifecycleDeps(taskStore);
+    return {
+      taskStore,
+      run: () => reclaimAgedHungSuspectTasks({
+        taskStore, lifecycleDeps,
+        isHungSuspect: () => true,
+        getLiveness: () => silentFor(TTL_MS + 60_000),
+        isHoldingOpenPr: () => false,
+      }, { now: NOW, ttlMs: TTL_MS }),
+    };
+  }
+
+  it('leaves a past-TTL task alone while the operator holds an unsent draft in it', async () => {
+    operatorDraftRegistry.record('kookr-hung', { text: 'un prompt à moitié écrit' }, NOW.getTime() - 10 * 60_000);
+    const { taskStore, run } = sweep(makeHungTask());
+
+    const result = await run();
+
+    expect(result.reclaimedTaskIds).toEqual([]);
+    expect(taskStore.terminateTask).not.toHaveBeenCalled();
+  });
+
+  it('still reclaims the same task once the draft is gone', async () => {
+    const { run } = sweep(makeHungTask());
+    expect((await run()).reclaimedTaskIds).toEqual(['task-1']);
   });
 });

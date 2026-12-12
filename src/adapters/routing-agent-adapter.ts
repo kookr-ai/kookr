@@ -24,6 +24,12 @@ export class RoutingAgentAdapter implements AgentAdapter {
   constructor(
     private taskStore: TaskStore,
     private registry: AdapterRegistry,
+    /**
+     * Called after text is sent to a session by anything other than the
+     * dashboard terminal (a reply, Lucy, `kookr reply`). That text goes into
+     * the same input box as an operator's unsent draft, so the draft is gone.
+     */
+    private onProgrammaticInput?: (tmuxName: string) => void,
   ) {
     for (const adapter of registry.getAll()) {
       adapter.onEvent((tmuxName, event, meta) => {
@@ -51,7 +57,8 @@ export class RoutingAgentAdapter implements AgentAdapter {
 
   async sendInput(tmuxName: string, text: string, opts?: SendInputOptions): Promise<void> {
     const target = this.resolve(tmuxName);
-    return opts ? target.sendInput(tmuxName, text, opts) : target.sendInput(tmuxName, text);
+    await (opts ? target.sendInput(tmuxName, text, opts) : target.sendInput(tmuxName, text));
+    this.onProgrammaticInput?.(tmuxName);
   }
 
   async sendKeystroke(tmuxName: string, key: string): Promise<void> {

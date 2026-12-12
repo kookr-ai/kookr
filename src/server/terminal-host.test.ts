@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { WebSocket } from 'ws';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TerminalHostBackend } from './terminal-host.js';
+import { operatorDraftRegistry } from './operator-draft-registry.js';
 import { ViewerConnectionRegistry } from './viewer-connection-registry.js';
 import { TERMINAL_V2_PROTOCOL } from '../shared/terminal-protocol.js';
 
@@ -98,6 +99,21 @@ describe('NFR-TERM-001: native isolated terminal ownership', () => {
       persistenceBytes: expect.any(Number), rssBytes: expect.any(Number),
     });
     expect(await backend.isAlive('shell')).toBe(true);
+  });
+
+  it('relays the operator input of a child-owned bridge into the parent draft registry (issue #4268)', async () => {
+    const backend = await start(); const { ws, controls } = await connect(backend);
+    const generation = controls.find((frame) => frame.type === 'hello')!.generation;
+    try {
+      ws.send(JSON.stringify({ type: 'paste', generation, text: 'un prompt non envoyé' }));
+      await expect.poll(() => operatorDraftRegistry.get('shell')?.text).toBe('un prompt non envoyé');
+      ws.send(JSON.stringify({ type: 'input', generation, text: '!' }));
+      await expect.poll(() => operatorDraftRegistry.get('shell')?.text).toBe('un prompt non envoyé!');
+      ws.send(JSON.stringify({ type: 'input', generation, text: '\r' }));
+      await expect.poll(() => operatorDraftRegistry.get('shell')).toBeUndefined();
+    } finally {
+      operatorDraftRegistry.clear('shell');
+    }
   });
 
   it('hands off an established socket so child-local pong survives a 200 ms parent stall', async () => {

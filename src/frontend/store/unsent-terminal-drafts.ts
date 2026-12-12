@@ -113,6 +113,7 @@ export function loadUnsentTerminalDraft(taskId: string, sessionName: string): st
 export function findRecoverableTerminalDraft(
   taskId: string,
   currentSessionName: string | null,
+  currentSessionStartedAtMs?: number | null,
 ): UnsentTerminalDraft | null {
   const store = storage();
   if (!store) return null;
@@ -121,6 +122,11 @@ export function findRecoverableTerminalDraft(
     for (const { draft } of allEntries(store)) {
       if (!draft || draft.taskId !== taskId || draft.sessionName === currentSessionName) continue;
       if (!isMeaningfulOperatorDraft(draft.text)) continue;
+      // A session that ended before the one on screen began is the only kind
+      // that can be "closed while you were writing". A draft touched after
+      // the current session started belongs to another session that is still
+      // live, so it is not offered here.
+      if (typeof currentSessionStartedAtMs === 'number' && draft.savedAt > currentSessionStartedAtMs) continue;
       if (!latest || draft.savedAt > latest.savedAt) latest = draft;
     }
     return latest;
@@ -144,5 +150,30 @@ export function discardRecoverableTerminalDrafts(taskId: string, currentSessionN
     }
   } catch {
     // Nothing else to do.
+  }
+}
+
+/** Fired on `window` when a task's stored drafts were dropped from outside the terminal. */
+export const UNSENT_DRAFTS_CLEARED_EVENT = 'kookr:unsent-terminal-drafts-cleared';
+
+/**
+ * The operator's prompt was sent without going through the terminal (the reply
+ * box), so no stored draft of this task is still unsent. Removes every stored
+ * draft of the task and tells the open terminal panel to forget its in-memory
+ * copy, so a later keystroke does not resurrect the sent text.
+ */
+export function clearUnsentTerminalDraftsForTask(taskId: string): void {
+  const store = storage();
+  try {
+    if (store) {
+      for (const { key, draft } of allEntries(store)) {
+        if (draft && draft.taskId === taskId) store.removeItem(key);
+      }
+    }
+  } catch {
+    // Nothing else to do.
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(UNSENT_DRAFTS_CLEARED_EVENT, { detail: { taskId } }));
   }
 }

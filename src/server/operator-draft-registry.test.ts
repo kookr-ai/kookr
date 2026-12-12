@@ -66,6 +66,18 @@ describe('OperatorDraftRegistry', () => {
     expect(registry.hasUnsentDraft(task, T0 + 2)).toBe(false);
   });
 
+  it('drops entries for sessions that ended without telling it, once they are idle', () => {
+    const registry = new OperatorDraftRegistry();
+    registry.record('kookr-gone', { text: 'oublié' }, T0);
+    registry.recordComposerDraft('task-gone', true, T0);
+
+    // Any later input prunes what has been idle past the bound.
+    registry.record('kookr-b', { text: 'x' }, T0 + OPERATOR_DRAFT_VETO_MAX_IDLE_MS + 1);
+    expect(registry.get('kookr-gone')).toBeUndefined();
+    expect(registry.get('kookr-b')).toBeDefined();
+    expect(registry.hasUnsentDraft({ id: 'task-gone', ...taskWith({ id: 'kookr-x' }) }, T0 + 1)).toBe(false);
+  });
+
   it('clear() drops a session draft', () => {
     const registry = new OperatorDraftRegistry();
     registry.record('kookr-a', { text: 'x' }, T0);

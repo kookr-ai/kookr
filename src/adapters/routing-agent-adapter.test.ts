@@ -62,6 +62,26 @@ describe('RoutingAgentAdapter', () => {
       expect(claudeAdapter.sendInput).not.toHaveBeenCalled();
     });
 
+    test('reports programmatic input after it was delivered, so an unsent draft there can be dropped', async () => {
+      const onInput = vi.fn();
+      const withHook = new RoutingAgentAdapter(taskStore, registry, onInput);
+      const task = taskStore.createTask({ prompt: 'test', cwd: '/cwd' });
+      taskStore.addSession(task.id, {
+        tmuxSession: 'kookr-claude-9',
+        agentType: 'claude-code',
+        cwd: '/cwd',
+        createdAt: new Date(),
+      });
+
+      await withHook.sendInput('kookr-claude-9', 'reply text');
+      expect(onInput).toHaveBeenCalledWith('kookr-claude-9');
+
+      (claudeAdapter.sendInput as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('write failed'));
+      onInput.mockClear();
+      await expect(withHook.sendInput('kookr-claude-9', 'again')).rejects.toThrow('write failed');
+      expect(onInput).not.toHaveBeenCalled();
+    });
+
     test('routes to claude-code adapter for claude sessions', async () => {
       const task = taskStore.createTask({ prompt: 'test', cwd: '/cwd' });
       taskStore.addSession(task.id, {

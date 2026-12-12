@@ -6,6 +6,7 @@ import { splitOwnPullRequests } from '../../shared/task-own-pull-requests.js';
 import { lazyWithReload } from '../lazy-with-reload.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useKookrStore } from '../store/useStore.js';
+import { clearUnsentTerminalDraftsForTask } from '../store/unsent-terminal-drafts.js';
 import type { AgentState, ClientMessage, PermissionRequestBinding } from '../../shared/protocol.js';
 import { isTerminalStatus } from '../../shared/contracts/task-status.js';
 import type { TaskStatus } from '../../shared/contracts/task-status.js';
@@ -659,6 +660,16 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   useEffect(() => {
     if (agent?.taskId) composerDraftReporterRef.current?.report(agent.taskId, input);
   }, [agent?.taskId, input]);
+  // The server forgets these reports on restart. When the dashboard reconnects,
+  // send the current answer again instead of waiting for the next edit.
+  const connected = useKookrStore((s) => s.connected);
+  const inputRef2 = useRef(input);
+  inputRef2.current = input;
+  useEffect(() => {
+    if (!connected) return;
+    composerDraftReporterRef.current?.forget();
+    if (agent?.taskId) composerDraftReporterRef.current?.report(agent.taskId, inputRef2.current);
+  }, [connected, agent?.taskId]);
 
   // Auto-grow the reply textarea with its content (1 row up to ~6 rows), then
   // scroll internally. Runs on every input change so drafts, typing, and voice
@@ -797,6 +808,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     }
     setInput('');
     clearDetailReplyDraft(replyDraftScope);
+    if (agent.taskId) clearUnsentTerminalDraftsForTask(agent.taskId);
     clearSuggestion(agent.agentId);
     showSentOverlay(agentName);
     if (!isDirectReply) {
@@ -865,6 +877,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     }
     setInput('');
     clearDetailReplyDraft(replyDraftScope);
+    if (agent.taskId) clearUnsentTerminalDraftsForTask(agent.taskId);
     clearSuggestion(agent.agentId);
     showSentOverlay(agentName);
     if (andNext && !isDirectReply) {
@@ -1404,6 +1417,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
                         <TerminalPanel
                           tmuxName={agent.agentId}
                           taskId={agent.taskId ?? null}
+                          sessionStartedAtMs={agent.sessionCreatedAt ? Date.parse(agent.sessionCreatedAt) || null : null}
                           agentType={agent.agentType}
                           visible={terminalVisible}
                           onEmptySubmit={terminalEmptyEnterAdvance ? handleEmptyEnterAdvance : undefined}

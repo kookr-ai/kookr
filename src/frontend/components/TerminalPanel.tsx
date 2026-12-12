@@ -31,6 +31,7 @@ import { reduceOperatorDraft, type OperatorDraftInput } from '../../shared/opera
 import {
   discardRecoverableTerminalDrafts,
   findRecoverableTerminalDraft,
+  UNSENT_DRAFTS_CLEARED_EVENT,
   loadUnsentTerminalDraft,
   saveUnsentTerminalDraft,
   type UnsentTerminalDraft,
@@ -78,6 +79,12 @@ interface Props {
    * task (it was closed while the operator was writing) is offered back.
    */
   taskId?: string | null;
+  /**
+   * When the session on screen started (epoch ms). A stored draft touched
+   * after this belongs to another session that is still live, so it is not
+   * offered as a prompt "lost" in a closed one.
+   */
+  sessionStartedAtMs?: number | null;
 }
 
 function usesAbsoluteTuiGeometry(agentType: string | null | undefined): boolean {
@@ -175,7 +182,7 @@ function emptyTerminalEnterAdvanceScreen(
   return emptyEnterAdvances(screen, turnState) ? screen : null;
 }
 
-export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visible, agentType, onEmptySubmit, turnState, onOpenFile, taskId }: Props) {
+export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visible, agentType, onEmptySubmit, turnState, onOpenFile, taskId, sessionStartedAtMs }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
@@ -964,10 +971,22 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
   // A prompt left unsent in an earlier session of this task (the task was
   // closed while the operator was writing it) is offered back on reopen.
   useEffect(() => {
-    setRecoveredDraft(taskId ? findRecoverableTerminalDraft(taskId, tmuxName) : null);
+    setRecoveredDraft(taskId ? findRecoverableTerminalDraft(taskId, tmuxName, sessionStartedAtMs) : null);
     recoveredDraftRestoredRef.current = false;
     setRecoveredDraftRestored(false);
-  }, [taskId, tmuxName]);
+  }, [taskId, tmuxName, sessionStartedAtMs]);
+
+  // The prompt was sent from the reply box: what this panel remembers as
+  // unsent is gone, and nothing is left to recover.
+  useEffect(() => {
+    function onCleared(event: Event) {
+      if ((event as CustomEvent<{ taskId?: string }>).detail?.taskId !== taskIdRef.current) return;
+      operatorDraftRef.current = '';
+      setRecoveredDraft(null);
+    }
+    window.addEventListener(UNSENT_DRAFTS_CLEARED_EVENT, onCleared);
+    return () => window.removeEventListener(UNSENT_DRAFTS_CLEARED_EVENT, onCleared);
+  }, []);
 
   // One protocol owner per selected, visible terminal. The writer itself lives
   // with xterm, so a previous socket's parser must drain before replacement.

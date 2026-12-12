@@ -24,6 +24,7 @@ import {
   type AgentPreflightSnapshot,
   type PreflightLogger,
 } from '../agent-preflight.js';
+import { operatorDraftRegistry } from '../operator-draft-registry.js';
 import { runAgentLauncherPreflight } from '../agent-launcher-preflight.js';
 import { resolveClaudeAccountsFile } from '../../core/claude-accounts.js';
 import { claudeAccountLoader, resolveClaudeAccountLaunch } from '../claude-account-launch.js';
@@ -309,7 +310,8 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
     console.debug(`[startup] opencode agent disabled (set ${OPENCODE_ENABLED_ENV}=1 to enable)`);
   }
 
-  const adapter = new RoutingAgentAdapter(deps.taskStore, adapterRegistry);
+  const adapter = new RoutingAgentAdapter(deps.taskStore, adapterRegistry, (tmuxName) =>
+    operatorDraftRegistry.clear(tmuxName));
 
   const agentPreflight = await runAdapterPreflights(adapterRegistry, {
     onFatal: deps.preflightOnFatal ?? ((): never => process.exit(1)),

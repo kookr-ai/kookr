@@ -2,6 +2,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   UNSENT_DRAFT_RETENTION_MS,
+  UNSENT_DRAFTS_CLEARED_EVENT,
+  clearUnsentTerminalDraftsForTask,
   discardRecoverableTerminalDrafts,
   findRecoverableTerminalDraft,
   saveUnsentTerminalDraft,
@@ -21,6 +23,27 @@ describe('unsent terminal drafts', () => {
       sessionName: 'kookr-old',
       text: 'Peux-tu aussi ajouter',
     });
+  });
+
+  it('does not offer a draft touched after the session on screen began (another live session of the task)', () => {
+    saveUnsentTerminalDraft('task-1', 'kookr-other-live', 'en cours ailleurs', 5_000);
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-view', 4_000)).toBeNull();
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-view', 6_000)).toMatchObject({ sessionName: 'kookr-other-live' });
+  });
+
+  it('drops every stored draft of the task when the prompt is sent elsewhere, and says so', () => {
+    saveUnsentTerminalDraft('task-1', 'kookr-old', 'envoyé par la boîte de réponse', 1_000);
+    saveUnsentTerminalDraft('task-2', 'kookr-x', 'autre tâche', 1_000);
+    const heard: unknown[] = [];
+    const listener = (e: Event) => heard.push((e as CustomEvent).detail);
+    window.addEventListener(UNSENT_DRAFTS_CLEARED_EVENT, listener);
+
+    clearUnsentTerminalDraftsForTask('task-1');
+    window.removeEventListener(UNSENT_DRAFTS_CLEARED_EVENT, listener);
+
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-new')).toBeNull();
+    expect(findRecoverableTerminalDraft('task-2', 'kookr-new')).not.toBeNull();
+    expect(heard).toEqual([{ taskId: 'task-1' }]);
   });
 
   it('does not offer the draft of the session still on screen (its text is still in the prompt)', () => {
