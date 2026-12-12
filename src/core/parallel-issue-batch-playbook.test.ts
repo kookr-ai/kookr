@@ -843,7 +843,7 @@ describe('parallel-issue-batch playbook: uncontested interactive bundles (RFC un
       const dir = mkdtempSync(join(tmpdir(), 'kookr-bundle-orphan-'));
       try {
         const calls = join(dir, 'gh.calls');
-        execFileSync('sh', ['-c', `cat > "${dir}/gh"`], { input: `#!/bin/sh\necho "$@" >> "${calls}"\ncase "$1 $2" in "pr list") printf '%s' "\${GH_OPEN_PRS:-0}" ;; esac\n` });
+        execFileSync('sh', ['-c', `cat > "${dir}/gh"`], { input: `#!/bin/sh\necho "$@" >> "${calls}"\ncase "$*" in *"--state all"*) printf '%s' "\${GH_ALL_PRS:-[]}" ;; *"pr list"*) printf '%s' "\${GH_OPEN_PRS:-0}" ;; esac\n` });
         execFileSync('sh', ['-c', `cat > "${dir}/curl"`], {
           input: [
             '#!/bin/sh',
@@ -862,11 +862,11 @@ describe('parallel-issue-batch playbook: uncontested interactive bundles (RFC un
             { issue: 20, added_assignee: true, state: 'delivered' },
           ],
         });
-        const attempt = (curlCode: string, curlStatus: string, openPrs = '0') => {
+        const attempt = (curlCode: string, curlStatus: string, openPrs = '0', allPrs = '[]') => {
           execFileSync('sh', ['-c', `rm -f "${calls}"; cat > "${dir}/prior.json"`], { input: ledger });
           execFileSync('bash', ['-c', `${between('bundle-assignment-ledger')}\nrelease_orphaned_bundle_assignments "${dir}/prior.json"`], {
             encoding: 'utf-8',
-            env: { PATH: `${dir}:${process.env.PATH}`, REPO, CURRENT_USER: 'me', KOOKR_TASK_ID: 'this-run', CURL_CODE: curlCode, CURL_STATUS: curlStatus, GH_OPEN_PRS: openPrs },
+            env: { PATH: `${dir}:${process.env.PATH}`, REPO, CURRENT_USER: 'me', KOOKR_TASK_ID: 'this-run', CURL_CODE: curlCode, CURL_STATUS: curlStatus, GH_OPEN_PRS: openPrs, GH_ALL_PRS: allPrs },
           });
           let log: string[] = [];
           try { log = readFileSync(calls, 'utf-8').trim().split('\n'); } catch { /* no gh calls */ }
@@ -884,6 +884,9 @@ describe('parallel-issue-batch playbook: uncontested interactive bundles (RFC un
         for (const [code, status] of [['200', 'inProgress'], ['200', 'pending'], ['200', 'open'], ['200', ''], ['500', ''], ['fail', '']]) {
           expect(edits(attempt(code, status)), `${code} ${status}`).toEqual([]);
         }
+        // Dead run, and the delivered member's PR was closed unmerged: that member is freed too.
+        const closed = attempt('404', '', '0', '[{"state":"CLOSED","mergedAt":null}]');
+        expect(edits(closed).sort()).toEqual(['issue edit 12 -R owner/repo --remove-assignee me', 'issue edit 20 -R owner/repo --remove-assignee me']);
         // The run is dead but its bundle PR is still open: that PR's members stay protected.
         expect(edits(attempt('404', '', '1'))).toEqual([]);
       } finally {
