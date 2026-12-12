@@ -72,6 +72,13 @@ export interface RetroVerifyEntry {
    * not why an intermediate filing attempt hiccuped.
    */
   verifyError?: string;
+  /**
+   * Bumped each time the same SHA is enqueued again while it is still in the
+   * file. A drain compares it against the value it read: a change means a
+   * fresh request landed mid-drain and must survive the drain's merge even if
+   * the drain just verified that SHA (#4376).
+   */
+  requeueGen?: number;
 }
 
 export interface EnqueueRetroVerifyResult {
@@ -209,6 +216,7 @@ export async function readPendingRetroVerify(spoolDir: string): Promise<RetroVer
           ...(typeof parsed.lastError === 'string' ? { lastError: parsed.lastError } : {}),
           ...(parsed.verifyFailed === true ? { verifyFailed: true } : {}),
           ...(typeof parsed.verifyError === 'string' ? { verifyError: parsed.verifyError } : {}),
+          ...(typeof parsed.requeueGen === 'number' && parsed.requeueGen > 0 ? { requeueGen: parsed.requeueGen } : {}),
         });
       }
     } catch {
@@ -280,22 +288,28 @@ async function withPendingLock<T>(spoolDir: string, fn: () => Promise<T>): Promi
 }
 
 /**
- * Write back a drain's outcome for the SHAs it read (`seenShas`) without
- * losing concurrent changes: re-read the current file, keep entries the drain
- * never saw, replace seen ones with their `retained` version, drop the rest.
+ * Write back a drain's outcome for the SHAs it read (`seenGens`: sha -> the
+ * `requeueGen` the drain saw) without losing concurrent changes: re-read the
+ * current file, keep entries the drain never saw, replace seen ones with their
+ * `retained` version, drop the rest. A seen SHA whose generation moved was
+ * re-enqueued mid-drain: if the drain retained nothing for it (it passed or
+ * its P1 was filed), the fresh request survives as the current entry.
  * Returns the number of entries left pending.
  */
 async function mergePendingAfterDrain(
   spoolDir: string,
-  seenShas: ReadonlySet<string>,
+  seenGens: ReadonlyMap<string, number>,
   retained: ReadonlyMap<string, RetroVerifyEntry>,
 ): Promise<number> {
   return withPendingLock(spoolDir, async () => {
     const current = await readPendingRetroVerify(spoolDir);
     const merged = current.flatMap((entry) => {
-      if (!seenShas.has(entry.sha)) return [entry];
+      const seenGen = seenGens.get(entry.sha);
+      if (seenGen === undefined) return [entry];
       const kept = retained.get(entry.sha);
-      return kept ? [kept] : [];
+      const requeued = (entry.requeueGen ?? 0) !== seenGen;
+      if (kept) return [requeued ? { ...kept, requeueGen: entry.requeueGen } : kept];
+      return requeued ? [entry] : [];
     });
     if (merged.length !== current.length || retained.size > 0) {
       await rewritePending(spoolDir, merged);
@@ -321,7 +335,14 @@ export async function enqueueRetroVerify(
   const path = retroVerifyQueuePendingPath(spoolDir);
   return withPendingLock(spoolDir, async () => {
     const existing = await readPendingRetroVerify(spoolDir);
-    if (existing.some((e) => e.sha === entry.sha)) {
+    const dup = existing.find((e) => e.sha === entry.sha);
+    if (dup) {
+      // Record the repeat request so a drain verifying this SHA right now
+      // cannot merge it away as "seen and passed".
+      await rewritePending(
+        spoolDir,
+        existing.map((e) => (e === dup ? { ...e, requeueGen: (e.requeueGen ?? 0) + 1 } : e)),
+      );
       return { enqueued: false, reason: 'duplicate', sha: entry.sha, path, pruned: 0 };
     }
     const { kept, pruned } = boundRetroVerifyQueue([...existing, entry], opts);
@@ -380,10 +401,10 @@ export async function drainRetroVerifyQueue(opts: {
     maxEntries: opts.maxEntries,
     maxAgeMs: opts.maxAgeMs,
   });
-  const seenShas = new Set(raw.map((e) => e.sha));
+  const seenGens = new Map(raw.map((e) => [e.sha, e.requeueGen ?? 0] as const));
   if (pending.length !== raw.length) {
     // Merge, not overwrite: an enqueue may have landed since the read.
-    await mergePendingAfterDrain(opts.spoolDir, seenShas, new Map(pending.map((e) => [e.sha, e])));
+    await mergePendingAfterDrain(opts.spoolDir, seenGens, new Map(pending.map((e) => [e.sha, e])));
   }
 
   const empty: DrainRetroVerifyResult = {
@@ -490,7 +511,7 @@ export async function drainRetroVerifyQueue(opts: {
   // meanwhile: merge into the current file instead of overwriting it.
   const remainingCount = await mergePendingAfterDrain(
     opts.spoolDir,
-    seenShas,
+    seenGens,
     new Map(remaining.map((e) => [e.sha, e])),
   );
 

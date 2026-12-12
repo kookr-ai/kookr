@@ -176,6 +176,8 @@ export class CommandJournal {
    * never stats/renames an audit file that another rotation just moved.
    */
   private writeQueue: Promise<void> = Promise.resolve();
+  /** Appends accepted but not yet settled (the running one plus any queued behind it). */
+  private pendingAppends = 0;
 
   private constructor(
     private readonly auditPath: string,
@@ -442,10 +444,15 @@ export class CommandJournal {
 
   private append(row: CommandAuditRow): Promise<void> {
     const line = `${JSON.stringify(row)}\n`;
+    this.pendingAppends += 1;
     const run = this.writeQueue.then(async () => {
-      await mkdir(dirname(this.auditPath), { recursive: true });
-      await appendFile(this.auditPath, line, 'utf8');
-      await this.compactIfNeeded();
+      try {
+        await mkdir(dirname(this.auditPath), { recursive: true });
+        await appendFile(this.auditPath, line, 'utf8');
+        await this.compactIfNeeded();
+      } finally {
+        this.pendingAppends -= 1;
+      }
     });
     // A failed write must reject its own caller but not wedge later writers.
     this.writeQueue = run.catch(() => {});
@@ -518,6 +525,11 @@ export class CommandJournal {
 
   private async compactIfNeeded(): Promise<void> {
     if (this.compactAfterBytes <= 0) return;
+    // Callers mutate in-memory state before queueing their append, so a
+    // snapshot taken while other appends are queued behind this one would
+    // capture state the audit log does not hold yet (and never will if one of
+    // those appends fails). Defer; the last queued append compacts instead.
+    if (this.pendingAppends > 1) return;
     const size = (await stat(this.auditPath)).size;
     if (size - this.lastCompactedAuditSize < this.compactAfterBytes) return;
     await this.rotateActiveAudit();

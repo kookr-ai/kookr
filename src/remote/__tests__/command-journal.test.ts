@@ -3,6 +3,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
+// Passthrough wrapper so one test can make a chosen audit append fail.
+const appendFileHook = vi.hoisted(() => ({ failWhen: null as null | ((data: unknown) => boolean) }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    appendFile: (async (...args: Parameters<typeof actual.appendFile>) => {
+      if (appendFileHook.failWhen?.(args[1])) throw new Error('simulated append failure');
+      return actual.appendFile(...args);
+    }) as typeof actual.appendFile,
+  };
+});
+
 import { executeWithPipeline } from '../command-pipeline.js';
 import { CommandJournal, type CommandEnvelope } from '../command-journal.js';
 import { asActorId, asClientId, asCommandId, asGrantId, asIdempotencyKey, asNodeEpoch, asNodeId, asSessionEpoch, asSessionId } from '../ids.js';
@@ -447,6 +460,33 @@ describe('CommandJournal and pipeline', () => {
       compactAfterBytes: Number.MAX_SAFE_INTEGER,
     });
     for (const grant of grants) expect(restarted.hasTombstone(asGrantId(grant))).toBe(true);
+  });
+
+  it('does not snapshot rows queued behind the append that triggers compaction (a queued append may still fail)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kookr-command-snapshot-queued-'));
+    const journal = await CommandJournal.open({
+      kookrDir: dir,
+      nodeId: asNodeId('node-1'),
+      nodeEpoch: asNodeEpoch('1'),
+      compactAfterBytes: 1,
+    });
+    appendFileHook.failWhen = (data) => typeof data === 'string' && data.includes('grant-doomed');
+    try {
+      const first = journal.appendIntent(command({ commandId: asCommandId('cmd-ok') }));
+      const doomed = journal.revokeGrant(asGrantId('grant-doomed'));
+      const [firstResult, doomedResult] = await Promise.allSettled([first, doomed]);
+      expect(firstResult.status).toBe('fulfilled');
+      expect(doomedResult.status).toBe('rejected');
+    } finally {
+      appendFileHook.failWhen = null;
+    }
+    const restarted = await CommandJournal.open({
+      kookrDir: dir,
+      nodeId: asNodeId('node-1'),
+      nodeEpoch: asNodeEpoch('1'),
+      compactAfterBytes: Number.MAX_SAFE_INTEGER,
+    });
+    expect(restarted.hasTombstone(asGrantId('grant-doomed'))).toBe(false);
   });
 
   it('replays the compacted snapshot plus rows appended after the snapshot offset', async () => {
