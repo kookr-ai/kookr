@@ -7,6 +7,7 @@ import '@xterm/xterm/css/xterm.css';
 import { useKookrStore } from '../store/useStore.js';
 import { isTerminalStatus } from '../../shared/contracts/task-status.js';
 import { registerTerminalSend } from '../terminal-send.js';
+import { copyText } from '../clipboard.js';
 import { isMultilinePaste } from '../terminal-paste.js';
 import {
   attachImagesToTerminal,
@@ -235,6 +236,7 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
   const searchOpenRef = useRef(false);
   const visibleRef = useRef(visible);
   const lastSafePasteAtRef = useRef(0);
+  const lastPasteEventAtRef = useRef(0);
   const atBottomRef = useRef(true);
   const pendingJumpLinesRef = useRef(0);
   const jumpLatestTimerRef = useRef<number | null>(null);
@@ -507,15 +509,51 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
       },
     });
 
+    const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform ?? '');
+
     // Let Alt+key combinations bubble to the global shortcut handler
-    // instead of being swallowed by xterm.js
+    // instead of being swallowed by xterm.js, and handle standard browser
+    // terminal copy/paste shortcuts cleanly across Linux, Windows, and macOS.
     terminal.attachCustomKeyEventHandler((e) => {
       if (!visibleRef.current) return false;
       if (handleTerminalFontSizeShortcut(e)) return false;
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.type === 'keydown' && e.key.toLowerCase() === 'f') {
+      const lowerKey = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.type === 'keydown' && lowerKey === 'f') {
         e.preventDefault();
         e.stopPropagation();
         openSearch();
+        return false;
+      }
+      if (e.type === 'keydown' && e.ctrlKey && !e.altKey && !e.metaKey && lowerKey === 'c') {
+        if (e.shiftKey) {
+          // Ctrl+Shift+C: universal Linux/Windows terminal copy. Prevent
+          // default so Chrome does not open DevTools Inspect Element.
+          e.preventDefault();
+          e.stopPropagation();
+          const sel = terminal.getSelection();
+          if (sel) void copyText(sel).catch(() => {});
+          return false;
+        }
+        if (!isMac && terminal.hasSelection()) {
+          // Ctrl+C with an active selection copies instead of sending SIGINT on
+          // Linux/Windows; clearing selection makes a second Ctrl+C interrupt
+          // as expected. On macOS, Cmd+C is copy so Ctrl+C stays SIGINT.
+          e.preventDefault();
+          e.stopPropagation();
+          const sel = terminal.getSelection();
+          if (sel) void copyText(sel).catch(() => {});
+          terminal.clearSelection();
+          return false;
+        }
+      }
+      if (e.type === 'keydown' && e.metaKey && !e.ctrlKey && !e.altKey && lowerKey === 'c' && terminal.hasSelection()) {
+        // Let macOS Cmd+C fire the browser's native `copy` event on xterm.
+        return false;
+      }
+      if (e.type === 'keydown' && e.ctrlKey && !e.altKey && !e.metaKey && lowerKey === 'v' && (e.shiftKey || !isMac)) {
+        // Let the browser deliver a native `paste` event instead of letting
+        // xterm cancel the keydown and emit raw ^V (0x16) to the PTY. On macOS,
+        // Cmd+V is paste so plain Ctrl+V stays literal ^V for terminal TUIs.
         return false;
       }
       if (searchOpenRef.current && e.type === 'keydown' && e.key === 'Escape') {
@@ -627,6 +665,7 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
     // left on xterm's raw path untouched. Raw multiline paste stays available
     // through the explicit "Paste raw" context-menu action.
     function handlePasteCapture(e: ClipboardEvent) {
+      lastPasteEventAtRef.current = Date.now();
       const pasted = e.clipboardData?.getData('text') ?? '';
       if (!pasted) {
         // An image on the clipboard with no text: upload it and paste its path
@@ -635,12 +674,12 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
         // a text-less clipboard with no image falls through untouched.
         //
         // This runs only when the browser delivers a `paste` event: macOS
-        // Cmd+V, Shift+Insert, or the browser's Edit ▸ Paste. Plain Ctrl+V
-        // never gets here — xterm forwards it to the agent as ^V, and Claude
-        // Code / Codex treat ^V as their own "paste image from the host
-        // clipboard" key. Intercepting it as well would attach the image twice
-        // wherever the agent can read the same clipboard. The right-click
-        // "Paste" action (handlePaste) is the explicit clipboard-image path.
+        // Cmd+V, Linux/Windows Ctrl+V and Ctrl+Shift+V (yielded above so xterm
+        // never sends ^V alongside the paste), Shift+Insert, or Edit ▸ Paste.
+        // On macOS, plain Ctrl+V still belongs to xterm (^V) so Claude Code /
+        // Codex handle host-clipboard image paste once without double-attaching.
+        // The right-click "Paste" action (handlePaste) is the explicit
+        // clipboard-image path on every platform.
         const images = imageFilesFromClipboard(e.clipboardData);
         if (images.length > 0 && visibleRef.current) {
           e.preventDefault();
@@ -660,19 +699,24 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
     // phase for paste fallback and empty-Enter navigation before xterm can
     // forward ambiguous bytes to the agent.
     function handleKeyDownCapture(e: KeyboardEvent) {
-      if (
+      const isPasteShortcut =
         e.type === 'keydown'
         && e.key.toLowerCase() === 'v'
-        && (e.ctrlKey || e.metaKey)
         && !e.altKey
         && !e.isComposing
-      ) {
+        && ((e.metaKey && !e.ctrlKey) || (e.ctrlKey && !e.metaKey && (e.shiftKey || !isMac)));
+      if (isPasteShortcut) {
         const keydownAt = Date.now();
+        const isShiftPaste = e.shiftKey;
         window.setTimeout(() => {
-          if (lastSafePasteAtRef.current >= keydownAt) return;
-          void pasteFromClipboard((text) => {
-            if (isMultilinePaste(text)) sendSafePaste(text);
-          });
+          if (Math.max(lastPasteEventAtRef.current, lastSafePasteAtRef.current) >= keydownAt) return;
+          void pasteFromClipboard(
+            (text) => {
+              if (isMultilinePaste(text)) sendSafePaste(text);
+              else terminalRef.current?.paste(text);
+            },
+            isShiftPaste ? (images) => { void attachImageFiles(images); } : undefined,
+          );
         }, 0);
         return;
       }
@@ -815,7 +859,7 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
 
   async function copyRecoveredDraft() {
     if (!recoveredDraft) return;
-    try { await navigator.clipboard.writeText(recoveredDraft.text); } catch { /* clipboard denied */ }
+    try { await copyText(recoveredDraft.text); } catch { /* clipboard denied */ }
   }
 
   function dismissRecoveredDraft() {
@@ -950,7 +994,7 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
   async function handleCopy() {
     const sel = terminalRef.current?.getSelection();
     if (sel) {
-      try { await navigator.clipboard.writeText(sel); } catch { /* clipboard denied */ }
+      try { await copyText(sel); } catch { /* clipboard denied */ }
     }
     setMenu(null);
   }

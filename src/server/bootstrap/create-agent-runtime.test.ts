@@ -397,15 +397,17 @@ describe('createAgentRuntime — agy-cli registration policy', () => {
     };
   }
 
-  test('registers agy-cli when preflight passes', async () => {
+  test('registers agy-cli when preflight passes without probing twice', async () => {
+    const agyProbeExec = vi.fn(async () => ({ stdout: '1.5.23\n', stderr: '' }));
     const runtime = await createAgentRuntime(
       agyDeps({
         agyBin: '/fake/agy',
-        agyProbeExec: async () => ({ stdout: '1.5.23\n', stderr: '' }),
+        agyProbeExec,
       }),
     );
     expect(runtime.adapterRegistry.getTypes()).toContain('agy-cli');
     expect(runtime.agentPreflight['agy-cli']?.status).toBe('ok');
+    expect(agyProbeExec).toHaveBeenCalledTimes(1);
   });
 
   test('skips registration with a warning when default agy binary is absent', async () => {
