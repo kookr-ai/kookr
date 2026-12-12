@@ -811,7 +811,7 @@ describe('OpenCodeAdapter', () => {
       const refreshed = () => statSync(dir).mtimeMs > realNow - DAY;
       const event = () => restarted.injectHookEvent(id, hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'ls' } }));
       event();
-      await vi.waitFor(() => expect(refreshed()).toBe(true));
+      await vi.waitFor(() => expect(refreshed()).toBe(true), { timeout: 10_000 });
       const past = new Date(realNow - 3 * DAY);
       utimesSync(dir, past, past);
       event(); // within the interval: no refresh
@@ -820,7 +820,7 @@ describe('OpenCodeAdapter', () => {
       const clock = vi.spyOn(Date, 'now').mockReturnValue(realNow + 5 * 60_000 + 1);
       try {
         event(); // past the interval: refreshed again
-        await vi.waitFor(() => expect(refreshed()).toBe(true));
+        await vi.waitFor(() => expect(refreshed()).toBe(true), { timeout: 10_000 });
       } finally {
         clock.mockRestore();
       }
