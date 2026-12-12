@@ -102,9 +102,13 @@ approach.
 **Severity.** `warning`.
 
 **Trigger.** Detected in `src/core/anomaly-detector.ts` (`detectRepeatedError`):
-the same normalized fingerprint of an `error` event message recurs at least
-`repeatedErrorThreshold` times (default `3`) within the detection window
-(`windowSize`, default `50` events). The fingerprint ignores volatile
+the same normalized fingerprint of an `error` or `tool_error` (hook
+`PostToolUseFailure`) event message recurs at least `repeatedErrorThreshold`
+times (default `3`) within the detection window (`windowSize`, default `50`
+events), counting only the current failure streak: a successful `tool_result`
+or a turn boundary (`stop`, `stop_failure`, `user_prompt`, `session_start`,
+`session_end`) resets it, and interrupts and empty messages are skipped. A loop
+that interleaves successful calls with the same failing call never fires. The fingerprint ignores volatile
 timestamps, UUIDs, hex IDs, filesystem paths, standalone numbers,
 whitespace/case, and Unicode normalization differences.
 

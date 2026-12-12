@@ -3828,6 +3828,25 @@ describe('isTaskBlockingSchedule', () => {
     expect(isTaskBlockingSchedule(task, now)).toBe(false);
   });
 
+  // #4389: hook events stamp session.lastEventAt without bumping updatedAt.
+  it('keeps blocking a stale-updatedAt task whose session emitted a recent event', () => {
+    const task = {
+      status: 'inProgress' as const,
+      updatedAt: new Date(now.getTime() - SCHEDULE_GATE_MAX_TASK_AGE_MS - 1),
+      sessions: [{ lastEventAt: now.getTime() - 60_000 }, {}],
+    };
+    expect(isTaskBlockingSchedule(task, now)).toBe(true);
+  });
+
+  it('still treats a task as abandoned when its last session event is also stale', () => {
+    const task = {
+      status: 'inProgress' as const,
+      updatedAt: new Date(now.getTime() - SCHEDULE_GATE_MAX_TASK_AGE_MS - 1),
+      sessions: [{ lastEventAt: now.getTime() - SCHEDULE_GATE_MAX_TASK_AGE_MS - 5 }],
+    };
+    expect(isTaskBlockingSchedule(task, now)).toBe(false);
+  });
+
   it('keeps dependency-parked scheduled work blocking beyond the staleness threshold', () => {
     const task = {
       status: 'pending' as const,

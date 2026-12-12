@@ -132,6 +132,8 @@ The system SHOULD detect when an agent keeps hitting the same error without chan
 
 **Acceptance criteria:**
 - Same normalized error fingerprint repeated ≥ threshold (default: 3) times triggers `repeated_error` anomaly
+- Both `error` events and `tool_error` events (hook `PostToolUseFailure`) count; interrupts and empty messages do not
+- Only the **current failure streak** counts. A successful `tool_result` or a turn boundary (`stop`, `stop_failure`, `user_prompt`, `session_start`, `session_end`) resets it. A loop that interleaves successful calls with the same failing call (a Bash failure, a Read, the same Bash failure, ...) therefore never reaches the threshold; this is a known limitation of the streak design
 - Different normalized error templates do not trigger the anomaly
 - Anomaly explanation includes the latest raw repeated error message and the anomaly includes the count
 - **Stop event suppression:** When the last event is `stop`, repeated_error detection is suppressed

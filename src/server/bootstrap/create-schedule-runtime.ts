@@ -265,9 +265,10 @@ export async function createScheduleRuntime(deps: ScheduleRuntimeDeps): Promise<
       const task = deps.taskStore.getTask(taskId);
       const blocking = isTaskBlockingSchedule(task);
       if (task && !blocking && isActiveStatus(task.status)) {
-        const ageHours = (Date.now() - task.updatedAt.getTime()) / 3_600_000;
+        const lastActivityMs = Math.max(task.updatedAt.getTime(), ...task.sessions.map((s) => s.lastEventAt ?? 0));
+        const ageHours = (Date.now() - lastActivityMs) / 3_600_000;
         console.warn(
-          `[schedule] Task ${taskId} treated as abandoned (${ageHours.toFixed(1)}h since update); allowing next run`,
+          `[schedule] Task ${taskId} treated as abandoned (${ageHours.toFixed(1)}h since last activity); allowing next run`,
         );
       }
       return blocking;

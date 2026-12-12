@@ -33,28 +33,41 @@ describe('SessionActivityProcessor', () => {
     expect(lastEventAt(store, taskId, 'agent-2')).toBeUndefined();
   });
 
+  // Regression for #4389: a hook event is liveness, not a change to the task.
+  test('does not bump task.updatedAt but still marks the task dirty', () => {
+    const { store, taskId } = storeWithSessions();
+    const before = store.getTask(taskId)!.updatedAt.getTime();
+    const dirty = vi.spyOn(store as unknown as { markTaskDirty(id: string): void }, 'markTaskDirty');
+    const processor = createSessionActivityProcessor({ taskLookup: store, now: () => 1234 });
+
+    processor.process('agent-1');
+
+    expect(store.getTask(taskId)!.updatedAt.getTime()).toBe(before);
+    expect(dirty).toHaveBeenCalledWith(taskId);
+  });
+
   test('does nothing when no owner task is found', () => {
-    const updateSession = vi.fn();
+    const recordSessionActivity = vi.fn();
     const processor = createSessionActivityProcessor({
-      taskLookup: { findTaskBySession: vi.fn().mockReturnValue(null), updateSession },
+      taskLookup: { findTaskBySession: vi.fn().mockReturnValue(null), recordSessionActivity },
       now: () => 1234,
     });
 
     expect(() => processor.process('agent-1')).not.toThrow();
-    expect(updateSession).not.toHaveBeenCalled();
+    expect(recordSessionActivity).not.toHaveBeenCalled();
   });
 
   test('does not throw when the owner task no longer lists the session', () => {
-    const updateSession = vi.fn();
+    const recordSessionActivity = vi.fn();
     const processor = createSessionActivityProcessor({
       taskLookup: {
         findTaskBySession: vi.fn().mockReturnValue({ id: 't1', sessions: [{ tmuxSession: 'other' }] }),
-        updateSession,
+        recordSessionActivity,
       },
       now: () => 1234,
     });
 
     expect(() => processor.process('agent-1')).not.toThrow();
-    expect(updateSession).not.toHaveBeenCalled();
+    expect(recordSessionActivity).not.toHaveBeenCalled();
   });
 });

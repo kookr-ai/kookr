@@ -597,9 +597,7 @@ export function wireEventPipeline(deps: EventPipelineDeps): {
       monitor.recordProviderProgress(tmuxName);
       if (ownerTask) {
         const session = ownerTask.sessions.find((candidate) => candidate.tmuxSession === tmuxName);
-        taskStore.updateSession(ownerTask.id, tmuxName, {
-          lastEventAt: Math.max(session?.lastEventAt ?? 0, observedAt),
-        });
+        taskStore.recordSessionActivity(ownerTask.id, tmuxName, Math.max(session?.lastEventAt ?? 0, observedAt));
         publishTaskProjection(ownerTask.id);
       }
       broadcastSnapshot();

@@ -311,7 +311,7 @@ export class TaskShareService {
             sessionAlias: 'primary',
             sessionId: session.tmuxSession as SessionId,
             sessionEpoch,
-            lastActivityAt: task.updatedAt.toISOString(),
+            lastActivityAt: new Date(Math.max(task.updatedAt.getTime(), session.lastEventAt ?? 0)).toISOString(),
           },
         },
       },

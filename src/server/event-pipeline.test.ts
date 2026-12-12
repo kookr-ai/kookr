@@ -111,6 +111,7 @@ function createMockDeps(): {
     taskStore: {
       findTaskBySession: vi.fn().mockReturnValue(null),
       updateSession: vi.fn(),
+      recordSessionActivity: vi.fn(),
       listTasks: vi.fn().mockReturnValue([]),
       listRelations: vi.fn().mockReturnValue([]),
     } as any,
@@ -734,6 +735,24 @@ describe('wireEventPipeline – stale suggestion clearing (integration)', () => 
     const before = Date.now();
     adapter.injectHookEvent(tmuxName, makeToolUseHook());
     expect(lastEventAt()).toBeGreaterThanOrEqual(before);
+  });
+
+  test('issue #4389: a live hook event leaves task.updatedAt alone', async () => {
+    setup();
+    const tmuxName = await launchAgent();
+    const task = taskStore.findTaskBySession(tmuxName)!;
+    const session = () => taskStore.getTask(task.id)!.sessions.find((s) => s.tmuxSession === tmuxName)!;
+    const updatedAt = () => taskStore.getTask(task.id)!.updatedAt.getTime();
+    // The first tool_use flips the turn state, which legitimately bumps updatedAt.
+    adapter.injectHookEvent(tmuxName, makeToolUseHook());
+    taskStore.updateSession(task.id, tmuxName, { lastEventAt: 1 });
+    const before = updatedAt();
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    adapter.injectHookEvent(tmuxName, makeToolUseHook());
+
+    expect(session().lastEventAt).toBeGreaterThan(1);
+    expect(updatedAt()).toBe(before);
   });
 
   test('a user prompt to a task that never said "finished" records no new work', async () => {
