@@ -1,3 +1,6 @@
+// web-push 4 is ESM with named exports only. Its setVapidDetails/generateRequestDetails are exported unbound
+// (they lose `this`), and @types/web-push still declares them callable; pass vapidDetails per send instead.
+// The sender in fanout.ts is covered by a no-injected-sender test in relay/__tests__/push.test.ts.
 import * as webpush from 'web-push';
 
 export interface VapidKeyPair {
