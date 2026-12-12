@@ -560,6 +560,8 @@ export interface RouteDeps {
    * Lucy's operator conversation (`POST /api/lucy/turn`, issue #3660), as resolved from
    * the environment at start-up. Absent or `{ enabled: false }`: the route answers 404.
    */
+  /** The operator's standing orders to Lucy, read into her instructions each turn (issue #4394). */
+  lucyStandingOrders?: import('../lucy-operator/standing-orders-store.js').LucyStandingOrdersStore;
   lucyOperatorConfig?: import('../lucy-operator/config.js').LucyOperatorConfigResult;
   /**
    * How Lucy's language model is doing (its circuit breaker and last success and failure), shared by every
