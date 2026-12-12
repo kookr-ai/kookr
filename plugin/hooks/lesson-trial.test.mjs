@@ -3,10 +3,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { armFor, eligible, freshSession, handle, renderBlock, shelvesShown, step } from './lesson-trial.mjs';
+import { armFor, eligible, freshSession, handle, renderBlock, shelvesShown, step, withLock } from './lesson-trial.mjs';
 
 const HOOK = join(import.meta.dirname, 'lesson-trial.sh');
 let server; let url; const requests = [];
@@ -254,4 +254,78 @@ describe('pure helpers', () => {
   it('renders a marked block', () => {
     expect(renderBlock([{ shelf: 'a', text: 'x\ny' }])).toBe('<kookr-lessons>\n' + "Lessons from other agents' past tasks, picked for this point of your task from notebook shelves you have not opened. Apply one only if it clearly fits what you are doing; otherwise ignore it.\n- (a) x y\n</kookr-lessons>");
   });
+});
+
+describe('locking', () => {
+  const age = (path, ms) => { const t = new Date(Date.now() - ms); utimesSync(path, t, t); };
+
+  it('counts and logs the event when a killed hook left the task lock behind', async () => {
+    config();
+    await handle(prompt('Fix the parser bug in src/x.ts'), env(), NOW, () => 0);
+    mkdirSync(join(dir, 'tasks', 'task-1.lock'));
+    age(join(dir, 'tasks', 'task-1.lock'), 4000);
+    await handle(tool('Read'), env(), NOW, () => 0);
+    const st = JSON.parse(readFileSync(join(dir, 'tasks', 'task-1.json'), 'utf-8'));
+    expect(st.calls).toBe(1);
+    expect(existsSync(join(dir, 'tasks', 'task-1.lock'))).toBe(false);
+  });
+
+  it('counts the call even when the dead lock is only just stale (wait must outlive it)', async () => {
+    config({ periodicEvery: 1, minGapCalls: 0 });
+    await handle(prompt('Fix the parser bug in src/x.ts'), env(), NOW, () => 0);
+    mkdirSync(join(dir, 'tasks', 'task-1.lock'));
+    age(join(dir, 'tasks', 'task-1.lock'), 1000);
+    const t0 = Date.now();
+    await handle(tool('Read'), env(), NOW, () => 0);
+    expect(Date.now() - t0).toBeLessThan(4500);
+    expect(events().filter((e) => e.trigger === 'T4')).toHaveLength(1);
+  });
+
+  it('leaves a live lock alone and reports not locked after the wait', async () => {
+    const lock = join(dir, 'live.lock');
+    mkdirSync(lock);
+    let ran = false;
+    expect(await withLock(lock, () => { ran = true; }, 150, 60_000)).toEqual({ locked: false });
+    expect(ran).toBe(false);
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it('does not break a stale lock while another waiter holds the break guard', async () => {
+    const lock = join(dir, 'guarded.lock');
+    mkdirSync(lock);
+    age(lock, 5000);
+    mkdirSync(`${lock}.break`); // another waiter is mid-takeover
+    let ran = false;
+    expect(await withLock(lock, () => { ran = true; }, 150, 300)).toEqual({ locked: false });
+    expect(ran).toBe(false);
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it('a waiter that judged the old lock stale does not remove the fresh lock that replaced it', async () => {
+    const lock = join(dir, 'replaced.lock');
+    mkdirSync(lock); // fresh: just taken by another waiter after it removed the dead one
+    let ran = false;
+    expect(await withLock(lock, () => { ran = true; }, 150, 3000)).toEqual({ locked: false });
+    expect(ran).toBe(false);
+    expect(existsSync(lock)).toBe(true);
+    expect(existsSync(`${lock}.break`)).toBe(false);
+  });
+
+  it('lets only one of several concurrent waiters take over a stale lock', async () => {
+    const lock = join(dir, 'race.lock');
+    const log = join(dir, 'race.log');
+    mkdirSync(lock);
+    age(lock, 5000);
+    const mod = join(import.meta.dirname, 'lesson-trial.mjs');
+    const script = `import { withLock } from ${JSON.stringify(mod)};
+import { appendFileSync } from 'node:fs';
+const r = await withLock(${JSON.stringify(lock)}, async () => { appendFileSync(${JSON.stringify(log)}, 'in\\n'); await new Promise((r) => setTimeout(r, 120)); appendFileSync(${JSON.stringify(log)}, 'out\\n'); }, 8000, 300);
+if (r && r.locked === false) appendFileSync(${JSON.stringify(log)}, 'timeout\\n');`;
+    await Promise.all(Array.from({ length: 8 }, () => new Promise((resolve) => {
+      const p = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'ignore' });
+      p.on('close', resolve);
+    })));
+    const lines = readFileSync(log, 'utf-8').split('\n').filter(Boolean);
+    expect(lines).toEqual(Array.from({ length: 8 }, () => ['in', 'out']).flat());
+  }, 30_000);
 });
