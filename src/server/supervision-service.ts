@@ -323,7 +323,7 @@ export class SupervisionService {
         }
       }
       const seq = events[index]?.eventSeq ?? index;
-      // A turn that ended while its own subagents still run is not a boundary: the dashboard shows it running.
+      // A turn that ended while its own subagents still run is not a boundary: the dashboard shows it running (this count skips the dashboard's stale-subagent eviction, so a leaked subagent holds the wake back until the next heartbeat).
       const parked = turnState === 'completed_turn' && (this.deps.monitor.getOutstandingSubagentCount?.(sessionId) ?? 0) > 0;
       const label = parked ? 'running' : turnState;
       const attention = label === 'waiting_for_input' || label === 'completed_turn' || label === 'blocked';
