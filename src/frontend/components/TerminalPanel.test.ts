@@ -3,6 +3,7 @@
 import React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { clearUnsentTerminalDraftsForTask, findRecoverableTerminalDraft, loadUnsentTerminalDraft, saveUnsentTerminalDraft } from '../store/unsent-terminal-drafts.js';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -1846,6 +1847,54 @@ describe('TerminalPanel', () => {
     // The focus byte is still forwarded to the PTY so the agent knows about
     // focus, but `\r` must not reach it — empty-Enter is navigation, not submit.
     expect(ws.send).not.toHaveBeenCalledWith(terminalFrame(ws, { type: 'input', text: '\r' }));
+  });
+
+  test('keeps the draft typed after an outside delivery when the cleared event fires (issue #4268)', () => {
+    act(() => {
+      root.render(React.createElement(TerminalPanel, { tmuxName: 'kookr-test', visible: true, taskId: 'task-1' }));
+    });
+    const terminal = mocks.terminalInstances[0];
+    act(() => {
+      emitTerminalData(mocks.webSocketInstances[0], '\r\n❯ \r\n');
+    });
+    act(() => {
+      terminal.dataHandler?.('un prompt');
+    });
+    expect(loadUnsentTerminalDraft('task-1', 'kookr-test')).toBe('un prompt');
+
+    // A delivery from elsewhere that predates the draft leaves it in storage.
+    act(() => {
+      clearUnsentTerminalDraftsForTask('task-1', { sessionName: 'kookr-test', savedAtOrBeforeMs: 0 });
+      terminal.dataHandler?.('!');
+    });
+
+    expect(loadUnsentTerminalDraft('task-1', 'kookr-test')).toBe('un prompt!');
+
+    // One that follows it empties the box, and the next keystroke starts fresh.
+    act(() => {
+      clearUnsentTerminalDraftsForTask('task-1', { sessionName: 'kookr-test' });
+      terminal.dataHandler?.('ab');
+    });
+    expect(loadUnsentTerminalDraft('task-1', 'kookr-test')).toBe('ab');
+  });
+
+  test('a restored recovered draft sent from outside the terminal is not offered again (issue #4268)', () => {
+    saveUnsentTerminalDraft('task-1', 'kookr-ended', 'prompt perdu', Date.now() - 60_000);
+    act(() => {
+      root.render(React.createElement(TerminalPanel, { tmuxName: 'kookr-test', visible: true, taskId: 'task-1' }));
+    });
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-test')).not.toBeNull();
+    const restore = Array.from(container.querySelectorAll('button')).find((b) => /Restore into prompt/.test(b.textContent ?? ''));
+    expect(restore).toBeTruthy();
+    act(() => { emitTerminalData(mocks.webSocketInstances[0], '\r\n❯ \r\n'); });
+    act(() => { restore!.click(); });
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-test')).not.toBeNull();
+
+    act(() => {
+      clearUnsentTerminalDraftsForTask('task-1', { sessionName: 'kookr-test' });
+    });
+
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-test')).toBeNull();
   });
 
   test('blur tracking sequence is also filtered out of the input draft', () => {

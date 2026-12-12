@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { AgentState, ClientMessage } from '../../shared/protocol.js';
 import { detailReplyDraftKey } from '../store/detail-reply-draft.js';
+import { findRecoverableTerminalDraft, loadUnsentTerminalDraft, saveUnsentTerminalDraft } from '../store/unsent-terminal-drafts.js';
 import { createKookrStore, useKookrStore } from '../store/useStore.js';
 import { DetailPanel } from './DetailPanel.js';
 
@@ -154,7 +155,50 @@ describe('DetailPanel reply draft persistence', () => {
     expect(composer.at(-1)).toEqual({ type: 'composerDraft', taskId: agent.taskId, hasDraft: false });
   });
 
-    test('preserves the draft when send fails', () => {
+  test('re-reports a held reply-box draft when the dashboard reconnects (the server forgets it on restart)', () => {
+    const agent = makeAgent('agent-1');
+    const composer: ClientMessage[] = [];
+    act(() => {
+      root.render(React.createElement(DetailPanel, {
+        agent,
+        send: () => true,
+        sendComposerDraft: (msg: ClientMessage) => { composer.push(msg); return true; },
+        onLaunch: vi.fn(),
+        onRequestComplete: vi.fn(),
+      }));
+    });
+    act(() => useKookrStore.setState({ connected: true }));
+    act(() => setInputValue(responseInput(container), 'a draft held across the restart'));
+    const before = composer.length;
+
+    act(() => useKookrStore.setState({ connected: false }));
+    act(() => useKookrStore.setState({ connected: true }));
+
+    expect(composer.length).toBe(before + 1);
+    expect(composer.at(-1)).toEqual({ type: 'composerDraft', taskId: agent.taskId, hasDraft: true });
+  });
+
+  test('drops a stored terminal draft once input from elsewhere (Lucy, kookr reply) was delivered after it', () => {
+    const agent = makeAgent('agent-1');
+    saveUnsentTerminalDraft(agent.taskId!, agent.agentId, 'a half-written prompt', Date.parse('2026-06-05T10:05:00.000Z'));
+    saveUnsentTerminalDraft(agent.taskId!, 'kookr-ended', 'closed while writing', Date.parse('2026-06-05T10:05:00.000Z'));
+    renderDetailPanel(root, agent);
+    expect(loadUnsentTerminalDraft(agent.taskId!, agent.agentId)).toBe('a half-written prompt');
+
+    renderDetailPanel(root, {
+      ...agent,
+      userInputDeliveries: [{
+        deliveryId: 'd1', sessionId: agent.agentId, deliverySeq: 1, source: 'lucy_operator', text: 'answer',
+        status: 'submitted_by_agent', createdAt: '2026-06-05T10:06:00.000Z', updatedAt: '2026-06-05T10:06:00.000Z',
+      }],
+    });
+
+    expect(loadUnsentTerminalDraft(agent.taskId!, agent.agentId)).toBe('');
+    // The draft of an ended session stays recoverable.
+    expect(findRecoverableTerminalDraft(agent.taskId!, agent.agentId)).toMatchObject({ sessionName: 'kookr-ended' });
+  });
+
+  test('preserves the draft when send fails', () => {
     const agent = makeAgent('agent-1');
     renderDetailPanel(root, agent, () => false);
 

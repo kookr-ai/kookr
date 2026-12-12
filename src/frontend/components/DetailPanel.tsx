@@ -6,6 +6,7 @@ import { splitOwnPullRequests } from '../../shared/task-own-pull-requests.js';
 import { lazyWithReload } from '../lazy-with-reload.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useKookrStore } from '../store/useStore.js';
+import { clearUnsentTerminalDraftsForTask } from '../store/unsent-terminal-drafts.js';
 import type { AgentState, ClientMessage, PermissionRequestBinding } from '../../shared/protocol.js';
 import { isTerminalStatus } from '../../shared/contracts/task-status.js';
 import type { TaskStatus } from '../../shared/contracts/task-status.js';
@@ -659,6 +660,35 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   useEffect(() => {
     if (agent?.taskId) composerDraftReporterRef.current?.report(agent.taskId, input);
   }, [agent?.taskId, input]);
+  // Text delivered to this session from elsewhere (Lucy, another tab) went into
+  // the same prompt as a terminal draft of this session, so a draft written
+  // before that delivery is no longer unsent. Drafts of other sessions of the
+  // task stay: an ended one is still recoverable. (`kookr reply` leaves no
+  // delivery record, so the browser cannot see it.)
+  const latestDeliveryAt = (agent?.userInputDeliveries ?? []).reduce(
+    (latest, d) => (d.sessionId === agent?.agentId && d.status !== 'failed'
+      ? Math.max(latest, Date.parse(d.createdAt) || 0)
+      : latest),
+    0,
+  );
+  useEffect(() => {
+    if (agent?.taskId && latestDeliveryAt > 0) {
+      clearUnsentTerminalDraftsForTask(agent.taskId, {
+        savedAtOrBeforeMs: latestDeliveryAt,
+        sessionName: agent.agentId,
+      });
+    }
+  }, [agent?.taskId, agent?.agentId, latestDeliveryAt]);
+  // The server forgets these reports on restart. When the dashboard reconnects,
+  // send the current answer again instead of waiting for the next edit.
+  const connected = useKookrStore((s) => s.connected);
+  const inputRef2 = useRef(input);
+  inputRef2.current = input;
+  useEffect(() => {
+    if (!connected) return;
+    composerDraftReporterRef.current?.forget();
+    if (agent?.taskId) composerDraftReporterRef.current?.report(agent.taskId, inputRef2.current);
+  }, [connected, agent?.taskId]);
 
   // Auto-grow the reply textarea with its content (1 row up to ~6 rows), then
   // scroll internally. Runs on every input change so drafts, typing, and voice
@@ -797,6 +827,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     }
     setInput('');
     clearDetailReplyDraft(replyDraftScope);
+    if (agent.taskId) clearUnsentTerminalDraftsForTask(agent.taskId, { sessionName: agent.agentId });
     clearSuggestion(agent.agentId);
     showSentOverlay(agentName);
     if (!isDirectReply) {
@@ -865,6 +896,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     }
     setInput('');
     clearDetailReplyDraft(replyDraftScope);
+    if (agent.taskId) clearUnsentTerminalDraftsForTask(agent.taskId, { sessionName: agent.agentId });
     clearSuggestion(agent.agentId);
     showSentOverlay(agentName);
     if (andNext && !isDirectReply) {

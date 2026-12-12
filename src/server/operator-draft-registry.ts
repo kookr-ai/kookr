@@ -50,6 +50,7 @@ export class OperatorDraftRegistry {
   /** Apply one input chunk the operator sent to `sessionId`. */
   record(sessionId: string, input: OperatorDraftInput, nowMs: number = Date.now()): void {
     const previous = this.drafts.get(sessionId)?.text ?? '';
+    this.prune(nowMs, sessionId);
     const text = reduceOperatorDraft(previous, input);
     if (text.length === 0) {
       this.drafts.delete(sessionId);
@@ -70,13 +71,32 @@ export class OperatorDraftRegistry {
    * which refreshes the idle bound.
    */
   recordComposerDraft(taskId: string, hasDraft: boolean, nowMs: number = Date.now()): void {
+    this.prune(nowMs);
     if (hasDraft) this.composerDrafts.set(taskId, nowMs);
     else this.composerDrafts.delete(taskId);
   }
 
-  /** Forget a session's draft (session ended, or the draft was delivered). */
+  /**
+   * Forget a session's draft: its input box was submitted by something other
+   * than the terminal bridge (a reply, Lucy, `kookr reply`), so what the
+   * operator typed there is gone or already sent.
+   */
   clear(sessionId: string): void {
     this.drafts.delete(sessionId);
+  }
+
+  /**
+   * Drop drafts and reply-box reports that no longer veto anything (untouched
+   * past the idle bound). Sessions end without telling this registry, so
+   * without this their entries would stay forever. Runs on each recorded input.
+   */
+  prune(nowMs: number = Date.now(), keepSessionId?: string): void {
+    for (const [sessionId, entry] of this.drafts) {
+      if (sessionId !== keepSessionId && nowMs - entry.lastInputAtMs > this.maxIdleMs) this.drafts.delete(sessionId);
+    }
+    for (const [taskId, reportedAt] of this.composerDrafts) {
+      if (nowMs - reportedAt > this.maxIdleMs) this.composerDrafts.delete(taskId);
+    }
   }
 
   /**

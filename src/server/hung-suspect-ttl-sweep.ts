@@ -25,6 +25,7 @@ import {
 import { liveSessionIdOf, type SessionJobSnapshotter } from './session-job-snapshot.js';
 import type { ReapWarning, ReapWarningCoordinator } from '../core/reap-warning-coordinator.js';
 import { appendAuditRow } from '../core/audit-log.js';
+import { operatorDraftRegistry } from './operator-draft-registry.js';
 
 /** Default grace (seconds) between the TTL reclaim warning and the close (issue #4241). */
 export const DEFAULT_HUNG_SUSPECT_TTL_GRACE_SECONDS = 300;
@@ -523,6 +524,15 @@ export async function reclaimAgedHungSuspectTasks(
 
   deps.metrics?.recordSelection(selection);
 
+  // Issue #4268: an operator with an unsent draft is writing in this task, even
+  // if the pane has been quiet for the TTL. Leave it alone (and drop a warning
+  // raised before they started typing, via the unselected-warning pass below).
+  const expired = selection.expired.filter(({ task }) => {
+    if (!operatorDraftRegistry.hasUnsentDraft(task, now.getTime())) return true;
+    console.warn(`[hung-suspect-ttl] skipping task ${task.id} — the operator has an unsent draft`);
+    return false;
+  });
+
   const reclaimedTaskIds: string[] = [];
   const warnedTaskIds: string[] = [];
   let incompleteEvidenceTasks = 0;
@@ -541,12 +551,12 @@ export async function reclaimAgedHungSuspectTasks(
   const graceMs = Math.max(0, deps.getGraceMs?.() ?? DEFAULT_HUNG_SUSPECT_TTL_GRACE_SECONDS * 1000);
   const warnedPhase = coordinator !== undefined && graceMs > 0;
   const clearedWarningTaskIds = coordinator
-    ? await clearUnselectedWarnings(coordinator, selection.expired, deps, warnedPhase)
+    ? await clearUnselectedWarnings(coordinator, expired, deps, warnedPhase)
     : [];
   const failedReapAt = coordinator ? failedReapAtFor(coordinator) : undefined;
   let attempted = 0;
 
-  for (const { task, silentForMs } of selection.expired) {
+  for (const { task, silentForMs } of expired) {
     let warning: ReapWarning | undefined;
     if (warnedPhase && coordinator) {
       const advance = coordinator.advance({
@@ -701,7 +711,7 @@ export async function reclaimAgedHungSuspectTasks(
     selection: {
       candidatesConsidered: selection.candidatesConsidered,
       skips: selection.skips,
-      selectedCount: selection.expired.length,
+      selectedCount: expired.length,
       outcomes: selection.outcomes,
     },
   };

@@ -5,6 +5,7 @@ import { SearchAddon, type ISearchOptions, type ISearchResultChangeEvent } from 
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { useKookrStore } from '../store/useStore.js';
+import { isTerminalStatus } from '../../shared/contracts/task-status.js';
 import { registerTerminalSend } from '../terminal-send.js';
 import { isMultilinePaste } from '../terminal-paste.js';
 import {
@@ -31,6 +32,7 @@ import { reduceOperatorDraft, type OperatorDraftInput } from '../../shared/opera
 import {
   discardRecoverableTerminalDrafts,
   findRecoverableTerminalDraft,
+  UNSENT_DRAFTS_CLEARED_EVENT,
   loadUnsentTerminalDraft,
   saveUnsentTerminalDraft,
   type UnsentTerminalDraft,
@@ -46,6 +48,17 @@ import {
   DEFAULT_TERMINAL_FONT_SIZE,
   usePersistedTerminalFontSize,
 } from '../hooks/usePersistedTerminalFontSize.js';
+
+/**
+ * Whether a session of `taskId` is still running, read from the dashboard's
+ * live agent list. A draft left in a live session is still in its prompt, so
+ * it is not a lost prompt to offer back.
+ */
+function isLiveSessionOf(taskId: string): (sessionName: string) => boolean {
+  return (sessionName) => useKookrStore.getState().agents.some(
+    (a) => a.agentId === sessionName && a.taskId === taskId && !isTerminalStatus(a.taskStatus ?? 'inProgress'),
+  );
+}
 
 type EmptySubmitHandler = (screen: EmptyEnterAdvanceScreen) => void;
 
@@ -782,7 +795,7 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
     if (owner && session) saveUnsentTerminalDraft(owner, session, operatorDraftRef.current);
     // The restored prompt was sent (or erased on purpose): the old copy is done.
     if (hadDraft && operatorDraftRef.current.length === 0 && recoveredDraftRestoredRef.current && owner) {
-      discardRecoverableTerminalDrafts(owner, session);
+      discardRecoverableTerminalDrafts(owner, session, isLiveSessionOf(owner));
       recoveredDraftRestoredRef.current = false;
       setRecoveredDraftRestored(false);
       setRecoveredDraft(null);
@@ -803,7 +816,7 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
   }
 
   function dismissRecoveredDraft() {
-    if (recoveredDraft) discardRecoverableTerminalDrafts(recoveredDraft.taskId, currentTmuxRef.current);
+    if (recoveredDraft) discardRecoverableTerminalDrafts(recoveredDraft.taskId, currentTmuxRef.current, isLiveSessionOf(recoveredDraft.taskId));
     setRecoveredDraft(null);
     terminalRef.current?.focus();
   }
@@ -964,10 +977,33 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
   // A prompt left unsent in an earlier session of this task (the task was
   // closed while the operator was writing it) is offered back on reopen.
   useEffect(() => {
-    setRecoveredDraft(taskId ? findRecoverableTerminalDraft(taskId, tmuxName) : null);
+    setRecoveredDraft(taskId ? findRecoverableTerminalDraft(taskId, tmuxName, isLiveSessionOf(taskId)) : null);
     recoveredDraftRestoredRef.current = false;
     setRecoveredDraftRestored(false);
   }, [taskId, tmuxName]);
+
+  // Text was sent to this session from outside the terminal (the reply box,
+  // Lucy): drafts stored for it may be gone. Reload this session's copy from
+  // storage instead of blanking it, so a draft written after the delivery
+  // (still in storage) is not overwritten by the next keystroke.
+  useEffect(() => {
+    function onCleared(event: Event) {
+      if ((event as CustomEvent<{ taskId?: string }>).detail?.taskId !== taskIdRef.current) return;
+      const owner = taskIdRef.current;
+      const session = currentTmuxRef.current;
+      operatorDraftRef.current = owner && session ? loadUnsentTerminalDraft(owner, session) : '';
+      // A draft the operator restored from an ended session was just sent from
+      // outside the terminal: that session's stored copy is done too.
+      if (owner && recoveredDraftRestoredRef.current) {
+        discardRecoverableTerminalDrafts(owner, session, isLiveSessionOf(owner));
+        recoveredDraftRestoredRef.current = false;
+        setRecoveredDraftRestored(false);
+      }
+      setRecoveredDraft(owner ? findRecoverableTerminalDraft(owner, session, isLiveSessionOf(owner)) : null);
+    }
+    window.addEventListener(UNSENT_DRAFTS_CLEARED_EVENT, onCleared);
+    return () => window.removeEventListener(UNSENT_DRAFTS_CLEARED_EVENT, onCleared);
+  }, []);
 
   // One protocol owner per selected, visible terminal. The writer itself lives
   // with xterm, so a previous socket's parser must drain before replacement.

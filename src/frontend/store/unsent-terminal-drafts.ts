@@ -113,6 +113,7 @@ export function loadUnsentTerminalDraft(taskId: string, sessionName: string): st
 export function findRecoverableTerminalDraft(
   taskId: string,
   currentSessionName: string | null,
+  isSessionLive?: (sessionName: string) => boolean,
 ): UnsentTerminalDraft | null {
   const store = storage();
   if (!store) return null;
@@ -121,6 +122,10 @@ export function findRecoverableTerminalDraft(
     for (const { draft } of allEntries(store)) {
       if (!draft || draft.taskId !== taskId || draft.sessionName === currentSessionName) continue;
       if (!isMeaningfulOperatorDraft(draft.text)) continue;
+      // Only a session that is gone can have been "closed while you were
+      // writing". A draft in another session of the task that is still live
+      // is still in that session's prompt.
+      if (isSessionLive?.(draft.sessionName)) continue;
       if (!latest || draft.savedAt > latest.savedAt) latest = draft;
     }
     return latest;
@@ -133,16 +138,54 @@ export function findRecoverableTerminalDraft(
  * Drop every stored draft of this task's earlier sessions, once the operator
  * restored or dismissed the recovered one. The current session's entry stays.
  */
-export function discardRecoverableTerminalDrafts(taskId: string, currentSessionName: string | null): void {
+export function discardRecoverableTerminalDrafts(
+  taskId: string,
+  currentSessionName: string | null,
+  isSessionLive?: (sessionName: string) => boolean,
+): void {
   const store = storage();
   if (!store) return;
   try {
     for (const { key, draft } of allEntries(store)) {
-      if (draft && draft.taskId === taskId && draft.sessionName !== currentSessionName) {
+      if (
+        draft && draft.taskId === taskId && draft.sessionName !== currentSessionName
+        && !isSessionLive?.(draft.sessionName)
+      ) {
         store.removeItem(key);
       }
     }
   } catch {
     // Nothing else to do.
+  }
+}
+
+/** Fired on `window` when a task's stored drafts were dropped from outside the terminal. */
+export const UNSENT_DRAFTS_CLEARED_EVENT = 'kookr:unsent-terminal-drafts-cleared';
+
+/**
+ * The operator's prompt was sent without going through the terminal (the reply
+ * box, Lucy), so a stored draft of this task, written no later
+ * than `savedAtOrBeforeMs` when given, is no longer unsent. Removes those drafts and tells the open terminal panel to forget its in-memory
+ * copy, so a later keystroke does not resurrect the sent text.
+ */
+export function clearUnsentTerminalDraftsForTask(
+  taskId: string,
+  opts: { savedAtOrBeforeMs?: number; sessionName?: string } = {},
+): void {
+  const store = storage();
+  try {
+    if (store) {
+      for (const { key, draft } of allEntries(store)) {
+        if (!draft || draft.taskId !== taskId) continue;
+        if (opts.sessionName !== undefined && draft.sessionName !== opts.sessionName) continue;
+        if (opts.savedAtOrBeforeMs !== undefined && draft.savedAt > opts.savedAtOrBeforeMs) continue;
+        store.removeItem(key);
+      }
+    }
+  } catch {
+    // Nothing else to do.
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(UNSENT_DRAFTS_CLEARED_EVENT, { detail: { taskId } }));
   }
 }

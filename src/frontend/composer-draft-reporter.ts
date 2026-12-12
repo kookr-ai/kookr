@@ -18,6 +18,12 @@ export const COMPOSER_DRAFT_REFRESH_MS = 30_000;
 export interface ComposerDraftReporter {
   /** Report the reply box content of `taskId` after a change. */
   report(taskId: string, text: string): void;
+  /**
+   * Forget what was already sent, so the next `report` re-sends the current
+   * answer. The server keeps these reports in memory only: after it restarts
+   * (the dashboard reconnects) it knows nothing until told again.
+   */
+  forget(): void;
 }
 
 export function createComposerDraftReporter(
@@ -29,6 +35,9 @@ export function createComposerDraftReporter(
   const last = new Map<string, { hasDraft: boolean; sentAt: number }>();
 
   return {
+    forget() {
+      last.clear();
+    },
     report(taskId, text) {
       const hasDraft = text.trim().length > 0;
       const previous = last.get(taskId) ?? { hasDraft: false, sentAt: -Infinity };

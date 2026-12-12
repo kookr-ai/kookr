@@ -50,6 +50,18 @@ describe('createComposerDraftReporter', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it('re-sends the held draft after forget(), as a restarted server knows nothing', () => {
+    const { send, reporter } = setup();
+    reporter.report('task-1', 'a');
+    reporter.report('task-1', 'a');
+    expect(send).toHaveBeenCalledTimes(1);
+
+    reporter.forget();
+    reporter.report('task-1', 'a');
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith({ type: 'composerDraft', taskId: 'task-1', hasDraft: true });
+  });
+
   it('retries on the next change when the socket was down', () => {
     const { send, reporter } = setup(false);
     reporter.report('task-1', 'a');

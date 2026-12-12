@@ -30,6 +30,7 @@ import { appendDispositionEntry, type DispositionEntry } from '../core/dispositi
 import { nowISO } from '../core/interaction-log.js';
 import { terminateTask, type LifecycleDeps } from './agent-lifecycle.js';
 import { readStoreDeliveredPr, resolveReapDeliveredPr } from './hung-suspect-ttl-sweep.js';
+import { operatorDraftRegistry } from './operator-draft-registry.js';
 
 /** Cap last-pass outcome samples on health (issue #2079 audit). */
 const MAX_LAST_OUTCOMES = 16;
@@ -723,7 +724,14 @@ export async function reclaimAgedProviderPausedTasks(
   });
 
   deps.metrics?.recordSelection(selection);
-  deps.metrics?.recordAttempted(selection.expired.length);
+  // Issue #4268: an operator with an unsent draft is writing in this task; do
+  // not reclaim it out from under them.
+  const expired = selection.expired.filter(({ task }) => {
+    if (!operatorDraftRegistry.hasUnsentDraft(task, nowMs)) return true;
+    console.warn(`[provider-paused-ttl] skipping task ${task.id} — the operator has an unsent draft`);
+    return false;
+  });
+  deps.metrics?.recordAttempted(expired.length);
 
   const reclaimedTaskIds: string[] = [];
   let deliveredCount = 0;
@@ -732,7 +740,7 @@ export async function reclaimAgedProviderPausedTasks(
     pausedForMs: number;
     storeMerged: MergedPrAttribution | null;
   }> = [];
-  for (const { task, pausedForMs } of selection.expired) {
+  for (const { task, pausedForMs } of expired) {
     // Read the in-memory attribution before terminating, as the hungSuspect
     // reclaim does. Label only — a billing hold never auto-completes.
     const storeMerged = readStoreDeliveredPr(task, deps.resolveMergedPr, '[provider-paused-ttl]');
@@ -840,7 +848,7 @@ export async function reclaimAgedProviderPausedTasks(
       selection: {
         candidatesConsidered: selection.candidatesConsidered,
         skips: selection.skips,
-        selectedCount: selection.expired.length,
+        selectedCount: expired.length,
         outcomes: selection.outcomes,
       },
     };
@@ -852,7 +860,7 @@ export async function reclaimAgedProviderPausedTasks(
     selection: {
       candidatesConsidered: selection.candidatesConsidered,
       skips: selection.skips,
-      selectedCount: selection.expired.length,
+      selectedCount: expired.length,
       outcomes: selection.outcomes,
     },
   };

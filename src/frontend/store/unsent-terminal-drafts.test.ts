@@ -2,8 +2,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   UNSENT_DRAFT_RETENTION_MS,
+  UNSENT_DRAFTS_CLEARED_EVENT,
+  clearUnsentTerminalDraftsForTask,
   discardRecoverableTerminalDrafts,
   findRecoverableTerminalDraft,
+  loadUnsentTerminalDraft,
   saveUnsentTerminalDraft,
 } from './unsent-terminal-drafts.js';
 
@@ -21,6 +24,52 @@ describe('unsent terminal drafts', () => {
       sessionName: 'kookr-old',
       text: 'Peux-tu aussi ajouter',
     });
+  });
+
+  it('does not offer the draft of another session of the task that is still live, and keeps it when discarding', () => {
+    saveUnsentTerminalDraft('task-1', 'kookr-other-live', 'en cours ailleurs', 5_000);
+    saveUnsentTerminalDraft('task-1', 'kookr-ended', 'fermé en écrivant', 4_000);
+    const live = (name: string) => name === 'kookr-other-live';
+
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-view', live)).toMatchObject({ sessionName: 'kookr-ended' });
+    discardRecoverableTerminalDrafts('task-1', 'kookr-view', live);
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-view', () => false)).toMatchObject({
+      sessionName: 'kookr-other-live',
+    });
+  });
+
+  it('limits the drop to one session when asked, keeping the drafts of ended sessions recoverable', () => {
+    saveUnsentTerminalDraft('task-1', 'kookr-live', 'dans la session ouverte', 1_000);
+    saveUnsentTerminalDraft('task-1', 'kookr-ended', 'fermé en écrivant', 1_000);
+
+    clearUnsentTerminalDraftsForTask('task-1', { sessionName: 'kookr-live' });
+
+    expect(loadUnsentTerminalDraft('task-1', 'kookr-live')).toBe('');
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-live')).toMatchObject({ sessionName: 'kookr-ended' });
+  });
+
+  it('drops only drafts written before a delivery from elsewhere', () => {
+    saveUnsentTerminalDraft('task-1', 'kookr-old', 'avant', 1_000);
+    saveUnsentTerminalDraft('task-1', 'kookr-newer', 'après', 9_000);
+
+    clearUnsentTerminalDraftsForTask('task-1', { savedAtOrBeforeMs: 5_000 });
+
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-view')).toMatchObject({ sessionName: 'kookr-newer' });
+  });
+
+  it('drops every stored draft of the task when the prompt is sent elsewhere, and says so', () => {
+    saveUnsentTerminalDraft('task-1', 'kookr-old', 'envoyé par la boîte de réponse', 1_000);
+    saveUnsentTerminalDraft('task-2', 'kookr-x', 'autre tâche', 1_000);
+    const heard: unknown[] = [];
+    const listener = (e: Event) => heard.push((e as CustomEvent).detail);
+    window.addEventListener(UNSENT_DRAFTS_CLEARED_EVENT, listener);
+
+    clearUnsentTerminalDraftsForTask('task-1');
+    window.removeEventListener(UNSENT_DRAFTS_CLEARED_EVENT, listener);
+
+    expect(findRecoverableTerminalDraft('task-1', 'kookr-new')).toBeNull();
+    expect(findRecoverableTerminalDraft('task-2', 'kookr-new')).not.toBeNull();
+    expect(heard).toEqual([{ taskId: 'task-1' }]);
   });
 
   it('does not offer the draft of the session still on screen (its text is still in the prompt)', () => {

@@ -18,6 +18,7 @@
 import type { Monitor } from '../core/monitor.js';
 import type { Task, TaskStore } from '../core/tasks.js';
 import type { TerminationReason } from '../core/task-status.js';
+import { operatorDraftRegistry } from './operator-draft-registry.js';
 import type { AgentActivityMeta, AgentEvent, Anomaly, TokenUsage } from '../core/types.js';
 import type { AttentionQueue } from '../core/attention-queue.js';
 import type { AgentAdapter } from '../adapters/agent-adapter.js';
@@ -889,6 +890,12 @@ export async function maybeReapHungTask(
   };
   const verdict = evaluateHungTaskReap(task, liveness, { now: nowDate.getTime(), thresholdMs });
   if (!verdict.eligible) return false;
+
+  // Issue #4268: an operator with an unsent draft is writing in this task.
+  if (operatorDraftRegistry.hasUnsentDraft(task, nowDate.getTime())) {
+    console.warn(`[hung-task-reaper] skipping reap for task ${task.id} — the operator has an unsent draft`);
+    return false;
+  }
 
   // Issue #1667: a billing/quota stall is not a hang — refuse to reap so the
   // delivery-owning child keeps its slot/identity until the pause clears or a

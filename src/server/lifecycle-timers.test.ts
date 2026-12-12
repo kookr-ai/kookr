@@ -1,3 +1,4 @@
+import { operatorDraftRegistry } from './operator-draft-registry.js';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -797,6 +798,25 @@ describe('maybeReapHungTask (issue #1526 Phase A)', () => {
 
     expect(reaped).toBe(true);
     expect(taskStore.getTask(task.id)?.status).toBe('terminated');
+  });
+
+  test('issue #4268: does not reap a silent task while the operator holds an unsent draft in it', async () => {
+    const taskStore = new TaskStore();
+    const agentId = 'kookr-typing-1';
+    const task = makeHungTask(taskStore, agentId);
+    const watchdog = makeSilentWatchdog(agentId, REAP_THRESHOLD_MS + 1);
+    const deps = timerDeps({ watchdog, getHungTaskReapMs: () => REAP_THRESHOLD_MS });
+    operatorDraftRegistry.record(agentId, { text: 'une réponse à moitié écrite' }, NOW - 10 * 60_000);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(await maybeReapHungTask(agentId, 'frozen pane', deps, taskStore, lifecycleDeps(taskStore), now)).toBe(false);
+      expect(taskStore.getTask(task.id)?.status).toBe('inProgress');
+    } finally {
+      operatorDraftRegistry.clear(agentId);
+      warn.mockRestore();
+    }
+
+    expect(await maybeReapHungTask(agentId, 'frozen pane', deps, taskStore, lifecycleDeps(taskStore), now)).toBe(true);
   });
 
   test('issue #4237: holds a silent task that owns a live long-running job, until the cap', async () => {
