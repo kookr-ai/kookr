@@ -136,7 +136,8 @@ export function registerAgentRoutes(app: Hono, deps: AgentRouteDeps): void {
       return c.json({ ok: true, agentId, ...result });
     } catch (err) {
       if (err instanceof AnswerRefusedError) {
-        // 409: the answer was not sent because the prompt is not one Kookr may safely answer now.
+        // 409: the answer was not sent because the prompt is not one Kookr may safely answer now
+        // (text_entry_not_recognised is the exception: the text row was already pressed, see the use-case).
         // 400 for a malformed request; 502 when the keys could not be written.
         const status = err.code === 'invalid_option' ? 400 : err.code === 'send_failed' ? 502 : 409;
         return c.json({ error: err.message, code: err.code }, status);

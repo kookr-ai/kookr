@@ -2268,10 +2268,14 @@ is typed, the route answers `409` (`400` for a malformed request) and `kookr ans
   than nine rows (`unsupported_prompt`) are refused, because Kookr has no never-policy yet to judge a
   tool call.
 - `--prompt` still names the live question (`stale_prompt` otherwise). `kookr peek` prints the id
-  when a worker waits on a menu. Always pass it: without it the answer goes to whatever question is
-  live.
+  when a worker waits on a menu. The command requires it, so an answer meant for the question you
+  read cannot land on the next one. (The route itself treats `promptId` as optional.)
 - A fresh capture of the agent's screen shows the question's numbered menu, with the label of the
   chosen option (`screen_not_recognised` otherwise).
+
+A refusal sends nothing, with one exception: `text_entry_not_recognised` is reported after the menu's
+"type something" row was pressed, so the menu may now be waiting for text. Look at it with `kookr peek`
+and the dashboard terminal before doing anything else.
 
 **How the answer is sent.** An option is the number key, which selects and submits it (no Enter is
 sent). Free text presses the menu's "type something" row, waits until the screen shows the cursor on

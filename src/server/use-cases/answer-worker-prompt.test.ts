@@ -181,6 +181,20 @@ describe('answer: option', () => {
     expect(h.keystroke).not.toHaveBeenCalled();
   });
 
+  it('refuses and presses nothing when the question changes between the screen read and the key press', async () => {
+    const h = harness();
+    const other = askEvent({ questions: [{ ...QUESTION.questions[0], question: 'Which shape?' }] });
+    // The screen read happens between the first and the second look at the live question.
+    const realCapture = h.deps.adapter.captureDisplay.bind(h.deps.adapter);
+    (h.deps.adapter as { captureDisplay: (id: string) => Promise<string> }).captureDisplay = async (id: string) => {
+      h.event.current = other;
+      return realCapture(id);
+    };
+    await expect(createWorkerPromptAnswerer(h.deps).answer(SESSION, { option: 1 })).rejects.toMatchObject({ code: 'stale_prompt' });
+    expect(h.keystroke).not.toHaveBeenCalled();
+    expect(h.log).not.toHaveBeenCalled();
+  });
+
   it('refuses a second answer while one is in progress, so two callers never press keys into one menu', async () => {
     const h = harness();
     let release: () => void = () => undefined;

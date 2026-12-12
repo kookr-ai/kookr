@@ -77,10 +77,11 @@ describe('runAnswerCli: arguments', () => {
   });
 
   it.each([
-    ['no task', ['--option', '1']],
-    ['neither option nor text', ['t1']],
-    ['both option and text', ['t1', '--option', '1', '--text', 'x']],
-    ['blank text', ['t1', '--text', '  ']],
+    ['no task', ['--option', '1', '--prompt', 'p1']],
+    ['neither option nor text', ['t1', '--prompt', 'p1']],
+    ['both option and text', ['t1', '--option', '1', '--text', 'x', '--prompt', 'p1']],
+    ['blank text', ['t1', '--text', '  ', '--prompt', 'p1']],
+    ['no prompt id', ['t1', '--option', '1']],
   ])('is a user error with %s and contacts no server', async (_n, argv) => {
     const r = await run(argv);
     expect(r.code).toBe(2);
@@ -100,41 +101,41 @@ describe('runAnswerCli: delivery', () => {
   });
 
   it('posts free text without an option', async () => {
-    const r = await run(['t1', '--text', 'use staging'], { answerBody: { ok: true, promptId: 'p1', text: 'use staging' } });
+    const r = await run(['t1', '--text', 'use staging', '--prompt', 'p1'], { answerBody: { ok: true, promptId: 'p1', text: 'use staging' } });
     expect(r.code).toBe(0);
-    expect(r.requests.find((q) => q.url.endsWith('/answer'))!.body).toEqual({ text: 'use staging' });
+    expect(r.requests.find((q) => q.url.endsWith('/answer'))!.body).toEqual({ text: 'use staging', promptId: 'p1' });
     expect(r.io.logs.join('\n')).toBe('Answered with text for task t1.');
   });
 
   it('emits one JSON envelope with --json', async () => {
-    const r = await run(['t1', '--option', '2', '--json']);
+    const r = await run(['t1', '--option', '2', '--prompt', 'p1', '--json']);
     expect(JSON.parse(r.io.logs[0])).toMatchObject({ ok: true, code: 'OK', details: { taskId: 't1', agentId: 'kookr-w1', option: { number: 2, label: 'Green' } } });
   });
 
   it('a refusal (409) is a user error carrying the reason, not a server error', async () => {
-    const r = await run(['t1', '--option', '1', '--json'], { answerStatus: 409, answerBody: { error: 'tool approval', code: 'tool_approval' } });
+    const r = await run(['t1', '--option', '1', '--prompt', 'p1', '--json'], { answerStatus: 409, answerBody: { error: 'tool approval', code: 'tool_approval' } });
     expect(r.code).toBe(2);
     expect(JSON.parse(r.io.logs[0])).toMatchObject({ ok: false, code: 'ANSWER_REFUSED', details: { status: 409, reason: 'tool_approval' } });
   });
 
   it('a 5xx is a server error', async () => {
-    expect((await run(['t1', '--option', '1'], { answerStatus: 502, answerBody: { error: 'keys failed', code: 'send_failed' } })).code).toBe(4);
+    expect((await run(['t1', '--option', '1', '--prompt', 'p1'], { answerStatus: 502, answerBody: { error: 'keys failed', code: 'send_failed' } })).code).toBe(4);
   });
 
   it('a lost connection says the answer may have been sent', async () => {
-    const r = await run(['t1', '--option', '1'], { answerThrows: true });
+    const r = await run(['t1', '--option', '1', '--prompt', 'p1'], { answerThrows: true });
     expect(r.code).toBe(4);
     expect(r.io.errors.join('\n')).toContain('may or may not have been sent');
   });
 
   it('sends nothing when no live agent matches', async () => {
-    const r = await run(['nope', '--option', '1']);
+    const r = await run(['nope', '--option', '1', '--prompt', 'p1']);
     expect(r.code).toBe(2);
     expect(r.requests.some((q) => q.url.includes('/answer'))).toBe(false);
   });
 
   it('sends nothing when a task has two live agents', async () => {
-    const r = await run(['t1', '--option', '1'], {
+    const r = await run(['t1', '--option', '1', '--prompt', 'p1'], {
       agents: [
         { agentId: 'a1', taskId: 't1', taskStatus: 'inProgress' },
         { agentId: 'a2', taskId: 't1', taskStatus: 'inProgress' },
@@ -145,7 +146,7 @@ describe('runAnswerCli: delivery', () => {
   });
 
   it('ignores a terminal agent of the task', async () => {
-    const r = await run(['t1', '--option', '1'], { agents: [{ agentId: 'a1', taskId: 't1', taskStatus: 'completed' }] });
+    const r = await run(['t1', '--option', '1', '--prompt', 'p1'], { agents: [{ agentId: 'a1', taskId: 't1', taskStatus: 'completed' }] });
     expect(r.code).toBe(2);
   });
 });

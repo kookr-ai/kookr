@@ -15,7 +15,7 @@ Usage:
   kookr spawn [OPTIONS] [PROMPT...]    Create a task from the current shell.
   kookr open [taskId] [--json]  Open the running dashboard in your browser (deep-link to a task).
   kookr reply <taskId|name> "<text>" [--json]  Deliver a terminal reply to a task's live agent.
-  kookr answer <taskId|name> --option <n> | --text "<text>" [--prompt <id>] [--json]  Answer a worker's menu question.
+  kookr answer <taskId|name> --option <n> | --text "<text>" --prompt <id> [--json]  Answer a worker's menu question.
   kookr reopen <taskId> [--json]  Reopen a terminal task; reports whether it resumes its conversation.
   kookr account list|add|remove|default|test|switch  Named Claude accounts; move a task to another account.
   kookr interrupted status|ask|decide [--json]  Tasks a crash or reboot interrupted: show, ask about, or resume them.

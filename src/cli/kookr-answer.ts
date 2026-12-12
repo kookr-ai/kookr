@@ -36,25 +36,26 @@ const REQUEST_TIMEOUT_MS = 15_000;
 export const ANSWER_HELP_TEXT = `kookr answer — answer a worker's multiple-choice question.
 
 Usage:
-  kookr answer <taskId|name> --option <n> [--prompt <id>] [--json]
-  kookr answer <taskId|name> --text "<text>" [--prompt <id>] [--json]
+  kookr answer <taskId|name> --option <n> --prompt <id> [--json]
+  kookr answer <taskId|name> --text "<text>" --prompt <id> [--json]
 
 Answers the question a worker is showing in its menu (Claude Code's
 AskUserQuestion), by option number or with free text. Read the question first:
 \`kookr peek <task>\` prints it with its numbered options and a prompt id. Pass
-that id as --prompt, so an answer meant for an old question is refused instead of
-answering a new one.
+that id as --prompt (required), so an answer meant for an old question is refused
+instead of answering a new one.
 
 Kookr sends nothing unless the agent's live dialog is a single, single-select
 question and a fresh capture of its screen shows that menu. Tool-approval
 prompts, multi-question forms and screens Kookr does not recognise are refused
-(exit 2) and nothing is typed: escalate those. The answer is recorded in the
+(exit 2): escalate those. A refusal sends nothing, except \`text_entry_not_recognised\`,
+which is reported after the menu's "type something" row was pressed. The answer is recorded in the
 interaction log as the "cli" actor.
 
 Options:
   --option <n>    The 1-based option number, as \`kookr peek\` lists them.
   --text <text>   Free text (the menu's "type something" row). Not with --option.
-  --prompt <id>   The prompt id from \`kookr peek\`. Strongly recommended.
+  --prompt <id>   Required. The prompt id from \`kookr peek\`.
   --json          Print one machine-readable JSON envelope instead of human text.
   -h, --help      Show this help.
 
@@ -166,6 +167,9 @@ export async function runAnswerCli(argv: string[], io: AnswerCliIo = {}): Promis
     return fail(EXIT_USER_ERROR, 'USER_ERROR', 'give exactly one of --option <n> or --text "<text>".');
   }
   if (args.text !== undefined && args.text.trim() === '') return fail(EXIT_USER_ERROR, 'USER_ERROR', 'the answer text is empty.');
+  if (args.promptId === undefined) {
+    return fail(EXIT_USER_ERROR, 'USER_ERROR', 'a --prompt <id> is required: run `kookr peek <task>` and pass the prompt id it prints, so the answer cannot land on a different question.');
+  }
 
   const base = await resolveStopBaseUrl({ env, fetchImpl });
   if (base.kind === 'invalid_port') return fail(EXIT_USER_ERROR, 'USER_ERROR', `KOOKR_PORT must be an integer in 1..65535 (got: ${base.raw})`);
@@ -235,7 +239,8 @@ export async function runAnswerCli(argv: string[], io: AnswerCliIo = {}): Promis
   if (status < 200 || status >= 300) {
     const message = typeof body.error === 'string' ? body.error : `server returned HTTP ${status}`;
     const reason = typeof body.code === 'string' ? body.code : undefined;
-    // 400/409 are refusals: the server decided not to type anything. Not a server fault.
+    // 400/409 are refusals: the server decided not to send the answer (for `text_entry_not_recognised`, after
+    // pressing the text row; the message says so). Not a server fault.
     const refused = status === 400 || status === 409;
     return fail(refused ? EXIT_USER_ERROR : EXIT_SERVER_ERROR, refused ? 'ANSWER_REFUSED' : 'SERVER_ERROR', message, { status, ...(reason ? { reason } : {}) });
   }
