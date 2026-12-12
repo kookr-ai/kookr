@@ -109,7 +109,21 @@ export function lastTestOutcome(transcriptText) {
   return outcome;
 }
 
-/** Latest verdict comment: { verdict, headSha } or null. */
+/**
+ * Mirrors `isTrustedReviewComment` (src/core/independent-review.ts) and the
+ * `trusted` filter of the merge gate (scripts/kookr-merge.sh): only comments by
+ * authors with write access (OWNER, MEMBER, COLLABORATOR) count. On a public
+ * repository anyone can comment, so an outsider's verdict or timeout note must
+ * not change which delivery step the agent is told to run next. A comment with
+ * no association is ignored (fail closed). A drift test compares both.
+ */
+export const TRUSTED_AUTHOR_ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+export function isTrustedComment(comment) {
+  const association = String(comment?.authorAssociation ?? '').trim().toUpperCase();
+  return TRUSTED_AUTHOR_ASSOCIATIONS.includes(association);
+}
+
+/** Latest verdict comment: { verdict, headSha } or null. Pass trusted bodies only. */
 export function latestVerdict(commentBodies) {
   let found = null;
   for (const body of commentBodies) {
@@ -124,7 +138,7 @@ export function latestVerdict(commentBodies) {
 
 /**
  * Pure decision. Returns a block reason string, or null to allow the stop.
- * pr: { number, headSha, comments: string[] } | null
+ * pr: { number, headSha, comments: { body, authorAssociation }[] } | null
  */
 export function decide({ event, testOutcome, pr, mergeAuthority, advisoryReview }) {
   if (!event || event.stop_hook_active) return null;
@@ -139,7 +153,7 @@ export function decide({ event, testOutcome, pr, mergeAuthority, advisoryReview 
   // Without merge authority the task stops at an open PR; the review and merge
   // steps are the operator's. Advisory repos document review as optional.
   if (!mergeAuthority || advisoryReview) return null;
-  const bodies = pr.comments ?? [];
+  const bodies = (pr.comments ?? []).filter(isTrustedComment).map((c) => String(c.body ?? ''));
   if (bodies.some((b) => /review-skipped-timeout/.test(b))) return null;
   const v = latestVerdict(bodies);
   if (!v) {
@@ -241,7 +255,7 @@ async function main() {
     const pr = {
       number: list[0].number,
       headSha: list[0].headRefOid,
-      comments: (view.comments ?? []).map((c) => String(c.body ?? '')),
+      comments: (view.comments ?? []).map((c) => ({ body: String(c.body ?? ''), authorAssociation: c.authorAssociation })),
     };
     let testOutcome = null;
     if (event.transcript_path) testOutcome = lastTestOutcome(readFileSync(event.transcript_path, 'utf-8'));
