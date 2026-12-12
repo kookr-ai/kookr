@@ -168,14 +168,20 @@ export interface ScheduleRunResult {
 /**
  * Returns true iff `task` should still block its schedule's next firing.
  *
- * A task blocks only when it is BOTH in an active status AND its `updatedAt`
- * is within `staleAfterMs`. The freshness check is what prevents a hung task
+ * A task blocks only when it is BOTH in an active status AND its last activity
+ * (the newer of `updatedAt` and any session's `lastEventAt`) is within
+ * `staleAfterMs`. The freshness check is what prevents a hung task
  * from permanently blocking the schedule.
  *
  * `now` and `staleAfterMs` are parameterized for tests.
  */
 export function isTaskBlockingSchedule(
-  task: { status: TaskStatus; updatedAt: Date; launchAdmission?: TaskLaunchAdmission } | undefined,
+  task: {
+    status: TaskStatus;
+    updatedAt: Date;
+    sessions?: ReadonlyArray<{ lastEventAt?: number }>;
+    launchAdmission?: TaskLaunchAdmission;
+  } | undefined,
   now: Date = new Date(),
   staleAfterMs: number = SCHEDULE_GATE_MAX_TASK_AGE_MS,
 ): boolean {
@@ -185,7 +191,10 @@ export function isTaskBlockingSchedule(
   // fall through the generic 12h abandonment gate would create a second task
   // because schedule launches intentionally disable submission dedup.
   if (isNoSlotDependencyAdmission(task.launchAdmission)) return true;
-  const ageMs = Math.max(0, now.getTime() - task.updatedAt.getTime());
+  // Hook events stamp session.lastEventAt without bumping updatedAt (#4389), so a
+  // task that is still emitting events must not look abandoned.
+  const lastActivityMs = Math.max(task.updatedAt.getTime(), ...(task.sessions ?? []).map((s) => s.lastEventAt ?? 0));
+  const ageMs = Math.max(0, now.getTime() - lastActivityMs);
   return ageMs < staleAfterMs;
 }
 

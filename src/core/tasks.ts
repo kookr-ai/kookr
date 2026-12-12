@@ -1574,6 +1574,11 @@ export class TaskStore {
     return this.sessionRegistry.updateSession(taskId, tmuxName, patch);
   }
 
+  /** @see SessionRegistry.recordSessionActivity */
+  recordSessionActivity(taskId: string, tmuxName: string, at: number): void {
+    this.sessionRegistry.recordSessionActivity(taskId, tmuxName, at);
+  }
+
   /** @see SessionRegistry.recordChildSession */
   recordChildSession(
     taskId: string,

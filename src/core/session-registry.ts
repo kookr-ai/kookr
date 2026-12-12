@@ -171,6 +171,27 @@ export class SessionRegistry {
   }
 
   /**
+   * Record that a live event just arrived on a session (`lastEventAt`).
+   *
+   * Unlike {@link updateSession} this does NOT bump `task.updatedAt`. Hook
+   * events arrive many times a minute per active task; bumping `updatedAt` on
+   * each would make every active task match every `since` poll, and would turn
+   * `updatedAt` (a "something about this task changed" stamp, read by the
+   * schedule gate, snapshot recency and terminal-history ordering) into an
+   * activity heartbeat (#4389). The task is still marked dirty so the liveness
+   * stamp survives a restart (#4355); readers that want "last activity" take
+   * the newer of `updatedAt` and `session.lastEventAt`.
+   */
+  recordSessionActivity(taskId: string, tmuxName: string, at: number): void {
+    const task = this.host.getTask(taskId);
+    if (!task) return;
+    const session = task.sessions.find((s) => s.tmuxSession === tmuxName);
+    if (!session) return;
+    session.lastEventAt = at;
+    this.host.markTaskDirty(taskId);
+  }
+
+  /**
    * Idempotently record a non-parent runtime session id observed on this
    * Kookr session's hook file. First-write wins per child id — repeated
    * SessionStart events for the same child do not overwrite firstSeenAt.
