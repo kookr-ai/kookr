@@ -1,5 +1,6 @@
 import type { Context, Hono } from 'hono';
 import { stream } from 'hono/streaming';
+import { fromDashboard, NOT_FROM_DASHBOARD } from './lucy-standing-orders-routes.js';
 import {
   LUCY_CONVERSATION_ID_RE,
   LUCY_TURN_CONTENT_TYPE,
@@ -192,6 +193,18 @@ export function registerLucyOperatorRoutes(app: Hono, deps: LucyOperatorRouteDep
     c.header('Cache-Control', 'no-store');
     return c.json(service.thread());
   });
+  // Remembering a standing order from the conversation (issue #4394): the operator's click on the card.
+  // Written out for the route-documentation check; like the standing-order routes, a write needs browser headers.
+  const orderHandler = (verb: 'confirm' | 'decline') => async (c: Context) => {
+    const proposals = deps.lucyOperator?.service?.standingOrderProposals;
+    if (!proposals) return c.json(refuse('lucy_operator_disabled', 'Standing orders are not available on this server.'), 404);
+    if (!fromDashboard(c)) return c.json(NOT_FROM_DASHBOARD, 403);
+    const body = (await c.req.json().catch(() => null)) as { conversationId?: unknown; proposalId?: unknown } | null;
+    if (typeof body?.conversationId !== 'string' || typeof body.proposalId !== 'string') return c.json(refuse('bad_request', 'Send conversationId and proposalId.'), 400);
+    return c.json(verb === 'confirm' ? await proposals.confirm(body.conversationId, body.proposalId) : proposals.decline(body.conversationId, body.proposalId));
+  };
+  app.post('/api/lucy/standing-orders/confirm', orderHandler('confirm'));
+  app.post('/api/lucy/standing-orders/decline', orderHandler('decline'));
   app.post(LUCY_ACTION_CONFIRM_PATH, actionHandler('confirm'));
   app.post(LUCY_ACTION_DECLINE_PATH, actionHandler('decline'));
 

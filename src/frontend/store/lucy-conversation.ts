@@ -44,6 +44,16 @@ export const CUT_OFF_BY_RELOAD_TEXT = 'This answer was cut off when the page rel
 export const MAX_ENTRY_CHIPS = 6;
 export const MAX_CHIP_CHARS = 80;
 
+/** A standing order she offered, and what became of the offer. `conversationId` is the one the offer was made in. */
+export interface StandingOrderCard {
+  id: string;
+  text: string;
+  conversationId: string;
+  state: 'pending' | 'saved' | 'declined' | 'failed';
+  /** One sentence for the operator when the offer ended without being saved. */
+  note?: string;
+}
+
 interface EntryBase {
   id: string;
   /** When it was added (epoch milliseconds). */
@@ -62,6 +72,8 @@ interface LucyExtras {
   tools?: string[];
   /** The kinds of unprompted line this one is made of: each gets a "Less like this" button (issue #4183). */
   saysKinds?: LucySaysMutableKind[];
+  /** The card for a standing order she offered to remember (issue #4394). */
+  standingOrder?: StandingOrderCard;
   /** Set on a briefing: its signature, which changes only when what waits on the operator changes. */
   briefing?: string;
 }
@@ -115,6 +127,7 @@ export interface ConversationEntryPatch {
   taskId?: string;
   /** The "Less like this" buttons still on offer; `[]` takes them away. */
   saysKinds?: LucySaysMutableKind[];
+  standingOrder?: StandingOrderCard;
 }
 
 const EMPTY: readonly ConversationEntry[] = Object.freeze([]);
@@ -151,12 +164,21 @@ function validSaysKinds(value: unknown): boolean {
   return value === undefined || (Array.isArray(value) && value.every(isLucySaysMutableKind));
 }
 
+function validStandingOrder(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (typeof value !== 'object' || value === null) return false;
+  const card = value as Record<string, unknown>;
+  return typeof card.id === 'string' && typeof card.text === 'string' && typeof card.conversationId === 'string'
+    && (card.state === 'pending' || card.state === 'saved' || card.state === 'declined' || card.state === 'failed')
+    && optional(card.note, 'string');
+}
+
 function isEntry(value: unknown): value is ConversationEntry {
   if (typeof value !== 'object' || value === null) return false;
   const entry = value as Record<string, unknown>;
   if (typeof entry.id !== 'string' || typeof entry.at !== 'number' || typeof entry.text !== 'string') return false;
   if (!optional(entry.rev, 'number')) return false;
-  const lucyExtras = validChips(entry.chips) && validChips(entry.tools) && optional(entry.taskId, 'string') && optional(entry.briefing, 'string') && validSaysKinds(entry.saysKinds);
+  const lucyExtras = validChips(entry.chips) && validChips(entry.tools) && optional(entry.taskId, 'string') && optional(entry.briefing, 'string') && validSaysKinds(entry.saysKinds) && validStandingOrder(entry.standingOrder);
   switch (entry.kind) {
     case 'typed-you':
     case 'notice':

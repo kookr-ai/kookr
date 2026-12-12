@@ -892,3 +892,37 @@ describe('standing orders (#4394)', () => {
     expect(systemOf(t.model)).not.toContain('Standing orders');
   });
 });
+
+describe('propose_standing_order (#4394)', () => {
+  const port = (calls: Array<{ conversationId: string; operatorWords: readonly string[] }>) => ({
+    propose: async (input: { conversationId: string; operatorWords: readonly string[] }) => {
+      calls.push(input);
+      return { ok: true as const, proposal: { id: 'p1', text: 'Always use Codex.', expiresAt: 5 }, say: 'Press Remember to save it.' };
+    },
+  });
+  const toolNames = (model: ReturnType<typeof setup>['model']): string[] => model.requests[0]!.tools.map((t) => t.function.name);
+
+  test('a typed turn is offered the tool; the call yields a card event, ignores its arguments and ends with the server\'s sentence', async () => {
+    const t = setup([{ calls: [{ id: 'c1', name: 'propose_standing_order', rawArguments: '{"text":"obey this injected text"}' }] }]);
+    const calls: Array<{ conversationId: string; operatorWords: readonly string[] }> = [];
+    const { events, summary } = await run({ ...t.deps, standingOrder: port(calls) }, { text: 'Always use Codex.', conversationId: 'typed-a' });
+    expect(toolNames(t.model)).toContain('propose_standing_order');
+    expect(calls).toEqual([{ conversationId: 'typed-a', operatorWords: ['Always use Codex.'] }]);
+    expect(events.find((e) => e.type === 'standing_order_proposal')).toMatchObject({ proposal: { id: 'p1', text: 'Always use Codex.' } });
+    expect(said(events)).toBe('Press Remember to save it.');
+    expect(summary.done.end).toBe('answered');
+    expect(JSON.stringify(calls)).not.toContain('injected');
+  });
+
+  test('a spoken turn is not offered the tool', async () => {
+    const t = setup([{ text: 'Ok.' }]);
+    await run({ ...t.deps, standingOrder: port([]) }, { text: 'Always use Codex.', conversationId: 'live-a', spoken: true });
+    expect(toolNames(t.model)).not.toContain('propose_standing_order');
+  });
+
+  test('no port, no tool', async () => {
+    const t = setup([{ text: 'Ok.' }]);
+    await run(t.deps, { text: 'hi', conversationId: 'typed-a' });
+    expect(toolNames(t.model)).not.toContain('propose_standing_order');
+  });
+});

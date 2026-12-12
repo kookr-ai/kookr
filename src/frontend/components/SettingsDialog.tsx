@@ -45,6 +45,7 @@ import { HookInventorySection } from './HookInventorySection.js';
 import { DictationCorpusPanel } from './DictationCorpusPanel.js';
 import { QUOTA_NO_HEADROOM_UTILIZATION } from '../../shared/quota-headroom-admission.js';
 import type { LucySaysMutableKind } from '../../shared/contracts/lucy-says.js';
+import { LucyStandingOrdersSection } from './LucyStandingOrdersSection.js';
 import { LUCY_SAYS_KIND_TOPIC, setLucySaysMuted } from '../avatar/lucy-says-mute.js';
 import type {
   RelayConnectionStatus,
@@ -1435,6 +1436,7 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
                         )}
                       </fieldset>
                     </div>
+                    <LucyStandingOrdersSection />
                     <div className="settings-row settings-row-fieldset">
                       <div className="settings-audio-controls">
                         <label className="settings-audio-volume">

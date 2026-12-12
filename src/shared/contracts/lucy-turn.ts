@@ -13,6 +13,7 @@
  * reports what became of a proposal.
  */
 
+import type { LucyStandingOrderProposalView } from './lucy-standing-order.js';
 import type { LucyActionOutcome, LucyActionProposalView } from './lucy-action.js';
 import type { LucyLaunchOutcome, LucyLaunchProposalView } from './lucy-launch.js';
 
@@ -72,6 +73,9 @@ export type LucyLookToolName = (typeof LUCY_LOOK_TOOL_NAMES)[number];
 /** The one tool that leads to a change. It only makes a proposal; the operator's confirmation launches it. */
 export const LUCY_PROPOSE_LAUNCH_TOOL = 'propose_launch';
 
+/** Offers to remember a lasting preference as a standing order (issue #4394). Typed turns only; the operator's click saves it. */
+export const LUCY_PROPOSE_STANDING_ORDER_TOOL = 'propose_standing_order';
+
 /**
  * The tools that propose doing something to an existing task: answer its question, send it a reply,
  * close it. Each only makes a proposal; the operator's confirmation carries it out.
@@ -111,6 +115,8 @@ export type LucyTurnEvent =
   | { type: 'action_proposal'; proposal: LucyActionProposalView }
   /** What became of such a proposal: done, refused, declined, cancelled or expired. */
   | ({ type: 'action' } & LucyActionOutcome)
+  /** She proposes remembering a standing order: the dashboard shows the card. Nothing has been saved. */
+  | { type: 'standing_order_proposal'; proposal: LucyStandingOrderProposalView }
   /** Always the last line. */
   | {
       type: 'done';

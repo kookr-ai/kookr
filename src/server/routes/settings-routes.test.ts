@@ -370,4 +370,34 @@ describe('GET /api/settings alertDestination (issue #3924)', () => {
     const body = await (await mkApp(mkRouteDeps()).request('/api/settings')).json() as Record<string, unknown>;
     expect(body).not.toHaveProperty('alertDestination');
   });
+
+  describe('how much Lucy may do on her own (lucyAutonomy)', () => {
+    const put = (app: Hono, body: unknown, headers: Record<string, string> = {}) =>
+      app.request('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+    test('a change without browser headers (curl from an agent) is refused with 403 and saves nothing', async () => {
+      const deps = mkRouteDeps({ initialSettings: mkSettings({ lucyAutonomy: 'balanced' }) });
+      const res = await put(mkApp(deps), { ...deps.settings.get(), lucyAutonomy: 'hands-off' });
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toBe('dashboard_only');
+      expect(deps.settings.get().lucyAutonomy).toBe('balanced');
+    });
+
+    test('the dashboard (Sec-Fetch-Site same-origin) can change it', async () => {
+      const deps = mkRouteDeps({ initialSettings: mkSettings({ lucyAutonomy: 'balanced' }) });
+      const res = await put(mkApp(deps), { ...deps.settings.get(), lucyAutonomy: 'careful' }, { 'Sec-Fetch-Site': 'same-origin' });
+      expect(res.status).toBe(200);
+      expect(deps.settings.get().lucyAutonomy).toBe('careful');
+    });
+
+    test('a header-less save that leaves it as it is still works; one that would reset it is refused', async () => {
+      const deps = mkRouteDeps({ initialSettings: mkSettings({ lucyAutonomy: 'careful' }) });
+      const app = mkApp(deps);
+      expect((await put(app, { ...deps.settings.get(), maxActiveTasks: 7 })).status).toBe(200);
+      expect(deps.settings.get().lucyAutonomy).toBe('careful');
+      const { lucyAutonomy: _kept, ...withoutIt } = deps.settings.get();
+      expect((await put(app, withoutIt)).status).toBe(403);
+      expect(deps.settings.get().lucyAutonomy).toBe('careful');
+    });
+  });
 });

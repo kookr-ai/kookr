@@ -30,10 +30,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { ClipHistoryItem } from '../audio/last-clip.js';
-import { getConversationEntries, updateConversationEntry, type ConversationEntry } from '../store/lucy-conversation.js';
+import { getConversationEntries, updateConversationEntry, type ConversationEntry, type StandingOrderCard } from '../store/lucy-conversation.js';
 import type { LucySaysMutableKind } from '../../shared/contracts/lucy-says.js';
 import { openLucyTask } from './LucyLaunchCard.js';
 import { LUCY_SAYS_KIND_TOPIC, lessLikeThis } from './lucy-says-mute.js';
+import { answerStandingOrderCard } from './lucy-standing-orders.js';
+import { describeStandingOrderOutcome } from '../../shared/contracts/lucy-standing-order.js';
 import { CAPABILITY_QUESTION, announceInComposer, lookedAtText, sendLucyTypedText, useLucyTyped } from './LucyTypedInput.js';
 import { formatRelativeTime } from './relative-time.js';
 import { useKookrStore } from '../store/useStore.js';
@@ -480,6 +482,7 @@ export function LucyThread({
                 ))}
               </div>
             )}
+            {entry.standingOrder && <StandingOrderCardView entryId={entry.id} card={entry.standingOrder} />}
             {chipsOf(entry.chips, newest && entry.status === 'done')}
             {timeOf(entry, index)}
           </li>
@@ -629,6 +632,37 @@ export function LucyThread({
           New message
         </button>
       )}
+    </div>
+  );
+}
+
+/** The card for a standing order she offered: exactly the words that will be kept, and two buttons (issue #4394). */
+function StandingOrderCardView({ entryId, card }: { entryId: string; card: StandingOrderCard }): React.ReactElement {
+  const answer = (verb: 'confirm' | 'decline') => {
+    // Closed at once so it cannot be pressed twice; reopened if the server could not be reached.
+    updateConversationEntry(entryId, { standingOrder: { ...card, state: verb === 'confirm' ? 'saved' : 'declined' } });
+    void answerStandingOrderCard(verb, card.conversationId, card.id).then((outcome) => {
+      if (outcome === null) {
+        updateConversationEntry(entryId, { standingOrder: { ...card, state: 'pending', note: 'I could not reach the server. Try again.' } });
+      } else if (outcome.outcome !== 'saved' && outcome.outcome !== 'declined') {
+        updateConversationEntry(entryId, { standingOrder: { ...card, state: 'failed', note: describeStandingOrderOutcome(outcome) } });
+      }
+    });
+  };
+  return (
+    <div className="avatar-entry-actions" data-testid="avatar-standing-order">
+      <div className="avatar-entry-bubble"><Who>Standing order</Who>{card.text}</div>
+      {card.state === 'pending' ? (
+        <>
+          <button type="button" className="avatar-chip" data-testid="avatar-standing-order-remember" onClick={() => answer('confirm')}>Remember</button>
+          <button type="button" className="avatar-chip" data-testid="avatar-standing-order-decline" onClick={() => answer('decline')}>Not now</button>
+        </>
+      ) : (
+        <span className="avatar-entry-doing" data-testid="avatar-standing-order-state">
+          {card.state === 'saved' ? 'Saved as a standing order' : card.state === 'declined' ? 'Not saved' : card.note ?? 'Not saved'}
+        </span>
+      )}
+      {card.state === 'pending' && card.note && <span className="avatar-entry-doing" role="alert">{card.note}</span>}
     </div>
   );
 }

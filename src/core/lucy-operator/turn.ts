@@ -39,7 +39,8 @@ import { buildLucyOperatorPrompt, LUCY_CAP_SENTENCES } from './prompt.js';
 import { dispatchLucyTool, displayToolArgs, LUCY_LOOK_TOOLS, type LucyLookSource, type LucyToolOutcome } from './tools.js';
 import { LUCY_PROPOSE_LAUNCH, type LucyLaunchPort } from './launch-tool.js';
 import { isLucyActionTool, LUCY_ACTION_TOOLS, resolveActionCall, type LucyActionPort } from './action-tool.js';
-import { LUCY_PROPOSE_LAUNCH_TOOL } from '../../shared/contracts/lucy-turn.js';
+import { LUCY_PROPOSE_STANDING_ORDER, type LucyStandingOrderPort } from './standing-order-tool.js';
+import { LUCY_PROPOSE_LAUNCH_TOOL, LUCY_PROPOSE_STANDING_ORDER_TOOL } from '../../shared/contracts/lucy-turn.js';
 
 function readStandingOrders(deps: Pick<LucyTurnDeps, 'standingOrders' | 'warn'>): readonly string[] {
   try {
@@ -105,6 +106,8 @@ export interface LucyTurnDeps {
   launch?: LucyLaunchPort;
   /** Present when she may act on existing tasks: she then has `propose_answer`, `propose_reply` and `propose_close`. */
   actions?: LucyActionPort;
+  /** Present when she may offer to remember a standing order (typed turns only; issue #4394). */
+  standingOrder?: LucyStandingOrderPort;
   limits?: Partial<LucyTurnLimits>;
   /**
    * The same facts the opening briefing is built from. When present, a turn whose first model call fails
@@ -259,7 +262,9 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
     // She has the action tools only in a conversation a proposal can be held against.
     const actions = input.conversationId ? deps.actions : undefined;
     const boardOptions = { canAct: Boolean(actions) };
-    const offered = [...LUCY_LOOK_TOOLS, ...(deps.launch ? [LUCY_PROPOSE_LAUNCH] : []), ...(actions ? LUCY_ACTION_TOOLS : [])];
+    // The card for a standing order is shown in the typed thread, so a spoken turn is not offered the tool.
+    const standingOrder = input.conversationId && input.spoken !== true ? deps.standingOrder : undefined;
+    const offered = [...LUCY_LOOK_TOOLS, ...(deps.launch ? [LUCY_PROPOSE_LAUNCH] : []), ...(actions ? LUCY_ACTION_TOOLS : []), ...(standingOrder ? [LUCY_PROPOSE_STANDING_ORDER] : [])];
     let board: string;
     let unprompted = '';
     let focus = '';
@@ -283,7 +288,7 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
       return result;
     }
     const messages: LucyChatMessage[] = [
-      { role: 'system', content: buildLucyOperatorPrompt(board, { canLaunch: Boolean(deps.launch), canAct: Boolean(actions), spoken: input.spoken === true, unprompted, focus, standingOrders: readStandingOrders(deps) }) },
+      { role: 'system', content: buildLucyOperatorPrompt(board, { canLaunch: Boolean(deps.launch), canAct: Boolean(actions), canSetOrders: Boolean(standingOrder), spoken: input.spoken === true, unprompted, focus, standingOrders: readStandingOrders(deps) }) },
       // The question and the remembered exchanges leave the machine too, so they get the same
       // secret hiding as the board and the look-ups (a key pasted into a question is not sent on).
       ...input.history.map((message) => ({ role: message.role, content: redactSpeechSecrets(message.content) })),
@@ -425,6 +430,22 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
           if (proposed.ok) yield { type: 'proposal', proposal: proposed.proposal };
           yield { type: 'tool_result', id: call.id, name, ok: proposed.ok, summary: proposed.ok ? 'Prepared a launch card' : 'No launch proposed' };
           // What she says is the server's sentence, not the model's: the card and the words cannot differ.
+          yield textEvent(joined(proposed.say));
+          const result = end('answered');
+          yield result.done;
+          return result;
+        }
+        if (call.name === LUCY_PROPOSE_STANDING_ORDER_TOOL && standingOrder && input.conversationId) {
+          // The arguments of this call are never read: the order is the operator's own sentence.
+          const proposed = await Promise.race([
+            standingOrder.propose({ conversationId: input.conversationId, operatorWords: operatorWordsOf(input.history, input.text) }).catch(
+              () => ({ ok: false as const, say: 'I could not prepare that just now.', why: 'propose failed' }),
+            ),
+            cancelled,
+          ]);
+          if (proposed === null) break;
+          if (proposed.ok) yield { type: 'standing_order_proposal', proposal: proposed.proposal };
+          yield { type: 'tool_result', id: call.id, name, ok: proposed.ok, summary: proposed.ok ? 'Prepared a card' : 'Nothing proposed' };
           yield textEvent(joined(proposed.say));
           const result = end('answered');
           yield result.done;

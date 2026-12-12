@@ -19,9 +19,9 @@ export interface LucyStandingOrdersRouteDeps {
   store?: LucyStandingOrdersStore;
 }
 
-const NOT_FROM_DASHBOARD = { error: 'dashboard_only', message: 'Standing orders are set from the dashboard in a browser.' };
+export const NOT_FROM_DASHBOARD = { error: 'dashboard_only', message: 'Standing orders are set from the dashboard in a browser.' };
 
-function fromDashboard(c: Context): boolean {
+export function fromDashboard(c: Context): boolean {
   return isBrowserSameOriginRequest(
     { secFetchSite: c.req.header('sec-fetch-site'), origin: c.req.header('origin'), host: c.req.header('host') },
     { allowMissingHeaders: false, allowSecFetchSiteNone: false },
