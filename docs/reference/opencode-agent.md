@@ -378,9 +378,10 @@ Container mode (S2d of [RFC #3541](../rfc/rfc-opencode-worker-containers.md)) in
 (`docker_down`, `image_missing`, `health_timeout`, `plugin_not_loaded`, `a2a_unauth`, `provider_key_missing`,
 `hook_assets_missing`, `pr_lint_unresolvable`, `clone_failed`); the worker gets its own `git clone` (never a push
 credential). When the worker stops, Kookr fetches the clone's `HEAD` into the repo the task ran against as
-`refs/kookr/opencode/<taskId>` (host git never runs inside the clone), runs `git fsck` on that repo, reads the worker's
-`PR_BODY.md`, and records `ref`, `head`, `fsckClean` and `prBody` on the task as `metadata.opencodeDeliverable`
-(a failed extraction leaves the task as it was; every stop overwrites the record). Opening the PR from that ref is the
+`refs/kookr/opencode/<taskId>` (host git never runs inside the clone; nothing is extracted when the container could not
+be stopped or removed), reads the worker's `PR_BODY.md`, and records `ref`, `head` and `prBody` on the task as
+`metadata.opencodeDeliverable`. `git fsck` of that repo then runs in the background (it can take a minute) and adds
+`fsckClean`. A failed extraction leaves the task as it was; every stop overwrites the record. Opening the PR from that ref is the
 caller's step; `sendInput` goes to the worker over A2A and
 `sendKeystroke` is unsupported (container workers are non-interactive; the terminal view is `docker logs -f`). The A2A
 task state is advisory and never reaches "completed" in this mode; hook records and the container state are the truth.

@@ -127,6 +127,8 @@ export interface OpenCodeContainerAdapterConfig {
   composeSession?: typeof composeOpenCodeSession;
   /** Reads the ledger size for the canary (default: stat). */
   ledgerSize?: (file: string) => Promise<number>;
+  /** Test seam for `git fsck` of the source repo (default: `fsckClean` from clone-extract). */
+  fsck?: (repo: string) => Promise<boolean>;
 }
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -141,6 +143,7 @@ export class OpenCodeContainerAdapter {
   readonly agentType = 'opencode';
   private records = new Map<string, ContainerRuntimeRecord>();
   private launching = new Set<string>();
+  private backgroundWork = new Set<Promise<void>>();
   private readonly cfg: Required<Pick<OpenCodeContainerAdapterConfig, 'memory' | 'cpus' | 'pidsLimit' | 'readyTimeoutMs' | 'canaryTimeoutMs' | 'launchBudgetMs' | 'user'>> & OpenCodeContainerAdapterConfig;
 
   constructor(private readonly d: OpenCodeContainerAdapterDeps, config: OpenCodeContainerAdapterConfig) {
@@ -475,6 +478,7 @@ export class OpenCodeContainerAdapter {
       } catch { /* advisory only */ }
     }
     let stopFailed: unknown;
+    let containerGone = true;
     try {
       await this.d.docker.stopContainer(handle, 10);
     } catch (err) {
@@ -486,9 +490,9 @@ export class OpenCodeContainerAdapter {
     }
     await this.d.backend.killSession(handle).catch(() => undefined);
     if (!stopFailed) await this.d.docker.removeContainer(handle).catch(() => undefined);
-    else await this.d.docker.forceRemoveContainer(handle).catch(() => undefined);
-    // The container is gone, so nothing writes the clone any more: pull the worker's commits out before anything else.
-    if (taskId) await this.extractDeliverableOf(taskId, rec?.sourceRepo);
+    else await this.d.docker.forceRemoveContainer(handle).catch(() => { containerGone = false; });
+    // Only when the container is really gone: a worker that is still running could swap its `.git` under the fetch.
+    if (taskId && containerGone) await this.extractDeliverableOf(taskId, rec?.sourceRepo);
     if (taskId) {
       await rm(join(this.taskRuntimeDir(taskId), 'secrets'), { recursive: true, force: true }).catch(() => undefined);
       await touchTaskDir(openCodeTaskDir(this.cfg.dataRoot, taskId)).catch(() => undefined);
@@ -499,21 +503,33 @@ export class OpenCodeContainerAdapter {
 
   /**
    * Fetches the clone's HEAD into the source repo as `refs/kookr/opencode/<taskId>` (host git never runs inside the
-   * worker-writable clone; see `extractDeliverable`), checks the source repo with `git fsck`, reads `PR_BODY.md` and
-   * records the result on the task. Best-effort: a failure leaves the task as it was (the clone is still on disk).
+   * worker-writable clone; see `extractDeliverable`), reads `PR_BODY.md`, records the result on the task, then checks the
+   * source repo with `git fsck` in the background and adds that result. Best-effort: a failure leaves the task as it was (the clone is still on disk).
    */
+  /** Resolves when the fsck checks started by earlier stops have finished (tests, orderly shutdown). */
+  async settleBackgroundWork(): Promise<void> {
+    await Promise.all([...this.backgroundWork]);
+  }
+
   private async extractDeliverableOf(taskId: string, sourceRepo: string | undefined): Promise<void> {
     try {
       const repo = sourceRepo ?? this.d.taskStore.getTask(taskId)?.cwd;
       const workDir = join(this.taskRuntimeDir(taskId), 'work');
       if (!repo || !(await exists(join(workDir, '.git')))) return;
       const { ref, head } = await extractDeliverable(repo, workDir, taskId);
-      const clean = await fsckClean(repo);
       const body = await readDeliverableFile(workDir, 'PR_BODY.md').catch(() => undefined);
-      this.d.taskStore.recordOpenCodeDeliverable(taskId, {
-        ref, head, fsckClean: clean, extractedAt: new Date(this.now).toISOString(),
+      const deliverable = {
+        ref, head, extractedAt: new Date(this.now).toISOString(),
         ...(body ? { prBody: body.slice(0, PR_BODY_MAX_CHARS) } : {}),
-      });
+      };
+      this.d.taskStore.recordOpenCodeDeliverable(taskId, deliverable);
+      // `git fsck --strict` of a big repo takes about a minute: it must not hold up the stop, so it fills in the result later.
+      const check = (async () => {
+        const clean = await (this.cfg.fsck ?? fsckClean)(repo).catch(() => false);
+        this.d.taskStore.recordOpenCodeDeliverable(taskId, { ...deliverable, fsckClean: clean });
+      })();
+      this.backgroundWork.add(check);
+      void check.finally(() => this.backgroundWork.delete(check));
     } catch { /* extraction is best-effort: the clone is kept, so a later stop can retry */ }
   }
 

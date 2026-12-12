@@ -141,11 +141,11 @@ export interface TaskMetadata {
   /**
    * What a container opencode worker left behind, pulled into the source repo when the worker stopped (RFC #3541 S2d,
    * #3584). `ref` is `refs/kookr/opencode/<taskId>` in the repo the task ran against; `head` is the commit it points
-   * at. `fsckClean` is false when `git fsck` on that repo did not pass (or did not finish in time): treat the ref with
-   * care then. `prBody` is the worker's `PR_BODY.md` (capped), kept because the clone is removed after retention.
+   * at. `fsckClean` is absent while `git fsck` on that repo is still running (it can take a minute on a big repo), then
+   * true or false; false also covers an fsck that did not finish in time, so treat the ref with care. `prBody` is the worker's `PR_BODY.md` (capped), kept because the clone is removed after retention.
    * Overwritten by each stop, so it describes the latest one.
    */
-  opencodeDeliverable?: { ref: string; head: string; fsckClean: boolean; extractedAt: string; prBody?: string };
+  opencodeDeliverable?: { ref: string; head: string; fsckClean?: boolean; extractedAt: string; prBody?: string };
   /** Audit marker for tasks launched while permission prompts were globally bypassed. */
   launchPermissionPosture?: TaskLaunchPermissionPosture;
   /**

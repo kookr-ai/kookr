@@ -521,8 +521,45 @@ describe('OpenCodeContainerAdapter control, including after a Kookr restart', ()
       const head = g(work, 'rev-parse', 'HEAD');
       expect(g(src, 'rev-parse', `refs/kookr/opencode/${task.id}`)).toBe(head);
       expect(store.getTask(task.id)!.metadata?.opencodeDeliverable).toMatchObject({
-        ref: `refs/kookr/opencode/${task.id}`, head, fsckClean: true, prBody: 'the body\n',
+        ref: `refs/kookr/opencode/${task.id}`, head, prBody: 'the body\n',
       });
+      await a.settleBackgroundWork();
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable?.fsckClean).toBe(true);
+    });
+
+    test('stop does not wait for fsck; a failing fsck is recorded as fsckClean false', async () => {
+      const task = newTask();
+      let release!: () => void;
+      const a = make({ fsck: () => new Promise<boolean>((r) => { release = () => r(false); }) });
+      const h = await a.launch(task.id, 'x', src);
+      await a.stop(h);
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable).toBeDefined();
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable?.fsckClean).toBeUndefined();
+      release();
+      await a.settleBackgroundWork();
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable?.fsckClean).toBe(false);
+    });
+
+    test('PR_BODY.md is kept up to 16000 characters', async () => {
+      const task = newTask();
+      const a = make();
+      const h = await a.launch(task.id, 'x', src);
+      writeFileSync(join(root, 'rt', 'tasks', task.id, 'work', 'PR_BODY.md'), 'x'.repeat(20_000));
+      await a.stop(h);
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable?.prBody).toHaveLength(16_000);
+    });
+
+    test('a container that could not be stopped or removed is never extracted (the worker may still swap its .git)', async () => {
+      const task = newTask();
+      const a = make();
+      const h = await a.launch(task.id, 'x', src);
+      docker.failOn = `stop ${h}`;
+      const origForce = docker.forceRemoveContainer.bind(docker);
+      docker.forceRemoveContainer = async () => { throw new Error('daemon down'); };
+      await a.stop(h);
+      docker.forceRemoveContainer = origForce;
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable).toBeUndefined();
+      expect(() => g(src, 'rev-parse', '--verify', `refs/kookr/opencode/${task.id}`)).toThrow();
     });
 
     test('a worker that tampers with its clone .git cannot redirect the extraction: no ref, no record, stop still completes', async () => {
@@ -537,7 +574,7 @@ describe('OpenCodeContainerAdapter control, including after a Kookr restart', ()
       expect(() => g(src, 'rev-parse', '--verify', `refs/kookr/opencode/${task.id}`)).toThrow();
     });
 
-    test('the repo comes from the host-private record, so a task whose cwd changed still extracts into the launch repo', async () => {
+    test('the repo comes from the host-private record (runtime.json sourceRepo)', async () => {
       const task = newTask();
       const a = make();
       const h = await a.launch(task.id, 'x', src);
