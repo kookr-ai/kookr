@@ -2814,6 +2814,65 @@ describe('LocalDtachBackend master-identity safety (issue #4352)', () => {
     expect(existsSync(sock)).toBe(false);
   });
 
+  (HAS_PROC ? it : it.skip)('getSessionRootPid and getSessionDiagnostics never report a recycled manifest pid (#4374)', async () => {
+    dir = mkdtempSync(join(tmpdir(), LDB_TMP_PREFIX));
+    const backend = makeBackend();
+    await backend.whenStartupRecoverySettled();
+    const unrelatedPid = spawnUnrelated('/bin/sleep', ['600']);
+    await waitFor(() => cmdlineOf(unrelatedPid)[0] === '/bin/sleep');
+    const sock = join(instanceDir(), 'id4374-recycled.sock');
+    writeFileSync(sock, '');
+    writeEntry('id4374-recycled', unrelatedPid, sock);
+
+    expect(await backend.getSessionRootPid('id4374-recycled')).toBeNull();
+    expect(backend.getSessionDiagnostics('id4374-recycled')).toMatchObject({
+      masterPid: null,
+      socketPresent: true,
+      identityVerified: false,
+    });
+    expect(isPidAlive(unrelatedPid)).toBe(true);
+  });
+
+  skipIfNoProc('getSessionRootPid and getSessionDiagnostics report a verified live master', async () => {
+    dir = mkdtempSync(join(tmpdir(), LDB_TMP_PREFIX));
+    const id = 'id4352-real-rootpid';
+    const backend = makeBackend(DTACH!);
+    await backend.whenStartupRecoverySettled();
+    await backend.createSession({ id, command: '/bin/sh', args: ['-c', 'exec cat'] });
+    await waitForMasterIdentity(dir, id);
+    const entry = readManifest().entries.find((e) => e.sessionId === id)!;
+    expect(entry.pid).toBeGreaterThan(0);
+
+    expect(await backend.getSessionRootPid(id)).toBe(entry.pid);
+    expect(backend.getSessionDiagnostics(id)).toMatchObject({ masterPid: entry.pid, identityVerified: true });
+  });
+
+  skipIfNoProc('a stale manifest pid is not swapped for a scanned master on the read paths', async () => {
+    dir = mkdtempSync(join(tmpdir(), LDB_TMP_PREFIX));
+    const id = 'id4352-real-stalepid';
+    const backend = makeBackend(DTACH!);
+    await backend.whenStartupRecoverySettled();
+    await backend.createSession({ id, command: '/bin/sh', args: ['-c', 'exec cat'] });
+    await waitForMasterIdentity(dir, id);
+    const unrelatedPid = spawnUnrelated('/bin/sleep', ['600']);
+    await waitFor(() => cmdlineOf(unrelatedPid)[0] === '/bin/sleep');
+    const manifest = readManifest();
+    const entry = manifest.entries.find((e) => e.sessionId === id)!;
+    const realMasterPid = entry.pid;
+    entry.pid = unrelatedPid;
+    writeFileSync(manifestPath(), JSON.stringify({ version: 1, instanceId: 'test', ...manifest }));
+
+    // Diagnostics and job snapshots are polled, so they do not scan the
+    // process table for a replacement: the recorded master is reported gone.
+    expect(await backend.getSessionRootPid(id)).toBeNull();
+    expect(backend.getSessionDiagnostics(id)).toMatchObject({ masterPid: null, identityVerified: false });
+
+    // killSession still finds and reaps the real master by its socket.
+    await backend.killSession(id);
+    await waitFor(() => !isPidAlive(realMasterPid));
+    expect(isPidAlive(unrelatedPid)).toBe(true);
+  });
+
   (HAS_PROC ? it : it.skip)('a non-dtach process whose argv is `-n <sock>` is never taken for the master', async () => {
     dir = mkdtempSync(join(tmpdir(), LDB_TMP_PREFIX));
     const backend = makeBackend();

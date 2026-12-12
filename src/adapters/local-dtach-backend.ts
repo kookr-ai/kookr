@@ -92,7 +92,6 @@ import {
   findDtachMasterPid,
   findDtachMasterPidSync as findDtachMasterPidSyncImpl,
   isDtachMasterProcess,
-  verifyMasterIdentity,
 } from './local-dtach-process-identity.js';
 import { LocalDtachRecovery } from './local-dtach-recovery.js';
 import {
@@ -510,20 +509,9 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
 
     if (!entry) return;
 
-    // Resolve the dtach master pid, and only ever signal a VERIFIED master
-    // (dtach executable, `-n`, exact socket): the manifest pid may have been
-    // recycled by an unrelated host process since the session started
-    // (kookr-ai/kookr#4352). Recovered/rebuilt entries can also carry pid -1
-    // (the cmdline scan failed at create/recovery time). In both cases fall
-    // back to a live scan keyed on the socket path so a real master is still
-    // reaped. The socket file is not required: a live master whose socket was
-    // deleted must not leak (kookr-ai/kookr#784).
-    let masterPid = -1;
-    if (entry.pid > 0 && isDtachMasterProcess(entry.pid, entry.sock, this.dtachBinary)) {
-      masterPid = entry.pid;
-    } else {
-      masterPid = this.findDtachMasterPidSync(entry.sock);
-    }
+    // Only ever signal a VERIFIED master (kookr-ai/kookr#4352); see
+    // resolveVerifiedMasterPid for the recycled-pid and pid -1 fallbacks.
+    const masterPid = this.resolveVerifiedMasterPid(entry);
 
     // Reap the master AND its descendant tree. dtach forks the agent
     // (`claude`/`codex`) into its own session, so the agent is NOT in the
@@ -680,7 +668,9 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
   async getSessionRootPid(id: SessionId): Promise<number | null> {
     const entry = await this.readEntry(id);
     if (!entry || entry.status === 'pending') return null;
-    const pid = entry.pid > 0 ? entry.pid : this.findDtachMasterPidSync(entry.sock);
+    // Never report an unverified manifest pid: it may have been recycled by an
+    // unrelated host process (kookr-ai/kookr#4352, #4374).
+    const pid = this.verifiedManifestMasterPid(entry);
     return pid > 0 ? pid : null;
   }
 
@@ -707,10 +697,12 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
     if (!entry && !sess) return null;
 
     const socketPresent = entry ? existsSync(entry.sock) : null;
-    const resolvedMasterPid = entry
-      ? entry.pid > 0 ? entry.pid : this.findDtachMasterPidSync(entry.sock)
-      : -1;
+    // Only a verified `dtach -n <sock>` master is reported: a recycled manifest
+    // pid must not show up as the session's master (kookr-ai/kookr#4374).
+    const resolvedMasterPid = entry ? this.verifiedManifestMasterPid(entry) : -1;
     const masterPid = resolvedMasterPid > 0 ? resolvedMasterPid : null;
+    // A manifest pid that no longer verifies means the recorded master is
+    // gone: identity is false, as before.
     // A recovered manifest can lack a PID when the platform has no /proc
     // process table (notably macOS). The owned socket is useful best-effort
     // identity evidence there; on Linux an unresolved PID remains unknown
@@ -718,8 +710,8 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
     const identityVerified = entry === undefined
       ? null
       : masterPid !== null
-        ? verifyMasterIdentity(masterPid, entry.sock, this.dtachBinary)
-        : socketPresent === false ? false : null;
+        ? socketPresent === true
+        : entry.pid > 0 || socketPresent === false ? false : null;
     return {
       sessionId: id,
       socketPresent,
@@ -759,6 +751,36 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
   /** @internal Exposed via cast for tests; delegates to stream collaborator. */
   private disposeAttachChildOnly(sess: AttachedSession): void {
     this.stream.disposeAttachChildOnly(sess);
+  }
+
+  /**
+   * The session's dtach master pid, verified (dtach executable, `-n`, exact
+   * socket), or -1. The manifest pid is used only when it still verifies: it
+   * may have been recycled by an unrelated host process (kookr-ai/kookr#4352).
+   * Otherwise — recycled, dead, or a recovered entry with pid -1 — fall back
+   * to a live scan keyed on the socket path, which only returns verified
+   * masters. The socket file is not required, so a live master whose socket
+   * was deleted is still found (kookr-ai/kookr#784).
+   */
+  private resolveVerifiedMasterPid(entry: DtachManifestEntry): number {
+    if (entry.pid > 0 && isDtachMasterProcess(entry.pid, entry.sock, this.dtachBinary)) {
+      return entry.pid;
+    }
+    return this.findDtachMasterPidSync(entry.sock);
+  }
+
+  /**
+   * Read-path variant of {@link resolveVerifiedMasterPid} for diagnostics and
+   * job snapshots, which are polled: a positive manifest pid is returned only
+   * when it still verifies, else -1, with no process-table scan. Only an
+   * entry without a pid (-1, e.g. recovered on a host where the scan failed)
+   * is resolved by the socket-keyed scan, as before (kookr-ai/kookr#4374).
+   */
+  private verifiedManifestMasterPid(entry: DtachManifestEntry): number {
+    if (entry.pid > 0) {
+      return isDtachMasterProcess(entry.pid, entry.sock, this.dtachBinary) ? entry.pid : -1;
+    }
+    return this.findDtachMasterPidSync(entry.sock);
   }
 
   /** @internal Exposed via cast for tests; delegates to process-identity module. */
