@@ -15,6 +15,7 @@
  * dealt with. It lives in process memory and is empty after a restart.
  */
 
+import { historyKeyOf } from './lucy-operator/service.js';
 import { MAX_UNPROMPTED_AGE_MS, MAX_UNPROMPTED_ITEMS, type LucyUnpromptedSaid } from '../core/lucy-operator/unprompted.js';
 
 export interface LucyUnpromptedEntry {
@@ -92,7 +93,7 @@ export function createLucyUnpromptedLog(options: { now?: () => number } = {}): L
         // "has finished", or says "needs your input" again) is a new saying, at the time it is said now.
         const previous = entry.sameSaying && found?.text === text ? found : undefined;
         const conversations = new Set(previous?.conversations ?? []);
-        if (entry.inConversation) conversations.add(entry.inConversation);
+        if (entry.inConversation) conversations.add(historyKeyOf(entry.inConversation));
         items = items.filter((item) => item.key !== entry.key);
         items.push({
           key: entry.key,
@@ -116,7 +117,7 @@ export function createLucyUnpromptedLog(options: { now?: () => number } = {}): L
           text: item.text,
           at: item.at,
           tasks: item.tasks,
-          ...(conversationId !== undefined && item.conversations.has(conversationId) ? { inHistory: true as const } : {}),
+          ...(conversationId !== undefined && item.conversations.has(historyKeyOf(conversationId)) ? { inHistory: true as const } : {}),
         }));
       } catch (err) {
         console.warn('[lucy-unprompted] could not read (ignored):', err instanceof Error ? err.message : String(err));
