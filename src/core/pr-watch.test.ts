@@ -73,6 +73,27 @@ describe('eligibility', () => {
 
   it('an unknown commit date counts as brand new', () => {
     expect(ineligibleReason(pr(1, { committedAt: null }), OPTS)).toBe('head younger than 15 min');
+    // A known push time never rescues an unknown commit date.
+    expect(ineligibleReason(pr(1, { committedAt: null, arrivedAt: hoursAgo(48) }), OPTS)).toBe('head younger than 15 min');
+  });
+
+  // Issue #4337: an old commit pushed (or opened as a PR) recently is timed from its arrival.
+  it('pending checks on an old commit pushed recently are timed from the push', () => {
+    const old = { checks: 'PENDING' as const, committedAt: hoursAgo(48) };
+    expect(ineligibleReason(pr(1, { ...old, arrivedAt: minutesAgo(30) }), OPTS)).toBe('checks pending');
+    expect(ineligibleReason(pr(1, { ...old, arrivedAt: minutesAgo(121) }), OPTS)).toBeNull();
+  });
+
+  it('an old commit pushed recently still waits the head-age delays', () => {
+    expect(ineligibleReason(pr(1, { committedAt: hoursAgo(48), arrivedAt: minutesAgo(10) }), OPTS))
+      .toBe('head younger than 15 min');
+    expect(ineligibleReason(pr(1, { author: 'operator', committedAt: hoursAgo(48), arrivedAt: minutesAgo(60) }), OPTS))
+      .toBe('own head younger than 120 min');
+  });
+
+  it('an arrival time older than the commit date does not age the head', () => {
+    expect(ineligibleReason(pr(1, { checks: 'PENDING', committedAt: minutesAgo(30), arrivedAt: hoursAgo(48) }), OPTS))
+      .toBe('checks pending');
   });
 });
 
@@ -236,9 +257,45 @@ describe('parseOpenPrs', () => {
       },
     });
     expect(parseOpenPrs(json)).toEqual([
-      { number: 4, sha: 'abc', isDraft: false, author: 'dependabot[bot]', isCrossRepository: false, committedAt: '2026-12-01T10:00:00Z', checks: 'PENDING' },
-      { number: 5, sha: 'def', isDraft: true, author: null, isCrossRepository: true, committedAt: null, checks: null },
+      { number: 4, sha: 'abc', isDraft: false, author: 'dependabot[bot]', isCrossRepository: false, committedAt: '2026-12-01T10:00:00Z', arrivedAt: null, checks: 'PENDING' },
+      { number: 5, sha: 'def', isDraft: true, author: null, isCrossRepository: true, committedAt: null, arrivedAt: null, checks: null },
     ]);
+  });
+
+  it('takes the latest valid PR or check-suite creation time as the arrival time', () => {
+    const json = JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: [
+              {
+                number: 6, headRefOid: 'abc', isDraft: false, isCrossRepository: false, createdAt: '2026-12-01T08:00:00Z',
+                author: { login: 'contributor', __typename: 'User' },
+                commits: { nodes: [{ commit: {
+                  committedDate: '2026-11-01T10:00:00Z',
+                  statusCheckRollup: { state: 'PENDING' },
+                  // Out of order, with junk values that must be ignored.
+                  checkSuites: { nodes: [
+                    { createdAt: '2026-12-01T11:30:00Z' }, { createdAt: '2026-12-01T09:00:00Z' },
+                    { createdAt: 'not a date' }, { createdAt: null }, null,
+                  ] },
+                } }] },
+              },
+              {
+                number: 7, headRefOid: 'def', isDraft: false, isCrossRepository: false, createdAt: '2026-12-01T11:45:00Z',
+                author: { login: 'contributor', __typename: 'User' },
+                commits: { nodes: [{ commit: { committedDate: '2026-11-01T10:00:00Z', statusCheckRollup: null, checkSuites: { nodes: [] } } }] },
+              },
+            ],
+          },
+        },
+      },
+    });
+    const [a, b] = parseOpenPrs(json);
+    expect(a.arrivedAt).toBe('2026-12-01T11:30:00Z');
+    expect(b.arrivedAt).toBe('2026-12-01T11:45:00Z');
+    // End to end: the 30-day-old commit still waits, because its suites were created 30 min ago.
+    expect(ineligibleReason(a, OPTS)).toBe('checks pending');
   });
 
   it('throws on a GraphQL error or a missing repository', () => {

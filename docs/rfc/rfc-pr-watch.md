@@ -47,11 +47,12 @@ The file is `~/.kookr/pr-watch/<owner>__<repo>.jsonl`, append-only, one JSON obj
 ## Tick algorithm (`kookr pr-watch tick --repo R [--daily-cap N] [--pr-cap N] [--trusted-bots a,b] [--mail-command CMD]`)
 
 1. **Tripped?** If the last `trip` has no later `reset`, launch nothing. If the last `alarm` is more than 24 h old, send a reminder and append an `alarm` line. Exit 0 and print `TRIPPED: <reason>` as the first stdout line, which becomes the schedule receipt.
-2. **One query.** Run `gh api graphql` for open PRs with: number, headRefOid, isDraft, author login and type, isCrossRepository, the last commit's committedDate and statusCheckRollup state. On failure, append `tick-error` and exit 1. When 6 `tick-error` lines in a row follow the last `tick-recovered` or `alarm`, alarm once.
+2. **One query.** Run `gh api graphql` for open PRs with: number, headRefOid, isDraft, author login and type, isCrossRepository, the PR's createdAt, the last commit's committedDate, statusCheckRollup state and check suites' createdAt. On failure, append `tick-error` and exit 1. When 6 `tick-error` lines in a row follow the last `tick-recovered` or `alarm`, alarm once.
 3. **Eligible PRs:**
    - not a draft;
    - checks not pending, unless they have been pending for 2 h or more;
    - head commit at least 15 min old, or at least 120 min old when the author is the operator's own `gh` login. Agents push with that login, so this leaves a still-working agent alone.
+   - the head's age counts from the latest of its committedDate, the PR's createdAt and its check suites' createdAt. A commit can be pushed long after it was made (issue #4337), and GitHub creates the suites at the push, so the pending-checks and head-age delays both count from the push.
 4. **Drop:** any (PR, SHA) with a `done` line or 2 `launch` lines, and any PR with `prCap` launches in the last 24 h.
 5. **Nothing left:** exit 0 and print a one-line summary, for example `3 open PRs, 0 due`.
 6. **Repo cap reached:** if the repo had `dailyCap` launches in the last 24 h, append `trip`, alarm, and exit 0.
