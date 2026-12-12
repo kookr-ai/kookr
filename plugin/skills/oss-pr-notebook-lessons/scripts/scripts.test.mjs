@@ -303,7 +303,8 @@ describe.skipIf(!hasPython)('oss-pr-notebook-lessons scripts', () => {
         expect(py('build_corpus.py', ['--run-dir', bare]).status).not.toBe(0);
       });
 
-      it.skipIf(!hasSklearn)('clusters the corpus into clusters.txt', () => {
+      // Two blocking python runs (scikit-learn import alone takes seconds on a loaded host).
+      it.skipIf(!hasSklearn)('clusters the corpus into clusters.txt', { timeout: 90_000 }, () => {
         py('build_corpus.py', ['--run-dir', run]);
         const r = py('cluster_lessons.py', ['--run-dir', run, '--min-repos', '3', '--threshold', '1.1']);
         expect(r.status).toBe(0);
