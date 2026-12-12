@@ -6,7 +6,7 @@
  * skipped with a message. Running the full suite locally requires
  * `scripts/build-dtach.sh` first.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   chmodSync,
   existsSync,
@@ -21,7 +21,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
-import { LocalDtachBackend, buildDtachSpawn } from './local-dtach-backend.js';
+import { LocalDtachBackend, ROOT_PID_VERIFY_TTL_MS, buildDtachSpawn } from './local-dtach-backend.js';
 import { DtachRingStore, RING_IDLE_CAPACITY_BYTES, createDtachRingState } from './dtach-ring-store.js';
 import { findDtachMasterPidSync, findDtachMasterPidWithPs, verifyMasterIdentity } from './local-dtach-process-identity.js';
 import { type BackendError, SessionGoneError, WriteTimeoutError } from './terminal-backend.js';
@@ -2854,6 +2854,42 @@ describe('LocalDtachBackend master-identity safety (issue #4352)', () => {
       socketPresent: false,
       identityVerified: false,
     });
+  });
+
+  it('getSessionRootPid reuses a verified master for a short time off Linux, never a failed check (#4406)', async () => {
+    dir = mkdtempSync(join(tmpdir(), LDB_TMP_PREFIX));
+    const backend = makeBackend();
+    await backend.whenStartupRecoverySettled();
+    const sock = join(instanceDir(), 'id4406-cache.sock');
+    writeEntry('id4406-cache', 424242, sock);
+    const verify = vi.spyOn(backend as unknown as { verifiedManifestMasterPid(): number }, 'verifiedManifestMasterPid');
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(process, 'platform', { value: 'darwin' });
+      verify.mockReturnValue(424242);
+      expect(await backend.getSessionRootPid('id4406-cache')).toBe(424242);
+      expect(await backend.getSessionRootPid('id4406-cache')).toBe(424242);
+      expect(verify).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(ROOT_PID_VERIFY_TTL_MS + 1);
+      verify.mockReturnValue(-1);
+      expect(await backend.getSessionRootPid('id4406-cache')).toBeNull();
+      expect(verify).toHaveBeenCalledTimes(2);
+      // A failed check is not cached: the next call verifies again.
+      verify.mockReturnValue(424242);
+      expect(await backend.getSessionRootPid('id4406-cache')).toBe(424242);
+      expect(verify).toHaveBeenCalledTimes(3);
+
+      // Linux reads /proc, which is cheap: every call verifies.
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      await backend.getSessionRootPid('id4406-cache');
+      await backend.getSessionRootPid('id4406-cache');
+      expect(verify).toHaveBeenCalledTimes(5);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      vi.useRealTimers();
+    }
   });
 
   skipIfNoProc('a stale manifest pid is not swapped for a scanned master on the read paths', async () => {
