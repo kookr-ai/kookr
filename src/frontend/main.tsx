@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App.js';
 import { bootstrapAuthSession } from './auth-session.js';
 import { AppErrorBoundary } from './components/AppErrorBoundary.js';
-import { installPreloadErrorReload } from './lazy-with-reload.js';
+import { clearPoisonedHttpCacheOnce, installPreloadErrorReload } from './lazy-with-reload.js';
 
 // A long-lived client holds the old hashed module graph after a server rebuild.
 // If a `<link rel="modulepreload">` for a now-deleted chunk fails, Vite fires
@@ -11,6 +11,11 @@ import { installPreloadErrorReload } from './lazy-with-reload.js';
 // than letting the stale preload surface as a panel crash. (Dynamic
 // `import()`s inside lazy boundaries are covered separately by lazyWithReload.)
 installPreloadErrorReload();
+
+// Heal browsers that cached `immutable` 404 responses for `/assets/*` before
+// PR #4464 so opening lazy dialogs (e.g. LaunchTaskDialog) succeeds on the
+// first click instead of looping reloads against a poisoned HTTP disk cache.
+void clearPoisonedHttpCacheOnce();
 
 const root = createRoot(document.getElementById('root')!);
 

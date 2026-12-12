@@ -71,6 +71,18 @@ describe('createRoutes serveStatic gating', () => {
     expect(spa.headers.get('content-type')).toContain('text/html');
   });
 
+  it('serves GET /_kookr/clear-cache with Clear-Site-Data: "cache" and no-store even when API auth is required', async () => {
+    const app = createRoutes({
+      ...makeDeps(join(tempDir, 'never-created'), tempDir),
+      apiAuth: { required: true, token: 'secret-token-value-at-least-24' },
+    });
+
+    const res = await app.request('http://lan.example/_kookr/clear-cache');
+    expect(res.status).toBe(204);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('clear-site-data')).toBe('"cache"');
+  });
+
   it('shares request-duration metrics between createRoutes middleware and diagnostics route', async () => {
     const absentDir = join(tempDir, 'never-created');
     const app = createRoutes(makeDeps(absentDir, tempDir));

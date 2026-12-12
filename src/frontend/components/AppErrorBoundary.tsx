@@ -1,5 +1,5 @@
 import React from 'react';
-import { isChunkLoadError, resetFailedLazyComponents } from '../lazy-with-reload.js';
+import { clearBrowserHttpCache, isChunkLoadError, resetFailedLazyComponents } from '../lazy-with-reload.js';
 
 interface Props {
   children: React.ReactNode;
@@ -15,7 +15,9 @@ interface State {
 type ReloadDashboard = () => void;
 
 const defaultReloadDashboard: ReloadDashboard = () => {
-  window.location.reload();
+  void clearBrowserHttpCache().finally(() => {
+    window.location.reload();
+  });
 };
 
 let reloadDashboard = defaultReloadDashboard;
