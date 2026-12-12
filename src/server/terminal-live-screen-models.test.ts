@@ -50,6 +50,9 @@ class FakeRing implements TerminalRingReader {
   private readonly rings = new Map<string, { all: Uint8Array; start: number; cols: number; rows: number }>();
   constructor(private readonly models: LiveScreenModels) {}
   captures = 0;
+  /** What the saved pre-shrink scrollback reader returns per session; absent: the ring has none. */
+  readers = new Map<string, () => Promise<Uint8Array | null>>();
+  captureEarlierHistory(id: string) { return this.readers.get(id) ?? null; }
   captureStreamSnapshot(id: string): TerminalStreamSnapshot {
     this.captures++;
     const ring = this.rings.get(id)!;
@@ -68,6 +71,10 @@ class FakeRing implements TerminalRingReader {
     all.set(ring.all, 0); all.set(bytes, start);
     this.rings.set(id, { ...ring, ...geometry, all });
     this.models.onRingAppend(id, bytes, { epoch: 'e', start, end: all.byteLength, geometryRevision: 1, ...geometry }, this);
+  }
+  /** Hold `text` as a ring the observer has not seen output of (a restart restored it). */
+  preload(id: string, text: string, geometry = { cols: 80, rows: 24 }) {
+    this.rings.set(id, { all: encode(text), start: 0, ...geometry });
   }
   /** Keep only the last `bytes` of the ring, as the fleet budget's shrink does. */
   shrink(id: string, bytes: number) {
@@ -384,6 +391,106 @@ describe('absolute-position programs get no screen model (issue #3564)', () => {
     for (let i = 0; i < 120; i++) ring.emit('c', line, GROK);
     expect(models.stats().models).toBe(1);
     expect(await seedOf(models, 'c')).toMatchObject({ kind: 'seed' });
+  });
+});
+
+describe('models start from the scrollback a fleet shrink saved (issue #3564)', () => {
+  const BASE = 'the base screen\r\n';
+  const frame = (n: number) => `\x1b[1A\x1b[10G${n % 10}\x1b[1B\r`;
+
+  /**
+   * A session as a restart leaves it: a ring the registry has not seen output of, already shrunk to its
+   * last `keep` bytes, with `saved` as the scrollback on disk before them.
+   */
+  function restored(ring: FakeRing, id: string, text: string, keep: number, saved: () => Promise<Uint8Array | null>) {
+    ring.preload(id, text);
+    ring.shrink(id, keep);
+    ring.readers.set(id, saved);
+  }
+
+  it('replays the saved scrollback before the shrunk ring, so the base screen survives', async () => {
+    const { models, worker, ring } = setup();
+    // On disk: the base screen. In the ring: only spinner frames.
+    restored(ring, 's', 'spinner: \r\n' + frame(1) + frame(2), frame(1).length + frame(2).length, async () => encode(BASE + 'spinner: \r\n'));
+    ring.emit('s', frame(3));
+    await vi.waitFor(() => expect(worker.ops('reset')).toHaveLength(1));
+    const seed = await seedOf(models, 's');
+    if (seed.kind !== 'seed') throw new Error(`no seed: ${seed.reason}`);
+    expect(Buffer.from(seed.bytes).toString()).toContain('the base screen');
+    expect(models.stats().restoredHistories).toBe(1);
+  });
+
+  it('starts from the ring alone without saved scrollback', async () => {
+    const { models, worker, ring } = setup();
+    ring.emit('s', 'plain\r\n');
+    expect(worker.ops('reset')).toHaveLength(1);
+    expect(models.stats().restoredHistories).toBe(0);
+  });
+
+  it('holds output behind the first job, sends it in order, and refuses seeds meanwhile', async () => {
+    const { models, worker, ring } = setup();
+    let release!: (bytes: Uint8Array | null) => void;
+    restored(ring, 's', 'older tail', 4, () => new Promise((resolve) => { release = resolve; }));
+    ring.emit('s', 'more');
+    ring.emit('s', 'again');
+    ring.emit('s', 'x'.repeat(70_000)); // enough waiting output to flush at once, were it allowed
+    expect(worker.jobs).toHaveLength(0);
+    expect(await seedOf(models, 's')).toMatchObject({ kind: 'unavailable', reason: 'bootstrapping' });
+    expect(models.stats().models).toBe(1); // refused, not dropped
+    release(encode('older '));
+    await vi.waitFor(() => expect(worker.ops('reset')).toHaveLength(1));
+    // The saved bytes, then the ring as the first output left it (`tailmore`); `again` follows as a feed.
+    expect(worker.ops('reset')[0]!.bytes).toBe('older '.length + 'tailmore'.length);
+    expect(await seedOf(models, 's')).toMatchObject({ kind: 'seed' });
+    expect(worker.jobs.map((entry) => entry.job.op).slice(0, 2)).toEqual(['reset', 'feed']);
+    expect(worker.ops('feed')[0]).toMatchObject({ bytes: 'again'.length + 70_000 });
+  });
+
+  it('falls back to the ring alone when the saved bytes are gone or the read fails', async () => {
+    const { models, worker, ring } = setup();
+    restored(ring, 'a', 'ring a', 6, async () => null);
+    restored(ring, 'b', 'ring b', 6, async () => { throw new Error('disk'); });
+    ring.emit('a', '!');
+    ring.emit('b', '!');
+    await vi.waitFor(() => expect(worker.ops('reset')).toHaveLength(2));
+    expect(models.stats()).toMatchObject({ models: 2, restoredHistories: 0 });
+    expect(await seedOf(models, 'a')).toMatchObject({ kind: 'seed' });
+  });
+
+  it('frees the bootstrap slots when models are dropped while the saved bytes are read', async () => {
+    const { models, worker, ring } = setup();
+    const releases: Array<(bytes: Uint8Array | null) => void> = [];
+    for (const id of ['a', 'b']) {
+      restored(ring, id, 'xy', 2, () => new Promise((resolve) => { releases.push(resolve); }));
+      ring.emit(id, 'z');
+    }
+    ring.emit('c', 'z'); // both slots are busy: no model yet
+    expect(models.stats().models).toBe(2);
+    models.onSessionDisposed('a');
+    models.onSessionDisposed('b'); // both dropped mid-read
+    releases.forEach((resolve) => resolve(encode('old')));
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+    await Promise.resolve();
+    expect(worker.ops('reset')).toHaveLength(0); // stale answers send nothing
+    ring.emit('c', 'z');
+    ring.emit('d', 'z');
+    await vi.waitFor(() => expect(models.stats().models).toBe(2)); // c and d: neither slot leaked
+    expect(worker.ops('reset')).toHaveLength(2);
+  });
+
+  it('can model a session again after an eviction interrupted its first start', async () => {
+    const { models, worker, ring } = setup({ budgetBytes: ONE_MODEL });
+    let release!: (bytes: Uint8Array | null) => void;
+    restored(ring, 'a', 'xy', 2, () => new Promise((resolve) => { release = resolve; }));
+    ring.emit('a', 'z'); // a fits exactly and is still reading its saved bytes
+    ring.emit('b', 'z');
+    expect(await seedOf(models, 'b')).toMatchObject({ reason: 'no-model' }); // an attach to b evicts a
+    expect(await seedOf(models, 'b')).toMatchObject({ kind: 'seed' }); // b's own first job is done
+    ring.readers.delete('a');
+    expect(await seedOf(models, 'a')).toMatchObject({ reason: 'no-model' }); // and one to a evicts b
+    release(encode('old')); // the first start's answer is stale
+    await vi.waitFor(() => expect(worker.ops('reset').filter((e) => e.job.sessionKey === 'a')).toHaveLength(1));
+    expect(await seedOf(models, 'a')).toMatchObject({ kind: 'seed' });
   });
 });
 

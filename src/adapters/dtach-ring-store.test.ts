@@ -72,6 +72,50 @@ describe('DtachRingStore', () => {
     expect(existsSync(join(tmpDir, 'persisted.meta.json'))).toBe(false);
   });
 
+  describe.each([{ mode: 'sync', asyncPersistence: false }, { mode: 'async', asyncPersistence: true }])(
+    'earlierHistory ($mode persistence, issue #3564)', ({ asyncPersistence }) => {
+      it('returns the saved bytes before the shrunk ring, also after a restart', async () => {
+        tmpDir = mkdtempSync(join(tmpdir(), 'dtach-ring-test-'));
+        const store = new DtachRingStore(tmpDir, { asyncPersistence });
+        const state = createDtachRingState('s', 256);
+        const history = Buffer.from(Array.from({ length: 200 }, (_, i) => 65 + (i % 26)));
+        store.copyInto(state, history);
+        expect(store.earlierHistory(state)).toBeNull(); // nothing shrunk yet
+
+        store.shrink(state, 64);
+        store.copyInto(state, Buffer.from('+new'));
+        const read = store.earlierHistory(state)!;
+        expect(read).not.toBeNull();
+        // The ring keeps the last 60 saved bytes plus the new ones; the reader supplies what precedes them.
+        const earlier = await read();
+        expect(Buffer.from(earlier!).equals(history.subarray(0, 140))).toBe(true);
+
+        // After a restart the ring is rebuilt from `.ring` + the snapshot and still continues it.
+        store.persist(state);
+        await store.drain();
+        const restored = createDtachRingState('s', 64);
+        new DtachRingStore(tmpDir).load(restored);
+        const afterRestart = await new DtachRingStore(tmpDir).earlierHistory(restored)!();
+        expect(Buffer.from(afterRestart!).equals(history.subarray(0, 140))).toBe(true);
+      });
+
+      it('is null when the ring continues no snapshot, and resolves null once the file is gone', async () => {
+        tmpDir = mkdtempSync(join(tmpdir(), 'dtach-ring-test-'));
+        const store = new DtachRingStore(tmpDir, { asyncPersistence });
+        const state = createDtachRingState('s', 256);
+        store.copyInto(state, Buffer.alloc(200, 66));
+        store.shrink(state, 64);
+        const read = store.earlierHistory(state)!;
+        await store.drain();
+        for (const name of readdirSync(tmpDir)) if (name.includes('.pre-shrink.')) rmSync(join(tmpDir, name));
+        expect(await read()).toBeNull();
+        // More output than the ring holds since the shrink: the snapshot no longer joins.
+        store.copyInto(state, Buffer.alloc(100, 67));
+        expect(store.earlierHistory(state)).toBeNull();
+      });
+    },
+  );
+
   it('persists a snapshot synchronously when the async writer rejects it at capacity (#3145)', () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'dtach-ring-test-'));
     // A tiny async budget forces the enqueue to be rejected, as happens at

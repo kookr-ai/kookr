@@ -131,6 +131,8 @@ export interface LiveScreenModelsStats {
   evictions: number;
   desyncs: number;
   workerRetires: number;
+  /** Models that started from the scrollback a fleet shrink saved to disk, not the ring alone. */
+  restoredHistories: number;
 }
 
 interface SessionState {
@@ -166,6 +168,12 @@ interface SessionState {
   absolute: boolean;
   /** Output seen since the ring was last checked for `absolute`. */
   unclassifiedBytes: number;
+  /**
+   * The model's first job, which waits for the scrollback a fleet shrink saved
+   * to disk, has not been sent yet. Output waits in `pending` and seeds are
+   * refused until it is.
+   */
+  bootstrapping: boolean;
 }
 
 function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
@@ -190,7 +198,7 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
   /** Bumped when the worker thread is retired: results of jobs sent to an older thread are ignored. */
   private generation = 0;
   private closed = false;
-  private readonly counters = { bootstraps: 0, evictions: 0, desyncs: 0, workerRetires: 0 };
+  private readonly counters = { bootstraps: 0, evictions: 0, desyncs: 0, workerRetires: 0, restoredHistories: 0 };
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   /** The stats the last log line showed, and when: the next line reports the change since. */
   private lastLogged: { stats: LiveScreenModelsStats; at: number } | null = null;
@@ -231,12 +239,13 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     if (last && (Object.keys(stats) as Array<keyof LiveScreenModelsStats>).every((key) => stats[key] === last.stats[key])) return;
     const mib = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
     const percent = stats.budgetBytes > 0 ? Math.round((stats.estimatedBytes / stats.budgetBytes) * 100) : 0;
-    const delta = (key: 'bootstraps' | 'evictions' | 'desyncs' | 'workerRetires') =>
+    const delta = (key: 'bootstraps' | 'evictions' | 'desyncs' | 'workerRetires' | 'restoredHistories') =>
       `${key}=+${stats[key] - (last?.stats[key] ?? 0)} (total ${stats[key]})`;
     const window = last ? ` over the last ${Math.round((at - last.at) / 1000)} s` : '';
     console.log(`[terminal-live-screen] stats${window}: models=${stats.models}`
       + ` estimated=${mib(stats.estimatedBytes)}/${mib(stats.budgetBytes)} MiB (${percent}% of budget)`
-      + ` ${delta('bootstraps')} ${delta('evictions')} ${delta('desyncs')} ${delta('workerRetires')}`);
+      + ` ${delta('bootstraps')} ${delta('evictions')} ${delta('desyncs')} ${delta('workerRetires')}`
+      + (stats.restoredHistories > 0 ? ` ${delta('restoredHistories')}` : ''));
     this.lastLogged = { stats, at };
   }
 
@@ -252,7 +261,7 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
         id, modelled: false, epoch: range.epoch, end: range.end, cols: range.cols, rows: range.rows,
         pending: [], pendingBytes: 0, pendingStart: range.end, pendingCols: range.cols, pendingRows: range.rows,
         estimateBytes: 0, lastUsedAt: this.now(), retryAfter: 0, stalls: 0, incarnation: 0,
-        absolute: false, unclassifiedBytes: 0,
+        absolute: false, unclassifiedBytes: 0, bootstrapping: false,
       };
       this.sessions.set(id, state);
     }
@@ -303,6 +312,7 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     if (this.closed) return unavailable('closed');
     const state = this.sessions.get(sessionId);
     if (!state) return unavailable('no-model');
+    if (state.bootstrapping) return unavailable('bootstrapping');
     if (state.absolute) {
       // `SessionBridge` asks only for attaches that read a model, so this one
       // does (a narrow attach, a read-only viewer, or a ring that has stopped
@@ -368,10 +378,49 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     this.counters.bootstraps++;
     const generation = this.generation;
     const incarnation = ++state.incarnation;
+    // A ring that a fleet shrink cut keeps its older scrollback on disk. The
+    // base screen is often there, not in what the ring still holds, so the
+    // model starts from both (issue #3564).
+    let earlier: (() => Promise<Uint8Array | null>) | null = null;
+    try { earlier = ring.captureEarlierHistory?.(state.id) ?? null; }
+    catch { /* the ring alone then */ }
+    if (!earlier) {
+      this.sendReset(state, snapshot, snapshot.bytes, generation, incarnation);
+      return;
+    }
+    state.bootstrapping = true;
+    void earlier().catch(() => null).then((history) => {
+      if (generation !== this.generation) return;
+      if (incarnation !== state.incarnation || !state.bootstrapping || !state.modelled) {
+        // The model was dropped while the file was read; the slot is free.
+        this.bootstrapsInFlight--;
+        return;
+      }
+      state.bootstrapping = false;
+      let bytes = snapshot.bytes;
+      if (history && history.byteLength > 0) {
+        this.counters.restoredHistories++;
+        bytes = new Uint8Array(history.byteLength + snapshot.bytes.byteLength);
+        bytes.set(history, 0);
+        bytes.set(snapshot.bytes, history.byteLength);
+      }
+      this.sendReset(state, snapshot, bytes, generation, incarnation);
+      this.flush(state);
+    });
+  }
+
+  /** Send the model's first job: the ring, and what came before it, ending at the snapshot's `end`. */
+  private sendReset(
+    state: SessionState,
+    snapshot: { epoch: string; end: number; cols: number; rows: number },
+    bytes: Uint8Array,
+    generation: number,
+    incarnation: number,
+  ): void {
     const job: LiveScreenJob = {
       op: 'reset', sessionKey: state.id, epoch: snapshot.epoch, end: snapshot.end, cols: snapshot.cols, rows: snapshot.rows,
     };
-    void this.worker.live(job, snapshot.bytes, this.deadlineMs(snapshot.bytes.byteLength)).then((result) => {
+    void this.worker.live(job, bytes, this.deadlineMs(bytes.byteLength)).then((result) => {
       if (generation !== this.generation) return;
       this.bootstrapsInFlight--;
       if (result.kind === 'unavailable' && incarnation === state.incarnation) {
@@ -434,7 +483,7 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
 
   private flush(state: SessionState): void {
     this.dirty.delete(state);
-    if (!state.modelled || state.pendingBytes === 0) return;
+    if (!state.modelled || state.bootstrapping || state.pendingBytes === 0) return;
     const bytes = concatChunks(state.pending, state.pendingBytes);
     const job: LiveScreenJob = {
       op: 'feed', sessionKey: state.id, epoch: state.epoch, start: state.pendingStart, end: state.pendingStart + bytes.byteLength,
@@ -493,6 +542,7 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     this.dirty.delete(state);
     state.pending = [];
     state.pendingBytes = 0;
+    state.bootstrapping = false;
     if (cooldownMs > 0) state.retryAfter = Math.max(state.retryAfter, this.now() + cooldownMs);
     if (!state.modelled) return;
     state.modelled = false;
@@ -515,6 +565,7 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     this.dirty.clear();
     for (const state of this.sessions.values()) {
       state.modelled = false;
+      state.bootstrapping = false;
       state.estimateBytes = 0;
       state.pending = [];
       state.pendingBytes = 0;

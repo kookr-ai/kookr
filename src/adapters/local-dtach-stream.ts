@@ -684,6 +684,12 @@ export class LocalDtachStream {
       originComplete: sess.sourceOriginComplete && start === 0 };
   }
 
+  /** See {@link TerminalRingReader.captureEarlierHistory}. */
+  captureEarlierHistory(id: SessionId): (() => Promise<Uint8Array | null>) | null {
+    const sess = this.host.attached.get(id);
+    return sess ? this.host.ringStore.earlierHistory(sess) : null;
+  }
+
   captureBytes(id: SessionId, maxBytes: number = RING_BUFFER_BYTES): Uint8Array {
     // Read-only op: surface the ring buffer even if the attach is transiently
     // detached (re-attach would add latency and hit the cap during genuine
