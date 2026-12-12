@@ -28,6 +28,11 @@ export interface LucyPromptOptions {
    * empty or absent when there is nothing. It is placed after the board, under the same trust rule.
    */
   unprompted?: string;
+  /**
+   * What the operator pointed at this turn (`buildFocusNote`): the task they were looking at and text they
+   * selected in its terminal. Empty or absent when nothing. Placed after the board, under the same trust rule.
+   */
+  focus?: string;
 }
 
 /** Ends each "you cannot approve" rule, so a request to approve is answered with where the operator approves, not with a bare refusal. */
@@ -38,6 +43,7 @@ export function buildLucyOperatorPrompt(board: string, options: LucyPromptOption
   const canAct = options.canAct === true;
   const spoken = options.spoken === true;
   const unprompted = options.unprompted?.trim() ?? '';
+  const focus = options.focus?.trim() ?? '';
 
   const changes: string[] = [];
   if (canLaunch) {
@@ -98,6 +104,7 @@ export function buildLucyOperatorPrompt(board: string, options: LucyPromptOption
     'The board (current):',
     board,
     ...(unprompted ? ['', unprompted] : []),
+    ...(focus ? ['', focus] : []),
   ].join('\n');
 }
 

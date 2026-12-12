@@ -4,7 +4,9 @@ import {
   LUCY_CONVERSATION_ID_RE,
   LUCY_TURN_CONTENT_TYPE,
   LUCY_TURN_PATH,
+  MAX_LUCY_CONTEXT_REQUEST_CHARS,
   MAX_LUCY_TURN_TEXT_CHARS,
+  type LucyTurnContext,
   type LucyTurnErrorCode,
   type LucyTurnEvent,
 } from '../../shared/contracts/lucy-turn.js';
@@ -40,6 +42,24 @@ function refuse(code: LucyTurnErrorCode, message: string): { error: LucyTurnErro
 }
 
 /**
+ * The optional `context` of a turn (issue #4368): absent or empty gives undefined; anything that is not an
+ * object with string fields, or a selection over the limit, is invalid. A task id is only a lookup key, so a
+ * long or odd one is not an error: it finds no task and is ignored.
+ */
+function parseTurnContext(raw: unknown): LucyTurnContext | undefined | 'invalid' {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return 'invalid';
+  const { taskId, selectionExcerpt } = raw as { taskId?: unknown; selectionExcerpt?: unknown };
+  if ((taskId !== undefined && typeof taskId !== 'string') || (selectionExcerpt !== undefined && typeof selectionExcerpt !== 'string')) return 'invalid';
+  if (typeof selectionExcerpt === 'string' && selectionExcerpt.length > MAX_LUCY_CONTEXT_REQUEST_CHARS) return 'invalid';
+  const out: LucyTurnContext = {
+    ...(taskId ? { taskId: taskId.slice(0, 200) } : {}),
+    ...(selectionExcerpt?.trim() ? { selectionExcerpt } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
  * POST /api/lucy/turn: one sentence from the operator in, Lucy's reply out as a stream
  * of newline-delimited JSON events (see `shared/contracts/lucy-turn.ts`).
  *
@@ -62,8 +82,8 @@ export function registerLucyOperatorRoutes(app: Hono, deps: LucyOperatorRouteDep
     } catch {
       return c.json(refuse('bad_request', 'The request body must be JSON: { "text": string, "conversationId": string }.'), 400);
     }
-    const { text: rawText, conversationId, input: rawInput, overlapsReadBack } = (typeof body === 'object' && body !== null ? body : {}) as {
-      text?: unknown; conversationId?: unknown; input?: unknown; overlapsReadBack?: unknown;
+    const { text: rawText, conversationId, input: rawInput, overlapsReadBack, context: rawContext } = (typeof body === 'object' && body !== null ? body : {}) as {
+      text?: unknown; conversationId?: unknown; input?: unknown; overlapsReadBack?: unknown; context?: unknown;
     };
     const text = typeof rawText === 'string' ? rawText.trim() : '';
     if (!text) return c.json(refuse('bad_request', '"text" must be a non-empty string.'), 400);
@@ -72,6 +92,10 @@ export function registerLucyOperatorRoutes(app: Hono, deps: LucyOperatorRouteDep
     }
     if (typeof conversationId !== 'string' || !LUCY_CONVERSATION_ID_RE.test(conversationId)) {
       return c.json(refuse('bad_request', '"conversationId" must be 1 to 64 letters, digits, "_" or "-".'), 400);
+    }
+    const context = parseTurnContext(rawContext);
+    if (context === 'invalid') {
+      return c.json(refuse('bad_request', `"context" must be { "taskId"?: string, "selectionExcerpt"?: string } with a selection of at most ${MAX_LUCY_CONTEXT_REQUEST_CHARS} characters.`), 400);
     }
     if (service.isBusy(conversationId)) {
       return c.json(refuse('turn_in_progress', 'A turn of this conversation is still running. Wait for it to end, or use another conversation id.'), 409);
@@ -95,6 +119,7 @@ export function registerLucyOperatorRoutes(app: Hono, deps: LucyOperatorRouteDep
           conversationId,
           ...(rawInput === 'voice' || rawInput === 'typed' ? { input: rawInput } : {}),
           ...(overlapsReadBack === true ? { overlapsReadBack: true } : {}),
+          ...(context ? { context } : {}),
         },
         gone.signal,
       );

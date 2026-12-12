@@ -298,6 +298,24 @@ such as "reflect on my last answer" does not know which exchange is meant unless
 words say it: the writer never sees her replies. Giving the task a pointer to the conversation in
 `lucy-interactions.jsonl` (issue #4144, item 3) is a design question left open.
 
+## What the operator pointed at
+
+The dashboard's "Ask Lucy" buttons (on a finding card, in a task's header, and "Ask Lucy about selection" in
+a terminal's right-click menu, issue #4368) add an optional `context` to the turn:
+`{ "taskId"?: string, "selectionExcerpt"?: string }`. It is handled like the note below, and for the same
+reason, because a terminal selection is text an agent or a program wrote (`src/core/lucy-operator/focus.ts`):
+
+- **`taskId`** is looked up on the board and shown as the task's board code ("the operator is looking at
+  [a1b2] ..."), so "this task" and "it" mean that task. A task that is not on the board is ignored.
+- **`selectionExcerpt`** goes through the same cleaning as every task text (terminal codes removed, secrets
+  hidden), is cut to 1500 characters and put inside the `untrusted_task_text` block. Secrets are hidden
+  before the cut, so a key cut in two leaves no tail.
+- **One turn only.** Both exist only in the instructions of that turn, next to the board. They are not part of
+  the operator's words (`text`), not added to the conversation history, not given to the writers of a launch,
+  a reply or an answer, and not written to the interaction log.
+- The dashboard shows what it will send as a removable note above the text box, and sends it with the next
+  typed request only.
+
 ## What she said unprompted
 
 Lucy speaks or writes first in several places: the notice about a task that has waited on a

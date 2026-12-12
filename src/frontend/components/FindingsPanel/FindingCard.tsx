@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { AskLucyButton } from '../AskLucyButton.js';
 import type { AgentState, ClientMessage, QuickAction } from '../../../shared/protocol.js';
 import { track, trackClick } from '../../telemetry.js';
 import {
@@ -375,6 +376,10 @@ export const FindingCard = React.memo(function FindingCard({ agent, selected, se
         )}
         <div className="finding-actions">
           <TaskPriorityButton agent={agent} send={send} />
+          {agent.taskId && <AskLucyButton
+            request={{ taskId: agent.taskId, taskName: agent.taskName ?? agent.agentId, prompt: 'What is going on with this task, and what should I do about it?', autoSend: true }}
+            testId="finding-ask-lucy"
+          />}
           <button className="btn-xs" onClick={(e) => { e.stopPropagation(); handleSkip(); }}>Skip</button>
           <button className="btn-xs" onClick={(e) => { e.stopPropagation(); setShowSnooze(true); }}>Snooze</button>
           <button className="btn-xs btn-fp" onClick={(e) => { e.stopPropagation(); setShowFlagFP(true); }} title="Flag this finding as a false positive">Not a real issue</button>

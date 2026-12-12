@@ -29,6 +29,7 @@ import {
   LUCY_PROPOSE_LAUNCH_TOOL,
   LUCY_TURN_PATH,
   MAX_LUCY_TURN_TEXT_CHARS,
+  type LucyTurnContext,
   type LucyTurnEvent,
 } from '../../shared/contracts/lucy-turn.js';
 import { openLucyTask } from './LucyLaunchCard.js';
@@ -37,6 +38,7 @@ import { DEFAULT_LUCY_AUTONOMY, isLucyAutonomy, type LucyAutonomy } from '../../
 import { appendConversationEntry, removeConversationEntries, updateConversationEntry } from '../store/lucy-conversation.js';
 import { isLaunchReadBack } from '../store/lucy-launch.js';
 import { useKookrStore } from '../store/useStore.js';
+import { clearLucyAskContext, clearLucyAskSend, takeLucyAskContext, useLucyAskState } from '../store/lucy-ask-context.js';
 import { computeFollowups } from './lucy-followups.js';
 
 const AUTONOMY_LABEL: Record<LucyAutonomy, string> = { careful: 'Careful', balanced: 'Balanced', 'hands-off': 'Hands-off' };
@@ -205,12 +207,13 @@ export async function sendTypedTurn(
   text: string,
   fetcher: typeof fetch = fetch,
   handlers: TypedTurnHandlers = {},
+  context?: LucyTurnContext,
 ): Promise<TypedTurnResult> {
   try {
     const response = await fetcher(LUCY_TURN_PATH, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, conversationId: typedConversationId(), input: 'typed' }),
+      body: JSON.stringify({ text, conversationId: typedConversationId(), input: 'typed', ...(context ? { context } : {}) }),
     });
     if (response.status === 404) return { ok: false, reason: 'feature_off', message: '' };
     if (!response.ok || !response.body) {
@@ -276,7 +279,7 @@ export async function sendTypedTurn(
 /** What her entry says when a turn ended without a word from her. */
 export const NO_REPLY_TEXT = 'Lucy did not answer. Try again.';
 
-async function runTypedTurn(sentence: string, fetcher: typeof fetch): Promise<void> {
+async function runTypedTurn(sentence: string, fetcher: typeof fetch, context?: LucyTurnContext): Promise<void> {
   setTypedState({ busy: true });
   const youId = appendConversationEntry({ kind: 'typed-you', text: sentence });
   const lucyId = appendConversationEntry({ kind: 'typed-lucy', text: '', status: 'pending' });
@@ -288,7 +291,7 @@ async function runTypedTurn(sentence: string, fetcher: typeof fetch): Promise<vo
       usedTools = [...tools];
       updateConversationEntry(lucyId, { doing, looked, tools: usedTools });
     },
-  });
+  }, context);
   if (result.ok) {
     if (result.repeatsCard) {
       // The card says it; a bubble with the same sentence above it would be the third copy.
@@ -321,7 +324,8 @@ export function sendLucyTypedText(text: string, options: { fetcher?: typeof fetc
   const sentence = text.trim().slice(0, MAX_LUCY_TURN_TEXT_CHARS);
   if (!sentence || typedState.off || typedState.busy) return false;
   // `fetch` is looked up when the request is made, so a test's (or the page's) replacement is the one used.
-  void runTypedTurn(sentence, options.fetcher ?? ((input, init) => fetch(input, init)));
+  // What the operator was looking at (issue #4368) goes with this request only.
+  void runTypedTurn(sentence, options.fetcher ?? ((input, init) => fetch(input, init)), takeLucyAskContext());
   return true;
 }
 
@@ -344,6 +348,24 @@ export function LucyTypedInput({ fetcher, leading, roomy = false }: LucyTypedInp
   const inputId = useId();
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const level = useLucyAutonomyLabel();
+  const ask = useLucyAskState();
+
+  // "Ask Lucy" from a finding, a task header or a terminal selection (issue #4368): focus the box, and send the
+  // sentence that came with it as soon as no reply is arriving. Feature off: nothing can be sent, so it is dropped.
+  const askFocusSeq = useRef(ask.focusSeq);
+  useEffect(() => {
+    if (askFocusSeq.current === ask.focusSeq) return;
+    askFocusSeq.current = ask.focusSeq;
+    inputRef.current?.focus();
+  }, [ask.focusSeq]);
+  useEffect(() => {
+    if (ask.send === null) return;
+    if (off) { clearLucyAskSend(); clearLucyAskContext(); return; }
+    if (busy) return;
+    const sentence = ask.send;
+    clearLucyAskSend();
+    sendLucyTypedText(sentence, fetcher ? { fetcher } : {});
+  }, [ask.send, off, busy, fetcher]);
 
   // As tall as what is typed, from one line to five (two to eight in the room; the stylesheet holds the least
   // height); only past the most does it scroll. Measured again when the room is entered or left, so a draft
@@ -412,6 +434,17 @@ export function LucyTypedInput({ fetcher, leading, roomy = false }: LucyTypedInp
           </form>
         )}
       </div>
+      {!off && ask.context !== null && (
+        <div className="avatar-ask-attached" data-testid="avatar-ask-attached">
+          <span className="avatar-ask-attached-text">
+            {ask.context.taskId ? `About ${ask.context.taskName ?? 'this task'}` : 'About'}
+            {ask.context.selectionExcerpt ? `${ask.context.taskId ? ' · ' : ' '}${ask.context.selectionExcerpt.length} selected characters` : ''}
+          </span>
+          <button type="button" className="avatar-ask-attached-remove" onClick={clearLucyAskContext} aria-label="Remove what Lucy is asked about" data-testid="avatar-ask-attached-remove">
+            &times;
+          </button>
+        </div>
+      )}
       {!off && level !== null && <p className="avatar-typed-level" data-testid="avatar-autonomy-level">Lucy autonomy: {AUTONOMY_LABEL[level]}</p>}
       {/* Always present, only emptied, so what is added to it is announced. */}
       <div className="sr-only" role="status" data-testid="avatar-typed-announce">

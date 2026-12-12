@@ -34,6 +34,7 @@ import { OverviewEmptyState } from './OverviewEmptyState.js';
 import type { DetailPaneMode, LeftPane, NarrowTab } from '../store/store-types.js';
 import { relaunchFromAgent } from '../relaunch-from-agent.js';
 import { DetailHeaderActions } from './DetailPanel/DetailHeaderActions.js';
+import { AskLucyButton } from './AskLucyButton.js';
 import { DetailMetaLine } from './DetailPanel/DetailMetaLine.js';
 import { DecisionCard } from './DetailPanel/DecisionCard.js';
 import { AgentSignalNotice, OperatorNeededNotice, type NoticePlacement } from './DetailPanel/AgentNotices.js';
@@ -1185,6 +1186,13 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
             >
               Details
             </button>
+          )}
+          {agent.taskId && (
+            <AskLucyButton
+              className="action-btn action-btn--neutral"
+              request={{ taskId: agent.taskId, taskName: agent.taskName ?? agent.agentId }}
+              testId="detail-ask-lucy"
+            />
           )}
           <DetailHeaderActions
             taskId={agent.taskId}

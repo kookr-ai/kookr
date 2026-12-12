@@ -64,8 +64,10 @@ describe('DetailPanel reading pane header and facts (#3561 slice 4b)', () => {
   }
 
   const q = (testId: string) => container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+  // The task actions: "Ask Lucy" (issue #4368) is a way to ask about the task, not an action on it, so it is left out here.
   const headerButtons = () => [...container.querySelectorAll<HTMLButtonElement>('.detail-header-right button')]
-    .map((button) => button.getAttribute('data-testid'));
+    .map((button) => button.getAttribute('data-testid'))
+    .filter((testId) => testId !== 'detail-ask-lucy');
 
   beforeEach(() => {
     document.body.innerHTML = '';
@@ -176,6 +178,7 @@ describe('DetailPanel reading pane header and facts (#3561 slice 4b)', () => {
   ] as const)('a %s task shows one main action and the menu at rest', (taskStatus, expected) => {
     render(makeAgent({ taskStatus }));
     expect(headerButtons()).toEqual(expected);
+    expect(q('detail-ask-lucy')).not.toBeNull();
     expect(q('action-cancel')).toBeNull();
   });
 
