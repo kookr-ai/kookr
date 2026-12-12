@@ -20,7 +20,11 @@ const USER = 4242;
 const OTHER = 999;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function waitFor(assertion: () => void, timeoutMs = 3000): Promise<void> {
+// The deadline is generous on purpose: these waits poll real timers, sockets
+// and files, and on a loaded host a 1 to 4 second deadline expired before the
+// work was done. A wait returns as soon as its assertion holds, so a long
+// deadline costs nothing when the code is healthy.
+async function waitFor(assertion: () => void, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let last: unknown;
   while (Date.now() < deadline) {

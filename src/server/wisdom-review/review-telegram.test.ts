@@ -21,7 +21,11 @@ const USER = 4242;
 const OTHER = 999;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function waitFor(assertion: () => void, timeoutMs = 4000): Promise<void> {
+// The deadline is generous on purpose: these waits poll real timers, sockets
+// and files, and on a loaded host a 1 to 4 second deadline expired before the
+// work was done. A wait returns as soon as its assertion holds, so a long
+// deadline costs nothing when the code is healthy.
+async function waitFor(assertion: () => void, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let last: unknown;
   while (Date.now() < deadline) {
@@ -143,13 +147,15 @@ describe('wisdom review over Telegram', () => {
     await service.idle();
     const r = record();
     for (const item of r.items) tap(`wr:${item.token}:h`, item.delivery!.messageId);
-    await waitFor(() => expect(record().state).toBe('submitted'));
+    // Thirteen taps are thirteen poll, record and edit round trips: the slowest
+    // wait of the file, so it gets a longer deadline and the test a longer timeout.
+    await waitFor(() => expect(record().state).toBe('submitted'), 20_000);
     await waitFor(() => expect(toasts().filter((t) => t === 'Recorded')).toHaveLength(13));
     expect(toasts()).not.toContain('Too many taps. Try again in a minute.');
     await waitFor(() => expect(fake.outbound.editMessageText.some((e) => e.text.includes('Rated: 👍 Helpful'))).toBe(true));
     await waitFor(() => expect(fake.outbound.sendMessage.some((m) => m.text.includes(': result'))).toBe(true));
     expect(launchTask).not.toHaveBeenCalled();
-  });
+  }, 40_000);
 
   it('refuses a tap from another user, or from another message, and never logs callback data', async () => {
     await boot();

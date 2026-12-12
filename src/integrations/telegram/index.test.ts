@@ -170,7 +170,13 @@ async function startFakeWhisper(): Promise<FakeWhisper> {
   };
 }
 
-async function waitFor(assertion: () => void, timeoutMs = 1000): Promise<void> {
+// The deadline is generous on purpose: these waits poll real timers, sockets
+// and files, and on a loaded host a 1 to 4 second deadline expired before the
+// work was done. A wait returns as soon as its assertion holds, so a long
+// deadline costs nothing when the code is healthy.
+const WAIT_DEADLINE_MS = 10_000;
+
+async function waitFor(assertion: () => void, timeoutMs = WAIT_DEADLINE_MS): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
   while (Date.now() < deadline) {
@@ -188,7 +194,7 @@ async function waitFor(assertion: () => void, timeoutMs = 1000): Promise<void> {
 async function waitForAudit(
   dataDir: string,
   assertion: (events: Array<Record<string, unknown>>) => void,
-  timeoutMs = 1000,
+  timeoutMs = WAIT_DEADLINE_MS,
 ): Promise<void> {
   await waitFor(() => assertion(readAuditEvents(dataDir)), timeoutMs);
 }
