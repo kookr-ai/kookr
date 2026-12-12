@@ -102,6 +102,7 @@ import { LucyLaunchCard } from './LucyLaunchCard.js';
 import { LucyActionCard } from './LucyActionCard.js';
 import { LucyTypedInput } from './LucyTypedInput.js';
 import { LucyThread } from './LucyThread.js';
+import { DESK_HINT_TEXT, useDeskKeyboardTriage } from './useDeskKeyboardTriage.js';
 import { WaitingTray } from './WaitingTray.js';
 import { DeskFleet } from './DeskFleet.js';
 import { deskSummaryText } from './desk.js';
@@ -411,6 +412,8 @@ export function AvatarDock({
   const inRoom = layout.mode === 'room';
   // The room's side rail (her 3D view above what waits on the operator), from 1100 px; narrower it is one column.
   const rail = layout.mode === 'room' && layout.rail;
+  // Keyboard triage in the two-column desk (J/K cursor, decision keys); off while a dialog's shortcuts are blocked.
+  useDeskKeyboardTriage(rail && !shortcutsBlocked, dockRef);
   const sheet = layout.mode === 'sheet';
   const docked = layout.mode === 'docked';
   const columnWidth = dragWidth === null ? layout.width : clampAvatarColumnWidth(dragWidth, layout.maxWidth);
@@ -1163,6 +1166,7 @@ export function AvatarDock({
             {...(openTask ? { onOpenTask: openTask } : {})}
           />
         )}
+        {rail && <p className="avatar-desk-hints" data-testid="avatar-desk-hints">{DESK_HINT_TEXT}</p>}
       </div>
       {/* The conversation: her 3D view, the thread and the composer. A labelled region in the desk. */}
       <div
