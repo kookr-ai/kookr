@@ -3,6 +3,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { AVAILABLE_AGENT_TYPES } from '../src/shared/contracts/agent-types.js';
+import { PLAYBOOK_PARAMETER_SOURCES, type PlaybookParameter } from '../src/shared/contracts/playbook.js';
 import {
   findUnknownFrontmatterKeys,
   parsePlaybook,
@@ -57,10 +59,11 @@ function validatePlaybookFile(
   const relativePath = relative(repoRoot, file);
   const content = readFileSync(file, 'utf8');
 
+  let parameters: PlaybookParameter[];
   try {
     // The exact parse discovery runs — a failure here is what would silently
     // hide the playbook from marketplace users at runtime.
-    parsePlaybook(content, relativePath, repoRoot);
+    parameters = parsePlaybook(content, relativePath, repoRoot).parameters;
   } catch (err) {
     if (err instanceof PlaybookParseError) {
       errors.push({ file, message: err.message });
@@ -70,6 +73,10 @@ function validatePlaybookFile(
     return;
   }
 
+  for (const message of findParameterSourceProblems(parameters)) {
+    errors.push({ file, message });
+  }
+
   // Only meaningful once the frontmatter parses; parse errors already reported.
   for (const key of findUnknownFrontmatterKeys(content)) {
     warnings.push({
@@ -77,6 +84,44 @@ function validatePlaybookFile(
       message: `unrecognized frontmatter key "${key}" — the parser silently ignores it; check for a typo`,
     });
   }
+}
+
+const KNOWN_PARAMETER_SOURCES: readonly string[] = PLAYBOOK_PARAMETER_SOURCES;
+const LAUNCHABLE_AGENT_TYPE_IDS: ReadonlySet<string> = new Set(AVAILABLE_AGENT_TYPES.map((agent) => agent.type));
+
+/**
+ * Problems with how a playbook's parameters get their choices:
+ *
+ * - A `source` the launch form does not know resolves to no options, so the
+ *   select silently shows only its static options (or nothing).
+ * - A parameter that lists agent types in its static `options` offers only the
+ *   agents known when the playbook was written: every agent type added to
+ *   Kookr later is missing from it until someone edits the playbook. Such a
+ *   parameter must use `source: agent-types`, which lists every agent type the
+ *   server can launch.
+ */
+export function findParameterSourceProblems(parameters: readonly PlaybookParameter[]): string[] {
+  const problems: string[] = [];
+  for (const param of parameters) {
+    if (param.source !== undefined && !KNOWN_PARAMETER_SOURCES.includes(param.source)) {
+      problems.push(
+        `parameter "${param.name}" names unknown source "${param.source}" ` +
+          `(known sources: ${KNOWN_PARAMETER_SOURCES.join(', ')})`,
+      );
+    }
+    if (param.source === 'agent-types') continue;
+    const hardcodedAgents = (param.options ?? [])
+      .map((option) => option.value)
+      .filter((value) => LAUNCHABLE_AGENT_TYPE_IDS.has(value));
+    if (hardcodedAgents.length > 0) {
+      problems.push(
+        `parameter "${param.name}" lists agent types in its options (${hardcodedAgents.join(', ')}), ` +
+          'so an agent type added to Kookr later cannot be selected; remove those options and add ' +
+          '"source: agent-types", which offers every agent type the server can launch',
+      );
+    }
+  }
+  return problems;
 }
 
 function collectMarkdownFiles(dir: string): string[] {

@@ -58,15 +58,10 @@ parameters:
     required: true
     default: "default"
     type: select
+    source: agent-types
     options:
       - label: "Server default"
         value: "default"
-      - label: "Claude Code"
-        value: "claude-code"
-      - label: "Codex CLI"
-        value: "codex-cli"
-      - label: "Grok Build"
-        value: "grok-build"
   - name: onAmbiguity
     description: "What to do when the issue pool is ambiguous or the selector matches nothing. Autonomous modes never pause to ask."
     required: true
@@ -107,7 +102,7 @@ checklist:
   - Related small issues bundled only inline (never by a child), and only when `approvePlan=true`, the run is interactive, and the repo passes the contention check
   - One child Kookr task spawned per eligible work unit (currently one issue per unit), up to the concurrency cap
   - Inline bundles assigned every member to the current user, recorded each assignment in `bundle.json`, and released every assignment that did not ship on every terminal path
-  - Child agent type may be Claude Code, Codex CLI, Grok Build, or server default
+  - Child agent type may be the server default or any agent type this Kookr server can launch
   - Each child prompt prepended with a context pack (issue(s), non-exhaustive candidate files, base ref, cached skill digests) framed as a floor, not a ceiling
   - Child prompts require fresh git worktrees and no edits in the main checkout
   - Child tasks monitored for idle prompts, pasted-but-unsubmitted messages, permission dialogs, PR creation, CI, and mergeability
@@ -352,7 +347,7 @@ Validate parameters before assigning them to shell variables:
 - `maxConcurrentTasks` must be an integer from 1 through `targetIssueCount`.
 - `mergeAfterImplementation` must be `true` or `false`.
 - `allowOtherAuthors` must be `true` or `false`.
-- `childAgent` must be `default`, `claude-code`, `codex-cli`, or `grok-build`.
+- `childAgent` must be `default` or an agent type ID matching `^[a-z0-9]+(-[a-z0-9]+)*$` (for example `claude-code`). Do not check it against a list of agent names: the launch form offers every agent type this server can launch, and `kookr-spawn` refuses an ID the server does not know.
 - `onAmbiguity` must be `ask`, `auto-safe-subset`, or `auto-stop`.
 - `approvePlan` must be `true` or `false`. An empty value means `false`.
 - `localPath` may be empty, or an absolute path / `~/...` path containing only `~A-Za-z0-9._/-`. Reject whitespace, quotes, `$`, backticks, semicolons, pipes, redirects, and newlines.
@@ -507,7 +502,7 @@ For each filtered issue:
    | Observable feature | `route` |
    |---|---|
    | one module, acceptance criterion present in the issue | `direct` — the child implements |
-   | touches more than one module, OR failed before (prior-run blocker / burned target), OR no clear spec | `strong` — one child delivers it alone on a strong setting (Phase 4 adds `--effort high` when `childAgent` is `claude-code` or `codex-cli`; not for `default` or `grok-build`, which may reject it) |
+   | touches more than one module, OR failed before (prior-run blocker / burned target), OR no clear spec | `strong` — one child delivers it alone on a strong setting (Phase 4 adds `--effort high` when `childAgent` is `claude-code` or `codex-cli`; not for `default` or any other agent type, which may reject it) |
    | expected write scope above 8 files, OR labelled `architecture` | do not select — record `excluded_reason: "needs RFC/umbrella (route rule)"` |
 
    Record `route` and a one-line `reason` on the matrix row.
@@ -938,7 +933,7 @@ If you are blocked by conflicts, unclear requirements, missing credentials, or a
 
    If the check fails, re-copy the template verbatim and re-run it for that unit; do not spawn that unit until it passes, and do not let one bad prompt file abort the spawning of other healthy units (skip-and-record, not exit).
 
-4. Spawn through the hook-safe CLI. `CHILD_AGENT` may be `default`, `claude-code`, `codex-cli`, or `grok-build`:
+4. Spawn through the hook-safe CLI. `CHILD_AGENT` is `default` or the agent type ID validated above:
 
    ```bash
    AGENT_FLAG=""
@@ -1598,4 +1593,4 @@ Ralph loop mode, ignore this — the loop owns the task lifecycle and the
 - Inline `curl -d` JSON prompts that contain hook-triggering command strings. Use prompt files.
 - Merging a PR just because local tests passed; branch protection and GitHub checks still matter.
 - Closing a blocked issue without a clear explanation and durable evidence.
-- Passing an agent type other than `default` / `claude-code` / `codex-cli` / `grok-build` to `kookr-spawn`.
+- Passing a `childAgent` value that failed the parameter validation to `kookr-spawn`, or refusing a valid agent type ID because it is missing from a list of agent names you remember.

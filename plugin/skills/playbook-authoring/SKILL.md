@@ -94,9 +94,10 @@ When a parameter has a `source`, the UI resolves it at render time to populate t
 | Source ID | Resolves to | Value format |
 |-----------|------------|--------------|
 | `tracked-projects` | All hosted `ProjectSummary` entries from the sidebar (local projects excluded) | `owner/repo` (e.g., `grafana/grafana`) |
+| `agent-types` | Every agent type this Kookr server can launch right now (registered and not blacklisted) | Agent type ID accepted by `kookr spawn --agent` (e.g., `claude-code`) |
 
 **Key behaviors:**
-- Source options are merged with static `options` (deduped by value, static labels win)
+- Source options are merged with static `options` (deduped by value, static labels win). Static options come after `tracked-projects` options and before `agent-types` options.
 - When option count > 5, the dropdown becomes a filterable search input
 - **Project identity:** When `source: tracked-projects` is present, the selected value is automatically converted to a project ID (`github.com/owner/repo`) and assigned to the task. This makes the task appear under the correct project in the sidebar — not under the Kookr project.
 - **Project drawer launch:** When the user clicks "Run playbook..." from a project's detail drawer, parameters with `source: tracked-projects` are auto-filled with that project's `displayName`.
@@ -112,6 +113,24 @@ Without it, all playbook tasks run in the Kookr repo's CWD, so they get assigned
 4. Users can launch directly from the project drawer with one click
 
 **Every OSS playbook that takes a repo parameter should use `source: tracked-projects`.**
+
+### Letting the operator pick an agent: `source: agent-types`
+
+When a playbook spawns child tasks and lets the operator choose their agent, never list agent types in `options`. A static list offers only the agents that existed when the playbook was written, so every agent type added to Kookr later is missing from the dropdown until someone edits the playbook. Use the `agent-types` source instead, and keep only choices that are not agents (such as "Server default") as static options:
+
+```yaml
+  - name: childAgent
+    description: "Agent type for child tasks"
+    required: true
+    default: "default"
+    type: select
+    source: agent-types
+    options:
+      - label: "Server default"
+        value: "default"
+```
+
+In the playbook body, do not check the value against a list of agent names either. Validate its shape (`default`, or an ID matching `^[a-z0-9]+(-[a-z0-9]+)*$`) before it reaches a shell command, pass it to `kookr spawn --agent`, and let Kookr refuse an ID it does not know. `scripts/validate-playbooks.ts` fails a bundled playbook whose parameter lists agent types in its static options.
 
 ## Derived values pattern
 

@@ -103,7 +103,7 @@ Each `parameters` item declares one launch-form input:
 | `default` | string | no | absent | Value used when the launch form does not provide one. |
 | `type` | string | no | text input | Recognized values: `select`, `textarea`. Omit the field for the default text input. |
 | `options` | list of option objects | only useful for `select` | absent | Static select choices. |
-| `source` | string | no | absent | Dynamic option source resolved by the launch form. Currently used value: `tracked-projects`. |
+| `source` | string | no | absent | Dynamic option source resolved by the launch form and merged with `options`. Supported values: `tracked-projects` (every hosted project Kookr tracks; value `owner/repo`) and `agent-types` (every agent type this server can launch; value is the agent type ID that `kookr spawn --agent` accepts, such as `claude-code`). |
 | `defaultFrom` | string | no | absent | Server-side default resolver. Currently supported: `git-remote`. |
 | `gatedBy` | launch dependency string | no | absent | Form-rendering hint that collapses the parameter to its default when the dependency is absent. Currently supported: `kb`. Unsupported values are parse errors. |
 
@@ -113,6 +113,13 @@ Each `options` item accepts:
 | --- | --- | --- | --- | --- |
 | `value` | string | yes | `""` | Submitted value. |
 | `label` | string | no | `value` | Display label. |
+
+A parameter that lets the operator pick an agent uses `source: agent-types`
+and keeps only choices that are not agents (such as "Server default") in
+`options`. Do not list agent types in `options`: such a list misses every agent
+type added to Kookr later. The bundled-playbook validator
+(`scripts/validate-playbooks.ts`) rejects it, and also rejects a `source` value
+it does not know.
 
 Parameter interpolation is literal and single-pass in declaration order:
 `{{repoFullName}}` is replaced by the selected `repoFullName` value. Unknown

@@ -29,7 +29,7 @@ import {
   type PlaybookMatchTier,
 } from '../playbook-search.js';
 import { mergeParamDefaults } from '../store/playbook-params.js';
-import { resolveParameterSource, mergeSourceAndStaticOptions } from '../store/playbook-source-resolver.js';
+import { resolveSourcedParameterOptions } from '../store/playbook-source-resolver.js';
 import { RecentPaths } from '../store/recent-paths.js';
 import { AgentTypeSelector } from './AgentTypeSelector.js';
 import { LaunchEffortModelPickers } from './LaunchEffortModelPickers.js';
@@ -486,39 +486,25 @@ export function PlaybookBrowser({
     }
   }, [selected, hostCapabilities]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Resolve dynamic sources when a playbook is selected
+  // Resolve dynamic sources when a playbook is selected, and again when the
+  // live data they read (tracked projects, launchable agent types) changes
   useEffect(() => {
-    if (!selected) {
+    if (!selected || !selected.parameters.some((p) => p.source)) {
       setResolvedOptions({});
       return;
     }
 
     let cancelled = false;
-    const paramsWithSource = selected.parameters.filter((p) => p.source);
-    if (paramsWithSource.length === 0) {
-      setResolvedOptions({});
-      return;
-    }
-
-    Promise.all(
-      paramsWithSource.map(async (param) => {
-        const sourceOpts = await resolveParameterSource(param.source!, projectSummaries);
-        const merged = mergeSourceAndStaticOptions(sourceOpts, param.options);
-        return { name: param.name, options: merged };
-      }),
-    ).then((results) => {
-      if (cancelled) return;
-      const resolved: Record<string, PlaybookParameterOption[]> = {};
-      for (const { name, options } of results) {
-        resolved[name] = options;
-      }
-      setResolvedOptions(resolved);
-    }).catch(() => {
-      if (!cancelled) setResolvedOptions({});
-    });
+    resolveSourcedParameterOptions(selected.parameters, { projectSummaries, availableAgentTypes })
+      .then((resolved) => {
+        if (!cancelled) setResolvedOptions(resolved);
+      })
+      .catch(() => {
+        if (!cancelled) setResolvedOptions({});
+      });
 
     return () => { cancelled = true; };
-  }, [selected, projectSummaries]);
+  }, [selected, projectSummaries, availableAgentTypes]);
 
   // Sorted + filtered playbooks: while searching, card-text matches before
   // instructions-only matches; then pinned, then recently used, then alphabetical

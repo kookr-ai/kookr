@@ -11,6 +11,18 @@ export interface PlaybookParameterOption {
   value: string;
 }
 
+/**
+ * Dynamic option sources a parameter may name in `source`:
+ *
+ * - `tracked-projects`: every hosted project Kookr tracks (value `owner/repo`).
+ * - `agent-types`: every agent type this server can launch right now (value is
+ *   the agent type ID, such as `claude-code`). A playbook that lets the operator
+ *   pick an agent uses this instead of listing agents in `options`, so an agent
+ *   type added to Kookr later shows up in every such playbook with no edit.
+ */
+export const PLAYBOOK_PARAMETER_SOURCES = ['tracked-projects', 'agent-types'] as const;
+export type PlaybookParameterSource = typeof PLAYBOOK_PARAMETER_SOURCES[number];
+
 export interface PlaybookParameter {
   name: string;
   description: string;
@@ -18,7 +30,11 @@ export interface PlaybookParameter {
   default?: string;
   type?: 'text' | 'select' | 'textarea';
   options?: PlaybookParameterOption[];
-  /** Dynamic data source ID (e.g., 'tracked-projects'). Resolved at render time. */
+  /**
+   * Dynamic data source ID, one of {@link PLAYBOOK_PARAMETER_SOURCES}. The
+   * launch form resolves it to options at render time and merges them with the
+   * static `options`. An unknown ID resolves to no options.
+   */
   source?: string;
   /** Server-side default resolver used when the launch form leaves this parameter blank. */
   defaultFrom?: 'git-remote';
