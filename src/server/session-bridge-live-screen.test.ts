@@ -58,7 +58,7 @@ async function setup(full: Uint8Array, ringStart: number, options: SessionBridge
   return {
     ws, send, emit, backend, ring,
     shrink: (keep: number) => { start = Math.max(0, all.byteLength - keep); },
-    attach: () => send({ type: 'attach', attachId: 'a', cols: 80, rows: 24 }),
+    attach: (extra: Record<string, unknown> = {}) => send({ type: 'attach', attachId: 'a', cols: 80, rows: 24, ...extra }),
   };
 }
 
@@ -116,7 +116,9 @@ describe('live screen seeds in the v2 bridge (issue #3564, step 2)', () => {
     expect(await paint(outputOf(h))).toEqual(await paint(stream.bytes));
     expect(timing(h)).toMatchObject({ strategy: 'live-screen', attachSeed: 'viewport', historyAvailable: false });
     // "Load earlier output" would replace the right screen with the blank ring replay.
-    expect(seedEnd(h)).toMatchObject({ cursor: null, approximate: true, historyAvailable: false });
+    expect(seedEnd(h)).toMatchObject({
+      cursor: { epoch: 'e', position: stream.bytes.byteLength }, approximate: true, historyAvailable: false,
+    });
   });
 
   test('a large ring is seeded from the model without replaying it, and keeps its history', async () => {
@@ -127,7 +129,7 @@ describe('live screen seeds in the v2 bridge (issue #3564, step 2)', () => {
     expect(replay).not.toHaveBeenCalled();
     expect(await paint(outputOf(h))).toEqual(await paint(stream.bytes));
     expect(timing(h)).toMatchObject({ strategy: 'live-screen', historyAvailable: true });
-    expect(seedEnd(h)).toMatchObject({ cursor: null, historyAvailable: true });
+    expect(seedEnd(h)).toMatchObject({ cursor: { epoch: 'e', position: stream.bytes.byteLength }, approximate: true, historyAvailable: true });
   });
 
   test('output the model saw after the capture is not painted twice', async () => {
@@ -149,6 +151,53 @@ describe('live screen seeds in the v2 bridge (issue #3564, step 2)', () => {
     h.send({ type: 'ack', processed: outputOf(h).byteLength });
     h.emit(more.subarray(100)); await drain();
     expect(await paint(outputOf(h))).toEqual(await paint(stream.bytes, more));
+    // The cursor stands where the model stood, which is where the live bytes were cut off.
+    expect(seedEnd(h)).toMatchObject({ cursor: { epoch: 'e', position: stream.bytes.byteLength + 100 } });
+  });
+
+  test('a view seeded from the model resumes without a gap or a duplicate after the tab was hidden', async () => {
+    const more = diffRenderedAgentStream(SPINNER_ONLY_FRAMES + 30).bytes.subarray(stream.bytes.byteLength);
+    const model = truthfulModel(() => stream.bytes);
+    const first = await setup(stream.bytes, shrunkStart, { liveScreen: model });
+    first.attach(); await seeded(first);
+    const cursor = seedEnd(first)!.cursor;
+    expect(cursor).toMatchObject({ epoch: 'e', position: stream.bytes.byteLength });
+    // The tab is hidden: the client keeps its terminal and its cursor, and the socket goes away.
+    // Output carries on meanwhile; the same ring, grown, is what the resuming attach finds.
+    const grown = Buffer.concat([stream.bytes, more]);
+    const second = await setup(grown, shrunkStart, { liveScreen: model });
+    second.attach({ cursor }); await seeded(second);
+    expect(model.seed).toHaveBeenCalledTimes(1); // the resume did not ask the model again
+    expect(outputOf(second).equals(Buffer.from(more))).toBe(true); // exactly the missing bytes
+    expect(await paint(outputOf(first), outputOf(second))).toEqual(await paint(stream.bytes, more));
+    // What the resume offers is what a full replacement adds: nothing, when the ring is small.
+    expect(seedEnd(second)).toMatchObject({ approximate: false });
+  });
+
+  test('"Load earlier output" still works after a resume, since the client keeps the notice of its first seed', async () => {
+    const more = diffRenderedAgentStream(SPINNER_ONLY_FRAMES + 30).bytes.subarray(stream.bytes.byteLength);
+    const model = truthfulModel(() => stream.bytes);
+    const first = await setup(stream.bytes, 0, { liveScreen: model });
+    first.attach(); await seeded(first);
+    expect(seedEnd(first)).toMatchObject({ historyAvailable: true });
+    const second = await setup(Buffer.concat([stream.bytes, more]), 0, { liveScreen: model });
+    second.attach({ cursor: seedEnd(first)!.cursor }); await seeded(second);
+    second.send({ type: 'ack', processed: outputOf(second).byteLength });
+    second.send({ type: 'request-history' });
+    await vi.waitFor(() => expect(controlsOf(second).filter((frame) => frame?.type === 'seed-end')).toHaveLength(2));
+    expect(controlsOf(second).some((frame) => frame?.type === 'history-unavailable')).toBe(false);
+  });
+
+  test('a resume to a ring that no longer holds the cursor position falls back to a new view', async () => {
+    const model = truthfulModel(() => stream.bytes);
+    const first = await setup(stream.bytes, shrunkStart, { liveScreen: model });
+    first.attach(); await seeded(first);
+    const cursor = seedEnd(first)!.cursor;
+    const grown = Buffer.concat([stream.bytes, stream.bytes.subarray(0, 2 * VIEWPORT)]);
+    const second = await setup(grown, grown.byteLength - VIEWPORT, { liveScreen: model });
+    second.attach({ cursor });
+    await vi.waitFor(() => expect(controlsOf(second).some((frame) => frame?.type === 'continuity-unavailable')).toBe(true));
+    expect(outputOf(second).byteLength).toBe(0);
   });
 
   test('a model that stopped short of the capture is completed from the ring', async () => {

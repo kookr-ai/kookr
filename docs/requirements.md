@@ -1140,9 +1140,14 @@ indices and transport acknowledgements.
   replay invalidates the epoch; changed dimensions invalidate geometry continuity.
 - Exact resume requires the same epoch and geometry, with all missing bytes
   retained. Missing continuity is disclosed, never repaired by content overlap.
-- Display-only seeds (no resume cursor, including reconstructed screens and
-  truncated rings with older history available) reconnect as an explicit new view (`acceptGap`)
+- Display-only seeds (no resume cursor: an absolute-TUI reconstruction, a
+  byte tail, a truncated ring) reconnect as an explicit new view (`acceptGap`)
   instead of stalling on "parser continuity unavailable".
+- A screen-snapshot seed (a live screen model, or the replay of a ring larger than
+  the viewport budget) stands at a known source position, so it carries a
+  resume cursor and hiding a tab resumes without a new seed. It stays `approximate`, since the serializer leaves out parser state such
+  as the scroll region and the mouse encoding. A resume repeats the notice and the
+  "Load earlier output" action of the seed it continues.
 - A display-only seed for a streaming ring larger than the viewport budget
   paints the session's current screen. Agent TUIs redraw differentially
   (relative cursor moves, changed cells only), so the last bytes of the ring are

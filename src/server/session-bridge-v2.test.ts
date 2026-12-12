@@ -155,7 +155,7 @@ describe('NFR-TERM-001: version-two session bridge', () => {
     expect(outputOf(h).at(-1)?.toString()).toBe('live');
   });
 
-  test.each(['ring', 'viewport', 'restored'] as const)('a truncated %s seed permits explicit best-effort input without a resume cursor', async (kind) => {
+  test.each(['ring', 'viewport', 'restored'] as const)('a truncated %s seed permits explicit best-effort input, and only a screen snapshot earns a resume cursor', async (kind) => {
     const bytes = new Uint8Array(kind === 'viewport' ? 140 * 1024 : 15).fill(65);
     const h = await setup(bytes);
     if (kind !== 'viewport') h.backend.captureStreamSnapshot.mockResolvedValue({
@@ -166,7 +166,8 @@ describe('NFR-TERM-001: version-two session bridge', () => {
     h.send({ type: 'ack', processed: outputBytes(h) });
     await drain();
     expect(controlsOf(h).find((frame) => frame?.type === 'seed-end')).toMatchObject({
-      cursor: null, approximate: true,
+      // A screen snapshot stands at a known position; a byte tail or a truncated ring does not.
+      cursor: kind === 'viewport' ? { epoch: 'e', position: bytes.byteLength } : null, approximate: true,
     });
     h.send({ type: 'input', text: 'explicit initial view' });
     await drain();
@@ -355,9 +356,10 @@ describe('NFR-TERM-001: version-two session bridge', () => {
         strategy: 'viewport-snapshot', attachSeed: 'viewport', historyAvailable: true,
       });
       // The snapshot replaces a ring that was too large to send: older output is
-      // still behind request-history, and the view cannot claim a resume cursor.
+      // still behind request-history, so the seed is approximate; it stands at
+      // a known source position, so the view can resume from there.
       expect(controlsOf(h).find((frame) => frame?.type === 'seed-end')).toMatchObject({
-        cursor: null, approximate: true, historyAvailable: true,
+        cursor: { epoch: 'e', position: stream.bytes.byteLength }, approximate: true, historyAvailable: true,
       });
 
       h.send({ type: 'ack', processed: seed.byteLength });
@@ -395,8 +397,10 @@ describe('NFR-TERM-001: version-two session bridge', () => {
       });
       h.attach(); await seeded(h);
       expect(outputBytes(h)).toBe(stream.bytes.byteLength);
+      // The cursor is the same either way; `approximate` and the history flag are what
+      // tell a snapshot from the complete origin stream.
       expect(controlsOf(h).find((frame) => frame?.type === 'seed-end')).toMatchObject({
-        cursor: null, approximate: true, historyAvailable: true,
+        cursor: { epoch: 'e', position: stream.bytes.byteLength }, approximate: true, historyAvailable: true,
       });
       expect(controlsOf(h).find((frame) => frame?.type === 'attach_timing')).toMatchObject({
         strategy: 'viewport-snapshot', attachSeed: 'viewport', historyAvailable: true,
