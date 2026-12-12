@@ -9,6 +9,8 @@ import {
   budgetDetailOfFinding,
   singleEventSentence,
   taskEventForFinding,
+  blockedOfFinding,
+  chipsForEvent,
   taskEventForOutcome,
   taskEventStillTrue,
   windowLine,
@@ -67,6 +69,9 @@ function harness(opts: { ownLaunches?: string[] } = {}) {
 describe('the sentences', () => {
   test.each([
     ['failed', 'Docs link audit failed.', 'A task failed.'],
+    ['repeated_error', 'Docs link audit keeps hitting the same error.', 'A task keeps hitting the same error.'],
+    ['merge_conflict', 'Docs link audit has hit a merge conflict.', 'A task has hit a merge conflict.'],
+    ['api_error', 'Docs link audit is getting API errors.', 'A task is getting API errors.'],
     ['stalled', 'Docs link audit has gone quiet.', 'A task has gone quiet.'],
     ['lost_contact', 'Kookr lost contact with Docs link audit.', 'Kookr lost contact with a task.'],
     ['over_budget', 'Docs link audit has gone over its budget.', 'A task has gone over its budget.'],
@@ -216,7 +221,8 @@ describe('LucySaysNotifier', () => {
   ] as const)('a first %s event is written at once, as one sentence naming the task', (kind, wireKind, text) => {
     const h = harness();
     h.note('t1', kind, 'Docs link audit');
-    expect(h.sent).toEqual([{ type: 'lucy_says', id: 'says-1', kind: wireKind, taskIds: ['t1'], at: T0, text }]);
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]).toMatchObject({ type: 'lucy_says', id: 'says-1', kind: wireKind, taskIds: ['t1'], at: T0, text });
   });
 
   test('events inside the two-minute window are written together when it closes, not before', () => {
@@ -588,11 +594,14 @@ describe('LucySaysNotifier', () => {
 });
 
 describe('which events are worth a word', () => {
-  test('only a task that went quiet, lost contact or went over its budget, among the findings', () => {
+  test('only these findings are worth a word: over budget, an error, a conflict, API errors, quiet, lost contact', () => {
     expect(taskEventForFinding('budget_exceeded')).toBe('over_budget');
     expect(taskEventForFinding('stale_agent')).toBe('stalled');
     expect(taskEventForFinding('hook_disconnected')).toBe('lost_contact');
-    for (const other of ['needs_input', 'permission_blocked', 'repeated_error', 'merge_conflict', 'hook_missing', 'api_error']) {
+    expect(taskEventForFinding('repeated_error')).toBe('repeated_error');
+    expect(taskEventForFinding('merge_conflict')).toBe('merge_conflict');
+    expect(taskEventForFinding('api_error')).toBe('api_error');
+    for (const other of ['needs_input', 'permission_blocked', 'hook_missing', 'hook_parse_degraded', 'backend_unreachable']) {
       expect(taskEventForFinding(other)).toBeUndefined();
     }
   });
@@ -649,6 +658,63 @@ describe('which events are worth a word', () => {
       expect(taskEventStillTrue({ kind: 'over_budget' }, { status, sessions }, () => 'budget_exceeded')).toBe(false);
     }
     expect(taskEventStillTrue({ kind: 'over_budget' }, undefined, none)).toBe(false);
+  });
+});
+
+describe('the failure kinds and their follow-up chips', () => {
+  test('a critical API error says it needs the operator; a passing one does not', () => {
+    expect(singleEventSentence({ kind: 'api_error', taskName: 'Docs link audit', blocked: true })).toBe('Docs link audit is stopped by an API billing or sign-in error.');
+    expect(blockedOfFinding({ type: 'api_error', severity: 'critical' })).toBe(true);
+    expect(blockedOfFinding({ type: 'api_error', severity: 'warning' })).toBeUndefined();
+    expect(blockedOfFinding({ type: 'budget_exceeded', severity: 'critical' })).toBeUndefined();
+  });
+
+  test('a finished task still has its error or conflict reported, but is not reported as quiet', () => {
+    expect(taskEventForFinding('repeated_error', 'completion_ready')).toBe('repeated_error');
+    expect(taskEventForFinding('merge_conflict', 'completion_ready')).toBe('merge_conflict');
+    expect(taskEventForFinding('api_error', 'completion_ready')).toBe('api_error');
+    const sessions = [{ tmuxSession: 's1' }];
+    const waiting = { status: 'inProgress', sessions, pendingSignal: { kind: 'completion_ready' } };
+    expect(taskEventStillTrue({ kind: 'merge_conflict' }, waiting, () => 'merge_conflict')).toBe(true);
+    expect(taskEventStillTrue({ kind: 'merge_conflict' }, waiting, () => 'api_error')).toBe(false);
+    expect(taskEventStillTrue({ kind: 'repeated_error' }, { status: 'inProgress', sessions }, () => undefined)).toBe(false);
+    expect(taskEventStillTrue({ kind: 'stalled' }, waiting, () => 'stale_agent')).toBe(false);
+  });
+
+  test('grouped lines tell the new kinds in order after a failure', () => {
+    const line = windowLine([
+      { taskId: 'a', kind: 'api_error', taskName: 'A' },
+      { taskId: 'b', kind: 'merge_conflict', taskName: 'B' },
+      { taskId: 'c', kind: 'repeated_error', taskName: 'C' },
+      { taskId: 'd', kind: 'repeated_error', taskName: 'D' },
+    ]);
+    expect(line.text).toBe('B has hit a merge conflict. Two more tasks keep hitting the same error: C and D. A is getting API errors.');
+    expect(line.kinds).toEqual(['task_merge_conflict', 'task_repeated_error', 'task_api_error']);
+  });
+
+  test('a line about trouble carries fixed chips naming its first task; a review or budget line carries none', () => {
+    const h = harness();
+    h.note('t1', 'failed', 'Docs link audit');
+    expect(h.sent[0]!.chips).toEqual(['What went wrong with Docs link audit?', "Read Docs link audit's terminal"]);
+    h.note('t2', 'stalled', 'iOS build');
+    h.note('t3', 'over_budget', 'Search index');
+    h.advance(LUCY_SAYS_GROUP_WINDOW_MS);
+    expect(h.sent[1]!.chips).toEqual(['What is iOS build doing?', "Read iOS build's terminal"]);
+    h.advance(LUCY_SAYS_GROUP_WINDOW_MS);
+    h.note('t4', 'over_budget', 'Search index');
+    expect(h.sent.at(-1)!.chips).toBeUndefined();
+  });
+
+  test('chips never carry a title that may not be said: the fallback name is used instead', () => {
+    expect(chipsForEvent({ kind: 'failed', taskName: 'fix /srv/app/src/index.ts', taskId: 'abcdef123456', projectName: 'Kookr' }))
+      .toEqual(['What went wrong with a task in Kookr (abcdef12)?', "Read a task in Kookr (abcdef12)'s terminal"]);
+  });
+
+  test('the new kinds can be muted like the others', () => {
+    const h = harness();
+    h.mute('task_merge_conflict');
+    h.note('t1', 'merge_conflict', 'Docs link audit');
+    expect(h.texts()).toEqual([]);
   });
 });
 

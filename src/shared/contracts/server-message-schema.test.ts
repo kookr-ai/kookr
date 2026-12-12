@@ -335,6 +335,13 @@ describe('ServerMessageSchema', () => {
     expect(parsed).toMatchObject({ kinds: ['task_failed', 'task_wants_review'] });
   });
 
+  test('keeps the chips of a lucy_says line', () => {
+    const parsed = ServerMessageSchema.parse({
+      type: 'lucy_says', id: 'says-3', kind: 'task_merge_conflict', chips: ['What went wrong with A?'], text: 'A has hit a merge conflict.', taskIds: ['t1'], at: 1790000000000,
+    });
+    expect(parsed).toMatchObject({ chips: ['What went wrong with A?'] });
+  });
+
   test('accepts partial playbook capability records', () => {
     const result = ServerMessageSchema.safeParse(serverMessageCase({
       type: 'playbooks',

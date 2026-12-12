@@ -20,9 +20,11 @@ export function useLucySaysThreadSync(): void {
   useEffect(() => onLucySays((message) => {
     const taskId = message.taskIds[0];
     // A single line is of one kind; a grouped one lists the kinds it covers. A kind this bundle does not know is not offered.
+    // Fixed requests the server built for this line; the thread shows them under the newest entry only.
+    const chips = (Array.isArray(message.chips) ? message.chips : []).filter((chip): chip is string => typeof chip === 'string' && chip.trim() !== '');
     const saysKinds = (message.kind === 'several' ? message.kinds ?? [] : [message.kind]).filter(isLucySaysMutableKind);
     // Every open tab receives the same message: the entry's id comes from the message's, so a thread
     // shared between tabs gets the line once.
-    appendConversationEntry({ id: lucySaysEntryId(message.id), kind: 'typed-lucy', status: 'done', text: message.text.trim(), ...(taskId ? { taskId } : {}), ...(saysKinds.length > 0 ? { saysKinds } : {}) });
+    appendConversationEntry({ id: lucySaysEntryId(message.id), kind: 'typed-lucy', status: 'done', text: message.text.trim(), ...(taskId ? { taskId } : {}), ...(saysKinds.length > 0 ? { saysKinds } : {}), ...(chips.length > 0 ? { chips } : {}) });
   }), []);
 }

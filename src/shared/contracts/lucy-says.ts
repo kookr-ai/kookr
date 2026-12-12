@@ -1,6 +1,6 @@
 /**
  * Wire contract for a word Lucy writes on her own when something happens to a task she did not
- * launch: it failed, it went quiet, Kookr lost contact with it, it went over its spend warning, or it
+ * launch: it failed, it keeps hitting the same error, it has a merge conflict, the model API fails for it, it went quiet, Kookr lost contact with it, it went over its spend warning, or it
  * said it is finished and is still waiting for a review ten minutes later. (A task she launched
  * herself is reported by the launch controller, `lucy_launch`.)
  *
@@ -15,6 +15,9 @@
  */
 export const LUCY_SAYS_KINDS = [
   'task_failed',
+  'task_repeated_error',
+  'task_merge_conflict',
+  'task_api_error',
   'task_stalled',
   'task_lost_contact',
   'task_over_budget',
@@ -63,6 +66,11 @@ export interface LucySaysMessage {
   kind: LucySaysKind;
   /** Only on a grouped line (`kind: 'several'`): the kinds it covers, so "Less like this" can be offered for each. */
   kinds?: LucySaysMutableKind[];
+  /**
+   * Follow-up requests to offer as buttons under the line, e.g. "What went wrong with Docs link audit?".
+   * Built by the server from fixed patterns and a task's sayable name, never from a task's output.
+   */
+  chips?: string[];
   /** One line, ready to be written: a task's title when it may be said aloud, else its project and the start of its id; never a path or a prompt. */
   text: string;
   /** The tasks the line is about, in the order it mentions them; the first is the one to offer to open. */

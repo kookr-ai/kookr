@@ -1,9 +1,11 @@
 /**
  * Lucy writes a word when something happens to a task she did not launch.
  *
- * Five events are worth one: a task failed, a task went quiet (`stale_agent`), Kookr lost contact
- * with a task (`hook_disconnected`), a task went over its spend warning (`budget_exceeded`), and a
- * task says it is finished and wants a review (`completion_ready`). Each becomes one line in her
+ * These events are worth one: a task failed, a task keeps hitting the same error
+ * (`repeated_error`), a task hit a merge conflict (`merge_conflict`), a task's model API fails
+ * (`api_error`), a task went quiet (`stale_agent`), Kookr lost contact with a task
+ * (`hook_disconnected`), a task went over its spend warning (`budget_exceeded`), and a task says it
+ * is finished and wants a review (`completion_ready`). Each becomes one line in her
  * thread on every open owner dashboard (`lucy_says`). Nothing is spoken.
  *
  * The rules that keep this from being a stream of noise, all decided here so every tab agrees:
@@ -61,7 +63,15 @@ import {
 import type { Actor } from './auth.js';
 
 /** What happened to a task. */
-export type LucyTaskEventKind = 'failed' | 'lost_contact' | 'stalled' | 'over_budget' | 'wants_review';
+export type LucyTaskEventKind =
+  | 'failed'
+  | 'repeated_error'
+  | 'merge_conflict'
+  | 'api_error'
+  | 'lost_contact'
+  | 'stalled'
+  | 'over_budget'
+  | 'wants_review';
 
 /** What a budget finding says, as numbers: what the task had cost and the alert it passed. */
 export interface LucyBudgetDetail {
@@ -79,6 +89,8 @@ export interface LucyTaskEvent {
   kind: LucyTaskEventKind;
   /** Only for `over_budget`, from the finding. */
   budget?: LucyBudgetDetail;
+  /** Only for `api_error`: the finding is critical (a billing or sign-in error), not a passing failure. */
+  blocked?: boolean;
 }
 
 /** The budget figures of a finding, for the event about it; undefined for any other finding. */
@@ -91,14 +103,23 @@ export function budgetDetailOfFinding(anomaly: { type: string; severity?: string
   };
 }
 
+/** Whether an `api_error` finding is one that needs the operator (billing or sign-in); undefined for any other finding. */
+export function blockedOfFinding(anomaly: { type: string; severity?: string }): true | undefined {
+  return anomaly.type === 'api_error' && anomaly.severity === 'critical' ? true : undefined;
+}
+
 /**
- * The finding that makes a task "over budget", "gone quiet" or "lost contact"; undefined for every
- * other finding. Going over budget counts even for a task that has said it is finished: the money is
- * spent either way. The two others do not count for such a task (`pendingSignalKind` is
+ * The finding that makes a task "over budget", "gone quiet", "lost contact", "hitting the same
+ * error", "in a merge conflict" or "getting API errors"; undefined for every other finding. Going over
+ * budget, an error and a conflict count even for a task that has said it is finished: they are still
+ * true of it. "Gone quiet" and "lost contact" do not count for such a task (`pendingSignalKind` is
  * `completion_ready`): it is quiet because it is waiting for its review, which she writes about.
  */
 export function taskEventForFinding(anomalyType: string, pendingSignalKind?: string): LucyTaskEventKind | undefined {
   if (anomalyType === 'budget_exceeded') return 'over_budget';
+  if (anomalyType === 'repeated_error') return 'repeated_error';
+  if (anomalyType === 'merge_conflict') return 'merge_conflict';
+  if (anomalyType === 'api_error') return 'api_error';
   if (pendingSignalKind === 'completion_ready') return undefined;
   if (anomalyType === 'stale_agent') return 'stalled';
   if (anomalyType === 'hook_disconnected') return 'lost_contact';
@@ -115,6 +136,15 @@ export function taskEventForOutcome(outcomeKind: string, terminationReason?: str
   if (outcomeKind === 'failed' && terminationReason !== 'manual' && terminationReason !== 'server-restart') return 'failed';
   return undefined;
 }
+
+/** The finding type that each finding-based event is about. */
+const FINDING_OF_KIND: Partial<Record<LucyTaskEventKind, string>> = {
+  stalled: 'stale_agent',
+  lost_contact: 'hook_disconnected',
+  repeated_error: 'repeated_error',
+  merge_conflict: 'merge_conflict',
+  api_error: 'api_error',
+};
 
 /** The task fields {@link taskEventStillTrue} reads; Kookr's task record satisfies it. */
 export interface LucySaysTask {
@@ -141,8 +171,8 @@ export function taskEventStillTrue(
   const wantsReview = task.pendingSignal?.kind === 'completion_ready';
   if (event.kind === 'wants_review') return wantsReview;
   // It said it is finished while the event waited: quiet is expected now.
-  if (wantsReview) return false;
-  const wanted = event.kind === 'stalled' ? 'stale_agent' : 'hook_disconnected';
+  if ((event.kind === 'stalled' || event.kind === 'lost_contact') && wantsReview) return false;
+  const wanted = FINDING_OF_KIND[event.kind];
   return task.sessions.some((session) => findingOf(session.tmuxSession) === wanted);
 }
 
@@ -171,9 +201,12 @@ export interface LucySaysNotifierDeps {
 }
 
 /** The order kinds are told in a grouped line: the worst news first. */
-const KIND_ORDER: readonly LucyTaskEventKind[] = ['failed', 'lost_contact', 'stalled', 'over_budget', 'wants_review'];
+const KIND_ORDER: readonly LucyTaskEventKind[] = ['failed', 'merge_conflict', 'repeated_error', 'api_error', 'lost_contact', 'stalled', 'over_budget', 'wants_review'];
 const WIRE_KIND: Record<LucyTaskEventKind, LucySaysMutableKind> = {
   failed: 'task_failed',
+  repeated_error: 'task_repeated_error',
+  merge_conflict: 'task_merge_conflict',
+  api_error: 'task_api_error',
   lost_contact: 'task_lost_contact',
   stalled: 'task_stalled',
   over_budget: 'task_over_budget',
@@ -216,13 +249,19 @@ function fallbackSubject(event: Partial<Pick<LucyTaskEvent, 'taskId' | 'projectN
 }
 
 /** The sentence for one event. */
-export function singleEventSentence(event: Pick<LucyTaskEvent, 'kind'> & Partial<Pick<LucyTaskEvent, 'taskName' | 'taskId' | 'projectName' | 'budget'>>): string {
+export function singleEventSentence(event: Pick<LucyTaskEvent, 'kind'> & Partial<Pick<LucyTaskEvent, 'taskName' | 'taskId' | 'projectName' | 'budget' | 'blocked'>>): string {
   const { text: subject, title } = subjectOf(event);
   // A real title is written as it is ("iOS build"); only the fallback phrase starts a sentence.
   const head = title ? subject : capital(subject);
   switch (event.kind) {
     case 'failed':
       return `${head} failed.`;
+    case 'repeated_error':
+      return `${head} keeps hitting the same error.`;
+    case 'merge_conflict':
+      return `${head} has hit a merge conflict.`;
+    case 'api_error':
+      return event.blocked ? `${head} is stopped by an API billing or sign-in error.` : `${head} is getting API errors.`;
     case 'stalled':
       return `${head} has gone quiet.`;
     case 'lost_contact':
@@ -234,6 +273,28 @@ export function singleEventSentence(event: Pick<LucyTaskEvent, 'kind'> & Partial
     }
     case 'wants_review':
       return `${head} says it is finished and wants your review.`;
+  }
+}
+
+/**
+ * The follow-up buttons under a line, for the first task it names: fixed requests that Lucy answers
+ * from her own read tools. Only the task's sayable name goes into them, never anything from its
+ * output, and only for the kinds where "what happened" is the natural next question. Empty otherwise.
+ */
+export function chipsForEvent(event: Pick<LucyTaskEvent, 'kind'> & Partial<Pick<LucyTaskEvent, 'taskName' | 'taskId' | 'projectName'>>): string[] {
+  const { text: subject } = subjectOf(event);
+  switch (event.kind) {
+    case 'failed':
+    case 'repeated_error':
+    case 'merge_conflict':
+    case 'api_error':
+    case 'lost_contact':
+      return [`What went wrong with ${subject}?`, `Read ${subject}'s terminal`];
+    case 'stalled':
+      return [`What is ${subject} doing?`, `Read ${subject}'s terminal`];
+    case 'over_budget':
+    case 'wants_review':
+      return [];
   }
 }
 
@@ -255,6 +316,12 @@ export function groupedEventSentence(kind: LucyTaskEventKind, events: readonly L
   switch (kind) {
     case 'failed':
       return `${capital(count)} more tasks failed${names}.`;
+    case 'repeated_error':
+      return `${capital(count)} more tasks keep hitting the same error${names}.`;
+    case 'merge_conflict':
+      return `${capital(count)} more tasks have hit a merge conflict${names}.`;
+    case 'api_error':
+      return `${capital(count)} more tasks are getting API errors${names}.`;
     case 'stalled':
       return `${capital(count)} more tasks have gone quiet${names}.`;
     case 'lost_contact':
@@ -359,7 +426,9 @@ export class LucySaysNotifier {
   /** Send one line. Only a line that reached a dashboard counts as written and opens the next window. */
   private write(events: readonly LucyTaskEvent[], line: { text: string; kind: LucySaysKind; taskIds: string[]; kinds?: LucySaysMutableKind[] }): void {
     const nowMs = this.now();
-    const message: LucySaysMessage = { type: 'lucy_says', id: (this.deps.newId ?? randomUUID)(), kind: line.kind, ...(line.kinds ? { kinds: line.kinds } : {}), text: line.text, taskIds: line.taskIds, at: nowMs };
+    const first = events.find((event) => event.taskId === line.taskIds[0]);
+    const chips = first ? chipsForEvent(first) : [];
+    const message: LucySaysMessage = { type: 'lucy_says', id: (this.deps.newId ?? randomUUID)(), kind: line.kind, ...(line.kinds ? { kinds: line.kinds } : {}), ...(chips.length > 0 ? { chips } : {}), text: line.text, taskIds: line.taskIds, at: nowMs };
     let reached = 0;
     try {
       reached = this.deps.push(message);
