@@ -2,6 +2,7 @@ import { describe, test, expect, vi } from 'vitest';
 import type { ProjectSummary } from '../../shared/protocol.js';
 import type { AvailableAgentType } from '../../shared/contracts/agent-types.js';
 import type { PlaybookParameter } from '../../shared/contracts/playbook.js';
+import { PLAYBOOK_PARAMETER_SOURCES } from '../../shared/contracts/playbook-parameter-sources.js';
 import {
   resolveParameterSource,
   mergeSourceAndStaticOptions,
@@ -60,6 +61,16 @@ describe('resolveParameterSource', () => {
     const result = await resolveParameterSource('nonexistent-source', context(summaries));
     expect(result).toEqual([]);
     expect(warnSpy).toHaveBeenCalledWith('Unknown playbook parameter source: "nonexistent-source"');
+    warnSpy.mockRestore();
+  });
+
+  // The validator accepts exactly the sources in PLAYBOOK_PARAMETER_SOURCES;
+  // a source listed there but not resolved here would pass validation and
+  // then show an empty dropdown.
+  test.each(PLAYBOOK_PARAMETER_SOURCES)('known source %s is resolved, not reported as unknown', async (sourceId) => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await resolveParameterSource(sourceId, context(summaries));
+    expect(warnSpy).not.toHaveBeenCalled();
     warnSpy.mockRestore();
   });
 
