@@ -3,7 +3,7 @@ name: autonomous-review-loop
 group: agent-automation
 description: Run bounded autonomous implementation and independent-review correction cycles with durable accounting, exact-head merge safety, and periodic quality-preserving reflection.
 keywords: autonomous review loop, correction cycle, iteration cap, exact head, self-reflection, anti-reward-hacking
-related: independent-merge-review, reviewer-distillation-meta, self-continuation-task
+related: independent-merge-review, reviewer-distillation, self-continuation-task
 ---
 
 # Autonomous Review Loop
@@ -58,7 +58,7 @@ Record:
   safe-merge rate;
 - timeout/no-review/stale-review attempts and their concrete causes.
 
-Use `reviewer-distillation-meta` to propose changes to reviewer selection,
+Use `reviewer-distillation` to propose changes to reviewer selection,
 prompts, mutators/judges, or gates. A mutation is eligible only with enough
 blind/held-out evidence and intact safety metrics. Fewer iterations is not a
 success criterion by itself: never weaken, suppress, time out, omit, or bypass

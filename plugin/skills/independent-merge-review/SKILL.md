@@ -722,7 +722,7 @@ fresh-review rate, exact-head binding, review coverage, and safe-merge rate.
 Mutation may improve reviewer selection, prompts, mutators/judges, or gates only
 when the quality sample is large enough and safety metrics are intact. Never
 optimize for fewer iterations alone, and never let the reviewer weaken its own
-gate to improve that number. Use `reviewer-distillation-meta` for blind
+gate to improve that number. Use `reviewer-distillation` for blind
 prediction/judging/mutation and retain a held-out evaluation set.
 
 ## Trust model (a guardrail, not a sandbox)

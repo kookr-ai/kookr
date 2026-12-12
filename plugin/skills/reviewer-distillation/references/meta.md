@@ -1,12 +1,6 @@
----
-name: reviewer-distillation-meta
-group: reviewer-distillation
-description: Meta-mutation — improve the mutator or judge skills when the reviewer improvement loop stalls
-keywords: [reviewer, distillation, meta, mutator, judge, stall]
-related: [reviewer-distillation-mutate, reviewer-distillation-judge]
----
-
 # META Phase — Recursive Skill Improvement
+
+Part of the [`reviewer-distillation`](../SKILL.md) skill.
 
 ## Purpose & Training Loop Context
 
@@ -208,7 +202,7 @@ The orchestrator adds to `state.json`:
 
 | File | Created | Updated by |
 |------|---------|-----------|
-| `mutator-skill.md` | Orchestrator at startup (copies from mutate SKILL.md) | Meta-mutator on stall |
-| `judge-skill.md` | Orchestrator at startup (copies from judge SKILL.md) | Meta-mutator on deeper stall |
+| `mutator-skill.md` | Orchestrator at startup (copies from references/mutate.md) | Meta-mutator on stall |
+| `judge-skill.md` | Orchestrator at startup (copies from references/judge.md) | Meta-mutator on deeper stall |
 
 Both files are versioned implicitly by the iteration they were changed at (tracked in `state.json.meta`).

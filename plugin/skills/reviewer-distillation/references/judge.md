@@ -1,12 +1,6 @@
----
-name: reviewer-distillation-judge
-group: reviewer-distillation
-description: Spawn an isolated judge subagent to evaluate reviewer predictions against real human reviews
-keywords: [reviewer, distillation, judge, evaluate, score]
-related: [reviewer-distillation-predict, reviewer-distillation-mutate]
----
-
 # JUDGE Phase — Evaluation Subagent
+
+Part of the [`reviewer-distillation`](../SKILL.md) skill.
 
 ## When to Use
 
@@ -101,7 +95,7 @@ After writing the evaluation, run the citation gate before finishing:
 if [ "${SKIP_CITATION_GATE:-}" = "true" ]; then
   echo "SKIP_CITATION_GATE=true; citation gate skipped for pr-{N}."
 else
-  GATE_OUTPUT=$(node "${CLAUDE_SKILL_DIR}/scripts/verify-citations.mjs" \
+  GATE_OUTPUT=$(node "{skillDir}/scripts/verify-citations.mjs" \
     --input "{stateDir}/scores/pr-{N}-judge.md" \
     --source-root "{stateDir}" \
     --format markdown \

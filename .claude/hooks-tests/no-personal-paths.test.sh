@@ -82,8 +82,9 @@ ALLOWLIST=(
   "plugin/skills/placement-picker/SKILL.md # follow-up: NONE — load-bearing user-scope path"
   "plugin/skills/pr-contribution-excellence/SKILL.md # follow-up: NONE — load-bearing user-scope path"
   "plugin/skills/pre-pr-review/SKILL.md # follow-up: NONE — load-bearing user-scope path"
-  "plugin/skills/reviewer-distillation-predict/SKILL.md # follow-up: NONE — load-bearing user-scope path"
-  "plugin/skills/reviewer-distillation-select/SKILL.md # follow-up: NONE — load-bearing user-scope path"
+  "plugin/skills/reviewer-distillation/SKILL.md # follow-up: NONE — load-bearing user-scope path"
+  "plugin/skills/reviewer-distillation/references/predict.md # follow-up: NONE — load-bearing user-scope path"
+  "plugin/skills/reviewer-distillation/references/select.md # follow-up: NONE — load-bearing user-scope path"
   "plugin/skills/self-reflect/SKILL.md # follow-up: NONE — load-bearing user-scope path"
   "plugin/skills/task-feedback-reflect/SKILL.md # follow-up: NONE — load-bearing user-scope path"
 

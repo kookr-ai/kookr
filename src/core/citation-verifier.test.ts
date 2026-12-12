@@ -286,7 +286,7 @@ describe('citation verifier', () => {
     ].join('\n'));
 
     const result = spawnSync(process.execPath, [
-      join(process.cwd(), 'plugin/skills/reviewer-distillation-judge/scripts/verify-citations.mjs'),
+      join(process.cwd(), 'plugin/skills/reviewer-distillation/scripts/verify-citations.mjs'),
       '--input',
       input,
       '--source-root',
@@ -331,7 +331,7 @@ describe('citation verifier', () => {
     ].join('\n'));
 
     const result = spawnSync(process.execPath, [
-      join(process.cwd(), 'plugin/skills/reviewer-distillation-judge/scripts/verify-citations.mjs'),
+      join(process.cwd(), 'plugin/skills/reviewer-distillation/scripts/verify-citations.mjs'),
       '--input',
       input,
       '--source-root',
@@ -368,7 +368,7 @@ describe('citation verifier', () => {
     ].join('\n'));
 
     const result = spawnSync(process.execPath, [
-      join(process.cwd(), 'plugin/skills/reviewer-distillation-judge/scripts/verify-citations.mjs'),
+      join(process.cwd(), 'plugin/skills/reviewer-distillation/scripts/verify-citations.mjs'),
       '--input',
       input,
       '--source-root',
@@ -408,7 +408,7 @@ describe('citation verifier', () => {
     ].join('\n'));
 
     const result = spawnSync(process.execPath, [
-      join(process.cwd(), 'plugin/skills/reviewer-distillation-judge/scripts/verify-citations.mjs'),
+      join(process.cwd(), 'plugin/skills/reviewer-distillation/scripts/verify-citations.mjs'),
       '--input',
       input,
       '--source-root',
@@ -445,7 +445,7 @@ describe('citation verifier', () => {
     writeFileSync(input, 'Evidence: **reviews/pr-123.md#L1**\n');
 
     const result = spawnSync(process.execPath, [
-      join(process.cwd(), 'plugin/skills/reviewer-distillation-judge/scripts/verify-citations.mjs'),
+      join(process.cwd(), 'plugin/skills/reviewer-distillation/scripts/verify-citations.mjs'),
       '--input',
       input,
       '--source-root',
@@ -485,7 +485,7 @@ describe('citation verifier', () => {
     ].join('\n'));
 
     const result = spawnSync(process.execPath, [
-      join(process.cwd(), 'plugin/skills/reviewer-distillation-judge/scripts/verify-citations.mjs'),
+      join(process.cwd(), 'plugin/skills/reviewer-distillation/scripts/verify-citations.mjs'),
       '--input',
       input,
       '--source-root',
@@ -525,7 +525,7 @@ describe('citation verifier', () => {
     ].join('\n'));
 
     const result = spawnSync(process.execPath, [
-      join(process.cwd(), 'plugin/skills/reviewer-distillation-judge/scripts/verify-citations.mjs'),
+      join(process.cwd(), 'plugin/skills/reviewer-distillation/scripts/verify-citations.mjs'),
       '--input',
       input,
       '--source-root',
@@ -567,7 +567,7 @@ describe('citation verifier', () => {
     symlinkSync('../scores/pr-123-judge.md', join(root, 'reviews/pr-123.md'));
 
     const result = spawnSync(process.execPath, [
-      join(process.cwd(), 'plugin/skills/reviewer-distillation-judge/scripts/verify-citations.mjs'),
+      join(process.cwd(), 'plugin/skills/reviewer-distillation/scripts/verify-citations.mjs'),
       '--input',
       input,
       '--source-root',
