@@ -58,6 +58,21 @@ describe('push subscription deletion auth (#4372)', () => {
     expect(relay!.pushSubscriptions()).toHaveLength(1);
   });
 
+  it('rejects registering over an existing device with the browser clientToken', async () => {
+    await setup();
+    const res = await fetch(new URL('/relay/push/subscriptions?clientToken=client', relay!.url()), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: DEVICE_ID,
+        nodeId: relay!.nodeStatuses()[0]!.nodeId,
+        subscription: { endpoint: 'https://push.example.test/send/attacker', keys: { p256dh: 'p', auth: 'a' } },
+      }),
+    });
+    expect(res.status).toBe(401);
+    expect(relay!.pushSubscriptions().map((s) => s.subscription.endpoint)).toEqual(['https://push.example.test/send/owner']);
+  });
+
   it('lets the admin token delete the subscription', async () => {
     await setup();
     const res = await del('', { authorization: 'Bearer admin' });

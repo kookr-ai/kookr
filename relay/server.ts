@@ -500,12 +500,6 @@ function authenticateClient(
   return null;
 }
 
-function isAuthorizedClient(req: IncomingMessage, opts: RelayServerOptions, url?: URL): boolean {
-  if (opts.allowInsecureClients) return true;
-  if (opts.clientToken && url?.searchParams.get('clientToken') === opts.clientToken) return true;
-  return isAuthorizedAdmin(req, opts.adminToken);
-}
-
 function parseTerminalSubscription(url: URL): RelayClientSubscription['terminal'] | undefined {
   const projectionId = url.searchParams.get('projectionId');
   const sessionAlias = url.searchParams.get('sessionAlias');
@@ -2105,7 +2099,9 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
         return;
       }
       if (req.method === 'POST' && url.pathname === '/relay/push/subscriptions') {
-        if (!isAuthorizedClient(req, opts, url)) {
+        // Registration upserts by deviceId, so a clientToken holder could replace an
+        // owner device's subscription (and so redirect its pushes): admin only (#4372).
+        if (!opts.allowInsecureAdmin && !isAuthorizedAdmin(req, opts.adminToken)) {
           sendJson(res, 401, { error: 'unauthorized' });
           return;
         }
