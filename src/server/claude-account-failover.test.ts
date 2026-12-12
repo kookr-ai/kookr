@@ -26,7 +26,10 @@ function stopFailure(error: string, lastMessage = ''): AgentEvent {
  * are served per session id, and "promotion" starts the relaunched session the
  * way the real one does (a new session on the task).
  */
-function harness(order: string[] | undefined, opts: { promote?: boolean; accounts?: string[] } = {}) {
+function harness(
+  order: string[] | undefined,
+  opts: { promote?: boolean; accounts?: string[]; agentType?: 'claude-code' | 'grok-build' } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), 'kookr-failover-'));
   dirs.push(dir);
   const auditLogPath = join(dir, 'audit.jsonl');
@@ -38,10 +41,10 @@ function harness(order: string[] | undefined, opts: { promote?: boolean; account
   let launches = 0;
 
   const startSession = (taskId: string, tmuxSession: string) => {
-    taskStore.addSession(taskId, { tmuxSession, agentType: 'claude-code', cwd: '/repo-wt', createdAt: new Date() });
+    taskStore.addSession(taskId, { tmuxSession, agentType: opts.agentType ?? 'claude-code', cwd: '/repo-wt', createdAt: new Date() });
     taskStore.updateSession(taskId, tmuxSession, { claudeSessionId: `conv-${tmuxSession}` });
   };
-  const task = taskStore.createTask('Fix the flaky test', '/repo');
+  const task = taskStore.createTask({ prompt: 'Fix the flaky test', cwd: '/repo', agentType: opts.agentType ?? 'claude-code' });
   startSession(task.id, 'kookr-0');
 
   const switchSpy = vi.fn((taskId: string, account: string, o: { actor: { source: string } }) =>
@@ -74,15 +77,21 @@ function harness(order: string[] | undefined, opts: { promote?: boolean; account
     loadClaudeAccounts: () => registry,
     switchClaudeAccount: switchSpy,
   });
-  const detail = (t: Task) => {
+  const evidence = (t: Task) => {
     const session = t.sessions[t.sessions.length - 1]?.tmuxSession;
-    return classifyProviderPause({ events: events.get(session ?? '') ?? [] }).detail;
+    return { events: events.get(session ?? '') ?? [] };
+  };
+  const addTask = (session: string): string => {
+    const extra = taskStore.createTask({ prompt: 'Another task', cwd: '/repo', agentType: 'claude-code' });
+    startSession(extra.id, session);
+    return extra.id;
   };
   return {
+    addTask,
     taskId: task.id,
     taskStore,
     switchSpy,
-    pass: () => failover.runPass(detail),
+    pass: () => failover.runPass(evidence),
     pause: (session: string, ...evs: AgentEvent[]) => events.set(session, evs),
     audit: () => (existsSync(auditLogPath)
       ? readFileSync(auditLogPath, 'utf-8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
@@ -225,5 +234,44 @@ describe('automatic Claude account failover', () => {
     await h.pass();
 
     expect(h.switchSpy.mock.calls.map((c) => c[1])).toEqual(['team']);
+  });
+
+  test('a limit the agent already worked through is not acted on', async () => {
+    const h = harness(['pro']);
+    h.pause(
+      'kookr-0',
+      stopFailure('rate_limit'),
+      { type: 'tool_use', sessionId: 'claude-conv', toolName: 'Bash' },
+    );
+
+    await h.pass();
+
+    expect(h.switchSpy).not.toHaveBeenCalled();
+  });
+
+  test('a task that does not run Claude Code is left alone, even with a rate_limit stop_failure', async () => {
+    const h = harness(['pro'], { agentType: 'grok-build' });
+    h.pause('kookr-0', stopFailure('rate_limit'));
+
+    await h.pass();
+
+    expect(h.switchSpy).not.toHaveBeenCalled();
+    expect(h.metadata()?.claudeFailover).toBeUndefined();
+    expect(h.audit()).toEqual([]);
+  });
+
+  test('moves at most three tasks per pass and the rest on the next one', async () => {
+    const h = harness(['pro', 'team']);
+    const ids = [h.taskId];
+    for (let i = 1; i < 5; i += 1) ids.push(h.addTask(`kookr-t${i}`));
+    for (const session of ['kookr-0', 'kookr-t1', 'kookr-t2', 'kookr-t3', 'kookr-t4']) {
+      h.pause(session, stopFailure('rate_limit'));
+    }
+
+    const first = await h.pass();
+    expect(first.switched).toHaveLength(3);
+    const second = await h.pass();
+    expect(second.switched).toHaveLength(2);
+    expect(h.switchSpy).toHaveBeenCalledTimes(5);
   });
 });

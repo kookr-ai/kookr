@@ -23,6 +23,28 @@
  * only set of accounts ever used, and an empty list switches the feature off.
  */
 
+import type { AgentEvent } from './agent-events.js';
+
+/**
+ * Whether the agent kept working after its newest `stop_failure`: a tool call,
+ * a prompt (typed by the operator or injected), received input or a normal
+ * turn end. The provider-pause detail scans the whole event window, so a limit
+ * the agent already recovered from (the account reset, or an operator nudged
+ * it) would otherwise still read as paused, and enabling failover would stop a
+ * healthy agent. No `stop_failure` in the window counts as not resumed.
+ */
+export function agentResumedAfterStopFailure(events: readonly AgentEvent[]): boolean {
+  let resumed = false;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const type = events[i]!.type;
+    if (type === 'stop_failure') return resumed;
+    if (type === 'tool_use' || type === 'user_prompt' || type === 'input_received' || type === 'stop') {
+      resumed = true;
+    }
+  }
+  return false;
+}
+
 /** Result of {@link decideClaudeAccountFailover}. */
 export type ClaudeAccountFailoverDecision =
   | { action: 'switch'; to: string }

@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, test } from 'vitest';
 import { classifyProviderPause } from './provider-pause.js';
+import type { AgentEvent } from './agent-events.js';
 import {
+  agentResumedAfterStopFailure,
   decideClaudeAccountFailover,
   isUsageLimitPauseDetail,
   type ClaudeAccountFailoverInput,
@@ -93,4 +95,33 @@ describe('decideClaudeAccountFailover', () => {
         .toEqual({ action: 'none', reason: 'not_usage_limit' });
     },
   );
+});
+
+describe('agentResumedAfterStopFailure', () => {
+  const stopFailure: AgentEvent = { type: 'stop_failure', sessionId: 's', error: 'rate_limit', lastMessage: '' };
+  const toolUse: AgentEvent = { type: 'tool_use', sessionId: 's', toolName: 'Bash', toolInput: {} } as AgentEvent;
+  const prompt: AgentEvent = { type: 'user_prompt', sessionId: 's', prompt: 'go on' } as AgentEvent;
+  const stop: AgentEvent = { type: 'stop', sessionId: 's' } as AgentEvent;
+  const notification: AgentEvent = { type: 'notification', sessionId: 's', message: 'idle' } as AgentEvent;
+
+  test('the newest event being the stop_failure means the agent is still stuck', () => {
+    expect(agentResumedAfterStopFailure([toolUse, stopFailure])).toBe(false);
+    expect(agentResumedAfterStopFailure([stopFailure, notification])).toBe(false);
+  });
+
+  test.each([['a tool call', toolUse], ['a prompt', prompt], ['a normal turn end', stop]])(
+    'work after the stop_failure (%s) means it recovered',
+    (_name, event) => {
+      expect(agentResumedAfterStopFailure([stopFailure, event])).toBe(true);
+    },
+  );
+
+  test('an earlier recovered failure does not hide a newer one', () => {
+    expect(agentResumedAfterStopFailure([stopFailure, toolUse, stopFailure])).toBe(false);
+  });
+
+  test('no stop_failure at all is not a resume', () => {
+    expect(agentResumedAfterStopFailure([toolUse, stop])).toBe(false);
+    expect(agentResumedAfterStopFailure([])).toBe(false);
+  });
 });

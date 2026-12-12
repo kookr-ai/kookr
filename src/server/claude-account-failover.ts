@@ -8,6 +8,8 @@
  * (`switchClaudeAccount`: in place, conversation resumed, worktree and claims
  * kept). With no `claudeAccountFailoverOrder` configured it does nothing.
  *
+ * At most {@link MAX_FAILOVER_SWITCHES_PER_PASS} tasks move per pass.
+ *
  * Two guards keep it from looping:
  * - Only `inProgress` tasks are considered. A switched task that has to wait
  *   for a slot is `pending` on its old session, whose `stop_failure` is still
@@ -24,7 +26,11 @@ import {
   HOST_CLAUDE_ACCOUNT,
   type ClaudeAccountRegistry,
 } from '../core/claude-accounts.js';
-import { decideClaudeAccountFailover } from '../core/claude-account-failover.js';
+import {
+  agentResumedAfterStopFailure,
+  decideClaudeAccountFailover,
+} from '../core/claude-account-failover.js';
+import { classifyProviderPause, type ProviderPauseEvidence } from '../core/provider-pause.js';
 import type { SwitchClaudeAccountResult } from './use-cases/switch-claude-account.js';
 
 export interface ClaudeAccountFailoverDeps {
@@ -46,18 +52,26 @@ export interface ClaudeAccountFailoverPassResult {
   failed: Array<{ taskId: string; to: string; error: string }>;
 }
 
+/**
+ * Most tasks one pass moves. Each switch waits for the agent's relaunch, and
+ * the pass runs inside the liveness tick, so when an account runs out and all
+ * its tasks pause together, moving them all at once would hold up the tick's
+ * other sweeps for that many launches. The rest are moved on the next tick.
+ */
+export const MAX_FAILOVER_SWITCHES_PER_PASS = 3;
+
 export const CLAUDE_FAILOVER_ACTOR_SOURCE = 'auto-failover';
 
 export function createClaudeAccountFailover(deps: ClaudeAccountFailoverDeps) {
   const inFlight = new Set<string>();
 
   /**
-   * One pass. `getProviderPauseDetail` is `classifyProviderPause(...).detail`
-   * for the task (for example `stop_failure:rate_limit`), or undefined when it
-   * is not provider-paused; the liveness tick owns the evidence it reads.
+   * One pass. `getEvidence` is the provider-pause evidence the liveness tick
+   * already reads for a task (recent agent events and so on), or null when it
+   * has none. A limit the agent already worked through is ignored.
    */
   async function runPass(
-    getProviderPauseDetail: (task: Task) => string | undefined,
+    getEvidence: (task: Task) => ProviderPauseEvidence | null,
   ): Promise<ClaudeAccountFailoverPassResult> {
     const result: ClaudeAccountFailoverPassResult = { switched: [], failed: [] };
     const order = deps.getFailoverOrder() ?? [];
@@ -81,8 +95,10 @@ export function createClaudeAccountFailover(deps: ClaudeAccountFailoverDeps) {
       // A launch pins the account when any is registered; an unpinned running
       // task was launched before one was, so it runs on the host login.
       const currentAccount = task.metadata?.claudeAccount ?? HOST_CLAUDE_ACCOUNT;
+      const evidence = getEvidence(task);
+      const stale = evidence !== null && agentResumedAfterStopFailure(evidence.events ?? []);
       const decision = decideClaudeAccountFailover({
-        pauseDetail: getProviderPauseDetail(task),
+        pauseDetail: evidence === null || stale ? undefined : classifyProviderPause(evidence).detail,
         currentAccount,
         fallbackOrder: order,
         triedAccounts: state?.tried ?? [],
@@ -90,6 +106,7 @@ export function createClaudeAccountFailover(deps: ClaudeAccountFailoverDeps) {
         registeredAccounts,
       });
       if (decision.action !== 'switch') continue;
+      if (result.switched.length + result.failed.length >= MAX_FAILOVER_SWITCHES_PER_PASS) break;
 
       inFlight.add(taskId);
       try {

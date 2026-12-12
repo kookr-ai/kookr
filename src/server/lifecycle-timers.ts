@@ -1397,8 +1397,8 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
   // every liveness tick's auto-close sweep. See AUTO_CLOSE_SWEEP_MIN_INTERVAL_MS.
   const autoCloseSweepThrottle = createAutoCloseSweepThrottle();
 
-  // Issue #4240: automatic Claude account failover. One instance per server so
-  // its in-flight guard survives across ticks.
+  // Issue #4240: automatic Claude account failover. One instance per server,
+  // shared by every liveness tick.
   const claudeAccountFailover = deps.claudeAccountFailover
     ? createClaudeAccountFailover(deps.claudeAccountFailover)
     : undefined;
@@ -1951,7 +1951,7 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
       // try/catch: a failed pass never stops the sweeps that follow.
       if (claudeAccountFailover) {
         try {
-          await claudeAccountFailover.runPass(getTaskProviderPauseDetail);
+          await claudeAccountFailover.runPass(providerPauseEvidence);
         } catch (err) {
           console.warn(
             '[claude-failover] liveness pass threw:',

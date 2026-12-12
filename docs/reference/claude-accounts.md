@@ -134,8 +134,12 @@ written to `audit.jsonl` as a `task.claudeAccountSwitch` row with
 `actor.source` set to `auto-failover`. The target is the first account in the
 list that the task has not already run on; each account is tried at most once
 per task. If the move fails (for example the task has no recorded conversation
-to resume), automatic recovery is turned off for that task, which then stays
-provider-paused like before. The task's history is in
+to resume), automatic recovery is turned off for that task. A refused move
+leaves it provider-paused like before; a move that stopped the agent and then
+failed to relaunch it cancels the task, as any failed launch does. A limit the
+agent already worked through (it ran tools or received a prompt after the
+`stop_failure`) is not acted on, and at most three tasks move per liveness
+tick, so a burst of paused tasks does not hold the tick up. The task's history is in
 `metadata.claudeFailover` (`tried`, and `autoRecoveryOff` after a failure).
 
 Not done yet: new tasks still start on the default account, an account is not
