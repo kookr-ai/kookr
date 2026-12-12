@@ -2357,7 +2357,13 @@ error (including a rejected or uncertain launch), `5` ambiguous port or ambiguou
 service (every 60 s, and once at startup) wakes the supervisor: a one-line heartbeat
 at least every 45 minutes (`KOOKR_SUPERVISION_HEARTBEAT_MIN`) while the mandate is
 active, one wake at the deadline, and one "targets finished" wake when every target is
-terminal. A wake is typed only when the supervisor sits at its prompt and not on a
+terminal. It also wakes the supervisor when a target changes state (an "attention" wake):
+the target waits on a menu, finished a turn, is blocked, or ended. The wake line names each
+such target and what to do. Each change wakes it once (the key is the target's state plus the
+sequence number of the event behind it, so a second turn end is a new change), at most 12 such
+wakes per hour, and a busy supervisor is retried quietly. A supervision adopted by the server,
+or a fresh supervisor episode, starts from the current state without being told about it.
+A wake is typed only when the supervisor sits at its prompt and not on a
 choice dialog (the same guard as `kookr reply`). A busy supervisor is retried every tick
 and is never restarted or cancelled; if a due wake stays undeliverable and it shows no
 new hook events for 30 minutes it is `degraded:possibly-hung` and the operator is alerted

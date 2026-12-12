@@ -19,6 +19,12 @@
  *    no new hook events for 30 min it is `degraded:possibly-hung` with one alert;
  *    a supervisor task that never got a session (`neverLaunched`) raises one
  *    `supervisor-not-launched` alert once it is undeliverable;
+ *  - an idle supervisor is also woken when an explicit target enters an attention state it
+ *    has not been told about (P2b, `deliverAttention`): the key is the state plus the
+ *    sequence of the event behind it, so repeated changes are not swallowed. It ranks below
+ *    the deadline and final wakes and above the heartbeat, is capped at
+ *    `MAX_ATTENTION_WAKES_PER_HOUR`, and a busy supervisor is retried quietly (no
+ *    undeliverable tick);
  *  - the deadline wake and the "targets finished" wake are each delivered once
  *    and the NEXT tick then ends the mandate, so the end is recorded only after
  *    the recap prompt actually reached the supervisor.
@@ -50,6 +56,22 @@ export const MINUTE_MS = 60_000;
  */
 export type SupervisorExit = 'finished' | 'operator' | 'crashed';
 
+/**
+ * What one explicit target looks like right now, for the attention digest (RFC P2b).
+ * `key` is `<label>:<sequence>`: the sequence is the identity of the event that put the
+ * target in this state, so a second `completed_turn` or a second question in the same
+ * state is a different key and is not swallowed.
+ */
+export interface TargetView {
+  taskId: string;
+  name: string;
+  /** Short state label: `waiting_for_input`, `completed_turn`, `blocked`, `running`, or `terminal:<status>`. */
+  label: string;
+  key: string;
+  /** True for the states a supervisor may need to act on; `running` never is. */
+  attention: boolean;
+}
+
 export interface SupervisorView {
   /**
    * The supervisor task is terminated for a recoverable reason a moment ago, so
@@ -78,6 +100,8 @@ export interface SupervisorView {
    * It reads as alive yet can never be at a prompt, so it needs a human.
    */
   neverLaunched?: boolean;
+  /** Explicit targets, for the attention digest. Absent in minimal harnesses: no digest. */
+  targets?: TargetView[];
 }
 
 export interface PolicyConfig {
@@ -96,6 +120,9 @@ export interface PolicyConfig {
   actuationAllowed: boolean;
 }
 
+/** At most this many attention wakes per hour: a worker/supervisor nudge loop must not bill unboundedly (RFC "thrashing"). */
+export const MAX_ATTENTION_WAKES_PER_HOUR = 12;
+
 export const DEFAULT_POLICY_CONFIG: PolicyConfig = {
   heartbeatMs: 45 * MINUTE_MS,
   undeliverableTicks: 3,
@@ -111,6 +138,7 @@ export type RestartCause = 'dead';
 
 export type SupervisionAction =
   | { type: 'deliverHeartbeat' }
+  | { type: 'deliverAttention' }
   | { type: 'deliverDeadline' }
   | { type: 'deliverFinal' }
   | { type: 'markEnded'; reason: SupervisionEndedReason }
@@ -126,6 +154,21 @@ function ms(iso: string | undefined): number | undefined {
   if (iso === undefined) return undefined;
   const t = Date.parse(iso);
   return Number.isNaN(t) ? undefined : t;
+}
+
+/** Targets in an attention state whose current key the supervisor has not been told about. */
+export function unseenAttention(state: SupervisionState, targets: readonly TargetView[] | undefined): TargetView[] {
+  if (!targets || !state.attentionSeen) return [];
+  const seen = state.attentionSeen;
+  return targets.filter((t) => t.attention && seen[t.taskId] !== t.key);
+}
+
+/** Attention wakes already delivered in the hour before `nowMs`. */
+function recentAttentionWakes(state: SupervisionState, nowMs: number): number {
+  return (state.attentionWakeLog ?? []).filter((iso) => {
+    const t = Date.parse(iso);
+    return !Number.isNaN(t) && nowMs - t < 60 * MINUTE_MS;
+  }).length;
 }
 
 /** When the next heartbeat is due, derived for a P1 file that has none yet. */
@@ -199,6 +242,17 @@ export function decide(
     wake = 'final';
   } else if (nowMs >= nextHeartbeatMs(state, config)) {
     wake = 'heartbeat';
+  }
+
+  // P2b: a target changed to a state the supervisor may need to act on. It outranks the
+  // heartbeat (and resets it when delivered) but never the closing wakes. A busy supervisor
+  // is simply tried again next tick: a worker finishing a turn while the supervisor works is
+  // normal, so it is not counted as an undeliverable tick.
+  if ((wake === undefined || wake === 'heartbeat')
+    && unseenAttention(state, supervisor.targets).length > 0
+    && recentAttentionWakes(state, nowMs) < MAX_ATTENTION_WAKES_PER_HOUR
+    && supervisor.deliverable) {
+    return [{ type: 'deliverAttention' }];
   }
 
   if (wake === undefined) {

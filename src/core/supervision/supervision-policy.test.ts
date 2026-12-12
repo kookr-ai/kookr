@@ -4,8 +4,10 @@ import {
   MINUTE_MS,
   decide,
   nextWake,
+  unseenAttention,
   type PolicyConfig,
   type SupervisorView,
+  type TargetView,
 } from './supervision-policy.js';
 import type { SupervisionState } from './supervision-files.js';
 
@@ -176,6 +178,67 @@ describe('decide: supervisor that never launched', () => {
   it('closes a deadline wake that nothing can take, like a hung supervisor', () => {
     const s = state({ deadlineAt: iso(60), undeliverableTicks: 2, undeliverableSince: iso(58) });
     expect(decide(s, never, at(60), cfg()).map((a) => a.type)).toEqual(['markHealth', 'alertOperator', 'markEnded']);
+  });
+});
+
+describe('decide: attention digest (P2b)', () => {
+  const t = (taskId: string, label: string, seq: number, attention = true): TargetView => ({
+    taskId, name: taskId, label, key: `${label}:${seq}`, attention,
+  });
+  const withTargets = (targets: TargetView[], v: SupervisorView = idle): SupervisorView => ({ ...v, targets });
+  const seen = (m: Record<string, string>): SupervisionState => state({ attentionSeen: m });
+
+  it('wakes an idle supervisor when a target is in an attention state it has not been told about', () => {
+    expect(decide(seen({ w1: 'running:1' }), withTargets([t('w1', 'completed_turn', 7)]), at(5), cfg())).toEqual([{ type: 'deliverAttention' }]);
+  });
+
+  it('is quiet when nothing changed, when a target merely runs, or when no baseline exists yet', () => {
+    expect(decide(seen({ w1: 'completed_turn:7' }), withTargets([t('w1', 'completed_turn', 7)]), at(5), cfg())).toEqual([]);
+    expect(decide(seen({ w1: 'running:1' }), withTargets([t('w1', 'running', 9, false)]), at(5), cfg())).toEqual([]);
+    expect(decide(state(), withTargets([t('w1', 'completed_turn', 7)]), at(5), cfg())).toEqual([]);
+  });
+
+  it('a second completed_turn (new sequence, same state) is a new change', () => {
+    expect(decide(seen({ w1: 'completed_turn:7' }), withTargets([t('w1', 'completed_turn', 12)]), at(5), cfg())).toEqual([{ type: 'deliverAttention' }]);
+  });
+
+  it('a busy supervisor is retried quietly: no undeliverable tick, no health change', () => {
+    expect(decide(seen({ w1: 'running:1' }), withTargets([t('w1', 'completed_turn', 7)], busy), at(5), cfg())).toEqual([]);
+  });
+
+  it('outranks a due heartbeat, but the deadline and the final wake outrank it', () => {
+    const targets = [t('w1', 'waiting_for_input', 7)];
+    const base = seen({ w1: 'running:1' });
+    expect(decide({ ...base, nextHeartbeatAt: iso(10) }, withTargets(targets), at(11), cfg())).toEqual([{ type: 'deliverAttention' }]);
+    expect(decide(base, withTargets(targets), at(240), cfg())).toEqual([{ type: 'deliverDeadline' }]);
+    expect(decide(base, withTargets(targets, { ...idle, allTargetsTerminal: true }), at(5), cfg())).toEqual([{ type: 'deliverFinal' }]);
+  });
+
+  it('a due heartbeat to a busy supervisor still counts undeliverable ticks, attention or not', () => {
+    const s = { ...seen({ w1: 'running:1' }), nextHeartbeatAt: iso(45) };
+    expect(decide(s, withTargets([t('w1', 'completed_turn', 7)], busy), at(45), cfg())).toEqual([
+      { type: 'markHealth', health: 'healthy', undeliverableTicks: 1, undeliverableSince: iso(45) },
+    ]);
+  });
+
+  it('stops after 12 attention wakes in an hour so a nudge loop is bounded, and resumes as they age out', () => {
+    const log = Array.from({ length: 12 }, (_, i) => iso(i));
+    const s = { ...seen({ w1: 'running:1' }), attentionWakeLog: log };
+    const targets = withTargets([t('w1', 'completed_turn', 7)]);
+    expect(decide(s, targets, at(30), cfg())).toEqual([]);
+    expect(decide(s, targets, at(61), cfg())).toEqual([{ type: 'deliverAttention' }]);
+  });
+
+  it('does nothing while wakes are gated, and never for an ended supervision', () => {
+    const targets = withTargets([t('w1', 'completed_turn', 7)]);
+    expect(decide(seen({ w1: 'running:1' }), targets, at(5), cfg({ actuationAllowed: false })).some((a) => a.type === 'deliverAttention')).toBe(false);
+    expect(decide({ ...seen({ w1: 'running:1' }), endedAt: iso(1) }, targets, at(5), cfg())).toEqual([]);
+  });
+
+  it('unseenAttention lists only changed attention targets', () => {
+    const s = seen({ a: 'completed_turn:1', b: 'running:1', c: 'terminal:completed' });
+    const list = unseenAttention(s, [t('a', 'completed_turn', 1), t('b', 'waiting_for_input', 4), { taskId: 'c', name: 'c', label: 'terminal:completed', key: 'terminal:completed', attention: true }, t('d', 'running', 2, false)]);
+    expect(list.map((x) => x.taskId)).toEqual(['b']);
   });
 });
 

@@ -87,6 +87,15 @@ export interface SupervisionState {
   supervisorEventAt?: string;
   /** Last operator-alert reason; suppresses repeats until health recovers. */
   lastAlertReason?: string;
+  /**
+   * P2b attention digest: per target, the last attention key the supervisor was told
+   * about (or that was current when the supervision adopted it). A target whose current
+   * key differs and is an attention state wakes the supervisor. Absent on a P2a file:
+   * the first tick then records the current keys without waking anybody.
+   */
+  attentionSeen?: Record<string, string>;
+  /** Delivery times (ISO) of attention wakes in the last hour, for the thrashing cap. */
+  attentionWakeLog?: string[];
 }
 
 export interface SupervisionFs {
