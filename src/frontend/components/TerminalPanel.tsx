@@ -23,6 +23,8 @@ import { bindTerminalWriterTarget, createTerminalWriter } from '../terminal-writ
 import { createTerminalFitScheduler } from '../terminal-fit.js';
 import { createTerminalLineCounter } from '../terminal-line-counter.js';
 import { createTerminalScrollbackGuard } from '../terminal-scrollback.js';
+import { askLucyWithContext } from '../store/lucy-ask-context.js';
+import { isViewerCached } from '../viewer-session.js';
 import { track } from '../telemetry.js';
 import { installTerminalRenderer, type InstalledTerminalRenderer } from '../terminal-renderer.js';
 import { createTerminalWheelScroller, type TerminalWheelScroller } from '../terminal-wheel.js';
@@ -914,6 +916,23 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
     }
   }
 
+  /** Hand the selected text, and the task the terminal belongs to, to Lucy's next request (issue #4368). */
+  function handleAskLucy() {
+    const selection = terminalRef.current?.getSelection();
+    const owner = taskIdRef.current ?? undefined;
+    if (selection?.trim()) {
+      const name = owner ? useKookrStore.getState().agents.find((a) => a.taskId === owner)?.taskName : undefined;
+      askLucyWithContext({
+        ...(owner ? { taskId: owner } : {}),
+        ...(name ? { taskName: name } : {}),
+        selectionExcerpt: selection,
+        prompt: 'What does the text I selected mean, and what should I do about it?',
+        autoSend: true,
+      });
+    }
+    setMenu(null);
+  }
+
   async function handleCopy() {
     const sel = terminalRef.current?.getSelection();
     if (sel) {
@@ -1337,6 +1356,11 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
           >
             Copy
           </button>
+          {!isViewerCached() && (
+            <button type="button" disabled={!menu.hasSelection} onClick={handleAskLucy} data-testid="terminal-ask-lucy">
+              Ask Lucy about selection
+            </button>
+          )}
           <button type="button" onClick={handlePaste}>
             Paste
           </button>

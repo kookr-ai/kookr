@@ -257,7 +257,7 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
       let settled: LucyTurnSummary | undefined;
       const inner = runLucyTurn(
         { model: deps.model, source: deps.source, launch: deps.launch, actions: deps.actions, limits: deps.limits, briefing: deps.briefing, onModelFailure: deps.onModelFailure, now, warn, onSettled: (summary) => { settled = summary; } },
-        { text: request.text, conversationId: request.conversationId, spoken: request.input === 'voice', history: historyOf(request.conversationId, startedAt), unprompted: unpromptedFor(request.conversationId, startedAt), signal },
+        { text: request.text, conversationId: request.conversationId, spoken: request.input === 'voice', history: historyOf(request.conversationId, startedAt), unprompted: unpromptedFor(request.conversationId, startedAt), ...(request.context ? { context: request.context } : {}), signal },
       );
       try {
         yield* inner;

@@ -27,10 +27,11 @@
  * same against OpenRouter and against a script in tests.
  */
 
-import type { LucyTurnDoneEvent, LucyTurnEnd, LucyTurnEvent } from '../../shared/contracts/lucy-turn.js';
+import type { LucyTurnContext, LucyTurnDoneEvent, LucyTurnEnd, LucyTurnEvent } from '../../shared/contracts/lucy-turn.js';
 import { redactSpeechSecrets } from '../task-speech-summary.js';
 import { boardText, buildLucyBoard, MAX_BOARD_CHARS } from './board.js';
 import { buildUnpromptedNote, type LucyUnpromptedSaid } from './unprompted.js';
+import { buildFocusNote } from './focus.js';
 import { LucyModelError, type LucyChatMessage, type LucyModelEvent, type LucyModelPort, type LucyToolCall } from './model-port.js';
 import { plainFailureReason } from './model-failure.js';
 import { buildOperatorBriefing, type OperatorBriefingInput } from './operator-briefing.js';
@@ -135,6 +136,12 @@ export interface LucyTurnInput {
    * reply or an answer.
    */
   unprompted?: readonly LucyUnpromptedSaid[];
+  /**
+   * What the operator pointed at this turn (the task they were looking at, text they selected in a terminal),
+   * shown to the model next to the board on this turn only. Like `unprompted`, it is never added to the history
+   * and never given to the writers of a task, a reply or an answer.
+   */
+  context?: LucyTurnContext;
   /** Aborting it (the client went away) ends the turn with `aborted`. */
   signal?: AbortSignal;
 }
@@ -244,6 +251,7 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
     const offered = [...LUCY_LOOK_TOOLS, ...(deps.launch ? [LUCY_PROPOSE_LAUNCH] : []), ...(actions ? LUCY_ACTION_TOOLS : [])];
     let board: string;
     let unprompted = '';
+    let focus = '';
     try {
       const boardInput = deps.source.board();
       board = buildLucyBoard(boardInput, startedAt, MAX_BOARD_CHARS, boardOptions);
@@ -252,6 +260,11 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
       } catch {
         // The note is a help, not a need: a turn is never lost over it.
       }
+      try {
+        focus = buildFocusNote(input.context, boardInput.tasks);
+      } catch {
+        // Same: a turn is never lost over what the operator pointed at.
+      }
     } catch (err) {
       deps.warn?.(redactSpeechSecrets(`could not build the board: ${err instanceof Error ? err.message : String(err)}`));
       const result = end('error', 'Kookr could not read the task list.');
@@ -259,7 +272,7 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
       return result;
     }
     const messages: LucyChatMessage[] = [
-      { role: 'system', content: buildLucyOperatorPrompt(board, { canLaunch: Boolean(deps.launch), canAct: Boolean(actions), spoken: input.spoken === true, unprompted }) },
+      { role: 'system', content: buildLucyOperatorPrompt(board, { canLaunch: Boolean(deps.launch), canAct: Boolean(actions), spoken: input.spoken === true, unprompted, focus }) },
       // The question and the remembered exchanges leave the machine too, so they get the same
       // secret hiding as the board and the look-ups (a key pasted into a question is not sent on).
       ...input.history.map((message) => ({ role: message.role, content: redactSpeechSecrets(message.content) })),

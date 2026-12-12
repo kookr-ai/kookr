@@ -167,6 +167,7 @@ vi.mock('../terminal-writer.js', async (importOriginal) => {
 
 import { ABSOLUTE_TUI_COLS } from '../../shared/absolute-tui-geometry.js';
 import { TerminalPanel } from './TerminalPanel.js';
+import { __resetLucyAskForTests, getLucyAskState } from '../store/lucy-ask-context.js';
 import { registerTerminalSend } from '../terminal-send.js';
 import { createKookrStore, useKookrStore } from '../store/useStore.js';
 import {
@@ -364,6 +365,34 @@ describe('TerminalPanel', () => {
     container?.remove();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  test('right-click ▸ Ask Lucy about selection hands the selected text and the task to Lucy (issue #4368)', () => {
+    __resetLucyAskForTests();
+    useKookrStore.setState({ agents: [{ agentId: 'a1', taskId: 'task-9', taskName: 'Fix login', events: [], anomaly: null } as never] });
+    act(() => {
+      root.render(React.createElement(TerminalPanel, { tmuxName: 'kookr-test', visible: true, taskId: 'task-9' }));
+    });
+    const terminal = mocks.terminalInstances[0];
+    const open = (hasSelection: boolean, text: string) => {
+      terminal.hasSelection.mockReturnValue(hasSelection);
+      terminal.getSelection.mockReturnValue(text);
+      act(() => {
+        container.querySelector('.terminal-xterm')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      });
+      return container.querySelector<HTMLButtonElement>('[data-testid="terminal-ask-lucy"]')!;
+    };
+    // Nothing selected: the item is there but cannot be used.
+    expect(open(false, '').disabled).toBe(true);
+    act(() => { window.dispatchEvent(new MouseEvent('mousedown')); });
+    const item = open(true, 'TypeError: x is undefined');
+    expect(item.disabled).toBe(false);
+    act(() => { item.click(); });
+    expect(getLucyAskState()).toMatchObject({
+      context: { taskId: 'task-9', taskName: 'Fix login', selectionExcerpt: 'TypeError: x is undefined' },
+      send: 'What does the text I selected mean, and what should I do about it?',
+    });
+    expect(container.querySelector('.terminal-context-menu')).toBeNull();
   });
 
   test('an incompatible attach offers a new view instead of trapping on reload', () => {

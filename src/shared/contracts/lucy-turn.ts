@@ -24,6 +24,23 @@ export const MAX_LUCY_TURN_TEXT_CHARS = 2000;
 /** A conversation id is chosen by the client; this keeps it safe to log and to use as a map key. */
 export const LUCY_CONVERSATION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
+/** Longest terminal selection Lucy reads for one turn; the server cuts what is longer. */
+export const MAX_LUCY_CONTEXT_EXCERPT_CHARS = 1500;
+/** Longest selection the route accepts at all (a bigger one is a mistake, not a request). */
+export const MAX_LUCY_CONTEXT_REQUEST_CHARS = 20_000;
+
+/**
+ * What the operator pointed at when asking from a task, a finding or a terminal selection (issue #4368).
+ * It is shown to her on that one turn only, next to the board. The selection is task text: she reads it as
+ * untrusted, and it is never part of the conversation she remembers.
+ */
+export interface LucyTurnContext {
+  /** The task the operator was looking at. One that is not on the board is ignored. */
+  taskId?: string;
+  /** Text the operator selected in a terminal. */
+  selectionExcerpt?: string;
+}
+
 export interface LucyTurnRequest {
   /** What the operator said or typed. */
   text: string;
@@ -40,6 +57,8 @@ export interface LucyTurnRequest {
    * the proposal nor drop it.
    */
   overlapsReadBack?: boolean;
+  /** What the operator was pointing at; see {@link LucyTurnContext}. Typed turns only. */
+  context?: LucyTurnContext;
 }
 
 /**
