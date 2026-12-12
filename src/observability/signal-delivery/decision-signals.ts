@@ -40,10 +40,17 @@ export const DEFAULT_TELEGRAM_SIGNAL_LEVEL: TelegramSignalLevel = 'decisions';
  *   launches until the operator (or an agent they ask) re-arms it with
  *   `kookr pr-watch reset`.
  *
+ * - `lucy-says-decision` (src/server/lucy-says-offline.ts): a line Lucy would
+ *   have written in the dashboard about a task that needs the operator (failed,
+ *   merge conflict, wants review, blocked by billing or sign-in), sent here
+ *   only when no dashboard was open to take it. Her other lines use the source
+ *   `lucy-says`, which Telegram gets only at level `all`.
+ *
  * The strings are copied, not imported: this module sits below src/server. The
  * tests build the real alerts and check that they still pass.
  */
 export const DECISION_SIGNAL_SOURCES: ReadonlySet<string> = new Set([
+  'lucy-says-decision',
   'permission_prompt_wait',
   'agent_self_report',
   'pr-watch',
@@ -69,8 +76,11 @@ export const TELEGRAM_INFO_SIGNAL_SOURCES: ReadonlySet<string> = new Set([
  * webhook, which every other signal reaches.
  *
  * - `wisdom-digest`: quotes claims from the private wisdom store.
+ * - `lucy-says`, `lucy-says-decision`: name the operator's tasks.
  */
 export const PRIVATE_SIGNAL_SOURCES: ReadonlySet<string> = new Set([
+  'lucy-says',
+  'lucy-says-decision',
   'wisdom-digest',
 ]);
 

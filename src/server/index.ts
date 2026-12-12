@@ -63,6 +63,7 @@ import { LucyPermissionNotifier, pushLucyPermissionCards } from './lucy-permissi
 import { createLucyUnpromptedLog } from './lucy-unprompted.js';
 import { DEFAULT_LUCY_PERMISSION_NOTICE_AFTER_SECONDS } from '../shared/contracts/lucy-permission.js';
 import { LUCY_OPERATOR_ACTOR_ID } from '../shared/contracts/lucy-launch.js';
+import { createLucySaysOffline } from './lucy-says-offline.js';
 import { LucySaysNotifier, blockedOfFinding, budgetDetailOfFinding, pushLucySays, taskEventForFinding, taskEventForOutcome, taskEventStillTrue } from './lucy-says.js';
 import { FinishedAwaitingAckResidualAlerter } from './finished-awaiting-ack-residual-alert.js';
 import { SchedulesPausedResidualAlerter } from './schedules-paused-residual-alert.js';
@@ -2709,6 +2710,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   const lucySaysNotifier = new LucySaysNotifier({
     onWritten: (written) => lucyUnprompted.record({ key: `says:${written.id}`, text: written.text, tasks: written.tasks }),
     push: (message) => pushLucySays(connectionRegistry.snapshotDashboardConnections(), message),
+    // No dashboard open: the lines that need the operator go to their phone, under the Telegram alert policy and a rate cap.
+    offline: createLucySaysOffline({ config: signalDelivery.config, dir: signalDelivery.dir }),
     // A task she launched is reported by the launch controller, in the conversation that asked for it.
     isOwnLaunch: (taskId) => taskStore.getTask(taskId)?.metadata?.launchActorId === LUCY_OPERATOR_ACTOR_ID,
     // Asked when a grouping window closes and when a held "wants review" comes due: a task that picked
