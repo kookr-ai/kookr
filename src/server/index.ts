@@ -64,7 +64,7 @@ import { LucyPermissionNotifier, pushLucyPermissionCards } from './lucy-permissi
 import { createLucyUnpromptedLog } from './lucy-unprompted.js';
 import { DEFAULT_LUCY_PERMISSION_NOTICE_AFTER_SECONDS } from '../shared/contracts/lucy-permission.js';
 import { createLucySaysOffline } from './lucy-says-offline.js';
-import { LAUNCH_REPORTED_KINDS, LucySaysNotifier, blockedOfFinding, budgetDetailOfFinding, pushLucySays, taskEventForFinding, taskEventForOutcome, taskEventStillTrue } from './lucy-says.js';
+import { LAUNCH_REPORTED_KINDS, LucySaysNotifier, blockedOfFinding, budgetDetailOfFinding, eventOfFinding, eventOfOutcome, pullRequestFact, pushLucySays, taskEventForFinding, taskEventForOutcome, taskEventStillTrue } from './lucy-says.js';
 import { FinishedAwaitingAckResidualAlerter } from './finished-awaiting-ack-residual-alert.js';
 import { SchedulesPausedResidualAlerter } from './schedules-paused-residual-alert.js';
 import { FinishedAwaitingAckAckReaperMetrics } from './finished-awaiting-ack-ack-reaper.js';
@@ -2738,16 +2738,30 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     stillTrue: (event) => taskEventStillTrue(event, taskStore.getTask(event.taskId), (sessionId) => queue.getAnomaly(sessionId)?.type),
     // "Less like this": read live, so a kind muted from any tab applies to the next event.
     isMuted: (kind) => currentSettings.lucySaysMutedKinds?.includes(kind) === true,
+    // What a line adds, read when it is written: the pull request a finished task opened, and what a
+    // quiet task waits for. Structured state only; nothing the task printed goes into her sentence.
+    describe: (event) => {
+      const task = taskStore.getTask(event.taskId);
+      if (!task) return undefined;
+      if (event.kind === 'wants_review') {
+        const prs = githubStateStore.getTaskState(task.id).prs;
+        const pullRequest = pullRequestFact(prs, (pr) => githubStateStore.authorshipOf(task.id, { owner: pr.ref.owner, repo: pr.ref.repo, number: pr.ref.number, branch: pr.branch }) === 'self');
+        return pullRequest ? { pullRequest } : undefined;
+      }
+      if (event.kind === 'stalled') {
+        const nowMs = Date.now();
+        if (askService?.all().some((ask) => ask.taskId === task.id && ask.state === 'pending' && ask.expiresAt > nowMs)) return { waitingOn: 'question' as const };
+      }
+      return undefined;
+    },
   });
   const stopLucySaysObserver = queue.addObserver({
     admitted: (event) => {
       if (!taskEventForFinding(event.anomaly.type)) return;
       try {
         const task = taskStore.findTaskBySession(event.agentId);
-        const kind = task && !isTerminalStatus(task.status) ? taskEventForFinding(event.anomaly.type, task.pendingSignal?.kind) : undefined;
-        const budget = budgetDetailOfFinding(event.anomaly);
-        const blocked = blockedOfFinding(event.anomaly);
-        if (task && kind) lucySaysNotifier.note({ taskId: task.id, taskName: task.name, projectName: projectOf(task), kind, ...(budget ? { budget } : {}), ...(blocked ? { blocked } : {}) });
+        const said = task && !isTerminalStatus(task.status) ? eventOfFinding(event.anomaly, task, projectOf(task)) : undefined;
+        if (said) lucySaysNotifier.note(said);
       } catch (err) {
         console.warn('[lucy-says] finding note failed:', err);
       }
@@ -4983,8 +4997,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       // before the launch controller: it asks that controller whether it reports the task, and a task's end
       // makes the controller forget it.
       const task = lucySaysOutcomesLive ? taskStore.getTask(taskId) : undefined;
-      const kind = task ? taskEventForOutcome(outcome.kind, task.terminationReason) : undefined;
-      if (task && kind) lucySaysNotifier.note({ taskId, taskName: task.name, projectName: projectOf(task), kind });
+      const said = task ? eventOfOutcome(outcome.kind, task, projectOf(task)) : undefined;
+      if (said) lucySaysNotifier.note(said);
     } catch (err) {
       console.warn('[lucy-says] outcome note failed:', err);
     }

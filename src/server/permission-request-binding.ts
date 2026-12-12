@@ -64,6 +64,8 @@ export function validatePermissionApprovalBinding(input: {
   anomaly: Anomaly | null | undefined;
   payload: PermissionApprovalPayload | undefined;
   now?: Date;
+  /** The longest ttl a supplied binding may carry; the dashboard passes its own, longer one (R7-F5). */
+  maxTtlMs?: number;
 }): PermissionBindingValidation {
   if (input.anomaly?.type !== 'permission_blocked') {
     return { ok: false, reason: 'session has no active permission finding' };
@@ -73,7 +75,7 @@ export function validatePermissionApprovalBinding(input: {
 
   const supplied = parsePermissionRequestBinding(input.payload?.permissionRequest);
   if (!supplied) return { ok: false, reason: 'missing permission request binding' };
-  if (!Number.isInteger(supplied.ttlMs) || supplied.ttlMs <= 0 || supplied.ttlMs > MAX_PERMISSION_APPROVAL_TTL_MS) {
+  if (!Number.isInteger(supplied.ttlMs) || supplied.ttlMs <= 0 || supplied.ttlMs > (input.maxTtlMs ?? MAX_PERMISSION_APPROVAL_TTL_MS)) {
     return { ok: false, reason: 'invalid permission request ttl' };
   }
 

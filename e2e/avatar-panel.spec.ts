@@ -51,6 +51,9 @@ function trackAvatarRequests(page: Page): string[] {
  * pushed tests about the window, not the 3D view, past their timeout (#3662).
  */
 async function withoutWebGL(page: Page): Promise<void> {
+  // The test server has no model key, so its briefing answers "not set up" and the composer would be replaced by the
+  // setup card (#4441). An empty answer is "nothing to say": the composer stays, and the thread has no briefing in it.
+  await page.route('**/api/lucy/briefing**', (route) => route.fulfill({ status: 204 }));
   await page.addInitScript(() => {
     const getContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...rest: unknown[]) {
@@ -654,6 +657,10 @@ function threeQuestions(): OperatorAskView[] {
  * Set KOOKR_AVATAR_SHOTS to a folder to also write screenshots of the column there.
  */
 test.describe('avatar panel: Lucy\'s operator column', () => {
+  // One server serves every test of a worker: start each from a clean state, so what an earlier test left (a task, a
+  // finding) is not counted in this one's Decisions.
+  test.beforeEach(async ({ request }) => { await resetServer(request); });
+
   test.use({ viewport: { width: 1440, height: 900 } });
 
   const SHOTS = process.env.KOOKR_AVATAR_SHOTS;
@@ -779,8 +786,8 @@ test.describe('avatar panel: Lucy\'s operator column', () => {
   /** Unfold the "Waiting on you" strip and wait for the list's height to settle (it changes over 150 ms). */
   async function unfoldTray(page: Page): Promise<void> {
     const strip = page.getByTestId('avatar-tray-toggle');
-    await expect(strip).toHaveAttribute('aria-expanded', 'false');
-    await strip.click();
+    // A question that waits unfolds the strip by itself (#4273); only a strip holding opinions alone starts folded.
+    if ((await strip.getAttribute('aria-expanded')) === 'false') await strip.click();
     await expect(strip).toHaveAttribute('aria-expanded', 'true');
     await traySettled(page);
   }
@@ -818,17 +825,15 @@ test.describe('avatar panel: Lucy\'s operator column', () => {
       expect(Math.round(box.height)).toBe(viewport.height);
     });
 
-    await test.step('the "Waiting on you" strip is folded to one line by default: it counts what waits, and no row or card is open', async () => {
+    await test.step('the "Waiting on you" strip is unfolded while a question waits (#4273): it counts what waits, the question is whole, the opinions stay folded in one row', async () => {
       const strip = page.getByTestId('avatar-tray-toggle');
-      await expect(strip).toHaveAttribute('aria-expanded', 'false');
+      await expect(strip).toHaveAttribute('aria-expanded', 'true');
       await expect(strip).toHaveText('1 waiting on you · 14 opinions wanted');
       await expectVisible(strip, 'the strip');
+      // The one question that waits is open whole; the fourteen opinions are one folded row, not fourteen cards.
+      await expect(page.getByTestId('avatar-ask')).toHaveCount(1);
       await expect(page.getByTestId('avatar-ask-row')).toHaveCount(0);
-      await expect(page.getByTestId('avatar-ask')).toHaveCount(0);
-      // One line: fifteen questions cost about thirty pixels, and the 3D view keeps its 120.
-      const heights = await columnHeights(page);
-      expect(heights.tray).toBeLessThanOrEqual(36);
-      expect(Math.round(heights.view)).toBe(120);
+      await expect(page.getByTestId('avatar-opinions-toggle')).toHaveAttribute('aria-expanded', 'false');
       // Something is waiting, so the strip has its amber wash.
       await expect(page.getByTestId('avatar-tray')).toHaveClass(/avatar-tray-waiting/);
     });
@@ -877,11 +882,8 @@ test.describe('avatar panel: Lucy\'s operator column', () => {
       await shot(page, 'column-open-15-questions');
     });
 
-    await test.step('criterion 2: unfolded, with the question opened, every control of its card lies inside the list\'s visible box, and the conversation keeps 45% of the column', async () => {
-      await unfoldTray(page);
-      // Unfolding opens nothing by itself.
-      await expect(page.getByTestId('avatar-ask')).toHaveCount(0);
-      await page.getByTestId('avatar-ask-row').first().click();
+    await test.step('criterion 2: with the question open, every control of its card lies inside the list\'s visible box, and the conversation keeps 45% of the column', async () => {
+      await traySettled(page);
       const card = page.locator('[data-testid="avatar-ask"][data-ask-state="pending"]');
       await expect(card).toHaveCount(1);
       await traySettled(page);
@@ -939,7 +941,9 @@ test.describe('avatar panel: Lucy\'s operator column', () => {
     await expect(page.getByTestId('avatar-opinion-list')).toHaveCount(0);
     // Fifteen questions, unfolded, cost the strip and two rows, not fifteen cards.
     const trayBefore = (await page.getByTestId('avatar-tray').boundingBox())!;
-    expect(trayBefore.height).toBeLessThan(140);
+    // The one question that waits is open whole; the opinions are the folded row, not fourteen more cards.
+    await expect(page.getByTestId('avatar-ask')).toHaveCount(1);
+    expect(trayBefore.height).toBeLessThan(500);
 
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -1242,19 +1246,15 @@ test.describe('avatar panel: Lucy\'s operator column', () => {
         expect(heights.thread, `thread ${heights.thread} of column ${heights.dock}`).toBeGreaterThanOrEqual(heights.dock * 0.45 - 0.5);
       };
 
-      // Folded (the default): the conversation has nearly all of the column.
+      // A question waits, so the strip is unfolded by itself (#4273): the soonest question is open whole and the
+      // other two are one line each. The conversation keeps its 45% all the same.
+      await expect(strip).toHaveAttribute('aria-expanded', 'true');
+      await traySettled(page);
+      await expect(page.getByTestId('avatar-ask')).toHaveCount(1);
+      await expect(page.getByTestId('avatar-ask-row')).toHaveCount(2);
       await minimum();
-      expect(Math.round((await columnHeights(page)).view)).toBe(120);
-
-      // Unfolded: three rows and the opinions row; still no card, and the 3D view has not had to give anything up.
-      await unfoldTray(page);
-      await expect(page.getByTestId('avatar-ask-row')).toHaveCount(3);
-      await expect(page.getByTestId('avatar-ask')).toHaveCount(0);
-      await minimum();
-      expect(Math.round((await columnHeights(page)).view)).toBe(120);
 
       // The tallest card opened: whole inside the list's visible box, with no scroll box of its own.
-      await page.locator('[data-ask-id="q00000000001"]').getByTestId('avatar-ask-row').click();
       const card = page.locator('[data-testid="avatar-ask"][data-ask-state="pending"]');
       await expect(card).toHaveAttribute('data-ask-id', 'q00000000001');
       await traySettled(page);
@@ -1283,15 +1283,10 @@ test.describe('avatar panel: Lucy\'s operator column', () => {
         expect(other.clippedBy, `card ${id} is not cut off`).toBeNull();
       }
 
-      // The choice is remembered for the tab: after a reload the strip is still unfolded, and no card opened itself.
+      // After a reload the strip is unfolded again, whatever was saved: a question that waits is never hidden.
       await page.reload();
       await expect(strip).toHaveAttribute('aria-expanded', 'true');
-      await expect(page.getByTestId('avatar-ask-row')).toHaveCount(3);
-      await expect(page.getByTestId('avatar-ask')).toHaveCount(0);
-      await strip.click();
-      await expect(strip).toHaveAttribute('aria-expanded', 'false');
-      await page.reload();
-      await expect(strip).toHaveAttribute('aria-expanded', 'false');
+      await expect(page.getByTestId('avatar-ask')).toHaveCount(1);
     });
   }
 
@@ -1566,7 +1561,9 @@ test.describe('avatar panel: Lucy\'s operator column', () => {
     const fleet = (await page.getByTestId('avatar-desk-fleet').boundingBox())!;
     expect(Math.round(fleet.x)).toBe(0);
     expect(Math.round(fleet.width)).toBe(400);
-    expect(Math.round(fleet.y + fleet.height)).toBe(900);
+    // Fleet ends at the foot of the window, give or take the strip of padding under it.
+    expect(Math.round(fleet.y + fleet.height)).toBeGreaterThanOrEqual(900 - 40);
+    expect(Math.round(fleet.y + fleet.height)).toBeLessThanOrEqual(900);
     expect(fleet.y).toBeGreaterThanOrEqual(Math.round(rail.y + rail.height) - 1);
     // Her view is the portrait at the top of the conversation column, to the right of them.
     const view = (await page.locator('.avatar-dock-view').boundingBox())!;

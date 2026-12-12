@@ -9,6 +9,7 @@ import type { Task, TaskStore } from '../../core/tasks.js';
 import { nowISO } from '../../core/interaction-log.js';
 import { recordFalseNegative, recordFalsePositive } from '../../core/anomaly-detector.js';
 import { validatePermissionApprovalBinding } from '../permission-request-binding.js';
+import { DASHBOARD_PERMISSION_APPROVAL_TTL_MS } from '../../shared/contracts/permission-request-binding.js';
 import { sendDirectAgentInput } from '../use-cases/agent-input.js';
 import type { SupervisorFeedbackCaseStore } from '../supervisor-feedback-case-store.js';
 import { SUPERVISOR_FEEDBACK_CASE_SCHEMA_VERSION } from '../supervisor-feedback-case-store.js';
@@ -404,6 +405,8 @@ export class AnomalyHandler {
           events: this.deps.monitor.getAgentEvents(msg.agentId),
           anomaly: prePermAnomaly,
           payload: { permissionRequest: msg.permissionRequest },
+          // Lucy's card keeps its buttons for as long as the prompt is open (R7-F5).
+          maxTtlMs: DASHBOARD_PERMISSION_APPROVAL_TTL_MS,
         });
         // The UI may hold a stale quick action after the terminal prompt has
         // advanced. Drop it instead of sending a keystroke to a new prompt.

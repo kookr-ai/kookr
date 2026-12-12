@@ -71,6 +71,7 @@ describe('DiagnosticRunner', () => {
         generatedAt: 456,
         turns: 3,
         byEnd: { answered: 2, step_cap: 1 },
+        boardReplies: 0,
         modelCalls: 7,
         inputTokens: 9000,
         outputTokens: 300,

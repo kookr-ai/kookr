@@ -14,6 +14,7 @@ import type { LucyTurnDoneEvent, LucyTurnEnd } from '../../shared/contracts/lucy
 interface Counters {
   turns: number;
   byEnd: Partial<Record<LucyTurnEnd, number>>;
+  boardReplies: number;
   modelCalls: number;
   inputTokens: number;
   outputTokens: number;
@@ -26,7 +27,7 @@ interface Counters {
 }
 
 function empty(): Counters {
-  return { turns: 0, byEnd: {}, modelCalls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, turnsWithCost: 0, totalMs: 0, maxMs: 0, firstTextTotalMs: 0, turnsWithText: 0 };
+  return { turns: 0, byEnd: {}, boardReplies: 0, modelCalls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, turnsWithCost: 0, totalMs: 0, maxMs: 0, firstTextTotalMs: 0, turnsWithText: 0 };
 }
 
 let counters = empty();
@@ -35,6 +36,7 @@ let counters = empty();
 export function recordLucyOperatorTurn(done: LucyTurnDoneEvent): void {
   counters.turns += 1;
   counters.byEnd[done.end] = (counters.byEnd[done.end] ?? 0) + 1;
+  if (done.source === 'board') counters.boardReplies += 1;
   counters.modelCalls += done.steps;
   counters.inputTokens += done.inputTokens;
   counters.outputTokens += done.outputTokens;
@@ -56,6 +58,7 @@ export function getLucyOperatorDiagnosticsSnapshot(now: number = Date.now()): Lu
     generatedAt: now,
     turns: counters.turns,
     byEnd: { ...counters.byEnd },
+    boardReplies: counters.boardReplies,
     modelCalls: counters.modelCalls,
     inputTokens: counters.inputTokens,
     outputTokens: counters.outputTokens,
