@@ -163,7 +163,8 @@ describe('AvatarDock hands-free talk', () => {
   });
 
   test('stays when the text box is gone because typed requests are switched off on the server', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })));
+    // Only the turn answers 404 here: a 404 on the briefing would already hide the box when the panel opens.
+    vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => new Response('{}', { status: String(url) === '/api/lucy/turn' ? 404 : 200 })));
     try {
       render();
       const input = container.querySelector<HTMLTextAreaElement>('[data-testid="avatar-typed-input"]')!;

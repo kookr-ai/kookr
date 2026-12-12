@@ -500,7 +500,10 @@ describe('AvatarDock: Lucy launch card and typed input', () => {
   });
 
   test('typed input hides itself when the first request answers 404', async () => {
-    vi.mocked(fetch).mockImplementation(async () => new Response(JSON.stringify({ error: 'lucy_operator_disabled', message: 'off' }), { status: 404 }));
+    // The turn answers 404; the briefing does not (a 404 there would already hide the box when the panel opens).
+    vi.mocked(fetch).mockImplementation(async (input) => (String(input) === '/api/lucy/turn'
+      ? new Response(JSON.stringify({ error: 'lucy_operator_disabled', message: 'off' }), { status: 404 })
+      : new Response('{}', { status: 200 })));
     mount();
     expect(q('avatar-typed')).not.toBeNull();
     await typeAndSend('hello');
@@ -511,7 +514,9 @@ describe('AvatarDock: Lucy launch card and typed input', () => {
     const settingsFetch = (settings: Record<string, unknown>, turnStatus = 200) => vi.mocked(fetch).mockImplementation(async (input) =>
       String(input) === '/api/settings'
         ? new Response(JSON.stringify(settings), { status: 200 })
-        : new Response(JSON.stringify({ error: 'x', message: 'x' }), { status: turnStatus }));
+        : String(input) === '/api/lucy/turn'
+          ? new Response(JSON.stringify({ error: 'x', message: 'x' }), { status: turnStatus })
+          : new Response('{}', { status: 200 }));
 
     test('shows Balanced when settings have no level', async () => {
       settingsFetch({});

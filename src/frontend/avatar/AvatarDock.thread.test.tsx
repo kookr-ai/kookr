@@ -33,7 +33,7 @@ vi.mock('../lucy-live/useLucyLive.js', () => ({
 }));
 
 import { AvatarDock } from './AvatarDock.js';
-import { LUCY_CONVERSATION_ID_KEY, __forgetLucyTypedIdInMemoryForTests, __resetLucyTypedForTests, typedConversationId } from './LucyTypedInput.js';
+import { LUCY_CONVERSATION_ID_KEY, NOT_SET_UP_TEXT, __forgetLucyTypedIdInMemoryForTests, __resetLucyTypedForTests, typedConversationId } from './LucyTypedInput.js';
 import { __resetLastClipForTests, captureLastClip } from '../audio/last-clip.js';
 import { __resetSoundPreferenceForTests } from '../audio/sound-preference.js';
 import { __resetSpeechBusForTests } from '../audio/speech-bus.js';
@@ -200,13 +200,46 @@ describe('AvatarDock: the conversation thread', () => {
       expect(thread().getAttribute('aria-live')).toBe('off');
     });
 
-    test('when the feature is off (404) the request is taken back out of the thread and the box goes', async () => {
+    test('when the feature is off (404) the request stays in the thread with a line saying why, the box goes, and the setup card says what to do (issue #4363)', async () => {
       answerTurnsWith(async () => new Response(JSON.stringify({ message: 'off' }), { status: 404 }));
       render();
       await typeAndSend('hello');
       await settle();
       expect(q('avatar-typed')).toBeNull();
-      expect(lines()).toEqual([]);
+      expect(lines()).toEqual(['You hello', `Lucy ${NOT_SET_UP_TEXT}`]);
+      expect(q('avatar-setup-card')!.textContent).toContain('KOOKR_OPENROUTER_API_KEY');
+      act(() => { q('avatar-setup-dismiss')!.click(); });
+      expect(q('avatar-setup-card')).toBeNull();
+    });
+  });
+
+  describe('a turn answered 503 (issue #4363)', () => {
+    test('Kookr\'s own "unavailable" is the same as off, and its reason is on the setup card', async () => {
+      answerTurnsWith(async () => new Response(JSON.stringify({ error: 'lucy_operator_unavailable', message: 'Lucy needs an OpenRouter key.' }), { status: 503 }));
+      render();
+      await typeAndSend('hello');
+      await settle();
+      expect(q('avatar-typed')).toBeNull();
+      expect(q('avatar-setup-reason')!.textContent).toBe('Lucy needs an OpenRouter key.');
+    });
+
+    test('any other 503 is a plain failure: an error line, and the box stays', async () => {
+      answerTurnsWith(async () => new Response(JSON.stringify({ message: 'Lucy is busy.' }), { status: 503 }));
+      render();
+      await typeAndSend('hello');
+      await settle();
+      expect(q('avatar-typed')).not.toBeNull();
+      expect(q('avatar-setup-card')).toBeNull();
+    });
+
+    test('with her off, the card\'s "What can you do?" still answers, on the page', async () => {
+      answerTurnsWith(async () => new Response('{}', { status: 404 }));
+      render();
+      await typeAndSend('hello');
+      await settle();
+      act(() => { q('avatar-setup-capabilities')!.click(); });
+      await settle();
+      expect(lines().at(-1)).toContain('I am the assistant inside Kookr');
     });
   });
 

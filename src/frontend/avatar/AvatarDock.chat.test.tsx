@@ -42,6 +42,7 @@ import { LucyThread, WELCOME_CHIPS, WELCOME_TEXT, formatClock, replyBlocks } fro
 import {
   LUCY_CONVERSATION_ID_KEY,
   NO_REPLY_TEXT,
+  NOT_SET_UP_TEXT,
   __forgetLucyTypedIdInMemoryForTests,
   __resetLucyTypedForTests,
   describeLucyTool,
@@ -416,14 +417,25 @@ describe('Lucy\'s column as a chat', () => {
       expect(document.activeElement).toBe(input());
     });
 
-    test('the buttons are gone, with the text box, when typed requests are switched off on the server', async () => {
+    test('the buttons are gone, with the text box, when typed requests are switched off on the server; the message stays and the setup card explains (issue #4363)', async () => {
       answerTurns(() => new Response('{}', { status: 404 }));
       render();
       act(() => { all('avatar-chip')[0].click(); });
       await settle();
       expect(q('avatar-typed')).toBeNull();
-      expect(q('avatar-hint')).not.toBeNull();
       expect(all('avatar-chip')).toHaveLength(0);
+      expect(entries().map((li) => li.querySelector('.avatar-entry-bubble')!.textContent)).toEqual(['You Brief me', `Lucy ${NOT_SET_UP_TEXT}`]);
+      expect(q('avatar-setup-card')).not.toBeNull();
+    });
+
+    test('"What can you do?" is answered on the page, with no request, and offers example prompts', async () => {
+      answerTurns(() => new Response(textReply('never'), { status: 200 }));
+      render();
+      act(() => { all('avatar-chip').find((c) => c.textContent === 'What can you do?')!.click(); });
+      await settle();
+      expect(turnBodies()).toHaveLength(0);
+      expect(entries().map((li) => li.querySelector('.avatar-entry-bubble')!.textContent!.slice(0, 20))).toEqual(['You What can you do?', 'Lucy I am the assist']);
+      expect(all('avatar-chip').map((c) => c.textContent)).toEqual(['Brief me', 'What needs me right now?']);
     });
   });
 

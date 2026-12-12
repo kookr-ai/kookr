@@ -9,7 +9,7 @@
  */
 
 /** A section bucket for browse mode. `task` actions float to the top. */
-export type CommandSection = 'task' | 'view' | 'tools' | 'session';
+export type CommandSection = 'task' | 'lucy' | 'view' | 'tools' | 'session';
 
 export interface CommandAction {
   id: string;
@@ -56,13 +56,17 @@ export interface CommandProjectItem {
 
 export const COMMAND_SECTION_LABELS: Record<CommandSection, string> = {
   task: 'This task',
+  lucy: 'Lucy',
   view: 'View',
   tools: 'Tools',
   session: 'Session',
 };
 
 /** Stable browse-mode order: task-scoped actions first. */
-export const COMMAND_SECTION_ORDER: CommandSection[] = ['task', 'view', 'tools', 'session'];
+export const COMMAND_SECTION_ORDER: CommandSection[] = ['task', 'lucy', 'view', 'tools', 'session'];
+
+/** A typed question is offered to Lucy as a last row from this many characters on (issue #4363). */
+export const ASK_LUCY_MIN_CHARS = 3;
 
 /**
  * Score a query against a set of candidate strings. Lower is better; `null`

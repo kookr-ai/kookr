@@ -90,7 +90,8 @@ import {
 } from '../shared/contracts/shortcut-bindings.js';
 import type { VerbosityScale } from '../shared/contracts/speech.js';
 import { setSpeakVerbositySnapshot } from './hooks/useSpeakAgent.js';
-import { applyAvatarRoomAddress, useAvatarPageCovered, useAvatarPanelPrefs } from './store/avatar-panel-prefs.js';
+import { applyAvatarRoomAddress, setAvatarRoom, updateAvatarPanelPrefs, useAvatarPageCovered, useAvatarPanelPrefs } from './store/avatar-panel-prefs.js';
+import { askLucyWithContext } from './store/lucy-ask-context.js';
 import { buildAnswerAskMessage, type AskAnswerChoice } from './store/operator-asks.js';
 import { AvatarErrorBoundary } from './avatar/AvatarErrorBoundary.js';
 import { isTerminalStatus } from '../shared/contracts/task-status.js';
@@ -355,6 +356,9 @@ function FindingsResizer({
 
 /** Command-palette actions hidden from read-only viewers (owner-only / mutating). */
 const READ_ONLY_HIDDEN_COMMANDS: ReadonlySet<string> = new Set([
+  'lucy-open',
+  'lucy-desk',
+  'lucy-brief',
   'launch',
   'playbooks',
   'sweep',
@@ -1715,6 +1719,10 @@ export function App() {
           run: () => setShareTaskRequest((n) => n + 1),
         }]
       : []),
+    // Lucy (issue #4363). Owner only (READ_ONLY_HIDDEN_COMMANDS): her answers draw on every task.
+    { id: 'lucy-open', label: 'Open Lucy', section: 'lucy', keywords: ['ask', 'assistant', 'chat', 'focus'], run: () => askLucyWithContext({}) },
+    { id: 'lucy-desk', label: 'Open Lucy\u2019s Desk', section: 'lucy', ...(shortcutBindings.lucy_room_toggle ? { shortcut: formatShortcutBinding(shortcutBindings.lucy_room_toggle) } : {}), keywords: ['room', 'full window', 'decisions', 'fleet'], run: () => { updateAvatarPanelPrefs({ enabled: true, minimized: false }); setAvatarRoom(true); } },
+    { id: 'lucy-brief', label: 'Brief me', section: 'lucy', keywords: ['summary', 'status', 'what needs me', 'ask lucy'], run: () => askLucyWithContext({ prompt: 'Brief me', autoSend: true }) },
     { id: 'diagnostics', label: 'Diagnostics', section: 'view', keywords: ['operations', 'health', 'circuit breaker'], run: toggleOperations },
     // The way back to the default navigation width that does not depend on
     // reaching the divider itself (double-clicking the divider does the same).
@@ -2045,6 +2053,7 @@ export function App() {
           onSelectFinding={(agentId, taskId) => selectAgent(agentId, taskId)}
           onSelectProject={(projectId) => selectProject(projectId)}
           onLaunchProject={handleLaunchProjectFromPalette}
+          {...(isViewer ? {} : { onAskLucy: (text: string) => askLucyWithContext({ prompt: text, autoSend: true }) })}
           onClose={() => setShowCommandPalette(false)}
         />
       )}

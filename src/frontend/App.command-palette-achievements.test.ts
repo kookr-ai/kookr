@@ -150,6 +150,21 @@ describe('App command-palette achievements', () => {
     expect(actionRowIds()).toEqual(['achievements']);
   });
 
+  // Issue #4363: Lucy has her own section in the palette; a question nothing matches is offered to her.
+  test('the owner finds Lucy in the palette, and a question nothing matches is offered to her', async () => {
+    await act(async () => {
+      root.render(React.createElement(App));
+    });
+    const input = await openPaletteAndSearch('brief');
+    await waitForElement(container, '[data-action-id="lucy-brief"]');
+    expect(actionRowIds()).toContain('lucy-brief');
+    await act(async () => {
+      setInputValue(input, 'why is the build red today');
+    });
+    const ask = await waitForElement<HTMLButtonElement>(container, '[data-testid="command-palette-ask-lucy"]');
+    expect(ask.textContent).toContain('why is the build red today');
+  });
+
   test('choosing the row opens the Achievements panel, and choosing it again closes it', async () => {
     await act(async () => {
       root.render(React.createElement(App));

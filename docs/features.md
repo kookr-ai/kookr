@@ -424,6 +424,7 @@ says out loud, and a one-line strip above it holds what is waiting on you.
   it in words: "1 question for you", "2 findings need you", "1 unheard message" (each row only when it
   applies) and "Click to open Lucy". Escape closes the card; screen readers get the same sentence from the bubble's label
   instead. A minimised panel shuts its 3D view down and uses no graphics memory.
+- **Lucy in the command palette.** Ctrl/Cmd+K has a **Lucy** section (**Open Lucy**, **Open Lucy's Desk**, **Brief me**), and a question that nothing else matches (3 characters or more) ends the list with **Ask Lucy: "..."**: pressing Enter opens her panel and sends it. Typing sends nothing; the row is always last, so a normal match keeps the first place. Read-only viewers get none of it. When the server has no conversation with her (no `KOOKR_BASETEN_API_KEY` or `KOOKR_OPENROUTER_API_KEY`, or the feature is off), her thread shows a setup card that names the keys and says the Desk and question cards still work; the operator's message stays in the thread with a line saying why it got no answer. **What can you do?** is answered on the page, without a model.
 - **Lucy's desk: she takes the whole window.** The column's title bar has a **Desk** button (the full-width sheet of a narrow window has none, and the shortcut still works there); press it,
   or **Alt+Shift+L** (**Cmd+Ctrl+Shift+L** on macOS; rebindable in Settings, and it works from anywhere, text
   boxes and a minimised bubble included), and she covers the dashboard, which stays loaded underneath. The
