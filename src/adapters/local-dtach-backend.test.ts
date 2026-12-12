@@ -2845,6 +2845,15 @@ describe('LocalDtachBackend master-identity safety (issue #4352)', () => {
 
     expect(await backend.getSessionRootPid(id)).toBe(entry.pid);
     expect(backend.getSessionDiagnostics(id)).toMatchObject({ masterPid: entry.pid, identityVerified: true });
+
+    // A verified master whose socket file was deleted is unattachable: the pid
+    // is still reported, but identity is not verified (kookr-ai/kookr#784).
+    unlinkSync(entry.sock);
+    expect(backend.getSessionDiagnostics(id)).toMatchObject({
+      masterPid: entry.pid,
+      socketPresent: false,
+      identityVerified: false,
+    });
   });
 
   skipIfNoProc('a stale manifest pid is not swapped for a scanned master on the read paths', async () => {
