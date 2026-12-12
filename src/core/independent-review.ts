@@ -240,9 +240,9 @@ export interface MergeReviewGateResult {
  * `scripts/kookr-merge.sh` (`require_review_verdict`) — bash cannot import this
  * module. This function is the executable *specification* of that decision
  * table: it is what the unit tests pin, and the two must agree branch-for-branch
- * (`pass` / `block` / `sticky-block` / `stale-verdict` / `unbound-verdict` /
- * `timeout-label` / `no-verdict` / `disabled`). When you change one, change the
- * other and update both suites.
+ * (`pass` / `block` / `sticky-block` / `wrong-lane` / `stale-verdict` /
+ * `unbound-verdict` / `timeout-label` / `no-verdict` / `disabled`). When you
+ * change one, change the other and update both suites.
  *
  * A verdict is bound to the current state by EITHER `review-head-sha` equal to
  * the current head OR (`review-patch-id` present AND equal to the current patch
@@ -254,15 +254,22 @@ export interface MergeReviewGateResult {
  *  1. Gate disabled → allow.
  *  2. Latest verdict is `block` → refuse (an explicit block is never overridden
  *     by the timeout label).
- *  3. Latest verdict is `pass` bound to the current head SHA, AND no earlier
- *     verdict `block`ed that same head → allow.
- *  4. Latest verdict is `pass` bound to the current head SHA, but an earlier
- *     verdict `block`ed that exact head → refuse (`sticky-block`): a BLOCK is
- *     sticky for the commit it reviewed, so a re-review `pass` on *identical*
- *     content (a non-deterministic re-poll flip) cannot clear it. Only a new
- *     commit (a different head) with its own `pass` clears the block — which is
- *     the fix-and-re-review path and is still allowed.
- *  5. A missing head binding, stale verdict, timeout label, or no verdict → refuse.
+ *  3. Latest verdict is `pass` bound to the current head SHA (or diff patch id),
+ *     no earlier verdict `block`ed that same head or diff, AND the verdict's
+ *     `review-lane` matches `requiredLane` when one is required (after
+ *     `normalizeReviewLane`) → allow.
+ *  4. Latest verdict is `pass` bound to the current head SHA (or diff patch id),
+ *     but an earlier verdict `block`ed that exact head or diff → refuse
+ *     (`sticky-block`): a BLOCK is sticky for the commit it reviewed, so a
+ *     re-review `pass` on *identical* content (a non-deterministic re-poll flip)
+ *     cannot clear it. Only a new commit (a different head) with its own `pass`
+ *     clears the block — which is the fix-and-re-review path and is still
+ *     allowed.
+ *  5. Latest verdict is `pass` bound to the current head SHA (or diff patch id)
+ *     with no sticky block, but `requiredLane` is set and the verdict's
+ *     `review-lane` is missing or does not match `requiredLane` (after
+ *     `normalizeReviewLane`) → refuse (`wrong-lane`).
+ *  6. A missing head binding, stale verdict, timeout label, or no verdict → refuse.
  */
 export function evaluateMergeReviewGate(input: MergeReviewGateInput): MergeReviewGateResult {
   const requireReview = input.requireReview ?? true;
