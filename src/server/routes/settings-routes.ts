@@ -58,7 +58,11 @@ export function registerSettingsRoutes(app: Hono, deps: SettingsRouteDeps): void
       }
 
       const prev = deps.settings.get();
-      const { settings: validated, warnings: validationWarnings } = validateSettingsWithWarnings(body);
+      const { settings: validatedBody, warnings: validationWarnings } = validateSettingsWithWarnings(body);
+      // The muted kinds of Lucy's own lines belong to `POST /api/lucy/says-mute`. A whole-settings body
+      // from a dialog opened before a mute was pressed must not undo it, so the saved list always stays.
+      const { lucySaysMutedKinds: _fromBody, ...rest } = validatedBody;
+      const validated: KookrSettings = { ...rest, ...(prev.lucySaysMutedKinds ? { lucySaysMutedKinds: prev.lucySaysMutedKinds } : {}) };
       const warnings = [
         ...validationWarnings,
         ...await deps.settings.update(validated),

@@ -30,7 +30,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { ClipHistoryItem } from '../audio/last-clip.js';
-import { updateConversationEntry, type ConversationEntry } from '../store/lucy-conversation.js';
+import { getConversationEntries, updateConversationEntry, type ConversationEntry } from '../store/lucy-conversation.js';
+import type { LucySaysMutableKind } from '../../shared/contracts/lucy-says.js';
 import { openLucyTask } from './LucyLaunchCard.js';
 import { LUCY_SAYS_KIND_TOPIC, lessLikeThis } from './lucy-says-mute.js';
 import { announceInComposer, lookedAtText, sendLucyTypedText, useLucyTyped } from './LucyTypedInput.js';
@@ -442,10 +443,11 @@ export function LucyThread({
                     data-testid="avatar-typed-lucy-less"
                     onClick={() => {
                       // Taken away at once so it cannot be pressed twice; put back if the server did not take it.
-                      const rest = entry.saysKinds!.filter((other) => other !== kind);
-                      updateConversationEntry(entry.id, { saysKinds: rest });
+                      const offered = (id: string): LucySaysMutableKind[] => (getConversationEntries().find((other) => other.id === id) as { saysKinds?: LucySaysMutableKind[] } | undefined)?.saysKinds ?? [];
+                      updateConversationEntry(entry.id, { saysKinds: offered(entry.id).filter((other) => other !== kind) });
                       void lessLikeThis(kind).then((saved) => {
-                        if (!saved) updateConversationEntry(entry.id, { saysKinds: entry.saysKinds! });
+                        // Read again: another button of the same grouped line may have been pressed meanwhile.
+                        if (!saved) updateConversationEntry(entry.id, { saysKinds: [...offered(entry.id), kind] });
                       });
                     }}
                   >

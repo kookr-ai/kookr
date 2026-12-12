@@ -329,6 +329,23 @@ describe('GET /api/settings alertDestination (issue #3924)', () => {
     expect(body.alertDestination).toEqual(destination);
   });
 
+  test('PUT keeps the muted kinds of Lucy\'s lines: a stale whole-settings body cannot undo a "Less like this"', async () => {
+    const app = mkApp(mkRouteDeps({ initialSettings: mkSettings({ lucySaysMutedKinds: ['task_stalled'] }) }));
+    const res = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ githubPollingEnabled: false }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ lucySaysMutedKinds: ['task_stalled'] });
+    const sent = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lucySaysMutedKinds: [] }),
+    });
+    expect(await sent.json()).toMatchObject({ lucySaysMutedKinds: ['task_stalled'] });
+  });
+
   test('omits the field when the getter is not wired', async () => {
     const body = await (await mkApp(mkRouteDeps()).request('/api/settings')).json() as Record<string, unknown>;
     expect(body).not.toHaveProperty('alertDestination');

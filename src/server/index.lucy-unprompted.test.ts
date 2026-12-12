@@ -78,6 +78,35 @@ describe('server boot: what Lucy said unprompted reaches her next turn', () => {
     });
   }
 
+  test('a kind muted with "Less like this" is no longer written on any open dashboard, and other kinds still are', { timeout: 30_000 }, async () => {
+    server = await boot();
+    const port = (server.httpServer.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+    const quiet = server.taskStore.createTask('Docs link audit', tempDir);
+    server.taskStore.addSession(quiet.id, { tmuxSession: 'kookr-quiet', agentType: 'claude-code', cwd: tempDir, createdAt: new Date() });
+    const slow = server.taskStore.createTask('Search index', tempDir);
+    server.taskStore.addSession(slow.id, { tmuxSession: 'kookr-slow', agentType: 'claude-code', cwd: tempDir, createdAt: new Date() });
+    const stuck = server.taskStore.createTask('iOS build', tempDir);
+    server.taskStore.addSession(stuck.id, { tmuxSession: 'kookr-stuck', agentType: 'claude-code', cwd: tempDir, createdAt: new Date() });
+
+    const received: Array<Record<string, unknown>> = [];
+    ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    ws.on('message', (data) => {
+      try { received.push(JSON.parse(String(data)) as Record<string, unknown>); } catch { /* not JSON */ }
+    });
+    await new Promise<void>((resolve, reject) => { ws!.once('open', () => resolve()); ws!.once('error', reject); });
+    await expect.poll(() => received.some((m) => m.type === 'operatorAsks')).toBe(true);
+
+    const mute = await fetch(`${base}/api/lucy/says-mute`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'task_stalled', muted: true }),
+    });
+    expect(await mute.json()).toEqual({ mutedKinds: ['task_stalled'] });
+
+    server.queue.enqueue('kookr-quiet', { agentId: 'kookr-quiet', type: 'stale_agent', severity: 'warning', explanation: 'no output for a while', detectedAt: new Date() });
+    server.queue.enqueue('kookr-stuck', { agentId: 'kookr-stuck', type: 'hook_disconnected', severity: 'warning', explanation: 'no hook events', detectedAt: new Date() });
+    await expect.poll(() => received.filter((m) => m.type === 'lucy_says').map((m) => m.text)).toEqual(['Kookr lost contact with iOS build.']);
+  });
+
   test('a question she read out and a line she wrote are both in the instructions of the next typed turn', { timeout: 30_000 }, async () => {
     const model = scriptedModel([{ text: 'It asked whether to ship.' }]);
     wired.model = model.port;

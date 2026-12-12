@@ -200,6 +200,15 @@ describe('AvatarDock: she writes first', () => {
       expect(written().at(-1)!.text).toContain('briefing');
     });
 
+    test('when the server refuses, the button comes back and the thread says it could not save', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 500 })));
+      await render();
+      act(() => { handleLucySays({ type: 'lucy_says', id: 'says-fail', kind: 'task_failed', text: 'Docs link audit failed.', taskIds: ['t9'], at: 1 }); });
+      await act(async () => { container.querySelector<HTMLElement>('[data-testid="avatar-typed-lucy-less"]')!.click(); });
+      expect(container.querySelector('[data-testid="avatar-typed-lucy-less"]')).not.toBeNull();
+      expect(written().at(-1)!.text).toContain("I couldn't save that");
+    });
+
     test('a grouped line offers one button per kind it covers', async () => {
       await render();
       act(() => { handleLucySays({ type: 'lucy_says', id: 'says-many', kind: 'several', kinds: ['task_failed', 'task_wants_review'], text: 'Two things.', taskIds: ['t9'], at: 1 }); });

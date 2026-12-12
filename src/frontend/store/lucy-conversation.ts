@@ -33,7 +33,7 @@
  * from the dock, which stays mounted while the panel is minimised; this file only holds the list.
  */
 import { useSyncExternalStore } from 'react';
-import type { LucySaysMutableKind } from '../../shared/contracts/lucy-says.js';
+import { isLucySaysMutableKind, type LucySaysMutableKind } from '../../shared/contracts/lucy-says.js';
 
 /** How many entries are kept; older ones fall off the top of the thread. */
 export const MAX_CONVERSATION_ENTRIES = 200;
@@ -147,12 +147,16 @@ function validChips(value: unknown): boolean {
   return value === undefined || (Array.isArray(value) && value.every((chip) => typeof chip === 'string'));
 }
 
+function validSaysKinds(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(isLucySaysMutableKind));
+}
+
 function isEntry(value: unknown): value is ConversationEntry {
   if (typeof value !== 'object' || value === null) return false;
   const entry = value as Record<string, unknown>;
   if (typeof entry.id !== 'string' || typeof entry.at !== 'number' || typeof entry.text !== 'string') return false;
   if (!optional(entry.rev, 'number')) return false;
-  const lucyExtras = validChips(entry.chips) && validChips(entry.tools) && optional(entry.taskId, 'string') && optional(entry.briefing, 'string') && validChips(entry.saysKinds);
+  const lucyExtras = validChips(entry.chips) && validChips(entry.tools) && optional(entry.taskId, 'string') && optional(entry.briefing, 'string') && validSaysKinds(entry.saysKinds);
   switch (entry.kind) {
     case 'typed-you':
     case 'notice':
