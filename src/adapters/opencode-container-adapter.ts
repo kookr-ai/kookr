@@ -111,6 +111,12 @@ export interface OpenCodeContainerAdapterConfig {
   user?: string;
   readyTimeoutMs?: number;
   canaryTimeoutMs?: number;
+  /**
+   * One deadline for the whole launch, measured from the start of `launch()`. The health wait and the ledger canary each
+   * stop at the earlier of their own timeout and this deadline, so a slow clone plus both waits cannot add up past the
+   * server's launch timeout (default 180 s). Default 150 s.
+   */
+  launchBudgetMs?: number;
   /** Test seams. */
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -131,11 +137,11 @@ export class OpenCodeContainerAdapter {
   readonly agentType = 'opencode';
   private records = new Map<string, ContainerRuntimeRecord>();
   private launching = new Set<string>();
-  private readonly cfg: Required<Pick<OpenCodeContainerAdapterConfig, 'memory' | 'cpus' | 'pidsLimit' | 'readyTimeoutMs' | 'canaryTimeoutMs' | 'user'>> & OpenCodeContainerAdapterConfig;
+  private readonly cfg: Required<Pick<OpenCodeContainerAdapterConfig, 'memory' | 'cpus' | 'pidsLimit' | 'readyTimeoutMs' | 'canaryTimeoutMs' | 'launchBudgetMs' | 'user'>> & OpenCodeContainerAdapterConfig;
 
   constructor(private readonly d: OpenCodeContainerAdapterDeps, config: OpenCodeContainerAdapterConfig) {
     this.cfg = {
-      memory: '2g', cpus: '2', pidsLimit: 512, readyTimeoutMs: 60_000, canaryTimeoutMs: 60_000,
+      memory: '2g', cpus: '2', pidsLimit: 512, readyTimeoutMs: 60_000, canaryTimeoutMs: 60_000, launchBudgetMs: 150_000,
       user: `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
       ...config,
     };
@@ -152,6 +158,7 @@ export class OpenCodeContainerAdapter {
   async launch(taskId: string, prompt: string, cwd: string, resume?: ResumeContext, opts?: AdapterLaunchOptions): Promise<string> {
     const token = (this.cfg.newToken ?? (() => randomBytes(6).toString('hex')))();
     const containerName = `${CONTAINER_NAME_PREFIX}${taskId.slice(0, 8)}-${token}`;
+    const launchDeadline = this.now + this.cfg.launchBudgetMs;
     const sessionKey = containerSessionKey(taskId, token);
     if (sessionKey !== containerName) throw new Error(`container name ${containerName} does not match the session key ${sessionKey}`);
 
@@ -276,7 +283,7 @@ export class OpenCodeContainerAdapter {
       // instead of leaving it running.
       throwIfAborted(opts?.signal);
       const port = await this.d.docker.publishedPort(containerName, 8000);
-      await this.waitHealthy(containerName, opts?.signal);
+      await this.waitHealthy(containerName, launchDeadline, opts?.signal);
       const record: ContainerRuntimeRecord = {
         taskId, containerName, launchToken: token, port, a2aToken, image: this.cfg.image, startedAt: new Date(this.now).toISOString(),
         ...(resuming && priorRecord?.contextId ? { contextId: priorRecord.contextId } : {}),
@@ -310,7 +317,7 @@ export class OpenCodeContainerAdapter {
       record.contextId = sent.contextId;
       record.a2aTaskId = sent.taskId;
       await this.writeRecord(record);
-      await this.waitLedgerCanary(spool.file, opts?.signal);
+      await this.waitLedgerCanary(spool.file, launchDeadline, opts?.signal);
       await this.d.intents.close(token);
       launched = true;
       return containerName;
@@ -376,8 +383,8 @@ export class OpenCodeContainerAdapter {
     return all.filter((c) => LIVE_STATES.has(c.state)).length;
   }
 
-  private async waitHealthy(name: string, signal?: AbortSignal): Promise<void> {
-    const deadline = this.now + this.cfg.readyTimeoutMs;
+  private async waitHealthy(name: string, launchDeadline: number, signal?: AbortSignal): Promise<void> {
+    const deadline = Math.min(this.now + this.cfg.readyTimeoutMs, launchDeadline);
     for (;;) {
       throwIfAborted(signal);
       const st = await this.d.docker.healthStatus(name);
@@ -389,7 +396,7 @@ export class OpenCodeContainerAdapter {
         const code = info.exitCode;
         throw new ContainerLaunchError(code === 14 ? 'hook_assets_missing' : 'health_timeout', `the worker container exited during startup (exit code ${code ?? 'unknown'})${info.oomKilled ? ', OOM-killed' : ''}`);
       }
-      if (this.now >= deadline) throw new ContainerLaunchError('health_timeout', `not healthy within ${this.cfg.readyTimeoutMs} ms`);
+      if (this.now >= deadline) throw new ContainerLaunchError('health_timeout', `not healthy within ${this.cfg.readyTimeoutMs} ms (or the ${this.cfg.launchBudgetMs} ms launch budget)`);
       await this.sleep(500);
     }
   }
@@ -407,12 +414,12 @@ export class OpenCodeContainerAdapter {
    * Readiness beyond "the process answers": the plugin must have written at least one hook record (SessionStart or
    * UserPromptSubmit) to the ledger. Without it the gate would be blind, so the launch fails instead.
    */
-  private async waitLedgerCanary(file: string, signal?: AbortSignal): Promise<void> {
+  private async waitLedgerCanary(file: string, launchDeadline: number, signal?: AbortSignal): Promise<void> {
     const size = this.cfg.ledgerSize ?? (async (f: string) => (await stat(f).catch(() => ({ size: 0 }))).size);
-    const deadline = this.now + this.cfg.canaryTimeoutMs;
+    const deadline = Math.min(this.now + this.cfg.canaryTimeoutMs, launchDeadline);
     while ((await size(file)) === 0) {
       throwIfAborted(signal);
-      if (this.now >= deadline) throw new ContainerLaunchError('plugin_not_loaded', `no hook event reached the ledger within ${this.cfg.canaryTimeoutMs} ms`);
+      if (this.now >= deadline) throw new ContainerLaunchError('plugin_not_loaded', `no hook event reached the ledger within ${this.cfg.canaryTimeoutMs} ms (or the ${this.cfg.launchBudgetMs} ms launch budget)`);
       await this.sleep(500);
     }
   }

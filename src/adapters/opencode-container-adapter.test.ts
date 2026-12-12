@@ -184,6 +184,25 @@ describe('OpenCodeContainerAdapter launch', () => {
     expect(docker.containers).toHaveLength(0);
   });
 
+  test('the launch budget caps the health wait below its own timeout (#3584)', async () => {
+    docker.health = 'starting';
+    let t = 0;
+    let polls = 0;
+    const a = make({ readyTimeoutMs: 1_000_000, launchBudgetMs: 1_000, now: () => (t += 10), sleep: async () => { polls++; } });
+    await expect(a.launch(newTask().id, 'x', src)).rejects.toMatchObject({ reason: 'health_timeout' });
+    expect(polls).toBeLessThan(200);
+    expect(docker.containers).toHaveLength(0);
+  });
+
+  test('the launch budget caps the ledger canary wait below its own timeout (#3584)', async () => {
+    let t = 0;
+    let polls = 0;
+    const a = make({ ledgerSize: async () => 0, canaryTimeoutMs: 1_000_000, launchBudgetMs: 1_000, now: () => (t += 10), sleep: async () => { polls++; } });
+    await expect(a.launch(newTask().id, 'x', src)).rejects.toMatchObject({ reason: 'plugin_not_loaded' });
+    expect(polls).toBeLessThan(200);
+    expect(docker.containers).toHaveLength(0);
+  });
+
   test('no ledger record within the canary window = plugin_not_loaded; session marked aborted, container removed', async () => {
     let t = 0;
     const task = newTask();
