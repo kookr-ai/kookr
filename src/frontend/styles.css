@@ -18598,3 +18598,14 @@ button.avatar-desk-row:focus-visible { outline: 2px solid var(--teal); outline-o
 .avatar-setup-title { margin: 0; font-size: 13px; line-height: 18px; font-weight: 600; }
 .avatar-setup-text { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
 .avatar-setup-card code { font-family: var(--font-mono); font-size: 12px; }
+/* Lucy's desk: one task inspected in a slide-over, without leaving the desk (issue #4362). */
+.avatar-desk-inspector { position: absolute; top: 44px; right: 0; bottom: 0; z-index: 5; display: flex; flex-direction: column; width: min(560px, 100%); border-left: 1px solid var(--border); background: var(--bg-panel); box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35); outline: none; }
+.avatar-desk-inspector-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.avatar-desk-inspector-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text-bright); }
+.avatar-desk-inspector-btn, .avatar-desk-inspector-tab { height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: none; color: var(--text-secondary); font-size: 12px; white-space: nowrap; cursor: pointer; }
+.avatar-desk-inspector-btn:hover, .avatar-desk-inspector-tab:hover { border-color: var(--teal); color: var(--text-bright); }
+.avatar-desk-inspector-btn:focus-visible, .avatar-desk-inspector-tab:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.avatar-desk-inspector-tabs { display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.avatar-desk-inspector-tab[aria-pressed="true"] { border-color: var(--teal); background: rgba(45, 212, 191, 0.10); color: var(--text-bright); }
+.avatar-desk-inspector-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.avatar-desk-inspector-empty { margin: 0; overflow: auto; padding: 16px 12px; font-size: 13px; color: var(--text-secondary); }

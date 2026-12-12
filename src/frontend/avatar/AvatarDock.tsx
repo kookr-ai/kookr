@@ -104,7 +104,9 @@ import { LucyTypedInput } from './LucyTypedInput.js';
 import { LucyThread } from './LucyThread.js';
 import { DESK_HINT_TEXT, useDeskKeyboardTriage } from './useDeskKeyboardTriage.js';
 import { WaitingTray } from './WaitingTray.js';
+import { useKookrStore } from '../store/useStore.js';
 import { DeskFleet } from './DeskFleet.js';
+import { DeskTaskInspector } from './DeskTaskInspector.js';
 import { deskSummaryText } from './desk.js';
 import { useNeedsYou } from '../store/needs-you.js';
 import { BubbleDecisionCard } from './BubbleDecisionCard.js';
@@ -350,6 +352,25 @@ export function AvatarDock({
       return opened;
     };
   }, [onOpenTask]);
+  // The desk's Fleet rows and "Inspect" on a finding open the task in a slide-over inside the desk (issue #4362), so
+  // Decisions and Fleet stay on screen. A task the dashboard no longer holds falls back to `openTask`.
+  const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
+  const inspectorOpener = useRef<HTMLElement | null>(null);
+  const inspectTask = useCallback((taskId: string): boolean => {
+    if (!useKookrStore.getState().agents.some((agent) => agent.taskId === taskId)) return openTask ? openTask(taskId) : false;
+    const active = document.activeElement;
+    inspectorOpener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    setInspectedTaskId(taskId);
+    return true;
+  }, [openTask]);
+  const closeInspector = useCallback(() => {
+    setInspectedTaskId(null);
+    const opener = inspectorOpener.current;
+    inspectorOpener.current = null;
+    // The opener can be gone (its task finished and moved lists, or its finding was resolved): the dock is the fallback.
+    if (opener?.isConnected) opener.focus();
+    else dockRef.current?.focus();
+  }, []);
   const live = useLucyLive({
     // "Show me the mockups" / "open the task" while a question is waiting (the server picks the target).
     onOpen: (target) => {
@@ -410,6 +431,8 @@ export function AvatarDock({
   // full-width sheet (see `avatarColumnLayout`).
   const layout = avatarColumnLayout(viewportWidth, prefs.width, room);
   const inRoom = layout.mode === 'room';
+  // Leaving the room, by any way, also closes the inspector.
+  useEffect(() => { if (!inRoom) setInspectedTaskId(null); }, [inRoom]);
   // The room's side rail (her 3D view above what waits on the operator), from 1100 px; narrower it is one column.
   const rail = layout.mode === 'room' && layout.rail;
   // Keyboard triage in the two-column desk (J/K cursor, decision keys); off while a dialog's shortcuts are blocked.
@@ -1156,6 +1179,7 @@ export function AvatarDock({
           allAsks={operatorAsks.asks}
           {...(onAnswerAsk ? { onAnswerAsk } : {})}
           {...(openTask ? { onOpenTask: openTask } : {})}
+          {...(rail && openTask ? { onInspectTask: inspectTask } : {})}
           {...(onPermissionChoice ? { onPermissionChoice } : {})}
         />
         {rail && (
@@ -1164,10 +1188,14 @@ export function AvatarDock({
             completed={completed}
             needsTaskIds={needsTaskIds}
             {...(openTask ? { onOpenTask: openTask } : {})}
+            {...(openTask ? { onInspectTask: inspectTask } : {})}
           />
         )}
         {rail && <p className="avatar-desk-hints" data-testid="avatar-desk-hints">{DESK_HINT_TEXT}</p>}
       </div>
+      {inRoom && inspectedTaskId && openTask && (
+        <DeskTaskInspector key={inspectedTaskId} taskId={inspectedTaskId} onClose={closeInspector} onPopOut={openTask} />
+      )}
       {/* The conversation: her 3D view, the thread and the composer. A labelled region in the desk. */}
       <div
         className="avatar-desk-conversation"

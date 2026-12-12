@@ -6,12 +6,14 @@
 import { askLucyWithContext, type AskLucyRequest } from '../store/lucy-ask-context.js';
 import { useViewerSession } from '../viewer-session.js';
 
-export function AskLucyButton({ request, className = 'btn-xs', label = 'Ask Lucy', title, testId = 'ask-lucy' }: {
+export function AskLucyButton({ request, className = 'btn-xs', label = 'Ask Lucy', title, testId = 'ask-lucy', onAsked }: {
   request: AskLucyRequest;
   className?: string;
   label?: string;
   title?: string;
   testId?: string;
+  /** Called after the request is made (a panel that covers her text box closes itself here, after the press has been handled). */
+  onAsked?: () => void;
 }) {
   const { isViewer } = useViewerSession();
   if (isViewer) return null;
@@ -21,7 +23,7 @@ export function AskLucyButton({ request, className = 'btn-xs', label = 'Ask Lucy
       className={className}
       title={title ?? 'Ask Lucy about this task'}
       data-testid={testId}
-      onClick={(e) => { e.stopPropagation(); askLucyWithContext(request); }}
+      onClick={(e) => { e.stopPropagation(); askLucyWithContext(request); onAsked?.(); }}
     >
       {label}
     </button>

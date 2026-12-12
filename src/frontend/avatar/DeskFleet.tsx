@@ -6,7 +6,7 @@
  * shows the task's name, its project, how long it has run and what it has cost so far, and under the name one
  * line of what it is doing right now: the same current-tool label the dashboard's working rows show (no line
  * when the task has none). Tasks that need the operator carry the amber marker and come first. A row is a
- * button that leaves the room and opens the task; nothing in this column changes a task.
+ * button that opens the task (in the desk's slide-over, else by leaving the room); nothing in this column changes a task.
  *
  * The dashboard pushes state often, so a row is memoised on the few strings it shows: it draws again only when
  * one of them changes, and "how long" is refreshed once a minute, not on every push.
@@ -64,19 +64,22 @@ const costText = (agent: AgentState): string => {
   return usd !== undefined && usd > 0 ? formatCost(usd) : '';
 };
 
-export const DeskFleet = memo(function DeskFleet({ running, completed, needsTaskIds, onOpenTask: latestOpenTask }: {
+export const DeskFleet = memo(function DeskFleet({ running, completed, needsTaskIds, onOpenTask, onInspectTask }: {
   running: readonly AgentState[];
   completed: readonly AgentState[];
   /** The tasks that wait on the operator (a question, a permission prompt or a finding). */
   needsTaskIds: readonly string[];
   onOpenTask?: (taskId: string) => boolean;
+  /** A row shows the task in a slide-over inside the desk (issue #4362); without it a row leaves the desk with `onOpenTask`. */
+  onInspectTask?: (taskId: string) => boolean;
 }) {
+  const latestOpenTask = onInspectTask ?? onOpenTask;
   // The rows are given one handler for good that calls the latest `onOpenTask`: the dashboard builds a new one
   // whenever any agent changes, and a new handler would draw every row again.
   const openRef = useRef(latestOpenTask);
   openRef.current = latestOpenTask;
   const canOpen = latestOpenTask !== undefined;
-  const onOpenTask = useMemo(() => (canOpen ? (taskId: string): boolean => openRef.current?.(taskId) ?? false : undefined), [canOpen]);
+  const openRow = useMemo(() => (canOpen ? (taskId: string): boolean => openRef.current?.(taskId) ?? false : undefined), [canOpen]);
   const [minute, setMinute] = useState(() => Math.floor(Date.now() / CLOCK_MS));
   useEffect(() => {
     const timer = setInterval(() => setMinute(Math.floor(Date.now() / CLOCK_MS)), CLOCK_MS);
@@ -115,7 +118,7 @@ export const DeskFleet = memo(function DeskFleet({ running, completed, needsTask
                   cost={costText(agent)}
                   doing={healthyCurrentToolLabel(agent.events)}
                   needsYou={needsYou}
-                  onOpen={onOpenTask}
+                  onOpen={openRow}
                 />
               ))}
             </ul>
@@ -134,7 +137,7 @@ export const DeskFleet = memo(function DeskFleet({ running, completed, needsTask
                     cost={costText(agent)}
                     doing=""
                     needsYou={false}
-                    onOpen={onOpenTask}
+                    onOpen={openRow}
                   />
                 ))}
               </ul>
