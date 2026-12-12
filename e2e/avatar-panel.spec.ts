@@ -4,6 +4,7 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { resetServer } from './reset-server.js';
+import { getLatestTmuxName, injectEditEvent, injectSessionStart, injectStopEvent, launchViaUI } from './battle-helpers.js';
 import { AVATAR_PANEL_KEY } from '../src/frontend/store/avatar-panel-prefs.js';
 import type { OperatorAskView } from '../src/shared/contracts/asks.js';
 import type { LucyLaunchProposalView } from '../src/shared/contracts/lucy-launch.js';
@@ -1724,5 +1725,36 @@ test.describe('avatar panel: Lucy\'s operator column', () => {
     await expect(page.locator('.finding-card.selected')).toHaveCount(1);
     const main = (await page.locator('.main').boundingBox())!;
     expect(Math.round(main.x + main.width)).toBe(1440 - 380);
+  });
+  test('Lucy\'s desk: Escape closes the task inspector, not the edit that is open in the dashboard underneath', async ({ page, request }) => {
+    test.setTimeout(60_000);
+    await resetServer(request);
+    await openColumn(page, { asks: [] });
+    await launchViaUI(page, 'Escape under the desk', '/test/project');
+    const tmux = await getLatestTmuxName(request);
+    await injectSessionStart(request, tmux);
+    await injectEditEvent(request, tmux, '/test/project/src/bar.ts', 'tu_desk', 'before', 'after');
+    await injectStopEvent(request, tmux, 'I need your help.');
+    // The dashboard shows the task with one of its edits open: DetailPanel takes Escape for that edit.
+    await page.locator('.finding-card').first().click();
+    await page.locator('.act-tool-summary-line').first().click();
+    await page.locator('button.act-tool-entry.is-clickable').first().click();
+    await expect(page.locator('.diff-pane')).toBeVisible();
+
+    await page.getByTestId('avatar-room-toggle').click();
+    const dock = page.getByTestId('avatar-dock');
+    await expect(dock).toHaveAttribute('data-column-mode', 'room');
+    await page.getByTestId('avatar-desk-finding-inspect').first().click();
+    const inspector = page.getByTestId('avatar-desk-inspector');
+    await expect(inspector).toBeVisible();
+    await expect(inspector).toBeFocused();
+
+    await page.keyboard.press('Escape');
+    await expect(inspector).toHaveCount(0);
+    await expect(dock).toHaveAttribute('data-column-mode', 'room');
+
+    // Back in the dashboard the edit is still open: the key went to the topmost layer, not to the pane under the desk.
+    await page.getByTestId('avatar-room-toggle').click();
+    await expect(page.locator('.diff-pane')).toBeVisible();
   });
 });

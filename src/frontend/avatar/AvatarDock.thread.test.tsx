@@ -34,6 +34,7 @@ vi.mock('../lucy-live/useLucyLive.js', () => ({
 
 import { AvatarDock } from './AvatarDock.js';
 import { LUCY_CONVERSATION_ID_KEY, NOT_SET_UP_TEXT, __forgetLucyTypedIdInMemoryForTests, __resetLucyTypedForTests, typedConversationId } from './LucyTypedInput.js';
+import { askLucyWithContext, __resetLucyAskForTests } from '../store/lucy-ask-context.js';
 import { __resetLastClipForTests, captureLastClip } from '../audio/last-clip.js';
 import { __resetSoundPreferenceForTests } from '../audio/sound-preference.js';
 import { __resetSpeechBusForTests } from '../audio/speech-bus.js';
@@ -114,6 +115,7 @@ describe('AvatarDock: the conversation thread', () => {
     sessionStorage.clear();
     __resetLucyConversationForTests();
     __resetLucyTypedForTests();
+    __resetLucyAskForTests();
     __resetLastClipForTests();
     __resetSoundPreferenceForTests();
     __resetSpeechBusForTests();
@@ -208,8 +210,23 @@ describe('AvatarDock: the conversation thread', () => {
       expect(q('avatar-typed')).toBeNull();
       expect(lines()).toEqual(['You hello', `Lucy ${NOT_SET_UP_TEXT}`]);
       expect(q('avatar-setup-card')!.textContent).toContain('KOOKR_OPENROUTER_API_KEY');
-      act(() => { q('avatar-setup-dismiss')!.click(); });
+      act(() => { q('avatar-setup-dismiss')!.focus(); q('avatar-setup-dismiss')!.click(); });
       expect(q('avatar-setup-card')).toBeNull();
+      // The button that had focus is gone: focus lands on the thread, not on the page body.
+      expect(document.activeElement).toBe(thread());
+    });
+
+    test('an "Ask Lucy" after the setup card was dismissed keeps the sentence in the thread and says it was not sent', async () => {
+      answerTurnsWith(async () => new Response(JSON.stringify({ message: 'off' }), { status: 404 }));
+      render();
+      await typeAndSend('hello');
+      await settle();
+      act(() => { q('avatar-setup-dismiss')!.click(); });
+      const turns = vi.mocked(fetch).mock.calls.filter(([input]) => String(input) === '/api/lucy/turn').length;
+      await act(async () => { askLucyWithContext({ prompt: 'Brief me', autoSend: true }); });
+      await settle();
+      expect(lines()).toEqual(['You hello', `Lucy ${NOT_SET_UP_TEXT}`, 'You Brief me', `Lucy ${NOT_SET_UP_TEXT}`]);
+      expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input) === '/api/lucy/turn')).toHaveLength(turns);
     });
   });
 

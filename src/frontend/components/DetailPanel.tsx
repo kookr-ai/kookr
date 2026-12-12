@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback, Suspense, type ComponentType, type LazyExoticComponent } from 'react';
+import { useAvatarPageCovered } from '../store/avatar-panel-prefs.js';
 import { TaskAccountBadge, TaskAccountBanner } from './DetailPanel/TaskAccountControls.js';
 import type { ChangesPanel as ChangesPanelComponent } from './ChangesPanel.js';
 import type { ChangesEdit } from './ChangesPanel.js';
@@ -618,8 +619,11 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   // meaning instead of closing something off screen.
   const fileOnScreen = rightPane === 'file' && (layout !== 'tabs' || narrowTab === 'terminal');
   const editOnScreen = changesEdit !== null && (layout === 'tabs' || layout === 'split') && shownLeftTab === 'changes';
+  // Lucy's Desk covers this panel (it stays mounted underneath): Escape then belongs to the Desk's own layers
+  // (its task inspector, dialogs), so nothing here may take it.
+  const coveredByLucy = useAvatarPageCovered();
   useEffect(() => {
-    if (!fileOnScreen && !editOnScreen) return;
+    if (coveredByLucy || (!fileOnScreen && !editOnScreen)) return;
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
@@ -630,7 +634,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     }
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [fileOnScreen, editOnScreen]);
+  }, [fileOnScreen, editOnScreen, coveredByLucy]);
 
   // Auto-focus the reply input only on a real anomaly *transition* (null→type,
   // type-change, or agent-switch), and never while the user has an active text

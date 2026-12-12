@@ -176,6 +176,16 @@ describe('AvatarDock: the task slide-over in the desk', () => {
     expect(getAvatarRoom()).toBe(true);
   });
 
+  test('Escape pressed anywhere closes it, even with focus outside it (a dashboard handler underneath cannot take the key)', async () => {
+    await render({ running: [agent('a')] });
+    await click(q('avatar-desk-row'));
+    await settle();
+    (document.body as HTMLElement).focus();
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(q('avatar-desk-inspector')).toBeNull();
+    expect(getAvatarRoom()).toBe(true);
+  });
+
   test('Close does the same', async () => {
     await render({ running: [agent('a')] });
     const row = q('avatar-desk-row')!;
