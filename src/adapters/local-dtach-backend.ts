@@ -683,10 +683,13 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
    * `verifiedManifestMasterPid` for the polled root-pid read. Off Linux the
    * check spawns `ps` synchronously (no `/proc`), and the job snapshotter calls
    * this once per live session on every pass (issue #4406). A master that was
-   * verified a moment ago is still the same process: a pid cannot be recycled
-   * while its process lives, so a positive result is reused for
-   * {@link ROOT_PID_VERIFY_TTL_MS}. A failed check is never cached. Linux reads
-   * `/proc`, which is cheap, and keeps checking every time.
+   * verified a moment ago is almost certainly still the same process, so a
+   * positive result is reused for {@link ROOT_PID_VERIFY_TTL_MS}. If the master
+   * dies and the OS hands its pid to another process inside that window, that
+   * pid is reported for at most that long; the snapshotter only lists the jobs
+   * under it and never signals it. A failed check is never cached, and neither
+   * is a pid found by a socket scan (`entry.pid <= 0`). Linux reads `/proc`,
+   * which is cheap, and keeps checking every time.
    */
   private verifiedRootPid(entry: DtachManifestEntry): number {
     if (process.platform === 'linux') return this.verifiedManifestMasterPid(entry);
@@ -695,10 +698,12 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
     const cachedUntil = this.rootPidVerifiedUntil.get(key);
     if (cachedUntil !== undefined && now < cachedUntil && entry.pid > 0) return entry.pid;
     const pid = this.verifiedManifestMasterPid(entry);
-    if (pid > 0) {
+    if (pid > 0 && entry.pid > 0) {
       for (const [k, until] of this.rootPidVerifiedUntil) if (until <= now) this.rootPidVerifiedUntil.delete(k);
       this.rootPidVerifiedUntil.set(key, now + ROOT_PID_VERIFY_TTL_MS);
-    } else this.rootPidVerifiedUntil.delete(key);
+    } else {
+      this.rootPidVerifiedUntil.delete(key);
+    }
     return pid;
   }
 
