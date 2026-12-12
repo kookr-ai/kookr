@@ -379,3 +379,65 @@ describe('buildOperatorBriefing: signature', () => {
     expect(signature({ tasks: [] })).toBe(signature({ tasks: [task('w1', 'A'), task('d1', 'B', undefined, 'completed')] }));
   });
 });
+
+
+describe('buildOperatorBriefing: while you were away', () => {
+  const HOUR = 60 * 60_000;
+  const away = { sinceMs: NOW - 8 * HOUR, awayMs: 8 * HOUR, mergedPrs: 0 };
+  const ended = (id: string, status: TaskStatus, over: Partial<OperatorBriefingTask> = {}): OperatorBriefingTask => ({ id, name: `Task ${id}`, status, endedAt: NOW - 2 * HOUR, ...over });
+
+  it('starts with what happened, even when nothing waits on the operator', () => {
+    const briefing = buildOperatorBriefing({
+      away: { ...away, mergedPrs: 3 },
+      tasks: [ended('a', 'completed', { costUsd: 4.5 }), ended('b', 'completed', { costUsd: 7.9 }), ended('c', 'terminated'), ended('d', 'inProgress', { endedAt: undefined })],
+    }, NOW);
+    expect(briefing.text).toBe('While you were away, about 8 hours: two tasks finished, one task failed, three pull requests merged. The tasks that ended cost $12.40.');
+    expect(briefing.chips).toEqual(['What finished while I was away?']);
+  });
+
+  it('is followed by what waits on the operator, which keeps its own word limit', () => {
+    const briefing = buildOperatorBriefing({ away, tasks: [ended('a', 'completed'), task('w', 'Docs link audit', 'wants_review')] }, NOW);
+    expect(briefing.text).toBe('While you were away, about 8 hours: one task finished. Docs link audit says it is finished and wants your review. Nothing else is running.');
+  });
+
+  it('does not call a task the operator stopped, or a restart cut off, a failure', () => {
+    const text = buildOperatorBriefing({ away, tasks: [ended('a', 'terminated', { terminationReason: 'manual' }), ended('b', 'terminated', { terminationReason: 'server-restart' }), ended('c', 'terminated', { terminationReason: 'crash' })] }, NOW).text;
+    expect(text).toBe('While you were away, about 8 hours: one task failed.');
+  });
+
+  it('counts a chain that ended in the time away, and a task that ended before it does not count', () => {
+    const briefing = buildOperatorBriefing({
+      away,
+      tasks: [ended('a', 'completed', { endedAt: NOW - 9 * HOUR, costUsd: 50 }), ended('b', 'completed', { chainEndedAt: NOW - HOUR })],
+    }, NOW);
+    expect(briefing.text).toBe('While you were away, about 8 hours: one task finished, one chain ended.');
+  });
+
+  it('writes no handoff for a short break, a return with nothing to report, or no time given', () => {
+    const tasks = [ended('a', 'completed')];
+    expect(buildOperatorBriefing({ away: { ...away, awayMs: 29 * 60_000, sinceMs: NOW - 29 * 60_000 }, tasks }, NOW).text).toBe('');
+    expect(buildOperatorBriefing({ away, tasks: [ended('a', 'completed', { endedAt: NOW - 9 * HOUR })] }, NOW).text).toBe('');
+    expect(buildOperatorBriefing({ tasks }, NOW).text).toBe('');
+  });
+
+  it('says minutes for a short absence and names no task, title or text of a pull request', () => {
+    const text = buildOperatorBriefing({
+      away: { sinceMs: NOW - 45 * 60_000, awayMs: 45 * 60_000, mergedPrs: 1 },
+      tasks: [ended('a', 'completed', { name: 'Fix /srv/app/secret.ts for sk-abcdef0123456789', endedAt: NOW - 10 * 60_000 })],
+    }, NOW).text;
+    expect(text).toBe('While you were away, 45 minutes: one task finished, one pull request merged.');
+  });
+
+  it('leaves the spend out when the tasks that ended cost nothing, and never writes NaN or $0', () => {
+    const text = buildOperatorBriefing({ away, tasks: [ended('a', 'completed', { costUsd: Number.NaN }), ended('b', 'completed', { costUsd: 0.001 })] }, NOW).text;
+    expect(text).toBe('While you were away, about 8 hours: two tasks finished.');
+  });
+
+  it('puts what happened in the signature, so a second return with other outcomes is written and the same one is not', () => {
+    const one = { away, tasks: [ended('a', 'completed')] };
+    const same = buildOperatorBriefing({ away: { ...away, awayMs: away.awayMs + 1000 }, tasks: [ended('a', 'completed')] }, NOW + 5_000);
+    expect(buildOperatorBriefing(one, NOW).signature).toBe(same.signature);
+    expect(buildOperatorBriefing({ away, tasks: [ended('a', 'completed'), ended('b', 'completed')] }, NOW).signature).not.toBe(same.signature);
+    expect(buildOperatorBriefing({ away, tasks: [ended('a', 'completed')] }, NOW).signature).not.toBe(buildOperatorBriefing({ tasks: [ended('a', 'completed')] }, NOW).signature);
+  });
+});
