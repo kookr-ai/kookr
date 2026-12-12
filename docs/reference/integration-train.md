@@ -241,7 +241,7 @@ guess in these cases:
 |---|---|
 | `base-red` | `main` itself fails verify. The environment is suspect. |
 | `main-unverified-red` | `main` fails verify and the train never verified it: it reached `main` without the train. The detail names those commits. |
-| `verify-infra` | The suite could not run: the checkout or `pnpm install` failed. No commit is blamed. A lockfile that does not match `package.json` (`ERR_PNPM_OUTDATED_LOCKFILE`) is not this case: it is a defect of the commit and is treated as a red test, so the commit can be reverted. |
+| `verify-infra` | The suite could not run: the checkout, the clean of the worktree after it, or `pnpm install` failed. No commit is blamed. A lockfile that does not match `package.json` (`ERR_PNPM_OUTDATED_LOCKFILE`) is not this case: it is a defect of the commit and is treated as a red test, so the commit can be reverted. |
 | `culprit-is-merge` | The first bad commit is the merge that folded `main` into the integration branch. Only commits that contain `main` are bisected, because an older commit can fail for a reason `main` already fixed. |
 | `history-shape` | The head is red and the integration branch is not a first-parent line from `main`, which happens after a non-squash merge. The commits cannot be bisected. |
 | `revert-not-sufficient` | The suspected culprit was reverted locally but the result still fails verify: another change is failing too, or the culprit was already fixed. The revert is discarded and nothing is pushed. The detail names the suspected culprit. |
@@ -451,7 +451,7 @@ recreated worktree always installs before its first verify.
 
 The train works in its own linked worktree, by default a sibling of the checkout
 it was started from (`<repo>-train`). All checkouts, verifies, reverts and pushes
-happen there, never in your checkout. It is kept out of the Kookr data directory
+happen there, never in your checkout. Each verify deletes every untracked and ignored file in it except `/node_modules/` and `/vendor/` (`git clean`), so keep nothing of your own there. It is kept out of the Kookr data directory
 on purpose, because pruning and disk-reclaim jobs operate there.
 
 ## Resuming a halt
