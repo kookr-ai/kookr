@@ -137,6 +137,16 @@ export interface KookrSettings {
    */
   lucySaysMutedKinds?: LucySaysMutableKind[];
   /**
+   * Opt-in automatic Claude account failover (issues #4240, #4233). The ordered
+   * list of registered Claude account names a claude-code task may be moved to
+   * when the account it runs on reports a usage limit. Absent or empty means
+   * the feature is off, and only the accounts listed here are ever used (Kookr
+   * never spends a subscription the operator did not choose). Names are
+   * trimmed and de-duplicated; a name that is not registered is skipped at
+   * switch time, not here. Read live.
+   */
+  claudeAccountFailoverOrder?: string[];
+  /**
    * Keep a local JSONL log of what the avatar ("Lucy") says and how the operator
    * reacts (`<kookrDir>/lucy-interactions.jsonl`, issue #3605). Default true; the
    * file never leaves this machine. When false nothing is written. Read live.
@@ -1116,6 +1126,21 @@ export function validateSettingsWithWarnings(raw: Record<string, unknown>): { se
     }
   }
 
+  let claudeAccountFailoverOrder: string[] | undefined;
+  if (raw.claudeAccountFailoverOrder !== undefined && raw.claudeAccountFailoverOrder !== null) {
+    if (Array.isArray(raw.claudeAccountFailoverOrder)) {
+      const kept = new Set<string>();
+      for (const value of raw.claudeAccountFailoverOrder) {
+        const name = typeof value === 'string' ? value.trim() : '';
+        if (name.length > 0 && name.length <= 200) kept.add(name);
+        else verbosityWarnings.push(`Invalid claudeAccountFailoverOrder entry ${JSON.stringify(value)}; dropped`);
+      }
+      if (kept.size > 0) claudeAccountFailoverOrder = [...kept];
+    } else {
+      verbosityWarnings.push('claudeAccountFailoverOrder must be a list; dropped (automatic failover off)');
+    }
+  }
+
   const lucyInteractionLog = typeof raw.lucyInteractionLog === 'boolean'
     ? raw.lucyInteractionLog
     : DEFAULT_SETTINGS.lucyInteractionLog;
@@ -1161,6 +1186,7 @@ export function validateSettingsWithWarnings(raw: Record<string, unknown>): { se
       ...(lucyAutonomy !== undefined ? { lucyAutonomy } : {}),
       ...(lucyPermissionNoticeAfterSeconds !== undefined ? { lucyPermissionNoticeAfterSeconds } : {}),
       ...(lucySaysMutedKinds !== undefined ? { lucySaysMutedKinds } : {}),
+      ...(claudeAccountFailoverOrder !== undefined ? { claudeAccountFailoverOrder } : {}),
       lucyInteractionLog,
       agentEffort,
       quietHours: quietHoursValidation.windows,

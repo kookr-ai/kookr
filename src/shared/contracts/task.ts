@@ -107,6 +107,11 @@ export interface AgentSubstitutionHop {
   to: AgentType;
 }
 
+export interface ClaudeFailoverState {
+  tried: string[];
+  autoRecoveryOff?: true;
+}
+
 export interface TaskMetadata {
   /** Explicit launch receipts; never inferred from the submitted prompt. Capped at 128 per task. */
   dictationSubmissionIds?: string[];
@@ -124,6 +129,13 @@ export interface TaskMetadata {
    * Absent means the host's own `claude login`.
    */
   claudeAccount?: string;
+  /**
+   * Automatic Claude account failover bookkeeping (issue #4240; claude-code
+   * only). `tried` lists the accounts this task already ran on, so a failover
+   * never moves it to the same account twice. `autoRecoveryOff` is set after a
+   * switch error and keeps failover from acting on this task again.
+   */
+  claudeFailover?: ClaudeFailoverState;
   /**
    * Launch Claude Code with `--chrome` (claude-code only), from playbook
    * frontmatter `chrome: true` (#4329). Stored on the task so every launch path

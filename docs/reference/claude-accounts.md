@@ -109,6 +109,43 @@ host account: the timers that reclaim a provider-paused task use the host's
 reset times. For a task on another account they can hold or release it at the
 wrong moment, but never past the usual hard limit (2 hours by default).
 
+## Automatic failover (opt-in)
+
+Off by default. When one account hits its usage limit, Kookr can move the task
+to another account for you. You choose which accounts it may use, and in what
+order, with the `claudeAccountFailoverOrder` setting (`~/.kookr/settings.json`,
+or `PUT /api/settings`), for example `["pro", "team"]`. An empty or missing list
+means the feature is off. Only accounts in the list are used, so Kookr never
+spends a subscription you did not name; a name that is not registered is
+skipped. The list is read live, no restart needed.
+
+What triggers a move. A running claude-code task whose own Claude Code reports
+a usage limit: a `stop_failure` with error `rate_limit`, `rate_limit_error`
+(or another `rate_limit...`) or `quota_exceeded`. Nothing else triggers it:
+rate-limit wording that only appears in the pane, in tool output or in a
+message does not (an agent that read about a rate limit is not rate limited),
+and neither do billing errors or sign-in failures, which another account would
+not fix. These are the same signals the provider-pause detection treats as a
+real pause; see [#4233](https://github.com/kookr-ai/kookr/issues/4233).
+
+What happens. The task is moved with the same command as `kookr account switch`:
+in place, conversation resumed, worktree and claims kept, and the move is
+written to `audit.jsonl` as a `task.claudeAccountSwitch` row with
+`actor.source` set to `auto-failover`. The target is the first account in the
+list that the task has not already run on; each account is tried at most once
+per task. If the move fails (for example the task has no recorded conversation
+to resume), automatic recovery is turned off for that task. A refused move
+leaves it provider-paused like before; a move that stopped the agent and then
+failed to relaunch it cancels the task, as any failed launch does. A limit the
+agent already worked through (it ran tools or received a prompt after the
+`stop_failure`) is not acted on, and at most three tasks move per liveness
+tick, so a burst of paused tasks does not hold the tick up. The task's history is in
+`metadata.claudeFailover` (`tried`, and `autoRecoveryOff` after a failure).
+
+Not done yet: new tasks still start on the default account, an account is not
+remembered as out of quota, and tasks are not moved back once the first
+account resets.
+
 ## From the dashboard
 
 Everything above also works without a terminal:

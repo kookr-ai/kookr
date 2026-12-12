@@ -42,7 +42,8 @@ import { drainLifecycles } from '../core/suggestion-telemetry.js';
 import { createRoutes } from './routes.js';
 import { PipelineStarvationService } from './pipeline-starvation-service.js';
 import { InventPriorityHealthRefresher } from './invent-priority-health-refresher.js';
-import { cancelTask, type AgentLifecycleDeps, type TerminalInputDeps } from './agent-lifecycle.js';
+import { cancelTask, promotePendingTasks, type AgentLifecycleDeps, type TerminalInputDeps } from './agent-lifecycle.js';
+import { switchClaudeAccount } from './use-cases/switch-claude-account.js';
 import { FinishedAwaitingAckTtlReclaimMetrics } from './finished-awaiting-ack-ttl-sweep.js';
 import { HungSuspectTtlReclaimMetrics } from './hung-suspect-ttl-sweep.js';
 import { createSessionJobSnapshotter } from './session-job-snapshot.js';
@@ -4415,6 +4416,34 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     scheduledWorktreeReclaimRunner,
     umbrellaChainAdvancer,
     timerDeps: {
+      // Issue #4240: opt-in automatic Claude account failover. Off while
+      // settings.claudeAccountFailoverOrder is empty. Same use case as
+      // `kookr account switch`, read live like the HTTP route.
+      claudeAccountFailover: {
+        taskStore,
+        getFailoverOrder: () => currentSettings.claudeAccountFailoverOrder,
+        loadClaudeAccounts: () => (launchServiceDeps.loadClaudeAccounts ?? emptyClaudeAccountRegistry)(),
+        switchClaudeAccount: (taskId, account, opts) => switchClaudeAccount(
+          {
+            taskStore,
+            loadClaudeAccounts: () => (launchServiceDeps.loadClaudeAccounts ?? emptyClaudeAccountRegistry)(),
+            getLifecycleDeps: () => serverLifecycleDeps,
+            tryPromotePending: async (promoteOpts) => { await promotePendingTasks({
+              taskStore,
+              adapterRegistry,
+              lifecycleDeps,
+              broadcastToAll,
+              serverCwd,
+              getMaxActiveTasks,
+              ...(promoteOpts?.firstTaskId ? { firstTaskId: promoteOpts.firstTaskId } : {}),
+            }); },
+            auditLogPath: join(kookrDir, 'audit.jsonl'),
+          },
+          taskId,
+          account,
+          opts,
+        ),
+      },
       supervisionTick: { intervalMs: SUPERVISION_TICK_INTERVAL_MS, run: () => supervisionService.tick() },
       sentinelTick: { intervalMs: SENTINEL_TICK_INTERVAL_MS, run: () => sentinelService.tick() },
       monitor, taskStore, queue, adapter, adapterRegistry, tokenTracker, watchdog,
