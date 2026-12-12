@@ -12,12 +12,14 @@ interface State {
   isChunkError: boolean;
 }
 
-type ReloadDashboard = () => void;
+type ReloadDashboard = (error?: unknown) => void;
 
-const defaultReloadDashboard: ReloadDashboard = () => {
-  void clearBrowserHttpCache().finally(() => {
-    window.location.reload();
-  });
+const defaultReloadDashboard: ReloadDashboard = (error?: unknown) => {
+  void clearBrowserHttpCache(error)
+    .catch(() => {})
+    .finally(() => {
+      window.location.reload();
+    });
 };
 
 let reloadDashboard = defaultReloadDashboard;
@@ -74,7 +76,7 @@ export class AppErrorBoundary extends React.Component<Props, State> {
       this.props.reloadDashboard();
       return;
     }
-    reloadDashboard();
+    reloadDashboard(this.state.errorMessage ?? undefined);
   };
 
   render() {

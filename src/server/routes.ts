@@ -360,11 +360,14 @@ export function createRoutes(deps: RouteDeps): Hono {
   // chunk-load recovery path (and once on boot to heal browsers that cached
   // `immutable` 404s from older builds before #4464). Placed outside `/api/` so
   // loopback, remote owners, and read-only viewers can all clear a poisoned
-  // browser cache without auth friction; only the HTTP cache is cleared
-  // (`Clear-Site-Data: "cache"` leaves cookies and localStorage/sessionStorage
-  // untouched).
+  // browser cache without auth friction; rejects explicit cross-site fetches
+  // and clears only the HTTP cache (`Clear-Site-Data: "cache"` leaves cookies
+  // and localStorage/sessionStorage untouched).
   app.get('/_kookr/clear-cache', (c) => {
     c.header('Cache-Control', 'no-store');
+    if (c.req.header('sec-fetch-site')?.toLowerCase() === 'cross-site') {
+      return c.text('Forbidden', 403);
+    }
     c.header('Clear-Site-Data', '"cache"');
     return c.body(null, 204);
   });

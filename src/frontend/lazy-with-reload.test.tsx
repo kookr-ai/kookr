@@ -346,6 +346,25 @@ describe('installPreloadErrorReload', () => {
     }
   });
 
+  test('forwards vite:preloadError payload to clearCache and still reloads if clearCache rejects', async () => {
+    const preloadErr = new Error('Unable to preload CSS for /assets/DictationCorpusStatus-C1Rg8uQ-.css');
+    const clearCache = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    const dispose = installPreloadErrorReload({ reload, storage, clearCache });
+    try {
+      const event = Object.assign(new Event('vite:preloadError', { cancelable: true }), {
+        payload: preloadErr,
+      });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      expect(clearCache).toHaveBeenCalledWith(preloadErr);
+    } finally {
+      dispose();
+    }
+  });
+
   test('disposer removes the listener', () => {
     const dispose = installPreloadErrorReload({ reload, storage });
     dispose();
@@ -355,10 +374,16 @@ describe('installPreloadErrorReload', () => {
 });
 
 describe('HTTP cache eviction helpers', () => {
-  test('extractFailedAssetPath extracts same-origin /assets/* paths and ignores foreign origins', () => {
+  test('extractFailedAssetPath normalizes same-origin /assets/* paths and rejects traversal or foreign origins', () => {
     expect(
       extractFailedAssetPath(new Error('Unable to preload CSS for /assets/DictationCorpusStatus-C1Rg8uQ-.css.')),
     ).toBe('/assets/DictationCorpusStatus-C1Rg8uQ-.css');
+    expect(
+      extractFailedAssetPath(new Error('Unable to preload /assets/chunk.js?v=1#hash')),
+    ).toBe('/assets/chunk.js');
+    expect(
+      extractFailedAssetPath(new Error('Failed to fetch /assets/../api/settings')),
+    ).toBeNull();
     expect(
       extractFailedAssetPath(new Error(`Failed to fetch dynamically imported module: ${window.location.origin}/assets/LaunchTaskDialog-abc.js`)),
     ).toBe('/assets/LaunchTaskDialog-abc.js');
@@ -388,6 +413,33 @@ describe('HTTP cache eviction helpers', () => {
       '/assets/DictationCorpusStatus-C1Rg8uQ-.css',
       expect.objectContaining({ cache: 'reload', credentials: 'same-origin' }),
     );
+  });
+
+  test('clearBrowserHttpCache returns false for a 200 OK SPA HTML fallback so epoch is not burned early', async () => {
+    const storage = makeStorage();
+    const fetchFn = vi.fn(
+      async () => new Response('<!doctype html><html></html>', { status: 200, headers: { 'content-type': 'text/html' } }),
+    ) as unknown as typeof fetch;
+
+    await expect(clearBrowserHttpCache(undefined, { fetchFn })).resolves.toBe(false);
+    await expect(
+      clearPoisonedHttpCacheOnce({
+        storage,
+        clearCache: () => clearBrowserHttpCache(undefined, { fetchFn }),
+      }),
+    ).resolves.toBe(false);
+    expect(storage.getItem(HTTP_CACHE_EPOCH_KEY)).toBeNull();
+  });
+
+  test('clearBrowserHttpCache aborts cleanly on timeout without throwing', async () => {
+    const fetchFn = vi.fn(
+      (_url: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        }),
+    ) as unknown as typeof fetch;
+
+    await expect(clearBrowserHttpCache(undefined, { fetchFn, timeoutMs: 15 })).resolves.toBe(false);
   });
 
   test('clearBrowserHttpCache never throws when fetch rejects', async () => {

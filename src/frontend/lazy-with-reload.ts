@@ -152,9 +152,9 @@ function triggerReload(reload?: () => void): void {
 }
 
 /**
- * Extract a same-origin `/assets/...` pathname from a chunk-load error message,
- * if present. Used as a fallback for plain-HTTP LAN origins where browsers
- * ignore `Clear-Site-Data: "cache"`.
+ * Extract a normalized same-origin `/assets/...` pathname from a chunk-load
+ * error message, if present. Used as a fallback for plain-HTTP LAN origins
+ * where browsers ignore `Clear-Site-Data: "cache"`.
  */
 export function extractFailedAssetPath(error: unknown): string | null {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
@@ -162,19 +162,17 @@ export function extractFailedAssetPath(error: unknown): string | null {
   const match = message.match(/(?:https?:\/\/[^\s"'<>)]+)?(\/assets\/[^\s"'<>)]+)/i);
   if (!match) return null;
   const full = match[0].replace(/[.,;:]+$/, '');
-  if (/^https?:\/\//i.test(full)) {
-    try {
-      const parsed = new URL(full);
-      if (typeof window !== 'undefined' && window.location?.origin && parsed.origin !== window.location.origin) {
-        return null;
-      }
-      return parsed.pathname.startsWith('/assets/') ? parsed.pathname : null;
-    } catch {
+  const hasOrigin = typeof window !== 'undefined' && Boolean(window.location?.origin && window.location.origin !== 'null');
+  const baseOrigin = hasOrigin ? window.location.origin : 'http://localhost';
+  try {
+    const parsed = new URL(full, baseOrigin);
+    if (parsed.origin !== baseOrigin) {
       return null;
     }
+    return parsed.pathname.startsWith('/assets/') ? parsed.pathname : null;
+  } catch {
+    return null;
   }
-  const pathname = match[1].replace(/[.,;:]+$/, '');
-  return pathname.startsWith('/assets/') ? pathname : null;
 }
 
 export interface ClearBrowserHttpCacheOptions {
@@ -188,8 +186,10 @@ export interface ClearBrowserHttpCacheOptions {
  * `error`, also revalidate that URL with `cache: 'reload'`.
  *
  * Best-effort and bounded by a short timeout so an unreachable server never
- * blocks recovery reloads. Returns `true` when the cache-clear endpoint
- * responded with an OK status.
+ * blocks recovery reloads. Returns `true` only when the cache-clear endpoint
+ * responded with `204 No Content` (rejecting `200 OK` SPA HTML fallbacks from
+ * older server processes or dev servers so `HTTP_CACHE_EPOCH` is never burned
+ * before the real endpoint actually runs).
  */
 export async function clearBrowserHttpCache(
   error?: unknown,
@@ -227,7 +227,7 @@ export async function clearBrowserHttpCache(
       : null;
 
     const [clearResult] = await Promise.allSettled([clearRequest, ...(assetRequest ? [assetRequest] : [])]);
-    return clearResult.status === 'fulfilled' && clearResult.value.ok;
+    return clearResult.status === 'fulfilled' && clearResult.value.status === 204;
   } catch {
     return false;
   } finally {

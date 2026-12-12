@@ -37,6 +37,7 @@ export default defineConfig({
     host: devHost,
     proxy: {
       '/api': 'http://127.0.0.1:4801',
+      '/_kookr': 'http://127.0.0.1:4801',
       '/ws': {
         target: 'http://127.0.0.1:4801',
         ws: true,
