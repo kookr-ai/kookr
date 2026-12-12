@@ -57,6 +57,8 @@ interface LucyExtras {
   chips?: string[];
   /** The task the entry is about: it gets an "Open task" button. */
   taskId?: string;
+  /** The names of the look-ups used to answer (read_board, read_task...); the follow-up buttons are chosen from them. */
+  tools?: string[];
   /** Set on a briefing: its signature, which changes only when what waits on the operator changes. */
   briefing?: string;
 }
@@ -100,6 +102,7 @@ export interface ConversationEntryPatch {
   /** `null` takes the field away. */
   doing?: string | null;
   looked?: number;
+  tools?: string[];
   chips?: string[];
   clipId?: string;
   subject?: string;
@@ -144,7 +147,7 @@ function isEntry(value: unknown): value is ConversationEntry {
   const entry = value as Record<string, unknown>;
   if (typeof entry.id !== 'string' || typeof entry.at !== 'number' || typeof entry.text !== 'string') return false;
   if (!optional(entry.rev, 'number')) return false;
-  const lucyExtras = validChips(entry.chips) && optional(entry.taskId, 'string') && optional(entry.briefing, 'string');
+  const lucyExtras = validChips(entry.chips) && validChips(entry.tools) && optional(entry.taskId, 'string') && optional(entry.briefing, 'string');
   switch (entry.kind) {
     case 'typed-you':
     case 'notice':

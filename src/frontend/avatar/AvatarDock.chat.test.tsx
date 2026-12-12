@@ -246,10 +246,13 @@ describe('Lucy\'s column as a chat', () => {
       // An entry's own id and time are left out of what is searched: one is random and the other is the clock,
       // so either can hold "80" by chance (a time of 1794888074960 did).
       const kept = JSON.stringify(getConversationEntries().map(({ id: _id, at: _at, ...rest }) => rest));
-      for (const secret of ['call_9f3a', 'call_77b1', 'kookr-t-4411', '80', '6 tasks', 'read_board', 'read_task_output']) {
+      for (const secret of ['call_9f3a', 'call_77b1', 'kookr-t-4411', '80', '6 tasks']) {
         expect(shown).not.toContain(secret);
         expect(kept).not.toContain(secret);
       }
+      // The names of her own look-ups (a fixed list) are kept for the follow-up buttons, but never shown.
+      expect(shown).not.toContain('read_board');
+      expect(getConversationEntries().find((e) => e.kind === 'typed-lucy')).toMatchObject({ tools: ['read_board', 'read_task_output', 'read_questions'] });
     });
 
     test('a look-up that failed is not counted, and one look-up is singular', async () => {

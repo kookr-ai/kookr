@@ -36,6 +36,8 @@ import { getSettings } from '../api/settings.js';
 import { DEFAULT_LUCY_AUTONOMY, isLucyAutonomy, type LucyAutonomy } from '../../shared/contracts/lucy-launch.js';
 import { appendConversationEntry, removeConversationEntries, updateConversationEntry } from '../store/lucy-conversation.js';
 import { isLaunchReadBack } from '../store/lucy-launch.js';
+import { useKookrStore } from '../store/useStore.js';
+import { computeFollowups } from './lucy-followups.js';
 
 const AUTONOMY_LABEL: Record<LucyAutonomy, string> = { careful: 'Careful', balanced: 'Balanced', 'hands-off': 'Hands-off' };
 
@@ -183,6 +185,8 @@ export interface TypedTurnActivity {
   doing: string | null;
   /** How many look-ups have succeeded so far. */
   looked: number;
+  /** The names of the look-ups that have succeeded so far, without repeats. */
+  tools: string[];
 }
 
 export interface TypedTurnHandlers {
@@ -220,6 +224,7 @@ export async function sendTypedTurn(
     let reply = '';
     let errorReason = '';
     let looked = 0;
+    const tools: string[] = [];
     let proposed = false;
     const handleLine = (line: string): void => {
       if (!line.trim()) return;
@@ -230,15 +235,16 @@ export async function sendTypedTurn(
         reply += event.delta;
         // Her read-back of a card that is on screen repeats the card: it is not also written as a bubble.
         if (proposed && isLaunchReadBack(reply, { partial: true })) return;
-        if (first) handlers.onActivity?.({ doing: null, looked });
+        if (first) handlers.onActivity?.({ doing: null, looked, tools });
         handlers.onText?.(reply);
       } else if (event.type === 'tool_call') {
-        if (reply === '') handlers.onActivity?.({ doing: describeLucyTool(event.name), looked });
+        if (reply === '') handlers.onActivity?.({ doing: describeLucyTool(event.name), looked, tools });
       } else if (event.type === 'tool_result') {
         // Preparing a launch is not something she looked at.
         if (event.ok && event.name !== LUCY_PROPOSE_LAUNCH_TOOL) {
           looked += 1;
-          if (reply === '') handlers.onActivity?.({ doing: describeLucyTool(event.name), looked });
+          if (!tools.includes(event.name) && Object.hasOwn(TOOL_PHRASE, event.name)) tools.push(event.name);
+          if (reply === '') handlers.onActivity?.({ doing: describeLucyTool(event.name), looked, tools });
         }
       } else if (event.type === 'proposal') {
         proposed = true;
@@ -275,16 +281,22 @@ async function runTypedTurn(sentence: string, fetcher: typeof fetch): Promise<vo
   const youId = appendConversationEntry({ kind: 'typed-you', text: sentence });
   const lucyId = appendConversationEntry({ kind: 'typed-lucy', text: '', status: 'pending' });
   say('Thinking\u2026');
+  let usedTools: string[] = [];
   const result = await sendTypedTurn(sentence, fetcher, {
     onText: (replySoFar) => updateConversationEntry(lucyId, { text: replySoFar }),
-    onActivity: ({ doing, looked }) => updateConversationEntry(lucyId, { doing, looked }),
+    onActivity: ({ doing, looked, tools }) => {
+      usedTools = [...tools];
+      updateConversationEntry(lucyId, { doing, looked, tools: usedTools });
+    },
   });
   if (result.ok) {
     if (result.repeatsCard) {
       // The card says it; a bubble with the same sentence above it would be the third copy.
       removeConversationEntries([lucyId]);
     } else if (result.reply.trim()) {
-      updateConversationEntry(lucyId, { text: result.reply, status: 'done', doing: null });
+      const { agents, githubState } = useKookrStore.getState();
+      const chips = computeFollowups({ agents, githubState, tools: usedTools, asked: sentence });
+      updateConversationEntry(lucyId, { text: result.reply, status: 'done', doing: null, ...(chips.length > 0 ? { chips } : {}) });
     } else {
       updateConversationEntry(lucyId, { text: NO_REPLY_TEXT, status: 'error', doing: null });
     }

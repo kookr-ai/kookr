@@ -27,19 +27,22 @@
  * be a second voice over hers. What a screen reader is told comes from the always-present status regions of the
  * dock and of the composer. The scroll region can be focused, so the keyboard can read a long entry.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { ClipHistoryItem } from '../audio/last-clip.js';
 import type { ConversationEntry } from '../store/lucy-conversation.js';
 import { openLucyTask } from './LucyLaunchCard.js';
 import { announceInComposer, lookedAtText, sendLucyTypedText, useLucyTyped } from './LucyTypedInput.js';
 import { formatRelativeTime } from './relative-time.js';
+import { useKookrStore } from '../store/useStore.js';
+import { buildEntityIndex, splitEntities } from './lucy-entity-links.js';
+import { STATIC_WELCOME_CHIPS, welcomeChips } from './lucy-followups.js';
 
 const NAME = 'Lucy';
 export const WELCOME_TEXT = 'Hi, I’m Lucy. Ask me what is going on with your tasks, or tell me what to do.';
 const LIVE_HINT = 'Talk to me — I’m listening.';
-/** What the welcome offers; each is sent as typed when pressed. */
-export const WELCOME_CHIPS: readonly string[] = ['Brief me', 'What needs me right now?', 'What can you do?'];
+/** What the welcome offers when the board has nothing live (lucy-followups.ts); each is sent as typed when pressed. */
+export const WELCOME_CHIPS: readonly string[] = STATIC_WELCOME_CHIPS;
 /** Nearer than this to the bottom counts as "at the bottom", so a pixel of rounding does not hide new messages. */
 const AT_BOTTOM_SLACK_PX = 24;
 /** Entries from the same speaker closer together than this share one time. */
@@ -107,16 +110,47 @@ export function replyBlocks(text: string): ReplyBlock[] {
   return blocks;
 }
 
+/**
+ * Text of hers with the tasks and pull requests it names as buttons and links (lucy-entity-links.ts).
+ * A name two tasks share stays plain text. Always React elements, never markup from the text.
+ */
+function EntityText({ text }: { text: string }) {
+  const agents = useKookrStore((state) => state.agents);
+  const githubState = useKookrStore((state) => state.githubState);
+  const index = useMemo(() => buildEntityIndex(agents, githubState), [agents, githubState]);
+  return (
+    <>
+      {splitEntities(text, index).map((segment, i) => {
+        if (segment.kind === 'task') {
+          return (
+            <button key={i} type="button" className="avatar-entity" onClick={() => openLucyTask(segment.taskId)} data-testid="avatar-entity-task">
+              {segment.text}
+            </button>
+          );
+        }
+        if (segment.kind === 'pr') {
+          return (
+            <a key={i} className="avatar-entity" href={segment.url} target="_blank" rel="noopener noreferrer" data-testid="avatar-entity-pr">
+              {segment.text}
+            </a>
+          );
+        }
+        return segment.text;
+      })}
+    </>
+  );
+}
+
 /** A reply as React nodes: paragraphs of plain text and short lists. Never markup from the text itself. */
 function ReplyText({ text }: { text: string }) {
   return (
     <>
       {replyBlocks(text).map((block, index) => (block.kind === 'list' ? (
         <ul key={index} className="avatar-entry-list" data-testid="avatar-entry-list">
-          {block.items.map((item, i) => <li key={i}>{item}</li>)}
+          {block.items.map((item, i) => <li key={i}><EntityText text={item} /></li>)}
         </ul>
       ) : (
-        <p key={index} className="avatar-entry-para">{block.text}</p>
+        <p key={index} className="avatar-entry-para"><EntityText text={block.text} /></p>
       )))}
     </>
   );
@@ -161,6 +195,9 @@ export function LucyThread({
   const lastIdRef = useRef<string | null>(null);
   const [newBelow, setNewBelow] = useState(false);
   const typed = useLucyTyped();
+  const agents = useKookrStore((state) => state.agents);
+  const githubState = useKookrStore((state) => state.githubState);
+  const welcome = useMemo(() => welcomeChips({ agents, githubState }), [agents, githubState]);
   // What each outcome line said when last looked at (null before the first look: a thread loaded from storage is not announced).
   const outcomeTextsRef = useRef<Map<string, string> | null>(null);
   // The button inside a card or a suggestion row that holds keyboard focus, so its going away can be noticed.
@@ -414,7 +451,7 @@ export function LucyThread({
       case 'talk-lucy':
         return (
           <li key={entry.id} className="avatar-entry avatar-entry-lucy" data-testid="avatar-live-lucy">
-            <div className="avatar-entry-bubble"><Who>{NAME}</Who>{entry.text}</div>
+            <div className="avatar-entry-bubble"><Who>{NAME}</Who><EntityText text={entry.text} /></div>
             {chipsOf(entry.chips, newest)}
             {timeOf(entry, index)}
           </li>
@@ -479,7 +516,7 @@ export function LucyThread({
           >
             <div className="avatar-entry-bubble">
               <Who>{NAME}</Who>
-              <p className="avatar-msg-text">{entry.text}</p>
+              <p className="avatar-msg-text"><EntityText text={entry.text} /></p>
               {spokenParts(entry)}
             </div>
           </li>
@@ -521,7 +558,7 @@ export function LucyThread({
             // Nothing said yet: she says hello, and offers three things to ask.
             <div className="avatar-entry avatar-entry-lucy avatar-welcome" data-testid="avatar-hint">
               <div className="avatar-entry-bubble"><Who>{NAME}</Who>{liveReady ? LIVE_HINT : WELCOME_TEXT}</div>
-              {chipsOf(WELCOME_CHIPS, true)}
+              {chipsOf(welcome, true)}
             </div>
           ) : (
             <ol className="avatar-thread-list" role="list" data-testid="avatar-messages">
