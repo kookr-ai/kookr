@@ -484,6 +484,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       cwd,
       serverPort: this.serverPort,
       sessionName: tmuxName,
+      agentType: 'opencode',
     });
     const sessionDir = await mkdtemp(join(this.sessionRoot, `kookr-opencode-${tmuxName}-`));
     this.sessionDirs.set(tmuxName, sessionDir);
@@ -536,6 +537,7 @@ export class OpenCodeAdapter implements AgentAdapter {
     const issue = opts?.issue ?? this.taskStore.getTask(taskId)?.metadata?.opencodeIssue;
     const hookEnv = {
       KOOKR_TASK_ID: taskId,
+      KOOKR_AGENT_TYPE: 'opencode',
       ...(this.serverPort ? { KOOKR_PORT: String(this.serverPort) } : {}),
       KOOKR_SESSION_DIR: sessionDir,
       ...(await resolveGateBaseEnv(cwd, taskDir, resuming, priorGateBase)),

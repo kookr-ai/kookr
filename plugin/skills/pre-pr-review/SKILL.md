@@ -261,9 +261,12 @@ reviewers' own working time.
    file (`*.test.*`, `*.spec.*`, including shell tests such as `*.test.sh`). Skill, playbook, agent, `CLAUDE.md` and other
    Markdown that defines behaviour is **not** docs. For such a diff, drop the
    `correctness` and `test` bodies and send only the `lint-like` bodies. This
-   pass may run on the cheap `lint-like` model and still posts the normal
-   verdict comment, with "lint-level pass" in its summary line, because the
-   merge wrapper needs a `pass` for every pull request.
+   pass may run on the cheap `lint-like` model (for non-Claude tasks) and still
+   posts the normal verdict comment, with "lint-level pass" in its summary line,
+   because the merge wrapper needs a `pass` for every pull request. For Claude
+   Kookr tasks (`KOOKR_AGENT_TYPE=claude-code`), every independent review —
+   including this lint-level pass — MUST still run through Antigravity
+   (`agy-review-lane.mjs`, `review-lane: agy`).
 4. **The marker records the started review.** The hook checks the marker
    before the fast gate runs, so the marker cannot mean "review passed".
    Write it right after starting the reviewer on H:

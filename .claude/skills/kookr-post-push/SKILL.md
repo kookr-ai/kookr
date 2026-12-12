@@ -135,8 +135,11 @@ the wrapper additionally refuses (exit 4) unless the PR carries a fresh-context
 reviewer verdict of `pass` with an exact `review-head-sha` for the current head.
 The `review-skipped-timeout` label is telemetry only and never bypasses the
 gate. Before calling `kookr merge`, run the [[independent-merge-review]] skill:
-it spawns a reviewer blind to your implementation reasoning (Codex lane, Claude
-fallback when Codex is rate-limited), posts the verdict comment (the
+it spawns a reviewer blind to your implementation reasoning (mandatory
+Antigravity `agy` lane via `agy-review-lane.mjs` for Claude Kookr tasks —
+enforced by `kookr merge` with `wrong-lane` exit 4, no fallback to Claude or
+Codex; Codex lane with Claude fallback for non-Claude tasks), posts the verdict
+comment (the
 `wait-verdict` step of `pnpm deliver` waits for it), and applies the
 timeout label if no verdict lands within the 10-minute budget; retry up to the
 durable default of 10 correction/review attempts, then record a concrete

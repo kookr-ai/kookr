@@ -2,11 +2,14 @@ import { describe, test, expect } from 'vitest';
 import {
   INDEPENDENT_REVIEW_MARKER,
   REVIEW_SKIPPED_TIMEOUT_LABEL,
+  CLAUDE_REQUIRED_REVIEW_LANE,
   parseVerdictComment,
   latestVerdict,
   evaluateMergeReviewGate,
   computeReviewCoverage,
   isTrustedReviewComment,
+  normalizeReviewLane,
+  resolveRequiredReviewLane,
 } from './independent-review.js';
 
 function verdictComment(opts: {
@@ -413,5 +416,84 @@ describe('evaluateMergeReviewGate: diff-bound verdicts (patch id, #3788)', () =>
       patchId: otherPid,
     });
     expect(result).toMatchObject({ allowed: true, code: 'pass', boundBy: 'patch-id' });
+  });
+});
+
+describe('required review-lane enforcement (Claude Kookr tasks -> Antigravity)', () => {
+  const head = 'e'.repeat(40);
+
+  test('normalizeReviewLane canonicalizes agy aliases and handles empty inputs', () => {
+    expect(normalizeReviewLane('agy')).toBe('agy');
+    expect(normalizeReviewLane('AGY-CLI')).toBe('agy');
+    expect(normalizeReviewLane(' Antigravity ')).toBe('agy');
+    expect(normalizeReviewLane('claude')).toBe('claude');
+    expect(normalizeReviewLane('codex')).toBe('codex');
+    expect(normalizeReviewLane('')).toBeNull();
+    expect(normalizeReviewLane(null)).toBeNull();
+  });
+
+  test('resolveRequiredReviewLane requires agy for Claude Kookr tasks only', () => {
+    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'claude-code' })).toBe(CLAUDE_REQUIRED_REVIEW_LANE);
+    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'claude' })).toBe(CLAUDE_REQUIRED_REVIEW_LANE);
+    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1' }, 'claude-code')).toBe(CLAUDE_REQUIRED_REVIEW_LANE);
+    // Non-Claude Kookr tasks and non-Kookr sessions are not pinned.
+    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'agy-cli' })).toBeNull();
+    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'codex-cli' })).toBeNull();
+    expect(resolveRequiredReviewLane({ KOOKR_AGENT_TYPE: 'claude-code' })).toBeNull();
+    expect(resolveRequiredReviewLane({})).toBeNull();
+  });
+
+  test('KOOKR_MERGE_REQUIRED_REVIEW_LANE overrides or disables the default policy', () => {
+    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'claude-code', KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'none' })).toBeNull();
+    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'claude-code', KOOKR_MERGE_REQUIRED_REVIEW_LANE: '' })).toBeNull();
+    expect(resolveRequiredReviewLane({ KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'antigravity' })).toBe('agy');
+    expect(resolveRequiredReviewLane({ KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'codex' })).toBe('codex');
+  });
+
+  test.each(['claude', 'codex', undefined])('refuses PASS from lane %s when agy is required', (lane) => {
+    const result = evaluateMergeReviewGate({
+      comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', headSha: head, lane }) }],
+      labels: [],
+      headSha: head,
+      requiredLane: 'agy',
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.code).toBe('wrong-lane');
+  });
+
+  test.each(['agy', 'antigravity', 'agy-cli'])('allows PASS from lane %s when agy is required', (lane) => {
+    const result = evaluateMergeReviewGate({
+      comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', headSha: head, lane }) }],
+      labels: [],
+      headSha: head,
+      requiredLane: 'agy',
+    });
+    expect(result).toMatchObject({ allowed: true, code: 'pass', boundBy: 'head-sha' });
+  });
+
+  test('a later agy PASS after an earlier claude PASS on the same head is allowed', () => {
+    const result = evaluateMergeReviewGate({
+      comments: [
+        { authorAssociation: 'OWNER', createdAt: '2026-12-01T10:00:00Z', body: verdictComment({ verdict: 'pass', headSha: head, lane: 'claude' }) },
+        { authorAssociation: 'OWNER', createdAt: '2026-12-01T10:05:00Z', body: verdictComment({ verdict: 'pass', headSha: head, lane: 'agy' }) },
+      ],
+      labels: [],
+      headSha: head,
+      requiredLane: 'agy',
+    });
+    expect(result).toMatchObject({ allowed: true, code: 'pass' });
+  });
+
+  test('sticky-block still takes precedence over wrong-lane', () => {
+    const result = evaluateMergeReviewGate({
+      comments: [
+        { authorAssociation: 'OWNER', createdAt: '2026-12-01T10:00:00Z', body: verdictComment({ verdict: 'block', headSha: head, lane: 'agy' }) },
+        { authorAssociation: 'OWNER', createdAt: '2026-12-01T10:05:00Z', body: verdictComment({ verdict: 'pass', headSha: head, lane: 'claude' }) },
+      ],
+      labels: [],
+      headSha: head,
+      requiredLane: 'agy',
+    });
+    expect(result).toMatchObject({ allowed: false, code: 'sticky-block' });
   });
 });

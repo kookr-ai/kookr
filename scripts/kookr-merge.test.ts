@@ -335,18 +335,24 @@ function runMerge(
   // delivery-gate config, never in this repository: the real checkout's
   // origin/main may configure an integration branch (#3797).
   const runCwd = cwd ?? defaultCheckout();
+  const baseEnv: Record<string, string | undefined> = {
+    ...gitExecEnv(),
+    PATH: `${stubDir}:${process.env.PATH ?? ''}`,
+    // Isolate watch_checks from the independent-review gate.
+    KOOKR_MERGE_REQUIRE_REVIEW: '0',
+    // Keep the poll loop snappy for the time-bounded tests.
+    KOOKR_MERGE_CHECK_INTERVAL_SECONDS: '1',
+    KOOKR_MERGE_CHECK_TIMEOUT_SECONDS: '30',
+  };
+  delete baseEnv.KOOKR_TASK_ID;
+  delete baseEnv.KOOKR_AGENT_TYPE;
+  delete baseEnv.KOOKR_MERGE_REQUIRED_REVIEW_LANE;
   const result = spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf8',
     timeout: 30_000,
     cwd: runCwd,
     env: {
-      ...gitExecEnv(),
-      PATH: `${stubDir}:${process.env.PATH ?? ''}`,
-      // Isolate watch_checks from the independent-review gate.
-      KOOKR_MERGE_REQUIRE_REVIEW: '0',
-      // Keep the poll loop snappy for the time-bounded tests.
-      KOOKR_MERGE_CHECK_INTERVAL_SECONDS: '1',
-      KOOKR_MERGE_CHECK_TIMEOUT_SECONDS: '30',
+      ...baseEnv,
       ...env,
     },
   });

@@ -123,7 +123,34 @@ export function isTrustedComment(comment) {
   return TRUSTED_AUTHOR_ASSOCIATIONS.includes(association);
 }
 
-/** Latest verdict comment: { verdict, headSha } or null. Pass trusted bodies only. */
+/**
+ * Mirrors `normalizeReviewLane` and `resolveRequiredReviewLane`
+ * (`src/core/independent-review.ts`); a drift test pins both.
+ */
+export function normalizeReviewLane(lane) {
+  const value = String(lane ?? '').trim().toLowerCase();
+  if (!value) return null;
+  if (value === 'antigravity' || value === 'agy-cli') return 'agy';
+  return value;
+}
+
+export function resolveRequiredReviewLane({ task = null, env = process.env } = {}) {
+  if (env && Object.prototype.hasOwnProperty.call(env, 'KOOKR_MERGE_REQUIRED_REVIEW_LANE') && env.KOOKR_MERGE_REQUIRED_REVIEW_LANE !== undefined) {
+    const explicit = normalizeReviewLane(env.KOOKR_MERGE_REQUIRED_REVIEW_LANE);
+    if (!explicit || explicit === 'none' || explicit === 'any' || explicit === '0' || explicit === 'false') {
+      return null;
+    }
+    return explicit;
+  }
+  const hasTaskId = Boolean(env?.KOOKR_TASK_ID?.trim());
+  const rawAgent = String(env?.KOOKR_AGENT_TYPE ?? task?.agentType ?? '').trim().toLowerCase();
+  if (hasTaskId && (rawAgent === 'claude-code' || rawAgent === 'claude')) {
+    return 'agy';
+  }
+  return null;
+}
+
+/** Latest verdict comment: { verdict, headSha, lane } or null. Pass trusted bodies only. */
 export function latestVerdict(commentBodies) {
   let found = null;
   for (const body of commentBodies) {
@@ -131,7 +158,16 @@ export function latestVerdict(commentBodies) {
     const v = /kookr-review-verdict:\s*(pass|block)/i.exec(body);
     if (!v) continue;
     const sha = /review-head-sha:\s*([0-9a-f]{7,40})/i.exec(body);
-    found = { verdict: v[1].toLowerCase(), headSha: sha ? sha[1].toLowerCase() : null };
+    let laneValue = null;
+    for (const rawLine of body.split(/\r?\n/)) {
+      const m = /^\s*review-lane:\s*(\S+)/i.exec(rawLine);
+      if (m) laneValue = m[1].toLowerCase();
+    }
+    found = {
+      verdict: v[1].toLowerCase(),
+      headSha: sha ? sha[1].toLowerCase() : null,
+      lane: laneValue,
+    };
   }
   return found;
 }
@@ -140,7 +176,7 @@ export function latestVerdict(commentBodies) {
  * Pure decision. Returns a block reason string, or null to allow the stop.
  * pr: { number, headSha, comments: { body, authorAssociation }[] } | null
  */
-export function decide({ event, testOutcome, pr, mergeAuthority, advisoryReview }) {
+export function decide({ event, testOutcome, pr, mergeAuthority, advisoryReview, requiredLane = null }) {
   if (!event || event.stop_hook_active) return null;
   if (isParked(event)) return null;
   if (!pr) return null;
@@ -155,8 +191,15 @@ export function decide({ event, testOutcome, pr, mergeAuthority, advisoryReview 
   if (!mergeAuthority || advisoryReview) return null;
   const bodies = (pr.comments ?? []).filter(isTrustedComment).map((c) => String(c.body ?? ''));
   if (bodies.some((b) => /review-skipped-timeout/.test(b))) return null;
+  const reqLane = normalizeReviewLane(requiredLane);
   const v = latestVerdict(bodies);
   if (!v) {
+    if (reqLane === 'agy') {
+      return (
+        `PR #${pr.number} is open with no independent review verdict. Claude Kookr tasks must be reviewed by Antigravity: ` +
+        `run the Antigravity review lane (agy-review-lane.mjs in independent-merge-review) and post the exact-head verdict with review-lane: agy, then continue to the merge gate.`
+      );
+    }
     return (
       `PR #${pr.number} is open with no independent review verdict. Launching the independent review is your step: ` +
       `run the independent-merge-review skill and post the exact-head verdict, then continue to the merge gate.`
@@ -168,6 +211,12 @@ export function decide({ event, testOutcome, pr, mergeAuthority, advisoryReview 
   const fresh = v.headSha && pr.headSha && pr.headSha.toLowerCase().startsWith(v.headSha.slice(0, 7));
   if (!fresh) {
     return `PR #${pr.number} head moved since the last review verdict. Re-run the independent review for the current head.`;
+  }
+  if (reqLane && normalizeReviewLane(v.lane) !== reqLane) {
+    return (
+      `PR #${pr.number} has a pass verdict from review-lane '${v.lane ?? 'none'}', but this task requires review-lane '${reqLane}' ` +
+      `(Claude Kookr tasks must be reviewed by Antigravity). Run agy-review-lane.mjs from the independent-merge-review skill and post a fresh verdict with review-lane: ${reqLane}.`
+    );
   }
   return `PR #${pr.number} is open, reviewed (pass) and this task holds merge authority. Run the merge gate (kookr merge) now.`;
 }
@@ -259,7 +308,9 @@ async function main() {
     };
     let testOutcome = null;
     if (event.transcript_path) testOutcome = lastTestOutcome(readFileSync(event.transcript_path, 'utf-8'));
-    const mergeAuthority = hasMergeAuthority(await fetchTask());
+    const task = await fetchTask();
+    const mergeAuthority = hasMergeAuthority(task);
+    const requiredLane = resolveRequiredReviewLane({ task, env: process.env });
     let advisoryReview = false;
     try {
       const root = sh('git', ['rev-parse', '--show-toplevel'], cwd).trim();
@@ -273,7 +324,7 @@ async function main() {
     } catch {
       /* not a git root: treat as non-advisory */
     }
-    const reason = decide({ event, testOutcome, pr, mergeAuthority, advisoryReview });
+    const reason = decide({ event, testOutcome, pr, mergeAuthority, advisoryReview, requiredLane });
     if (!reason) return 0;
     process.stderr.write(`${reason}\n(If this step is genuinely not yours to take, say so in one line and stop; this hook blocks once.)\n`);
     return 2;

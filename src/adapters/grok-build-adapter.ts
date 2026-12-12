@@ -549,6 +549,7 @@ export class GrokBuildAdapter implements AgentAdapter {
       cwd,
       serverPort: this.serverPort,
       sessionName: tmuxName,
+      agentType: 'grok-build',
     });
 
     // Compose an isolated per-session GROK_HOME: monitoring hooks + linked

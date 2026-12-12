@@ -7,6 +7,9 @@ import {
   INDEPENDENT_REVIEW_MARKER,
   REVIEW_SKIPPED_TIMEOUT_LABEL,
   REQUIRE_REVIEW_ENV,
+  REQUIRE_REVIEW_LANE_ENV,
+  REVIEW_LANE_LINE_PREFIX,
+  AGENT_TYPE_ENV,
 } from './independent-review.js';
 
 const repoRoot = join(import.meta.dirname, '..', '..');
@@ -21,10 +24,13 @@ const mergeScript = join(repoRoot, 'scripts', 'kookr-merge.sh');
 describe('kookr-merge.sh review-gate literals stay in sync with independent-review.ts', () => {
   const script = readFileSync(mergeScript, 'utf-8');
 
-  test('embeds the review marker, timeout label, and env toggle', () => {
+  test('embeds the review marker, timeout label, lane prefix, and env toggles', () => {
     expect(script).toContain(INDEPENDENT_REVIEW_MARKER);
     expect(script).toContain(REVIEW_SKIPPED_TIMEOUT_LABEL);
     expect(script).toContain(REQUIRE_REVIEW_ENV);
+    expect(script).toContain(REQUIRE_REVIEW_LANE_ENV);
+    expect(script).toContain(REVIEW_LANE_LINE_PREFIX);
+    expect(script).toContain(AGENT_TYPE_ENV);
     // The gate must be invoked before the actual merge command.
     const gateCallIdx = script.indexOf('if ! require_review_verdict');
     const mergeIdx = script.indexOf('gh pr merge "$PR"');
@@ -120,10 +126,20 @@ fi
 echo "fake-gh: unhandled: $args" >&2; exit 99
 `;
 
-  function run(): { status: number; stdout: string; stderr: string } {
+  function run(extraEnv: Record<string, string | undefined> = {}): { status: number; stdout: string; stderr: string } {
+    const cleanEnv: NodeJS.ProcessEnv = { ...process.env, PATH: `${binDir}:${process.env.PATH}` };
+    // Strip ambient task/agent-type env so tests run hermetically even when
+    // vitest itself is invoked from a Claude Kookr task.
+    delete cleanEnv.KOOKR_TASK_ID;
+    delete cleanEnv.KOOKR_AGENT_TYPE;
+    delete cleanEnv.KOOKR_MERGE_REQUIRED_REVIEW_LANE;
+    for (const [k, v] of Object.entries(extraEnv)) {
+      if (v === undefined) delete cleanEnv[k];
+      else cleanEnv[k] = v;
+    }
     try {
       const stdout = execFileSync('bash', [mergeScript, '123', '--repo', 'owner/repo'], {
-        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+        env: cleanEnv,
         encoding: 'utf-8',
       });
       return { status: 0, stdout, stderr: '' };
@@ -137,8 +153,13 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     writeFileSync(viewFile, JSON.stringify(json));
   }
 
-  const verdictBody = (verdict: string, sha: string) =>
-    `${INDEPENDENT_REVIEW_MARKER}\nkookr-review-verdict: ${verdict}\nreview-head-sha: ${sha}`;
+  const verdictBody = (verdict: string, sha: string, lane?: string) =>
+    [
+      INDEPENDENT_REVIEW_MARKER,
+      `kookr-review-verdict: ${verdict}`,
+      ...(lane ? [`review-lane: ${lane}`] : []),
+      `review-head-sha: ${sha}`,
+    ].join('\n');
 
   beforeAll(() => {
     binDir = mkdtempSync(join(tmpdir(), 'kookr-merge-gate-'));
@@ -320,6 +341,44 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     } catch (err) {
       throw new Error(`expected disabled gate to merge, got failure: ${(err as Error).message}`);
     }
+  });
+
+  test('Claude Kookr task refuses PASS from claude, codex, or missing lane with exit 4 (wrong-lane)', () => {
+    for (const lane of ['claude', 'codex', undefined]) {
+      setView(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', lane) }] }));
+      const res = run({ KOOKR_TASK_ID: 'task-claude-1', KOOKR_AGENT_TYPE: 'claude-code' });
+      expect(res.status).toBe(4);
+      expect(res.stderr).toMatch(/wrong-lane/);
+      expect(res.stderr).toMatch(/agy-review-lane\.mjs/);
+      expect(res.stdout).not.toContain('FAKE-GH-MERGED');
+    }
+  });
+
+  test('Claude Kookr task allows PASS from agy or antigravity lane', () => {
+    for (const lane of ['agy', 'antigravity']) {
+      setView(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', lane) }] }));
+      const res = run({ KOOKR_TASK_ID: 'task-claude-1', KOOKR_AGENT_TYPE: 'claude-code' });
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain('FAKE-GH-MERGED');
+    }
+  });
+
+  test('non-Claude Kookr task still accepts claude/codex review lanes', () => {
+    setView(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }] }));
+    const res = run({ KOOKR_TASK_ID: 'task-agy-1', KOOKR_AGENT_TYPE: 'agy-cli' });
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('FAKE-GH-MERGED');
+  });
+
+  test('KOOKR_MERGE_REQUIRED_REVIEW_LANE=none overrides the Claude task lane pin', () => {
+    setView(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }] }));
+    const res = run({
+      KOOKR_TASK_ID: 'task-claude-1',
+      KOOKR_AGENT_TYPE: 'claude-code',
+      KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'none',
+    });
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('FAKE-GH-MERGED');
   });
 });
 

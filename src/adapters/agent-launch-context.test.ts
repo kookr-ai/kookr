@@ -99,6 +99,7 @@ describe('agent-launch-context', () => {
 
     expect(context.env).toEqual({
       KOOKR_TASK_ID: child.id,
+      KOOKR_AGENT_TYPE: 'claude-code',
       // Agent Notebook co-access session: the task id groups this task's `nb`
       // calls (main agent + inherited by subagents) so surfacing is measurable.
       NB_SESSION: child.id,
@@ -1300,6 +1301,27 @@ describe('resolveGitCommonDirBounded (issue #1526 Phase C / #1528)', () => {
     });
     expect(context.env.KOOKR_AGENT_ID).toBe('kookr-deadbeef');
     expect(context.env.KOOKR_TASK_ID).toBe(task.id);
+  });
+
+  test('injects KOOKR_AGENT_TYPE from explicit option or falls back to task.agentType', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask({ prompt: 'p', cwd: '/repo', agentType: 'claude-code' });
+    const fromTask = await buildAgentLaunchContext({
+      taskStore,
+      taskId: task.id,
+      cwd: '/repo',
+      agentLauncherBinDir: null,
+    });
+    expect(fromTask.env.KOOKR_AGENT_TYPE).toBe('claude-code');
+
+    const overridden = await buildAgentLaunchContext({
+      taskStore,
+      taskId: task.id,
+      cwd: '/repo',
+      agentLauncherBinDir: null,
+      agentType: 'agy-cli',
+    });
+    expect(overridden.env.KOOKR_AGENT_TYPE).toBe('agy-cli');
   });
 });
 

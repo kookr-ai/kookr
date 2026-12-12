@@ -91,6 +91,7 @@ KOOKR_REVIEW_MARKER='<!-- kookr-independent-review -->'
 KOOKR_REVIEW_TIMEOUT_LABEL='review-skipped-timeout'
 KOOKR_REVIEW_HEAD_SHA_PREFIX='review-head-sha:'
 KOOKR_REVIEW_PATCH_ID_PREFIX='review-patch-id:'
+KOOKR_REVIEW_LANE_PREFIX='review-lane:'
 
 # Integration-branch configuration reader (issue #3788); absent => behave as before.
 if [[ -f "$KOOKR_MERGE_DIR/lib/delivery-gate.sh" ]]; then
@@ -282,9 +283,44 @@ retarget_to_integration_branch() {
   RETARGETED_FROM="$default"
 }
 
+# normalize_review_lane — canonicalize review-lane aliases (`antigravity`, `agy-cli` -> `agy`).
+# Portable across bash 3.2 (macOS) and bash 5+ (Linux). Mirrors normalizeReviewLane in independent-review.ts.
+normalize_review_lane() {
+  local raw
+  raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  case "$raw" in
+    antigravity|agy-cli) printf 'agy' ;;
+    *) printf '%s' "$raw" ;;
+  esac
+}
+
+# resolve_required_review_lane — decide whether this session requires a specific review-lane.
+# Mirrors resolveRequiredReviewLane in src/core/independent-review.ts:
+#  1. Explicit KOOKR_MERGE_REQUIRED_REVIEW_LANE wins (`""`/`none`/`any`/`0`/`false` disables).
+#  2. Claude Kookr tasks (KOOKR_TASK_ID set + KOOKR_AGENT_TYPE=claude-code|claude) require `agy`.
+#  3. Otherwise empty (any lane accepted).
+resolve_required_review_lane() {
+  if [[ -n "${KOOKR_MERGE_REQUIRED_REVIEW_LANE+x}" ]]; then
+    local explicit
+    explicit="$(normalize_review_lane "$KOOKR_MERGE_REQUIRED_REVIEW_LANE")"
+    case "$explicit" in
+      ""|none|any|0|false) return 0 ;;
+      *) printf '%s' "$explicit"; return 0 ;;
+    esac
+  fi
+  if [[ -n "${KOOKR_TASK_ID:-}" ]]; then
+    local agent_type
+    agent_type="$(printf '%s' "${KOOKR_AGENT_TYPE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    case "$agent_type" in
+      claude-code|claude) printf 'agy'; return 0 ;;
+    esac
+  fi
+}
+
 # require_review_verdict — enforce the independent merge-review gate (#1717).
 # Allows the merge only when the latest reviewer verdict comment is `pass` for
-# the current head SHA. Only comments whose author has write access to the
+# the current head SHA (and from the required lane when lane pinning applies,
+# e.g. `agy` for Claude Kookr tasks). Only comments whose author has write access to the
 # repository (authorAssociation OWNER, MEMBER or COLLABORATOR) count: anyone can
 # comment on a public pull request, so any other verdict is ignored, pass or
 # block alike. Timeout labels are telemetry only. Returns 0 to allow,
@@ -296,7 +332,8 @@ require_review_verdict() {
     return 0
   fi
 
-  local view head_sha decision current_pid=""
+  local view head_sha decision current_pid="" required_lane=""
+  required_lane="$(resolve_required_review_lane)"
   # Prefer fields available across gh versions. `headRefOid` is missing on gh < ~2.14
   # (issue #1853); `commits` has been a valid `gh pr view --json` field much longer.
   # An empty head SHA is a hard block: exact-head binding is part of the safety
@@ -316,6 +353,7 @@ require_review_verdict() {
   # shellcheck disable=SC2016  # jq program, not shell
   local program='
     def strip: gsub("^\\s+|\\s+$"; "");
+    def norm_lane: ascii_downcase | strip | if . == "antigravity" or . == "agy-cli" then "agy" else . end;
     def field($lines; $prefix):
       ( [ $lines[] | select(ascii_downcase | startswith($prefix)) ] | last // "" )
       | ascii_downcase | ltrimstr($prefix) | strip;
@@ -331,7 +369,8 @@ require_review_verdict() {
         | ( $vline | ascii_downcase | ltrimstr("kookr-review-verdict:") | strip ) as $verdict
         | select($verdict == "pass" or $verdict == "block")
         | { ts: ($ts // ""), verdict: $verdict,
-            sha: field($lines; $shaPrefix), pid: field($lines; $pidPrefix) } ];
+            sha: field($lines; $shaPrefix), pid: field($lines; $pidPrefix),
+            lane: field($lines; $lanePrefix) } ];
     ([ .labels[]?.name | ascii_downcase ] | index($tlabel)) as $hasLabel
     | verdicts as $vs
     | ( $vs | sort_by(.ts) | last ) as $v
@@ -358,6 +397,8 @@ require_review_verdict() {
           and ( ($shaMatch | not) and $v.pid != ""
                 or ([ $vs[] | select(.verdict == "block" and .pid != "") ] | length > 0) ) )
         | tostring
+      elif $mode == "latest-lane" then
+        (if $v != null and $v.lane != "" then $v.lane else "none" end)
       elif $v == null then
         (if $hasLabel then "block:timeout-label" else "block:no-verdict" end)
       elif $v.verdict == "block" then
@@ -368,6 +409,8 @@ require_review_verdict() {
         "block:stale-verdict"
       elif $blockedThis then
         "block:sticky-block"
+      elif ($reqLane != "" and (($v.lane | norm_lane) != ($reqLane | norm_lane))) then
+        "block:wrong-lane"
       elif $shaMatch then
         "allow:pass"
       else
@@ -380,8 +423,10 @@ require_review_verdict() {
       --arg tlabel "$KOOKR_REVIEW_TIMEOUT_LABEL" \
       --arg shaPrefix "$KOOKR_REVIEW_HEAD_SHA_PREFIX" \
       --arg pidPrefix "$KOOKR_REVIEW_PATCH_ID_PREFIX" \
+      --arg lanePrefix "$KOOKR_REVIEW_LANE_PREFIX" \
       --arg head "$head_sha" \
       --arg cpid "$current_pid" \
+      --arg reqLane "$required_lane" \
       --arg mode "$1" "$program"
   }
 
@@ -423,7 +468,8 @@ require_review_verdict() {
       echo "kookr-merge: the latest reviewer verdict must be 'pass' with review-head-sha equal to the current head ($head_sha), or with review-patch-id equal to the id of the exact file versions the PR currently changes (it survives a rebase only when the base did not touch those files; docs/reference/environment-variables.md, api.md and cli.md are bound by the PR's own changed lines instead, see the header of scripts/review-patch-id.sh)." >&2
       echo "kookr-merge: '$KOOKR_REVIEW_TIMEOUT_LABEL' is telemetry only and cannot bypass review." >&2
       echo "kookr-merge: run the independent-merge-review skill, or set KOOKR_MERGE_REQUIRE_REVIEW=0 for a manual merge." >&2
-      local why
+      local why next_cmd
+      next_cmd="get a fresh verdict bound to head ${head_sha:-<unknown>} (independent-merge-review skill; fix the findings first after a block), then run: $(rerun_command)"
       case "${decision#block:}" in
         no-verdict) why="no reviewer verdict comment on the pull request" ;;
         timeout-label) why="only the '$KOOKR_REVIEW_TIMEOUT_LABEL' label, which is telemetry and not a verdict" ;;
@@ -431,9 +477,15 @@ require_review_verdict() {
         unbound-verdict) why="the latest 'pass' names no review-head-sha or review-patch-id" ;;
         stale-verdict) why="the latest 'pass' reviewed another head and another diff, not the current head ${head_sha:0:12}" ;;
         sticky-block) why="a 'block' on this same head or diff, which a later 'pass' on it cannot clear" ;;
+        wrong-lane)
+          local actual_lane
+          actual_lane="$(run_gate_program latest-lane)"
+          why="the latest 'pass' came from review-lane '$actual_lane', but this task requires review-lane '$required_lane' (Claude Kookr tasks must be reviewed by Antigravity)"
+          next_cmd="run the Antigravity review lane (agy-review-lane.mjs in the independent-merge-review skill) for head ${head_sha:-<unknown>} and post a verdict with 'review-lane: $required_lane', then run: $(rerun_command)"
+          ;;
         *) why="${decision#block:}" ;;
       esac
-      refuse 4 "the independent-review gate (${decision#block:})" "$why" "get a fresh verdict bound to head ${head_sha:-<unknown>} (independent-merge-review skill; fix the findings first after a block), then run: $(rerun_command)"
+      refuse 4 "the independent-review gate (${decision#block:})" "$why" "$next_cmd"
       ;;
   esac
 }

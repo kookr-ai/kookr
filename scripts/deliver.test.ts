@@ -29,10 +29,16 @@ const BODY = '/tmp/body.md';
 /** Git root of the current directory in the fakes: a checkout other than the script's own `/repo`. */
 const WORKTREE = '/work';
 
-function verdictComment(verdict: 'pass' | 'block', sha: string, createdAt: string) {
+function verdictComment(verdict: 'pass' | 'block', sha: string, createdAt: string, lane?: string) {
   return {
     authorAssociation: 'MEMBER',
-    body: `<!-- kookr-independent-review -->\nkookr-review-verdict: ${verdict}\nreview-head-sha: ${sha}\n`,
+    body: [
+      '<!-- kookr-independent-review -->',
+      `kookr-review-verdict: ${verdict}`,
+      ...(lane ? [`review-lane: ${lane}`] : []),
+      `review-head-sha: ${sha}`,
+      '',
+    ].join('\n'),
     createdAt,
   };
 }
@@ -57,6 +63,8 @@ interface FakeOptions {
   bodyExists?: boolean;
   /** stdout of `git rev-parse --show-toplevel`; default WORKTREE. */
   toplevel?: string;
+  /** Environment snapshot for review-lane policy resolution; defaults to `{}` (hermetic). */
+  env?: Record<string, string | undefined>;
 }
 
 function fakeDeps(o: FakeOptions = {}) {
@@ -96,6 +104,7 @@ function fakeDeps(o: FakeOptions = {}) {
     },
     now: () => clock,
     log: (line) => logs.push(line),
+    env: o.env ?? {},
   };
   /** Full argv of the first recorded call whose label is `l`. */
   const argvOf = (l: string) => argvs[calls.indexOf(l)];
@@ -401,6 +410,25 @@ describe('verdictState', () => {
       verdictComment('pass', HEAD, '2026-11-18T02:00:00Z'),
     ]);
     expect(verdictState(view).kind).toBe('block');
+  });
+
+  test('a PASS from the wrong review lane stops immediately when a lane is required', () => {
+    const claudePass = prView([verdictComment('pass', HEAD, '2026-11-18T01:00:00Z', 'claude')]);
+    expect(verdictState(claudePass, 'agy')).toMatchObject({ kind: 'block', reason: expect.stringMatching(/review-lane 'agy'/) });
+    const agyPass = prView([verdictComment('pass', HEAD, '2026-11-18T01:00:00Z', 'agy')]);
+    expect(verdictState(agyPass, 'agy')).toEqual({ kind: 'pass', head: HEAD });
+  });
+
+  test('wait-verdict stops with EXIT_NEEDS_DECISION on wrong-lane in a Claude Kookr task', async () => {
+    const { deps, calls, logs } = fakeDeps({
+      existingPr: '42',
+      views: [prView([verdictComment('pass', HEAD, '2026-11-18T01:00:00Z', 'claude')])],
+      env: { KOOKR_TASK_ID: 'task-1', KOOKR_AGENT_TYPE: 'claude-code' },
+    });
+    const code = await deliver(opts('--from', 'wait-verdict'), deps, CMDS);
+    expect(code).toBe(EXIT_NEEDS_DECISION);
+    expect(calls).not.toContain('kookr merge 42');
+    expect(logs.at(-1)).toMatch(/review-lane 'agy'/);
   });
 });
 

@@ -30,6 +30,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   evaluateMergeReviewGate,
+  resolveRequiredReviewLane,
   type ReviewComment,
 } from '../src/core/independent-review.js';
 
@@ -193,6 +194,8 @@ export interface DeliverDeps {
   sleep(ms: number): Promise<void>;
   now(): number;
   log(line: string): void;
+  /** Environment snapshot for review-lane policy resolution; defaults to `process.env`. */
+  env?: Record<string, string | undefined>;
 }
 
 export function realDeps(): DeliverDeps {
@@ -218,6 +221,7 @@ export function realDeps(): DeliverDeps {
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
     log: (line) => process.stdout.write(`${line}\n`),
+    env: process.env,
   };
 }
 
@@ -495,12 +499,13 @@ export const STEPS: readonly Step[] = [
         return { ok: false, code: EXIT_NEEDS_DECISION, message: 'step wait-verdict: no open PR for this branch (pass --pr <number>)' };
       }
       const { opts, deps } = ctx;
+      const requiredLane = resolveRequiredReviewLane(deps.env ?? process.env);
       const deadline = deps.now() + opts.waitTimeoutSec * 1000;
       let lastReason = '';
       for (;;) {
         const r = capture(ctx, 'gh', ['pr', 'view', pr, '--json', 'comments,commits', ...repoArgs(opts)]);
         if (r.code !== 0) return failed('wait-verdict', r.code);
-        const state = verdictState(r.stdout);
+        const state = verdictState(r.stdout, requiredLane);
         if (state.kind === 'pass') {
           deps.log(`deliver: PR #${pr}: independent-review PASS for head ${state.head.slice(0, 12)}`);
           return { ok: true };
@@ -548,7 +553,7 @@ export type VerdictState =
  * latest verdict until the reviewer posts on the new head. A BLOCK that names no
  * head cannot be tied to an older one, so it stops the run like a current one.
  */
-export function verdictState(viewJson: string): VerdictState {
+export function verdictState(viewJson: string, requiredLane?: string | null): VerdictState {
   let view: {
     comments?: Array<{ body?: string; createdAt?: string; authorAssociation?: string }>;
     commits?: Array<{ oid?: string }>;
@@ -565,8 +570,11 @@ export function verdictState(viewJson: string): VerdictState {
     createdAt: c.createdAt,
     authorAssociation: c.authorAssociation,
   }));
-  const gate = evaluateMergeReviewGate({ comments, labels: [], headSha: head });
+  const gate = evaluateMergeReviewGate({ comments, labels: [], headSha: head, requiredLane });
   if (gate.allowed) return { kind: 'pass', head };
+  if (gate.code === 'wrong-lane') {
+    return { kind: 'block', reason: gate.reason };
+  }
   if (gate.code === 'sticky-block' || (gate.code === 'blocked-finding' && (gate.verdict?.headSha === head || !gate.verdict?.headSha))) {
     return { kind: 'block', reason: `independent-review verdict is BLOCK for head ${head.slice(0, 12)}` };
   }
