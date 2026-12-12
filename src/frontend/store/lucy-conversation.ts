@@ -276,10 +276,10 @@ function mergeSaved(raw: string | null): void {
       next.push(item);
     }
   }
-  // A full saved list has dropped its oldest entries: one of ours older than its first entry fell off, it was not missed.
+  // A full saved list has dropped its oldest entries: one of ours at or before its first entry's time fell off, it was not missed. (The same millisecond counts as fell off: an entry that old would be the first to leave a full list anyway.)
   const droppedBefore = saved.length >= MAX_CONVERSATION_ENTRIES ? saved[0].at : -Infinity;
   for (const entry of entries) {
-    if (savedIds.has(entry.id) || !addedHere.has(entry.id) || entry.at < droppedBefore) continue;
+    if (savedIds.has(entry.id) || !addedHere.has(entry.id) || entry.at <= droppedBefore) continue;
     next.push(entry);
     // A draft is never saved, so holding one is not a reason to write.
     if (!(entry.kind === 'talk-you' && !entry.final)) ahead = true;

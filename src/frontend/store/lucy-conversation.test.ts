@@ -376,6 +376,13 @@ describe('lucy-conversation', () => {
       expect(getConversationEntries()).toHaveLength(MAX_CONVERSATION_ENTRIES);
       expect(getConversationEntries().some((e) => e.id === old)).toBe(false);
     });
+
+    test('an old entry of this tab with the same millisecond as the first saved one fell off too; it is not put back (#4149)', () => {
+      const old = appendConversationEntry({ kind: 'notice', text: 'old one of mine', at: 1000 });
+      const full = Array.from({ length: MAX_CONVERSATION_ENTRIES }, (_, n) => fromOther(`o${n}`, `n${n}`, { at: 1000 + n }));
+      otherTabSaves(full);
+      expect(getConversationEntries().some((e) => e.id === old)).toBe(false);
+    });
   });
 
   test('an entry can be given its id; a second one with the same id is not added', () => {

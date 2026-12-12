@@ -585,6 +585,14 @@ describe('LucySaysNotifier', () => {
     });
   });
 
+  test('a budget finding that replaced a quiet or lost-contact finding in the attention queue does not make that line untrue', () => {
+    const task: LucySaysTask = { status: 'inProgress', sessions: [{ tmuxSession: 's1' }] };
+    expect(taskEventStillTrue({ kind: 'stalled' }, task, () => 'budget_exceeded')).toBe(true);
+    expect(taskEventStillTrue({ kind: 'lost_contact' }, task, () => 'budget_exceeded')).toBe(true);
+    expect(taskEventStillTrue({ kind: 'stalled' }, task, () => 'hook_disconnected')).toBe(false);
+    expect(taskEventStillTrue({ kind: 'stalled' }, task, () => undefined)).toBe(false);
+  });
+
   test('a push that throws is survived and counts as reaching nobody', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const notifier = new LucySaysNotifier({ push: () => { throw new Error('socket gone'); }, setTimer: () => { throw new Error('no window may open'); } });

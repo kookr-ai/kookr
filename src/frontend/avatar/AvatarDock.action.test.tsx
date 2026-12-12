@@ -111,6 +111,43 @@ describe('AvatarDock: Lucy action card', () => {
     expect(q('avatar-action-card')!.getAttribute('aria-label')).toBe('Reply Lucy proposes to send');
   });
 
+  test('a card that replaces another ignores a press for a moment, then works (#4149)', async () => {
+    mount();
+    await showCard();
+    const t0 = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(t0);
+    await showCard({ ...close(), id: 'a2', expiresAt: t0 + 100_000 });
+    expect(q('avatar-action-title')!.textContent).toBe('Close Billing migration');
+    await act(async () => { q('avatar-action-confirm')!.click(); });
+    expect(posts()).toEqual([]);
+    vi.setSystemTime(t0 + 1000);
+    await act(async () => { q('avatar-action-confirm')!.click(); });
+    expect(posts()).toHaveLength(1);
+    expect(posts()[0]!.url).toContain('confirm');
+  });
+
+  test('the real order, cancelled outcome then the new proposal, also guards the new card (#4149)', async () => {
+    mount();
+    await showCard();
+    const t0 = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(t0);
+    await send({ conversationId: CONV, outcome: { outcome: 'cancelled', proposalId: 'a1' } });
+    await showCard({ ...close(), id: 'a2', expiresAt: t0 + 100_000 });
+    await act(async () => { q('avatar-action-cancel')!.click(); });
+    expect(posts()).toEqual([]);
+    vi.setSystemTime(t0 + 1000);
+    await act(async () => { q('avatar-action-cancel')!.click(); });
+    expect(posts()).toHaveLength(1);
+  });
+
+  test('a card names the task by project and short id when the server sends it (#4149)', async () => {
+    mount();
+    await showCard(reply({ taskRef: 'Billing · t1' }));
+    expect(q('avatar-action-task')!.textContent).toContain('Billing · t1');
+  });
+
   test('an answer card shows the question and the chosen choice', async () => {
     mount();
     await showCard(answer());

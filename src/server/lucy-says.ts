@@ -173,7 +173,14 @@ export function taskEventStillTrue(
   // It said it is finished while the event waited: quiet is expected now.
   if ((event.kind === 'stalled' || event.kind === 'lost_contact') && wantsReview) return false;
   const wanted = FINDING_OF_KIND[event.kind];
-  return task.sessions.some((session) => findingOf(session.tmuxSession) === wanted);
+  // The attention queue keeps one finding per session, so a later budget finding replaces this one without
+  // saying the task recovered: it does not refute the event, which stays true until a finding of another kind
+  // says otherwise. (The server's `findingOf` also falls back to the last removed finding, so a resolved
+  // finding can still read as present; that gap is older than this rule.)
+  return task.sessions.some((session) => {
+    const found = findingOf(session.tmuxSession);
+    return found === wanted || found === 'budget_exceeded';
+  });
 }
 
 export interface LucySaysNotifierDeps {

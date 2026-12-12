@@ -10,6 +10,7 @@
 import type { OperatorAskView } from '../../shared/contracts/asks.js';
 import { operatorAttention, type AttentionFinding } from '../../core/lucy-operator/attention.js';
 import type { OperatorAwayWindow, OperatorBriefingInput, OperatorBriefingTask } from '../../core/lucy-operator/operator-briefing.js';
+import { LUCY_SAYS_REVIEW_HOLD_MS } from '../../shared/contracts/lucy-says.js';
 import type { LookTask } from './look-source.js';
 
 function toMs(value: Date | string | number | undefined): number | undefined {
@@ -23,11 +24,15 @@ export function operatorBriefingInput(
   findings: readonly AttentionFinding[],
   asks: readonly OperatorAskView[],
   away?: OperatorAwayWindow,
+  nowMs: number = Date.now(),
 ): OperatorBriefingInput {
   return {
     ...(away ? { away } : {}),
     tasks: tasks.map((task): OperatorBriefingTask => {
-      const attention = operatorAttention(task, findings);
+      const found = operatorAttention(task, findings);
+      // "Says it is finished" is not news yet: Kookr closes almost all such tasks by itself, and the line she writes
+      // about it waits the same time. Until then the task counts as working, so the briefing is not "changed" by it.
+      const attention = found?.kind === 'wants_review' && found.sinceMs !== undefined && nowMs - found.sinceMs < LUCY_SAYS_REVIEW_HOLD_MS ? undefined : found;
       const endedAt = toMs(task.finishedAt) ?? toMs(task.terminatedAt);
       const costUsd = task.tokenUsage?.costUsd;
       const chainEndedAt = toMs(task.chain?.ended?.at);

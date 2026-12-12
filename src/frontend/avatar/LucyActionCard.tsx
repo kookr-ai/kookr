@@ -11,12 +11,19 @@
  * The card goes by itself at `expiresAt`, and then turns into one result line ("Sent", "Closed", or
  * the reason nothing was done) that links to the task.
  *
+ * A card that replaces another one (a new proposal while one is shown, or right after one was cancelled) is a different card: its root is keyed
+ * by the proposal id, it is scrolled into view, and for {@link ACTION_PRESS_GUARD_MS} its buttons ignore a
+ * press, so a click aimed at the card that just went away cannot confirm the new one.
+ *
  * It reuses the launch card's styles, and sits next to it above the composer: the server keeps one
  * proposal pending for both, so the two cards are never shown together.
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { confirmLucyAction, declineLucyAction, expireLucyAction, useLucyAction } from '../store/lucy-action.js';
 import type { LucyActionProposalView } from '../../shared/contracts/lucy-action.js';
+
+/** How long after a card replaces another one its buttons ignore presses (the same time as the waiting strip's). */
+export const ACTION_PRESS_GUARD_MS = 400;
 
 const KIND_LABEL: Record<LucyActionProposalView['kind'], string> = { answer: 'Answer', reply: 'Reply', close: 'Close' };
 const REGION_LABEL: Record<LucyActionProposalView['kind'], string> = {
@@ -67,6 +74,34 @@ export function LucyActionCard({ nowFn = Date.now }: { nowFn?: () => number } = 
   const [now, setNow] = useState(nowFn);
   const proposalId = proposal?.id;
   const expiresAt = proposal?.expiresAt;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const shownIdRef = useRef<string | undefined>(undefined);
+  const replacedAtRef = useRef(-Infinity);
+  const goneAtRef = useRef(-Infinity);
+
+  // A card that took the place of another one: scroll to it, and hold presses back for a moment.
+  // A layout effect, so the guard is up before the browser can deliver a click to the new card.
+  useLayoutEffect(() => {
+    const previous = shownIdRef.current;
+    shownIdRef.current = proposalId;
+    if (proposalId === previous) return;
+    if (proposalId === undefined) {
+      goneAtRef.current = Date.now();
+      return;
+    }
+    // The server cancels the old card before it sends the new one, so the old card may already be gone: a new
+    // card that comes right after one left counts as its replacement too.
+    const sinceGone = Date.now() - goneAtRef.current;
+    if (previous !== undefined || (sinceGone >= 0 && sinceGone < ACTION_PRESS_GUARD_MS)) {
+      replacedAtRef.current = Date.now();
+      rootRef.current?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [proposalId]);
+  // A clock that stepped backwards (negative elapsed time) must not keep the buttons blocked.
+  const pressGuarded = useCallback((): boolean => {
+    const since = Date.now() - replacedAtRef.current;
+    return since >= 0 && since < ACTION_PRESS_GUARD_MS;
+  }, []);
 
   // Gone by itself at `expiresAt`, and the time left is shown until then.
   useEffect(() => {
@@ -80,7 +115,7 @@ export function LucyActionCard({ nowFn = Date.now }: { nowFn?: () => number } = 
   // What became of a card is written into the conversation by the store; the card itself only waits.
   if (!proposal) return null;
   return (
-    <div className="avatar-launch" data-testid="avatar-action">
+    <div className="avatar-launch" data-testid="avatar-action" key={proposal.id} ref={rootRef}>
       {proposal && (
         <section className="avatar-launch-card" aria-label={REGION_LABEL[proposal.kind]} data-testid="avatar-action-card">
           <div className="avatar-launch-head">
@@ -88,6 +123,11 @@ export function LucyActionCard({ nowFn = Date.now }: { nowFn?: () => number } = 
             <span className="avatar-launch-project" data-testid="avatar-action-title">{proposal.title}</span>
             <span className="avatar-launch-kind" data-testid="avatar-action-kind">{KIND_LABEL[proposal.kind]}</span>
           </div>
+          {proposal.taskRef && (
+            <p className="avatar-launch-asked" data-testid="avatar-action-task">
+              <span className="avatar-live-who">Task</span> {proposal.taskRef}
+            </p>
+          )}
           {/* Long text scrolls inside the card (a region the keyboard can reach); the buttons below never do. */}
           <div className="avatar-launch-body" role="region" aria-label="What will be sent" tabIndex={0}>
             <ProposalBody proposal={proposal} />
@@ -105,7 +145,7 @@ export function LucyActionCard({ nowFn = Date.now }: { nowFn?: () => number } = 
             <button
               type="button"
               className="avatar-ask-send"
-              onClick={() => void confirmLucyAction()}
+              onClick={() => { if (!pressGuarded()) void confirmLucyAction(); }}
               aria-disabled={sending ? 'true' : undefined}
               data-testid="avatar-action-confirm"
             >
@@ -114,7 +154,7 @@ export function LucyActionCard({ nowFn = Date.now }: { nowFn?: () => number } = 
             <button
               type="button"
               className="avatar-ask-option avatar-launch-cancel"
-              onClick={() => void declineLucyAction()}
+              onClick={() => { if (!pressGuarded()) void declineLucyAction(); }}
               aria-disabled={sending ? 'true' : undefined}
               data-testid="avatar-action-cancel"
             >
