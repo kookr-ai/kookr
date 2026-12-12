@@ -68,13 +68,38 @@ async function required(runner: GitRunner, args: readonly string[]): Promise<str
   return r.stdout.trim();
 }
 
-/** Resolve a merge-base for the diff, falling back conservatively. Null ⇒ unresolved. */
+/**
+ * Branches a pull request may be cut from besides the one `--base` names. Kookr merges into
+ * `staging` ahead of `main`, so a branch cut from `staging` differs from `main` by every
+ * unpromoted pull request; comparing against `main` made the checklist ask for tests of modules
+ * other pull requests had added (#4279).
+ */
+const INTEGRATION_BRANCHES = ['staging'];
+
+/**
+ * Resolve the commit the diff starts from: the merge-base with the requested base or, when the
+ * branch was cut from an integration branch that is closer to HEAD, the merge-base with that
+ * branch (the pull request's own merge base). Null means unresolved.
+ */
 export async function resolveBase(runner: GitRunner, base: string): Promise<string | null> {
-  for (const ref of [`origin/${base}`, base]) {
-    const mb = await ok(runner, ['merge-base', ref, 'HEAD']);
-    if (mb) return mb;
+  const candidates = [base, ...INTEGRATION_BRANCHES.filter((b) => b !== base)];
+  let best: { sha: string; distance: number } | null = null;
+  for (const name of candidates) {
+    let sha: string | null = null;
+    for (const ref of [`origin/${name}`, name]) {
+      sha = await ok(runner, ['merge-base', ref, 'HEAD']);
+      if (sha) break;
+    }
+    if (!sha) continue;
+    const count = await ok(runner, ['rev-list', '--count', `${sha}..HEAD`]);
+    const distance = count !== null && /^\d+$/.test(count) ? Number(count) : Number.POSITIVE_INFINITY;
+    // An integration branch that already contains HEAD (distance 0) would make an empty diff and let the
+    // scans pass on nothing: only the requested base may be that close.
+    if (name !== base && distance === 0) continue;
+    // The requested base wins a tie, and when a distance cannot be read.
+    if (best === null || distance < best.distance) best = { sha, distance };
   }
-  return null;
+  return best?.sha ?? null;
 }
 
 /** Collect the diff facts the engine needs for the range `<baseSha>...HEAD`. */

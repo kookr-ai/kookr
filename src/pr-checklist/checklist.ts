@@ -496,8 +496,18 @@ export function findMissingEnv(addedSourceLines: string[], declaredKeys: string[
 export function findUntested(newSourceFiles: string[], testCorpus: string): string[] {
   return newSourceFiles.filter((p) => {
     const base = sourceBaseName(p);
-    return base.length > 0 && !testCorpus.includes(base);
+    return base.length > 0 && !mentionsModule(testCorpus, base);
   });
+}
+
+/**
+ * Whether `text` names the module `name` as a whole: not as part of a longer file name. A test
+ * of `ready-queue-service` does not count as a test of `ready-queue` (#4274), so the name must
+ * not touch a word character or a hyphen on either side. Pure.
+ */
+export function mentionsModule(text: string, name: string): boolean {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`).test(text);
 }
 
 /** The name a test must mention for a source file to count as tested: its file name without `.ts` or `.js`. */

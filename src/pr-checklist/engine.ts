@@ -16,6 +16,7 @@ import {
   evaluateTemplateRequiredButMissing,
   findUnparsedMarkerIds,
   isSourceFile,
+  mentionsModule,
   parseChecklist,
   sourceBaseName,
   type PathPattern,
@@ -36,6 +37,7 @@ import type { DiffFacts, VerifyReport } from './types.js';
 export const MAX_BODY_BYTES = 1024 * 1024;
 export const MAX_ENV_FILE_BYTES = 256 * 1024;
 export const MAX_TEST_FILE_BYTES = 512 * 1024;
+const OVERSIZED_FILE_MESSAGE = 'file exceeds size cap';
 export const MAX_CONFIG_BYTES = 64 * 1024;
 
 export interface VerifyInput {
@@ -166,7 +168,9 @@ export async function collectAndVerify(deps: CollectDeps): Promise<VerifyReport>
   const needsTests = !facts.baseUnresolved && newSourceFiles.length > 0;
 
   const envFileText = needsEnv ? await readTracked(runner, read, deps.cwd, '.env.example', MAX_ENV_FILE_BYTES) : '';
-  const testCorpus = needsTests ? await readTestCorpus(runner, read, deps.cwd, newSourceFiles, testPatterns) : '';
+  const tests = needsTests
+    ? await readTestCorpus(runner, read, deps.cwd, newSourceFiles, testPatterns)
+    : { corpus: '', notes: [] as string[] };
 
   // A repo that disables `pr-title` gets no title check at all — no warning
   // note either (the disable filter below only removes results).
@@ -179,11 +183,11 @@ export async function collectAndVerify(deps: CollectDeps): Promise<VerifyReport>
     body: deps.body,
     facts,
     envFileText,
-    testCorpus,
+    testCorpus: tests.corpus,
     templateText,
     disabled: config.disable,
     testPatterns,
-    configNotes: config.notes,
+    configNotes: [...config.notes, ...tests.notes],
     templateRequiredReason: deps.body === null ? deps.templateRequiredReason : undefined,
     title: deps.title,
     commitlint,
@@ -338,11 +342,11 @@ async function readTestCorpus(
   cwd: string,
   newSourceFiles: readonly string[],
   testPatterns: readonly PathPattern[] = [],
-): Promise<string> {
+): Promise<{ corpus: string; notes: string[] }> {
   const wanted = new Set(newSourceFiles.map(sourceBaseName).filter((name) => name.length > 0));
-  if (wanted.size === 0) return '';
+  if (wanted.size === 0) return { corpus: '', notes: [] };
   const listed = await runner(['ls-files', '--', ...TEST_CORPUS_PATHSPECS]);
-  if (listed.exitCode !== 0) return '';
+  if (listed.exitCode !== 0) return { corpus: '', notes: [] };
   const files = listed.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
   if (testPatterns.length > 0) {
     // The repo's declared test globs (#4257) are matched in-process, with the
@@ -357,17 +361,25 @@ async function readTestCorpus(
     }
   }
   const found: string[] = [];
+  const oversized: string[] = [];
   for (const rel of files) {
     if (wanted.size === 0) break;
-    const text = await read(resolve(cwd, rel), MAX_TEST_FILE_BYTES).catch(() => '');
+    const text = await read(resolve(cwd, rel), MAX_TEST_FILE_BYTES).catch((error: unknown) => {
+      if (error instanceof ChecklistInputError && error.message === OVERSIZED_FILE_MESSAGE) oversized.push(rel);
+      return '';
+    });
     for (const name of wanted) {
-      if (text.includes(name)) {
+      if (mentionsModule(text, name)) {
         found.push(name);
         wanted.delete(name);
       }
     }
   }
-  return found.join('\n');
+  // A skipped file is only worth a note when some module is still unmatched: it may be the test.
+  const notes = wanted.size > 0 && oversized.length > 0
+    ? [`${oversized.length} test file(s) over ${MAX_TEST_FILE_BYTES / 1024} KiB were not read, so a module only they mention reads as untested: ${oversized.join(', ')}`]
+    : [];
+  return { corpus: found.join('\n'), notes };
 }
 
 /**
@@ -387,6 +399,6 @@ export async function readConfined(root: string, absPath: string, cap: number): 
     throw new ChecklistInputError('path escapes repository root');
   }
   const buf = await readFile(real, { encoding: 'utf-8' });
-  if (buf.length > cap) throw new ChecklistInputError('file exceeds size cap');
+  if (buf.length > cap) throw new ChecklistInputError(OVERSIZED_FILE_MESSAGE);
   return buf;
 }

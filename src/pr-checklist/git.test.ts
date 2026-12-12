@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ChecklistInputError } from './errors.js';
-import { collectDiffFacts, type GitRunner } from './git.js';
+import { collectDiffFacts, resolveBase, type GitRunner } from './git.js';
 
 type Reply = { stdout?: string; stderr?: string; exitCode?: number };
 
@@ -45,5 +45,50 @@ describe('collectDiffFacts fails closed when a diff cannot be read', () => {
   it('a failure with no stderr still names the exit code', async () => {
     const git = fakeGit({ ...OK, [`diff --unified=0 ${RANGE}`]: { exitCode: 2 } });
     await expect(collectDiffFacts(git, 'main')).rejects.toThrow(/git diff --unified=0 failed: exit code 2/);
+  });
+});
+
+// #4279: a branch cut from `staging` was compared with `main`, so the checklist counted every
+// module other merged pull requests had added.
+describe('resolveBase picks the pull request\'s own merge base', () => {
+  const count = (sha: string, n: number) => ({ [`rev-list --count ${sha}..HEAD`]: { stdout: String(n) } });
+
+  it('uses staging when the branch was cut from it and staging is closer to HEAD', async () => {
+    const git = fakeGit({
+      'merge-base origin/main HEAD': { stdout: 'M' },
+      'merge-base origin/staging HEAD': { stdout: 'S' },
+      ...count('M', 40),
+      ...count('S', 3),
+    });
+    expect(await resolveBase(git, 'main')).toBe('S');
+  });
+
+  it('keeps the requested base when it is as close as, or closer than, staging', async () => {
+    const git = fakeGit({
+      'merge-base origin/main HEAD': { stdout: 'M' },
+      'merge-base origin/staging HEAD': { stdout: 'S' },
+      ...count('M', 3),
+      ...count('S', 3),
+    });
+    expect(await resolveBase(git, 'main')).toBe('M');
+  });
+
+  it('never lets staging win with an empty diff: a branch already merged into staging keeps the requested base', async () => {
+    const git = fakeGit({
+      'merge-base origin/main HEAD': { stdout: 'M' },
+      'merge-base origin/staging HEAD': { stdout: 'HEAD' },
+      ...count('M', 40),
+      ...count('HEAD', 0),
+    });
+    expect(await resolveBase(git, 'main')).toBe('M');
+  });
+
+  it('falls back to the requested base when there is no staging branch', async () => {
+    const git = fakeGit({ 'merge-base origin/main HEAD': { stdout: 'M' }, ...count('M', 3) });
+    expect(await resolveBase(git, 'main')).toBe('M');
+  });
+
+  it('is unresolved when no candidate has a merge base', async () => {
+    expect(await resolveBase(fakeGit({}), 'main')).toBeNull();
   });
 });
