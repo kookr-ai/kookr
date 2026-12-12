@@ -61,7 +61,7 @@ import { LucyPermissionNotifier, pushLucyPermissionCards } from './lucy-permissi
 import { createLucyUnpromptedLog } from './lucy-unprompted.js';
 import { DEFAULT_LUCY_PERMISSION_NOTICE_AFTER_SECONDS } from '../shared/contracts/lucy-permission.js';
 import { LUCY_OPERATOR_ACTOR_ID } from '../shared/contracts/lucy-launch.js';
-import { LucySaysNotifier, budgetDetailOfFinding, pushLucySays, taskEventForFinding, taskEventForOutcome, taskEventStillTrue } from './lucy-says.js';
+import { LucySaysNotifier, blockedOfFinding, budgetDetailOfFinding, pushLucySays, taskEventForFinding, taskEventForOutcome, taskEventStillTrue } from './lucy-says.js';
 import { FinishedAwaitingAckResidualAlerter } from './finished-awaiting-ack-residual-alert.js';
 import { SchedulesPausedResidualAlerter } from './schedules-paused-residual-alert.js';
 import { FinishedAwaitingAckAckReaperMetrics } from './finished-awaiting-ack-ack-reaper.js';
@@ -2720,7 +2720,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
         const task = taskStore.findTaskBySession(event.agentId);
         const kind = task && !isTerminalStatus(task.status) ? taskEventForFinding(event.anomaly.type, task.pendingSignal?.kind) : undefined;
         const budget = budgetDetailOfFinding(event.anomaly);
-        if (task && kind) lucySaysNotifier.note({ taskId: task.id, taskName: task.name, projectName: projectOf(task), kind, ...(budget ? { budget } : {}) });
+        const blocked = blockedOfFinding(event.anomaly);
+        if (task && kind) lucySaysNotifier.note({ taskId: task.id, taskName: task.name, projectName: projectOf(task), kind, ...(budget ? { budget } : {}), ...(blocked ? { blocked } : {}) });
       } catch (err) {
         console.warn('[lucy-says] finding note failed:', err);
       }

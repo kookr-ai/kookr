@@ -12,6 +12,9 @@ import { appendConversationEntry } from '../store/lucy-conversation.js';
 /** What each kind is about, in the words of "I won't mention ...". */
 export const LUCY_SAYS_KIND_TOPIC: Record<LucySaysMutableKind, string> = {
   task_failed: 'tasks that fail',
+  task_repeated_error: 'tasks that keep hitting the same error',
+  task_merge_conflict: 'tasks with a merge conflict',
+  task_api_error: 'tasks getting API errors',
   task_stalled: 'tasks going quiet',
   task_lost_contact: 'tasks Kookr loses contact with',
   task_over_budget: 'tasks going over budget',

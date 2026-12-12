@@ -107,6 +107,52 @@ describe('server boot: what Lucy said unprompted reaches her next turn', () => {
     await expect.poll(() => received.filter((m) => m.type === 'lucy_says').map((m) => m.text)).toEqual(['Kookr lost contact with iOS build.']);
   });
 
+  test('a task hitting a merge conflict is a line on the dashboard with fixed follow-up chips and none of the finding text', { timeout: 30_000 }, async () => {
+    server = await boot();
+    const port = (server.httpServer.address() as { port: number }).port;
+    const clash = server.taskStore.createTask('Docs link audit', tempDir);
+    server.taskStore.addSession(clash.id, { tmuxSession: 'kookr-clash', agentType: 'claude-code', cwd: tempDir, createdAt: new Date() });
+
+    const received: Array<Record<string, unknown>> = [];
+    ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    ws.on('message', (data) => {
+      try { received.push(JSON.parse(String(data)) as Record<string, unknown>); } catch { /* not JSON */ }
+    });
+    await new Promise<void>((resolve, reject) => { ws!.once('open', () => resolve()); ws!.once('error', reject); });
+    await expect.poll(() => received.some((m) => m.type === 'operatorAsks')).toBe(true);
+
+    server.queue.enqueue('kookr-clash', { agentId: 'kookr-clash', type: 'merge_conflict', severity: 'warning', explanation: 'Agent hit a git merge conflict. SECRET-PATH-IN-TEXT', detectedAt: new Date() });
+    await expect.poll(() => received.filter((m) => m.type === 'lucy_says').length).toBe(1);
+    const line = received.find((m) => m.type === 'lucy_says')!;
+    expect(line).toMatchObject({
+      kind: 'task_merge_conflict',
+      text: 'Docs link audit has hit a merge conflict.',
+      chips: ['What went wrong with Docs link audit?', "Read the terminal of Docs link audit"],
+    });
+    expect(JSON.stringify(line)).not.toContain('SECRET-PATH-IN-TEXT');
+
+  });
+
+  test('a critical API error says the task is stopped by billing or sign-in, with the same fixed chips and none of the finding text', { timeout: 30_000 }, async () => {
+    server = await boot();
+    const port = (server.httpServer.address() as { port: number }).port;
+    const flaky = server.taskStore.createTask('iOS build', tempDir);
+    server.taskStore.addSession(flaky.id, { tmuxSession: 'kookr-flaky', agentType: 'claude-code', cwd: tempDir, createdAt: new Date() });
+    const received: Array<Record<string, unknown>> = [];
+    ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    ws.on('message', (data) => {
+      try { received.push(JSON.parse(String(data)) as Record<string, unknown>); } catch { /* not JSON */ }
+    });
+    await new Promise<void>((resolve, reject) => { ws!.once('open', () => resolve()); ws!.once('error', reject); });
+    await expect.poll(() => received.some((m) => m.type === 'operatorAsks')).toBe(true);
+
+    server.queue.enqueue('kookr-flaky', { agentId: 'kookr-flaky', type: 'api_error', severity: 'critical', explanation: 'API error: billing_error. Last message: "SECRET-BILLING-TEXT"', detectedAt: new Date() });
+    await expect.poll(() => received.filter((m) => m.type === 'lucy_says').length).toBe(1);
+    const line = received.find((m) => m.type === 'lucy_says')!;
+    expect(line).toMatchObject({ kind: 'task_api_error', text: 'iOS build is stopped by an API billing or sign-in error.', chips: ['What went wrong with iOS build?', 'Read the terminal of iOS build'] });
+    expect(JSON.stringify(line)).not.toContain('SECRET-BILLING-TEXT');
+  });
+
   test('a question she read out and a line she wrote are both in the instructions of the next typed turn', { timeout: 30_000 }, async () => {
     const model = scriptedModel([{ text: 'It asked whether to ship.' }]);
     wired.model = model.port;

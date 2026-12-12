@@ -154,6 +154,8 @@ const lucySaysMessage = z.object({
   kind: z.enum(LUCY_SAYS_KINDS),
   // Only on a grouped line: the kinds it covers, one "Less like this" button each.
   kinds: z.array(z.enum(LUCY_SAYS_KINDS)).optional(),
+  // Fixed follow-up requests the server built for the line, offered as buttons under it.
+  chips: z.array(z.string()).optional(),
   text: z.string(),
   taskIds: z.array(z.string()),
   at: z.number(),
