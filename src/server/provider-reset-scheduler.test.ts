@@ -516,6 +516,15 @@ describe('ProviderResetScheduler', () => {
       expect(opts.scheduleId).toBe('sched-9');
     });
 
+    it('carries the stamped Claude account and Chrome choice only when present (#4332)', () => {
+      const withBoth = buildProviderResumeLaunch({ ...src, claudeAccount: 'work', claudeChrome: true });
+      expect(withBoth.claudeAccount).toBe('work');
+      expect(withBoth.chrome).toBe(true);
+      const without = buildProviderResumeLaunch(src);
+      expect(without).not.toHaveProperty('claudeAccount');
+      expect(without).not.toHaveProperty('chrome');
+    });
+
     it('carries profile and issue from the launch intent only when present', () => {
       const withBoth = buildProviderResumeLaunch({
         ...src,

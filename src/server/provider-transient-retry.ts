@@ -95,6 +95,10 @@ export function createProviderTransientRetryHandler(
             ...(pins.effort !== undefined ? { effort: pins.effort } : {}),
           }),
       ...(intent.intent.ralphVerdictEnv ? { ralphVerdictEnv: true } : {}),
+      // The effective Claude-only choices the original launch stamped (from the
+      // playbook frontmatter or the caller); the intent does not carry them.
+      ...(original.metadata?.claudeAccount ? { claudeAccount: original.metadata.claudeAccount } : {}),
+      ...(original.metadata?.claudeChrome ? { chrome: true } : {}),
       ...(intent.intent.profile !== undefined ? { profile: intent.intent.profile } : {}),
       ...(intent.intent.issue !== undefined ? { issue: intent.intent.issue } : {}),
       ...(intent.intent.dependencies ? { dependencies: [...intent.intent.dependencies] } : {}),

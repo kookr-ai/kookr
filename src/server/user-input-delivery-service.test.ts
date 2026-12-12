@@ -61,12 +61,26 @@ describe('UserInputDeliveryService', () => {
     });
     await service.submitMessage('s1', 'continue\n', 'respond');
 
-    service.observeProviderUserPrompt('s1', 'continue', 'hook-1');
+    const source = service.observeProviderUserPrompt('s1', 'continue', 'hook-1');
 
+    expect(source).toBe('respond');
     expect(service.getSnapshot('s1')[0]).toMatchObject({
       status: 'submitted_by_agent',
       submittedHookLineId: 'hook-1',
     });
+  });
+
+  it('reports no source for an unmatched or already observed provider prompt', async () => {
+    const service = new UserInputDeliveryService({
+      adapter: { sendInput: vi.fn(async () => undefined) },
+      idGenerator: () => 'delivery-1',
+      now: () => new Date('2026-06-06T10:00:00.000Z'),
+    });
+    await service.submitMessage('s1', 'continue', 'respond');
+
+    expect(service.observeProviderUserPrompt('s1', 'different', 'hook-1')).toBeUndefined();
+    expect(service.observeProviderUserPrompt('s1', 'continue', 'hook-2')).toBe('respond');
+    expect(service.observeProviderUserPrompt('s1', 'continue', 'hook-2')).toBeUndefined();
   });
 
   it('ignores provider prompts observed at or before delivery creation', async () => {

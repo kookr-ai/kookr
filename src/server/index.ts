@@ -42,7 +42,7 @@ import { drainLifecycles } from '../core/suggestion-telemetry.js';
 import { createRoutes } from './routes.js';
 import { PipelineStarvationService } from './pipeline-starvation-service.js';
 import { InventPriorityHealthRefresher } from './invent-priority-health-refresher.js';
-import { cancelTask, completeTask, type AgentLifecycleDeps, type TerminalInputDeps } from './agent-lifecycle.js';
+import { cancelTask, type AgentLifecycleDeps, type TerminalInputDeps } from './agent-lifecycle.js';
 import { FinishedAwaitingAckTtlReclaimMetrics } from './finished-awaiting-ack-ttl-sweep.js';
 import { HungSuspectTtlReclaimMetrics } from './hung-suspect-ttl-sweep.js';
 import { createSessionJobSnapshotter } from './session-job-snapshot.js';
@@ -300,7 +300,7 @@ import { type OssSourceWatcherFs } from './oss-source-watcher.js';
 import { migrateLegacyProtectedWorktree } from '../adapters/worktree-marker.js';
 import { cleanupReconciledTaskWorktrees, reclaimEndedChainWorktree } from '../adapters/git-worktree.js';
 import { createContributionWorkspaceServices } from './bootstrap/create-contribution-workspace-services.js';
-import { createServerLifecycleDeps, withoutAutoRetry } from './bootstrap/create-lifecycle-deps.js';
+import { createAutoRetryFreeCompleteTask, createServerLifecycleDeps } from './bootstrap/create-lifecycle-deps.js';
 import type { ScheduleService } from './schedule-service.js';
 import { createAgentRuntime, type AgentRuntimeDeps } from './bootstrap/create-agent-runtime.js';
 import type { CodexRolloutScanner } from '../adapters/codex-rollout-scanner.js';
@@ -2050,6 +2050,9 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       },
     }),
   });
+  // Ralph, playbook chains and the remote relay complete through this one
+  // auto-retry-free closure (issue #4386; tested in create-lifecycle-deps.test.ts).
+  const completeTaskWithoutAutoRetry = createAutoRetryFreeCompleteTask(serverLifecycleDeps);
 
   const lifecycleDeps: AgentLifecycleDeps = {
     monitor, watchdog, hookWatcher, interactionLog, githubScanner, autoNameTask, taskStore,
@@ -2382,7 +2385,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     terminalRelaunchEnabled: process.env.KOOKR_LOOP_TERMINAL_RELAUNCH !== 'false',
     ...(terminalRelaunchMax !== undefined ? { terminalRelaunchMax } : {}),
     // The loop owns relaunch, so no provider-transient auto-retry beside it.
-    completeTask: (taskId) => completeTask(taskId, withoutAutoRetry(serverLifecycleDeps)),
+    completeTask: (taskId) => completeTaskWithoutAutoRetry(taskId),
   });
 
   // Playbook chains (RFC rfc-playbook-chains): repeats a playbook launch as a
@@ -2414,7 +2417,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       // The dirty-worktree check awaited git; re-validate before completing.
       if (!stillValid()) return false;
       // The chain launches the next iteration itself: no auto-retry beside it.
-      await completeTask(task.id, withoutAutoRetry(serverLifecycleDeps), {
+      await completeTaskWithoutAutoRetry(task.id, {
         actorSource: 'system',
         completionPath: how === 'signalled' ? 'normal' : 'recovery',
         lessonGateExempt: how === 'signalled' ? 'chain_signal_complete' : 'chain_idle_complete',
@@ -3083,7 +3086,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     remoteLaunchBroker,
     markDone: async (taskId) => {
       // A remote operator marked it done: no provider-transient auto-retry.
-      await completeTask(taskId, withoutAutoRetry(serverLifecycleDeps));
+      await completeTaskWithoutAutoRetry(taskId);
     },
   });
   await remoteRelayRuntime.startConfigured();
@@ -4467,6 +4470,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
             projectId: intent.intent.projectId ?? task.projectId,
             agentType: intent.intent.agentType,
             autoCloseOnSignal: task.autoCloseOnSignal,
+            ...(task.metadata?.claudeAccount ? { claudeAccount: task.metadata.claudeAccount } : {}),
+            ...(task.metadata?.claudeChrome ? { claudeChrome: true } : {}),
             issueClaim: { repo: claim.repo, number: claim.number },
             provenance: task.provenance,
             launchIntent: intent.intent,

@@ -544,6 +544,45 @@ describe('launchTask', () => {
         expect(result.task.metadata?.claudeChrome).toBeUndefined();
       });
 
+      it('steers an implicit launch onto claude-code instead of failing under round-robin (#4332)', async () => {
+        const rr = {
+          ...deps,
+          getDefaultAgentType: () => 'round-robin' as const,
+          roundRobinCursor: { peek: () => 1, advance: () => {} },
+        };
+        const chromePlaybook = await launchTask(rr, { prompt: 'pb', cwd: '/tmp', playbookDefaults: { chrome: true } });
+        expect(chromePlaybook.task.agentType).toBe('claude-code');
+        expect(chromePlaybook.task.metadata?.claudeChrome).toBe(true);
+        const adHoc = await launchTask(rr, { prompt: 'p2', cwd: '/tmp', chrome: true });
+        expect(adHoc.task.agentType).toBe('claude-code');
+      });
+
+      it('steers an implicit launch with a Claude account (launch or playbook frontmatter) onto claude-code', async () => {
+        const rr = {
+          ...deps,
+          getDefaultAgentType: () => 'round-robin' as const,
+          roundRobinCursor: { peek: () => 1, advance: () => {} },
+        };
+        const viaPlaybook = await launchTask(rr, { prompt: 'a1', cwd: '/tmp', playbookDefaults: { account: 'host' } });
+        expect(viaPlaybook.task.agentType).toBe('claude-code');
+        expect(viaPlaybook.task.metadata?.claudeAccount).toBe('host');
+        const viaOpts = await launchTask(rr, { prompt: 'a2', cwd: '/tmp', claudeAccount: 'host' });
+        expect(viaOpts.task.agentType).toBe('claude-code');
+      });
+
+      it('an explicit agent pin still wins over implicit chrome steering', async () => {
+        await expect(launchTask(deps, {
+          prompt: 'p', cwd: '/tmp', agentType: 'codex-cli', playbookDefaults: { chrome: true },
+        })).rejects.toMatchObject({ code: 'chrome_requires_claude_code' });
+      });
+
+      it('does not steer onto a blacklisted claude-code', async () => {
+        const banned = { ...deps, getBlacklistedAgentTypes: () => ['claude-code' as const] };
+        await expect(launchTask(banned, {
+          prompt: 'p', cwd: '/tmp', chrome: true,
+        })).rejects.toMatchObject({ code: 'chrome_requires_claude_code' });
+      });
+
       it('fails an ad-hoc chrome launch on another agent and creates no task', async () => {
         await expect(launchTask(deps, {
           prompt: 'p', cwd: '/tmp', agentType: 'codex-cli', chrome: true,

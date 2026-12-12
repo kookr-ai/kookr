@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
 import type { TaskStore } from '../../core/tasks.js';
 import type { LifecycleDepsSources } from './create-lifecycle-deps.js';
-import { createServerLifecycleDeps, withLifecycleOverrides, withoutAutoRetry } from './create-lifecycle-deps.js';
+import { createAutoRetryFreeCompleteTask, createServerLifecycleDeps, withLifecycleOverrides, withoutAutoRetry } from './create-lifecycle-deps.js';
 
 function sources(overrides: Partial<LifecycleDepsSources> = {}): LifecycleDepsSources {
   return {
@@ -69,5 +69,27 @@ describe('withLifecycleOverrides', () => {
 
     expect(derived.activityLedger).toBe(extra.activityLedger);
     expect(derived.taskStore).toBe(base.taskStore);
+  });
+});
+
+describe('createAutoRetryFreeCompleteTask', () => {
+  test('completes with the canonical deps minus the auto-retry, forwarding task id and options', async () => {
+    const release = vi.fn(() => true);
+    const base = createServerLifecycleDeps(sources({
+      providerTransientRetry: vi.fn(),
+      providerTransientAlert: vi.fn(),
+      leaseService: { release },
+    }));
+    const complete = vi.fn(async () => undefined);
+
+    await createAutoRetryFreeCompleteTask(base, complete)('task-1', { actorSource: 'system' });
+
+    expect(complete).toHaveBeenCalledTimes(1);
+    const [taskId, deps, opts] = complete.mock.calls[0] as unknown as [string, typeof base, unknown];
+    expect(taskId).toBe('task-1');
+    expect(opts).toEqual({ actorSource: 'system' });
+    expect(deps).not.toHaveProperty('providerTransientRetry');
+    expect(deps).not.toHaveProperty('providerTransientAlert');
+    expect(deps.leaseService?.release).toBe(release);
   });
 });

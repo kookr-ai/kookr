@@ -18,7 +18,7 @@
  *   relay. A path that must behave differently derives from the canonical
  *   object with one of the named helpers below instead of rebuilding it.
  */
-import type { LifecycleDeps } from '../agent-lifecycle.js';
+import { completeTask, type LifecycleDeps } from '../agent-lifecycle.js';
 
 /**
  * Every `LifecycleDeps` key, each one required. A key that is genuinely not
@@ -48,6 +48,20 @@ export function createServerLifecycleDeps(sources: LifecycleDepsSources): Lifecy
 export function withoutAutoRetry(base: LifecycleDeps): LifecycleDeps {
   const { providerTransientRetry: _retry, providerTransientAlert: _alert, ...rest } = base;
   return rest;
+}
+
+/**
+ * A `completeTask` bound to the canonical deps minus the auto-retry. The Ralph
+ * loop, playbook chains and the remote relay each own their own relaunch (or
+ * were closed by an operator), so they complete through this one factory
+ * instead of repeating the closure in `index.ts` (issue #4386). `complete` is
+ * injectable so a test can observe the deps it receives.
+ */
+export function createAutoRetryFreeCompleteTask(
+  base: LifecycleDeps,
+  complete: typeof completeTask = completeTask,
+): (taskId: string, opts?: Parameters<typeof completeTask>[2]) => Promise<void> {
+  return (taskId, opts) => complete(taskId, withoutAutoRetry(base), opts);
 }
 
 /**

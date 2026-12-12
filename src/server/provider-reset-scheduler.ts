@@ -139,6 +139,9 @@ export interface ProviderResumeSource {
   model?: string;
   effort?: string;
   autoCloseOnSignal?: boolean;
+  /** Claude-only choices the original launch stamped (`metadata.claudeAccount` / `claudeChrome`). */
+  claudeAccount?: string;
+  claudeChrome?: boolean;
   /** The issue claim the resume dedups on — required (no claim ⇒ no resume). */
   issueClaim: { repo: string; number: number };
   provenance?: { kind: string; sourceId?: string };
@@ -189,6 +192,8 @@ export function buildProviderResumeLaunch(task: ProviderResumeSource): LaunchOpt
           ...(replayModel !== undefined ? { model: replayModel } : {}),
         }),
     ...(intent?.ralphVerdictEnv ? { ralphVerdictEnv: true } : {}),
+    ...(task.claudeAccount ? { claudeAccount: task.claudeAccount } : {}),
+    ...(task.claudeChrome ? { chrome: true } : {}),
     ...(intent?.profile !== undefined ? { profile: intent.profile } : {}),
     ...(intent?.issue !== undefined ? { issue: intent.issue } : {}),
     ...(intent?.dependencies ? { dependencies: [...intent.dependencies] } : {}),
