@@ -118,7 +118,11 @@ afterEach(async () => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-describe('wisdom review over Telegram', () => {
+// Every test here sends about fifteen messages before it waits (5 to 7 seconds
+// on a loaded host), so a wait that runs to its deadline would pass the default
+// 15 second test timeout and Vitest would report a bare timeout instead of the
+// failed assertion. 60 seconds is what the integration train gives every test.
+describe('wisdom review over Telegram', { timeout: 60_000 }, () => {
   it('sends 15 messages to the owner chat; item buttons carry opaque tokens only', async () => {
     await boot();
     expect(await service.start()).toMatchObject({ status: 'started', entries: 10, controls: 3 });
@@ -148,14 +152,14 @@ describe('wisdom review over Telegram', () => {
     const r = record();
     for (const item of r.items) tap(`wr:${item.token}:h`, item.delivery!.messageId);
     // Thirteen taps are thirteen poll, record and edit round trips: the slowest
-    // wait of the file, so it gets a longer deadline and the test a longer timeout.
+    // wait of the file, so it gets a longer deadline.
     await waitFor(() => expect(record().state).toBe('submitted'), 20_000);
     await waitFor(() => expect(toasts().filter((t) => t === 'Recorded')).toHaveLength(13));
     expect(toasts()).not.toContain('Too many taps. Try again in a minute.');
     await waitFor(() => expect(fake.outbound.editMessageText.some((e) => e.text.includes('Rated: 👍 Helpful'))).toBe(true));
     await waitFor(() => expect(fake.outbound.sendMessage.some((m) => m.text.includes(': result'))).toBe(true));
     expect(launchTask).not.toHaveBeenCalled();
-  }, 40_000);
+  });
 
   it('refuses a tap from another user, or from another message, and never logs callback data', async () => {
     await boot();
