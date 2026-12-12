@@ -791,11 +791,11 @@ describe('trouble and a failure after "says it is done" (issue #4149)', () => {
     expect(t.messages).toEqual([]);
   });
 
-  test('a task that said it is done is quiet because it waits for its review: no trouble report', async () => {
+  test('a task that said it is done and then picked up again is still reported when it goes quiet', async () => {
     const t = await launched();
     t.controller.onTaskOutcome('task-1', { kind: 'completion_ready' });
     t.controller.onTaskTrouble('task-1', 'stalled');
-    expect(reports(t).map((r) => r.kind)).toEqual(['finished']);
+    expect(reports(t).map((r) => r.kind)).toEqual(['finished', 'stalled']);
   });
 
   test('a failure after "says it is done" is reported, as a failure', async () => {

@@ -190,7 +190,7 @@ export interface LucyLaunchController {
   onTaskOutcome(taskId: string, outcome: { kind: 'completion_ready' | 'completed' | 'failed' | 'cancelled' | 'needs_input'; waitsFor?: LucyNeedsReason }, taskLabel?: string): void;
   /**
    * A task she launched went quiet or Kookr lost contact with it: tell its conversation, once per ten minutes
-   * for each kind. Nothing is said once the task has said it is done (it is quiet because it waits for its review).
+   * for each kind. The caller leaves out a task that is quiet because it waits for its review (it says so itself).
    */
   onTaskTrouble(taskId: string, trouble: LucyLaunchTrouble, taskLabel?: string): void;
   /**
@@ -674,7 +674,7 @@ export function createLucyLaunchController(deps: LucyLaunchControllerDeps): Lucy
 
     onTaskTrouble(taskId, trouble, taskLabel) {
       const conversationId = launchedFrom.get(taskId);
-      if (!conversationId || reportedDone.has(taskId)) return;
+      if (!conversationId) return;
       const key = `${taskId}:${trouble}`;
       const last = lastTrouble.get(key);
       if (last !== undefined && now() - last < TROUBLE_REPEAT_MS) return;
