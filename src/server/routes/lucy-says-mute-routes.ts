@@ -1,13 +1,14 @@
 /**
  * POST /api/lucy/says-mute: "Less like this" on one of the lines Lucy writes on her own (issue #4183).
  * Body `{ kind, muted }` adds or removes one kind of `lucySaysMutedKinds`; the answer is the whole
- * list now. The change is made here, one kind at a time and one request after another, so two
+ * list now. The change is made here, one kind at a time and in turn with every other settings change, so two
  * dashboards pressing at once cannot overwrite each other's choice the way a whole-settings write
  * would. Lucy's model has no tool for it. Owner only, like every `/api` route: a viewer is refused
  * before it gets here.
  */
 import type { Hono } from 'hono';
 import type { KookrSettings } from '../../core/settings-store.js';
+import { runSettingsExclusive } from '../settings-exclusive.js';
 import {
   isLucySaysMutableKind,
   LUCY_SAYS_MUTABLE_KINDS,
@@ -23,9 +24,6 @@ export interface LucySaysMuteRouteDeps {
 }
 
 export function registerLucySaysMuteRoutes(app: Hono, deps: LucySaysMuteRouteDeps): void {
-  // Each change reads the list after the one before it was saved.
-  let queue: Promise<unknown> = Promise.resolve();
-
   app.post('/api/lucy/says-mute', async (c) => {
     if (!deps.settings) return c.json({ error: 'Settings not configured' }, 500);
     const body = await c.req.json().catch(() => undefined) as { kind?: unknown; muted?: unknown } | undefined;
@@ -34,7 +32,8 @@ export function registerLucySaysMuteRoutes(app: Hono, deps: LucySaysMuteRouteDep
     }
     const { kind, muted } = body as { kind: LucySaysMutableKind; muted: boolean };
     const settings = deps.settings;
-    const run = queue.then(async () => {
+    // Takes turns with every other settings change, so each reads the list after the one before it was saved.
+    const run = runSettingsExclusive(settings, async () => {
       const current = settings.get();
       const kinds = new Set(current.lucySaysMutedKinds ?? []);
       if (muted) kinds.add(kind);
@@ -43,7 +42,6 @@ export function registerLucySaysMuteRoutes(app: Hono, deps: LucySaysMuteRouteDep
       await settings.update({ ...rest, ...(kinds.size > 0 ? { lucySaysMutedKinds: [...kinds] } : {}) });
       return settings.get().lucySaysMutedKinds ?? [];
     });
-    queue = run.catch(() => undefined);
     try {
       const response: LucySaysMuteResponse = { mutedKinds: await run };
       return c.json(response);

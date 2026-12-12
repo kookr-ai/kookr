@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { DEFAULT_SETTINGS, type KookrSettings } from '../../core/settings-store.js';
 import type { AgentType } from '../../shared/contracts/agent-types.js';
 import { applyKillSwitchTransition } from '../../core/automation-kill-switch.js';
+import { registerLucySaysMuteRoutes } from './lucy-says-mute-routes.js';
 import { registerSettingsRoutes, type SettingsRouteDeps } from './settings-routes.js';
 
 function mkApp(deps: SettingsRouteDeps): Hono {
@@ -344,6 +345,21 @@ describe('GET /api/settings alertDestination (issue #3924)', () => {
       body: JSON.stringify({ lucySaysMutedKinds: [] }),
     });
     expect(await sent.json()).toMatchObject({ lucySaysMutedKinds: ['task_stalled'] });
+  });
+
+  test('a mute that lands while a whole-settings save is being written is not undone by it', async () => {
+    const deps = mkRouteDeps({ initialSettings: mkSettings() });
+    const slowUpdate = deps.settings.update;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    deps.settings.update = vi.fn(async (settings: KookrSettings) => { await gate; return slowUpdate(settings); });
+    const app = mkApp(deps);
+    registerLucySaysMuteRoutes(app, { settings: deps.settings });
+    const save = app.request('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ githubPollingEnabled: false }) });
+    const mute = app.request('/api/lucy/says-mute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'task_stalled', muted: true }) });
+    release();
+    await Promise.all([save, mute]);
+    expect(deps.settings.get().lucySaysMutedKinds).toEqual(['task_stalled']);
   });
 
   test('omits the field when the getter is not wired', async () => {
