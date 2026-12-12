@@ -476,5 +476,8 @@ holds: `ts`, `taskId`, `session_id`, `tool_use_id`, `call_index`, `trigger`,
 **Safety.** It never blocks a session: it always exits 0, and the retriever
 call times out after `timeoutMs` (900). On a retriever timeout or error it
 shows nothing and logs the error in `events.jsonl`; any other failure shows
-nothing. The 10-call gap counts from launch even when launch showed nothing. To stop the trial at once, create an empty
+nothing. The 10-call gap counts from launch even when launch showed nothing.
+Per-task state is guarded by a lock directory. A lock older than 3 s belongs to
+a hook that was killed at its 5 s timeout, and the next hook removes it (one
+waiter at a time) instead of dropping its event; a hook waits up to 3.5 s. To stop the trial at once, create an empty
 `~/.kookr/lesson-trial/OFF` file, or set `"enabled": false`.

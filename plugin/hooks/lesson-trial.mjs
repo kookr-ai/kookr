@@ -131,13 +131,38 @@ export function renderBlock(lessons) {
   ].join('\n');
 }
 
-function withLock(lockDir, fn, waitMs = 2000) {
+// A holder keeps the lock for about one retriever call (timeoutMs, 900 by
+// default). The hook is killed at 5 s, and a killed hook leaves its lock behind.
+// So a lock older than LOCK_STALE_MS is dead, and a waiter waits long enough
+// (LOCK_WAIT_MS) to outlive it and still finish inside the 5 s budget.
+const LOCK_STALE_MS = 3000;
+const LOCK_WAIT_MS = 3500;
+
+function sleepMs(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+
+/**
+ * Remove a dead lock without letting two waiters both do it. Breaking is
+ * serialized through `<lock>.break`, and the lock's age is re-read while that
+ * guard is held: a waiter that saw the old lock as stale but arrives after
+ * another waiter already replaced it finds a fresh lock and leaves it alone.
+ */
+function breakStale(lockDir, staleMs) {
+  const guard = `${lockDir}.break`;
+  try { mkdirSync(guard); } catch {
+    try { if (Date.now() - statSync(guard).mtimeMs > staleMs * 2) rmdirSync(guard); } catch { /* raced */ }
+    return;
+  }
+  try { if (Date.now() - statSync(lockDir).mtimeMs > staleMs) rmdirSync(lockDir); } catch { /* gone */ }
+  finally { try { rmdirSync(guard); } catch { /* gone */ } }
+}
+
+export function withLock(lockDir, fn, waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS) {
   const until = Date.now() + waitMs;
   for (;;) {
     try { mkdirSync(lockDir); break; } catch {
-      try { if (Date.now() - statSync(lockDir).mtimeMs > 10_000) { rmdirSync(lockDir); continue; } } catch { /* raced */ }
+      breakStale(lockDir, staleMs);
       if (Date.now() > until) return { locked: false };
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      sleepMs(25);
     }
   }
   return Promise.resolve().then(fn).finally(() => { try { rmdirSync(lockDir); } catch { /* gone */ } });
