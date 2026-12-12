@@ -271,60 +271,83 @@ function writesItsOperands(words) {
   return ANY_OPERAND.has(name) || inPlaceTargets(name, words.slice(1)) !== null;
 }
 
-function destination(name, args) {
-  const p = parseArgs(args, name === 'rsync' ? [] : ['-t', '--target-directory', '-S', '--suffix']);
-  if (name !== 'rsync') {
-    const t = p.values('-t', '--target-directory');
-    if (t.length > 0) return t;
-    for (const [n] of p.opts) {
-      // `-tDIR` or a cluster ending in t whose value was the next word (`-rt DIR`).
-      if (/^-[A-Za-z]+$/.test(n) && n.includes('t')) {
-        const rest = n.slice(n.indexOf('t') + 1);
-        if (rest) return [rest];
-        const idx = args.indexOf(n);
-        if (idx !== -1 && args[idx + 1]) return [args[idx + 1]];
-      }
-    }
-  }
-  if (name === 'install' && p.has('-d', '--directory')) return p.operands;
-  if (name === 'rsync' && p.has('--remove-source-files')) return p.operands;
-  if (p.operands.length >= 2) return [p.operands[p.operands.length - 1]];
-  if (name === 'ln' && p.operands.length === 1) return ['.'];
-  return [];
-}
-
 /**
- * mv's sources and destination. The destination is the `-t` value (`-t DIR`,
- * `-tDIR`, `-ft DIR`, `--target-directory[=]DIR`), else the last operand; with
- * a `-t` form every operand is a source.
+ * Options and operands, getopt style. `short` holds the letters that take a
+ * value: in a cluster the first of them takes the rest of the word, or the
+ * next word (`-tDIR`, `-ft DIR`, `-avze ssh`). `long` lists the long options
+ * whose value is the next word; `--opt=value` is split at `=`.
  */
-function mvOperands(args) {
-  const sources = [];
-  const dest = [];
+function walkArgs(args, short, long) {
+  const operands = [];
+  const opts = [];
   let ended = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (!ended && a === '--') { ended = true; continue; }
     if (!ended && a.startsWith('--')) {
-      if (a === '--target-directory') dest.push(args[++i] ?? '');
-      else if (a.startsWith('--target-directory=')) dest.push(a.slice('--target-directory='.length));
-      else if (a === '--suffix') i++;
+      const eq = a.indexOf('=');
+      if (eq !== -1) opts.push([a.slice(0, eq), a.slice(eq + 1)]);
+      else if (long.includes(a)) opts.push([a, args[++i] ?? '']);
+      else opts.push([a, null]);
       continue;
     }
     if (!ended && a.startsWith('-') && a !== '-') {
-      // In a cluster, the first of t (target) or S (suffix) takes the rest of
-      // the word, or the next word, as its value.
-      const k = [...a.slice(1)].findIndex((ch) => ch === 't' || ch === 'S') + 1;
-      if (k > 0) {
-        const value = a.slice(k + 1) || (args[++i] ?? '');
-        if (a[k] === 't') dest.push(value);
+      for (let k = 1; k < a.length; k++) {
+        if (short.includes(a[k])) { opts.push([`-${a[k]}`, a.slice(k + 1) || (args[++i] ?? '')]); break; }
+        opts.push([`-${a[k]}`, null]);
       }
       continue;
     }
-    sources.push(a);
+    operands.push(a);
   }
-  if (dest.length === 0 && sources.length > 0) dest.push(sources.pop());
-  return { sources, dest };
+  return { operands, opts };
+}
+
+// The options that take a value, for mv and the copy commands: [short letters, long options].
+const TARGET_SUFFIX = ['tS', ['--target-directory', '--suffix']];
+const COPY_VALUED = new Map([
+  ['mv', TARGET_SUFFIX], ['ln', TARGET_SUFFIX],
+  ['cp', ['tS', ['--target-directory', '--suffix', '--sparse', '--no-preserve']]],
+  ['install', ['tSmog', ['--target-directory', '--suffix', '--mode', '--owner', '--group', '--strip-program']]],
+  // rsync has no target-directory option: its -t is --times.
+  ['rsync', ['efBTM@', [
+    '--exclude', '--include', '--filter', '--rsh', '--exclude-from', '--include-from', '--files-from',
+    '--rsync-path', '--temp-dir', '--partial-dir', '--backup-dir', '--suffix', '--compare-dest',
+    '--copy-dest', '--link-dest', '--chmod', '--chown', '--usermap', '--groupmap', '--log-file',
+    '--log-file-format', '--out-format', '--password-file', '--block-size', '--bwlimit', '--max-size',
+    '--min-size', '--timeout', '--contimeout', '--port', '--address', '--sockopts', '--max-delete',
+    '--modify-window', '--iconv', '--checksum-choice', '--compress-choice', '--compress-level',
+    '--skip-compress', '--info', '--debug', '--remote-option', '--outbuf', '--max-alloc',
+    '--stop-after', '--stop-at', '--write-batch', '--only-write-batch', '--read-batch',
+    '--protocol', '--checksum-seed', '--confine-root', '--copy-as', '--early-input', '--stderr',
+    // aliases that `rsync --help` does not list
+    '--log-format', '--zl', '--cc', '--zc', '--time-limit',
+  ]]],
+]);
+
+/**
+ * The sources and destination of mv, cp, install, ln or rsync. Option values
+ * (`--exclude wisdom`, `-m 644`, `-S .bak`) are neither. The destination is the
+ * `-t` value (`-t DIR`, `-tDIR`, `-ft DIR`, `--target-directory[=]DIR`; not for
+ * rsync), else the last operand; with a `-t` form every operand is a source.
+ * `install -d` creates every operand, and `rsync --remove-source-files` also
+ * removes its sources, so there every operand counts as a destination.
+ */
+function copyOperands(name, args) {
+  const [short, long] = COPY_VALUED.get(name);
+  const { operands, opts } = walkArgs(args, short, long);
+  const has = (...names) => opts.some(([n]) => names.includes(n));
+  if (name === 'install' && has('-d', '--directory')) return { sources: [], dest: operands };
+  if (name === 'rsync' && has('--remove-source-files')) return { sources: operands.slice(0, -1), dest: operands };
+  const dest = name === 'rsync' ? [] : opts.filter(([n]) => n === '-t' || n === '--target-directory').map(([, v]) => v);
+  if (dest.length > 0) return { sources: operands, dest };
+  // A lone operand: ln links it into `.`, mv keeps the old reading (it is the
+  // destination), and `rsync DIR` only lists, as `cp FILE` only fails.
+  if (operands.length === 1) {
+    if (name === 'ln') return { sources: operands, dest: ['.'] };
+    return name === 'mv' ? { sources: [], dest: operands } : { sources: [], dest: [] };
+  }
+  return { sources: operands.slice(0, -1), dest: operands.slice(-1) };
 }
 
 /**
@@ -600,7 +623,7 @@ function examine(w0, state, ctx) {
     const p = parseArgs(args, ANY_OPERAND.get(name));
     if (name === 'mv') {
       // A source that holds the store moves it; the destination only receives.
-      const { sources, dest } = mvOperands(args);
+      const { sources, dest } = copyOperands(name, args);
       return sources.some((o) => holdsStore(o, dir, ctx)) || dest.some((o) => receivesIntoStore(o, sources, name, dir, ctx)) ? text : null;
     }
     const recursive = name === 'rm' && (p.has('--recursive') || p.shortHas('r') || p.shortHas('R'));
@@ -608,8 +631,8 @@ function examine(w0, state, ctx) {
     return hit ? text : null;
   }
   if (DEST_ONLY.has(name)) {
-    const sources = parseArgs(args).operands;
-    return destination(name, args).some((o) => receivesIntoStore(o, sources, name, dir, ctx)) ? text : null;
+    const { sources, dest } = copyOperands(name, args);
+    return dest.some((o) => receivesIntoStore(o, sources, name, dir, ctx)) ? text : null;
   }
   if (name === 'dd') return args.some((a) => a.startsWith('of=') && inStore(a.slice(3), dir, ctx)) ? text : null;
 
