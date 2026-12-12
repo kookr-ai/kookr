@@ -226,6 +226,15 @@ describe('server boot: Lucy\'s lines about tasks and the briefing route', () => 
       expect(reports()[0]!.text).toMatch(/^The task I started.* has gone quiet\.$/);
     });
 
+    test('a conflict on it is still a line of her own: the launch controller does not report that kind', { timeout: 30_000 }, async () => {
+      const base = await boot();
+      await connect(base);
+      const mine = await launchOne();
+      server!.queue.enqueue(mine.session, { agentId: mine.session, type: 'merge_conflict', severity: 'warning', explanation: 'conflict', detectedAt: new Date() });
+      await expect.poll(lines).toEqual(['Build investigation has hit a merge conflict.']);
+      expect(reports()).toEqual([]);
+    });
+
     test('its failure is reported once, in her conversation, and not again as one of her own lines', { timeout: 30_000 }, async () => {
       const base = await boot(300);
       await connect(base);

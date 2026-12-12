@@ -26,7 +26,8 @@
  *   ten minutes.
  * - A task she launched herself is left out while the launch controller reports it, in the conversation
  *   that asked for it (it ended, needs the operator, went quiet, lost contact, or failed after saying it
- *   was done). One the controller no longer knows (the server restarted since) is written about here.
+ *   was done). One the controller no longer knows (the server restarted since) is written about here,
+ *   and so is every other kind of event about it (a conflict, repeated errors, API errors, budget).
  * - Going over budget is one line per task. The budget checker raises its finding at the project's
  *   warning threshold and again at twice it; the second, inside the ten minutes, is the same kind
  *   for the same task and adds nothing. The line says the two amounts the finding carries ("is at
@@ -65,6 +66,9 @@ import {
   type LucySaysMutableKind,
 } from '../shared/contracts/lucy-says.js';
 import type { Actor } from './auth.js';
+
+/** What the launch controller itself tells the conversation of a task Lucy launched; every other kind is still written here. */
+export const LAUNCH_REPORTED_KINDS: ReadonlySet<LucyTaskEventKind> = new Set<LucyTaskEventKind>(['failed', 'stalled', 'lost_contact', 'wants_review']);
 
 /** What happened to a task. */
 export type LucyTaskEventKind =
@@ -206,8 +210,11 @@ export interface LucySaysNotifierDeps {
    * Must not throw; a failure counts as not taken.
    */
   offline?: (line: { id: string; text: string; kind: LucySaysKind; taskIds: string[]; needsOperator: boolean }) => boolean;
-  /** True for a task Lucy launched herself that the launch controller reports; its events are left to it. */
-  isOwnLaunch?: (taskId: string) => boolean;
+  /**
+   * True for a task Lucy launched herself that the launch controller reports, for an event of a kind the
+   * controller reports ({@link LAUNCH_REPORTED_KINDS}); such an event is left to it.
+   */
+  isOwnLaunch?: (taskId: string, kind: LucyTaskEventKind) => boolean;
   /** Asked when a window closes, and when a held "wants review" comes due: is this still true of the task? Absent means yes. */
   stillTrue?: (event: LucyTaskEvent) => boolean;
   /**
@@ -394,7 +401,7 @@ export class LucySaysNotifier {
 
   /** Something happened to a task. Safe to call for every event: the rules in the file header decide. */
   note(event: LucyTaskEvent): void {
-    if (this.isOwnLaunch(event.taskId) || this.muted(event)) return;
+    if (this.isOwnLaunch(event) || this.muted(event)) return;
     const key = keyOf(event);
     const nowMs = this.now();
     const last = this.lastSaid.get(key);
@@ -497,9 +504,9 @@ export class LucySaysNotifier {
     }
   }
 
-  private isOwnLaunch(taskId: string): boolean {
+  private isOwnLaunch(event: LucyTaskEvent): boolean {
     try {
-      return this.deps.isOwnLaunch?.(taskId) === true;
+      return this.deps.isOwnLaunch?.(event.taskId, event.kind) === true;
     } catch {
       return false;
     }

@@ -15,6 +15,7 @@ import {
   taskEventForOutcome,
   taskEventStillTrue,
   windowLine,
+  LAUNCH_REPORTED_KINDS,
   type LucyTaskEvent,
   type LucyTaskEventKind,
 } from './lucy-says.js';
@@ -36,7 +37,7 @@ function harness(opts: { ownLaunches?: string[] } = {}) {
   const notifier = new LucySaysNotifier({
     onWritten: (line) => { written.push(line); },
     push: (message) => { if (dashboards > 0) sent.push(message); return dashboards; },
-    isOwnLaunch: (taskId) => (opts.ownLaunches ?? []).includes(taskId),
+    isOwnLaunch: (taskId, kind) => (opts.ownLaunches ?? []).includes(taskId) && LAUNCH_REPORTED_KINDS.has(kind),
     isMuted: (kind) => muted.has(kind),
     stillTrue: (event) => !noLongerTrue.has(`${event.taskId}:${event.kind}`),
     now: () => nowMs,
@@ -446,6 +447,13 @@ describe('LucySaysNotifier', () => {
     expect(h.pendingTimers()).toBe(0);
     h.note('t1', 'failed', 'A');
     expect(h.texts()).toEqual(['A failed.']);
+  });
+
+  test('the kinds the launch controller does not report are still written about a task she launched (issue #4149)', () => {
+    expect([...LAUNCH_REPORTED_KINDS].sort()).toEqual(['failed', 'lost_contact', 'stalled', 'wants_review']);
+    const h = harness({ ownLaunches: ['hers'] });
+    h.note('hers', 'merge_conflict', 'Her task');
+    expect(h.texts()).toEqual(['Her task has hit a merge conflict.']);
   });
 
   test('each line that reached a dashboard is reported with its tasks, so her next turn knows what she wrote (issue #4143)', () => {

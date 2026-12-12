@@ -63,7 +63,7 @@ import { LucyPermissionNotifier, pushLucyPermissionCards } from './lucy-permissi
 import { createLucyUnpromptedLog } from './lucy-unprompted.js';
 import { DEFAULT_LUCY_PERMISSION_NOTICE_AFTER_SECONDS } from '../shared/contracts/lucy-permission.js';
 import { createLucySaysOffline } from './lucy-says-offline.js';
-import { LucySaysNotifier, blockedOfFinding, budgetDetailOfFinding, pushLucySays, taskEventForFinding, taskEventForOutcome, taskEventStillTrue } from './lucy-says.js';
+import { LAUNCH_REPORTED_KINDS, LucySaysNotifier, blockedOfFinding, budgetDetailOfFinding, pushLucySays, taskEventForFinding, taskEventForOutcome, taskEventStillTrue } from './lucy-says.js';
 import { FinishedAwaitingAckResidualAlerter } from './finished-awaiting-ack-residual-alert.js';
 import { SchedulesPausedResidualAlerter } from './schedules-paused-residual-alert.js';
 import { FinishedAwaitingAckAckReaperMetrics } from './finished-awaiting-ack-ack-reaper.js';
@@ -2730,7 +2730,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     // A task she launched is reported by the launch controller, in the conversation that asked for it.
     // One she launched in this run of the server and that has not ended. After a restart, or once the
     // launch controller has forgotten it, the controller cannot report it, so the line writer does.
-    isOwnLaunch: (taskId) => lucyOperatorHolder.get()?.launch?.tracks(taskId) === true,
+    isOwnLaunch: (taskId, kind) => LAUNCH_REPORTED_KINDS.has(kind) && lucyOperatorHolder.get()?.launch?.tracks(taskId) === true,
     // Asked when a grouping window closes and when a held "wants review" comes due: a task that picked
     // up again, or that Kookr closed in the meantime, is left out.
     stillTrue: (event) => taskEventStillTrue(event, taskStore.getTask(event.taskId), (sessionId) => queue.getAnomaly(sessionId)?.type),
