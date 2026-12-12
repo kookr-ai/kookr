@@ -12,8 +12,10 @@ let disabled: boolean;
 let live: boolean;
 let ticks: number;
 
+let service: SentinelService;
+
 function app(withService = true): Hono {
-  const service = new SentinelService({
+  service = new SentinelService({
     dataDir,
     isDisabled: () => disabled,
     findLead: (id) => (id === 'lead-1' ? { id, name: 'LFM3 lead', live } : undefined),
@@ -95,6 +97,8 @@ describe('sentinel routes', () => {
     const a = app();
     await post(a, { target: 'lead-1' });
     disabled = true;
+    await service.tick();
+    expect(ticks).toBe(0);
     const refused = await post(a, { target: 'lead-1' });
     expect(refused.status).toBe(503);
     expect(await refused.json()).toMatchObject({ code: 'disabled' });

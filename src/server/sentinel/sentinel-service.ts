@@ -218,12 +218,12 @@ export class SentinelService {
     };
   }
 
-  /** Create a sentinel. In P0 it is always a dry run. */
   /** True while `KOOKR_SENTINEL_DISABLED` is on. */
   disabled(): boolean {
     return this.deps.isDisabled?.() === true;
   }
 
+  /** Create a sentinel. In P0 it is always a dry run. */
   start(input: SentinelStartInput): SentinelStatus {
     if (this.disabled()) throw new SentinelStartError('disabled', 'Sentinels are switched off (KOOKR_SENTINEL_DISABLED).');
     const forMs = input.forMs ?? SENTINEL_DEFAULT_FOR_MS;

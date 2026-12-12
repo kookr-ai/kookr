@@ -78,6 +78,17 @@ describe('kookr sentinel start', () => {
     expect(JSON.parse(json.logs[0])).toMatchObject({ ok: false, code: 'ALREADY_COVERED' });
   });
 
+  it('a start refused by KOOKR_SENTINEL_DISABLED (503, code disabled) exits 2 with the reason; a bare 503 is a server error (4)', async () => {
+    const off = () => ({ status: 503, body: { error: 'Sentinels are switched off (KOOKR_SENTINEL_DISABLED).', code: 'disabled' } });
+    const plain = run(['start', '--target', 'lead-1'], off);
+    expect(await plain.promise).toBe(2);
+    expect(plain.errs.join('')).toContain('KOOKR_SENTINEL_DISABLED');
+    const json = run(['start', '--target', 'lead-1', '--json'], off);
+    expect(await json.promise).toBe(2);
+    expect(JSON.parse(json.logs[0])).toMatchObject({ ok: false, code: 'DISABLED' });
+    expect(await run(['start', '--target', 'lead-1'], () => ({ status: 503, body: { error: 'down' } })).promise).toBe(4);
+  });
+
   it('needs --target, and reports a server error as exit 4', async () => {
     expect(await run(['start'], () => ({ status: 200, body: {} })).promise).toBe(2);
     expect(await run(['start', '--target', 'x'], () => ({ status: 500, body: {} })).promise).toBe(4);
