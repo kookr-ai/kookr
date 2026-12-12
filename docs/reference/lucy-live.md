@@ -460,7 +460,12 @@ when those two minutes are over ("Two more tasks want your review: A and B."), s
 every two minutes. The same task and the same kind of event are not written twice within ten
 minutes. A task you stopped yourself is left out, and so is a task she launched: its end is reported
 in the conversation that launched it. Nothing is written again when the page reloads or reconnects,
-and what happened while no dashboard was open is not written later; the briefing covers that.
+and what happened while no dashboard was open is not written later; the briefing covers that. The one
+exception is the phone (issue #4393): when no dashboard is open, a line that needs you (a failure, a
+merge conflict, a task that wants its review, a billing or sign-in error) is sent to your Telegram alert
+chat instead of being dropped, at the default Telegram alert level; at `KOOKR_SIGNAL_TELEGRAM_LEVEL=all`
+her other lines go too. A kind you muted with "Less like this" is never sent, at most six lines an hour
+are, and none goes to Discord. See [Operator Signal Delivery](environment-variables.md#operator-signal-delivery).
 
 **Words that could not be spoken.** A task's question and a permission notice are normally in the
 thread because their clip is. When no clip can be made (the speech service is not set up, or it

@@ -11,6 +11,7 @@ import {
   taskEventForFinding,
   blockedOfFinding,
   chipsForEvent,
+  eventNeedsOperator,
   taskEventForOutcome,
   taskEventStillTrue,
   windowLine,
@@ -901,5 +902,21 @@ describe('no dashboard open: the offline hand-off (issue #4393)', () => {
     notifier.note({ taskId: 't1', taskName: 'Build', kind: 'failed' });
     expect(offered).toEqual([]);
     notifier.dispose();
+  });
+});
+
+describe('eventNeedsOperator: what reaches the phone at the default alert level', () => {
+  test.each<[LucyTaskEventKind, boolean | undefined, boolean]>([
+    ['failed', undefined, true],
+    ['merge_conflict', undefined, true],
+    ['wants_review', undefined, true],
+    ['api_error', true, true],
+    ['api_error', undefined, false],
+    ['repeated_error', undefined, false],
+    ['lost_contact', undefined, false],
+    ['stalled', undefined, false],
+    ['over_budget', undefined, false],
+  ])('%s (blocked: %s) needs the operator: %s', (kind, blocked, expected) => {
+    expect(eventNeedsOperator({ kind, ...(blocked ? { blocked } : {}) })).toBe(expected);
   });
 });
