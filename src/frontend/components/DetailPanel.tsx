@@ -660,6 +660,18 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   useEffect(() => {
     if (agent?.taskId) composerDraftReporterRef.current?.report(agent.taskId, input);
   }, [agent?.taskId, input]);
+  // Text sent to the session from elsewhere (Lucy, `kookr reply`, another tab)
+  // went into the same prompt as a terminal draft of this task, so a draft
+  // written before that delivery is no longer unsent.
+  const latestDeliveryAt = (agent?.userInputDeliveries ?? []).reduce(
+    (latest, d) => Math.max(latest, Date.parse(d.createdAt) || 0),
+    0,
+  );
+  useEffect(() => {
+    if (agent?.taskId && latestDeliveryAt > 0) {
+      clearUnsentTerminalDraftsForTask(agent.taskId, { savedAtOrBeforeMs: latestDeliveryAt });
+    }
+  }, [agent?.taskId, latestDeliveryAt]);
   // The server forgets these reports on restart. When the dashboard reconnects,
   // send the current answer again instead of waiting for the next edit.
   const connected = useKookrStore((s) => s.connected);
@@ -1417,7 +1429,6 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
                         <TerminalPanel
                           tmuxName={agent.agentId}
                           taskId={agent.taskId ?? null}
-                          sessionStartedAtMs={agent.sessionCreatedAt ? Date.parse(agent.sessionCreatedAt) || null : null}
                           agentType={agent.agentType}
                           visible={terminalVisible}
                           onEmptySubmit={terminalEmptyEnterAdvance ? handleEmptyEnterAdvance : undefined}

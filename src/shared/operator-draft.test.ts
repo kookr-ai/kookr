@@ -79,8 +79,8 @@ describe('isMeaningfulOperatorDraft', () => {
     expect(typed('1', '2')).toBe('12');
     expect(isMeaningfulOperatorDraft('12')).toBe(false);
     expect(isMeaningfulOperatorDraft('1 2 3')).toBe(false);
-    // Longer numbers and digits mixed with text are real writing.
-    expect(isMeaningfulOperatorDraft('1234')).toBe(true);
+    // Digits mixed with text are real writing.
+    expect(isMeaningfulOperatorDraft('1111')).toBe(false);
     expect(isMeaningfulOperatorDraft('1a')).toBe(true);
   });
 });

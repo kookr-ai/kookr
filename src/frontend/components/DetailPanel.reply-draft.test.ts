@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { AgentState, ClientMessage } from '../../shared/protocol.js';
 import { detailReplyDraftKey } from '../store/detail-reply-draft.js';
+import { findRecoverableTerminalDraft, saveUnsentTerminalDraft } from '../store/unsent-terminal-drafts.js';
 import { createKookrStore, useKookrStore } from '../store/useStore.js';
 import { DetailPanel } from './DetailPanel.js';
 
@@ -175,6 +176,23 @@ describe('DetailPanel reply draft persistence', () => {
 
     expect(composer.length).toBe(before + 1);
     expect(composer.at(-1)).toEqual({ type: 'composerDraft', taskId: agent.taskId, hasDraft: true });
+  });
+
+  test('drops a stored terminal draft once input from elsewhere (Lucy, kookr reply) was delivered after it', () => {
+    const agent = makeAgent('agent-1');
+    saveUnsentTerminalDraft(agent.taskId!, 'kookr-old', 'a half-written prompt', Date.parse('2026-06-05T10:05:00.000Z'));
+    renderDetailPanel(root, agent);
+    expect(findRecoverableTerminalDraft(agent.taskId!, 'kookr-new')).not.toBeNull();
+
+    renderDetailPanel(root, {
+      ...agent,
+      userInputDeliveries: [{
+        deliveryId: 'd1', sessionId: 'kookr-old', deliverySeq: 1, source: 'lucy' as never, text: 'answer',
+        status: 'submitted' as never, createdAt: '2026-06-05T10:06:00.000Z', updatedAt: '2026-06-05T10:06:00.000Z',
+      }],
+    });
+
+    expect(findRecoverableTerminalDraft(agent.taskId!, 'kookr-new')).toBeNull();
   });
 
   test('preserves the draft when send fails', () => {

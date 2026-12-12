@@ -71,6 +71,7 @@ export class OperatorDraftRegistry {
    * which refreshes the idle bound.
    */
   recordComposerDraft(taskId: string, hasDraft: boolean, nowMs: number = Date.now()): void {
+    this.prune(nowMs);
     if (hasDraft) this.composerDrafts.set(taskId, nowMs);
     else this.composerDrafts.delete(taskId);
   }

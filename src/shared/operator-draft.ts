@@ -114,19 +114,17 @@ export function reduceOperatorDraft(draft: string, input: OperatorDraftInput): s
 
 /**
  * True when the draft holds something a human would not want to lose: at
- * least two non-blank characters, and not just a few digits. A lone character
- * is what a menu or permission answer leaves behind (`1`, `y`): those keys pick
+ * least two non-blank characters, and not just digits. A lone character is
+ * what a menu or permission answer leaves behind (`1`, `y`): those keys pick
  * an option without Enter, so the tracker sees them as typed text. Several
- * answers in a row add up (`1` then `2` leaves `12`), so a short run of digits
- * is treated as menu answers too. Counting them would hold the task open for
- * an hour, and offer "12" back as a lost prompt.
+ * answers in a row add up without limit (`1`, `1`, `1`, `1` leaves `1111`), so
+ * a draft made only of digits is treated as menu answers too. Counting them
+ * would hold the task open for an hour, and offer "12" back as a lost prompt.
  */
-export const MENU_ANSWER_MAX_DIGITS = 3;
-
 export function isMeaningfulOperatorDraft(draft: string | undefined | null): boolean {
   if (typeof draft !== 'string') return false;
   const compact = draft.replace(/\s+/g, '');
   if (Array.from(compact).length < 2) return false;
-  if (compact.length <= MENU_ANSWER_MAX_DIGITS && /^\d+$/.test(compact)) return false;
+  if (/^\d+$/.test(compact)) return false;
   return true;
 }

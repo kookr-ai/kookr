@@ -5,6 +5,7 @@ import { SearchAddon, type ISearchOptions, type ISearchResultChangeEvent } from 
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { useKookrStore } from '../store/useStore.js';
+import { isTerminalStatus } from '../../shared/contracts/task-status.js';
 import { registerTerminalSend } from '../terminal-send.js';
 import { isMultilinePaste } from '../terminal-paste.js';
 import {
@@ -48,6 +49,17 @@ import {
   usePersistedTerminalFontSize,
 } from '../hooks/usePersistedTerminalFontSize.js';
 
+/**
+ * Whether a session of `taskId` is still running, read from the dashboard's
+ * live agent list. A draft left in a live session is still in its prompt, so
+ * it is not a lost prompt to offer back.
+ */
+function isLiveSessionOf(taskId: string): (sessionName: string) => boolean {
+  return (sessionName) => useKookrStore.getState().agents.some(
+    (a) => a.agentId === sessionName && a.taskId === taskId && !isTerminalStatus(a.taskStatus ?? 'inProgress'),
+  );
+}
+
 type EmptySubmitHandler = (screen: EmptyEnterAdvanceScreen) => void;
 
 interface Props {
@@ -79,12 +91,6 @@ interface Props {
    * task (it was closed while the operator was writing) is offered back.
    */
   taskId?: string | null;
-  /**
-   * When the session on screen started (epoch ms). A stored draft touched
-   * after this belongs to another session that is still live, so it is not
-   * offered as a prompt "lost" in a closed one.
-   */
-  sessionStartedAtMs?: number | null;
 }
 
 function usesAbsoluteTuiGeometry(agentType: string | null | undefined): boolean {
@@ -182,7 +188,7 @@ function emptyTerminalEnterAdvanceScreen(
   return emptyEnterAdvances(screen, turnState) ? screen : null;
 }
 
-export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visible, agentType, onEmptySubmit, turnState, onOpenFile, taskId, sessionStartedAtMs }: Props) {
+export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visible, agentType, onEmptySubmit, turnState, onOpenFile, taskId }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
@@ -789,7 +795,7 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
     if (owner && session) saveUnsentTerminalDraft(owner, session, operatorDraftRef.current);
     // The restored prompt was sent (or erased on purpose): the old copy is done.
     if (hadDraft && operatorDraftRef.current.length === 0 && recoveredDraftRestoredRef.current && owner) {
-      discardRecoverableTerminalDrafts(owner, session);
+      discardRecoverableTerminalDrafts(owner, session, isLiveSessionOf(owner));
       recoveredDraftRestoredRef.current = false;
       setRecoveredDraftRestored(false);
       setRecoveredDraft(null);
@@ -810,7 +816,7 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
   }
 
   function dismissRecoveredDraft() {
-    if (recoveredDraft) discardRecoverableTerminalDrafts(recoveredDraft.taskId, currentTmuxRef.current);
+    if (recoveredDraft) discardRecoverableTerminalDrafts(recoveredDraft.taskId, currentTmuxRef.current, isLiveSessionOf(recoveredDraft.taskId));
     setRecoveredDraft(null);
     terminalRef.current?.focus();
   }
@@ -971,10 +977,10 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
   // A prompt left unsent in an earlier session of this task (the task was
   // closed while the operator was writing it) is offered back on reopen.
   useEffect(() => {
-    setRecoveredDraft(taskId ? findRecoverableTerminalDraft(taskId, tmuxName, sessionStartedAtMs) : null);
+    setRecoveredDraft(taskId ? findRecoverableTerminalDraft(taskId, tmuxName, isLiveSessionOf(taskId)) : null);
     recoveredDraftRestoredRef.current = false;
     setRecoveredDraftRestored(false);
-  }, [taskId, tmuxName, sessionStartedAtMs]);
+  }, [taskId, tmuxName]);
 
   // The prompt was sent from the reply box: what this panel remembers as
   // unsent is gone, and nothing is left to recover.
