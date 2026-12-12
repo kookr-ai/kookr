@@ -57,6 +57,7 @@ import { registerLucyLiveRoutes } from './routes/lucy-live-routes.js';
 import { registerLucyOperatorRoutes } from './routes/lucy-operator-routes.js';
 import { registerLucyPermissionRoutes } from './routes/lucy-permission-routes.js';
 import { registerLucySaysMuteRoutes } from './routes/lucy-says-mute-routes.js';
+import { registerLucyStandingOrdersRoutes } from './routes/lucy-standing-orders-routes.js';
 import { registerLucyBriefingRoutes } from './routes/lucy-briefing-routes.js';
 import { mergedPrsIn, operatorBriefingInput } from './lucy-operator/briefing-source.js';
 import { createLucyModelHealth } from '../core/lucy-operator/model-health.js';
@@ -312,6 +313,7 @@ export function createRoutes(deps: RouteDeps): Hono {
   registerLucyLiveRoutes(app, { lucyLiveStatus: deps.lucyLiveStatus, getLucyLiveStatus: deps.getLucyLiveStatus });
   const lucyOperator = buildLucyOperator(sharedDeps, { lifecycleCommands: taskLifecycleCommands });
   registerLucyOperatorRoutes(app, { lucyOperator, speech: sharedDeps.asks?.speech });
+  registerLucyStandingOrdersRoutes(app, { store: sharedDeps.lucyStandingOrders });
   registerLucyBriefingRoutes(app, {
     lucyOperator,
     // The same task list, findings and questions her board reads, so the briefing and her answers agree.

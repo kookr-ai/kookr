@@ -41,6 +41,15 @@ import { LUCY_PROPOSE_LAUNCH, type LucyLaunchPort } from './launch-tool.js';
 import { isLucyActionTool, LUCY_ACTION_TOOLS, resolveActionCall, type LucyActionPort } from './action-tool.js';
 import { LUCY_PROPOSE_LAUNCH_TOOL } from '../../shared/contracts/lucy-turn.js';
 
+function readStandingOrders(deps: Pick<LucyTurnDeps, 'standingOrders' | 'warn'>): readonly string[] {
+  try {
+    return deps.standingOrders?.() ?? [];
+  } catch (err) {
+    deps.warn?.(redactSpeechSecrets(`could not read the standing orders: ${err instanceof Error ? err.message : String(err)}`));
+    return [];
+  }
+}
+
 export interface LucyTurnLimits {
   /** Most model calls in one turn. */
   maxSteps: number;
@@ -102,6 +111,8 @@ export interface LucyTurnDeps {
    * is answered from them, without the model. When absent, such a turn ends with `error`.
    */
   briefing?: () => OperatorBriefingInput;
+  /** The operator's standing orders, read on each turn (issue #4394). A failure reads as none. */
+  standingOrders?: () => readonly string[];
   /**
    * Told of a model call the turn abandoned itself (nothing arrived within `firstTokenMs`), which the
    * model port cannot see: its own request was simply cancelled. Failures the port raises are the port's to record.
@@ -272,7 +283,7 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
       return result;
     }
     const messages: LucyChatMessage[] = [
-      { role: 'system', content: buildLucyOperatorPrompt(board, { canLaunch: Boolean(deps.launch), canAct: Boolean(actions), spoken: input.spoken === true, unprompted, focus }) },
+      { role: 'system', content: buildLucyOperatorPrompt(board, { canLaunch: Boolean(deps.launch), canAct: Boolean(actions), spoken: input.spoken === true, unprompted, focus, standingOrders: readStandingOrders(deps) }) },
       // The question and the remembered exchanges leave the machine too, so they get the same
       // secret hiding as the board and the look-ups (a key pasted into a question is not sent on).
       ...input.history.map((message) => ({ role: message.role, content: redactSpeechSecrets(message.content) })),

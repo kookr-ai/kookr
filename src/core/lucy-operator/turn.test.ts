@@ -867,3 +867,28 @@ describe('the first-token deadline (R8-F10)', () => {
     }
   });
 });
+
+describe('standing orders (#4394)', () => {
+  const systemOf = (model: ReturnType<typeof setup>['model']): string => (model.requests[0]!.messages[0] as { content: string }).content;
+
+  test('are put in her instructions above the trust rule, one line each, and not when there are none', async () => {
+    const withOrders = setup([{ text: 'Ok.' }]);
+    await run({ ...withOrders.deps, standingOrders: () => ['Use Codex for research tasks.', 'Keep answers\nto one sentence.'] }, { text: 'hi' });
+    const system = systemOf(withOrders.model);
+    expect(system).toContain('- Use Codex for research tasks.\n- Keep answers to one sentence.');
+    expect(system.indexOf('Standing orders.')).toBeGreaterThan(-1);
+    expect(system.indexOf('Standing orders.')).toBeLessThan(system.indexOf('\nTrust:'));
+    expect(system.indexOf('Standing orders.')).toBeLessThan(system.indexOf('The board (current):'));
+
+    const none = setup([{ text: 'Ok.' }]);
+    await run({ ...none.deps, standingOrders: () => [] }, { text: 'hi' });
+    expect(systemOf(none.model)).not.toContain('Standing orders');
+  });
+
+  test('a reader that throws leaves the turn running without them', async () => {
+    const t = setup([{ text: 'Ok.' }]);
+    const { summary } = await run({ ...t.deps, warn: () => {}, standingOrders: () => { throw new Error('disk'); } }, { text: 'hi' });
+    expect(summary.answer).toBe('Ok.');
+    expect(systemOf(t.model)).not.toContain('Standing orders');
+  });
+});

@@ -66,6 +66,8 @@ export interface LucyOperatorDeps {
    */
   unprompted?: (conversationId: string) => ReadonlyArray<LucyUnpromptedSaid & { inHistory?: true }>;
   limits?: Partial<LucyTurnLimits>;
+  /** The operator's standing orders, read on every turn (issue #4394). */
+  standingOrders?: () => readonly string[];
   /** The facts of the opening briefing: when her model fails on a turn's first call, she answers from them. */
   briefing?: () => OperatorBriefingInput;
   /** Told of a call a turn gave up on itself (nothing arrived in time), so the model's health and breaker count it. */
@@ -300,7 +302,7 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
       // Filled by the loop when the turn is over, including when this generator is abandoned mid-way.
       let settled: LucyTurnSummary | undefined;
       const inner = runLucyTurn(
-        { model: deps.model, source: deps.source, launch: deps.launch, actions: deps.actions, limits: deps.limits, briefing: deps.briefing, onModelFailure: deps.onModelFailure, now, warn, onSettled: (summary) => { settled = summary; } },
+        { model: deps.model, source: deps.source, launch: deps.launch, actions: deps.actions, limits: deps.limits, briefing: deps.briefing, standingOrders: deps.standingOrders, onModelFailure: deps.onModelFailure, now, warn, onSettled: (summary) => { settled = summary; } },
         { text: request.text, conversationId: request.conversationId, spoken: request.input === 'voice', history: historyOf(request.conversationId, startedAt), unprompted: unpromptedFor(request.conversationId, startedAt), ...(request.context ? { context: request.context } : {}), signal },
       );
       try {
