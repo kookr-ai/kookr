@@ -316,9 +316,6 @@ describe('absolute-position programs get no screen model (issue #3564)', () => {
     // Later output neither copies the ring again nor logs again.
     expect(ring.captures).toBe(captures);
     expect(log).toHaveBeenCalledTimes(1);
-    // An attach at the absolute width neither builds a model nor reads one.
-    expect(await models.seed('g', { cols: 200, rows: 50, maxBytes: 64 * 1024 })).toMatchObject({ kind: 'unavailable', reason: 'absolute-tui' });
-    expect(worker.jobs).toEqual([]);
   });
 
   it('drops the model of a session that turns into a Grok ring, and frees its budget', async () => {
@@ -348,21 +345,21 @@ describe('absolute-position programs get no screen model (issue #3564)', () => {
     expect(await seedOf(models, 'c')).toMatchObject({ kind: 'seed' });
   });
 
-  it('models a Grok-shaped session again when its PTY narrows or an attach arrives narrower', async () => {
+  it('models a Grok-shaped session again when its PTY narrows or an attach that reads a model arrives', async () => {
     const { models, worker, ring } = setup();
     vi.spyOn(console, 'log').mockImplementation(() => {});
     ring.emit('a', grokFrame(300), GROK);
     ring.emit('b', grokFrame(300), GROK);
     expect(models.stats().models).toBe(0);
-    // An attach at a narrower width (the PTY follows it): this one replays the ring, the next reads a model.
-    expect(await seedOf(models, 'a')).toMatchObject({ kind: 'unavailable', reason: 'no-model' });
-    expect(worker.ops('reset')).toHaveLength(0); // ring still at 200 columns here: judged absolute again
+    // Output at a narrower width clears it at once.
     ring.emit('a', 'x', { cols: 80, rows: 24 });
     expect(models.stats().models).toBe(1);
-    // Output at a narrower width alone also clears it.
-    ring.emit('b', 'x', { cols: 80, rows: 24 });
-    expect(models.stats().models).toBe(2);
     expect(await seedOf(models, 'a')).toMatchObject({ kind: 'seed' });
+    // So does an attach that reads a model while the PTY is still wide (a read-only viewer
+    // under 200 columns): this one replays the ring, and a model is built for the next.
+    expect(await seedOf(models, 'b')).toMatchObject({ kind: 'unavailable', reason: 'no-model' });
+    expect(models.stats().models).toBe(2);
+    expect(await seedOf(models, 'b')).toMatchObject({ kind: 'seed' });
   });
 
   it('judges a marked session again after a ration of output, so it follows the attach path', async () => {

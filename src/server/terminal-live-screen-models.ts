@@ -304,10 +304,11 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     const state = this.sessions.get(sessionId);
     if (!state) return unavailable('no-model');
     if (state.absolute) {
-      // The attach path only skips a model at the absolute width: a narrower
-      // attach reads one. It is at that width now, so build one for the next.
-      if (request.cols >= ABSOLUTE_TUI_COLS) return unavailable('absolute-tui');
+      // `SessionBridge` asks only for attaches that read a model, so this one
+      // does (a narrow attach, a read-only viewer, or a ring that has stopped
+      // matching): build one for the next.
       state.absolute = false;
+      state.unclassifiedBytes = 0;
     }
     if (!state.modelled) {
       // Build one for the next attach; this one falls back.
@@ -349,7 +350,7 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     let snapshot;
     try { snapshot = ring.captureStreamSnapshot(state.id); }
     catch { return; }
-    if (this.markAbsolute(state, snapshot.bytes, snapshot.cols)) return;
+    if (!forAttach && this.markAbsolute(state, snapshot.bytes, snapshot.cols)) return;
     const estimate = estimateLiveScreenModelBytes(snapshot.cols, snapshot.rows);
     if (this.estimatedBytes + estimate > this.budgetBytes && (!forAttach || !this.evictFor(estimate, state))) return;
     state.modelled = true;
