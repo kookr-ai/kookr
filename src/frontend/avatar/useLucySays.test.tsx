@@ -56,10 +56,10 @@ describe('useLucySaysThreadSync', () => {
   });
 
   test('the server\'s follow-up chips are stored on the entry', () => {
-    act(() => { handleLucySays(says({ id: 'a', kind: 'task_failed', chips: ['What went wrong with A?', "Read A's terminal"] })); });
+    act(() => { handleLucySays(says({ id: 'a', kind: 'task_failed', chips: ['What went wrong with A?', "Read the terminal of A"] })); });
     act(() => { handleLucySays(says({ id: 'b', kind: 'task_failed', chips: [] })); });
     const entries = getConversationEntries() as Array<{ chips?: string[] }>;
-    expect(entries[0]!.chips).toEqual(['What went wrong with A?', "Read A's terminal"]);
+    expect(entries[0]!.chips).toEqual(['What went wrong with A?', "Read the terminal of A"]);
     expect(entries[1]!.chips).toBeUndefined();
   });
 

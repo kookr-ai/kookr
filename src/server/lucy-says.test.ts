@@ -679,6 +679,20 @@ describe('the failure kinds and their follow-up chips', () => {
     expect(taskEventStillTrue({ kind: 'merge_conflict' }, waiting, () => 'api_error')).toBe(false);
     expect(taskEventStillTrue({ kind: 'repeated_error' }, { status: 'inProgress', sessions }, () => undefined)).toBe(false);
     expect(taskEventStillTrue({ kind: 'stalled' }, waiting, () => 'stale_agent')).toBe(false);
+    // Lost contact is just as expected of a task that is waiting for its review, both when it is noted and when it is checked.
+    expect(taskEventStillTrue({ kind: 'lost_contact' }, waiting, () => 'hook_disconnected')).toBe(false);
+    expect(taskEventForFinding('hook_disconnected', 'completion_ready')).toBeUndefined();
+    expect(taskEventForFinding('stale_agent', 'completion_ready')).toBeUndefined();
+  });
+
+  test('when one task has two events in a line, the buttons follow the one the line tells first', () => {
+    const h = harness();
+    h.note('t1', 'failed', 'Docs link audit');
+    h.note('t2', 'stalled', 'iOS build');
+    h.note('t2', 'failed', 'iOS build');
+    h.advance(LUCY_SAYS_GROUP_WINDOW_MS);
+    expect(h.sent[1]!.taskIds[0]).toBe('t2');
+    expect(h.sent[1]!.chips).toEqual(['What went wrong with iOS build?', 'Read the terminal of iOS build']);
   });
 
   test('grouped lines tell the new kinds in order after a failure', () => {
@@ -695,11 +709,11 @@ describe('the failure kinds and their follow-up chips', () => {
   test('a line about trouble carries fixed chips naming its first task; a review or budget line carries none', () => {
     const h = harness();
     h.note('t1', 'failed', 'Docs link audit');
-    expect(h.sent[0]!.chips).toEqual(['What went wrong with Docs link audit?', "Read Docs link audit's terminal"]);
+    expect(h.sent[0]!.chips).toEqual(['What went wrong with Docs link audit?', "Read the terminal of Docs link audit"]);
     h.note('t2', 'stalled', 'iOS build');
     h.note('t3', 'over_budget', 'Search index');
     h.advance(LUCY_SAYS_GROUP_WINDOW_MS);
-    expect(h.sent[1]!.chips).toEqual(['What is iOS build doing?', "Read iOS build's terminal"]);
+    expect(h.sent[1]!.chips).toEqual(['What is iOS build doing?', "Read the terminal of iOS build"]);
     h.advance(LUCY_SAYS_GROUP_WINDOW_MS);
     h.note('t4', 'over_budget', 'Search index');
     expect(h.sent.at(-1)!.chips).toBeUndefined();
@@ -707,7 +721,7 @@ describe('the failure kinds and their follow-up chips', () => {
 
   test('chips never carry a title that may not be said: the fallback name is used instead', () => {
     expect(chipsForEvent({ kind: 'failed', taskName: 'fix /srv/app/src/index.ts', taskId: 'abcdef123456', projectName: 'Kookr' }))
-      .toEqual(['What went wrong with a task in Kookr (abcdef12)?', "Read a task in Kookr (abcdef12)'s terminal"]);
+      .toEqual(['What went wrong with a task in Kookr (abcdef12)?', "Read the terminal of a task in Kookr (abcdef12)"]);
   });
 
   test('the new kinds can be muted like the others', () => {

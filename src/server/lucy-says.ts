@@ -289,9 +289,9 @@ export function chipsForEvent(event: Pick<LucyTaskEvent, 'kind'> & Partial<Pick<
     case 'merge_conflict':
     case 'api_error':
     case 'lost_contact':
-      return [`What went wrong with ${subject}?`, `Read ${subject}'s terminal`];
+      return [`What went wrong with ${subject}?`, `Read the terminal of ${subject}`];
     case 'stalled':
-      return [`What is ${subject} doing?`, `Read ${subject}'s terminal`];
+      return [`What is ${subject} doing?`, `Read the terminal of ${subject}`];
     case 'over_budget':
     case 'wants_review':
       return [];
@@ -426,7 +426,8 @@ export class LucySaysNotifier {
   /** Send one line. Only a line that reached a dashboard counts as written and opens the next window. */
   private write(events: readonly LucyTaskEvent[], line: { text: string; kind: LucySaysKind; taskIds: string[]; kinds?: LucySaysMutableKind[] }): void {
     const nowMs = this.now();
-    const first = events.find((event) => event.taskId === line.taskIds[0]);
+    // The line tells its worst news first; the buttons follow that kind for the first task it names.
+    const first = events.filter((event) => event.taskId === line.taskIds[0]).sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind))[0];
     const chips = first ? chipsForEvent(first) : [];
     const message: LucySaysMessage = { type: 'lucy_says', id: (this.deps.newId ?? randomUUID)(), kind: line.kind, ...(line.kinds ? { kinds: line.kinds } : {}), ...(chips.length > 0 ? { chips } : {}), text: line.text, taskIds: line.taskIds, at: nowMs };
     let reached = 0;
