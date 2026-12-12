@@ -614,7 +614,11 @@ export function LucyThread({
               {entries.map(renderEntry)}
             </ol>
           )}
-          {typed.off && !setupDismissed && <SetupCard reason={typed.offReason} onDismiss={() => setSetupDismissed(true)} />}
+          {typed.off && !setupDismissed && <SetupCard reason={typed.offReason} onDismiss={() => {
+            setSetupDismissed(true);
+            // The button that had focus is about to unmount; the thread (focusable, it scrolls) is the nearest place to land.
+            scrollRef.current?.focus();
+          }} />}
           {connecting && <p className="avatar-live-notice avatar-thread-connecting">Connecting&hellip;</p>}
           {/* Outside the list: a card is not a message. Always present, so a card arriving is seen as a new child. */}
           <div className="avatar-thread-cards" ref={cardsRef} data-testid="avatar-thread-cards">{pendingCards}</div>

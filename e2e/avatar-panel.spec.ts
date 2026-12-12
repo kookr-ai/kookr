@@ -1725,4 +1725,29 @@ test.describe('avatar panel: Lucy\'s operator column', () => {
     const main = (await page.locator('.main').boundingBox())!;
     expect(Math.round(main.x + main.width)).toBe(1440 - 380);
   });
+  test('Lucy\'s desk: Escape closes the task inspector while a task is selected in the dashboard underneath, wherever focus is', async ({ page, request }) => {
+    test.setTimeout(60_000);
+    await resetServer(request);
+    await openColumn(page, { asks: [] });
+    await launchTaskWithCard(page, request);
+    // The dashboard shows the task (its detail panel stays mounted under the desk).
+    await page.locator('.finding-card').first().click();
+    await expect(page.locator('.finding-card.selected')).toHaveCount(1);
+
+    await page.getByTestId('avatar-room-toggle').click();
+    const dock = page.getByTestId('avatar-dock');
+    await expect(dock).toHaveAttribute('data-column-mode', 'room');
+    await page.getByTestId('avatar-desk-finding-inspect').first().click();
+    const inspector = page.getByTestId('avatar-desk-inspector');
+    await expect(inspector).toBeVisible();
+
+    // Focus anywhere but inside the inspector: the key must still reach the topmost layer, not the page below.
+    await page.getByTestId('avatar-thread').focus();
+    await page.keyboard.press('Escape');
+    await expect(inspector).toHaveCount(0);
+    await expect(dock).toHaveAttribute('data-column-mode', 'room');
+    // The task is still the one shown in the dashboard: Escape did not deselect it.
+    await page.getByTestId('avatar-room-toggle').click();
+    await expect(page.locator('.finding-card.selected')).toHaveCount(1);
+  });
 });

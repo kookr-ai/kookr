@@ -5,7 +5,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { MAX_LUCY_CONTEXT_REQUEST_CHARS } from '../../shared/contracts/lucy-turn.js';
-import { LucyTypedInput, __resetLucyTypedForTests, sendLucyTypedText } from './LucyTypedInput.js';
+import { LucyTypedInput, NOT_SET_UP_TEXT, __resetLucyTypedForTests, sendLucyTypedText } from './LucyTypedInput.js';
 import { __resetLucyConversationForTests, getConversationEntries } from '../store/lucy-conversation.js';
 import { __resetLucyAskForTests, askLucyWithContext, getLucyAskState } from '../store/lucy-ask-context.js';
 
@@ -81,7 +81,7 @@ describe('Ask Lucy context in the composer', () => {
     expect(getLucyAskState().send).toBeNull();
   });
 
-  test('Lucy switched off: the waiting sentence and the attached context are both dropped', async () => {
+  test('Lucy switched off: the attached context is dropped, but the waiting sentence stays in the thread with a line saying it was not sent', async () => {
     fetcher.mockImplementationOnce(async () => new Response('{}', { status: 404 }));
     mount();
     sendLucyTypedText('first', { fetcher: fetcher as never });
@@ -89,5 +89,8 @@ describe('Ask Lucy context in the composer', () => {
     act(() => { askLucyWithContext({ taskId: 'task-1', taskName: 'Fix login', prompt: 'unused', autoSend: true }); });
     await settle();
     expect(getLucyAskState()).toMatchObject({ context: null, send: null });
+    const texts = getConversationEntries().map((entry) => `${entry.kind}:${entry.text}`);
+    expect(texts.slice(-2)).toEqual(['typed-you:unused', `typed-lucy:${NOT_SET_UP_TEXT}`]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });

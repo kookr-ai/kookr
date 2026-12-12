@@ -13,6 +13,7 @@ import { Suspense, useEffect, useRef, useState, type ComponentType, type LazyExo
 import { splitOwnPullRequests } from '../../shared/task-own-pull-requests.js';
 import { lazyWithReload } from '../lazy-with-reload.js';
 import { AskLucyButton } from '../components/AskLucyButton.js';
+import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import { useKookrStore } from '../store/useStore.js';
 import type { ChangesPanel as ChangesPanelComponent } from '../components/ChangesPanel.js';
 
@@ -46,6 +47,9 @@ export function DeskTaskInspector({ taskId, onClose, onPopOut }: {
   const [tab, setTab] = useState<InspectorTab>('activity');
   const [popFailed, setPopFailed] = useState(false);
   const rootRef = useRef<HTMLElement | null>(null);
+  // Escape closes the topmost visible layer. This joins the shared layer stack (a dialog opened later sits above it),
+  // so it works wherever focus is, and no dashboard handler underneath the Desk can take the key first.
+  useEscapeToClose(onClose);
 
   // Focus moves in, so Escape works from the first moment. A different task remounts this (keyed), so it starts on Activity.
   useEffect(() => { rootRef.current?.focus(); }, []);
@@ -61,9 +65,6 @@ export function DeskTaskInspector({ taskId, onClose, onPopOut }: {
       role="complementary"
       aria-label={`Task: ${name}`}
       data-testid="avatar-desk-inspector"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') { e.stopPropagation(); onClose(); }
-      }}
     >
       <header className="avatar-desk-inspector-head">
         <h2 className="avatar-desk-inspector-title" title={name}>{name}</h2>

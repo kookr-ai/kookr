@@ -306,6 +306,18 @@ export function markLucyTypedUnavailable(reason?: string): void {
   if (!typedState.off) setTypedState({ off: true, ...(reason ? { offReason: reason } : {}) });
 }
 
+/**
+ * A sentence that was to be sent while her conversation is not set up (an "Ask Lucy" after the setup card was
+ * dismissed): it is kept in the thread with an error entry saying it was not sent, rather than dropped.
+ */
+export function recordUnsentTurn(text: string): void {
+  const sentence = text.trim().slice(0, MAX_LUCY_TURN_TEXT_CHARS);
+  if (!sentence) return;
+  appendConversationEntry({ kind: 'typed-you', text: sentence });
+  appendConversationEntry({ kind: 'typed-lucy', text: NOT_SET_UP_TEXT, status: 'error' });
+  say(NOT_SET_UP_TEXT);
+}
+
 /** What her entry says when a turn ended without a word from her. */
 export const NO_REPLY_TEXT = 'Lucy did not answer. Try again.';
 
@@ -400,7 +412,13 @@ export function LucyTypedInput({ fetcher, leading, roomy = false }: LucyTypedInp
   }, [ask.focusSeq]);
   useEffect(() => {
     if (ask.send === null) return;
-    if (off) { clearLucyAskSend(); clearLucyAskContext(); return; }
+    if (off) {
+      // Nothing can be sent, but the operator's words must not vanish: keep them in the thread with the reason.
+      recordUnsentTurn(ask.send);
+      clearLucyAskSend();
+      clearLucyAskContext();
+      return;
+    }
     if (busy) return;
     const sentence = ask.send;
     clearLucyAskSend();
