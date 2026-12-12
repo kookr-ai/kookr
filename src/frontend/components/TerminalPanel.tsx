@@ -992,6 +992,13 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
       const owner = taskIdRef.current;
       const session = currentTmuxRef.current;
       operatorDraftRef.current = owner && session ? loadUnsentTerminalDraft(owner, session) : '';
+      // A draft the operator restored from an ended session was just sent from
+      // outside the terminal: that session's stored copy is done too.
+      if (owner && recoveredDraftRestoredRef.current) {
+        discardRecoverableTerminalDrafts(owner, session, isLiveSessionOf(owner));
+        recoveredDraftRestoredRef.current = false;
+        setRecoveredDraftRestored(false);
+      }
       setRecoveredDraft(owner ? findRecoverableTerminalDraft(owner, session, isLiveSessionOf(owner)) : null);
     }
     window.addEventListener(UNSENT_DRAFTS_CLEARED_EVENT, onCleared);
