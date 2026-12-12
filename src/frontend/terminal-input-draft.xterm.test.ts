@@ -263,6 +263,11 @@ describe("Claude Code's dim suggested prompt in the idle input box (#4045)", () 
     expect(classifyEmptyEnterScreen(await dimAwareTailOf(screen))).toBe('draft');
   });
 
+  it('keeps typed text a draft when the agent draws the prompt marker dim', async () => {
+    const screen = SUGGESTION_SCREEN.map((row) => row.replace(`\u276f ${DIM}add`, `${DIM}\u276f${RESET} add`));
+    expect(classifyEmptyEnterScreen(await dimAwareTailOf(screen))).toBe('draft');
+  });
+
   it('keeps a menu row recognized even when its option text is dim', async () => {
     const menu = ['\x1b[39m\u276f 1. ' + DIM + 'Yes' + RESET, '  2. No', '', 'Enter to select \u00b7 Esc to cancel'];
     expect(classifyEmptyEnterScreen(await dimAwareTailOf(menu))).toBe('menu');
