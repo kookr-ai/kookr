@@ -374,6 +374,39 @@ describe('drainRetroVerifyQueue — concurrent writers (issue #4357)', () => {
     expect(pending.find((e) => e.sha === SHA_A)?.verifyFailed).toBe(true);
   });
 
+  test('keeps a SHA re-enqueued while that same SHA is being verified (#4376)', async () => {
+    const spoolDir = await tempSpoolDir();
+    await enqueueRetroVerify(spoolDir, buildRetroVerifyEntry({ sha: SHA_A, repo: 'o/r', reason: 'x' }));
+    let verifyCalls = 0;
+    const verify: VerifyFn = async () => {
+      verifyCalls += 1;
+      if (verifyCalls === 1) {
+        const again = await enqueueRetroVerify(spoolDir, buildRetroVerifyEntry({ sha: SHA_A, repo: 'o/r', reason: 'again' }));
+        expect(again.reason).toBe('duplicate');
+      }
+      return { outcome: 'pass' };
+    };
+
+    const first = await drainRetroVerifyQueue({ spoolDir, verify });
+    expect(first.passedShas).toEqual([SHA_A]);
+    // The mid-drain re-request survives the first drain's merge ...
+    expect((await readPendingRetroVerify(spoolDir)).map((e) => e.sha)).toEqual([SHA_A]);
+    // ... and the next drain verifies it and, with no new request, clears it.
+    const second = await drainRetroVerifyQueue({ spoolDir, verify });
+    expect(second.passedShas).toEqual([SHA_A]);
+    expect(verifyCalls).toBe(2);
+    expect(await readPendingRetroVerify(spoolDir)).toEqual([]);
+  });
+
+  test('a duplicate enqueue outside any drain does not change what a drain does', async () => {
+    const spoolDir = await tempSpoolDir();
+    await enqueueRetroVerify(spoolDir, buildRetroVerifyEntry({ sha: SHA_A, repo: 'o/r', reason: 'x' }));
+    await enqueueRetroVerify(spoolDir, buildRetroVerifyEntry({ sha: SHA_A, repo: 'o/r', reason: 'x' }));
+    const result = await drainRetroVerifyQueue({ spoolDir, verify: async () => ({ outcome: 'pass' }) });
+    expect(result.passedShas).toEqual([SHA_A]);
+    expect(await readPendingRetroVerify(spoolDir)).toEqual([]);
+  });
+
   test('concurrent enqueues all survive', async () => {
     const spoolDir = await tempSpoolDir();
     const shas = Array.from({ length: 20 }, (_, i) => i.toString(16).padStart(40, '0'));

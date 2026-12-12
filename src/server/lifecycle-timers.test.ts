@@ -7,6 +7,17 @@ vi.mock('./dirty-worktree-completion-finding.js', () => ({
   surfaceDirtyWorktreeOnHeadlessCompletion: vi.fn(async () => false),
 }));
 import { surfaceDirtyWorktreeOnHeadlessCompletion } from './dirty-worktree-completion-finding.js';
+// Passthrough wrapper: lets one test mark a task's last TTL reap as failed (the
+// failed-reap set is module-private to the sweep).
+const failedTtlReaps = vi.hoisted(() => new Set<string>());
+vi.mock('./hung-suspect-ttl-sweep.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./hung-suspect-ttl-sweep.js')>();
+  return {
+    ...actual,
+    hasFailedHungSuspectTtlReap: (...args: Parameters<typeof actual.hasFailedHungSuspectTtlReap>) =>
+      failedTtlReaps.has(args[1]) || actual.hasFailedHungSuspectTtlReap(...args),
+  };
+});
 const mockSurfaceDirty = vi.mocked(surfaceDirtyWorktreeOnHeadlessCompletion);
 import {
   clearAllTimers,
@@ -2324,6 +2335,68 @@ describe('startLifecycleTimers schedules-paused residual wiring (issue #2426)', 
       // sweep, alongside the provider-pause reclaim and cleanup legs).
       expect(schedulesEvaluate).toHaveBeenCalled();
     } finally {
+      clearAllTimers(handles);
+    }
+  });
+
+  test('issue #4376: the residual count skips kept-alive and only-warned tasks but still counts a failed reap', async () => {
+    vi.useFakeTimers();
+    const taskStore = new TaskStore();
+    const queue = new AttentionQueue({ taskIdFor: (agentId) => taskStore.findTaskBySession(agentId)?.id ?? null });
+    const watchdog = new Watchdog();
+    const reapWarningCoordinator = new ReapWarningCoordinator();
+    const ttlCoordinator = new ReapWarningCoordinator();
+    const longAgo = Date.now() - 20 * 60_000;
+    const labels = ['plain', 'kept', 'warned', 'failed'] as const;
+    const ids = {} as Record<(typeof labels)[number], string>;
+    for (const label of labels) {
+      const task = taskStore.createTask({ prompt: label, cwd: '/repo', name: label });
+      const session = `kookr-residual-${label}`;
+      taskStore.addSession(task.id, { tmuxSession: session, agentType: 'claude-code', cwd: '/repo', createdAt: new Date() });
+      watchdog.registerAgent(session, longAgo, longAgo);
+      queue.enqueue(session, {
+        agentId: session, type: 'stale_agent', severity: 'warning', explanation: 'silent', detectedAt: new Date(),
+      });
+      ids[label] = task.id;
+    }
+    // 'plain' and 'kept' hold an open PR, so the TTL sweep never selects or
+    // warns them; they stay hungSuspect (queued stale_agent) and reach the
+    // residual loop. 'warned' and 'failed' are selected and warned by the real
+    // sweep (TTL 1ms, long grace).
+    const holdsOpenPr = new Set([ids.plain, ids.kept]);
+    // 'kept' was kept alive on the hung-task reaper's coordinator.
+    reapWarningCoordinator.advance({
+      taskId: ids.kept, agentId: 'a', silentForMs: 1_000, now: Date.now(), graceMs: 3_600_000, present: false,
+    });
+    reapWarningCoordinator.veto(ids.kept, Date.now());
+    // 'failed' warned by the sweep, but its last reap attempt threw.
+    failedTtlReaps.add(ids.failed);
+    const evaluate = vi.fn();
+
+    const handles = startLifecycleTimers(wiringDeps({
+      taskStore,
+      queue,
+      watchdog,
+      terminalBackend: {
+        listSessions: vi.fn(async () => labels.map((l) => `kookr-residual-${l}`)),
+        isAlive: vi.fn(async () => true),
+      } as TimerDeps['terminalBackend'],
+      reapWarningCoordinator,
+      hungSuspectTtlReapWarningCoordinator: ttlCoordinator,
+      isTaskHoldingOpenPr: (task) => holdsOpenPr.has(task.id),
+      getHungSuspectTtlMs: () => 1,
+      getHungSuspectTtlReclaimGraceMs: () => 3_600_000,
+      hungSuspectResidualAlerter: { evaluate },
+    }));
+    try {
+      await vi.waitFor(() => expect(evaluate).toHaveBeenCalled(), { timeout: 10_000, interval: 50 });
+      // The sweep really warned the two it selected ...
+      expect(ttlCoordinator.warnedTaskIds().sort()).toEqual([ids.failed, ids.warned].sort());
+      // ... and the loop counts 'plain' and 'failed' only: 'kept' (kept alive)
+      // and 'warned' (only warned) are held out.
+      expect(evaluate.mock.calls[0]?.[0].residualCount).toBe(2);
+    } finally {
+      failedTtlReaps.clear();
       clearAllTimers(handles);
     }
   });
