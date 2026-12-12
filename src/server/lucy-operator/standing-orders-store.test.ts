@@ -53,9 +53,17 @@ describe('standing orders store', () => {
     expect(open().list()).toHaveLength(2);
   });
 
-  test('an order read from a hand-edited file is hidden of secrets too', () => {
-    writeFileSync(file, JSON.stringify({ orders: [{ id: 'x', text: `key ${SECRET}`, createdAt: 1 }] }));
-    expect(open().list()[0]!.text).not.toContain(SECRET);
+  test('an order read from a hand-edited file is hidden of secrets, flattened to one line, and blank entries are dropped', () => {
+    writeFileSync(file, JSON.stringify({
+      orders: [
+        { id: 'x', text: `key ${SECRET}\nsecond line`, createdAt: 1 },
+        { id: 'blank', text: '   \n\t  ', createdAt: 2 },
+      ],
+    }));
+    const list = open().list();
+    expect(list.map((o) => o.id)).toEqual(['x']);
+    expect(list[0]!.text).not.toContain(SECRET);
+    expect(list[0]!.text).not.toContain('\n');
   });
 
   test('requests made together are all kept', async () => {

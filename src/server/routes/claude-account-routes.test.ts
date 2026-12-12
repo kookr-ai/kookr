@@ -153,11 +153,25 @@ describe('claude account routes', () => {
 
   test('only a test that works clears the account out-of-quota mark', async () => {
     await add({ name: 'work', token: TOKEN });
+    quota.clear.mockClear();
     runProbe.mockResolvedValueOnce({ status: 1, stdout: 'Claude usage limit reached', stderr: '' });
     await send('POST', '/api/claude-accounts/work/test');
     expect(quota.clear).not.toHaveBeenCalled();
 
     await send('POST', '/api/claude-accounts/work/test');
+    expect(quota.clear).toHaveBeenCalledWith('work');
+  });
+
+  test('replacing an account token or deleting an account clears any stale out-of-quota mark', async () => {
+    await add({ name: 'work', token: TOKEN });
+    expect(quota.clear).toHaveBeenCalledWith('work');
+    quota.clear.mockClear();
+
+    await add({ name: 'work', token: TOKEN_2 });
+    expect(quota.clear).toHaveBeenCalledWith('work');
+    quota.clear.mockClear();
+
+    await send('DELETE', '/api/claude-accounts/work');
     expect(quota.clear).toHaveBeenCalledWith('work');
   });
 

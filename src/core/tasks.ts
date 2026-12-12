@@ -1742,7 +1742,8 @@ export class TaskStore {
     taskId: string,
     update: {
       tried?: readonly string[];
-      autoRecoveryOff?: true;
+      /** Set `true` to turn automatic failover off after an error, or `false` to re-enable it (e.g. after a manual account move). */
+      autoRecoveryOff?: boolean;
       /** Set where to move the task back to, or `null` to clear it. */
       reclaim?: { account: string; after: string } | null;
       /** Start the tried list over from these accounts (after a move back). */
@@ -1757,7 +1758,8 @@ export class TaskStore {
       if (!tried.includes(account)) tried.push(account);
     }
     const next: ClaudeFailoverState = { tried };
-    if (prev?.autoRecoveryOff || update.autoRecoveryOff) next.autoRecoveryOff = true;
+    const autoRecoveryOff = update.autoRecoveryOff ?? prev?.autoRecoveryOff;
+    if (autoRecoveryOff) next.autoRecoveryOff = true;
     const reclaim = update.reclaim === undefined ? prev?.reclaim : update.reclaim ?? undefined;
     if (reclaim) next.reclaim = reclaim;
     task.metadata = { ...(task.metadata ?? {}), claudeFailover: next };

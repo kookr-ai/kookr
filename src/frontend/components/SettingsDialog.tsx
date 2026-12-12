@@ -74,6 +74,8 @@ interface ServerSettings {
   defaultAgentType: AgentSelection;
   /** Agents that must never spawn (issue #3025). */
   blacklistedAgentTypes?: AgentType[];
+  /** Ordered Claude account failover list edited on the Accounts tab (issue #4240). */
+  claudeAccountFailoverOrder?: string[];
   roundRobinIndex?: number;
   /** Claude plan-quota gate (0–100, 0 = off), edited on the General tab (#3408). */
   quotaHeadroomThreshold?: number;
@@ -885,6 +887,16 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
     saveQueueRef.current = queued.catch(() => undefined);
     return queued;
   }, [onSettingsSaved]);
+
+  const handleFailoverOrderSaved = useCallback((order: string[]) => {
+    setSettings((prev) => {
+      if (!prev) return prev;
+      const { claudeAccountFailoverOrder: _old, ...rest } = prev;
+      const next: ServerSettings = order.length > 0 ? { ...rest, claudeAccountFailoverOrder: order } : rest;
+      latestSettingsRef.current = next;
+      return next;
+    });
+  }, []);
 
   function handleToggle(field: keyof ServerSettings) {
     if (!settings) return;
@@ -2179,7 +2191,7 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
 
           {activeTab === 'accounts' && (
             <div role="tabpanel" id="settings-panel-accounts" aria-labelledby="settings-tab-accounts">
-              <ClaudeAccountsSection />
+              <ClaudeAccountsSection onFailoverOrderSaved={handleFailoverOrderSaved} />
             </div>
           )}
 

@@ -1882,4 +1882,63 @@ describe('SettingsDialog desktop-notification permission row', () => {
     await flush();
     expect(container.querySelector('[data-testid="alert-destination"]')).toBeNull();
   });
+
+  test('changing another setting after editing claudeAccountFailoverOrder on the Accounts tab does not erase the failover list', async () => {
+    let persisted: Record<string, unknown> = { ...DEFAULT_SETTINGS };
+    const putBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/claude-accounts') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            accounts: [
+              { name: 'host', isDefault: true },
+              { name: 'pro', isDefault: false, tokenHint: 'wxyz' },
+            ],
+            default: 'host',
+          }),
+        };
+      }
+      if (url === '/api/settings' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        putBodies.push(body);
+        persisted = { ...body };
+        return { ok: true, status: 200, json: async () => ({ ...persisted, warnings: [] }) };
+      }
+      if (url === '/api/settings') {
+        return { ok: true, status: 200, json: async () => ({ ...persisted }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    }));
+
+    root = renderDialog(container);
+    await flush();
+
+    // Switch to Accounts tab and add `pro` to automatic failover.
+    const accountsTab = container.querySelector<HTMLButtonElement>('#settings-tab-accounts');
+    expect(accountsTab).not.toBeNull();
+    await act(async () => { accountsTab!.click(); });
+    await flush();
+    const addPro = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="claude-failover-order"] button'))
+      .find((b) => b.textContent?.trim() === 'Add pro');
+    expect(addPro).not.toBeNull();
+    await act(async () => { addPro!.click(); });
+    await flush();
+    expect(persisted.claudeAccountFailoverOrder).toEqual(['pro']);
+
+    // Switch back to General tab and toggle an unrelated setting.
+    const generalTab = container.querySelector<HTMLButtonElement>('#settings-tab-general');
+    expect(generalTab).not.toBeNull();
+    await act(async () => { generalTab!.click(); });
+    await flush();
+    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Toggle hung-task reaper"]');
+    expect(toggle).not.toBeNull();
+    await act(async () => { toggle!.click(); });
+    await flush();
+
+    // The dialog's PUT must preserve `claudeAccountFailoverOrder` instead of overwriting it with stale state.
+    expect(putBodies.at(-1)?.claudeAccountFailoverOrder).toEqual(['pro']);
+    expect(persisted.claudeAccountFailoverOrder).toEqual(['pro']);
+  });
 });

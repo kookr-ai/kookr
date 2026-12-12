@@ -9,7 +9,14 @@ import { getSettings, saveSettings } from '../api/settings.js';
 
 type SettingsBody = { claudeAccountFailoverOrder?: string[]; error?: string } & Record<string, unknown>;
 
-export function ClaudeFailoverOrder({ accountNames }: { accountNames: string[] }): React.ReactElement {
+export function ClaudeFailoverOrder({
+  accountNames,
+  onSaved,
+}: {
+  accountNames: string[];
+  /** Called with the persisted list after a save succeeds so a hosting settings form stays in sync. */
+  onSaved?: (order: string[]) => void;
+}): React.ReactElement {
   const [order, setOrder] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -31,7 +38,12 @@ export function ClaudeFailoverOrder({ accountNames }: { accountNames: string[] }
       const current = await getSettings<SettingsBody>();
       const result = await saveSettings<SettingsBody>({ ...current, claudeAccountFailoverOrder: next });
       if (!result.ok) setError(result.body?.error ?? 'Could not save the failover list.');
-      else setOrder(result.body.claudeAccountFailoverOrder ?? []);
+      else {
+        const savedOrder = result.body.claudeAccountFailoverOrder ?? [];
+        setOrder(savedOrder);
+        onSaved?.(savedOrder);
+        window.dispatchEvent(new CustomEvent('kookr:settings-updated', { detail: result.body }));
+      }
     } catch {
       setError('Could not save the failover list.');
     } finally {

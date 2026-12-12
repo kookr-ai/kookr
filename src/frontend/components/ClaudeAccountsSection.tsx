@@ -212,7 +212,12 @@ function AddAccountForm({ onlyHost }: { onlyHost: boolean }) {
   );
 }
 
-export function ClaudeAccountsSection(): React.ReactElement {
+export function ClaudeAccountsSection({
+  onFailoverOrderSaved,
+}: {
+  /** Called when the nested failover-order control persists a new list, so a hosting SettingsDialog does not overwrite it on later saves. */
+  onFailoverOrderSaved?: (order: string[]) => void;
+} = {}): React.ReactElement {
   const { accounts, loaded, loadError, hasRegistered } = useClaudeAccounts();
 
   useEffect(() => { void refreshClaudeAccounts(); }, []);
@@ -230,7 +235,7 @@ export function ClaudeAccountsSection(): React.ReactElement {
           {accounts.map((account) => <AccountRow key={account.name} account={account} />)}
         </div>
       </div>
-      {hasRegistered && <ClaudeFailoverOrder accountNames={accounts.map((a) => a.name)} />}
+      {hasRegistered && <ClaudeFailoverOrder accountNames={accounts.map((a) => a.name)} onSaved={onFailoverOrderSaved} />}
       <AddAccountForm onlyHost={!hasRegistered} />
     </>
   );

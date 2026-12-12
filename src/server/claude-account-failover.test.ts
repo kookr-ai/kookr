@@ -446,8 +446,10 @@ describe('automatic Claude account failover', () => {
       await h.pass(); // host -> pro (session kookr-1)
       h.pause('kookr-1', stopFailure('rate_limit'));
       h.clock.now += 6 * HOUR;
-      await h.pass(); // pro limited, host back: pro -> host (session kookr-2)
+      await h.pass(); // pro limited (held 5h), host back: pro -> host (session kookr-2)
       expect(h.metadata()?.claudeAccount).toBe('host');
+      expect(h.quota.isOutOfQuota('pro', h.clock.now)).toBe(true);
+      h.clock.now += 6 * HOUR; // pro has reset too
       h.pause('kookr-2', stopFailure('rate_limit'));
 
       await h.pass(); // host limited again: host -> pro
@@ -468,6 +470,21 @@ describe('automatic Claude account failover', () => {
 
       expect(h.quota.snapshot().accounts.host!.until).toBe(first);
       expect(h.quota.isOutOfQuota('host', h.clock.now)).toBe(false);
+    });
+
+    test('hitting the same generic limit message on the second account still marks that account out of quota', async () => {
+      const h = harness(['pro', 'team']);
+      const genericLimit = stopFailure('rate_limit', "You've hit your limit");
+      h.pause('kookr-0', genericLimit);
+      await h.pass(); // host -> pro (session kookr-1)
+      expect(h.quota.isOutOfQuota('host', h.clock.now)).toBe(true);
+      expect(h.quota.isOutOfQuota('pro', h.clock.now)).toBe(false);
+
+      // Same task, new session on `pro`, identical stop_failure payload with no hookLineId/turnId.
+      h.pause('kookr-1', genericLimit);
+      await h.pass(); // pro -> team
+      expect(h.quota.isOutOfQuota('pro', h.clock.now)).toBe(true);
+      expect(h.metadata()?.claudeAccount).toBe('team');
     });
 
     test('a task whose first account was removed forgets the move back', async () => {
