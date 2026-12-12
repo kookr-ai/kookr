@@ -222,7 +222,7 @@ export function createLucyLaunchController(deps: LucyLaunchControllerDeps): Lucy
   /** Keep the two maps on disk, so a task launched before a restart still reports back after it. */
   const persistLaunches = (): void => {
     try {
-      deps.store?.saveLaunches({ launchedFrom: [...launchedFrom], reports: [...reports] });
+      deps.store?.saveLaunches({ launchedFrom: [...launchedFrom], reports: [...reports], reportedDone: [...reportedDone] });
     } catch (err) {
       warn(`could not save the launch records: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -230,8 +230,8 @@ export function createLucyLaunchController(deps: LucyLaunchControllerDeps): Lucy
   const lastNeeds = new Map<string, number>();
   /** `taskId:trouble` -> when it was last reported. */
   const lastTrouble = new Map<string, number>();
-  /** Tasks that said they are done and have been reported as such: still tracked, so a failure after it is told. */
-  const reportedDone = new Set<string>();
+  /** Tasks that said they are done and have been reported as such: still tracked, so a failure after it is told. Kept across a restart. */
+  const reportedDone = new Set<string>((stored?.reportedDone ?? []).filter((id) => launchedFrom.has(id)));
   /** "Needs the operator" reports waiting out {@link NEEDS_INPUT_HOLD_MS}, by task. */
   const heldNeeds = new Map<string, { text: string; timer: unknown }>();
 

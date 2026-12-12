@@ -22,12 +22,12 @@ describe('lucy state store', () => {
   test('what one store writes, a new store reads, and the file is owner-only', async () => {
     const a = open();
     a.saveConversations([{ ...conv('operator-main', clock), lastReplyAt: clock }]);
-    a.saveLaunches({ launchedFrom: [['t1', 'live-1']], reports: [['t0', 'It finished.']] });
+    a.saveLaunches({ launchedFrom: [['t1', 'live-1']], reports: [['t0', 'It finished.']], reportedDone: ['t1'] });
     await a.flush();
     expect(statSync(file).mode & 0o777).toBe(0o600);
     const b = open();
     expect(b.loadConversations()).toMatchObject([{ id: 'operator-main', lastReplyAt: clock, messages: [{ content: 'hello 0' }, { content: 'hello 1' }] }]);
-    expect(b.loadLaunches()).toEqual({ launchedFrom: [['t1', 'live-1']], reports: [['t0', 'It finished.']] });
+    expect(b.loadLaunches()).toEqual({ launchedFrom: [['t1', 'live-1']], reports: [['t0', 'It finished.']], reportedDone: ['t1'] });
   });
 
   test('secrets are redacted before they reach the disk', async () => {
@@ -72,13 +72,13 @@ describe('lucy state store', () => {
     writeFileSync(file, '{not json');
     const b = open();
     expect(b.loadConversations()).toEqual([]);
-    expect(b.loadLaunches()).toEqual({ launchedFrom: [], reports: [] });
+    expect(b.loadLaunches()).toEqual({ launchedFrom: [], reports: [], reportedDone: [] });
   });
 
   test('wrongly shaped entries are skipped, the rest is kept', () => {
     writeFileSync(file, JSON.stringify({ conversations: [{ id: 1 }, conv('ok', clock)], launchedFrom: [['a', 'b'], ['x'], 5], reports: 'no' }));
     const b = open();
     expect(b.loadConversations().map((c) => c.id)).toEqual(['ok']);
-    expect(b.loadLaunches()).toEqual({ launchedFrom: [['a', 'b']], reports: [] });
+    expect(b.loadLaunches()).toEqual({ launchedFrom: [['a', 'b']], reports: [], reportedDone: [] });
   });
 });

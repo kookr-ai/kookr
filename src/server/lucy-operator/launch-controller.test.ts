@@ -494,6 +494,22 @@ describe('the report back', () => {
     expect(third.controller.reportText('task-1')).toMatch(/has finished/);
   });
 
+  test('a task that said it is done before a restart is not reported as finished again when it closes, but a failure is (#4149)', async () => {
+    let saved: Parameters<NonNullable<LucyLaunchControllerDeps['store']>['saveLaunches']>[0] = { launchedFrom: [], reports: [] };
+    const store = { loadLaunches: () => saved, saveLaunches: (next: typeof saved) => { saved = next; } };
+    const before = setup({ store });
+    await before.propose();
+    await before.controller.confirm('c1', 'p1', 'click');
+    before.controller.onTaskOutcome('task-1', { kind: 'completion_ready' });
+    expect(saved.reportedDone).toEqual(['task-1']);
+
+    const closes = setup({ store });
+    closes.controller.onTaskOutcome('task-1', { kind: 'completed' });
+    expect(closes.messages).toEqual([]);
+    expect(saved.launchedFrom).toEqual([]);
+    expect(saved.reportedDone).toEqual([]);
+  });
+
   test('a task she did not launch is not reported', async () => {
     const t = setup();
     t.controller.onTaskOutcome('someone-elses', { kind: 'completed' });

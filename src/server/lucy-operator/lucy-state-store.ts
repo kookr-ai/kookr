@@ -37,6 +37,8 @@ export interface LucyStoredLaunches {
   launchedFrom: Array<[string, string]>;
   /** Task id -> the sentence last announced for it. */
   reports: Array<[string, string]>;
+  /** Tasks in `launchedFrom` that said they are done and were reported as such (issue #4149); absent in older files. */
+  reportedDone?: string[];
 }
 
 export interface LucyStateStore {
@@ -103,6 +105,7 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
       launches = {
         launchedFrom: (Array.isArray(data.launchedFrom) ? data.launchedFrom : []).filter(isPair),
         reports: (Array.isArray(data.reports) ? data.reports : []).filter(isPair),
+        reportedDone: (Array.isArray(data.reportedDone) ? data.reportedDone : []).filter((id): id is string => typeof id === 'string'),
       };
     } catch {
       warn(`${options.filePath} is damaged; starting with an empty memory`);
@@ -117,7 +120,7 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
     }));
     const from = [...launches.launchedFrom];
     const reports = launches.reports.map(([id, text]): [string, string] => [id, redactSpeechSecrets(text)]);
-    const text = (): string => JSON.stringify({ version: 1, conversations: convs, launchedFrom: from, reports });
+    const text = (): string => JSON.stringify({ version: 1, conversations: convs, launchedFrom: from, reports, reportedDone: launches.reportedDone ?? [] });
     let out = text();
     while (Buffer.byteLength(out) > MAX_STATE_BYTES && (convs.length > 0 || reports.length > 0 || from.length > 0)) {
       if (convs.length > 1) {
@@ -158,8 +161,8 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
   return {
     loadConversations: () => { load(); return conversations.map((c) => ({ ...c, messages: [...c.messages] })); },
     saveConversations: (list) => { load(); conversations = list.map((c) => ({ ...c, messages: [...c.messages] })); touch(); },
-    loadLaunches: () => { load(); return { launchedFrom: [...launches.launchedFrom], reports: [...launches.reports] }; },
-    saveLaunches: (next) => { load(); launches = { launchedFrom: [...next.launchedFrom], reports: [...next.reports] }; touch(); },
+    loadLaunches: () => { load(); return { launchedFrom: [...launches.launchedFrom], reports: [...launches.reports], reportedDone: [...(launches.reportedDone ?? [])] }; },
+    saveLaunches: (next) => { load(); launches = { launchedFrom: [...next.launchedFrom], reports: [...next.reports], reportedDone: [...(next.reportedDone ?? [])] }; touch(); },
     flush: () => write(),
   };
 }
