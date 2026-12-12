@@ -525,6 +525,28 @@ export class DtachRingStore {
     return null;
   }
 
+  /**
+   * A reader for the bytes the pre-shrink snapshot this ring continues holds
+   * before the ring's own first byte (issue #3564): the snapshot's tail
+   * overlaps the ring up to the join. Null when the ring continues no
+   * snapshot. The reader waits for a snapshot still being written, and
+   * resolves null when the file is gone or does not match.
+   */
+  earlierHistory(state: DtachRingState): (() => Promise<Buffer | null>) | null {
+    const link = state.preShrink;
+    if (!link) return null;
+    const size = Math.min(state.ringHead, state.ringBuffer.length);
+    const join = link.end - (state.ringHead - size);
+    if (!(join >= 0 && join <= size)) return null;
+    const { id } = state;
+    return async () => {
+      await this.preShrinkWrites.get(id);
+      const payload = await this.readPreShrinkAsync(id, link.snapshotId);
+      if (!payload || payload.length < join) return null;
+      return payload.subarray(0, payload.length - join);
+    };
+  }
+
   /** {@link readPreShrink} off the event loop, for an async pre-shrink save. */
   private async readPreShrinkAsync(id: SessionId, snapshotId: string): Promise<Buffer | null> {
     for (const path of [this.preShrinkPathFor(id, snapshotId), this.legacyPreShrinkPathFor(id)]) {

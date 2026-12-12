@@ -4,6 +4,14 @@ import type { SessionId } from './terminal-backend.js';
 /** Synchronous read of a session's retained ring, as `captureStreamSnapshot` returns it. */
 export interface TerminalRingReader {
   captureStreamSnapshot(id: SessionId): TerminalStreamSnapshot;
+  /**
+   * Call right after `captureStreamSnapshot`, in the same turn. When a fleet shrink cut
+   * the ring and saved what it dropped to disk (issue #3565), returns a reader
+   * for the saved bytes that come right before the snapshot's first byte;
+   * null when the ring has no such history. The reader resolves null when the
+   * saved bytes are gone or unreadable.
+   */
+  captureEarlierHistory?(id: SessionId): (() => Promise<Uint8Array | null>) | null;
 }
 
 /**

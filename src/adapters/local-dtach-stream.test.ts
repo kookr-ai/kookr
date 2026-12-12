@@ -71,6 +71,23 @@ describe('ring observer (issue #3564, step 2: live screen models)', () => {
     expect(o.onRingAppend).toHaveBeenCalledTimes(1);
   });
 
+  test('offers the scrollback a fleet shrink saved, from the same stream that reports the ring (issue #3564)', async () => {
+    const o = observer();
+    const h = setup(o);
+    expect(h.stream.captureEarlierHistory('test')).toBeNull(); // nothing shrunk
+    expect(h.stream.captureEarlierHistory('nobody')).toBeNull();
+    const history = 'the base screen, then a long spinner wait '.repeat(40);
+    h.emit(history);
+    h.host.ringStore.shrink(h.session, 64);
+    h.emit('!');
+    const earlier = h.stream.captureEarlierHistory('test')!;
+    expect(earlier).not.toBeNull();
+    const ring = Buffer.from(h.stream.captureStreamSnapshot('test').bytes);
+    const before = Buffer.from((await earlier())!);
+    // The saved bytes end where the ring begins to repeat them: together they are the whole history.
+    expect(Buffer.concat([before, ring]).toString()).toBe(history + '!');
+  });
+
   test('is told when the session is disposed, and a throwing observer cannot break the data path', () => {
     const o = observer();
     const h = setup(o);
