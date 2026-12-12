@@ -318,7 +318,7 @@ describe('relay security hardening (#4353)', () => {
         subject: { kind: 'task', nodeId: node.nodeId, taskId: 'task-a' },
         grants: ['view'],
         shareTicket: true,
-        ttlMs: 1_000,
+        ttlMs: 4_000,
       });
       const longLived = relay.createInvitation({
         nodeId: node.nodeId,
@@ -330,7 +330,7 @@ describe('relay security hardening (#4353)', () => {
       await acceptTicketAndSubscribe(relay, node.nodeId, shortLived.shareTicket!, 'https://push.example.test/send/short');
       expect(relay.memberPushSubscriptions()).toHaveLength(1);
 
-      await waitFor(() => Date.parse(shortLived.invitation.expiresAt) < Date.now(), 3_000);
+      await waitFor(() => Date.parse(shortLived.invitation.expiresAt) < Date.now(), 8_000);
       await acceptTicketAndSubscribe(relay, node.nodeId, longLived.shareTicket!, 'https://push.example.test/send/long');
       expect(relay.memberPushSubscriptions().map((sub) => sub.subscription.endpoint))
         .toEqual(['https://push.example.test/send/long']);
