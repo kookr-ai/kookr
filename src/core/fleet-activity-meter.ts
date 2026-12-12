@@ -81,6 +81,18 @@ interface TokenDelta {
   cacheRead: number;
 }
 
+function maxTotals(a: TokenTotals, b: TokenTotals): TokenTotals {
+  return {
+    inputTokens: Math.max(a.inputTokens, b.inputTokens),
+    outputTokens: Math.max(a.outputTokens, b.outputTokens),
+    cacheReadTokens: Math.max(a.cacheReadTokens, b.cacheReadTokens),
+    cacheWriteTokens: Math.max(a.cacheWriteTokens, b.cacheWriteTokens),
+  };
+}
+
+/** How long a task's pre-dip totals still count as "catching up". */
+const RECOVERY_GRACE_MS = 60_000;
+
 /**
  * Turns per-task cumulative token counts into fleet-wide rates.
  *
@@ -100,18 +112,6 @@ interface TokenDelta {
  * - A task missing from an observation is forgotten, so a finished task leaves
  *   no entry behind.
  */
-function maxTotals(a: TokenTotals, b: TokenTotals): TokenTotals {
-  return {
-    inputTokens: Math.max(a.inputTokens, b.inputTokens),
-    outputTokens: Math.max(a.outputTokens, b.outputTokens),
-    cacheReadTokens: Math.max(a.cacheReadTokens, b.cacheReadTokens),
-    cacheWriteTokens: Math.max(a.cacheWriteTokens, b.cacheWriteTokens),
-  };
-}
-
-/** How long a task's pre-dip totals still count as "catching up". */
-const RECOVERY_GRACE_MS = 60_000;
-
 export class TokenRateMeter {
   private readonly windowMs: number;
   private readonly baselines = new Map<string, TokenTotals>();

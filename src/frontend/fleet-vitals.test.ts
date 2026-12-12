@@ -244,6 +244,14 @@ describe('fleetVitalsVerdict', () => {
     expect(unmeasuredWords(sample({ cpu: null }))).toBe('not measured yet');
   });
 
+  test('a malformed sampler-held flag makes the sample invalid', () => {
+    const bad = sample();
+    (bad.machine as unknown as Record<string, unknown>).resourceSamplerHeld = 'yes';
+    expect(isFleetVitalsSample(bad)).toBe(false);
+    bad.machine.resourceSamplerHeld = true;
+    expect(isFleetVitalsSample(bad)).toBe(true);
+  });
+
   test('a machine whose CPU is not measured yet is not called comfortable', () => {
     const verdict = fleetVitalsVerdict(sample({ cpu: null }));
     expect(verdict.level).toBe('unknown');

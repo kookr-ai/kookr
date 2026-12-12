@@ -103,6 +103,15 @@ describe('TokenRateMeter', () => {
     expect(meter.rates(15_000)?.generatedPerSec).toBeCloseTo(500 / 15, 5);
   });
 
+  test('a second dip while catching up keeps the highest level as the ceiling', () => {
+    const meter = new TokenRateMeter(300_000);
+    meter.observe(new Map([['a', totals({ outputTokens: 9_000 })]]), 0);
+    meter.observe(new Map([['a', totals({ outputTokens: 6_000 })]]), 5_000);
+    meter.observe(new Map([['a', totals({ outputTokens: 3_000 })]]), 10_000);
+    meter.observe(new Map([['a', totals({ outputTokens: 9_000 })]]), 15_000);
+    expect(meter.rates(15_000)?.generatedPerSec).toBe(0);
+  });
+
   test('a total that stays lower stops hiding new work after the grace period', () => {
     const meter = new TokenRateMeter(300_000);
     meter.observe(new Map([['a', totals({ outputTokens: 9_000 })]]), 0);
