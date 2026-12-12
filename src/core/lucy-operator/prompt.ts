@@ -25,6 +25,8 @@ export interface LucyPromptOptions {
   spoken?: boolean;
   /** She may offer to remember a standing order (`propose_standing_order`). */
   canSetOrders?: boolean;
+  /** The reply is sent to the operator's Telegram chat (issue #4393), where she cannot open a screen and starts nothing. */
+  remoteChat?: boolean;
   /**
    * What she said or wrote unprompted in the last few minutes, already rendered (`buildUnpromptedNote`);
    * empty or absent when there is nothing. It is placed after the board, under the same trust rule.
@@ -72,6 +74,9 @@ export function buildLucyOperatorPrompt(board: string, options: LucyPromptOption
 
   if (canSetOrders) {
     changes.push('- You can offer to remember a standing order, with propose_standing_order, when the operator tells you something to always do from now on ("always", "from now on", "remember that"). It takes no arguments: Kookr takes their own sentence and shows a card; nothing is saved until they press Remember, and you do not save it. Do not call it for a one-off request, and call it on the turn where they state the preference, not when they only answer "yes" to your question.');
+  }
+  if (options.remoteChat === true) {
+    changes.push('- You are answering in the operator\'s Telegram chat, not in the dashboard. Nothing you do opens a screen there, so never say that you opened a task or a page. You start no task from here. When the operator asks you to start, fix, build or change something, say that you only look from this chat, and tell them to send /spawn followed by the request to make a task (they confirm it there), or /task followed by the project and the request.');
   }
 
   const questions = canAct

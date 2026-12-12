@@ -274,6 +274,11 @@ Kookr dashboard from another device:
 KOOKR_REMOTE_CHAT_DASHBOARD_URL=https://kookr.example.com
 ```
 
+A free-text or voice message to the bot is answered by Lucy, who reads the live board of the projects
+above and can look at a task; she starts nothing from that chat. Send `/spawn <request>` to have it
+rephrased into a task you confirm, or `/task <project> <prompt>` to skip the model. To make every free-text
+message take the rephrase path again, set `KOOKR_TELEGRAM_LUCY=0`.
+
 Use dry run mode to validate parsing without launching tasks:
 
 ```bash

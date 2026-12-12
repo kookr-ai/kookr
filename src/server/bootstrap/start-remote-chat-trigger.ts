@@ -7,6 +7,7 @@ import type {
   TelegramTaskOutcome,
   TelegramReplyResult,
 } from '../../shared/contracts/telegram.js';
+import type { TelegramLucyPort } from '../../shared/contracts/telegram.js';
 import type { TelegramTaskBridge } from '../telegram-task-bridge.js';
 import type { AskAnswerPort } from '../../shared/contracts/asks.js';
 import type { WisdomReviewAnswerPort } from '../../shared/contracts/wisdom-review.js';
@@ -38,6 +39,7 @@ export interface TelegramTriggerModule {
     asks?: AskAnswerPort;
     wisdomReview?: WisdomReviewAnswerPort;
     getOperatorInbox?: () => OperatorInbox;
+    lucy?: TelegramLucyPort;
   }): Promise<TelegramHandle>;
   probeWhisperReachability(url: string): Promise<
     | { ok: true; modelCount: number | null }
@@ -61,6 +63,11 @@ export interface RemoteChatTriggerDeps {
   wisdomReview?: WisdomReviewAnswerPort;
   /** The operator's inbox for `/brief` (issue #3931). */
   getOperatorInbox?: () => OperatorInbox;
+  /**
+   * Lucy's conversation for free-text messages (issue #4393). Used unless `KOOKR_TELEGRAM_LUCY` is
+   * `0`/`false`/`off`/`no`; when her conversation is not available on the server, free text is rephrased as before.
+   */
+  lucy?: TelegramLucyPort;
   env?: Env;
   loadTelegramModule?: () => Promise<TelegramTriggerModule>;
   log?: (message: string) => void;
@@ -72,6 +79,11 @@ export interface RemoteChatTrigger {
   handle: TelegramHandle | null;
   onPermissionBlocked?: (taskId: string, promptText: string) => void;
   onTaskOutcome?: (taskId: string, outcome: TelegramTaskOutcome) => void;
+}
+
+/** The kill-switch spellings used by the other Lucy switches. */
+function isOff(value: string | undefined): boolean {
+  return ['0', 'false', 'off', 'no'].includes((value ?? '').trim().toLowerCase());
 }
 
 function parseAllowedProjects(value: string | undefined): Array<{ name: string; cwd: string }> {
@@ -198,6 +210,7 @@ export async function startRemoteChatTrigger(deps: RemoteChatTriggerDeps): Promi
       ...(deps.asks ? { asks: deps.asks } : {}),
       ...(deps.wisdomReview ? { wisdomReview: deps.wisdomReview } : {}),
       ...(deps.getOperatorInbox ? { getOperatorInbox: deps.getOperatorInbox } : {}),
+      ...(deps.lucy && !isOff(env.KOOKR_TELEGRAM_LUCY) ? { lucy: deps.lucy } : {}),
       ...(bridge
         ? {
           replyToTask: (taskId: string, text: string) => bridge.sendText(taskId, text),
@@ -216,7 +229,8 @@ export async function startRemoteChatTrigger(deps: RemoteChatTriggerDeps): Promi
       `[telegram] active — allowedUsers=${allowedUserIds.size} projects=${allowedProjects.length} ` +
       `dryRun=${env.KOOKR_REMOTE_CHAT_DRY_RUN === '1'} ` +
       `codex=${env.KOOKR_REMOTE_CHAT_ALLOW_CODEX === '1' ? 'enabled' : 'disabled'} ` +
-      `audio=${env.KOOKR_STT_WHISPER_URL ? 'enabled' : 'disabled'}`,
+      `audio=${env.KOOKR_STT_WHISPER_URL ? 'enabled' : 'disabled'} ` +
+      `lucy=${deps.lucy && !isOff(env.KOOKR_TELEGRAM_LUCY) ? 'on' : 'off'}`,
     );
 
     if (env.KOOKR_STT_WHISPER_URL) {

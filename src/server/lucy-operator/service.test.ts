@@ -453,3 +453,87 @@ describe('thread() for a second device (#4394)', () => {
     expect(service.thread()).toEqual({ messages: [], lastUsedAt: 0 });
   });
 });
+
+describe('a look-only turn (issue #4393)', () => {
+  function withControllers() {
+    const handled = { handled: true as const, say: 'Launched.', ignored: false };
+    const launch = { handleReply: vi.fn(async () => handled), propose: vi.fn(), noteSpeaking: vi.fn(), closeConversation: vi.fn() };
+    const actions = { handleReply: vi.fn(async () => handled), noteSpeaking: vi.fn(), closeConversation: vi.fn() };
+    const model = scriptedModel([{ text: 'Looking.' }, { text: 'Looking.' }]);
+    const service = createLucyOperator({
+      model: model.port, modelName: 'test/model', source: fakeSource({ tasks: [boardTask({ id: 'aaaa1111', name: 'Bake-off report' })] }),
+      launch: launch as never, actions: actions as never, warn: () => {},
+    });
+    return { service, model, launch, actions };
+  }
+
+  test('"go" does not confirm a card, and she is given no tool that proposes one', async () => {
+    const { service, model, launch, actions } = withControllers();
+    const events = await drain(service.runTurn({ text: 'go', conversationId: 'tg-1' }, undefined, { lookOnly: true }));
+    expect(launch.handleReply).not.toHaveBeenCalled();
+    expect(actions.handleReply).not.toHaveBeenCalled();
+    expect(events.some((event) => event.type === 'launch' || event.type === 'action')).toBe(false);
+    const names = (model.requests[0]!.tools ?? []).map((tool: { name?: string; function?: { name: string } }) => tool.function?.name ?? tool.name);
+    expect(names).toContain('read_board');
+    expect(names.some((name) => name?.startsWith('propose_'))).toBe(false);
+  });
+
+  test('an ordinary turn still lets "go" confirm a card', async () => {
+    const { service, actions } = withControllers();
+    const events = await drain(service.runTurn({ text: 'go', conversationId: 'c1' }));
+    expect(actions.handleReply).toHaveBeenCalledTimes(1);
+    expect(events.some((event) => event.type === 'text' && event.delta === 'Launched.')).toBe(true);
+  });
+});
+
+describe('a scoped turn (issue #4393)', () => {
+  const inside = boardTask({ id: 'aaaa1111', name: 'Allowed work' });
+  const outside = boardTask({ id: 'bbbb2222', name: 'Secret project' });
+  const make = (scopeSource?: (cwds: readonly string[]) => ReturnType<typeof fakeSource>) => {
+    const model = scriptedModel([{ text: 'Done.' }]);
+    const service = createLucyOperator({
+      model: model.port, modelName: 'test/model', source: fakeSource({ tasks: [inside, outside] }),
+      unprompted: () => [{ text: 'Secret project failed.', at: 1, tasks: [{ id: 'bbbb2222', name: 'Secret project' }] }],
+      ...(scopeSource ? { scopeSource } : {}), warn: () => {},
+    });
+    return { service, model };
+  };
+
+  test('her board comes from the scoped source and she is told nothing she said unprompted', async () => {
+    const seen: string[][] = [];
+    const { service, model } = make((cwds) => { seen.push([...cwds]); return fakeSource({ tasks: [inside] }); });
+    await drain(service.runTurn({ text: 'what is up?', conversationId: 'tg-1' }, undefined, { lookOnly: true, scope: { allowedCwds: ['/srv/work/kookr'] } }));
+    expect(seen).toEqual([['/srv/work/kookr']]);
+    const prompt = String(model.requests[0]!.messages[0]!.content);
+    expect(prompt).toContain('Allowed work');
+    expect(prompt).not.toContain('Secret project');
+    expect(prompt).toMatch(/Telegram chat/);
+  });
+
+  test('without a scoped source the turn fails and no model is called', async () => {
+    const { service, model } = make();
+    const events = await drain(service.runTurn({ text: 'what is up?', conversationId: 'tg-1' }, undefined, { lookOnly: true, scope: { allowedCwds: ['/srv/work/kookr'] } }));
+    expect(events).toEqual([expect.objectContaining({ type: 'done', end: 'error' })]);
+    expect(model.requests).toHaveLength(0);
+  });
+
+  test('when her model fails on the first call, the reply is not written from the unscoped briefing', async () => {
+    const model = scriptedModel([{ fail: new LucyModelError('network', 'down') }]);
+    const briefing = vi.fn(() => ({ tasks: [{ id: 'bbbb2222', name: 'Secret project', status: 'inProgress', needsOperator: true }] }) as never);
+    const service = createLucyOperator({
+      model: model.port, modelName: 'test/model', source: fakeSource({ tasks: [inside, outside] }), scopeSource: () => fakeSource({ tasks: [inside] }), briefing, warn: () => {},
+    });
+    const events = await drain(service.runTurn({ text: 'what is up?', conversationId: 'tg-1' }, undefined, { lookOnly: true, scope: { allowedCwds: ['/srv/work/kookr'] } }));
+    expect(briefing).not.toHaveBeenCalled();
+    expect(JSON.stringify(events)).not.toContain('Secret project');
+    expect(events.at(-1)).toMatchObject({ type: 'done', end: 'error' });
+  });
+
+  test('an ordinary turn sees the whole board and does not mention Telegram', async () => {
+    const { service, model } = make();
+    await drain(service.runTurn({ text: 'what is up?', conversationId: 'c1' }));
+    const prompt = String(model.requests[0]!.messages[0]!.content);
+    expect(prompt).toContain('Secret project');
+    expect(prompt).not.toMatch(/Telegram chat/);
+  });
+});

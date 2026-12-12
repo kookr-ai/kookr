@@ -66,6 +66,11 @@ export interface LucyOperatorDeps {
    * the conversation id only lets the record leave out what that conversation already has in its history.
    */
   unprompted?: (conversationId: string) => ReadonlyArray<LucyUnpromptedSaid & { inHistory?: true }>;
+  /**
+   * A look source that shows only the tasks working inside these folders (issue #4393), for a turn that
+   * carries a `scope`. Absent: a scoped turn ends with an error and shows nothing, never the whole board.
+   */
+  scopeSource?: (allowedCwds: readonly string[]) => LucyLookSource;
   limits?: Partial<LucyTurnLimits>;
   /** Present when she may offer to remember a standing order from a typed turn (issue #4394). */
   standingOrderProposals?: LucyStandingOrderProposals;
@@ -83,6 +88,17 @@ export interface LucyOperatorDeps {
 export interface LucyTurnContext {
   /** Server clock at the moment the spoken words began (Talk). Used to tell her own voice from the operator's. */
   speechStartedAt?: number;
+  /**
+   * The turn may only look things up (issue #4393): she is given no launch or action tool, and "go",
+   * "yes" or "no" never confirms or drops a card. For a surface that cannot show her cards, such as
+   * Telegram text. Set by the server, never from a request body.
+   */
+  lookOnly?: boolean;
+  /**
+   * The turn sees only the tasks working inside these folders (the projects a remote chat may touch),
+   * and nothing she said unprompted, whatever the board holds. Without a `scopeSource` the turn fails.
+   */
+  scope?: { allowedCwds: readonly string[] };
 }
 
 export interface LucyOperatorService {
@@ -263,6 +279,11 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
         yield { type: 'done', end: 'error', reason, firstTextMs: null, totalMs: 0, steps: 0, inputTokens: 0, outputTokens: 0, costUsd: null };
         return;
       }
+      const scopedSource = context?.scope ? deps.scopeSource?.(context.scope.allowedCwds) : undefined;
+      if (context?.scope && !scopedSource) {
+        yield { type: 'done', end: 'error', reason: 'Lucy cannot be limited to these projects on this server.', firstTextMs: null, totalMs: 0, steps: 0, inputTokens: 0, outputTokens: 0, costUsd: null };
+        return;
+      }
       running.add(request.conversationId);
 
       // Confirming, declining and "ignore this, it may be my own voice" are decided here, before any
@@ -270,15 +291,17 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
       // on screen for all of her proposals, so at most one of the two holders answers; the holder of the
       // action cards is asked first, and a sentence that only drops its card goes on to the launch holder
       // (which also answers a request to change her freedom).
-      if (deps.actions || deps.launch) {
+      const launch = context?.lookOnly ? undefined : deps.launch;
+      const actions = context?.lookOnly ? undefined : deps.actions;
+      if (actions || launch) {
         const replyContext = { input: request.input, overlapsReadBack: request.overlapsReadBack, speechStartedAt: context?.speechStartedAt };
         let handling: { handled: false } | { handled: true; say: string; ignored?: boolean; event?: ({ type: 'action' } & LucyActionOutcome) | ({ type: 'launch' } & LucyLaunchOutcome) } = { handled: false };
         try {
-          const acted = deps.actions ? await deps.actions.handleReply(request.conversationId, request.text, replyContext) : { handled: false as const };
+          const acted = actions ? await actions.handleReply(request.conversationId, request.text, replyContext) : { handled: false as const };
           if (acted.handled) {
             handling = { handled: true, say: acted.say, ignored: acted.ignored, ...(acted.outcome ? { event: { type: 'action', ...acted.outcome } } : {}) };
-          } else if (deps.launch) {
-            const launched = await deps.launch.handleReply(request.conversationId, request.text, replyContext);
+          } else if (launch) {
+            const launched = await launch.handleReply(request.conversationId, request.text, replyContext);
             if (launched.handled) handling = { handled: true, say: launched.say, ignored: launched.ignored, ...(launched.outcome ? { event: { type: 'launch', ...launched.outcome } } : {}) };
           }
         } catch (err) {
@@ -308,8 +331,8 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
       // Filled by the loop when the turn is over, including when this generator is abandoned mid-way.
       let settled: LucyTurnSummary | undefined;
       const inner = runLucyTurn(
-        { model: deps.model, source: deps.source, launch: deps.launch, actions: deps.actions, standingOrder: deps.standingOrderProposals, limits: deps.limits, briefing: deps.briefing, standingOrders: deps.standingOrders, onModelFailure: deps.onModelFailure, now, warn, onSettled: (summary) => { settled = summary; } },
-        { text: request.text, conversationId: request.conversationId, spoken: request.input === 'voice', history: historyOf(request.conversationId, startedAt), unprompted: unpromptedFor(request.conversationId, startedAt), ...(request.context ? { context: request.context } : {}), signal },
+        { model: deps.model, source: scopedSource ?? deps.source, launch, actions, standingOrder: scopedSource ? undefined : deps.standingOrderProposals, limits: deps.limits, ...(scopedSource ? {} : { briefing: deps.briefing }), standingOrders: deps.standingOrders, onModelFailure: deps.onModelFailure, now, warn, onSettled: (summary) => { settled = summary; } },
+        { text: request.text, conversationId: request.conversationId, spoken: request.input === 'voice', ...(context?.scope ? { remoteChat: true } : {}), history: historyOf(request.conversationId, startedAt), unprompted: scopedSource ? [] : unpromptedFor(request.conversationId, startedAt), ...(request.context ? { context: request.context } : {}), signal },
       );
       try {
         yield* inner;
