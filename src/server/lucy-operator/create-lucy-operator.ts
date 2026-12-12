@@ -44,10 +44,12 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
       const sessions = new Set(getTasks().flatMap((task) => task.sessions.map((session) => session.tmuxSession)));
       return findings.filter((finding) => sessions.has(finding.agentId));
     },
-    getLifetimeSpendUsd: () => deps.taskStore.getLifetimeSpendUsd(),
+    // The all-time total covers every project, so a scoped source leaves it out rather than show it.
+    ...(scope ? {} : { getLifetimeSpendUsd: () => deps.taskStore.getLifetimeSpendUsd() }),
     // The dashboard's own 24h/7d figure (the outcome ledger window) over the live task list, so it needs no disk read.
+    // A scoped source sums only the tasks it can see: another project's cost or name never reaches a remote chat.
     getSpend: (window) => {
-      const tasks = [...deps.taskStore.viewTasks()];
+      const tasks = [...getTasks()];
       const liveUsage = new Map<string, TokenUsage>();
       for (const task of tasks) {
         const usage = deps.tokenTracker?.getUsage(task.id);

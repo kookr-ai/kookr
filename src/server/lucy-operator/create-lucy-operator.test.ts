@@ -87,14 +87,15 @@ describe('buildLucyLookSource', () => {
   });
 
   describe('a source limited to some folders (a remote chat, issue #4393)', () => {
-    const task = (id: string, name: string, cwd: string, session: string) => ({ id, name, status: 'inProgress', prompt: 'p', cwd, agentType: 'claude-code', createdAt: NOW, updatedAt: NOW, sessions: [{ tmuxSession: session, lastStatus: 'running' }] });
+    const recent = new Date(Date.now() - 60 * 60_000);
+    const task = (id: string, name: string, cwd: string, session: string, costUsd = 1) => ({ id, name, status: 'inProgress', prompt: 'p', cwd, agentType: 'claude-code', createdAt: recent, updatedAt: recent, sessions: [{ tmuxSession: session, lastStatus: 'running' }], tokenUsage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd } });
     const record = (id: string, taskId: string) => ({ id, taskId, question: 'Which database?', options: ['Postgres'], allowText: false, state: 'pending', createdAt: NOW.getTime() - 60_000, expiresAt: NOW.getTime() + 600_000, nonce: 'n', delivery: { chatId: 1, messageId: 2 } });
-    const tasks = [task('in1', 'Allowed work', '/srv/work/kookr', 's-in'), task('in2', 'Worktree work', '/srv/work/kookr/sub', 's-wt'), task('out1', 'Secret project', '/srv/work/other', 's-out'), task('out2', 'Prefix trap', '/srv/work/kookr-private', 's-trap')];
+    const tasks = [task('in1', 'Allowed work', '/srv/work/kookr', 's-in'), task('in2', 'Worktree work', '/srv/work/kookr/sub', 's-wt'), task('out1', 'Secret project', '/srv/work/other', 's-out', 50), task('out2', 'Prefix trap', '/srv/work/kookr-private', 's-trap')];
     const scoped = () => {
       const { deps } = routeDeps({
         // A project registry is wired: a scoped source must still not list every project in it.
         ledgerAnalytics: {}, projectConfigStore: {},
-        taskStore: { viewTasks: () => tasks, getTask: (id: string) => tasks.find((t) => t.id === id), getLifetimeSpendUsd: () => 1 },
+        taskStore: { viewTasks: () => tasks, getTask: (id: string) => tasks.find((t) => t.id === id), getLifetimeSpendUsd: () => 999 },
         queue: { inspectActive: () => ['s-in', 's-out'].map((agentId) => ({ agentId, anomaly: { type: 'permission_blocked' } })) },
         asks: { service: { all: () => [record('a-in', 'in1'), record('a-out', 'out1')] } },
         lucyPermissionNotices: { list: () => [{ promptId: 'p1', taskId: 'in1' }, { promptId: 'p2', taskId: 'out1' }] },
@@ -116,6 +117,17 @@ describe('buildLucyLookSource', () => {
       expect(source.taskDetail('out2')).toBeNull();
       expect(await source.taskOutput('out1')).toBeNull();
       expect(source.taskDetail('in1')).not.toBeNull();
+    });
+
+    test('the spend counts only the tasks inside the folders, and the all-time total is left out', () => {
+      const source = scoped();
+      const board = source.board();
+      expect(board.lifetimeSpendUsd).toBeNull();
+      expect(board.spend24h).toMatchObject({ spentUsd: 2, tasks: 2 });
+      expect(JSON.stringify(board.spend24h)).not.toContain('other');
+      const week = source.spend?.('7d');
+      expect(week).toMatchObject({ spentUsd: 2, tasks: 2 });
+      expect(week?.top.map((row) => row.taskId).sort()).toEqual(['in1', 'in2']);
     });
 
     test('the project list is built from the tasks it can see, not from the registry', async () => {
