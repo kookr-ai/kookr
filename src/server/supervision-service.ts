@@ -148,7 +148,7 @@ const MAX_DIGEST_ITEMS = 5;
 const MAX_NAME_CHARS = 40;
 
 function digestAdvice(label: string, taskId: string): string {
-  if (label === 'waiting_for_input') return `needs an answer (kookr peek ${taskId.slice(0, 8)}, then kookr answer)`;
+  if (label === 'waiting_for_input') return `needs an answer (kookr peek ${taskId.slice(0, 8)}, then kookr answer ${taskId.slice(0, 8)} --option <n> --prompt <id>)`;
   if (label === 'completed_turn') return 'stopped at a boundary: decide the next step';
   if (label === 'blocked') return 'is blocked: look before acting';
   if (label.startsWith('terminal:')) return `finished (${label.slice('terminal:'.length)})`;
@@ -183,7 +183,7 @@ export interface LaunchSupervisorInput {
 export interface SupervisionServiceDeps {
   dataDir: string;
   taskStore: Pick<TaskStore, 'getTask' | 'getAllTasks' | 'listRelations' | 'upsertRelation'>;
-  monitor: Pick<Monitor, 'getAgentEvents' | 'isAwaitingChoice' | 'getEventCounts'>;
+  monitor: Pick<Monitor, 'getAgentEvents' | 'isAwaitingChoice' | 'getEventCounts'> & Partial<Pick<Monitor, 'getOutstandingSubagentCount'>>;
   adapter: Pick<AgentAdapter, 'sendInput'>;
   /** Launch a fresh task-supervisor task (playbook + autonomous gate live in the wiring). Returns its task id. */
   launchSupervisor: (input: LaunchSupervisorInput) => Promise<{ taskId: string }>;
@@ -323,8 +323,11 @@ export class SupervisionService {
         }
       }
       const seq = events[index]?.eventSeq ?? index;
-      const attention = turnState === 'waiting_for_input' || turnState === 'completed_turn' || turnState === 'blocked';
-      return { taskId: t.taskId, name: t.name, label: turnState, key: `${turnState}:${seq}`, attention };
+      // A turn that ended while its own subagents still run is not a boundary: the dashboard shows it running.
+      const parked = turnState === 'completed_turn' && (this.deps.monitor.getOutstandingSubagentCount?.(sessionId) ?? 0) > 0;
+      const label = parked ? 'running' : turnState;
+      const attention = label === 'waiting_for_input' || label === 'completed_turn' || label === 'blocked';
+      return { taskId: t.taskId, name: t.name, label, key: `${label}:${seq}`, attention };
     });
   }
 

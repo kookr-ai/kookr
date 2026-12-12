@@ -380,6 +380,7 @@ describe('attention digest (P2b)', () => {
     await tickAt(2, svc);
     expect(attentionLines()).toHaveLength(1);
     expect(attentionLines()[0]).toContain('needs an answer (kookr peek ');
+    expect(attentionLines()[0]).toContain('then kookr answer ');
     h.events.set('kookr-w1', [stop(5), ev('tool_use', 6, { toolName: 'AskUserQuestion' }), ev('permission_request', 7, { toolName: 'AskUserQuestion' })]);
     await tickAt(3, svc);
     expect(attentionLines()).toHaveLength(1);
@@ -397,6 +398,27 @@ describe('attention digest (P2b)', () => {
     h.events.set('kookr-w1', [stop(5), stop(9)]);
     await tickAt(6, restarted);
     expect(attentionLines()).toHaveLength(1);
+  });
+
+  it('a restart does not swallow a real change: a different state than the persisted one still wakes', async () => {
+    const { worker } = setup([stop(5)]);
+    h.seed({ ...readSupervisionState(h.dir, 'sup-1')!, attentionSeen: { [worker]: 'running:30' } });
+    await tickAt(5, settledService());
+    expect(attentionLines()).toHaveLength(1);
+  });
+
+  it('a turn that ended while its own subagents still run is not a boundary', async () => {
+    const { worker } = setup([stop(5)]);
+    const outstanding = { n: 1 };
+    const svc = settledService({ monitor: { ...h.deps.monitor, getOutstandingSubagentCount: () => outstanding.n } });
+    await tickAt(1, svc);
+    h.events.set('kookr-w1', [stop(5), stop(9)]);
+    await tickAt(2, svc);
+    expect(h.sendInput).not.toHaveBeenCalled();
+    outstanding.n = 0;
+    await tickAt(3, svc);
+    expect(attentionLines()).toHaveLength(1);
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen![worker]).toBe('completed_turn:9');
   });
 
   it('a busy supervisor is retried quietly and then told; the wait is not an undeliverable tick', async () => {
@@ -513,7 +535,7 @@ describe('formatAttentionLine', () => {
 
   it('gives each state its own advice', () => {
     const lines = ['waiting_for_input', 'completed_turn', 'blocked', 'terminal:completed'].map((l) => formatAttentionLine([item(1, l)], state, '/b.md').line);
-    expect(lines[0]).toContain('needs an answer (kookr peek task-1-a, then kookr answer)');
+    expect(lines[0]).toContain('needs an answer (kookr peek task-1-a, then kookr answer task-1-a --option <n> --prompt <id>)');
     expect(lines[1]).toContain('stopped at a boundary');
     expect(lines[2]).toContain('is blocked');
     expect(lines[3]).toContain('finished (completed)');

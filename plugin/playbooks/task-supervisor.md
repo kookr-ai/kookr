@@ -86,7 +86,7 @@ Kookr normally wakes you; you do not wake yourself.
   re-read the brief and the targets (`kookr peek`), act on what needs you, then end your turn.
 - Kookr also wakes you the moment a target changes state, so you are not left waiting for the
   next heartbeat. That wake looks like
-  `[kookr supervision <id>] attention: <worker> needs an answer (kookr peek <id>, then kookr answer); <worker2> stopped at a boundary: decide the next step · brief: <path>`.
+  `[kookr supervision <id>] attention: <worker> needs an answer (kookr peek <id>, then kookr answer <id> --option <n> --prompt <id>); <worker2> stopped at a boundary: decide the next step · brief: <path>`.
   It names each target that is waiting on a menu, finished a turn, is blocked or ended, and says
   what to do. Look at exactly those targets (`kookr peek`), act, and end your turn. At most 12 such
   wakes arrive per hour; the heartbeat still comes at least every 45 minutes.
