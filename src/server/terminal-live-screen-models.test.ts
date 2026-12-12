@@ -360,6 +360,11 @@ describe('absolute-position programs get no screen model (issue #3564)', () => {
     expect(await seedOf(models, 'b')).toMatchObject({ kind: 'unavailable', reason: 'no-model' });
     expect(models.stats().models).toBe(2);
     expect(await seedOf(models, 'b')).toMatchObject({ kind: 'seed' });
+    // The model is then fed what the wide PTY writes next, not left to go stale.
+    const fed = worker.ops('feed').length;
+    ring.emit('b', 'more', GROK);
+    expect(await seedOf(models, 'b')).toMatchObject({ kind: 'seed', end: ring.captureStreamSnapshot('b').end });
+    expect(worker.ops('feed')).toHaveLength(fed + 1);
   });
 
   it('judges a marked session again after a ration of output, so it follows the attach path', async () => {
