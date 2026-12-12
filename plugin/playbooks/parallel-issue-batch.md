@@ -332,6 +332,7 @@ Extraction rules:
 Resume policy:
 
 - **Release orphaned bundle assignments first** (Phase 4b, crash path). For every prior state directory that has a `bundle.json`, read it. A member whose `state` is `assigning` or `assigned` is orphaned when the recording run's task (`run_task_id`) is no longer `inProgress` (`GET /api/tasks/<run_task_id>` shows another status, or 404); only a member with `added_assignee: true` is actually un-assigned. Run `release_orphaned_bundle_assignments "<prior state dir>/bundle.json"` (defined in Phase 4b; it rebinds `BUNDLE_FILE` to that ledger, checks the recording run is not `inProgress`, and releases only members whose `state` is not `delivered`/`released`), and record the release in `$STATE_FILE`. A member whose PR is open is `delivered`, not orphaned: leave it assigned. Never release a member of a run whose task is still `inProgress`.
+- **An inline bundle is never resumed in place.** Its delivery state lived in the dead supervisor's session. After the release above, any member without a PR on the bundle branch re-enters selection as an ordinary single-issue candidate (a new approved plan is needed to bundle again). A member whose PR on the bundle branch is open stays assigned and is supervised and merged by the normal sweep (match it by `Closes #N` and branch).
 - If any `active_runs` exist, resume or supervise those runs first. Do not select replacement issues until every active selected issue has a merged/open-policy PR or an explicit blocker.
 - If the latest prior run is terminal `DONE`/`done`, use its completed and blocked issues as exclusions and start a fresh `RUN_KEY` for additional eligible work.
 - Never ask the user whether to "find new issues" solely because the prior run is terminal. With a blank `issueSelector`, gather remaining open issues automatically. Stop only when no safe candidates remain, all remaining candidates are blocked/unsafe, or the Interactivity Policy (`onAmbiguity`) directs a pause or stop.
@@ -532,7 +533,7 @@ chosen and before writing the matrix. The repo is **contested** when any of thes
 hold; the check fails closed:
 
 - an enabled, unarchived schedule in `GET /api/schedules` (response `{ "revision", "schedules": [...], "status" }`) references `$REPO` in a `playbook.parameters` value, or its `cwd` is this checkout (`$LOCAL`) **or any other checkout whose `origin` is `$REPO`** (a schedule without a `repoFullName` parameter resolves the repo from its cwd, and a host often has two checkouts);
-- another `inProgress` task in `GET /api/tasks` (a plain JSON array) outside this run's own task tree references `$REPO`, in its `prompt`, `launchIntent.prompt`, `playbookParameterValues`, `projectId`, or by having `cwd` equal to `$LOCAL`. This run's tree is the root ancestor of `$KOOKR_TASK_ID` (following `parentTaskId`) and everything below it;
+- another live task (`open`, `pending` or `inProgress`) in `GET /api/tasks` (a plain JSON array) outside this run's own task tree references `$REPO`, in its `prompt`, `launchIntent.prompt`, `playbookParameterValues`, `projectId`, or by having `cwd` equal to `$LOCAL`. This run's tree is `$KOOKR_TASK_ID`, its ancestors (following `parentTaskId`) and its descendants only: a sibling or cousin under a shared parent is another launcher and counts as contention;
 - either lookup fails, returns a non-array/unparseable body, or `$KOOKR_TASK_ID` is empty.
 
 ```bash
@@ -541,7 +542,7 @@ hold; the check fails closed:
 bundle_contention_check() {
   local base="${KOOKR_API_BASE_URL:-http://127.0.0.1:4800}" schedules tasks cwd url repo_lc
   if [ -z "${KOOKR_TASK_ID:-}" ]; then echo "contested: no KOOKR_TASK_ID, run tree unknown"; return 1; fi
-  if ! schedules=$(curl -fsS "$base/api/schedules") || ! tasks=$(curl -fsS "$base/api/tasks"); then
+  if ! schedules=$(curl -fsS --max-time 20 "$base/api/schedules") || ! tasks=$(curl -fsS --max-time 20 "$base/api/tasks"); then
     echo "contested: schedule or task lookup failed"; return 1
   fi
   if ! printf '%s' "$schedules" | jq -e --arg repo "$REPO" --arg local "${LOCAL:-}" '
@@ -569,11 +570,12 @@ bundle_contention_check() {
       def mentions: tostring | ascii_downcase | contains($repo | ascii_downcase);
       type == "array"
       and ( (map({key: .id, value: (.parentTaskId // "")}) | from_entries) as $parent
-            | def root($start): reduce range(0; 32) as $step ($start; if ($parent[.] // "") != "" then $parent[.] else . end);
-              root($self) as $mine
+            | def chain($id): [ limit(32; $id | recurse(if ($parent[.] // "") != "" then $parent[.] else empty end)) ];
+              chain($self) as $mine
               | [ .[]
-                  | select(.status == "inProgress")
-                  | select(root(.id) != $mine)
+                  | select(.status == "open" or .status == "pending" or .status == "inProgress")
+                  | select((.id as $t | $mine | index($t)) == null)
+                  | select((chain(.id) | index($self)) == null)
                   | select( ((.prompt // "") | mentions)
                             or ((.launchIntent.prompt // "") | mentions)
                             or ((.playbookParameterValues // {}) | to_entries | map(.value | mentions) | any)
@@ -1223,14 +1225,14 @@ Skip this phase unless `$SELECTION_FILE` holds a unit with `execution: "inline-b
 
 Let `MEMBERS` be the unit's issues (ascending), `PRIMARY` the lowest, `BRANCH` the unit's `branch` (Phase 3.3), and `BUNDLE_TITLE` its title.
 
-**1. Re-verify, then protect.** Time has passed since approval, so before touching any issue re-check the conditions, in order, and demote the whole unit on the first failure: `HEADLESS=0` and `approvePlan=true`; `bundle_contention_check` (Phase 3.2) prints `uncontested`; no member has gained an assignee other than `$CURRENT_USER`, an open PR, or a live claim by another task (`check_spawn_issue_claim` for every member). **Demote** means: rewrite each member as its own `execution: "child"` unit in `$SELECTION_FILE`, release any assignment already made (step 2), append `bundle demoted: <why>` to `$STATE_FILE`, and continue with Phase 4 for them. Then:
+**1. Re-verify, then protect.** Time has passed since approval, so before touching any issue re-check the conditions, in order, and demote the whole unit on the first failure: `HEADLESS=0` and `approvePlan=true`; `bundle_contention_check` (Phase 3.2) prints `uncontested`; no member has gained an assignee other than `$CURRENT_USER`, an open PR, or a live claim by another task (`check_spawn_issue_claim` for every member). **Demote** means: rewrite each member as its own `execution: "child"` unit in `$SELECTION_FILE`, release any assignment already made and release the primary's claim if it was taken (`kookr issue release "$PRIMARY" --repo "$REPO"`), append `bundle demoted: <why>` to `$STATE_FILE`, and continue with Phase 4 for them. Then:
 
 - Claim the primary: `kookr issue claim "$PRIMARY" --repo "$REPO"` (exit 0 = granted; exit 6 = a live task holds it, so demote).
 - Assign every member to `$CURRENT_USER`. The queue feeder and the goal supervisor skip assigned issues, so this is what protects the secondaries, which the single-issue claim cannot. Write the ledger **before** each edit, so a crash between the two is still recoverable:
 
 ```bash
 # bundle-assignment-ledger:begin
-# $BUNDLE_FILE: { "run_task_id": "<$KOOKR_TASK_ID>", "branch": "...", "primary": N,
+# $BUNDLE_FILE: { "run_task_id": "<$KOOKR_TASK_ID>", "branch": "<the bundle branch>", "primary": N,
 #   "members": [ { "issue": N, "added_assignee": true|false,
 #                  "state": "assigning|assigned|delivered|released" } ] }
 # added_assignee=false means the issue was ALREADY assigned to $CURRENT_USER before
@@ -1271,24 +1273,42 @@ release_unshipped_bundle_assignments() {  # run on EVERY terminal path (see belo
   done
 }
 release_orphaned_bundle_assignments() {  # $1 = a PRIOR run's bundle.json (Phase 0, crash path)
-  local prior="$1" run_task status base="${KOOKR_API_BASE_URL:-http://127.0.0.1:4800}"
+  local prior="$1" run_task body status branch open base="${KOOKR_API_BASE_URL:-http://127.0.0.1:4800}"
   [ -s "$prior" ] || return 0
   run_task=$(jq -r '.run_task_id // ""' "$prior")
   [ -n "$run_task" ] && [ "$run_task" != "${KOOKR_TASK_ID:-}" ] || return 0   # never touch our own ledger
-  # Only a run that is verifiably not running may be released from. A lookup
-  # failure means "unknown": leave the assignments alone and retry next run.
-  status=$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/tasks/$run_task") || return 0
-  if [ "$status" = 200 ]; then
-    [ "$(curl -fsS "$base/api/tasks/$run_task" | jq -r '.status')" != "inProgress" ] || return 0
-  elif [ "$status" != 404 ]; then
-    return 0
+  # Only a run that is verifiably finished may be released from: a 404, or a
+  # terminal status. Anything else (running, queued, unreadable, lookup error) is
+  # "unknown": leave the assignments alone and retry on the next run.
+  body=$(curl -sS --max-time 20 -w '\n%{http_code}' "$base/api/tasks/$run_task") || return 0
+  case "${body##*$'\n'}" in
+    404) ;;
+    200) status=$(printf '%s' "${body%$'\n'*}" | jq -r '.status // empty') || return 0
+         case "$status" in completed|terminated|cancelled|failed) ;; *) return 0 ;; esac ;;
+    *) return 0 ;;
+  esac
+  # A crash between "PR created" and "ledger says delivered" must not strip a live PR's protection.
+  branch=$(jq -r '.branch // ""' "$prior")
+  if [ -n "$branch" ]; then
+    open=$(gh pr list -R "$REPO" --head "$branch" --state open --json number -q 'length') || return 0
+    [ "$open" = 0 ] || return 0
   fi
   BUNDLE_FILE="$prior" release_unshipped_bundle_assignments
+}
+release_if_bundle_pr_closed_unmerged() {  # Phase 5 sweep: a delivered member whose PR was closed without merging
+  [ -s "$BUNDLE_FILE" ] || return 0
+  local branch prs n
+  branch=$(jq -r '.branch // ""' "$BUNDLE_FILE"); [ -n "$branch" ] || return 0
+  prs=$(gh pr list -R "$REPO" --head "$branch" --state all --json state,mergedAt) || return 0
+  printf '%s' "$prs" | jq -e 'length > 0 and all(.[]; .state == "CLOSED" and .mergedAt == null)' >/dev/null || return 0
+  for n in $(jq -r '.members[] | select(.state == "delivered") | .issue' "$BUNDLE_FILE"); do
+    release_bundle_assignment "$n" || true
+  done
 }
 # bundle-assignment-ledger:end
 ```
 
-Create `$BUNDLE_FILE` with every member in state `assigning` (`added_assignee` unknown until read) and `run_task_id: "$KOOKR_TASK_ID"`, then call `assign_bundle_member` for each member. Any failure: run `release_unshipped_bundle_assignments`, then demote.
+Create `$BUNDLE_FILE` with `run_task_id: "$KOOKR_TASK_ID"`, `branch: "$BRANCH"`, `primary`, and every member in state `assigning` (`added_assignee` unknown until read), then call `assign_bundle_member` for each member. Any failure: run `release_unshipped_bundle_assignments`, then demote.
 
 **2. Bookkeeping, before any push.** Add one `children.json` record for the unit: `unit_id`, `issues`, `task_id: null`, `status: "inline-bundle"`, `status_trail: [{ "status": "inline-bundle", "at": ..., "note": "inline bundle: approved plan, uncontested repo" }, { "status": "parent-takeover", ... }]`. Record `delivery: { "owner": "parent", "at": ... }` per **Durable State → Delivery Ownership**, fsync, and confirm `kookr issue owner "$PRIMARY" --repo "$REPO"` names `$KOOKR_TASK_ID` (read-before-push). Then append `delivering` to the trail. The lease covers the primary only; the secondaries are protected by their assignment and by the branch name.
 
@@ -1303,7 +1323,7 @@ Create `$BUNDLE_FILE` with every member in state `assigning` (`added_assignee` u
 | Path | What happens to member assignments |
 |---|---|
 | Member dropped or demoted (steps 1, 4) | released at once; the issue is back in the pool |
-| Delivered member | stays assigned: the open PR, or the merge into `staging` before the train promotes it, is its protection; released only if its PR is closed unmerged |
+| Delivered member | stays assigned: the open PR, or the merge into `staging` before the train promotes it, is its protection. Every Phase 5 sweep runs `release_if_bundle_pr_closed_unmerged`, which releases it if the bundle's PR was closed without merging |
 | Plan declined, `STOP`, `BLOCKED`, `NO-ELIGIBLE-WORK`, `DONE` | run `release_unshipped_bundle_assignments` immediately before writing the terminal marker |
 | This task is killed, crashes, or is reaped | nothing runs; the ledger in `$BUNDLE_FILE` is the durable record, and **Phase 0** of the next run releases it (Phase 0, "Release orphaned bundle assignments"). The primary's claim lease auto-releases when the task ends |
 
@@ -1311,7 +1331,7 @@ Never remove an assignment that is not recorded as added by this run's ledger.
 
 ## Phase 5: Monitor and Advance
 
-Run one monitoring sweep per Ralph iteration. If launched outside Ralph mode, repeat this phase with sleeps until terminal.
+Run one monitoring sweep per Ralph iteration. If launched outside Ralph mode, repeat this phase with sleeps until terminal. When this run created `$BUNDLE_FILE`, each sweep also runs `release_if_bundle_pr_closed_unmerged` (Phase 4b).
 
 Use the Kookr API:
 

@@ -680,6 +680,17 @@ describe('parallel-issue-batch playbook: uncontested interactive bundles (RFC un
     expect(r).toEqual({ status: 0, out: 'uncontested' });
   });
 
+  test('a sibling launcher under a shared parent, or a queued one, is contention', () => {
+    const tree = [task({ id: 'root', prompt: 'supervisor' }), task({ id: SELF, parentTaskId: 'root' })];
+    const sibling = runContention({ tasks: [...tree, task({ id: 'sib', parentTaskId: 'root', prompt: `batch ${REPO}` })] });
+    expect(sibling.status).toBe(1);
+    for (const status of ['pending', 'open']) {
+      expect(runContention({ tasks: [...tree, task({ id: 'q', status, prompt: `batch ${REPO}` })] }).status).toBe(1);
+    }
+    // A descendant of a sibling is still outside this run's tree.
+    expect(runContention({ tasks: [...tree, task({ id: 'sib', parentTaskId: 'root' }), task({ id: 'nephew', parentTaskId: 'sib', prompt: REPO })] }).status).toBe(1);
+  });
+
   test('an enabled schedule naming the repo in a parameter, or running in this checkout, is contested', () => {
     for (const s of [
       schedule({ playbook: { path: 'x.md', parameters: { repoFullName: 'Owner/Repo' } } }),
@@ -832,28 +843,30 @@ describe('parallel-issue-batch playbook: uncontested interactive bundles (RFC un
       const dir = mkdtempSync(join(tmpdir(), 'kookr-bundle-orphan-'));
       try {
         const calls = join(dir, 'gh.calls');
-        execFileSync('sh', ['-c', `cat > "${dir}/gh"`], { input: `#!/bin/sh\necho "$@" >> "${calls}"\n` });
+        execFileSync('sh', ['-c', `cat > "${dir}/gh"`], { input: `#!/bin/sh\necho "$@" >> "${calls}"\ncase "$1 $2" in "pr list") printf '%s' "\${GH_OPEN_PRS:-0}" ;; esac\n` });
         execFileSync('sh', ['-c', `cat > "${dir}/curl"`], {
           input: [
             '#!/bin/sh',
-            'case "$*" in *-w*) printf "%s" "$CURL_CODE" ;; *) printf \'{"status":"%s"}\' "$CURL_STATUS" ;; esac',
+            '[ "$CURL_CODE" = fail ] && exit 7',
+            'printf \'{"status":"%s"}\\n%s\' "$CURL_STATUS" "$CURL_CODE"',
             '',
           ].join('\n'),
         });
         execFileSync('chmod', ['+x', `${dir}/gh`, `${dir}/curl`]);
         const ledger = JSON.stringify({
           run_task_id: 'dead-run',
+          branch: 'fix-issue-12-issue-15-x',
           members: [
             { issue: 12, added_assignee: true, state: 'assigned' },
             { issue: 15, added_assignee: false, state: 'assigned' },
             { issue: 20, added_assignee: true, state: 'delivered' },
           ],
         });
-        const attempt = (curlCode: string, curlStatus: string) => {
+        const attempt = (curlCode: string, curlStatus: string, openPrs = '0') => {
           execFileSync('sh', ['-c', `rm -f "${calls}"; cat > "${dir}/prior.json"`], { input: ledger });
           execFileSync('bash', ['-c', `${between('bundle-assignment-ledger')}\nrelease_orphaned_bundle_assignments "${dir}/prior.json"`], {
             encoding: 'utf-8',
-            env: { PATH: `${dir}:${process.env.PATH}`, REPO, CURRENT_USER: 'me', KOOKR_TASK_ID: 'this-run', CURL_CODE: curlCode, CURL_STATUS: curlStatus },
+            env: { PATH: `${dir}:${process.env.PATH}`, REPO, CURRENT_USER: 'me', KOOKR_TASK_ID: 'this-run', CURL_CODE: curlCode, CURL_STATUS: curlStatus, GH_OPEN_PRS: openPrs },
           });
           let log: string[] = [];
           try { log = readFileSync(calls, 'utf-8').trim().split('\n'); } catch { /* no gh calls */ }
@@ -862,16 +875,48 @@ describe('parallel-issue-batch playbook: uncontested interactive bundles (RFC un
 
         // Dead run (404): un-assigns only the member this run added, keeps the delivered one assigned.
         const dead = attempt('404', '');
-        expect(dead.log).toEqual(['issue edit 12 -R owner/repo --remove-assignee me']);
+        expect(dead.log.filter((c) => c.startsWith('issue edit'))).toEqual(['issue edit 12 -R owner/repo --remove-assignee me']);
         expect(dead.ledger.members.map((m: { state: string }) => m.state)).toEqual(['released', 'released', 'delivered']);
         // Terminal task status: also released.
-        expect(attempt('200', 'terminated').log).toHaveLength(1);
-        // Still running, or unknown (server error): nothing is touched.
-        expect(attempt('200', 'inProgress').log).toEqual([]);
-        expect(attempt('500', '').log).toEqual([]);
+        const edits = (r: { log: string[] }) => r.log.filter((c) => c.startsWith('issue edit'));
+        expect(edits(attempt('200', 'terminated'))).toHaveLength(1);
+        // Running, queued, unreadable or unknown: nothing is touched.
+        for (const [code, status] of [['200', 'inProgress'], ['200', 'pending'], ['200', 'open'], ['200', ''], ['500', ''], ['fail', '']]) {
+          expect(edits(attempt(code, status)), `${code} ${status}`).toEqual([]);
+        }
+        // The run is dead but its bundle PR is still open: that PR's members stay protected.
+        expect(edits(attempt('404', '', '1'))).toEqual([]);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    });
+
+    test('a delivered member is released only when the bundle PR was closed without merging', () => {
+      const run = (prs: string) => {
+        const dir = mkdtempSync(join(tmpdir(), 'kookr-bundle-closed-'));
+        try {
+          execFileSync('sh', ['-c', `cat > "${dir}/gh"`], {
+            input: `#!/bin/sh\necho "$@" >> "${dir}/calls"\ncase "$1 $2" in "pr list") printf '%s' "$GH_PRS" ;; esac\n`,
+          });
+          execFileSync('chmod', ['+x', `${dir}/gh`]);
+          const script = [
+            between('bundle-assignment-ledger'),
+            `BUNDLE_FILE="${dir}/b.json"`,
+            `echo '{"branch":"fix-issue-12-issue-15-x","members":[{"issue":12,"added_assignee":true,"state":"delivered"}]}' > "$BUNDLE_FILE"`,
+            'release_if_bundle_pr_closed_unmerged',
+          ].join('\n');
+          execFileSync('bash', ['-c', script], { env: { PATH: `${dir}:${process.env.PATH}`, REPO, CURRENT_USER: 'me', GH_PRS: prs } });
+          let calls: string[] = [];
+          try { calls = readFileSync(`${dir}/calls`, 'utf-8').trim().split('\n'); } catch { /* none */ }
+          return calls.filter((c) => c.startsWith('issue edit'));
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      };
+      expect(run('[{"state":"CLOSED","mergedAt":null}]')).toHaveLength(1);
+      expect(run('[{"state":"MERGED","mergedAt":"2026-01-01T00:00:00Z"}]')).toEqual([]);
+      expect(run('[{"state":"OPEN","mergedAt":null}]')).toEqual([]);
+      expect(run('[]')).toEqual([]);
     });
 
     test('release is idempotent: a second pass removes nothing more', () => {
