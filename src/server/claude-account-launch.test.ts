@@ -6,7 +6,7 @@ import {
   withDefaultAccount,
   type ClaudeAccountRegistry,
 } from '../core/claude-accounts.js';
-import { resolveClaudeAccountLaunch } from './claude-account-launch.js';
+import { pickAccountForDefaultLaunch, resolveClaudeAccountLaunch } from './claude-account-launch.js';
 
 const TOKEN_A = 'sk-ant-oat01-' + 'a'.repeat(40);
 const TOKEN_B = 'sk-ant-oat01-' + 'b'.repeat(40);
@@ -65,5 +65,19 @@ describe('resolveClaudeAccountLaunch', () => {
     store.setClaudeAccount(task.id, 'gone');
 
     expect(() => resolveClaudeAccountLaunch(store, task.id, () => twoAccounts())).toThrow(/no longer registered/);
+  });
+});
+
+describe('pickAccountForDefaultLaunch', () => {
+  const out = (...names: string[]) => (a: string) => names.includes(a);
+  test('returns nothing while the default is in quota', () => {
+    expect(pickAccountForDefaultLaunch(twoAccounts('work'), ['personal'], out('personal'))).toBeUndefined();
+  });
+  test('picks the first listed registered account that is in quota', () => {
+    expect(pickAccountForDefaultLaunch(twoAccounts('work'), ['ghost', 'work', 'personal'], out('work'))).toBe('personal');
+    expect(pickAccountForDefaultLaunch(twoAccounts(), ['personal'], out('host'))).toBe('personal');
+  });
+  test('returns nothing when every listed account is out', () => {
+    expect(pickAccountForDefaultLaunch(twoAccounts('work'), ['personal'], out('work', 'personal'))).toBeUndefined();
   });
 });

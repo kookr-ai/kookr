@@ -924,6 +924,27 @@ describe('snapshot projection', () => {
     expect(of(host)).not.toHaveProperty('claudeAccount');
   });
 
+  it('projects the account automatic failover moved a task from, only while it is on the account it moved to', () => {
+    const taskStore = new TaskStore();
+    const mk = (account: string, tried: string[]) => {
+      const task = createTaskForMutation(taskStore, 'Task', '/cwd');
+      taskStore.getTaskForMutation(task.id)!.status = 'pending';
+      taskStore.setClaudeAccount(task.id, account);
+      taskStore.recordClaudeFailover(task.id, { tried });
+      return task.id;
+    };
+    const moved = mk('pro', ['work', 'pro']);
+    const twice = mk('team', ['work', 'pro', 'team']);
+    const movedBack = mk('work', ['work']);
+    const switchedByHand = mk('host', ['work', 'pro']);
+    const agents = project(taskStore);
+    const of = (id: string) => agents.find((a) => a.taskId === id);
+    expect(of(moved)?.claudeMovedFrom).toBe('work');
+    expect(of(twice)?.claudeMovedFrom).toBe('pro');
+    expect(of(movedBack)).not.toHaveProperty('claudeMovedFrom');
+    expect(of(switchedByHand)).not.toHaveProperty('claudeMovedFrom');
+  });
+
   it('does not project a Claude account onto a non-claude-code task', () => {
     const taskStore = new TaskStore();
     const task = createTaskForMutation(taskStore, 'Codex', '/cwd');

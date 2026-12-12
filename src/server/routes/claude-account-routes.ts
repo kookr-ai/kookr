@@ -26,6 +26,7 @@ import {
   withoutAccount,
   type ClaudeAccountRegistry,
 } from '../../core/claude-accounts.js';
+import { isOutOfQuota, type ClaudeAccountQuotaState } from '../../core/claude-account-quota.js';
 import { appendAuditRow } from '../../core/audit-log.js';
 import { redactSecrets } from '../../core/redact-secrets.js';
 import { testClaudeAccount, type ClaudeProbeRunner } from '../../adapters/claude-account-test.js';
@@ -48,7 +49,7 @@ export interface ClaudeAccountStore {
 export interface ClaudeAccountRouteDeps {
   claudeAccounts?: ClaudeAccountStore;
   /** Per-account out-of-quota state; a successful test clears the account's mark. */
-  claudeAccountQuota?: Pick<import('../claude-account-quota-store.js').ClaudeAccountQuotaStore, 'clear'>;
+  claudeAccountQuota?: Pick<import('../claude-account-quota-store.js').ClaudeAccountQuotaStore, 'clear' | 'snapshot'>;
   /** Shared `audit.jsonl` path; absent in lightweight harnesses. */
   auditLogPath?: string;
   kookrDir?: string;
@@ -61,9 +62,13 @@ function defaultStore(): ClaudeAccountStore {
   return { load: () => loadClaudeAccounts(file), save: (r) => saveClaudeAccounts(r, file) };
 }
 
-function view(registry: ClaudeAccountRegistry): ClaudeAccountsResponse {
+function view(registry: ClaudeAccountRegistry, quota?: ClaudeAccountQuotaState): ClaudeAccountsResponse {
+  const nowMs = Date.now();
   return {
-    accounts: summarizeClaudeAccounts(registry),
+    accounts: summarizeClaudeAccounts(registry).map((account) =>
+      quota && isOutOfQuota(quota, account.name, nowMs)
+        ? { ...account, outOfQuotaUntil: quota.accounts[account.name]!.until }
+        : account),
     default: registry.default ?? HOST_CLAUDE_ACCOUNT,
   };
 }
@@ -112,7 +117,7 @@ export function registerClaudeAccountRoutes(app: Hono, deps: ClaudeAccountRouteD
 
   app.get('/api/claude-accounts', (c) => {
     try {
-      return c.json(view(store.load()));
+      return c.json(view(store.load(), deps.claudeAccountQuota?.snapshot()));
     } catch (err) {
       return registryFailure(c, err);
     }
@@ -147,7 +152,7 @@ export function registerClaudeAccountRoutes(app: Hono, deps: ClaudeAccountRouteD
         ...(next.accounts[name]?.label ? { label: next.accounts[name]!.label } : {}),
         makeDefault: req.makeDefault === true,
       });
-      return c.json(view(next), 201);
+      return c.json(view(next, deps.claudeAccountQuota?.snapshot()), 201);
     } catch (err) {
       return registryFailure(c, err);
     }
@@ -166,7 +171,7 @@ export function registerClaudeAccountRoutes(app: Hono, deps: ClaudeAccountRouteD
       const next = withDefaultAccount(before, body.name.trim());
       store.save(next);
       await audit(c, 'set-default', { account: body.name.trim(), previousDefault: before.default ?? HOST_CLAUDE_ACCOUNT });
-      return c.json(view(next));
+      return c.json(view(next, deps.claudeAccountQuota?.snapshot()));
     } catch (err) {
       return registryFailure(c, err, 400);
     }
@@ -184,7 +189,7 @@ export function registerClaudeAccountRoutes(app: Hono, deps: ClaudeAccountRouteD
       const next = withoutAccount(before, name);
       store.save(next);
       await audit(c, 'remove', { account: name, wasDefault: before.default === name });
-      return c.json(view(next));
+      return c.json(view(next, deps.claudeAccountQuota?.snapshot()));
     } catch (err) {
       return registryFailure(c, err);
     }

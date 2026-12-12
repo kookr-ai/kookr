@@ -14,10 +14,20 @@ import type { AgentState } from '../../shared/contracts/agent-state.js';
 import type { TaskPriority } from '../../shared/contracts/task.js';
 import type { PlaybookSourceIdentity } from '../../shared/contracts/playbook.js';
 
-/** Named Claude account a claude-code task is pinned to; absent means the host login. */
-function claudeAccountOf(task: Task, agentType: AgentType | undefined): { claudeAccount: string } | Record<string, never> {
+/**
+ * Named Claude account a claude-code task is pinned to (absent means the host
+ * login), and, when automatic failover moved it there, the account it was moved
+ * from (the one before the task's current account in `claudeFailover.tried`).
+ */
+function claudeAccountOf(
+  task: Task,
+  agentType: AgentType | undefined,
+): { claudeAccount?: string; claudeMovedFrom?: string } {
   const account = task.metadata?.claudeAccount;
-  return agentType === 'claude-code' && account ? { claudeAccount: account } : {};
+  if (agentType !== 'claude-code' || !account) return {};
+  const tried = task.metadata?.claudeFailover?.tried ?? [];
+  const from = tried.length >= 2 && tried[tried.length - 1] === account ? tried[tried.length - 2] : undefined;
+  return { claudeAccount: account, ...(from ? { claudeMovedFrom: from } : {}) };
 }
 
 interface SessionSnapshotMeta {

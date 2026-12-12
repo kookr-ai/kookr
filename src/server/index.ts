@@ -45,6 +45,7 @@ import { InventPriorityHealthRefresher } from './invent-priority-health-refreshe
 import { cancelTask, promotePendingTasks, type AgentLifecycleDeps, type TerminalInputDeps } from './agent-lifecycle.js';
 import { switchClaudeAccount } from './use-cases/switch-claude-account.js';
 import { ClaudeAccountQuotaStore } from './claude-account-quota-store.js';
+import { resetSourceForTask } from './claude-account-reset-source.js';
 import { FinishedAwaitingAckTtlReclaimMetrics } from './finished-awaiting-ack-ttl-sweep.js';
 import { HungSuspectTtlReclaimMetrics } from './hung-suspect-ttl-sweep.js';
 import { createSessionJobSnapshotter } from './session-job-snapshot.js';
@@ -4270,6 +4271,10 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   if (!process.env.VITEST || process.env[CLAUDE_ACCOUNTS_FILE_ENV]?.trim()) {
     const claudeAccountsFile = resolveClaudeAccountsFile();
     launchServiceDeps.loadClaudeAccounts = () => loadClaudeAccounts(claudeAccountsFile);
+    // Automatic failover (issue #4240): a launch on the default account starts
+    // on the first listed account that is not out of quota when the default is.
+    launchServiceDeps.getClaudeAccountFailoverOrder = () => currentSettings.claudeAccountFailoverOrder;
+    launchServiceDeps.claudeAccountQuota = claudeAccountQuota;
   }
 
   // `kookr ask` in the dashboard: Lucy shows and asks the same questions Telegram
@@ -4500,7 +4505,12 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
         const { resetsAt: latchedResetsAt } = providerResetScheduler.record({
           key: { repo: claim.repo, number: claim.number },
           recordedTaskId: task.id,
-          resetsAt: resolveProviderResetMs(quotaAdapter.getLatest(), now),
+          // A task on another Claude account waits on that account's reset
+          // (issue #4240), not the host's.
+          resetsAt: resolveProviderResetMs(
+            resetSourceForTask(task, { quota: quotaAdapter.getLatest(), pollerState: quotaAdapter.getState() }, claudeAccountQuota, now).quota,
+            now,
+          ),
           relaunch: buildProviderResumeLaunch({
             id: task.id,
             prompt: intent.intent.prompt ?? task.prompt,

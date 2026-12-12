@@ -1,10 +1,12 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentState } from '../../../shared/contracts/agent-state.js';
 import type { ClientMessage } from '../../../shared/contracts/messages.js';
 import { usePopoverDismiss } from '../../hooks/usePopoverDismiss.js';
 import {
   accountStatus,
   accountTitle,
+  isAccountOutOfQuota,
+  refreshClaudeAccounts,
   pickContinueAccount,
   requestTaskAccountSwitch,
   testAccount,
@@ -44,6 +46,12 @@ export function TaskAccountBadge({ agent, send }: { agent: AgentState; send: Sen
   const menuRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
   usePopoverDismiss(open, close, menuRef, triggerRef);
+  // The out-of-quota marks change on the server when a task hits a limit, so
+  // reload them when this task stops on one or is moved off one.
+  const quotaRelevant = agent.stuckReason === 'provider_paused' || agent.claudeMovedFrom !== undefined;
+  useEffect(() => {
+    if (quotaRelevant) void refreshClaudeAccounts();
+  }, [quotaRelevant]);
 
   if (agent.agentType !== 'claude-code' || !agent.taskId) return null;
   const taskId = agent.taskId;
@@ -63,6 +71,9 @@ export function TaskAccountBadge({ agent, send }: { agent: AgentState; send: Sen
     if (outcome.kind === 'ok') setOpen(false);
   }
 
+  const currentView = accounts.find((a) => a.name === (current ?? defaultName));
+  const currentOut = isAccountOutOfQuota(currentView);
+
   return (
     <span className="task-account">
       <button
@@ -76,6 +87,15 @@ export function TaskAccountBadge({ agent, send }: { agent: AgentState; send: Sen
       >
         Account {current ?? `Default (${defaultName})`} {'▾'}
       </button>
+      {currentOut && (
+        <span
+          className="task-account-chip"
+          data-testid="task-account-quota-chip"
+          title={`Marked out of quota until ${formatUntil(currentView!.outOfQuotaUntil!)}`}
+        >
+          Out of quota
+        </span>
+      )}
       {result && !open && (
         <span
           className={`task-account-result task-account-result--${result.kind}`}
@@ -101,6 +121,7 @@ export function TaskAccountBadge({ agent, send }: { agent: AgentState; send: Sen
             >
               <span>{account.name}</span>
               {account.name === current && <span className="task-account-current">current</span>}
+              {isAccountOutOfQuota(account) && <span className="task-account-chip">out of quota</span>}
               {onDefault && account.name === defaultName && <span className="task-account-current">default</span>}
             </button>
           ))}
@@ -191,6 +212,63 @@ export function TaskAccountBanner({
         >
           {result.text}
         </div>
+      )}
+    </div>
+  );
+}
+
+/** A local, short time for a hold's end, such as "Sat 3:00 PM". */
+function formatUntil(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+}
+
+/**
+ * "Moved from X to Y" for a task automatic failover moved off a limited
+ * account, with a button that moves it back to X (the same `switchClaudeAccount`
+ * command as the badge menu). Renders nothing for a task that never moved, one
+ * the operator moved by hand, or one already moved back.
+ */
+export function TaskAccountMovedNote({ agent, send }: { agent: AgentState; send: Send }) {
+  const { accounts } = useClaudeAccounts();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<TaskAccountSwitchResult | null>(null);
+
+  const from = agent.claudeMovedFrom;
+  if (agent.agentType !== 'claude-code' || !agent.taskId || !from || !agent.claudeAccount) return null;
+  const taskId = agent.taskId;
+  const fromView = accounts.find((a) => a.name === from);
+  const fromOut = isAccountOutOfQuota(fromView);
+
+  async function moveBack() {
+    setBusy(true);
+    setResult(null);
+    setResult(await requestTaskAccountSwitch(send, taskId, from!));
+    setBusy(false);
+  }
+
+  return (
+    <div className="task-account-note" data-testid="task-account-moved-note">
+      <span>Moved from {from} to {agent.claudeAccount}.</span>
+      <button
+        type="button"
+        className="settings-button"
+        data-testid="task-account-move-back"
+        disabled={busy || fromOut}
+        onClick={() => { void moveBack(); }}
+      >
+        Move back to {from}
+      </button>
+      {fromOut && fromView?.outOfQuotaUntil && (
+        <span className="settings-desc">{from} is out of quota until {formatUntil(fromView.outOfQuotaUntil)}.</span>
+      )}
+      {result && (
+        <span
+          className={`task-account-result task-account-result--${result.kind}`}
+          role={result.kind === 'error' ? 'alert' : 'status'}
+          data-testid="task-account-result"
+        >
+          {result.text}
+        </span>
       )}
     </div>
   );

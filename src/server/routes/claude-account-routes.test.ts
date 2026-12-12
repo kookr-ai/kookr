@@ -16,7 +16,7 @@ let auditLogPath: string;
 let runProbe: ReturnType<typeof vi.fn<(...a: unknown[]) => Promise<ClaudeProbeResult>>>;
 let actorKind: 'owner' | 'viewer' | undefined;
 let app: Hono;
-let quota: { clear: ReturnType<typeof vi.fn> };
+let quota: { clear: ReturnType<typeof vi.fn>; snapshot: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'claude-account-routes-'));
@@ -24,7 +24,7 @@ beforeEach(() => {
   auditLogPath = join(dir, 'audit.jsonl');
   runProbe = vi.fn(async () => ({ status: 0, stdout: 'OK', stderr: '' }));
   actorKind = undefined;
-  quota = { clear: vi.fn() };
+  quota = { clear: vi.fn(), snapshot: vi.fn(() => ({ version: 1, accounts: {} })) };
   app = new Hono();
   app.use('*', async (c, next) => {
     if (actorKind === 'owner') c.set('actor', { kind: 'owner' });
@@ -52,6 +52,23 @@ const send = (method: string, path: string, body?: unknown) =>
 const add = (body: unknown) => send('POST', '/api/claude-accounts', body);
 
 describe('claude account routes', () => {
+  test('GET marks an account that is held out of quota, and not one whose hold ended', async () => {
+    await add({ name: 'work', token: TOKEN });
+    await add({ name: 'pro', token: TOKEN_2 });
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    quota.snapshot.mockReturnValue({
+      version: 1,
+      accounts: {
+        work: { since: until, until },
+        pro: { since: until, until: new Date(Date.now() - 1000).toISOString() },
+      },
+    });
+    const body = await (await send('GET', '/api/claude-accounts')).json() as { accounts: Array<{ name: string; outOfQuotaUntil?: string }> };
+    expect(body.accounts.find((a) => a.name === 'work')?.outOfQuotaUntil).toBe(until);
+    expect(body.accounts.find((a) => a.name === 'pro')?.outOfQuotaUntil).toBeUndefined();
+    expect(body.accounts.find((a) => a.name === 'host')?.outOfQuotaUntil).toBeUndefined();
+  });
+
   test('GET on an empty registry lists host as the default', async () => {
     const res = await send('GET', '/api/claude-accounts');
     expect(res.status).toBe(200);

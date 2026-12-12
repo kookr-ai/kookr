@@ -18,6 +18,11 @@ export interface ClaudeAccountView {
   tokenHint?: string;
   /** ISO time the account was added or its token last replaced; absent for `host`. */
   addedAt?: string;
+  /**
+   * ISO time until which Kookr holds the account as out of quota (a usage limit
+   * stopped a task on it). Absent when it is not marked.
+   */
+  outOfQuotaUntil?: string;
 }
 
 /** `GET /api/claude-accounts`, and the body of every successful mutation. */

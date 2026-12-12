@@ -162,6 +162,8 @@ export async function testAccount(name: string): Promise<AccountActionResult> {
     const body = res.body as ClaudeAccountTestResponse | null;
     if (res.ok && body && typeof body.outcome === 'string') {
       useClaudeAccountsStore.setState((s) => ({ tests: { ...s.tests, [name]: body } }));
+      // A working test clears the server's out-of-quota mark; pick that up.
+      if (body.outcome === 'ok') void refreshClaudeAccounts();
       return { ok: true };
     }
     return { ok: false, error: errorText(res.body, res.status) };
@@ -330,14 +332,25 @@ export function nearLimitWindows(quota: ClaudeAccountQuota | undefined): string[
   return names;
 }
 
+/**
+ * Whether Kookr holds the account as out of quota right now (a usage limit
+ * stopped a task on it and the reset has not passed), per the server's list.
+ */
+export function isAccountOutOfQuota(account: ClaudeAccountView | undefined, nowMs: number = Date.now()): boolean {
+  if (!account?.outOfQuotaUntil) return false;
+  const until = Date.parse(account.outOfQuotaUntil);
+  return Number.isFinite(until) && until > nowMs;
+}
+
 /** The display name of an account: `host` reads as the host's own login. */
 export function accountTitle(account: ClaudeAccountView): string {
   return account.label ? `${account.name} (${account.label})` : account.name;
 }
 
 /**
- * First account other than `current` whose last test did not say it is out of
- * quota or refused; untested accounts qualify (their state is unknown).
+ * First account other than `current` that is not held out of quota and whose
+ * last test did not say it is out of quota or refused; untested accounts
+ * qualify (their state is unknown).
  */
 export function pickContinueAccount(
   accounts: readonly ClaudeAccountView[],
@@ -346,6 +359,7 @@ export function pickContinueAccount(
 ): ClaudeAccountView | undefined {
   return accounts.find((a) => {
     if (a.name === current) return false;
+    if (isAccountOutOfQuota(a)) return false;
     const outcome = tests[a.name]?.outcome;
     return outcome !== 'usage_limited' && outcome !== 'auth_failed';
   });
