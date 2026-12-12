@@ -64,7 +64,7 @@ import { LucyPermissionNotifier, pushLucyPermissionCards } from './lucy-permissi
 import { createLucyUnpromptedLog } from './lucy-unprompted.js';
 import { DEFAULT_LUCY_PERMISSION_NOTICE_AFTER_SECONDS } from '../shared/contracts/lucy-permission.js';
 import { createLucySaysOffline } from './lucy-says-offline.js';
-import { LAUNCH_REPORTED_KINDS, LucySaysNotifier, blockedOfFinding, budgetDetailOfFinding, eventOfFinding, eventOfOutcome, pullRequestFact, pushLucySays, taskEventForFinding, taskEventForOutcome, taskEventStillTrue } from './lucy-says.js';
+import { LAUNCH_REPORTED_KINDS, LucySaysNotifier, eventOfFinding, eventOfOutcome, pullRequestFact, pushLucySays, taskEventForFinding, taskEventStillTrue } from './lucy-says.js';
 import { FinishedAwaitingAckResidualAlerter } from './finished-awaiting-ack-residual-alert.js';
 import { SchedulesPausedResidualAlerter } from './schedules-paused-residual-alert.js';
 import { FinishedAwaitingAckAckReaperMetrics } from './finished-awaiting-ack-ack-reaper.js';
