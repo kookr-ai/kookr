@@ -290,6 +290,27 @@ describe('locking', () => {
     expect(existsSync(lock)).toBe(true);
   });
 
+  it('does not break a stale lock while another waiter holds the break guard', async () => {
+    const lock = join(dir, 'guarded.lock');
+    mkdirSync(lock);
+    age(lock, 5000);
+    mkdirSync(`${lock}.break`); // another waiter is mid-takeover
+    let ran = false;
+    expect(await withLock(lock, () => { ran = true; }, 150, 300)).toEqual({ locked: false });
+    expect(ran).toBe(false);
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it('a waiter that judged the old lock stale does not remove the fresh lock that replaced it', async () => {
+    const lock = join(dir, 'replaced.lock');
+    mkdirSync(lock); // fresh: just taken by another waiter after it removed the dead one
+    let ran = false;
+    expect(await withLock(lock, () => { ran = true; }, 150, 3000)).toEqual({ locked: false });
+    expect(ran).toBe(false);
+    expect(existsSync(lock)).toBe(true);
+    expect(existsSync(`${lock}.break`)).toBe(false);
+  });
+
   it('lets only one of several concurrent waiters take over a stale lock', async () => {
     const lock = join(dir, 'race.lock');
     const log = join(dir, 'race.log');
