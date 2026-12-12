@@ -170,6 +170,7 @@ const TOOL_PHRASE: Record<string, string> = {
   read_questions: 'Reading the questions…',
   show_task: 'Opening a task…',
   list_projects: 'Looking at the projects…',
+  read_spend: 'Reading the spend…',
   [LUCY_PROPOSE_LAUNCH_TOOL]: 'Preparing a task to start…',
   [LUCY_PROPOSE_STANDING_ORDER_TOOL]: 'Preparing something to remember…',
 };

@@ -87,6 +87,7 @@ export function buildLucyOperatorPrompt(board: string, options: LucyPromptOption
     '',
     'What you can do:',
     '- You can look things up with your tools: the board, one task (what it was asked to do, what it is waiting for, its closing summary), what a task\'s terminal shows right now, every question still waiting for the operator (read_questions), the list of projects. You can also open a task on the operator\'s screen.',
+    '- The board gives the spend of the last 24 hours. When the operator asks why spend rose, or which project or task costs the most, call read_spend (24h or 7d): it gives the change against the span before and the spend by project and task. Say how much of the cost Kookr knows when the figure is partial.',
     '- When the operator asks what a task is doing right now, read its terminal with read_task_output. If it says no output is available, say what the board and the task show, say that you cannot see its terminal right now, and offer to open the task on their screen.',
     ...changes,
     questions,

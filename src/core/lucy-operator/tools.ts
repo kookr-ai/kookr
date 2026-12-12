@@ -20,6 +20,7 @@ import type { LlmFunctionTool } from '../llm-types.js';
 import { LUCY_LOOK_TOOL_NAMES, type LucyLookToolName } from '../../shared/contracts/lucy-turn.js';
 import { redactSpeechSecrets } from '../task-speech-summary.js';
 import { cleanTaskText } from './task-text.js';
+import { LUCY_SPEND_WINDOWS, spendWords, type LucySpendReport, type LucySpendWindow } from './spend.js';
 import {
   agoWords,
   askChoiceWords,
@@ -79,6 +80,10 @@ export interface LucyProjectLine {
   findings: number;
   /** Whether she may launch a task in this project. Absent when launching is off for this install. */
   launchable?: boolean;
+  /** What the project's agents have cost so far, in US dollars. Absent when Kookr has no figure. */
+  costUsd?: number;
+  /** True when some of the project's agents have no cost recorded, so `costUsd` under-states it. */
+  costPartial?: boolean;
 }
 
 /** Where the look tools get their facts. The server implements this over its stores; tests use a fake. */
@@ -89,6 +94,8 @@ export interface LucyLookSource {
   /** The rendered terminal of a task, or null when there is none or it could not be rendered in time. */
   taskOutput(taskId: string): Promise<LucyTaskOutput | null>;
   projects(): Promise<readonly LucyProjectLine[]>;
+  /** Spend of one window; absent or null when this install cannot tell. */
+  spend?(window: LucySpendWindow): LucySpendReport | null;
 }
 
 /** Caps on what one look-up may send to the model, in characters. */
@@ -99,6 +106,9 @@ export const MAX_TASK_SUMMARY_CHARS = 800;
 export const MAX_TASK_SIGNAL_CHARS = 300;
 export const MAX_TASK_FOLDER_CHARS = 200;
 export const MAX_PROJECT_LINES = 30;
+/** What `read_spend` sends: at most this many projects, and at most this many characters of project and task names. */
+export const MAX_SPEND_PROJECTS = 10;
+export const MAX_SPEND_NAMES_CHARS = 1200;
 /** What `read_questions` sends: at most this many questions, and at most this many characters in all. */
 export const MAX_QUESTION_LINES = 40;
 export const MAX_QUESTIONS_CHARS = 8000;
@@ -125,6 +135,7 @@ export const LUCY_LOOK_TOOLS: readonly LlmFunctionTool[] = [
   tool('read_questions', 'List every question that tasks asked the operator and that is still waiting, soonest to close first, with whether its task has finished. The board shows only a few of them.', {}, []),
   tool('show_task', 'Open one task on the operator\'s screen. It changes nothing in the task.', { task: TASK_PARAM }, ['task']),
   tool('list_projects', 'List the projects Kookr knows, with how many tasks are active in each.', {}, []),
+  tool('read_spend', 'Read what the agents cost in the last 24 hours or 7 days: the total, the change against the span before, the spend of each project and the costliest tasks. Use it when asked why spend jumped or which project is burning the most.', { window: { type: 'string', enum: ['24h', '7d'], description: 'The span to read. Default 24h.' } }, []),
 ];
 
 export interface LucyToolOutcome {
@@ -317,10 +328,34 @@ export async function dispatchLucyTool(name: string, rawArguments: string, sourc
           .slice(0, MAX_PROJECT_LINES)
           .map((p) => {
             const where = p.launchable === undefined ? '' : p.launchable ? ', can launch here' : ', cannot launch here (no folder of its own on this machine)';
-            return `- ${boardText(p.name, 60)}: ${p.activeTasks} active, ${p.findings} waiting on the operator${where}`;
+            const spent = typeof p.costUsd === 'number' && Number.isFinite(p.costUsd) ? `, $${p.costUsd.toFixed(2)} spent in all${p.costPartial ? ' (a lower bound: some tasks have no cost recorded)' : ''}` : '';
+            return `- ${boardText(p.name, 60)}: ${p.activeTasks} active, ${p.findings} waiting on the operator${spent}${where}`;
           });
         if (projects.length > MAX_PROJECT_LINES) lines.push(`- and ${projects.length - MAX_PROJECT_LINES} more not listed`);
         return { ok: true, content: `Projects (${projects.length}):\n${lines.join('\n')}`, summary: `Listed ${projects.length} projects` };
+      }
+
+      case 'read_spend': {
+        const window: LucySpendWindow | null = args.window === undefined ? '24h' : args.window === '24h' || args.window === '7d' ? args.window : null;
+        if (window === null) return refuse('Refused: unknown window', 'The window must be "24h" or "7d". Call the tool again.');
+        const report = source.spend?.(window);
+        const label = window === '24h' ? '24 hours' : '7 days';
+        if (!report) return { ok: true, content: `Spend over the last ${label} is not available here. Say that you cannot tell.`, summary: 'Spend not available' };
+        const board = source.board();
+        const handles = taskHandles(board.tasks);
+        const named = new Map(board.tasks.map((task) => [task.id, task]));
+        const facts = spendWords(report, label) ?? `Tasks started in the last ${label}, but none has reported a cost yet, so the spend cannot be told.`;
+        const projects = report.byProject.slice(0, MAX_SPEND_PROJECTS).map((p) => `- ${boardText(p.project, 60)}: $${p.usd.toFixed(2)} from ${p.tasks} task${p.tasks === 1 ? '' : 's'}`);
+        const top = report.top.map((t) => {
+          const task = named.get(t.taskId);
+          return `- ${task ? `[${handles.get(t.taskId) ?? t.taskId}] ${spokenLabel(task)}` : 'a task no longer on the board'}: $${t.usd.toFixed(2)}`;
+        });
+        const lines = [`Spend over the last ${label}: ${facts}.`];
+        if (report.carriedOver.tasks > 0) lines.push(`Those older tasks have cost $${report.carriedOver.lifetimeUsd.toFixed(2)} in all, since they started.`);
+        const more = report.byProject.length > MAX_SPEND_PROJECTS ? `\n- and ${report.byProject.length - MAX_SPEND_PROJECTS} more projects not listed` : '';
+        if (projects.length > 0) lines.push(`Projects, largest first (names written by the operator or agents):\n${untrusted(`${projects.join('\n')}${more}`, MAX_SPEND_NAMES_CHARS)}`);
+        if (top.length > 0) lines.push(`Costliest tasks (names written by agents):\n${untrusted(top.join('\n'), MAX_SPEND_NAMES_CHARS)}`);
+        return { ok: true, content: lines.join('\n'), summary: `Read spend over ${window}` };
       }
 
       case 'read_task':

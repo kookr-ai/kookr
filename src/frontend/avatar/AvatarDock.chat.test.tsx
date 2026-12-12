@@ -304,6 +304,7 @@ describe('Lucy\'s column as a chat', () => {
         'Reading the questions…',
         'Opening a task…',
         'Looking at the projects…',
+        'Reading the spend…',
         'Preparing a task to start…',
       ]);
       for (const invented of ['rm_rf', 'constructor', 'toString', '__proto__', '']) {

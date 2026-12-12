@@ -9,9 +9,9 @@ const SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 const tasks = [boardTask({ id: 'aaaa1111', name: 'Bake-off report', project: 'kookr' })];
 
 describe('the tool list', () => {
-  test('is exactly the six look-only tools', () => {
+  test('is exactly the seven look-only tools', () => {
     expect(LUCY_LOOK_TOOLS.map((t) => t.function.name)).toEqual([...LUCY_LOOK_TOOL_NAMES]);
-    expect([...LUCY_LOOK_TOOL_NAMES].sort()).toEqual(['list_projects', 'read_board', 'read_questions', 'read_task', 'read_task_output', 'show_task']);
+    expect([...LUCY_LOOK_TOOL_NAMES].sort()).toEqual(['list_projects', 'read_board', 'read_questions', 'read_spend', 'read_task', 'read_task_output', 'show_task']);
   });
 
   test('registers nothing that launches, replies, closes, snoozes, approves or stops a task', () => {
@@ -431,5 +431,55 @@ describe('untrusted', () => {
     expect(wrapped.match(/<\/untrusted_task_text>/g)).toHaveLength(1);
     expect(wrapped.endsWith('</untrusted_task_text>')).toBe(true);
     expect(wrapped).toContain('[marker removed]');
+  });
+});
+
+describe('read_spend (issue #4365)', () => {
+  const report = {
+    window: '24h' as const, spentUsd: 14.8, tasks: 3, costKnownTasks: 3, coverage: 1, priorUsd: 18,
+    carriedOver: { tasks: 2, lifetimeUsd: 60 },
+    byProject: [{ project: 'kookr', usd: 12, tasks: 2 }, { project: `leak ${SECRET}`, usd: 2.8, tasks: 1 }],
+    top: [{ taskId: 'aaaa1111', usd: 9 }, { taskId: 'gone0000', usd: 3 }],
+  };
+
+  test('reports the total, the change, the carried-over tasks, the projects and the costliest tasks', async () => {
+    const outcome = await dispatchLucyTool('read_spend', '{}', fakeSource({ tasks, spend: { '24h': report } }), NOW);
+    expect(outcome.ok).toBe(true);
+    expect(outcome.content).toContain('Spend over the last 24 hours: $14.80 from 3 tasks started in the 24 hours (-18% against the span before');
+    expect(outcome.content).toContain('Those older tasks have cost $60.00 in all');
+    expect(outcome.content).toContain('- kookr: $12.00 from 2 tasks');
+    expect(outcome.content).toContain('- [aaaa] "Bake-off report": $9.00');
+    expect(outcome.content).toContain('- a task no longer on the board: $3.00');
+    expect(outcome.content).not.toContain(SECRET);
+    expect(outcome.content).toContain('<untrusted_task_text>');
+  });
+
+  test('the window argument picks the span; an unknown one is refused', async () => {
+    const source = fakeSource({ tasks, spend: { '7d': { ...report, window: '7d' } } });
+    expect((await dispatchLucyTool('read_spend', '{"window":"7d"}', source, NOW)).content).toContain('last 7 days');
+    expect(await dispatchLucyTool('read_spend', '{"window":"30d"}', source, NOW)).toMatchObject({ ok: false, summary: 'Refused: unknown window' });
+  });
+
+  test('says so when the source cannot tell, and when no task reported a cost', async () => {
+    expect((await dispatchLucyTool('read_spend', '{}', fakeSource({ tasks }), NOW)).content).toContain('not available here');
+    const none = await dispatchLucyTool('read_spend', '{}', fakeSource({ tasks, spend: { '24h': { ...report, costKnownTasks: 0, coverage: 0, spentUsd: 0, byProject: [], top: [] } } }), NOW);
+    expect(none.content).toContain('none has reported a cost');
+  });
+
+  test('caps the projects it lists and states the cut', async () => {
+    const many = Array.from({ length: 14 }, (_, i) => ({ project: `p${i}`, usd: 14 - i, tasks: 1 }));
+    const outcome = await dispatchLucyTool('read_spend', '{}', fakeSource({ tasks, spend: { '24h': { ...report, byProject: many } } }), NOW);
+    expect(outcome.content).toContain('- p9:');
+    expect(outcome.content).not.toContain('- p10:');
+    expect(outcome.content).toContain('and 4 more projects not listed');
+  });
+});
+
+describe('list_projects with costs (issue #4365)', () => {
+  test('shows what each project has cost in all when known', async () => {
+    const outcome = await dispatchLucyTool('list_projects', '{}', fakeSource({ projects: [{ name: 'kookr', activeTasks: 1, findings: 0, costUsd: 42.5 }, { name: 'part', activeTasks: 0, findings: 0, costUsd: 3, costPartial: true }, { name: 'other', activeTasks: 0, findings: 0 }] }), NOW);
+    expect(outcome.content).toContain('- kookr: 1 active, 0 waiting on the operator, $42.50 spent in all');
+    expect(outcome.content).toContain('- part: 0 active, 0 waiting on the operator, $3.00 spent in all (a lower bound');
+    expect(outcome.content).toContain('- other: 0 active, 0 waiting on the operator\n'.trimEnd());
   });
 });

@@ -21,6 +21,7 @@ import { isTerminalStatus } from '../../shared/contracts/task-status.js';
 import { isGenericTaskName, spokenTaskName } from '../spoken-task-name.js';
 import { redactedTaskName, redactSpeechSecrets } from '../task-speech-summary.js';
 import { cleanTaskText } from './task-text.js';
+import { spendWords, type LucySpendReport } from './spend.js';
 
 type TimeValue = Date | string | number;
 
@@ -82,6 +83,8 @@ export interface LucyBoardInput {
   tasks: readonly LucyBoardTask[];
   /** All-time agent spend recorded by this Kookr server, in US dollars; null when unknown. */
   lifetimeSpendUsd: number | null;
+  /** Spend of the last 24 hours (see `summarizeLucySpend`). Absent when the server cannot tell; the board then says so. */
+  spend24h?: LucySpendReport | null;
   quota: { fiveHour: LucyQuotaWindow | null; sevenDay: LucyQuotaWindow | null } | null;
   /** Questions tasks asked the operator with `kookr ask`: all pending ones and the recently closed ones. Absent when there are none to show. */
   asks?: readonly OperatorAskView[];
@@ -406,7 +409,8 @@ export function buildLucyBoard(input: LucyBoardInput, nowMs: number, maxChars: n
       ? `- All-time agent spend recorded by Kookr: ${dollars(input.lifetimeSpendUsd)}`
       : '- All-time agent spend: not available',
   );
-  head.push('- Spend over the last 24 hours: not available here');
+  const rolling = spendWords(input.spend24h, '24 hours');
+  head.push(rolling ? `- Spend over the last 24 hours: ${rolling}` : '- Spend over the last 24 hours: not available here');
   const quotaLines = [quotaLine('5-hour', input.quota?.fiveHour ?? null), quotaLine('7-day', input.quota?.sevenDay ?? null)].filter(
     (line): line is string => line !== null,
   );
