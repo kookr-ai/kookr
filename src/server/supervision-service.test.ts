@@ -263,6 +263,53 @@ describe('wake delivery', () => {
   });
 });
 
+describe('stale session pick', () => {
+  it('types the wake into the newest live session, not an older leftover record with no status', async () => {
+    const sv = h.liveTask('sup', 'kookr-old');
+    // A leftover record (no lastStatus) older than the live session that follows it.
+    h.store.addSession(sv, { tmuxSession: 'kookr-live', agentType: 'claude-code', cwd: '/cwd', createdAt: new Date(T0 + MIN) });
+    h.events.set('kookr-old', [{ type: 'tool_use', toolName: 'Bash' } as AgentEvent]);
+    h.events.set('kookr-live', [{ type: 'stop' } as AgentEvent]);
+    h.seed({ supervisorTaskId: sv });
+    h.clock.t = T0 + 45 * MIN;
+    await settledService().tick();
+    expect(h.sendInput).toHaveBeenCalledTimes(1);
+    expect(h.sendInput.mock.calls[0][0]).toBe('kookr-live');
+  });
+});
+
+describe('supervisor that was never launched', () => {
+  function neverLaunched(): string {
+    // Startup recovery reopened it, but nothing started it: status open, no session.
+    const task = h.store.createTask('sup', '/cwd');
+    return task.id;
+  }
+
+  it('alerts once when the wake is overdue and nothing can ever take it, without restarting or ending it', async () => {
+    h.seed({ supervisorTaskId: neverLaunched() });
+    h.clock.t = T0 + 45 * MIN;
+    for (let i = 0; i < 4; i += 1) {
+      await settledService().tick();
+      h.clock.t += MIN;
+    }
+    const state = readSupervisionState(h.dir, 'sup-1')!;
+    expect(state.health).toBe('degraded:undeliverable');
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(h.alert.mock.calls[0][0].summary).toContain('supervisor-not-launched');
+    expect(h.sendInput).not.toHaveBeenCalled();
+    expect(h.launchSupervisor).not.toHaveBeenCalled();
+    expect(state.endedAt).toBeUndefined();
+  });
+
+  it('does not alert before the third overdue tick', async () => {
+    h.seed({ supervisorTaskId: neverLaunched() });
+    h.clock.t = T0 + 45 * MIN;
+    await settledService().tick();
+    await settledService().tick();
+    expect(h.alert).not.toHaveBeenCalled();
+  });
+});
+
 describe('deadline and restart-safety', () => {
   it('delivers the deadline wake once, ends on the next tick, and a fresh service instance over the same files does not deliver it again', async () => {
     const sv = h.liveTask('sup', 'kookr-sv');
