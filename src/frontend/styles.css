@@ -18573,3 +18573,7 @@ button.avatar-desk-row:focus-visible { outline: 2px solid var(--teal); outline-o
   color: var(--red);
   font-size: 13px;
 }
+/* A task or pull request named in Lucy's words, as a button or link (issue #4369). */
+.avatar-entity { display: inline; padding: 0 4px; border: 1px solid rgba(45, 212, 191, 0.4); border-radius: 4px; background: none; color: var(--teal); font: inherit; cursor: pointer; text-decoration: none; }
+.avatar-entity:hover { border-color: var(--teal); background: rgba(45, 212, 191, 0.10); }
+.avatar-entity:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
