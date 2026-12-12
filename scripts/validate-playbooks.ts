@@ -4,7 +4,8 @@ import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { AVAILABLE_AGENT_TYPES } from '../src/shared/contracts/agent-types.js';
-import { PLAYBOOK_PARAMETER_SOURCES, type PlaybookParameter } from '../src/shared/contracts/playbook.js';
+import type { PlaybookParameter } from '../src/shared/contracts/playbook.js';
+import { PLAYBOOK_PARAMETER_SOURCES } from '../src/shared/contracts/playbook-parameter-sources.js';
 import {
   findUnknownFrontmatterKeys,
   parsePlaybook,
@@ -98,7 +99,8 @@ const LAUNCHABLE_AGENT_TYPE_IDS: ReadonlySet<string> = new Set(AVAILABLE_AGENT_T
  *   agents known when the playbook was written: every agent type added to
  *   Kookr later is missing from it until someone edits the playbook. Such a
  *   parameter must use `source: agent-types`, which lists every agent type the
- *   server can launch.
+ *   server can launch. An agent listed next to that source is rejected too: the
+ *   launch form would keep offering it on a server that cannot launch it.
  */
 export function findParameterSourceProblems(parameters: readonly PlaybookParameter[]): string[] {
   const problems: string[] = [];
@@ -109,15 +111,17 @@ export function findParameterSourceProblems(parameters: readonly PlaybookParamet
           `(known sources: ${KNOWN_PARAMETER_SOURCES.join(', ')})`,
       );
     }
-    if (param.source === 'agent-types') continue;
     const hardcodedAgents = (param.options ?? [])
       .map((option) => option.value)
       .filter((value) => LAUNCHABLE_AGENT_TYPE_IDS.has(value));
     if (hardcodedAgents.length > 0) {
       problems.push(
-        `parameter "${param.name}" lists agent types in its options (${hardcodedAgents.join(', ')}), ` +
-          'so an agent type added to Kookr later cannot be selected; remove those options and add ' +
-          '"source: agent-types", which offers every agent type the server can launch',
+        `parameter "${param.name}" lists agent types in its options (${hardcodedAgents.join(', ')}); ` +
+          (param.source === 'agent-types'
+            ? 'remove them: "source: agent-types" already offers every agent type the server can launch, ' +
+              'and a listed agent stays offered on a server that cannot launch it'
+            : 'an agent type added to Kookr later could not be selected. Remove those options and add ' +
+              '"source: agent-types", which offers every agent type the server can launch'),
       );
     }
   }

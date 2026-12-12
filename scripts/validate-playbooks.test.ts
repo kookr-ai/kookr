@@ -100,7 +100,7 @@ describe('validate-playbooks', () => {
       const { errors } = validatePlaybooks(root);
       expect(errors).toHaveLength(1);
       expect(errors[0].message).toContain('parameter "childAgent" lists agent types in its options (claude-code, codex-cli)');
-      expect(errors[0].message).toContain('source: agent-types');
+      expect(errors[0].message).toContain('Remove those options and add "source: agent-types"');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -119,16 +119,18 @@ describe('validate-playbooks', () => {
     }
   });
 
-  it('accepts an agent-types parameter that also lists an agent, to override its label', () => {
-    // The agent-types source already offers every agent, so a static agent
-    // option next to it hides none: it only renames one.
+  it('rejects an agent listed next to the agent-types source', () => {
+    // The source already offers every launchable agent. A listed agent would
+    // stay in the dropdown even on a server that cannot launch it.
     const root = makeRepo({
-      'plugin/playbooks/relabelled-agent.md': HARDCODED_AGENTS_PLAYBOOK
-        .replace('    type: select\n', '    type: select\n    source: agent-types\n')
-        .replace('label: "Claude Code"', 'label: "Claude (recommended)"'),
+      'plugin/playbooks/listed-agent.md': HARDCODED_AGENTS_PLAYBOOK
+        .replace('    type: select\n', '    type: select\n    source: agent-types\n'),
     });
     try {
-      expect(validatePlaybooks(root).errors).toEqual([]);
+      const { errors } = validatePlaybooks(root);
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toContain('parameter "childAgent" lists agent types in its options (claude-code, codex-cli)');
+      expect(errors[0].message).toContain('"source: agent-types" already offers every agent type');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
