@@ -501,13 +501,14 @@ export function findUntested(newSourceFiles: string[], testCorpus: string): stri
 }
 
 /**
- * Whether `text` names the module `name` as a whole: not as part of a longer file name. A test
- * of `ready-queue-service` does not count as a test of `ready-queue` (#4274), so the name must
- * not touch a word character or a hyphen on either side. Pure.
+ * Whether `text` names the module `name` as a whole: not as part of a longer file name. A test of
+ * `ready-queue-service` does not count as a test of `ready-queue`, nor does one of `ready-queue.types`
+ * (#4274), so the name must not touch a word character or a hyphen on either side, and a dot after it
+ * must lead to a script extension (`ready-queue.js`) or to the end of a sentence. Pure.
  */
 export function mentionsModule(text: string, name: string): boolean {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`).test(text);
+  return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])(?!\\.(?![cm]?[jt]sx?(?![\\w-]))\\w)`).test(text);
 }
 
 /** The name a test must mention for a source file to count as tested: its file name without `.ts` or `.js`. */

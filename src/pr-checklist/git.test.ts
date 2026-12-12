@@ -52,6 +52,8 @@ describe('collectDiffFacts fails closed when a diff cannot be read', () => {
 // module other merged pull requests had added.
 describe('resolveBase picks the pull request\'s own merge base', () => {
   const count = (sha: string, n: number) => ({ [`rev-list --count ${sha}..HEAD`]: { stdout: String(n) } });
+  // The commits on staging's own first-parent line.
+  const stagingLine = (...shas: string[]) => ({ 'rev-list --first-parent origin/staging': { stdout: shas.join('\n') } });
 
   it('uses staging when the branch was cut from it and staging is closer to HEAD', async () => {
     const git = fakeGit({
@@ -59,6 +61,7 @@ describe('resolveBase picks the pull request\'s own merge base', () => {
       'merge-base origin/staging HEAD': { stdout: 'S' },
       ...count('M', 40),
       ...count('S', 3),
+      ...stagingLine('s2', 'S', 's0'),
     });
     expect(await resolveBase(git, 'main')).toBe('S');
   });
@@ -69,6 +72,7 @@ describe('resolveBase picks the pull request\'s own merge base', () => {
       'merge-base origin/staging HEAD': { stdout: 'S' },
       ...count('M', 3),
       ...count('S', 3),
+      ...stagingLine('S'),
     });
     expect(await resolveBase(git, 'main')).toBe('M');
   });
@@ -79,6 +83,18 @@ describe('resolveBase picks the pull request\'s own merge base', () => {
       'merge-base origin/staging HEAD': { stdout: 'HEAD' },
       ...count('M', 40),
       ...count('HEAD', 0),
+      ...stagingLine('HEAD'),
+    });
+    expect(await resolveBase(git, 'main')).toBe('M');
+  });
+
+  it('does not trust a staging merge base reached through a merge of the branch itself (the scans would miss its earlier commits)', async () => {
+    const git = fakeGit({
+      'merge-base origin/main HEAD': { stdout: 'M' },
+      'merge-base origin/staging HEAD': { stdout: 'E' }, // the branch's own earlier commit, merged into staging for QA
+      ...count('M', 5),
+      ...count('E', 1),
+      ...stagingLine('s3', 'merge-of-branch', 's0'), // E is not on staging's first-parent line
     });
     expect(await resolveBase(git, 'main')).toBe('M');
   });

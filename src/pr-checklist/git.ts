@@ -86,20 +86,33 @@ export async function resolveBase(runner: GitRunner, base: string): Promise<stri
   let best: { sha: string; distance: number } | null = null;
   for (const name of candidates) {
     let sha: string | null = null;
-    for (const ref of [`origin/${name}`, name]) {
+    let ref = '';
+    for (ref of [`origin/${name}`, name]) {
       sha = await ok(runner, ['merge-base', ref, 'HEAD']);
       if (sha) break;
     }
     if (!sha) continue;
+    // An integration branch is trusted only where the branch was cut from it. A branch that was also merged
+    // into it (a true merge, for QA) shares later commits with it that are not in the requested base, and a
+    // merge base on those commits would hide them from the secret and env-var scans. A cut-from point is
+    // on the first-parent line of the integration branch; a point reached through a merge is not.
+    if (name !== base && !(await onFirstParentLine(runner, ref, sha))) continue;
     const count = await ok(runner, ['rev-list', '--count', `${sha}..HEAD`]);
     const distance = count !== null && /^\d+$/.test(count) ? Number(count) : Number.POSITIVE_INFINITY;
     // An integration branch that already contains HEAD (distance 0) would make an empty diff and let the
     // scans pass on nothing: only the requested base may be that close.
     if (name !== base && distance === 0) continue;
-    // The requested base wins a tie, and when a distance cannot be read.
+    // The requested base wins a tie. When the distance cannot be read it is infinite, so a readable
+    // distance wins over it (the requested base is still the answer when nothing else resolves).
     if (best === null || distance < best.distance) best = { sha, distance };
   }
   return best?.sha ?? null;
+}
+
+/** Whether `sha` lies on the first-parent history of `ref`. A failed read counts as no. */
+async function onFirstParentLine(runner: GitRunner, ref: string, sha: string): Promise<boolean> {
+  const line = await ok(runner, ['rev-list', '--first-parent', ref]);
+  return line !== null && line.split('\n').includes(sha);
 }
 
 /** Collect the diff facts the engine needs for the range `<baseSha>...HEAD`. */
