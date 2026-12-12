@@ -221,6 +221,12 @@ export interface WsConnectionDeps {
   wisdomReview?: Pick<WisdomReviewService, 'currentView' | 'rateFromDashboard' | 'submitFromDashboard' | 'commentFromDashboard'>;
   /** Lucy's permission cards (issue #3932), sent to an owner on connect, without a sentence to say. */
   lucyPermissionCards?: () => LucyPermissionCardView[];
+  /**
+   * Her launch and action cards that are held now, each as the `lucy_launch` / `lucy_action` message that
+   * showed it, sent to an owner on connect: a card is otherwise pushed once, when it is made, so a tab that
+   * opens or reloads later would never show it.
+   */
+  lucyHeldCards?: () => ServerMessage[];
 }
 
 
@@ -433,6 +439,15 @@ export function handleWsConnection(
       ws.send(JSON.stringify(lucyPermissionMessage(deps.lucyPermissionCards()) satisfies ServerMessage));
     } catch (err) {
       console.warn('[lucy-permission] could not send the card list on connect:', err);
+    }
+  }
+
+  // Her held launch / action card, so a tab that connects later shows it too. The browser ignores one it shows already.
+  if (deps.lucyHeldCards && ws.readyState === 1) {
+    try {
+      for (const message of deps.lucyHeldCards()) ws.send(JSON.stringify(message));
+    } catch (err) {
+      console.warn('[lucy-cards] could not send the held card on connect:', err);
     }
   }
 

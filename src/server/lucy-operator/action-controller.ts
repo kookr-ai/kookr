@@ -130,6 +130,11 @@ export interface LucyActionController {
    * held in any conversation, which is the one a "yes" from any conversation answers (see `handleReply`).
    */
   pending(conversationId?: string): LucyActionProposalView | undefined;
+  /**
+   * The card that is held now as the message that showed it, for a dashboard that connects after it was made
+   * (the card is otherwise pushed once, at the moment it is made). Undefined when none is held or it ran out.
+   */
+  heldCard(): Extract<LucyActionBroadcast, { proposal: unknown }> | undefined;
   /** Another kind of card took the screen: every held proposal is dropped, never carried out, and its card is cleared. */
   dropPending(): void;
   /** Forget everything held (shutdown, tests). */
@@ -506,6 +511,12 @@ export function createLucyActionController(deps: LucyActionControllerDeps): Lucy
     pending: (conversationId) => {
       const id = conversationId ?? held.keys().next().value;
       return id === undefined ? undefined : live(id)?.view;
+    },
+
+    heldCard: () => {
+      const id = held.keys().next().value;
+      const view = id === undefined ? undefined : live(id)?.view;
+      return id === undefined || !view ? undefined : { type: 'lucy_action', conversationId: id, proposal: view };
     },
 
     dropPending,

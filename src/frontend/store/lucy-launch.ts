@@ -162,6 +162,9 @@ function recordReport(report: LucyLaunchReport, nowMs: number): void {
 /** Apply a `lucy_launch` socket message. */
 export function handleLucyLaunch(msg: Extract<ServerMessage, { type: 'lucy_launch' }>): void {
   if (msg.proposal) {
+    // The server sends the held card again when a tab connects (also after a dropped connection). The same card,
+    // unchanged, is not applied again: that would reset a press on its way. A changed one (its launch time moved) is.
+    if (snapshot.proposal && JSON.stringify(snapshot.proposal) === JSON.stringify(msg.proposal)) return;
     set({ proposal: msg.proposal, conversationId: msg.conversationId, sending: false, error: null });
     dropReadBackBubble();
   } else if (msg.outcome) {

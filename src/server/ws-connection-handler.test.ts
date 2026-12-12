@@ -529,6 +529,35 @@ describe('handleWsConnection — Lucy\'s permission cards on connect (issue #393
   });
 });
 
+describe('handleWsConnection — Lucy\'s held launch and action cards on connect (issue #4149)', () => {
+  const sentOf = (ws: FakeWs) => ws.send.mock.calls.map((c) => JSON.parse(c[0] as string));
+  const held = [{ type: 'lucy_action', conversationId: 'c1', proposal: { id: 'a1' } }];
+
+  it('sends an owner the held cards, as the messages that showed them', () => {
+    const ws = makeFakeWs();
+    const deps = { ...makeDeps(), lucyHeldCards: () => held } as unknown as WsConnectionDeps;
+    handleWsConnection(ws as unknown as WebSocket, registrar, deps, OWNER);
+    expect(sentOf(ws).filter((m) => m.type === 'lucy_action')).toEqual(held);
+  });
+
+  it('never sends them to a viewer', () => {
+    const ws = makeFakeWs();
+    const list = vi.fn(() => held);
+    const deps = { ...makeDeps(), lucyHeldCards: list } as unknown as WsConnectionDeps;
+    handleWsConnection(ws as unknown as WebSocket, registrar, deps, VIEWER);
+    expect(sentOf(ws).some((m) => m.type === 'lucy_action')).toBe(false);
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('a failing read of the held cards leaves the connection working', () => {
+    const ws = makeFakeWs();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const deps = { ...makeDeps(), lucyHeldCards: () => { throw new Error('boom'); } } as unknown as WsConnectionDeps;
+    expect(() => handleWsConnection(ws as unknown as WebSocket, registrar, deps, OWNER)).not.toThrow();
+    warn.mockRestore();
+  });
+});
+
 describe('handleWsConnection — Claude account registry', () => {
   it('hands the registry loader to the router, which moves tasks between accounts with it (switchClaudeAccount)', () => {
     const loadClaudeAccounts = vi.fn();

@@ -185,7 +185,11 @@ launched it, and the card links to the task. A task that needs the operator is r
 waits for when Kookr knows it ("The task I started is waiting on a question.", "... is waiting for a
 permission."). That report is held for 8 seconds and dropped if the task's end, or its "done, please
 look", arrives meanwhile: a task that stops for input a moment before it signals that it is done is
-reported once, as done.
+reported once, as done. She also says so when such a task goes quiet ("The task I started has gone
+quiet.") or Kookr loses contact with it, at most once every ten minutes for each, and not once the
+task has said it is done (it is quiet because it waits for its review). A task that fails after it said
+it is done is reported as failed. The last 200 tasks she launched are remembered, also across a restart; one she has forgotten
+gets the same lines as any other task.
 
 ### How a proposal is made and confirmed
 
