@@ -3,8 +3,9 @@
  * research tasks" or "keep answers to one sentence", kept in `lucy-standing-orders.json` in the data
  * directory and read into her instructions on every turn.
  *
- * Only the operator writes them, through the owner-only routes (`routes/lucy-standing-orders-routes.ts`);
- * Lucy has no tool that adds, changes or removes one, and a task's text can never reach this store. The
+ * Only the operator writes them, through the owner-only routes (`routes/lucy-standing-orders-routes.ts`,
+ * which also refuse a write that does not look like the dashboard in a browser); Lucy has no tool that
+ * adds, changes or removes one, so the words of a task do not reach this store. The
  * list is small on purpose ({@link MAX_STANDING_ORDERS} orders of at most {@link MAX_STANDING_ORDER_CHARS}
  * characters), and each order is passed through the same secret hiding as her history before it is kept.
  *
@@ -53,7 +54,7 @@ function readOrders(filePath: string, warn: (m: string) => void): LucyStandingOr
     if (!Array.isArray(data.orders)) return [];
     return data.orders
       .filter((o): o is LucyStandingOrder => typeof o === 'object' && o !== null && typeof (o as LucyStandingOrder).id === 'string' && typeof (o as LucyStandingOrder).text === 'string' && typeof (o as LucyStandingOrder).createdAt === 'number')
-      .map((o) => ({ id: o.id, text: o.text.slice(0, MAX_STANDING_ORDER_CHARS), createdAt: o.createdAt }))
+      .map((o) => ({ id: o.id, text: redactSpeechSecrets(o.text).slice(0, MAX_STANDING_ORDER_CHARS), createdAt: o.createdAt }))
       .slice(0, MAX_STANDING_ORDERS);
   } catch {
     warn(`${filePath} is damaged; starting with no standing orders`);

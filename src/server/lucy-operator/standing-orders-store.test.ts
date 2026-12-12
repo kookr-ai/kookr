@@ -38,6 +38,26 @@ describe('standing orders store', () => {
     expect(a.list()).toHaveLength(MAX_STANDING_ORDERS);
   });
 
+  test('the limit is exactly 200 characters, counted after secrets are hidden; a refused add changes nothing', async () => {
+    const a = open();
+    expect((await a.add('a '.repeat(100).trim())).ok).toBe(true);
+    expect((await a.add(`${'a '.repeat(100)}b`)).ok).toBe(false);
+    // Over 200 as typed, but the secret shrinks to a short placeholder, so it fits.
+    const withSecret = `${SECRET} ${'word '.repeat(37)}`;
+    expect(withSecret.length).toBeGreaterThan(MAX_STANDING_ORDER_CHARS);
+    const result = await a.add(withSecret);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.order.text).not.toContain(SECRET);
+    expect(a.list()).toHaveLength(2);
+    expect(await a.add('')).toEqual({ ok: false, reason: 'empty' });
+    expect(open().list()).toHaveLength(2);
+  });
+
+  test('an order read from a hand-edited file is hidden of secrets too', () => {
+    writeFileSync(file, JSON.stringify({ orders: [{ id: 'x', text: `key ${SECRET}`, createdAt: 1 }] }));
+    expect(open().list()[0]!.text).not.toContain(SECRET);
+  });
+
   test('requests made together are all kept', async () => {
     const a = open();
     await Promise.all(['a', 'b', 'c'].map((t) => a.add(t)));

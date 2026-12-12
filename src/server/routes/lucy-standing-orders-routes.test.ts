@@ -16,7 +16,8 @@ function app(withStore = true): Hono {
   registerLucyStandingOrdersRoutes(a, { store: withStore ? createStandingOrdersStore({ filePath: join(dir, 'o.json'), warn: () => {} }) : undefined });
   return a;
 }
-const call = (a: Hono, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+const DASH = { 'sec-fetch-site': 'same-origin' };
+const call = (a: Hono, method: string, path: string, body?: unknown, headers: Record<string, string> = DASH) =>
   a.request(`http://localhost${path}`, { method, headers: { 'content-type': 'application/json', ...headers }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 
 describe('standing orders routes', () => {
@@ -41,6 +42,16 @@ describe('standing orders routes', () => {
     expect((await call(a, 'POST', '/api/lucy/standing-orders', { text: 'more' })).status).toBe(409);
   });
 
+  test('a write without browser headers (curl from an agent) is refused and changes nothing; a matching Origin is accepted', async () => {
+    const a = app();
+    expect((await call(a, 'POST', '/api/lucy/standing-orders', { text: 'planted' }, {})).status).toBe(403);
+    expect((await call(a, 'POST', '/api/lucy/standing-orders', { text: 'planted' }, { 'sec-fetch-site': 'cross-site' })).status).toBe(403);
+    expect((await call(a, 'POST', '/api/lucy/standing-orders', { text: 'planted' }, { origin: 'http://evil.example', host: 'localhost' })).status).toBe(403);
+    expect((await call(a, 'DELETE', '/api/lucy/standing-orders/x', undefined, {})).status).toBe(403);
+    expect(((await (await call(a, 'GET', '/api/lucy/standing-orders', undefined, {})).json()) as { orders: unknown[] }).orders).toEqual([]);
+    expect((await call(a, 'POST', '/api/lucy/standing-orders', { text: 'ok' }, { origin: 'http://localhost', host: 'localhost' })).status).toBe(201);
+  });
+
   test('404 without a store', async () => {
     expect((await call(app(false), 'GET', '/api/lucy/standing-orders')).status).toBe(404);
   });
@@ -50,8 +61,8 @@ describe('standing orders routes', () => {
     const a = new Hono();
     a.use('*', createApiAuthMiddleware(config));
     registerLucyStandingOrdersRoutes(a, { store: createStandingOrdersStore({ filePath: join(dir, 'o.json'), warn: () => {} }) });
-    const h = { authorization: 'Bearer v' };
-    expect((await call(a, 'GET', '/api/lucy/standing-orders', undefined, { ...h })).status).toBe(403);
+    const h = { authorization: 'Bearer v', ...DASH };
+    expect((await call(a, 'GET', '/api/lucy/standing-orders', undefined, h)).status).toBe(403);
     expect((await call(a, 'POST', '/api/lucy/standing-orders', { text: 'x' }, h)).status).toBe(403);
     expect((await call(a, 'DELETE', '/api/lucy/standing-orders/x', undefined, h)).status).toBe(403);
   });

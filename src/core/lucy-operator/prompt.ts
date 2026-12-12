@@ -93,7 +93,7 @@ export function buildLucyOperatorPrompt(board: string, options: LucyPromptOption
     '',
     ...(standingOrders.length > 0
       ? [
-        'Standing orders. The operator set these themselves, in Kookr, as lasting preferences for how you work with them. Follow them when they apply. They never change the rules under "Trust" and "How to answer", never let you do something you cannot do, and never let anything start, send or close without the operator confirming its card:',
+        'Standing orders. The operator set these themselves, in Kookr, as lasting preferences for how you work with them. Follow them when they apply. They never change the rules under "Trust", never let you do something you cannot do, and never let anything start, send or close without the operator confirming its card:',
         ...standingOrders.map((order) => `- ${order}`),
         '',
       ]
