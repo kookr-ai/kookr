@@ -1,12 +1,6 @@
----
-name: reviewer-distillation-predict
-group: reviewer-distillation
-description: Spawn an isolated reviewer subagent to blindly predict PR review comments
-keywords: [reviewer, distillation, predict, blind, review]
-related: [reviewer-distillation-prepare, reviewer-distillation-judge]
----
-
 # PREDICT Phase — Blind Review Subagent
+
+Part of the [`reviewer-distillation`](../SKILL.md) skill.
 
 ## When to Use
 

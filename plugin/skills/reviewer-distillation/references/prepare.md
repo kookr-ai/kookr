@@ -1,12 +1,6 @@
----
-name: reviewer-distillation-prepare
-group: reviewer-distillation
-description: Prepare isolated context files and fetch ground-truth reviews for selected PRs
-keywords: [reviewer, distillation, prepare, context, isolation]
-related: [reviewer-distillation-select, reviewer-distillation-predict]
----
-
 # PREPARE Phase — Context File Assembly
+
+Part of the [`reviewer-distillation`](../SKILL.md) skill.
 
 ## When to Use
 

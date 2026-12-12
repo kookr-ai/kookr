@@ -49,7 +49,7 @@ sessions can also see it when the plugin is installed or synced locally.
 
 **OSS contribution hooks (not in the marketplace plugin):** the PreToolUse / PostToolUse hooks (`pr-workflow-gate`, `oss-stale-scout-gate`, `oss-contribution-gate`, `oss-contribution-gate-posttool`) live in the Kookr repo's `hooks/` and `scripts/` dirs, not under `plugin/`, because they require explicit user-global hook installation and support runtimes where plugin hooks are not injected. Clone the Kookr repo and run the install scripts (see next section) to wire them.
 
-**Reviewer distillation experiment:** `reviewer-distillation-{judge,mutate,predict,prepare,select,meta}`.
+**Reviewer distillation experiment:** `reviewer-distillation` (one skill; its select, prepare, predict, judge, mutate and meta phases are reference files).
 
 **Codex PR analysis:** `codex-pr-lessons` (one skill; its plan, critic, threshold and distill phases are reference files).
 
@@ -63,7 +63,7 @@ sessions can also see it when the plugin is installed or synced locally.
 
 ## One-time setup for the OSS extension
 
-A few skills (`oss-pr-lessons`, `codex-pr-lessons`, `reviewer-distillation-predict`) and the `oss-contribute` playbook read companion files from `~/.claude/skills/pr-contribution-excellence/` and `~/.claude/reviewer-specialists/`. These paths are not auto-populated by the marketplace install. From a Kookr checkout:
+A few skills (`oss-pr-lessons`, `codex-pr-lessons`, `reviewer-distillation`) and the `oss-contribute` playbook read companion files from `~/.claude/skills/pr-contribution-excellence/` and `~/.claude/reviewer-specialists/`. These paths are not auto-populated by the marketplace install. From a Kookr checkout:
 
 ```
 git clone https://github.com/kookr-ai/kookr.git

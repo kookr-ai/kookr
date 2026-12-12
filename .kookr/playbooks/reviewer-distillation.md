@@ -47,18 +47,18 @@ The goal is both human alignment (catching what humans catch) AND value-add (fin
 ## Context
 
 - State directory: `~/.claude/<repoSlug>-reviewer-distillation/`
-- Skills: `.claude/skills/reviewer-distillation-{select,prepare,predict,judge,mutate}/SKILL.md`
+- Skill: `reviewer-distillation` (plugin skill; one reference file per phase under `references/`)
 - RFC: `docs/rfc/rfc-reviewer-distillator.md`
 
 ## Workflow Per Iteration
 
 ### Phase 1: SELECT
-Use the `reviewer-distillation-select` skill. Fetch merged PRs from `{{repo}}` with ≥3 human inline review comments. Filter bots. Select `{{batchSize}}` PRs not yet processed.
+Use the `reviewer-distillation` skill (select phase). Fetch merged PRs from `{{repo}}` with ≥3 human inline review comments. Filter bots. Select `{{batchSize}}` PRs not yet processed.
 
 If fewer than `{{batchSize}}` qualifying PRs remain, report "insufficient data" and stop.
 
 ### Phase 2: PREPARE
-Use the `reviewer-distillation-prepare` skill. For each selected PR:
+Use the `reviewer-distillation` skill (prepare phase). For each selected PR:
 1. Fetch the merged diff via `gh api ... -H "Accept: application/vnd.github.v3.diff"`
 2. Fetch title, body, file list via `gh api`
 3. Write `context/pr-{N}.md` — the REVIEWER's isolated input
@@ -68,13 +68,13 @@ Use the `reviewer-distillation-prepare` skill. For each selected PR:
 Skip PRs with diffs > 120K characters.
 
 ### Phase 3: PREDICT (all PRs in batch, can be parallel)
-For each PR, spawn a **fresh Agent subagent** using the `reviewer-distillation-predict` skill:
+For each PR, spawn a **fresh Agent subagent** using the `reviewer-distillation` skill (predict phase):
 - Input: `context/pr-{N}.md` + `mutations/v{K}.md`
 - Output: `predictions/pr-{N}.md`
 - The subagent CANNOT see `reviews/`, `scores/`, or other predictions
 
 ### Phase 4: JUDGE (all PRs in batch, after all predictions done)
-For each PR, spawn a **fresh Agent subagent** using the `reviewer-distillation-judge` skill:
+For each PR, spawn a **fresh Agent subagent** using the `reviewer-distillation` skill (judge phase):
 - Input: `context/pr-{N}.md` + `predictions/pr-{N}.md` + `reviews/pr-{N}.md`
 - Output: `scores/pr-{N}-judge.md` (with JSON score block)
 - The subagent CANNOT see `mutations/` or `aggregates/`
@@ -106,7 +106,7 @@ Aggregate batch stats to `aggregates/iteration-{K}.json`:
 Update `state.json`: add processed PRs, increment iteration, advance cursor.
 
 ### Phase 6: MUTATE (reviewer skill)
-Spawn a **fresh Agent subagent** using the `reviewer-distillation-mutate` skill:
+Spawn a **fresh Agent subagent** using the `reviewer-distillation` skill (mutate phase):
 - Input: current skill (`mutations/v{K}.md`), aggregate stats, 3 worst judge outputs, prior skill versions
 - Output: `mutations/v{K+1}.md`
 - The subagent CANNOT see `reviews/`, `context/`, or `predictions/`
@@ -138,7 +138,7 @@ if stall_count == 2 and both already meta-mutated:
 ```
 
 ### Phase 7a: META-MUTATE the MUTATOR (on stall)
-Use the `reviewer-distillation-meta` skill. Spawn a fresh agent that:
+Use the `reviewer-distillation` skill (meta phase). Spawn a fresh agent that:
 - Reads the current mutator instructions (`mutator-skill.md`)
 - Reads the score trajectory and last 2 reviewer skills + their results
 - Diagnoses why the mutator isn't producing improvements
@@ -147,7 +147,7 @@ Use the `reviewer-distillation-meta` skill. Spawn a fresh agent that:
 The orchestrator saves the initial mutator instructions to `{stateDir}/mutator-skill.md` before iteration 0. Subsequent MUTATE phases read this file for their meta-instructions.
 
 ### Phase 7b: META-MUTATE the JUDGE (on deeper stall)
-Use the `reviewer-distillation-meta` skill. Spawn a fresh agent that:
+Use the `reviewer-distillation` skill (meta phase). Spawn a fresh agent that:
 - Reads the current judge prompt (`judge-skill.md`)
 - Reads the full score trajectory and 3 recent judge outputs
 - Diagnoses calibration problems (over-classifying plausible, loose matching, etc.)
