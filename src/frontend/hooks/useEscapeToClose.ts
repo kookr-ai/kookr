@@ -1,13 +1,31 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-// Module-level LIFO stack so nested modals (e.g. ConfirmDialog inside
+// Module-level layer stack so nested modals (e.g. ConfirmDialog inside
 // SchedulesDialog, or CommandPalette over SettingsDialog) close one layer at
 // a time on Escape instead of every mounted window listener firing together.
-const escapeStack: Array<() => void> = [];
+//
+// The stack is ordered by first-render order, not by effect order. React runs
+// a child's effects before its parent's, so when a host dialog and a nested
+// dialog mount in the same commit, effect order would put the host on top.
+// Render order puts the parent first and a later-opened layer after every
+// layer that was already open, which is the stacking we want.
+interface EscapeLayer {
+  order: number;
+  close: () => void;
+}
+
+const escapeStack: EscapeLayer[] = [];
+let nextLayerOrder = 0;
+
+function insertLayer(layer: EscapeLayer): void {
+  let index = escapeStack.length;
+  while (index > 0 && escapeStack[index - 1].order > layer.order) index -= 1;
+  escapeStack.splice(index, 0, layer);
+}
 
 function handleWindowEscape(e: KeyboardEvent): void {
   if (e.key !== 'Escape' || escapeStack.length === 0) return;
-  const top = escapeStack[escapeStack.length - 1];
+  const top = escapeStack[escapeStack.length - 1].close;
   e.preventDefault();
   e.stopPropagation();
   e.stopImmediatePropagation();
@@ -15,22 +33,23 @@ function handleWindowEscape(e: KeyboardEvent): void {
 }
 
 /**
- * Registers a LIFO window-level capture-phase keydown handler for Escape.
+ * Registers a layered window-level capture-phase keydown handler for Escape.
  * Only the topmost mounted modal closes on Escape, and propagation is halted
  * so the global App.tsx Escape handler never fires while a dialog is open.
  */
 export function useEscapeToClose(onClose: () => void): void {
   const ref = useRef(onClose);
   ref.current = onClose;
+  const [order] = useState(() => nextLayerOrder++);
 
   useEffect(() => {
-    const entry = () => ref.current();
+    const entry: EscapeLayer = { order, close: () => ref.current() };
     if (escapeStack.length === 0) {
       window.addEventListener('keydown', handleWindowEscape, true);
     }
-    escapeStack.push(entry);
+    insertLayer(entry);
     return () => {
-      const idx = escapeStack.lastIndexOf(entry);
+      const idx = escapeStack.indexOf(entry);
       if (idx !== -1) {
         escapeStack.splice(idx, 1);
       }
@@ -38,5 +57,5 @@ export function useEscapeToClose(onClose: () => void): void {
         window.removeEventListener('keydown', handleWindowEscape, true);
       }
     };
-  }, []);
+  }, [order]);
 }

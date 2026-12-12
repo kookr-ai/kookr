@@ -129,6 +129,41 @@ describe('useEscapeToClose', () => {
     expect(closeParent).toHaveBeenCalledTimes(1);
   });
 
+  test('a nested modal mounted in the same commit as its host closes first', () => {
+    // React runs the child's effects before the parent's, so registering in
+    // effect order would put the host on top of a nested modal that is
+    // already open on the host's first render.
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    const closeHost = vi.fn();
+    const closeNested = vi.fn();
+
+    function Nested() {
+      useEscapeToClose(closeNested);
+      return null;
+    }
+    function Host({ nestedOpen }: { nestedOpen: boolean }) {
+      useEscapeToClose(closeHost);
+      return nestedOpen ? React.createElement(Nested) : null;
+    }
+
+    act(() => {
+      root = createRoot(container);
+      root.render(React.createElement(Host, { nestedOpen: true }));
+    });
+
+    act(() => fireEscape());
+    expect(closeNested).toHaveBeenCalledTimes(1);
+    expect(closeHost).not.toHaveBeenCalled();
+
+    act(() => {
+      root.render(React.createElement(Host, { nestedOpen: false }));
+    });
+    act(() => fireEscape());
+    expect(closeHost).toHaveBeenCalledTimes(1);
+    expect(closeNested).toHaveBeenCalledTimes(1);
+  });
+
   test('stops immediate propagation so global window Escape handlers do not fire', () => {
     container = document.createElement('div');
     document.body.appendChild(container);

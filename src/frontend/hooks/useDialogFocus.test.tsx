@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
-import React, { act, useRef, useState, type ReactNode } from 'react';
+import React, { act, StrictMode, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { useDialogFocus } from './useDialogFocus.js';
@@ -227,5 +228,112 @@ describe('useDialogFocus', () => {
     const backwardWrap = sendTab(true);
     expect(document.activeElement).toBe(confirm);
     expect(backwardWrap.defaultPrevented).toBe(true);
+  });
+
+  describe('host and nested dialog mounted in the same commit', () => {
+    // React runs the nested dialog's effects before the host's. Registering
+    // traps in effect order would leave the host on top: it would take focus
+    // last and own Tab while the nested dialog is visibly in front.
+    function NestedDialog() {
+      const dialogRef = useRef<HTMLDivElement>(null);
+      useDialogFocus({ dialogRef });
+      // Portalled out of the host's DOM, like ConfirmDialog.
+      return createPortal(
+        <div ref={dialogRef} role="alertdialog" tabIndex={-1}>
+          <button type="button">Nested first</button>
+          <button type="button">Nested last</button>
+        </div>,
+        document.body,
+      );
+    }
+
+    function HostDialog({ nestedOpen }: { nestedOpen: boolean }) {
+      const dialogRef = useRef<HTMLDivElement>(null);
+      useDialogFocus({ dialogRef });
+      return (
+        <div ref={dialogRef} role="dialog" tabIndex={-1}>
+          <button type="button">Host first</button>
+          <button type="button">Host last</button>
+          {nestedOpen && <NestedDialog />}
+        </div>
+      );
+    }
+
+    function App({ hostOpen, nestedOpen }: { hostOpen: boolean; nestedOpen: boolean }) {
+      return (
+        <>
+          <button type="button">Opener</button>
+          {hostOpen && <HostDialog nestedOpen={nestedOpen} />}
+        </>
+      );
+    }
+
+    async function renderBoth(strict = false) {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      roots.push(root);
+      const render = (hostOpen: boolean, nestedOpen: boolean) => {
+        const app = <App hostOpen={hostOpen} nestedOpen={nestedOpen} />;
+        root.render(strict ? <StrictMode>{app}</StrictMode> : app);
+      };
+      await act(async () => {
+        render(false, false);
+      });
+      const opener = buttonNamed(container, 'Opener');
+      opener.focus();
+      await act(async () => {
+        render(true, true);
+      });
+      await flush();
+      const rerender = async (hostOpen: boolean, nestedOpen: boolean) => {
+        await act(async () => {
+          render(hostOpen, nestedOpen);
+        });
+        await flush();
+      };
+      return { container, root, opener, rerender };
+    }
+
+    test('the nested dialog takes initial focus', async () => {
+      await renderBoth();
+      expect(document.activeElement).toBe(buttonNamed(document.body, 'Nested first'));
+    });
+
+    test('only the nested dialog handles Tab', async () => {
+      await renderBoth();
+      const nestedFirst = buttonNamed(document.body, 'Nested first');
+      const nestedLast = buttonNamed(document.body, 'Nested last');
+
+      nestedFirst.focus();
+      const interiorTab = sendTab();
+      expect(interiorTab.defaultPrevented).toBe(false);
+
+      nestedLast.focus();
+      const wrap = sendTab();
+      expect(wrap.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(nestedFirst);
+    });
+
+    test.each([false, true])(
+      'closing the nested dialog returns focus to the host, then to the opener (StrictMode: %s)',
+      async (strict) => {
+        const { opener, rerender } = await renderBoth(strict);
+        expect(document.activeElement).toBe(buttonNamed(document.body, 'Nested first'));
+
+        await rerender(true, false);
+        expect(document.activeElement).toBe(buttonNamed(document.body, 'Host first'));
+
+        await rerender(false, false);
+        expect(document.activeElement).toBe(opener);
+      },
+    );
+
+    test('closing host and nested together returns focus to the opener', async () => {
+      const { opener, rerender } = await renderBoth();
+
+      await rerender(false, false);
+      expect(document.activeElement).toBe(opener);
+    });
   });
 });
