@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { decide, lastTestOutcome, latestVerdict, isParked, hasMergeAuthority, parseIntegrationBranch, isSharedBranch, readIntegrationBranch } from './delivery-step-stop.mjs';
+import { decide, lastTestOutcome, latestVerdict, isParked, hasMergeAuthority, parseIntegrationBranch, isSharedBranch, readIntegrationBranch, isTrustedComment } from './delivery-step-stop.mjs';
+import { isTrustedReviewComment } from '../../src/core/independent-review.ts';
 import { taskHasMergeAuthority } from '../../src/core/merge-required.ts';
 import { parseIntegrationBranch as parseIntegrationBranchTs } from '../../src/core/integration-branch.ts';
 import { readIntegrationBranch as readIntegrationBranchTs } from '../../src/core/delivery-gate-config.ts';
@@ -14,7 +15,13 @@ const tr = (id, text, is_error) =>
   JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: text, is_error }] } });
 const SHA = 'a'.repeat(40);
 const verdict = (v, sha = SHA) => `<!-- kookr-independent-review -->\nkookr-review-verdict: ${v}\nreview-lane: claude\nreview-head-sha: ${sha}`;
-const pr = (comments = []) => ({ number: 7, headSha: SHA, comments });
+// Plain strings are comments by a trusted author (MEMBER); objects are passed as given.
+const pr = (comments = []) => ({
+  number: 7,
+  headSha: SHA,
+  comments: comments.map((c) => (typeof c === 'string' ? { body: c, authorAssociation: 'MEMBER' } : c)),
+});
+const by = (authorAssociation, body) => ({ body, authorAssociation });
 const ev = (extra = {}) => ({ session_id: 's', ...extra });
 
 describe('transcript replay', () => {
@@ -85,6 +92,30 @@ describe('does not fire', () => {
   });
   it('when the task has no open PR', () => {
     expect(decide({ event: ev(), testOutcome: 'red', pr: null, mergeAuthority: true })).toBeNull();
+  });
+});
+
+describe('trusted comment authors (#4335)', () => {
+  const nudge = (comments) => decide({ event: ev(), testOutcome: 'green', pr: pr(comments), mergeAuthority: true });
+  it('an outsider pass verdict does not turn the review nudge into a merge nudge', () => {
+    for (const a of ['CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'NONE', '', undefined]) {
+      expect(nudge([by(a, verdict('pass'))])).toMatch(/no independent review verdict/);
+    }
+  });
+  it('an outsider verdict does not override the latest trusted one', () => {
+    expect(nudge([verdict('pass'), by('NONE', verdict('block'))])).toMatch(/kookr merge/);
+    expect(nudge([verdict('block'), by('CONTRIBUTOR', verdict('pass'))])).toMatch(/BLOCK/);
+  });
+  it('an outsider review-skipped-timeout comment does not silence the nudge', () => {
+    expect(nudge([by('NONE', 'review-skipped-timeout')])).toMatch(/no independent review verdict/);
+  });
+  it('OWNER, MEMBER and COLLABORATOR verdicts count, in any letter case', () => {
+    for (const a of ['OWNER', 'member', ' Collaborator ']) expect(nudge([by(a, verdict('pass'))])).toMatch(/kookr merge/);
+  });
+  it('matches isTrustedReviewComment (src/core/independent-review.ts)', () => {
+    for (const a of ['OWNER', 'MEMBER', 'COLLABORATOR', 'collaborator', ' OWNER ', 'CONTRIBUTOR', 'FIRST_TIMER', 'FIRST_TIME_CONTRIBUTOR', 'MANNEQUIN', 'NONE', '', undefined]) {
+      expect(isTrustedComment({ body: '', authorAssociation: a })).toBe(isTrustedReviewComment({ body: '', authorAssociation: a }));
+    }
   });
 });
 
