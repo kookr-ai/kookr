@@ -349,14 +349,18 @@ describe('GET /api/settings alertDestination (issue #3924)', () => {
 
   test('a mute that lands while a whole-settings save is being written is not undone by it', async () => {
     const deps = mkRouteDeps({ initialSettings: mkSettings() });
-    const slowUpdate = deps.settings.update;
+    const realUpdate = deps.settings.update;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    deps.settings.update = vi.fn(async (settings: KookrSettings) => { await gate; return slowUpdate(settings); });
+    let calls = 0;
+    // Only the save's write is held back; the mute's own write, if it were allowed to start, goes straight through.
+    deps.settings.update = vi.fn(async (settings: KookrSettings) => { calls += 1; if (calls === 1) await gate; return realUpdate(settings); });
     const app = mkApp(deps);
     registerLucySaysMuteRoutes(app, { settings: deps.settings });
     const save = app.request('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ githubPollingEnabled: false }) });
+    await vi.waitFor(() => expect(calls).toBe(1));
     const mute = app.request('/api/lucy/says-mute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'task_stalled', muted: true }) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
     release();
     await Promise.all([save, mute]);
     expect(deps.settings.get().lucySaysMutedKinds).toEqual(['task_stalled']);
