@@ -1,4 +1,5 @@
 import React from 'react';
+import { isChunkLoadError, resetFailedLazyComponents } from '../lazy-with-reload.js';
 
 interface Props {
   children: React.ReactNode;
@@ -8,6 +9,7 @@ interface Props {
 interface State {
   errorMessage: string | null;
   componentStack: string | null;
+  isChunkError: boolean;
 }
 
 type ReloadDashboard = () => void;
@@ -44,12 +46,14 @@ export class AppErrorBoundary extends React.Component<Props, State> {
   state: State = {
     errorMessage: null,
     componentStack: null,
+    isChunkError: false,
   };
 
   static getDerivedStateFromError(error: unknown): State {
     return {
       errorMessage: formatErrorMessage(error),
       componentStack: null,
+      isChunkError: isChunkLoadError(error),
     };
   }
 
@@ -59,7 +63,8 @@ export class AppErrorBoundary extends React.Component<Props, State> {
   }
 
   private retryRender = (): void => {
-    this.setState({ errorMessage: null, componentStack: null });
+    resetFailedLazyComponents();
+    this.setState({ errorMessage: null, componentStack: null, isChunkError: false });
   };
 
   private reloadDashboard = (): void => {
@@ -76,14 +81,17 @@ export class AppErrorBoundary extends React.Component<Props, State> {
     }
 
     const source = firstStackFrame(this.state.componentStack);
+    const { isChunkError } = this.state;
 
     return (
       <main className="app-error-shell">
         <section className="app-error-panel" role="alert" aria-live="assertive" aria-labelledby="app-error-title">
-          <p className="app-error-kicker">Dashboard render interrupted</p>
-          <h1 id="app-error-title">Kookr hit a panel error</h1>
+          <p className="app-error-kicker">{isChunkError ? 'Dashboard bundle out of date' : 'Dashboard render interrupted'}</p>
+          <h1 id="app-error-title">{isChunkError ? 'Kookr could not load a panel' : 'Kookr hit a panel error'}</h1>
           <p className="app-error-copy">
-            One dashboard component crashed during render. The supervisor process is still running; this fallback keeps the browser from going blank.
+            {isChunkError
+              ? 'A lazy-loaded dashboard module could not be fetched — usually after a Kookr rebuild or restart. The supervisor process is still running; reload to pick up the latest bundle, or try again.'
+              : 'One dashboard component crashed during render. The supervisor process is still running; this fallback keeps the browser from going blank.'}
           </p>
           <dl className="app-error-details">
             <div>
@@ -98,12 +106,25 @@ export class AppErrorBoundary extends React.Component<Props, State> {
             ) : null}
           </dl>
           <div className="app-error-actions">
-            <button type="button" className="btn-primary" onClick={this.retryRender}>
-              Try again
-            </button>
-            <button type="button" className="btn-secondary" onClick={this.reloadDashboard}>
-              Reload dashboard
-            </button>
+            {isChunkError ? (
+              <>
+                <button type="button" className="btn-primary" onClick={this.reloadDashboard}>
+                  Reload dashboard
+                </button>
+                <button type="button" className="btn-secondary" onClick={this.retryRender}>
+                  Try again
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="btn-primary" onClick={this.retryRender}>
+                  Try again
+                </button>
+                <button type="button" className="btn-secondary" onClick={this.reloadDashboard}>
+                  Reload dashboard
+                </button>
+              </>
+            )}
           </div>
         </section>
       </main>

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRoutes } from './routes.js';
@@ -45,6 +45,29 @@ describe('createRoutes serveStatic gating', () => {
     );
     expect(warned).toBe(false);
     expect(app).toBeDefined();
+  });
+
+  it('returns 404 with Cache-Control: no-store for missing /assets/* instead of immutable SPA HTML', async () => {
+    const frontendDir = join(tempDir, 'frontend');
+    mkdirSync(join(frontendDir, 'assets'), { recursive: true });
+    writeFileSync(join(frontendDir, 'index.html'), '<!doctype html><html><body>SPA</body></html>');
+    writeFileSync(join(frontendDir, 'assets', 'LaunchTaskDialog-current.js'), 'export const ok = true;');
+    const app = createRoutes(makeDeps(frontendDir, tempDir));
+
+    const missing = await app.request('http://localhost/assets/LaunchTaskDialog-stale.js');
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get('cache-control')).toBe('no-store');
+    expect(missing.headers.get('content-type') ?? '').not.toContain('text/html');
+    expect(await missing.text()).not.toContain('<!doctype html>');
+
+    const present = await app.request('http://localhost/assets/LaunchTaskDialog-current.js');
+    expect(present.status).toBe(200);
+    expect(present.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+
+    const spa = await app.request('http://localhost/dashboard');
+    expect(spa.status).toBe(200);
+    expect(spa.headers.get('cache-control')).toBe('no-cache');
+    expect(spa.headers.get('content-type')).toContain('text/html');
   });
 
   it('shares request-duration metrics between createRoutes middleware and diagnostics route', async () => {

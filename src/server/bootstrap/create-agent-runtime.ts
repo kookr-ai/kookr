@@ -265,7 +265,7 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
     });
   } else {
     preflightLogger.warn(
-      `[startup] warning: agy binary not found on PATH (${agyPreflight.reason}); ` +
+      `[startup] warning: agy binary unavailable (${agyPreflight.reason}); ` +
         `agy-cli is not registered — it stays out of the agent picker and round-robin.`,
     );
   }

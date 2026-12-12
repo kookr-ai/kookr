@@ -154,6 +154,21 @@ describe('probeAgentBinary', () => {
     ]);
   });
 
+  test('classifies Node execFile SIGTERM timeout errors as probe timeouts', async () => {
+    const exec: ProbeExecRunner = async () => {
+      throw Object.assign(new Error('Command failed: agy --version\n'), {
+        code: null,
+        killed: true,
+        signal: 'SIGTERM',
+      });
+    };
+    const result = await probeAgentBinary('agy', { exec });
+    expect(result).toEqual({
+      kind: 'absent',
+      reason: 'binary "agy" timed out responding to probe',
+    });
+  });
+
   test('respects timeoutMs and versionTimeoutMs overrides', async () => {
     const seen: Array<{ args: string; timeout: number }> = [];
     const exec: ProbeExecRunner = async (_file, args, options) => {

@@ -10,6 +10,7 @@ import {
   LAZY_RELOAD_MARKER,
   LAZY_RELOAD_REARM_MS,
   lazyWithReload,
+  resetFailedLazyComponents,
   retryDynamicImport,
 } from './lazy-with-reload.js';
 
@@ -209,6 +210,60 @@ describe('lazyWithReload (wiring to React.lazy)', () => {
 
     expect(container.textContent).toContain('panel loaded');
   });
+
+  test('recovers on retry after resetFailedLazyComponents clears a rejected cell', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const Panel = (): React.ReactElement => <div>recovered panel</div>;
+      let shouldFail = true;
+      const importFn = vi.fn(async () => {
+        if (shouldFail) {
+          throw new Error('Failed to fetch dynamically imported module: /assets/LaunchTaskDialog-x.js');
+        }
+        return { default: Panel };
+      });
+      const Lazy = lazyWithReload(importFn, {
+        retries: 0,
+        retryDelayMs: 0,
+        storage: null, // fail-closed so the rejection reaches the boundary
+      });
+
+      class LocalBoundary extends React.Component<{ children: React.ReactNode }, { err: string | null }> {
+        state = { err: null as string | null };
+        static getDerivedStateFromError(error: unknown) {
+          return { err: error instanceof Error ? error.message : String(error) };
+        }
+        render() {
+          if (this.state.err) return <div data-testid="err">{this.state.err}</div>;
+          return this.props.children;
+        }
+      }
+
+      const boundaryRef = React.createRef<LocalBoundary>();
+      await act(async () => {
+        root.render(
+          <LocalBoundary ref={boundaryRef}>
+            <Suspense fallback={<div>loading</div>}>
+              <Lazy />
+            </Suspense>
+          </LocalBoundary>,
+        );
+      });
+      expect(container.textContent).toContain('Failed to fetch dynamically imported module');
+      expect(importFn).toHaveBeenCalledTimes(1);
+
+      shouldFail = false;
+      resetFailedLazyComponents();
+      await act(async () => {
+        boundaryRef.current?.setState({ err: null });
+      });
+
+      expect(importFn).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain('recovered panel');
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
 });
 
 describe('installPreloadErrorReload', () => {
@@ -218,6 +273,32 @@ describe('installPreloadErrorReload', () => {
   beforeEach(() => {
     reload = vi.fn();
     storage = makeStorage();
+  });
+
+  test('does not preempt vite:preloadError while retryDynamicImport owns the attempt', async () => {
+    const dispose = installPreloadErrorReload({ reload, storage });
+    try {
+      let attempt = 0;
+      const importFn = vi.fn(async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          // Simulate Vite's __vitePreload dispatching vite:preloadError before throwing.
+          const ev = new Event('vite:preloadError', { cancelable: true });
+          window.dispatchEvent(ev);
+          expect(ev.defaultPrevented).toBe(false);
+          throw new Error('Failed to fetch dynamically imported module: /assets/LaunchTaskDialog-x.js');
+        }
+        return { default: 'Recovered' };
+      });
+
+      const mod = await retryDynamicImport(importFn, { reload, storage, retries: 1, retryDelayMs: 0 });
+      expect(mod).toEqual({ default: 'Recovered' });
+      expect(importFn).toHaveBeenCalledTimes(2);
+      expect(reload).not.toHaveBeenCalled();
+      expect(storage.getItem(LAZY_RELOAD_MARKER)).toBeNull();
+    } finally {
+      dispose();
+    }
   });
 
   test('reloads once on vite:preloadError and guards against a second within the window', () => {
