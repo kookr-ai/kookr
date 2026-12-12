@@ -404,11 +404,8 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     state.bootstrapping = true;
     void earlier().catch(() => null).then((history) => {
       if (generation !== this.generation || this.closed) return;
-      if (incarnation !== state.incarnation || !state.bootstrapping || !state.modelled) {
-        // The model was dropped while the file was read; the slot is free.
-        this.bootstrapsInFlight--;
-        return;
-      }
+      // The model was dropped while the file was read; `invalidate` gave the slot back.
+      if (incarnation !== state.incarnation || !state.bootstrapping || !state.modelled) return;
       state.bootstrapping = false;
       let bytes = snapshot.bytes;
       if (history && history.byteLength > 0) {
@@ -555,7 +552,12 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     this.dirty.delete(state);
     state.pending = [];
     state.pendingBytes = 0;
-    state.bootstrapping = false;
+    if (state.bootstrapping) {
+      // Its first job was never sent, so no answer will free the slot: do it now, or a read that
+      // stalls would keep the slot while the session starts another.
+      state.bootstrapping = false;
+      this.bootstrapsInFlight--;
+    }
     if (cooldownMs > 0) state.retryAfter = Math.max(state.retryAfter, this.now() + cooldownMs);
     if (!state.modelled) return;
     state.modelled = false;

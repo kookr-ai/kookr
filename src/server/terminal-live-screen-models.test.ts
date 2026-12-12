@@ -528,6 +528,23 @@ describe('models start from the scrollback a fleet shrink saved (issue #3564)', 
     expect(worker.ops('reset')).toHaveLength(2);
   });
 
+  it('does not let one session whose saved scrollback stalls take every bootstrap slot', async () => {
+    const { models, worker, ring } = setup();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    restored(ring, 's', 'older tail', 4, () => new Promise(() => {}));
+    ring.emit('s', 'x'.repeat(64 * 1024));
+    for (let i = 0; i < 20; i++) ring.emit('s', 'x'.repeat(64 * 1024)); // over the bound: dropped, cooled down
+    // The next start of 's' (a resize needs no cool-down) reads again, and stalls again.
+    for (let i = 0; i < 3; i++) {
+      ring.emit('s', 'y', { cols: 100 + i, rows: 30 });
+      ring.emit('s', 'z', { cols: 100 + i, rows: 31 });
+    }
+    ring.emit('t', 'hello');
+    ring.emit('u', 'hello');
+    await vi.waitFor(() => expect(worker.ops('reset').map((e) => e.job.sessionKey).sort()).toEqual(['t', 'u']));
+    expect(models.stats().models).toBeGreaterThanOrEqual(2);
+  });
+
   it('can model a session again after an eviction interrupted its first start', async () => {
     const { models, worker, ring } = setup({ budgetBytes: ONE_MODEL });
     let release!: (bytes: Uint8Array | null) => void;
