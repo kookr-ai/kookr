@@ -139,7 +139,7 @@ function markDelivered(stateDir: string, unitId: string, pr: string): void {
 
 export interface FallbackOutcome {
   unitId: string;
-  triggeredBy: SpawnFailureReason;
+  triggeredBy: SpawnFailureReason | 'inline-bundle';
   delivered: boolean;
   deliveryOwner: string | null;
   pr: string | null;
@@ -215,6 +215,34 @@ export function runParentImplementerFallback(
     pr,
     statusTrail,
   };
+}
+
+/**
+ * The second fallback trigger (RFC unified-issue-delivery A2): an approved
+ * inline bundle. Nothing is spawned, so there is no `spawn-failed` step; the
+ * trail is inline-bundle -> parent-takeover -> delivering -> delivered, and the
+ * unit is still delivered only by the recorded `parent` owner.
+ *
+ * `stamps` index 0 = inline-bundle, 1 = parent-takeover, 2 = delivering/claim,
+ * 3 = delivered.
+ */
+export function runInlineBundleDelivery(stateDir: string, unitId: string, stamps: string[]): FallbackOutcome {
+  const at = (i: number): string => stamps[Math.min(i, stamps.length - 1)] ?? '1970-01-01T00:00:00Z';
+  const note = 'inline bundle: approved plan, uncontested repo';
+  transitionStatus(stateDir, unitId, 'inline-bundle', at(0), note);
+  transitionStatus(stateDir, unitId, 'parent-takeover', at(1), note);
+  transitionStatus(stateDir, unitId, 'delivering', at(2));
+  const outcome = deliverUnit(stateDir, unitId, 'parent', at(2));
+  const trail = (): StatusTransition[] =>
+    (readChildren(stateDir).find((r) => r.unit_id === unitId) as FallbackRecord)?.status_trail ?? [];
+  if (!outcome.delivered) {
+    return { unitId, triggeredBy: 'inline-bundle', delivered: false, deliveryOwner: null, pr: null, statusTrail: trail(), standDownLine: outcome.standDownLine };
+  }
+  const pr = `https://example.invalid/pr/${unitId}`;
+  markDelivered(stateDir, unitId, pr);
+  const statusTrail = transitionStatus(stateDir, unitId, 'delivered', at(3));
+  const rec = readChildren(stateDir).find((r) => r.unit_id === unitId) as FallbackRecord;
+  return { unitId, triggeredBy: 'inline-bundle', delivered: true, deliveryOwner: rec.delivery?.owner ?? null, pr, statusTrail };
 }
 
 /**
@@ -326,6 +354,7 @@ export const REQUIRED_FALLBACK_DOC_PATTERNS: { label: string; regex: RegExp }[] 
   { label: 'parent takes over delivery as owner `parent`', regex: /`parent`/ },
   { label: 'forbid delivery outside the fallback bookkeeping', regex: /outside (this|the fallback) bookkeeping/i },
   { label: 'merge-sweep participation for task_id: null units', regex: /merge sweep/i },
+  { label: 'second trigger: an approved inline bundle', regex: /second is an \*\*approved inline bundle\*\*/i },
 ];
 
 export interface DocGuardResult {
