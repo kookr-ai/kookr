@@ -195,6 +195,37 @@ describe('server boot: Lucy\'s lines about tasks and the briefing route', () => 
     expect(deps.stillTrue?.({ taskId: running.id, kind: 'stalled' })).toBe(true);
   });
 
+  test('the notifier\'s describe says a quiet task waits for its open question, and says nothing for a quiet task with none', { timeout: 30_000 }, async () => {
+    // A question from a task is taken only on a server with Telegram: the fake Bot API stands in for it.
+    const fake = await startFakeTelegram();
+    try {
+      vi.stubEnv('KOOKR_TELEGRAM_BOT_TOKEN', 'test-token');
+      vi.stubEnv('KOOKR_TELEGRAM_ALLOWED_USERS', '4242');
+      vi.stubEnv('KOOKR_REMOTE_CHAT_PROJECTS', tempDir);
+      vi.stubEnv('KOOKR_TELEGRAM_API_URL', fake.baseUrl);
+      vi.stubEnv('KOOKR_REMOTE_CHAT_DISABLED', '');
+      const base = await boot();
+      const deps = seen.saysDeps as LucySaysNotifierDeps;
+      const asking = runningTask('Fix login', 'kookr-asking');
+      const silent = runningTask('Docs link audit', 'kookr-silent');
+      expect(deps.describe?.({ taskId: asking.id, kind: 'stalled' } as LucyTaskEvent)).toBeUndefined();
+      const created = await fetch(`${base}/api/asks`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ taskId: asking.id, question: 'Ship it?', options: ['Yes', 'No'] }),
+      });
+      expect(created.status).toBe(201);
+      expect(deps.describe?.({ taskId: asking.id, kind: 'stalled' } as LucyTaskEvent)).toEqual({ waitingOn: 'question' });
+      expect(deps.describe?.({ taskId: silent.id, kind: 'stalled' } as LucyTaskEvent)).toBeUndefined();
+      // The question explains a quiet task, not a failed one.
+      expect(deps.describe?.({ taskId: asking.id, kind: 'failed' } as LucyTaskEvent)).toBeUndefined();
+      expect(deps.describe?.({ taskId: 'no-such-task', kind: 'stalled' } as LucyTaskEvent)).toBeUndefined();
+    } finally {
+      await server?.close();
+      server = null;
+      await fake.stop();
+    }
+  });
+
   describe('a task Lucy launched', () => {
     /** She proposes and the operator confirms, through the real controller; the task is made in the real store. */
     async function launchOne(): Promise<{ id: string; session: string }> {

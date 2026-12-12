@@ -396,7 +396,8 @@ of the card, the cost and the pull requests), and in `read_task` last on the "Wa
 operator" line. A command that imitates the card's wording therefore cannot come before the real
 one.
 
-The buttons stop working five minutes after the prompt was detected
+The buttons work for as long as the prompt is open, up to 24 hours after it was detected
+(`DASHBOARD_PERMISSION_APPROVAL_TTL_MS`); Telegram and remote approvals keep five minutes
 (`DEFAULT_PERMISSION_APPROVAL_TTL_MS`). "Work" on the board means exactly what it means on the card
 and on the server: the same binding, `detectedAt` plus `ttlMs`, compared with the server's clock at
 the start of the turn, and the button's menu key was read from the task's terminal.

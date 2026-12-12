@@ -327,8 +327,9 @@ prompt ("Claude needs your permission") for 60 seconds, her panel shows a card w
 and the whole command (secrets hidden), and the same Approve once and Deny buttons as the finding card.
 They send the same checked message, so a press meant for a prompt that is no longer on screen does
 nothing. A button is shown only when its option is on the task's screen; the dashboard keeps a press
-valid for 5 minutes after the prompt appeared, after which the card says to answer in the task's
-terminal. The card goes as soon as the prompt is answered anywhere (here, on the finding card, on
+valid for as long as the prompt is open, up to 24 hours after it appeared
+(`DASHBOARD_PERMISSION_APPROVAL_TTL_MS`), after which the card says to answer in the task's
+terminal. Telegram and remote approvals keep five minutes. The card goes as soon as the prompt is answered anywhere (here, on the finding card, on
 Telegram or in the terminal), or the task stops. She also says one sentence, written by the server from
 a fixed pattern and never from text an agent wrote:
 
