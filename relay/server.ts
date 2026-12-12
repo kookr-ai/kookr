@@ -2141,7 +2141,10 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
         return;
       }
       if (req.method === 'DELETE' && url.pathname.startsWith('/relay/push/subscriptions/')) {
-        if (!isAuthorizedClient(req, opts, url)) {
+        // Deleting an owner device's subscription is an admin action: the browser
+        // clientToken (a URL parameter) is not bound to any device id, so it must
+        // not be able to delete another device's subscription (#4372).
+        if (!opts.allowInsecureAdmin && !isAuthorizedAdmin(req, opts.adminToken)) {
           sendJson(res, 401, { error: 'unauthorized' });
           return;
         }
