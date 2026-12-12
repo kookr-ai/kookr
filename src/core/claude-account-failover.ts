@@ -33,11 +33,13 @@ import type { AgentEvent } from './agent-events.js';
  * it) would otherwise still read as paused, and enabling failover would stop a
  * healthy agent. No `stop_failure` in the window counts as not resumed.
  */
-/** Message of the newest `stop_failure` in the window, or undefined when there is none. */
-export function newestStopFailureMessage(events: readonly AgentEvent[]): string | undefined {
+/** The newest `stop_failure` in the window, or undefined when there is none. */
+export function newestStopFailure(
+  events: readonly AgentEvent[],
+): Extract<AgentEvent, { type: 'stop_failure' }> | undefined {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]!;
-    if (event.type === 'stop_failure') return event.lastMessage;
+    if (event.type === 'stop_failure') return event;
   }
   return undefined;
 }

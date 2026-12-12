@@ -14,7 +14,9 @@
  * failover skips accounts marked out. A task moved off account A remembers
  * `reclaim: { account: A, after: <A's planned reset> }`; once A is no longer
  * marked out (it reset, or a test cleared it), the task is moved back to A, which starts its tried list
- * over. A successful `kookr account test` on an account clears its mark early.
+ * over. A successful **Test** in Settings clears an account's mark early. A task is only
+moved back when it needs it: it is stopped on a limit right now, or its account is
+itself marked out. A healthy task is not restarted when the first account returns.
  *
  * At most {@link MAX_FAILOVER_SWITCHES_PER_PASS} tasks move per pass.
  *
@@ -37,7 +39,7 @@ import {
 import {
   agentResumedAfterStopFailure,
   decideClaudeAccountFailover,
-  newestStopFailureMessage,
+  newestStopFailure,
 } from '../core/claude-account-failover.js';
 import { isUsageLimitPauseDetail } from '../core/claude-account-failover.js';
 import { outOfQuotaAccounts, parseUsageLimitResetMs } from '../core/claude-account-quota.js';
@@ -87,6 +89,11 @@ export const CLAUDE_RECLAIM_ACTOR_SOURCE = 'auto-failover-reclaim';
 
 export function createClaudeAccountFailover(deps: ClaudeAccountFailoverDeps) {
   const inFlight = new Set<string>();
+  // Usage-limit stop_failures already turned into a mark. The event stays in the
+  // window for as long as the agent sits paused, and marking it again every
+  // tick would keep pushing the hold forward (and re-read "resets 3pm" as
+  // tomorrow once 3pm has passed).
+  const marked = new Set<string>();
   const now = deps.now ?? Date.now;
 
   /**
@@ -157,6 +164,8 @@ export function createClaudeAccountFailover(deps: ClaudeAccountFailoverDeps) {
       }
     }
 
+    const movedThisPass = new Set<string>();
+
     // Phase 1: note which accounts hit a limit, before anything else can pick them.
     const limited = new Map<string, string>();
     for (const taskId of candidates) {
@@ -168,8 +177,12 @@ export function createClaudeAccountFailover(deps: ClaudeAccountFailoverDeps) {
       if (!isUsageLimitPauseDetail(detail)) continue;
       limited.set(taskId, detail!);
       const account = task.metadata?.claudeAccount ?? HOST_CLAUDE_ACCOUNT;
-      const message = newestStopFailureMessage(evidence.events ?? []);
-      const resetMs = message === undefined ? undefined : parseUsageLimitResetMs(message, now());
+      const event = newestStopFailure(evidence.events ?? []);
+      const key = `${taskId}|${event?.hookLineId ?? event?.turnId ?? ''}|${event?.lastMessage ?? ''}`;
+      if (marked.has(key)) continue;
+      if (marked.size >= 1000) marked.clear();
+      marked.add(key);
+      const resetMs = event === undefined ? undefined : parseUsageLimitResetMs(event.lastMessage, now());
       deps.quota.markOutOfQuota(account, resetMs, now());
     }
 
@@ -194,11 +207,12 @@ export function createClaudeAccountFailover(deps: ClaudeAccountFailoverDeps) {
       });
       if (decision.action !== 'switch') continue;
       if (!budgetLeft()) break;
+      movedThisPass.add(taskId);
 
       // Remember where to go back to: the account this task first left, and
       // when its hold ends. Written before the switch is awaited, with the
       // tried list, so nothing can move the task to the same account twice.
-      const firstMove = (state?.tried ?? []).length === 0;
+      const firstMove = state?.reclaim === undefined;
       const until = deps.quota.snapshot().accounts[currentAccount]?.until;
       deps.taskStore.recordClaudeFailover(taskId, {
         tried: [currentAccount, decision.to],
@@ -214,23 +228,24 @@ export function createClaudeAccountFailover(deps: ClaudeAccountFailoverDeps) {
       );
     }
 
-    // Phase 3: move tasks back to the account they first left, once it has reset.
+    // Phase 3: move tasks back to the account they first left, once it is no
+    // longer out of quota. Only a task that needs it moves: one stopped on a
+    // limit right now (and with no other account to go to), or one on an
+    // account that is itself out of quota. A task running fine where it is is
+    // never restarted just because the first account came back.
     for (const taskId of candidates) {
-      if (inFlight.has(taskId) || limited.has(taskId)) continue;
+      if (inFlight.has(taskId) || movedThisPass.has(taskId)) continue;
       const task = deps.taskStore.getTask(taskId);
       if (!task || task.status !== 'inProgress') continue;
       const state = task.metadata?.claudeFailover;
       const reclaim = state?.reclaim;
       if (!reclaim || state?.autoRecoveryOff === true) continue;
       const currentAccount = task.metadata?.claudeAccount ?? HOST_CLAUDE_ACCOUNT;
-      if (currentAccount === reclaim.account) {
+      if (currentAccount === reclaim.account || !registeredAccounts.includes(reclaim.account)) {
         deps.taskStore.recordClaudeFailover(taskId, { reclaim: null });
         continue;
       }
-      if (!registeredAccounts.includes(reclaim.account)) {
-        deps.taskStore.recordClaudeFailover(taskId, { reclaim: null });
-        continue;
-      }
+      if (!limited.has(taskId) && !deps.quota.isOutOfQuota(currentAccount, now())) continue;
       // The mark ends at the reset time, or earlier when a successful test
       // cleared it. (`reclaim.after` records the hold's planned end for display;
       // the live mark is what decides.)

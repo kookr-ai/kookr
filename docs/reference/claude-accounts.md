@@ -152,15 +152,18 @@ first-party error already caused; it never triggers a move. Accounts marked out
 are skipped as targets, so tasks are not moved onto an account that would stop
 at once; when every listed account is out, a task stays where it is, paused as
 before. The state is kept in memory and in `<kookrDir>/claude-account-quota.json`,
-so a restart does not forget it. A successful `kookr account test` (or **Test**
-in Settings) clears the mark early.
+so a restart does not forget it. A successful **Test** in Settings clears the mark early (`kookr account test`
+runs on its own and does not reach the server).
 
 A task moved off account A remembers it in `metadata.claudeFailover.reclaim`.
-Once A is no longer marked out, it is moved back to A with the same command (its
-audit row says `actor.source: auto-failover-reclaim`) and its tried list starts
-over. If A is marked out again meanwhile, the task stays where it is. A task is
-never moved twice within a hold, because the move back waits for the reset. Moves
-and moves back share the limit of three tasks per tick.
+Once A is no longer marked out, the task is moved back to A with the same
+command (its audit row says `actor.source: auto-failover-reclaim`) and its tried
+list starts over, but only when it needs it: it is stopped on a usage limit right
+now with no other account to go to, or the account it is on is itself marked out.
+A task running fine on the second account is not restarted when the first one
+returns. If A is marked out again meanwhile, the task stays where it is, and a
+failed move back turns automatic recovery off for the task. Moves and moves back
+share the limit of three tasks per tick.
 
 Not done yet: new tasks still start on the default account (they are not routed
 away from an account that is out of quota), the provider-pause reclaim timers

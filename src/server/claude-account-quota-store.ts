@@ -18,6 +18,8 @@ import {
 
 export class ClaudeAccountQuotaStore {
   private state: ClaudeAccountQuotaState;
+  /** Writes run one after another so the file always ends at the latest state. */
+  private writes: Promise<void> = Promise.resolve();
 
   constructor(private readonly file?: string) {
     this.state = emptyClaudeAccountQuotaState();
@@ -53,8 +55,12 @@ export class ClaudeAccountQuotaStore {
   private persist(): void {
     if (!this.file) return;
     // Best effort and asynchronous: the in-memory state is what the sweeps read.
-    void atomicWriteFile(this.file, `${JSON.stringify(this.state, null, 2)}\n`).catch((err: unknown) => {
-      console.warn('[claude-failover] could not save the out-of-quota state:', err instanceof Error ? err.message : err);
-    });
+    const file = this.file;
+    const body = `${JSON.stringify(this.state, null, 2)}\n`;
+    this.writes = this.writes
+      .then(() => atomicWriteFile(file, body))
+      .catch((err: unknown) => {
+        console.warn('[claude-failover] could not save the out-of-quota state:', err instanceof Error ? err.message : err);
+      });
   }
 }

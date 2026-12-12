@@ -94,7 +94,7 @@ export function markOutOfQuota(
   return { ...state, accounts: { ...state.accounts, [account]: next } };
 }
 
-/** Forget an account's out-of-quota mark (a successful test, or its removal). */
+/** Forget an account's out-of-quota mark (a successful test in Settings). */
 export function clearOutOfQuota(state: ClaudeAccountQuotaState, account: string): ClaudeAccountQuotaState {
   if (!(account in state.accounts)) return state;
   const { [account]: _gone, ...rest } = state.accounts;
