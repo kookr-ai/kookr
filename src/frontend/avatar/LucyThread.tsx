@@ -616,7 +616,7 @@ export function LucyThread({
           )}
           {typed.off && !setupDismissed && <SetupCard reason={typed.offReason} onDismiss={() => {
             setSetupDismissed(true);
-            // The button that had focus is about to unmount; the thread (focusable, it scrolls) is the nearest place to land.
+            // The button that had focus is about to unmount. The effect above restores focus when it saw focus arrive in the thread; this makes it certain (a click that never focused the button, as in Safari, is covered too): the thread, which is focusable because it scrolls, is the nearest place to land.
             scrollRef.current?.focus();
           }} />}
           {connecting && <p className="avatar-live-notice avatar-thread-connecting">Connecting&hellip;</p>}

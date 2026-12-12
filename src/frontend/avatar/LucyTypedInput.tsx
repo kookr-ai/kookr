@@ -403,7 +403,8 @@ export function LucyTypedInput({ fetcher, leading, roomy = false }: LucyTypedInp
   const ask = useLucyAskState();
 
   // "Ask Lucy" from a finding, a task header or a terminal selection (issue #4368): focus the box, and send the
-  // sentence that came with it as soon as no reply is arriving. Feature off: nothing can be sent, so it is dropped.
+  // sentence that came with it as soon as no reply is arriving. Feature off: nothing can go to the server, so the
+  // sentence is kept in the thread with a line saying it was not sent (or gets the built-in answer, for the one question that has one).
   const askFocusSeq = useRef(ask.focusSeq);
   useEffect(() => {
     if (askFocusSeq.current === ask.focusSeq) return;
@@ -414,7 +415,7 @@ export function LucyTypedInput({ fetcher, leading, roomy = false }: LucyTypedInp
     if (ask.send === null) return;
     if (off) {
       // Nothing can be sent, but the operator's words must not vanish: keep them in the thread with the reason.
-      recordUnsentTurn(ask.send);
+      if (!sendLucyTypedText(ask.send, fetcher ? { fetcher } : {})) recordUnsentTurn(ask.send);
       clearLucyAskSend();
       clearLucyAskContext();
       return;
