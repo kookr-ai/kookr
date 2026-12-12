@@ -27,6 +27,8 @@
 import { performance } from 'node:perf_hooks';
 import type { TerminalRingObserver, TerminalRingReader } from '../adapters/terminal-ring-observer.js';
 import type { TerminalSourceRange } from '../shared/terminal-stream.js';
+import { ABSOLUTE_TUI_COLS } from '../shared/absolute-tui-geometry.js';
+import { isAbsolutePositionTuiRing } from './absolute-position-tui-ring.js';
 import { LIVE_SCREEN_SCROLLBACK_ROWS, type LiveScreenJob } from './terminal-live-screen.js';
 import { TerminalSnapshotWorker, type LiveScreenWorkerResult } from './terminal-snapshot-worker.js';
 
@@ -62,6 +64,12 @@ const STALL_COOLDOWN_MS = 60_000;
 const MAX_STALL_COOLDOWN_MS = 60 * 60_000;
 /** How often the installed registry logs its stats, when they changed (issue #4067). */
 export const LIVE_SCREEN_STATS_LOG_MS = 5 * 60_000;
+/**
+ * How much output a session may produce between two checks of its ring for the
+ * absolute-position shape (Grok). The check copies the ring, so it is rationed;
+ * the heuristic itself samples the newest 256 KiB.
+ */
+const ABSOLUTE_RECHECK_BYTES = 256 * 1024;
 /** Bytes per emulator cell (xterm stores three 32-bit words per cell) plus fixed overhead per model. */
 const CELL_BYTES = 12;
 const MODEL_OVERHEAD_BYTES = 64 * 1024;
@@ -149,6 +157,15 @@ interface SessionState {
   stalls: number;
   /** Bumped per model built: a late answer about an earlier model must not drop this one. */
   incarnation: number;
+  /**
+   * The ring draws at absolute positions (Grok) at a width the attach path
+   * treats as such, so its attaches rebuild the screen from the ring and never
+   * read a model: it gets none. Re-judged as output arrives and when the PTY
+   * narrows, because the attach path judges every attach afresh.
+   */
+  absolute: boolean;
+  /** Output seen since the ring was last checked for `absolute`. */
+  unclassifiedBytes: number;
 }
 
 function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
@@ -229,11 +246,13 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     if (this.closed || bytes.byteLength === 0) return;
     this.ring = ring;
     let state = this.sessions.get(id);
+    if (state?.absolute && this.stillAbsolute(state, bytes.byteLength, range.cols, ring)) return;
     if (!state) {
       state = {
         id, modelled: false, epoch: range.epoch, end: range.end, cols: range.cols, rows: range.rows,
         pending: [], pendingBytes: 0, pendingStart: range.end, pendingCols: range.cols, pendingRows: range.rows,
         estimateBytes: 0, lastUsedAt: this.now(), retryAfter: 0, stalls: 0, incarnation: 0,
+        absolute: false, unclassifiedBytes: 0,
       };
       this.sessions.set(id, state);
     }
@@ -262,6 +281,8 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     state.pendingBytes += bytes.byteLength;
     state.end = range.end;
     state.epoch = range.epoch;
+    state.unclassifiedBytes += bytes.byteLength;
+    if (state.unclassifiedBytes >= ABSOLUTE_RECHECK_BYTES && this.skipIfAbsolute(state, ring)) return;
     if (state.cols !== range.cols || state.rows !== range.rows) this.setGeometry(state, range.cols, range.rows);
     if (state.pendingBytes >= FLUSH_BYTES) this.flush(state);
     else this.scheduleFlush(state);
@@ -282,6 +303,12 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     if (this.closed) return unavailable('closed');
     const state = this.sessions.get(sessionId);
     if (!state) return unavailable('no-model');
+    if (state.absolute) {
+      // The attach path only skips a model at the absolute width: a narrower
+      // attach reads one. It is at that width now, so build one for the next.
+      if (request.cols >= ABSOLUTE_TUI_COLS) return unavailable('absolute-tui');
+      state.absolute = false;
+    }
     if (!state.modelled) {
       // Build one for the next attach; this one falls back.
       this.bootstrap(state, true);
@@ -322,6 +349,7 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     let snapshot;
     try { snapshot = ring.captureStreamSnapshot(state.id); }
     catch { return; }
+    if (this.markAbsolute(state, snapshot.bytes, snapshot.cols)) return;
     const estimate = estimateLiveScreenModelBytes(snapshot.cols, snapshot.rows);
     if (this.estimatedBytes + estimate > this.budgetBytes && (!forAttach || !this.evictFor(estimate, state))) return;
     state.modelled = true;
@@ -331,6 +359,7 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     state.rows = snapshot.rows;
     state.pending = [];
     state.pendingBytes = 0;
+    state.unclassifiedBytes = 0;
     state.estimateBytes = estimate;
     state.lastUsedAt = this.now();
     this.estimatedBytes += estimate;
@@ -352,6 +381,54 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
         else this.invalidate(state, `bootstrap ${result.reason}`, DESYNC_COOLDOWN_MS);
       }
     });
+  }
+
+  /** Check the ring of a modelled session for the absolute-position shape; true when it was found and the model dropped. */
+  private skipIfAbsolute(state: SessionState, ring: TerminalRingReader): boolean {
+    state.unclassifiedBytes = 0;
+    let snapshot;
+    try { snapshot = ring.captureStreamSnapshot(state.id); }
+    catch { return false; }
+    if (!this.markAbsolute(state, snapshot.bytes, snapshot.cols)) return false;
+    this.invalidate(state, 'absolute-tui', 0);
+    return true;
+  }
+
+  /**
+   * The attach path's own test for an absolute-position program: the ring has
+   * the shape, and the PTY is at the absolute width (a narrower attach reads a
+   * model).
+   */
+  private looksAbsolute(ringBytes: Uint8Array, cols: number): boolean {
+    return cols >= ABSOLUTE_TUI_COLS && isAbsolutePositionTuiRing(ringBytes);
+  }
+
+  private markAbsolute(state: SessionState, ringBytes: Uint8Array, cols: number): boolean {
+    if (!this.looksAbsolute(ringBytes, cols)) return false;
+    state.absolute = true;
+    console.log(`[terminal-live-screen] ${state.id} draws at absolute positions; it gets no screen model`);
+    return true;
+  }
+
+  /**
+   * Output for a session that has no model because it is absolute: true while
+   * it stays so. The ring is looked at once per {@link ABSOLUTE_RECHECK_BYTES}
+   * of output, or at once when the PTY narrows. When the session no longer
+   * qualifies it is modelled again from its ring.
+   */
+  private stillAbsolute(state: SessionState, bytes: number, cols: number, ring: TerminalRingReader): boolean {
+    state.unclassifiedBytes += bytes;
+    if (cols >= ABSOLUTE_TUI_COLS && state.unclassifiedBytes < ABSOLUTE_RECHECK_BYTES) return true;
+    state.unclassifiedBytes = 0;
+    if (cols >= ABSOLUTE_TUI_COLS) {
+      try {
+        const snapshot = ring.captureStreamSnapshot(state.id);
+        if (this.looksAbsolute(snapshot.bytes, snapshot.cols)) return true;
+      } catch { return true; /* judged again after the next ration of output */ }
+    }
+    state.absolute = false;
+    console.log(`[terminal-live-screen] ${state.id} no longer draws at absolute positions; it gets a screen model again`);
+    return false;
   }
 
   private flush(state: SessionState): void {
@@ -420,7 +497,7 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     state.modelled = false;
     this.estimatedBytes -= state.estimateBytes;
     state.estimateBytes = 0;
-    if (reason !== 'evicted' && reason !== 'disposed' && reason !== 'restarting') {
+    if (reason !== 'evicted' && reason !== 'disposed' && reason !== 'restarting' && reason !== 'absolute-tui') {
       this.counters.desyncs++;
       console.warn(`[terminal-live-screen] dropped the screen model of ${state.id} (${reason}); its attaches replay the ring meanwhile`);
     }
