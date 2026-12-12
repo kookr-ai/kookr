@@ -10,6 +10,7 @@ export function LucyStandingOrdersSection(): React.ReactElement | null {
   const [limits, setLimits] = useState({ maxOrders: 25, maxChars: 200 });
   const [draft, setDraft] = useState('');
   const [problem, setProblem] = useState('');
+  const [adding, setAdding] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -25,7 +26,11 @@ export function LucyStandingOrdersSection(): React.ReactElement | null {
   if (orders === null) return null;
 
   async function add() {
+    // One request at a time, so a double click cannot add the same order twice.
+    if (adding) return;
+    setAdding(true);
     const result = await addStandingOrder(draft);
+    setAdding(false);
     if ('error' in result) { setProblem(result.error); return; }
     setProblem('');
     setDraft('');
@@ -34,7 +39,7 @@ export function LucyStandingOrdersSection(): React.ReactElement | null {
 
   async function remove(id: string) {
     const next = await removeStandingOrder(id);
-    if (next) setOrders(next);
+    if (next) { setOrders(next); setProblem(''); }
     else setProblem('Could not remove that. Try again.');
   }
 
@@ -62,7 +67,7 @@ export function LucyStandingOrdersSection(): React.ReactElement | null {
           maxLength={limits.maxChars}
           onChange={(event) => setDraft(event.target.value)}
         />
-        <button type="button" className="settings-button" disabled={!draft.trim()} onClick={() => void add()}>Add</button>
+        <button type="button" className="settings-button" disabled={!draft.trim() || adding} onClick={() => void add()}>Add</button>
       </div>
       {problem && <span className="settings-desc" role="alert" data-testid="lucy-standing-orders-problem">{problem}</span>}
     </div>

@@ -71,7 +71,7 @@ export function buildLucyOperatorPrompt(board: string, options: LucyPromptOption
   }
 
   if (canSetOrders) {
-    changes.push('- You can offer to remember a standing order, with propose_standing_order, when the operator tells you something to always do from now on ("always", "from now on", "remember that"). It takes no arguments: Kookr takes their own sentence and shows a card; nothing is saved until they press Remember, and you do not save it. Do not call it for a one-off request.');
+    changes.push('- You can offer to remember a standing order, with propose_standing_order, when the operator tells you something to always do from now on ("always", "from now on", "remember that"). It takes no arguments: Kookr takes their own sentence and shows a card; nothing is saved until they press Remember, and you do not save it. Do not call it for a one-off request, and call it on the turn where they state the preference, not when they only answer "yes" to your question.');
   }
 
   const questions = canAct

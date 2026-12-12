@@ -26,11 +26,6 @@ export type LucyStandingOrderOutcome =
   /** No pending proposal with that id (already used, replaced, or never made). */
   | { outcome: 'unknown'; proposalId: string };
 
-export interface LucyStandingOrderRouteBody {
-  conversationId: string;
-  proposalId: string;
-}
-
 export function describeStandingOrderOutcome(outcome: LucyStandingOrderOutcome): string {
   switch (outcome.outcome) {
     case 'saved':

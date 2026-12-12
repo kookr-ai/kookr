@@ -1,8 +1,8 @@
 /**
  * Holds the standing orders Lucy has proposed until the operator confirms or declines them (issue #4394).
  *
- * The text of a proposal is the operator's own latest sentence, never anything the model wrote, so what the
- * card shows is what is saved. One proposal waits per conversation (a new one replaces it) and lives two
+ * The text of a proposal is the operator's own latest message, never anything the model wrote. What the
+ * card shows is what is saved, except that the store hides secret-looking tokens. One proposal waits per conversation (a new one replaces it) and lives two
  * minutes. Confirming goes through the store, which hides secrets and enforces the limits again.
  */
 
