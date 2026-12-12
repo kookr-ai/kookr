@@ -4,7 +4,7 @@ import type { OperatorBriefingInput } from '../../core/lucy-operator/operator-br
 import { LUCY_BRIEFING_PATH } from '../../shared/contracts/lucy-briefing.js';
 import { createApiAuthMiddleware, type ApiAuthConfig } from '../auth.js';
 import type { LucyOperatorService } from '../lucy-operator/service.js';
-import { operatorBriefingInput } from '../lucy-operator/briefing-source.js';
+import { mergedPrsIn, operatorBriefingInput } from '../lucy-operator/briefing-source.js';
 import { registerLucyBriefingRoutes, type LucyBriefingRouteDeps } from './lucy-briefing-routes.js';
 
 const NOW = 2_000_000_000_000;
@@ -65,6 +65,39 @@ describe('GET /api/lucy/briefing', () => {
     expect(body.text).not.toContain('rm -rf');
   });
 
+  test('a return (since and awayMs) hands the window to the input and starts with what happened meanwhile', async () => {
+    const getInput = vi.fn((window?: { sinceMs: number; awayMs: number }) => ({
+      tasks: [{ id: 't9', name: 'Docs link audit', status: 'completed' as const, endedAt: NOW - 3_600_000, costUsd: 2 }],
+      ...(window ? { away: { ...window, mergedPrs: ['kookr-ai/kookr#1', 'kookr-ai/kookr#2'] } } : {}),
+    }));
+    const app = appWith({ lucyOperator: { service }, getInput, now: () => NOW });
+    const body = await (await app.request(`http://localhost${LUCY_BRIEFING_PATH}?since=${NOW - 8 * 3_600_000}&awayMs=${8 * 3_600_000}`)).json() as { text: string };
+    expect(getInput).toHaveBeenCalledWith({ sinceMs: NOW - 8 * 3_600_000, awayMs: 8 * 3_600_000 });
+    expect(body.text).toBe('While you were away, about 8 hours: one task finished, two pull requests merged. The tasks that ended cost $2.00.');
+    // Without the query nothing is asked of the window, and nothing is written about it.
+    const plain = await (await get(app)).json() as { text: string };
+    expect(getInput).toHaveBeenLastCalledWith(undefined);
+    expect(plain.text).toBe('');
+  });
+
+  test.each([
+    ['not numbers', 'since=a&awayMs=b'],
+    ['only one of them', 'awayMs=3600000'],
+    ['a start in the future', `since=${NOW + 1000}&awayMs=3600000`],
+    ['no time away', `since=${NOW - 1000}&awayMs=0`],
+    ['empty values', 'since=&awayMs=3600000'],
+  ])('a query with %s is ignored', async (_label, query) => {
+    const getInput = vi.fn(() => waiting);
+    await appWith({ lucyOperator: { service }, getInput, now: () => NOW }).request(`http://localhost${LUCY_BRIEFING_PATH}?${query}`);
+    expect(getInput).toHaveBeenCalledWith(undefined);
+  });
+
+  test('a time away longer than a week is read as a week', async () => {
+    const getInput = vi.fn(() => waiting);
+    await appWith({ lucyOperator: { service }, getInput, now: () => NOW }).request(`http://localhost${LUCY_BRIEFING_PATH}?since=${NOW - 90 * 86_400_000}&awayMs=${90 * 86_400_000}`);
+    expect(getInput).toHaveBeenCalledWith({ sinceMs: NOW - 7 * 86_400_000, awayMs: 7 * 86_400_000 });
+  });
+
   test('with Lucy\'s conversation off it answers 404 and reads nothing', async () => {
     const getInput = vi.fn(() => waiting);
     const res = await get(appWith({ getInput }));
@@ -99,6 +132,22 @@ describe('GET /api/lucy/briefing', () => {
   });
 });
 
+describe('mergedPrsIn', () => {
+  const ref = (number: number, repo = 'kookr') => ({ owner: 'kookr-ai', repo, number });
+  test('lists each pull request merged in the window once, however many tasks cite it', () => {
+    expect(mergedPrsIn([
+      { ref: ref(1), mergedAt: new Date(NOW - 1000) },
+      { ref: ref(1), mergedAt: new Date(NOW - 1000) },
+      { ref: { owner: 'Kookr-AI', repo: 'KOOKR', number: 1 }, mergedAt: new Date(NOW - 1000) },
+      { ref: ref(2), mergedAt: new Date(NOW - 99_000_000) },
+      { ref: ref(3) },
+      { ref: ref(4), mergedAt: new Date(NOW + 5000) },
+      { ref: ref(5, 'other'), mergedAt: new Date(NOW - 5000) },
+      { ref: ref(6), mergedAt: new Date(NOW - 3_600_000) },
+    ], NOW - 3_600_000, NOW)).toEqual(['kookr-ai/kookr#1', 'kookr-ai/kookr#6', 'kookr-ai/other#5']);
+  });
+});
+
 describe('operatorBriefingInput', () => {
   test('maps the task list, the findings and the review signal onto what the briefing reads', () => {
     const input = operatorBriefingInput(
@@ -118,6 +167,20 @@ describe('operatorBriefingInput', () => {
         { id: 't3', status: 'completed', endedAt: NOW - 5_000 },
         { id: 't4', name: 'Worker', status: 'inProgress' },
       ],
+      asks: [],
+    });
+  });
+
+  test('carries what each task cost, when its chain ended, and the time away, and nothing of its prompt', () => {
+    const input = operatorBriefingInput(
+      [{ id: 't5', name: 'Nightly chain', status: 'completed', updatedAt: NOW, finishedAt: new Date(NOW - 5_000), tokenUsage: { costUsd: 3.25 }, chain: { ended: { at: new Date(NOW - 4_000).toISOString() } }, sessions: [], prompt: 'secret prompt' }],
+      [],
+      [],
+      { sinceMs: NOW - 3_600_000, awayMs: 3_600_000, mergedPrs: ['kookr-ai/kookr#2'] },
+    );
+    expect(input).toEqual({
+      away: { sinceMs: NOW - 3_600_000, awayMs: 3_600_000, mergedPrs: ['kookr-ai/kookr#2'] },
+      tasks: [{ id: 't5', name: 'Nightly chain', status: 'completed', endedAt: NOW - 5_000, costUsd: 3.25, chainEndedAt: NOW - 4_000 }],
       asks: [],
     });
   });

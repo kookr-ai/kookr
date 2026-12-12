@@ -44,12 +44,33 @@ export interface OperatorBriefingTask {
   attention?: OperatorAttentionKind;
   /** When the task ended, in epoch milliseconds, for a task that has. */
   endedAt?: number;
+  /** Why a terminated task ended (`manual` for one the operator stopped); only read to tell a failure from a stop. */
+  terminationReason?: string;
+  /** What the task cost in US dollars, for the "while you were away" spend. */
+  costUsd?: number;
+  /** When the playbook chain this task ended was stopped, in epoch milliseconds (only on the chain's last task). */
+  chainEndedAt?: number;
+}
+
+/**
+ * The time the operator was away, for the handoff at the start of the briefing ("While you were
+ * away"). The server fills the counts from its own records of that time.
+ */
+export interface OperatorAwayWindow {
+  /** The start of the time away, in epoch milliseconds. */
+  sinceMs: number;
+  /** How long the operator was away. */
+  awayMs: number;
+  /** The pull requests that merged in the time away, each once, as `owner/repo#number`. */
+  mergedPrs: readonly string[];
 }
 
 export interface OperatorBriefingInput {
   tasks: readonly OperatorBriefingTask[];
   /** The questions tasks asked with `kookr ask`; only the pending ones are read. */
   asks?: readonly OperatorAskView[];
+  /** Set when the operator is coming back after a while: the briefing then starts with what happened meanwhile. */
+  away?: OperatorAwayWindow;
 }
 
 export interface OperatorBriefing {
@@ -74,6 +95,9 @@ export const MAX_OPERATOR_BRIEFING_CHIPS = 3;
 export const MAX_NAMED_TASKS = 3;
 /** A task that ended within this time makes "What finished while I was away?" worth offering. */
 export const RECENTLY_ENDED_MS = 8 * 60 * 60 * 1000;
+
+/** The handoff is written only after this long away; a shorter break is not worth a summary. */
+export const AWAY_HANDOFF_MIN_MS = 30 * 60_000;
 
 const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 
@@ -323,6 +347,74 @@ function workingSentence(count: number, afterOthers: boolean): string {
   return count === 1 ? 'One task is working.' : `${capital(countWord(count))} tasks are working.`;
 }
 
+/** What happened while the operator was away, as counts. */
+export interface AwayDigest {
+  finished: number;
+  failed: number;
+  mergedPrs: number;
+  chainsEnded: number;
+  /** Who was counted (tasks, chain ends, pull requests), so two returns with different outcomes of the same sizes are told apart. */
+  ids: string[];
+  /** What the tasks that ended in that time cost; says nothing of tasks still running (they have no snapshot of their spend by time). */
+  endedSpendUsd: number;
+}
+
+/** The counts for the time away, or undefined when the operator was not away long enough or nothing happened. */
+export function awayDigest(input: OperatorBriefingInput, nowMs: number): AwayDigest | undefined {
+  const away = input.away;
+  if (!away || !(away.awayMs >= AWAY_HANDOFF_MIN_MS)) return undefined;
+  const digest: AwayDigest = { finished: 0, failed: 0, mergedPrs: away.mergedPrs.length, chainsEnded: 0, ids: away.mergedPrs.map((pr) => `p:${pr}`), endedSpendUsd: 0 };
+  for (const task of input.tasks) {
+    if (task.chainEndedAt !== undefined && task.chainEndedAt >= away.sinceMs && task.chainEndedAt <= nowMs) {
+      digest.chainsEnded += 1;
+      digest.ids.push(`c:${task.id}`);
+    }
+    if (!isTerminalStatus(task.status) || task.endedAt === undefined || task.endedAt < away.sinceMs || task.endedAt > nowMs) continue;
+    if (task.status === 'completed') {
+      digest.finished += 1;
+      digest.ids.push(`t:${task.id}`);
+    }
+    // A task the operator stopped, or a server restart cut off, did not fail: neither is news to them.
+    else if (task.status === 'terminated' && task.terminationReason !== 'manual' && task.terminationReason !== 'server-restart') {
+      digest.failed += 1;
+      digest.ids.push(`t:${task.id}`);
+    }
+    if (typeof task.costUsd === 'number' && Number.isFinite(task.costUsd) && task.costUsd > 0) digest.endedSpendUsd += task.costUsd;
+  }
+  return digest.finished + digest.failed + digest.mergedPrs + digest.chainsEnded > 0 ? digest : undefined;
+}
+
+/** "45 minutes", "about 8 hours", "about 2 days". */
+function awayWords(awayMs: number): string {
+  const minutes = Math.round(awayMs / 60_000);
+  if (minutes < 90) return `${minutes} minutes`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `about ${hours} hours`;
+  return `about ${Math.round(hours / 24)} days`;
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${countWord(count)} ${count === 1 ? one : many}`;
+}
+
+/**
+ * The handoff, in Kookr's own words and numbers only: no task title, no text from a pull request or
+ * a task's output. Names no task and so needs no cleaning.
+ */
+function awaySentences(digest: AwayDigest, awayMs: number): string {
+  const parts: string[] = [];
+  if (digest.finished > 0) parts.push(`${plural(digest.finished, 'task', 'tasks')} finished`);
+  if (digest.failed > 0) parts.push(`${plural(digest.failed, 'task', 'tasks')} failed`);
+  if (digest.mergedPrs > 0) parts.push(`${plural(digest.mergedPrs, 'pull request', 'pull requests')} merged`);
+  if (digest.chainsEnded > 0) parts.push(`${plural(digest.chainsEnded, 'chain', 'chains')} ended`);
+  const head = `While you were away, ${awayWords(awayMs)}: ${parts.join(', ')}.`;
+  const cents = Math.round(digest.endedSpendUsd * 100);
+  if (cents < 1) return head;
+  // Honest about what it counts: tasks still running have no spend-by-time record.
+  const money = `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${head} The tasks that ended cost ${money}.`;
+}
+
 function buildText(state: BriefingState): string {
   const groups = NEED_ORDER.filter((group) => state.needs[group].length > 0);
   const needCount = groups.reduce((n, group) => n + state.needs[group].length, 0);
@@ -365,7 +457,7 @@ function buildText(state: BriefingState): string {
 }
 
 /** The chips are next moves, never a restatement of the briefing, and at most {@link MAX_OPERATOR_BRIEFING_CHIPS}. */
-function buildChips(state: BriefingState): string[] {
+function buildChips(state: BriefingState, handoff = false): string[] {
   const { needs } = state;
   const needCount = NEED_ORDER.reduce((n, group) => n + needs[group].length, 0);
   const chips: string[] = [];
@@ -378,7 +470,7 @@ function buildChips(state: BriefingState): string[] {
   else if (needs.review.length === 0 && state.opinions.length > 0) chips.push('Which opinions are wanted?');
   const trouble = needs.trouble.length === 1 ? needs.trouble[0]!.name : undefined;
   if (needs.trouble.length > 0) chips.push(trouble ? `What went wrong with ${trouble}?` : 'What went wrong?');
-  if (state.recentlyEnded > 0) chips.push('What finished while I was away?');
+  if (state.recentlyEnded > 0 || handoff) chips.push('What finished while I was away?');
   return chips.slice(0, MAX_OPERATOR_BRIEFING_CHIPS);
 }
 
@@ -394,17 +486,27 @@ function fingerprint(text: string): string {
   return `${(a >>> 0).toString(16).padStart(8, '0')}${(b >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-function buildSignature(state: BriefingState): string {
+/**
+ * What waits on the operator, as a signature. With a handoff, `~` and a fingerprint of what happened
+ * while away follow it, so the dashboard can tell "the same things wait, nothing else to report" from
+ * "something new happened" and still treat a briefing with and without the handoff as the same needs.
+ */
+function buildSignature(state: BriefingState, digest?: AwayDigest): string {
   const parts = NEED_ORDER.map((group) => `${group}:${state.needs[group].map((need) => `${need.taskId}/${need.kind}`).sort().join(',')}`);
   // A task that asks a second question after its first was answered is news, so the questions themselves count too.
   parts.push(`asks:${[...state.blockingAskIds].sort().join(',')}`);
   parts.push(`opinion:${state.opinions.map((ask) => ask.id).sort().join(',')}`);
-  return fingerprint(parts.join('|'));
+  const needs = fingerprint(parts.join('|'));
+  // What happened while away is news too: a second return with other outcomes is written again, the same one is not.
+  return digest ? `${needs}~${fingerprint([...digest.ids].sort().join(',') + `|${Math.round(digest.endedSpendUsd * 100)}`)}` : needs;
 }
 
 /** The briefing for the state of the work at `nowMs`. Pure: the same input gives the same result. */
 export function buildOperatorBriefing(input: OperatorBriefingInput, nowMs: number): OperatorBriefing {
   const state = readState(input, nowMs);
-  const text = buildText(state);
-  return { text, chips: text ? buildChips(state) : [], signature: buildSignature(state) };
+  const digest = awayDigest(input, nowMs);
+  // The handoff comes first and is on top of the word limit, which is for what waits on the operator.
+  const text = [digest ? awaySentences(digest, input.away!.awayMs) : '', buildText(state)].filter(Boolean).join(' ');
+  const chips = text ? buildChips(state, digest !== undefined) : [];
+  return { text, chips, signature: buildSignature(state, digest) };
 }

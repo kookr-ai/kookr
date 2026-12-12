@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { LUCY_BRIEFING_PATH } from '../../shared/contracts/lucy-briefing.js';
 import { __resetLucyConversationForTests, appendConversationEntry, getConversationEntries, removeConversationEntries } from '../store/lucy-conversation.js';
 import type { PresenceSources } from './operator-presence.js';
-import { BRIEFING_FRESH_MS, __resetLucyBriefingForTests, briefingEntryId, offerBriefing, useLucyBriefing } from './useLucyBriefing.js';
+import { BRIEFING_FRESH_MS, __resetLucyBriefingForTests, briefingEntryId, briefingUrl, offerBriefing, useLucyBriefing } from './useLucyBriefing.js';
 
 const MIN = 60_000;
 const START = 1_700_000_000_000;
@@ -19,12 +19,12 @@ const CLEAR: Briefing = { text: 'All clear: nothing needs you. Three tasks are w
 function fakeServer(initial: Briefing | number) {
   const state = { current: initial as Briefing | number };
   const fetcher = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
-    expect(String(input)).toBe(LUCY_BRIEFING_PATH);
+    expect(String(input).split('?')[0]).toBe(LUCY_BRIEFING_PATH);
     const answer = state.current;
     if (typeof answer === 'number') return new Response(JSON.stringify({ error: 'lucy_operator_disabled' }), { status: answer });
     return new Response(JSON.stringify({ ...answer, at: 1 }), { status: 200, headers: { 'content-type': 'application/json' } });
   });
-  return { state, fetcher: fetcher as unknown as typeof fetch, calls: () => fetcher.mock.calls.length };
+  return { state, fetcher: fetcher as unknown as typeof fetch, calls: () => fetcher.mock.calls.length, fetcherCalls: () => fetcher.mock.calls };
 }
 
 const briefings = () => getConversationEntries().filter((entry) => entry.kind === 'typed-lucy' && entry.briefing !== undefined);
@@ -123,6 +123,50 @@ describe('offerBriefing', () => {
     const server = fakeServer(status);
     expect(await offerBriefing('opened', { fetcher: server.fetcher, now: clock })).toBe('unavailable');
     expect(getConversationEntries()).toEqual([]);
+  });
+
+  test('a return asks for the time away, rounded down to five minutes; an opening and an unknown time ask for nothing', async () => {
+    const server = fakeServer(WAITING);
+    await offerBriefing('returned', { fetcher: server.fetcher, now: clock, awayMs: 8 * 60 * MIN + 3 * MIN });
+    const asked = String(server.fetcherCalls()[0]![0]);
+    const left = Math.floor((START - (8 * 60 * MIN + 3 * MIN)) / (5 * MIN)) * 5 * MIN;
+    expect(asked).toBe(`${LUCY_BRIEFING_PATH}?since=${left}&awayMs=${8 * 60 * MIN}`);
+    expect(briefingUrl(undefined, START)).toBe(LUCY_BRIEFING_PATH);
+    expect(briefingUrl(0, START)).toBe(LUCY_BRIEFING_PATH);
+    await offerBriefing('opened', { fetcher: server.fetcher, now: clock, awayMs: 8 * 60 * MIN });
+    expect(String(server.fetcherCalls()[1]![0])).toBe(LUCY_BRIEFING_PATH);
+  });
+
+  test('a start rounded down to five minutes, not to the nearest', () => {
+    // 2 minutes 40 seconds past a bucket: rounding to the nearest would move the start forward and miss outcomes.
+    const nowMs = 5 * 60_000 * 1000 + 160_000;
+    expect(briefingUrl(0.5 * 3_600_000, nowMs)).toBe(`${LUCY_BRIEFING_PATH}?since=${Math.floor((nowMs - 1_800_000) / 300_000) * 300_000}&awayMs=1800000`);
+    expect(Math.floor((nowMs - 1_800_000) / 300_000) * 300_000).toBeLessThan(nowMs - 1_800_000);
+  });
+
+  test('a handoff briefing then the same needs without one, after a reload or a short break, is not written twice; new outcomes are', async () => {
+    const server = fakeServer({ ...WAITING, signature: 'needs1~away1' });
+    await offerBriefing('returned', { fetcher: server.fetcher, now: clock, awayMs: 8 * 60 * MIN });
+    expect(briefings()).toHaveLength(1);
+    // A reload a minute later: same needs, no handoff.
+    now += MIN;
+    server.state.current = { ...WAITING, signature: 'needs1' };
+    expect(await offerBriefing('opened', { fetcher: server.fetcher, now: clock })).toBe('repeat');
+    // A twelve minute break: same needs, no handoff.
+    now += 12 * MIN;
+    expect(await offerBriefing('returned', { fetcher: server.fetcher, now: clock, awayMs: 12 * MIN })).toBe('repeat');
+    // Another long break with the same needs but other outcomes.
+    now += 2 * 60 * MIN;
+    server.state.current = { ...WAITING, signature: 'needs1~away2' };
+    expect(await offerBriefing('returned', { fetcher: server.fetcher, now: clock, awayMs: 2 * 60 * MIN })).toBe('written');
+    // The same one again (two tabs, or a second look): not again.
+    expect(await offerBriefing('returned', { fetcher: server.fetcher, now: clock, awayMs: 2 * 60 * MIN })).toBe('repeat');
+    expect(briefings()).toHaveLength(2);
+  });
+
+  test('two tabs that notice the same return seconds apart ask for the same thing', () => {
+    const away = 3 * 60 * MIN + 20_000;
+    expect(briefingUrl(away, START)).toBe(briefingUrl(away + 4_000, START + 4_000));
   });
 
   test('writes nothing when the server cannot be reached or answers something else', async () => {

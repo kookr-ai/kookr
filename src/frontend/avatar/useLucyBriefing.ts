@@ -10,14 +10,17 @@
  *    briefing already in the thread has the same signature and is less than
  *    {@link BRIEFING_FRESH_MS} old (a reload a moment after the last one).
  *  - When the operator returns after {@link OPERATOR_AWAY_MS} or more (`operator-presence.ts`), she
- *    writes it only if the signature differs from the last briefing she gave.
+ *    writes it only if the signature differs from the last briefing she gave. The request says how
+ *    long they were away; after 30 minutes or more the briefing starts with what happened meanwhile
+ *    (tasks finished, pull requests merged, chains ended, what the ended tasks cost), even when
+ *    nothing waits on them.
  *
  * The briefing is written, never spoken. It is a `typed-lucy` entry that is `done`, with the chips
  * and the signature stored on it; the thread decides how to show them. When the route answers 404
  * (Lucy's conversation is off) or cannot be reached, nothing is written.
  */
 import { useEffect, useRef } from 'react';
-import { LUCY_BRIEFING_PATH, type LucyBriefingResponse } from '../../shared/contracts/lucy-briefing.js';
+import { AWAY_BUCKET_MS, LUCY_BRIEFING_PATH, type LucyBriefingResponse } from '../../shared/contracts/lucy-briefing.js';
 import { appendConversationEntry, getConversationEntries } from '../store/lucy-conversation.js';
 import { watchOperatorReturn, type PresenceSources } from './operator-presence.js';
 
@@ -37,10 +40,40 @@ export type BriefingOccasion = 'opened' | 'returned';
 export interface OfferBriefingDeps {
   fetcher?: typeof fetch;
   now?: () => number;
+  /** For a return: how long the operator was away, so the briefing can start with what happened meanwhile. */
+  awayMs?: number;
+}
+
+/**
+ * The briefing's address for a return: when the operator left and how long they were away, both rounded
+ * down to {@link AWAY_BUCKET_MS}, so tabs that notice the return seconds apart ask for the same thing
+ * and write one entry.
+ */
+export function briefingUrl(awayMs: number | undefined, nowMs: number): string {
+  if (awayMs === undefined || !(awayMs > 0)) return LUCY_BRIEFING_PATH;
+  const bucketed = Math.floor(awayMs / AWAY_BUCKET_MS) * AWAY_BUCKET_MS;
+  const since = Math.floor((nowMs - awayMs) / AWAY_BUCKET_MS) * AWAY_BUCKET_MS;
+  return `${LUCY_BRIEFING_PATH}?since=${since}&awayMs=${bucketed}`;
 }
 
 /** What became of an offer: written, left out as a repeat, or not available. */
 export type BriefingOutcome = 'written' | 'repeat' | 'unavailable' | 'busy';
+
+/**
+ * What waits on the operator, from a signature: the part before `~`. A briefing that starts with the
+ * "while you were away" handoff has the handoff's fingerprint after it; the same needs with and without
+ * a handoff are the same briefing as far as repeating goes.
+ */
+function needsOf(signature: string): string {
+  return signature.split('~')[0]!;
+}
+
+/** Whether the briefing says nothing new after the one with signature `last`. */
+function isRepeatOf(signature: string, last: string | undefined): boolean {
+  if (last === undefined) return false;
+  // With a handoff the outcomes count too; without one, the same needs are enough.
+  return signature.includes('~') ? signature === last : needsOf(signature) === needsOf(last);
+}
 
 function readBriefing(value: unknown): LucyBriefingResponse | null {
   if (typeof value !== 'object' || value === null) return null;
@@ -50,9 +83,9 @@ function readBriefing(value: unknown): LucyBriefingResponse | null {
   return { text: text.trim(), chips: chipList, signature, at: typeof at === 'number' ? at : 0 };
 }
 
-async function fetchBriefing(fetcher: typeof fetch): Promise<LucyBriefingResponse | null> {
+async function fetchBriefing(fetcher: typeof fetch, url: string): Promise<LucyBriefingResponse | null> {
   try {
-    const response = await fetcher(LUCY_BRIEFING_PATH, { headers: { Accept: 'application/json' } });
+    const response = await fetcher(url, { headers: { Accept: 'application/json' } });
     if (!response.ok) return null;
     return readBriefing(await response.json());
   } catch {
@@ -89,14 +122,14 @@ export async function offerBriefing(occasion: BriefingOccasion, deps: OfferBrief
   inFlight = true;
   try {
     // Global `fetch` is looked up now, not when this file loads: tests replace it.
-    const briefing = await fetchBriefing(deps.fetcher ?? ((input, init) => fetch(input, init)));
+    const now = deps.now?.() ?? Date.now();
+    const briefing = await fetchBriefing(deps.fetcher ?? ((input, init) => fetch(input, init)), briefingUrl(occasion === 'returned' ? deps.awayMs : undefined, now));
     if (!briefing) return 'unavailable';
     if (occasion === 'opened') offeredThisLoad = true;
-    const now = deps.now?.() ?? Date.now();
     const last = newestBriefing();
     const repeat = occasion === 'opened'
-      ? last !== null && last.signature === briefing.signature && now - last.at < BRIEFING_FRESH_MS
-      : (last?.signature ?? lastWrittenSignature) === briefing.signature;
+      ? last !== null && isRepeatOf(briefing.signature, last.signature) && now - last.at < BRIEFING_FRESH_MS
+      : isRepeatOf(briefing.signature, last?.signature ?? lastWrittenSignature ?? undefined);
     if (repeat) return 'repeat';
     appendConversationEntry({
       // Tabs that share one thread and decide at the same moment build the same id, so one of them writes.
@@ -138,7 +171,7 @@ export function useLucyBriefing({ shown, fetcher, now, presence }: UseLucyBriefi
 
   // The operator is back after being away.
   useEffect(
-    () => watchOperatorReturn(() => { void offerBriefing('returned', latest.current); }, presence ? { sources: presence } : {}),
+    () => watchOperatorReturn((awayFor) => { void offerBriefing('returned', { ...latest.current, awayMs: awayFor }); }, presence ? { sources: presence } : {}),
     [presence],
   );
 }

@@ -37,6 +37,8 @@ export interface LookTask {
   terminatedAt?: Date | string | number;
   terminationReason?: string;
   tokenUsage?: { costUsd?: number };
+  /** The playbook chain this task belongs to; `ended` is set on the chain's last task once it stopped launching. */
+  chain?: { ended?: { at: string } };
   sessions: ReadonlyArray<{ tmuxSession: string; lastStatus?: string }>;
   pendingSignal?: { kind: string; note?: string; raisedAt?: string };
   completionDigest?: { bullets?: readonly string[]; testSummary?: string };
