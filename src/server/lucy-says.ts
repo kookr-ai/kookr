@@ -26,7 +26,7 @@
  *   ten minutes.
  * - A task she launched herself is left out while the launch controller reports it, in the conversation
  *   that asked for it (it ended, needs the operator, went quiet, lost contact, or failed after saying it
- *   was done). One the controller no longer knows (the server restarted since) is written about here,
+ *   was done). One the controller no longer knows (it is kept across a restart, up to the last 200) is written about here,
  *   and so is every other kind of event about it (a conflict, repeated errors, API errors, budget).
  * - Going over budget is one line per task. The budget checker raises its finding at the project's
  *   warning threshold and again at twice it; the second, inside the ten minutes, is the same kind

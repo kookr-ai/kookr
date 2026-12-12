@@ -2727,9 +2727,9 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     push: (message) => pushLucySays(connectionRegistry.snapshotDashboardConnections(), message),
     // No dashboard open: the lines that need the operator go to their phone, under the Telegram alert policy and a rate cap.
     offline: createLucySaysOffline({ config: signalDelivery.config, dir: signalDelivery.dir }),
-    // A task she launched is reported by the launch controller, in the conversation that asked for it.
-    // One she launched in this run of the server and that has not ended. After a restart, or once the
-    // launch controller has forgotten it, the controller cannot report it, so the line writer does.
+    // A task she launched is reported by the launch controller, in the conversation that asked for it,
+    // for the kinds it reports, while it still knows the task (not ended, among the last 200). Otherwise
+    // the controller cannot report it, so the line writer does.
     isOwnLaunch: (taskId, kind) => LAUNCH_REPORTED_KINDS.has(kind) && lucyOperatorHolder.get()?.launch?.tracks(taskId) === true,
     // Asked when a grouping window closes and when a held "wants review" comes due: a task that picked
     // up again, or that Kookr closed in the meantime, is left out.

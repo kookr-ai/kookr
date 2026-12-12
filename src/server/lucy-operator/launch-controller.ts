@@ -194,8 +194,8 @@ export interface LucyLaunchController {
    */
   onTaskTrouble(taskId: string, trouble: LucyLaunchTrouble, taskLabel?: string): void;
   /**
-   * Whether this controller will report on the task: she launched it in this run of the server and it has not
-   * ended. A task she launched that is not tracked (the server restarted since, or it was forgotten) is written
+   * Whether this controller will report on the task: she launched it (also before a restart, the map is kept) and it has not
+   * ended. A task she launched that is not tracked (it was forgotten, the last 200 are kept) is written
    * about by the line writer like any other task.
    */
   tracks(taskId: string): boolean;
