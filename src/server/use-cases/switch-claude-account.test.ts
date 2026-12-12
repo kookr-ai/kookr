@@ -63,6 +63,31 @@ function runningTask(taskStore: TaskStore, opts: { conversation?: boolean } = {}
   return task.id;
 }
 
+describe('switchClaudeAccount failover history (issue #4240)', () => {
+  async function moved(source: string) {
+    const taskStore = new TaskStore();
+    const taskId = runningTask(taskStore);
+    taskStore.setClaudeAccount(taskId, 'host');
+    taskStore.recordClaudeFailover(taskId, {
+      tried: ['host', 'work'],
+      reclaim: { account: 'host', after: new Date().toISOString() },
+    });
+    const { deps, setTaskId } = makeDeps(taskStore);
+    setTaskId(taskId);
+    await switchClaudeAccount(deps, taskId, 'work', { actor: { source } });
+    return taskStore.getTask(taskId)!.metadata?.claudeFailover;
+  }
+
+  test('a move by the operator starts the failover history over', async () => {
+    expect(await moved('dashboard')).toEqual({ tried: ['work'] });
+  });
+
+  test('an automatic move keeps its own bookkeeping', async () => {
+    expect((await moved('auto-failover'))?.tried).toEqual(['host', 'work']);
+    expect((await moved('auto-failover-reclaim'))?.reclaim).toBeDefined();
+  });
+});
+
 describe('switchClaudeAccount', () => {
   test('moves a running task in place: stops the old agent, keeps the task, queues a resume', async () => {
     const taskStore = new TaskStore();

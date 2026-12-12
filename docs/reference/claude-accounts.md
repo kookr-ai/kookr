@@ -104,11 +104,12 @@ account is the way out.
 
 When new tasks default to another account, the soft-quota orchestration pause
 no longer reads the host's usage either: `GET /api/orchestration/status`
-reports the quota sample as unsupported. One place still compares against the
-host account: the timers that reclaim a provider-paused task use the host's
-reset times (the move-back timer of automatic failover uses the per-account
-state above instead). For a task on another account they can hold or release it at the
-wrong moment, but never past the usual hard limit (2 hours by default).
+reports the quota sample as unsupported. The sidebar quota bars and the soft-quota orchestration sample still show the
+host's usage only. The timers that reclaim a provider-paused task use the reset
+time of the account the task runs on when automatic failover has marked that
+account out of quota (below). For an account with no mark they have no reset to
+wait for and apply their usual limits (never past the hard limit, 2 hours by
+default).
 
 ## Automatic failover (opt-in)
 
@@ -163,12 +164,17 @@ now with no other account to go to, or the account it is on is itself marked out
 A task running fine on the second account is not restarted when the first one
 returns. If A is marked out again meanwhile, the task stays where it is, and a
 failed move back turns automatic recovery off for the task. Moves and moves back
-share the limit of three tasks per tick.
+share the limit of three tasks per tick. A move you make yourself (the dashboard's Move back, `kookr account switch`) starts that history over, so a later limit can fail the task over again.
 
-Not done yet: new tasks still start on the default account (they are not routed
-away from an account that is out of quota), the provider-pause reclaim timers
-still compare against the host's reset times, and the dashboard does not show the
-out-of-quota state or a "moved from ... to ..." note on the task.
+New launches. With a failover list set, a launch that names no account and whose
+default account is marked out of quota starts on the first account in the list
+that is not marked out (pinned like any explicit choice). A default that is not
+marked out is used as before, and when every listed account is out the launch
+stays on the default. A launch that names an account is never rerouted.
+
+The provider-pause reclaim timers (the hold on a known reset, the soft and hard
+limits and the scheduled resume of a claimed issue) read the reset of the account
+the task runs on from this same state, not the host's.
 
 ## From the dashboard
 
@@ -179,6 +185,7 @@ Everything above also works without a terminal:
 - **Switch to the next account automatically** (shown once a second account exists) is the failover list above: add accounts, reorder them with Up and Down, remove them. An empty list is off. It saves `claudeAccountFailoverOrder` through `PUT /api/settings`.
 - The **sidebar footer** shows the account new tasks will run on and lets you change it, once a second account exists. Tasks already started keep their account.
 - A claude-code task shows an **account badge** once a second account exists. Its menu moves the task to another account, as `kookr account switch` does: a running task restarts in place and continues its conversation. A task stopped by a usage limit shows a banner offering to continue on an account not known to be out of quota. A queued task launched on *Default* reads **Default (name)** until it starts, because the account is recorded on the task only at launch; pinning it to any account from the menu, the default included, keeps it there.
+- A task on an account that is marked out of quota shows an **Out of quota** chip next to its account badge (hover for when the hold ends), and the badge menu marks such accounts. A task that automatic failover moved shows **Moved from X to Y** with a **Move back to X** button (disabled while X is still marked out); it uses the same command as the badge menu. The list of recent switches is not shown: it is in `audit.jsonl` but no route serves it yet.
 - The **Launch** form has a **Claude account** picker for claude-code tasks; leaving it on *Default* uses the default at launch time.
 - Moving a task from the dashboard goes over the dashboard's own connection (the `switchClaudeAccount` WebSocket command), so it works whether or not `KOOKR_SUPERVISOR_TOKEN` is set. It runs the same command as `kookr account switch` and writes the same `task.claudeAccountSwitch` audit row. The HTTP endpoint `POST /api/tasks/:id/claude-account`, which the CLI uses, still needs the supervisor token when one is set.
 - The account list reloads when the dashboard reconnects to the server and when its window regains focus, so an account added with `kookr account add` shows up without reloading the page.

@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, Suspense, type ComponentType, type LazyExoticComponent } from 'react';
 import { useAvatarPageCovered } from '../store/avatar-panel-prefs.js';
-import { TaskAccountBadge, TaskAccountBanner } from './DetailPanel/TaskAccountControls.js';
+import { TaskAccountBadge, TaskAccountBanner, TaskAccountMovedNote } from './DetailPanel/TaskAccountControls.js';
 import type { ChangesPanel as ChangesPanelComponent } from './ChangesPanel.js';
 import type { ChangesEdit } from './ChangesPanel.js';
 import { splitOwnPullRequests } from '../../shared/task-own-pull-requests.js';
@@ -1218,6 +1218,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
       <div className="detail-body-main">
       {hasAgentNotices && !noticesInCard && renderAgentNotices('banner')}
       <TaskAccountBanner agent={agent} send={send} onOpenAccountSettings={onOpenAccountSettings} />
+      <TaskAccountMovedNote agent={agent} send={send} />
       {agent.taskId && (
         <TaskShareModal
           taskId={agent.taskId}

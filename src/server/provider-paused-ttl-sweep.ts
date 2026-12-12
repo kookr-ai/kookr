@@ -469,7 +469,7 @@ export interface ReclaimProviderPausedTasksDeps {
    * to keep the soft bound off an unresolvable one (issue #3562). Read once
    * per pass. Omitted → no reset-based holds (pre-#3562 behavior).
    */
-  getProviderResetSource?: () => ProviderResetSource;
+  getProviderResetSource?: (task?: Task) => ProviderResetSource;
   /**
    * Which evidence classified the task as paused — the `detail` of
    * `classifyProviderPause` (issue #4050). A first-party stop_failure seen
@@ -641,12 +641,15 @@ export async function reclaimAgedProviderPausedTasks(
   // Measured from the same effective (activity-advanced) pause start the
   // selector uses, so the 6h-fit filter and snapshot freshness agree with
   // `knownProviderResetHoldApplies`.
-  const resetSource = readProviderResetSource(deps);
+  // Read per task: a task on another Claude account waits on that account's
+  // reset, not the host's (issue #4240).
   const resetStates = new Map<string, ProviderResetState>();
-  if (resetSource) {
+  if (deps.getProviderResetSource) {
     for (const task of tasks) {
       const latchedStartMs = getPauseStartedAtMs(task);
       if (latchedStartMs === undefined || !taskUsesClaudeQuota(task)) continue;
+      const resetSource = readProviderResetSource(deps, task);
+      if (!resetSource) continue;
       if (isFirstPartyProviderPauseDetail(readProviderPauseDetail(deps, task))) {
         deps.pauseStartTracker.latchFirstPartyEvidence(task.id);
       }
@@ -885,10 +888,11 @@ function readProviderPauseDetail(
 
 function readProviderResetSource(
   deps: ReclaimProviderPausedTasksDeps,
+  task: Task,
 ): ProviderResetSource | undefined {
   if (!deps.getProviderResetSource) return undefined;
   try {
-    return deps.getProviderResetSource();
+    return deps.getProviderResetSource(task);
   } catch (err) {
     // Fail toward holding: an unreadable poller is an unresolved reset.
     console.error('[provider-paused-ttl] getProviderResetSource failed:', err);

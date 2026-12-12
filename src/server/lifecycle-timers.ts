@@ -40,6 +40,7 @@ import { reconcile } from './reconciliation.js';
 import type { WorktreeRegistry } from '../adapters/git-worktree-registry.js';
 import { cleanupReconciledTaskWorktrees } from '../adapters/git-worktree.js';
 import type { saveTasksWithSnapshotPolicy } from '../core/task-persistence.js';
+import { resetSourceForTask } from './claude-account-reset-source.js';
 import { createClaudeAccountFailover, type ClaudeAccountFailoverDeps } from './claude-account-failover.js';
 import { cleanupSessionResources, promotePendingTasks, type LifecycleDeps, type AgentLifecycleDeps } from './agent-lifecycle.js';
 import { createSnapshotMessage } from './use-cases/get-snapshot.js';
@@ -2448,10 +2449,17 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
               // reset (poller in backoff / no snapshot).
               ...(deps.quotaAdapter
                 ? {
-                    getProviderResetSource: () => ({
-                      quota: deps.quotaAdapter!.getLatest(),
-                      pollerState: deps.quotaAdapter!.getState(),
-                    }),
+                    getProviderResetSource: (task) => {
+                      const host = {
+                        quota: deps.quotaAdapter!.getLatest(),
+                        pollerState: deps.quotaAdapter!.getState(),
+                      };
+                      // A task on another Claude account waits on that
+                      // account's reset, not the host's (issue #4240).
+                      return task
+                        ? resetSourceForTask(task, host, deps.claudeAccountFailover?.quota, Date.now())
+                        : host;
+                    },
                   }
                 : {}),
               getProviderPauseDetail: getTaskProviderPauseDetail,

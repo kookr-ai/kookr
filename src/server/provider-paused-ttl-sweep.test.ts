@@ -810,7 +810,7 @@ describe('provider reset holds in the sweep (issue #3562)', () => {
   async function runSweep(opts: {
     task: Task;
     pausedForMs: number;
-    source: ProviderResetSource | (() => ProviderResetSource) | undefined;
+    source: ProviderResetSource | ((task?: Task) => ProviderResetSource) | undefined;
     tracker?: ProviderPausedStartTracker;
     now?: Date;
     capacity?: boolean;
@@ -855,6 +855,22 @@ describe('provider reset holds in the sweep (issue #3562)', () => {
     const snap = metrics.getSnapshot();
     expect(snap.skippedProviderResetUnresolved).toBe(1);
     expect(snap.skippedAwaitingProviderReset).toBe(0);
+  });
+
+  it('reads the reset per task: a task on another Claude account is held on that account reset (issue #4240)', async () => {
+    const perTask = (task?: Task): ProviderResetSource =>
+      task?.metadata?.claudeAccount === 'work'
+        ? { quota: { fiveHour: exhaustedWindow(nowMs + 204 * MIN), sevenDay: null, updatedAt: nowMs }, pollerState: 'healthy' }
+        : { quota: null, pollerState: 'disabled' };
+    const onWork = await runSweep({
+      task: makePausedTask({ metadata: { claudeAccount: 'work' } }),
+      pausedForMs: SOFT + MIN,
+      source: perTask,
+    });
+    expect(onWork.result.reclaimedTaskIds).toEqual([]);
+    expect(onWork.metrics.getSnapshot().skippedAwaitingProviderReset).toBe(1);
+    const onHost = await runSweep({ task: makePausedTask(), pausedForMs: SOFT + MIN, source: perTask });
+    expect(onHost.result.reclaimedTaskIds).toEqual(['task-1']);
   });
 
   it('pre-#3562 behavior without a reset source: the same task is soft-reclaimed', async () => {

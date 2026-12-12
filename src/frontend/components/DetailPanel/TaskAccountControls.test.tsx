@@ -4,7 +4,7 @@ import React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { TaskAccountBadge, TaskAccountBanner } from './TaskAccountControls.js';
+import { TaskAccountBadge, TaskAccountBanner, TaskAccountMovedNote } from './TaskAccountControls.js';
 import { resetClaudeAccountsStore } from '../../store/claude-accounts.js';
 import {
   fakeSwitchSocket,
@@ -109,6 +109,50 @@ describe('task account controls', () => {
     expect(q('[data-testid="task-account-badge"]')!.textContent).toContain('Account host');
     await mount(<TaskAccountBadge agent={agent({ taskStatus: 'inProgress' })} send={socket.send} />);
     expect(q('[data-testid="task-account-badge"]')!.textContent).toContain('Account host');
+  });
+
+  test('badge shows an out-of-quota chip while the task account is held out, and not after the hold ends', async () => {
+    server = installFakeAccountsServer(['pro']);
+    server.accounts = server.accounts.map((a) => a.name === 'pro' ? { ...a, outOfQuotaUntil: new Date(Date.now() + 3_600_000).toISOString() } : a);
+    await mount(<TaskAccountBadge agent={agent({ claudeAccount: 'pro' })} send={socket.send} />);
+    expect(q('[data-testid="task-account-quota-chip"]')!.textContent).toBe('Out of quota');
+    await mount(<TaskAccountBadge agent={agent({ claudeAccount: 'host' })} send={socket.send} />);
+    expect(q('[data-testid="task-account-quota-chip"]')).toBeNull();
+    server.accounts = server.accounts.map((a) => a.name === 'pro' ? { ...a, outOfQuotaUntil: new Date(Date.now() - 1000).toISOString() } : a);
+    resetClaudeAccountsStore();
+    await mount(<TaskAccountBadge agent={agent({ claudeAccount: 'pro' })} send={socket.send} />);
+    expect(q('[data-testid="task-account-quota-chip"]')).toBeNull();
+  });
+
+  test('the banner does not suggest an account held out of quota', async () => {
+    server = installFakeAccountsServer(['pro', 'work']);
+    server.accounts = server.accounts.map((a) => a.name === 'pro' ? { ...a, outOfQuotaUntil: new Date(Date.now() + 3_600_000).toISOString() } : a);
+    await mount(<TaskAccountBanner agent={agent({ stuckReason: 'provider_paused' })} send={socket.send} />);
+    expect(buttonByText('Continue on')!.textContent).toBe('Continue on work');
+  });
+
+  test('the moved note names both accounts and moves the task back over the socket', async () => {
+    server = installFakeAccountsServer(['pro']);
+    await mount(<TaskAccountMovedNote agent={agent({ claudeAccount: 'pro', claudeMovedFrom: 'host' })} send={socket.send} />);
+    expect(q('[data-testid="task-account-moved-note"]')!.textContent).toContain('Moved from host to pro.');
+    await click(q('[data-testid="task-account-move-back"]'));
+    expect(socket.switches).toEqual([{ taskId: 't1', account: 'host' }]);
+    expect(q('[data-testid="task-account-result"]')!.textContent).toBe('Moved to host.');
+    expect(server.calls.some((c) => c.url.startsWith('/api/tasks/'))).toBe(false);
+  });
+
+  test('the moved note holds the move back while the first account is still out of quota', async () => {
+    server = installFakeAccountsServer(['pro']);
+    server.accounts = server.accounts.map((a) => a.name === 'host' ? { ...a, outOfQuotaUntil: new Date(Date.now() + 3_600_000).toISOString() } : a);
+    await mount(<TaskAccountMovedNote agent={agent({ claudeAccount: 'pro', claudeMovedFrom: 'host' })} send={socket.send} />);
+    expect(q<HTMLButtonElement>('[data-testid="task-account-move-back"]')!.disabled).toBe(true);
+    expect(q('[data-testid="task-account-moved-note"]')!.textContent).toContain('host is out of quota until');
+  });
+
+  test('the moved note renders nothing for a task that never moved', async () => {
+    server = installFakeAccountsServer(['pro']);
+    await mount(<TaskAccountMovedNote agent={agent({ claudeAccount: 'pro' })} send={socket.send} />);
+    expect(container.innerHTML).toBe('');
   });
 
   test('renders nothing for other agents or when only host exists', async () => {

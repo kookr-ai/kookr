@@ -5,6 +5,7 @@ import {
   emptyClaudeAccountRegistry,
   type ClaudeAccountRegistry,
 } from '../core/claude-accounts.js';
+import { pickAccountForDefaultLaunch } from './claude-account-launch.js';
 import { isOpenCodeProfileError, resolveOpenCodeProfile } from '../adapters/opencode-profiles.js';
 import { stat } from 'node:fs/promises';
 import { expandConfiguredCwd } from './cwd-paths.js';
@@ -421,6 +422,14 @@ export interface LaunchServiceDeps {
    */
   loadClaudeAccounts?: () => ClaudeAccountRegistry;
   /**
+   * Automatic failover (issue #4240): the operator's ordered account list and
+   * the per-account out-of-quota state. When both are wired and the registry
+   * default is out of quota, a launch that names no account starts on the first
+   * listed account that is not. Absent means launches use the default as before.
+   */
+  getClaudeAccountFailoverOrder?: () => readonly string[] | undefined;
+  claudeAccountQuota?: { isOutOfQuota: (account: string) => boolean };
+  /**
    * Hot-path issue claim (RFC PR 1b). When provided AND the launch opts carry
    * `claimIssue`, {@link launchTask} interleaves a synchronous CAS with
    * `createTask`. Absent (flag off / older wiring) ⇒ claimIssue is a no-op
@@ -828,6 +837,20 @@ function launchUsesHostClaudeAccount(deps: LaunchServiceDeps, requested: string 
     return effectiveClaudeAccount(deps.loadClaudeAccounts(), requested) === HOST_CLAUDE_ACCOUNT;
   } catch {
     return true;
+  }
+}
+
+/** See {@link pickAccountForDefaultLaunch}; reads the registry and swallows an unreadable one. */
+function routeDefaultClaudeAccount(deps: LaunchServiceDeps): string | undefined {
+  const order = deps.getClaudeAccountFailoverOrder?.() ?? [];
+  if (order.length === 0 || !deps.loadClaudeAccounts || !deps.claudeAccountQuota) return undefined;
+  try {
+    const target = pickAccountForDefaultLaunch(deps.loadClaudeAccounts(), order, (account) => deps.claudeAccountQuota!.isOutOfQuota(account));
+    if (target !== undefined) console.log(`[claude-failover] new launch routed to "${target}": the default account is out of quota`);
+    return target;
+  } catch {
+    // The adapter reports an unreadable registry when the launch starts.
+    return undefined;
   }
 }
 
@@ -1789,6 +1812,13 @@ async function launchTaskCore(
     }
   }
 
+  // A launch that names no account runs on the registry default. When that
+  // default is out of quota and the operator opted into failover, start it on
+  // the first listed account that is not (issue #4240). Pinned like an
+  // explicit choice, so it stays there.
+  const launchAccount = claudeAccount
+    ?? (agentType === 'claude-code' ? routeDefaultClaudeAccount(deps) : undefined);
+
   // R19 trust-boundary check (rfc-remote-chat-trigger §4): Telegram-spawned
   // Codex is opt-in because its permission model is more permissive than
   // Claude Code's supervised path. The integration checks this before
@@ -1943,7 +1973,7 @@ async function launchTaskCore(
     quotaHeadroomThreshold > 0 &&
     (deps.getLiveQuotaHeadroom || deps.planQuotaBindingCache) &&
     agentType === 'claude-code' &&
-    launchUsesHostClaudeAccount(deps, claudeAccount)
+    launchUsesHostClaudeAccount(deps, launchAccount)
   ) {
     const cache = deps.planQuotaBindingCache;
     const cached = cache?.get() ?? null;
@@ -2251,9 +2281,9 @@ async function launchTaskCore(
       // pendings as self-releasing. Additive — absent when no source was given.
       // agentSubstitutionChain (issue #2001): full schedule_sub + quota_rotate
       // hops so receipts match the final agentType after multi-hop cascade.
-      metadata: (opts.metadataIntent || opts.launchSource || opts.launchActorId || serverOpts.bypassPermissions !== undefined || opts.userInitiatedRelaunch || opts.profile || opts.issue !== undefined || agentSubstitutionChain.length > 0 || (claudeAccount !== undefined && agentType === 'claude-code') || chrome)
+      metadata: (opts.metadataIntent || opts.launchSource || opts.launchActorId || serverOpts.bypassPermissions !== undefined || opts.userInitiatedRelaunch || opts.profile || opts.issue !== undefined || agentSubstitutionChain.length > 0 || (launchAccount !== undefined && agentType === 'claude-code') || chrome)
         ? {
-            ...(claudeAccount !== undefined && agentType === 'claude-code' ? { claudeAccount } : {}),
+            ...(launchAccount !== undefined && agentType === 'claude-code' ? { claudeAccount: launchAccount } : {}),
             ...(chrome ? { claudeChrome: true as const } : {}),
             ...(opts.profile ? { opencodeProfile: opts.profile } : {}),
             ...(opts.issue !== undefined ? { opencodeIssue: opts.issue } : {}),

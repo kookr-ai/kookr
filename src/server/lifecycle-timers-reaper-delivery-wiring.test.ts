@@ -174,6 +174,35 @@ describe('liveness tick wires the quota poller into the provider-paused reaper (
     }
   });
 
+  test('a task on another Claude account reads that account reset, not the host snapshot (issue #4240)', async () => {
+    vi.useFakeTimers();
+    const snap = { fiveHour: null, sevenDay: null, updatedAt: 1 };
+    const quotaAdapter = {
+      getLatest: vi.fn(() => snap),
+      getState: vi.fn(() => 'healthy' as const),
+      getCurrentIntervalMs: vi.fn(() => 600_000),
+      poll: vi.fn(async () => false),
+    } as unknown as TimerDeps['quotaAdapter'];
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const quota = { snapshot: () => ({ version: 1 as const, accounts: { work: { since: until, until } } }) };
+
+    const handles = startLifecycleTimers(wiringDeps({
+      quotaAdapter,
+      claudeAccountFailover: { quota } as unknown as TimerDeps['claudeAccountFailover'],
+      providerPausedStartTracker: new ProviderPausedStartTracker(),
+    }));
+    try {
+      await vi.advanceTimersByTimeAsync(60);
+      const deps = providerPausedCalls[0] as {
+        getProviderResetSource?: (task?: unknown) => { quota: { fiveHour: { resetsAt: string } | null } | null };
+      };
+      expect(deps.getProviderResetSource?.({ metadata: { claudeAccount: 'work' } })?.quota?.fiveHour?.resetsAt).toBe(until);
+      expect(deps.getProviderResetSource?.({ metadata: {} })).toEqual({ quota: snap, pollerState: 'healthy' });
+    } finally {
+      clearAllTimers(handles);
+    }
+  });
+
   test('omits getProviderResetSource when no quota adapter is wired', async () => {
     vi.useFakeTimers();
     const handles = startLifecycleTimers(wiringDeps({

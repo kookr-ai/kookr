@@ -383,7 +383,7 @@ export interface RouteDeps {
   /** Named Claude accounts registry access for `/api/claude-accounts`; defaults to `~/.kookr/claude-accounts.json`. */
   claudeAccounts?: import('./claude-account-routes.js').ClaudeAccountStore;
   /** Per-account out-of-quota state; a successful account test clears an account's mark (issue #4240). */
-  claudeAccountQuota?: Pick<import('../claude-account-quota-store.js').ClaudeAccountQuotaStore, 'clear'>;
+  claudeAccountQuota?: Pick<import('../claude-account-quota-store.js').ClaudeAccountQuotaStore, 'clear' | 'snapshot'>;
   /**
    * Ready queue (issue #3933): GET/POST /api/ready-queue, DELETE
    * /api/ready-queue/:id, and the `readyQueue` block of /api/health.

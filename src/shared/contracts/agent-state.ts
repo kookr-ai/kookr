@@ -85,6 +85,8 @@ export interface AgentState {
   launchPermissionPosture?: TaskLaunchPermissionPosture;
   /** Named Claude account this claude-code task is pinned to; absent means the host's own login. */
   claudeAccount?: string;
+  /** Account automatic failover moved this task off; shown as "Moved from X to Y". Absent when it never moved or moved back. */
+  claudeMovedFrom?: string;
   tokenUsage?: TokenUsage;
   /**
    * Model pinned at launch (`launchIntent.model`), as the operator requested

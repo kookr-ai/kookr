@@ -1478,7 +1478,7 @@ Manage the named Claude accounts of [Claude accounts](claude-accounts.md) from t
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /api/claude-accounts` | List accounts: `{ accounts: [{ name, label?, isDefault, tokenHint?, addedAt? }], default }`, `host` first, then registered accounts by name. `500 { error, code: "malformed_registry" }` when the registry file cannot be parsed |
+| `GET /api/claude-accounts` | List accounts: `{ accounts: [{ name, label?, isDefault, tokenHint?, addedAt?, outOfQuotaUntil? }], default }` (`outOfQuotaUntil`, an ISO time, is present while [automatic failover](./claude-accounts.md#automatic-failover-opt-in) holds the account as out of quota), `host` first, then registered accounts by name. `500 { error, code: "malformed_registry" }` when the registry file cannot be parsed |
 | `POST /api/claude-accounts` | Add an account or replace its token and label. Body `{ name, token, label?, makeDefault? }`; `token` is the bare token or the whole `claude setup-token` output, `label` 1-120 characters (re-adding without a label keeps the old one). `201` with the same body as `GET`; `400 { error, code }` with `code` one of `invalid_name`, `reserved_name` (`host`), `invalid_token`, `invalid_label`, `invalid_body`; `500` `malformed_registry` (the file is never overwritten) |
 | `DELETE /api/claude-accounts/:name` | Forget an account (resets the default to `host` if it was the default). `200` with the same body as `GET`; `400 reserved_name` for `host`; `404 unknown_account` |
 | `PUT /api/claude-accounts/default` | Choose the account new tasks run on. Body `{ name }` (`host` allowed). `200` with the same body as `GET`; `400 unknown_account` for an unregistered name, `400 invalid_body` |
@@ -1539,8 +1539,9 @@ Error bodies are `{ error, code }`.
 `GET`/`PUT /api/settings` persist `claudeAccountFailoverOrder`, the opt-in automatic
 Claude account failover list (issue #4240): an array of registered account names
 (`host` included), trimmed and de-duplicated, in the order a usage-limited task
-is moved through them. Absent or empty means off, and only listed accounts are
-ever used. Read live, no restart. See
+is moved through them (and a new launch whose default account is out of quota
+starts on the first one that is not). Absent or empty means off, and only listed
+accounts are ever used. Read live, no restart. See
 [claude-accounts](./claude-accounts.md#automatic-failover-opt-in).
 
 `GET`/`PUT /api/settings` persist `blacklistedAgentTypes` (an array of concrete

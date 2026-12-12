@@ -5186,6 +5186,52 @@ describe('server-side backpressure (issue #1526 Phase C / C3)', () => {
         expect(result.task.metadata?.claudeAccount).toBeUndefined();
       });
 
+      describe('automatic failover routing (#4240)', () => {
+        const outOf = (...names: string[]) => ({ isOutOfQuota: (a: string) => names.includes(a) });
+        const routing = (order: string[] | undefined, out: string[], dflt = 'host') => ({
+          loadClaudeAccounts: () => withDefaultAccount(
+            withAccount(withAccount(emptyClaudeAccountRegistry(), 'work', 'sk-ant-oat01-' + 'w'.repeat(40)), 'pro', 'sk-ant-oat01-' + 'p'.repeat(40)),
+            dflt,
+          ),
+          getClaudeAccountFailoverOrder: () => order,
+          claudeAccountQuota: outOf(...out),
+        });
+
+        it('starts a default launch on the first listed account that is not out of quota', async () => {
+          const deps = { ...makeDeps(new TaskStore()), ...routing(['work', 'pro'], ['host', 'work']) };
+          const result = await launchTask(deps, { prompt: 'x', cwd: '/tmp', agentType: 'claude-code' });
+          expect(result.task.metadata?.claudeAccount).toBe('pro');
+        });
+
+        it('keeps the default while it is not out of quota', async () => {
+          const deps = { ...makeDeps(new TaskStore()), ...routing(['work', 'pro'], ['work']) };
+          const result = await launchTask(deps, { prompt: 'x', cwd: '/tmp', agentType: 'claude-code' });
+          expect(result.task.metadata?.claudeAccount).toBeUndefined();
+        });
+
+        it('stays on the default when failover is off or every listed account is out', async () => {
+          const off = { ...makeDeps(new TaskStore()), ...routing([], ['host']) };
+          expect((await launchTask(off, { prompt: 'x', cwd: '/tmp', agentType: 'claude-code' })).task.metadata?.claudeAccount).toBeUndefined();
+          const allOut = { ...makeDeps(new TaskStore()), ...routing(['work', 'pro'], ['host', 'work', 'pro']) };
+          expect((await launchTask(allOut, { prompt: 'x', cwd: '/tmp', agentType: 'claude-code' })).task.metadata?.claudeAccount).toBeUndefined();
+        });
+
+        it('never overrides an account the launch names', async () => {
+          const deps = { ...makeDeps(new TaskStore()), ...routing(['pro'], ['host', 'work']) };
+          const result = await launchTask(deps, { prompt: 'x', cwd: '/tmp', agentType: 'claude-code', claudeAccount: 'work' });
+          expect(result.task.metadata?.claudeAccount).toBe('work');
+        });
+
+        it('routes by the routed account for the host plan-quota gate', async () => {
+          const store = new TaskStore();
+          const deps = quotaDeps(store, exhausted, routing(['work'], ['host']));
+          const result = await launchTask(deps, { prompt: 'x', cwd: '/tmp', agentType: 'claude-code' });
+          expect(result.task.agentType).toBe('claude-code');
+          expect(result.task.metadata?.claudeAccount).toBe('work');
+          expect(deps.getLiveQuotaHeadroom).not.toHaveBeenCalled();
+        });
+      });
+
       it('rejects an unregistered account and a non-claude agent', async () => {
         const store = new TaskStore();
         const deps = { ...makeDeps(store), loadClaudeAccounts: registry };
