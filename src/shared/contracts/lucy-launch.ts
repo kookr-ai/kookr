@@ -67,11 +67,14 @@ export type LucyLaunchOutcome =
   /** No pending proposal with that id (already used, replaced, or never made). */
   | { outcome: 'unknown'; proposalId: string };
 
-/** A task Lucy launched has finished or needs the operator; she says so in the conversation that launched it. */
+/**
+ * A task Lucy launched has finished, needs the operator, went quiet, lost contact with Kookr, or failed after it said
+ * it was done; she says so in the conversation that launched it.
+ */
 export interface LucyLaunchReport {
   taskId: string;
   conversationId: string;
-  kind: 'finished' | 'needs_input';
+  kind: 'finished' | 'needs_input' | 'stalled' | 'lost_contact' | 'failed';
   /** One or two sentences, ready to be spoken. */
   text: string;
 }

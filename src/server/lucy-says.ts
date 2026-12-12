@@ -24,8 +24,9 @@
  *   {@link LUCY_SAYS_REPEAT_MS}. A finding that comes and goes keeps that clock running: each
  *   occurrence inside the ten minutes restarts it, so a flapping task is mentioned once, not every
  *   ten minutes.
- * - A task she launched herself is left out: the launch controller reports it, in the conversation
- *   that asked for it.
+ * - A task she launched herself is left out while the launch controller reports it, in the conversation
+ *   that asked for it (it ended, needs the operator, went quiet, lost contact, or failed after saying it
+ *   was done). One the controller no longer knows (the server restarted since) is written about here.
  * - Going over budget is one line per task. The budget checker raises its finding at the project's
  *   warning threshold and again at twice it; the second, inside the ten minutes, is the same kind
  *   for the same task and adds nothing. The line says the two amounts the finding carries ("is at
@@ -205,7 +206,7 @@ export interface LucySaysNotifierDeps {
    * Must not throw; a failure counts as not taken.
    */
   offline?: (line: { id: string; text: string; kind: LucySaysKind; taskIds: string[]; needsOperator: boolean }) => boolean;
-  /** True for a task Lucy launched herself; its events are left to the launch controller. */
+  /** True for a task Lucy launched herself that the launch controller reports; its events are left to it. */
   isOwnLaunch?: (taskId: string) => boolean;
   /** Asked when a window closes, and when a held "wants review" comes due: is this still true of the task? Absent means yes. */
   stillTrue?: (event: LucyTaskEvent) => boolean;

@@ -31,6 +31,17 @@ describe('the action card store', () => {
     expect(getLucyActionSnapshot()).toEqual({ proposal: card, conversationId: 'c1', sending: false, error: null, result: null });
   });
 
+  test('the same card sent again on connect keeps a press on its way and an error; another card replaces it (issue #4149)', async () => {
+    handleLucyAction({ conversationId: 'c1', proposal: card });
+    const press = confirmLucyAction(vi.fn(() => new Promise<Response>(() => undefined)) as unknown as typeof fetch);
+    expect(getLucyActionSnapshot().sending).toBe(true);
+    handleLucyAction({ conversationId: 'c1', proposal: { ...card } });
+    expect(getLucyActionSnapshot()).toMatchObject({ proposal: card, sending: true });
+    handleLucyAction({ conversationId: 'c1', proposal: { ...card, id: 'a2' } });
+    expect(getLucyActionSnapshot()).toMatchObject({ proposal: { id: 'a2' }, sending: false });
+    void press;
+  });
+
   test('the outcome of the shown proposal closes the card and leaves one line that links to the task', () => {
     handleLucyAction({ conversationId: 'c1', proposal: card });
     handleLucyAction({ conversationId: 'c1', outcome: { outcome: 'done', proposalId: 'a1', kind: 'reply', taskId: 't1' } });

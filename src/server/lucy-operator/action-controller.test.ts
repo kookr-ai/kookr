@@ -133,6 +133,16 @@ describe('propose an answer', () => {
     expect(t.logs).toEqual([expect.objectContaining({ event: 'proposed', action: 'answer', proposalId: 'a1', taskId: 'task-1', askId: 'ask000000001', choice: 'option:0' })]);
   });
 
+  test('heldCard() is the held card as the message that showed it, until it ends or runs out (issue #4149)', async () => {
+    const t = setup();
+    expect(t.controller.heldCard()).toBeUndefined();
+    const result = await t.propose(ANSWER);
+    if (!result.ok) throw new Error('no card');
+    expect(t.controller.heldCard()).toEqual({ type: 'lucy_action', conversationId: 'c1', proposal: result.proposal });
+    t.advance(ACTION_PROPOSAL_TTL_MS);
+    expect(t.controller.heldCard()).toBeUndefined();
+  });
+
   test('a choice the question does not have is refused with a question, and no card is made', async () => {
     const t = setup();
     const result = await t.propose({ kind: 'answer', askId: 'ask000000001', optionIndex: 5 });

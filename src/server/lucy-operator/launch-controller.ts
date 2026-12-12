@@ -137,6 +137,10 @@ const NEEDS_INPUT_REPEAT_MS = 5 * 60 * 1000;
  * six seconds later, "says it is done" for the same task.
  */
 export const NEEDS_INPUT_HOLD_MS = 8_000;
+/** The same task is not reported as quiet (or as out of contact) again within this time. */
+const TROUBLE_REPEAT_MS = 10 * 60 * 1000;
+/** What can go wrong with a running task she launched, besides ending: it went quiet, or Kookr lost contact with it. */
+export type LucyLaunchTrouble = 'stalled' | 'lost_contact';
 /** What a task that needs the operator is waiting for, when Kookr knows. */
 export type LucyNeedsReason = 'question' | 'permission';
 
@@ -171,6 +175,11 @@ export interface LucyLaunchController {
    * held in any conversation, which is the one a "yes" from any conversation answers (see `handleReply`).
    */
   pending(conversationId?: string): LucyLaunchProposalView | undefined;
+  /**
+   * The card that is held now as the message that showed it, for a dashboard that connects after it was made
+   * (the card is otherwise pushed once, at the moment it is made). Undefined when none is held or it ran out.
+   */
+  heldCard(): Extract<LucyLaunchBroadcast, { proposal: unknown }> | undefined;
   /** Another kind of card took the screen: every held proposal is dropped, never launched, and its card is cleared. */
   dropPending(): void;
   /**
@@ -179,6 +188,17 @@ export interface LucyLaunchController {
    * within that time. `waitsFor` says what a task that needs the operator is waiting for, when known.
    */
   onTaskOutcome(taskId: string, outcome: { kind: 'completion_ready' | 'completed' | 'failed' | 'cancelled' | 'needs_input'; waitsFor?: LucyNeedsReason }, taskLabel?: string): void;
+  /**
+   * A task she launched went quiet or Kookr lost contact with it: tell its conversation, once per ten minutes
+   * for each kind. Nothing is said once the task has said it is done (it is quiet because it waits for its review).
+   */
+  onTaskTrouble(taskId: string, trouble: LucyLaunchTrouble, taskLabel?: string): void;
+  /**
+   * Whether this controller will report on the task: she launched it in this run of the server and it has not
+   * ended. A task she launched that is not tracked (the server restarted since, or it was forgotten) is written
+   * about by the line writer like any other task.
+   */
+  tracks(taskId: string): boolean;
   /** The sentence last announced for a task she launched, or undefined. The speech route says only this. */
   reportText(taskId: string): string | undefined;
   /** Stop timers (shutdown, tests). */
@@ -208,6 +228,10 @@ export function createLucyLaunchController(deps: LucyLaunchControllerDeps): Lucy
     }
   };
   const lastNeeds = new Map<string, number>();
+  /** `taskId:trouble` -> when it was last reported. */
+  const lastTrouble = new Map<string, number>();
+  /** Tasks that said they are done and have been reported as such: still tracked, so a failure after it is told. */
+  const reportedDone = new Set<string>();
   /** "Needs the operator" reports waiting out {@link NEEDS_INPUT_HOLD_MS}, by task. */
   const heldNeeds = new Map<string, { text: string; timer: unknown }>();
 
@@ -245,6 +269,29 @@ export function createLucyLaunchController(deps: LucyLaunchControllerDeps): Lucy
       return undefined;
     }
     return entry;
+  };
+
+  /** The task's name as it is said in a report: cleaned like the board, and left out when it is only generic. */
+  const labelOf = (taskLabel: string | undefined): string => {
+    // The name was written by an agent or pasted by the operator: it gets the same cleaning as on the board.
+    const spoken = taskLabel ? spokenTaskName(redactedTaskName(taskLabel)) : '';
+    return spoken && !isGenericTaskName(spoken) ? ` "${spoken}"` : '';
+  };
+  // The sentence is kept for the speech route only once it is sent, so a held report that is dropped is never spoken.
+  const sendReport = (conversationId: string, taskId: string, taskLabel: string | undefined, kind: LucyLaunchReport['kind'], sentence: string): void => {
+    reports.set(taskId, sentence);
+    while (reports.size > MAX_REMEMBERED_TASKS) {
+      const oldest = reports.keys().next().value;
+      if (oldest === undefined) break;
+      reports.delete(oldest);
+    }
+    persistLaunches();
+    announce({ type: 'lucy_launch', conversationId, report: { taskId, conversationId, kind, text: sentence } });
+    try {
+      deps.onReport?.({ taskId, ...(taskLabel ? { taskName: taskLabel } : {}), text: sentence });
+    } catch (err) {
+      warn(`could not note a launch report: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   async function doLaunch(conversationId: string, entry: Held, via: LucyLaunchVia): Promise<LucyLaunchOutcome> {
@@ -285,6 +332,7 @@ export function createLucyLaunchController(deps: LucyLaunchControllerDeps): Lucy
         const oldest = launchedFrom.keys().next().value;
         if (oldest === undefined) break;
         launchedFrom.delete(oldest);
+        reportedDone.delete(oldest);
       }
       persistLaunches();
       record(conversationId, { ...base, event: 'launched', taskId });
@@ -554,31 +602,34 @@ export function createLucyLaunchController(deps: LucyLaunchControllerDeps): Lucy
       return id === undefined ? undefined : live(id)?.view;
     },
 
+    heldCard: () => {
+      const id = held.keys().next().value;
+      const view = id === undefined ? undefined : live(id)?.view;
+      return id === undefined || !view ? undefined : { type: 'lucy_launch', conversationId: id, proposal: view };
+    },
+
     dropPending,
 
     onTaskOutcome(taskId, outcome, taskLabel) {
       const conversationId = launchedFrom.get(taskId);
       if (!conversationId) return;
-      // The name was written by an agent or pasted by the operator: it gets the same cleaning as on the board.
-      const spoken = taskLabel ? spokenTaskName(redactedTaskName(taskLabel)) : '';
-      const label = spoken && !isGenericTaskName(spoken) ? ` "${spoken}"` : '';
+      const label = labelOf(taskLabel);
       const text = reportSentence(outcome.kind, label, outcome.waitsFor);
-      // The sentence is kept for the speech route only once it is sent, so a held report that is dropped is never spoken.
-      const send = (kind: LucyLaunchReport['kind'], sentence: string): void => {
-        reports.set(taskId, sentence);
-        while (reports.size > MAX_REMEMBERED_TASKS) {
-          const oldest = reports.keys().next().value;
-          if (oldest === undefined) break;
-          reports.delete(oldest);
+      const send = (kind: LucyLaunchReport['kind'], sentence: string): void => sendReport(conversationId, taskId, taskLabel, kind, sentence);
+      // Said it is done, and that was reported: only a failure after it is news (it is told as a failure, not as a second "finished").
+      if (reportedDone.has(taskId)) {
+        if (outcome.kind === 'failed') {
+          launchedFrom.delete(taskId);
+          reportedDone.delete(taskId);
+          lastNeeds.delete(taskId);
+          send('failed', text);
+        } else if (outcome.kind !== 'completion_ready' && outcome.kind !== 'needs_input') {
+          launchedFrom.delete(taskId);
+          reportedDone.delete(taskId);
+          persistLaunches();
         }
-        persistLaunches();
-        announce({ type: 'lucy_launch', conversationId, report: { taskId, conversationId, kind, text: sentence } });
-        try {
-          deps.onReport?.({ taskId, ...(taskLabel ? { taskName: taskLabel } : {}), text: sentence });
-        } catch (err) {
-          warn(`could not note a launch report: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      };
+        return;
+      }
       if (outcome.kind === 'needs_input') {
         // The same finding is admitted again and again while a task waits: say it once.
         const last = lastNeeds.get(taskId);
@@ -611,10 +662,33 @@ export function createLucyLaunchController(deps: LucyLaunchControllerDeps): Lucy
         clearTimer(superseded.timer);
         heldNeeds.delete(taskId);
       }
-      launchedFrom.delete(taskId);
       lastNeeds.delete(taskId);
+      if (outcome.kind === 'completion_ready') {
+        // Kookr closes such a task by itself almost always; it stays tracked in case it fails after saying so.
+        reportedDone.add(taskId);
+      } else {
+        launchedFrom.delete(taskId);
+      }
       send('finished', text);
     },
+
+    onTaskTrouble(taskId, trouble, taskLabel) {
+      const conversationId = launchedFrom.get(taskId);
+      if (!conversationId || reportedDone.has(taskId)) return;
+      const key = `${taskId}:${trouble}`;
+      const last = lastTrouble.get(key);
+      if (last !== undefined && now() - last < TROUBLE_REPEAT_MS) return;
+      lastTrouble.delete(key);
+      lastTrouble.set(key, now());
+      while (lastTrouble.size > MAX_REMEMBERED_TASKS) {
+        const oldest = lastTrouble.keys().next().value;
+        if (oldest === undefined) break;
+        lastTrouble.delete(oldest);
+      }
+      sendReport(conversationId, taskId, taskLabel, trouble, troubleSentence(trouble, labelOf(taskLabel)));
+    },
+
+    tracks: (taskId) => launchedFrom.has(taskId),
 
     reportText: (taskId) => reports.get(taskId),
 
@@ -638,6 +712,10 @@ function sayOutcome(outcome: LucyLaunchOutcome): string {
     default:
       return '';
   }
+}
+
+function troubleSentence(trouble: LucyLaunchTrouble, label: string): string {
+  return trouble === 'stalled' ? `The task I started${label} has gone quiet.` : `Kookr lost contact with the task I started${label}.`;
 }
 
 function reportSentence(kind: 'completion_ready' | 'completed' | 'failed' | 'cancelled' | 'needs_input', label: string, waitsFor?: LucyNeedsReason): string {

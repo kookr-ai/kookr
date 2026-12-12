@@ -72,6 +72,16 @@ describe('propose', () => {
     expect(t.logs.map((l) => l.event)).toEqual(['proposed']);
   });
 
+  test('heldCard() is the held card as the message that showed it, until it ends or runs out (issue #4149)', async () => {
+    const t = setup();
+    expect(t.controller.heldCard()).toBeUndefined();
+    const result = await t.propose();
+    if (!result.ok) throw new Error('no card');
+    expect(t.controller.heldCard()).toEqual({ type: 'lucy_launch', conversationId: 'c1', proposal: result.proposal });
+    t.advance(LAUNCH_PROPOSAL_TTL_MS);
+    expect(t.controller.heldCard()).toBeUndefined();
+  });
+
   test('without a conversation id, pending() is the one proposal held in any conversation (#4015)', async () => {
     const t = setup();
     expect(t.controller.pending()).toBeUndefined();
@@ -736,3 +746,92 @@ describe('one card for all of her proposals', () => {
   });
 });
 
+describe('trouble and a failure after "says it is done" (issue #4149)', () => {
+  async function launched() {
+    const t = setup();
+    await t.propose();
+    await t.controller.confirm('c1', 'p1', 'click');
+    t.messages.length = 0;
+    return t;
+  }
+  const reports = (t: Awaited<ReturnType<typeof launched>>) => t.messages.flatMap((m) => ('report' in m && m.report ? [m.report] : []));
+
+  test('a task that went quiet, and one Kookr lost contact with, are reported in the conversation that launched them', async () => {
+    const t = await launched();
+    t.controller.onTaskTrouble('task-1', 'stalled', 'Chaining investigation');
+    t.controller.onTaskTrouble('task-1', 'lost_contact', 'Chaining investigation');
+    expect(reports(t)).toEqual([
+      { taskId: 'task-1', conversationId: 'c1', kind: 'stalled', text: 'The task I started "Chaining investigation" has gone quiet.' },
+      { taskId: 'task-1', conversationId: 'c1', kind: 'lost_contact', text: 'Kookr lost contact with the task I started "Chaining investigation".' },
+    ]);
+    expect(t.controller.reportText('task-1')).toBe('Kookr lost contact with the task I started "Chaining investigation".');
+    // A quiet task is still followed to its end.
+    t.controller.onTaskOutcome('task-1', { kind: 'failed' }, 'Chaining investigation');
+    expect(reports(t).map((r) => r.kind)).toEqual(['stalled', 'lost_contact', 'finished']);
+  });
+
+  test('the same trouble is reported once, then again after ten minutes', async () => {
+    const t = await launched();
+    t.controller.onTaskTrouble('task-1', 'stalled');
+    t.controller.onTaskTrouble('task-1', 'stalled');
+    t.elapse(9 * 60 * 1000);
+    t.controller.onTaskTrouble('task-1', 'stalled');
+    expect(reports(t)).toHaveLength(1);
+    t.elapse(60 * 1000);
+    t.controller.onTaskTrouble('task-1', 'stalled');
+    expect(reports(t)).toHaveLength(2);
+  });
+
+  test('trouble on a task she did not launch, or one that has ended, says nothing', async () => {
+    const t = await launched();
+    t.controller.onTaskTrouble('someone-elses', 'stalled');
+    t.controller.onTaskOutcome('task-1', { kind: 'completed' });
+    t.messages.length = 0;
+    t.controller.onTaskTrouble('task-1', 'lost_contact');
+    expect(t.messages).toEqual([]);
+  });
+
+  test('a task that said it is done is quiet because it waits for its review: no trouble report', async () => {
+    const t = await launched();
+    t.controller.onTaskOutcome('task-1', { kind: 'completion_ready' });
+    t.controller.onTaskTrouble('task-1', 'stalled');
+    expect(reports(t).map((r) => r.kind)).toEqual(['finished']);
+  });
+
+  test('a failure after "says it is done" is reported, as a failure', async () => {
+    const t = await launched();
+    t.controller.onTaskOutcome('task-1', { kind: 'completion_ready' }, 'Chaining investigation');
+    t.controller.onTaskOutcome('task-1', { kind: 'failed' }, 'Chaining investigation');
+    expect(reports(t).map((r) => [r.kind, r.text])).toEqual([
+      ['finished', 'The task I started "Chaining investigation" says it is done and is waiting for you to look at it.'],
+      ['failed', 'The task I started "Chaining investigation" failed.'],
+    ]);
+    expect(t.controller.tracks('task-1')).toBe(false);
+  });
+
+  test.each(['completed', 'cancelled'] as const)('%s after "says it is done" adds no second report, and ends the tracking', async (kind) => {
+    const t = await launched();
+    t.controller.onTaskOutcome('task-1', { kind: 'completion_ready' });
+    expect(t.controller.tracks('task-1')).toBe(true);
+    t.controller.onTaskOutcome('task-1', { kind });
+    expect(reports(t)).toHaveLength(1);
+    expect(t.controller.tracks('task-1')).toBe(false);
+  });
+
+  test('"says it is done" twice, or a question after it, is not reported again', async () => {
+    const t = await launched();
+    t.controller.onTaskOutcome('task-1', { kind: 'completion_ready' });
+    t.controller.onTaskOutcome('task-1', { kind: 'completion_ready' });
+    t.controller.onTaskOutcome('task-1', { kind: 'needs_input' });
+    t.elapse(NEEDS_INPUT_HOLD_MS);
+    expect(reports(t)).toHaveLength(1);
+  });
+
+  test('tracks() is true from the launch until the task ends', async () => {
+    const t = await launched();
+    expect(t.controller.tracks('task-1')).toBe(true);
+    expect(t.controller.tracks('someone-elses')).toBe(false);
+    t.controller.onTaskOutcome('task-1', { kind: 'failed' });
+    expect(t.controller.tracks('task-1')).toBe(false);
+  });
+});

@@ -62,7 +62,6 @@ import { PermissionPromptWaitAlerter } from './permission-prompt-wait-alert.js';
 import { LucyPermissionNotifier, pushLucyPermissionCards } from './lucy-permission-notice.js';
 import { createLucyUnpromptedLog } from './lucy-unprompted.js';
 import { DEFAULT_LUCY_PERMISSION_NOTICE_AFTER_SECONDS } from '../shared/contracts/lucy-permission.js';
-import { LUCY_OPERATOR_ACTOR_ID } from '../shared/contracts/lucy-launch.js';
 import { createLucySaysOffline } from './lucy-says-offline.js';
 import { LucySaysNotifier, blockedOfFinding, budgetDetailOfFinding, pushLucySays, taskEventForFinding, taskEventForOutcome, taskEventStillTrue } from './lucy-says.js';
 import { FinishedAwaitingAckResidualAlerter } from './finished-awaiting-ack-residual-alert.js';
@@ -865,6 +864,22 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
         if (task) lucyOperatorHolder.get()?.launch?.onTaskOutcome(task.id, { kind: 'needs_input', ...(waitsFor ? { waitsFor } : {}) }, task.name);
       } catch (err) {
         console.warn('[lucy-launch] needs-input report failed:', err);
+      }
+    },
+  });
+  // A task Lucy started that went quiet, or that Kookr lost contact with, is reported the same way. The
+  // same rule as the line she writes about other tasks decides whether the finding counts: a task that said
+  // it is done is quiet because it waits for its review, and a task that ended is not news.
+  const stopLucyTroubleObserver = queue.addObserver({
+    admitted: (event) => {
+      if (event.anomaly.type !== 'stale_agent' && event.anomaly.type !== 'hook_disconnected') return;
+      try {
+        const task = taskStore.findTaskBySession(event.agentId);
+        if (!task || isTerminalStatus(task.status)) return;
+        const kind = taskEventForFinding(event.anomaly.type, task.pendingSignal?.kind);
+        if (kind === 'stalled' || kind === 'lost_contact') lucyOperatorHolder.get()?.launch?.onTaskTrouble(task.id, kind, task.name);
+      } catch (err) {
+        console.warn('[lucy-launch] trouble report failed:', err);
       }
     },
   });
@@ -2713,7 +2728,9 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     // No dashboard open: the lines that need the operator go to their phone, under the Telegram alert policy and a rate cap.
     offline: createLucySaysOffline({ config: signalDelivery.config, dir: signalDelivery.dir }),
     // A task she launched is reported by the launch controller, in the conversation that asked for it.
-    isOwnLaunch: (taskId) => taskStore.getTask(taskId)?.metadata?.launchActorId === LUCY_OPERATOR_ACTOR_ID,
+    // One she launched in this run of the server and that has not ended. After a restart, or once the
+    // launch controller has forgotten it, the controller cannot report it, so the line writer does.
+    isOwnLaunch: (taskId) => lucyOperatorHolder.get()?.launch?.tracks(taskId) === true,
     // Asked when a grouping window closes and when a held "wants review" comes due: a task that picked
     // up again, or that Kookr closed in the meantime, is left out.
     stillTrue: (event) => taskEventStillTrue(event, taskStore.getTask(event.taskId), (sessionId) => queue.getAnomaly(sessionId)?.type),
@@ -4310,6 +4327,10 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     ...(operatorAsksPort ? { operatorAsks: operatorAsksPort } : {}),
     ...(wisdomReview ? { wisdomReview } : {}),
     lucyPermissionCards: () => lucyPermissionNotifier.list(),
+    lucyHeldCards: () => {
+      const service = lucyOperatorHolder.get();
+      return [service?.launch?.heldCard(), service?.actions?.heldCard()].filter((message) => message !== undefined);
+    },
     taskStore, queue, monitor, adapter, adapterRegistry,
     interactionLog, telemetryLog, buildInfo, serverStartedAt,
     serverCwd, sttUrl, ttsUrl, abortPendingSuggestion,
@@ -4944,17 +4965,19 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       console.warn('[asks] could not re-send the question list after a task ended:', err);
     }
     try {
-      lucyOperatorHolder.get()?.launch?.onTaskOutcome(taskId, outcome, taskStore.getTask(taskId)?.name);
-    } catch (err) {
-      console.warn('[lucy-launch] outcome report failed:', err);
-    }
-    try {
-      // A task that failed, or says it is finished and wants a review: a word in Lucy's thread.
+      // A task that failed, or says it is finished and wants a review: a word in Lucy's thread. This goes
+      // before the launch controller: it asks that controller whether it reports the task, and a task's end
+      // makes the controller forget it.
       const task = lucySaysOutcomesLive ? taskStore.getTask(taskId) : undefined;
       const kind = task ? taskEventForOutcome(outcome.kind, task.terminationReason) : undefined;
       if (task && kind) lucySaysNotifier.note({ taskId, taskName: task.name, projectName: projectOf(task), kind });
     } catch (err) {
       console.warn('[lucy-says] outcome note failed:', err);
+    }
+    try {
+      lucyOperatorHolder.get()?.launch?.onTaskOutcome(taskId, outcome, taskStore.getTask(taskId)?.name);
+    } catch (err) {
+      console.warn('[lucy-launch] outcome report failed:', err);
     }
     try {
       void remoteChatOnTaskOutcome?.(taskId, outcome);
@@ -5025,6 +5048,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     stopWebhookObserver?.();
     stopDeliveryTraceObserver();
     stopLucyNeedsInputObserver();
+    stopLucyTroubleObserver();
     stopLucySaysObserver();
     lucySaysNotifier.dispose();
     // No hands-off launch may fire during shutdown.

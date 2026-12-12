@@ -100,6 +100,8 @@ export type LucyActionMessage = Pick<Extract<ServerMessage, { type: 'lucy_action
 /** Apply a `lucy_action` socket message. */
 export function handleLucyAction(msg: LucyActionMessage): void {
   if (msg.proposal) {
+    // The server sends the held card again when a tab connects (also after a dropped connection): one already shown stays as it is.
+    if (snapshot.proposal?.id === msg.proposal.id) return;
     set({ proposal: msg.proposal, conversationId: msg.conversationId, sending: false, error: null, result: null });
   } else if (msg.outcome) {
     applyLucyActionOutcome(msg.outcome);

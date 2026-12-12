@@ -24,6 +24,19 @@ beforeEach(() => {
   __resetLucyConversationForTests();
 });
 
+describe('the launch card store, the held card sent again on connect (issue #4149)', () => {
+  test('the same card again keeps a press on its way; a changed card (its launch time moved) is applied', async () => {
+    handleLucyLaunch({ type: 'lucy_launch', conversationId: 'c1', proposal: card });
+    const press = confirmLucyLaunch('click', vi.fn(() => new Promise<Response>(() => undefined)) as unknown as typeof fetch);
+    expect(getLucyLaunchSnapshot().sending).toBe(true);
+    handleLucyLaunch({ type: 'lucy_launch', conversationId: 'c1', proposal: { ...card } });
+    expect(getLucyLaunchSnapshot()).toMatchObject({ proposal: card, sending: true });
+    handleLucyLaunch({ type: 'lucy_launch', conversationId: 'c1', proposal: { ...card, expiresAt: card.expiresAt + 5_000 } });
+    expect(getLucyLaunchSnapshot()).toMatchObject({ proposal: { expiresAt: card.expiresAt + 5_000 }, sending: false });
+    void press;
+  });
+});
+
 describe('the launch card store, expiry against the server outcome', () => {
   test('an expiry that fires while Go is in flight does nothing; the server answer then closes the card', async () => {
     handleLucyLaunch({ type: 'lucy_launch', conversationId: 'c1', proposal: card });
