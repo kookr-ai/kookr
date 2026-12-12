@@ -118,8 +118,8 @@ afterEach(async () => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-// Every test here sends about fifteen messages before it waits (5 to 7 seconds
-// on a loaded host), so a wait that runs to its deadline would pass the default
+// The tests that wait first send about fifteen messages (5 to 7 seconds on a
+// loaded host), so a wait that runs to its deadline would pass the default
 // 15 second test timeout and Vitest would report a bare timeout instead of the
 // failed assertion. 60 seconds is what the integration train gives every test.
 describe('wisdom review over Telegram', { timeout: 60_000 }, () => {
