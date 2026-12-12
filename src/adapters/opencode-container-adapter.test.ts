@@ -540,6 +540,36 @@ describe('OpenCodeContainerAdapter control, including after a Kookr restart', ()
       expect(store.getTask(task.id)!.metadata?.opencodeDeliverable?.fsckClean).toBe(false);
     });
 
+    test('a slow fsck from an earlier stop never overwrites the record of a later stop', async () => {
+      const task = newTask();
+      const releases: Array<(clean: boolean) => void> = [];
+      const a = make({ fsck: () => new Promise<boolean>((r) => { releases.push(r); }) });
+      const first = await a.launch(task.id, 'x', src);
+      await a.stop(first);
+      const firstHead = store.getTask(task.id)!.metadata!.opencodeDeliverable!.head;
+      const dataHome = join(root, 'data', task.id, 'data');
+      mkdirSync(join(dataHome, 'opencode'), { recursive: true });
+      const db = new Database(join(dataHome, 'opencode', 'opencode.db'));
+      db.exec('CREATE TABLE session (id text PRIMARY KEY, parent_id text, time_updated integer NOT NULL)');
+      db.prepare('INSERT INTO session VALUES (?, ?, ?)').run('ses_abc123', null, 5);
+      db.close();
+      const second = await a.launch(task.id, 'x', src, { sessionId: 'ses_abc123' });
+      const work = join(root, 'rt', 'tasks', task.id, 'work');
+      writeFileSync(join(work, 'later.txt'), 'later\n');
+      g(work, 'add', 'later.txt');
+      g(work, 'commit', '-m', 'later');
+      await a.stop(second);
+      const secondHead = g(work, 'rev-parse', 'HEAD');
+      expect(secondHead).not.toBe(firstHead);
+      releases[0]!(true); // the first stop's fsck finishes only now
+      await new Promise((r) => setTimeout(r, 0));
+      expect(store.getTask(task.id)!.metadata!.opencodeDeliverable).toMatchObject({ head: secondHead });
+      expect(store.getTask(task.id)!.metadata!.opencodeDeliverable!.fsckClean).toBeUndefined();
+      releases[1]!(true);
+      await a.settleBackgroundWork();
+      expect(store.getTask(task.id)!.metadata!.opencodeDeliverable).toMatchObject({ head: secondHead, fsckClean: true });
+    });
+
     test('PR_BODY.md is kept up to 16000 characters', async () => {
       const task = newTask();
       const a = make();

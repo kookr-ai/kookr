@@ -144,6 +144,7 @@ export class OpenCodeContainerAdapter {
   private records = new Map<string, ContainerRuntimeRecord>();
   private launching = new Set<string>();
   private backgroundWork = new Set<Promise<void>>();
+  private deliverableGeneration = new Map<string, number>();
   private readonly cfg: Required<Pick<OpenCodeContainerAdapterConfig, 'memory' | 'cpus' | 'pidsLimit' | 'readyTimeoutMs' | 'canaryTimeoutMs' | 'launchBudgetMs' | 'user'>> & OpenCodeContainerAdapterConfig;
 
   constructor(private readonly d: OpenCodeContainerAdapterDeps, config: OpenCodeContainerAdapterConfig) {
@@ -463,7 +464,8 @@ export class OpenCodeContainerAdapter {
 
   /**
    * Stop = A2A cancel (best effort) -> `docker stop -t 10` -> record usage/session id from the bind-mounted DB ->
-   * remove the container and the secrets. The conversation data and the clone are kept (resume, deliverable extraction);
+   * remove the container -> extract the deliverable (a `git fetch` that can take up to 120 s; skipped when the container
+   * could not be removed) -> remove the secrets. The conversation data and the clone are kept (resume);
    * `sweepRuntime` cleans up what a container that exited without `stop()` leaves behind.
    * A2A state is advisory: a failed cancel never skips the container stop.
    */
@@ -501,16 +503,18 @@ export class OpenCodeContainerAdapter {
     if (rec) await this.d.intents.close(rec.launchToken).catch(() => undefined);
   }
 
-  /**
-   * Fetches the clone's HEAD into the source repo as `refs/kookr/opencode/<taskId>` (host git never runs inside the
-   * worker-writable clone; see `extractDeliverable`), reads `PR_BODY.md`, records the result on the task, then checks the
-   * source repo with `git fsck` in the background and adds that result. Best-effort: a failure leaves the task as it was (the clone is still on disk).
-   */
   /** Resolves when the fsck checks started by earlier stops have finished (tests, orderly shutdown). */
   async settleBackgroundWork(): Promise<void> {
     await Promise.all([...this.backgroundWork]);
   }
 
+  /**
+   * Fetches the clone's HEAD into the source repo as `refs/kookr/opencode/<taskId>` (host git never runs inside the
+   * worker-writable clone; see `extractDeliverable`), reads `PR_BODY.md`, records the result on the task, then checks the
+   * source repo with `git fsck` in the background and adds that result. Best-effort: a failure leaves the task as it was (the clone is still on disk).
+   * A later stop of the same task supersedes an fsck still running from an earlier one: its result is dropped, so it
+   * never overwrites the newer head and PR body. An fsck cut short by a Kookr restart leaves `fsckClean` absent.
+   */
   private async extractDeliverableOf(taskId: string, sourceRepo: string | undefined): Promise<void> {
     try {
       const repo = sourceRepo ?? this.d.taskStore.getTask(taskId)?.cwd;
@@ -522,11 +526,13 @@ export class OpenCodeContainerAdapter {
         ref, head, extractedAt: new Date(this.now).toISOString(),
         ...(body ? { prBody: body.slice(0, PR_BODY_MAX_CHARS) } : {}),
       };
+      const generation = (this.deliverableGeneration.get(taskId) ?? 0) + 1;
+      this.deliverableGeneration.set(taskId, generation);
       this.d.taskStore.recordOpenCodeDeliverable(taskId, deliverable);
       // `git fsck --strict` of a big repo takes about a minute: it must not hold up the stop, so it fills in the result later.
       const check = (async () => {
         const clean = await (this.cfg.fsck ?? fsckClean)(repo).catch(() => false);
-        this.d.taskStore.recordOpenCodeDeliverable(taskId, { ...deliverable, fsckClean: clean });
+        if (this.deliverableGeneration.get(taskId) === generation) this.d.taskStore.recordOpenCodeDeliverable(taskId, { ...deliverable, fsckClean: clean });
       })();
       this.backgroundWork.add(check);
       void check.finally(() => this.backgroundWork.delete(check));
