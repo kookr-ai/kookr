@@ -186,6 +186,32 @@ export function formatPeekReapWarning(warning: PeekSnapshotAgent['reapWarning'])
   return `${head} · kept alive by ${k.actorName ?? 'unknown'} until ${hhmm}: ${k.reason ?? ''}`.trimEnd();
 }
 
+interface PendingPrompt {
+  promptId: string;
+  question: string;
+  options: Array<{ label: string; description?: string }>;
+}
+
+async function fetchPendingPrompt(
+  fetchImpl: typeof fetch,
+  baseUrl: string,
+  agentId: string,
+  env: NodeJS.ProcessEnv,
+): Promise<PendingPrompt | undefined> {
+  try {
+    const res = await fetchImpl(`${baseUrl}/api/agents/${encodeURIComponent(agentId)}/prompt`, {
+      headers: authHeaders(env),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as { prompt?: PendingPrompt };
+    const p = body.prompt;
+    return p && typeof p.promptId === 'string' && typeof p.question === 'string' && Array.isArray(p.options) ? p : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function isPeekSnapshotAgent(value: unknown): value is PeekSnapshotAgent {
   if (!value || typeof value !== 'object') return false;
   return typeof (value as Record<string, unknown>).agentId === 'string';
@@ -533,6 +559,13 @@ export async function runPeekCli(argv: string[], io: PeekCliIo = {}): Promise<nu
     classification: agent?.sessionHealth?.classification,
   });
 
+  // A worker showing a menu: read the live question so the caller can answer it with
+  // `kookr answer --prompt <id>`. Best effort; a refusal (a tool-approval prompt, an
+  // unreadable form) or any failure just leaves it out.
+  const pendingPrompt = agent?.turnState === 'waiting_for_input'
+    ? await fetchPendingPrompt(fetchImpl, baseUrl, agent.agentId, env)
+    : undefined;
+
   const unavailableReason = 'unavailable' in transcript ? transcript.unavailable.reason : undefined;
   const messages = 'messages' in transcript ? transcript.messages : [];
   const view = extractLastMessageView(messages);
@@ -552,6 +585,7 @@ export async function runPeekCli(argv: string[], io: PeekCliIo = {}): Promise<nu
           signals: verdict.signals,
           anomalyExplanation: agent?.anomaly?.explanation,
           reapWarning: agent?.reapWarning ?? undefined,
+          pendingPrompt,
           transcriptSource: 'source' in transcript ? transcript.source : undefined,
           transcriptUnavailable: unavailableReason,
           // Apply --max-chars (tail-kept) in JSON too, so the flag behaves the
@@ -580,6 +614,11 @@ export async function runPeekCli(argv: string[], io: PeekCliIo = {}): Promise<nu
   if (agent?.anomaly?.explanation) out.log(`  note: ${agent.anomaly.explanation}`);
   const reapLine = formatPeekReapWarning(agent?.reapWarning);
   if (reapLine) out.log(`  ${reapLine}`);
+  if (pendingPrompt) {
+    out.log(`  Pending question (answer with: kookr answer ${taskId} --option <n> --prompt ${pendingPrompt.promptId}):`);
+    out.log(`    ${pendingPrompt.question}`);
+    pendingPrompt.options.forEach((o, i) => out.log(`    ${i + 1}. ${o.label}${o.description ? ` — ${o.description}` : ''}`));
+  }
   out.log('');
 
   if (view.lastAssistant === undefined) {

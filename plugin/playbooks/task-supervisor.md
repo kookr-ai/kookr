@@ -55,9 +55,14 @@ the absolute deadline.
   next concrete step. If you steered wrong, retract plainly in the next reply.
 - `kookr reply` refuses with `INPUT_REFUSED` while the worker sits on a choice dialog: a
   permission prompt or an `AskUserQuestion` menu. Typing there would press Enter and pick the
-  highlighted option (issue #3513). Do NOT retry. Read the worker with `kookr peek <taskId>`;
-  if the question is one you are entitled to decide, tell the operator which option to pick,
-  otherwise escalate it as a decision.
+  highlighted option (issue #3513). Do NOT retry. Read the worker with `kookr peek <taskId>`: it
+  prints the pending question, its numbered options and a prompt id.
+- If the question is one you are entitled to decide, answer it with
+  `kookr answer <taskId> --option <n> --prompt <id>` (or `--text "<answer>"` when no option fits),
+  always passing the prompt id from your latest `kookr peek` so a stale answer is refused. If it
+  refuses (a tool-approval prompt, a multi-question form, a screen it does not recognise), do NOT
+  retry blindly: escalate it as a decision. Never answer a question about money, a destructive
+  action or a credential yourself.
 - Compaction: `/compact` is a session command only you can inject. Send
   `kookr reply <taskId> "/compact"` (alone, never bundled with a brief) ONLY when the worker
   is idle at a turn boundary, never mid-turn. Then `kookr peek` until the compaction turn

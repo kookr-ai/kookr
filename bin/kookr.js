@@ -15,6 +15,7 @@ Usage:
   kookr spawn [OPTIONS] [PROMPT...]    Create a task from the current shell.
   kookr open [taskId] [--json]  Open the running dashboard in your browser (deep-link to a task).
   kookr reply <taskId|name> "<text>" [--json]  Deliver a terminal reply to a task's live agent.
+  kookr answer <taskId|name> --option <n> | --text "<text>" [--prompt <id>] [--json]  Answer a worker's menu question.
   kookr reopen <taskId> [--json]  Reopen a terminal task; reports whether it resumes its conversation.
   kookr account list|add|remove|default|test|switch  Named Claude accounts; move a task to another account.
   kookr interrupted status|ask|decide [--json]  Tasks a crash or reboot interrupted: show, ask about, or resume them.
@@ -72,7 +73,7 @@ Options:
   -v, --version                 Print the installed Kookr version.
   -h, --help                    Show this help.
 
-Use --json for one machine-readable output envelope with: spawn, stop, keep-alive, queue, open, reply, reopen, account, interrupted, wisdom-review, ask, supervise, supervision status, sentinel, peek, status, doctor,
+Use --json for one machine-readable output envelope with: spawn, stop, keep-alive, queue, open, reply, answer, reopen, account, interrupted, wisdom-review, ask, supervise, supervision status, sentinel, peek, status, doctor,
 signal, ralph, issue, schedule, playbook, chain, drain, resume, brief, ops digest, ops timers, github, opinion, pr-watch, logs, containers,
 maintenance, lesson, idea, emission, queue-feeder, retro-verify, reflect, orchestration,
 migrate, context-pack, pr-checklist, effort-split, value-density, and wisdom-distill.
@@ -138,6 +139,13 @@ async function main({
   // type a reply. Loads the src/cli module with a dist→src fallback.
   if (command === 'reply') {
     await runReplyCommand(rest, { env, out, err });
+    return exit(process.exitCode ?? 0);
+  }
+
+  // Answer a worker's multiple-choice question by option or text (RFC
+  // attachable-task-supervisor P3a). `kookr reply` refuses menus; this is the checked way.
+  if (command === 'answer') {
+    await runAnswerCommand(rest, { env, out, err });
     return exit(process.exitCode ?? 0);
   }
 
@@ -903,6 +911,21 @@ async function runReplyCommand(argv, { env = process.env, out = console, err = c
   }
   const mod = await importMaybeTs(entry);
   process.exitCode = await mod.runReplyCli(argv, { env, out, err });
+}
+
+async function runAnswerCommand(argv, { env = process.env, out = console, err = console } = {}) {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const distEntry = join(here, '..', 'dist', 'cli', 'kookr-answer.js');
+  const sourceEntry = join(here, '..', 'src', 'cli', 'kookr-answer.ts');
+  const entry = existsSync(distEntry) ? distEntry : sourceEntry;
+  if (!existsSync(entry)) {
+    err.error('[kookr] answer module not found at ' + entry);
+    err.error('[kookr] Run `pnpm build:server` (or `npm run build:server`) first.');
+    process.exitCode = 1;
+    return;
+  }
+  const mod = await importMaybeTs(entry);
+  process.exitCode = await mod.runAnswerCli(argv, { env, out, err });
 }
 
 async function runReopenCommand(argv, { env = process.env, out = console, err = console } = {}) {

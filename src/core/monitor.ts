@@ -1245,15 +1245,25 @@ export class Monitor {
    * (issue #3516). They still clear the dashboard's permission_blocked finding.
    */
   isAwaitingChoice(agentId: string): boolean {
+    return this.getLiveChoiceEvent(agentId) !== undefined;
+  }
+
+  /**
+   * The hook event behind a live choice dialog (see {@link isAwaitingChoice}), or
+   * undefined when none is open: a `permission_request`, or the unanswered
+   * `AskUserQuestion` `tool_use`. Callers that answer the dialog read its
+   * question and options from this event.
+   */
+  getLiveChoiceEvent(agentId: string): AgentEvent | undefined {
     const events = this.agentEvents.get(agentId);
-    if (!events || this.stoppedAgents.has(agentId)) return false;
+    if (!events || this.stoppedAgents.has(agentId)) return undefined;
     const answerEvents = events.filter(
       (event) => !(event.type === 'input_received' && event.source === 'keystroke'),
     );
     const { effectiveEvent } = deriveTurnStateDetails(answerEvents);
-    if (!effectiveEvent) return false;
-    if (effectiveEvent.type === 'permission_request') return true;
-    return effectiveEvent.type === 'tool_use' && effectiveEvent.toolName === 'AskUserQuestion';
+    if (!effectiveEvent) return undefined;
+    if (effectiveEvent.type === 'permission_request') return effectiveEvent;
+    return effectiveEvent.type === 'tool_use' && effectiveEvent.toolName === 'AskUserQuestion' ? effectiveEvent : undefined;
   }
 
   /**

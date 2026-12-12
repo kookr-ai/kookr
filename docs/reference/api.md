@@ -270,6 +270,8 @@ capacity).
 | `POST /api/tasks/:taskId/sessions/:sessionId/reconnect-transport` | Safely rebuild only Kookr's internal dtach attach child for a session — verifies the dtach master pid + socket identity, preserves the agent + master pids and the ring/subscribers, and never writes terminal input or relaunches the agent. `200` on success/inconclusive, `429` on cooldown/retry-cap, `409` on identity/socket/unknown-session, `501` if the backend has no reconnect support, `502` if the fresh attach cannot be opened |
 | `DELETE /api/tasks/:id` | Stop and remove a task. Returns `409 {code: "task_cleanup_in_progress", error}` while an exact dependency-probe cleanup marker owns the record; retry after reconciliation clears it |
 | `POST /api/agents/:id/message` | Send a message or hint to a running agent |
+| `GET /api/agents/:id/prompt` | The question a worker is showing in its menu: `{ agentId, prompt: { promptId, question, header?, options: [{label, description?}] } }`. `409 {code}` when there is nothing Kookr may answer: `no_live_prompt`, `tool_approval` (a tool-permission prompt), `unsupported_prompt` (several questions, multi-select, unreadable); `404` unknown agent |
+| `POST /api/agents/:id/answer` | Answer that question: body `{ option?: number, text?: string, promptId?: string }`, exactly one of `option` (1-based) or `text`. Presses the option key, or the "type something" row then the text. Checks first that `promptId` still names the live question and that a fresh screen capture shows the menu. `200 { ok, agentId, promptId, option?: {number, label}, text? }`; `400` malformed or `invalid_option`; `409 {code}` refused, nothing typed (`stale_prompt`, `screen_not_recognised`, `text_entry_not_recognised`, `answer_in_flight`, plus the `GET` codes); `502 send_failed`. Used by `kookr answer`; accepts `X-Kookr-Actor` |
 | `GET /api/agents/:agentId/edit-events/:toolUseId` | Fetch a recorded Edit/Write tool event for diff display |
 | `GET /api/sessions/:sessionId/effective-hook-settings` | Resolved per-session hook settings |
 | `GET /api/grok-auth-status` | Offline Grok credential-cache verdict for the Launch dialog. Returns `{ status: "ok" \| "missing" \| "expired" \| "invalid", loginCommand, message, launchWouldRefuse, roundRobinIndex }`. Secret-free (no access tokens, refresh tokens, or API keys). `launchWouldRefuse` is true when an explicit `grok-build` launch would be refused before a terminal exists. `loginCommand` is `grok login --device-code`. The SPA fails open: a missing verdict must not disable Launch. |
@@ -1163,7 +1165,7 @@ instance (issue #1526 Phase B / FM12, FM16).
 Every mutating task-lifecycle route — `DELETE /api/tasks/:id`,
 `POST /api/tasks/:id/complete`, `POST /api/tasks/:id/reopen`,
 `POST /api/tasks/abort`, `POST /api/tasks/completion-ready/ack-all`, and
-`POST /api/agents/:id/message` — accepts an optional `X-Kookr-Actor` request
+`POST /api/agents/:id/message` and `POST /api/agents/:id/answer` — accept an optional `X-Kookr-Actor` request
 header identifying the caller, e.g. `lucy-supervisor`, `dashboard`,
 `agent:<taskId>`, `cli`. The resolved actor is recorded in `audit.jsonl` rows
 (`task.deleteTask`, `task.batchAbort`, `task.complete`, `task.reopen`,

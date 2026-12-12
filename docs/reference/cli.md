@@ -963,17 +963,17 @@ installed `kookr` as well as from a source checkout.
 
 ## Server Discovery
 
-`kookr spawn`, `kookr stop`, `kookr open`, `kookr reply`, `kookr reopen`, `kookr account switch`, `kookr ask`, `kookr peek`, `kookr signal`, `kookr status`, `kookr brief`, `kookr ops`, and `kookr github` discover the active Kookr instance with this precedence:
+`kookr spawn`, `kookr stop`, `kookr open`, `kookr reply`, `kookr answer`, `kookr reopen`, `kookr account switch`, `kookr ask`, `kookr peek`, `kookr signal`, `kookr status`, `kookr brief`, `kookr ops`, and `kookr github` discover the active Kookr instance with this precedence:
 
 1. `KOOKR_API_BASE_URL`
 2. `KOOKR_PORT`
 3. Probe local ports `4800` and `4801`
 
-Ambiguity handling differs by command family: `kookr spawn` / `kookr stop` / `kookr open` / `kookr reply` / `kookr reopen` / `kookr account switch` / `kookr peek` / `kookr signal` / `kookr ralph` exit with an ambiguity error when both default ports respond and no explicit target is set. `kookr status`, `kookr brief`, `kookr ops`, and `kookr github` pick the first healthy port (`4800`, then `4801`).
+Ambiguity handling differs by command family: `kookr spawn` / `kookr stop` / `kookr open` / `kookr reply` / `kookr answer` / `kookr reopen` / `kookr account switch` / `kookr peek` / `kookr signal` / `kookr ralph` exit with an ambiguity error when both default ports respond and no explicit target is set. `kookr status`, `kookr brief`, `kookr ops`, and `kookr github` pick the first healthy port (`4800`, then `4801`).
 
 ## JSON Output
 
-`kookr spawn`, `kookr stop`, `kookr open`, `kookr reply`, `kookr reopen`, `kookr account`, `kookr ask`, `kookr peek`, `kookr status`, `kookr ops digest`, `kookr ops timers`, `kookr ralph` (and their deprecated standalone aliases), `kookr github`, and `kookr migrate` accept `--json`. JSON mode prints exactly one envelope to stdout and suppresses human-oriented output:
+`kookr spawn`, `kookr stop`, `kookr open`, `kookr reply`, `kookr answer`, `kookr reopen`, `kookr account`, `kookr ask`, `kookr peek`, `kookr status`, `kookr ops digest`, `kookr ops timers`, `kookr ralph` (and their deprecated standalone aliases), `kookr github`, and `kookr migrate` accept `--json`. JSON mode prints exactly one envelope to stdout and suppresses human-oriented output:
 
 ```json
 {
@@ -2244,6 +2244,45 @@ or an unexpected shape, or the reply could not be delivered (the delivery reques
 failed, was rejected, or returned an unexpected body), `5` ambiguous — either two
 instances reachable (`AMBIGUOUS_PORT`; set `KOOKR_PORT`) or more than one live agent
 matched the reference (`AMBIGUOUS_AGENT`).
+
+## `kookr answer`
+
+Answer a worker's **multiple-choice question** from the command line, by option number or with free
+text. `kookr reply` refuses to type into a menu (see above), so a supervisor that met a worker's
+`AskUserQuestion` menu had to escalate it to the operator. `kookr answer` is the explicit, checked
+way through (RFC `rfc-attachable-task-supervisor.md`, P3a). It is a thin client for
+`POST /api/agents/:id/answer`.
+
+```bash
+kookr peek <taskRef>                          # prints the question, numbered options and a prompt id
+kookr answer <taskRef> --option 2 --prompt <id>
+kookr answer <taskRef> --text "use the staging key" --prompt <id> [--json]
+```
+
+**What the server checks before it presses anything.** All of these must hold, otherwise nothing
+is typed, the route answers `409` (`400` for a malformed request) and `kookr answer` exits `2` with
+`ANSWER_REFUSED` and `details.reason`:
+
+- The agent's live dialog is an `AskUserQuestion` with exactly one single-select question.
+  Tool-approval prompts (`tool_approval`), multi-question or multi-select forms and menus of more
+  than nine rows (`unsupported_prompt`) are refused, because Kookr has no never-policy yet to judge a
+  tool call.
+- `--prompt` still names the live question (`stale_prompt` otherwise). `kookr peek` prints the id
+  when a worker waits on a menu. Always pass it: without it the answer goes to whatever question is
+  live.
+- A fresh capture of the agent's screen shows the question's numbered menu, with the label of the
+  chosen option (`screen_not_recognised` otherwise).
+
+**How the answer is sent.** An option is the number key, which selects and submits it (no Enter is
+sent). Free text presses the menu's "type something" row, waits until the screen shows the cursor on
+it (`text_entry_not_recognised` otherwise), types the text, and re-checks the screen just before
+Enter. One answer per session runs at a time (`answer_in_flight`). The answer is recorded in the
+interaction log with the `cli` actor.
+
+Task resolution, instance discovery, authorization and the `--json` envelope match `kookr reply`.
+Exit codes: `0` delivered, `2` usage error, no live agent, or refused (see `details.reason`), `3` no
+server reachable, `4` server error (a lost connection says the answer may have been sent: `kookr
+peek` before retrying), `5` ambiguous instance, agent or task-id prefix.
 
 ## `kookr supervise`
 
