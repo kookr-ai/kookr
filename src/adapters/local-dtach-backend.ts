@@ -111,6 +111,9 @@ import { LocalDtachStream } from './local-dtach-stream.js';
 export type { LocalDtachBackendOptions } from './local-dtach-shared.js';
 export { buildDtachSpawn } from './local-dtach-shared.js';
 
+/** How long `getSessionRootPid` reuses a verified master off Linux, where verifying spawns `ps`. */
+export const ROOT_PID_VERIFY_TTL_MS = 10_000;
+
 export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagnosticsSource {
   private readonly instanceDir: string;
   private readonly manifestStore: DtachManifestStore;
@@ -139,6 +142,8 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
 
   /** Active attached sessions (persistent internal attaches). */
   private readonly attached = new Map<SessionId, AttachedSession>();
+  /** `<pid>\0<sock>` -> time until which `getSessionRootPid` trusts a verified master (off Linux). */
+  private readonly rootPidVerifiedUntil = new Map<string, number>();
 
   /** Cumulative re-attach counters reported via `getStats`. */
   private readonly reattachCounts: Record<SessionId, number> = {};
@@ -670,8 +675,31 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
     if (!entry || entry.status === 'pending') return null;
     // Never report an unverified manifest pid: it may have been recycled by an
     // unrelated host process (kookr-ai/kookr#4352, #4374).
-    const pid = this.verifiedManifestMasterPid(entry);
+    const pid = this.verifiedRootPid(entry);
     return pid > 0 ? pid : null;
+  }
+
+  /**
+   * `verifiedManifestMasterPid` for the polled root-pid read. Off Linux the
+   * check spawns `ps` synchronously (no `/proc`), and the job snapshotter calls
+   * this once per live session on every pass (issue #4406). A master that was
+   * verified a moment ago is still the same process: a pid cannot be recycled
+   * while its process lives, so a positive result is reused for
+   * {@link ROOT_PID_VERIFY_TTL_MS}. A failed check is never cached. Linux reads
+   * `/proc`, which is cheap, and keeps checking every time.
+   */
+  private verifiedRootPid(entry: DtachManifestEntry): number {
+    if (process.platform === 'linux') return this.verifiedManifestMasterPid(entry);
+    const key = `${entry.pid}\0${entry.sock}`;
+    const now = Date.now();
+    const cachedUntil = this.rootPidVerifiedUntil.get(key);
+    if (cachedUntil !== undefined && now < cachedUntil && entry.pid > 0) return entry.pid;
+    const pid = this.verifiedManifestMasterPid(entry);
+    if (pid > 0) {
+      for (const [k, until] of this.rootPidVerifiedUntil) if (until <= now) this.rootPidVerifiedUntil.delete(k);
+      this.rootPidVerifiedUntil.set(key, now + ROOT_PID_VERIFY_TTL_MS);
+    } else this.rootPidVerifiedUntil.delete(key);
+    return pid;
   }
 
   async getSessionStartedAt(id: SessionId): Promise<number | null> {

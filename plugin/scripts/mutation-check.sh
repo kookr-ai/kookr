@@ -14,14 +14,16 @@
 #   3. with --with-uncommitted, applies the caller's uncommitted changes to
 #      tracked files and copies the untracked, non-ignored files;
 #   4. links each node_modules directory the caller has (top level and one
-#      level down), or prints the install command when there is none;
+#      level down), or prints the install command when there is none; links
+#      the caller's vendor/dtach too (an untracked build artifact), so tests
+#      gated on the dtach binary run instead of skipping;
 #   5. runs the test command; if it is not green, stops with exit 3, because
 #      a failure after the change would mean nothing (exit 5 if it hit the
 #      time limit instead);
 #   6. changes exactly one line, addressed by number, and refuses an address
 #      that is empty, out of range, or whose text does not match --from;
 #   7. reruns the test and prints `killed` (with the failure lines),
-#      `survived`, or `killed (timeout)` when the change made it run past the
+#      `survived` (with a warning when the run skipped tests), or `killed (timeout)` when the change made it run past the
 #      time limit;
 #   8. removes the worktree and the scratch directory, also on failure or on
 #      Ctrl-C.
@@ -334,6 +336,14 @@ if [ ! -d "$REPO/node_modules" ]; then
   fi
 fi
 
+# vendor/dtach holds the dtach binary: an untracked build artifact (vendor/ is
+# git-ignored), so a fresh worktree has none. Without it the tests that need
+# dtach fall back to PATH and skip when it is absent, and a mutant would read
+# "survived" without having been tested (issue #4406). Link it like node_modules.
+if [ -x "$REPO/vendor/dtach/dtach" ] && [ ! -e "$WT/vendor/dtach" ]; then
+  mkdir -p "$WT/vendor" && ln -s "$REPO/vendor/dtach" "$WT/vendor/dtach" || die_setup "could not link vendor/dtach"
+fi
+
 # ---- 5./7. Test runs --------------------------------------------------------
 
 if [ "$MODE" = vitest ]; then
@@ -433,6 +443,11 @@ MUT_STATUS=$?
 if [ "$MUT_STATUS" -eq 0 ]; then
   printf 'survived\n'
   note "the test still passes with the change: it does not catch this regression"
+  # A skipped test cannot catch anything: "survived" may only mean the test that
+  # covers the line did not run (a missing binary or tool, an unset variable).
+  if grep -qE '[0-9]+ (skipped|todo)' "$SCRATCH/mutant.log"; then
+    note "WARNING: the run skipped tests ($(grep -oE '[0-9]+ (skipped|todo)' "$SCRATCH/mutant.log" | head -n 1)). 'survived' may mean the covering test did not run; check its skip condition (for example a missing dtach binary) before trusting it"
+  fi
   exit 1
 fi
 if [ "$MUT_STATUS" -eq 124 ]; then

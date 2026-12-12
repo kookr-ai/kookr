@@ -379,4 +379,30 @@ assert_ran_in_removed_worktree "$RUN_LOG" "$R" "mutant timeout"
 [ "$(fingerprint "$R")" = "$BEFORE" ] || fail "mutant timeout: caller checkout changed"
 ok "mutant past --timeout that ignores SIGTERM: 'killed (timeout)', exit 6 within the bound, no process survives, worktree removed"
 
+# ---- vendor/dtach is linked; a survived run that skipped tests warns (issue #4406) ----
+# vendor/ is git-ignored: the caller has a built binary, the worktree does not.
+R5="$WORK/r5"; make_repo "$R5"
+printf 'vendor/\n' >>"$R5/.gitignore"
+g -C "$R5" add .gitignore; g -C "$R5" commit -q -m ignore-vendor
+mkdir -p "$R5/vendor/dtach"
+printf '#!/bin/sh\nexit 0\n' >"$R5/vendor/dtach/dtach"; chmod +x "$R5/vendor/dtach/dtach"
+cat >"$R5/dtach-test.sh" <<'SRC'
+if [ -x vendor/dtach/dtach ]; then echo "1 passed"; else echo "1 skipped"; fi
+. ./calc.sh
+[ "$(add 2 3)" = 5 ] || { echo "AssertionError: add"; exit 1; }
+SRC
+g -C "$R5" add dtach-test.sh; g -C "$R5" commit -q -m dtach-test
+export RUN_LOG="$WORK/run20.log"
+run_mc "$WORK/t20" --repo "$R5" --file calc.sh --line 1 --from 'calculator' --to 'adder' -- sh dtach-test.sh
+assert_rc 1 "dtach linked"
+grep -q 'WARNING' <<<"$ERR" && fail "dtach linked: the binary was not visible in the worktree: $ERR"
+[ -x "$R5/vendor/dtach/dtach" ] || fail "dtach linked: the caller's binary was removed"
+assert_clean_tmp "$WORK/t20" "$R5" "dtach linked"
+rm -rf "$R5/vendor"
+run_mc "$WORK/t21" --repo "$R5" --file calc.sh --line 1 --from 'calculator' --to 'adder' -- sh dtach-test.sh
+assert_rc 1 "survived with skips"
+[ "$OUT" = survived ] || fail "survived with skips: stdout should be 'survived': $OUT"
+grep -q 'WARNING: the run skipped tests (1 skipped)' <<<"$ERR" || fail "survived with skips: warning missing: $ERR"
+ok "vendor/dtach is linked into the worktree; a survived run that skipped tests prints a warning"
+
 printf '\nmutation-check: %d checks passed\n' "$PASS"
