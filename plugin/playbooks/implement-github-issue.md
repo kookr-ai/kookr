@@ -146,14 +146,14 @@ allowOtherAuthors: <true|false>
 
 **What the unit entry skips.**
 - All of Phase 0 (Steps 0a–0f): there is nothing to select, and `TARGET` is the `issues` number. Take `REPO` from `repo`. Resolve `CURRENT_USER` and `ISSUE_TITLE` exactly as Steps 0b and 0f do (`gh api user -q .login`, then the title, which also names the task).
-- Ralph and `.batch-stop`: write no `.batch-stop` and no `$RALPH_VERDICT_FILE` (Phase 9 and the verdict lines of Phase 8 do not apply). Report the PR URL and its final state, or the blocker, in your final message instead.
+- Ralph and `.batch-stop`: write no `.batch-stop` and no `$RALPH_VERDICT_FILE`. That covers Phase 9, the verdict lines of Phase 8, the verdict write in Phase 2.6, and Phase 4's "report `verdict: stalled`" for a worktree collision (report the `worktree_collision` blocker in your final message instead). Report the PR URL and its final state, or the blocker, in your final message instead.
 - Self-continuation: never spawn a successor, whatever `selfContinuation` would say.
-- Slot release: the caller's prompt says when to signal `completion-ready`; the Phase 8.5 lesson decision still comes first.
+- Slot release: Phase 8's "Releasing this task's slot" section (including its `/complete` call) does not apply. The caller's prompt says when to signal `completion-ready`; the Phase 8.5 lesson decision still comes first.
 
 **What it keeps, unchanged.** Phase 0d's author check (run it once on `TARGET` with the `allowOtherAuthors` above, before reading the body), Phases 1, 2.5–2.7, 3–8 and 8.5. Nothing else in this playbook is optional because a caller delegated to it.
 
 **Four rules the unit entry settles (the two procedures used to disagree).**
-1. **Base branch.** Phase 3 decides it: `staging` when `origin/staging` exists, otherwise `main`. The caller does not pass a base; the caller's own context pack uses the same rule.
+1. **Base branch.** Phase 3 decides it: `staging` when `origin/staging` exists, otherwise the repository's default branch. The caller does not pass a base; the caller's own context pack uses the same rule.
 2. **Branch name.** Phase 4's rule: letters, digits, dots, underscores and dashes only. **No `/`**, because the branch name becomes the worktree path. A `<type>/issue-N-...` branch is wrong.
 3. **Incident issues.** Phase 1's incident gate applies: a target labelled `incident`, `p0` or `prod-incident` gets `Refs #N`, never `Closes #N`, and merge is not resolution.
 4. **Claim handling.** The caller spawned you with `--claim-issue`, so you already hold the claim, and the unit entry **fails closed**: replace Phase 2 with the check below. A missing claims API (HTTP 404), a failed lookup, a response that names no owner, or an owner other than `$KOOKR_TASK_ID` stops the run before any edit. Record a `claim_contended` or `claims_api_unavailable` blocker in your report. Phase 2's "404 means proceed" rule is for unsupervised loop runs only.
@@ -165,6 +165,7 @@ OWNER_JSON=$(kookr issue owner "$TARGET" --repo "$REPO" --json 2>/dev/null) \
 printf '%s' "$OWNER_JSON" | jq -e --arg me "${KOOKR_TASK_ID:-}" \
   '.ok == true and .code == "OK" and ((.details.claims | length) == 1) and (.details.claims[0].taskId == $me) and ($me != "")' >/dev/null \
   || { echo "claim_contended: #$TARGET is not claimed by this task; stopping" >&2; exit 1; }
+CLAIMS_API_AVAILABLE=1; CLAIM_OWNED=1   # the kept phases' claim release snippets read these
 ```
 
 The caller keeps the pieces that make delivery auditable: its own merge header, the `pr_create_guard` call, the `kookr issue owner` read-before-push and the `children.json` delivery record. Run those as the caller's prompt says, around Phase 7; they add to this procedure and never replace a step of it.
@@ -505,11 +506,12 @@ When all three hold, run `gh issue edit "$TARGET" -R "$REPO" --remove-label bloc
 Check if the repo uses a `staging` branch:
 
 ```bash
-BASE_BRANCH="$(git branch -r | grep -q 'origin/staging' && echo "staging" || echo "main")"
+BASE_BRANCH="$(git rev-parse --verify -q origin/staging >/dev/null && echo "staging" \
+  || gh repo view "$REPO" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null || echo "main")"
 echo "$BASE_BRANCH"
 ```
 
-Use the result as the PR base branch.
+Use the result as the PR base branch: `staging` when it exists, otherwise the repository's default branch (`main` if even that lookup fails).
 
 ## Phase 4: Find or Create Worktree
 

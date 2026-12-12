@@ -1021,18 +1021,20 @@ describe('one delivery procedure: the IGI unit entry used by Deliver GitHub Issu
     });
 
     test('settles the four disagreements: base, branch name, incident Refs, claim handling', () => {
-      expect(unit).toContain('`staging` when `origin/staging` exists, otherwise `main`');
+      expect(unit).toContain('`staging` when `origin/staging` exists, otherwise the repository\'s default branch');
       expect(unit).toContain('**No `/`**');
       expect(unit).toContain('`Refs #N`, never `Closes #N`');
       expect(unit).toContain('the unit entry **fails closed**');
       // The rules the unit entry points at must still say that in the phases themselves.
-      expect(igi).toContain(`BASE_BRANCH="$(git branch -r | grep -q 'origin/staging' && echo "staging" || echo "main")"`);
+      expect(igi).toContain(`BASE_BRANCH="$(git rev-parse --verify -q origin/staging >/dev/null && echo "staging" \\`);
+      expect(igi).toContain(`gh repo view "$REPO" --json defaultBranchRef --jq '.defaultBranchRef.name'`);
       expect(igi).toContain('Use only letters, digits, dots, underscores, dashes (no `/`');
       expect(igi).toContain('Use `Refs #<TARGET>` (never `Closes #<TARGET>`)');
     });
 
     test('the batch plan, context pack and bundle worktree use the same base rule as Phase 3', () => {
-      expect(pib).toContain(`BASE_BRANCH="$(git -C "$LOCAL" branch -r | grep -q 'origin/staging' && echo staging || echo "$DEFAULT_BRANCH")"`);
+      // Same rule as IGI Phase 3: staging when it exists, else the default branch.
+      expect(pib).toContain(`BASE_BRANCH="$(git -C "$LOCAL" rev-parse --verify -q origin/staging >/dev/null && echo staging || echo "$DEFAULT_BRANCH")"`);
       expect(pib).toContain('"baseBranch": "<BASE_BRANCH from Phase 1>"');
       expect(pib).toContain('origin/<BASE_BRANCH from Phase 1>');
     });
