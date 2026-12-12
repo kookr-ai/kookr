@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 import { createSnapshotMessage, getAgentStateProjected } from '../use-cases/get-snapshot.js';
 import { AgentInputRefusedError, sendDirectAgentInput } from '../use-cases/agent-input.js';
 import { ACTOR_HEADER, resolveLifecycleActor } from '../actor-attribution.js';
+import { AnswerRefusedError, createWorkerPromptAnswerer } from '../use-cases/answer-worker-prompt.js';
 import { parseJsonObject, type AgentRouteDeps } from './shared.js';
 
 /** Shape of the /api/agents/:id/edit-events/:toolUseId response.
@@ -96,6 +97,53 @@ export function registerAgentRoutes(app: Hono, deps: AgentRouteDeps): void {
       return c.json({ error: 'unknown session' }, 404);
     }
     return c.json(effective);
+  });
+
+  // Answering a worker's menu (RFC attachable-task-supervisor, P3a). `kookr reply` refuses to
+  // type into a menu; these two routes read the live question and answer it by explicit option.
+  const answerer = createWorkerPromptAnswerer({ monitor, adapter, interactionLog });
+
+  app.get('/api/agents/:id/prompt', (c) => {
+    const agentId = c.req.param('id');
+    if (!SAFE_ID_RE.test(agentId)) return c.json({ error: 'invalid agent id' }, 400);
+    if (!getAgentStateProjected({ monitor, taskStore: deps.taskStore }, agentId)) {
+      return c.json({ error: `Agent not found: ${agentId}` }, 404);
+    }
+    const prompt = answerer.peek(agentId);
+    if (prompt instanceof AnswerRefusedError) return c.json({ error: prompt.message, code: prompt.code }, 409);
+    return c.json({ agentId, prompt });
+  });
+
+  app.post('/api/agents/:id/answer', async (c) => {
+    const agentId = c.req.param('id');
+    if (!SAFE_ID_RE.test(agentId)) return c.json({ error: 'invalid agent id' }, 400);
+    const body = await parseJsonObject(c) as { option?: unknown; text?: unknown; promptId?: unknown } | null;
+    if (!body) return c.json({ error: 'body must be a JSON object' }, 400);
+    if (body.option !== undefined && typeof body.option !== 'number') return c.json({ error: 'option must be a number' }, 400);
+    if (body.text !== undefined && typeof body.text !== 'string') return c.json({ error: 'text must be a string' }, 400);
+    if (body.promptId !== undefined && typeof body.promptId !== 'string') return c.json({ error: 'promptId must be a string' }, 400);
+    if (!getAgentStateProjected({ monitor, taskStore: deps.taskStore }, agentId)) {
+      return c.json({ error: `Agent not found: ${agentId}` }, 404);
+    }
+    const actor = resolveLifecycleActor('api', c.req.header(ACTOR_HEADER));
+    try {
+      const result = await answerer.answer(
+        agentId,
+        { option: body.option, text: body.text, promptId: body.promptId },
+        actor.actorId,
+      );
+      broadcastToAll(createSnapshotMessage({ monitor, serverCwd, activityMetaProvider: hookIngestion, ...(deps.taskStore ? { relationTaskStore: deps.taskStore } : {}) }));
+      return c.json({ ok: true, agentId, ...result });
+    } catch (err) {
+      if (err instanceof AnswerRefusedError) {
+        // 409: the answer was not sent because the prompt is not one Kookr may safely answer now
+        // (text_entry_not_recognised is the exception: the text row was already pressed, see the use-case).
+        // 400 for a malformed request; 502 when the keys could not be written.
+        const status = err.code === 'invalid_option' ? 400 : err.code === 'send_failed' ? 502 : 409;
+        return c.json({ error: err.message, code: err.code }, status);
+      }
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+    }
   });
 
   app.post('/api/agents/:id/message', async (c) => {

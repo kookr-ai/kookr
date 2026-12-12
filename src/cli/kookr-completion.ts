@@ -123,6 +123,11 @@ export const KOOKR_COMPLETION_COMMANDS: readonly CommandCompletion[] = [
     flags: ['--json', '-h', '--help'],
   },
   {
+    // Answer a worker's menu question (RFC attachable-task-supervisor P3a); keep in sync with src/cli/kookr-answer.ts.
+    name: 'answer',
+    flags: ['--option', '--text', '--prompt', '--json', '-h', '--help'],
+  },
+  {
     // Reopen a terminal task (#3671). Positional is the task id; keep in sync
     // with src/cli/kookr-reopen.ts.
     name: 'reopen',
@@ -585,6 +590,7 @@ function renderBashCompletion(): string {
   const accountFlags = flagsFor('account');
   const openFlags = flagsFor('open');
   const replyFlags = flagsFor('reply');
+  const answerFlags = flagsFor('answer');
   const reopenFlags = flagsFor('reopen');
   const askFlags = flagsFor('ask');
   const peekFlags = flagsFor('peek');
@@ -778,6 +784,9 @@ _kookr()
       ;;
     reply)
       COMPREPLY=( $(compgen -W "${replyFlags}" -- "\${cur}") )
+      ;;
+    answer)
+      COMPREPLY=( $(compgen -W "${answerFlags}" -- "\${cur}") )
       ;;
     reopen)
       COMPREPLY=( $(compgen -W "${reopenFlags}" -- "\${cur}") )
@@ -1079,6 +1088,7 @@ function renderZshCompletion(): string {
   const accountFlags = flagsFor('account');
   const openFlags = flagsFor('open');
   const replyFlags = flagsFor('reply');
+  const answerFlags = flagsFor('answer');
   const reopenFlags = flagsFor('reopen');
   const askFlags = flagsFor('ask');
   const peekFlags = flagsFor('peek');
@@ -1228,6 +1238,9 @@ _kookr()
       ;;
     reply)
       compadd -- ${replyFlags}
+      ;;
+    answer)
+      compadd -- ${answerFlags}
       ;;
     reopen)
       compadd -- ${reopenFlags}

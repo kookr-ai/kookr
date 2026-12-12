@@ -1157,6 +1157,21 @@ describe('Monitor', () => {
       expect(monitor.isAwaitingChoice('nobody')).toBe(false);
     });
 
+    test('getLiveChoiceEvent returns the event behind the open dialog, and nothing once it is answered', () => {
+      monitor.processEvents('agent-1', [
+        makeToolUse('s1', 'AskUserQuestion'),
+        makePermissionRequest('s1', 'AskUserQuestion'),
+      ]);
+      expect(monitor.getLiveChoiceEvent('agent-1')).toMatchObject({ type: 'permission_request', toolName: 'AskUserQuestion' });
+
+      monitor.processEvents('agent-2', [makeToolUse('s2', 'AskUserQuestion')]);
+      expect(monitor.getLiveChoiceEvent('agent-2')).toMatchObject({ type: 'tool_use', toolName: 'AskUserQuestion' });
+
+      monitor.processEvents('agent-1', [makeToolResult('s1', 'AskUserQuestion')]);
+      expect(monitor.getLiveChoiceEvent('agent-1')).toBeUndefined();
+      expect(monitor.getLiveChoiceEvent('nobody')).toBeUndefined();
+    });
+
     describe('keystroke overlays (issue #3516)', () => {
       test('stays true after a dashboard keystroke at a tool permission prompt, while the finding clears', () => {
         monitor.processEvents('agent-1', [makePermissionRequest('s1', 'Bash')]);

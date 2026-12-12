@@ -38,7 +38,9 @@ function fakeFetch({
   snapshotStatus = 200,
   transcript = { taskId: 't1', source: 'stored', messages: [] as TranscriptMessage[] } as unknown,
   transcriptStatus = 200,
+  prompt,
 }: {
+  prompt?: unknown;
   port?: number;
   healthyPorts?: number[];
   agents?: unknown;
@@ -63,6 +65,9 @@ function fakeFetch({
         status: snapshotStatus,
         json: async () => agents,
       } as unknown as Response;
+    }
+    if (url.includes('/prompt')) {
+      return { ok: prompt !== undefined, status: prompt === undefined ? 409 : 200, json: async () => ({ prompt }) } as unknown as Response;
     }
     if (url.includes('/transcript')) {
       return {
@@ -561,5 +566,42 @@ describe('formatPeekReapWarning (issue #4241)', () => {
       remainingMs: 30 * 60_000,
       keptAliveBy: { actorName: 'the lead', reason: 'waiting on CI', untilMs: until },
     })).toBe('closing in 30m (hung_suspect_ttl) · kept alive by the lead until 14:30: waiting on CI');
+  });
+});
+
+describe('runPeekCli: pending question', () => {
+  const waiting = [{ agentId: 'kookr-w1', taskId: 't1', taskName: 'worker', taskStatus: 'inProgress', turnState: 'waiting_for_input' }];
+  const prompt = { promptId: 'abc123def456', question: 'Which color?', options: [{ label: 'Red', description: 'warm' }, { label: 'Green' }] };
+
+  it('prints the question, its options and the answer command when the worker waits on a menu', async () => {
+    const { impl } = fakeFetch({ agents: waiting, prompt });
+    const io = captureIo();
+    expect(await runPeekCli(['t1'], { env: BASE_ENV, out: io.out, err: io.err, fetchImpl: impl })).toBe(0);
+    const text = io.logs.join('\n');
+    expect(text).toContain('Which color?');
+    expect(text).toContain('1. Red — warm');
+    expect(text).toContain('2. Green');
+    expect(text).toContain('kookr answer t1 --option <n> --prompt abc123def456');
+  });
+
+  it('includes pendingPrompt in the JSON envelope', async () => {
+    const { impl } = fakeFetch({ agents: waiting, prompt });
+    const io = captureIo();
+    await runPeekCli(['t1', '--json'], { env: BASE_ENV, out: io.out, err: io.err, fetchImpl: impl });
+    expect(JSON.parse(io.logs[0]).details.pendingPrompt).toMatchObject({ promptId: 'abc123def456' });
+  });
+
+  it('does not ask for a prompt unless the worker is waiting for input', async () => {
+    const { impl, requests } = fakeFetch({ agents: [{ ...waiting[0], turnState: 'running' }], prompt });
+    const io = captureIo();
+    await runPeekCli(['t1'], { env: BASE_ENV, out: io.out, err: io.err, fetchImpl: impl });
+    expect(requests.some((r) => r.url.includes('/prompt'))).toBe(false);
+  });
+
+  it('leaves the question out when the server refuses it (a tool-approval prompt)', async () => {
+    const { impl } = fakeFetch({ agents: waiting });
+    const io = captureIo();
+    expect(await runPeekCli(['t1'], { env: BASE_ENV, out: io.out, err: io.err, fetchImpl: impl })).toBe(0);
+    expect(io.logs.join('\n')).not.toContain('Pending question');
   });
 });
