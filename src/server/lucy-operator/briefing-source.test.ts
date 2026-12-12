@@ -15,12 +15,12 @@ function finishedTask(raisedAgoMs: number): LookTask {
 
 describe('operatorBriefingInput: "says it is finished"', () => {
   test('is not a need until it has stood as long as the line she writes about it waits (#4149)', () => {
-    const fresh = operatorBriefingInput([finishedTask(LUCY_SAYS_REVIEW_HOLD_MS - 1000)], [], [], NOW);
+    const fresh = operatorBriefingInput([finishedTask(LUCY_SAYS_REVIEW_HOLD_MS - 1000)], [], [], undefined, NOW);
     expect(fresh.tasks[0]!.attention).toBeUndefined();
   });
 
   test('is a need once the hold is over', () => {
-    const old = operatorBriefingInput([finishedTask(LUCY_SAYS_REVIEW_HOLD_MS)], [], [], NOW);
+    const old = operatorBriefingInput([finishedTask(LUCY_SAYS_REVIEW_HOLD_MS)], [], [], undefined, NOW);
     expect(old.tasks[0]!.attention).toBe('wants_review');
   });
 });
