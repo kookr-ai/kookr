@@ -163,7 +163,8 @@ code, kbd { font-family: var(--font-mono); }
 .queue-dots { gap: 4px; }
 .queue-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
 .queue-dot.current { background: var(--amber); }
-.queue-text { font-size: 12px; color: var(--text-muted); }
+.queue-text { font-size: 12px; color: var(--text-muted); white-space: nowrap; }
+.queue-text-short { display: none; }
 
 .logo {
   display: inline-flex;

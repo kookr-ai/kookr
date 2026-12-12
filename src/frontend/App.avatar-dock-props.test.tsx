@@ -74,6 +74,10 @@ vi.mock('./components/OperationsPanel.js', () => ({
 vi.mock('./components/DetailPanel.js', () => ({
   DetailPanel: () => React.createElement('div', { 'data-testid': 'detail-panel' }),
 }));
+// The real sidebar needs projects to draw anything; only the queue figure App hands it matters here.
+vi.mock('./components/ProjectSidebar.js', () => ({
+  ProjectSidebar: (props: { queues?: { needsYou: number } }) => React.createElement('nav', { 'data-testid': 'mock-sidebar', 'data-needs-you': String(props.queues?.needsYou) }),
+}));
 vi.mock('./components/FindingsPanel.js', () => ({
   FindingsPanel: () => React.createElement('div', { 'data-testid': 'findings-panel' }),
 }));
@@ -215,6 +219,28 @@ describe('App passes the Talk shortcut and the shortcut block to Lucy’s panel 
     });
     expect(dock.props!.needsYouCount).toBe(2);
     expect(dock.props!.permissionCount).toBe(1);
+    __resetOperatorAsksForTests();
+    __resetLucyPermissionForTests();
+  });
+
+  test('hands the sidebar\u2019s "Needs you" queue the same total as the dock (#4271)', async () => {
+    __resetOperatorAsksForTests();
+    __resetLucyPermissionForTests();
+    await renderApp();
+    const queue = () => ({ textContent: container.querySelector('[data-testid="mock-sidebar"]')?.getAttribute('data-needs-you') });
+    expect(queue()?.textContent).toBe('0');
+    await act(async () => {
+      handleOperatorAsks([{
+        id: 'a1b2c3d4e5f6', taskId: 't1', taskName: 'Fix login', question: 'Ship?', options: ['Yes'], allowText: false,
+        state: 'pending', createdAt: Date.now(), expiresAt: Date.now() + 600_000,
+      }]);
+      handleLucyPermissionCards({
+        type: 'lucyPermissionCards',
+        cards: [{ promptId: 'p1', taskId: 't2', agentId: 'ag2', toolName: 'Bash', command: 'ls', since: Date.now() }],
+      });
+    });
+    expect(queue()?.textContent).toBe('2');
+    expect(queue()?.textContent).toBe(String(dock.props!.needsYouCount));
     __resetOperatorAsksForTests();
     __resetLucyPermissionForTests();
   });
