@@ -109,6 +109,8 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 export interface LucyTypedState {
   /** The operator feature is switched off on the server: nothing can be sent. */
   off: boolean;
+  /** Why, in the server's words, when it said (the key of the service in use is missing); the setup card shows it. */
+  offReason?: string;
   /** A reply is still arriving in this tab; the next request waits for it. */
   busy: boolean;
   /** What a screen reader is told (the thread is a silent log). A new `seq` each time, so the same words are read again. */
@@ -216,6 +218,15 @@ export async function sendTypedTurn(
       body: JSON.stringify({ text, conversationId: typedConversationId(), input: 'typed', ...(context ? { context } : {}) }),
     });
     if (response.status === 404) return { ok: false, reason: 'feature_off', message: '' };
+    if (response.status === 503) {
+      // Switched on but unusable (a key is missing): the same as off for the composer, with the server's reason for the setup card.
+      const body = (await response.json().catch(() => null)) as { error?: unknown; message?: unknown } | null;
+      if (body?.error === 'lucy_operator_unavailable') {
+        return { ok: false, reason: 'feature_off', message: typeof body.message === 'string' ? body.message : '' };
+      }
+      const message = typeof body?.message === 'string' ? body.message : 'Lucy is not available right now.';
+      return { ok: false, reason: 'failed', message };
+    }
     if (!response.ok || !response.body) {
       const body = (await response.json().catch(() => null)) as { message?: unknown } | null;
       const message = typeof body?.message === 'string' ? body.message : 'Lucy is not available right now.';
@@ -276,6 +287,25 @@ export async function sendTypedTurn(
   }
 }
 
+/** What her entry says when the server has no conversation with her (no model key): the thread's setup card has the how. */
+export const NOT_SET_UP_TEXT = 'Lucy\u2019s conversation is not set up on this server, so I could not answer.';
+/** What the "What can you do?" button answers, on this page, without a model: it works before any key is set. */
+export const CAPABILITY_QUESTION = 'What can you do?';
+export const CAPABILITY_TEXT = [
+  'I am the assistant inside Kookr. I can:',
+  '- tell you what is going on across your tasks, and what waits on you',
+  '- read one task, what its terminal shows, and the questions tasks asked you',
+  '- open a task on your screen',
+  '- when you allow it, propose starting a task, or answering, replying to or closing one: nothing happens until you confirm the card',
+  'I cannot approve permission prompts, stop a task or merge.',
+].join('\n');
+export const CAPABILITY_CHIPS: readonly string[] = ['Brief me', 'What needs me right now?'];
+
+/** The turn ended with no answer from her (the server has no conversation with her, or it is unusable): the composer and chips go, and the thread explains. */
+export function markLucyTypedUnavailable(reason?: string): void {
+  if (!typedState.off) setTypedState({ off: true, ...(reason ? { offReason: reason } : {}) });
+}
+
 /** What her entry says when a turn ended without a word from her. */
 export const NO_REPLY_TEXT = 'Lucy did not answer. Try again.';
 
@@ -306,8 +336,10 @@ async function runTypedTurn(sentence: string, fetcher: typeof fetch, context?: L
     say(result.reply.trim() ? result.reply : NO_REPLY_TEXT);
     setTypedState({ busy: false });
   } else if (result.reason === 'feature_off') {
-    removeConversationEntries([youId, lucyId]);
-    setTypedState({ busy: false, off: true });
+    // The operator's words stay, and her entry says why nothing came back; the thread's setup card says what to do.
+    updateConversationEntry(lucyId, { text: NOT_SET_UP_TEXT, status: 'error', doing: null });
+    say(NOT_SET_UP_TEXT);
+    setTypedState({ busy: false, off: true, ...(result.message ? { offReason: result.message } : {}) });
   } else {
     updateConversationEntry(lucyId, { text: result.message, status: 'error', doing: null });
     say(result.message);
@@ -322,7 +354,15 @@ async function runTypedTurn(sentence: string, fetcher: typeof fetch, context?: L
  */
 export function sendLucyTypedText(text: string, options: { fetcher?: typeof fetch } = {}): boolean {
   const sentence = text.trim().slice(0, MAX_LUCY_TURN_TEXT_CHARS);
-  if (!sentence || typedState.off || typedState.busy) return false;
+  if (!sentence) return false;
+  // Before the off check: this answer is built in, so it is the one thing that works when she has no key.
+  if (sentence.toLowerCase() === CAPABILITY_QUESTION.toLowerCase() && !typedState.busy) {
+    // A fixed answer, written here: no model call, no cost, and it works before a key is set (issue #4363).
+    appendConversationEntry({ kind: 'typed-you', text: sentence });
+    appendConversationEntry({ kind: 'typed-lucy', text: CAPABILITY_TEXT, status: 'done', chips: [...CAPABILITY_CHIPS] });
+    return true;
+  }
+  if (typedState.off || typedState.busy) return false;
   // `fetch` is looked up when the request is made, so a test's (or the page's) replacement is the one used.
   // What the operator was looking at (issue #4368) goes with this request only.
   void runTypedTurn(sentence, options.fetcher ?? ((input, init) => fetch(input, init)), takeLucyAskContext());

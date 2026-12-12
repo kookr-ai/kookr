@@ -11,6 +11,7 @@ import {
   type CommandFindingItem,
   type CommandProjectItem,
   type CommandTaskItem,
+  ASK_LUCY_MIN_CHARS,
 } from './command-palette-model.js';
 import { taskStatusLabel } from '../presentation.js';
 
@@ -27,6 +28,11 @@ interface CommandPaletteProps {
    * launch flow. When omitted, the palette hides the per-project launch action.
    */
   onLaunchProject?: (projectId: string) => void;
+  /**
+   * Send what was typed to Lucy as a question (issue #4363). Omitted for a read-only viewer: Lucy's answers
+   * draw on every task, so nothing is offered there. Nothing is sent while the operator types; only a press.
+   */
+  onAskLucy?: (text: string) => void;
   onClose: () => void;
 }
 
@@ -35,7 +41,8 @@ type SelectableItem =
   | { kind: 'task'; task: CommandTaskItem }
   | { kind: 'finding'; finding: CommandFindingItem }
   | { kind: 'project'; project: CommandProjectItem }
-  | { kind: 'projectLaunch'; project: CommandProjectItem };
+  | { kind: 'projectLaunch'; project: CommandProjectItem }
+  | { kind: 'askLucy'; text: string };
 
 type RenderRow =
   | { kind: 'header'; key: string; label: string }
@@ -57,6 +64,7 @@ export function CommandPalette({
   onSelectFinding,
   onSelectProject,
   onLaunchProject,
+  onAskLucy,
   onClose,
 }: CommandPaletteProps): React.ReactElement {
   const [query, setQuery] = useState('');
@@ -129,8 +137,18 @@ export function CommandPalette({
         }
       }
     }
+    // Last of all, so a normal match keeps the first place (Enter runs the selected row, which starts at the
+    // first one). With nothing else matching it is the only row, so it is the one Enter runs.
+    const asked = query.trim();
+    if (onAskLucy && !browse && asked.length >= ASK_LUCY_MIN_CHARS) {
+      const index = selectable.length;
+      const item: SelectableItem = { kind: 'askLucy', text: asked };
+      selectable.push(item);
+      rows.push({ kind: 'header', key: 'h-ask-lucy', label: 'Lucy' });
+      rows.push({ kind: 'item', key: 'ask-lucy', index, item });
+    }
     return { rows, selectable };
-  }, [actions, findings, projects, tasks, query, onLaunchProject]);
+  }, [actions, findings, projects, tasks, query, onLaunchProject, onAskLucy]);
 
   // Keep the selection in range as the result set shrinks/grows.
   useEffect(() => {
@@ -149,6 +167,8 @@ export function CommandPalette({
         onSelectFinding(item.finding.agentId, item.finding.taskId);
       } else if (item.kind === 'projectLaunch') {
         onLaunchProject?.(item.project.projectId);
+      } else if (item.kind === 'askLucy') {
+        onAskLucy?.(item.text);
       } else {
         onSelectProject(item.project.projectId);
       }
@@ -331,6 +351,27 @@ function CommandRow({ id, item, selected, onHover, onRun }: CommandRowProps): Re
           {finding.projectLabel && <span className="cmd-row-sub">{finding.projectLabel}</span>}
         </span>
         <span className="cmd-row-meta cmd-row-status">{finding.severity} · {finding.type}</span>
+      </button>
+    );
+  }
+  if (item.kind === 'askLucy') {
+    return (
+      <button
+        id={id}
+        type="button"
+        role="option"
+        tabIndex={-1}
+        aria-selected={selected}
+        aria-label={`Ask Lucy: ${item.text}`}
+        className={`cmd-row${selected ? ' sel' : ''}`}
+        data-testid="command-palette-ask-lucy"
+        onMouseMove={onHover}
+        onClick={onRun}
+      >
+        <span className="cmd-row-label">
+          Ask Lucy: “{item.text}”
+          <span className="cmd-row-sub">Opens Lucy and sends this as a question</span>
+        </span>
       </button>
     );
   }

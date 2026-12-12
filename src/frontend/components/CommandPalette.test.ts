@@ -63,6 +63,7 @@ function render(opts: {
   onSelectProject?: ReturnType<typeof vi.fn>;
   onLaunchProject?: ReturnType<typeof vi.fn> | undefined;
   onClose?: ReturnType<typeof vi.fn>;
+  onAskLucy?: ReturnType<typeof vi.fn>;
 } = {}): {
   onSelectTask: ReturnType<typeof vi.fn>;
   onSelectFinding: ReturnType<typeof vi.fn>;
@@ -87,6 +88,7 @@ function render(opts: {
       onSelectFinding,
       onSelectProject,
       onLaunchProject,
+      ...(opts.onAskLucy ? { onAskLucy: opts.onAskLucy } : {}),
       onClose,
     }));
   });
@@ -121,6 +123,61 @@ describe('CommandPalette', () => {
     expect(container.textContent).toContain('View');
     expect(container.textContent).toContain('Tools');
     expect(container.textContent).toContain('Session');
+  });
+
+  describe('asking Lucy (issue #4363)', () => {
+    const type = (value: string) => {
+      const input = container.querySelector<HTMLInputElement>('[data-testid="command-palette-input"]')!;
+      act(() => setInputValue(input, value));
+      return input;
+    };
+    const askRow = () => container.querySelector<HTMLElement>('[data-testid="command-palette-ask-lucy"]');
+
+    test('a question nothing else matches is the one row, selected, and Enter sends it to Lucy', () => {
+      const onAskLucy = vi.fn();
+      const { onClose } = render({ onAskLucy });
+      const input = type('why is the build red?');
+      expect(askRow()!.textContent).toContain('Ask Lucy: “why is the build red?”');
+      expect(container.querySelector('.cmd-row.sel')).toBe(askRow());
+      expect(container.querySelector('.cmd-empty')).toBeNull();
+      act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+      expect(onAskLucy).toHaveBeenCalledWith('why is the build red?');
+      expect(onClose).toHaveBeenCalled();
+    });
+
+    test('a normal match keeps the first place; the Lucy row comes last and is not run by Enter', () => {
+      const onAskLucy = vi.fn();
+      render({ onAskLucy });
+      const input = type('diag');
+      const rows = [...container.querySelectorAll('.cmd-row')];
+      expect(rows[0].getAttribute('data-testid')).toBe('command-palette-action');
+      expect(rows[0].classList.contains('sel')).toBe(true);
+      expect(rows.at(-1)).toBe(askRow());
+      act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+      expect(runDiagnostics).toHaveBeenCalledOnce();
+      expect(onAskLucy).not.toHaveBeenCalled();
+    });
+
+    test('nothing is offered for a short query, an empty one, or without a handler (a read-only viewer)', () => {
+      render({ onAskLucy: vi.fn() });
+      expect(askRow()).toBeNull();
+      type('ab');
+      expect(askRow()).toBeNull();
+      act(() => root.unmount());
+      root = createRoot(container);
+      render();
+      type('why is the build red?');
+      expect(askRow()).toBeNull();
+      expect(container.querySelector('.cmd-empty')).not.toBeNull();
+    });
+
+    test('typing sends nothing: only a press does', () => {
+      const onAskLucy = vi.fn();
+      render({ onAskLucy });
+      type('what is going on');
+      type('what is going on with');
+      expect(onAskLucy).not.toHaveBeenCalled();
+    });
   });
 
   test('typing filters actions and surfaces matching tasks', () => {

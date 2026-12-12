@@ -34,7 +34,7 @@ import { getConversationEntries, updateConversationEntry, type ConversationEntry
 import type { LucySaysMutableKind } from '../../shared/contracts/lucy-says.js';
 import { openLucyTask } from './LucyLaunchCard.js';
 import { LUCY_SAYS_KIND_TOPIC, lessLikeThis } from './lucy-says-mute.js';
-import { announceInComposer, lookedAtText, sendLucyTypedText, useLucyTyped } from './LucyTypedInput.js';
+import { CAPABILITY_QUESTION, announceInComposer, lookedAtText, sendLucyTypedText, useLucyTyped } from './LucyTypedInput.js';
 import { formatRelativeTime } from './relative-time.js';
 import { useKookrStore } from '../store/useStore.js';
 import { buildEntityIndex, splitEntities } from './lucy-entity-links.js';
@@ -158,6 +158,29 @@ function ReplyText({ text }: { text: string }) {
   );
 }
 
+/**
+ * Shown when the server has no conversation with her (no model key, or the one set cannot be used): what to
+ * set, and what still works without it (issue #4363). It is not an entry of the thread and is kept nowhere;
+ * "Dismiss" hides it until the page is reloaded.
+ */
+function SetupCard({ reason, onDismiss }: { reason: string | undefined; onDismiss: () => void }) {
+  return (
+    <section className="avatar-setup-card" aria-label="Set up Lucy" data-testid="avatar-setup-card">
+      <h3 className="avatar-setup-title">Lucy&rsquo;s conversation is not set up</h3>
+      {reason && <p className="avatar-setup-text" data-testid="avatar-setup-reason">{reason}</p>}
+      <p className="avatar-setup-text">
+        To turn it on, give Kookr a Baseten key (<code>KOOKR_BASETEN_API_KEY</code>) or an OpenRouter key
+        (<code>KOOKR_OPENROUTER_API_KEY</code>) and restart it. Until then the Desk, task questions and permission
+        cards work as usual, and the answer to &ldquo;What can you do?&rdquo; is built in.
+      </p>
+      <div className="avatar-chips">
+        <button type="button" className="avatar-chip" onClick={() => { sendLucyTypedText(CAPABILITY_QUESTION); }} data-testid="avatar-setup-capabilities">What can you do?</button>
+        <button type="button" className="avatar-chip" onClick={onDismiss} data-testid="avatar-setup-dismiss">Dismiss</button>
+      </div>
+    </section>
+  );
+}
+
 type Speaker = 'you' | 'lucy';
 
 /** Who said an entry that is shown as a bubble with a time under it; null for the rest. */
@@ -199,6 +222,7 @@ export function LucyThread({
   const typed = useLucyTyped();
   const agents = useKookrStore((state) => state.agents);
   const githubState = useKookrStore((state) => state.githubState);
+  const [setupDismissed, setSetupDismissed] = useState(false);
   const welcome = useMemo(() => welcomeChips({ agents, githubState }), [agents, githubState]);
   // What each outcome line said when last looked at (null before the first look: a thread loaded from storage is not announced).
   const outcomeTextsRef = useRef<Map<string, string> | null>(null);
@@ -590,6 +614,7 @@ export function LucyThread({
               {entries.map(renderEntry)}
             </ol>
           )}
+          {typed.off && !setupDismissed && <SetupCard reason={typed.offReason} onDismiss={() => setSetupDismissed(true)} />}
           {connecting && <p className="avatar-live-notice avatar-thread-connecting">Connecting&hellip;</p>}
           {/* Outside the list: a card is not a message. Always present, so a card arriving is seen as a new child. */}
           <div className="avatar-thread-cards" ref={cardsRef} data-testid="avatar-thread-cards">{pendingCards}</div>

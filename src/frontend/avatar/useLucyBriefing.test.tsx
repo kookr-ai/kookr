@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { LUCY_BRIEFING_PATH } from '../../shared/contracts/lucy-briefing.js';
 import { __resetLucyConversationForTests, appendConversationEntry, getConversationEntries, removeConversationEntries } from '../store/lucy-conversation.js';
 import type { PresenceSources } from './operator-presence.js';
+import { __resetLucyTypedForTests, getLucyTypedState } from './LucyTypedInput.js';
 import { BRIEFING_FRESH_MS, __resetLucyBriefingForTests, briefingEntryId, briefingUrl, offerBriefing, useLucyBriefing } from './useLucyBriefing.js';
 
 const MIN = 60_000;
@@ -167,6 +168,29 @@ describe('offerBriefing', () => {
   test('two tabs that notice the same return seconds apart ask for the same thing', () => {
     const away = 3 * 60 * MIN + 20_000;
     expect(briefingUrl(away, START)).toBe(briefingUrl(away + 4_000, START + 4_000));
+  });
+
+  test('a 404 or 503 marks Lucy\'s conversation unavailable, so the thread can show the setup card instead of buttons that fail (issue #4363)', async () => {
+    __resetLucyTypedForTests();
+    await offerBriefing('opened', { fetcher: fakeServer(404).fetcher, now: clock });
+    expect(getLucyTypedState()).toMatchObject({ off: true });
+    expect(getLucyTypedState().offReason).toBeUndefined();
+
+    __resetLucyTypedForTests();
+    const unusable = vi.fn(async () => new Response(JSON.stringify({ error: 'lucy_operator_unavailable', message: 'Lucy needs an OpenRouter key.' }), { status: 503 })) as unknown as typeof fetch;
+    await offerBriefing('opened', { fetcher: unusable, now: clock });
+    expect(getLucyTypedState()).toMatchObject({ off: true, offReason: 'Lucy needs an OpenRouter key.' });
+
+    // A 503 that is not Kookr's own (a proxy while the server restarts) does not switch her off.
+    __resetLucyTypedForTests();
+    const proxy = vi.fn(async () => new Response('Bad gateway', { status: 503 })) as unknown as typeof fetch;
+    await offerBriefing('opened', { fetcher: proxy, now: clock });
+    expect(getLucyTypedState().off).toBe(false);
+
+    __resetLucyTypedForTests();
+    const broken = vi.fn(async () => new Response('{}', { status: 500 })) as unknown as typeof fetch;
+    await offerBriefing('opened', { fetcher: broken, now: clock });
+    expect(getLucyTypedState().off).toBe(false);
   });
 
   test('writes nothing when the server cannot be reached or answers something else', async () => {

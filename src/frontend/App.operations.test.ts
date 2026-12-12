@@ -1108,8 +1108,14 @@ describe('App operations modal shortcuts', () => {
     expect(container.querySelector('[data-action-id="launch"]')).toBeNull();
     expect(container.querySelector('[data-action-id="playbooks"]')).toBeNull();
     expect(container.querySelector('[data-action-id="tour"]')).not.toBeNull();
+    // Lucy's answers draw on every task: no Lucy actions, and no "Ask Lucy" row for a typed question (issue #4363).
+    for (const id of ['lucy-open', 'lucy-desk', 'lucy-brief']) {
+      expect(container.querySelector(`[data-action-id="${id}"]`)).toBeNull();
+    }
 
     const input = await waitForElement<HTMLInputElement>(container, '[data-testid="command-palette-input"]');
+    await act(async () => setInputValue(input, 'zzzz nothing matches this'));
+    expect(container.querySelector('[data-testid="command-palette-ask-lucy"]')).toBeNull();
     await act(async () => setInputValue(input, 'api error'));
     const findingRow = await waitForElement<HTMLButtonElement>(container, '[data-testid="command-palette-finding"]');
     expect(findingRow.textContent).toContain('critical · API Error');

@@ -17,11 +17,12 @@
  *
  * The briefing is written, never spoken. It is a `typed-lucy` entry that is `done`, with the chips
  * and the signature stored on it; the thread decides how to show them. When the route answers 404
- * (Lucy's conversation is off) or cannot be reached, nothing is written.
+ * (Lucy's conversation is off) or 503 (no usable key), nothing is written and the thread's setup card is shown (issue #4363); when it cannot be reached, nothing is written.
  */
 import { useEffect, useRef } from 'react';
 import { AWAY_BUCKET_MS, LUCY_BRIEFING_PATH, type LucyBriefingResponse } from '../../shared/contracts/lucy-briefing.js';
 import { appendConversationEntry, getConversationEntries } from '../store/lucy-conversation.js';
+import { markLucyTypedUnavailable } from './LucyTypedInput.js';
 import { watchOperatorReturn, type PresenceSources } from './operator-presence.js';
 
 /** A briefing with the same signature as one this recent is not written again when the panel is first shown. */
@@ -86,6 +87,16 @@ function readBriefing(value: unknown): LucyBriefingResponse | null {
 async function fetchBriefing(fetcher: typeof fetch, url: string): Promise<LucyBriefingResponse | null> {
   try {
     const response = await fetcher(url, { headers: { Accept: 'application/json' } });
+    if (response.status === 404 || response.status === 503) {
+      // Lucy's conversation is off, or switched on without a usable key: tell the thread, so it can say how to set her up
+      // instead of leaving a welcome whose buttons all fail. 503 carries the server's reason.
+      // Only Kookr's own refusals count: a 503 from a proxy while the server restarts must not switch her off for good.
+      const body = (await response.json().catch(() => null)) as { error?: unknown; message?: unknown } | null;
+      if (body?.error === 'lucy_operator_disabled' || body?.error === 'lucy_operator_unavailable') {
+        markLucyTypedUnavailable(response.status === 503 && typeof body.message === 'string' ? body.message : undefined);
+      }
+      return null;
+    }
     if (!response.ok) return null;
     return readBriefing(await response.json());
   } catch {

@@ -18593,3 +18593,8 @@ button.avatar-desk-row:focus-visible { outline: 2px solid var(--teal); outline-o
 .avatar-ask-attached-remove { padding: 0 6px; border: 0; border-radius: 999px; background: none; color: inherit; font: inherit; font-size: 14px; line-height: 18px; cursor: pointer; }
 .avatar-ask-attached-remove:hover { background: rgba(45, 212, 191, 0.15); }
 .avatar-ask-attached-remove:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
+/* Lucy's conversation is not set up on the server (issue #4363). */
+.avatar-setup-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-left: 2px solid var(--amber); border-radius: 8px; font-size: 13px; line-height: 18px; color: var(--text-bright); }
+.avatar-setup-title { margin: 0; font-size: 13px; line-height: 18px; font-weight: 600; }
+.avatar-setup-text { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.avatar-setup-card code { font-family: var(--font-mono); font-size: 12px; }
