@@ -509,6 +509,33 @@ describe('the test corpus a new source module is looked up in', () => {
     expect(report.results.find((r) => r.id === 'new-tests')?.summary).toMatch(/zz-bubble-probe\.ts/);
   });
 
+  it('a test of a longer-named module does not count as a test of this one (#4274)', async () => {
+    const git = gitWithTests('src/core/only-longer.test.ts');
+    const read = async (p: string) => (p.endsWith('only-longer.test.ts') ? "import { x } from './zz-bubble-probe-service.js';" : readTests(p));
+    const report = await collectAndVerify({ cwd: '/repo', base: 'main', body: null, gitRunner: git, readFileText: read });
+    expect(report.results.find((r) => r.id === 'new-tests')?.summary).toMatch(/zz-bubble-probe\.ts/);
+  });
+
+  it('says so when a test file over the size cap was not read and the module is still unmatched (#4274)', async () => {
+    const git = gitWithTests('src/core/huge.test.ts\nsrc/core/other.test.ts');
+    const read = async (p: string) => {
+      if (p.endsWith('huge.test.ts')) throw new ChecklistInputError('file exceeds size cap');
+      return readTests(p);
+    };
+    const report = await collectAndVerify({ cwd: '/repo', base: 'main', body: null, gitRunner: git, readFileText: read });
+    expect(report.notes.join('\n')).toMatch(/1 test file\(s\) over 512 KiB were not read.*src\/core\/huge\.test\.ts/);
+  });
+
+  it('adds no size-cap note when the module was found anyway', async () => {
+    const git = gitWithTests('src/core/huge.test.ts\nsrc/frontend/avatar/AvatarDock.zz.test.tsx');
+    const read = async (p: string) => {
+      if (p.endsWith('huge.test.ts')) throw new ChecklistInputError('file exceeds size cap');
+      return readTests(p);
+    };
+    const report = await collectAndVerify({ cwd: '/repo', base: 'main', body: null, gitRunner: git, readFileText: read });
+    expect(report.notes.join('\n')).not.toMatch(/were not read/);
+  });
+
   it('finds the test however much test text comes before it, and stops reading once every module is found', async () => {
     // 40 test files of 512 KiB each (20 MiB, more than the old 16 MiB limit) sort before the one that matters.
     const filler = Array.from({ length: 40 }, (_, i) => `src/aaa/filler-${String(i).padStart(2, '0')}.test.ts`);

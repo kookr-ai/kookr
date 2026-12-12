@@ -6,6 +6,7 @@ import {
   findMissingEnv,
   findUnparsedMarkerIds,
   findUntested,
+  mentionsModule,
   hasEvidence,
   isSourceFile,
   isTestFile,
@@ -167,6 +168,22 @@ describe('structural helpers', () => {
   it('findUntested flags new modules absent from the test corpus', () => {
     const corpus = "import { a } from '../covered.js'\n";
     expect(findUntested(['src/covered.ts', 'src/orphan.ts'], corpus)).toEqual(['src/orphan.ts']);
+  });
+
+  it('mentionsModule matches a whole module name only, not a longer file name containing it (#4274)', () => {
+    expect(mentionsModule("import x from './ready-queue.js'", 'ready-queue')).toBe(true);
+    expect(mentionsModule('describe("ready-queue", () => {})', 'ready-queue')).toBe(true);
+    expect(mentionsModule("from './ready-queue-service.js'", 'ready-queue')).toBe(false);
+    expect(mentionsModule("from './old-ready-queue.js'", 'ready-queue')).toBe(false);
+    expect(mentionsModule("from './ready_queue2.js'", 'ready_queue')).toBe(false);
+    expect(mentionsModule("from './a.b.js'", 'a.b')).toBe(true);
+    expect(mentionsModule("from './axb.js'", 'a.b')).toBe(false);
+    // A dotted longer name is another module; an extension or the end of a sentence is not.
+    expect(mentionsModule("from './ready-queue.types.js'", 'ready-queue')).toBe(false);
+    expect(mentionsModule("from './ready-queue.service.js'", 'ready-queue')).toBe(false);
+    expect(mentionsModule("from './ready-queue.js'", 'ready-queue')).toBe(true);
+    expect(mentionsModule("from './ready-queue.tsx'", 'ready-queue')).toBe(true);
+    expect(mentionsModule('see ready-queue. It is tested', 'ready-queue')).toBe(true);
   });
 
   it('isSourceFile excludes tests and __tests__', () => {
