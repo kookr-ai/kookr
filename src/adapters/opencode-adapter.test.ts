@@ -797,7 +797,7 @@ describe('OpenCodeAdapter', () => {
     test('a hook event marks the task data as used, so a session that later dies without a stop is not expired', async () => {
       const { task, id, restarted } = await launchThenRestart(15, { dataMaxAgeDays: 14 });
       restarted.injectHookEvent(id, hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'ls' } }));
-      await vi.waitFor(() => expect(Date.now() - statSync(taskDirOf(task.id)).mtimeMs).toBeLessThan(60_000));
+      await vi.waitFor(() => expect(Date.now() - statSync(taskDirOf(task.id)).mtimeMs).toBeLessThan(60_000), { timeout: 5_000 });
       await backend.killSession(id); // crashed: reconcile terminates the task without calling stop
       taskStore.terminateTask(task.id, { reason: 'unknown' } as never);
       await makeAdapter({ dataMaxAgeDays: 14 }).sweepTaskData();
@@ -811,7 +811,7 @@ describe('OpenCodeAdapter', () => {
       const refreshed = () => statSync(dir).mtimeMs > realNow - DAY;
       const event = () => restarted.injectHookEvent(id, hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'ls' } }));
       event();
-      await vi.waitFor(() => expect(refreshed()).toBe(true), { timeout: 10_000 });
+      await vi.waitFor(() => expect(refreshed()).toBe(true), { timeout: 5_000 });
       const past = new Date(realNow - 3 * DAY);
       utimesSync(dir, past, past);
       event(); // within the interval: no refresh
@@ -820,7 +820,7 @@ describe('OpenCodeAdapter', () => {
       const clock = vi.spyOn(Date, 'now').mockReturnValue(realNow + 5 * 60_000 + 1);
       try {
         event(); // past the interval: refreshed again
-        await vi.waitFor(() => expect(refreshed()).toBe(true), { timeout: 10_000 });
+        await vi.waitFor(() => expect(refreshed()).toBe(true), { timeout: 5_000 });
       } finally {
         clock.mockRestore();
       }
