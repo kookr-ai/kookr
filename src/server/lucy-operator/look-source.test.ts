@@ -47,8 +47,8 @@ describe('createLucyLookSource', () => {
   });
 
   test('projects(): passes a project cost through', async () => {
-    const lines = await source({ tasks: [], listProjects: async () => [{ displayName: 'kookr', activeAgents: 1, findingCount: 0, costUsd: 9.5 }, { displayName: 'bare', activeAgents: 0, findingCount: 0 }] }).projects();
-    expect(lines).toEqual([{ name: 'kookr', activeTasks: 1, findings: 0, costUsd: 9.5 }, { name: 'bare', activeTasks: 0, findings: 0 }]);
+    const lines = await source({ tasks: [], listProjects: async () => [{ displayName: 'kookr', activeAgents: 1, findingCount: 0, costUsd: 9.5, costPartial: true }, { displayName: 'bare', activeAgents: 0, findingCount: 0 }] }).projects();
+    expect(lines).toEqual([{ name: 'kookr', activeTasks: 1, findings: 0, costUsd: 9.5, costPartial: true }, { name: 'bare', activeTasks: 0, findings: 0 }]);
   });
 
   test('board: spend and quota are null when nothing provides them', () => {

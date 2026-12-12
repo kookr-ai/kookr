@@ -36,7 +36,7 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
     getLifetimeSpendUsd: () => deps.taskStore.getLifetimeSpendUsd(),
     // The dashboard's own 24h/7d figure (the outcome ledger window) over the live task list, so it needs no disk read.
     getSpend: (window) => {
-      const tasks = deps.taskStore.listTasks();
+      const tasks = [...deps.taskStore.viewTasks()];
       const liveUsage = new Map<string, TokenUsage>();
       for (const task of tasks) {
         const usage = deps.tokenTracker?.getUsage(task.id);
@@ -75,7 +75,7 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
         // Only when launching is on is the marking meaningful; otherwise she is not told where she may launch.
         if (!options.launching) return summaries;
         const launchable = new Set(selectLaunchableProjects(summaries).map((entry) => entry.summary));
-        return summaries.map((summary) => ({ displayName: summary.displayName, activeAgents: summary.activeAgents, findingCount: summary.findingCount, launchable: launchable.has(summary), ...(summary.costUsd !== undefined ? { costUsd: summary.costUsd } : {}) }));
+        return summaries.map((summary) => ({ displayName: summary.displayName, activeAgents: summary.activeAgents, findingCount: summary.findingCount, launchable: launchable.has(summary), ...(summary.costUsd !== undefined ? { costUsd: summary.costUsd, ...(summary.costPartial ? { costPartial: true } : {}) } : {}) }));
       }
       : undefined,
   });

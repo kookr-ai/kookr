@@ -477,8 +477,9 @@ describe('read_spend (issue #4365)', () => {
 
 describe('list_projects with costs (issue #4365)', () => {
   test('shows what each project has cost in all when known', async () => {
-    const outcome = await dispatchLucyTool('list_projects', '{}', fakeSource({ projects: [{ name: 'kookr', activeTasks: 1, findings: 0, costUsd: 42.5 }, { name: 'other', activeTasks: 0, findings: 0 }] }), NOW);
+    const outcome = await dispatchLucyTool('list_projects', '{}', fakeSource({ projects: [{ name: 'kookr', activeTasks: 1, findings: 0, costUsd: 42.5 }, { name: 'part', activeTasks: 0, findings: 0, costUsd: 3, costPartial: true }, { name: 'other', activeTasks: 0, findings: 0 }] }), NOW);
     expect(outcome.content).toContain('- kookr: 1 active, 0 waiting on the operator, $42.50 spent in all');
+    expect(outcome.content).toContain('- part: 0 active, 0 waiting on the operator, $3.00 spent in all (a lower bound');
     expect(outcome.content).toContain('- other: 0 active, 0 waiting on the operator\n'.trimEnd());
   });
 });

@@ -29,7 +29,7 @@ export interface LucySpendReport {
   costKnownTasks: number;
   /** Share of the window's tasks with a known cost, 0 to 1; null when no task started. */
   coverage: number | null;
-  /** The same figure for the equal span just before; null when no task started then. */
+  /** The same figure for the equal span just before; null when no task of it reported a cost. */
   priorUsd: number | null;
   /** Tasks that started before the window but were worked on in it, and what they have cost in all. */
   carriedOver: { tasks: number; lifetimeUsd: number };
@@ -74,7 +74,8 @@ export function summarizeLucySpend(tasks: Task[], window: LucySpendWindow, nowMs
     tasks: current.tasks.length,
     costKnownTasks: current.quality.costKnownTasks,
     coverage: current.quality.costCoverage,
-    priorUsd: prior.tasks.length > 0 ? prior.summary.totalKnownCostUsd : null,
+    // With no cost reported by any task of the span before, there is nothing to compare with (not a zero).
+    priorUsd: prior.quality.costKnownTasks > 0 ? prior.summary.totalKnownCostUsd : null,
     carriedOver: { tasks: carried.length, lifetimeUsd: carried.reduce((sum, task) => sum + costOf(task, liveUsage), 0) },
     byProject: [...projects].map(([project, v]) => ({ project, ...v })).sort((a, b) => b.usd - a.usd),
     top: current.tasks

@@ -82,6 +82,8 @@ export interface LucyProjectLine {
   launchable?: boolean;
   /** What the project's agents have cost so far, in US dollars. Absent when Kookr has no figure. */
   costUsd?: number;
+  /** True when some of the project's agents have no cost recorded, so `costUsd` under-states it. */
+  costPartial?: boolean;
 }
 
 /** Where the look tools get their facts. The server implements this over its stores; tests use a fake. */
@@ -326,7 +328,7 @@ export async function dispatchLucyTool(name: string, rawArguments: string, sourc
           .slice(0, MAX_PROJECT_LINES)
           .map((p) => {
             const where = p.launchable === undefined ? '' : p.launchable ? ', can launch here' : ', cannot launch here (no folder of its own on this machine)';
-            const spent = typeof p.costUsd === 'number' && Number.isFinite(p.costUsd) ? `, $${p.costUsd.toFixed(2)} spent in all` : '';
+            const spent = typeof p.costUsd === 'number' && Number.isFinite(p.costUsd) ? `, $${p.costUsd.toFixed(2)} spent in all${p.costPartial ? ' (a lower bound: some tasks have no cost recorded)' : ''}` : '';
             return `- ${boardText(p.name, 60)}: ${p.activeTasks} active, ${p.findings} waiting on the operator${spent}${where}`;
           });
         if (projects.length > MAX_PROJECT_LINES) lines.push(`- and ${projects.length - MAX_PROJECT_LINES} more not listed`);

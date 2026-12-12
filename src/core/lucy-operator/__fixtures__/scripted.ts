@@ -80,7 +80,7 @@ export function fakeSource(options: {
   tasks?: LucyBoardTask[];
   details?: Record<string, LucyTaskDetail>;
   board?: Partial<Omit<LucyBoardInput, 'tasks'>>;
-  projects?: Array<{ name: string; activeTasks: number; findings: number; launchable?: boolean; costUsd?: number }>;
+  projects?: Array<{ name: string; activeTasks: number; findings: number; launchable?: boolean; costUsd?: number; costPartial?: boolean }>;
   /** What `read_spend` reads, by window; absent means the source cannot tell. */
   spend?: Partial<Record<'24h' | '7d', LucySpendReport>>;
   /** Make the project list throw, to exercise a look-up that fails inside Kookr. */

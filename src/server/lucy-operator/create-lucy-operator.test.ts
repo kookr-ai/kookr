@@ -51,6 +51,18 @@ describe('buildLucyLookSource', () => {
     expect(board.quota).toEqual({ fiveHour: null, sevenDay: { utilization: 42, resetsAt: '2026-11-15T00:00:00Z' } });
   });
 
+  test('the spend comes from the live task list, and a task\'s live usage wins over its saved total (issue #4365)', () => {
+    const started = new Date(Date.now() - 60 * 60_000);
+    const task = (id: string, costUsd: number) => ({ id, name: id, status: 'completed', cwd: '/srv/work/kookr', agentType: 'claude-code', createdAt: started, updatedAt: started, finishedAt: started, sessions: [{ tmuxSession: `s-${id}`, lastStatus: 'completed' }], tokenUsage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd } });
+    const { deps } = routeDeps({
+      taskStore: { viewTasks: () => [task('t1', 1), task('t2', 2)], getLifetimeSpendUsd: () => 0 },
+      tokenTracker: { getUsage: (id: string) => (id === 't1' ? { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 10 } : undefined) },
+    });
+    const source = buildLucyLookSource(deps);
+    expect(source.board().spend24h).toMatchObject({ spentUsd: 12, tasks: 2 });
+    expect(source.spend?.('7d')).toMatchObject({ window: '7d', spentUsd: 12 });
+  });
+
   test('the board lists the questions tasks asked the operator, read from the ask service', () => {
     const record = { id: 'a1', taskId: 't1', question: 'Which database?', options: ['Postgres', 'SQLite'], allowText: false, state: 'pending', createdAt: NOW.getTime() - 60_000, expiresAt: NOW.getTime() + 600_000, nonce: 'n', delivery: { chatId: 1, messageId: 2 } };
     const { deps } = routeDeps({ asks: { service: { all: () => [record] } }, taskStore: { viewTasks: () => [], getTask: () => ({ name: 'Bake-off report' }), getLifetimeSpendUsd: () => 0 } });

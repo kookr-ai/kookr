@@ -61,6 +61,12 @@ describe('summarizeLucySpend', () => {
     expect(report.spentUsd).toBe(6);
   });
 
+  test('a span before whose tasks reported no cost is not compared as a zero', () => {
+    const report = summarizeLucySpend([spendTask('a', 2, 4), spendTask('old', 30, null)], '24h', NOW);
+    expect(report.priorUsd).toBeNull();
+    expect(spendWords(report, '24 hours')).not.toContain('span before');
+  });
+
   test('7d reads a week and compares with the week before', () => {
     const report = summarizeLucySpend([spendTask('a', 30, 5), spendTask('b', 200, 10)], '7d', NOW);
     expect(report).toMatchObject({ window: '7d', spentUsd: 5, tasks: 1, priorUsd: 10 });
