@@ -183,6 +183,15 @@ export function registerLucyOperatorRoutes(app: Hono, deps: LucyOperatorRouteDep
       }
       return c.json(act === 'confirm' ? await controller.confirm(conversationId, proposalId, 'click') : controller.decline(conversationId, proposalId));
     };
+  // The conversation Talk and every typed tab share, so a second device can show it (issue #4394).
+  // The path is written out for the route-documentation check.
+  app.get('/api/lucy/thread', (c) => {
+    if (!deps.lucyOperator) return c.json(refuse('lucy_operator_disabled', 'Lucy\'s conversation is off on this server.'), 404);
+    const service = deps.lucyOperator.service;
+    if (!service) return c.json(refuse('lucy_operator_unavailable', deps.lucyOperator.unavailableReason ?? 'Lucy\'s conversation is not available on this server.'), 503);
+    c.header('Cache-Control', 'no-store');
+    return c.json(service.thread());
+  });
   app.post(LUCY_ACTION_CONFIRM_PATH, actionHandler('confirm'));
   app.post(LUCY_ACTION_DECLINE_PATH, actionHandler('decline'));
 

@@ -145,3 +145,13 @@ export type LucyTurnErrorCode =
   | 'turn_in_progress'
   | 'too_many_turns'
   | 'lucy_operator_unavailable';
+
+/** `GET`: the one conversation Talk and the typed tabs share, as the server remembers it (issue #4394). */
+export const LUCY_THREAD_PATH = '/api/lucy/thread';
+
+export interface LucyThreadResponse {
+  /** The last exchanges, oldest first. Secrets are hidden. `note` marks a line Kookr wrote in place of the operator's words. */
+  messages: Array<{ role: 'user' | 'assistant'; text: string; note?: true }>;
+  /** When the conversation was last used (ms since epoch); 0 when there is none. */
+  lastUsedAt: number;
+}
