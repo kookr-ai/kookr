@@ -545,6 +545,32 @@ describe('models start from the scrollback a fleet shrink saved (issue #3564)', 
     expect(models.stats().models).toBeGreaterThanOrEqual(2);
   });
 
+  it('never runs more than two starts at once, even after dropped starts finished reading', async () => {
+    const { models, worker, ring } = setup();
+    const releases: Array<(bytes: Uint8Array | null) => void> = [];
+    for (const id of ['a', 'b']) {
+      restored(ring, id, 'xy', 2, () => new Promise((resolve) => { releases.push(resolve); }));
+      ring.emit(id, 'z');
+      models.onSessionDisposed(id);
+    }
+    releases.forEach((resolve) => resolve(encode('old')));
+    await Promise.resolve();
+    await Promise.resolve();
+    for (const id of ['c', 'd', 'e']) ring.emit(id, 'z');
+    expect(worker.ops('reset')).toHaveLength(2);
+  });
+
+  it('does not release a start slot for a model whose first job was already sent', async () => {
+    const { models, worker, ring } = setup();
+    for (const id of ['a', 'b']) ring.emit(id, 'z');
+    await seedOf(models, 'a');
+    await seedOf(models, 'b'); // both first jobs are done
+    models.onSessionDisposed('a');
+    models.onSessionDisposed('b');
+    for (const id of ['c', 'd', 'e']) ring.emit(id, 'z');
+    expect(worker.ops('reset').filter((e) => ['c', 'd', 'e'].includes(e.job.sessionKey))).toHaveLength(2);
+  });
+
   it('can model a session again after an eviction interrupted its first start', async () => {
     const { models, worker, ring } = setup({ budgetBytes: ONE_MODEL });
     let release!: (bytes: Uint8Array | null) => void;
