@@ -78,6 +78,14 @@ export interface OpenPr {
   isCrossRepository: boolean;
   /** ISO committedDate of the head commit, or null if GitHub did not return it. */
   committedAt: string | null;
+  /**
+   * The latest ISO time the head can have arrived at, beyond its commit date:
+   * the newest of the PR's own `createdAt` and the head commit's check suites'
+   * `createdAt` (GitHub creates suites when the commit is pushed). Null when
+   * neither is known. A commit can be much older than its push, so the head's
+   * age counts from the later of this and {@link committedAt} (issue #4337).
+   */
+  arrivedAt?: string | null;
   checks: ChecksState;
 }
 
@@ -249,7 +257,11 @@ export function prLaunchesInWindow(lines: readonly PrWatchLine[], pr: number, no
 export function ineligibleReason(pr: OpenPr, opts: Pick<TickOptions, 'now' | 'operatorLogin'>): string | null {
   if (pr.isDraft) return 'draft';
   // Unknown commit date: treat the head as brand new, so it waits rather than launching early.
-  const headAge = pr.committedAt ? ageMs(pr.committedAt, opts.now) : 0;
+  // A later push, PR creation or check-suite time only makes the head younger, never older,
+  // so an old commit pushed (or opened as a PR) just now still waits and its checks are
+  // timed from the push, not from the commit date (issue #4337).
+  let headAge = pr.committedAt ? ageMs(pr.committedAt, opts.now) : 0;
+  if (pr.arrivedAt) headAge = Math.min(headAge, ageMs(pr.arrivedAt, opts.now));
   const ownPr = pr.author !== null && pr.author === opts.operatorLogin;
   const minAge = ownPr ? OPERATOR_MIN_HEAD_AGE_MS : MIN_HEAD_AGE_MS;
   if (!(headAge >= minAge)) return ownPr ? 'own head younger than 120 min' : 'head younger than 15 min';
@@ -387,8 +399,9 @@ export const OPEN_PRS_QUERY = `query($owner: String!, $name: String!) {
         headRefOid
         isDraft
         isCrossRepository
+        createdAt
         author { login __typename }
-        commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
+        commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } checkSuites(last: 20) { nodes { createdAt } } } } }
       }
       pageInfo { hasNextPage }
     }
@@ -440,10 +453,26 @@ export function parseOpenPrsPage(json: string): { prs: OpenPr[]; truncated: bool
       author,
       isCrossRepository: n.isCrossRepository === true,
       committedAt: typeof commit?.committedDate === 'string' ? commit.committedDate : null,
+      arrivedAt: latestTime([n.createdAt, ...(Array.isArray(commit?.checkSuites?.nodes) ? commit.checkSuites.nodes.map((s: any) => s?.createdAt) : [])]),
       checks,
     };
   });
   return { prs, truncated };
+}
+
+/** The latest of the values that are valid ISO times, or null when none is. */
+function latestTime(values: readonly unknown[]): string | null {
+  let best: string | null = null;
+  let bestMs = -Infinity;
+  for (const v of values) {
+    if (typeof v !== 'string') continue;
+    const ms = Date.parse(v);
+    if (Number.isFinite(ms) && ms > bestMs) {
+      best = v;
+      bestMs = ms;
+    }
+  }
+  return best;
 }
 
 // ---------------------------------------------------------------------------
