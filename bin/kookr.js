@@ -22,6 +22,7 @@ Usage:
   kookr ask --question "<text>" --option "<label>" ... [--wait] [--json]  Ask the operator a multiple-choice question (Telegram).
   kookr supervise <taskRef...> [--goal <text>]... [--until <+Nh|HH:MM>] [--print-brief] [--json]  Attach a supervisor task to running tasks.
   kookr supervision status|end [id] [--json]  Show attached supervisions (health, next wake), or end one.
+  kookr sentinel start|status|stop [OPTIONS]  Guard a long-lived lead task (P0: dry run, nothing acts).
   kookr peek <taskId|name> [--max-chars N] [--json]  Show a task's run-state and its FULL last assistant message.
   kookr stop|abort <taskId>... [--reason <text>]  Abort (terminate) running task(s).
   kookr keep-alive <taskId> --for <dur> --reason <text> [--json]  Keep a warned task from being closed (its parent or the operator).
@@ -71,7 +72,7 @@ Options:
   -v, --version                 Print the installed Kookr version.
   -h, --help                    Show this help.
 
-Use --json for one machine-readable output envelope with: spawn, stop, keep-alive, queue, open, reply, reopen, account, interrupted, wisdom-review, ask, supervise, supervision status, peek, status, doctor,
+Use --json for one machine-readable output envelope with: spawn, stop, keep-alive, queue, open, reply, reopen, account, interrupted, wisdom-review, ask, supervise, supervision status, sentinel, peek, status, doctor,
 signal, ralph, issue, schedule, playbook, chain, drain, resume, brief, ops digest, ops timers, github, opinion, pr-watch, logs, containers,
 maintenance, lesson, idea, emission, queue-feeder, retro-verify, reflect, orchestration,
 migrate, context-pack, pr-checklist, effort-split, value-density, and wisdom-distill.
@@ -184,6 +185,11 @@ async function main({
   if (command === 'supervision') {
     await runSupervisionCommand(rest, { env, out, err });
     return exit(process.exitCode ?? 0);
+  }
+
+  // Supervisor sentinel (RFC supervisor-sentinel, issue #4239, P0: dry run).
+  if (command === 'sentinel') {
+    return exit(await runTsCliModule('kookr-sentinel', 'runSentinelCli', rest, { env, out, err }));
   }
 
   // Read-only "what is this task doing, and what did it last say?" (false-idle

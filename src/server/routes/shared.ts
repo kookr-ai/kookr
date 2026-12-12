@@ -389,6 +389,8 @@ export interface RouteDeps {
   readyQueue?: import('../ready-queue-service.js').ReadyQueueService;
   /** Attached-task-supervision status (RFC attachable-task-supervisor, P2a). Absent in minimal harnesses. */
   supervisionService?: import('../supervision-service.js').SupervisionService;
+  /** Supervisor sentinel (RFC supervisor-sentinel, issue #4239). Absent in minimal harnesses. */
+  sentinelService?: import('../sentinel/sentinel-service.js').SentinelService;
   /**
    * Issue-ownership claim route deps (RFC rfc-issue-ownership-lock).
    * Absent when KOOKR_ISSUE_CLAIMS is off — the routes are then not

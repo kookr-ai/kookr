@@ -241,7 +241,7 @@ import { defaultSpoolDir } from '../core/lesson-write-spool.js';
 import { SignalOutboxService } from './signal-outbox-service.js';
 import { SUPERVISION_TICK_INTERVAL_MS, SupervisionService } from './supervision-service.js';
 import { createSentinelFactsPort } from './sentinel/sentinel-facts.js';
-import { SENTINEL_TICK_INTERVAL_MS, SentinelService } from './sentinel/sentinel-service.js';
+import { SENTINEL_TICK_INTERVAL_MS, SentinelService, isSentinelDisabled } from './sentinel/sentinel-service.js';
 import { preparePlaybookLaunchWithMetadata } from './use-cases/playbook-launch.js';
 import {
   createProviderTransientRetryHandler,
@@ -2644,6 +2644,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   // alert is passed to it.
   const sentinelService = new SentinelService({
     dataDir: kookrDir,
+    isDisabled: () => isSentinelDisabled(),
     findLead: (taskId) => {
       const task = taskStore.getTask(taskId);
       return task ? { id: task.id, name: task.name ?? task.id, live: task.status === 'inProgress' } : undefined;
@@ -3350,6 +3351,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     },
     getLucyLiveStatus: () => lucyLiveRuntime.status(),
     supervisionService,
+    sentinelService,
     delegationService: delegationRuntime.service,
     ...(delegationRuntime.disabled ? { delegationDisabled: delegationRuntime.disabled } : {}),
     hermesFleetOptIn,

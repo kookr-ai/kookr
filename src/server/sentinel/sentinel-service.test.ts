@@ -6,6 +6,7 @@ import { T0, at, sentinelFacts } from '../../core/__fixtures__/sentinel-builders
 import { HOUR_MS, SENTINEL_DUTIES, UNKNOWN, type SentinelFacts } from '../../core/sentinel/types.js';
 import {
   SENTINEL_RECORD_SCHEMA_VERSION,
+  isSentinelDisabled,
   SentinelService,
   SentinelStartError,
   type SentinelActuationPorts,
@@ -273,5 +274,33 @@ describe('SentinelService in P0 acts on nothing', () => {
     nowMs = at(1);
     await service.tick();
     expect(service.list().map((s) => s.sentinelId)).toEqual([sentinelId]);
+  });
+});
+
+describe('KOOKR_SENTINEL_DISABLED', () => {
+  it('reads like the other kill switches: set and not an explicit off spelling', () => {
+    expect(isSentinelDisabled({})).toBe(false);
+    for (const v of ['', ' ', '0', 'false', 'No', 'OFF']) expect(isSentinelDisabled({ KOOKR_SENTINEL_DISABLED: v }), v).toBe(false);
+    for (const v of ['1', 'true', 'yes', 'on', 'anything']) expect(isSentinelDisabled({ KOOKR_SENTINEL_DISABLED: v }), v).toBe(true);
+  });
+
+  it('while on: no tick gathers facts or writes a log line, start refuses, status still reads; when off again ticks resume', async () => {
+    let disabled = false;
+    let gathered = 0;
+    const service = new SentinelService({
+      dataDir, now: () => nowMs, findLead: () => lead, isDisabled: () => disabled,
+      facts: async () => { gathered += 1; return sentinelFacts(); },
+    });
+    const { sentinelId } = service.start({ targetTaskId: 'lead-1' });
+    disabled = true;
+    nowMs = at(1);
+    await service.tick();
+    expect(gathered).toBe(0);
+    expect(readLog(sentinelId)).toHaveLength(1);
+    expect(() => service.start({ targetTaskId: 'lead-1' })).toThrow(expect.objectContaining({ code: 'disabled' }));
+    expect(service.get(sentinelId)).toBeDefined();
+    disabled = false;
+    await service.tick();
+    expect(gathered).toBe(1);
   });
 });

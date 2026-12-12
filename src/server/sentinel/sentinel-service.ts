@@ -63,8 +63,19 @@ export interface SentinelServiceDeps {
   facts: SentinelFactsPort;
   findLead: (taskId: string) => SentinelLead | undefined;
   now?: () => number;
+  /** The global off switch (`KOOKR_SENTINEL_DISABLED`). Read on every tick and every start. */
+  isDisabled?: () => boolean;
   /** Reserved for the live duties; P0 never calls it. */
   actuation?: SentinelActuationPorts;
+}
+
+/**
+ * `KOOKR_SENTINEL_DISABLED`: the global off switch. Same spelling as the other kill switches: set, and not one
+ * of `0`, `false`, `no`, `off`. While it is on, no sentinel ticks and none can be started; status still reads.
+ */
+export function isSentinelDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env.KOOKR_SENTINEL_DISABLED?.trim().toLowerCase();
+  return value !== undefined && value !== '' && !['0', 'false', 'no', 'off'].includes(value);
 }
 
 export type SentinelRecordStatus = 'active' | 'stopped' | 'expired' | 'ended';
@@ -126,7 +137,7 @@ export interface SentinelStatus {
   stateDir: string;
 }
 
-export type SentinelStartErrorCode = 'invalid_duration' | 'target_not_found' | 'target_not_live' | 'already_covered';
+export type SentinelStartErrorCode = 'disabled' | 'invalid_duration' | 'target_not_found' | 'target_not_live' | 'already_covered';
 
 export class SentinelStartError extends Error {
   constructor(
@@ -207,8 +218,14 @@ export class SentinelService {
     };
   }
 
+  /** True while `KOOKR_SENTINEL_DISABLED` is on. */
+  disabled(): boolean {
+    return this.deps.isDisabled?.() === true;
+  }
+
   /** Create a sentinel. In P0 it is always a dry run. */
   start(input: SentinelStartInput): SentinelStatus {
+    if (this.disabled()) throw new SentinelStartError('disabled', 'Sentinels are switched off (KOOKR_SENTINEL_DISABLED).');
     const forMs = input.forMs ?? SENTINEL_DEFAULT_FOR_MS;
     if (!Number.isFinite(forMs) || forMs < SENTINEL_MIN_FOR_MS || forMs > SENTINEL_MAX_FOR_MS) {
       throw new SentinelStartError('invalid_duration', 'The sentinel duration must be between 1h and 7d.');
@@ -269,7 +286,7 @@ export class SentinelService {
 
   /** One guard pass over every active sentinel. A failure of one never stops the others. */
   async tick(): Promise<void> {
-    if (this.ticking) return;
+    if (this.ticking || this.disabled()) return;
     this.ticking = true;
     try {
       for (const record of this.records()) {

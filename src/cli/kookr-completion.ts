@@ -166,6 +166,13 @@ export const KOOKR_COMPLETION_COMMANDS: readonly CommandCompletion[] = [
     flags: ['--json', '-h', '--help'],
   },
   {
+    // Supervisor sentinel (RFC supervisor-sentinel, issue #4239, P0); keep in sync with
+    // src/cli/kookr-sentinel.ts.
+    name: 'sentinel',
+    subcommands: ['start', 'status', 'stop'],
+    flags: ['--target', '--for', '--dry-run', '--no-telegram', '--json', '-h', '--help'],
+  },
+  {
     // Read-only run-state + full last assistant message. Positional is the
     // taskId|name; keep in sync with src/cli/kookr-peek.ts.
     name: 'peek',
@@ -585,6 +592,8 @@ function renderBashCompletion(): string {
   const superviseFlags = flagsFor('supervise');
   const supervisionSubcommands = subcommandsFor('supervision');
   const supervisionFlags = flagsFor('supervision');
+  const sentinelSubcommands = subcommandsFor('sentinel');
+  const sentinelFlags = flagsFor('sentinel');
   const signalKinds = positionalValuesFor('signal');
   const signalFlags = flagsFor('signal');
   const doctorFlags = flagsFor('doctor');
@@ -790,6 +799,13 @@ _kookr()
         COMPREPLY=( $(compgen -W "${supervisionSubcommands} ${supervisionFlags}" -- "\${cur}") )
       else
         COMPREPLY=( $(compgen -W "${supervisionFlags}" -- "\${cur}") )
+      fi
+      ;;
+    sentinel)
+      if [[ "\${COMP_CWORD}" == 2 ]]; then
+        COMPREPLY=( $(compgen -W "${sentinelSubcommands} ${sentinelFlags}" -- "\${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "${sentinelFlags}" -- "\${cur}") )
       fi
       ;;
     signal)
@@ -1070,6 +1086,8 @@ function renderZshCompletion(): string {
   const superviseFlags = flagsFor('supervise');
   const supervisionSubcommands = subcommandsFor('supervision');
   const supervisionFlags = flagsFor('supervision');
+  const sentinelSubcommands = subcommandsFor('sentinel');
+  const sentinelFlags = flagsFor('sentinel');
   const signalKinds = positionalValuesFor('signal');
   const signalFlags = flagsFor('signal');
   const doctorFlags = flagsFor('doctor');
@@ -1231,6 +1249,13 @@ _kookr()
         compadd -- ${supervisionSubcommands} ${supervisionFlags}
       else
         compadd -- ${supervisionFlags}
+      fi
+      ;;
+    sentinel)
+      if (( CURRENT == 3 )); then
+        compadd -- ${sentinelSubcommands} ${sentinelFlags}
+      else
+        compadd -- ${sentinelFlags}
       fi
       ;;
     signal)
