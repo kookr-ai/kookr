@@ -173,6 +173,35 @@ export function formatAttentionLine(
   return { line: `[kookr supervision ${state.supervisionId}] attention: ${parts.join('; ')}${more} · brief: ${briefPath}`, named };
 }
 
+/**
+ * Parse a live-session attention key (`<label>:<sessionId>:<seq>`, or legacy `<label>:<seq>`).
+ * Terminal keys (`terminal:<status>`) and `pending` carry no hook sequence number and return null.
+ */
+function parseLiveAttentionKey(key: string): { label: string; sessionId?: string } | null {
+  if (key.startsWith('terminal:')) return null;
+  const first = key.indexOf(':');
+  if (first === -1) return null;
+  const last = key.lastIndexOf(':');
+  const label = key.slice(0, first);
+  return first === last
+    ? { label }
+    : { label, sessionId: key.slice(first + 1, last) };
+}
+
+/**
+ * Whether `prev` (loaded from disk on restart) and `current` (observed in this process) describe
+ * the same live-session attention state whose hook `eventSeq` may only have been renumbered by
+ * replay. Terminal status transitions (`terminal:completed` -> `terminal:terminated`) and new
+ * sessions after a relaunch return false so real changes are never swallowed on restart.
+ */
+function isRenumberedSameState(prev: string, current: string): boolean {
+  if (prev === current) return false;
+  const p = parseLiveAttentionKey(prev);
+  const c = parseLiveAttentionKey(current);
+  if (!p || !c || p.label !== c.label) return false;
+  return p.sessionId === undefined || p.sessionId === c.sessionId;
+}
+
 export interface LaunchSupervisorInput {
   prompt: string;
   /** The previous supervisor's working directory; the wiring derives the project stamp from it. */
@@ -327,14 +356,16 @@ export class SupervisionService {
       const parked = turnState === 'completed_turn' && (this.deps.monitor.getOutstandingSubagentCount?.(sessionId) ?? 0) > 0;
       const label = parked ? 'running' : turnState;
       const attention = label === 'waiting_for_input' || label === 'completed_turn' || label === 'blocked';
-      return { taskId: t.taskId, name: t.name, label, key: `${label}:${seq}`, attention };
+      // Include sessionId because Monitor numbers eventSeq per session from 1: a relaunched
+      // target session (failover, retry, reopen) that stops at the same seq must still wake.
+      return { taskId: t.taskId, name: t.name, label, key: `${label}:${sessionId}:${seq}`, attention };
     });
   }
 
   /**
    * Record the keys the supervisor does not need telling about, without waking it: every target's
    * current key the first time a supervision is seen (or after a fresh episode), and, after a
-   * server restart, a same-state key whose sequence number was renumbered by the hook replay.
+   * server restart, a same-state, same-session key whose sequence number was renumbered by hook replay.
    */
   private baselineAttention(state: SupervisionState): SupervisionState {
     const views = this.targetViews(state);
@@ -349,7 +380,7 @@ export class SupervisionService {
       if (this.attentionObserved.has(id)) continue;
       this.attentionObserved.add(id);
       const prev = seen[v.taskId];
-      if (prev !== undefined && prev !== v.key && prev.split(':')[0] === v.key.split(':')[0]) {
+      if (prev !== undefined && isRenumberedSameState(prev, v.key)) {
         seen[v.taskId] = v.key;
         changed = true;
       }

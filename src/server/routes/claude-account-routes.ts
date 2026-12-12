@@ -147,6 +147,8 @@ export function registerClaudeAccountRoutes(app: Hono, deps: ClaudeAccountRouteD
       let next = withAccount(before, name, token, label);
       if (req.makeDefault) next = withDefaultAccount(next, name);
       store.save(next);
+      // A fresh or replaced token starts with a clean quota slate.
+      deps.claudeAccountQuota?.clear(name);
       await audit(c, replaced ? 'replace' : 'add', {
         account: name,
         ...(next.accounts[name]?.label ? { label: next.accounts[name]!.label } : {}),
@@ -188,6 +190,7 @@ export function registerClaudeAccountRoutes(app: Hono, deps: ClaudeAccountRouteD
       const before = store.load();
       const next = withoutAccount(before, name);
       store.save(next);
+      deps.claudeAccountQuota?.clear(name);
       await audit(c, 'remove', { account: name, wasDefault: before.default === name });
       return c.json(view(next, deps.claudeAccountQuota?.snapshot()));
     } catch (err) {

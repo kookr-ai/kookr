@@ -203,6 +203,27 @@ describe('liveness tick wires the quota poller into the provider-paused reaper (
     }
   });
 
+  test('named-account tasks still read their per-account reset when no host quota adapter is wired (issue #4240)', async () => {
+    vi.useFakeTimers();
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const quota = { snapshot: () => ({ version: 1 as const, accounts: { work: { since: until, until } } }) };
+
+    const handles = startLifecycleTimers(wiringDeps({
+      claudeAccountFailover: { quota } as unknown as TimerDeps['claudeAccountFailover'],
+      providerPausedStartTracker: new ProviderPausedStartTracker(),
+    }));
+    try {
+      await vi.advanceTimersByTimeAsync(60);
+      const deps = providerPausedCalls[0] as {
+        getProviderResetSource?: (task?: unknown) => { quota: { fiveHour: { resetsAt: string } | null } | null; pollerState: string };
+      };
+      expect(deps.getProviderResetSource?.({ metadata: { claudeAccount: 'work' } })?.quota?.fiveHour?.resetsAt).toBe(until);
+      expect(deps.getProviderResetSource?.({ metadata: {} })).toEqual({ quota: null, pollerState: 'disabled' });
+    } finally {
+      clearAllTimers(handles);
+    }
+  });
+
   test('omits getProviderResetSource when no quota adapter is wired', async () => {
     vi.useFakeTimers();
     const handles = startLifecycleTimers(wiringDeps({

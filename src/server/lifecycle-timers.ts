@@ -2444,16 +2444,20 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
               // cannot occupy the slot forever.
               getLiveness: (task) => hungSuspectSignals(task).liveness,
               recordProviderPause: deps.recordProviderPause,
-              // Issue #3562: hold any paused task while the provider's known
+              // Issue #3562 / #4240: hold any paused task while the provider's known
               // reset is ahead, and keep the soft bound off an unresolvable
-              // reset (poller in backoff / no snapshot).
-              ...(deps.quotaAdapter
+              // reset (poller in backoff / no snapshot). Wire this whenever either
+              // the host quota poller OR per-account failover quota state exists,
+              // so named-account tasks still get their reset hold without a host poller.
+              ...(deps.quotaAdapter || deps.claudeAccountFailover?.quota
                 ? {
                     getProviderResetSource: (task) => {
-                      const host = {
-                        quota: deps.quotaAdapter!.getLatest(),
-                        pollerState: deps.quotaAdapter!.getState(),
-                      };
+                      const host = deps.quotaAdapter
+                        ? {
+                            quota: deps.quotaAdapter.getLatest(),
+                            pollerState: deps.quotaAdapter.getState(),
+                          }
+                        : { quota: null, pollerState: 'disabled' as const };
                       // A task on another Claude account waits on that
                       // account's reset, not the host's (issue #4240).
                       return task

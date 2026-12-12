@@ -178,7 +178,12 @@ export function createClaudeAccountFailover(deps: ClaudeAccountFailoverDeps) {
       limited.set(taskId, detail!);
       const account = task.metadata?.claudeAccount ?? HOST_CLAUDE_ACCOUNT;
       const event = newestStopFailure(evidence.events ?? []);
-      const key = `${taskId}|${event?.hookLineId ?? event?.turnId ?? ''}|${event?.lastMessage ?? ''}`;
+      // Scope the dedupe key to the account and active session as well: a task
+      // moved to a second account (or reclaimed back to the first) can hit a
+      // stop_failure with the same generic message and no hookLineId/turnId,
+      // and that new account must still be marked out of quota.
+      const sessionKey = task.sessions[task.sessions.length - 1]?.tmuxSession ?? event?.sessionId ?? '';
+      const key = `${taskId}|${account}|${sessionKey}|${event?.hookLineId ?? event?.turnId ?? ''}|${event?.lastMessage ?? ''}`;
       if (marked.has(key)) continue;
       if (marked.size >= 1000) marked.clear();
       marked.add(key);

@@ -54,7 +54,8 @@ function readOrders(filePath: string, warn: (m: string) => void): LucyStandingOr
     if (!Array.isArray(data.orders)) return [];
     return data.orders
       .filter((o): o is LucyStandingOrder => typeof o === 'object' && o !== null && typeof (o as LucyStandingOrder).id === 'string' && typeof (o as LucyStandingOrder).text === 'string' && typeof (o as LucyStandingOrder).createdAt === 'number')
-      .map((o) => ({ id: o.id, text: redactSpeechSecrets(o.text).slice(0, MAX_STANDING_ORDER_CHARS), createdAt: o.createdAt }))
+      .map((o) => ({ id: o.id, text: redactSpeechSecrets(o.text).replace(/\s+/g, ' ').trim().slice(0, MAX_STANDING_ORDER_CHARS), createdAt: o.createdAt }))
+      .filter((o) => o.text.length > 0)
       .slice(0, MAX_STANDING_ORDERS);
   } catch {
     warn(`${filePath} is damaged; starting with no standing orders`);

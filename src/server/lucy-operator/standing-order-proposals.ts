@@ -1,13 +1,15 @@
 /**
  * Holds the standing orders Lucy has proposed until the operator confirms or declines them (issue #4394).
  *
- * The text of a proposal is the operator's own latest message, never anything the model wrote. What the
- * card shows is what is saved, except that the store hides secret-looking tokens. One proposal waits per conversation (a new one replaces it) and lives two
- * minutes. Confirming goes through the store, which hides secrets and enforces the limits again.
+ * The text of a proposal is the operator's own latest message, never anything the model wrote. Secret-looking
+ * tokens are hidden before the card is built, so what the card shows is what is saved and raw secrets never
+ * reach the proposal stream or browser storage. One proposal waits per conversation (a new one replaces it)
+ * and lives two minutes. Confirming goes through the store, which hides secrets and enforces the limits again.
  */
 
 import { randomUUID } from 'node:crypto';
 import type { LucyStandingOrderPort, LucyStandingOrderProposeResult } from '../../core/lucy-operator/standing-order-tool.js';
+import { redactSpeechSecrets } from '../../core/task-speech-summary.js';
 import type { LucyStandingOrderOutcome, LucyStandingOrderProposalView } from '../../shared/contracts/lucy-standing-order.js';
 import { MAX_STANDING_ORDER_CHARS, MAX_STANDING_ORDERS, type LucyStandingOrdersStore } from './standing-orders-store.js';
 
@@ -35,7 +37,7 @@ export function createStandingOrderProposals(deps: { store: LucyStandingOrdersSt
 
   return {
     async propose({ conversationId, operatorWords }): Promise<LucyStandingOrderProposeResult> {
-      const text = (operatorWords.at(-1) ?? '').replace(/\s+/g, ' ').trim();
+      const text = redactSpeechSecrets(operatorWords.at(-1) ?? '').replace(/\s+/g, ' ').trim();
       if (!text) return { ok: false, say: 'I did not catch what to remember. Tell me the preference in one sentence.', why: 'empty' };
       if (text.length > MAX_STANDING_ORDER_CHARS) {
         return { ok: false, say: `That is too long for a standing order (the limit is ${MAX_STANDING_ORDER_CHARS} characters). Say it again in a shorter sentence.`, why: 'too_long' };

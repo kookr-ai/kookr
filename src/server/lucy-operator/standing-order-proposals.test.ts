@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { STANDING_ORDER_PROPOSAL_TTL_MS, createStandingOrderProposals } from './standing-order-proposals.js';
-import { MAX_STANDING_ORDERS, createStandingOrdersStore } from './standing-orders-store.js';
+import { MAX_STANDING_ORDER_CHARS, MAX_STANDING_ORDERS, createStandingOrdersStore } from './standing-orders-store.js';
+
+const SECRET = ['ghp', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('_'); // pragma: allowlist secret
 
 let dir: string;
 let clock: number;
@@ -67,5 +69,19 @@ describe('standing order proposals', () => {
     await proposals.propose({ conversationId: 'c', operatorWords: words });
     for (let i = 0; i < MAX_STANDING_ORDERS; i += 1) await store.add(`order ${i}`);
     expect(await proposals.confirm('c', 'p1')).toMatchObject({ outcome: 'refused' });
+  });
+
+  test('hides secrets before building the proposal card and counts the 200-char limit after redaction', async () => {
+    const { store, proposals } = setup();
+    const withSecret = `${SECRET} ${'word '.repeat(37)}`;
+    expect(withSecret.length).toBeGreaterThan(MAX_STANDING_ORDER_CHARS);
+    const result = await proposals.propose({ conversationId: 'typed-a', operatorWords: [withSecret] });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.proposal.text).not.toContain(SECRET);
+    expect(result.proposal.text.length).toBeLessThanOrEqual(MAX_STANDING_ORDER_CHARS);
+    const saved = await proposals.confirm('typed-a', result.proposal.id);
+    expect(saved).toMatchObject({ outcome: 'saved', text: result.proposal.text });
+    expect(store.list().map((o) => o.text)).toEqual([result.proposal.text]);
   });
 });

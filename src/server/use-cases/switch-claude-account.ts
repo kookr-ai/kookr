@@ -88,7 +88,7 @@ export async function switchClaudeAccount(
   const automatic = opts.actor?.source.startsWith('auto-failover') === true;
   if (!automatic && (result.outcome === 'relaunched' || result.outcome === 'queued' || result.outcome === 'pinned')
     && deps.taskStore.getTask(taskId)?.metadata?.claudeFailover) {
-    deps.taskStore.recordClaudeFailover(taskId, { resetTried: [account], reclaim: null });
+    deps.taskStore.recordClaudeFailover(taskId, { resetTried: [account], reclaim: null, autoRecoveryOff: false });
   }
   await writeAudit(deps, taskId, account, result, opts);
   return result;

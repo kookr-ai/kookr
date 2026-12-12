@@ -337,7 +337,7 @@ describe('attention digest (P2b)', () => {
     const { worker } = setup([stop(5)]);
     await tickAt(5);
     expect(h.sendInput).not.toHaveBeenCalled();
-    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:5' });
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:kookr-w1:5' });
   });
 
   it('wakes once when a target finishes a turn, names it and says what to do, and resets the heartbeat', async () => {
@@ -354,7 +354,7 @@ describe('attention digest (P2b)', () => {
     expect(line).toMatch(/^\[kookr supervision sup-1\] attention: worker one stopped at a boundary: decide the next step · brief: .*brief\.md$/);
     expect(line).not.toContain('\n');
     const after = readSupervisionState(h.dir, 'sup-1')!;
-    expect(after.attentionSeen).toEqual({ [worker]: 'completed_turn:9' });
+    expect(after.attentionSeen).toEqual({ [worker]: 'completed_turn:kookr-w1:9' });
     expect(after.nextHeartbeatAt).toBe(new Date(h.clock.t + 45 * MIN).toISOString());
     expect(after.attentionWakeLog).toEqual([new Date(h.clock.t).toISOString()]);
     await tickAt(4, svc); // same state: not told again
@@ -384,7 +384,7 @@ describe('attention digest (P2b)', () => {
     h.events.set('kookr-w1', [stop(5), ev('tool_use', 6, { toolName: 'AskUserQuestion' }), ev('permission_request', 7, { toolName: 'AskUserQuestion' })]);
     await tickAt(3, svc);
     expect(attentionLines()).toHaveLength(1);
-    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen![worker]).toBe('waiting_for_input:6');
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen![worker]).toBe('waiting_for_input:kookr-w1:6');
   });
 
   it('a restart that renumbers the same state does not wake; the next real change still does', async () => {
@@ -394,7 +394,7 @@ describe('attention digest (P2b)', () => {
     const restarted = settledService(); // a fresh service instance = a restarted server
     await tickAt(5, restarted);
     expect(h.sendInput).not.toHaveBeenCalled();
-    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:5' });
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:kookr-w1:5' });
     h.events.set('kookr-w1', [stop(5), stop(9)]);
     await tickAt(6, restarted);
     expect(attentionLines()).toHaveLength(1);
@@ -418,7 +418,7 @@ describe('attention digest (P2b)', () => {
     outstanding.n = 0;
     await tickAt(3, svc);
     expect(attentionLines()).toHaveLength(1);
-    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen![worker]).toBe('completed_turn:9');
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen![worker]).toBe('completed_turn:kookr-w1:9');
   });
 
   it('a blocked target (API error or a tool permission prompt) wakes the supervisor', async () => {
@@ -486,11 +486,11 @@ describe('attention digest (P2b)', () => {
       if (opts?.beforeSubmit && !opts.beforeSubmit()) throw new InputSubmitAbortedError();
     });
     await tickAt(2, svc);
-    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:5' });
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:kookr-w1:5' });
     h.awaiting.value = false;
     await tickAt(3, svc);
     expect(attentionLines()).toHaveLength(2);
-    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:9' });
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:kookr-w1:9' });
   });
 
   it('an ambiguous send failure counts as told: the digest is never typed twice', async () => {
@@ -502,7 +502,7 @@ describe('attention digest (P2b)', () => {
     await tickAt(2, svc);
     await tickAt(3, svc);
     expect(attentionLines()).toHaveLength(1);
-    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:9' });
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:kookr-w1:9' });
   });
 
   it('a target that ended is reported once, and the closing wake still comes when all targets are done', async () => {
@@ -549,7 +549,35 @@ describe('attention digest (P2b)', () => {
     expect(after.attentionSeen).toBeUndefined();
     await tickAt(11, svc);
     expect(attentionLines()).toHaveLength(0);
-    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:9' });
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:kookr-w1:9' });
+  });
+  it('wakes when a target relaunches in a new session and stops at the same eventSeq as its previous session', async () => {
+    const { worker } = setup([stop(5)]);
+    const svc = settledService();
+    await tickAt(1, svc); // baseline: completed_turn:kookr-w1:5
+    // Relaunch the target in a new session (e.g. account failover / retry): eventSeq starts from 1 again and lands on 5.
+    h.store.updateSession(worker, 'kookr-w1', { lastStatus: 'completed' });
+    h.store.addSession(worker, { tmuxSession: 'kookr-w1-relaunch', agentType: 'claude-code', cwd: '/cwd', createdAt: new Date(T0 + 2 * MIN) });
+    h.events.set('kookr-w1-relaunch', [stop(5)]);
+    await tickAt(2, svc);
+    expect(attentionLines()).toHaveLength(1);
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:kookr-w1-relaunch:5' });
+  });
+
+  it('a restart does not swallow a different terminal status (terminal:completed -> terminal:terminated)', async () => {
+    const { worker } = setup([stop(5)]);
+    const other = h.store.createTask('other', '/cwd');
+    h.store.startTask(other.id);
+    h.store.terminateTask(other.id);
+    const s = readSupervisionState(h.dir, 'sup-1')!;
+    h.seed({
+      ...s,
+      targets: [...s.targets, { taskId: other.id, name: 'other' }],
+      attentionSeen: { [worker]: 'completed_turn:kookr-w1:5', [other.id]: 'terminal:completed' },
+    });
+    await tickAt(5, settledService());
+    expect(attentionLines()).toHaveLength(1);
+    expect(attentionLines()[0]).toContain('other finished (terminated)');
   });
 });
 
