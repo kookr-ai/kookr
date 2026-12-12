@@ -529,6 +529,26 @@ describe('a scoped turn (issue #4393)', () => {
     expect(events.at(-1)).toMatchObject({ type: 'done', end: 'error' });
   });
 
+  test('a scoped turn is not offered the standing-order proposal an ordinary turn gets', async () => {
+    const standingOrderProposals = { propose: vi.fn(), confirm: vi.fn(), decline: vi.fn() } as never;
+    const toolNames = (request: { tools?: ReadonlyArray<{ name?: string; function?: { name: string } }> }) =>
+      (request.tools ?? []).map((tool) => tool.function?.name ?? tool.name);
+    const run = async (conversationId: string, context?: Parameters<ReturnType<typeof createLucyOperator>['runTurn']>[2]) => {
+      const model = scriptedModel([{ text: 'Done.' }]);
+      const service = createLucyOperator({
+        model: model.port, modelName: 'test/model', source: fakeSource({ tasks: [inside] }), scopeSource: () => fakeSource({ tasks: [inside] }),
+        standingOrderProposals, warn: () => {},
+      });
+      await drain(service.runTurn({ text: 'always tell me first', conversationId }, undefined, context));
+      return model.requests[0]!;
+    };
+    const scoped = await run('tg-1', { lookOnly: true, scope: { allowedCwds: ['/srv/work/kookr'] } });
+    expect(toolNames(scoped)).not.toContain('propose_standing_order');
+    expect(String(scoped.messages[0]!.content)).not.toContain('propose_standing_order');
+    const ordinary = await run('c1');
+    expect(toolNames(ordinary)).toContain('propose_standing_order');
+  });
+
   test('an ordinary turn sees the whole board and does not mention Telegram', async () => {
     const { service, model } = make();
     await drain(service.runTurn({ text: 'what is up?', conversationId: 'c1' }));
