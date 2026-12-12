@@ -2358,6 +2358,39 @@ restarts it); it cancels neither the supervisor nor any target.
 Exit codes: `0` success, `2` user error (bad flags, missing subcommand or id, unknown id), `3`
 no server reachable, `4` server/HTTP error, `5` ambiguous port or id prefix.
 
+## `kookr sentinel start`, `status` and `stop`
+
+The supervisor sentinel (RFC `docs/rfc/rfc-supervisor-sentinel.md`, issue #4239) guards one long-lived
+lead task: it checks every minute whether the lead is alive, its workers ended, its context grew,
+or the fleet stopped moving. A thin client over `POST /api/sentinels`, `GET /api/sentinels[/:id]` and
+`DELETE /api/sentinels/:id`; the server owns the state under `~/.kookr/sentinels/<id>/` (`state.json`
+and `guard-log.jsonl`).
+
+**P0 is a dry run.** Every duty decides and logs what it would do and acts on nothing: it types into no
+task, reopens none, asks nothing and sends no alert, whatever the flags. The output says so.
+
+```bash
+kookr sentinel start --target "$KOOKR_TASK_ID" --for 3d    # guard a lead for 3 days
+kookr sentinel start --target <taskId> --for 90m --dry-run --no-telegram
+kookr sentinel status                                      # every sentinel
+kookr sentinel status <id> --json                          # one (exact id or unique prefix)
+kookr sentinel stop <id>                                   # end it; cancels no task
+```
+
+`start` takes `--target <taskId>` (required), `--for <number><m|h|d>` (1h to 7d, default 24h), `--dry-run`
+(accepted; the only mode in P0) and `--no-telegram` (recorded; P0 sends nothing). It refuses, and says why,
+when the target is not found or not live, when another sentinel already covers it, when the duration is out
+of range, and while `KOOKR_SENTINEL_DISABLED` is on.
+
+`status` shows per sentinel: its state and lead, the tick age and the last tick error, each duty's last
+decision with its reason (for example `compaction: blocked-operator-unknown`), the context size and the
+compaction step, how many actions it would have taken, the dedup keys, and the expiry. With `--json` the
+envelope is `{ ok, code, message, details: { sentinels, disabled, dryRun } }` (`details: { sentinel }` when
+an id is given). `stop <id>` ends the sentinel and writes a final `stopped` log line.
+
+Exit codes: `0` success, `2` user error (bad flags, missing subcommand, target or id, unknown id, or a
+refused start), `3` no server reachable, `4` server/HTTP error, `5` ambiguous port or id prefix.
+
 ## `kookr peek`
 
 Answer "**what is this task actually doing, and what did it last say?**" from the

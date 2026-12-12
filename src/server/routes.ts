@@ -41,6 +41,7 @@ import { registerOutcomeLedgerRoutes } from './routes/outcome-ledger-routes.js';
 import { registerTaskRelationsRoutes } from './routes/task-relations-routes.js';
 import { registerTaskChangesRoutes } from './routes/task-changes-routes.js';
 import { registerSupervisionRoutes } from './routes/supervision-routes.js';
+import { registerSentinelRoutes } from './routes/sentinel-routes.js';
 import { registerRalphRoutes } from './ralph/routes.js';
 import { registerPlaybookChainRoutes } from './routes/playbook-chain-routes.js';
 import { registerOssAttemptRoutes } from './routes/oss-attempts-routes.js';
@@ -229,6 +230,7 @@ export function createRoutes(deps: RouteDeps): Hono {
   registerTaskRelationsRoutes(app, sharedDeps);
   registerTaskChangesRoutes(app, sharedDeps);
   registerSupervisionRoutes(app, sharedDeps);
+  registerSentinelRoutes(app, sharedDeps);
   if (sharedDeps.issueClaims) registerIssueClaimRoutes(app, sharedDeps.issueClaims);
   registerAskRoutes(app, sharedDeps.asks ?? {});
   registerWisdomReviewRoutes(app, sharedDeps.wisdomReview ? { service: sharedDeps.wisdomReview } : {});
