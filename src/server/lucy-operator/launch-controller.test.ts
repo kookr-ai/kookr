@@ -8,7 +8,7 @@ const PROJECTS = [{ name: 'kookr', cwd: '/work/kookr' }, { name: 'research', cwd
 const INVESTIGATION = JSON.stringify({ kind: 'investigation', project: 'kookr', description: 'Find out why the issue tasks stop chaining.' });
 const WORDS = ['Lucy, investigate why the issue tasks stop chaining'];
 
-function setup(options: { level?: LucyAutonomy; reply?: string; room?: string | null; launchFails?: boolean; projects?: typeof PROJECTS } = {}) {
+function setup(options: { level?: LucyAutonomy; reply?: string; room?: string | null; launchFails?: boolean; projects?: typeof PROJECTS; store?: LucyLaunchControllerDeps['store'] } = {}) {
   let level: LucyAutonomy = options.level ?? 'balanced';
   let clock = 1_000_000;
   let ids = 0;
@@ -19,6 +19,7 @@ function setup(options: { level?: LucyAutonomy; reply?: string; room?: string | 
   const timers: Array<{ fn: () => void; ms: number; live: boolean; at: number }> = [];
   let room: string | null = options.room ?? null;
   const controller = createLucyLaunchController({
+    ...(options.store ? { store: options.store } : {}),
     getAutonomy: () => level,
     getProjects: () => options.projects ?? PROJECTS,
     writeSpec: async (request) => { writerCalls.push({ system: request.system, operatorWords: request.operatorWords }); return options.reply ?? INVESTIGATION; },
@@ -463,6 +464,24 @@ describe('the report back', () => {
     t.controller.onTaskOutcome('task-1', { kind: 'failed' }, 'Fix ghp_abcdefghijklmnopqrstuvwxyz0123456789 now');
     expect(JSON.stringify(t.messages)).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789');
     expect(t.controller.reportText('task-1')).toMatch(/^The task I started/);
+  });
+
+  test('a task launched before a restart still reports in its conversation, and its sentence survives (#4394)', async () => {
+    let saved: Parameters<NonNullable<LucyLaunchControllerDeps['store']>['saveLaunches']>[0] = { launchedFrom: [], reports: [] };
+    const store = { loadLaunches: () => saved, saveLaunches: (next: typeof saved) => { saved = next; } };
+    const before = setup({ store });
+    await before.propose();
+    await before.controller.confirm('c1', 'p1', 'click');
+    expect(saved.launchedFrom).toEqual([['task-1', 'c1']]);
+
+    // The server restarts: a new controller reads what the old one wrote.
+    const after = setup({ store });
+    after.controller.onTaskOutcome('task-1', { kind: 'completed' }, 'Chaining investigation');
+    expect(after.messages).toMatchObject([{ type: 'lucy_launch', conversationId: 'c1', report: { taskId: 'task-1', kind: 'finished' } }]);
+    expect(saved.launchedFrom).toEqual([]);
+    expect(saved.reports).toEqual([['task-1', 'The task I started "Chaining investigation" has finished.']]);
+    const third = setup({ store });
+    expect(third.controller.reportText('task-1')).toMatch(/has finished/);
   });
 
   test('a task she did not launch is not reported', async () => {

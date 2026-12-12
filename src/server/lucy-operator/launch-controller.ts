@@ -59,6 +59,8 @@ export interface LucyLaunchedTask {
 }
 
 export interface LucyLaunchControllerDeps {
+  /** Keeps the task-to-conversation and report maps across a restart (issue #4394). Absent: memory only. */
+  store?: Pick<import('./lucy-state-store.js').LucyStateStore, 'loadLaunches' | 'saveLaunches'>;
   /** Read at the moment of launching, never cached and never taken from a request. */
   getAutonomy(): LucyAutonomy;
   /** The projects she may launch in: name and folder. */
@@ -192,8 +194,19 @@ export function createLucyLaunchController(deps: LucyLaunchControllerDeps): Lucy
   const clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as NodeJS.Timeout));
 
   const held = new Map<string, Held>();
-  const launchedFrom = new Map<string, string>();
-  const reports = new Map<string, string>();
+  const stored = (() => {
+    try { return deps.store?.loadLaunches(); } catch (err) { warn(`could not load the launch records: ${err instanceof Error ? err.message : String(err)}`); return undefined; }
+  })();
+  const launchedFrom = new Map<string, string>(stored?.launchedFrom ?? []);
+  const reports = new Map<string, string>(stored?.reports ?? []);
+  /** Keep the two maps on disk, so a task launched before a restart still reports back after it. */
+  const persistLaunches = (): void => {
+    try {
+      deps.store?.saveLaunches({ launchedFrom: [...launchedFrom], reports: [...reports] });
+    } catch (err) {
+      warn(`could not save the launch records: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
   const lastNeeds = new Map<string, number>();
   /** "Needs the operator" reports waiting out {@link NEEDS_INPUT_HOLD_MS}, by task. */
   const heldNeeds = new Map<string, { text: string; timer: unknown }>();
@@ -273,6 +286,7 @@ export function createLucyLaunchController(deps: LucyLaunchControllerDeps): Lucy
         if (oldest === undefined) break;
         launchedFrom.delete(oldest);
       }
+      persistLaunches();
       record(conversationId, { ...base, event: 'launched', taskId });
       try {
         void Promise.resolve(deps.audit?.({ taskId, proposalId, level, via, project: entry.view.project, kind: entry.kind, queued: result.queued === true, duplicate: result.duplicate === true }))
@@ -557,6 +571,7 @@ export function createLucyLaunchController(deps: LucyLaunchControllerDeps): Lucy
           if (oldest === undefined) break;
           reports.delete(oldest);
         }
+        persistLaunches();
         announce({ type: 'lucy_launch', conversationId, report: { taskId, conversationId, kind, text: sentence } });
         try {
           deps.onReport?.({ taskId, ...(taskLabel ? { taskName: taskLabel } : {}), text: sentence });

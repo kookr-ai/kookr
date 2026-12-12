@@ -7,8 +7,9 @@
  * what she said back. What she said without being asked (a permission notice, a question
  * read out) is not kept here: it comes from one record for the whole server and is shown
  * next to the board on each turn (`unprompted`). What her look-ups returned is never kept, so task text read in
- * one turn cannot steer a later one. Conversations live in memory, are capped in
- * length and number, and are forgotten after two hours of silence or a restart.
+ * one turn cannot steer a later one. Conversations are capped in length and
+ * number and forgotten after a day of silence. Talk and every typed tab share one history, and when a
+ * store is given it is kept on disk (issue #4394), so a restart does not wipe it.
  */
 
 import type { LucyTurnDoneEvent, LucyTurnEvent, LucyTurnRequest } from '../../shared/contracts/lucy-turn.js';
@@ -20,6 +21,7 @@ import { runLucyTurn, type LucyHistoryMessage, type LucyTurnLimits, type LucyTur
 import type { LucyUnpromptedSaid } from '../../core/lucy-operator/unprompted.js';
 import { redactSpeechSecrets } from '../../core/task-speech-summary.js';
 import type { LucyActionController } from './action-controller.js';
+import type { LucyStateStore } from './lucy-state-store.js';
 import type { LucyLaunchController } from './launch-controller.js';
 import type { LucyActionOutcome } from '../../shared/contracts/lucy-action.js';
 import type { LucyLaunchOutcome } from '../../shared/contracts/lucy-launch.js';
@@ -30,7 +32,15 @@ export const MAX_HISTORY_MESSAGES = 20;
 /** Longest remembered message, in characters. */
 export const MAX_HISTORY_MESSAGE_CHARS = 2000;
 export const MAX_CONVERSATIONS = 50;
-export const CONVERSATION_TTL_MS = 2 * 60 * 60 * 1000;
+/** How long a conversation is remembered after its last turn. It is also kept on disk this long (issue #4394). */
+export const CONVERSATION_TTL_MS = 24 * 60 * 60 * 1000;
+/** Talk (`live-<uuid>`) and every typed tab (`typed-<random>`) are one conversation with her: they share this history. */
+export const SHARED_HISTORY_KEY = 'operator-main';
+
+/** The key a conversation's remembered history is kept under. Cards and running turns stay per conversation id. */
+export function historyKeyOf(conversationId: string): string {
+  return /^(live|typed)-/.test(conversationId) ? SHARED_HISTORY_KEY : conversationId;
+}
 /** Most turns running at once, over all conversations. Each one is a paid model call. */
 export const MAX_CONCURRENT_TURNS = 4;
 
@@ -47,6 +57,8 @@ export interface LucyOperatorDeps {
    */
   actions?: LucyActionController;
   log?: LucyInteractionLog;
+  /** Where the remembered conversations are kept across a restart (issue #4394). Absent: memory only, as before. */
+  store?: Pick<LucyStateStore, 'loadConversations' | 'saveConversations'>;
   /**
    * What she said or wrote without being asked, lately, for a turn of this conversation (issue #4143).
    * One record for the whole server, because a notice is said to the operator and not to a conversation;
@@ -114,18 +126,39 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
   const conversations = new Map<string, Conversation>();
   const running = new Set<string>();
 
+  if (deps.store) {
+    try {
+      const at = now();
+      for (const c of [...deps.store.loadConversations()].sort((a, b) => a.lastUsedAt - b.lastUsedAt)) {
+        if (at - c.lastUsedAt > CONVERSATION_TTL_MS) continue;
+        conversations.set(historyKeyOf(c.id), { messages: c.messages, lastUsedAt: c.lastUsedAt, ...(c.lastReplyAt !== undefined ? { lastReplyAt: c.lastReplyAt } : {}) });
+      }
+    } catch (err) {
+      warn(`could not load the remembered conversations: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const persist = (): void => {
+    try {
+      deps.store?.saveConversations([...conversations].map(([id, c]) => ({ id, ...c })));
+    } catch (err) {
+      warn(`could not save the remembered conversations: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const historyOf = (conversationId: string, at: number): LucyHistoryMessage[] => {
-    const conversation = conversations.get(conversationId);
+    const key = historyKeyOf(conversationId);
+    const conversation = conversations.get(key);
     if (!conversation) return [];
     if (at - conversation.lastUsedAt > CONVERSATION_TTL_MS) {
-      conversations.delete(conversationId);
+      conversations.delete(key);
       return [];
     }
     return conversation.messages;
   };
 
   /** `note`: `asked` is Kookr's own note, not something the operator said, so it is never used to write a task, a reply or an answer. */
-  const remember = (conversationId: string, asked: string, answer: string, at: number, note = false): void => {
+  const remember = (rawConversationId: string, asked: string, answer: string, at: number, note = false): void => {
+    const conversationId = historyKeyOf(rawConversationId);
     const previous = conversations.get(conversationId)?.messages ?? [];
     const messages = [...previous, { role: 'user' as const, content: clip(asked), ...(note ? { note: true as const } : {}) }, { role: 'assistant' as const, content: clip(answer) }].slice(-MAX_HISTORY_MESSAGES);
     // Re-insert so the map's order is "least recently used first", then drop the oldest beyond the cap.
@@ -136,6 +169,7 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
       if (conversations.size <= MAX_CONVERSATIONS) break;
       if (!running.has(id)) conversations.delete(id);
     }
+    persist();
   };
 
   /**
@@ -146,7 +180,7 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
   const unpromptedFor = (conversationId: string, at: number): LucyUnpromptedSaid[] => {
     if (!deps.unprompted) return [];
     try {
-      const conversation = conversations.get(conversationId);
+      const conversation = conversations.get(historyKeyOf(conversationId));
       const all = deps.unprompted(conversationId);
       const lastHere = Math.max(
         conversation && at - conversation.lastUsedAt <= CONVERSATION_TTL_MS ? conversation.lastReplyAt ?? 0 : 0,
