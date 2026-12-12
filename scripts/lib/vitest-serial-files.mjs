@@ -9,7 +9,11 @@
 // failed at once, over the flaky re-run's limit, and the train halted.
 //
 // Add a file here when it fails under load and passes alone; say why in the
-// commit. A listed path that no longer exists fails
+// commit. (src/server/{idempotency-routes,index,ready-queue-service,settings-api}
+// were added in #3811: each boots a server per test or runs a 150-tick loop with
+// real file writes, and each hit its 10-15 s hook or test timeout in 7 of 10
+// shuffled runs at load 40-60, in the shared project and, for ready-queue-service,
+// on origin/main in the isolated one.) A listed path that no longer exists fails
 // scripts/lib/vitest-serial-files.test.ts, so a rename cannot quietly put the
 // file back into the parallel run.
 export const SERIAL_TEST_FILES = [
@@ -18,11 +22,15 @@ export const SERIAL_TEST_FILES = [
   'src/adapters/local-dtach-backend.test.ts',
   'src/adapters/opencode-shelf-memory.test.ts',
   'src/integrations/telegram/transcribe.test.ts',
+  'src/server/idempotency-routes.test.ts',
+  'src/server/index.test.ts',
   'src/server/launch-dependency-runner.sigterm.test.ts',
   'src/server/lucy-interaction.wiring.test.ts',
+  'src/server/ready-queue-service.test.ts',
   'src/server/relay-lifecycle.test.ts',
   'src/server/remote-launch-broker.test.ts',
   'src/server/schedule-runner.test.ts',
+  'src/server/settings-api.test.ts',
   'src/server/terminal-host.test.ts',
   'src/server/terminal-input-coordinator.test.ts',
 ];

@@ -16,7 +16,7 @@ const UNIT_INCLUDE = ['plugin/**/*.test.mjs', 'src/**/*.test.ts', 'src/**/*.test
 // files per worker, no fresh worker per file. Add a directory only after at
 // least five runs with `--sequence.shuffle.files` and different seeds pass,
 // for example: npx vitest run --project shared --sequence.shuffle.files --sequence.seed=22
-const SHARED_WORKER_INCLUDE = ['src/core/**/*.test.ts', 'src/shared/**/*.test.ts', 'src/cli/**/*.test.ts', 'scripts/lib/**/*.test.ts', 'src/adapters/**/*.test.ts'];
+const SHARED_WORKER_INCLUDE = ['src/core/**/*.test.ts', 'src/shared/**/*.test.ts', 'src/cli/**/*.test.ts', 'scripts/lib/**/*.test.ts', 'src/adapters/**/*.test.ts', 'src/server/**/*.test.ts'];
 // Integration-style files run via `pnpm test:integration` /
 // `pnpm test:integration:live` (#2823). Patterns cover hyphen, dot, and e2e
 // naming under both src/ and relay/.
