@@ -315,7 +315,13 @@ function setTerminalBufferLines(terminal: {
   terminal.buffer.active.length = lines.length;
   terminal.buffer.active.getLine.mockImplementation((index: number) => {
     const text = lines[index];
-    return text === undefined ? undefined : { translateToString: vi.fn(() => text) };
+    return text === undefined
+      ? undefined
+      : {
+          length: text.length,
+          translateToString: vi.fn(() => text),
+          getCell: (x: number) => (x < text.length ? { getChars: () => text[x] ?? '', isDim: () => 0 } : undefined),
+        };
   });
 }
 
