@@ -1,6 +1,6 @@
 ---
 name: Implement GitHub Issue
-description: Single-issue delivery engine — pick a GitHub issue (or batch, one issue per run), implement it in a worktree, and open a PR. Used by Ralph loops, self-continuation chains, and other playbooks. To deliver several issues with a plan, natural-language selection, and parallel children, launch "Deliver GitHub Issues" (parallel-issue-batch.md) instead.
+description: Single-issue delivery engine — pick a GitHub issue (or batch, one issue per run), implement it in a worktree, and open a PR. Used by Ralph loops, self-continuation chains, and other playbooks; its unit entry is the one written delivery procedure that Deliver GitHub Issues children run. To deliver several issues with a plan, natural-language selection, and parallel children, launch "Deliver GitHub Issues" (parallel-issue-batch.md) instead.
 repo-tags: [github]
 tags: [workflow, loopable]
 dependencies: [kb]
@@ -127,6 +127,48 @@ One Ralph iteration should advance exactly one issue by one durable step:
 Completion: Phase 0 writes `STOP: COMPLETE` to `.batch-stop` when no candidate from `{{issueSelector}}` is eligible. The Ralph `stopPredicate` in the frontmatter reads that file and terminates the loop cleanly.
 
 Do not rely on local git zero-diff convergence for this playbook. Progress happens in GitHub and per-issue implementation worktrees, not in the loop task's cwd.
+
+## Unit entry (a Deliver GitHub Issues child runs this playbook as its delivery procedure)
+
+This playbook is the **single written delivery procedure**. `parallel-issue-batch.md` ("Deliver GitHub Issues") plans and supervises; each child it spawns delivers its one issue by running this playbook in **unit entry** mode instead of carrying its own copy of the delivery policy.
+
+**How a run enters.** The launch prompt carries a block that starts with the line `UNIT ENTRY: implement-github-issue`, followed by `key: value` lines:
+
+```
+UNIT ENTRY: implement-github-issue
+repo: <owner/repo>
+issues: <N>
+mergeAfterImplementation: <true|false>
+allowOtherAuthors: <true|false>
+```
+
+`issues` is one issue number (a child never carries more than one). The other lines replace the playbook parameters of the same name for this run; `ignoreBudgetCiFailures` is `true` and `closeUnworthyIssues` is `false` unless the block says otherwise, and `assignee` and `issueSelector` are unused. When the block is absent, this section does not apply and Phase 0 runs as usual.
+
+**What the unit entry skips.**
+- All of Phase 0 (Steps 0a–0f): there is nothing to select, and `TARGET` is the `issues` number. Take `REPO` from `repo`. Resolve `CURRENT_USER` and `ISSUE_TITLE` exactly as Steps 0b and 0f do (`gh api user -q .login`, then the title, which also names the task).
+- Ralph and `.batch-stop`: write no `.batch-stop` and no `$RALPH_VERDICT_FILE`. That covers Phase 9, the verdict lines of Phase 8, the verdict write in Phase 2.6, and Phase 4's "report `verdict: stalled`" for a worktree collision (report the `worktree_collision` blocker in your final message instead). Report the PR URL and its final state, or the blocker, in your final message instead.
+- Self-continuation: never spawn a successor, whatever `selfContinuation` would say.
+- Slot release: Phase 8's "Releasing this task's slot" section (including its `/complete` call) does not apply. The caller's prompt says when to signal `completion-ready`; the Phase 8.5 lesson decision still comes first.
+
+**What it keeps, unchanged.** Phase 0d's author check (run it once on `TARGET` with the `allowOtherAuthors` above, before reading the body), Phases 1, 2.5–2.7, 3–8 and 8.5. Nothing else in this playbook is optional because a caller delegated to it.
+
+**Four rules the unit entry settles (the two procedures used to disagree).**
+1. **Base branch.** Phase 3 decides it: `staging` when `origin/staging` exists, otherwise the repository's default branch. The caller does not pass a base; the caller's own context pack uses the same rule.
+2. **Branch name.** Phase 4's rule: letters, digits, dots, underscores and dashes only. **No `/`**, because the branch name becomes the worktree path. A `<type>/issue-N-...` branch is wrong.
+3. **Incident issues.** Phase 1's incident gate applies: a target labelled `incident`, `p0` or `prod-incident` gets `Refs #N`, never `Closes #N`, and merge is not resolution.
+4. **Claim handling.** The caller spawned you with `--claim-issue`, so you already hold the claim, and the unit entry **fails closed**: replace Phase 2 with the check below. A missing claims API (HTTP 404), a failed lookup, a response that names no owner, or an owner other than `$KOOKR_TASK_ID` stops the run before any edit. Record a `claim_contended` or `claims_api_unavailable` blocker in your report. Phase 2's "404 means proceed" rule is for unsupervised loop runs only.
+
+```bash
+# Unit entry claim check (replaces Phase 2). Fails closed on every doubt.
+OWNER_JSON=$(kookr issue owner "$TARGET" --repo "$REPO" --json 2>/dev/null) \
+  || { echo "claims_api_unavailable: owner lookup failed for #$TARGET; stopping" >&2; exit 1; }
+printf '%s' "$OWNER_JSON" | jq -e --arg me "${KOOKR_TASK_ID:-}" \
+  '.ok == true and .code == "OK" and ((.details.claims | length) == 1) and (.details.claims[0].taskId == $me) and ($me != "")' >/dev/null \
+  || { echo "claim_contended: #$TARGET is not claimed by this task; stopping" >&2; exit 1; }
+CLAIMS_API_AVAILABLE=1; CLAIM_OWNED=1   # the kept phases' claim release snippets read these
+```
+
+The caller keeps the pieces that make delivery auditable: its own merge header, the `pr_create_guard` call, the `kookr issue owner` read-before-push and the `children.json` delivery record. Run those as the caller's prompt says, around Phase 7; they add to this procedure and never replace a step of it.
 
 ## Phase 0: Pick the next target
 
@@ -304,6 +346,8 @@ If `{{closeUnworthyIssues}}` is `true` and the issue is clearly not worth implem
 
 ## Phase 2: Acquire or Resume Claim
 
+(In **unit entry** mode this phase is replaced by the fail-closed check in "Unit entry", rule 4. The rest of this phase is for runs that picked their own target.)
+
 Use Kookr's issue claim as the machine lock **when the API is deployed**. The endpoint is optional: not every Kookr build ships it. Probe first; treat a 404 as "no claim coordination available, proceed without it" — do **not** stop. `GET /api/issue-claims` returns an array directly. A matching row owned by this task means resume; a matching row owned by another task means stop. Acquisition is a re-entrant `POST` to the same endpoint and returns HTTP 409 when another live task owns the claim.
 
 ```bash
@@ -462,11 +506,12 @@ When all three hold, run `gh issue edit "$TARGET" -R "$REPO" --remove-label bloc
 Check if the repo uses a `staging` branch:
 
 ```bash
-BASE_BRANCH="$(git branch -r | grep -q 'origin/staging' && echo "staging" || echo "main")"
+BASE_BRANCH="$(git rev-parse --verify -q origin/staging >/dev/null && echo "staging" \
+  || gh repo view "$REPO" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null || echo "main")"
 echo "$BASE_BRANCH"
 ```
 
-Use the result as the PR base branch.
+Use the result as the PR base branch: `staging` when it exists, otherwise the repository's default branch (`main` if even that lookup fails).
 
 ## Phase 4: Find or Create Worktree
 
@@ -722,7 +767,7 @@ If `{{mergeAfterImplementation}}` is `true`:
      gh pr edit <PR_NUMBER> --repo "$REPO" --add-label local-verified
      ```
 
-     Only merge after that comment and the `local-verified` label are posted. On `kookr-ai/kookr`, `kookr merge` enforces this deterministically: for a `never-executed` block it proceeds only when the PR carries the `local-verified` label AND a local-gate comment whose `local-gate-head-sha:` equals the current head (a comment from an earlier push does not carry forward); otherwise it exits 3. A check that RAN and failed is never waived. If `{{ignoreBudgetCiFailures}}` is `false`, `never-executed` blocks like any failing check.
+     Only merge after that comment and the `local-verified` label are posted. On `kookr-ai/kookr`, `kookr merge` enforces this deterministically: for a `never-executed` block it proceeds only when the PR carries the `local-verified` label AND a local-gate comment whose `local-gate-head-sha:` equals the current head (a comment from an earlier push does not carry forward); otherwise it exits 3. A check that RAN and failed is never waived. If `kookr merge` exits 1 because branch protection requires the never-executed check and the repo permits admin merge, run `gh pr merge <PR_NUMBER> --repo "$REPO" --squash --admin`, then delete the head branch (`git push origin --delete <head>`). If `{{ignoreBudgetCiFailures}}` is `false`, `never-executed` blocks like any failing check.
    - **`executed-green` / `none-required`** — no check-run objection; proceed to merge.
    - **`pending`** — checks are still running; wait (subject to the CI-rerun bound below) rather than merging.
    - **Exit `1`** (the classifier could not run: no Kookr source checkout behind `kookr`, or a `gh` error) — the CI state is unknown. Do not merge on an assumption; retry once, then record a blocker with the error.
