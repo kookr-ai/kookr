@@ -503,11 +503,21 @@ describe('AvatarDock: questions from tasks (kookr ask)', () => {
     expect(q('avatar-bubble-card-asks')!.textContent).toContain('1 question for you');
   });
 
+  test('a question with a default says what happens if nobody answers, and when; one without says nothing', () => {
+    render();
+    push([ask()]);
+    expect(q('avatar-ask-default')).toBeNull();
+    push([ask({ system: 'interrupted-tasks', defaultOption: 'Resume' })]);
+    expect(q('avatar-ask-default')!.textContent).toBe('If nobody answers in 29 min: Resume');
+  });
+
   test('words: time left and outcomes', () => {
     expect(timeLeftText(10_000, 0)).toBe('under a minute left');
     expect(timeLeftText(5 * 60_000 + 1, 0)).toBe('5 min left');
     expect(timeLeftText(5 * 3_600_000, 0)).toBe('5 h left');
     expect(askOutcome(ask({ state: 'expired', resolution: 'expired' }))).toEqual({ text: 'Expired with no answer', answered: false });
+    expect(askOutcome(ask({ state: 'expired', resolution: 'expired', expiryOutcome: 'No answer, so the 4 tasks were resumed.' })))
+      .toEqual({ text: 'No answer, so the 4 tasks were resumed', answered: false });
     expect(askOutcome(ask({ state: 'cancelled', resolution: 'task_gone' })).text).toBe('The session that asked ended before an answer was given');
     expect(askOutcome(ask({ state: 'cancelled', resolution: 'cancelled' })).text).toBe('The task withdrew this question');
     expect(askOutcome(ask({ state: 'answered', answer: { kind: 'text', text: 'do both' } })).text).toBe('Answered on Telegram: do both');

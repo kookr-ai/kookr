@@ -13,6 +13,12 @@ describe('shouldScrubEnvKey', () => {
     expect(shouldScrubEnvKey('ANTHROPIC_API_KEY')).toBe(true);
   });
 
+  it('scrubs the helper-model provider keys the LLM factory reads without a KOOKR_ prefix', () => {
+    for (const key of ['GROQ_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'REQUESTY_API_KEY', 'BASETEN_API_KEY']) {
+      expect(shouldScrubEnvKey(key)).toBe(true);
+    }
+  });
+
   it('preserves allowlisted keys and unrelated env', () => {
     for (const key of ALLOWED_ENV_PREFIX_VARS) {
       expect(shouldScrubEnvKey(key)).toBe(false);

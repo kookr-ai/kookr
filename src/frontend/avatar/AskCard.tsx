@@ -117,7 +117,11 @@ export function askOutcome(ask: OperatorAskView): { text: string; answered: bool
       answered: true,
     };
   }
-  if (ask.state === 'expired') return { text: 'Expired with no answer', answered: false };
+  if (ask.state === 'expired') {
+    // Kookr's own question says what it did when nobody answered ("No answer, so the 4 tasks were resumed.").
+    const done = ask.expiryOutcome?.trim();
+    return { text: done ? done.replace(/\.$/, '') : 'Expired with no answer', answered: false };
+  }
   if (ask.resolution === 'task_gone') return { text: 'The session that asked ended before an answer was given', answered: false };
   return { text: 'The task withdrew this question', answered: false };
 }
@@ -265,6 +269,12 @@ export function AskCard({ ask, submit, nowMs, onAnswer, onDismiss, onOpenTask, o
       )}
       {/* One group named by the question, so with several cards open each choice, text box and Send
           button is announced with the question it belongs to. */}
+      {ask.defaultOption && (
+        // A question Kookr asks itself says what it will do if nobody answers, and when.
+        <p className="avatar-ask-default" data-testid="avatar-ask-default">
+          If nobody answers in {closesInText(ask.expiresAt, nowMs)}: {ask.defaultOption}
+        </p>
+      )}
       <div className="avatar-ask-answers" role="group" aria-labelledby={questionId}>
       {compact && !optionsFitCompactCard(ask.options) ? (
         // Too many answers, or one too long to read on a small card: the full card has room for them.
