@@ -377,16 +377,19 @@ Container mode (S2d of [RFC #3541](../rfc/rfc-opencode-worker-containers.md)) in
 (a second concurrent launch is refused with `container_cap_reached`); launch refusals carry a stable reason
 (`docker_down`, `image_missing`, `health_timeout`, `plugin_not_loaded`, `a2a_unauth`, `provider_key_missing`,
 `hook_assets_missing`, `pr_lint_unresolvable`, `clone_failed`); the worker gets its own `git clone` (never a push
-credential), whose commits stay in that clone: fetching them into the source repo as `refs/kookr/opencode/<taskId>`
-exists as code but is not wired into the adapter yet (#3584); `sendInput` goes to the worker over A2A and
+credential). When the worker stops, Kookr fetches the clone's `HEAD` into the repo the task ran against as
+`refs/kookr/opencode/<taskId>` (host git never runs inside the clone; nothing is extracted when the container could not
+be stopped or removed), reads the worker's `PR_BODY.md`, and records `ref`, `head` and `prBody` on the task as
+`metadata.opencodeDeliverable`. `git fsck` of that repo then runs in the background (it can take a minute) and adds
+`fsckClean`. A failed extraction leaves the task as it was; every stop overwrites the record. Opening the PR from that ref is the
+caller's step; `sendInput` goes to the worker over A2A and
 `sendKeystroke` is unsupported (container workers are non-interactive; the terminal view is `docker logs -f`). The A2A
 task state is advisory and never reaches "completed" in this mode; hook records and the container state are the truth.
 Runtime state lives under `<data dir>/opencode-containers/` (per-task `tasks/<id>/` with the clone, secrets and control
 record; `spool/<id>/` with the hook ledgers). After each reconcile pass the server removes the secrets of a task with no
 running, starting, restarting or paused container, the spool of a task that ended more than 24 h ago once none of its containers
 remain, and both the spool and the whole task dir of a task that no longer exists once none of its containers remain
-and its control record is more than 24 h old. The clone of an ended task is kept (it holds the
-worker's commits). Operator-run checks: `scripts/opencode-containers-live.ts`.
+and its control record is more than 24 h old. The clone of an ended task is kept (a reopened task resumes in it). Operator-run checks: `scripts/opencode-containers-live.ts`.
 
 ### Worker container housekeeping (`kookr containers`)
 

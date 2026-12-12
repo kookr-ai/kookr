@@ -507,6 +507,113 @@ describe('OpenCodeContainerAdapter control, including after a Kookr restart', ()
     expect(store.getTask(task.id)!.tokenUsage).toMatchObject({ inputTokens: 1_000_000, costUsd: 5 });
   });
 
+  describe('deliverable extraction at stop (#3584 item 4)', () => {
+    test('stop fetches the worker clone HEAD into refs/kookr/opencode/<task> and records ref, head, fsck and PR_BODY on the task', async () => {
+      const task = newTask();
+      const a = make();
+      const h = await a.launch(task.id, 'x', src);
+      const work = join(root, 'rt', 'tasks', task.id, 'work');
+      writeFileSync(join(work, 'hello.txt'), 'hi\n');
+      g(work, 'add', 'hello.txt');
+      g(work, 'commit', '-m', 'worker commit');
+      writeFileSync(join(work, 'PR_BODY.md'), 'the body\n');
+      await a.stop(h);
+      const head = g(work, 'rev-parse', 'HEAD');
+      expect(g(src, 'rev-parse', `refs/kookr/opencode/${task.id}`)).toBe(head);
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable).toMatchObject({
+        ref: `refs/kookr/opencode/${task.id}`, head, prBody: 'the body\n',
+      });
+      await a.settleBackgroundWork();
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable?.fsckClean).toBe(true);
+    });
+
+    test('stop does not wait for fsck; a failing fsck is recorded as fsckClean false', async () => {
+      const task = newTask();
+      let release!: () => void;
+      const a = make({ fsck: () => new Promise<boolean>((r) => { release = () => r(false); }) });
+      const h = await a.launch(task.id, 'x', src);
+      await a.stop(h);
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable).toBeDefined();
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable?.fsckClean).toBeUndefined();
+      release();
+      await a.settleBackgroundWork();
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable?.fsckClean).toBe(false);
+    });
+
+    test('a slow fsck from an earlier stop never overwrites the record of a later stop', async () => {
+      const task = newTask();
+      const releases: Array<(clean: boolean) => void> = [];
+      const a = make({ fsck: () => new Promise<boolean>((r) => { releases.push(r); }) });
+      const first = await a.launch(task.id, 'x', src);
+      await a.stop(first);
+      const firstHead = store.getTask(task.id)!.metadata!.opencodeDeliverable!.head;
+      const dataHome = join(root, 'data', task.id, 'data');
+      mkdirSync(join(dataHome, 'opencode'), { recursive: true });
+      const db = new Database(join(dataHome, 'opencode', 'opencode.db'));
+      db.exec('CREATE TABLE session (id text PRIMARY KEY, parent_id text, time_updated integer NOT NULL)');
+      db.prepare('INSERT INTO session VALUES (?, ?, ?)').run('ses_abc123', null, 5);
+      db.close();
+      const second = await a.launch(task.id, 'x', src, { sessionId: 'ses_abc123' });
+      const work = join(root, 'rt', 'tasks', task.id, 'work');
+      writeFileSync(join(work, 'later.txt'), 'later\n');
+      g(work, 'add', 'later.txt');
+      g(work, 'commit', '-m', 'later');
+      await a.stop(second);
+      const secondHead = g(work, 'rev-parse', 'HEAD');
+      expect(secondHead).not.toBe(firstHead);
+      releases[0]!(true); // the first stop's fsck finishes only now
+      await new Promise((r) => setTimeout(r, 0));
+      expect(store.getTask(task.id)!.metadata!.opencodeDeliverable).toMatchObject({ head: secondHead });
+      expect(store.getTask(task.id)!.metadata!.opencodeDeliverable!.fsckClean).toBeUndefined();
+      releases[1]!(true);
+      await a.settleBackgroundWork();
+      expect(store.getTask(task.id)!.metadata!.opencodeDeliverable).toMatchObject({ head: secondHead, fsckClean: true });
+    });
+
+    test('PR_BODY.md is kept up to 16000 characters', async () => {
+      const task = newTask();
+      const a = make();
+      const h = await a.launch(task.id, 'x', src);
+      writeFileSync(join(root, 'rt', 'tasks', task.id, 'work', 'PR_BODY.md'), 'x'.repeat(20_000));
+      await a.stop(h);
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable?.prBody).toHaveLength(16_000);
+    });
+
+    test('a container that could not be stopped or removed is never extracted (the worker may still swap its .git)', async () => {
+      const task = newTask();
+      const a = make();
+      const h = await a.launch(task.id, 'x', src);
+      docker.failOn = `stop ${h}`;
+      const origForce = docker.forceRemoveContainer.bind(docker);
+      docker.forceRemoveContainer = async () => { throw new Error('daemon down'); };
+      await a.stop(h);
+      docker.forceRemoveContainer = origForce;
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable).toBeUndefined();
+      expect(() => g(src, 'rev-parse', '--verify', `refs/kookr/opencode/${task.id}`)).toThrow();
+    });
+
+    test('a worker that tampers with its clone .git cannot redirect the extraction: no ref, no record, stop still completes', async () => {
+      const task = newTask();
+      const a = make();
+      const h = await a.launch(task.id, 'x', src);
+      const gitDir = join(root, 'rt', 'tasks', task.id, 'work', '.git');
+      writeFileSync(join(gitDir, 'objects', 'info', 'alternates'), `${join(src, '.git', 'objects')}\n`);
+      await a.stop(h);
+      expect(store.getTask(task.id)!.metadata?.opencodeDeliverable).toBeUndefined();
+      expect(docker.calls).toContain(`stop ${h}`);
+      expect(() => g(src, 'rev-parse', '--verify', `refs/kookr/opencode/${task.id}`)).toThrow();
+    });
+
+    test('the repo comes from the host-private record (runtime.json sourceRepo)', async () => {
+      const task = newTask();
+      const a = make();
+      const h = await a.launch(task.id, 'x', src);
+      expect(JSON.parse(readFileSync(join(root, 'rt', 'tasks', task.id, 'runtime.json'), 'utf8')).sourceRepo).toBe(src);
+      await a.stop(h);
+      expect(g(src, 'rev-parse', '--verify', `refs/kookr/opencode/${task.id}`)).toBeTruthy();
+    });
+  });
+
   test('stop still stops the container when the A2A cancel fails (A2A is advisory)', async () => {
     const a = make();
     const h = await a.launch(newTask().id, 'x', src);
