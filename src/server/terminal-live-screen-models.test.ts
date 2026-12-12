@@ -49,7 +49,9 @@ class FakeWorker implements LiveScreenWorkerPort {
 class FakeRing implements TerminalRingReader {
   private readonly rings = new Map<string, { all: Uint8Array; start: number; cols: number; rows: number }>();
   constructor(private readonly models: LiveScreenModels) {}
+  captures = 0;
   captureStreamSnapshot(id: string): TerminalStreamSnapshot {
+    this.captures++;
     const ring = this.rings.get(id)!;
     const end = ring.all.byteLength;
     return {
@@ -295,6 +297,93 @@ describe('LiveScreenModels (issue #3564, step 2)', () => {
     ring.emit('s', 'x');
     expect(worker.jobs).toHaveLength(0);
     expect(await seedOf(models, 's')).toMatchObject({ kind: 'unavailable', reason: 'closed' });
+  });
+});
+
+/** A Grok-shaped ring: hundreds of cursor-position updates out to column 150, no screen clears. */
+const grokFrame = (rows: number) => Array.from({ length: rows }, (_, i) => `\x1b[${(i % 40) + 1};150Hx`).join('');
+const GROK = { cols: 200, rows: 50 };
+
+describe('absolute-position programs get no screen model (issue #3564)', () => {
+  it('builds no model, and costs no worker job, for a session whose ring is already a Grok ring', async () => {
+    const { models, worker, ring } = setup();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    ring.emit('g', grokFrame(300), GROK);
+    const captures = ring.captures;
+    for (let i = 0; i < 5; i++) ring.emit('g', grokFrame(50), GROK);
+    expect(worker.jobs).toEqual([]);
+    expect(models.stats()).toMatchObject({ models: 0, estimatedBytes: 0, bootstraps: 0 });
+    // Later output neither copies the ring again nor logs again.
+    expect(ring.captures).toBe(captures);
+    expect(log).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the model of a session that turns into a Grok ring, and frees its budget', async () => {
+    const { models, worker, ring } = setup();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    ring.emit('g', 'booting\r\n', GROK);
+    expect(models.stats().models).toBe(1);
+    // Enough output to be re-checked: the ring is now dense absolute-position frames.
+    const frame = grokFrame(300);
+    while (ring.captureStreamSnapshot('g').bytes.byteLength < 300 * 1024) ring.emit('g', frame, GROK);
+    expect(models.stats()).toMatchObject({ models: 0, estimatedBytes: 0, desyncs: 0 });
+    expect(warn).not.toHaveBeenCalled(); // a deliberate drop, not a desync
+    expect(worker.ops('drop')).toHaveLength(1);
+    const fed = worker.ops('feed').length;
+    ring.emit('g', frame, GROK);
+    expect(worker.ops('feed')).toHaveLength(fed);
+  });
+
+  it('keeps modelling a ring of that shape while the PTY is narrower than the absolute width', async () => {
+    const { models, ring } = setup();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const narrow = { cols: 120, rows: 40 };
+    ring.emit('c', grokFrame(300), narrow);
+    ring.emit('c', 'more\r\n', narrow);
+    expect(models.stats().models).toBe(1);
+    expect(await seedOf(models, 'c')).toMatchObject({ kind: 'seed' });
+  });
+
+  it('models a Grok-shaped session again when its PTY narrows or an attach that reads a model arrives', async () => {
+    const { models, worker, ring } = setup();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    ring.emit('a', grokFrame(300), GROK);
+    ring.emit('b', grokFrame(300), GROK);
+    expect(models.stats().models).toBe(0);
+    // Output at a narrower width clears it at once.
+    ring.emit('a', 'x', { cols: 80, rows: 24 });
+    expect(models.stats().models).toBe(1);
+    expect(await seedOf(models, 'a')).toMatchObject({ kind: 'seed' });
+    // So does an attach that reads a model while the PTY is still wide (a read-only viewer
+    // under 200 columns): this one replays the ring, and a model is built for the next.
+    expect(await seedOf(models, 'b')).toMatchObject({ kind: 'unavailable', reason: 'no-model' });
+    expect(models.stats().models).toBe(2);
+    expect(await seedOf(models, 'b')).toMatchObject({ kind: 'seed' });
+    // The model is then fed what the wide PTY writes next, not left to go stale.
+    const fed = worker.ops('feed').length;
+    ring.emit('b', 'more', GROK);
+    expect(await seedOf(models, 'b')).toMatchObject({ kind: 'seed', end: ring.captureStreamSnapshot('b').end });
+    expect(worker.ops('feed')).toHaveLength(fed + 1);
+  });
+
+  it('judges a marked session again after a ration of output, so it follows the attach path', async () => {
+    const { models, ring } = setup();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    ring.emit('g', grokFrame(300), GROK);
+    expect(models.stats().models).toBe(0);
+    // The ring turns into a stream of full clears: it no longer has the shape.
+    const clears = '\x1b[2J\x1b[Hscreen\r\n'.repeat(64);
+    while (ring.captureStreamSnapshot('g').bytes.byteLength < 600 * 1024) ring.emit('g', clears, GROK);
+    expect(models.stats().models).toBe(1);
+  });
+
+  it('keeps modelling an ordinary session, however much it prints', async () => {
+    const { models, ring } = setup();
+    const line = 'plain log line that scrolls\r\n'.repeat(100);
+    for (let i = 0; i < 120; i++) ring.emit('c', line, GROK);
+    expect(models.stats().models).toBe(1);
+    expect(await seedOf(models, 'c')).toMatchObject({ kind: 'seed' });
   });
 });
 
