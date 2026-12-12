@@ -2287,6 +2287,51 @@ describe('TerminalPanel', () => {
     expect(terminal.paste).not.toHaveBeenCalled();
   });
 
+  test('macOS keeps plain Ctrl+V and Ctrl+C as terminal control keys without clipboard fallback', async () => {
+    const readText = vi.fn().mockResolvedValue('should-not-paste');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { platform: 'MacIntel', clipboard: { readText, writeText } });
+    act(() => {
+      root.render(React.createElement(TerminalPanel, { tmuxName: 'kookr-test', visible: true }));
+    });
+    const terminal = mocks.terminalInstances[0];
+    const ws = mocks.webSocketInstances[0];
+    act(() => emitTerminalData(ws, 'seed'));
+    const xtermContainer = container.querySelector('.terminal-xterm')!;
+
+    terminal.hasSelection.mockReturnValue(true);
+    terminal.getSelection.mockReturnValue('mac selection');
+    expect(terminal.keyHandler!(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, cancelable: true }))).toBe(true);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(terminal.keyHandler!(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true }))).toBe(true);
+
+    await act(async () => {
+      xtermContainer.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true, cancelable: true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(readText).not.toHaveBeenCalled();
+    expect(terminal.paste).not.toHaveBeenCalled();
+  });
+
+  test('execCommand copy fallback preserves terminal focus on non-secure origins', () => {
+    vi.stubGlobal('navigator', { platform: 'Linux x86_64' });
+    const execCommand = vi.fn(() => true);
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+    act(() => {
+      root.render(React.createElement(TerminalPanel, { tmuxName: 'kookr-test', visible: true }));
+    });
+    const terminal = mocks.terminalInstances[0];
+    terminal.textarea.focus();
+    expect(document.activeElement).toBe(terminal.textarea);
+    terminal.hasSelection.mockReturnValue(true);
+    terminal.getSelection.mockReturnValue('http-lan-copy');
+
+    const copyEvent = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, cancelable: true });
+    expect(terminal.keyHandler!(copyEvent)).toBe(false);
+    expect(execCommand).toHaveBeenCalledWith('copy');
+    expect(document.activeElement).toBe(terminal.textarea);
+  });
+
   describe('image drag & drop and paste', () => {
     const IMG_PATH = '/srv/kookr/terminal-images/kookr-image-20260101-000000-abcd1234.png';
 

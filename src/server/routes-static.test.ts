@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRoutes } from './routes.js';
 import type { RouteDeps } from './routes/shared.js';
+import { swapDirectory } from '../../scripts/build-frontend.mjs';
 
 function makeDeps(frontendDir: string, serverCwd: string): RouteDeps {
   return { frontendDir, serverCwd, serverPort: 4800 } as unknown as RouteDeps;
@@ -167,5 +168,43 @@ describe('createRoutes JSON request body limit', () => {
       message: 'JSON request body exceeds the 40 byte limit',
       limitBytes: 40,
     });
+  });
+});
+
+describe('build-frontend swapDirectory', () => {
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'kookr-build-swap-'));
+  });
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('installs a fresh staged directory and swaps over an existing target', () => {
+    const target = join(tempDir, 'frontend');
+    const stage1 = join(tempDir, 'frontend.next.1');
+    mkdirSync(stage1, { recursive: true });
+    writeFileSync(join(stage1, 'index.html'), 'v1');
+    swapDirectory(stage1, target);
+    expect(readFileSync(join(target, 'index.html'), 'utf8')).toBe('v1');
+    expect(existsSync(stage1)).toBe(false);
+
+    const stage2 = join(tempDir, 'frontend.next.2');
+    mkdirSync(stage2, { recursive: true });
+    writeFileSync(join(stage2, 'index.html'), 'v2');
+    swapDirectory(stage2, target);
+    expect(readFileSync(join(target, 'index.html'), 'utf8')).toBe('v2');
+    expect(existsSync(stage2)).toBe(false);
+  });
+
+  it('restores the previous target directory if moving the staged directory fails', () => {
+    const target = join(tempDir, 'frontend');
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, 'index.html'), 'keep-me');
+
+    expect(() => swapDirectory(join(tempDir, 'missing-stage'), target)).toThrow();
+    expect(readFileSync(join(target, 'index.html'), 'utf8')).toBe('keep-me');
   });
 });

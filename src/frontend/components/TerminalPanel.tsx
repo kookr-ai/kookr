@@ -534,9 +534,10 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
           if (sel) void copyText(sel).catch(() => {});
           return false;
         }
-        if (terminal.hasSelection()) {
-          // Ctrl+C with an active selection copies instead of sending SIGINT;
-          // clearing selection makes a second Ctrl+C interrupt as expected.
+        if (!isMac && terminal.hasSelection()) {
+          // Ctrl+C with an active selection copies instead of sending SIGINT on
+          // Linux/Windows; clearing selection makes a second Ctrl+C interrupt
+          // as expected. On macOS, Cmd+C is copy so Ctrl+C stays SIGINT.
           e.preventDefault();
           e.stopPropagation();
           const sel = terminal.getSelection();
@@ -673,12 +674,12 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
         // a text-less clipboard with no image falls through untouched.
         //
         // This runs only when the browser delivers a `paste` event: macOS
-        // Cmd+V, Shift+Insert, or the browser's Edit ▸ Paste. Plain Ctrl+V
-        // never gets here — xterm forwards it to the agent as ^V, and Claude
-        // Code / Codex treat ^V as their own "paste image from the host
-        // clipboard" key. Intercepting it as well would attach the image twice
-        // wherever the agent can read the same clipboard. The right-click
-        // "Paste" action (handlePaste) is the explicit clipboard-image path.
+        // Cmd+V, Linux/Windows Ctrl+V and Ctrl+Shift+V (yielded above so xterm
+        // never sends ^V alongside the paste), Shift+Insert, or Edit ▸ Paste.
+        // On macOS, plain Ctrl+V still belongs to xterm (^V) so Claude Code /
+        // Codex handle host-clipboard image paste once without double-attaching.
+        // The right-click "Paste" action (handlePaste) is the explicit
+        // clipboard-image path on every platform.
         const images = imageFilesFromClipboard(e.clipboardData);
         if (images.length > 0 && visibleRef.current) {
           e.preventDefault();
@@ -698,13 +699,13 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
     // phase for paste fallback and empty-Enter navigation before xterm can
     // forward ambiguous bytes to the agent.
     function handleKeyDownCapture(e: KeyboardEvent) {
-      if (
+      const isPasteShortcut =
         e.type === 'keydown'
         && e.key.toLowerCase() === 'v'
-        && (e.ctrlKey || e.metaKey)
         && !e.altKey
         && !e.isComposing
-      ) {
+        && ((e.metaKey && !e.ctrlKey) || (e.ctrlKey && !e.metaKey && (e.shiftKey || !isMac)));
+      if (isPasteShortcut) {
         const keydownAt = Date.now();
         const isShiftPaste = e.shiftKey;
         window.setTimeout(() => {
