@@ -367,6 +367,10 @@ Resolve the local checkout:
    ```bash
    git -C "$LOCAL" remote -v
    DEFAULT_BRANCH=$(gh repo view "$REPO" --json defaultBranchRef --jq '.defaultBranchRef.name')
+   # PR base for every unit: the delivery playbook's Phase 3 rule, so the plan, the
+   # context pack and the child agree. `staging` when origin/staging exists, else main.
+   git -C "$LOCAL" fetch -q origin 2>/dev/null || true
+   BASE_BRANCH="$(git -C "$LOCAL" branch -r | grep -q 'origin/staging' && echo staging || echo "$DEFAULT_BRANCH")"
    gh repo view "$REPO" --json defaultBranchRef,nameWithOwner
    ```
 
@@ -682,7 +686,7 @@ Spawn at most `maxConcurrentTasks` children at a time. For each selected
    #     "issueTitle": "<combined or primary title>",
    #     "issueBodyFile": "<path to the raw primary issue body you saved>",
    #     "candidateFiles": [<expected_files from the selection matrix>],
-   #     "baseBranch": "<defaultBranchRef.name>",
+   #     "baseBranch": "<BASE_BRANCH from Phase 1>",
    #     "baseCommit": "<origin/<branch> commit sha>",
    #     "repoFullName": "<owner/repo>"
    #   }
@@ -704,6 +708,19 @@ Spawn at most `maxConcurrentTasks` children at a time. For each selected
    The pack bundles the issue title/body, acceptance criteria, candidate file paths (as **non-exhaustive hints**), the base branch/commit, and pre-digested excerpts of the static skills a child needs (commit discipline, pre-PR review checklist, PR workflow). Future/legacy multi-issue units would be a partial warm-start because non-primary issue bodies are not packed. Skill digests are cached and reused across children and runs, and re-generated automatically when a skill file changes. The pack is a **floor, not a ceiling**: the candidate-file list is a starting shortlist, never an authoritative set, and the child must stay free to explore beyond it.
 
 2. Create a prompt file under `$PROMPTS_DIR/<unit-slug>.md` using a file-writing tool, not a shell heredoc when running under hook-scanned shells. **Prepend the generated `<unit-slug>.pack.md`** to the child prompt content below (pack first, then the instructions), so the child opens with the warm-start context. If pack generation failed, fall back to the bare prompt — the pack is an optimization, never a gate.
+2b. **Resolve the delivery playbook the child will run** (its unit entry), once per run, and write the absolute path into every child prompt's `IGI-PLAYBOOK:` line. Fail closed: a child without it would invent its own delivery procedure.
+
+   ```bash
+   IGI_PLAYBOOK=""
+   for d in "${CLAUDE_PLUGIN_ROOT:-/nonexistent}/playbooks" "${KOOKR_REPO:-/nonexistent}/plugin/playbooks" "$LOCAL/.kookr/playbooks" "$HOME/.kookr/playbooks" "$HOME/git/kookr/plugin/playbooks"; do
+     if [ -f "$d/implement-github-issue.md" ]; then IGI_PLAYBOOK="$d/implement-github-issue.md"; break; fi
+   done
+   if [ -z "$IGI_PLAYBOOK" ]; then
+     echo "SPAWN SKIPPED: implement-github-issue.md (the delivery unit entry) was not found" >&2
+     printf 'BLOCKER: implement-github-issue.md not found; no child can be spawned\n' >> "$STATE_FILE"
+   fi
+   ```
+
 3. Include this child prompt content, customized for the work unit. **Copy the template below VERBATIM** — customize only the `<placeholders>`; never paraphrase, summarize, or drop sections. The 2026-08-01 stranded-PR incident (PRs #1830–#1833 opened and abandoned) happened because a coordinator rewrote this template in its own words and dropped every merge instruction, so children treated "PR created" as done. After writing each prompt file, run the **spawn-time contract check** (below, after the template) before spawning — a prompt file that fails it is a spawn error to fix, not a warning.
 
 ```markdown
@@ -727,14 +744,26 @@ files, base ref, and pre-digested skill excerpts. It is a floor, not a ceiling �
 file list is a non-exhaustive hint, packed facts can be stale, and you must verify and
 explore beyond it. Never gate real work on "the pack says X".
 
+**Delivery procedure (single source).** Do not follow a delivery procedure of your
+own. Read the playbook at the path on the `IGI-PLAYBOOK:` line below and run it in
+**unit entry** mode (its section "Unit entry") with exactly this block. It owns the
+base branch, branch naming (no `/`), incident `Refs`, fail-closed claim handling,
+verification, the PR, the independent review and the merge; this prompt only adds
+what is specific to your unit and the bookkeeping the supervisor audits.
+
+```
+UNIT ENTRY: implement-github-issue
+repo: <owner/repo>
+issues: <N1>
+mergeAfterImplementation: <true|false>
+allowOtherAuthors: <true|false>
+```
+IGI-PLAYBOOK: <absolute path of implement-github-issue.md>
+
 Hard constraints:
 - Work from local checkout <LOCAL>.
-- Before tracked-file edits, refresh the PR base and create a fresh git worktree
-  from it:
-  `git fetch origin <defaultBranchRef.name from Phase 1>`
-  `git worktree add ../<repo-name>-issue-<primary-N>-<short-slug> -b <type>/issue-<primary-N>-<short-slug> origin/<defaultBranchRef.name from Phase 1>`
-  Legacy multi-issue records use the lowest issue number as primary-N; a child's
-  branch contains one issue marker. (Inline bundles are not children and use the
+- Before tracked-file edits, create the fresh git worktree and branch that the
+  playbook's Phases 3 and 4 prescribe. (Inline bundles are not children and use the
   Phase 3.3 `branch` instead.)
 - Do not edit, commit, or push from the main checkout.
 - Keep write scope narrow. Expected files: <expected_files from selection matrix>.
@@ -825,49 +854,22 @@ Implementation target:
   If the guard aborts, do **not** create the PR: record the abort reason as the
   unit's blocker and report it instead.
 - Push the branch and open **one** PR that closes the issue in the unit
-  (`Closes #<N1>` in the body). The PR title/body must list that issue.
-- **Propagate Idea Scout provenance labels (conversion tracking, issue #3638).**
-  Right after the PR exists, copy the issue's `idea-scout` and `idea:<issue-number>`
-  labels onto it. The Repository Idea Scout counts an idea as converted only when
-  a merged PR carries the matching `idea:<n>` label, so a PR without them is
-  counted as unimplemented. This is a no-op for issues that were not scouted.
-  The selector is the same as in `implement-github-issue.md`; keep them in sync:
-
-  ```bash
-  IDEA_LABELS=$(gh issue view <N1> -R "$REPO" --json labels \
-    --jq '[.labels[].name | select(. == "idea-scout" or startswith("idea:"))] | join(",")')
-  if [ -n "$IDEA_LABELS" ]; then
-    # The scout created these labels in the repo. A PR is an issue for the
-    # labels API, and re-adding a label it already has is a no-op.
-    gh issue edit <PR> -R "$REPO" --add-label "$IDEA_LABELS" >/dev/null || true
-  fi
-  ```
-- Monitor CI and fix failures. **CI-rerun bound — max 2 CI rerun attempts, then report and stop.** Re-run a failing check at most twice per PR; after the second failed rerun, **report the CI state** (failing check names and run links) and stop — **never loop** on reruns. Before spending a rerun, run `kookr check-verification <PR> --repo "$REPO"`: a check it classifies as `never-executed` is infra-red CI (budget/quota/runner outage — the run never executed the code); it is non-blocking, not rerun (see #1198), and does not consume one of the 2 attempts. (An unbounded rerun/merge loop once stranded a delivery task for ~3h — PR #1542 / task faf7902b.)
-- If you face a design choice the issues do not settle, pick the smallest implementation that satisfies them, note the choice and alternatives in the PR description, and continue. Do not stop to ask. When the choice is one the operator should see — a visible UI change, or a reversible decision with real trade-offs — use the opinion request flow (`asking-the-operator` skill, "Unattended tasks"; `ui-mockup-variants` for UI): publish the material, link it on the issue and later on the PR, each with the `needs-operator-opinion` label, send one `kookr ask` without `--wait`, and carry on with the recommended option; from then on, start every comment you post on that item with `<!-- kookr:automation -->`. Only a hard-to-undo choice (data migration, deletion, external side effect) stops there, with the request open.
-- Before an autonomous self-merge, run the `independent-merge-review` skill: spawn a **fresh-context** reviewer (blind to your implementation reasoning) that reviews the diff and posts a machine-readable verdict PR comment with an exact `review-head-sha`. Codex is the primary reviewer lane; if Codex is unavailable or rate-limited, the Claude fallback lane runs. **Repo-policy split (issue #3027) — pick one lane, do not mix them.** On `kookr-ai/kookr` (hard gate): never degrade to zero review; fix or explicitly rebut each confirmed correctness/safety finding before merging; round 1 is the one full review, and every re-review after a BLOCK is a short fix check on the diff since the blocked head, where a new non-critical finding on an unchanged line is a follow-up and, after two BLOCKs, only critical findings block; round 1 blocks on critical findings and small defects, and the small defects are fixed inside the PR. Nits stay in the verdict comment, never filed or fixed on request; only larger defects go into at most one issue per PR, with a checklist, filed through `kookr emission plan` and the logged dedupe (`independent-merge-review` §4a); `kookr merge` enforces this deterministically (it refuses to merge without a `pass` verdict bound to the current head; the `review-skipped-timeout` label is telemetry only); retry up to the durable default of 10 correction/review iterations, then record a concrete blocker; do not set `KOOKR_MERGE_REQUIRE_REVIEW=0` for an autonomous merge. On a repo whose `CLAUDE.md` / `AGENTS.md` documents that independent review is advisory (e.g. Lucy #3606): still post the verdict when the reviewer returns; timeout, missing, or BLOCK never become a task blocker or merge refusal; merge after local gates with `KOOKR_MERGE_REQUIRE_REVIEW=0 kookr merge <PR> --repo "$REPO"` (the variable skips only the review-verdict gate on that advisory autonomous merge; checks, classification and branch deletion still run). Classify: `kookr-ai/kookr` → hard; else `grep -qiE 'independent review is advisory' CLAUDE.md AGENTS.md` → advisory; else hard.
-- If mergeAfterImplementation is true, classify the head-SHA check runs before merging so a check that *ran and failed on the code* is never mistaken for one that *never executed*. Do not assume the CI state before classifying it. In any repository run `kookr check-verification <PR> --repo "$REPO"` (exit 0 green/none, 10 never-executed, 20 executed-red, 30 pending; when a check was re-run, an earlier failure stops counting only once a later run of it succeeded after the failure finished). Then act on its result:
-  - **`executed-red`** (a required check ran and failed on the code): **never merge.** Post the failing findings on the PR (`gh pr comment` with the failing check names + `gh run view` links) and record a real code blocker. When in doubt, treat a failure as real.
-  - **`never-executed`** (an external GitHub Actions budget/quota/billing block — the run failed within seconds with a spending-limit/quota message, not a code error): a non-code blocker, not a failing check. A `never-executed` result is non-blocking: the operator does not pay for CI and local verification is the merge gate (see the repo CLAUDE.md CI policy) — never stall on, alert about, or file issues for CI billing. Before merging you MUST run the repo's local gate and record it on the PR as the audit trail that replaces CI: comment the local-gate result (with a fast pre-push gate, see the Efficiency rules below: the push's fast-gate result plus your targeted tests; otherwise `pnpm verify` pass/fail + test counts) and add the `local-verified` label (`gh pr edit <PR> --repo "$REPO" --add-label local-verified`; `gh label create local-verified` first if absent). On `kookr-ai/kookr`, `kookr merge` enforces this waiver deterministically: it re-classifies the head-SHA checks and, for `never-executed`, proceeds only when the PR carries the `local-verified` label AND a local-gate comment bound to the current head — so the comment MUST include the marker `<!-- kookr-local-gate -->` and a line `local-gate-head-sha: <current head SHA>` (matching the exact-head binding of the review gate; a comment from an earlier push does not carry forward). A check that RAN and failed is never waived. Then merge with `kookr merge <PR> --repo "$REPO"` instead of stalling for a human override; if it exits 1 because branch protection requires the never-executed check and the repo permits admin merge, run `gh pr merge <PR> --repo "$REPO" --squash --admin`, then delete the head branch (`git push origin --delete <head>`).
-  - **`executed-green` / `none-required`**: proceed to merge.
-  - **`pending`**: checks are still running; wait (within the CI-rerun bound above) rather than merging.
-  - **Exit `1`** (the classifier could not run: no Kookr source checkout behind `kookr`, or a `gh` error): the CI state is unknown. Do not merge on an assumption; retry once, then record a blocker with the error.
-
-  Merge with `kookr merge <PR> --repo "$REPO"` in every repository, and **always delete the head branch as part of the merge**: `kookr merge` deletes it through the GitHub API after the merge is confirmed, and works from a linked worktree, where `gh pr merge --delete-branch` merges and then fails its local clean-up. Fallback only where `kookr` is not on `PATH`: `gh pr merge <PR> --repo "$REPO" --squash`, then `git push origin --delete <head>` immediately after. A surviving squash-merged branch is a non-ancestor of the base and is PR-able a second time, producing net-no-op duplicate PRs (issue #1572).
+  (`Closes #<N1>` in the body, or `Refs #<N1>` for an incident issue, per the
+  playbook's Phase 1 and Phase 7). The PR title/body must list that issue. The
+  playbook's Phase 7 also copies the issue's Idea Scout provenance labels onto the
+  PR right after it exists (#3638); do not skip that step.
+- **Review, CI and merge are the playbook's Phases 6 to 8, unchanged.** Keep each of these on its own line in your plan:
+  - Before an autonomous self-merge, run the `independent-merge-review` skill (hard gate on `kookr-ai/kookr`, advisory elsewhere, as Phase 8 says).
+  - Then classify the head-SHA check runs with `kookr check-verification <PR> --repo "$REPO"`; use the local-verified path when CI never executed; never merge over an `executed-red` check.
+  - **CI-rerun bound: max 2 CI rerun attempts, then report the CI state and stop; never loop.** A `never-executed` check does not consume an attempt (#1198).
+  - When `mergeAfterImplementation` is `true`, merge with `kookr merge <PR> --repo "$REPO"` and delete the head branch as part of the merge (Phase 8 gives the fallback where `kookr` is not on `PATH`).
 - Report the PR URL and final state for the issue in the unit.
 - Release your slot when the issue in this unit has reached its final state (PR open/merged per the merge policy, or a recorded blocker), first emit a post-task lesson decision in one call (`cat <<'EOF' | kb remember --lesson --title="<headline>" --stdin --yes` with `## Mistake` / `## Why it happened` / `## Better next time` headings, or `printf 'No generic KB lesson: %s\n' '<reason>'`, which the gate accepts equally; if `kb` exits 3 a similar lesson exists, so print the skip naming it instead of retrying), then run `kookr signal completion-ready` (optionally `--note "<PR url / blocker>"`). Completion-ready is rejected without that decision (issue #1538). You were launched with `--auto-close-on-signal`, so a successful signal schedules your own auto-completion after the grace period. Do NOT signal while work remains; if you stop on a blocker, report it first, then emit the decision and signal.
 
 Efficiency (follow these; they are how this batch stays fast and cheap):
 - Unit route: <route from selection matrix> — <reason>.
 - Search the knowledge base before exploring the codebase (`token-efficiency`); do not re-read files you already read.
-- **Fast pre-push gate (check once per task).** Some repositories run only the tests related to a diff on each push and run the full suite later, on an integration branch, before anything reaches `main`. Find out which kind this repository is:
-
-  ```bash
-  git show origin/main:.kookr/delivery-gate.json 2>/dev/null | jq -r '.prePushGate // empty' 2>/dev/null
-  ```
-
-  - **It prints `fast`:** run only the tests related to your diff (the test files for what you changed). Do not run the full test suite or `pnpm verify` for the pull request, and do not take a shared gate lock: `git push` runs the fast gate, and the repository's integration train runs the full suite after the merge. Record the fast-gate result from the push and the targeted tests you ran (commands and counts) as the PR's verification evidence. When the same file also names an `integrationBranch`, the merge wrapper (`kookr merge`) retargets the PR to it; "merged" then means merged there, the task is done at that point, and the linked issue closes when the train promotes the change to `main`.
-  - **It prints anything else, or nothing (no such file):** keep the full-suite steps below unchanged.
-- Without a fast pre-push gate, run the full local gate once per head, and start the independent review on that same head concurrently (see the review skill's "Ordering" section); with one, the push's fast gate takes that place. Either way, while fixing, run only the targeted tests for the files you touched.
+- Verification follows the playbook's Phase 6, including its fast pre-push gate rule: with a fast gate run only the tests related to your diff; otherwise run the full local gate once per head, with the independent review started on that same head concurrently. While fixing, run only the targeted tests for the files you touched.
 - On a CI failure, retry only the failing check (max 2 attempts, as above); never re-run the whole suite blindly.
 - You may use subagents for read-only research or a spec-only test writer (`agent-fleet-orchestration`), but **never spawn Kookr tasks** — you are already a child.
 - No drive-by edits outside the expected files.
@@ -876,7 +878,7 @@ Concurrent-task note:
 Other child tasks are working in the same repo on different work units. Do not revert their branches, do not edit their expected files, and avoid broad formatting.
 
 Supervisor note:
-If you are blocked by conflicts, unclear requirements, missing credentials, or a required shared-file edit, stop and report the blocker rather than widening scope. Historical/future multi-issue records are not newly spawned until atomic claim transfer exists.
+If you are blocked by conflicts, unclear requirements, missing credentials, or a required shared-file edit, stop and report the blocker rather than widening scope. A claim the playbook's unit entry cannot confirm is also a blocker: report it and stop, never proceed without the claim.
 ```
 
 3b. **Spawn-time contract check (mandatory, mechanical).** Before spawning each child, verify the written prompt file actually carries the load-bearing sections — this is what makes template-paraphrase drift a hard error instead of a silent stranded-PR factory:
@@ -886,8 +888,9 @@ If you are blocked by conflicts, unclear requirements, missing credentials, or a
    # MERGE_AFTER is bound HERE from the playbook parameter — do not rely on an
    # earlier phase having exported it.
    MERGE_AFTER="{{mergeAfterImplementation}}"
+   # child-prompt-check:begin
    check_child_prompt() {
-     local f="$1" merge_policy="$2" missing=0
+     local f="$1" merge_policy="$2" missing=0 igi
      # The contract header must carry the RESOLVED policy value — an
      # unsubstituted "<true|false>" placeholder leaves the child to guess
      # which half of the contract applies.
@@ -896,6 +899,15 @@ If you are blocked by conflicts, unclear requirements, missing credentials, or a
      for pat in "pr_create_guard" "kookr issue owner" "completion-ready"; do
        grep -q "$pat" "$f" || { echo "CHILD-PROMPT INVALID: '$pat' missing from $f" >&2; missing=1; }
      done
+     # The delivery procedure is the playbook's unit entry: the prompt must call
+     # it with the resolved merge policy, and the playbook must exist on disk.
+     grep -q '^UNIT ENTRY: implement-github-issue$' "$f" \
+       || { echo "CHILD-PROMPT INVALID: UNIT ENTRY block missing from $f" >&2; missing=1; }
+     grep -q "^mergeAfterImplementation: ${merge_policy}\$" "$f" \
+       || { echo "CHILD-PROMPT INVALID: unit entry mergeAfterImplementation line is not the resolved '${merge_policy}' in $f" >&2; missing=1; }
+     igi=$(sed -n 's/^IGI-PLAYBOOK: //p' "$f" | head -n 1)
+     { [ -n "$igi" ] && [ -f "$igi" ]; } \
+       || { echo "CHILD-PROMPT INVALID: IGI-PLAYBOOK path '$igi' is not a file in $f" >&2; missing=1; }
      if [ "$merge_policy" = "true" ]; then
        # Check the merge bullets THEMSELVES, not just strings that happen to
        # live elsewhere in the template — paraphrase drift that drops the merge
@@ -906,6 +918,7 @@ If you are blocked by conflicts, unclear requirements, missing credentials, or a
      fi
      [ "$missing" -eq 0 ]
    }
+   # child-prompt-check:end
    check_child_prompt "$PROMPTS_DIR/<unit-slug>.md" "$MERGE_AFTER" \
      || { echo "SPAWN SKIPPED for <unit-slug>: prompt failed contract check" >&2; \
           printf 'BLOCKER <unit-slug>: child prompt failed contract check — re-copy template verbatim, re-check, then spawn\n' >> "$STATE_FILE"; }
@@ -1314,7 +1327,7 @@ Create `$BUNDLE_FILE` with `run_task_id: "$KOOKR_TASK_ID"`, `branch: "$BRANCH"`,
 
 **2. Bookkeeping, before any push.** Add one `children.json` record for the unit: `unit_id`, `issues`, `task_id: null`, `status: "inline-bundle"`, `status_trail: [{ "status": "inline-bundle", "at": ..., "note": "inline bundle: approved plan, uncontested repo" }, { "status": "parent-takeover", ... }]`. Record `delivery: { "owner": "parent", "at": ... }` per **Durable State → Delivery Ownership**, fsync, and confirm `kookr issue owner "$PRIMARY" --repo "$REPO"` names `$KOOKR_TASK_ID` (read-before-push). Then append `delivering` to the trail. The lease covers the primary only; the secondaries are protected by their assignment and by the branch name.
 
-**3. Implement as a coding fleet** (`agent-fleet-orchestration`, "Step 6: coding fleets"). Create one fresh worktree from `origin/<defaultBranchRef.name>` on `$BRANCH` (`git worktree add ../<repo-name>-<short-slug> -b "$BRANCH" origin/<default>`; the branch carries `issue-<N>` for every member and no `/`). For each member, in this order: the lead writes an acceptance spec (observable behaviour only); one implementer subagent gets the spec and writes the change; one **spec-only** test-writer subagent gets the spec and never the implementation; the lead validates the blind tests against the spec before they can block, then gates the issue on them; **one commit per issue** (`fix(<area>): ... (#N)`), with no refactor mixed in. Writers use separate worktrees and disjoint files; the lead applies shared edits and cherry-picks each commit onto `$BRANCH`.
+**3. Implement as a coding fleet** (`agent-fleet-orchestration`, "Step 6: coding fleets"). Create one fresh worktree from `origin/<BASE_BRANCH from Phase 1>` on `$BRANCH` (`git worktree add ../<repo-name>-<short-slug> -b "$BRANCH" origin/<default>`; the branch carries `issue-<N>` for every member and no `/`). For each member, in this order: the lead writes an acceptance spec (observable behaviour only); one implementer subagent gets the spec and writes the change; one **spec-only** test-writer subagent gets the spec and never the implementation; the lead validates the blind tests against the spec before they can block, then gates the issue on them; **one commit per issue** (`fix(<area>): ... (#N)`), with no refactor mixed in. Writers use separate worktrees and disjoint files; the lead applies shared edits and cherry-picks each commit onto `$BRANCH`.
 
 **4. If one issue fails its gate** (its blind tests stay red after one counterexample round, or the implementer cannot meet the spec): drop that issue's commit from `$BRANCH`, run `release_bundle_assignment` for it (which sets its ledger state to `released`), record `returned to pool: #<N> <why>` in `$STATE_FILE` (a plain line, **not** a `BLOCKER` line: the issue is not blocked), **remove `<N>` from the unit's `issues` in both `$SELECTION_FILE` and `$CHILDREN_FILE`** (so the next run's Phase 0 does not see an active selection with no PR, and the unit is complete when its PR covers the issues still listed), and ship the rest. If the primary itself is dropped, the lowest remaining member becomes the primary and is claimed with `kookr issue claim` (a task holds one claim, so this releases the old one). If the failure appears **only when the commits are combined** (each passes alone, the combined gate fails), deliver the members one at a time instead: one branch and one PR each, named `fix-issue-<N>-<slug>`, in ascending order, each going through step 5 on its own. A task holds **one** claim, so before each member after the first, claim that member (`kookr issue claim <N> --repo "$REPO"`, which releases the previous one; the previous member's open PR and its assignment keep protecting it). If that claim exits 6, or the member's assignment can no longer be confirmed, **demote** that member (step 1) instead of delivering it.
 

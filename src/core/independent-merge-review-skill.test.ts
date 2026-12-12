@@ -170,12 +170,14 @@ describe('independent-merge-review round rules (issue #3844)', () => {
     expect(roundRules).toMatch(/\*\*Review 2 on H2\*\* \(`c3d4…`\), a fix check on `git diff a1b2… c3d4…`/);
     expect(roundRules).toMatch(/`kookr merge 4100`\s+accepts this `pass`/);
   });
+  // parallel-issue-batch.md no longer restates the review rules: its child runs
+  // implement-github-issue.md's unit entry (RFC unified-issue-delivery, Follow-up C),
+  // which is the one written copy. parallel-issue-batch-playbook.test.ts pins the delegation.
   test.each([
     ['plugin/skills/pre-pr-review/SKILL.md'],
     ['.claude/skills/kookr-pre-push/SKILL.md'],
     ['.claude/skills/kookr-post-push/SKILL.md'],
     ['plugin/playbooks/implement-github-issue.md'],
-    ['plugin/playbooks/parallel-issue-batch.md'],
     ['plugin/skills/autonomous-review-loop/SKILL.md'],
   ])('%s restates the fix-check rule and points at §4a', (path) => {
     const text = read(...path.split('/')).replace(/\s+/g, ' ');
@@ -188,7 +190,6 @@ describe('independent-merge-review round rules (issue #3844)', () => {
     ['plugin/skills/pre-pr-review/SKILL.md'],
     ['.claude/skills/kookr-pre-push/SKILL.md'],
     ['plugin/playbooks/implement-github-issue.md'],
-    ['plugin/playbooks/parallel-issue-batch.md'],
   ])('%s restates the unchanged-line and one-issue rules', (path) => {
     const text = read(...path.split('/')).replace(/\s+/g, ' ');
     expect(text).toMatch(/non-critical finding on (?:an unchanged line|a line that did not change) is a follow-up/);
@@ -296,7 +297,6 @@ describe('independent-merge-review follow-up classes and budget (issue #3903)', 
     ['plugin/skills/pre-pr-review/SKILL.md'],
     ['.claude/skills/kookr-pre-push/SKILL.md'],
     ['plugin/playbooks/implement-github-issue.md'],
-    ['plugin/playbooks/parallel-issue-batch.md'],
   ])('%s restates the nit, small-defect and budget rules', (path) => {
     const text = read(...path.split('/')).replace(/\s+/g, ' ');
     expect(text).toMatch(/blocks on critical findings and small defects, and the small defects are fixed inside the PR/);

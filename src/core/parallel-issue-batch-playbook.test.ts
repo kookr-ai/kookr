@@ -200,15 +200,21 @@ describe('parallel-issue-batch playbook: merge follow-through hardening (2026-08
     expect(content).toMatch(/when in doubt, treat it as alive/);
   });
 
-  test('child merge template splits independent-review hard-gate vs advisory (issue #3027)', () => {
-    expect(content).toContain('independent-merge-review');
-    expect(content).toContain('kookr-ai/kookr');
-    expect(content).toMatch(/independent review is advisory/i);
-    expect(content).toMatch(/never become a task blocker/i);
-    expect(content).toMatch(/#3027/);
-    expect(content).toContain('Classify: `kookr-ai/kookr` → hard');
-    expect(content).toContain("grep -qiE 'independent review is advisory'");
-    expect(content).toContain('else hard');
+  test('independent-review hard-gate vs advisory split lives once, in implement-github-issue.md (issue #3027)', () => {
+    const igi = readFileSync(join(import.meta.dirname, '..', '..', 'plugin', 'playbooks', 'implement-github-issue.md'), 'utf-8');
+    expect(igi).toContain('independent-merge-review');
+    expect(igi).toContain('kookr-ai/kookr');
+    expect(igi).toMatch(/independent review is advisory/i);
+    expect(igi).toMatch(/never become a task blocker/i);
+    expect(igi).toMatch(/#3027/);
+    expect(igi).toContain('Classify: if `"$REPO"` is `kookr-ai/kookr` → hard');
+    expect(igi).toContain("grep -qiE 'independent review is advisory'");
+    expect(igi).toContain('else hard');
+    // The child no longer carries its own copy; it names the skill and defers to Phase 8.
+    const child = content.slice(content.indexOf('Implement the following GitHub issue in <owner/repo>'));
+    expect(child).toContain('independent-merge-review');
+    expect(child).toContain('hard gate on `kookr-ai/kookr`, advisory elsewhere, as Phase 8 says');
+    expect(child).not.toContain('Repo-policy split (issue #3027)');
   });
 });
 
@@ -529,21 +535,14 @@ describe('parallel-issue-batch playbook: Idea Scout provenance labels (#3638)', 
   const template = batch.body.slice(batch.body.indexOf('Implement the following GitHub issue in <owner/repo>'));
   const selector = '--jq \'[.labels[].name | select(. == "idea-scout" or startswith("idea:"))] | join(",")\'';
 
-  test('the child contract copies the labels onto the PR it opened', () => {
-    expect(template).toContain('gh issue view <N1> -R "$REPO" --json labels');
-    expect(template).toContain(selector);
-    expect(template).toContain('if [ -n "$IDEA_LABELS" ]; then');
-    expect(template).toContain('gh issue edit <PR> -R "$REPO" --add-label "$IDEA_LABELS" >/dev/null || true');
-    expect(template).toMatch(/no-op for issues that were not scouted/i);
+  test('the child contract defers the label copy to the delivery playbook', () => {
+    expect(template).toContain('Idea Scout provenance labels onto the\n  PR right after it exists (#3638); do not skip that step');
+    expect(template).not.toContain('IDEA_LABELS=$(');
   });
 
-  test('the step runs after the PR is opened and before CI monitoring', () => {
-    const openPr = template.indexOf('open **one** PR that closes the issue in the unit');
-    const labels = template.indexOf('--add-label "$IDEA_LABELS"');
-    const monitor = template.indexOf('Monitor CI and fix failures');
-    expect(openPr).toBeGreaterThan(0);
-    expect(labels).toBeGreaterThan(openPr);
-    expect(monitor).toBeGreaterThan(labels);
+  test('the delivery playbook copies the labels after the PR exists', () => {
+    expect(implement).toContain('if [ -n "$IDEA_LABELS" ]; then');
+    expect(implement).toContain('gh issue edit <PR_NUMBER> -R "$REPO" --add-label "$IDEA_LABELS" >/dev/null || true');
   });
 
   test('the label selector matches the one in implement-github-issue.md', () => {
@@ -579,9 +578,11 @@ describe('parallel-issue-batch playbook: asynchronous opinion requests (#3920)',
     expect(skipRule).toContain('`needs-operator-opinion` alone is not a skip label');
   });
 
-  test('both the parent and the child contract route operator-visible choices to the opinion request flow', () => {
-    const mentions = pb.body.split('use the opinion request flow (`asking-the-operator` skill').length - 1;
-    expect(mentions).toBe(2);
+  test('the parent and the delivery playbook (which the child runs) route operator-visible choices to the opinion request flow', () => {
+    const igi = readFileSync(join(import.meta.dirname, '..', '..', 'plugin', 'playbooks', 'implement-github-issue.md'), 'utf-8');
+    const phrase = 'use the opinion request flow (`asking-the-operator` skill';
+    expect(pb.body.split(phrase).length - 1).toBe(1);
+    expect(igi.split(phrase).length - 1).toBe(1);
     expect(pb.body).toContain('send one `kookr ask` without `--wait`, and carry on with the recommended option');
   });
 });
@@ -589,14 +590,17 @@ describe('parallel-issue-batch playbook: asynchronous opinion requests (#3920)',
 describe('parallel-issue-batch playbook: kookr merge for every repository (#4107)', () => {
   const content = readFileSync(join(import.meta.dirname, '..', '..', 'plugin', 'playbooks', 'parallel-issue-batch.md'), 'utf-8');
 
-  test('child template and parent phases merge with kookr merge --repo', () => {
-    expect(content).toContain('Merge with `kookr merge <PR> --repo "$REPO"` in every repository');
-    expect(content).toContain('KOOKR_MERGE_REQUIRE_REVIEW=0 kookr merge <PR> --repo "$REPO"');
-    expect(content).not.toMatch(/gh pr merge\s+[\"<$][^`\n]*--delete-branch/);
-    expect(content).not.toContain('--admin --delete-branch');
+  test('child template, parent phases and the delivery playbook merge with kookr merge --repo', () => {
+    const igi = readFileSync(join(import.meta.dirname, '..', '..', 'plugin', 'playbooks', 'implement-github-issue.md'), 'utf-8');
+    expect(content).toContain('merge with `kookr merge <PR> --repo "$REPO"` and delete the head branch as part of the merge');
+    expect(igi).toContain('KOOKR_MERGE_REQUIRE_REVIEW=0 kookr merge <PR> --repo "$REPO"');
+    for (const text of [content, igi]) {
+      expect(text).not.toMatch(/gh pr merge\s+[\"<$][^`\n]*--delete-branch/);
+      expect(text).not.toContain('--admin --delete-branch');
+    }
     // kookr merge never passes --admin: the never-executed waiver keeps an
     // admin fallback for branch protection that requires the unrun check.
-    expect(content).toContain('gh pr merge <PR> --repo "$REPO" --squash --admin`, then delete the head branch');
+    expect(igi).toContain('gh pr merge <PR_NUMBER> --repo "$REPO" --squash --admin`, then delete the head branch');
     // The mechanical pre-spawn check greps this literal in the template.
     expect(content).toContain('delete the head branch');
   });
@@ -982,5 +986,168 @@ describe('parallel-issue-batch playbook: uncontested interactive bundles (RFC un
     expect(phase).toContain('deliver the members one at a time instead');
     expect(phase).toContain('`Closes #N` **only for delivered members**');
     expect(phase).toContain('`kookr issue owner "$PRIMARY"` read-before-push');
+  });
+});
+
+/**
+ * RFC unified-issue-delivery Follow-up C (#3741): one written delivery
+ * procedure. implement-github-issue.md has a unit entry; the batch child
+ * template calls it instead of carrying its own copy of the policy.
+ */
+describe('one delivery procedure: the IGI unit entry used by Deliver GitHub Issues children (RFC Follow-up C)', () => {
+  const dir = join(import.meta.dirname, '..', '..', 'plugin', 'playbooks');
+  const pib = readFileSync(join(dir, 'parallel-issue-batch.md'), 'utf-8');
+  const igi = readFileSync(join(dir, 'implement-github-issue.md'), 'utf-8');
+  const unit = igi.slice(igi.indexOf('## Unit entry'), igi.indexOf('## Phase 0: Pick the next target'));
+  const fenceStart = pib.indexOf('```markdown\nImplement the following GitHub issue in <owner/repo>');
+  const template = pib.slice(fenceStart + '```markdown\n'.length, pib.indexOf('\n```\n\n3b.', fenceStart));
+  const between = (text: string, name: string): string => {
+    const start = text.indexOf(`# ${name}:begin`);
+    const end = text.indexOf(`# ${name}:end`);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    return text.slice(start, end);
+  };
+
+  describe('the IGI unit entry', () => {
+    test('skips Phase 0, Ralph, self-continuation and the verdict file, and keeps the delivery phases', () => {
+      expect(igi.indexOf('## Unit entry')).toBeGreaterThan(-1);
+      expect(igi.indexOf('## Unit entry')).toBeLessThan(igi.indexOf('## Phase 0: Pick the next target'));
+      expect(unit).toContain('UNIT ENTRY: implement-github-issue');
+      for (const piece of ['All of Phase 0', '`.batch-stop`', '`$RALPH_VERDICT_FILE`', 'Self-continuation', 'Slot release', 'Phases 1, 2.5–2.7, 3–8 and 8.5']) {
+        expect(unit).toContain(piece);
+      }
+      expect(igi).toContain('(In **unit entry** mode this phase is replaced by the fail-closed check');
+    });
+
+    test('settles the four disagreements: base, branch name, incident Refs, claim handling', () => {
+      expect(unit).toContain('`staging` when `origin/staging` exists, otherwise `main`');
+      expect(unit).toContain('**No `/`**');
+      expect(unit).toContain('`Refs #N`, never `Closes #N`');
+      expect(unit).toContain('the unit entry **fails closed**');
+      // The rules the unit entry points at must still say that in the phases themselves.
+      expect(igi).toContain(`BASE_BRANCH="$(git branch -r | grep -q 'origin/staging' && echo "staging" || echo "main")"`);
+      expect(igi).toContain('Use only letters, digits, dots, underscores, dashes (no `/`');
+      expect(igi).toContain('Use `Refs #<TARGET>` (never `Closes #<TARGET>`)');
+    });
+
+    test('the batch plan, context pack and bundle worktree use the same base rule as Phase 3', () => {
+      expect(pib).toContain(`BASE_BRANCH="$(git -C "$LOCAL" branch -r | grep -q 'origin/staging' && echo staging || echo "$DEFAULT_BRANCH")"`);
+      expect(pib).toContain('"baseBranch": "<BASE_BRANCH from Phase 1>"');
+      expect(pib).toContain('origin/<BASE_BRANCH from Phase 1>');
+    });
+
+    describe('claim check', () => {
+      const block = (): string => {
+        const start = unit.indexOf('# Unit entry claim check');
+        return unit.slice(start, unit.indexOf('\n```', start));
+      };
+      const run = (owner: { exit?: number; out?: string }): number => {
+        const tmp = mkdtempSync(join(tmpdir(), 'kookr-unit-claim-'));
+        try {
+          execFileSync('sh', ['-c', `cat > "${tmp}/kookr"`], {
+            input: `#!/bin/sh\n${owner.exit ? `exit ${owner.exit}` : `printf '%s' '${owner.out ?? ''}'`}\n`,
+          });
+          execFileSync('chmod', ['+x', `${tmp}/kookr`]);
+          try {
+            execFileSync('bash', ['-c', block()], {
+              stdio: 'pipe',
+              env: { PATH: `${tmp}:${process.env.PATH}`, TARGET: '42', REPO: 'owner/repo', KOOKR_TASK_ID: 'me' },
+            });
+            return 0;
+          } catch (err) {
+            return (err as { status: number }).status;
+          }
+        } finally {
+          rmSync(tmp, { recursive: true, force: true });
+        }
+      };
+      const claims = (taskIds: string[]) =>
+        JSON.stringify({ ok: true, code: 'OK', details: { claims: taskIds.map((taskId) => ({ taskId })) } });
+
+      test('proceeds only when the one live claim is this task\'s', () => {
+        expect(run({ out: claims(['me']) })).toBe(0);
+      });
+
+      test('fails closed on a foreign owner, no owner, two owners, a failed lookup, or a not-ok envelope', () => {
+        expect(run({ out: claims(['someone-else']) })).toBe(1);
+        expect(run({ out: claims([]) })).toBe(1);
+        expect(run({ out: claims(['me', 'other']) })).toBe(1);
+        expect(run({ exit: 3 })).toBe(1);
+        expect(run({ out: JSON.stringify({ ok: false, code: 'NOPE', details: {} }) })).toBe(1);
+        expect(run({ out: 'not json' })).toBe(1);
+      });
+    });
+  });
+
+  describe('the generated child prompt', () => {
+    const fill = (policy: 'true' | 'false', igiPath: string): string =>
+      template
+        .replace('TERMINAL-STATE CONTRACT (mergeAfterImplementation=<true|false>)', `TERMINAL-STATE CONTRACT (mergeAfterImplementation=${policy})`)
+        .replace('mergeAfterImplementation: <true|false>', `mergeAfterImplementation: ${policy}`)
+        .replace('IGI-PLAYBOOK: <absolute path of implement-github-issue.md>', `IGI-PLAYBOOK: ${igiPath}`);
+
+    const check = (prompt: string, policy: string): number => {
+      const tmp = mkdtempSync(join(tmpdir(), 'kookr-child-prompt-'));
+      try {
+        execFileSync('sh', ['-c', `cat > "${tmp}/child.md"`], { input: prompt });
+        const script = `${between(pib, 'child-prompt-check')}\ncheck_child_prompt "${tmp}/child.md" ${policy}`;
+        try {
+          execFileSync('bash', ['-c', script], { stdio: 'pipe' });
+          return 0;
+        } catch (err) {
+          return (err as { status: number }).status;
+        }
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    };
+    const igiPath = join(dir, 'implement-github-issue.md');
+
+    test('the verbatim template passes the spawn-time contract check for both merge policies', () => {
+      expect(check(fill('true', igiPath), 'true')).toBe(0);
+      expect(check(fill('false', igiPath), 'false')).toBe(0);
+    });
+
+    test('the check rejects a prompt that drops the unit entry, the resolved policy, the playbook path, or an audited piece', () => {
+      const good = fill('true', igiPath);
+      expect(check(good.replace('UNIT ENTRY: implement-github-issue', 'UNIT ENTRY: something-else'), 'true')).not.toBe(0);
+      expect(check(fill('false', igiPath), 'true')).not.toBe(0);
+      expect(check(fill('true', '/nonexistent/implement-github-issue.md'), 'true')).not.toBe(0);
+      expect(check(good.replaceAll('pr_create_guard', 'xx'), 'true')).not.toBe(0);
+      expect(check(good.replaceAll('kookr issue owner', 'xx'), 'true')).not.toBe(0);
+      expect(check(good.replaceAll('delete the head branch', 'xx'), 'true')).not.toBe(0);
+      expect(check(good.replaceAll('independent-merge-review', 'xx'), 'true')).not.toBe(0);
+    });
+
+    test('keeps what the audits enforce: merge header, pr_create_guard, owner read-before-push, delivery record', () => {
+      expect(template).toContain('TERMINAL-STATE CONTRACT (mergeAfterImplementation=<true|false>)');
+      expect(template).toContain('pr_create_guard() {');
+      expect(template).toContain('kookr issue owner <primary-N> --repo "$REPO"');
+      expect(template).toContain('"delivery": { "owner": "<your task id>", "at": "<ISO ts>" }');
+      expect(template).toContain('kookr signal completion-ready');
+    });
+
+    test('no longer carries its own copy of the delivery policy', () => {
+      for (const gone of [
+        '<type>/issue-<primary-N>-<short-slug>', // the branch name with a "/"
+        'defaultBranchRef.name from Phase 1',
+        'IDEA_LABELS=$(',
+        '**Fast pre-push gate (check once per task).**',
+        'Repo-policy split (issue #3027)',
+        'classify the head-SHA check runs before merging',
+        '`executed-red`** (a required check ran and failed',
+        'kookr-local-gate',
+      ]) {
+        expect(template, gone).not.toContain(gone);
+      }
+      expect(template).toContain('**Delivery procedure (single source).**');
+      expect(template.length).toBeLessThan(14000);
+    });
+
+    test('the spawn step resolves the playbook path and skips the spawn when it cannot', () => {
+      expect(pib).toContain('IGI_PLAYBOOK=""');
+      expect(pib).toContain('SPAWN SKIPPED: implement-github-issue.md (the delivery unit entry) was not found');
+    });
   });
 });
