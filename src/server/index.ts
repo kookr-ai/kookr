@@ -240,6 +240,8 @@ import { LessonSpoolService } from './lesson-spool-service.js';
 import { defaultSpoolDir } from '../core/lesson-write-spool.js';
 import { SignalOutboxService } from './signal-outbox-service.js';
 import { SUPERVISION_TICK_INTERVAL_MS, SupervisionService } from './supervision-service.js';
+import { createSentinelFactsPort } from './sentinel/sentinel-facts.js';
+import { SENTINEL_TICK_INTERVAL_MS, SentinelService } from './sentinel/sentinel-service.js';
 import { preparePlaybookLaunchWithMetadata } from './use-cases/playbook-launch.js';
 import {
   createProviderTransientRetryHandler,
@@ -2634,6 +2636,26 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     abortTask: (taskId) => cancelTask(taskId, serverLifecycleDeps),
   });
 
+  // Supervisor sentinel (RFC supervisor-sentinel, issue #4239, P0): dry run. It reads task, watchdog
+  // and transcript facts, logs what it would do, and acts on nothing: no input sender, reopen, ask or
+  // alert is passed to it.
+  const sentinelService = new SentinelService({
+    dataDir: kookrDir,
+    findLead: (taskId) => {
+      const task = taskStore.getTask(taskId);
+      return task ? { id: task.id, name: task.name ?? task.id, live: task.status === 'inProgress' } : undefined;
+    },
+    facts: createSentinelFactsPort({
+      taskStore,
+      watchdog,
+      getSessionRootPid: async (sessionId) => (await terminalBackend.getSessionRootPid?.(sessionId)) ?? null,
+      readProcessTable,
+      getDeliveries: (sessionId) => userInputDeliveries.getSnapshot(sessionId),
+      dispositionLedgerPath: join(kookrDir, 'disposition.jsonl'),
+      serverStartedAtMs: restartEpoch,
+    }),
+  });
+
   // hungSuspect residual page after TTL reclaim (issue #1993). Page-only;
   // uses detectorBroadcast so fire/clear edges spool to Discord.
   const hungSuspectResidualAlerter = new HungSuspectResidualAlerter({
@@ -4386,6 +4408,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     umbrellaChainAdvancer,
     timerDeps: {
       supervisionTick: { intervalMs: SUPERVISION_TICK_INTERVAL_MS, run: () => supervisionService.tick() },
+      sentinelTick: { intervalMs: SENTINEL_TICK_INTERVAL_MS, run: () => sentinelService.tick() },
       monitor, taskStore, queue, adapter, adapterRegistry, tokenTracker, watchdog,
       hookWatcher, terminalBackend, hooksDir, tasksFile, serverCwd,
       saveIntervalMs, livenessIntervalMs, broadcastToAll,

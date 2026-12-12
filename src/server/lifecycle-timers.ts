@@ -156,6 +156,11 @@ export interface TimerDeps {
    * pressure gate: it is the watchdog that notices a dead supervisor.
    */
   supervisionTick?: { intervalMs: number; run: () => Promise<void> };
+  /**
+   * Supervisor-sentinel guard tick (issue #4239, P0: dry run). Same contract as
+   * `supervisionTick`: `run` never throws and ignores overlapping calls.
+   */
+  sentinelTick?: { intervalMs: number; run: () => Promise<void> };
   monitor: Monitor;
   taskStore: TaskStore;
   queue: AttentionQueue;
@@ -761,6 +766,9 @@ export interface TimerHandles {
   /** Null unless the supervision watchdog tick was configured. */
   supervisionInterval?: ReturnType<typeof setInterval> | null;
   supervisionStartupTimer?: ReturnType<typeof setTimeout> | null;
+  /** Null unless the supervisor-sentinel guard tick was configured. */
+  sentinelInterval?: ReturnType<typeof setInterval> | null;
+  sentinelStartupTimer?: ReturnType<typeof setTimeout> | null;
 }
 
 /** Config for the mid-process `server.log` size-cap timer (issue #1991). */
@@ -2829,6 +2837,20 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
     }, supervisionTick.intervalMs);
   }
 
+  // --- Supervisor-sentinel guard tick (issue #4239, P0 dry run), optional ---
+  // Level-triggered like the supervision tick: state comes from the sentinel's files.
+  let sentinelInterval: ReturnType<typeof setInterval> | null = null;
+  let sentinelStartupTimer: ReturnType<typeof setTimeout> | null = null;
+  const sentinelTick = deps.sentinelTick;
+  if (sentinelTick) {
+    timerHealth?.register('sentinel', sentinelTick.intervalMs);
+    sentinelStartupTimer = setTimeout(() => void sentinelTick.run(), 10_000);
+    sentinelInterval = setInterval(() => {
+      timerHealth?.recordFire('sentinel', sentinelTick.intervalMs);
+      void sentinelTick.run();
+    }, sentinelTick.intervalMs);
+  }
+
   // --- Hourly prod smoke tick (issue #1593), optional ---
   // A cheap in-process liveness check: runs the same bounded smoke suite the
   // deploy gate uses against the live instance, on the tick's own cadence, and
@@ -2969,6 +2991,8 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
     reflectWorktreeSweepInterval,
     supervisionInterval,
     supervisionStartupTimer,
+    sentinelInterval,
+    sentinelStartupTimer,
   };
 }
 
@@ -3012,6 +3036,8 @@ export function clearAllTimers(handles: TimerHandles): void {
   if (handles.reflectWorktreeSweepInterval) clearInterval(handles.reflectWorktreeSweepInterval);
   if (handles.supervisionInterval) clearInterval(handles.supervisionInterval);
   if (handles.supervisionStartupTimer) clearTimeout(handles.supervisionStartupTimer);
+  if (handles.sentinelInterval) clearInterval(handles.sentinelInterval);
+  if (handles.sentinelStartupTimer) clearTimeout(handles.sentinelStartupTimer);
 }
 
 /**

@@ -24,6 +24,7 @@ export const LIFECYCLE_TIMER_NAMES = [
   'hostStaleDtachReap',
   'reflectWorktreeSweep',
   'supervision',
+  'sentinel',
 ] as const;
 
 export type LifecycleTimerName = (typeof LIFECYCLE_TIMER_NAMES)[number];
