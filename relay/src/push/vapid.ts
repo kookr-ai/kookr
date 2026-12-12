@@ -1,4 +1,6 @@
-import webpush from 'web-push';
+// web-push 4 is ESM with named exports only (no default export), so import the namespace.
+// The default sender in fanout.ts is covered by a no-injected-sender test in relay/__tests__/push.test.ts.
+import * as webpush from 'web-push';
 
 export interface VapidKeyPair {
   publicKey: string;

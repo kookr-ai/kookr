@@ -347,6 +347,25 @@ describe('relay Web Push', () => {
     expect(subscriptions.byDevice('device-a')).toBeUndefined();
   });
 
+  it('reaches web-push validation through the default sender (no injected sender)', async () => {
+    const subscriptions = createPushSubscriptionStore();
+    const vapidKeys = createVapidKeyStore();
+    subscriptions.upsert({
+      deviceId: 'device-a',
+      nodeId: 'node-a' as ReturnType<typeof makeNodeHello>['nodeId'],
+      subscription: SUBSCRIPTION,
+      vapidKeyVersion: vapidKeys.current().version,
+    });
+    const fanout = createPushFanout({ subscriptions, vapidKeys, maxAttempts: 1 });
+
+    const outcome = await fanout.sendToDevice('device-a', PUSH_PAYLOAD);
+
+    // web-push 4 exports sendNotification pre-bound; an unbound one fails with a TypeError about `this`.
+    expect(outcome.result).toBe('failed');
+    expect(outcome.error).toBeTruthy();
+    expect(outcome.error).not.toMatch(/undefined|this/i);
+  });
+
   it('passes a guarded DNS agent to fanout delivery', async () => {
     const subscriptions = createPushSubscriptionStore();
     const vapidKeys = createVapidKeyStore();

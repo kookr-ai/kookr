@@ -1,4 +1,4 @@
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import type { LookupFunction } from 'node:net';
 
 import type { NodeId } from '../../../src/remote/ids.js';

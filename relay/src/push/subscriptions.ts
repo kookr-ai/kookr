@@ -1,4 +1,4 @@
-import type webpush from 'web-push';
+import type * as webpush from 'web-push';
 import type { NodeId } from '../../../src/remote/ids.js';
 import { isValidPushEndpoint } from './validate-endpoint.js';
 
