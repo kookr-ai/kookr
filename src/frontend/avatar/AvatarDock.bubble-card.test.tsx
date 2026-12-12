@@ -593,11 +593,27 @@ describe('AvatarDock: the minimised bubble grows into a decision', () => {
       expect(q('avatar-ask')).not.toBeNull();
     });
 
+    test('a press on a dashboard row moves keyboard focus into the strip, in an open panel and in one it had to open (#4271)', () => {
+      render(false);
+      push([ask('a')]);
+      const toggle = () => q('avatar-tray-toggle')!;
+      expect(document.activeElement).not.toBe(toggle());
+      act(() => openLucyOnWaiting());
+      expect(document.activeElement).toBe(toggle());
+    });
+
+    test('the strip does not take focus when nobody pressed a row', () => {
+      render(false);
+      push([ask('a')]);
+      expect(document.activeElement).not.toBe(q('avatar-tray-toggle'));
+    });
+
     test('"Open Lucy" on the card is the same request as a dashboard row: the panel opens with the strip unfolded', () => {
       render();
       push([ask('a')]);
       click(q('lucy-bubble-card-open'));
       expect(q('avatar-tray-toggle')!.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(q('avatar-tray-toggle'));
     });
 
     test('while a modal dialog is open the card is not shown, and it returns when the dialog closes', () => {

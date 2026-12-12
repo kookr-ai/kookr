@@ -3,6 +3,8 @@ import { BudgetChecker } from '../core/budget-checker.js';
 import { LUCY_SAYS_GROUP_WINDOW_MS, LUCY_SAYS_REPEAT_MS, LUCY_SAYS_REVIEW_HOLD_MS, type LucySaysMessage } from '../shared/contracts/lucy-says.js';
 import {
   LucySaysNotifier,
+  type LucySaysNotifierDeps,
+  pullRequestFact,
   type LucySaysTask,
   groupedEventSentence,
   pushLucySays,
@@ -12,6 +14,8 @@ import {
   blockedOfFinding,
   chipsForEvent,
   eventNeedsOperator,
+  eventOfFinding,
+  eventOfOutcome,
   taskEventForOutcome,
   taskEventStillTrue,
   windowLine,
@@ -25,7 +29,7 @@ const MIN = 60 * SEC;
 const T0 = Date.parse('2026-11-17T10:00:00.000Z');
 
 /** A notifier whose clock, timers and dashboards the test drives. */
-function harness(opts: { ownLaunches?: string[] } = {}) {
+function harness(opts: { ownLaunches?: string[]; describe?: LucySaysNotifierDeps['describe'] } = {}) {
   let nowMs = T0;
   let dashboards = 1;
   let ids = 0;
@@ -39,6 +43,7 @@ function harness(opts: { ownLaunches?: string[] } = {}) {
     push: (message) => { if (dashboards > 0) sent.push(message); return dashboards; },
     isOwnLaunch: (taskId, kind) => (opts.ownLaunches ?? []).includes(taskId) && LAUNCH_REPORTED_KINDS.has(kind),
     isMuted: (kind) => muted.has(kind),
+    ...(opts.describe ? { describe: opts.describe } : {}),
     stillTrue: (event) => !noLongerTrue.has(`${event.taskId}:${event.kind}`),
     now: () => nowMs,
     newId: () => `says-${++ids}`,
@@ -934,5 +939,96 @@ describe('eventNeedsOperator: what reaches the phone at the default alert level'
     ['over_budget', undefined, false],
   ])('%s (blocked: %s) needs the operator: %s', (kind, blocked, expected) => {
     expect(eventNeedsOperator({ kind, ...(blocked ? { blocked } : {}) })).toBe(expected);
+  });
+});
+
+describe('what a line adds about the task (#4279)', () => {
+  test('a "wants review" line names the pull request and its state', () => {
+    const cases: Array<[Parameters<typeof singleEventSentence>[0]['pullRequest'], string]> = [
+      [{ number: 12, state: 'open', checks: 'passing' }, ' Its pull request #12 is open, checks passing.'],
+      [{ number: 12, state: 'open' }, ' Its pull request #12 is open.'],
+      [{ number: 12, state: 'draft' }, ' Its pull request #12 is still a draft.'],
+      [{ number: 12, state: 'merged' }, ' Its pull request #12 is already merged.'],
+      [{ number: 12, state: 'closed' }, ' Its pull request #12 was closed without merging.'],
+    ];
+    for (const [pullRequest, clause] of cases) {
+      expect(singleEventSentence({ kind: 'wants_review', taskName: 'Docs link audit', pullRequest })).toBe(`Docs link audit says it is finished and wants your review.${clause}`);
+    }
+  });
+
+  test('a quiet task says what it waits for, only when that is known', () => {
+    expect(singleEventSentence({ kind: 'stalled', taskName: 'Docs link audit', waitingOn: 'question' })).toBe('Docs link audit has gone quiet: it is waiting for an answer to its question.');
+    expect(singleEventSentence({ kind: 'stalled', taskName: 'Docs link audit' })).toBe('Docs link audit has gone quiet.');
+  });
+
+  test('the notifier asks for the facts when the line is written, not when the event is noted', () => {
+    let state: 'open' | 'merged' = 'open';
+    const h = harness({ describe: (event) => (event.kind === 'wants_review' ? { pullRequest: { number: 7, state } } : undefined) });
+    h.note('t1', 'wants_review', 'Docs link audit');
+    state = 'merged';
+    h.advance(LUCY_SAYS_REVIEW_HOLD_MS);
+    expect(h.texts()).toEqual(['Docs link audit says it is finished and wants your review. Its pull request #7 is already merged.']);
+  });
+
+  test('facts reach a single event written at the close of a window, and a failing lookup leaves the plain sentence', () => {
+    const h = harness({ describe: (event) => { if (event.taskId === 'bad') throw new Error('boom'); return event.kind === 'stalled' ? { waitingOn: 'question' } : undefined; } });
+    h.note('t1', 'failed', 'First');
+    h.note('t2', 'stalled', 'Second'); // waits behind the first line's window
+    h.advance(LUCY_SAYS_GROUP_WINDOW_MS);
+    expect(h.texts()).toEqual(['First failed.', 'Second has gone quiet: it is waiting for an answer to its question.']);
+    const single = harness({ describe: () => { throw new Error('boom'); } });
+    single.note('t1', 'stalled', 'Solo');
+    expect(single.texts()).toEqual(['Solo has gone quiet.']);
+  });
+
+  test('pullRequestFact picks the newest pull request the task opened and reads its checks', () => {
+    const pr = (number: number, status: 'open' | 'merged', checks: Array<[string, string | null]>, repo = 'x') => ({
+      ref: { owner: 'a', repo, number }, status, checks: checks.map(([s, c]) => ({ status: s, conclusion: c })),
+    });
+    const states = [pr(5, 'merged', []), pr(9, 'open', [['completed', 'success'], ['completed', 'failure']]), pr(11, 'open', [])];
+    expect(pullRequestFact(states, (p) => p.ref.number !== 11)).toEqual({ number: 9, state: 'open', checks: 'failing' });
+    expect(pullRequestFact([pr(9, 'open', [['in_progress', null], ['completed', 'success']])], () => true)).toEqual({ number: 9, state: 'open', checks: 'running' });
+    expect(pullRequestFact([pr(9, 'open', [['completed', 'success']])], () => true)).toEqual({ number: 9, state: 'open', checks: 'passing' });
+    expect(pullRequestFact([pr(9, 'merged', [['completed', 'failure']])], () => true)).toEqual({ number: 9, state: 'merged' });
+    expect(pullRequestFact(states, () => false)).toBeUndefined();
+  });
+
+  test('pullRequestFact tells two repositories that share a number apart', () => {
+    const mine = { ref: { owner: 'a', repo: 'x', number: 12 }, status: 'open' as const, checks: [] };
+    const other = { ref: { owner: 'b', repo: 'y', number: 12 }, status: 'merged' as const, checks: [] };
+    expect(pullRequestFact([other, mine], (p) => p.ref.repo === 'x')).toEqual({ number: 12, state: 'open' });
+    expect(pullRequestFact([mine, other], (p) => p.ref.repo === 'y')).toEqual({ number: 12, state: 'merged' });
+  });
+});
+
+describe('the events the server hands the notifier (#4275)', () => {
+  const task = { id: 't1', name: 'Docs link audit' };
+
+  test('a budget finding carries the figures and the project, and a critical one says "twice"', () => {
+    expect(eventOfFinding({ type: 'budget_exceeded', severity: 'critical', costUsd: 51.25, alertUsd: 25 }, task, 'Kookr')).toEqual({
+      taskId: 't1', taskName: 'Docs link audit', projectName: 'Kookr', kind: 'over_budget', budget: { costUsd: 51.25, alertUsd: 25, twice: true },
+    });
+    expect(singleEventSentence(eventOfFinding({ type: 'budget_exceeded', severity: 'warning', costUsd: 30, alertUsd: 25 }, task, 'Kookr')!)).toBe('Docs link audit is at $30.00, over its $25.00 alert.');
+  });
+
+  test('a billing error is marked as blocking; a passing one is not', () => {
+    expect(eventOfFinding({ type: 'api_error', severity: 'critical' }, task, undefined)).toMatchObject({ kind: 'api_error', blocked: true });
+    expect(eventOfFinding({ type: 'api_error', severity: 'warning' }, task, undefined)).not.toHaveProperty('blocked');
+  });
+
+  test('a task with no title keeps the project name for its fallback subject', () => {
+    const event = eventOfFinding({ type: 'merge_conflict' }, { id: '0f3a9c1e-77aa' }, 'Kookr')!;
+    expect(singleEventSentence(event)).toBe('A task in Kookr (0f3a9c1e) has hit a merge conflict.');
+  });
+
+  test('a finding that is not news, or a quiet task that said it is finished, makes no event', () => {
+    expect(eventOfFinding({ type: 'hook_missing' }, task, 'Kookr')).toBeUndefined();
+    expect(eventOfFinding({ type: 'stale_agent' }, { ...task, pendingSignal: { kind: 'completion_ready' } }, 'Kookr')).toBeUndefined();
+  });
+
+  test('an outcome event names the task and project; an operator-caused failure makes none', () => {
+    expect(eventOfOutcome('failed', { ...task, terminationReason: 'crash' }, 'Kookr')).toEqual({ taskId: 't1', taskName: 'Docs link audit', projectName: 'Kookr', kind: 'failed' });
+    expect(eventOfOutcome('failed', { ...task, terminationReason: 'manual' }, 'Kookr')).toBeUndefined();
+    expect(eventOfOutcome('completion_ready', task, 'Kookr')).toMatchObject({ kind: 'wants_review' });
   });
 });

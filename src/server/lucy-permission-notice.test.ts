@@ -15,6 +15,7 @@ import {
 } from './lucy-permission-notice.js';
 import type { PermissionPromptWait } from './permission-prompt-wait-alert.js';
 import { validatePermissionApprovalBinding } from './permission-request-binding.js';
+import { DASHBOARD_PERMISSION_APPROVAL_TTL_MS } from '../shared/contracts/permission-request-binding.js';
 
 const SEC = 1000;
 const MIN = 60 * SEC;
@@ -264,9 +265,32 @@ describe('LucyPermissionNotifier', () => {
       anomaly: session.anomaly,
       payload: { permissionRequest: card.permissionRequest },
       now: new Date(T0 + MIN),
+      maxTtlMs: DASHBOARD_PERMISSION_APPROVAL_TTL_MS,
     });
     expect(check.ok).toBe(true);
     expect(card.promptId).toBe(card.permissionRequest?.requestId);
+  });
+
+  test('the buttons stay valid for as long as the prompt is open, not five minutes (R7-F5)', async () => {
+    const h = harness();
+    const w = h.block('a', T0);
+    h.at(MIN); h.notifier.evaluate([w]); await h.settle();
+    const card = h.lastCards()[0]!;
+    const session = h.sessions.get('kookr-a')!;
+    const check = (afterMs: number, maxTtlMs?: number) => validatePermissionApprovalBinding({
+      sessionId: 'kookr-a',
+      events: session.events,
+      anomaly: session.anomaly,
+      payload: { permissionRequest: card.permissionRequest },
+      now: new Date(T0 + afterMs),
+      ...(maxTtlMs !== undefined ? { maxTtlMs } : {}),
+    });
+    expect(card.permissionRequest?.ttlMs).toBe(DASHBOARD_PERMISSION_APPROVAL_TTL_MS);
+    // The dashboard accepts it two hours into the wait, and the remote check, which keeps its five minutes, does not.
+    expect(check(2 * 60 * MIN, DASHBOARD_PERMISSION_APPROVAL_TTL_MS).ok).toBe(true);
+    expect(check(2 * 60 * MIN)).toEqual({ ok: false, reason: 'invalid permission request ttl' });
+    // It is still not valid for ever.
+    expect(check(DASHBOARD_PERMISSION_APPROVAL_TTL_MS + 1, DASHBOARD_PERMISSION_APPROVAL_TTL_MS)).toEqual({ ok: false, reason: 'stale permission request approval' });
   });
 
   test('an option missing from the pane gets no button', async () => {

@@ -48,7 +48,7 @@ import type { OperatorAskView } from '../../shared/contracts/asks.js';
 import type { AgentState } from '../../shared/protocol.js';
 import { dismissOperatorAsk, markAskSubmitting, type AskSubmitState } from '../store/operator-asks.js';
 import { permissionButtonsLive, useLucyPermission } from '../store/lucy-permission.js';
-import { loadTrayExpanded, saveTrayExpanded, useTrayOpenRequests } from '../store/avatar-panel-prefs.js';
+import { consumeTrayFocusRequest, loadTrayExpanded, saveTrayExpanded, useTrayOpenRequests } from '../store/avatar-panel-prefs.js';
 import { buildNeedsYou, type NeedsYou, type NeedsYouItem } from '../store/needs-you.js';
 import { AskCard, askOutcome, closesInText, timeLeftText, type AskAnswerChoice } from './AskCard.js';
 import { LucyPermissionCards, PermissionCard, useSecondClock, type PermissionChoiceSender } from './LucyPermissionCard.js';
@@ -143,6 +143,11 @@ export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onIn
       setChosen((previous) => (previous === null ? undefined : previous));
     }
     seenTrayOpenRequests.current = trayOpenRequests;
+  }, [trayOpenRequests]);
+  useEffect(() => {
+    // Pressed on a dashboard row: keyboard focus follows into the strip, here when the panel was already
+    // open and on its first render when the press opened it. Nothing else moves focus to the tray.
+    if (toggleRef.current && consumeTrayFocusRequest()) toggleRef.current.focus();
   }, [trayOpenRequests]);
   const seenWaitingRef = useRef<Set<string> | null>(null);
   useEffect(() => {

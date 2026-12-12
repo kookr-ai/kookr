@@ -648,6 +648,9 @@ export function AvatarDock({
   useEffect(() => {
     if (!restoreFocusRef.current) return;
     restoreFocusRef.current = false;
+    // A press on a dashboard row has already put focus on the waiting strip (its effect runs first): keep it there.
+    const placed = document.activeElement;
+    if (!minimized && placed && placed !== dockRef.current && dockRef.current?.contains(placed)) return;
     (minimized ? bubbleRef.current : minimiseButtonRef.current)?.focus();
   }, [minimized]);
 
@@ -889,7 +892,7 @@ export function AvatarDock({
   // "Open Lucy" on the decision card (and "+N more waiting"): the column opens with the waiting strip unfolded.
   const openFromDecisionCard = (): void => {
     trackBubbleCard('bubble_card_opened');
-    // Focus follows to the column's minimise button, as for the bubble itself.
+    // Focus follows into the waiting strip (see openLucyOnWaiting); the minimise button only when nothing took it.
     restoreFocusRef.current = true;
     openLucyOnWaiting();
   };

@@ -1,3 +1,4 @@
+import { DASHBOARD_PERMISSION_APPROVAL_TTL_MS } from '../shared/contracts/permission-request-binding.js';
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
@@ -2711,6 +2712,31 @@ describe('WebSocket MessageRouter — permissionChoice', () => {
       permissionRequest,
     });
     expect(terminal.getWrittenText(tmuxName).slice(before)).toBe('1');
+  });
+
+  test('a binding with the dashboard ttl still works two hours into the wait, and one above the cap never does (R7-F5)', async () => {
+    const task = taskStore.createTask('Fix bug', '/cwd');
+    const tmuxName = await adapter.launch(task.id, 'Fix bug', '/cwd');
+    const before = terminal.getWrittenText(tmuxName).length;
+    monitor.registerAgent(tmuxName);
+    monitor.processEvents(tmuxName, [
+      { type: 'permission_request', sessionId: 's1', toolName: 'Bash', toolInput: { command: 'git status' } },
+    ]);
+    const event = monitor.getAgentEvents(tmuxName)[0] as Extract<ReturnType<Monitor['getAgentEvents']>[number], { type: 'permission_request' }>;
+    const bind = (ttlMs: number) => buildPermissionRequestBinding({ sessionId: tmuxName, event, detectedAt: queue.getAnomaly(tmuxName)!.detectedAt, ttlMs });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 2 * 60 * 60 * 1000);
+      await router.handleMessage({ type: 'permissionChoice', agentId: tmuxName, keystroke: '1', permissionRequest: bind(DASHBOARD_PERMISSION_APPROVAL_TTL_MS + 1) });
+      expect(terminal.getWrittenText(tmuxName).slice(before)).toBe('');
+      // The five-minute ttl of an older card is long over.
+      await router.handleMessage({ type: 'permissionChoice', agentId: tmuxName, keystroke: '1', permissionRequest: bind(5 * 60 * 1000) });
+      expect(terminal.getWrittenText(tmuxName).slice(before)).toBe('');
+      await router.handleMessage({ type: 'permissionChoice', agentId: tmuxName, keystroke: '1', permissionRequest: bind(DASHBOARD_PERMISSION_APPROVAL_TTL_MS) });
+      expect(terminal.getWrittenText(tmuxName).slice(before)).toBe('1');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test('clears anomaly and suggestions on permission choice', async () => {

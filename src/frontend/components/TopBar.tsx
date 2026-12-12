@@ -429,11 +429,17 @@ export function TopBar({
               {currentIndex >= 0 ? `${currentIndex + 1}/${totalFindings}` : `${totalFindings}`}
             </span>
           ) : (
-            <span className="queue-text">
-              {currentIndex >= 0
-                ? `Triaging ${currentIndex + 1} of ${totalFindings} findings`
-                : `${totalFindings} finding${totalFindings !== 1 ? 's' : ''} waiting`}
-            </span>
+            <>
+              <span className="queue-text queue-text-full">
+                {currentIndex >= 0
+                  ? `Triaging ${currentIndex + 1} of ${totalFindings} findings`
+                  : `${totalFindings} finding${totalFindings !== 1 ? 's' : ''} waiting`}
+              </span>
+              {/* The short form shows when the top bar is narrow (R7-F8); the button's title and label keep the full words. */}
+              <span className="queue-text queue-text-short" aria-hidden="true">
+                {currentIndex >= 0 ? `${currentIndex + 1} of ${totalFindings}` : `${totalFindings} waiting`}
+              </span>
+            </>
           )}
         </button>
       </div>

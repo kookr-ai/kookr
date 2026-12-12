@@ -99,6 +99,48 @@ export interface LucyTaskEvent {
   budget?: LucyBudgetDetail;
   /** Only for `api_error`: the finding is critical (a billing or sign-in error), not a passing failure. */
   blocked?: boolean;
+  /** Only for `wants_review`: the pull request the task opened, when one is known. Added when the line is written. */
+  pullRequest?: LucyPullRequestFact;
+  /** Only for `stalled`: what a quiet task is known to wait for, from structured state and never from its output. */
+  waitingOn?: 'question';
+}
+
+/** What a "wants review" line says about the task's pull request. */
+export interface LucyPullRequestFact {
+  number: number;
+  state: 'open' | 'draft' | 'merged' | 'closed';
+  /** Only while open: how its checks stand. Absent when it has none. */
+  checks?: 'passing' | 'failing' | 'running';
+}
+
+/**
+ * The pull request a task opened, as the line about it states it: the newest of the given states that
+ * `isOwn` accepts (the task's own `gh pr create`, not one it only read about). Undefined when none.
+ */
+export function pullRequestFact<T extends { ref: { owner: string; repo: string; number: number }; status: LucyPullRequestFact['state']; checks: ReadonlyArray<{ status: string; conclusion: string | null }> }>(
+  states: ReadonlyArray<T>,
+  isOwn: (pr: T) => boolean,
+): LucyPullRequestFact | undefined {
+  const own = states.filter((pr) => isOwn(pr));
+  const pr = own.length === 0 ? undefined : own.reduce((best, next) => (next.ref.number > best.ref.number ? next : best));
+  if (!pr) return undefined;
+  const open = pr.status === 'open' || pr.status === 'draft';
+  let checks: LucyPullRequestFact['checks'];
+  if (open && pr.checks.length > 0) {
+    if (pr.checks.some((c) => c.status !== 'completed')) checks = 'running';
+    else if (pr.checks.some((c) => c.conclusion === 'failure' || c.conclusion === 'timed_out' || c.conclusion === 'cancelled')) checks = 'failing';
+    else checks = 'passing';
+  }
+  return { number: pr.ref.number, state: pr.status, ...(checks ? { checks } : {}) };
+}
+
+function pullRequestClause(pr: LucyPullRequestFact): string {
+  switch (pr.state) {
+    case 'merged': return ` Its pull request #${pr.number} is already merged.`;
+    case 'closed': return ` Its pull request #${pr.number} was closed without merging.`;
+    case 'draft': return ` Its pull request #${pr.number} is still a draft.`;
+    case 'open': return ` Its pull request #${pr.number} is open${pr.checks ? `, checks ${pr.checks}` : ''}.`;
+  }
 }
 
 /** The budget figures of a finding, for the event about it; undefined for any other finding. */
@@ -152,6 +194,33 @@ export function taskEventForOutcome(outcomeKind: string, terminationReason?: str
  */
 export function eventNeedsOperator(event: Pick<LucyTaskEvent, 'kind' | 'blocked'>): boolean {
   return event.kind === 'failed' || event.kind === 'merge_conflict' || event.kind === 'wants_review' || (event.kind === 'api_error' && event.blocked === true);
+}
+
+/**
+ * The event a finding on a task's session makes: the kind, the task and project it names, and the budget
+ * figures or "needs the operator" flag the sentence is written from. Undefined when the finding is not news
+ * here. This is what the server's finding observer hands the notifier, so a test can pin the call.
+ */
+export function eventOfFinding(
+  anomaly: { type: string; severity?: string; costUsd?: number; alertUsd?: number },
+  task: { id: string; name?: string; pendingSignal?: { kind: string } },
+  projectName: string | undefined,
+): LucyTaskEvent | undefined {
+  const kind = taskEventForFinding(anomaly.type, task.pendingSignal?.kind);
+  if (!kind) return undefined;
+  const budget = budgetDetailOfFinding(anomaly);
+  const blocked = blockedOfFinding(anomaly);
+  return { taskId: task.id, taskName: task.name, projectName, kind, ...(budget ? { budget } : {}), ...(blocked ? { blocked } : {}) };
+}
+
+/** The event a task outcome makes, for the server's outcome hook; undefined when it is not news here. */
+export function eventOfOutcome(
+  outcomeKind: string,
+  task: { id: string; name?: string; terminationReason?: string },
+  projectName: string | undefined,
+): LucyTaskEvent | undefined {
+  const kind = taskEventForOutcome(outcomeKind, task.terminationReason);
+  return kind ? { taskId: task.id, taskName: task.name, projectName, kind } : undefined;
 }
 
 /** The finding type that each finding-based event is about. */
@@ -215,6 +284,11 @@ export interface LucySaysNotifierDeps {
    * controller reports ({@link LAUNCH_REPORTED_KINDS}); such an event is left to it.
    */
   isOwnLaunch?: (taskId: string, kind: LucyTaskEventKind) => boolean;
+  /**
+   * Asked when a line is about to be written: what is known of the task that the sentence can add (its
+   * pull request, what a quiet task waits for). Absent or throwing means the plain sentence.
+   */
+  describe?: (event: LucyTaskEvent) => Pick<LucyTaskEvent, 'pullRequest' | 'waitingOn'> | undefined;
   /** Asked when a window closes, and when a held "wants review" comes due: is this still true of the task? Absent means yes. */
   stillTrue?: (event: LucyTaskEvent) => boolean;
   /**
@@ -283,7 +357,7 @@ function fallbackSubject(event: Partial<Pick<LucyTaskEvent, 'taskId' | 'projectN
 }
 
 /** The sentence for one event. */
-export function singleEventSentence(event: Pick<LucyTaskEvent, 'kind'> & Partial<Pick<LucyTaskEvent, 'taskName' | 'taskId' | 'projectName' | 'budget' | 'blocked'>>): string {
+export function singleEventSentence(event: Pick<LucyTaskEvent, 'kind'> & Partial<Pick<LucyTaskEvent, 'taskName' | 'taskId' | 'projectName' | 'budget' | 'blocked' | 'pullRequest' | 'waitingOn'>>): string {
   const { text: subject, title } = subjectOf(event);
   // A real title is written as it is ("iOS build"); only the fallback phrase starts a sentence.
   const head = title ? subject : capital(subject);
@@ -297,6 +371,7 @@ export function singleEventSentence(event: Pick<LucyTaskEvent, 'kind'> & Partial
     case 'api_error':
       return event.blocked ? `${head} is stopped by an API billing or sign-in error.` : `${head} is getting API errors.`;
     case 'stalled':
+      if (event.waitingOn === 'question') return `${head} has gone quiet: it is waiting for an answer to its question.`;
       return `${head} has gone quiet.`;
     case 'lost_contact':
       return `Kookr lost contact with ${subject}.`;
@@ -306,7 +381,7 @@ export function singleEventSentence(event: Pick<LucyTaskEvent, 'kind'> & Partial
       return `${head} is at ${dollars(costUsd)}, ${twice ? 'at least twice' : 'over'} its ${dollars(alertUsd)} alert.`;
     }
     case 'wants_review':
-      return `${head} says it is finished and wants your review.`;
+      return `${head} says it is finished and wants your review.${event.pullRequest ? pullRequestClause(event.pullRequest) : ''}`;
   }
 }
 
@@ -446,13 +521,14 @@ export class LucySaysNotifier {
       if (!this.waiting.some((other) => keyOf(other) === key)) this.waiting.push(event);
       return;
     }
-    this.write([event], { text: singleEventSentence(event), kind: WIRE_KIND[event.kind], taskIds: [event.taskId] });
+    const described = this.described(event);
+    this.write([described], { text: singleEventSentence(described), kind: WIRE_KIND[event.kind], taskIds: [event.taskId] });
   }
 
   private closeWindow(): void {
     this.windowTimer = undefined;
     this.windowOpen = false;
-    const events = this.waiting.filter((event) => !this.muted(event) && this.stillTrue(event));
+    const events = this.waiting.filter((event) => !this.muted(event) && this.stillTrue(event)).map((event) => this.described(event));
     this.waiting = [];
     if (events.length > 0) this.write(events, windowLine(events));
   }
@@ -518,6 +594,15 @@ export class LucySaysNotifier {
       return this.deps.isMuted?.(WIRE_KIND[event.kind]) === true;
     } catch {
       return false;
+    }
+  }
+
+  private described(event: LucyTaskEvent): LucyTaskEvent {
+    try {
+      return { ...event, ...this.deps.describe?.(event) };
+    } catch (err) {
+      console.warn('[lucy-says] describe threw (ignored):', err instanceof Error ? err.message : String(err));
+      return event;
     }
   }
 

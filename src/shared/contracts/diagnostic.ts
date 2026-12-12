@@ -163,6 +163,11 @@ export interface LucyOperatorDiagnosticsSnapshot {
   turns: number;
   /** Turns per ending: `answered`, `step_cap`, `time_cap`, `token_cap`, `aborted`, `error`. */
   byEnd: Partial<Record<LucyTurnEnd, number>>;
+  /**
+   * Turns the model could not answer, so the reply was written from the board (`source: 'board'`).
+   * They are also counted under `answered`; this is the number that shows a failing model.
+   */
+  boardReplies: number;
   /** Model calls over all turns (a turn makes one to four). */
   modelCalls: number;
   inputTokens: number;

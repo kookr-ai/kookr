@@ -262,6 +262,21 @@ export function saveTrayExpanded(expanded: boolean): void {
  * the saved choice again, so it watches this count and unfolds when it changes.
  */
 let trayOpenRequests = 0;
+/** When a press on a dashboard row asked for keyboard focus to follow it into Lucy's panel; 0 when none is open. */
+let trayFocusRequestedAt = 0;
+/** A press this recent is still waiting for Lucy's panel to take focus (the panel may have to open first). */
+const TRAY_FOCUS_REQUEST_MS = 3000;
+
+/**
+ * True once for each press on a dashboard row that asked Lucy to open on what waits: the strip takes
+ * keyboard focus then, so it does not stay on the row the operator pressed while Lucy opens elsewhere (#4271).
+ * Only an operator's press asks for it; a card that appears by itself never does.
+ */
+export function consumeTrayFocusRequest(): boolean {
+  const asked = trayFocusRequestedAt !== 0 && Date.now() - trayFocusRequestedAt <= TRAY_FOCUS_REQUEST_MS;
+  trayFocusRequestedAt = 0;
+  return asked;
+}
 
 /**
  * Open Lucy on what waits for the operator: switch her panel on if it is off, bring her out of the bubble,
@@ -270,6 +285,7 @@ let trayOpenRequests = 0;
 export function openLucyOnWaiting(): void {
   saveTrayExpanded(true);
   trayOpenRequests += 1;
+  trayFocusRequestedAt = Date.now();
   updateAvatarPanelPrefs({ enabled: true, minimized: false });
 }
 
@@ -452,5 +468,6 @@ export function __resetAvatarPanelPrefsForTests(): void {
   room = loadAvatarRoom();
   pageCovered = false;
   trayOpenRequests = 0;
+  trayFocusRequestedAt = 0;
   listeners.clear();
 }

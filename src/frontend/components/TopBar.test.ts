@@ -365,6 +365,24 @@ describe('TopBar triage-queue indicator (#2684)', () => {
     expect(onFocusQueue).toHaveBeenCalledTimes(1);
   });
 
+  test('the queue label has a full and a short form, and the button keeps the full words (R7-F8)', () => {
+    act(() => {
+      root.render(React.createElement(TopBar, baseProps({ findings: 7, currentIndex: -1, totalFindings: 7 })));
+    });
+    const button = container.querySelector('button.queue-info') as HTMLButtonElement;
+    expect(button.querySelector('.queue-text-full')?.textContent).toBe('7 findings waiting');
+    const short = button.querySelector('.queue-text-short');
+    expect(short?.textContent).toBe('7 waiting');
+    expect(short?.getAttribute('aria-hidden')).toBe('true');
+    expect(button.getAttribute('aria-label')).toBe('7 findings waiting');
+
+    act(() => {
+      root.render(React.createElement(TopBar, baseProps({ findings: 7, currentIndex: 2, totalFindings: 7 })));
+    });
+    expect(container.querySelector('.queue-text-full')?.textContent).toBe('Triaging 3 of 7 findings');
+    expect(container.querySelector('.queue-text-short')?.textContent).toBe('3 of 7');
+  });
+
   test('empty queue renders a disabled, non-interactive indicator', () => {
     const onFocusQueue = vi.fn();
     act(() => {

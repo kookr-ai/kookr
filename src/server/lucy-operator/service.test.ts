@@ -272,6 +272,7 @@ describe('createLucyOperator', () => {
       generatedAt: 123,
       turns: 2,
       byEnd: { answered: 1, error: 1 },
+      boardReplies: 0,
       modelCalls: 2,
       inputTokens: 100,
       outputTokens: 10,
@@ -323,6 +324,8 @@ describe('when her model fails (R8-F10)', () => {
     expect(events.map((e) => (e.type === 'text' ? e.delta : '')).join('')).toContain('From the board: Bake-off report says it is finished and wants your review.');
     expect(t.records).toHaveLength(1);
     expect(t.records[0]).toMatchObject({ end: 'answered', fallback: 'board', reason: REASON });
+    // The in-memory counts show the failing model too: a board reply is `answered`, and is also counted by itself (#4272).
+    expect(getLucyOperatorDiagnosticsSnapshot()).toMatchObject({ turns: 1, byEnd: { answered: 1 }, boardReplies: 1 });
 
     // The next turn of the conversation starts with an empty history: the board reply was not stored.
     t.heal();

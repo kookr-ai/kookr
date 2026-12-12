@@ -50,6 +50,7 @@ import {
   type LucyPermissionCardView,
 } from '../shared/contracts/lucy-permission.js';
 import type { PermissionPromptWait } from './permission-prompt-wait-alert.js';
+import { DASHBOARD_PERMISSION_APPROVAL_TTL_MS } from '../shared/contracts/permission-request-binding.js';
 import { buildPermissionRequestBinding, latestPermissionRequestEvent } from './permission-request-binding.js';
 import { toolInputText } from './telegram-task-bridge.js';
 
@@ -216,7 +217,7 @@ export class LucyPermissionNotifier {
     const event = latestPermissionRequestEvent(this.deps.getAgentEvents(sessionId));
     const anomaly = this.deps.getAnomaly(sessionId);
     const binding = event && anomaly?.type === 'permission_blocked'
-      ? buildPermissionRequestBinding({ sessionId, event, detectedAt: anomaly.detectedAt })
+      ? buildPermissionRequestBinding({ sessionId, event, detectedAt: anomaly.detectedAt, ttlMs: DASHBOARD_PERMISSION_APPROVAL_TTL_MS })
       : undefined;
     const panePromise = binding
       ? this.deps.capturePane(sessionId).catch(() => undefined)
