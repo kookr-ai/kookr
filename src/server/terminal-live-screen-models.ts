@@ -38,6 +38,8 @@ export const DEFAULT_LIVE_SCREEN_BUDGET_BYTES = 48 * 1024 * 1024;
 const DEFAULT_FLUSH_MS = 200;
 /** Flush a session at once when this much output is waiting. */
 const FLUSH_BYTES = 64 * 1024;
+/** Output a session may have waiting while its model's first job waits for the saved scrollback. */
+const MAX_HELD_OUTPUT_BYTES = 1024 * 1024;
 /** Bootstraps (ring replays) allowed in flight at once. */
 const MAX_BOOTSTRAPS_IN_FLIGHT = 2;
 /**
@@ -279,6 +281,12 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     }
     if (state.pendingBytes > 0 && (range.cols !== state.pendingCols || range.rows !== state.pendingRows)) {
       // The geometry changed: what was written at the old size goes first.
+      if (state.bootstrapping) {
+        // It cannot go yet, and joined to what follows it would be laid out at the wrong size.
+        // The next output builds the model again at the new size.
+        this.invalidate(state, 'restarting', 0);
+        return;
+      }
       this.flush(state);
     }
     if (state.pendingBytes === 0) {
@@ -290,6 +298,11 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     state.pendingBytes += bytes.byteLength;
     state.end = range.end;
     state.epoch = range.epoch;
+    if (state.bootstrapping && state.pendingBytes > MAX_HELD_OUTPUT_BYTES) {
+      // The saved scrollback is slow to arrive (a stalled disk): do not hold a busy session's output for it.
+      this.invalidate(state, 'saved scrollback too slow', DESYNC_COOLDOWN_MS);
+      return;
+    }
     state.unclassifiedBytes += bytes.byteLength;
     if (state.unclassifiedBytes >= ABSOLUTE_RECHECK_BYTES && this.skipIfAbsolute(state, ring)) return;
     if (state.cols !== range.cols || state.rows !== range.rows) this.setGeometry(state, range.cols, range.rows);
@@ -390,7 +403,7 @@ export class LiveScreenModels implements TerminalRingObserver, LiveScreenSeedSou
     }
     state.bootstrapping = true;
     void earlier().catch(() => null).then((history) => {
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || this.closed) return;
       if (incarnation !== state.incarnation || !state.bootstrapping || !state.modelled) {
         // The model was dropped while the file was read; the slot is free.
         this.bootstrapsInFlight--;

@@ -446,6 +446,56 @@ describe('models start from the scrollback a fleet shrink saved (issue #3564)', 
     expect(worker.ops('feed')[0]).toMatchObject({ bytes: 'again'.length + 70_000 });
   });
 
+  it('sends output held during the start right after the first job, without waiting for a seed', async () => {
+    const { worker, ring } = setup();
+    let release!: (bytes: Uint8Array | null) => void;
+    restored(ring, 's', 'older tail', 4, () => new Promise((resolve) => { release = resolve; }));
+    ring.emit('s', 'more');
+    ring.emit('s', 'again');
+    release(null);
+    await vi.waitFor(() => expect(worker.ops('feed')).toHaveLength(1));
+    expect(worker.ops('feed')[0]).toMatchObject({ bytes: 'again'.length });
+  });
+
+  it('does not lay out output written after a resize at the old size while the start waits', async () => {
+    const { models, worker, ring } = setup();
+    let release!: (bytes: Uint8Array | null) => void;
+    restored(ring, 's', 'older tail', 4, () => new Promise((resolve) => { release = resolve; }));
+    ring.emit('s', 'a');
+    ring.emit('s', 'b');
+    ring.emit('s', 'c', { cols: 120, rows: 40 }); // the PTY was resized meanwhile
+    release(encode('old'));
+    await Promise.resolve();
+    expect(worker.jobs.filter((entry) => entry.job.op === 'feed' && entry.job.cols === 80)).toHaveLength(0);
+    expect(models.stats().models).toBe(0); // dropped: the next output builds it at the new size
+    ring.readers.delete('s');
+    ring.emit('s', 'd', { cols: 120, rows: 40 });
+    await vi.waitFor(() => expect(worker.ops('reset').at(-1)?.job).toMatchObject({ cols: 120, rows: 40 }));
+    expect(models.stats().models).toBe(1);
+  });
+
+  it('does not hold a busy session output for a saved scrollback that never arrives', async () => {
+    const { models, ring } = setup();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    restored(ring, 's', 'older tail', 4, () => new Promise(() => {}));
+    for (let i = 0; i < 20; i++) ring.emit('s', 'x'.repeat(64 * 1024));
+    expect(models.stats().models).toBe(0);
+    expect(await seedOf(models, 's')).toMatchObject({ kind: 'unavailable' });
+  });
+
+  it('can model a session again after the worker was retired during its start', async () => {
+    const { models, worker, ring } = setup();
+    let release!: (bytes: Uint8Array | null) => void;
+    restored(ring, 's', 'older tail', 4, () => new Promise((resolve) => { release = resolve; }));
+    ring.emit('s', 'more');
+    worker.retire();
+    release(encode('old'));
+    ring.readers.delete('s');
+    ring.emit('s', 'again');
+    await vi.waitFor(() => expect(worker.ops('reset')).toHaveLength(1));
+    expect(await seedOf(models, 's')).toMatchObject({ kind: 'seed' });
+  });
+
   it('falls back to the ring alone when the saved bytes are gone or the read fails', async () => {
     const { models, worker, ring } = setup();
     restored(ring, 'a', 'ring a', 6, async () => null);
