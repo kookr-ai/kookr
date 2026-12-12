@@ -137,6 +137,33 @@ describe('offerBriefing', () => {
     expect(String(server.fetcherCalls()[1]![0])).toBe(LUCY_BRIEFING_PATH);
   });
 
+  test('a start rounded down to five minutes, not to the nearest', () => {
+    // 2 minutes 40 seconds past a bucket: rounding to the nearest would move the start forward and miss outcomes.
+    const nowMs = 5 * 60_000 * 1000 + 160_000;
+    expect(briefingUrl(0.5 * 3_600_000, nowMs)).toBe(`${LUCY_BRIEFING_PATH}?since=${Math.floor((nowMs - 1_800_000) / 300_000) * 300_000}&awayMs=1800000`);
+    expect(Math.floor((nowMs - 1_800_000) / 300_000) * 300_000).toBeLessThan(nowMs - 1_800_000);
+  });
+
+  test('a handoff briefing then the same needs without one, after a reload or a short break, is not written twice; new outcomes are', async () => {
+    const server = fakeServer({ ...WAITING, signature: 'needs1~away1' });
+    await offerBriefing('returned', { fetcher: server.fetcher, now: clock, awayMs: 8 * 60 * MIN });
+    expect(briefings()).toHaveLength(1);
+    // A reload a minute later: same needs, no handoff.
+    now += MIN;
+    server.state.current = { ...WAITING, signature: 'needs1' };
+    expect(await offerBriefing('opened', { fetcher: server.fetcher, now: clock })).toBe('repeat');
+    // A twelve minute break: same needs, no handoff.
+    now += 12 * MIN;
+    expect(await offerBriefing('returned', { fetcher: server.fetcher, now: clock, awayMs: 12 * MIN })).toBe('repeat');
+    // Another long break with the same needs but other outcomes.
+    now += 2 * 60 * MIN;
+    server.state.current = { ...WAITING, signature: 'needs1~away2' };
+    expect(await offerBriefing('returned', { fetcher: server.fetcher, now: clock, awayMs: 2 * 60 * MIN })).toBe('written');
+    // The same one again (two tabs, or a second look): not again.
+    expect(await offerBriefing('returned', { fetcher: server.fetcher, now: clock, awayMs: 2 * 60 * MIN })).toBe('repeat');
+    expect(briefings()).toHaveLength(2);
+  });
+
   test('two tabs that notice the same return seconds apart ask for the same thing', () => {
     const away = 3 * 60 * MIN + 20_000;
     expect(briefingUrl(away, START)).toBe(briefingUrl(away + 4_000, START + 4_000));

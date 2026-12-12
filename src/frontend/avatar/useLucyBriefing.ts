@@ -59,6 +59,22 @@ export function briefingUrl(awayMs: number | undefined, nowMs: number): string {
 /** What became of an offer: written, left out as a repeat, or not available. */
 export type BriefingOutcome = 'written' | 'repeat' | 'unavailable' | 'busy';
 
+/**
+ * What waits on the operator, from a signature: the part before `~`. A briefing that starts with the
+ * "while you were away" handoff has the handoff's fingerprint after it; the same needs with and without
+ * a handoff are the same briefing as far as repeating goes.
+ */
+function needsOf(signature: string): string {
+  return signature.split('~')[0]!;
+}
+
+/** Whether the briefing says nothing new after the one with signature `last`. */
+function isRepeatOf(signature: string, last: string | undefined): boolean {
+  if (last === undefined) return false;
+  // With a handoff the outcomes count too; without one, the same needs are enough.
+  return signature.includes('~') ? signature === last : needsOf(signature) === needsOf(last);
+}
+
 function readBriefing(value: unknown): LucyBriefingResponse | null {
   if (typeof value !== 'object' || value === null) return null;
   const { text, chips, signature, at } = value as Record<string, unknown>;
@@ -112,8 +128,8 @@ export async function offerBriefing(occasion: BriefingOccasion, deps: OfferBrief
     if (occasion === 'opened') offeredThisLoad = true;
     const last = newestBriefing();
     const repeat = occasion === 'opened'
-      ? last !== null && last.signature === briefing.signature && now - last.at < BRIEFING_FRESH_MS
-      : (last?.signature ?? lastWrittenSignature) === briefing.signature;
+      ? last !== null && isRepeatOf(briefing.signature, last.signature) && now - last.at < BRIEFING_FRESH_MS
+      : isRepeatOf(briefing.signature, last?.signature ?? lastWrittenSignature ?? undefined);
     if (repeat) return 'repeat';
     appendConversationEntry({
       // Tabs that share one thread and decide at the same moment build the same id, so one of them writes.

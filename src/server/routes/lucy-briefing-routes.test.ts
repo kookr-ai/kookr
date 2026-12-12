@@ -4,7 +4,7 @@ import type { OperatorBriefingInput } from '../../core/lucy-operator/operator-br
 import { LUCY_BRIEFING_PATH } from '../../shared/contracts/lucy-briefing.js';
 import { createApiAuthMiddleware, type ApiAuthConfig } from '../auth.js';
 import type { LucyOperatorService } from '../lucy-operator/service.js';
-import { countMergedPrs, operatorBriefingInput } from '../lucy-operator/briefing-source.js';
+import { mergedPrsIn, operatorBriefingInput } from '../lucy-operator/briefing-source.js';
 import { registerLucyBriefingRoutes, type LucyBriefingRouteDeps } from './lucy-briefing-routes.js';
 
 const NOW = 2_000_000_000_000;
@@ -68,7 +68,7 @@ describe('GET /api/lucy/briefing', () => {
   test('a return (since and awayMs) hands the window to the input and starts with what happened meanwhile', async () => {
     const getInput = vi.fn((window?: { sinceMs: number; awayMs: number }) => ({
       tasks: [{ id: 't9', name: 'Docs link audit', status: 'completed' as const, endedAt: NOW - 3_600_000, costUsd: 2 }],
-      ...(window ? { away: { ...window, mergedPrs: 2 } } : {}),
+      ...(window ? { away: { ...window, mergedPrs: ['kookr-ai/kookr#1', 'kookr-ai/kookr#2'] } } : {}),
     }));
     const app = appWith({ lucyOperator: { service }, getInput, now: () => NOW });
     const body = await (await app.request(`http://localhost${LUCY_BRIEFING_PATH}?since=${NOW - 8 * 3_600_000}&awayMs=${8 * 3_600_000}`)).json() as { text: string };
@@ -85,6 +85,7 @@ describe('GET /api/lucy/briefing', () => {
     ['only one of them', 'awayMs=3600000'],
     ['a start in the future', `since=${NOW + 1000}&awayMs=3600000`],
     ['no time away', `since=${NOW - 1000}&awayMs=0`],
+    ['empty values', 'since=&awayMs=3600000'],
   ])('a query with %s is ignored', async (_label, query) => {
     const getInput = vi.fn(() => waiting);
     await appWith({ lucyOperator: { service }, getInput, now: () => NOW }).request(`http://localhost${LUCY_BRIEFING_PATH}?${query}`);
@@ -131,10 +132,10 @@ describe('GET /api/lucy/briefing', () => {
   });
 });
 
-describe('countMergedPrs', () => {
+describe('mergedPrsIn', () => {
   const ref = (number: number, repo = 'kookr') => ({ owner: 'kookr-ai', repo, number });
-  test('counts each pull request merged in the window once, however many tasks cite it', () => {
-    expect(countMergedPrs([
+  test('lists each pull request merged in the window once, however many tasks cite it', () => {
+    expect(mergedPrsIn([
       { ref: ref(1), mergedAt: new Date(NOW - 1000) },
       { ref: ref(1), mergedAt: new Date(NOW - 1000) },
       { ref: { owner: 'Kookr-AI', repo: 'KOOKR', number: 1 }, mergedAt: new Date(NOW - 1000) },
@@ -142,7 +143,8 @@ describe('countMergedPrs', () => {
       { ref: ref(3) },
       { ref: ref(4), mergedAt: new Date(NOW + 5000) },
       { ref: ref(5, 'other'), mergedAt: new Date(NOW - 5000) },
-    ], NOW - 3_600_000, NOW)).toBe(2);
+      { ref: ref(6), mergedAt: new Date(NOW - 3_600_000) },
+    ], NOW - 3_600_000, NOW)).toEqual(['kookr-ai/kookr#1', 'kookr-ai/kookr#6', 'kookr-ai/other#5']);
   });
 });
 
@@ -174,10 +176,10 @@ describe('operatorBriefingInput', () => {
       [{ id: 't5', name: 'Nightly chain', status: 'completed', updatedAt: NOW, finishedAt: new Date(NOW - 5_000), tokenUsage: { costUsd: 3.25 }, chain: { ended: { at: new Date(NOW - 4_000).toISOString() } }, sessions: [], prompt: 'secret prompt' }],
       [],
       [],
-      { sinceMs: NOW - 3_600_000, awayMs: 3_600_000, mergedPrs: 2 },
+      { sinceMs: NOW - 3_600_000, awayMs: 3_600_000, mergedPrs: ['kookr-ai/kookr#2'] },
     );
     expect(input).toEqual({
-      away: { sinceMs: NOW - 3_600_000, awayMs: 3_600_000, mergedPrs: 2 },
+      away: { sinceMs: NOW - 3_600_000, awayMs: 3_600_000, mergedPrs: ['kookr-ai/kookr#2'] },
       tasks: [{ id: 't5', name: 'Nightly chain', status: 'completed', endedAt: NOW - 5_000, costUsd: 3.25, chainEndedAt: NOW - 4_000 }],
       asks: [],
     });

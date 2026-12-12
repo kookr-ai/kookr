@@ -61,8 +61,8 @@ export interface OperatorAwayWindow {
   sinceMs: number;
   /** How long the operator was away. */
   awayMs: number;
-  /** Pull requests that merged in the time away. */
-  mergedPrs: number;
+  /** The pull requests that merged in the time away, each once, as `owner/repo#number`. */
+  mergedPrs: readonly string[];
 }
 
 export interface OperatorBriefingInput {
@@ -353,6 +353,8 @@ export interface AwayDigest {
   failed: number;
   mergedPrs: number;
   chainsEnded: number;
+  /** Who was counted (tasks, chain ends, pull requests), so two returns with different outcomes of the same sizes are told apart. */
+  ids: string[];
   /** What the tasks that ended in that time cost; says nothing of tasks still running (they have no snapshot of their spend by time). */
   endedSpendUsd: number;
 }
@@ -361,13 +363,22 @@ export interface AwayDigest {
 export function awayDigest(input: OperatorBriefingInput, nowMs: number): AwayDigest | undefined {
   const away = input.away;
   if (!away || !(away.awayMs >= AWAY_HANDOFF_MIN_MS)) return undefined;
-  const digest: AwayDigest = { finished: 0, failed: 0, mergedPrs: Math.max(0, Math.floor(away.mergedPrs)), chainsEnded: 0, endedSpendUsd: 0 };
+  const digest: AwayDigest = { finished: 0, failed: 0, mergedPrs: away.mergedPrs.length, chainsEnded: 0, ids: away.mergedPrs.map((pr) => `p:${pr}`), endedSpendUsd: 0 };
   for (const task of input.tasks) {
-    if (task.chainEndedAt !== undefined && task.chainEndedAt >= away.sinceMs && task.chainEndedAt <= nowMs) digest.chainsEnded += 1;
+    if (task.chainEndedAt !== undefined && task.chainEndedAt >= away.sinceMs && task.chainEndedAt <= nowMs) {
+      digest.chainsEnded += 1;
+      digest.ids.push(`c:${task.id}`);
+    }
     if (!isTerminalStatus(task.status) || task.endedAt === undefined || task.endedAt < away.sinceMs || task.endedAt > nowMs) continue;
-    if (task.status === 'completed') digest.finished += 1;
+    if (task.status === 'completed') {
+      digest.finished += 1;
+      digest.ids.push(`t:${task.id}`);
+    }
     // A task the operator stopped, or a server restart cut off, did not fail: neither is news to them.
-    else if (task.status === 'terminated' && task.terminationReason !== 'manual' && task.terminationReason !== 'server-restart') digest.failed += 1;
+    else if (task.status === 'terminated' && task.terminationReason !== 'manual' && task.terminationReason !== 'server-restart') {
+      digest.failed += 1;
+      digest.ids.push(`t:${task.id}`);
+    }
     if (typeof task.costUsd === 'number' && Number.isFinite(task.costUsd) && task.costUsd > 0) digest.endedSpendUsd += task.costUsd;
   }
   return digest.finished + digest.failed + digest.mergedPrs + digest.chainsEnded > 0 ? digest : undefined;
@@ -475,14 +486,19 @@ function fingerprint(text: string): string {
   return `${(a >>> 0).toString(16).padStart(8, '0')}${(b >>> 0).toString(16).padStart(8, '0')}`;
 }
 
+/**
+ * What waits on the operator, as a signature. With a handoff, `~` and a fingerprint of what happened
+ * while away follow it, so the dashboard can tell "the same things wait, nothing else to report" from
+ * "something new happened" and still treat a briefing with and without the handoff as the same needs.
+ */
 function buildSignature(state: BriefingState, digest?: AwayDigest): string {
   const parts = NEED_ORDER.map((group) => `${group}:${state.needs[group].map((need) => `${need.taskId}/${need.kind}`).sort().join(',')}`);
   // A task that asks a second question after its first was answered is news, so the questions themselves count too.
   parts.push(`asks:${[...state.blockingAskIds].sort().join(',')}`);
   parts.push(`opinion:${state.opinions.map((ask) => ask.id).sort().join(',')}`);
+  const needs = fingerprint(parts.join('|'));
   // What happened while away is news too: a second return with other outcomes is written again, the same one is not.
-  if (digest) parts.push(`away:${digest.finished}/${digest.failed}/${digest.mergedPrs}/${digest.chainsEnded}/${Math.round(digest.endedSpendUsd * 100)}`);
-  return fingerprint(parts.join('|'));
+  return digest ? `${needs}~${fingerprint([...digest.ids].sort().join(',') + `|${Math.round(digest.endedSpendUsd * 100)}`)}` : needs;
 }
 
 /** The briefing for the state of the work at `nowMs`. Pure: the same input gives the same result. */

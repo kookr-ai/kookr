@@ -32,7 +32,7 @@ const MAX_AWAY_MS = 7 * 24 * 60 * 60_000;
 
 /** The time away from the query, or undefined when it is missing, not numbers, or not a time in the past. */
 function readAway(since: string | undefined, awayMs: string | undefined, nowMs: number): { sinceMs: number; awayMs: number } | undefined {
-  if (since === undefined || awayMs === undefined) return undefined;
+  if (!since || !awayMs) return undefined;
   const sinceMs = Number(since);
   const away = Number(awayMs);
   if (!Number.isFinite(sinceMs) || !Number.isFinite(away) || away <= 0 || sinceMs > nowMs) return undefined;

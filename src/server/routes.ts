@@ -57,7 +57,7 @@ import { registerLucyLiveRoutes } from './routes/lucy-live-routes.js';
 import { registerLucyOperatorRoutes } from './routes/lucy-operator-routes.js';
 import { registerLucyPermissionRoutes } from './routes/lucy-permission-routes.js';
 import { registerLucyBriefingRoutes } from './routes/lucy-briefing-routes.js';
-import { countMergedPrs, operatorBriefingInput } from './lucy-operator/briefing-source.js';
+import { mergedPrsIn, operatorBriefingInput } from './lucy-operator/briefing-source.js';
 import { createLucyModelHealth } from '../core/lucy-operator/model-health.js';
 import { listOperatorAsks } from '../core/operator-asks.js';
 import { buildLucyOperator } from './lucy-operator/create-lucy-operator.js';
@@ -321,7 +321,7 @@ export function createRoutes(deps: RouteDeps): Hono {
         ? listOperatorAsks(sharedDeps.asks.service.all(), Date.now(), (taskId) => sharedDeps.taskStore.getTask(taskId)?.name, (taskId) => sharedDeps.taskStore.getTask(taskId)?.status)
         : [],
       // Back after a while: also how many pull requests merged in that time.
-      away ? { ...away, mergedPrs: countMergedPrs(sharedDeps.githubStateStore.getAllPRStates(), away.sinceMs, Date.now()) } : undefined,
+      away ? { ...away, mergedPrs: mergedPrsIn(sharedDeps.githubStateStore.getAllPRStates(), away.sinceMs, Date.now()) } : undefined,
     ),
   });
   registerLucyPermissionRoutes(app, {

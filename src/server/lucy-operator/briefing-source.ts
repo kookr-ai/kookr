@@ -46,17 +46,17 @@ export function operatorBriefingInput(
   };
 }
 
-/** How many pull requests merged in `[sinceMs, nowMs]`, each counted once however many tasks cite it. */
-export function countMergedPrs(
+/** The pull requests merged in `[sinceMs, nowMs]`, each once however many tasks cite it, as `owner/repo#number` in lower case. */
+export function mergedPrsIn(
   states: ReadonlyArray<{ ref: { owner: string; repo: string; number: number }; mergedAt?: Date | string | number }>,
   sinceMs: number,
   nowMs: number,
-): number {
+): string[] {
   const merged = new Set<string>();
   for (const state of states) {
     const at = toMs(state.mergedAt);
     if (at === undefined || at < sinceMs || at > nowMs) continue;
     merged.add(`${state.ref.owner}/${state.ref.repo}#${state.ref.number}`.toLowerCase());
   }
-  return merged.size;
+  return [...merged].sort();
 }
