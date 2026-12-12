@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import type { Playbook } from '../../shared/protocol.js';
 import type { LaunchDependency, PlaybookParameterOption } from '../../shared/contracts/playbook.js';
 import { useKookrStore } from '../store/useStore.js';
-import { resolveParameterSource, mergeSourceAndStaticOptions } from '../store/playbook-source-resolver.js';
+import { resolveSourcedParameterOptions } from '../store/playbook-source-resolver.js';
 import { FilterableSelect } from './FilterableSelect.js';
 
 const FILTERABLE_THRESHOLD = 5;
@@ -16,42 +16,29 @@ interface Props {
 
 export function PlaybookParameterForm({ playbook, values, onChange }: Props) {
   const projectSummaries = useKookrStore((s) => s.projectSummaries);
+  const availableAgentTypes = useKookrStore((s) => s.availableAgentTypes);
   const hostCapabilities = useKookrStore((s) => s.hostCapabilities);
   const [resolvedOptions, setResolvedOptions] = useState<Record<string, PlaybookParameterOption[]>>({});
 
-  // Resolve dynamic sources when playbook or project summaries change
+  // Resolve dynamic sources when the playbook or the live data they read
+  // (tracked projects, launchable agent types) changes
   useEffect(() => {
-    if (!playbook) {
+    if (!playbook || !playbook.parameters.some((p) => p.source)) {
       setResolvedOptions({});
       return;
     }
 
     let cancelled = false;
-    const paramsWithSource = playbook.parameters.filter((p) => p.source);
-    if (paramsWithSource.length === 0) {
-      setResolvedOptions({});
-      return;
-    }
-
-    Promise.all(
-      paramsWithSource.map(async (param) => {
-        const sourceOpts = await resolveParameterSource(param.source!, projectSummaries);
-        const merged = mergeSourceAndStaticOptions(sourceOpts, param.options);
-        return { name: param.name, options: merged };
-      }),
-    ).then((results) => {
-      if (cancelled) return;
-      const resolved: Record<string, PlaybookParameterOption[]> = {};
-      for (const { name, options } of results) {
-        resolved[name] = options;
-      }
-      setResolvedOptions(resolved);
-    }).catch(() => {
-      if (!cancelled) setResolvedOptions({});
-    });
+    resolveSourcedParameterOptions(playbook.parameters, { projectSummaries, availableAgentTypes })
+      .then((resolved) => {
+        if (!cancelled) setResolvedOptions(resolved);
+      })
+      .catch(() => {
+        if (!cancelled) setResolvedOptions({});
+      });
 
     return () => { cancelled = true; };
-  }, [playbook, projectSummaries]);
+  }, [playbook, projectSummaries, availableAgentTypes]);
 
   // Pin capability-collapsed parameters to their default. When a gated
   // dependency is absent the parameter renders no control, so its submitted

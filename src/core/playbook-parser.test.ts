@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { parsePlaybook, interpolateParameters, PlaybookParseError, findUnknownFrontmatterKeys } from './playbook-parser.js';
+import { AVAILABLE_AGENT_TYPES } from '../shared/contracts/agent-types.js';
 
 const VALID_PLAYBOOK = `---
 name: Create staging MR
@@ -673,15 +674,23 @@ Body.
     expect(parsed.body).toContain('[Pasted text #N +M lines]');
     expect(parsed.body).toContain('node "$KOOKR_REPO/bin/kookr-spawn.js"');
 
-    // Child agent picker includes Grok Build; spawn validation accepts it.
+    // The child agent picker lists no agent itself: the launch form fills it
+    // with every agent type the server can launch, so a new agent type needs
+    // no playbook edit. Only the non-agent "Server default" choice is static.
     const childAgent = parsed.parameters.find((p) => p.name === 'childAgent');
-    expect(childAgent?.options?.map((o) => o.value)).toEqual([
-      'default',
-      'claude-code',
-      'codex-cli',
-      'grok-build',
-    ]);
-    expect(parsed.body).toContain('grok-build');
+    expect(childAgent?.source).toBe('agent-types');
+    expect(childAgent?.options?.map((o) => o.value)).toEqual(['default']);
+    expect(childAgent?.default).toBe('default');
+    // The body must not tell the lead to refuse an agent missing from a
+    // remembered list; it validates the ID shape and lets kookr-spawn decide.
+    expect(parsed.body).toContain('`childAgent` must be `default` or an agent type ID matching `^[a-z0-9]+(-[a-z0-9]+)*$`');
+    // Every agent type the form can offer must pass that shape check, or the
+    // lead would refuse an agent the operator was allowed to pick.
+    for (const agent of AVAILABLE_AGENT_TYPES) {
+      expect(agent.type).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+    }
+    expect(parsed.body).not.toMatch(/must be `default`, `claude-code`/);
+    expect(parsed.body).not.toContain('other than `default` / `claude-code`');
 
     // Multi-issue work units: an inline bundle (never a child) may cover several tightly related issues.
     expect(parsed.body).toContain('work unit');

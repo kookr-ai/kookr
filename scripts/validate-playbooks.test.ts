@@ -43,6 +43,29 @@ checkist:
 # Typo Playbook
 `;
 
+// A select that enumerates agent types: an agent type added to Kookr later
+// would be missing from it until someone edits the playbook.
+const HARDCODED_AGENTS_PLAYBOOK = `---
+name: Agent Picker Playbook
+description: Lets the operator pick the agent for child tasks.
+parameters:
+  - name: childAgent
+    description: Agent type for child tasks
+    required: true
+    default: "default"
+    type: select
+    options:
+      - label: "Server default"
+        value: "default"
+      - label: "Claude Code"
+        value: "claude-code"
+      - label: "Codex CLI"
+        value: "codex-cli"
+---
+
+# Agent Picker Playbook
+`;
+
 function makeRepo(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), 'kookr-validate-playbooks-'));
   for (const [relativePath, content] of Object.entries(files)) {
@@ -66,6 +89,64 @@ describe('validate-playbooks', () => {
       expect(errors).toHaveLength(1);
       expect(errors[0].message).toMatch(/missing required field: name/);
       expect(warnings).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a parameter that lists agent types in its static options', () => {
+    const root = makeRepo({ 'plugin/playbooks/hardcoded-agents.md': HARDCODED_AGENTS_PLAYBOOK });
+    try {
+      const { errors } = validatePlaybooks(root);
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toContain('parameter "childAgent" lists agent types in its options (claude-code, codex-cli)');
+      expect(errors[0].message).toContain('Remove those options and add "source: agent-types"');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts an agent parameter that uses the agent-types source', () => {
+    const root = makeRepo({
+      'plugin/playbooks/sourced-agents.md': HARDCODED_AGENTS_PLAYBOOK
+        .replace('    type: select\n', '    type: select\n    source: agent-types\n')
+        .replace(/      - label: "Claude Code"[\s\S]*?value: "codex-cli"\n/, ''),
+    });
+    try {
+      expect(validatePlaybooks(root).errors).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects an agent listed next to the agent-types source', () => {
+    // The source already offers every launchable agent. A listed agent would
+    // stay in the dropdown even on a server that cannot launch it.
+    const root = makeRepo({
+      'plugin/playbooks/listed-agent.md': HARDCODED_AGENTS_PLAYBOOK
+        .replace('    type: select\n', '    type: select\n    source: agent-types\n'),
+    });
+    try {
+      const { errors } = validatePlaybooks(root);
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toContain('parameter "childAgent" lists agent types in its options (claude-code, codex-cli)');
+      expect(errors[0].message).toContain('"source: agent-types" already offers every agent type');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a parameter source the launch form does not know', () => {
+    const root = makeRepo({
+      'plugin/playbooks/unknown-source.md': HARDCODED_AGENTS_PLAYBOOK
+        .replace('    type: select\n', '    type: select\n    source: agent-typos\n')
+        .replace(/      - label: "Claude Code"[\s\S]*?value: "codex-cli"\n/, ''),
+    });
+    try {
+      const { errors } = validatePlaybooks(root);
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toContain('parameter "childAgent" names unknown source "agent-typos"');
+      expect(errors[0].message).toContain('tracked-projects, agent-types');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
