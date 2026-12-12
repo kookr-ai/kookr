@@ -2,7 +2,7 @@
 name: kookr-oss-issue-scout
 description: Find the best contribution opportunity in an external repository — scores issues by clarity, size, acceptance likelihood, competition, match, and local reproducibility
 keywords: issue, triage, scout, contribute, good first issue, help wanted, open source, oss, find issue, contribution opportunity, performance, optimization, reproducibility, verifiability
-related: [kookr-oss-repo-recon, oss-fork-manager, oss-pr-critic]
+related: [kookr-oss-repo-recon, oss-fork-manager, oss-pr-lessons]
 ---
 
 # OSS Issue Scout
@@ -740,4 +740,4 @@ Once an issue is selected:
 
 - [[kookr-oss-repo-recon]] — Must run before scouting
 - [[oss-fork-manager]] — Set up fork for the selected issue
-- [[oss-pr-critic]] — Learn what PRs succeed in this repo
+- [[oss-pr-lessons]] — Learn what PRs succeed in this repo

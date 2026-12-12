@@ -3,7 +3,7 @@ name: oss-pr-notebook-lessons
 group: oss-contribution
 description: Helper scripts for the OSS PR Lessons to Notebooks and OSS PR Lessons with a Local Model playbooks — dump reviewed PRs of one repository, queue repositories, run the mining workflow, write verified lessons to nb shelves with promotion limits, eviction logging and a durable registry, then distill the repository lessons into new general shelves and archive the repository shelves the run wrote; for the local-model route, mine with a model served on this machine into a staging folder, watch the daemon, consolidate the staged lessons and archive them
 keywords: oss, pr, lessons, notebook, nb, shelf, registry, prefetch, batch, workflow, promotion, distill, archive, local model, staging, consolidate, daemon, inkling, llama.cpp, OpenAI-compatible
-related: [oss-pr-critic, notebook-role-reuse]
+related: [oss-pr-lessons, notebook-role-reuse]
 ---
 
 # OSS PR notebook lessons

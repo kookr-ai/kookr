@@ -1,18 +1,12 @@
----
-name: oss-pr-critic
-group: oss-contribution
-description: Analyze a PR from any repository and extract quality signals — description, reviews, scope, tests, CI, guidelines, outcome
-keywords: oss, pr, critic, review, analysis, signals, quality, open source, contribution
-related: [oss-pr-plan, oss-pr-state, oss-pr-threshold, oss-pr-distill]
----
+# OSS PR lessons: Critic phase
 
-# OSS PR Critic
+Part of the [`oss-pr-lessons`](../SKILL.md) skill.
 
 Deep-read a PR from any repository and extract structured quality signals. Generalized version of the critic phase of `codex-pr-lessons`.
 
 ## When to Use
 
-Invoked for each PR in the batch selected by `oss-pr-plan`.
+Runs for each PR in the batch selected by the plan phase ([plan.md](plan.md)).
 
 ## Non-Negotiable Rules
 

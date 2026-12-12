@@ -179,7 +179,7 @@ Before choosing a fix type, decide the **scope** — where the fix applies:
 
 When the mistake happened during a skill-driven workflow (a playbook, a multi-phase pipeline, a recurring analysis loop), **update the skill, not memory.** Skills are loaded every time the workflow runs; they are visible to every agent type. Ask:
 
-- Was I executing a skill (oss-pr-critic, pre-pr-review, tdd-workflow, etc.) when the mistake happened?
+- Was I executing a skill (oss-pr-lessons, pre-pr-review, tdd-workflow, etc.) when the mistake happened?
 - Does the skill's instructions cover this scenario? If not → add the missing instruction to the skill.
 - Does the skill mention the right behavior but vaguely? → Sharpen the instruction with concrete steps.
 

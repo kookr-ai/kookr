@@ -1,18 +1,12 @@
----
-name: oss-pr-threshold
-group: oss-contribution
-description: Threshold verification for oss-pr-lessons playbook — determine if distillation should trigger for any repository
-keywords: oss, pr, threshold, distillation, trigger, line count, open source
-related: [oss-pr-state, oss-pr-distill]
----
+# OSS PR lessons: Threshold phase
 
-# OSS PR Threshold
+Part of the [`oss-pr-lessons`](../SKILL.md) skill.
 
 Determine whether accumulated raw learnings are sufficient for distillation.
 
 ## When to Use
 
-Invoked after each batch's state update.
+Runs after each batch's state update.
 
 ## Non-Negotiable Rules
 
@@ -53,5 +47,5 @@ fi
 
 ## Output
 
-- `DISTILL` — proceed to `oss-pr-distill`
+- `DISTILL` — proceed to the distill phase ([distill.md](distill.md))
 - `SKIP — {N} lines, {M} PRs processed (need >200 lines and >=10 PRs)` — stop iteration

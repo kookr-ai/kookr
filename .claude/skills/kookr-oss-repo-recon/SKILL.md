@@ -2,7 +2,7 @@
 name: kookr-oss-repo-recon
 description: Analyze an open-source repository's contribution requirements — CONTRIBUTING.md, PR template, CI config, CLA, build system, key reviewers — before attempting any contribution
 keywords: recon, contributing, guidelines, CI, CLA, build, open source, oss, reconnaissance, setup, fork, upstream, PR template
-related: [oss-fork-manager, kookr-oss-issue-scout, oss-pr-critic]
+related: [oss-fork-manager, kookr-oss-issue-scout, oss-pr-lessons]
 ---
 
 # OSS Repository Reconnaissance
@@ -372,4 +372,4 @@ Write to `${CONVENTIONS_FILE}`.
 
 - [[oss-fork-manager]] — Set up fork after recon
 - [[kookr-oss-issue-scout]] — Find issues to contribute to, using recon context
-- [[oss-pr-critic]] — Analyze PRs using recon findings for repo conventions
+- [[oss-pr-lessons]] — Analyze PRs using recon findings for repo conventions
