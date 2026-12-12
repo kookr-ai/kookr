@@ -18,6 +18,7 @@ import { renderTerminalScreenTextIsolated } from '../terminal-snapshot-worker.js
 import { createLucyModelHealth } from '../../core/lucy-operator/model-health.js';
 import { createLucyLookSource } from './look-source.js';
 import { operatorBriefingInput } from './briefing-source.js';
+import { createStandingOrderProposals } from './standing-order-proposals.js';
 import { createLucyOperator } from './service.js';
 import { buildLucyLaunchController, selectLaunchableProjects } from './launch-wiring.js';
 import { buildLucyActionController, type LucyActionWiring } from './action-wiring.js';
@@ -100,6 +101,7 @@ export function buildLucyOperator(deps: RouteDeps, wiring: LucyActionWiring = {}
     ...(launch ? { launch } : {}),
     ...(actions ? { actions } : {}),
     log: deps.lucyInteractionLog,
+    ...(deps.lucyStandingOrders ? { standingOrderProposals: createStandingOrderProposals({ store: deps.lucyStandingOrders }) } : {}),
     ...(deps.lucyStandingOrders ? { standingOrders: () => deps.lucyStandingOrders!.list().map((order) => order.text) } : {}),
     ...(deps.lucyStateStore ? { store: deps.lucyStateStore } : {}),
     // One record for the whole server of what she said without being asked; every turn is shown it.

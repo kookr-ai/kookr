@@ -27,6 +27,7 @@ import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from '
 import {
   LUCY_CONVERSATION_ID_RE,
   LUCY_PROPOSE_LAUNCH_TOOL,
+  LUCY_PROPOSE_STANDING_ORDER_TOOL,
   LUCY_TURN_PATH,
   MAX_LUCY_TURN_TEXT_CHARS,
   type LucyTurnContext,
@@ -170,6 +171,7 @@ const TOOL_PHRASE: Record<string, string> = {
   show_task: 'Opening a task…',
   list_projects: 'Looking at the projects…',
   [LUCY_PROPOSE_LAUNCH_TOOL]: 'Preparing a task to start…',
+  [LUCY_PROPOSE_STANDING_ORDER_TOOL]: 'Preparing something to remember…',
 };
 /** The name comes from the model: one it invented gets a phrase that names nothing. */
 const UNKNOWN_TOOL_PHRASE = 'Looking something up…';
@@ -197,6 +199,8 @@ export interface TypedTurnHandlers {
   /** Her reply so far, each time more of it arrives. Not called while the reply only repeats the launch card on screen. */
   onText?: (replySoFar: string) => void;
   onActivity?: (activity: TypedTurnActivity) => void;
+  /** She offered to remember a standing order: the card to show, with the conversation it was offered in. */
+  onStandingOrder?: (card: { id: string; text: string; conversationId: string }) => void;
 }
 
 export type TypedTurnResult =
@@ -212,10 +216,11 @@ export async function sendTypedTurn(
   context?: LucyTurnContext,
 ): Promise<TypedTurnResult> {
   try {
+    const conversationIdSent = typedConversationId();
     const response = await fetcher(LUCY_TURN_PATH, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, conversationId: typedConversationId(), input: 'typed', ...(context ? { context } : {}) }),
+      body: JSON.stringify({ text, conversationId: conversationIdSent, input: 'typed', ...(context ? { context } : {}) }),
     });
     if (response.status === 404) return { ok: false, reason: 'feature_off', message: '' };
     if (response.status === 503) {
@@ -255,13 +260,15 @@ export async function sendTypedTurn(
         if (reply === '') handlers.onActivity?.({ doing: describeLucyTool(event.name), looked, tools });
       } else if (event.type === 'tool_result') {
         // Preparing a launch is not something she looked at.
-        if (event.ok && event.name !== LUCY_PROPOSE_LAUNCH_TOOL) {
+        if (event.ok && event.name !== LUCY_PROPOSE_LAUNCH_TOOL && event.name !== LUCY_PROPOSE_STANDING_ORDER_TOOL) {
           looked += 1;
           if (!tools.includes(event.name) && Object.hasOwn(TOOL_PHRASE, event.name)) tools.push(event.name);
           if (reply === '') handlers.onActivity?.({ doing: describeLucyTool(event.name), looked, tools });
         }
       } else if (event.type === 'proposal') {
         proposed = true;
+      } else if (event.type === 'standing_order_proposal') {
+        handlers.onStandingOrder?.({ id: event.proposal.id, text: event.proposal.text, conversationId: conversationIdSent });
       } else if (event.type === 'screen' && event.command === 'show_task') {
         openLucyTask(event.taskId);
       } else if (event.type === 'done' && event.end === 'error' && event.reason) {
@@ -333,6 +340,7 @@ async function runTypedTurn(sentence: string, fetcher: typeof fetch, context?: L
       usedTools = [...tools];
       updateConversationEntry(lucyId, { doing, looked, tools: usedTools });
     },
+    onStandingOrder: (card) => updateConversationEntry(lucyId, { standingOrder: { ...card, state: 'pending' } }),
   }, context);
   if (result.ok) {
     if (result.repeatsCard) {

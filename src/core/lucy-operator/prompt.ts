@@ -23,6 +23,8 @@ export interface LucyPromptOptions {
   canAct?: boolean;
   /** The operator spoke this turn, so the reply is said aloud: no list. Absent or false: the turn was typed. */
   spoken?: boolean;
+  /** She may offer to remember a standing order (`propose_standing_order`). */
+  canSetOrders?: boolean;
   /**
    * What she said or wrote unprompted in the last few minutes, already rendered (`buildUnpromptedNote`);
    * empty or absent when there is nothing. It is placed after the board, under the same trust rule.
@@ -47,6 +49,7 @@ export function buildLucyOperatorPrompt(board: string, options: LucyPromptOption
   const canLaunch = options.canLaunch === true;
   const canAct = options.canAct === true;
   const spoken = options.spoken === true;
+  const canSetOrders = options.canSetOrders === true;
   const unprompted = options.unprompted?.trim() ?? '';
   const focus = options.focus?.trim() ?? '';
   const standingOrders = (options.standingOrders ?? []).map((order) => order.replace(/\s+/g, ' ').trim()).filter(Boolean);
@@ -65,6 +68,10 @@ export function buildLucyOperatorPrompt(board: string, options: LucyPromptOption
     changes.push('- You cannot reply to, close, snooze, approve or stop a task, and you cannot change how much you may do on your own: that is set in Settings. If the operator asks for one of those, say that you cannot do it yet. Never say or imply that you did something you cannot do. ' + PERMISSION_POINTER);
   } else {
     changes.push('- You cannot change anything. You cannot launch, reply to, close, snooze, approve or stop a task. If the operator asks for a change, say that you can only look for now. Never say or imply that you did something you cannot do. ' + PERMISSION_POINTER);
+  }
+
+  if (canSetOrders) {
+    changes.push('- You can offer to remember a standing order, with propose_standing_order, when the operator tells you something to always do from now on ("always", "from now on", "remember that"). It takes no arguments: Kookr takes their own sentence and shows a card; nothing is saved until they press Remember, and you do not save it. Do not call it for a one-off request, and call it on the turn where they state the preference, not when they only answer "yes" to your question.');
   }
 
   const questions = canAct

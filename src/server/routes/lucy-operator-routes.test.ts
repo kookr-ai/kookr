@@ -490,3 +490,38 @@ describe('GET /api/lucy/thread (issue #4394)', () => {
     expect(res.status).toBe(403);
   });
 });
+
+describe('standing order confirm and decline routes (issue #4394)', () => {
+  const DASH = { 'sec-fetch-site': 'same-origin' };
+  function withProposals() {
+    const calls: string[] = [];
+    const proposals = {
+      propose: async () => ({ ok: false as const, say: '', why: '' }),
+      confirm: async (c: string, p: string) => { calls.push(`confirm:${c}:${p}`); return { outcome: 'saved' as const, proposalId: p, text: 'x' }; },
+      decline: (c: string, p: string) => { calls.push(`decline:${c}:${p}`); return { outcome: 'declined' as const, proposalId: p }; },
+    };
+    const { service } = serviceWith([]);
+    return { calls, app: appWith({ service: Object.assign(Object.create(service), { standingOrderProposals: proposals }) as typeof service }) };
+  }
+  const post = (app: Hono, path: string, body: unknown, headers: Record<string, string> = DASH) =>
+    app.request(`http://localhost${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+  test('the card buttons reach the proposals', async () => {
+    const { app, calls } = withProposals();
+    expect((await (await post(app, '/api/lucy/standing-orders/confirm', { conversationId: 'typed-a', proposalId: 'p1' })).json())).toMatchObject({ outcome: 'saved' });
+    expect((await (await post(app, '/api/lucy/standing-orders/decline', { conversationId: 'typed-a', proposalId: 'p2' })).json())).toMatchObject({ outcome: 'declined' });
+    expect(calls).toEqual(['confirm:typed-a:p1', 'decline:typed-a:p2']);
+  });
+
+  test('without browser headers it is refused (403) and nothing is saved; a bad body is 400', async () => {
+    const { app, calls } = withProposals();
+    expect((await post(app, '/api/lucy/standing-orders/confirm', { conversationId: 'typed-a', proposalId: 'p1' }, {})).status).toBe(403);
+    expect((await post(app, '/api/lucy/standing-orders/confirm', { conversationId: 5 })).status).toBe(400);
+    expect(calls).toEqual([]);
+  });
+
+  test('404 when standing orders are not available', async () => {
+    const { service } = serviceWith([]);
+    expect((await post(appWith({ service }), '/api/lucy/standing-orders/confirm', { conversationId: 'a', proposalId: 'b' })).status).toBe(404);
+  });
+});

@@ -12,6 +12,8 @@ import {
 import { resolveSafeModeStatus } from '../../core/automation-kill-switch.js';
 import { advertisedAgentTypes } from '../../core/agent-types.js';
 import { runSettingsExclusive } from '../settings-exclusive.js';
+import { fromDashboard, NOT_FROM_DASHBOARD } from './lucy-standing-orders-routes.js';
+import { DEFAULT_LUCY_AUTONOMY } from '../../shared/contracts/lucy-launch.js';
 
 /**
  * Narrow dependency contract for the settings routes (issue #1463). Reuses the
@@ -62,14 +64,22 @@ export function registerSettingsRoutes(app: Hono, deps: SettingsRouteDeps): void
       const { settings: validatedBody, warnings: validationWarnings } = validateSettingsWithWarnings(body);
       // Taking turns with the one-kind mute: the saved muted list is read and the settings written without
       // another change landing in between.
-      const { prev, updateWarnings } = await runSettingsExclusive(settingsStore, async () => {
+      const { prev, updateWarnings, refusedAutonomy } = await runSettingsExclusive(settingsStore, async () => {
         const saved = settingsStore.get();
+        // How much Lucy may do on her own is changed from the dashboard in a browser. A request without browser
+        // headers (a plain `curl`, which an agent steered by a task's text could run) may not change it.
+        if ((validatedBody.lucyAutonomy ?? DEFAULT_LUCY_AUTONOMY) !== (saved.lucyAutonomy ?? DEFAULT_LUCY_AUTONOMY) && !fromDashboard(c)) {
+          return { prev: saved, updateWarnings: [] as string[], refusedAutonomy: true };
+        }
         // The muted kinds of Lucy's own lines belong to `POST /api/lucy/says-mute`. A whole-settings body
         // from a dialog opened before a mute was pressed must not undo it, so the saved list always stays.
         const { lucySaysMutedKinds: _fromBody, ...rest } = validatedBody;
         const validated: KookrSettings = { ...rest, ...(saved.lucySaysMutedKinds ? { lucySaysMutedKinds: saved.lucySaysMutedKinds } : {}) };
-        return { prev: saved, updateWarnings: await settingsStore.update(validated) };
+        return { prev: saved, updateWarnings: await settingsStore.update(validated), refusedAutonomy: false };
       });
+      if (refusedAutonomy) {
+        return c.json({ ...NOT_FROM_DASHBOARD, message: 'How much Lucy may do on her own is changed from the dashboard in a browser.' }, 403);
+      }
       const warnings = [...validationWarnings, ...updateWarnings];
 
       // Durable settings-mutation audit (issue #1710). Best-effort; never

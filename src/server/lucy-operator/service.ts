@@ -21,6 +21,7 @@ import { runLucyTurn, type LucyHistoryMessage, type LucyTurnLimits, type LucyTur
 import type { LucyUnpromptedSaid } from '../../core/lucy-operator/unprompted.js';
 import { redactSpeechSecrets } from '../../core/task-speech-summary.js';
 import type { LucyActionController } from './action-controller.js';
+import type { LucyStandingOrderProposals } from './standing-order-proposals.js';
 import type { LucyStateStore } from './lucy-state-store.js';
 import type { LucyLaunchController } from './launch-controller.js';
 import type { LucyActionOutcome } from '../../shared/contracts/lucy-action.js';
@@ -66,6 +67,8 @@ export interface LucyOperatorDeps {
    */
   unprompted?: (conversationId: string) => ReadonlyArray<LucyUnpromptedSaid & { inHistory?: true }>;
   limits?: Partial<LucyTurnLimits>;
+  /** Present when she may offer to remember a standing order from a typed turn (issue #4394). */
+  standingOrderProposals?: LucyStandingOrderProposals;
   /** The operator's standing orders, read on every turn (issue #4394). */
   standingOrders?: () => readonly string[];
   /** The facts of the opening briefing: when her model fails on a turn's first call, she answers from them. */
@@ -85,6 +88,8 @@ export interface LucyTurnContext {
 export interface LucyOperatorService {
   /** The launch proposals, when launching is on. The confirm, decline and cancel routes call it. */
   readonly launch?: LucyLaunchController;
+  /** The held standing-order proposals, when she may offer them. The confirm and decline routes call it. */
+  readonly standingOrderProposals?: LucyStandingOrderProposals;
   /** The proposals about existing tasks (answer, reply, close), when she may act. The confirm and decline routes call it. */
   readonly actions?: LucyActionController;
   /**
@@ -227,6 +232,7 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
   return {
     launch: deps.launch,
     actions: deps.actions,
+    standingOrderProposals: deps.standingOrderProposals,
     noteSpeaking: (conversationId, until) => {
       deps.launch?.noteSpeaking(conversationId, until);
       deps.actions?.noteSpeaking(conversationId, until);
@@ -302,7 +308,7 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
       // Filled by the loop when the turn is over, including when this generator is abandoned mid-way.
       let settled: LucyTurnSummary | undefined;
       const inner = runLucyTurn(
-        { model: deps.model, source: deps.source, launch: deps.launch, actions: deps.actions, limits: deps.limits, briefing: deps.briefing, standingOrders: deps.standingOrders, onModelFailure: deps.onModelFailure, now, warn, onSettled: (summary) => { settled = summary; } },
+        { model: deps.model, source: deps.source, launch: deps.launch, actions: deps.actions, standingOrder: deps.standingOrderProposals, limits: deps.limits, briefing: deps.briefing, standingOrders: deps.standingOrders, onModelFailure: deps.onModelFailure, now, warn, onSettled: (summary) => { settled = summary; } },
         { text: request.text, conversationId: request.conversationId, spoken: request.input === 'voice', history: historyOf(request.conversationId, startedAt), unprompted: unpromptedFor(request.conversationId, startedAt), ...(request.context ? { context: request.context } : {}), signal },
       );
       try {
