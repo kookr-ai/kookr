@@ -1128,9 +1128,12 @@ export class SessionBridge {
       // will not, and must not claim exact recovery.
       // A serialized screen is not the byte stream: it leaves out parser state
       // the serializer does not carry (the scroll region, the mouse encoding).
-      // It still stands at a known source position with the parser at rest, so
-      // the client can resume from there without a gap or a duplicate; only the
-      // seed itself stays `approximate`.
+      // It still stands at a known source position, so the client can resume
+      // from there without a gap or a duplicate: every byte after the position
+      // reaches it once. What the seed itself got wrong stays wrong, which is
+      // what `approximate` says. The cursor's geometry revision is the capture's
+      // even when the position lies past it; a resize in between only costs a
+      // new view, never a gap.
       const screenSeed = liveScreenSeed !== null || screenSnapshot !== null;
       const resumable = !absolute && !replayFallback
         && snapshot.cols === seedCols && snapshot.rows === seedRows

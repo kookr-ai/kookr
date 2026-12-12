@@ -1144,9 +1144,8 @@ indices and transport acknowledgements.
   byte tail, a truncated ring) reconnect as an explicit new view (`acceptGap`)
   instead of stalling on "parser continuity unavailable".
 - A screen-snapshot seed (a live screen model, or the replay of a ring larger than
-  the viewport budget) stands at a known source position with the parser at
-  rest, so it carries a resume cursor and hiding a tab resumes without a new
-  seed. It stays `approximate`, since the serializer leaves out parser state such
+  the viewport budget) stands at a known source position, so it carries a
+  resume cursor and hiding a tab resumes without a new seed. It stays `approximate`, since the serializer leaves out parser state such
   as the scroll region and the mouse encoding. A resume repeats the notice and the
   "Load earlier output" action of the seed it continues.
 - A display-only seed for a streaming ring larger than the viewport budget

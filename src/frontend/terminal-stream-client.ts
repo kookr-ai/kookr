@@ -20,6 +20,13 @@ export interface TerminalContinuity {
    * instead of blocking on "parser continuity unavailable".
    */
   resumeUnavailable?: boolean;
+  /**
+   * What the last full seed told the pane about older output. A resume brings
+   * the retained view up to date and replaces nothing, so it repeats this: the
+   * notice and the "Load earlier output" action survive hiding a tab. Kept
+   * here, with the cursor, because the retained view outlives the client.
+   */
+  seedNotice?: { approximate: boolean; historyAvailable: boolean };
 }
 export interface TerminalStreamState {
   kind: 'negotiating' | 'seeding' | 'live' | 'suspended' | 'lagged' | 'incompatible'
@@ -70,6 +77,8 @@ interface Attempt {
   source: TerminalSourceRange | null;
   expectedSource: { epoch: string; position: number } | null;
   requestedCursor: TerminalResumeCursor | null;
+  /** The mode of the seed in progress: a resume repeats the last notice, a replacement states its own. */
+  seedMode: 'resume' | 'replace' | null;
   /** Geometry sent in the attach, so a resize during seeding can be reconciled once ready. */
   attachedSize: { cols: number; rows: number } | null;
   ready: boolean;
@@ -110,12 +119,6 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let previousState = '';
   let currentState: TerminalStreamState | null = null;
-  /**
-   * What the last full seed told the pane about older output. A resume brings
-   * the retained view up to date and replaces nothing, so it repeats this: the
-   * notice and the "Load earlier output" action survive hiding a tab.
-   */
-  let seedNotice: { approximate: boolean; historyAvailable: boolean } | null = null;
   const inputDelivery = options.inputDelivery ?? { uncertain: false };
 
   function state(next: TerminalStreamState) {
@@ -127,7 +130,7 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
     options.onState(next);
   }
   function withoutHistoryAction() {
-    if (seedNotice) seedNotice = { ...seedNotice, historyAvailable: false };
+    if (options.continuity.seedNotice) options.continuity.seedNotice = { ...options.continuity.seedNotice, historyAvailable: false };
     if (!currentState?.historyAvailable) return;
     const next = { ...currentState };
     delete next.historyAvailable;
@@ -251,6 +254,7 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
         attempt.seedTimer = null;
         attempt.wireState = 'seed';
         attempt.ready = false;
+        attempt.seedMode = control.mode;
         attempt.transaction = control.transaction;
         options.continuity.cursor = null;
         state({ kind: 'seeding' });
@@ -270,9 +274,11 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
           options.continuity.hadView = true;
           options.continuity.resumeUnavailable = !control.cursor;
           attempt.ready = !control.screenUnavailable;
-          const resumed = attempt.requestedCursor !== null && seedNotice !== null;
-          if (!resumed) seedNotice = { approximate: control.approximate, historyAvailable: control.historyAvailable };
-          const notice = seedNotice ?? { approximate: control.approximate, historyAvailable: control.historyAvailable };
+          // A history load on a resumed socket is a replacing seed: only a resume repeats the notice.
+          if (!(attempt.seedMode === 'resume' && options.continuity.seedNotice)) {
+            options.continuity.seedNotice = { approximate: control.approximate, historyAvailable: control.historyAvailable };
+          }
+          const notice = options.continuity.seedNotice ?? { approximate: control.approximate, historyAvailable: control.historyAvailable };
           state(control.screenUnavailable
             ? { kind: 'unavailable', reason: 'current terminal screen unavailable' }
             : { kind: 'live', approximate: notice.approximate, ...(notice.historyAvailable ? { historyAvailable: true } : {}) });
@@ -380,7 +386,7 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
     const attempt: Attempt = {
       startedAt: now,
       socket, writer: options.writer.begin(false), metrics, metadata, generation: null, attachId,
-      wireState: 'waiting', transaction: null, source: null, expectedSource: null, requestedCursor,
+      wireState: 'waiting', transaction: null, source: null, expectedSource: null, requestedCursor, seedMode: null,
       attachedSize: null, ready: false, retiring: false, sentInput: false, processed: 0, received: 0, acknowledged: 0,
       connectTimer: null, helloTimer: null, seedTimer: null, ackTimer: null, metricsTimer: null, healthySince: null, lastProgress: null,
     };

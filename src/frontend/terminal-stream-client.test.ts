@@ -351,6 +351,38 @@ describe('NFR-TERM-001: terminal streaming client', () => {
       h.client.stop(); h.writer.dispose();
     });
 
+    test('keeps them when the pane is remounted over the same retained view', () => {
+      const first = harness();
+      seedWithNotice(first, true);
+      first.client.stop(); first.writer.dispose();
+      const h = harness(first.continuity); // a new client, the same continuity (cursor and notice)
+      h.hello();
+      expect(JSON.parse(h.socket.send.mock.calls[0][0])).toMatchObject({ type: 'attach', cursor: { position: 6 } });
+      h.control({ type: 'seed-begin', transaction: 't', mode: 'resume' });
+      h.data('more');
+      h.control({ type: 'seed-end', transaction: 't', cursor: { epoch: 'e', position: 10, geometryRevision: 1, cols: 80, rows: 24 },
+        approximate: false, historyAvailable: false });
+      h.settle();
+      expect(h.onState).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'live', approximate: true, historyAvailable: true }));
+      h.client.stop(); h.writer.dispose();
+    });
+
+    test('states the notice of a replacing seed served on a resumed socket (a history load)', () => {
+      const h = harness();
+      seedWithNotice(h, true);
+      resume(h);
+      const next = h.sockets.at(-1)!;
+      expect(h.client.requestHistory()).toBe(true);
+      h.control({ type: 'seed-begin', transaction: 'u', mode: 'replace' }, next);
+      h.control({ type: 'seed-end', transaction: 'u', cursor: { epoch: 'e', position: 10, geometryRevision: 1, cols: 80, rows: 24 },
+        approximate: false, historyAvailable: false }, next);
+      h.settle();
+      const last = h.onState.mock.lastCall?.[0];
+      expect(last).toMatchObject({ kind: 'live', approximate: false });
+      expect(last.historyAvailable).toBeUndefined();
+      h.client.stop(); h.writer.dispose();
+    });
+
     test('does not bring back an action the server already refused', () => {
       const h = harness();
       seedWithNotice(h, true);
