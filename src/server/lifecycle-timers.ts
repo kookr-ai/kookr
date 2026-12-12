@@ -39,6 +39,7 @@ import { reconcile } from './reconciliation.js';
 import type { WorktreeRegistry } from '../adapters/git-worktree-registry.js';
 import { cleanupReconciledTaskWorktrees } from '../adapters/git-worktree.js';
 import type { saveTasksWithSnapshotPolicy } from '../core/task-persistence.js';
+import { createClaudeAccountFailover, type ClaudeAccountFailoverDeps } from './claude-account-failover.js';
 import { cleanupSessionResources, promotePendingTasks, type LifecycleDeps, type AgentLifecycleDeps } from './agent-lifecycle.js';
 import { createSnapshotMessage } from './use-cases/get-snapshot.js';
 import type { DetectionStats } from '../core/detection-stats.js';
@@ -149,6 +150,13 @@ import {
 } from './server-log-rotation.js';
 
 export interface TimerDeps {
+  /**
+   * Opt-in automatic Claude account failover (issue #4240): when a running
+   * claude-code task is provider-paused by a usage-limit `stop_failure`, move
+   * it to the next account in `getFailoverOrder()`. Absent, or an empty list,
+   * means off. Runs on the liveness tick; see `claude-account-failover.ts`.
+   */
+  claudeAccountFailover?: ClaudeAccountFailoverDeps;
   /**
    * Attached-task-supervision watchdog (RFC attachable-task-supervisor, P2a).
    * `run` fires once shortly after boot and then every `intervalMs`; it never
@@ -1389,6 +1397,12 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
   // every liveness tick's auto-close sweep. See AUTO_CLOSE_SWEEP_MIN_INTERVAL_MS.
   const autoCloseSweepThrottle = createAutoCloseSweepThrottle();
 
+  // Issue #4240: automatic Claude account failover. One instance per server so
+  // its in-flight guard survives across ticks.
+  const claudeAccountFailover = deps.claudeAccountFailover
+    ? createClaudeAccountFailover(deps.claudeAccountFailover)
+    : undefined;
+
   // issue #1560: one tracker per server instance — the delivered-completion
   // budget clock (first-observed-merge per task) + batch throttle.
   const deliveredCompletionTracker: DeliveredCompletionTracker = createDeliveredCompletionTracker();
@@ -1931,6 +1945,20 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
         const evidence = providerPauseEvidence(task);
         return evidence === null ? undefined : classifyProviderPause(evidence).detail;
       };
+
+      // Issue #4240: move usage-limited claude-code tasks to the next account
+      // before any sweep below can reclaim them as provider-paused. Its own
+      // try/catch: a failed pass never stops the sweeps that follow.
+      if (claudeAccountFailover) {
+        try {
+          await claudeAccountFailover.runPass(getTaskProviderPauseDetail);
+        } catch (err) {
+          console.warn(
+            '[claude-failover] liveness pass threw:',
+            err instanceof Error ? err.message : err,
+          );
+        }
+      }
 
       const autoCloseResult = await autoCloseStaleCompletionReadyTasks(
         {

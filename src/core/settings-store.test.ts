@@ -603,6 +603,32 @@ describe('validateSettings', () => {
     });
   });
 
+  describe('claudeAccountFailoverOrder', () => {
+    it('is absent by default, which means automatic failover is off', () => {
+      expect('claudeAccountFailoverOrder' in validateSettings({})).toBe(false);
+      expect('claudeAccountFailoverOrder' in DEFAULT_SETTINGS).toBe(false);
+    });
+
+    it('keeps the order, trimmed and without repeats, with no warning', () => {
+      const result = validateSettingsWithWarnings({ claudeAccountFailoverOrder: ['pro', ' team ', 'pro'] });
+      expect(result.settings.claudeAccountFailoverOrder).toEqual(['pro', 'team']);
+      expect(result.warnings).toEqual([]);
+    });
+
+    it('drops entries that are not names, with a warning each', () => {
+      const result = validateSettingsWithWarnings({ claudeAccountFailoverOrder: ['pro', '', 3, '  '] });
+      expect(result.settings.claudeAccountFailoverOrder).toEqual(['pro']);
+      expect(result.warnings.filter((w) => w.includes('claudeAccountFailoverOrder'))).toHaveLength(3);
+    });
+
+    it('an empty list stays off (absent), and a non-list is dropped with a warning', () => {
+      expect('claudeAccountFailoverOrder' in validateSettings({ claudeAccountFailoverOrder: [] })).toBe(false);
+      const result = validateSettingsWithWarnings({ claudeAccountFailoverOrder: 'pro' });
+      expect('claudeAccountFailoverOrder' in result.settings).toBe(false);
+      expect(result.warnings.join('\n')).toContain('claudeAccountFailoverOrder must be a list');
+    });
+  });
+
   describe('lucyPermissionNoticeAfterSeconds', () => {
     it('is absent by default, which means 60 seconds', () => {
       expect('lucyPermissionNoticeAfterSeconds' in validateSettings({})).toBe(false);

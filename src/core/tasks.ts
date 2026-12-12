@@ -14,6 +14,7 @@ import type { CriteriaCompletionVerdict } from '../shared/contracts/completion-d
 import type { PendingAgentSignal } from '../shared/contracts/agent-signal.js';
 import type { OperatorNeeded } from '../shared/contracts/operator-needed.js';
 import type {
+  ClaudeFailoverState,
   TaskDependencyEdge,
   TaskDisposition,
   TaskLaunchIntent,
@@ -1724,6 +1725,31 @@ export class TaskStore {
       delete metadata.claudeAccount;
       task.metadata = Object.keys(metadata).length > 0 ? metadata : undefined;
     }
+    task.updatedAt = new Date();
+    this.markTaskDirty(taskId);
+    return cloneTask(task);
+  }
+
+  /**
+   * Record automatic-failover bookkeeping (`metadata.claudeFailover`, issue
+   * #4240): add accounts the task ran on to `tried` (no duplicates), and/or
+   * turn auto-recovery off for it. Synchronous so a caller can write the entry
+   * before it awaits the switch.
+   */
+  recordClaudeFailover(
+    taskId: string,
+    update: { tried?: readonly string[]; autoRecoveryOff?: true },
+  ): Task {
+    const task = this.tasks.get(taskId);
+    if (!task) throw new Error(`Task not found: ${taskId}`);
+    const prev = task.metadata?.claudeFailover;
+    const tried = [...(prev?.tried ?? [])];
+    for (const account of update.tried ?? []) {
+      if (!tried.includes(account)) tried.push(account);
+    }
+    const next: ClaudeFailoverState = { tried };
+    if (prev?.autoRecoveryOff || update.autoRecoveryOff) next.autoRecoveryOff = true;
+    task.metadata = { ...(task.metadata ?? {}), claudeFailover: next };
     task.updatedAt = new Date();
     this.markTaskDirty(taskId);
     return cloneTask(task);

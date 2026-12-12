@@ -180,6 +180,28 @@ describe('Settings API', () => {
     expect(data.githubPollingIntervalSec).toBe(15);
   });
 
+  test('PUT /api/settings keeps the Claude account failover order, and GET reads it back', async () => {
+    const put = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ claudeAccountFailoverOrder: ['pro', ' team ', 'pro'] }),
+    });
+    expect(put.status).toBe(200);
+    expect((await put.json()).claudeAccountFailoverOrder).toEqual(['pro', 'team']);
+
+    const data = await (await fetch(`${baseUrl}/api/settings`)).json();
+    expect(data.claudeAccountFailoverOrder).toEqual(['pro', 'team']);
+
+    // Absent from a fresh PUT means off again.
+    await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ claudeAccountFailoverOrder: [] }),
+    });
+    const off = await (await fetch(`${baseUrl}/api/settings`)).json();
+    expect(off.claudeAccountFailoverOrder).toBeUndefined();
+  });
+
   test('PUT /api/settings validates body is an object', async () => {
     const res = await fetch(`${baseUrl}/api/settings`, {
       method: 'PUT',
