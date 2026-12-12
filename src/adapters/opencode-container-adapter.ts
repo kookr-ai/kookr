@@ -15,7 +15,7 @@ import { dirname, join, relative } from 'node:path';
 import type { AdapterLaunchOptions, ResumeContext } from './agent-adapter.js';
 import type { SendInputOptions } from '../core/ports/agent-interaction-port.js';
 import type { TaskStore } from '../core/tasks.js';
-import { cloneForWorker } from '../containers/clone-extract.js';
+import { cloneForWorker, extractDeliverable, fsckClean, readDeliverableFile } from '../containers/clone-extract.js';
 import { containerSessionKey, ledgerLocation, type ContainerLedgerIngest } from '../containers/ledger-ingest.js';
 import type { IntentStore } from '../containers/intent-store.js';
 import {
@@ -68,6 +68,8 @@ export interface ContainerRuntimeRecord {
   port: number;
   a2aToken: string;
   image: string;
+  /** The repo the worker's clone was made from: where `stop` extracts the deliverable ref (older records: the task's cwd). */
+  sourceRepo?: string;
   contextId?: string;
   a2aTaskId?: string;
   /**
@@ -132,6 +134,8 @@ const LIVE_STATES = new Set(['running', 'created', 'restarting', 'paused']);
 const CONTINUE_PROMPT = 'Continue the task from where you left off.';
 
 export const PROVIDER_KEY_SECRET = 'provider_key';
+/** `PR_BODY.md` is kept on the task up to this many characters (the file itself is capped at 1 MB by the reader). */
+const PR_BODY_MAX_CHARS = 16_000;
 
 export class OpenCodeContainerAdapter {
   readonly agentType = 'opencode';
@@ -285,7 +289,7 @@ export class OpenCodeContainerAdapter {
       const port = await this.d.docker.publishedPort(containerName, 8000);
       await this.waitHealthy(containerName, launchDeadline, opts?.signal);
       const record: ContainerRuntimeRecord = {
-        taskId, containerName, launchToken: token, port, a2aToken, image: this.cfg.image, startedAt: new Date(this.now).toISOString(),
+        taskId, containerName, launchToken: token, port, a2aToken, image: this.cfg.image, sourceRepo: cwd, startedAt: new Date(this.now).toISOString(),
         ...(resuming && priorRecord?.contextId ? { contextId: priorRecord.contextId } : {}),
         ...(gateBaseEnv.KOOKR_OPENCODE_GATE_BASE ? { gateBase: gateBaseEnv.KOOKR_OPENCODE_GATE_BASE } : {}),
       };
@@ -483,12 +487,34 @@ export class OpenCodeContainerAdapter {
     await this.d.backend.killSession(handle).catch(() => undefined);
     if (!stopFailed) await this.d.docker.removeContainer(handle).catch(() => undefined);
     else await this.d.docker.forceRemoveContainer(handle).catch(() => undefined);
+    // The container is gone, so nothing writes the clone any more: pull the worker's commits out before anything else.
+    if (taskId) await this.extractDeliverableOf(taskId, rec?.sourceRepo);
     if (taskId) {
       await rm(join(this.taskRuntimeDir(taskId), 'secrets'), { recursive: true, force: true }).catch(() => undefined);
       await touchTaskDir(openCodeTaskDir(this.cfg.dataRoot, taskId)).catch(() => undefined);
     }
     this.records.delete(handle);
     if (rec) await this.d.intents.close(rec.launchToken).catch(() => undefined);
+  }
+
+  /**
+   * Fetches the clone's HEAD into the source repo as `refs/kookr/opencode/<taskId>` (host git never runs inside the
+   * worker-writable clone; see `extractDeliverable`), checks the source repo with `git fsck`, reads `PR_BODY.md` and
+   * records the result on the task. Best-effort: a failure leaves the task as it was (the clone is still on disk).
+   */
+  private async extractDeliverableOf(taskId: string, sourceRepo: string | undefined): Promise<void> {
+    try {
+      const repo = sourceRepo ?? this.d.taskStore.getTask(taskId)?.cwd;
+      const workDir = join(this.taskRuntimeDir(taskId), 'work');
+      if (!repo || !(await exists(join(workDir, '.git')))) return;
+      const { ref, head } = await extractDeliverable(repo, workDir, taskId);
+      const clean = await fsckClean(repo);
+      const body = await readDeliverableFile(workDir, 'PR_BODY.md').catch(() => undefined);
+      this.d.taskStore.recordOpenCodeDeliverable(taskId, {
+        ref, head, fsckClean: clean, extractedAt: new Date(this.now).toISOString(),
+        ...(body ? { prBody: body.slice(0, PR_BODY_MAX_CHARS) } : {}),
+      });
+    } catch { /* extraction is best-effort: the clone is kept, so a later stop can retry */ }
   }
 
   /** Usage and opencode session id come from the host-readable bind-mounted DB (same readers as the TUI adapter). */
@@ -517,7 +543,7 @@ export class OpenCodeContainerAdapter {
    *  - the whole runtime dir, clone included, of such a task that no longer exists (the same 24 h the reconciler
    *    gives an unknown container, so a task store that briefly misses a task does not cost the clone).
    * A task with a launch in flight is never touched: between writing its secrets and `docker run` no container exists.
-   * The clone of an ended task is kept: until deliverable extraction is wired it is the only copy of the worker's commits.
+   * The clone of an ended task is kept: a reopened task resumes in it (its commits are also extracted to a ref at stop).
    * A failed Docker listing or an unreadable task store skips the pass: neither proves a container or a task is gone.
    */
   async sweepRuntime(tasks: TaskLookupPort, retentionMs: number): Promise<string[]> {

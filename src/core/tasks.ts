@@ -18,6 +18,7 @@ import type {
   TaskDisposition,
   TaskLaunchIntent,
   TaskLaunchPermissionPosture,
+  TaskMetadata,
   TaskPriorityUpdate,
   TaskRelaunchDisposition,
   TerminalTransitionContext,
@@ -1734,6 +1735,15 @@ export class TaskStore {
     const task = this.tasks.get(taskId);
     if (!task) return;
     task.metadata = { ...(task.metadata ?? {}), opencodeSessionId: sessionId };
+    task.updatedAt = new Date();
+    this.markTaskDirty(taskId);
+  }
+
+  /** Record the deliverable a container worker left (extracted ref, head, fsck result). No-op for an unknown task. */
+  recordOpenCodeDeliverable(taskId: string, deliverable: NonNullable<TaskMetadata['opencodeDeliverable']>): void {
+    const task = this.tasks.get(taskId);
+    if (!task) return;
+    task.metadata = { ...(task.metadata ?? {}), opencodeDeliverable: deliverable };
     task.updatedAt = new Date();
     this.markTaskDirty(taskId);
   }
