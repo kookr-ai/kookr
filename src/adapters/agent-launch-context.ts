@@ -4,6 +4,7 @@ import { resolveAgentLauncherBinDir } from '../core/hook-writer-paths.js';
 import { getProjectId, projectIdToOwnerRepo } from '../core/project-identity.js';
 import { INTERACTIVE_TOOL_DENY_RULES } from '../shared/contracts/operator-needed.js';
 import type { TaskStore } from '../core/tasks.js';
+import type { AgentType } from '../core/agent-types.js';
 import type {
   PromptDeliveryFailureReason,
   PromptDeliveryHealth,
@@ -197,6 +198,14 @@ interface BuildAgentLaunchContextOptions {
    */
   sessionName?: string;
   /**
+   * Concrete agent harness launching this session (e.g. `claude-code`, `agy-cli`,
+   * `codex-cli`, `grok-build`, `opencode`). Injected as `KOOKR_AGENT_TYPE`
+   * (falling back to `task?.agentType`) so hooks, delivery scripts, and the merge
+   * gate can enforce agent-specific policies (for example, requiring Claude Kookr
+   * tasks to be reviewed by Antigravity).
+   */
+  agentType?: AgentType;
+  /**
    * Directory to prepend to the agent `PATH` so a bare `kookr` resolves to the
    * bundled launcher shim (issue #786). Defaults to {@link resolveAgentLauncherBinDir};
    * pass `null` to skip PATH injection (used by tests that assert the rest of the
@@ -345,6 +354,14 @@ export async function buildAgentLaunchContext(
   // Session id for claim ownership / refusal-block `doing` (RFC PR 1b).
   if (opts.sessionName) {
     env.KOOKR_AGENT_ID = opts.sessionName;
+  }
+
+  // Expose the concrete agent harness running this task so hooks, delivery
+  // scripts, and the merge gate know which agent is executing (e.g. requiring
+  // Antigravity review for Claude Kookr tasks).
+  const resolvedAgentType = opts.agentType ?? task?.agentType;
+  if (resolvedAgentType) {
+    env.KOOKR_AGENT_TYPE = resolvedAgentType;
   }
 
   if (task?.parentTaskId && !userInitiatedRelaunch) {

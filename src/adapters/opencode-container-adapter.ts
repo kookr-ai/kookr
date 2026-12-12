@@ -349,6 +349,7 @@ export class OpenCodeContainerAdapter {
     const issue = opts?.issue ?? this.d.taskStore.getTask(taskId)?.metadata?.opencodeIssue;
     const hookEnv = {
       KOOKR_TASK_ID: taskId,
+      KOOKR_AGENT_TYPE: 'opencode',
       ...gateBaseEnv,
       ...(issue !== undefined ? { KOOKR_OPENCODE_ISSUE: String(issue) } : {}),
       ...(this.cfg.profile?.hookEnv ?? {}),

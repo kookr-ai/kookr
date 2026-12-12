@@ -467,6 +467,7 @@ export class CodexCliAdapter implements AgentAdapter {
       cwd,
       serverPort: this.serverPort,
       sessionName: tmuxName,
+      agentType: 'codex-cli',
     });
 
     // Generate hook settings (same format as Claude Code --settings)

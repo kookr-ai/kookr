@@ -247,6 +247,7 @@ export class AgyCliAdapter implements AgentAdapter {
       cwd,
       serverPort: this.serverPort,
       sessionName: tmuxName,
+      agentType: 'agy-cli',
     });
 
     const task = this.taskStore.getTask(taskId);

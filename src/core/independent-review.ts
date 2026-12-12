@@ -42,8 +42,62 @@ export const REVIEW_SKIPPED_TIMEOUT_LABEL = 'review-skipped-timeout';
 /** Env var that toggles the merge-time review gate in `kookr-merge.sh`. */
 export const REQUIRE_REVIEW_ENV = 'KOOKR_MERGE_REQUIRE_REVIEW';
 
+/**
+ * Env var that pins the required `review-lane:` for `kookr-merge.sh`, `deliver.ts`,
+ * and the stop hook. Set to `none`/`any`/`0`/`false` to disable lane pinning.
+ * When unset, Claude Kookr tasks (`KOOKR_TASK_ID` + `KOOKR_AGENT_TYPE=claude-code`)
+ * default to requiring `agy` (Antigravity).
+ */
+export const REQUIRE_REVIEW_LANE_ENV = 'KOOKR_MERGE_REQUIRED_REVIEW_LANE';
+
+/** Env var injected by Kookr adapters naming the concrete agent harness. */
+export const AGENT_TYPE_ENV = 'KOOKR_AGENT_TYPE';
+
+/** Canonical review lane required for Claude Kookr tasks. */
+export const CLAUDE_REQUIRED_REVIEW_LANE = 'agy';
+
 export type ReviewVerdict = 'pass' | 'block';
-export type ReviewLane = 'codex' | 'claude' | string;
+export type ReviewLane = 'agy' | 'codex' | 'claude' | string;
+
+/**
+ * Normalize a review-lane identifier so aliases (`antigravity`, `agy-cli`) match
+ * the canonical `agy` lane. Returns null for empty/absent values.
+ */
+export function normalizeReviewLane(lane: string | null | undefined): string | null {
+  const value = (lane ?? '').trim().toLowerCase();
+  if (!value) return null;
+  if (value === 'antigravity' || value === 'agy-cli') return CLAUDE_REQUIRED_REVIEW_LANE;
+  return value;
+}
+
+/**
+ * Resolve the required `review-lane:` for the current execution context.
+ *
+ * Precedence:
+ *  1. Explicit `KOOKR_MERGE_REQUIRED_REVIEW_LANE`: `""`/`none`/`any`/`0`/`false`
+ *     disables lane pinning; any other value pins that normalized lane.
+ *  2. Claude Kookr task (`KOOKR_TASK_ID` set and `agentType` / `KOOKR_AGENT_TYPE`
+ *     is `claude-code` or `claude`): requires `agy` (Antigravity).
+ *  3. Otherwise: `null` (any lane accepted).
+ */
+export function resolveRequiredReviewLane(
+  env: Record<string, string | undefined> = process.env,
+  taskAgentType?: string | null,
+): string | null {
+  if (Object.prototype.hasOwnProperty.call(env, REQUIRE_REVIEW_LANE_ENV) && env[REQUIRE_REVIEW_LANE_ENV] !== undefined) {
+    const explicit = normalizeReviewLane(env[REQUIRE_REVIEW_LANE_ENV]);
+    if (!explicit || explicit === 'none' || explicit === 'any' || explicit === '0' || explicit === 'false') {
+      return null;
+    }
+    return explicit;
+  }
+  const hasTaskId = Boolean(env.KOOKR_TASK_ID?.trim());
+  const rawAgent = (env[AGENT_TYPE_ENV] ?? taskAgentType ?? '').trim().toLowerCase();
+  if (hasTaskId && (rawAgent === 'claude-code' || rawAgent === 'claude')) {
+    return CLAUDE_REQUIRED_REVIEW_LANE;
+  }
+  return null;
+}
 
 export interface ParsedVerdict {
   verdict: ReviewVerdict;
@@ -144,6 +198,7 @@ export type MergeReviewGateCode =
   | 'stale-verdict'
   | 'unbound-verdict'
   | 'sticky-block'
+  | 'wrong-lane'
   | 'no-verdict';
 
 export interface MergeReviewGateInput {
@@ -160,6 +215,12 @@ export interface MergeReviewGateInput {
   patchId?: string | null;
   /** Defaults to true. When false the gate is a no-op (`disabled`). */
   requireReview?: boolean;
+  /**
+   * Optional required `review-lane:` (e.g. `'agy'` for Claude Kookr tasks).
+   * When set, a `pass` verdict whose lane is missing or does not match
+   * (after {@link normalizeReviewLane}) is refused with code `'wrong-lane'`.
+   */
+  requiredLane?: ReviewLane | null;
 }
 
 export interface MergeReviewGateResult {
@@ -179,9 +240,9 @@ export interface MergeReviewGateResult {
  * `scripts/kookr-merge.sh` (`require_review_verdict`) — bash cannot import this
  * module. This function is the executable *specification* of that decision
  * table: it is what the unit tests pin, and the two must agree branch-for-branch
- * (`pass` / `block` / `sticky-block` / `stale-verdict` / `unbound-verdict` /
- * `timeout-label` / `no-verdict` / `disabled`). When you change one, change the
- * other and update both suites.
+ * (`pass` / `block` / `sticky-block` / `wrong-lane` / `stale-verdict` /
+ * `unbound-verdict` / `timeout-label` / `no-verdict` / `disabled`). When you
+ * change one, change the other and update both suites.
  *
  * A verdict is bound to the current state by EITHER `review-head-sha` equal to
  * the current head OR (`review-patch-id` present AND equal to the current patch
@@ -193,15 +254,22 @@ export interface MergeReviewGateResult {
  *  1. Gate disabled → allow.
  *  2. Latest verdict is `block` → refuse (an explicit block is never overridden
  *     by the timeout label).
- *  3. Latest verdict is `pass` bound to the current head SHA, AND no earlier
- *     verdict `block`ed that same head → allow.
- *  4. Latest verdict is `pass` bound to the current head SHA, but an earlier
- *     verdict `block`ed that exact head → refuse (`sticky-block`): a BLOCK is
- *     sticky for the commit it reviewed, so a re-review `pass` on *identical*
- *     content (a non-deterministic re-poll flip) cannot clear it. Only a new
- *     commit (a different head) with its own `pass` clears the block — which is
- *     the fix-and-re-review path and is still allowed.
- *  5. A missing head binding, stale verdict, timeout label, or no verdict → refuse.
+ *  3. Latest verdict is `pass` bound to the current head SHA (or diff patch id),
+ *     no earlier verdict `block`ed that same head or diff, AND the verdict's
+ *     `review-lane` matches `requiredLane` when one is required (after
+ *     `normalizeReviewLane`) → allow.
+ *  4. Latest verdict is `pass` bound to the current head SHA (or diff patch id),
+ *     but an earlier verdict `block`ed that exact head or diff → refuse
+ *     (`sticky-block`): a BLOCK is sticky for the commit it reviewed, so a
+ *     re-review `pass` on *identical* content (a non-deterministic re-poll flip)
+ *     cannot clear it. Only a new commit (a different head) with its own `pass`
+ *     clears the block — which is the fix-and-re-review path and is still
+ *     allowed.
+ *  5. Latest verdict is `pass` bound to the current head SHA (or diff patch id)
+ *     with no sticky block, but `requiredLane` is set and the verdict's
+ *     `review-lane` is missing or does not match `requiredLane` (after
+ *     `normalizeReviewLane`) → refuse (`wrong-lane`).
+ *  6. A missing head binding, stale verdict, timeout label, or no verdict → refuse.
  */
 export function evaluateMergeReviewGate(input: MergeReviewGateInput): MergeReviewGateResult {
   const requireReview = input.requireReview ?? true;
@@ -270,6 +338,16 @@ export function evaluateMergeReviewGate(input: MergeReviewGateInput): MergeRevie
           allowed: false,
           code: 'sticky-block',
           reason: `independent-review BLOCK for the current head (${headSha}) or diff is sticky — a re-review PASS on the same content cannot clear it; push a fix (a new commit) and re-run the reviewer`,
+          verdict,
+        };
+      }
+      const requiredLane = normalizeReviewLane(input.requiredLane);
+      const actualLane = normalizeReviewLane(verdict.lane);
+      if (requiredLane && actualLane !== requiredLane) {
+        return {
+          allowed: false,
+          code: 'wrong-lane',
+          reason: `independent-review PASS came from lane '${verdict.lane ?? 'none'}', but this task requires review-lane '${requiredLane}' — re-run the required reviewer lane and post a fresh verdict`,
           verdict,
         };
       }

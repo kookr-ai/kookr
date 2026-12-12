@@ -360,6 +360,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       cwd,
       serverPort: this.serverPort,
       sessionName: tmuxName,
+      agentType: 'claude-code',
     });
 
     // Resolve the loadout to render into this session's settings (RFC Layer 2 /

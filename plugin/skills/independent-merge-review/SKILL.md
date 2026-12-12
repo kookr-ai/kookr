@@ -1,8 +1,8 @@
 ---
 name: independent-merge-review
 group: agent-automation
-description: Before an autonomous self-merge, spawn a fresh-context reviewer (Codex lane, Claude fallback) that posts a machine-readable exact-head PR verdict. Hard merge gate on kookr-ai/kookr; advisory evidence on repos that document review as advisory.
-keywords: independent review, merge gate, self-merge, reviewer verdict, codex reviewer, claude fallback, review-skipped-timeout, before merge, autonomous merge, advisory review
+description: Before an autonomous self-merge, spawn a fresh-context reviewer (mandatory Antigravity `agy` lane for Claude Kookr tasks; Codex primary with Claude fallback for other tasks) that posts a machine-readable exact-head PR verdict. Hard merge gate on kookr-ai/kookr; advisory evidence on repos that document review as advisory.
+keywords: independent review, merge gate, self-merge, reviewer verdict, antigravity reviewer, agy lane, codex reviewer, claude fallback, review-skipped-timeout, before merge, autonomous merge, advisory review
 related: pre-pr-review, pr-review-triage, git-commit-discipline
 ---
 
@@ -168,7 +168,7 @@ live in `src/core/independent-review.ts`):
 ```
 <!-- kookr-independent-review -->
 kookr-review-verdict: pass        # or: block
-review-lane: codex                # or: claude
+review-lane: agy                  # or: codex | claude (Claude Kookr tasks MUST use agy)
 review-head-sha: <full HEAD sha the reviewer actually reviewed>
 review-patch-id: <id>             # only when the repo has scripts/review-patch-id.sh
 
@@ -220,9 +220,57 @@ BASE="${BASE_REF:-origin/main}"
 git diff "$BASE"...HEAD > /tmp/kookr-review-$PR.diff
 ```
 
-Choose the reviewer lane. **Codex is the primary lane; Claude is the fallback.**
-On a hard-gate repo, zero-review merges must stay unreachable when Codex is
-rate-limited.
+#### Claude Kookr tasks: Antigravity (`agy`) is mandatory (no fallback)
+
+When you are running inside a **Claude Kookr task** (`KOOKR_TASK_ID` is set and
+`KOOKR_AGENT_TYPE=claude-code`), **Antigravity (`agy`) is the only permitted
+reviewer lane.** Do **not** fall back to a Claude `Agent` subagent and do
+**not** substitute Codex:
+
+- Run `agy-review-lane.mjs` (below) and record `review-lane: agy`.
+- `scripts/kookr-merge.sh` (`kookr merge`), `scripts/deliver.ts` (`pnpm deliver`),
+  and `plugin/hooks/delivery-step-stop.mjs` enforce this deterministically: any
+  `pass` verdict from `claude`, `codex`, or an omitted lane is refused with exit
+  4 (`wrong-lane`).
+- Even a docs-only or test-only lint-level pass for a Claude Kookr task must run
+  through Antigravity (`review-lane: agy`).
+- If `agy-review-lane.mjs` exits `3` (binary missing, quota/auth error, or
+  timeout), retry Antigravity within the §5/§6 budget rather than substituting
+  another lane. On a hard-gate repo, if Antigravity stays unavailable, record a
+  concrete blocker.
+
+**Antigravity lane script.** Do not call `agy -p` by hand. Write the reviewer
+prompt (§2) to a file and run it as below. The prompt must name the diff file by
+path rather than inline it: the script refuses a prompt over 100 KB (exit 2).
+
+```bash
+LANE_SCRIPT="${CLAUDE_PLUGIN_ROOT:-plugin}/skills/independent-merge-review/scripts/agy-review-lane.mjs"
+node "$LANE_SCRIPT" --prompt-file /tmp/kookr-review-$PR.prompt.md --repo-dir "$PWD" \
+  > /tmp/kookr-review-$PR.agy.md
+case $? in
+  0) LANE=agy ;;     # reviewer's final message is in the .agy.md file
+  3) echo "Antigravity lane unusable (see stderr); retry or record a blocker — do NOT fall back to Claude or Codex" >&2 ;;
+  *) echo "Antigravity lane script usage error" >&2 ;;
+esac
+```
+
+The script closes stdin (`</dev/null`), runs `agy` in read-only plan+sandbox mode
+(`--mode plan --sandbox --dangerously-skip-permissions`, without
+`--disable-slash-commands`, which disables `--mode plan`), puts `-p <prompt>`
+last, strips the implementer's Kookr task-identity env vars (`KOOKR_TASK_ID`,
+`KOOKR_PARENT_TASK_ID`, `KOOKR_AGENT_ID`, `KOOKR_AGENT_TYPE`) so the reviewer
+starts clean, checks availability with a low-effort preflight
+(`KOOKR_AGY_REVIEW_PREFLIGHT_TIMEOUT`, default 60 s), and runs the review at
+`--effort high` (`KOOKR_AGY_REVIEW_TIMEOUT`, default 540 s, fitting the 10-minute
+budget in §5). Optional overrides: `KOOKR_AGY_BIN` (default `agy`) and
+`KOOKR_AGY_REVIEW_MODEL` (unset = `agy`'s configured default).
+
+#### Non-Claude tasks: Codex primary, Claude fallback
+
+For non-Claude tasks (Antigravity, Codex, Grok Build, OpenCode, or manual
+non-Kookr sessions), choose the reviewer lane as below. **Codex is the primary
+lane; Claude is the fallback.** On a hard-gate repo, zero-review merges must
+stay unreachable when Codex is rate-limited.
 
 **Why this lane order (do not mistake it for a cross-vendor guarantee).** The
 value this review adds is **fresh context + exact-head binding + the hard gate**
@@ -448,7 +496,7 @@ fi
 cat > /tmp/kookr-verdict-$PR.md <<EOF
 <!-- kookr-independent-review -->
 kookr-review-verdict: ${VERDICT}      # pass | block
-review-lane: ${LANE}                  # codex | claude
+review-lane: ${LANE}                  # agy | codex | claude (Claude Kookr tasks MUST use agy)
 review-head-sha: ${HEAD_SHA}
 ${PATCH_ID_LINE}
 
@@ -744,7 +792,7 @@ independence is what the verdict is worth.
 Before declaring the merge review done, report:
 
 - review-policy: `hard` / `advisory` (and how it was classified)
-- lane used: `codex` / `claude` (fallback) — and, if fallback, why Codex was skipped
+- lane used: `agy` (mandatory for Claude Kookr tasks) / `codex` / `claude` (fallback for non-Claude tasks) — and, if fallback, why Codex was skipped
 - verdict: `pass` / `block` / `skipped` (+ confirmed-finding count for block)
 - verdict comment posted: yes (URL) / no
 - for a hard-gate block that was resolved: fixed (new head SHA) / rebutted + re-reviewed

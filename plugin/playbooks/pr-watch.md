@@ -263,12 +263,15 @@ BODY
 gh pr comment "$PR" -R "{{repo}}" --body-file "$BODY_FILE"
 ```
 
-Then check the head one last time and merge:
+Then check the head one last time and merge (PR Watch itself is the external
+reviewer for another author's pull request rather than a Claude implementer
+self-merging its own task, so `KOOKR_MERGE_REQUIRED_REVIEW_LANE=none` clears the
+Claude-implementer lane pin on this merge call):
 
 ```bash
 PR=<number>; SHA=<full sha>
 HEAD_NOW="$(gh pr view "$PR" -R "{{repo}}" --json headRefOid -q .headRefOid)"
-[ -n "$SHA" ] && [ "$HEAD_NOW" = "$SHA" ] && kookr merge "$PR" --repo "{{repo}}"
+[ -n "$SHA" ] && [ "$HEAD_NOW" = "$SHA" ] && KOOKR_MERGE_REQUIRED_REVIEW_LANE=none kookr merge "$PR" --repo "{{repo}}"
 ```
 
 `kookr merge` also refuses when the head moved past the verdict's `SHA`. Do not
