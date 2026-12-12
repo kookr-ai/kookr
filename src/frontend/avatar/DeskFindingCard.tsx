@@ -10,11 +10,13 @@ import type { AgentState } from '../../shared/protocol.js';
 import { OPEN_TASK_FAILED_TEXT } from './AskCard.js';
 import { findingExplanationLine, findingWords } from './desk.js';
 
-export function DeskFindingCard({ id, agent, onOpenTask }: {
+export function DeskFindingCard({ id, agent, onOpenTask, onInspectTask }: {
   /** The entry's id in `buildNeedsYou`'s list, which "Next:" finds the card by. */
   id: string;
   agent: AgentState;
   onOpenTask?: (taskId: string) => boolean;
+  /** Show the task in a slide-over inside the desk, without leaving it (issue #4362). */
+  onInspectTask?: (taskId: string) => boolean;
 }) {
   const [failed, setFailed] = useState(false);
   const name = agent.taskName ?? agent.agentId;
@@ -28,9 +30,20 @@ export function DeskFindingCard({ id, agent, onOpenTask }: {
       </div>
       <p className="avatar-desk-finding-name" title={name}>{name}</p>
       {explanation && <p className="avatar-desk-finding-line" title={explanation} data-testid="avatar-desk-finding-line">{explanation}</p>}
-      {taskId && onOpenTask && (
+      {taskId && (onOpenTask || onInspectTask) && (
         <div className="avatar-launch-buttons">
-          <button
+          {onInspectTask && (
+            <button
+              type="button"
+              className="avatar-ask-option"
+              aria-label={`Inspect task ${name}`}
+              onClick={() => setFailed(!onInspectTask(taskId))}
+              data-testid="avatar-desk-finding-inspect"
+            >
+              Inspect
+            </button>
+          )}
+          {onOpenTask && <button
             type="button"
             className="avatar-ask-option"
             aria-label={`Open task ${name}`}
@@ -38,7 +51,7 @@ export function DeskFindingCard({ id, agent, onOpenTask }: {
             data-testid="avatar-desk-finding-open"
           >
             Open task
-          </button>
+          </button>}
         </div>
       )}
       {failed && <p className="avatar-ask-note" role="status">{OPEN_TASK_FAILED_TEXT}</p>}

@@ -84,6 +84,8 @@ export interface WaitingTrayProps {
   /** Send an answer over the dashboard socket; false when it could not be sent. Absent: an answer reports "not connected". */
   onAnswerAsk?: (askId: string, choice: AskAnswerChoice) => boolean;
   onOpenTask?: (taskId: string) => boolean;
+  /** In the desk: show the task in a slide-over inside it (a finding's "Inspect"). */
+  onInspectTask?: (taskId: string) => boolean;
   onPermissionChoice?: PermissionChoiceSender;
   /** The column itself: where keyboard focus goes when a question's card is gone and nothing replaced it. */
   dockRef: RefObject<HTMLElement | null>;
@@ -100,7 +102,7 @@ export interface WaitingTrayProps {
   allAsks?: readonly OperatorAskView[];
 }
 
-export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onPermissionChoice, dockRef, rail = false, needsYou, findings, allAsks }: WaitingTrayProps) {
+export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onInspectTask, onPermissionChoice, dockRef, rail = false, needsYou, findings, allAsks }: WaitingTrayProps) {
   const { cards: permissionCards, pressed: pressedPrompts } = useLucyPermission();
   const permissionCount = permissionCards.length;
   const pending = useMemo(() => asks.filter((ask) => ask.state === 'pending'), [asks]);
@@ -403,7 +405,7 @@ export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onPe
     // A task stopped on a permission prompt has its card with the buttons; it stands in for the finding.
     const card = agent.anomaly?.type === 'permission_blocked' && agent.taskId ? cardByTask.get(agent.taskId) : undefined;
     if (card) return permissionCardView(card);
-    return <DeskFindingCard key={item.id} id={item.id} agent={agent} {...(onOpenTask ? { onOpenTask } : {})} />;
+    return <DeskFindingCard key={item.id} id={item.id} agent={agent} {...(onOpenTask ? { onOpenTask } : {})} {...(onInspectTask ? { onInspectTask } : {})} />;
   };
   const nextItem = rail ? needs.items[0] : undefined;
 

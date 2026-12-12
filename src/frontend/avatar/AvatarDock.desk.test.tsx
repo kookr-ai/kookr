@@ -312,14 +312,14 @@ describe('AvatarDock: the desk', () => {
       expect(document.activeElement).toBe(before);
     });
 
-    test('a finding card shows its kind, the task, one line of its own explanation and only "Open task"', () => {
+    test('a finding card shows its kind, the task, one line of its own explanation and only "Inspect" and "Open task"', () => {
       render({ findings: [finishedFinding()] });
       const card = q('avatar-desk-finding')!;
       expect(text('avatar-desk-finding-kind')).toBe('Says it is finished');
       expect(card.textContent).toContain('Package release');
       expect(text('avatar-desk-finding-line')).toBe('The agent says the release is done.');
       const buttons = [...card.querySelectorAll('button')];
-      expect(buttons.map((button) => button.textContent)).toEqual(['Open task']);
+      expect(buttons.map((button) => button.textContent)).toEqual(['Inspect', 'Open task']);
     });
 
     test('a finding with no explanation has no second line', () => {
