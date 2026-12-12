@@ -32,6 +32,27 @@ import {
 export const LAZY_RELOAD_MARKER = 'kookr:lazy-chunk-reload-at';
 
 /**
+ * Same-origin endpoint returning `204 No Content` with `Clear-Site-Data: "cache"`.
+ * A plain `window.location.reload()` does not evict `immutable` subresource
+ * entries from Chrome's HTTP disk cache, so chunk-load recovery clears the
+ * browser cache before reloading (otherwise a poisoned 404 entry causes an
+ * endless reload loop every time the dialog is opened).
+ */
+export const CLEAR_HTTP_CACHE_PATH = '/_kookr/clear-cache';
+
+/** localStorage key recording the last one-time HTTP cache migration epoch. */
+export const HTTP_CACHE_EPOCH_KEY = 'kookr:http-cache-epoch';
+
+/**
+ * Current one-time HTTP cache healing epoch. Bumping this causes already-loaded
+ * browsers to clear their HTTP disk cache once in the background on boot (e.g.
+ * to evict `immutable` 404 entries cached before PR #4464).
+ */
+export const HTTP_CACHE_EPOCH = '1';
+
+const CLEAR_HTTP_CACHE_TIMEOUT_MS = 1_500;
+
+/**
  * How long after an auto-reload we refuse to auto-reload again. One stale build
  * is fixed by a single reload; if a chunk is still unfetchable this soon after,
  * the cause is not a stale hash (reloading would loop), so we stop and let the
@@ -49,6 +70,12 @@ export interface RetryDynamicImportOptions {
   retryDelayMs?: number;
   /** Full-page reload trigger. Default `window.location.reload()`. */
   reload?: () => void;
+  /**
+   * Optional hook invoked before reloading to evict any poisoned HTTP cache
+   * entries (for example an `immutable` 404 cached during an earlier rebuild).
+   * Defaults to {@link clearBrowserHttpCache}.
+   */
+  clearCache?: (error?: unknown) => Promise<unknown> | void;
   /**
    * Store for the one-reload guard. Default `window.sessionStorage`, or `null`
    * when it is unavailable (private mode / disabled / quota). The guard is
@@ -125,6 +152,137 @@ function triggerReload(reload?: () => void): void {
 }
 
 /**
+ * Extract a normalized same-origin `/assets/...` pathname from a chunk-load
+ * error message, if present. Used as a fallback for plain-HTTP LAN origins
+ * where browsers ignore `Clear-Site-Data: "cache"`.
+ */
+export function extractFailedAssetPath(error: unknown): string | null {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  if (!message) return null;
+  const match = message.match(/(?:https?:\/\/[^\s"'<>)]+)?(\/assets\/[^\s"'<>)]+)/i);
+  if (!match) return null;
+  const full = match[0].replace(/[.,;:]+$/, '');
+  const hasOrigin = typeof window !== 'undefined' && Boolean(window.location?.origin && window.location.origin !== 'null');
+  const baseOrigin = hasOrigin ? window.location.origin : 'http://localhost';
+  try {
+    const parsed = new URL(full, baseOrigin);
+    if (parsed.origin !== baseOrigin) {
+      return null;
+    }
+    return parsed.pathname.startsWith('/assets/') ? parsed.pathname : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface ClearBrowserHttpCacheOptions {
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+}
+
+/**
+ * Ask the server to evict this origin's HTTP disk cache via
+ * `Clear-Site-Data: "cache"` and, when an asset path can be parsed from
+ * `error`, also revalidate that URL with `cache: 'reload'`.
+ *
+ * Best-effort and bounded by a short timeout so an unreachable server never
+ * blocks recovery reloads. Returns `true` only when the cache-clear endpoint
+ * responded with `204 No Content` (rejecting `200 OK` SPA HTML fallbacks from
+ * older server processes or dev servers so `HTTP_CACHE_EPOCH` is never burned
+ * before the real endpoint actually runs).
+ */
+export async function clearBrowserHttpCache(
+  error?: unknown,
+  opts: ClearBrowserHttpCacheOptions = {},
+): Promise<boolean> {
+  const fetchFn =
+    opts.fetchFn ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+  if (!fetchFn) return false;
+
+  // Skip relative browser fetches in non-HTTP test environments (e.g. happy-dom
+  // `about:blank`) unless a test explicitly injected `fetchFn`.
+  if (!opts.fetchFn && typeof window !== 'undefined' && window.location && !/^https?:$/.test(window.location.protocol)) {
+    return false;
+  }
+
+  const timeoutMs = opts.timeoutMs ?? CLEAR_HTTP_CACHE_TIMEOUT_MS;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const signal = controller?.signal;
+
+  try {
+    const clearRequest = fetchFn(CLEAR_HTTP_CACHE_PATH, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      ...(signal ? { signal } : {}),
+    });
+
+    const failedAssetPath = extractFailedAssetPath(error);
+    const assetRequest = failedAssetPath
+      ? fetchFn(failedAssetPath, {
+          cache: 'reload',
+          credentials: 'same-origin',
+          ...(signal ? { signal } : {}),
+        }).catch(() => null)
+      : null;
+
+    const [clearResult] = await Promise.allSettled([clearRequest, ...(assetRequest ? [assetRequest] : [])]);
+    return clearResult.status === 'fulfilled' && clearResult.value.status === 204;
+  } catch {
+    return false;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+function resolveLocalStorage(storage?: MinimalStorage | null): MinimalStorage | null {
+  if (storage !== undefined) return storage;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Evict this origin's HTTP disk cache once per {@link HTTP_CACHE_EPOCH}.
+ *
+ * Older Kookr builds stamped `Cache-Control: public, max-age=31536000, immutable`
+ * onto temporary 404 responses for `/assets/*` during rebuilds. Any browser that
+ * hit that window keeps serving cached 404s for unchanged chunks across normal
+ * reloads. Calling this fire-and-forget on startup heals those browsers in the
+ * background before the operator opens a lazy dialog.
+ */
+export async function clearPoisonedHttpCacheOnce(opts: {
+  storage?: MinimalStorage | null;
+  clearCache?: () => Promise<boolean>;
+} = {}): Promise<boolean> {
+  const storage = resolveLocalStorage(opts.storage);
+  if (!storage) return false;
+  try {
+    if (storage.getItem(HTTP_CACHE_EPOCH_KEY) === HTTP_CACHE_EPOCH) return false;
+  } catch {
+    return false;
+  }
+
+  let cleared = false;
+  try {
+    cleared = await (opts.clearCache ? opts.clearCache() : clearBrowserHttpCache());
+  } catch {
+    return false;
+  }
+
+  if (cleared) {
+    try {
+      storage.setItem(HTTP_CACHE_EPOCH_KEY, HTTP_CACHE_EPOCH);
+    } catch {
+      // Ignore quota/storage errors — worst case we try again next load.
+    }
+  }
+  return cleared;
+}
+
+/**
  * Number of `retryDynamicImport` attempts currently awaiting `importFn()`.
  *
  * Vite wraps dynamic `import()` calls in `__vitePreload`, which dispatches a
@@ -189,6 +347,14 @@ export async function retryDynamicImport<T>(
     // recordReload returned true → the one-reload guard is persisted, so the
     // reloaded page will not loop. (If it could not be persisted we fall
     // through and let the error boundary show instead — fail-closed.)
+    // Clear the origin HTTP cache before reloading so an `immutable` 404 cached
+    // earlier cannot survive `window.location.reload()` and trigger another loop.
+    const clearCache = opts.clearCache ?? clearBrowserHttpCache;
+    try {
+      await clearCache(lastError);
+    } catch {
+      // Cache eviction is best-effort; never block the recovery reload.
+    }
     triggerReload(opts.reload);
     // Never settles: keeps Suspense pending (null fallback) during navigation.
     return new Promise<T>(() => {});
@@ -237,7 +403,7 @@ export function lazyWithReload<T extends ComponentType<any>>(
  * startup.
  */
 export function installPreloadErrorReload(
-  opts: Pick<RetryDynamicImportOptions, 'reload' | 'storage' | 'now'> = {},
+  opts: Pick<RetryDynamicImportOptions, 'reload' | 'storage' | 'now' | 'clearCache'> = {},
 ): () => void {
   const now = opts.now ?? Date.now;
   const handler = (event: Event): void => {
@@ -252,9 +418,15 @@ export function installPreloadErrorReload(
     // the error boundary instead of a later undefined-module access.
     if (recentlyReloaded(storage, now)) return;
     if (!recordReload(storage, now)) return;
-    // We will reload: suppress Vite's default rethrow and navigate.
+    // We will reload: suppress Vite's default rethrow synchronously, evict any
+    // poisoned HTTP cache entries, and then navigate.
     event.preventDefault();
-    triggerReload(opts.reload);
+    const preloadError = (event as Event & { payload?: unknown }).payload;
+    const clearCache = opts.clearCache ?? clearBrowserHttpCache;
+    void Promise.resolve()
+      .then(() => clearCache(preloadError))
+      .catch(() => {})
+      .finally(() => triggerReload(opts.reload));
   };
   window.addEventListener('vite:preloadError', handler);
   return () => window.removeEventListener('vite:preloadError', handler);

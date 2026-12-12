@@ -1,5 +1,5 @@
 import React from 'react';
-import { isChunkLoadError, resetFailedLazyComponents } from '../lazy-with-reload.js';
+import { clearBrowserHttpCache, isChunkLoadError, resetFailedLazyComponents } from '../lazy-with-reload.js';
 
 interface Props {
   children: React.ReactNode;
@@ -12,10 +12,14 @@ interface State {
   isChunkError: boolean;
 }
 
-type ReloadDashboard = () => void;
+type ReloadDashboard = (error?: unknown) => void;
 
-const defaultReloadDashboard: ReloadDashboard = () => {
-  window.location.reload();
+const defaultReloadDashboard: ReloadDashboard = (error?: unknown) => {
+  void clearBrowserHttpCache(error)
+    .catch(() => {})
+    .finally(() => {
+      window.location.reload();
+    });
 };
 
 let reloadDashboard = defaultReloadDashboard;
@@ -72,7 +76,7 @@ export class AppErrorBoundary extends React.Component<Props, State> {
       this.props.reloadDashboard();
       return;
     }
-    reloadDashboard();
+    reloadDashboard(this.state.errorMessage ?? undefined);
   };
 
   render() {

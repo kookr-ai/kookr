@@ -5,6 +5,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import {
+  CLEAR_HTTP_CACHE_PATH,
+  clearBrowserHttpCache,
+  clearPoisonedHttpCacheOnce,
+  extractFailedAssetPath,
+  HTTP_CACHE_EPOCH,
+  HTTP_CACHE_EPOCH_KEY,
   installPreloadErrorReload,
   isChunkLoadError,
   LAZY_RELOAD_MARKER,
@@ -301,19 +307,28 @@ describe('installPreloadErrorReload', () => {
     }
   });
 
-  test('reloads once on vite:preloadError and guards against a second within the window', () => {
+  test('reloads once on vite:preloadError and guards against a second within the window', async () => {
     const now = () => 5_000;
-    const dispose = installPreloadErrorReload({ reload, storage, now });
+    const order: string[] = [];
+    const clearCache = vi.fn(async () => {
+      order.push('clearCache');
+    });
+    const trackedReload = vi.fn(() => {
+      order.push('reload');
+    });
+    const dispose = installPreloadErrorReload({ reload: trackedReload, storage, now, clearCache });
     try {
       const first = new Event('vite:preloadError', { cancelable: true });
       window.dispatchEvent(first);
       const second = new Event('vite:preloadError', { cancelable: true });
       window.dispatchEvent(second);
-      expect(reload).toHaveBeenCalledTimes(1);
       // Only the reloading dispatch suppresses Vite's default rethrow; the
       // declined one lets the real error surface to the boundary.
       expect(first.defaultPrevented).toBe(true);
       expect(second.defaultPrevented).toBe(false);
+      await vi.waitFor(() => expect(trackedReload).toHaveBeenCalledTimes(1));
+      expect(clearCache).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(['clearCache', 'reload']);
     } finally {
       dispose();
     }
@@ -331,10 +346,148 @@ describe('installPreloadErrorReload', () => {
     }
   });
 
+  test('forwards vite:preloadError payload to clearCache and still reloads if clearCache rejects', async () => {
+    const preloadErr = new Error('Unable to preload CSS for /assets/DictationCorpusStatus-C1Rg8uQ-.css');
+    const clearCache = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    const dispose = installPreloadErrorReload({ reload, storage, clearCache });
+    try {
+      const event = Object.assign(new Event('vite:preloadError', { cancelable: true }), {
+        payload: preloadErr,
+      });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      expect(clearCache).toHaveBeenCalledWith(preloadErr);
+    } finally {
+      dispose();
+    }
+  });
+
   test('disposer removes the listener', () => {
     const dispose = installPreloadErrorReload({ reload, storage });
     dispose();
     window.dispatchEvent(new Event('vite:preloadError'));
     expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe('HTTP cache eviction helpers', () => {
+  test('extractFailedAssetPath normalizes same-origin /assets/* paths and rejects traversal or foreign origins', () => {
+    expect(
+      extractFailedAssetPath(new Error('Unable to preload CSS for /assets/DictationCorpusStatus-C1Rg8uQ-.css.')),
+    ).toBe('/assets/DictationCorpusStatus-C1Rg8uQ-.css');
+    expect(
+      extractFailedAssetPath(new Error('Unable to preload /assets/chunk.js?v=1#hash')),
+    ).toBe('/assets/chunk.js');
+    expect(
+      extractFailedAssetPath(new Error('Failed to fetch /assets/../api/settings')),
+    ).toBeNull();
+    expect(
+      extractFailedAssetPath(new Error(`Failed to fetch dynamically imported module: ${window.location.origin}/assets/LaunchTaskDialog-abc.js`)),
+    ).toBe('/assets/LaunchTaskDialog-abc.js');
+    expect(
+      extractFailedAssetPath(new Error('Failed to fetch dynamically imported module: https://evil.example/assets/chunk.js')),
+    ).toBeNull();
+    expect(extractFailedAssetPath(new Error('Something unrelated'))).toBeNull();
+  });
+
+  test('clearBrowserHttpCache fetches /_kookr/clear-cache and revalidates a named failed asset', async () => {
+    const fetchFn = vi.fn(async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+    const ok = await clearBrowserHttpCache(
+      new Error('Unable to preload CSS for /assets/DictationCorpusStatus-C1Rg8uQ-.css'),
+      { fetchFn },
+    );
+
+    expect(ok).toBe(true);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn).toHaveBeenNthCalledWith(
+      1,
+      CLEAR_HTTP_CACHE_PATH,
+      expect.objectContaining({ cache: 'no-store', credentials: 'same-origin' }),
+    );
+    expect(fetchFn).toHaveBeenNthCalledWith(
+      2,
+      '/assets/DictationCorpusStatus-C1Rg8uQ-.css',
+      expect.objectContaining({ cache: 'reload', credentials: 'same-origin' }),
+    );
+  });
+
+  test('clearBrowserHttpCache returns false for a 200 OK SPA HTML fallback so epoch is not burned early', async () => {
+    const storage = makeStorage();
+    const fetchFn = vi.fn(
+      async () => new Response('<!doctype html><html></html>', { status: 200, headers: { 'content-type': 'text/html' } }),
+    ) as unknown as typeof fetch;
+
+    await expect(clearBrowserHttpCache(undefined, { fetchFn })).resolves.toBe(false);
+    await expect(
+      clearPoisonedHttpCacheOnce({
+        storage,
+        clearCache: () => clearBrowserHttpCache(undefined, { fetchFn }),
+      }),
+    ).resolves.toBe(false);
+    expect(storage.getItem(HTTP_CACHE_EPOCH_KEY)).toBeNull();
+  });
+
+  test('clearBrowserHttpCache aborts cleanly on timeout without throwing', async () => {
+    const fetchFn = vi.fn(
+      (_url: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        }),
+    ) as unknown as typeof fetch;
+
+    await expect(clearBrowserHttpCache(undefined, { fetchFn, timeoutMs: 15 })).resolves.toBe(false);
+  });
+
+  test('clearBrowserHttpCache never throws when fetch rejects', async () => {
+    const fetchFn = vi.fn(async () => {
+      throw new Error('network down');
+    }) as unknown as typeof fetch;
+
+    await expect(clearBrowserHttpCache(undefined, { fetchFn })).resolves.toBe(false);
+  });
+
+  test('retryDynamicImport awaits clearCache before reloading and still reloads if clearCache throws', async () => {
+    const storage = makeStorage();
+    const order: string[] = [];
+    const clearCache = vi.fn(async () => {
+      order.push('clearCache');
+      throw new Error('offline');
+    });
+    const reload = vi.fn(() => {
+      order.push('reload');
+    });
+    const importFn = vi
+      .fn()
+      .mockRejectedValue(new Error('Failed to fetch dynamically imported module: /assets/FilterableSelect-x.js'));
+
+    void retryDynamicImport(importFn, { reload, clearCache, storage, retryDelayMs: 0 });
+
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    expect(clearCache).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['clearCache', 'reload']);
+  });
+
+  test('clearPoisonedHttpCacheOnce clears once per epoch and skips subsequent boots', async () => {
+    const storage = makeStorage();
+    const clearCache = vi.fn(async () => true);
+
+    await expect(clearPoisonedHttpCacheOnce({ storage, clearCache })).resolves.toBe(true);
+    expect(clearCache).toHaveBeenCalledTimes(1);
+    expect(storage.getItem(HTTP_CACHE_EPOCH_KEY)).toBe(HTTP_CACHE_EPOCH);
+
+    await expect(clearPoisonedHttpCacheOnce({ storage, clearCache })).resolves.toBe(false);
+    expect(clearCache).toHaveBeenCalledTimes(1);
+  });
+
+  test('clearPoisonedHttpCacheOnce does not record the epoch when cache clearing fails', async () => {
+    const storage = makeStorage();
+    const clearCache = vi.fn(async () => false);
+
+    await expect(clearPoisonedHttpCacheOnce({ storage, clearCache })).resolves.toBe(false);
+    expect(storage.getItem(HTTP_CACHE_EPOCH_KEY)).toBeNull();
   });
 });

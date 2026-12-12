@@ -347,9 +347,29 @@ export function createRoutes(deps: RouteDeps): Hono {
       const contentType = (c.res.headers.get('content-type') ?? '').toLowerCase();
       const isValidAsset = c.res.status >= 200 && c.res.status < 300 && !contentType.includes('text/html');
       c.header('Cache-Control', isValidAsset ? 'public, max-age=31536000, immutable' : 'no-store');
-    } else if (!c.req.path.startsWith('/api/') && !c.req.path.startsWith('/ws')) {
+    } else if (
+      !c.req.path.startsWith('/api/')
+      && !c.req.path.startsWith('/ws')
+      && !c.req.path.startsWith('/_kookr/')
+    ) {
       c.header('Cache-Control', 'no-cache');
     }
+  });
+
+  // Safe, side-effect-free HTTP-cache eviction endpoint used by the dashboard's
+  // chunk-load recovery path (and once on boot to heal browsers that cached
+  // `immutable` 404s from older builds before #4464). Placed outside `/api/` so
+  // loopback, remote owners, and read-only viewers can all clear a poisoned
+  // browser cache without auth friction; rejects explicit cross-site fetches
+  // and clears only the HTTP cache (`Clear-Site-Data: "cache"` leaves cookies
+  // and localStorage/sessionStorage untouched).
+  app.get('/_kookr/clear-cache', (c) => {
+    c.header('Cache-Control', 'no-store');
+    if (c.req.header('sec-fetch-site')?.toLowerCase() === 'cross-site') {
+      return c.text('Forbidden', 403);
+    }
+    c.header('Clear-Site-Data', '"cache"');
+    return c.body(null, 204);
   });
 
   // Serve frontend static files from dist/frontend. In dev mode the frontend

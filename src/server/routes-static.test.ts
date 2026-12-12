@@ -71,6 +71,30 @@ describe('createRoutes serveStatic gating', () => {
     expect(spa.headers.get('content-type')).toContain('text/html');
   });
 
+  it('serves GET /_kookr/clear-cache with Clear-Site-Data: "cache" and no-store even when serveStatic and API auth are enabled', async () => {
+    const frontendDir = join(tempDir, 'frontend');
+    mkdirSync(frontendDir, { recursive: true });
+    writeFileSync(join(frontendDir, 'index.html'), '<!doctype html><html><body>SPA</body></html>');
+    const app = createRoutes({
+      ...makeDeps(frontendDir, tempDir),
+      apiAuth: { required: true, token: 'secret-token-value-at-least-24' },
+    });
+
+    const res = await app.request('http://lan.example/_kookr/clear-cache', {
+      headers: { 'sec-fetch-site': 'same-origin' },
+    });
+    expect(res.status).toBe(204);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('clear-site-data')).toBe('"cache"');
+
+    const crossSite = await app.request('http://lan.example/_kookr/clear-cache', {
+      headers: { 'sec-fetch-site': 'cross-site' },
+    });
+    expect(crossSite.status).toBe(403);
+    expect(crossSite.headers.get('cache-control')).toBe('no-store');
+    expect(crossSite.headers.get('clear-site-data')).toBeNull();
+  });
+
   it('shares request-duration metrics between createRoutes middleware and diagnostics route', async () => {
     const absentDir = join(tempDir, 'never-created');
     const app = createRoutes(makeDeps(absentDir, tempDir));
