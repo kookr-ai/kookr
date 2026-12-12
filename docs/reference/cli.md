@@ -1371,7 +1371,7 @@ kookr pr-watch disable --repo owner/name
 | `enable --repo R --cwd PATH [--baseline] [--daily-cap N] [--pr-cap N] [--trusted-bots a,b] [--mail-command CMD]` | Creates or updates the repository's schedule (cron `*/10 * * * *`, plugin playbook `pr-watch.md`) and enables it. `--baseline` marks every open pull request's current head as handled (`done`, outcome `skipped`). Without it, prints how many are due now and suggests `--baseline` when that reaches the daily cap. |
 | `disable --repo R` | Disables the schedule. |
 
-A pull request is due when it is not a draft, its head commit is at least 15 minutes old (120 minutes when its author is the operator's own `gh` login, which Kookr agents also push with), and its checks are not pending, unless they have been pending for 2 hours. The limits are counted only from the state file `~/.kookr/pr-watch/<owner>__<repo>.jsonl`, never asked of GitHub:
+A pull request is due when it is not a draft, its head is at least 15 minutes old (120 minutes when its author is the operator's own `gh` login, which Kookr agents also push with), and its checks are not pending, unless the head is at least 2 hours old. The head's age counts from the latest of the commit date, the pull request's creation time and the creation time of the head commit's check suites (GitHub creates them when the commit is pushed). An old commit that was only just pushed or opened as a pull request therefore still waits, and its checks are timed from the push. The limits are counted only from the state file `~/.kookr/pr-watch/<owner>__<repo>.jsonl`, never asked of GitHub:
 
 - each (pull request, head commit) is launched at most twice, ever;
 - each pull request is launched at most `--pr-cap` times (default 4) in any 24 hours, then waits silently;
