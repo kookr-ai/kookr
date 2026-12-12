@@ -360,7 +360,7 @@ export function LucyTypedInput({ fetcher, leading, roomy = false }: LucyTypedInp
   }, [ask.focusSeq]);
   useEffect(() => {
     if (ask.send === null) return;
-    if (off) { clearLucyAskSend(); return; }
+    if (off) { clearLucyAskSend(); clearLucyAskContext(); return; }
     if (busy) return;
     const sentence = ask.send;
     clearLucyAskSend();
@@ -435,12 +435,12 @@ export function LucyTypedInput({ fetcher, leading, roomy = false }: LucyTypedInp
         )}
       </div>
       {!off && ask.context !== null && (
-        <div className="avatar-ask-context" data-testid="avatar-ask-context">
-          <span className="avatar-ask-context-text">
+        <div className="avatar-ask-attached" data-testid="avatar-ask-attached">
+          <span className="avatar-ask-attached-text">
             {ask.context.taskId ? `About ${ask.context.taskName ?? 'this task'}` : 'About'}
             {ask.context.selectionExcerpt ? `${ask.context.taskId ? ' · ' : ' '}${ask.context.selectionExcerpt.length} selected characters` : ''}
           </span>
-          <button type="button" className="avatar-ask-context-remove" onClick={clearLucyAskContext} aria-label="Remove what Lucy is asked about" data-testid="avatar-ask-context-remove">
+          <button type="button" className="avatar-ask-attached-remove" onClick={clearLucyAskContext} aria-label="Remove what Lucy is asked about" data-testid="avatar-ask-attached-remove">
             &times;
           </button>
         </div>

@@ -12,7 +12,7 @@
  * is done here, through its own preferences.
  */
 import { useSyncExternalStore } from 'react';
-import { MAX_LUCY_CONTEXT_EXCERPT_CHARS, type LucyTurnContext } from '../../shared/contracts/lucy-turn.js';
+import { MAX_LUCY_CONTEXT_REQUEST_CHARS, type LucyTurnContext } from '../../shared/contracts/lucy-turn.js';
 import { updateAvatarPanelPrefs } from './avatar-panel-prefs.js';
 
 export interface LucyAskState {
@@ -59,7 +59,9 @@ export interface AskLucyRequest {
 /** Open Lucy's panel, attach what the operator was looking at to their next request, and send or focus. */
 export function askLucyWithContext(request: AskLucyRequest): void {
   const taskId = request.taskId || undefined;
-  const excerpt = request.selectionExcerpt?.trim().slice(0, MAX_LUCY_CONTEXT_EXCERPT_CHARS);
+  // Cut only to what the route accepts: the server hides secrets first and cuts to what she reads after, so a key
+  // that straddles her limit is never sent as a partial head.
+  const excerpt = request.selectionExcerpt?.trim().slice(0, MAX_LUCY_CONTEXT_REQUEST_CHARS);
   const context = taskId || excerpt
     ? { ...(taskId ? { taskId } : {}), ...(request.taskName ? { taskName: request.taskName } : {}), ...(excerpt ? { selectionExcerpt: excerpt } : {}) }
     : null;

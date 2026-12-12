@@ -4,7 +4,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { MAX_LUCY_CONTEXT_EXCERPT_CHARS } from '../../shared/contracts/lucy-turn.js';
+import { MAX_LUCY_CONTEXT_REQUEST_CHARS } from '../../shared/contracts/lucy-turn.js';
 import { LucyTypedInput, __resetLucyTypedForTests, sendLucyTypedText } from './LucyTypedInput.js';
 import { __resetLucyConversationForTests, getConversationEntries } from '../store/lucy-conversation.js';
 import { __resetLucyAskForTests, askLucyWithContext, getLucyAskState } from '../store/lucy-ask-context.js';
@@ -34,15 +34,15 @@ describe('Ask Lucy context in the composer', () => {
   test('shows a removable note, and the next request carries the context once', async () => {
     mount();
     act(() => { askLucyWithContext({ taskId: 'task-1', taskName: 'Fix login', selectionExcerpt: 'boom' }); });
-    expect(container.querySelector('[data-testid="avatar-ask-context"]')!.textContent).toContain('About Fix login');
-    expect(container.querySelector('[data-testid="avatar-ask-context"]')!.textContent).toContain('4 selected characters');
+    expect(container.querySelector('[data-testid="avatar-ask-attached"]')!.textContent).toContain('About Fix login');
+    expect(container.querySelector('[data-testid="avatar-ask-attached"]')!.textContent).toContain('4 selected characters');
     expect(fetcher).not.toHaveBeenCalled();
 
     sendLucyTypedText('why?', { fetcher: fetcher as never });
     await settle();
     expect(bodies(fetcher)[0]).toMatchObject({ text: 'why?', input: 'typed', context: { taskId: 'task-1', selectionExcerpt: 'boom' } });
     expect(bodies(fetcher)[0].context).not.toHaveProperty('taskName');
-    expect(container.querySelector('[data-testid="avatar-ask-context"]')).toBeNull();
+    expect(container.querySelector('[data-testid="avatar-ask-attached"]')).toBeNull();
 
     sendLucyTypedText('and now?', { fetcher: fetcher as never });
     await settle();
@@ -54,7 +54,7 @@ describe('Ask Lucy context in the composer', () => {
   test('the note can be removed before sending', async () => {
     mount();
     act(() => { askLucyWithContext({ taskId: 'task-1', taskName: 'Fix login' }); });
-    act(() => { container.querySelector<HTMLButtonElement>('[data-testid="avatar-ask-context-remove"]')!.click(); });
+    act(() => { container.querySelector<HTMLButtonElement>('[data-testid="avatar-ask-attached-remove"]')!.click(); });
     expect(getLucyAskState().context).toBeNull();
     sendLucyTypedText('hi', { fetcher: fetcher as never });
     await settle();
@@ -71,11 +71,23 @@ describe('Ask Lucy context in the composer', () => {
     expect(document.activeElement).toBe(container.querySelector('[data-testid="avatar-typed-input"]'));
   });
 
-  test('without autoSend nothing is sent; the selection is cut to the limit', () => {
+  test('without autoSend nothing is sent; a long selection is kept whole up to what the route accepts, so the server redacts before it cuts', () => {
     mount();
-    act(() => { askLucyWithContext({ selectionExcerpt: 'x '.repeat(MAX_LUCY_CONTEXT_EXCERPT_CHARS), prompt: 'unused' }); });
+    act(() => { askLucyWithContext({ selectionExcerpt: 'x '.repeat(MAX_LUCY_CONTEXT_REQUEST_CHARS), prompt: 'unused' }); });
     expect(fetcher).not.toHaveBeenCalled();
-    expect(getLucyAskState().context!.selectionExcerpt!.length).toBeLessThanOrEqual(MAX_LUCY_CONTEXT_EXCERPT_CHARS);
+    const kept = getLucyAskState().context!.selectionExcerpt!;
+    expect(kept.length).toBeGreaterThan(1500);
+    expect(kept.length).toBeLessThanOrEqual(MAX_LUCY_CONTEXT_REQUEST_CHARS);
     expect(getLucyAskState().send).toBeNull();
+  });
+
+  test('Lucy switched off: the waiting sentence and the attached context are both dropped', async () => {
+    fetcher.mockImplementationOnce(async () => new Response('{}', { status: 404 }));
+    mount();
+    sendLucyTypedText('first', { fetcher: fetcher as never });
+    await settle();
+    act(() => { askLucyWithContext({ taskId: 'task-1', taskName: 'Fix login', prompt: 'unused', autoSend: true }); });
+    await settle();
+    expect(getLucyAskState()).toMatchObject({ context: null, send: null });
   });
 });
