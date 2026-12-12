@@ -91,7 +91,7 @@ function storeDirFrom(env: NodeJS.ProcessEnv): string {
 }
 
 /** `wisdom` through Kookr's bin/wisdom shim: the committed core pin always applies. */
-function shimWisdomRunner(wisdomBin: string, env: NodeJS.ProcessEnv): WisdomRunner {
+export function shimWisdomRunner(wisdomBin: string, env: NodeJS.ProcessEnv): WisdomRunner {
   return {
     storeDir: storeDirFrom(env),
     run(argv, opts) {
@@ -128,18 +128,23 @@ export function productionSources(env: NodeJS.ProcessEnv, nbBin: string): Source
   return {
     lessons: memo(() => {
       const listing = runJson('kb', ['ls', 'agent-task-lessons', '--format=json', '--long'], env) as { documents?: Array<{ path: string; mtime: string }> };
-      return (listing.documents ?? []).map((d): KbDoc => ({ path: d.path, mtime: d.mtime, text: readFileSync(join(kbRoot, 'agent-task-lessons', d.path), 'utf8') }));
+      // A changed output shape must show up in the report's errors, not as an empty source.
+      if (!Array.isArray(listing.documents)) throw new Error('kb ls agent-task-lessons: unexpected output (no "documents" list)');
+      return listing.documents.map((d): KbDoc => ({ path: d.path, mtime: d.mtime, text: readFileSync(join(kbRoot, 'agent-task-lessons', d.path), 'utf8') }));
     }),
     notebooks: memo(() => {
       const { dir } = nb(['path', '--json']) as { dir: string };
+      if (typeof dir !== 'string') throw new Error('nb path --json: unexpected output (no "dir")');
       const shelves = readdirSync(dir).filter((f) => f.endsWith('.md') && !f.startsWith('.')).map((f) => f.slice(0, -3)).filter((s) => !s.includes('@'));
       if (shelves.length === 0) return [];
       const shown = nb(['show', ...shelves, '--json']);
       const list = (Array.isArray(shown) ? shown : [shown]) as Array<{ shelf: string; entries: Array<{ id: string; score: number; text: string }> }>;
+      if (!list.every((s) => s && typeof s.shelf === 'string' && Array.isArray(s.entries))) throw new Error('nb show --json: unexpected output (a shelf without "entries")');
       return list.map((s): NotebookShelf => ({ shelf: s.shelf, entries: s.entries.map((e) => ({ id: e.id, score: e.score, text: e.text })) }));
     }),
     notebookTasks: memo(() => {
       const { path } = nb(['path', '--usage', '--json']) as { path: string };
+      if (typeof path !== 'string') throw new Error('nb path --usage --json: unexpected output (no "path")');
       // The rotated log is older, so it is read first: the first add of an entry wins.
       const text = [`${path}.1`, path].filter((p) => existsSync(p)).map((p) => readFileSync(p, 'utf8')).join('\n');
       return parseNotebookUsageLog(text);
@@ -206,6 +211,7 @@ function productionDeps(io: WisdomDistillIo, env: NodeJS.ProcessEnv): DistillDep
     wisdom: shimWisdomRunner(io.wisdomBin, env),
     sources: productionSources(env, io.nbBin),
     checker: openRouterChecker(env),
+    ...(filled(env.KOOKR_TASK_ID) ? { taskId: env.KOOKR_TASK_ID.trim() } : {}),
   };
 }
 

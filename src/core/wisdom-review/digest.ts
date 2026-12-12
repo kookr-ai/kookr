@@ -7,7 +7,11 @@
  * because silence would look like a healthy week.
  */
 
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+
 import { nextRun } from '../cron.js';
+import { LOCK_FILE as DISTILL_LOCK_FILE, LOCK_STALE_MS as DISTILL_LOCK_STALE_MS } from '../wisdom-distill/run.js';
 import {
   latestReportFile,
   readDistillReports,
@@ -55,6 +59,8 @@ export interface WisdomDigestInputs {
   pause: WisdomPauseFlag | 'unreadable' | null;
   /** The last review start (review-start.json), so a start that failed is said here. */
   lastStart?: WisdomStartAttempt | null;
+  /** The distillation's lock (`.distill.lock`), when a run is in progress; null or absent when none. */
+  distillRun?: { started: string } | null;
   /** Override for tests; defaults to {@link WISDOM_REVIEW_CRON}. */
   reviewCron?: string;
 }
@@ -84,11 +90,20 @@ function clip(text: string, max = 160): string {
 }
 
 /** The report part of the digest: its title fragment and its lines. */
-function reportSection(file: DistillReportFile | undefined, listing: DistillReportListing, now: Date): { title: string; lines: string[] } {
+function reportSection(
+  file: DistillReportFile | undefined,
+  listing: DistillReportListing,
+  now: Date,
+  distillRun: WisdomDigestInputs['distillRun'],
+): { title: string; lines: string[] } {
+  // A run that has not written its report yet is not the same as no run.
+  const running = distillRun
+    ? [`A distillation run is still in progress (started ${distillRun.started}); its report is not written yet, so it is not summed up here.`]
+    : null;
   if (!listing.dirExists) {
-    return { title: 'no distillation report this week', lines: ['No distillation report this week: the reports folder does not exist yet.'] };
+    return { title: running ? 'distillation still running' : 'no distillation report this week', lines: running ?? ['No distillation report this week: the reports folder does not exist yet.'] };
   }
-  if (!file) return { title: 'no distillation report this week', lines: ['No distillation report this week: the reports folder holds no report.'] };
+  if (!file) return { title: running ? 'distillation still running' : 'no distillation report this week', lines: running ?? ['No distillation report this week: the reports folder holds no report.'] };
   if (!file.ok) {
     const why = file.problem === 'unknown_schema'
       ? `it has ${file.detail}, which this Kookr does not read`
@@ -98,16 +113,24 @@ function reportSection(file: DistillReportFile | undefined, listing: DistillRepo
   const r = file.report;
   // This week's report: its `week` is the current ISO week (UTC), the name the
   // distillation itself gives it; a report without one counts by its age.
-  const thisWeek = r.week ? r.week === isoWeek(now) : now.getTime() - reportTime(r) <= DIGEST_REPORT_MAX_AGE_MS;
+  // On a server hours behind UTC, Sunday evening is already Monday in UTC, so
+  // the report written that afternoon carries the previous week: it still is
+  // this week's when it finished within the last day.
+  const ageMs = now.getTime() - reportTime(r);
+  const thisWeek = r.week
+    ? r.week === isoWeek(now) || (r.week === isoWeek(new Date(now.getTime() - 24 * 60 * 60 * 1000)) && ageMs >= 0 && ageMs <= 24 * 60 * 60 * 1000)
+    : ageMs <= DIGEST_REPORT_MAX_AGE_MS;
   if (!thisWeek) {
+    const latest = `The latest is ${file.file}${r.finished ? `, finished ${day(r.finished)}` : ''}.`;
     return {
-      title: 'no distillation report this week',
-      lines: [`No distillation report this week. The latest is ${file.file}${r.finished ? `, finished ${day(r.finished)}` : ''}.`],
+      title: running ? 'distillation still running' : 'no distillation report this week',
+      lines: running ? [...running, latest] : [`No distillation report this week. ${latest}`],
     };
   }
   const lines = [`Distillation ${r.week || file.file}${r.finished ? `, finished ${day(r.finished)}` : ''}${r.dry_run ? ' (dry run: nothing was written)' : ''}.`];
   lines.push(`Applied: ${r.applied.length}`, ...listed(r.applied, (a) => `${a.status ? `[${a.status}] ` : ''}${clip(a.claim)}`));
   lines.push(`Queued values (wait for approval): ${r.values.length}`, ...listed(r.values, (v) => `${clip(v.claim)}${v.reason ? ` (${clip(v.reason, 80)})` : ''}`));
+  if (r.dry_run) lines.push(`Would apply: ${r.would_apply.length}`, ...listed(r.would_apply, (a) => clip(a.claim)));
   lines.push(`Rejected: ${r.rejected.length}`, ...listed(r.rejected, (v) => `${clip(v.claim)}${v.reason ? ` (${clip(v.reason, 80)})` : ''}`, 3));
   lines.push(`Guards (ideas for a script or hook): ${r.guards.length}`, ...listed(r.guards, (g) => `${clip(g.title)}${g.issue_url ? ` ${g.issue_url}` : ''}`));
   if (r.errors.length > 0) lines.push(`Errors: ${r.errors.length}`, ...listed(r.errors, (e) => clip(e)));
@@ -133,6 +156,11 @@ function reviewLines(reviews: WisdomReviewRecord[], now: Date, reviewCron: strin
   if (failedStart) {
     lines.push(`The review of ${lastStart.month} did not start (${day(lastStart.at)}): ${clip(lastStart.error ?? lastStart.status, 200)}. Run \`kookr wisdom-review start\` once it is fixed.`);
   }
+  const blockedStart = lastStart?.status === 'review_open' && lastStart.blockedBy
+    && !sorted.some((r) => r.month === lastStart.month);
+  if (blockedStart) {
+    lines.push(`The review of ${lastStart.month} has not started: the review of ${lastStart.blockedBy} is still open. It starts by itself once that one closes.`);
+  }
   if (open) {
     lines.push(`Review of ${open.month}: open, ${ratedCount(open)} of ${open.items.length} rated${open.deadline ? `, closes ${day(open.deadline)}` : ''}.`);
   } else {
@@ -153,7 +181,7 @@ function reviewLines(reviews: WisdomReviewRecord[], now: Date, reviewCron: strin
 export function buildWisdomDigest(input: WisdomDigestInputs): WisdomDigest {
   const week = isoWeek(input.now);
   const file = latestReportFile(input.reports);
-  const report = reportSection(file, input.reports, input.now);
+  const report = reportSection(file, input.reports, input.now, input.distillRun);
   const reportPaused = file?.ok === true && file.report.paused;
   const lines = [...report.lines, '', pauseLine(input.pause, reportPaused), ...reviewLines(input.reviews, input.now, input.reviewCron ?? WISDOM_REVIEW_CRON, input.lastStart)];
   let detail = lines.join('\n');
@@ -161,13 +189,31 @@ export function buildWisdomDigest(input: WisdomDigestInputs): WisdomDigest {
   return { key: `${WISDOM_DIGEST_SIGNAL_SOURCE}:${week}`, week, title: `Wisdom digest ${week}: ${report.title}`, detail };
 }
 
+/** The distillation's lock, when a run is in progress (the lock is younger than its 6 h staleness limit). */
+async function readDistillRun(reportsDir: string, now: Date): Promise<{ started: string } | null> {
+  const path = join(reportsDir, DISTILL_LOCK_FILE);
+  try {
+    const mtime = (await stat(path)).mtimeMs;
+    if (now.getTime() - mtime >= DISTILL_LOCK_STALE_MS) return null;
+    let started = new Date(mtime).toISOString();
+    try {
+      const body = JSON.parse(await readFile(path, 'utf8')) as { started?: unknown };
+      if (typeof body.started === 'string' && !Number.isNaN(Date.parse(body.started))) started = body.started;
+    } catch { /* the lock exists; its body is only a nicety */ }
+    return { started };
+  } catch {
+    return null;
+  }
+}
+
 /** Read the reports directory and build the digest. Never throws for missing or damaged files. */
 export async function readWisdomDigest(reportsDir: string, now: Date): Promise<WisdomDigest> {
-  const [reports, reviews, pause, lastStart] = await Promise.all([
+  const [reports, reviews, pause, lastStart, distillRun] = await Promise.all([
     readDistillReports(reportsDir),
     readReviewRecords(reportsDir),
     readPauseFlag(reportsDir),
     readStartAttempt(reportsDir),
+    readDistillRun(reportsDir, now),
   ]);
-  return buildWisdomDigest({ now, reports, reviews: reviews.records, pause, lastStart });
+  return buildWisdomDigest({ now, reports, reviews: reviews.records, pause, lastStart, distillRun });
 }

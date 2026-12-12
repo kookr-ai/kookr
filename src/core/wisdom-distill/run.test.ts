@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { runWisdomCli } from 'agent-wisdom';
 import { runKookrWisdom } from '../../../bin/wisdom-lib.js';
 import type { BlindChecker, BlindPayload, CheckOutcome, CheckerResolver, ModelFamily } from './gate.js';
-import { collect, isoWeek, LOCK_STALE_MS, run, type DistillDeps, type DistillReport, type WisdomRunner } from './run.js';
+import { acquireLock, collect, isoWeek, LOCK_STALE_MS, run, type DistillDeps, type DistillReport, type WisdomRunner } from './run.js';
 import type { KbDoc, NotebookShelf, SourceReaders } from './sources.js';
 import { runWisdomDistillCli } from '../../cli/kookr-wisdom-distill.js';
 
@@ -249,6 +249,14 @@ describe('collect', () => {
     expect(byRef.get('kb:_wisdom/acceptance-gates-1.md')).toMatchObject({ kind: 'wisdom-kb' });
     expect(JSON.stringify(pool)).not.toContain('/home/someone');
     expect(pool.existing.map((e: { id: string }) => e.id)).toEqual(expect.arrayContaining(['w-existing', 'w-core-honest']));
+  });
+
+  it('keeps a lesson that names an issue or file: only the drafted text must be general', () => {
+    const f = fixture();
+    f.lessons = [{ path: 'lesson-specific.md', text: 'In #4316 the fix to src/core/run.ts needed a rebuild first.', mtime: '2026-11-24T00:00:00Z' }];
+    collect(deps(f, fakeChecker()), { dryRun: false });
+    const pool = JSON.parse(readFileSync(join(reports, '.work', WEEK, 'pool.json'), 'utf8'));
+    expect(pool.items.map((i: { ref: string }) => i.ref)).toContain('kb:agent-task-lessons/lesson-specific.md');
   });
 
   it('reads at most 120 lessons, newest first', () => {
@@ -733,11 +741,32 @@ describe('dry run and pause', () => {
     const report = readReport(true);
     expect(report.dry_run).toBe(true);
     expect(report.applied).toEqual([]);
-    expect(report.rejected).toEqual([{ claim: technique(0).claim, reason: 'passed the gate; not applied (dry run)' }]);
+    // A passing candidate is not "rejected": a dry run's rejected count matches a real run's.
+    expect(report.rejected).toEqual([]);
+    expect(report.would_apply).toEqual([{ claim: technique(0).claim, kind: 'technique' }]);
     expect(existsSync(join(reports, `distill-${WEEK}.json`))).toBe(false);
     expect(storeIds()).toEqual(['core/w-core-honest.md', 'techniques/w-existing.md']);
     await cycle(fixture(), checker, [technique(0)]);
     expect(readReport().applied).toHaveLength(1);
+  });
+
+  it('a dry run stops listing would-apply candidates at the bound of 5, and counts the rest as rejected', async () => {
+    const candidates = Array.from({ length: 7 }, (_, i) => technique(i));
+    const r = await cycle(fixture(), fakeChecker(), candidates, { dryRun: true });
+    const report = readReport(true);
+    expect(report.would_apply).toHaveLength(5);
+    expect(report.rejected.map((x) => x.reason)).toEqual(Array(2).fill('passed the gate; would not be applied: over the bound of 5 applied entries per run'));
+    expect(r.lines[1]).toContain('would apply 5');
+    expect(r.json.would_apply).toBe(5);
+  });
+
+  it('a dry run under pause.json reports the pause, not would-apply', async () => {
+    mkdirSync(reports, { recursive: true });
+    writeFileSync(join(reports, 'pause.json'), '{"reason":"two reviews skipped"}');
+    await cycle(fixture(), fakeChecker(), [technique(0)], { dryRun: true });
+    const report = readReport(true);
+    expect(report.would_apply).toEqual([]);
+    expect(report.rejected.map((x) => x.reason)).toEqual(['passed the gate; not applied (paused: pause.json is present)']);
   });
 
   it('pause.json: the run still drafts and reports, with paused: true, and applies nothing', async () => {
@@ -754,11 +783,129 @@ describe('dry run and pause', () => {
   });
 });
 
+describe('descriptive entry ids', () => {
+  it('uses the drafter\'s slug as w-<slug>, and falls back to the week-numbered id', async () => {
+    await cycle(fixture(), fakeChecker(), [
+      technique(0, { slug: 'check-before-guess' }),
+      technique(1, { slug: 'check-before-guess' }), // taken by the first
+      technique(2, { slug: 'Not A Slug!' }),         // malformed
+      technique(3, { slug: 'single' }),              // one word is not a slug
+      technique(4, { slug: '2026-w48-07' }),         // would look like a numbered id
+      technique(5),                                  // none
+    ]);
+    const report = readReport();
+    expect(report.applied.map((a) => a.id)).toEqual(['w-check-before-guess', 'w-2026-w48-01', 'w-2026-w48-02', 'w-2026-w48-03', 'w-2026-w48-04']);
+    expect(report.rejected.map((x) => x.reason)).toEqual(['passed the gate; not applied: over the bound of 5 applied entries per run']);
+    expect(storeIds()).toContain('techniques/w-check-before-guess.md');
+  });
+
+  it('an entry applied under a slug by a run that died before its journal line still counts', async () => {
+    const f = fixture();
+    const d = deps(f, fakeChecker());
+    collect(d, { dryRun: false });
+    const line = { id: 'w-check-before-guess', kind: 'technique', status: 'active', claim: 'Check the cache before you guess about speed' };
+    writeFileSync(join(store, 'techniques', 'w-check-before-guess.md'), `---\n${JSON.stringify({
+      ...line, applies_when: 'a run is slow', fails_when: 'the cache is cold', opposite: { text: 'Guess', cue: 'cost' }, triggers: ['plan'], tags: ['speed'],
+      sources: BASE_SOURCES, created: '2026-11-29', updated: '2026-11-29', claim: line.claim,
+    })}\n---\n`);
+    // An intent whose apply never happened is not counted.
+    writeFileSync(join(reports, '.work', WEEK, 'applying.jsonl'), `${JSON.stringify(line)}\n${JSON.stringify({ ...line, id: 'w-never-applied' })}\n`);
+    writeDrafts([]);
+    await run(d, { dryRun: false });
+    expect(readReport().applied.map((a) => a.id)).toEqual(['w-check-before-guess']);
+  });
+});
+
+describe('the lock', () => {
+  const body = (over: Record<string, unknown> = {}) => ({ token: 'mine', pid: 1, started: NOW.toISOString(), week: WEEK, dry_run: false, ...over });
+  const lockPath = () => join(reports, '.distill.lock');
+  const seedLock = (over: Record<string, unknown> = {}, ageMs = 0) => {
+    mkdirSync(reports, { recursive: true });
+    writeFileSync(lockPath(), JSON.stringify(body({ token: 'theirs', ...over })));
+    const t = (NOW.getTime() - ageMs) / 1000;
+    utimesSync(lockPath(), t, t);
+  };
+
+  it('a taker that found the stale lock does not remove the fresh one that replaced it', () => {
+    seedLock({}, LOCK_STALE_MS + 60_000);
+    const result = acquireLock(reports, body(), NOW, () => {
+      // Another taker wins the race first: it removes the stale lock and takes it.
+      rmSync(lockPath());
+      writeFileSync(lockPath(), JSON.stringify(body({ token: 'winner' })));
+    });
+    expect(result.ok).toBe(false);
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8')).token).toBe('winner');
+    expect(existsSync(`${lockPath()}.break`)).toBe(false);
+  });
+
+  it('takes over a stale lock when nobody else does, and leaves no guard behind', () => {
+    seedLock({}, LOCK_STALE_MS + 60_000);
+    expect(acquireLock(reports, body(), NOW).ok).toBe(true);
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8')).token).toBe('mine');
+    expect(existsSync(`${lockPath()}.break`)).toBe(false);
+  });
+
+  it('backs off while another taker holds the takeover guard', () => {
+    seedLock({}, LOCK_STALE_MS + 60_000);
+    writeFileSync(`${lockPath()}.break`, '');
+    expect(acquireLock(reports, body(), NOW).ok).toBe(false);
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8')).token).toBe('theirs');
+  });
+
+  it('a retried collect of the same task takes back its own lock; another task is still refused', () => {
+    const f = fixture();
+    const first = collect(deps(f, fakeChecker(), { taskId: 'task-9' }), { dryRun: false });
+    expect(first.code).toBe(0);
+    const firstToken = JSON.parse(readFileSync(lockPath(), 'utf8')).token;
+    const other = collect(deps(f, fakeChecker(), { taskId: 'task-10' }), { dryRun: false });
+    expect(other.code).toBe(3);
+    const retry = collect(deps(f, fakeChecker(), { taskId: 'task-9' }), { dryRun: false });
+    expect(retry.code).toBe(0);
+    const lock = JSON.parse(readFileSync(lockPath(), 'utf8'));
+    expect(lock).toMatchObject({ task: 'task-9' });
+    expect(lock.token).not.toBe(firstToken);
+    // No task id (a run outside Kookr): the lock is never taken back early.
+    expect(collect(deps(f, fakeChecker()), { dryRun: false }).code).toBe(3);
+  });
+
+  it('the retried collect\'s run applies, and the pool belongs to the new lock', async () => {
+    const f = fixture();
+    const d = deps(f, fakeChecker(), { taskId: 'task-9' });
+    collect(d, { dryRun: false });
+    collect(d, { dryRun: false });
+    writeDrafts([technique(0)]);
+    const r = await run(d, { dryRun: false });
+    expect(r.code).toBe(0);
+    expect(readReport().applied).toHaveLength(1);
+  });
+
+  it('a real run does not use a dry run\'s lock, even next week', async () => {
+    const f = fixture();
+    collect(deps(f, fakeChecker()), { dryRun: true }); // lock: 2026-W48, dry run
+    const nextWeek = new Date('2026-12-01T10:00:00Z');
+    const r = await run(deps(f, fakeChecker(), { now: () => nextWeek }), { dryRun: false });
+    expect(r.json).toMatchObject({ status: 'no-pool', week: '2026-W49' });
+  });
+
+  it('refuses to finish a collect from a week before last, and applies nothing', async () => {
+    const f = fixture();
+    const d = deps(f, fakeChecker());
+    collect(d, { dryRun: false });
+    writeDrafts([technique(0)]);
+    const later = new Date('2026-12-20T10:00:00Z'); // 2026-W51
+    const r = await run({ ...d, now: () => later }, { dryRun: false });
+    expect(r.code).toBe(1);
+    expect(r.json).toMatchObject({ status: 'stale-week', week: '2026-W48', current: '2026-W51' });
+    expect(existsSync(join(reports, `distill-${WEEK}.json`))).toBe(false);
+    expect(storeIds()).toEqual(['core/w-core-honest.md', 'techniques/w-existing.md']);
+  });
+});
+
 describe('contract A: the report', () => {
   it('has exactly the documented fields and types', async () => {
     await cycle(fixture(), fakeChecker(), [technique(0), technique(1, { kind: 'value' }), technique(2, { sources: ['L001'] }), { outcome: 'guard', title: 'A hook' }]);
     const report = readReport() as unknown as Record<string, unknown>;
-    expect(Object.keys(report).sort()).toEqual(['applied', 'dry_run', 'errors', 'finished', 'guards', 'paused', 'rejected', 'schema', 'sources', 'started', 'values', 'week'].sort());
+    expect(Object.keys(report).sort()).toEqual(['applied', 'dry_run', 'errors', 'finished', 'guards', 'paused', 'rejected', 'schema', 'sources', 'started', 'values', 'week', 'would_apply'].sort());
     expect(report.schema).toBe(1);
     expect(report.week).toBe('2026-W48');
     expect(Date.parse(report.started as string)).not.toBeNaN();

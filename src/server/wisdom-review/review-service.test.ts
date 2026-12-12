@@ -506,6 +506,53 @@ describe('ratings from both surfaces', () => {
   });
 });
 
+describe('a start blocked by last month\'s open review', () => {
+  function openRecord(month: string, deadline: Date): WisdomReviewRecord {
+    return {
+      schema: 1, month, createdAt: `${month}-28T15:45:00Z`, state: 'open', finishToken: 'f'.repeat(16), telegram: { status: 'sent' }, deadline: deadline.toISOString(),
+      items: [{ token: 'a'.repeat(16), origin: { type: 'control', index: 0 }, ...PROVERB_CONTROLS[0]! }],
+    };
+  }
+  const startFile = () => JSON.parse(readFileSync(join(reports, 'review-start.json'), 'utf8')) as Record<string, unknown>;
+
+  test('is recorded for this month, naming the review that blocked it', async () => {
+    seedStore(3);
+    await writeReviewRecord(reports, openRecord('2026-11', new Date(now.getTime() + 3 * DAY)));
+    const { svc } = service();
+    expect(await svc.start()).toMatchObject({ status: 'review_open', month: '2026-11' });
+    expect(startFile()).toMatchObject({ month: '2026-12', status: 'review_open', blockedBy: '2026-11' });
+  });
+
+  test('starts by itself once the older review closes, and not before', async () => {
+    seedStore(3);
+    await writeReviewRecord(reports, openRecord('2026-11', new Date(now.getTime() + 3 * DAY)));
+    const { svc } = service();
+    await svc.start();
+    // Still inside the window: the hourly refresh leaves it alone.
+    now = new Date(now.getTime() + 2 * DAY);
+    await svc.refresh();
+    expect(existsSync(join(reports, 'reviews', '2026-12.json'))).toBe(false);
+    // The window is over: the older review closes, and this month's review starts.
+    now = new Date(now.getTime() + 2 * DAY);
+    await svc.refresh();
+    await svc.idle();
+    expect(record('2026-11').state).toBe('skipped');
+    expect(record('2026-12')).toMatchObject({ month: '2026-12' });
+    expect(startFile()).toMatchObject({ month: '2026-12', status: 'started' });
+  });
+
+  test('is not retried into another month', async () => {
+    seedStore(3);
+    await writeReviewRecord(reports, openRecord('2026-11', new Date(now.getTime() + 3 * DAY)));
+    const { svc } = service();
+    await svc.start();
+    now = new Date('2027-01-20T15:45:00Z'); // the 2026-12 start is stale: no review is created by a refresh
+    await svc.refresh();
+    expect(existsSync(join(reports, 'reviews', '2026-12.json'))).toBe(false);
+    expect(existsSync(join(reports, 'reviews', '2027-01.json'))).toBe(false);
+  });
+});
+
 describe('the skip counter and the pause flag', () => {
   function closedRecord(month: string, state: 'submitted' | 'skipped'): WisdomReviewRecord {
     return {

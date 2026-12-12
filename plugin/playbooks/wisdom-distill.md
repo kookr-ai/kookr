@@ -92,7 +92,8 @@ Sort each recurring lesson into one of two outcomes:
   "opposite": { "text": "The competing advice a sensible engineer would give.", "cue": "The observable fact that picks between the two." },
   "triggers": ["commit"],
   "tags": ["testing"],
-  "sources": ["N012", "N031", "L004"]
+  "sources": ["N012", "N031", "L004"],
+  "slug": "narrow-test-before-full-suite"
 }
 ```
 
@@ -111,6 +112,7 @@ candidate is wasted:
   repo-specific notes, not wisdom.
 - **Real conditions.** fails_when and opposite must be real situations and
   real advice: not "never", "n/a" or a restatement of the claim.
+- **slug** (optional): a short kebab-case name for the entry, 2 to 7 words, lower case, starting with a letter (`narrow-test-before-full-suite`). The entry's id becomes `w-<slug>`. Name the idea, not the repository. A slug that is malformed or already used is ignored and the entry gets a numbered id.
 - **triggers**: one or more of `commit`, `pr-create`, `merge`, `reply`, `plan`,
   `triage`, `review`, `any`.
 - **tags**: words of 3 letters or more that would appear in a description of
@@ -150,6 +152,7 @@ in the reports directory, or when no checker of another family can be reached
 
 - Exit 0: it prints the report path and the counts.
 - Exit 3: the run lost its lock (it went stale and another run took it). Stop.
+- Exit 1 with `stale collect`: the lock was taken in a week before last week. Run `collect` again.
 - Exit 1: print the error and stop. Do not retry with edited reports or pools.
 
 ## Phase 4: Report
@@ -164,7 +167,8 @@ to the operator: the weekly digest delivers the report.
 - One report per ISO week (UTC). A second run in a week that has one stops at
   collect with "already ran", and the report is never overwritten.
 - A dry run writes `distill-<YYYY>-W<ww>.dry-run.json` and does not count as the
-  week's run.
+  week's run. Its report lists the candidates that passed under `would_apply`,
+  not under `rejected`.
 - Entries already applied by a run that crashed before its report are kept in
   the week's journal and count toward the 5.
 

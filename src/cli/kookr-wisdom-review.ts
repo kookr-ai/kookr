@@ -133,7 +133,7 @@ export function describeStart(r: Record<string, unknown>): string {
     case 'already_exists':
       return `This month's review (${r.month}) already exists (${r.state}); nothing sent. One review per month.`;
     case 'review_open':
-      return `The review of ${r.month} is still ${r.state}; nothing sent until it closes.`;
+      return `The review of ${r.month} is still ${r.state}; nothing sent until it closes, then this month's review starts by itself.`;
     case 'nothing_to_review':
       return 'No eligible entry in the wisdom store (active or candidate values and techniques): no review this month, and the month does not count as skipped.';
     case 'store_error':

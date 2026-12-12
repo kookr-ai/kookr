@@ -2,7 +2,7 @@
 // Synthetic data and temp directories only: the operator's reports directory
 // and wisdom store are never read.
 import { describe, test, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, readdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -367,6 +367,56 @@ describe('weekly digest', () => {
     const noWeek = (finished: string) => ({ dirExists: true, files: [parseDistillReport('distill-2026-W49.json', JSON.stringify({ ...FULL_REPORT, week: '', finished }))] });
     expect(buildWisdomDigest({ now: NOW, reports: noWeek('2026-12-06T13:40:00Z'), reviews: [], pause: null }).title).toContain('2 applied');
     expect(buildWisdomDigest({ now: NOW, reports: noWeek('2026-11-29T13:40:00Z'), reviews: [], pause: null }).title).toContain('no distillation report');
+  });
+
+  test('Sunday evening on a server behind UTC: the report of the previous UTC week still counts', async () => {
+    // Sunday 2026-12-06 19:30 at UTC-5 is Monday 2026-12-07 00:30 UTC, ISO week W50.
+    const mondayUtc = new Date('2026-12-07T00:30:00Z');
+    writeReport('distill-2026-W49.json', { ...FULL_REPORT, week: '2026-W49', finished: '2026-12-06T21:40:00Z' });
+    const digest = await readWisdomDigest(root, mondayUtc);
+    expect(digest.week).toBe('2026-W50');
+    expect(digest.title).toContain('2 applied');
+    expect(digest.detail).toContain('Distillation 2026-W49, finished 2026-12-06.');
+  });
+
+  test('the previous UTC week counts only for a report finished within the last day', () => {
+    const mondayUtc = new Date('2026-12-07T00:30:00Z');
+    const at = (finished: string) => ({ dirExists: true, files: [parseDistillReport('distill-2026-W49.json', JSON.stringify({ ...FULL_REPORT, week: '2026-W49', finished }))] });
+    expect(buildWisdomDigest({ now: mondayUtc, reports: at('2026-12-05T21:40:00Z'), reviews: [], pause: null }).title).toContain('no distillation report this week');
+    // Two weeks back is never this week's, however recent it finished.
+    const old = { dirExists: true, files: [parseDistillReport('distill-2026-W48.json', JSON.stringify({ ...FULL_REPORT, week: '2026-W48', finished: '2026-12-06T21:40:00Z' }))] };
+    expect(buildWisdomDigest({ now: mondayUtc, reports: old, reviews: [], pause: null }).title).toContain('no distillation report this week');
+  });
+
+  test('a run still in progress is said instead of "no report"', async () => {
+    writeFileSync(join(root, '.distill.lock'), JSON.stringify({ token: 't', pid: 1, started: '2026-12-06T15:30:00.000Z', week: '2026-W49', dry_run: false }));
+    const digest = await readWisdomDigest(root, NOW);
+    expect(digest.title).toBe('Wisdom digest 2026-W49: distillation still running');
+    expect(digest.detail).toContain('A distillation run is still in progress (started 2026-12-06T15:30:00.000Z)');
+    expect(digest.detail).not.toContain('No distillation report this week');
+    // The report of an older week does not hide the run.
+    writeReport('distill-2026-W47.json', { ...FULL_REPORT, week: '2026-W47', finished: '2026-11-22T13:40:00Z' });
+    const withOld = await readWisdomDigest(root, NOW);
+    expect(withOld.detail).toContain('A distillation run is still in progress');
+    expect(withOld.detail).toContain('The latest is distill-2026-W47.json');
+  });
+
+  test('a lock older than its staleness limit is a dead run, not a run in progress', async () => {
+    writeFileSync(join(root, '.distill.lock'), JSON.stringify({ started: '2026-12-05T01:00:00.000Z' }));
+    const old = new Date(NOW.getTime() - 7 * 60 * 60 * 1000);
+    utimesSync(join(root, '.distill.lock'), old, old);
+    const digest = await readWisdomDigest(root, NOW);
+    expect(digest.detail).toContain('No distillation report this week');
+    expect(digest.detail).not.toContain('in progress');
+  });
+
+  test('a review start blocked by an older open review is said, naming this month', () => {
+    const lastStart = { at: '2026-12-06T15:45:00Z', month: '2026-12', status: 'review_open', blockedBy: '2026-11' };
+    const reports = { dirExists: false, files: [] };
+    const blocked = buildWisdomDigest({ now: NOW, reports, reviews: [record('2026-11')], pause: null, lastStart });
+    expect(blocked.detail).toContain('The review of 2026-12 has not started: the review of 2026-11 is still open.');
+    const started = buildWisdomDigest({ now: NOW, reports, reviews: [record('2026-12')], pause: null, lastStart });
+    expect(started.detail).not.toContain('has not started');
   });
 
   test('an unknown schema is named, not summed up', async () => {

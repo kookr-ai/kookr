@@ -79,6 +79,8 @@ export interface DistillReport {
   applied: Array<{ id: string; kind: string; status: string; claim: string }>;
   values: Array<{ claim: string; reason: string }>;
   rejected: Array<{ claim: string; reason: string }>;
+  /** A dry run's candidates that passed the gate and would be applied by a real run (never filled by a real run). */
+  would_apply: Array<{ claim: string; kind: string }>;
   guards: Array<{ title: string; issue_url: string | null }>;
   errors: string[];
 }
@@ -114,6 +116,8 @@ export interface DistillDeps {
   now?: () => Date;
   /** Process id written into the lock, for a human reading it. */
   pid?: number;
+  /** The Kookr task running this (KOOKR_TASK_ID): a retried `collect` of the same task takes back its own lock. */
+  taskId?: string;
 }
 
 export interface StepResult {
@@ -146,13 +150,15 @@ function workDir(reportsDir: string, week: string, dryRun: boolean): string {
   return join(reportsDir, '.work', dryRun ? `${week}.dry-run` : week);
 }
 
-const LOCK_FILE = '.distill.lock';
+export const LOCK_FILE = '.distill.lock';
 /** A lock untouched this long was left by a run that died; the next run takes it over. */
 export const LOCK_STALE_MS = 6 * 60 * 60 * 1000;
 
-interface LockBody {
+export interface LockBody {
   token: string;
   pid: number;
+  /** Kookr task that took the lock (KOOKR_TASK_ID), so a retry of the same task can take it back. */
+  task?: string;
   started: string;
   week: string;
   dry_run: boolean;
@@ -166,35 +172,98 @@ function readLock(path: string): LockBody | null {
   }
 }
 
-/** Take the lock, or return the body of the live lock that holds it. */
-function acquireLock(reportsDir: string, body: LockBody, now: Date): { ok: true } | { ok: false; holder: LockBody | null } {
+/** A takeover guard older than this was left by a taker that died. */
+const BREAK_GUARD_STALE_MS = 60_000;
+
+/** Create the lock file with `body`. False when it exists. */
+function createLock(path: string, body: LockBody): boolean {
+  try {
+    const fd = openSync(path, 'wx', 0o600);
+    try {
+      writeSync(fd, JSON.stringify(body));
+    } finally {
+      closeSync(fd);
+    }
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    return false;
+  }
+}
+
+/**
+ * Replace the lock `judged` with a new one, or leave it alone. Two takers that
+ * both found the same stale lock must not both remove and retake it, so the
+ * takeover runs under a guard file, and under the guard the lock is read
+ * again: only the lock that was judged (same token) and still qualifies
+ * (stale, or left by this task) is removed. A taker that arrives after
+ * another one already replaced the lock finds a different token and backs off.
+ */
+function takeOver(path: string, judged: LockBody | null, body: LockBody, now: Date, onJudged?: () => void): boolean {
+  const guard = `${path}.break`;
+  onJudged?.();
+  let fd: number;
+  try {
+    fd = openSync(guard, 'wx', 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    try {
+      if (now.getTime() - statSync(guard).mtimeMs > BREAK_GUARD_STALE_MS) unlinkSync(guard);
+    } catch {
+      /* gone or raced */
+    }
+    return false; // another taker is at work; the caller reports the lock as held
+  }
+  try {
+    const current = readLock(path);
+    let age: number;
+    try {
+      age = now.getTime() - statSync(path).mtimeMs;
+    } catch {
+      return createLock(path, body); // released in between
+    }
+    const sameLock = (current?.token ?? null) === (judged?.token ?? null);
+    const ours = body.task !== undefined && current?.task === body.task;
+    if (!sameLock || (age < LOCK_STALE_MS && !ours)) return false;
+    unlinkSync(path);
+    return createLock(path, body);
+  } finally {
+    closeSync(fd);
+    try {
+      unlinkSync(guard);
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+/**
+ * Take the lock, or return the body of the live lock that holds it. A lock
+ * left by a dead run (untouched for LOCK_STALE_MS) is taken over, and so is a
+ * lock left by an earlier attempt of the same Kookr task: that attempt is gone,
+ * and a retried `collect` would otherwise be refused for up to 6 hours.
+ * `onJudged` is a test seam, called after a lock was judged takeable.
+ */
+export function acquireLock(
+  reportsDir: string,
+  body: LockBody,
+  now: Date,
+  onJudged?: () => void,
+): { ok: true } | { ok: false; holder: LockBody | null } {
   const path = join(reportsDir, LOCK_FILE);
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (createLock(path, body)) return { ok: true };
+    const holder = readLock(path);
+    let age = 0;
     try {
-      const fd = openSync(path, 'wx', 0o600);
-      try {
-        writeSync(fd, JSON.stringify(body));
-      } finally {
-        closeSync(fd);
-      }
-      return { ok: true };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      const holder = readLock(path);
-      let age = 0;
-      try {
-        age = now.getTime() - statSync(path).mtimeMs;
-      } catch {
-        continue; // released in between: try again
-      }
-      if (age < LOCK_STALE_MS) return { ok: false, holder };
-      // Stale: take it over. A concurrent taker loses the `wx` race above.
-      try {
-        unlinkSync(path);
-      } catch {
-        /* someone else removed it first */
-      }
+      age = now.getTime() - statSync(path).mtimeMs;
+    } catch {
+      continue; // released in between: try again
     }
+    const ours = body.task !== undefined && holder?.task === body.task;
+    if (age < LOCK_STALE_MS && !ours) return { ok: false, holder };
+    if (takeOver(path, holder, body, now, onJudged)) return { ok: true };
+    return { ok: false, holder: readLock(path) };
   }
   return { ok: false, holder: readLock(path) };
 }
@@ -252,7 +321,7 @@ export function collect(deps: DistillDeps, opts: { dryRun: boolean }): StepResul
   }
 
   const token = randomBytes(8).toString('hex');
-  const lock = acquireLock(reportsDir, { token, pid: deps.pid ?? process.pid, started: now.toISOString(), week, dry_run: opts.dryRun }, now);
+  const lock = acquireLock(reportsDir, { token, pid: deps.pid ?? process.pid, ...(deps.taskId ? { task: deps.taskId } : {}), started: now.toISOString(), week, dry_run: opts.dryRun }, now);
   if (!lock.ok) {
     const who = lock.holder ? ` (started ${lock.holder.started}, week ${lock.holder.week}${lock.holder.dry_run ? ', dry run' : ''})` : '';
     return { code: 3, lines: [`locked: another distillation run holds ${join(reportsDir, LOCK_FILE)}${who}. Not starting a second one.`], json: { status: 'locked', week, holder: lock.holder } };
@@ -399,7 +468,21 @@ function readJournal(path: string): JournalLine[] {
     });
 }
 
-/** Next free id of the form w-<yyyy>-w<ww>-<nn>. Ids never derive from the text. */
+/**
+ * The id a draft's `slug` asks for, `w-<slug>`, or null when the slug is absent,
+ * malformed or already taken (the week-numbered id is the fallback). A slug is
+ * kebab-case, starts with a letter (so it never looks like a week-numbered id),
+ * and has 2 to 7 words.
+ */
+export function slugEntryId(slug: string | undefined, taken: Set<string>): string | null {
+  if (!slug || slug.length > 56 || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+){1,6}$/.test(slug)) return null;
+  const id = `w-${slug}`;
+  if (taken.has(id)) return null;
+  taken.add(id);
+  return id;
+}
+
+/** Next free id of the form w-<yyyy>-w<ww>-<nn>. */
 function nextEntryId(week: string, taken: Set<string>): string {
   const base = `w-${week.toLowerCase()}`;
   for (let n = 1; ; n += 1) {
@@ -420,7 +503,18 @@ export async function run(deps: DistillDeps, opts: { dryRun: boolean }): Promise
   // midnight UTC belong to the same week. Without a lock of this mode, the
   // clock's week only serves to find the report and say "already ran".
   const lockBody = readLock(join(reportsDir, LOCK_FILE));
-  const week = lockBody && lockBody.dry_run === opts.dryRun && typeof lockBody.week === 'string' ? lockBody.week : isoWeek(startedAt);
+  const lockOfThisMode = lockBody !== null && lockBody.dry_run === opts.dryRun && typeof lockBody.week === 'string';
+  const week = lockOfThisMode ? lockBody.week : isoWeek(startedAt);
+  // A collect from some earlier week, never finished, must not be finished now
+  // from its old pool: only this week's and last week's (a run just after the
+  // week turned) are accepted.
+  if (lockOfThisMode && week !== isoWeek(startedAt) && week !== isoWeek(new Date(startedAt.getTime() - 7 * 86_400_000))) {
+    return {
+      code: 1,
+      lines: [`stale collect: the lock was taken for ${week}, which is neither this week (${isoWeek(startedAt)}) nor the one before. Nothing applied; run \`kookr wisdom-distill collect${opts.dryRun ? ' --dry-run' : ''}\` again.`],
+      json: { status: 'stale-week', week, current: isoWeek(startedAt) },
+    };
+  }
   const dir = workDir(reportsDir, week, opts.dryRun);
   const poolPath = join(dir, 'pool.json');
   const reportName = reportFileName(week, opts.dryRun);
@@ -457,10 +551,10 @@ export async function run(deps: DistillDeps, opts: { dryRun: boolean }): Promise
       code: 0,
       lines: [
         `week ${week}${report.dry_run ? ' (dry run)' : ''}${report.paused ? ' (paused)' : ''}: report at ${reportPath}`,
-        `applied ${report.applied.length}, values ${report.values.length}, rejected ${report.rejected.length}, guards ${report.guards.length}, errors ${report.errors.length}`,
+        `applied ${report.applied.length}, ${report.dry_run ? `would apply ${report.would_apply.length}, ` : ''}values ${report.values.length}, rejected ${report.rejected.length}, guards ${report.guards.length}, errors ${report.errors.length}`,
         ...report.errors.map((e) => `error: ${e}`),
       ],
-      json: { status: 'done', week, report: reportPath, applied: report.applied.length, values: report.values.length, rejected: report.rejected.length, guards: report.guards.length, errors: report.errors },
+      json: { status: 'done', week, report: reportPath, applied: report.applied.length, would_apply: report.would_apply.length, values: report.values.length, rejected: report.rejected.length, guards: report.guards.length, errors: report.errors },
     };
   } finally {
     releaseLock(reportsDir, pool.token);
@@ -491,6 +585,7 @@ async function gateAndApply(deps: DistillDeps, ctx: GateContext): Promise<Distil
     applied: [],
     values: [],
     rejected: [],
+    would_apply: [],
     guards: [],
     errors: [...pool.errors],
   };
@@ -541,7 +636,15 @@ async function gateAndApply(deps: DistillDeps, ctx: GateContext): Promise<Distil
   const takenIds = new Set(store.entries.map((e) => e.id));
   const itemsById = new Map(pool.items.map((i) => [i.id, i]));
   const journalPath = join(ctx.dir, 'applied.jsonl');
+  const intentPath = join(ctx.dir, 'applying.jsonl');
   const journal = readJournal(journalPath);
+  // An entry whose id does not carry the week (a slug id) is found by the
+  // intent line written before its `wisdom apply`.
+  if (!ctx.dryRun) {
+    for (const j of readJournal(intentPath)) {
+      if (store.entries.some((e) => e.id === j.id) && !journal.some((x) => x.id === j.id)) journal.push(j);
+    }
+  }
   // An entry applied by a run that died between `wisdom apply` and its journal
   // line is still this week's: its id carries the week.
   if (!ctx.dryRun) {
@@ -634,7 +737,7 @@ async function gateAndApply(deps: DistillDeps, ctx: GateContext): Promise<Distil
     // (a) validate --strict on a temp copy with the entry added.
     const kind = d.kind;
     const status = kind === 'technique' ? 'active' : 'candidate';
-    const id = nextEntryId(week, takenIds);
+    const id = slugEntryId(d.slug, takenIds) ?? nextEntryId(week, takenIds);
     const entryText = entryFileText({ id, draft: d, kind, status, sources, date, week });
     const copy = tempStoreCopy(deps.wisdom.storeDir);
     let validation: { ok: boolean; problems: string[]; error?: string };
@@ -698,8 +801,18 @@ async function gateAndApply(deps: DistillDeps, ctx: GateContext): Promise<Distil
     }
     // A pause written while the run was gating stops the applies that follow.
     if (!report.paused && existsSync(join(deps.reportsDir, 'pause.json'))) report.paused = true;
-    if (ctx.dryRun || report.paused) {
-      reject(d.claim, `passed the gate; not applied (${ctx.dryRun ? 'dry run' : 'paused: pause.json is present'})`);
+    if (report.paused) {
+      reject(d.claim, 'passed the gate; not applied (paused: pause.json is present)');
+      continue;
+    }
+    // A dry run keeps the passing candidates apart from the rejected ones, so
+    // its rejected count compares with a real run's. The bound of 5 still holds.
+    if (ctx.dryRun) {
+      if (report.applied.length + report.would_apply.length >= MAX_APPLIED) {
+        reject(d.claim, `passed the gate; would not be applied: over the bound of ${MAX_APPLIED} applied entries per run`);
+      } else {
+        report.would_apply.push({ claim: d.claim, kind });
+      }
       continue;
     }
     if (report.applied.length >= MAX_APPLIED) {
@@ -717,13 +830,14 @@ async function gateAndApply(deps: DistillDeps, ctx: GateContext): Promise<Distil
       independence: indep,
       reportFile: ctx.reportName,
     };
+    const line: JournalLine = { id, kind, status, claim: d.claim };
+    appendFileSync(intentPath, `${JSON.stringify(line)}\n`, { mode: 0o600 });
     const result = applyEntry(deps.wisdom, id, entryText, approvalRecord(gate, ctx.clock().toISOString()));
     if (!result.ok) {
       reject(d.claim, `passed the gate; wisdom apply refused: ${result.reason}`);
       report.errors.push(`wisdom apply refused ${id}: ${result.reason}`);
       continue;
     }
-    const line: JournalLine = { id, kind, status, claim: d.claim };
     appendFileSync(journalPath, `${JSON.stringify(line)}\n`, { mode: 0o600 });
     report.applied.push(line);
   }
