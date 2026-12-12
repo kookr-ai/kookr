@@ -119,6 +119,21 @@ describe('validate-playbooks', () => {
     }
   });
 
+  it('accepts an agent-types parameter that also lists an agent, to override its label', () => {
+    // The agent-types source already offers every agent, so a static agent
+    // option next to it hides none: it only renames one.
+    const root = makeRepo({
+      'plugin/playbooks/relabelled-agent.md': HARDCODED_AGENTS_PLAYBOOK
+        .replace('    type: select\n', '    type: select\n    source: agent-types\n')
+        .replace('label: "Claude Code"', 'label: "Claude (recommended)"'),
+    });
+    try {
+      expect(validatePlaybooks(root).errors).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('rejects a parameter source the launch form does not know', () => {
     const root = makeRepo({
       'plugin/playbooks/unknown-source.md': HARDCODED_AGENTS_PLAYBOOK

@@ -130,7 +130,7 @@ When a playbook spawns child tasks and lets the operator choose their agent, nev
         value: "default"
 ```
 
-In the playbook body, do not check the value against a list of agent names either. Validate its shape (`default`, or an ID matching `^[a-z0-9]+(-[a-z0-9]+)*$`) before it reaches a shell command, pass it to `kookr spawn --agent`, and let Kookr refuse an ID it does not know. `scripts/validate-playbooks.ts` fails a bundled playbook whose parameter lists agent types in its static options.
+In the playbook body, do not check the value against a list of agent names either. Validate its shape (`default`, or an ID matching `^[a-z0-9]+(-[a-z0-9]+)*$`) before it reaches a shell command, pass it to `kookr spawn --agent`, and let Kookr refuse an ID it does not know. `scripts/validate-playbooks.ts` fails a bundled playbook whose parameter lists agent types in its static options, unless that parameter uses `source: agent-types` (there, a listed agent only overrides that agent's label).
 
 ## Derived values pattern
 

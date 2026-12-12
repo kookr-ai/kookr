@@ -116,10 +116,12 @@ Each `options` item accepts:
 
 A parameter that lets the operator pick an agent uses `source: agent-types`
 and keeps only choices that are not agents (such as "Server default") in
-`options`. Do not list agent types in `options`: such a list misses every agent
-type added to Kookr later. The bundled-playbook validator
-(`scripts/validate-playbooks.ts`) rejects it, and also rejects a `source` value
-it does not know.
+`options`. Do not list agent types in `options` in place of the source: such a
+list misses every agent type added to Kookr later. The bundled-playbook
+validator (`scripts/validate-playbooks.ts`) rejects a parameter that lists agent
+types in `options` unless it uses `source: agent-types` (there, a listed agent
+only overrides that agent's label). It also rejects a `source` value it does not
+know.
 
 Parameter interpolation is literal and single-pass in declaration order:
 `{{repoFullName}}` is replaced by the selected `repoFullName` value. Unknown

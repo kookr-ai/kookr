@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { parsePlaybook, interpolateParameters, PlaybookParseError, findUnknownFrontmatterKeys } from './playbook-parser.js';
+import { AVAILABLE_AGENT_TYPES } from '../shared/contracts/agent-types.js';
 
 const VALID_PLAYBOOK = `---
 name: Create staging MR
@@ -683,6 +684,11 @@ Body.
     // The body must not tell the lead to refuse an agent missing from a
     // remembered list; it validates the ID shape and lets kookr-spawn decide.
     expect(parsed.body).toContain('`childAgent` must be `default` or an agent type ID matching `^[a-z0-9]+(-[a-z0-9]+)*$`');
+    // Every agent type the form can offer must pass that shape check, or the
+    // lead would refuse an agent the operator was allowed to pick.
+    for (const agent of AVAILABLE_AGENT_TYPES) {
+      expect(agent.type).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+    }
     expect(parsed.body).not.toMatch(/must be `default`, `claude-code`/);
     expect(parsed.body).not.toContain('other than `default` / `claude-code`');
 
