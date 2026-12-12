@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 
-import { AdapterRegistry, type AgentAdapter } from '../../adapters/agent-adapter.js';
+import { AdapterRegistry, type AgentAdapter, type PreflightResult } from '../../adapters/agent-adapter.js';
 import { ClaudeCodeAdapter } from '../../adapters/claude-code-adapter.js';
 import { CodexCliAdapter } from '../../adapters/codex-cli-adapter.js';
 import { GrokBuildAdapter } from '../../adapters/grok-build-adapter.js';
@@ -18,7 +18,7 @@ import {
   type TerminalInputWriterPort,
 } from '../../core/ports/terminal-input-writer-port.js';
 import type { TaskStore } from '../../core/tasks.js';
-import type { AgentEffortMap } from '../../core/agent-types.js';
+import type { AgentEffortMap, AgentType } from '../../core/agent-types.js';
 import {
   runAdapterPreflights,
   type AgentPreflightSnapshot,
@@ -156,6 +156,7 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
 
   const adapterRegistry = new AdapterRegistry();
   const preflightLogger = deps.preflightLogger ?? console;
+  const preflightCache = new Map<AgentType, PreflightResult>();
   adapterRegistry.register(claudeCodeAdapter);
 
   // Codex CLI adapter — registered only when its binary preflight passes, the
@@ -169,6 +170,7 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
   // runAdapterPreflights' env-misconfig policy.
   const codexPreflight = await codexCliAdapter.preflight();
   if (codexPreflight.kind === 'ok') {
+    preflightCache.set('codex-cli', codexPreflight);
     adapterRegistry.register(codexCliAdapter);
   } else if (codexPreflight.configuredVia === 'env') {
     preflightLogger.error(
@@ -214,6 +216,7 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
   });
   const grokPreflight = await grokBuildAdapter.preflight();
   if (grokPreflight.kind === 'ok') {
+    preflightCache.set('grok-build', grokPreflight);
     adapterRegistry.register(grokBuildAdapter);
   } else if (grokPreflight.configuredVia === 'env') {
     preflightLogger.error(
@@ -238,6 +241,15 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
   // preflight passes — identical policy to codex-cli and grok-build: missing
   // default PATH binary degrades to warn-and-skip, while an explicitly
   // configured KOOKR_AGY_BIN that is unreachable fails loud.
+  // Under Vitest, unless a test explicitly supplies `agyProbeExec` or `agyBin`,
+  // keep registration hermetic so unrelated server tests never spawn dozens of
+  // parallel copies of the ~345 MB host `agy` binary.
+  const effectiveAgyProbeExec: ProbeExecRunner | undefined = deps.agyProbeExec
+    ?? (process.env.VITEST && !deps.agyBin
+      ? async () => {
+          throw Object.assign(new Error('spawn agy ENOENT'), { code: 'ENOENT' });
+        }
+      : undefined);
   const agyCliAdapter = new AgyCliAdapter(deps.terminalBackend, deps.taskStore, {
     terminalInputWriter,
     hooksDir: deps.hooksDir,
@@ -246,10 +258,11 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
     bypassAllPermissions: deps.bypassAllPermissions,
     env: deps.agyEnv ?? process.env,
     resolveDefaultEffort: () => deps.getAgentEffort?.()['agy-cli'],
-    probeExec: deps.agyProbeExec,
+    probeExec: effectiveAgyProbeExec,
   });
   const agyPreflight = await agyCliAdapter.preflight();
   if (agyPreflight.kind === 'ok') {
+    preflightCache.set('agy-cli', agyPreflight);
     adapterRegistry.register(agyCliAdapter);
   } else if (agyPreflight.configuredVia === 'env') {
     preflightLogger.error(
@@ -292,6 +305,7 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
     });
     const openCodePreflight = await openCodeAdapter.preflight();
     if (openCodePreflight.kind === 'ok') {
+      preflightCache.set('opencode', openCodePreflight);
       // Container mode (RFC #3541): one routing adapter under `opencode` picks TUI or container per task.
       openCodeContainers = await createOpenCodeContainerRuntime({
         taskStore: deps.taskStore, backend: deps.terminalBackend, env: openCodeEnv, hooksDir: deps.hooksDir,
@@ -316,6 +330,7 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
   const agentPreflight = await runAdapterPreflights(adapterRegistry, {
     onFatal: deps.preflightOnFatal ?? ((): never => process.exit(1)),
     logger: deps.preflightLogger,
+    preflightCache,
   });
 
   // Verify a bare `kookr` resolves on the agent PATH (issue #786). Warn-and-
