@@ -197,10 +197,13 @@ describe('wisdom review over Telegram', { timeout: 60_000 }, () => {
     await waitFor(() => expect(record().comment).toBe('the third one is a platitude'));
     await waitFor(() => expect(fake.outbound.sendMessage.some((m) => m.text === '📝 Comment recorded for the wisdom review.')).toBe(true));
     expect(launchTask).not.toHaveBeenCalled();
-    // The review's own audit line says what happened, never the comment.
-    const line = audit().split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.kind === 'wisdom_review_comment');
-    expect(line).toEqual(expect.objectContaining({ kind: 'wisdom_review_comment', outcome: 'recorded' }));
-    expect(JSON.stringify(line)).not.toContain('platitude');
+    // The review's own audit line says what happened, never the comment. The
+    // audit writer queues the line and appends it to the file asynchronously,
+    // so wait for it instead of reading the file once: on a loaded host the
+    // single read ran before the append and found no line.
+    const auditLine = () => audit().split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.kind === 'wisdom_review_comment');
+    await waitFor(() => expect(auditLine()).toEqual(expect.objectContaining({ kind: 'wisdom_review_comment', outcome: 'recorded' })));
+    expect(JSON.stringify(auditLine())).not.toContain('platitude');
   });
 
   it('with several allowed users nothing is sent; the review is on the dashboard only', async () => {
