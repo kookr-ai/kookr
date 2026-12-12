@@ -44,6 +44,8 @@ import {
   type SupervisionAction,
   type SupervisorExit,
   type SupervisorView,
+  type TargetView,
+  unseenAttention,
 } from '../core/supervision/supervision-policy.js';
 import {
   listSupervisionStates,
@@ -142,6 +144,35 @@ export function formatWakeLine(kind: WakeKind, state: SupervisionState, briefPat
   }
 }
 
+const MAX_DIGEST_ITEMS = 5;
+const MAX_NAME_CHARS = 40;
+
+function digestAdvice(label: string, taskId: string): string {
+  if (label === 'waiting_for_input') return `needs an answer (kookr peek ${taskId.slice(0, 8)}, then kookr answer)`;
+  if (label === 'completed_turn') return 'stopped at a boundary: decide the next step';
+  if (label === 'blocked') return 'is blocked: look before acting';
+  if (label.startsWith('terminal:')) return `finished (${label.slice('terminal:'.length)})`;
+  return label;
+}
+
+/**
+ * The one-line attention wake: which targets changed and what each needs. At most
+ * {@link MAX_DIGEST_ITEMS} are named; the rest are counted and stay unseen, so the next wake carries them.
+ */
+export function formatAttentionLine(
+  items: readonly TargetView[],
+  state: SupervisionState,
+  briefPath: string,
+): { line: string; named: TargetView[] } {
+  const named = items.slice(0, MAX_DIGEST_ITEMS);
+  const parts = named.map((t) => {
+    const name = t.name.replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_CHARS) || t.taskId.slice(0, 8);
+    return `${name} ${digestAdvice(t.label, t.taskId)}`;
+  });
+  const more = items.length > named.length ? `; +${items.length - named.length} more` : '';
+  return { line: `[kookr supervision ${state.supervisionId}] attention: ${parts.join('; ')}${more} · brief: ${briefPath}`, named };
+}
+
 export interface LaunchSupervisorInput {
   prompt: string;
   /** The previous supervisor's working directory; the wiring derives the project stamp from it. */
@@ -199,6 +230,8 @@ export class SupervisionService {
   private readonly gateByProject = new Map<string, boolean>();
 
   private readonly sender: GuardedInputSender;
+  /** Targets whose attention key this process has already compared (see baselineAttention). */
+  private readonly attentionObserved = new Set<string>();
 
   constructor(private readonly deps: SupervisionServiceDeps) {
     this.sender = new GuardedInputSender({
@@ -266,6 +299,61 @@ export class SupervisionService {
     }
   }
 
+  /** What each explicit target looks like now, for the attention digest. */
+  private targetViews(state: SupervisionState): TargetView[] {
+    return state.targets.map((t) => {
+      const task = this.deps.taskStore.getTask(t.taskId);
+      if (!task || isTerminalStatus(task.status)) {
+        const label = `terminal:${task?.status ?? 'gone'}`;
+        return { taskId: t.taskId, name: t.name, label, key: label, attention: true };
+      }
+      const sessionId = this.activeSessionId(t.taskId);
+      if (sessionId === undefined) return { taskId: t.taskId, name: t.name, label: 'pending', key: 'pending', attention: false };
+      const events = this.deps.monitor.getAgentEvents(sessionId);
+      const { turnState, effectiveEvent, effectiveEventIndex } = deriveTurnStateDetails(events);
+      let index = effectiveEventIndex;
+      if (turnState === 'waiting_for_input' && effectiveEvent && 'toolName' in effectiveEvent) {
+        // A menu raises a PreToolUse and then a PermissionRequest for the same question:
+        // key on the first of them so one question is one key.
+        while (index > 0) {
+          const before = events[index - 1];
+          if (!('toolName' in before) || before.toolName !== effectiveEvent.toolName) break;
+          if (before.type !== 'tool_use' && before.type !== 'permission_request') break;
+          index -= 1;
+        }
+      }
+      const seq = events[index]?.eventSeq ?? index;
+      const attention = turnState === 'waiting_for_input' || turnState === 'completed_turn' || turnState === 'blocked';
+      return { taskId: t.taskId, name: t.name, label: turnState, key: `${turnState}:${seq}`, attention };
+    });
+  }
+
+  /**
+   * Record the keys the supervisor does not need telling about, without waking it: every target's
+   * current key the first time a supervision is seen (or after a fresh episode), and, after a
+   * server restart, a same-state key whose sequence number was renumbered by the hook replay.
+   */
+  private baselineAttention(state: SupervisionState): SupervisionState {
+    const views = this.targetViews(state);
+    if (!state.attentionSeen) {
+      for (const v of views) this.attentionObserved.add(`${state.supervisionId}:${v.taskId}`);
+      return this.persist(state, { attentionSeen: Object.fromEntries(views.map((v) => [v.taskId, v.key])) });
+    }
+    const seen = { ...state.attentionSeen };
+    let changed = false;
+    for (const v of views) {
+      const id = `${state.supervisionId}:${v.taskId}`;
+      if (this.attentionObserved.has(id)) continue;
+      this.attentionObserved.add(id);
+      const prev = seen[v.taskId];
+      if (prev !== undefined && prev !== v.key && prev.split(':')[0] === v.key.split(':')[0]) {
+        seen[v.taskId] = v.key;
+        changed = true;
+      }
+    }
+    return changed ? this.persist(state, { attentionSeen: seen }) : state;
+  }
+
   private buildView(state: SupervisionState): SupervisorView {
     const task = state.supervisorTaskId === null ? undefined : this.deps.taskStore.getTask(state.supervisorTaskId);
     const taskTerminal = !task || isTerminalStatus(task.status);
@@ -293,6 +381,7 @@ export class SupervisionService {
       hasLiveSession,
       deliverable,
       allTargetsTerminal,
+      targets: this.targetViews(state),
       ...(!taskTerminal && sessionId === undefined && (task?.status === 'open' || task?.status === 'pending') ? { neverLaunched: true } : {}),
       ...(exit ? { exit } : {}),
       ...(state.supervisorEventAt ? { lastActivityAt: state.supervisorEventAt } : {}),
@@ -354,6 +443,7 @@ export class SupervisionService {
     let state = await this.reconcile(initial, now);
     if (state.endedAt !== undefined) return;
     state = this.trackActivity(state, now);
+    state = this.baselineAttention(state);
     const allowed = await this.actuationAllowed(state);
     this.gateByProject.set(state.supervisionId, allowed);
     const actions = decide(state, this.buildView(state), now, this.policyConfig(allowed));
@@ -417,6 +507,8 @@ export class SupervisionService {
         return this.persist(state, { endedAt: nowIso, endedReason: action.reason, health: 'ended' });
       case 'alertOperator':
         return this.alertOperator(state, action.reason);
+      case 'deliverAttention':
+        return this.deliverAttention(state, now);
       case 'deliverHeartbeat':
       case 'deliverDeadline':
       case 'deliverFinal': {
@@ -449,6 +541,43 @@ export class SupervisionService {
       case 'restartEpisode':
         return this.restartEpisode(state, action.cause, now);
     }
+  }
+
+  /**
+   * Type the attention digest. A definite refusal (menu, no session) is retried next tick and is NOT an
+   * undeliverable tick: a supervisor busy with work is normal when a worker changes state. An ambiguous
+   * failure counts as told (at most once, like the deadline wake) so a half-typed line is never repeated.
+   */
+  private async deliverAttention(state: SupervisionState, now: Date): Promise<SupervisionState> {
+    const unseen = unseenAttention(state, this.targetViews(state));
+    if (unseen.length === 0) return state;
+    const sessionId = this.activeSessionId(state.supervisorTaskId);
+    if (sessionId === undefined) return state;
+    const { line, named } = formatAttentionLine(unseen, state, supervisionBriefPath(this.deps.dataDir, state.supervisionId));
+    const result = await this.sender.send(sessionId, line);
+    if (result.outcome === 'refused') {
+      this.log(`attention wake for ${state.supervisionId} not delivered: ${result.error}`);
+      return state;
+    }
+    const nowIso = now.toISOString();
+    const seen = { ...(state.attentionSeen ?? {}) };
+    for (const t of named) seen[t.taskId] = t.key;
+    const hourAgo = now.getTime() - 60 * MINUTE_MS;
+    const log = [...(state.attentionWakeLog ?? []).filter((iso) => Date.parse(iso) > hourAgo), nowIso];
+    if (result.outcome === 'failed') {
+      this.log(`attention wake for ${state.supervisionId} failed (not retried): ${result.error}`);
+      return this.persist(state, { attentionSeen: seen, attentionWakeLog: log });
+    }
+    return this.persist(state, {
+      attentionSeen: seen,
+      attentionWakeLog: log,
+      lastDeliveredAt: nowIso,
+      undeliverableTicks: 0,
+      undeliverableSince: undefined,
+      health: 'healthy',
+      lastAlertReason: undefined,
+      nextHeartbeatAt: new Date(now.getTime() + resolveHeartbeatMs(this.env)).toISOString(),
+    });
   }
 
   /** Type the wake through the P0 choice-dialog guard. True only when the adapter accepted it. */
@@ -525,6 +654,8 @@ export class SupervisionService {
       pendingEpisodeKey: undefined,
       supervisorEventCount: undefined,
       supervisorEventAt: undefined,
+      // The new supervisor re-reads every target from the brief: record their current keys silently.
+      attentionSeen: undefined,
     });
 
     if (endPrevious && previousId !== null && previousId !== newId) {

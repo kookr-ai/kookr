@@ -84,6 +84,12 @@ Kookr normally wakes you; you do not wake yourself.
   mandate is active) and once at the deadline. A wake looks like
   `[kookr supervision <id>] mandate until HH:MM · N targets · brief: <path>`. On every wake,
   re-read the brief and the targets (`kookr peek`), act on what needs you, then end your turn.
+- Kookr also wakes you the moment a target changes state, so you are not left waiting for the
+  next heartbeat. That wake looks like
+  `[kookr supervision <id>] attention: <worker> needs an answer (kookr peek <id>, then kookr answer); <worker2> stopped at a boundary: decide the next step · brief: <path>`.
+  It names each target that is waiting on a menu, finished a turn, is blocked or ended, and says
+  what to do. Look at exactly those targets (`kookr peek`), act, and end your turn. At most 12 such
+  wakes arrive per hour; the heartbeat still comes at least every 45 minutes.
 - The supervision id is in the brief ("Supervision id") and in every wake line. **On each turn, run
   `kookr supervision status <id> --json`** and read `details.supervision.wakesEnabled`.
   - `true`: do NOT arm `Monitor`, `sleep` loops, background timers or `ScheduleWakeup`, and end your

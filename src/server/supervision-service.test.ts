@@ -19,6 +19,7 @@ import {
   SUPERVISION_SETTLE_MS,
   SUPERVISION_WAKE_GRACE_MS,
   SupervisionService,
+  formatAttentionLine,
   formatWakeLine,
   isAwaitingScheduledWake,
   isSupervisionWakeDisabled,
@@ -307,6 +308,215 @@ describe('supervisor that was never launched', () => {
     await settledService().tick();
     await settledService().tick();
     expect(h.alert).not.toHaveBeenCalled();
+  });
+});
+
+describe('attention digest (P2b)', () => {
+  const ev = (type: string, eventSeq: number, extra: Record<string, unknown> = {}): AgentEvent =>
+    ({ type, sessionId: 's', eventSeq, ...extra }) as unknown as AgentEvent;
+  const stop = (seq: number): AgentEvent => ev('stop', seq, { lastMessage: 'done' });
+  const toolUse = (seq: number): AgentEvent => ev('tool_use', seq, { toolName: 'Bash' });
+
+  /** A running supervisor at its prompt, one worker with the given events, a baseline-able supervision. */
+  function setup(workerEvents: AgentEvent[], over: Partial<SupervisionState> = {}) {
+    const sv = h.liveTask('sup', 'kookr-sv');
+    const worker = h.store.createTask('worker one', '/cwd');
+    h.store.startTask(worker.id);
+    h.store.addSession(worker.id, { tmuxSession: 'kookr-w1', agentType: 'claude-code', cwd: '/cwd', createdAt: new Date(T0) });
+    h.events.set('kookr-w1', workerEvents);
+    h.seed({ supervisorTaskId: sv, targets: [{ taskId: worker.id, name: 'worker one' }], ...over });
+    return { sv, worker: worker.id };
+  }
+  const tickAt = async (min: number, svc: SupervisionService = settledService()): Promise<void> => {
+    h.clock.t = T0 + min * MIN;
+    await svc.tick();
+  };
+  const attentionLines = (): string[] => h.sendInput.mock.calls.map((c) => String(c[1])).filter((l) => l.includes('attention:'));
+
+  it('records the current state silently on the first tick: a target already waiting does not wake anybody', async () => {
+    const { worker } = setup([stop(5)]);
+    await tickAt(5);
+    expect(h.sendInput).not.toHaveBeenCalled();
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:5' });
+  });
+
+  it('wakes once when a target finishes a turn, names it and says what to do, and resets the heartbeat', async () => {
+    const { worker } = setup([stop(5)]);
+    const svc = settledService();
+    await tickAt(1, svc); // baseline
+    h.events.set('kookr-w1', [stop(5), toolUse(6)]);
+    await tickAt(2, svc); // running: quiet
+    expect(h.sendInput).not.toHaveBeenCalled();
+    h.events.set('kookr-w1', [stop(5), toolUse(6), stop(9)]);
+    await tickAt(3, svc);
+    expect(attentionLines()).toHaveLength(1);
+    const line = attentionLines()[0];
+    expect(line).toMatch(/^\[kookr supervision sup-1\] attention: worker one stopped at a boundary: decide the next step · brief: .*brief\.md$/);
+    expect(line).not.toContain('\n');
+    const after = readSupervisionState(h.dir, 'sup-1')!;
+    expect(after.attentionSeen).toEqual({ [worker]: 'completed_turn:9' });
+    expect(after.nextHeartbeatAt).toBe(new Date(h.clock.t + 45 * MIN).toISOString());
+    expect(after.attentionWakeLog).toEqual([new Date(h.clock.t).toISOString()]);
+    await tickAt(4, svc); // same state: not told again
+    expect(attentionLines()).toHaveLength(1);
+  });
+
+  it('a second turn end with no running tick in between is a new change (state plus sequence)', async () => {
+    setup([stop(5)]);
+    const svc = settledService();
+    await tickAt(1, svc);
+    h.events.set('kookr-w1', [stop(5), stop(9)]);
+    await tickAt(2, svc);
+    h.events.set('kookr-w1', [stop(5), stop(9), stop(14)]);
+    await tickAt(3, svc);
+    expect(attentionLines()).toHaveLength(2);
+  });
+
+  it('a menu is one key even though it raises a tool_use and then a permission_request', async () => {
+    const { worker } = setup([stop(5)]);
+    const svc = settledService();
+    await tickAt(1, svc);
+    h.events.set('kookr-w1', [stop(5), ev('tool_use', 6, { toolName: 'AskUserQuestion' })]);
+    await tickAt(2, svc);
+    expect(attentionLines()).toHaveLength(1);
+    expect(attentionLines()[0]).toContain('needs an answer (kookr peek ');
+    h.events.set('kookr-w1', [stop(5), ev('tool_use', 6, { toolName: 'AskUserQuestion' }), ev('permission_request', 7, { toolName: 'AskUserQuestion' })]);
+    await tickAt(3, svc);
+    expect(attentionLines()).toHaveLength(1);
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen![worker]).toBe('waiting_for_input:6');
+  });
+
+  it('a restart that renumbers the same state does not wake; the next real change still does', async () => {
+    const { worker } = setup([stop(5)]);
+    // The persisted key came from the previous process, with a larger sequence than the replayed events carry.
+    h.seed({ ...readSupervisionState(h.dir, 'sup-1')!, attentionSeen: { [worker]: 'completed_turn:40' } });
+    const restarted = settledService(); // a fresh service instance = a restarted server
+    await tickAt(5, restarted);
+    expect(h.sendInput).not.toHaveBeenCalled();
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:5' });
+    h.events.set('kookr-w1', [stop(5), stop(9)]);
+    await tickAt(6, restarted);
+    expect(attentionLines()).toHaveLength(1);
+  });
+
+  it('a busy supervisor is retried quietly and then told; the wait is not an undeliverable tick', async () => {
+    setup([stop(5)]);
+    const svc = settledService();
+    await tickAt(1, svc);
+    h.events.set('kookr-w1', [stop(5), stop(9)]);
+    h.events.set('kookr-sv', [{ type: 'tool_use', toolName: 'Bash' } as AgentEvent]);
+    await tickAt(2, svc);
+    await tickAt(3, svc);
+    await tickAt(4, svc);
+    expect(h.sendInput).not.toHaveBeenCalled();
+    const mid = readSupervisionState(h.dir, 'sup-1')!;
+    expect(mid.undeliverableTicks ?? 0).toBe(0);
+    expect(mid.health ?? 'healthy').toBe('healthy');
+    h.events.set('kookr-sv', [{ type: 'stop' } as AgentEvent]);
+    await tickAt(5, svc);
+    expect(attentionLines()).toHaveLength(1);
+  });
+
+  it('a dialog that vetoes Enter is a definite refusal: the change stays unseen and is retried', async () => {
+    const { worker } = setup([stop(5)]);
+    const svc = settledService();
+    await tickAt(1, svc);
+    h.events.set('kookr-w1', [stop(5), stop(9)]);
+    h.sendInput.mockImplementationOnce(async (_id: string, _text: string, opts?: { beforeSubmit?: () => boolean }) => {
+      h.awaiting.value = true;
+      if (opts?.beforeSubmit && !opts.beforeSubmit()) throw new InputSubmitAbortedError();
+    });
+    await tickAt(2, svc);
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:5' });
+    h.awaiting.value = false;
+    await tickAt(3, svc);
+    expect(attentionLines()).toHaveLength(2);
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:9' });
+  });
+
+  it('an ambiguous send failure counts as told: the digest is never typed twice', async () => {
+    const { worker } = setup([stop(5)]);
+    const svc = settledService();
+    await tickAt(1, svc);
+    h.events.set('kookr-w1', [stop(5), stop(9)]);
+    h.sendInput.mockRejectedValueOnce(new Error('pty write failed'));
+    await tickAt(2, svc);
+    await tickAt(3, svc);
+    expect(attentionLines()).toHaveLength(1);
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:9' });
+  });
+
+  it('a target that ended is reported once, and the closing wake still comes when all targets are done', async () => {
+    const { worker } = setup([stop(5)]);
+    const other = h.store.createTask('other', '/cwd');
+    h.store.startTask(other.id);
+    const s = readSupervisionState(h.dir, 'sup-1')!;
+    h.seed({ ...s, targets: [...s.targets, { taskId: other.id, name: 'other' }], attentionSeen: undefined });
+    const svc = settledService();
+    await tickAt(1, svc);
+    h.store.terminateTask(other.id);
+    await tickAt(2, svc);
+    expect(attentionLines()).toHaveLength(1);
+    expect(attentionLines()[0]).toContain('other finished (terminated)');
+    await tickAt(3, svc);
+    expect(attentionLines()).toHaveLength(1);
+    h.store.terminateTask(worker);
+    await tickAt(4, svc);
+    expect(h.sendInput.mock.calls.map((c) => String(c[1])).some((l) => l.includes('finished: recap and signal completion-ready'))).toBe(true);
+  });
+
+  it('is silent under the kill switch', async () => {
+    setup([stop(5)]);
+    const svc = settledService({ env: { KOOKR_SUPERVISION_WAKE_DISABLED: '1' } });
+    await tickAt(1, svc);
+    h.events.set('kookr-w1', [stop(5), stop(9)]);
+    await tickAt(2, svc);
+    expect(h.sendInput).not.toHaveBeenCalled();
+  });
+
+  it('a fresh supervisor episode starts from the current state without being told about it', async () => {
+    const { sv, worker } = setup([stop(5)]);
+    const svc = settledService();
+    await tickAt(1, svc);
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toBeDefined();
+    h.store.terminateTask(sv);
+    const newSv = h.liveTask('sup2', 'kookr-sv2');
+    h.launchSupervisor.mockResolvedValueOnce({ taskId: newSv });
+    h.events.set('kookr-w1', [stop(5), stop(9)]);
+    await tickAt(10, svc);
+    expect(h.launchSupervisor).toHaveBeenCalledTimes(1);
+    const after = readSupervisionState(h.dir, 'sup-1')!;
+    expect(after.supervisorTaskId).toBe(newSv);
+    expect(after.attentionSeen).toBeUndefined();
+    await tickAt(11, svc);
+    expect(attentionLines()).toHaveLength(0);
+    expect(readSupervisionState(h.dir, 'sup-1')!.attentionSeen).toEqual({ [worker]: 'completed_turn:9' });
+  });
+});
+
+describe('formatAttentionLine', () => {
+  const state = { supervisionId: 'sup-1' } as SupervisionState;
+  const item = (i: number, label = 'completed_turn') => ({ taskId: `task-${i}-abcdefgh`, name: `w${i}`, label, key: `${label}:${i}`, attention: true });
+
+  it('names at most five targets and counts the rest, which stay unseen for the next wake', () => {
+    const { line, named } = formatAttentionLine(Array.from({ length: 7 }, (_, i) => item(i)), state, '/b.md');
+    expect(named).toHaveLength(5);
+    expect(line).toContain('; +2 more');
+    expect(line).not.toContain('w5');
+  });
+
+  it('flattens a multi-line name to one line and caps its length', () => {
+    const { line } = formatAttentionLine([{ ...item(1), name: `line one\nline two ${'x'.repeat(100)}` }], state, '/b.md');
+    expect(line).not.toContain('\n');
+    expect(line.length).toBeLessThan(260);
+  });
+
+  it('gives each state its own advice', () => {
+    const lines = ['waiting_for_input', 'completed_turn', 'blocked', 'terminal:completed'].map((l) => formatAttentionLine([item(1, l)], state, '/b.md').line);
+    expect(lines[0]).toContain('needs an answer (kookr peek task-1-a, then kookr answer)');
+    expect(lines[1]).toContain('stopped at a boundary');
+    expect(lines[2]).toContain('is blocked');
+    expect(lines[3]).toContain('finished (completed)');
   });
 });
 
