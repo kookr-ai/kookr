@@ -42,6 +42,8 @@ export interface JudgmentDraft {
   triggers: Trigger[];
   tags: string[];
   sources: string[];
+  /** A short kebab-case name the drafter proposes for the entry id (`w-<slug>`); the run checks it and falls back to a numbered id. */
+  slug?: string;
 }
 
 export type Draft = GuardDraft | JudgmentDraft;
@@ -108,6 +110,7 @@ export function parseDraft(value: unknown): ParsedDraft {
       triggers: [...new Set(c.triggers as Trigger[])],
       tags: [...new Set((c.tags as string[]).map((t) => t.trim().toLowerCase()))],
       sources: [...new Set((c.sources as string[]).map((s) => s.trim()))],
+      ...(typeof c.slug === 'string' && c.slug.trim() !== '' ? { slug: c.slug.trim().toLowerCase() } : {}),
     },
   };
 }

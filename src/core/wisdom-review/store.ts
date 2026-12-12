@@ -79,6 +79,8 @@ export interface WisdomStartAttempt {
   /** `started`, `already_exists`, `review_open`, `nothing_to_review`, `store_error`, or `failed` (the server was not reached or refused). */
   status: string;
   error?: string;
+  /** For `review_open`: the older month whose review was still open and blocked this month's start. */
+  blockedBy?: string;
 }
 
 export async function writeStartAttempt(reportsDir: string, attempt: WisdomStartAttempt): Promise<void> {
@@ -90,7 +92,7 @@ export async function readStartAttempt(reportsDir: string): Promise<WisdomStartA
   try {
     const a = JSON.parse(await readFile(join(reportsDir, WISDOM_START_ATTEMPT_FILE), 'utf8')) as Partial<WisdomStartAttempt>;
     if (typeof a.at !== 'string' || typeof a.month !== 'string' || typeof a.status !== 'string') return null;
-    return { at: a.at, month: a.month, status: a.status, ...(typeof a.error === 'string' ? { error: a.error } : {}) };
+    return { at: a.at, month: a.month, status: a.status, ...(typeof a.error === 'string' ? { error: a.error } : {}), ...(typeof a.blockedBy === 'string' ? { blockedBy: a.blockedBy } : {}) };
   } catch {
     return null;
   }

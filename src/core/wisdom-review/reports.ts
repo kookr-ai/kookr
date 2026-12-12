@@ -29,6 +29,8 @@ export interface DistillReport {
   applied: DistillApplied[];
   values: DistillNote[];
   rejected: DistillNote[];
+  /** A dry run's candidates that passed the gate (absent from older reports: empty). */
+  would_apply: Array<{ claim: string; kind: string }>;
   guards: DistillGuard[];
   errors: string[];
 }
@@ -80,6 +82,7 @@ export function parseDistillReport(file: string, text: string): DistillReportFil
         .map((a) => ({ id: str(a.id), kind: str(a.kind), status: str(a.status), claim: str(a.claim) })),
       values: list(o.values).map(obj).map((v) => ({ claim: str(v.claim), reason: str(v.reason) })).filter((v) => v.claim !== ''),
       rejected: list(o.rejected).map(obj).map((v) => ({ claim: str(v.claim), reason: str(v.reason) })).filter((v) => v.claim !== ''),
+      would_apply: list(o.would_apply).map(obj).map((v) => ({ claim: str(v.claim), kind: str(v.kind) })).filter((v) => v.claim !== ''),
       guards: list(o.guards).map(obj).map((g) => ({ title: str(g.title), issue_url: strOrNull(g.issue_url) })).filter((g) => g.title !== ''),
       errors: list(o.errors).filter((e): e is string => typeof e === 'string' && e !== ''),
     },

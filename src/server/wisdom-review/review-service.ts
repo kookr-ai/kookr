@@ -190,18 +190,35 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
    * records how it went (review-start.json), for the digest and `status`.
    */
   start(opts: { dryRun?: boolean } = {}): Promise<WisdomReviewStartResult> {
-    return this.serial(async () => {
-      const result = await this.startLocked(opts.dryRun === true);
-      if (result.status !== 'dry_run') {
-        await writeStartAttempt(this.deps.reportsDir, {
-          at: this.now().toISOString(),
-          month: 'month' in result ? result.month : reviewMonth(this.now()),
-          status: result.status,
-          ...(result.status === 'store_error' ? { error: result.error } : {}),
-        }).catch((err) => this.log(`[wisdom-review] could not record the start attempt: ${String(err)}`));
-      }
-      return result;
-    });
+    return this.serial(() => this.startAndRecord(opts.dryRun === true));
+  }
+
+  private async startAndRecord(dryRun: boolean): Promise<WisdomReviewStartResult> {
+    const result = await this.startLocked(dryRun);
+    if (result.status !== 'dry_run') {
+      // The attempt is for this month, even when an older review blocked it:
+      // `review_open` carries the older month, which goes in `blockedBy`.
+      await writeStartAttempt(this.deps.reportsDir, {
+        at: this.now().toISOString(),
+        month: result.status === 'review_open' || !('month' in result) ? reviewMonth(this.now()) : result.month,
+        status: result.status,
+        ...(result.status === 'store_error' ? { error: result.error } : {}),
+        ...(result.status === 'review_open' ? { blockedBy: result.month } : {}),
+      }).catch((err) => this.log(`[wisdom-review] could not record the start attempt: ${String(err)}`));
+    }
+    return result;
+  }
+
+  /**
+   * A start that an older month's open review blocked is tried again once that
+   * review has closed (the schedule only fires on the first Sunday, so without
+   * this a month whose start was blocked would have no review at all).
+   */
+  private async retryBlockedStart(): Promise<void> {
+    const last = await readStartAttempt(this.deps.reportsDir);
+    if (!last || last.status !== 'review_open' || last.month !== reviewMonth(this.now())) return;
+    const result = await this.startAndRecord(false);
+    if (result.status === 'started') this.log(`[wisdom-review] the review of ${result.month}, blocked by an older open review, has started`);
   }
 
   private async startLocked(dryRun: boolean): Promise<WisdomReviewStartResult> {
@@ -501,7 +518,10 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
    * restart mid-send, a network failure, or a bot that was not up yet).
    */
   refresh(): Promise<void> {
-    return this.serial(() => this.refreshLocked());
+    return this.serial(async () => {
+      await this.refreshLocked();
+      await this.retryBlockedStart();
+    });
   }
 
   private async refreshLocked(): Promise<void> {
