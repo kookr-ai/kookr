@@ -16,6 +16,7 @@ let auditLogPath: string;
 let runProbe: ReturnType<typeof vi.fn<(...a: unknown[]) => Promise<ClaudeProbeResult>>>;
 let actorKind: 'owner' | 'viewer' | undefined;
 let app: Hono;
+let quota: { clear: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'claude-account-routes-'));
@@ -23,6 +24,7 @@ beforeEach(() => {
   auditLogPath = join(dir, 'audit.jsonl');
   runProbe = vi.fn(async () => ({ status: 0, stdout: 'OK', stderr: '' }));
   actorKind = undefined;
+  quota = { clear: vi.fn() };
   app = new Hono();
   app.use('*', async (c, next) => {
     if (actorKind === 'owner') c.set('actor', { kind: 'owner' });
@@ -31,6 +33,7 @@ beforeEach(() => {
   });
   registerClaudeAccountRoutes(app, {
     auditLogPath,
+    claudeAccountQuota: quota,
     claudeAccounts: {
       load: () => loadClaudeAccounts(file),
       save: (r) => saveClaudeAccounts(r, file),
@@ -129,6 +132,16 @@ describe('claude account routes', () => {
     expect(unknown.status).toBe(400);
     expect((await unknown.json()).code).toBe('unknown_account');
     expect((await send('PUT', '/api/claude-accounts/default', {})).status).toBe(400);
+  });
+
+  test('only a test that works clears the account out-of-quota mark', async () => {
+    await add({ name: 'work', token: TOKEN });
+    runProbe.mockResolvedValueOnce({ status: 1, stdout: 'Claude usage limit reached', stderr: '' });
+    await send('POST', '/api/claude-accounts/work/test');
+    expect(quota.clear).not.toHaveBeenCalled();
+
+    await send('POST', '/api/claude-accounts/work/test');
+    expect(quota.clear).toHaveBeenCalledWith('work');
   });
 
   test('test route reports the classified outcome and 404s unknown accounts', async () => {

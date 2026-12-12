@@ -106,7 +106,8 @@ When new tasks default to another account, the soft-quota orchestration pause
 no longer reads the host's usage either: `GET /api/orchestration/status`
 reports the quota sample as unsupported. One place still compares against the
 host account: the timers that reclaim a provider-paused task use the host's
-reset times. For a task on another account they can hold or release it at the
+reset times (the move-back timer of automatic failover uses the per-account
+state above instead). For a task on another account they can hold or release it at the
 wrong moment, but never past the usual hard limit (2 hours by default).
 
 ## Automatic failover (opt-in)
@@ -142,9 +143,29 @@ agent already worked through (it ran tools or received a prompt after the
 tick, so a burst of paused tasks does not hold the tick up. The task's history is in
 `metadata.claudeFailover` (`tried`, and `autoRecoveryOff` after a failure).
 
-Not done yet: new tasks still start on the default account, an account is not
-remembered as out of quota, and tasks are not moved back once the first
-account resets.
+Out-of-quota state and moving back. A usage-limit stop marks the account the
+task was on as out of quota. The hold lasts until the reset time in the
+`stop_failure`'s own message when Kookr can read it with confidence (a clock
+time such as `resets 3pm` or `resets Mon 9am` in the host's time zone), else
+5 hours, the length of Claude's short window. This only dates a pause the
+first-party error already caused; it never triggers a move. Accounts marked out
+are skipped as targets, so tasks are not moved onto an account that would stop
+at once; when every listed account is out, a task stays where it is, paused as
+before. The state is kept in memory and in `<kookrDir>/claude-account-quota.json`,
+so a restart does not forget it. A successful `kookr account test` (or **Test**
+in Settings) clears the mark early.
+
+A task moved off account A remembers it in `metadata.claudeFailover.reclaim`.
+Once A is no longer marked out, it is moved back to A with the same command (its
+audit row says `actor.source: auto-failover-reclaim`) and its tried list starts
+over. If A is marked out again meanwhile, the task stays where it is. A task is
+never moved twice within a hold, because the move back waits for the reset. Moves
+and moves back share the limit of three tasks per tick.
+
+Not done yet: new tasks still start on the default account (they are not routed
+away from an account that is out of quota), the provider-pause reclaim timers
+still compare against the host's reset times, and the dashboard does not show the
+out-of-quota state or a "moved from ... to ..." note on the task.
 
 ## From the dashboard
 
@@ -152,6 +173,7 @@ Everything above also works without a terminal:
 
 - **Settings -> Accounts** lists the accounts (never a token), marks the default, and lets you add an account, replace its token, give it a label (for example its email address), choose the default and remove it. Paste the whole output of `claude setup-token`; Kookr finds the token inside it. A token is write-only: once saved it is never shown again, only its last four characters.
 - **Test** on an account sends one tiny request and reports one of four results: **works**, **out of quota** (the account signed in but its plan limit is reached; the line shows when it resets), **sign-in failed** (the token was refused: expired, revoked or mistyped), or **test failed** for anything else (the `claude` CLI missing, a timeout), with its first line. An account that is out of quota keeps its Test button, so you can check whether its quota is back. A test also reads the account's 5-hour and 7-day usage from Claude Code's answer and shows it with the same bars as the host login, under the account in Settings and in the footer popover, with the time it was measured. The bars grey out five minutes after the test, even if the page stays open; test again for current usage. A window Claude Code marks as close to its limit turns the account's status into **Near limit**. Kookr keeps this reading in the page only, so a reload clears it.
+- **Switch to the next account automatically** (shown once a second account exists) is the failover list above: add accounts, reorder them with Up and Down, remove them. An empty list is off. It saves `claudeAccountFailoverOrder` through `PUT /api/settings`.
 - The **sidebar footer** shows the account new tasks will run on and lets you change it, once a second account exists. Tasks already started keep their account.
 - A claude-code task shows an **account badge** once a second account exists. Its menu moves the task to another account, as `kookr account switch` does: a running task restarts in place and continues its conversation. A task stopped by a usage limit shows a banner offering to continue on an account not known to be out of quota. A queued task launched on *Default* reads **Default (name)** until it starts, because the account is recorded on the task only at launch; pinning it to any account from the menu, the default included, keeps it there.
 - The **Launch** form has a **Claude account** picker for claude-code tasks; leaving it on *Default* uses the default at launch time.

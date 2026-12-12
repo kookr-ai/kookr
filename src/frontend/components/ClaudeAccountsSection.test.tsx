@@ -63,6 +63,34 @@ describe('ClaudeAccountsSection', () => {
     expect(q('[data-testid="claude-account-status-work"]')!.textContent).toBe('Not tested');
   });
 
+  test('the failover list is hidden until a second account exists, starts empty (off) and keeps its order', async () => {
+    server = installFakeAccountsServer([]);
+    await mount();
+    expect(q('[data-testid="claude-failover-order"]')).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(container);
+
+    server = installFakeAccountsServer(['pro', 'work']);
+    await mount();
+    const panel = () => q('[data-testid="claude-failover-order"]')!;
+    expect(panel().textContent).toContain('Automatic failover is off.');
+
+    await click(buttonByText(panel(), 'Add pro'));
+    await click(buttonByText(panel(), 'Add work'));
+    expect(server.failoverOrder).toEqual(['pro', 'work']);
+    const names = () => Array.from(panel().querySelectorAll('li .claude-account-name')).map((n) => n.textContent);
+    expect(names()).toEqual(['pro', 'work']);
+
+    await click(q('[aria-label="Move work up"]'));
+    expect(server.failoverOrder).toEqual(['work', 'pro']);
+    expect(names()).toEqual(['work', 'pro']);
+
+    await click(q('[aria-label="Remove work from the list"]'));
+    await click(q('[aria-label="Remove pro from the list"]'));
+    expect(server.failoverOrder).toEqual([]);
+    expect(panel().textContent).toContain('Automatic failover is off.');
+  });
+
   test('choosing a radio PUTs the default and the list refreshes from the response', async () => {
     server = installFakeAccountsServer(['pro']);
     await mount();

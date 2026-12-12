@@ -18,6 +18,8 @@ export interface FakeAccountsServer {
   testQuotas: Record<string, ClaudeAccountQuota>;
   /** When set, `POST /api/claude-accounts` refuses with this body. */
   addError?: { error: string; code: string };
+  /** `claudeAccountFailoverOrder` as `GET /api/settings` returns it. */
+  failoverOrder: string[];
   calls: Array<{ method: string; url: string; body: unknown }>;
 }
 
@@ -39,6 +41,7 @@ export function installFakeAccountsServer(
     defaultName,
     testOutcomes: {},
     testQuotas: {},
+    failoverOrder: [],
     calls: [],
   };
   server.accounts = ['host', ...registered].map((name) => makeAccount(name));
@@ -64,6 +67,13 @@ export function installFakeAccountsServer(
     if (url === '/api/claude-accounts/default' && method === 'PUT') {
       server.defaultName = String(body?.name);
       return json(200, snapshot());
+    }
+    if (url === '/api/settings' && method === 'GET') {
+      return json(200, { maxActiveTasks: 10, ...(server.failoverOrder.length > 0 ? { claudeAccountFailoverOrder: server.failoverOrder } : {}) });
+    }
+    if (url === '/api/settings' && method === 'PUT') {
+      server.failoverOrder = (body?.claudeAccountFailoverOrder as string[] | undefined) ?? [];
+      return json(200, { maxActiveTasks: 10, ...(server.failoverOrder.length > 0 ? { claudeAccountFailoverOrder: server.failoverOrder } : {}) });
     }
     const test = /^\/api\/claude-accounts\/([^/]+)\/test$/.exec(url);
     if (test && method === 'POST') {

@@ -47,6 +47,8 @@ export interface ClaudeAccountStore {
 
 export interface ClaudeAccountRouteDeps {
   claudeAccounts?: ClaudeAccountStore;
+  /** Per-account out-of-quota state; a successful test clears the account's mark. */
+  claudeAccountQuota?: Pick<import('../claude-account-quota-store.js').ClaudeAccountQuotaStore, 'clear'>;
   /** Shared `audit.jsonl` path; absent in lightweight harnesses. */
   auditLogPath?: string;
   kookrDir?: string;
@@ -197,6 +199,8 @@ export function registerClaudeAccountRoutes(app: Hono, deps: ClaudeAccountRouteD
       assertKnownAccount(registry, name);
       const result = await testClaudeAccount(registry, name, store.runProbe ? { run: store.runProbe } : {});
       const response: ClaudeAccountTestResponse = { name, ...result, testedAt: new Date().toISOString() };
+      // A test that works proves the account has quota again.
+      if (result.outcome === 'ok') deps.claudeAccountQuota?.clear(name);
       return c.json(response);
     } catch (err) {
       return registryFailure(c, err);

@@ -110,6 +110,11 @@ export interface AgentSubstitutionHop {
 export interface ClaudeFailoverState {
   tried: string[];
   autoRecoveryOff?: true;
+  /**
+   * Where to move the task back to once that account has reset: the account it
+   * was first moved off, and the ISO time its out-of-quota hold ends.
+   */
+  reclaim?: { account: string; after: string };
 }
 
 export interface TaskMetadata {

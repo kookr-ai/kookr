@@ -33,6 +33,15 @@ import type { AgentEvent } from './agent-events.js';
  * it) would otherwise still read as paused, and enabling failover would stop a
  * healthy agent. No `stop_failure` in the window counts as not resumed.
  */
+/** Message of the newest `stop_failure` in the window, or undefined when there is none. */
+export function newestStopFailureMessage(events: readonly AgentEvent[]): string | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.type === 'stop_failure') return event.lastMessage;
+  }
+  return undefined;
+}
+
 export function agentResumedAfterStopFailure(events: readonly AgentEvent[]): boolean {
   let resumed = false;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -80,6 +89,11 @@ export interface ClaudeAccountFailoverInput {
    * because the switch would fail and switch auto-recovery off for the task.
    */
   registeredAccounts: readonly string[];
+  /**
+   * Accounts currently known to be out of quota. They are skipped as targets,
+   * since moving a task there would only meet the same limit.
+   */
+  outOfQuotaAccounts?: readonly string[];
 }
 
 /**
@@ -97,8 +111,8 @@ export function isUsageLimitPauseDetail(detail: string | undefined): boolean {
 /**
  * Pick the account a usage-limited task should move to, or none.
  *
- * The target is the first account in the operator's list that is registered
- * and not yet tried by this task.
+ * The target is the first account in the operator's list that is registered,
+ * not yet tried by this task and not known to be out of quota.
  */
 export function decideClaudeAccountFailover(
   input: ClaudeAccountFailoverInput,
@@ -111,7 +125,10 @@ export function decideClaudeAccountFailover(
 
   const tried = new Set([...input.triedAccounts, input.currentAccount]);
   const registered = new Set(input.registeredAccounts);
-  const to = input.fallbackOrder.find((name) => registered.has(name) && !tried.has(name));
+  const outOfQuota = new Set(input.outOfQuotaAccounts ?? []);
+  const to = input.fallbackOrder.find(
+    (name) => registered.has(name) && !tried.has(name) && !outOfQuota.has(name),
+  );
   return to === undefined
     ? { action: 'none', reason: 'no_untried_account' }
     : { action: 'switch', to };

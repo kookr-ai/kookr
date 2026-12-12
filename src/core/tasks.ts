@@ -1734,22 +1734,32 @@ export class TaskStore {
   /**
    * Record automatic-failover bookkeeping (`metadata.claudeFailover`, issue
    * #4240): add accounts the task ran on to `tried` (no duplicates), and/or
-   * turn auto-recovery off for it. Synchronous so a caller can write the entry
+   * turn auto-recovery off for it, or set / clear where it is moved back to
+   * once that account has reset. Synchronous so a caller can write the entry
    * before it awaits the switch.
    */
   recordClaudeFailover(
     taskId: string,
-    update: { tried?: readonly string[]; autoRecoveryOff?: true },
+    update: {
+      tried?: readonly string[];
+      autoRecoveryOff?: true;
+      /** Set where to move the task back to, or `null` to clear it. */
+      reclaim?: { account: string; after: string } | null;
+      /** Start the tried list over from these accounts (after a move back). */
+      resetTried?: readonly string[];
+    },
   ): Task {
     const task = this.tasks.get(taskId);
     if (!task) throw new Error(`Task not found: ${taskId}`);
     const prev = task.metadata?.claudeFailover;
-    const tried = [...(prev?.tried ?? [])];
+    const tried = update.resetTried ? [...update.resetTried] : [...(prev?.tried ?? [])];
     for (const account of update.tried ?? []) {
       if (!tried.includes(account)) tried.push(account);
     }
     const next: ClaudeFailoverState = { tried };
     if (prev?.autoRecoveryOff || update.autoRecoveryOff) next.autoRecoveryOff = true;
+    const reclaim = update.reclaim === undefined ? prev?.reclaim : update.reclaim ?? undefined;
+    if (reclaim) next.reclaim = reclaim;
     task.metadata = { ...(task.metadata ?? {}), claudeFailover: next };
     task.updatedAt = new Date();
     this.markTaskDirty(taskId);
