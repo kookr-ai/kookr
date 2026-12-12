@@ -83,4 +83,17 @@ describe('createFleetVitalsService', () => {
     // The sample itself is still produced, so the history fills while nobody watches.
     expect(unwatched.sent).toHaveLength(1);
   });
+
+  test('without a gpuProbe the default is inert under Vitest, so no test server runs nvidia-smi (#4278)', () => {
+    const sent: FleetVitalsSample[] = [];
+    const service = createFleetVitalsService({
+      taskStore: { viewLiveTasks: () => [] },
+      monitor: { getFleetSubagentCount: () => 0 },
+      broadcastToAll: (msg: ServerMessage) => { if (msg.type === 'fleetVitals') sent.push(msg.sample); },
+      hasDashboardClients: () => true,
+    });
+    service.observeResourceStatus(STATUS);
+    // The real probe reports 'warming_up' until its first run ends.
+    expect(sent[0].machine.gpuUnavailable).toBe('not_installed');
+  });
 });

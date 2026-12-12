@@ -63,6 +63,7 @@ export function isFleetVitalsSample(value: unknown): value is FleetVitalsSample 
   const { machine, fleet } = value;
   if (!isObject(machine) || !hasNullableNumbers(machine, MACHINE_NUMBER_FIELDS)) return false;
   if (machine.gpuUnavailable !== null && typeof machine.gpuUnavailable !== 'string') return false;
+  if (machine.resourceSamplerHeld !== undefined && typeof machine.resourceSamplerHeld !== 'boolean') return false;
   if (machine.gpu !== null) {
     if (!isObject(machine.gpu) || !hasNullableNumbers(machine.gpu, GPU_NUMBER_FIELDS)) return false;
     if (!isCount(machine.gpu.deviceCount)) return false;
@@ -224,6 +225,10 @@ export function fleetVitalsVerdict(sample: FleetVitalsSample): VitalsVerdict {
   if (issues.length === 0) {
     // CPU needs two samples before it has a value. Until then the machine
     // cannot be called comfortable, whatever the other readings say.
+    // The sampler is failing: "Measuring" would say the numbers are on their way.
+    if (sample.machine.resourceSamplerHeld === true) {
+      return { level: 'unknown', headline: 'Sampler failing', detail: 'CPU and memory not available', issues };
+    }
     if (cpuUsagePercent === null) return { level: 'unknown', headline: 'Measuring', detail: null, issues };
     return { level: 'ok', headline: 'Machine comfortable', detail, issues };
   }
@@ -253,6 +258,11 @@ function lowerFirstWord(label: string): string {
 /* ------------------------------------------------------------------ */
 /* Formatting                                                          */
 /* ------------------------------------------------------------------ */
+
+/** Spoken when a reading is empty: "not measured yet" at start-up, "not available" while the sampler fails. */
+export function unmeasuredWords(sample: FleetVitalsSample): string {
+  return sample.machine.resourceSamplerHeld === true ? 'not available' : 'not measured yet';
+}
 
 /** A reading that could not be measured. Never "0". */
 export const VITALS_UNAVAILABLE = '--';

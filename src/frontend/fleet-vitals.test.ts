@@ -23,6 +23,7 @@ import {
   sparklinePath,
   vitalsSeries,
   vramLevel,
+  unmeasuredWords,
 } from './fleet-vitals.js';
 
 const GIB = 1_073_741_824;
@@ -228,6 +229,19 @@ describe('fleetVitalsVerdict', () => {
       detail: null,
       issues: [],
     });
+  });
+
+  test('a failing resource sampler is named, not called "measuring" (#4278)', () => {
+    const held = sample({ cpu: null, ramPercent: null, lag: null });
+    held.machine.resourceSamplerHeld = true;
+    expect(fleetVitalsVerdict(held)).toEqual({
+      level: 'unknown',
+      headline: 'Sampler failing',
+      detail: 'CPU and memory not available',
+      issues: [],
+    });
+    expect(unmeasuredWords(held)).toBe('not available');
+    expect(unmeasuredWords(sample({ cpu: null }))).toBe('not measured yet');
   });
 
   test('a machine whose CPU is not measured yet is not called comfortable', () => {

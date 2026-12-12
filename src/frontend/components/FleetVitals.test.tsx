@@ -267,6 +267,16 @@ describe('FleetVitalsBlock', () => {
     expect(text('[data-testid="fleet-vitals-details"] dl')).toContain('GPUNo NVIDIA GPU found');
   });
 
+  test('sampler failing: the verdict says so and the meters say not available (#4278)', () => {
+    const held = sample({ cpu: null, ramPercent: null, lag: null });
+    held.machine.resourceSamplerHeld = true;
+    feed(held, []);
+    renderBlock();
+    expect(text('.vitals-verdict-headline')).toBe('Sampler failing');
+    expect(text('.vitals-verdict-detail')).toBe('CPU and memory not available');
+    expect(meters()[0].getAttribute('aria-label')).toBe('CPU: not available, load 18.2');
+  });
+
   test('just started: unmeasured readings are "--" and rates say they are warming up', () => {
     feed(sample({ cpu: null, tokens: null, toolCallsPerMin: 0, lag: null }), []);
     renderBlock();

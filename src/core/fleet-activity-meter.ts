@@ -92,12 +92,31 @@ interface TokenDelta {
  *   history (a resumed transcript can hold millions of tokens), not throughput.
  * - A task whose total went down (its transcripts were dropped and registered
  *   again) is given a new baseline and contributes nothing for that observation.
+ *   Growth back up to the level it had before the dip is that task catching up
+ *   (subagent transcripts registered again after a restart), not throughput,
+ *   so it is not counted either; only growth past the old level is. The old
+ *   level is forgotten after `RECOVERY_GRACE_MS`, so a total that really stays
+ *   lower does not hide new work for long.
  * - A task missing from an observation is forgotten, so a finished task leaves
  *   no entry behind.
  */
+function maxTotals(a: TokenTotals, b: TokenTotals): TokenTotals {
+  return {
+    inputTokens: Math.max(a.inputTokens, b.inputTokens),
+    outputTokens: Math.max(a.outputTokens, b.outputTokens),
+    cacheReadTokens: Math.max(a.cacheReadTokens, b.cacheReadTokens),
+    cacheWriteTokens: Math.max(a.cacheWriteTokens, b.cacheWriteTokens),
+  };
+}
+
+/** How long a task's pre-dip totals still count as "catching up". */
+const RECOVERY_GRACE_MS = 60_000;
+
 export class TokenRateMeter {
   private readonly windowMs: number;
   private readonly baselines = new Map<string, TokenTotals>();
+  /** Totals a task had before its last dip, until `expiresAtMs`. */
+  private readonly recoveries = new Map<string, { ceiling: TokenTotals; expiresAtMs: number }>();
   private deltas: TokenDelta[] = [];
   private firstObservedAtMs: number | null = null;
 
@@ -114,17 +133,30 @@ export class TokenRateMeter {
       const previous = this.baselines.get(taskId);
       this.baselines.set(taskId, { ...totals });
       if (!previous) continue;
-      const dOut = totals.outputTokens - previous.outputTokens;
-      const dIn = totals.inputTokens - previous.inputTokens;
-      const dCacheRead = totals.cacheReadTokens - previous.cacheReadTokens;
-      const dCacheWrite = totals.cacheWriteTokens - previous.cacheWriteTokens;
-      if (dOut < 0 || dIn < 0 || dCacheRead < 0 || dCacheWrite < 0) continue;
+      let floor = previous;
+      const recovery = this.recoveries.get(taskId);
+      if (recovery && recovery.expiresAtMs <= nowMs) this.recoveries.delete(taskId);
+      else if (recovery) floor = maxTotals(previous, recovery.ceiling);
+      if (
+        totals.outputTokens < previous.outputTokens || totals.inputTokens < previous.inputTokens
+        || totals.cacheReadTokens < previous.cacheReadTokens || totals.cacheWriteTokens < previous.cacheWriteTokens
+      ) {
+        this.recoveries.set(taskId, { ceiling: maxTotals(floor, previous), expiresAtMs: nowMs + RECOVERY_GRACE_MS });
+        continue;
+      }
+      const dOut = Math.max(0, totals.outputTokens - floor.outputTokens);
+      const dIn = Math.max(0, totals.inputTokens - floor.inputTokens);
+      const dCacheRead = Math.max(0, totals.cacheReadTokens - floor.cacheReadTokens);
+      const dCacheWrite = Math.max(0, totals.cacheWriteTokens - floor.cacheWriteTokens);
       generated += dOut;
       read += dIn + dCacheRead + dCacheWrite;
       cacheRead += dCacheRead;
     }
     for (const taskId of this.baselines.keys()) {
-      if (!totalsByTask.has(taskId)) this.baselines.delete(taskId);
+      if (!totalsByTask.has(taskId)) {
+        this.baselines.delete(taskId);
+        this.recoveries.delete(taskId);
+      }
     }
     if (generated > 0 || read > 0) {
       this.deltas.push({ atMs: nowMs, generated, read, cacheRead });
