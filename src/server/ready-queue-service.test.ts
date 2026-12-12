@@ -323,7 +323,8 @@ describe('ReadyQueueService', () => {
     expect(service.list()[0]).toMatchObject({ state: 'started', attempts: 0 });
   });
 
-  describe('a head that keeps getting the same "retry later" refusal (#3968)', () => {
+  // Up to 150 ticks each, with real queue-file writes: far over 15 s on a loaded host.
+  describe('a head that keeps getting the same "retry later" refusal (#3968)', { timeout: 90_000 }, () => {
     type Refusal = { status: number; retryAfterSeconds?: number; body: Record<string, unknown> } | null;
 
     /** Answer every launch with `refusal.current`, or launch normally once it is null. */
