@@ -19,7 +19,7 @@
  * too. Her words in the conversation and that clip cannot both be in the thread: the conversation
  * shows a question's words only once she has begun to say it, and from then on it is never given back.
  */
-import { redactSecrets } from '../../core/redact-secrets.js';
+import { redactSecrets } from '../../shared/redact-secrets.js';
 import type { OperatorAskView } from '../../shared/contracts/asks.js';
 import type { LucyPermissionAnnouncement, LucyPermissionCardView } from '../../shared/contracts/lucy-permission.js';
 import type { AskAnnouncementResult } from '../audio/ask-announcement.js';
