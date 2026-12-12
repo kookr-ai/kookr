@@ -463,3 +463,30 @@ describe('action routes', () => {
     expect(await (await send(LUCY_ACTION_CONFIRM_PATH, 'owner-secret')).json()).toMatchObject({ outcome: 'done' });
   });
 });
+
+describe('GET /api/lucy/thread (issue #4394)', () => {
+  const get = (app: Hono): Promise<Response> => app.request('http://localhost/api/lucy/thread');
+
+  test('serves the shared conversation, uncached', async () => {
+    const { service } = serviceWith([{ text: 'It is waiting.' }]);
+    for await (const _ of service.runTurn({ text: 'Is it done?', conversationId: 'typed-a' })) { /* drain */ }
+    const res = await get(appWith({ service }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect((await res.json() as { messages: Array<{ text: string }> }).messages.map((m) => m.text)).toEqual(['Is it done?', 'It is waiting.']);
+  });
+
+  test('404 when her conversation is off and 503 when it cannot run', async () => {
+    expect((await get(appWith(undefined))).status).toBe(404);
+    expect((await get(appWith({ unavailableReason: 'no key' }))).status).toBe(503);
+  });
+
+  test('a viewer is refused (403): the history quotes the operator and every task', async () => {
+    const { service } = serviceWith([]);
+    const app = new Hono();
+    app.use('*', createApiAuthMiddleware({ required: true, token: 'owner-secret', resolveViewer: (t) => (t === 'v' ? { kind: 'valid', grantId: 'g1', scope: { kind: 'all' } } : { kind: 'not-found' }) }));
+    registerLucyOperatorRoutes(app, { lucyOperator: { service } });
+    const res = await app.request('http://lan.example/api/lucy/thread', { headers: { authorization: 'Bearer v' } });
+    expect(res.status).toBe(403);
+  });
+});

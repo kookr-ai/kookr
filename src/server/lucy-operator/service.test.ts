@@ -438,3 +438,18 @@ describe('one thread, kept across a restart (#4394)', () => {
     expect(second.model.requests[0]!.messages.slice(1).map((m) => m.content)).toEqual(['New question']);
   });
 });
+
+describe('thread() for a second device (#4394)', () => {
+  test('returns the shared history with secrets hidden, and nothing for an empty or expired one', async () => {
+    const { service, advance } = setup([{ text: `Your key ${SECRET} is not stored.` }]);
+    expect(service.thread()).toEqual({ messages: [], lastUsedAt: 0 });
+    service.rememberSaid!('live-1', '[Nobody spoke.]', 'Cleanup needs you.');
+    await drain(service.runTurn({ text: 'What is my key?', conversationId: 'typed-abc' }));
+    const thread = service.thread();
+    expect(thread.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    expect(thread.messages[0]).toEqual({ role: 'user', text: '[Nobody spoke.]', note: true });
+    expect(JSON.stringify(thread)).not.toContain(SECRET);
+    advance(CONVERSATION_TTL_MS + 1);
+    expect(service.thread()).toEqual({ messages: [], lastUsedAt: 0 });
+  });
+});

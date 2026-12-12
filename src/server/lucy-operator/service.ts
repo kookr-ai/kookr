@@ -12,7 +12,7 @@
  * store is given it is kept on disk (issue #4394), so a restart does not wipe it.
  */
 
-import type { LucyTurnDoneEvent, LucyTurnEvent, LucyTurnRequest } from '../../shared/contracts/lucy-turn.js';
+import type { LucyThreadResponse, LucyTurnDoneEvent, LucyTurnEvent, LucyTurnRequest } from '../../shared/contracts/lucy-turn.js';
 import { recordLucyOperatorTurn } from '../../core/lucy-operator/diagnostics.js';
 import type { LucyModelError, LucyModelPort } from '../../core/lucy-operator/model-port.js';
 import type { OperatorBriefingInput } from '../../core/lucy-operator/operator-briefing.js';
@@ -106,6 +106,8 @@ export interface LucyOperatorService {
    * out a task's question unprompted (issue #3711) and stores it with a note in place of the operator's words.
    */
   rememberSaid?(conversationId: string, note: string, said: string): void;
+  /** The shared conversation as remembered, for a second device to show (issue #4394). Secrets are hidden. */
+  thread(): LucyThreadResponse;
 }
 
 interface Conversation {
@@ -230,6 +232,14 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
     closeConversation: (conversationId) => {
       deps.launch?.closeConversation(conversationId);
       deps.actions?.closeConversation(conversationId);
+    },
+    thread: () => {
+      const shared = conversations.get(SHARED_HISTORY_KEY);
+      if (!shared || now() - shared.lastUsedAt > CONVERSATION_TTL_MS) return { messages: [], lastUsedAt: 0 };
+      return {
+        messages: shared.messages.map((m) => ({ role: m.role, text: redactSpeechSecrets(m.content), ...(m.note ? { note: true as const } : {}) })),
+        lastUsedAt: shared.lastUsedAt,
+      };
     },
     isBusy: (conversationId) => running.has(conversationId),
     atCapacity: () => running.size >= MAX_CONCURRENT_TURNS,

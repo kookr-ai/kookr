@@ -114,6 +114,7 @@ import { useBubbleDecision, type BubbleItem } from './bubble-decision.js';
 import { ColumnResizer } from './ColumnResizer.js';
 import { useClipThreadSync, useNoticeThreadSync, useTalkThreadSync } from './useThreadSync.js';
 import { useLucyBriefing } from './useLucyBriefing.js';
+import { useServerThread } from './useServerThread.js';
 import { useLucySaysThreadSync } from './useLucySays.js';
 import { announceOrWrite, writtenAsk, writtenPermissionNotice } from './unspoken-words.js';
 import { useLucyConversation } from '../store/lucy-conversation.js';
@@ -804,6 +805,8 @@ export function AvatarDock({
     else if (live.operatorFinal && live.operatorText) setHeardFinal((previous) => ({ seq: (previous?.seq ?? 0) + 1, text: live.operatorText }));
   }, [live.enabled, live.operatorFinal, live.operatorText]);
   // Everything said is recorded into the thread from here, which stays mounted while the panel is minimised.
+  // A device with no conversation of its own shows the one the server remembers (issue #4394).
+  useServerThread();
   useTalkThreadSync(live);
   useClipThreadSync(clips);
   useNoticeThreadSync(liveMessage, talkNoticeSeq);
