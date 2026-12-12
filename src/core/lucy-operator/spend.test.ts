@@ -89,6 +89,12 @@ describe('spendWords', () => {
     expect(spendWords(base, '24 hours')).toBe('$0.00, no task started in the 24 hours');
   });
 
+  test('no task started still names the older tasks worked on in that time', () => {
+    expect(spendWords({ ...base, carriedOver: { tasks: 1, lifetimeUsd: 40 } }, '24 hours')).toBe(
+      '$0.00, no task started in the 24 hours. 1 older task was also worked on in that time: their spend is not split by day and is not in this figure',
+    );
+  });
+
   test('a prior span with no spend, and a partial coverage, are stated', () => {
     expect(spendWords({ ...base, spentUsd: 3, tasks: 4, costKnownTasks: 3, coverage: 0.75, priorUsd: 0 }, '24 hours')).toBe(
       '$3.00 from 4 tasks started in the 24 hours (nothing was spent in the span before; cost known for 75% of them)',

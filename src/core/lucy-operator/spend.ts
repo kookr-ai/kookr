@@ -100,10 +100,15 @@ function deltaWords(current: number, prior: number | null): string | null {
  */
 export function spendWords(report: LucySpendReport | null | undefined, label: string): string | null {
   if (!report) return null;
-  if (report.tasks === 0) return `$0.00, no task started in the ${label}`;
-  if (report.costKnownTasks === 0) return null;
-  const notes = [deltaWords(report.spentUsd, report.priorUsd), report.coverage === null ? null : `cost known for ${Math.round(report.coverage * 100)}% of them`].filter((n): n is string => n !== null);
-  let words = `$${report.spentUsd.toFixed(2)} from ${report.tasks} task${report.tasks === 1 ? '' : 's'} started in the ${label}${notes.length ? ` (${notes.join('; ')})` : ''}`;
+  let words: string;
+  if (report.tasks === 0) {
+    words = `$0.00, no task started in the ${label}`;
+  } else {
+    if (report.costKnownTasks === 0) return null;
+    const notes = [deltaWords(report.spentUsd, report.priorUsd), report.coverage === null ? null : `cost known for ${Math.round(report.coverage * 100)}% of them`].filter((n): n is string => n !== null);
+    words = `$${report.spentUsd.toFixed(2)} from ${report.tasks} task${report.tasks === 1 ? '' : 's'} started in the ${label}${notes.length ? ` (${notes.join('; ')})` : ''}`;
+  }
+  // Long-running tasks are never left out silently, even when nothing new started (issue #4365).
   if (report.carriedOver.tasks > 0) {
     words += `. ${report.carriedOver.tasks} older task${report.carriedOver.tasks === 1 ? ' was' : 's were'} also worked on in that time: their spend is not split by day and is not in this figure`;
   }
