@@ -1113,7 +1113,11 @@ export class SessionBridge {
         : screenSnapshot !== null || seed.byteLength < snapshot.bytes.byteLength;
 
       this.lastAttachSeed = absolute ? 'absolute' : partialSeed || liveScreenSeed !== null ? 'viewport' : 'full';
-      this.historyAvailable = !absolute && !request.cursor && partialSeed;
+      // A resume brings the client's own retained view up to date and replaces
+      // nothing, so what it can still ask for is what a full replacement would
+      // add: the ring, when it is larger than the viewport budget. The client
+      // keeps the notice of the seed it resumes.
+      this.historyAvailable = !absolute && (request.cursor ? ringLarger : partialSeed);
       const transaction = randomUUID();
       // A suffix can omit persistent modes or a partial control sequence.
       // Only a complete origin seed or an already retained parser can supply
@@ -1122,15 +1126,19 @@ export class SessionBridge {
       // Resume cursors must describe the PTY after any post-classify resize.
       // A recaptured streaming snapshot can match; a pre-shrink Grok snapshot
       // will not, and must not claim exact recovery.
-      // A serialized screen is not the byte stream: it cannot vouch for parser
-      // state the serializer does not carry, so it never yields a cursor.
-      const resumable = !absolute && !replayFallback && screenSnapshot === null && liveScreenSeed === null
+      // A serialized screen is not the byte stream: it leaves out parser state
+      // the serializer does not carry (the scroll region, the mouse encoding).
+      // It still stands at a known source position with the parser at rest, so
+      // the client can resume from there without a gap or a duplicate; only the
+      // seed itself stays `approximate`.
+      const screenSeed = liveScreenSeed !== null || screenSnapshot !== null;
+      const resumable = !absolute && !replayFallback
         && snapshot.cols === seedCols && snapshot.rows === seedRows
-        && (!!request.cursor
+        && (!!request.cursor || screenSeed
           || (snapshot.originComplete && snapshot.start === 0 && seed.byteLength === snapshot.bytes.byteLength));
       const screenUnavailable = reconstruction?.kind === 'unavailable' && !replayFallback;
       const cursor = resumable ? {
-        epoch: snapshot.epoch, position: snapshot.end, geometryRevision: snapshot.geometryRevision,
+        epoch: snapshot.epoch, position: seedRange.end, geometryRevision: snapshot.geometryRevision,
         cols: snapshot.cols, rows: snapshot.rows,
       } : null;
       if ((this.v2ReplayEpoch && this.v2ReplayEpoch !== snapshot.epoch) || !connection.output.seed(seedRange, seed,
@@ -1138,7 +1146,7 @@ export class SessionBridge {
         { type: 'seed-end', generation: connection.generation, transaction, cursor,
           historyAvailable: this.historyAvailable,
           ...(screenUnavailable ? { screenUnavailable: true } : {}),
-          approximate: !resumable }, replayFallback)) {
+          approximate: !resumable || screenSeed }, replayFallback)) {
         connection.close(TERMINAL_CLOSE.continuityLost, 'terminal changed during capture');
         return;
       }

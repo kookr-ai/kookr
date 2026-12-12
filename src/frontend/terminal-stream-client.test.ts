@@ -320,6 +320,49 @@ describe('NFR-TERM-001: terminal streaming client', () => {
     h.client.stop(); h.writer.dispose();
   });
 
+  describe('the notice of a snapshot seed survives a resume (issue #3564)', () => {
+    const seedWithNotice = (h: ReturnType<typeof harness>, historyAvailable: boolean) => {
+      h.hello(); h.begin(); h.data('screen');
+      h.control({ type: 'seed-end', transaction: 't', cursor: { epoch: 'e', position: 6, geometryRevision: 1, cols: 80, rows: 24 },
+        approximate: true, historyAvailable });
+      h.settle();
+    };
+    /** The tab was hidden and shown again: a new socket resumes from the cursor and reports an exact, history-less seed. */
+    const resume = (h: ReturnType<typeof harness>) => {
+      h.socket.onclose?.({ code: 1006 });
+      h.client.retry();
+      const next = h.sockets.at(-1)!;
+      h.hello(next);
+      h.control({ type: 'seed-begin', transaction: 't', mode: 'resume' }, next);
+      next.onmessage?.({ data: new TextEncoder().encode('more').buffer });
+      h.control({ type: 'seed-end', transaction: 't', cursor: { epoch: 'e', position: 10, geometryRevision: 1, cols: 80, rows: 24 },
+        approximate: false, historyAvailable: false }, next);
+      h.settle();
+    };
+
+    test('keeps the approximate notice and the history action after the resume', () => {
+      const h = harness();
+      seedWithNotice(h, true);
+      expect(h.continuity.cursor?.position).toBe(6); // a snapshot seed is resumable
+      resume(h);
+      expect(h.sockets).toHaveLength(2);
+      expect(h.onState).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'live', approximate: true, historyAvailable: true }));
+      expect(h.continuity.cursor?.position).toBe(10);
+      h.client.stop(); h.writer.dispose();
+    });
+
+    test('does not bring back an action the server already refused', () => {
+      const h = harness();
+      seedWithNotice(h, true);
+      h.control({ type: 'history-unavailable' });
+      resume(h);
+      const last = h.onState.mock.lastCall?.[0];
+      expect(last).toMatchObject({ kind: 'live', approximate: true });
+      expect(last.historyAvailable).toBeUndefined();
+      h.client.stop(); h.writer.dispose();
+    });
+  });
+
   test('known lag stays recoverable and never automatically retries or claims the agent ended', () => {
     vi.useFakeTimers();
     const h = harness();

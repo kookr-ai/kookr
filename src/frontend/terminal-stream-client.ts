@@ -110,6 +110,12 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let previousState = '';
   let currentState: TerminalStreamState | null = null;
+  /**
+   * What the last full seed told the pane about older output. A resume brings
+   * the retained view up to date and replaces nothing, so it repeats this: the
+   * notice and the "Load earlier output" action survive hiding a tab.
+   */
+  let seedNotice: { approximate: boolean; historyAvailable: boolean } | null = null;
   const inputDelivery = options.inputDelivery ?? { uncertain: false };
 
   function state(next: TerminalStreamState) {
@@ -121,6 +127,7 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
     options.onState(next);
   }
   function withoutHistoryAction() {
+    if (seedNotice) seedNotice = { ...seedNotice, historyAvailable: false };
     if (!currentState?.historyAvailable) return;
     const next = { ...currentState };
     delete next.historyAvailable;
@@ -263,9 +270,12 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
           options.continuity.hadView = true;
           options.continuity.resumeUnavailable = !control.cursor;
           attempt.ready = !control.screenUnavailable;
+          const resumed = attempt.requestedCursor !== null && seedNotice !== null;
+          if (!resumed) seedNotice = { approximate: control.approximate, historyAvailable: control.historyAvailable };
+          const notice = seedNotice ?? { approximate: control.approximate, historyAvailable: control.historyAvailable };
           state(control.screenUnavailable
             ? { kind: 'unavailable', reason: 'current terminal screen unavailable' }
-            : { kind: 'live', approximate: control.approximate, ...(control.historyAvailable ? { historyAvailable: true } : {}) });
+            : { kind: 'live', approximate: notice.approximate, ...(notice.historyAvailable ? { historyAvailable: true } : {}) });
           // A resize during seeding was dropped (resize() no-ops until ready) and
           // the fit scheduler will not re-emit it because xterm already matches the
           // new geometry. Reconcile the server PTY to the live geometry now, or it
