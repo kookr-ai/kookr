@@ -3208,6 +3208,8 @@ function implicitClaudeCodeLaunchable(
  * The Claude account a launch runs on: the launch's own account, else the
  * playbook frontmatter `account` (#4329). The frontmatter value is a default,
  * so it is dropped (logged) on another agent, as model/effort defaults are.
+ * A launch that names no agent is steered onto claude-code instead (see
+ * `wantsClaudeFeatures`), so the drop only happens under an explicit pin.
  */
 export function resolvePlaybookClaudeAccount(
   agentType: AgentType,

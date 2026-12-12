@@ -771,7 +771,8 @@ export function wireEventPipeline(deps: EventPipelineDeps): {
         // must not close the task mid-conversation. Only operator-delivered
         // prompts count; Kookr's nudges and the agent's own wake-ups do not, so
         // a hung agent still completes (#1560). Stamping before any merge is
-        // harmless: the sweep compares the stamp with the merge time.
+        // harmless because the sweep compares the stamp with the PR's merge time
+        // (a PR without a known merge time is never selected as delivered).
         if (meta.origin !== 'replay' && pipelineEvent.type === 'user_prompt') {
           if (taskStore.clearFinishedSignal(ownerTask.id) || operatorPrompt) {
             taskStore.markNewWorkRequested(ownerTask.id);
