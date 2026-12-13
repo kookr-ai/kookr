@@ -25,7 +25,7 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { redactCredentials } from '../../integrations/telegram/redact.js';
+import { redactSecrets } from '../../core/redact-secrets.js';
 import { isTerminalStatus, type TaskStatus } from '../../core/task-status.js';
 import { isWithinQuietHours, type QuietHoursWindow } from '../../shared/contracts/quiet-hours.js';
 import {
@@ -66,8 +66,42 @@ export const ASK_WAIT_ATTACHED_MS = 5 * ASK_WAIT_POLL_INTERVAL_MS;
  * the task after all (the CLI was killed, or its `--wait=<s>` window ran out just before the answer).
  */
 export const ASK_WAIT_FALLBACK_MS = 15_000;
-/** Stands in for a question/context that looked like a credential (the detector's own sentinel points at a dashboard view asks do not have). */
-const REDACTED_PLACEHOLDER = '[redacted — looked like a credential]';
+
+/**
+ * Matches secret key-value assignments whose value is wrapped in single or double quotes, including
+ * JSON fields (`"api_key": "..."`) and multi-word quoted shell values (`password="my secret"`).
+ * Runs before `redactSecrets` so spaces inside quotes do not leave trailing secret words exposed.
+ * Bounded identifier quantifiers keep the match strictly linear in input length.
+ */
+const QUOTED_SECRET_ASSIGNMENT_RE =
+  /(?:(?:"[A-Za-z0-9_-]{0,40}(?:api[_-]?key|token|secret|password)"|'[A-Za-z0-9_-]{0,40}(?:api[_-]?key|token|secret|password)')|\b[A-Za-z0-9_-]{0,40}(?:api[_-]?key|token|secret|password))\s*[:=]\s*(?:"(?:\\[^\r\n]|[^"\\\r\n])+"|'(?:\\[^\r\n]|[^'\\\r\n])+')/gi;
+
+/**
+ * Matches a PEM private-key header whose block had no closing `-----END ...-----` line (for
+ * example, a 2048-bit RSA key truncated to fit `maxContextChars`). Starts with a fixed literal
+ * prefix and bounded label spans so scanning stays linear.
+ */
+const UNTERMINATED_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,20}-----/i;
+
+/**
+ * Scrubs credential-shaped spans from `kookr ask` text while leaving ordinary prose intact.
+ *
+ * Unlike Telegram's whole-message `redactCredentials` helper (which rejects bare words such as
+ * "token" or "secret" and replaces the entire string), operator questions routinely discuss LLM
+ * token budgets, design tokens, or password policies. This helper masks only actual secret
+ * formats — known key prefixes (`sk-`, `ghp_`, `xoxb-`, `AKIA`, JWTs, etc.), auth/cookie headers,
+ * `key=value` / quoted secret assignments, and PEM blocks (including truncated private keys) — in
+ * place with `[REDACTED]`.
+ */
+export function redactAskSecrets(text: string): string {
+  let out = text.replace(QUOTED_SECRET_ASSIGNMENT_RE, '[REDACTED]');
+  out = redactSecrets(out);
+  const pemMatch = UNTERMINATED_PRIVATE_KEY_RE.exec(out);
+  if (pemMatch) {
+    out = out.slice(0, pemMatch.index) + '[REDACTED]';
+  }
+  return out;
+}
 
 /** Whether an ask with this lifetime (timeout, in ms) is long-lived: counted against its own pending cap. */
 function isLongLived(lifetimeMs: number): boolean {
@@ -357,7 +391,7 @@ export class AskService {
     if (new Set(options.map((o) => o.toLowerCase())).size !== options.length) {
       return invalid('options must be distinct');
     }
-    if (options.some((label) => redactCredentials(label) !== label)) {
+    if (options.some((label) => redactAskSecrets(label) !== label)) {
       return { ok: false, error: { code: 'redacted_option' } };
     }
     const links = input.links ?? [];
@@ -367,7 +401,7 @@ export class AskService {
       if (problem) return invalid(problem);
       // A URL cannot be partly replaced with a placeholder and still open, so one that looks like it
       // carries a credential is refused outright.
-      if (redactCredentials(link.url) !== link.url || (link.label !== undefined && redactCredentials(link.label) !== link.label)) {
+      if (redactAskSecrets(link.url) !== link.url || (link.label !== undefined && redactAskSecrets(link.label) !== link.label)) {
         return invalid('a link looks like it contains a credential');
       }
     }
@@ -385,9 +419,8 @@ export class AskService {
     if (defaultOption !== undefined && !options.includes(defaultOption.trim())) {
       return invalid('defaultOption must be one of the options');
     }
-    const scrub = (text: string): string => (redactCredentials(text) === text ? text : REDACTED_PLACEHOLDER);
-    const safeQuestion = scrub(question);
-    const safeContext = context === undefined ? undefined : scrub(context);
+    const safeQuestion = redactAskSecrets(question);
+    const safeContext = context === undefined ? undefined : redactAskSecrets(context);
     const redacted: Array<'question' | 'context'> = [];
     if (safeQuestion !== question) redacted.push('question');
     if (safeContext !== context) redacted.push('context');

@@ -420,7 +420,7 @@ export async function runAskCli(argv: string[], io: AskCliIo = {}): Promise<numb
   let ask = body.ask;
   const redacted = Array.isArray(body.redacted) ? (body.redacted as string[]) : [];
   if (redacted.length > 0 && !args.json) {
-    err.error(`kookr ask: warning: your ${redacted.join(' and ')} looked like it contained a credential and was replaced with a placeholder. Rephrase without secrets and ask again.`);
+    err.error(`kookr ask: warning: your ${redacted.join(' and ')} contained a credential-like value that was replaced with [REDACTED].`);
   }
 
   if (args.waitSec === undefined) {
