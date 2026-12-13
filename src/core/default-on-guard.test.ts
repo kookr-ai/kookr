@@ -74,14 +74,49 @@ describe('hasOffDefault', () => {
     expect(hasOffDefault(row('KOOKR_ENABLE_THING', def, 'Any non-empty value'))).toBe(true);
   });
 
-  it.each(['unset', 'not set', '`0`'])('treats a default %s as off when the Effect cell starts with Opt-in', (def) => {
-    expect(hasOffDefault(row('KOOKR_X', def, 'Any non-empty value', 'Opt-in. Turns the thing on.'))).toBe(true);
+  it.each([
+    ['unset', '`on` / `off`'],
+    ['unset', '`true` / `false`'],
+    ['not set', '`yes` / `no`'],
+    ['`0`', '`1` / `0`'],
+    ['unset', '`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`'],
+    ['unset', 'Boolean'],
+    ['unset', '`true` / `false`.'],
+    ['unset (set `true` to turn on)', '`true` / `false`'],
+  ])('default %s with boolean switch accepted values %s is off', (def, accepted) => {
+    expect(hasOffDefault(row('KOOKR_X', def, accepted))).toBe(true);
   });
 
-  // Calling itself opt-in is the row's own word that it is a switch, so it
-  // counts even for a value-carrying row (the audit-archive pruning caps).
-  it('treats a numeric row whose Effect cell starts with Opt-in as off', () => {
-    expect(hasOffDefault(row('KOOKR_X_MAX_COUNT', 'unset', 'Non-negative integer', 'Opt-in cap for archives.'))).toBe(true);
+  it.each(['unset', 'not set', '`0`'])(
+    'treats a default %s as off when accepted values are boolean and Effect starts with Opt-in',
+    (def) => {
+      expect(hasOffDefault(row('KOOKR_X', def, '`on` / `off`', 'Opt-in. Turns the thing on.'))).toBe(true);
+      expect(hasOffDefault(row('KOOKR_X', def, '`true` / `false`', 'Opt-in. Turns the thing on.'))).toBe(true);
+    },
+  );
+
+  // Non-switch value-carrying rows (lists, caps, arbitrary values) must not be
+  // flagged as off-by-default switches even when Default is unset and Effect
+  // starts with "Opt-in" (regression for PR #4255 / KOOKR_LUCY_OPERATOR_PROVIDERS).
+  it.each([
+    [
+      'KOOKR_LUCY_OPERATOR_PROVIDERS',
+      'unset',
+      'Comma-separated OpenRouter provider tags, or `any` (`auto` means the same)',
+      'Opt-in override. Unset, `any` or `auto` sends no `provider` field.',
+    ],
+    [
+      'KOOKR_LUCY_OPERATOR_PROVIDERS',
+      'unset (no provider pinned)',
+      'Comma-separated OpenRouter provider tags, or `any` (`auto` means the same)',
+      'Opt-in override. Unset, `any` or `auto` sends no `provider` field.',
+    ],
+    ['KOOKR_X_PROVIDERS', 'unset', 'Comma-separated provider tags to enable', 'Opt-in override.'],
+    ['KOOKR_X_MAX_COUNT', 'unset', 'Non-negative integer', 'Opt-in cap for archives.'],
+    ['KOOKR_X', 'unset', 'Any non-empty value', 'Opt-in. Turns the thing on.'],
+    ['KOOKR_X_MODE', 'unset', '`auto` / `fast` / `off`', 'Opt-in mode override.'],
+  ])('does not treat non-switch row %s (%s) as an off switch', (name, def, accepted, effect) => {
+    expect(hasOffDefault(row(name, def, accepted, effect))).toBe(false);
   });
 
   it('does not read a later mention of opt-in, or one with a real default, as off', () => {
@@ -109,6 +144,10 @@ describe('hasOffDefault', () => {
     ['`0`', 'Non-negative integer cents'],
     ['`0`', '`0` disables, a positive number sets the limit'],
     ['unset', '`1` or a path'],
+    ['unset', '`0`'],
+    ['unset', '`0` / `false` / `off` / `no`'],
+    ['unset (on)', '`on` / `off`'],
+    ['unset', '`0.1` to enable'],
     ['`1`', '`1` / `true`'],
     ['`0.5`', '`1`'],
     ['`00`', '`1` to enable'],
@@ -167,6 +206,19 @@ describe('checkDefaultOn', () => {
     expect(checkDefaultOn(md, NONE).issues).toHaveLength(1);
   });
 
+  it('passes a list-valued unset opt-in var while still rejecting a real off-by-default switch', () => {
+    const md = doc(
+      '| `KOOKR_LUCY_OPERATOR_PROVIDERS` | unset | Comma-separated OpenRouter provider tags, or `any` (`auto` means the same) | Opt-in override. Unset sends no `provider` field. |',
+      '| `KOOKR_NEW_SWITCH` | unset | `on` / `off` | Opt-in switch for the new feature. |',
+      '| `KOOKR_OTHER_SWITCH` | unset | `true` / `false` | Turns the other feature on. |',
+    );
+    const result = checkDefaultOn(md, NONE);
+    expect(result.issues).toEqual([
+      { name: 'KOOKR_NEW_SWITCH', line: 6, defaultValue: 'unset' },
+      { name: 'KOOKR_OTHER_SWITCH', line: 7, defaultValue: 'unset' },
+    ]);
+  });
+
   it('passes a kill switch and a default-on switch', () => {
     const md = doc(
       '| `KOOKR_THING_DISABLED` | unset | `1` to disable | Turns the thing off. |',
@@ -210,12 +262,16 @@ describe('checkDefaultOn', () => {
         'KOOKR_WEBHOOK_ALLOW_PRIVATE',
         'KOOKR_HOSTED_RELAY_OPS_GATES_MET',
         'KOOKR_RELAY_ALLOW_INSECURE_BIND',
-        'KOOKR_REMOTE_COMMAND_AUDIT_MAX_ARCHIVE_COUNT',
-        'KOOKR_REMOTE_COMMAND_AUDIT_MAX_ARCHIVE_AGE_DAYS',
       ]),
     );
-    // Credential, token and URL rows are configuration, not switches.
-    for (const name of ['KOOKR_OPENROUTER_API_KEY', 'KOOKR_TELEGRAM_BOT_TOKEN', 'KOOKR_WEBHOOK_URL']) {
+    // Value-carrying rows (credentials, tokens, URLs, numeric caps) are configuration, not switches.
+    for (const name of [
+      'KOOKR_OPENROUTER_API_KEY',
+      'KOOKR_TELEGRAM_BOT_TOKEN',
+      'KOOKR_WEBHOOK_URL',
+      'KOOKR_REMOTE_COMMAND_AUDIT_MAX_ARCHIVE_COUNT',
+      'KOOKR_REMOTE_COMMAND_AUDIT_MAX_ARCHIVE_AGE_DAYS',
+    ]) {
       expect(flagged).not.toContain(name);
     }
   });
