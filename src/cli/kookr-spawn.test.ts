@@ -35,6 +35,8 @@ import {
   taskMatchesSpawn,
   cwdEquivalent,
   formatReconcileRecovered,
+  formatServerErrorSummary,
+  isDefiniteServerRefusal,
   isReconcilableStatus,
   DEFAULT_REDEPLOY_WAIT_MS,
   defaultProbeBudgetMs,
@@ -1681,6 +1683,73 @@ describe('isReconcilableStatus (#1591)', () => {
   });
 });
 
+describe('formatServerErrorSummary & isDefiniteServerRefusal', () => {
+  it('includes HTTP status, structured code, and message without redundant HTTP echo', () => {
+    expect(
+      formatServerErrorSummary({
+        status: 503,
+        message: 'Data-directory disk free is critical; run the disk-reclaim skill',
+        body: { code: 'data_directory_disk_critical', reason: 'data_directory_disk_critical' },
+      }),
+    ).toBe('HTTP 503 data_directory_disk_critical: Data-directory disk free is critical; run the disk-reclaim skill');
+
+    expect(
+      formatServerErrorSummary({
+        status: 500,
+        message: 'down',
+        body: { error: 'down' },
+      }),
+    ).toBe('HTTP 500: down');
+
+    expect(
+      formatServerErrorSummary({
+        status: 502,
+        message: 'HTTP 502',
+        body: null,
+      }),
+    ).toBe('HTTP 502');
+
+    expect(
+      formatServerErrorSummary({
+        status: 503,
+        message: 'redeploying soon',
+        body: { reason: 'redeploying' },
+      }),
+    ).toBe('HTTP 503 redeploying: redeploying soon');
+  });
+
+  it('classifies 503 data_directory_disk_critical as a definite refusal, not transient 5xx', () => {
+    expect(
+      isDefiniteServerRefusal({
+        kind: 'server_error',
+        status: 503,
+        body: { code: 'data_directory_disk_critical' },
+      }),
+    ).toBe(true);
+    expect(
+      isDefiniteServerRefusal({
+        kind: 'server_error',
+        status: 503,
+        body: { code: 'event_loop_saturated' },
+      }),
+    ).toBe(false);
+    expect(
+      isDefiniteServerRefusal({
+        kind: 'server_error',
+        status: 500,
+        body: { error: 'boom' },
+      }),
+    ).toBe(false);
+    expect(
+      isDefiniteServerRefusal({
+        kind: 'server_error',
+        status: 429,
+        body: { code: 'data_directory_disk_critical' },
+      }),
+    ).toBe(false);
+  });
+});
+
 describe('postTaskWithReconcile (#1591)', () => {
   function basePostArgs(baseUrl: string, idempotencyKey: string | null = null) {
     return { baseUrl, prompt: 'hi', cwd: '/tmp/x', agent: null, criteria: null, idempotencyKey };
@@ -1775,6 +1844,41 @@ describe('postTaskWithReconcile (#1591)', () => {
       expect(calls).toBe(1);
       expect(result.kind).toBe('server_error');
       if (result.kind === 'server_error') expect(result.status).toBe(429);
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it('does NOT retry a 503 data_directory_disk_critical refusal even when a key is set', async () => {
+    let calls = 0;
+    const onRetry = vi.fn();
+    const { server, baseUrl } = await startFakeApi(() => {
+      calls += 1;
+      return {
+        status: 503,
+        headers: { 'Retry-After': '2' },
+        body: JSON.stringify({
+          code: 'data_directory_disk_critical',
+          reason: 'data_directory_disk_critical',
+          error: 'Data-directory disk free is critical; run the disk-reclaim skill to free space safely.',
+          retryAfterSeconds: 2,
+        }),
+      };
+    });
+    try {
+      const result = await postTaskWithReconcile({
+        postArgs: basePostArgs(baseUrl, 'k-disk'),
+        idempotencyKey: 'k-disk',
+        sleep: async () => {},
+        onRetry,
+      });
+      expect(calls).toBe(1);
+      expect(onRetry).not.toHaveBeenCalled();
+      expect(result.kind).toBe('server_error');
+      if (result.kind === 'server_error') {
+        expect(result.status).toBe(503);
+        expect(result.body?.code).toBe('data_directory_disk_critical');
+      }
     } finally {
       await closeServer(server);
     }
@@ -3141,7 +3245,215 @@ describe('main', () => {
       expect(codes).toEqual([EXIT_SERVER_ERROR]);
       const rendered = errBucket.errors.join('\n');
       expect(rendered).toContain('no task was created');
+      expect(rendered).toContain('HTTP 500: down');
       expect(rendered).not.toContain('Check the dashboard'); // AC4
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it('carries HTTP status, server code, and message into exit-4 output when reconcile probe finds no task', async () => {
+    let gets = 0;
+    const serverMsg = 'Server saturated: event-loop delay p95 1420.0ms >= threshold 1000ms. Retry after 2s.';
+    const { server, baseUrl } = await startFakeApi(
+      () => ({
+        status: 503,
+        body: JSON.stringify({
+          error: serverMsg,
+          code: 'event_loop_saturated',
+          retryAfterSeconds: 2,
+        }),
+      }),
+      undefined,
+      () => {
+        gets += 1;
+        return { status: 200, body: JSON.stringify([]) };
+      },
+    );
+    try {
+      // Human output
+      {
+        const { io } = makeConsoleCapture();
+        const errBucket = makeConsoleCapture();
+        const { codes, exit } = makeExitCapture();
+        await main({
+          argv: ['hello'],
+          env: { KOOKR_API_BASE_URL: baseUrl },
+          stdin: ttyStdin(),
+          cwd: tmpCwd,
+          out: io,
+          err: errBucket.io,
+          exit,
+          sleep: async () => {},
+        });
+        expect(codes).toEqual([EXIT_SERVER_ERROR]);
+        expect(gets).toBe(1); // reconcile probe still runs for ambiguous 5xx
+        const rendered = errBucket.errors.join('\n');
+        expect(rendered).toContain('no task was created');
+        expect(rendered).toContain('HTTP 503 event_loop_saturated');
+        expect(rendered).toContain(serverMsg);
+      }
+
+      // JSON output
+      {
+        const { io, logs } = makeConsoleCapture();
+        const errBucket = makeConsoleCapture();
+        const { codes, exit } = makeExitCapture();
+        await main({
+          argv: ['hello', '--json'],
+          env: { KOOKR_API_BASE_URL: baseUrl },
+          stdin: ttyStdin(),
+          cwd: tmpCwd,
+          out: io,
+          err: errBucket.io,
+          exit,
+          sleep: async () => {},
+        });
+        expect(codes).toEqual([EXIT_SERVER_ERROR]);
+        expect(gets).toBe(2);
+        const envelope = parseSingleJsonLog(logs);
+        expect(envelope).toMatchObject({
+          ok: false,
+          code: 'SERVER_ERROR',
+          details: {
+            reconciled: true,
+            status: 503,
+            serverCode: 'event_loop_saturated',
+            serverMessage: serverMsg,
+          },
+        });
+        expect(envelope.message).toContain('HTTP 503 event_loop_saturated');
+        expect(envelope.message).toContain(serverMsg);
+      }
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it('carries HTTP status and server message when reconcile probe itself fails (unknown)', async () => {
+    const { server, baseUrl } = await startFakeApi(
+      () => ({
+        status: 502,
+        body: JSON.stringify({ code: 'upstream_reset', error: 'proxy connection reset' }),
+      }),
+      // no tasksHandler → GET /api/tasks 404s so probe ends in unknown
+    );
+    try {
+      const { io, logs } = makeConsoleCapture();
+      const errBucket = makeConsoleCapture();
+      const { codes, exit } = makeExitCapture();
+      await main({
+        argv: ['hello', '--json'],
+        env: { KOOKR_API_BASE_URL: baseUrl },
+        stdin: ttyStdin(),
+        cwd: tmpCwd,
+        out: io,
+        err: errBucket.io,
+        exit,
+        sleep: async () => {},
+      });
+      expect(codes).toEqual([EXIT_SERVER_ERROR]);
+      const envelope = parseSingleJsonLog(logs);
+      expect(envelope).toMatchObject({
+        ok: false,
+        code: 'SERVER_ERROR',
+        details: {
+          reconciled: false,
+          status: 502,
+          serverCode: 'upstream_reset',
+          serverMessage: 'proxy connection reset',
+        },
+      });
+      expect(envelope.message).toContain('HTTP 502 upstream_reset: proxy connection reset');
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it('surfaces 503 data_directory_disk_critical as a clear refusal without probing or retrying', async () => {
+    let posts = 0;
+    let gets = 0;
+    const diskMsg =
+      'Data-directory disk free is critical (2.1% / 512MB at /home/user/.kookr). ' +
+      'Refusing new task launches to avoid ENOSPC. Reclaim/reap paths remain available; ' +
+      'run the disk-reclaim skill to free space safely.';
+    const { server, baseUrl } = await startFakeApi(
+      () => {
+        posts += 1;
+        return {
+          status: 503,
+          headers: { 'Retry-After': '2' },
+          body: JSON.stringify({
+            error: diskMsg,
+            code: 'data_directory_disk_critical',
+            reason: 'data_directory_disk_critical',
+            pressureCause: 'data_directory_free_space_critical',
+            retryAfterSeconds: 2,
+          }),
+        };
+      },
+      undefined,
+      () => {
+        gets += 1;
+        return { status: 200, body: JSON.stringify([]) };
+      },
+    );
+    try {
+      // Keyless human mode: clear refusal, no reconcile probe
+      {
+        const { io } = makeConsoleCapture();
+        const errBucket = makeConsoleCapture();
+        const { codes, exit } = makeExitCapture();
+        await main({
+          argv: ['hello'],
+          env: { KOOKR_API_BASE_URL: baseUrl },
+          stdin: ttyStdin(),
+          cwd: tmpCwd,
+          out: io,
+          err: errBucket.io,
+          exit,
+          sleep: async () => {},
+        });
+        expect(codes).toEqual([EXIT_SERVER_ERROR]);
+        expect(posts).toBe(1);
+        expect(gets).toBe(0);
+        const rendered = errBucket.errors.join('\n');
+        expect(rendered).toContain('launch refused (HTTP 503 data_directory_disk_critical)');
+        expect(rendered).toContain('disk-reclaim');
+        expect(rendered).not.toContain('no task was created');
+        expect(rendered).not.toContain('ambiguous launch outcome');
+      }
+
+      // Keyed --json mode: no retry loop, structured status + serverCode + message
+      {
+        const { io, logs } = makeConsoleCapture();
+        const errBucket = makeConsoleCapture();
+        const { codes, exit } = makeExitCapture();
+        await main({
+          argv: ['hello', '--idempotency-key', 'disk-key', '--json'],
+          env: { KOOKR_API_BASE_URL: baseUrl },
+          stdin: ttyStdin(),
+          cwd: tmpCwd,
+          out: io,
+          err: errBucket.io,
+          exit,
+          sleep: async () => {},
+        });
+        expect(codes).toEqual([EXIT_SERVER_ERROR]);
+        expect(posts).toBe(2); // exactly 1 POST for this second invocation
+        expect(gets).toBe(0);
+        const envelope = parseSingleJsonLog(logs);
+        expect(envelope).toMatchObject({
+          ok: false,
+          code: 'SERVER_ERROR',
+          message: diskMsg,
+          details: {
+            status: 503,
+            serverCode: 'data_directory_disk_critical',
+          },
+        });
+        expect(errBucket.errors).toEqual([]);
+      }
     } finally {
       await closeServer(server);
     }
@@ -3235,8 +3547,13 @@ describe('main', () => {
       });
       expect(codes).toEqual([EXIT_SERVER_ERROR]);
       const envelope = parseSingleJsonLog(logs);
-      expect(envelope).toMatchObject({ ok: false, code: 'SERVER_ERROR', details: { reconciled: true } });
+      expect(envelope).toMatchObject({
+        ok: false,
+        code: 'SERVER_ERROR',
+        details: { reconciled: true, status: 500, serverMessage: 'down' },
+      });
       expect(envelope.message).toContain('no task was created');
+      expect(envelope.message).toContain('HTTP 500: down');
     } finally {
       await closeServer(server);
     }
@@ -3366,8 +3683,32 @@ describe('main', () => {
       expect(codes).toEqual([EXIT_SERVER_ERROR]); // never a false success
       expect(gets).toBe(0); // skip mode does not probe (a match would be a sibling)
       const rendered = errBucket.errors.join('\n');
+      expect(rendered).toContain('HTTP 500: timeout');
       expect(rendered).toContain('--idempotency-key');
       expect(rendered).not.toContain('Check the dashboard');
+
+      // --json under --dedupe=skip also carries status and server message
+      const jsonOut = makeConsoleCapture();
+      const jsonErr = makeConsoleCapture();
+      const jsonExit = makeExitCapture();
+      await main({
+        argv: ['hello', '--dedupe=skip', '--json'],
+        env: { KOOKR_API_BASE_URL: baseUrl },
+        stdin: ttyStdin(),
+        cwd: tmpCwd,
+        out: jsonOut.io,
+        err: jsonErr.io,
+        exit: jsonExit.exit,
+        sleep: async () => {},
+      });
+      expect(jsonExit.codes).toEqual([EXIT_SERVER_ERROR]);
+      const envelope = parseSingleJsonLog(jsonOut.logs);
+      expect(envelope).toMatchObject({
+        ok: false,
+        code: 'SERVER_ERROR',
+        details: { reconciled: false, status: 500, serverMessage: 'timeout' },
+      });
+      expect(envelope.message).toContain('HTTP 500: timeout');
     } finally {
       await closeServer(server);
     }
