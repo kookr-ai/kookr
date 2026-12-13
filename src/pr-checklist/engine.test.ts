@@ -506,7 +506,16 @@ describe('the test corpus a new source module is looked up in', () => {
   });
 
   it('a new module referenced only from a .test.mjs file is not reported as untested', async () => {
-    const git = gitWithTests('plugin/hooks/probe.test.mjs');
+    const candidate = 'plugin/hooks/probe.test.mjs';
+    const baseGit = gitWithTests(candidate);
+    const git: GitRunner = async (args) => {
+      if (args[0] === 'ls-files' && args[1] === '--') {
+        const specs = args.slice(2);
+        const matched = specs.some((s) => s.startsWith('*.') && candidate.endsWith(s.slice(1)));
+        return { stdout: matched ? candidate : '', stderr: '', exitCode: 0 };
+      }
+      return baseGit(args);
+    };
     const read = async (p: string) =>
       p.endsWith('probe.test.mjs') ? "import { probe } from './zz-bubble-probe.js';" : readTests(p);
     const report = await collectAndVerify({ cwd: '/repo', base: 'main', body: null, gitRunner: git, readFileText: read });
