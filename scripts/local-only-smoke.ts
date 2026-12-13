@@ -9,8 +9,8 @@ import { LocalDtachBackend } from '../src/adapters/local-dtach-backend.js';
 import { createKookrServerInternal } from '../src/server/index.js';
 import type { SnapshotMessage } from '../src/shared/contracts/messages.js';
 import { firstReadyKookrSTTEndpoint } from '../src/shared/contracts/speech.js';
+import { applyLocalOnlySmokeEnv } from './local-only-smoke-env.js';
 import { assertKookrDiff, snapshotDir } from './local-only-smoke-files.js';
-import { TEST_FEATURE_KILL_SWITCHES } from '../test/scrub-agent-env.js';
 
 const textDecoder = new TextDecoder();
 
@@ -217,21 +217,7 @@ async function readDashboardSnapshot(port: number): Promise<SnapshotMessage> {
 
 async function main(): Promise<void> {
   const previousRelay = process.env.KOOKR_RELAY_URL;
-  delete process.env.KOOKR_RELAY_URL;
-  // Verify the default persistence model even when the operator opts into legacy JSON storage.
-  process.env.KOOKR_TASK_STORE = 'sqlite';
-  process.env.KOOKR_FAKE_TERMINAL = 'false';
-  process.env.KOOKR_USE_FAKE_AGENT = 'false';
-  process.env.KOOKR_STT = 'false';
-  process.env.KOOKR_TTS = 'false';
-  process.env.KOOKR_REMOTE_CHAT_DISABLED = '1';
-  // Features that are on by default (issue #3937) would sample the host, write
-  // their own state files or reach GitHub from this server; the smoke checks the
-  // core local-only contract, so it starts them switched off like the test suites.
-  Object.assign(process.env, TEST_FEATURE_KILL_SWITCHES);
-  // Outside Vitest the resource watchdog still switches itself on under host pressure (20 or more dtach
-  // sessions), then writes its state files and launches an investigation task inside this server.
-  process.env.KOOKR_RESOURCE_WATCHDOG_AUTO_ENABLE = '0';
+  applyLocalOnlySmokeEnv(process.env);
 
   const tempRoot = mkdtempSync(join(tmpdir(), 'kookr-local-only-smoke-'));
   const home = join(tempRoot, 'home');

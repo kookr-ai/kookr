@@ -80,6 +80,8 @@ describe('local-only smoke filesystem assertion', () => {
     'nested/resource-watchdog.state.json',
     'resource-watchdog-audit.jsonl.1',
     'nested/resource-watchdog-audit.jsonl',
+    'operational-alerts.jsonl',
+    'operational-alerts.jsonl.1',
     'tasks.json.pre-sqlite-',
     'tasks.json.pre-sqlite-unrelated',
     'tasks.json.pre-sqlite-2026-09-14T02-20-45-356Z.extra',
