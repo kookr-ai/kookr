@@ -2725,8 +2725,8 @@ stdout and rewrites every row that carries a `kookr:check` marker:
   asking you to tick it if you did the work, or give the reason.
 
 A repository whose tests live outside the built-in test paths (a `test/` or
-`tests/` directory at any depth, `*.test.{js,jsx,ts,tsx}`,
-`*.spec.{js,jsx,ts,tsx}` and `*.test.sh`) can declare more in
+`tests/` directory at any depth, `*.test.{js,jsx,mjs,cjs,ts,tsx,mts,cts}`,
+`*.spec.{js,jsx,mjs,cjs,ts,tsx,mts,cts}` and `*.test.sh`) can declare more in
 `.kookr/pr-checklist.json`, for example `{ "testGlobs": ["*.check.ts", "qa/"] }`.
 Both verbs then count those files as tests for the `tests` and `new-tests` rows,
 the new-module test lookup and the env-variable scan. `*` and `?` stay in one

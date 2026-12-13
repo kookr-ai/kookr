@@ -19,12 +19,17 @@ export interface BoxEvidence {
 
 /**
  * Paths the `tests` / `new-tests` rows count as tests: anything under a `test/`
- * or `tests/` directory, JS/TS `*.test.*` / `*.spec.*` files, and shell tests
+ * or `tests/` directory, JS/TS `*.test.*` / `*.spec.*` files (including ESM/CJS
+ * `.mjs`, `.cjs`, `.mts`, and `.cts` modules), and shell tests
  * (`*.test.sh`, e.g. `.claude/hooks-tests/`). The env-variable scan skips the
  * same files (`isTestFile`), so a variable only a test reads is not reported
  * as a new product env var.
  */
-export const TEST_FILE_PATTERNS: readonly RegExp[] = [/(^|\/)tests?\//, /\.(?:test|spec)\.[jt]sx?$/, /\.test\.sh$/];
+export const TEST_FILE_PATTERNS: readonly RegExp[] = [
+  /(^|\/)tests?\//,
+  /\.(?:test|spec)\.[cm]?[jt]sx?$/,
+  /\.test\.sh$/,
+];
 
 /**
  * True when `path` is a test file by the `tests` evidence rule. `extra` holds

@@ -116,7 +116,13 @@ describe('evaluateAttestation', () => {
   it.each([
     ['tests', 'src/core/example.test.ts'],
     ['tests', 'src/core/example.spec.tsx'],
+    ['tests', 'plugin/hooks/example.test.mjs'],
+    ['tests', 'plugin/hooks/example.test.cjs'],
+    ['tests', 'scripts/example.test.mts'],
+    ['tests', 'scripts/example.spec.cts'],
     ['new-tests', 'test/example.test.ts'],
+    ['new-tests', 'plugin/hooks/example.test.mjs'],
+    ['new-tests', 'plugin/hooks/example.spec.cjs'],
     ['integration-tests', 'tests/integration/example.test.ts'],
     ['e2e-tests', 'tests/e2e/example.spec.ts'],
     ['docs', 'docs/operations/local-services.md'],
@@ -396,15 +402,24 @@ describe('expected lines on a rejected row (#3651)', () => {
 });
 
 describe('isTestFile / tests evidence (#4226)', () => {
-  it('counts shell tests, JS/TS tests and test directories, but not product source', () => {
+  it('counts shell tests, JS/TS (including ESM/CJS) tests and test directories, but not product source', () => {
     expect(isTestFile('.claude/hooks-tests/bash-wait-nudge.test.sh')).toBe(true);
     expect(isTestFile('src/a.test.ts')).toBe(true);
     expect(isTestFile('src/a.spec.tsx')).toBe(true);
+    expect(isTestFile('plugin/hooks/guard.test.mjs')).toBe(true);
+    expect(isTestFile('plugin/hooks/guard.test.cjs')).toBe(true);
+    expect(isTestFile('scripts/check.test.mts')).toBe(true);
+    expect(isTestFile('scripts/check.spec.cts')).toBe(true);
     expect(isTestFile('test/helpers.ts')).toBe(true);
     expect(isTestFile('src/a.ts')).toBe(false);
+    expect(isTestFile('plugin/hooks/guard.mjs')).toBe(false);
+    expect(isTestFile('plugin/hooks/guard.cjs')).toBe(false);
+    expect(isTestFile('plugin/hooks/guard.test.xjs')).toBe(false);
     expect(isTestFile('scripts/run-tests.sh')).toBe(false);
     expect(hasEvidence('tests', ['.claude/hooks-tests/x.test.sh'])).toBe(true);
     expect(hasEvidence('new-tests', ['.claude/hooks-tests/x.test.sh'])).toBe(true);
+    expect(hasEvidence('tests', ['plugin/hooks/guard.test.mjs'])).toBe(true);
+    expect(hasEvidence('new-tests', ['plugin/hooks/guard.test.cjs'])).toBe(true);
   });
 });
 

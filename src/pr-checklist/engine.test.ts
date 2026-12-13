@@ -480,10 +480,12 @@ describe('the test corpus a new source module is looked up in', () => {
     return '';
   };
 
-  it('lists .test and .spec files in .ts, .tsx, .js and .jsx, and the two test directories', () => {
+  it('lists .test and .spec files in .ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs, and the two test directories', () => {
     expect([...TEST_CORPUS_PATHSPECS]).toEqual([
-      '*.test.ts', '*.test.tsx', '*.test.js', '*.test.jsx',
-      '*.spec.ts', '*.spec.tsx', '*.spec.js', '*.spec.jsx',
+      '*.test.ts', '*.test.tsx', '*.test.mts', '*.test.cts',
+      '*.test.js', '*.test.jsx', '*.test.mjs', '*.test.cjs',
+      '*.spec.ts', '*.spec.tsx', '*.spec.mts', '*.spec.cts',
+      '*.spec.js', '*.spec.jsx', '*.spec.mjs', '*.spec.cjs',
       '*/__tests__/*', 'test/*',
     ]);
   });
@@ -500,6 +502,24 @@ describe('the test corpus a new source module is looked up in', () => {
   it('a new module referenced only from a .test.tsx file is not reported as untested', async () => {
     const git = gitWithTests('src/frontend/avatar/AvatarDock.zz.test.tsx\nsrc/core/other.test.ts');
     const report = await collectAndVerify({ cwd: '/repo', base: 'main', body: null, gitRunner: git, readFileText: readTests });
+    expect(report.results.some((r) => r.id === 'new-tests' && r.status === 'fail')).toBe(false);
+  });
+
+  it('a new module referenced only from a .test.mjs file is not reported as untested', async () => {
+    const candidate = 'plugin/hooks/probe.test.mjs';
+    const baseGit = gitWithTests(candidate);
+    const git: GitRunner = async (args) => {
+      if (args[0] === 'ls-files' && args[1] === '--' && args.length > 3) {
+        const specs = args.slice(2);
+        const matched = specs.some((s) => s.startsWith('*.') && candidate.endsWith(s.slice(1)));
+        return { stdout: matched ? candidate : '', stderr: '', exitCode: 0 };
+      }
+      return baseGit(args);
+    };
+    const read = async (p: string) =>
+      p.endsWith('probe.test.mjs') ? "import { probe } from './zz-bubble-probe.js';" : readTests(p);
+    const report = await collectAndVerify({ cwd: '/repo', base: 'main', body: null, gitRunner: git, readFileText: read });
+    expect(report.noOpinion).toBeUndefined();
     expect(report.results.some((r) => r.id === 'new-tests' && r.status === 'fail')).toBe(false);
   });
 
