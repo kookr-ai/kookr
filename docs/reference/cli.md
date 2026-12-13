@@ -2093,10 +2093,12 @@ until a waiting command checks again (issue #4040). Only an answer given in the
 instant between the question being sent and that first check is both typed and
 printed. Re-running the same question with the same
 options from the same task while it is still pending returns the existing ask
-instead of sending a second Telegram message. Question and context text that
-looks like a credential is replaced by a placeholder, with a warning on stderr;
-a link that looks like one is refused (exit `4`), since a URL with a placeholder
-in it would not open.
+instead of sending a second Telegram message. Credential-like spans in question
+and context text (known key prefixes, PEM private keys, auth headers, and
+`key=value` / `key: value` secret assignments) are replaced in place with
+`[REDACTED]`, with a warning on stderr, while ordinary prose passes through; a
+link that looks like it carries a credential is refused (exit `4`), since a URL
+with a placeholder in it would not open.
 
 Every question card in Lucy's panel also has an **Open task** button that selects
 the asking task in the dashboard, and URLs written in the question or its

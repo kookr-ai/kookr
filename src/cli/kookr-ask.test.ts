@@ -188,7 +188,7 @@ describe('runAskCli without --wait', () => {
     await runAskCli(ARGS, { env: { ...ENV, KOOKR_API_TOKEN: 'tok' } as NodeJS.ProcessEnv, ...io, fetchImpl: f.impl });
     expect(f.reqs[0].auth).toBe('Bearer tok');
     expect(io.logs).toEqual(['abc123abc123']);
-    expect(io.errors.join()).toMatch(/credential/);
+    expect(io.errors.join()).toMatch(/credential.*\[REDACTED\]/);
   });
   it('maps 503 not_configured to exit 7 with guidance', async () => {
     const io = capture();

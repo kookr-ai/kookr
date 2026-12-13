@@ -8,7 +8,7 @@ import { TTSClientError } from '../../adapters/tts-client.js';
 import type { TaskStatus } from '../../core/task-status.js';
 import type { TaskStatus as ContractTaskStatus } from '../../shared/contracts/task-status.js';
 import { registerAskRoutes } from '../routes/ask-routes.js';
-import { ASK_WAIT_ATTACHED_MS, ASK_WAIT_FALLBACK_MS, AskService } from './ask-service.js';
+import { ASK_WAIT_ATTACHED_MS, ASK_WAIT_FALLBACK_MS, AskService, redactAskSecrets } from './ask-service.js';
 import { AskStore } from './ask-store.js';
 import type { LucyUnpromptedEntry } from '../lucy-unprompted.js';
 import { listOperatorAsks } from '../../core/operator-asks.js';
@@ -105,16 +105,54 @@ describe('AskService.create', () => {
     expect(h.notifier.sendAsk).not.toHaveBeenCalled();
   });
 
-  it('scrubs credentials from question/context and reports it', async () => {
-    const r = await h.service.create({ ...base, question: 'Use token abc?', context: 'fine context' });
+  it('masks only credential spans in question/context, preserving surrounding prose', async () => {
+    const fakeKey = ['sk', 'proj', 'a'.repeat(24)].join('-');
+    const r = await h.service.create({
+      ...base,
+      question: `Revoke ${fakeKey} in staging?`,
+      context: 'Variant A uses 4k tokens; Variant B uses 8k tokens.',
+    });
     if (!r.ok) throw new Error('expected ok');
-    expect(r.ask.question).toBe('[redacted — looked like a credential]');
-    expect(r.ask.context).toBe('fine context');
+    expect(r.ask.question).toBe('Revoke [REDACTED] in staging?');
+    expect(r.ask.question).not.toContain(fakeKey);
+    expect(r.ask.context).toBe('Variant A uses 4k tokens; Variant B uses 8k tokens.');
     expect(r.redacted).toEqual(['question']);
   });
 
+  it('passes ordinary prose mentioning tokens, secrets, or passwords untouched', async () => {
+    const question = 'Should we raise the budget from 4k tokens to 8k tokens?';
+    const context = 'Variant A uses design tokens (the secret sauce is caching); Variant B checks password length and API key rotation.';
+    const r = await h.service.create({
+      ...base,
+      question,
+      context,
+      options: ['Rotate token', 'Keep 4k tokens'],
+      links: [{ url: 'https://docs.example.com/design-tokens', label: 'Token guide' }],
+    });
+    if (!r.ok) throw new Error('expected ok');
+    expect(r.ask.question).toBe(question);
+    expect(r.ask.context).toBe(context);
+    expect(r.ask.options).toEqual(['Rotate token', 'Keep 4k tokens']);
+    expect(r.redacted).toEqual([]);
+  });
+
+  it('masks secrets in context without wiping the rest of the context', async () => {
+    const fakeToken = ['ghp', 'b'.repeat(30)].join('_');
+    const r = await h.service.create({
+      ...base,
+      question: 'Which layout variant?',
+      context: `Summary: leaked ${fakeToken} and token=my_secret_value_12345 in logs.`,
+    });
+    if (!r.ok) throw new Error('expected ok');
+    expect(r.ask.question).toBe('Which layout variant?');
+    expect(r.ask.context).toBe('Summary: leaked [REDACTED] and [REDACTED] in logs.');
+    expect(r.ask.context).not.toContain(fakeToken);
+    expect(r.ask.context).not.toContain('my_secret_value_12345');
+    expect(r.redacted).toEqual(['context']);
+  });
+
   it('refuses an option label that looks like a credential', async () => {
-    const r = await h.service.create({ ...base, options: ['ghp_' + 'a'.repeat(30), 'No'] });
+    const r = await h.service.create({ ...base, options: [['ghp', 'a'.repeat(30)].join('_'), 'No'] });
     expect(r).toMatchObject({ ok: false, error: { code: 'redacted_option' } });
   });
 
@@ -133,7 +171,8 @@ describe('AskService.create', () => {
     [[{ url: 'https://a.example', label: '' }], /label/],
     [[{ url: 'https://example.com/?access_token=abc' }], /credential/],
     [[{ url: 'https://example.com/a\u0000b' }], /control characters/],
-    [[{ url: 'https://a.example', label: 'my token abc' }], /credential/],
+    [[{ url: 'https://a.example', label: 'token=abc123' }], /credential/],
+    [[{ url: 'https://a.example', label: ['ghp', 'a'.repeat(24)].join('_') }], /credential/],
     [[{ url: 'https://a.example', label: 'Open\nmockups' }], /single line/],
   ])('refuses links %j', async (links, message) => {
     const r = await h.service.create({ ...base, links });
@@ -1438,5 +1477,96 @@ describe('AskService.createSystem (issue #4215)', () => {
   it('the task-facing create still refuses an unknown task id', async () => {
     const r = await h.service.create({ ...base, taskId: 'system:interrupted-tasks' });
     expect(r).toEqual({ ok: false, error: { code: 'unknown_task' } });
+  });
+});
+
+describe('redactAskSecrets', () => {
+  const synth = (...parts: string[]): string => parts.join('');
+
+  it.each([
+    'Should we raise the context window from 4k tokens to 8k tokens?',
+    'Variant A uses design tokens; the secret sauce is compact spacing.',
+    'Should we prompt for a password or rotate the API key automatically?',
+    'Use token abc in the prose summary (400 tokens vs 600 tokens).',
+    'Settings: token_budget=8000, token-count: 500, password_policy: strict, secret_sauce=caching.',
+    'The log already showed [REDACTED] — keep going?',
+  ])('leaves ordinary prose untouched: %s', (text) => {
+    expect(redactAskSecrets(text)).toBe(text);
+  });
+
+  it.each([
+    ['OpenAI key', synth('sk', '-', '0123456789abcdefghij')],
+    ['OpenAI project key', synth('sk', '-proj-', '0123456789abcdefghij')],
+    ['Stripe live key', synth('sk', '_live_', '0123456789abcdefghij')],
+    ['Stripe webhook secret', synth('whsec', '_', '0123456789abcdefghij')],
+    ['GitHub PAT', synth('ghp', '_', '0123456789abcdefghij')],
+    ['Slack bot token', synth('xoxb', '-', '0123456789-abcdefghij')],
+    ['AWS access key', synth('AKIA', 'IOSFODNN7EXAMPLE')],
+    ['AWS secret access key assignment', synth('AWS_SECRET_ACCESS_KEY=', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY')],
+    ['Stripe secret key assignment', synth('STRIPE_SECRET_KEY=', 'sk', '_live_', '0123456789abcdefghij')],
+    ['Django secret key assignment', synth('SECRET_KEY=', 'django-insecure-0123456789abcdef')],
+    ['Rails secret key base assignment', synth('SECRET_KEY_BASE=', '0123456789abcdef0123456789abcdef')],
+    ['private key assignment', 'PRIVATE_KEY=0123456789abcdef'],
+    ['Bearer token', synth('Bearer ', 'eyJhbGciOiJIUzI1NiJ9')],
+    ['unquoted assignment', 'token=0123456789abcdef'],
+    ['quoted multi-word secret', 'password="my secret phrase"'],
+    ['JSON secret pair', '"api_key": "super_secret_value"'],
+    ['JSON secret_key pair', '"secret_key": "my value here"'],
+    ['JSON secret with escaped quote', '"api_key": "abc\\"def_secret"'],
+  ])('masks only the %s span and keeps surrounding prose', (_label, secret) => {
+    const out = redactAskSecrets(`Before ${secret} after`);
+    expect(out).toBe('Before [REDACTED] after');
+  });
+
+  it('masks both halves of an AWS access-key + secret-access-key pair', () => {
+    const keyId = synth('AKIA', 'IOSFODNN7EXAMPLE');
+    const secretKey = synth('wJalrXUtnFEMI/K7MDENG/', 'bPxRfiCYEXAMPLEKEY');
+    const out = redactAskSecrets(`Rotate ${keyId} and AWS_SECRET_ACCESS_KEY=${secretKey} now?`);
+    expect(out).toBe('Rotate [REDACTED] and [REDACTED] now?');
+    expect(out).not.toContain(keyId);
+    expect(out).not.toContain(secretKey);
+  });
+
+  it('treats a secret keyword immediately followed by a colon as a key-value assignment', () => {
+    expect(redactAskSecrets('Max token: 8192 per call?')).toBe('Max [REDACTED] per call?');
+  });
+
+  it('masks a JSON-wrapped secret field while keeping braces', () => {
+    expect(redactAskSecrets('Payload {"api_key": "super_secret_value"} ok')).toBe('Payload {[REDACTED]} ok');
+  });
+
+  it('redacts a complete PEM private key block while keeping surrounding prose', () => {
+    const pem = [
+      synth('-----BEGIN ', 'RSA PRIVATE KEY-----'),
+      'MIIEowIBAAKCAQEA',
+      synth('-----END ', 'RSA PRIVATE KEY-----'),
+    ].join('\n');
+    expect(redactAskSecrets(`Intro\n${pem}\nOutro`)).toBe('Intro\n[REDACTED]\nOutro');
+  });
+
+  it('redacts an unterminated/truncated PEM private key from the header onward', () => {
+    const truncated = [
+      synth('-----BEGIN ', 'OPENSSH PRIVATE KEY-----'),
+      'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAAB',
+    ].join('\n');
+    const out = redactAskSecrets(`Rotate this key?\n${truncated}`);
+    expect(out).toBe('Rotate this key?\n[REDACTED]');
+    expect(out).not.toContain('b3BlbnNzaC1rZXktdjE');
+  });
+
+  it('keeps an apostrophe before a quoted secret from hiding the secret', () => {
+    expect(redactAskSecrets(`Don't leak 'password': 'hunter2' here`)).toBe(`Don't leak [REDACTED] here`);
+  });
+
+  it('stays fast on max-context worst-case inputs and large PEM headers', () => {
+    const longIdentifier = 'a'.repeat(ASK_LIMITS.maxContextChars);
+    const t0 = performance.now();
+    expect(redactAskSecrets(longIdentifier)).toBe(longIdentifier);
+    expect(performance.now() - t0).toBeLessThan(200);
+
+    const pemInput = '-----BEGIN RSA PUBLIC KEY-----\n' + '-'.repeat(200_000) + '\n' + 'A'.repeat(200_000);
+    const t1 = performance.now();
+    expect(redactAskSecrets(pemInput)).toBe(pemInput);
+    expect(performance.now() - t1).toBeLessThan(500);
   });
 });

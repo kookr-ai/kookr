@@ -79,14 +79,22 @@ interface AskRecord {
 * Idempotency: `(taskId, idempotencyKey)` returns the existing **pending** ask
   (HTTP 200, `deduped: true`) instead of creating a second Telegram message; an
   answered/expired ask with the same key does not block a new one.
-* Scrubbing: question/context pass through `redactCredentials` (existing
-  conservative detector; false positives acceptable). "Redacted" means the
-  detector's output differs from its input (it matches words such as `token`,
-  `password`, `secret`, so a label like "Rotate token" is refused). A redacted
-  question/context is replaced by `[redacted — looked like a credential]` (not
-  the detector's own sentinel, which points at a dashboard view asks do not
-  have) and the response lists `redacted: [...]` so the agent can rephrase. An
-  option label that would be redacted is rejected (422).
+* Scrubbing: question/context pass through `redactAskSecrets` (built on the
+  shared `redactSecrets` span scrubber plus compound secret assignments such as
+  `AWS_SECRET_ACCESS_KEY=...`/`SECRET_KEY=...`, quoted secret pairs, Stripe key
+  prefixes, and unterminated PEM private-key blocks). Only matched credential
+  spans (known key prefixes such as `sk-`/`sk_live_`/`ghp_`/`xoxb-`/`AKIA`,
+  PEM private keys, auth/cookie headers, and `key=value`/`key: value` secret
+  assignments) are replaced in place with `[REDACTED]`, leaving surrounding
+  prose readable; the response lists `redacted: [...]` for any field whose text
+  changed. Bare words such as `tokens`, `password`, or `secret` pass through
+  untouched (including option labels like "Rotate token" and link URLs/labels),
+  except when a secret keyword is immediately followed by `:` or `=` (which is
+  treated as a key-value assignment and masks the following value). An option
+  label containing a credential-like span is rejected (422 `redacted_option`),
+  and a link URL/label containing one is rejected (400 `invalid`). Telegram's
+  shared `redactCredentials` helper (used for the audit log and other alerts)
+  is unchanged.
 * Liveness on answer: the service asks `taskLiveness`; if the task is gone or
   terminal the answer is still recorded (`answered`, `taskDelivery: skipped`,
   issue #3926), **nothing is typed into any session**, and the Telegram message

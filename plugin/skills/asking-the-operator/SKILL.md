@@ -85,10 +85,13 @@ kookr ask \
   ("Merge as-is", "Split into two PRs"), at most 48 characters. Put your
   recommended option **first**. No "Other" option: free-text replies are
   already accepted unless you pass `--no-other`.
-- Never put secrets, tokens or credentials in any field. Question or context
-  text that looks like a credential (it also trips on words like "token" or
-  "password") is replaced by a placeholder and the command warns you: rephrase
-  and ask again. An option label that looks like one is refused (exit 4).
+- Never put secrets, tokens or credentials in any field. Credential-like spans
+  in question or context text (key prefixes, PEM private keys, auth headers,
+  and `key=value`/`key: value` secret assignments) are replaced in place with
+  `[REDACTED]` and the command warns you on stderr; ordinary prose mentioning
+  words like "tokens" or "secret" passes through unless immediately followed by
+  `:` or `=`. An option label that contains a credential-like span is refused
+  (exit 4).
 - **Links** (optional): the page the question is about (a mockup, a
   write-up, a pull request) goes in `--link <https URL>`, at most 2, each
   with a `--link-label "Open mockups"` (at most 40 characters) right after
