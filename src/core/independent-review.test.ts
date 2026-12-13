@@ -508,6 +508,8 @@ describe('findUnmarkedPassComment and no-verdict hint', () => {
     for (const body of [
       `## Independent Review (agy): PASS\nReviewed \`${head.slice(0, 9)}\`.`,
       `**Verdict:** PASS\nHead: ${head}`,
+      `Verdict \u2014 PASS\nHead: ${head}`,
+      `Verdict \u2013 pass\nHead: ${head}`,
       `PASS\n\nCommit ${head.slice(0, 7)} looks good.`,
       `<!-- machine-readable verdict -->\nkookr-review-verdict: pass\nreview-head-sha: ${head}`,
     ]) {
@@ -561,6 +563,21 @@ describe('findUnmarkedPassComment and no-verdict hint', () => {
           { authorAssociation: 'OWNER', url, createdAt: '2026-12-13T18:00:00Z', body: `Verdict: PASS\nHead ${head}` },
           { authorAssociation: 'OWNER', url: `${url}-2`, createdAt: '2026-12-13T18:05:00Z', body: `Verdict: BLOCK\nHead ${head}` },
         ],
+        head,
+      ),
+    ).toBeNull();
+    expect(
+      findUnmarkedPassComment(
+        [
+          { authorAssociation: 'OWNER', url, createdAt: '2026-12-13T18:00:00Z', body: `Verdict: PASS\nHead ${head}` },
+          { authorAssociation: 'OWNER', url: `${url}-2`, createdAt: '2026-12-13T18:05:00Z', body: `Verdict \u2014 BLOCK\nHead ${head}` },
+        ],
+        head,
+      ),
+    ).toBeNull();
+    expect(
+      findUnmarkedPassComment(
+        [{ authorAssociation: 'OWNER', url, body: `Verdict 2 pass\nHead ${head}` }],
         head,
       ),
     ).toBeNull();

@@ -458,6 +458,18 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     });
 
     test.each([
+      ['em dash', `Verdict \u2014 PASS\nReviewed ${head}`],
+      ['en dash', `Verdict \u2013 pass\nReviewed ${head}`],
+    ])('detects unmarked PASS separated by %s', (_dashLabel, body) => {
+      setView(gateView({ headOid: head, comments: [{ authorAssociation: 'OWNER', url: commentUrl, body }] }));
+      const res = run();
+      expect(res.status).toBe(4);
+      expect(res.stdout).not.toContain('FAKE-GH-MERGED');
+      expect(res.stderr).toContain(commentUrl);
+      expect(res.stderr).toMatch(/convert it without re-running/i);
+    });
+
+    test.each([
       [
         'stale head SHA',
         [{ authorAssociation: 'OWNER', url: commentUrl, body: '## Review: PASS\nReviewed 1111111222.' }],
@@ -484,6 +496,17 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
           { authorAssociation: 'OWNER', url: commentUrl, createdAt: '2026-12-13T18:00:00Z', body: `Verdict: PASS\nHead ${head}` },
           { authorAssociation: 'OWNER', url: `${commentUrl}-2`, createdAt: '2026-12-13T18:05:00Z', body: `Verdict: BLOCK\nHead ${head}` },
         ],
+      ],
+      [
+        'unmarked PASS followed by em-dash BLOCK on the same head',
+        [
+          { authorAssociation: 'OWNER', url: commentUrl, createdAt: '2026-12-13T18:00:00Z', body: `Verdict: PASS\nHead ${head}` },
+          { authorAssociation: 'OWNER', url: `${commentUrl}-2`, createdAt: '2026-12-13T18:05:00Z', body: `Verdict \u2014 BLOCK\nHead ${head}` },
+        ],
+      ],
+      [
+        'non-separator digit/letter between verdict and pass (no \\u2014 literal-char leak)',
+        [{ authorAssociation: 'OWNER', url: commentUrl, body: `Verdict 2 pass\nHead ${head}` }],
       ],
       [
         'local-gate comment on exact head',

@@ -372,14 +372,14 @@ require_review_verdict() {
       end;
     def line_is_block:
       (ascii_downcase | test("^kookr-review-verdict:\\s*block\\b"))
-      or test("^[#*>_\\s`-]*((independent|final|overall|merge|code|pr|agy(-cli)?)\\s+)*((review(er)?\\s+)?verdict|review(\\s+result)?|result)(\\s*\\([^)]*\\))?[\\s*_`]*[:\\u2014\\u2013-][\\s*_`]*\\b(block|fail|reject|changes[_\\s-]*requested)\\b"; "i")
+      or test("^[#*>_\\s`-]*((independent|final|overall|merge|code|pr|agy(-cli)?)\\s+)*((review(er)?\\s+)?verdict|review(\\s+result)?|result)(\\s*\\([^)]*\\))?[\\s*_`]*[:\u2014\u2013-][\\s*_`]*\\b(block|fail|reject|changes[_\\s-]*requested)\\b"; "i")
       or test("^#{1,6}\\s+.*\\b(BLOCK|FAIL|CHANGES_REQUESTED)\\b")
-      or test("^[*_`]*BLOCK[*_`]*(\\s*([:\\u2014\\u2013(-].*)?)?$");
+      or test("^[*_`]*BLOCK[*_`]*(\\s*([:\u2014\u2013(-].*)?)?$");
     def line_is_pass:
       (ascii_downcase | test("^kookr-review-verdict:\\s*pass\\b"))
-      or test("^[#*>_\\s`-]*((independent|final|overall|merge|code|pr|agy(-cli)?)\\s+)*((review(er)?\\s+)?verdict|review(\\s+result)?|result)(\\s*\\([^)]*\\))?[\\s*_`]*[:\\u2014\\u2013-][\\s*_`]*\\bpass\\b"; "i")
+      or test("^[#*>_\\s`-]*((independent|final|overall|merge|code|pr|agy(-cli)?)\\s+)*((review(er)?\\s+)?verdict|review(\\s+result)?|result)(\\s*\\([^)]*\\))?[\\s*_`]*[:\u2014\u2013-][\\s*_`]*\\bpass\\b"; "i")
       or test("^#{1,6}\\s+.*\\bPASS\\b")
-      or test("^[*_`]*PASS[*_`]*(\\s*([:\\u2014\\u2013(-].*)?)?$");
+      or test("^[*_`]*PASS[*_`]*(\\s*([:\u2014\u2013(-].*)?)?$");
     def comment_ref:
       ( (.body // "") | split("\n") | map(strip | gsub("[\r\t]+"; " ")) | map(select(length > 0)) | first // "" ) as $firstLine
       | ( if ($firstLine | length) > 72 then ($firstLine[0:69] + "...") else $firstLine end ) as $snippet
