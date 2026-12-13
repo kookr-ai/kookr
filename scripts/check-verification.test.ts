@@ -1317,6 +1317,43 @@ esac
     });
     expect(res.status).toBe(EXIT_CODES['executed-red']);
   });
+
+  it('fails closed on required-check waiving when classic protection returns a bare 404 Not Found (non-admin token)', () => {
+    const res = runAdvisoryStub({
+      checkRuns: [
+        makeRun(101, 'unittest', 10, 'success', '2026-12-13T10:00:00Z', '2026-12-13T10:02:00Z'),
+        makeRun(102, 'experimental-probe', 11, 'failure', '2026-12-13T10:00:00Z', '2026-12-13T10:01:00Z'),
+      ],
+      workflowRuns: {
+        '11': JSON.stringify({ id: 11, check_suite_id: 711, status: 'completed', conclusion: 'failure', run_attempt: 1 }),
+      },
+      protectionExit: 1,
+      protectionBody: 'gh: Not Found (HTTP 404)',
+      rulesBody: JSON.stringify([
+        { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'unittest' }] } },
+      ]),
+      extraArgs: ['--base', 'main'],
+    });
+    expect(res.status).toBe(EXIT_CODES['executed-red']);
+  });
+
+  it('fails closed on required-check waiving when the branch rules endpoint returns a bare 404', () => {
+    const res = runAdvisoryStub({
+      checkRuns: [
+        makeRun(101, 'unittest', 10, 'success', '2026-12-13T10:00:00Z', '2026-12-13T10:02:00Z'),
+        makeRun(102, 'experimental-probe', 11, 'failure', '2026-12-13T10:00:00Z', '2026-12-13T10:01:00Z'),
+      ],
+      workflowRuns: {
+        '11': JSON.stringify({ id: 11, check_suite_id: 711, status: 'completed', conclusion: 'failure', run_attempt: 1 }),
+      },
+      protectionExit: 0,
+      protectionBody: JSON.stringify({ checks: [{ context: 'unittest' }] }),
+      rulesExit: 1,
+      rulesBody: 'gh: Not Found (HTTP 404)',
+      extraArgs: ['--base', 'main'],
+    });
+    expect(res.status).toBe(EXIT_CODES['executed-red']);
+  });
 });
 
 // The npm package must carry the classifier bin/kookr.js runs (#4029).

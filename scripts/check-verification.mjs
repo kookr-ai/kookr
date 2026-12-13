@@ -610,9 +610,13 @@ function gh(args) {
   }
 }
 
-function isNotFoundGhError(err) {
+function isNoProtectionConfiguredError(err) {
+  // GitHub returns a bare `404 Not Found` on classic branch protection to
+  // tokens without admin rights, so HTTP 404 alone cannot distinguish an
+  // unprotected branch from an unreadable one. Only explicit "not protected" /
+  // "not enabled" messages confirm classic protection has no required checks.
   const text = `${err && err.stderr ? err.stderr : ''}\n${err && err.stdout ? err.stdout : ''}\n${err && err.message ? err.message : ''}`;
-  return /HTTP 404|Branch not protected|Required status checks not enabled/i.test(text);
+  return /Branch not protected|Required status checks not enabled/i.test(text);
 }
 
 function resolveRepo(explicit) {
@@ -663,7 +667,7 @@ function fetchRequiredChecks(repo, baseBranch) {
       }
     }
   } catch (err) {
-    if (!isNotFoundGhError(err)) return null;
+    if (!isNoProtectionConfiguredError(err)) return null;
   }
 
   try {
@@ -677,8 +681,10 @@ function fetchRequiredChecks(repo, baseBranch) {
         }
       }
     }
-  } catch (err) {
-    if (!isNotFoundGhError(err)) return null;
+  } catch {
+    // GitHub returns 200 [] when no rulesets apply; any error (including bare
+    // 404) means rulesets could not be read — fail closed.
+    return null;
   }
 
   return [...required];
