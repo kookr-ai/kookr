@@ -307,4 +307,12 @@ export function formatSuccess(args: FormatSuccessArgs): string;
 export function formatDedup(args: FormatDedupArgs): string;
 /** Renders a 429 backpressure body as a multi-line breakdown, or null when the body is not backpressure-shaped. */
 export function formatBackpressure429(body: BackpressureBody | null | undefined): string | null;
+/** Summarizes a server_error result as "HTTP <status> [<code>]: <message>". */
+export function formatServerErrorSummary(
+  result: { status?: number; message?: string; body?: Record<string, unknown> | null } | null | undefined,
+): string;
+/** True when a 5xx response carries a known pre-creation refusal code (e.g. data_directory_disk_critical). */
+export function isDefiniteServerRefusal(
+  result: { kind?: string; status?: number; body?: Record<string, unknown> | null } | null | undefined,
+): boolean;
 export function main(deps?: MainDeps): Promise<void>;

@@ -40,7 +40,8 @@ A `POST /api/tasks` attempt resolves to exactly one of these classes. The class
 | **Client error** | `4xx` (e.g. `400 invalid_cwd`, `400 invalid_effort`) | No | Fix the request. **Never** retry unchanged. |
 | **Backpressure** | `429` (`pending_queue_full` / `spawn_burst_limit`) | **No** | Definitive rejection — honor `Retry-After`, back off, retry (below). |
 | **Saturation** | `503` (`event_loop_saturated`) | **No** ([backpressure.md INV1](./backpressure.md)) | Transient — honor `Retry-After`, back off, retry. |
-| **Ambiguous** | client timeout, network drop, or `5xx` other than the 503 above | **Unknown** | Reconcile by re-POSTing with the **same idempotency key** (below). |
+| **Disk-critical refusal** | `503` (`data_directory_disk_critical`) | **No** (rejected before body parse) | Definite refusal — surface the error and reclaim disk space before retrying; do not reconcile or blind-retry. |
+| **Ambiguous** | client timeout, network drop, or `5xx` other than the 503s above | **Unknown** | Reconcile by re-POSTing with the **same idempotency key** (below). |
 
 ## Idempotency keys (#1529 / #1526 Phase B)
 
@@ -105,7 +106,9 @@ outcomes:
   it — a concurrent spawn with the same prompt+cwd matches identically. Honor
   `--dedupe=block` here; otherwise exit success with the recovered id.
 - **absent** — the probe succeeded and found no match: the task was **not**
-  created. Exit non-zero with an unambiguous "no task was created" message.
+  created. Exit non-zero with an unambiguous "no task was created" message that
+  carries the original failure reason (HTTP status, server error code, and
+  message).
 - **unknown** — every probe attempt errored (server unreachable): existence is
   still unverifiable. Only here does the client fall back to advising a dashboard
   check.
@@ -209,13 +212,16 @@ Details:
   server durably replays the original prompt-duplicate outcome, restarting the
   CLI repeats confirmation and reconstructs the same replacement key.
 - **Ambiguous-outcome reconciliation.** On a client timeout, a network error, or
-  a `5xx` response, when a key is available the CLI re-POSTs with the **same
+  a `5xx` response (other than a definite pre-creation refusal such as `503`
+  `data_directory_disk_critical`, which surfaces directly as a refusal without
+  retrying or probing), when a key is available the CLI re-POSTs with the **same
   key** (`postTaskWithReconcile`), honoring any `Retry-After` hint, up to 2
   extra attempts, instead of exiting ambiguous. Without a key it runs the
   bounded read-only `GET /api/tasks` probe (`reconcileViaTaskProbe`, issue
   #1573) and renders `matched` / `absent` / `unknown` per the keyless section
-  above — the "check the dashboard" bail is now only the last-resort `unknown`
-  branch, not the default ambiguous outcome.
+  above — carrying the create failure's HTTP status, server code, and message
+  into exit-4 output. The "check the dashboard" bail is now only the last-resort
+  `unknown` branch, not the default ambiguous outcome.
 - **Backpressure.** A `429` is surfaced to the operator with the full capacity
   breakdown (working / awaiting-ack / hung-suspect / launching, queue depth,
   burst budget) rather than silently retried, because burst/queue limits are an

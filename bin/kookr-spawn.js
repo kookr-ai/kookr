@@ -1617,6 +1617,56 @@ function isReconcilableStatus(status) {
 }
 
 /**
+ * 5xx error codes where the server definitively refused the launch BEFORE
+ * creating a task and an immediate retry/reconcile cannot resolve the cause
+ * (operator or agent action is required — e.g. running the disk-reclaim skill
+ * for `data_directory_disk_critical`). Unlike generic 5xx or transient
+ * `event_loop_saturated`, these are clear refusals rather than ambiguous
+ * outcomes: no task was created, so we skip both keyed re-POST retries and the
+ * keyless reconcile probe and surface the refusal directly (still exit 4).
+ */
+const DEFINITE_REFUSAL_5XX_CODES = new Set([
+  'data_directory_disk_critical',
+]);
+
+/**
+ * Extract a structured server error code from a parsed JSON error body.
+ * Prefers `body.code` and falls back to `body.reason` when non-empty.
+ */
+function extractServerErrorCode(body) {
+  if (!body || typeof body !== 'object') return null;
+  if (typeof body.code === 'string' && body.code.trim().length > 0) return body.code.trim();
+  if (typeof body.reason === 'string' && body.reason.trim().length > 0) return body.reason.trim();
+  return null;
+}
+
+/**
+ * True when a 5xx response carries a known pre-creation refusal code (such as
+ * `data_directory_disk_critical`), meaning the server definitely did not create
+ * a task and retrying immediately will not fix the underlying condition.
+ */
+function isDefiniteServerRefusal(result) {
+  if (!result || result.kind !== 'server_error') return false;
+  if (!isReconcilableStatus(result.status)) return false;
+  const code = extractServerErrorCode(result.body);
+  return code !== null && DEFINITE_REFUSAL_5XX_CODES.has(code);
+}
+
+/**
+ * Format a `server_error` result as a single-line summary preserving the HTTP
+ * status, structured server error code (when present), and error message without
+ * redundant `HTTP 502: HTTP 502` duplication.
+ */
+function formatServerErrorSummary(result) {
+  const statusLabel = typeof result?.status === 'number' ? `HTTP ${result.status}` : 'server error';
+  const serverCode = extractServerErrorCode(result?.body);
+  const header = serverCode ? `${statusLabel} ${serverCode}` : statusLabel;
+  const rawMessage = typeof result?.message === 'string' ? result.message.trim() : '';
+  const hasDistinctMessage = rawMessage.length > 0 && rawMessage !== statusLabel;
+  return hasDistinctMessage ? `${header}: ${rawMessage}` : header;
+}
+
+/**
  * Extract a retry hint (ms) from a server response so the reconcile loop can
  * honor `Retry-After`. Prefers explicit body fields (`retryAfterMs` from the
  * burst-limit shape, `retryAfterSeconds` from the 503 saturation shape) and
@@ -2009,11 +2059,12 @@ async function postTaskWithReconcile({
     if (
       result.kind === 'server_error' &&
       isReconcilableStatus(result.status) &&
+      !isDefiniteServerRefusal(result) &&
       canReconcile &&
       attempt < retries
     ) {
       const delayMs = reconcileDelayMs(attempt, result.retryAfterMs);
-      onRetry({ attempt: attempt + 1, reason: `HTTP ${result.status}`, delayMs });
+      onRetry({ attempt: attempt + 1, reason: formatServerErrorSummary(result), delayMs });
       await sleep(delayMs);
       continue;
     }
@@ -2518,7 +2569,37 @@ function reportServerError({ result, baseUrl, parentTaskId, err }) {
       return;
     }
   }
-  err.error(`kookr-spawn: server returned ${result.status}: ${result.message}`);
+  if (isDefiniteServerRefusal(result)) {
+    const serverCode = extractServerErrorCode(result.body);
+    const statusLabel = `HTTP ${result.status}`;
+    const rawMessage = typeof result.message === 'string' ? result.message.trim() : '';
+    const hasDistinctMessage = rawMessage.length > 0 && rawMessage !== statusLabel;
+    err.error(
+      hasDistinctMessage
+        ? `kookr-spawn: launch refused (${statusLabel} ${serverCode}): ${rawMessage}`
+        : `kookr-spawn: launch refused (${statusLabel} ${serverCode})`,
+    );
+    return;
+  }
+  const serverCode = extractServerErrorCode(result.body);
+  const codeSuffix = serverCode ? ` (${serverCode})` : '';
+  err.error(`kookr-spawn: server returned ${result.status}${codeSuffix}: ${result.message}`);
+}
+
+function buildReconcileFailureDetails({ baseUrl, reconciled, serverError, ambiguityReason }) {
+  return {
+    baseUrl,
+    reconciled,
+    ...(serverError
+      ? {
+          status: serverError.status,
+          ...(serverError.code ? { serverCode: serverError.code } : {}),
+          serverMessage: serverError.message,
+        }
+      : ambiguityReason
+        ? { reason: ambiguityReason }
+        : {}),
+  };
 }
 
 /**
@@ -2540,6 +2621,7 @@ async function renderNoKeyReconcile({
   cwd,
   agentType,
   ambiguityReason,
+  serverError = null,
   out,
   err,
   exit,
@@ -2551,22 +2633,27 @@ async function renderNoKeyReconcile({
   // this spawn's task. The probe therefore cannot confirm success here; report
   // it honestly and point at --idempotency-key (the only key-safe reconcile).
   if (args.dedupe === 'skip') {
-    const message =
+    const baseMessage =
       'could not confirm a task was created — under --dedupe=skip a prompt+cwd match cannot ' +
       'be distinguished from a pre-existing sibling. Pass --idempotency-key so a retry can reconcile safely.';
     if (args.json) {
+      const jsonMessage = ambiguityReason
+        ? `could not confirm a task was created — the create request failed (${ambiguityReason}), ` +
+          'and under --dedupe=skip a prompt+cwd match cannot be distinguished from a pre-existing sibling. ' +
+          'Pass --idempotency-key so a retry can reconcile safely.'
+        : baseMessage;
       return exitJson({
         out,
         exit,
         exitCode: EXIT_SERVER_ERROR,
         ok: false,
         code: 'SERVER_ERROR',
-        message,
-        details: { baseUrl, reconciled: false },
+        message: jsonMessage,
+        details: buildReconcileFailureDetails({ baseUrl, reconciled: false, serverError, ambiguityReason }),
       });
     }
     err.error(`kookr-spawn: ambiguous launch outcome (${ambiguityReason}).`);
-    err.error(`kookr-spawn: ${message}`);
+    err.error(`kookr-spawn: ${baseMessage}`);
     return exit(EXIT_SERVER_ERROR);
   }
 
@@ -2627,8 +2714,9 @@ async function renderNoKeyReconcile({
   }
 
   if (probe.kind === 'absent') {
+    const reasonPart = ambiguityReason ? ` (${ambiguityReason})` : '';
     const message =
-      'no task was created — the create request failed and a reconcile probe found no matching active task.';
+      `no task was created — the create request failed${reasonPart} and a reconcile probe found no matching active task.`;
     if (args.json) {
       return exitJson({
         out,
@@ -2637,7 +2725,7 @@ async function renderNoKeyReconcile({
         ok: false,
         code: 'SERVER_ERROR',
         message,
-        details: { baseUrl, reconciled: true },
+        details: buildReconcileFailureDetails({ baseUrl, reconciled: true, serverError, ambiguityReason }),
       });
     }
     err.error(`kookr-spawn: ${message}`);
@@ -2645,7 +2733,8 @@ async function renderNoKeyReconcile({
   }
 
   // probe.kind === 'unknown' — genuinely unverifiable.
-  const message = `could not verify whether a task was created — reconcile probe failed (${probe.message}).`;
+  const createPart = ambiguityReason ? ` after create failed (${ambiguityReason})` : '';
+  const message = `could not verify whether a task was created${createPart} — reconcile probe failed (${probe.message}).`;
   if (args.json) {
     return exitJson({
       out,
@@ -2654,7 +2743,7 @@ async function renderNoKeyReconcile({
       ok: false,
       code: 'SERVER_ERROR',
       message,
-      details: { baseUrl, reconciled: false },
+      details: buildReconcileFailureDetails({ baseUrl, reconciled: false, serverError, ambiguityReason }),
     });
   }
   err.error(`kookr-spawn: ${message}`);
@@ -3199,16 +3288,26 @@ async function main({
     }
     // #1573: a keyless 5xx is the other ambiguous shape — the task may have
     // been created before the failure. Reconcile via the read-only probe.
-    // 429 backpressure and other 4xx are definitive (task NOT created), so they
-    // skip the probe and surface as before.
-    if (effectiveIdempotencyKey === null && isReconcilableStatus(result.status)) {
+    // 429 backpressure, other 4xx, and known pre-creation 5xx refusals (e.g.
+    // `data_directory_disk_critical`) are definitive (task NOT created), so
+    // they skip the probe and surface directly as a refusal.
+    if (
+      effectiveIdempotencyKey === null &&
+      isReconcilableStatus(result.status) &&
+      !isDefiniteServerRefusal(result)
+    ) {
       return renderNoKeyReconcile({
         args,
         baseUrl,
         prompt,
         cwd: cwdAbs,
         agentType: args.agent,
-        ambiguityReason: `HTTP ${result.status}`,
+        ambiguityReason: formatServerErrorSummary(result),
+        serverError: {
+          status: result.status,
+          code: extractServerErrorCode(result.body),
+          message: result.message,
+        },
         out,
         err,
         exit,
@@ -3217,6 +3316,7 @@ async function main({
       });
     }
     if (args.json) {
+      const serverCode = extractServerErrorCode(result.body);
       return exitJson({
         out,
         exit,
@@ -3226,6 +3326,7 @@ async function main({
         message: result.message,
         details: {
           status: result.status,
+          ...(serverCode ? { serverCode } : {}),
           baseUrl,
           parentTaskId,
           // #1526 Phase C: pass the 429 backpressure body (code + capacity
@@ -3471,6 +3572,8 @@ export {
   taskMatchesSpawn,
   cwdEquivalent,
   formatReconcileRecovered,
+  formatServerErrorSummary,
+  isDefiniteServerRefusal,
   isReconcilableStatus,
   defaultProbeBudgetMs,
   parseRedeployWaitMs,
