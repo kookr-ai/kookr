@@ -13,8 +13,8 @@
  *
  * The guard reads every four-column table row of that document, decides
  * whether the row documents a feature switch whose default is off (see
- * `hasOffDefault` for how far that reaches: switches, not rows that carry a
- * key, URL or number), and fails
+ * `hasOffDefault` for how far that reaches: boolean switches, not rows that
+ * carry a key, URL, number or list), and fails
  * on such a row unless it carries the phrase or is one of the switches that
  * were already off when the rule was written (`GRANDFATHERED_DEFAULT_OFF`).
  * Kill switches (settings that turn something off, or dry-run knobs) are
@@ -68,13 +68,11 @@ export const GRANDFATHERED_DEFAULT_OFF: ReadonlySet<string> = new Set([
   'KOOKR_FINDING_REVIEW_ENABLED',
   'KOOKR_FINDING_REVIEW_SAMPLER_ENABLED',
   // Recognised by the wider check of issue #3942: safety overrides and
-  // acknowledgements, and audit-archive pruning caps (pruning deletes data).
+  // acknowledgements.
   'KOOKR_OPENCODE_ALLOW_ANY_VERSION',
   'KOOKR_WEBHOOK_ALLOW_PRIVATE',
   'KOOKR_HOSTED_RELAY_OPS_GATES_MET',
   'KOOKR_RELAY_ALLOW_INSECURE_BIND',
-  'KOOKR_REMOTE_COMMAND_AUDIT_MAX_ARCHIVE_COUNT',
-  'KOOKR_REMOTE_COMMAND_AUDIT_MAX_ARCHIVE_AGE_DAYS',
 ]);
 
 export interface EnvVarRow {
@@ -168,40 +166,87 @@ const UNSET_DEFAULT = /^(unset|not set|0(?![\d.]))\b/;
 /** Values that turn a boolean switch on. */
 const TRUTHY_VALUES: ReadonlySet<string> = new Set(['1', 'true', 'yes', 'on']);
 
+/** Values that turn a boolean switch off. */
+const FALSY_VALUES: ReadonlySet<string> = new Set(['0', 'false', 'no', 'off']);
+
+/** Accepted-values words that name a boolean switch without listing literals. */
+const BOOLEAN_KEYWORDS: ReadonlySet<string> = new Set(['boolean', 'bool']);
+
 /**
- * True when the accepted-values cell lists only values that turn a switch on,
- * such as `` `1` `` or `` `1` / `true` / `yes` ``, with no other words.
+ * True when the accepted-values cell describes a boolean on/off switch and
+ * includes a way to turn it on.
+ *
+ * Accepts truthy-only cells (`` `1` ``, `` `1` / `true` / `yes` ``), full
+ * boolean pairs (`` `on` / `off` ``, `` `true` / `false` ``, `` `1` / `0` ``,
+ * `` `yes` / `no` ``), or `boolean`/`bool`. Rejects disable-only cells such as
+ * `` `0` `` or `` `false` / `off` `` so default-on kill switches are not read
+ * as off-by-default features.
  */
-function acceptsOnlyTruthyValues(accepted: string): boolean {
+function acceptsBooleanSwitchValues(accepted: string): boolean {
   const tokens = normalize(accepted)
+    .replace(/\.$/, '')
     .split(/\s*(?:[/,|]|\bor\b)\s*/)
     .filter((token) => token !== '');
-  return tokens.length > 0 && tokens.every((token) => TRUTHY_VALUES.has(token));
+  if (tokens.length === 0) return false;
+  const allBoolean = tokens.every(
+    (token) => TRUTHY_VALUES.has(token) || FALSY_VALUES.has(token) || BOOLEAN_KEYWORDS.has(token),
+  );
+  const canTurnOn = tokens.some(
+    (token) => TRUTHY_VALUES.has(token) || BOOLEAN_KEYWORDS.has(token),
+  );
+  return allBoolean && canTurnOn;
 }
 
 /**
- * True when the row's default leaves the switch off.
+ * Matches an accepted-values cell that pairs a truthy boolean token with
+ * enabling wording, such as `` `1` to enable ``, `` `true` enables ``,
+ * `` `1`/`true` to opt in ``, or `` `1` = on ``. Requiring a boolean token
+ * keeps value-carrying cells (such as "Comma-separated provider tags to enable")
+ * from being mistaken for an on/off switch.
+ */
+const TRUTHY_ENABLE_PHRASE =
+  /(?<![\d.])\b(?:1|true|yes|on)(?:\s+(?:to enable|enables?|to opt in)\b|\s*=\s*on\b)/;
+
+/**
+ * Matches an accepted-values cell that indicates a boolean or presence switch
+ * when paired with an Effect starting with "Opt-in" — even when the cell also
+ * carries prose such as `` `true` / `false` (case-insensitive) ``,
+ * ``Set to `1` ``, or `Any non-empty value`. Keeps list-valued and numeric
+ * configuration rows out of the opt-in check.
+ */
+const OPT_IN_SWITCH_ACCEPTED =
+  /(?<![\d.])\b(?:1|true|yes|on|boolean|bool)\b(?![\d.])|\bany non-empty value\b/;
+
+/**
+ * True when the row's default leaves a feature switch off.
  *
- * How far the check reaches (issue #3942): it reads only what a row says
- * about itself as a switch. With an unset, `not set` or `0` default, a row is
- * off when it is named as a switch (`*_ENABLED`, `KOOKR_ENABLE_*`), when its
- * accepted values only turn something on (`` `1` / `true` ``) or say how to
- * enable it ("`1` to enable"), or when its Effect cell starts by calling it
- * opt-in. Any other wording in the Effect cell is not read. A row that only
- * carries a value (an API key, token, URL, ID or number) is configuration,
- * so its Effect cell saying "Enables the OpenRouter provider" does not flag it.
+ * Only rows that are actually switches (or explicitly declare `(off)` /
+ * `(disabled)` in the Default cell) are treated as off by default. With a bare
+ * `unset`, `not set`, or `0` default, a row counts as an off switch only when
+ * it is named as a switch (`*_ENABLED`, `KOOKR_ENABLE_*`), its accepted values
+ * are boolean switch values (`on`/`off`, `true`/`false`, `1`/`0`, `yes`/`no`,
+ * `boolean`, or truthy-only variants), its Effect starts with "Opt-in" while
+ * its accepted values name a boolean literal or presence flag ("any non-empty
+ * value"), or its accepted values pair a truthy boolean literal with enabling
+ * wording ("`1` to enable", "`1` = on").
+ *
+ * Value-carrying configuration rows (an API key, token, URL, ID, numeric cap,
+ * or list such as a comma-separated provider list) are never flagged solely
+ * because their Default is `unset` and their Effect starts with "Opt-in" or
+ * says "Enables".
  */
 export function hasOffDefault(row: EnvVarRow): boolean {
   const def = normalize(row.defaultValue);
   if (/^(off|disabled|false)\b/.test(def)) return true;
   if (/^(unset|not set|0(?![\d.]))\s*\([^)]*\b(off|disabled)\b[^)]*\)/.test(def)) return true;
+  if (/^(unset|not set)\s*\(\s*(?:treated as\s+|defaults? to\s+)?(?:on|enabled|true)\b/.test(def)) return false;
   if (!UNSET_DEFAULT.test(def)) return false;
   if (/^unset\b|^not set\b/.test(def) && /(^KOOKR_ENABLE_|_ENABLED$)/.test(row.name)) return true;
-  if (/^opt[- ]in\b/.test(normalize(row.effect))) return true;
-  if (acceptsOnlyTruthyValues(row.accepted)) return true;
-  // A bare unset or `0` default is off when the accepted values turn it on.
+  if (acceptsBooleanSwitchValues(row.accepted)) return true;
   const accepted = normalize(row.accepted);
-  return /\b(to enable|enables?|to opt in)\b|=\s*on\b/.test(accepted);
+  if (/^opt[- ]in\b/.test(normalize(row.effect)) && OPT_IN_SWITCH_ACCEPTED.test(accepted)) return true;
+  // A bare unset or `0` default is off when a truthy boolean accepted value turns it on.
+  return TRUTHY_ENABLE_PHRASE.test(accepted);
 }
 
 /** A documented feature switch whose default is off. */
