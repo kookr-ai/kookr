@@ -2,16 +2,20 @@
  * Independent merge-review gate (issue #1717).
  *
  * Before an autonomous self-merge, a fresh-context reviewer subagent reviews the
- * diff blind to the implementer's reasoning and posts a PR comment carrying a
- * machine-readable verdict. The merge wrapper (`scripts/kookr-merge.sh`) refuses
- * to merge unless the latest verdict is `pass` explicitly bound to the current
- * head SHA. Timeout labels remain useful telemetry, but never authorize a merge.
+ * diff blind to the implementer's reasoning and returns its verdict text, and
+ * the author task posts a PR comment carrying the machine-readable verdict. The
+ * merge wrapper (`scripts/kookr-merge.sh`) refuses to merge unless the latest
+ * verdict is `pass` explicitly bound to the current head SHA. Timeout labels
+ * remain useful telemetry, but never authorize a merge.
  *
  * This module is the single source of truth for the marker/label/verdict-line
  * literals. `scripts/kookr-merge.sh` and the `independent-merge-review` skill
  * embed the same strings verbatim; a contract test asserts they stay in sync
  * (substring detection means any drift would silently break the gate).
  */
+
+/** HTML comment that tags a PR comment as a local-gate waiver (not a review verdict). */
+export const LOCAL_GATE_MARKER = '<!-- kookr-local-gate -->';
 
 /** HTML comment that tags a PR comment as an independent-review verdict. */
 export const INDEPENDENT_REVIEW_MARKER = '<!-- kookr-independent-review -->';
@@ -116,6 +120,14 @@ export interface ReviewComment {
    * comments` returns it). Only {@link TRUSTED_REVIEW_AUTHOR_ASSOCIATIONS} count.
    */
   authorAssociation?: string;
+  /** Comment permalink (`gh pr view --json comments` includes `url`). */
+  url?: string;
+  /** Comment node id (`gh pr view --json comments` includes `id`). */
+  id?: string;
+  /** Comment author metadata when present. */
+  author?: { login?: string } | null;
+  /** Whether GitHub minimized/hid this comment. */
+  isMinimized?: boolean;
 }
 
 /**
@@ -190,6 +202,106 @@ export function latestVerdict(comments: ReviewComment[]): ParsedVerdict | null {
   return verdicts[verdicts.length - 1].parsed;
 }
 
+const UNMARKED_BLOCK_LABEL_RE =
+  /^[#*>_\s`-]*((independent|final|overall|merge|code|pr|agy(-cli)?)\s+)*((review(er)?\s+)?verdict|review(\s+result)?|result)(\s*\([^)]*\))?[\s*_`]*[:\u2014\u2013-][\s*_`]*\b(block|fail|reject|changes[_\s-]*requested)\b/i;
+const UNMARKED_BLOCK_HEADING_RE = /^#{1,6}\s+.*\b(BLOCK|FAIL|CHANGES_REQUESTED)\b/;
+const UNMARKED_BLOCK_STANDALONE_RE = /^[*_`]*BLOCK[*_`]*(\s*([:\u2014\u2013(-].*)?)?$/;
+
+const UNMARKED_PASS_LABEL_RE =
+  /^[#*>_\s`-]*((independent|final|overall|merge|code|pr|agy(-cli)?)\s+)*((review(er)?\s+)?verdict|review(\s+result)?|result)(\s*\([^)]*\))?[\s*_`]*[:\u2014\u2013-][\s*_`]*\bpass\b/i;
+const UNMARKED_PASS_HEADING_RE = /^#{1,6}\s+.*\bPASS\b/;
+const UNMARKED_PASS_STANDALONE_RE = /^[*_`]*PASS[*_`]*(\s*([:\u2014\u2013(-].*)?)?$/;
+
+function mentionsHeadSha(body: string, headSha: string): boolean {
+  if (!headSha) return false;
+  const tokens = body.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const isHexHead = /^[0-9a-f]{7,}$/.test(headSha);
+  return tokens.some(
+    (tok) => tok === headSha || (isHexHead && /^[0-9a-f]{7,40}$/.test(tok) && headSha.startsWith(tok)),
+  );
+}
+
+function lineLooksLikeBlock(line: string): boolean {
+  return (
+    /^kookr-review-verdict:\s*block\b/i.test(line) ||
+    UNMARKED_BLOCK_LABEL_RE.test(line) ||
+    UNMARKED_BLOCK_HEADING_RE.test(line) ||
+    UNMARKED_BLOCK_STANDALONE_RE.test(line)
+  );
+}
+
+function lineLooksLikePass(line: string): boolean {
+  return (
+    /^kookr-review-verdict:\s*pass\b/i.test(line) ||
+    UNMARKED_PASS_LABEL_RE.test(line) ||
+    UNMARKED_PASS_HEADING_RE.test(line) ||
+    UNMARKED_PASS_STANDALONE_RE.test(line)
+  );
+}
+
+function formatCommentRef(comment: ReviewComment): string {
+  const firstLine =
+    (comment.body ?? '')
+      .split(/\r?\n/)
+      .map((l) => l.trim().replace(/[\r\t]+/g, ' '))
+      .find((l) => l.length > 0) ?? '';
+  const snippet = firstLine.length > 72 ? `${firstLine.slice(0, 69)}...` : firstLine;
+  const url = comment.url ?? '';
+  const id = comment.id ?? '';
+  const ts = comment.createdAt ?? '';
+  const login = comment.author?.login ?? '';
+  if (url) return ts ? `${url} (${ts})` : url;
+  if (id) return ts ? `comment ${id} (${ts})` : `comment ${id}`;
+  if (ts) {
+    return `comment at ${ts}${login ? ` by @${login}` : ''}${snippet ? `: "${snippet}"` : ''}`;
+  }
+  return `comment${login ? ` by @${login}` : ''}${snippet ? ` "${snippet}"` : ''}`;
+}
+
+/**
+ * Find the latest trusted, non-minimized unmarked PASS-looking comment that
+ * explicitly references `headSha` (full SHA or >=7-char hex prefix), so a
+ * `no-verdict` refusal can point the author at it for conversion without a full
+ * re-review. An unmarked comment never counts as a passing verdict. Returns
+ * null if no matching comment exists or if any same-head candidate looks like a
+ * BLOCK/FAIL. Mirrors `unmarked_pass_ref` in `scripts/kookr-merge.sh`.
+ */
+export function findUnmarkedPassComment(
+  comments: ReviewComment[],
+  headSha: string | null | undefined,
+): string | null {
+  const head = (headSha ?? '').trim().toLowerCase();
+  if (!head) return null;
+
+  const candidates: Array<{ order: number; createdAt: string; isBlock: boolean; isPass: boolean; ref: string }> = [];
+  comments.forEach((comment, index) => {
+    if (!isTrustedReviewComment(comment) || comment.isMinimized) return;
+    const body = comment.body ?? '';
+    if (body.includes(LOCAL_GATE_MARKER)) return;
+    if (!mentionsHeadSha(body, head)) return;
+    const lines = body.split(/\r?\n/).map((l) => l.trim());
+    const isBlock = lines.some(lineLooksLikeBlock);
+    const isPass = lines.some(lineLooksLikePass);
+    if (!isBlock && !isPass) return;
+    candidates.push({
+      order: index,
+      createdAt: comment.createdAt ?? '',
+      isBlock,
+      isPass,
+      ref: formatCommentRef(comment),
+    });
+  });
+
+  if (candidates.some((c) => c.isBlock)) return null;
+  const passes = candidates.filter((c) => c.isPass);
+  if (passes.length === 0) return null;
+  passes.sort((a, b) => {
+    if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
+    return a.order - b.order;
+  });
+  return passes[passes.length - 1].ref;
+}
+
 export type MergeReviewGateCode =
   | 'disabled'
   | 'pass'
@@ -230,6 +342,12 @@ export interface MergeReviewGateResult {
   verdict: ParsedVerdict | null;
   /** On an allowed `pass`: which binding authorized it. */
   boundBy?: 'head-sha' | 'patch-id';
+  /**
+   * On a `no-verdict` refusal: reference to a trusted unmarked PASS-looking
+   * comment on the exact current head, when one exists, so the caller can
+   * convert it into a marked verdict block instead of re-running the full review.
+   */
+  unmarkedPassHint?: string;
 }
 
 /**
@@ -375,6 +493,17 @@ export function evaluateMergeReviewGate(input: MergeReviewGateInput): MergeRevie
       code: 'timeout-label',
       reason: `no fresh exact-head verdict; ${REVIEW_SKIPPED_TIMEOUT_LABEL} is telemetry only — re-run the reviewer`,
       verdict,
+    };
+  }
+
+  const unmarkedPassHint = findUnmarkedPassComment(input.comments, headSha);
+  if (unmarkedPassHint) {
+    return {
+      allowed: false,
+      code: 'no-verdict',
+      reason: `no marked independent-review verdict comment (found unmarked PASS-looking comment on head ${headSha?.slice(0, 12)}: ${unmarkedPassHint}; convert it to a marked verdict block per independent-merge-review §3 without re-running the full review)`,
+      verdict: null,
+      unmarkedPassHint,
     };
   }
 

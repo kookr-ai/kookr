@@ -95,6 +95,13 @@ describe('independent-merge-review skill (issue #3027)', () => {
     expect(skill).toMatch(/Antigravity \(`agy`\) is the only permitted\s+reviewer lane/);
     expect(skill).toMatch(/do NOT fall back to Claude or Codex/i);
   });
+
+  test('specifies that the reviewer returns text and the author task posts the marked verdict block', () => {
+    expect(skill).not.toMatch(/The reviewer posts \*\*one\*\* PR\s+comment/);
+    expect(skill).not.toMatch(/reviewer[^.\n]*that posts a machine-readable/);
+    expect(skill).toMatch(/The reviewer returns plain text/);
+    expect(skill).toMatch(/convert its summary into this marked block instead of\s+re-running the full review/);
+  });
 });
 
 /**

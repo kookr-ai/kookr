@@ -805,8 +805,9 @@ to the full suite on every push and merges straight into `main`.
    (`scripts/fast-gate-tests.sh`, selection in `scripts/fast-gate-select.mjs`).
    A push never runs the full suite. A file named `kookr-full-gate` in the git
    common directory forces the full lanes in every worktree at once.
-3. **Review and merge.** An independent reviewer posts a verdict bound to the
-   exact head. `pnpm merge <PR>` retargets the pull request from `main` to
+3. **Review and merge.** An independent reviewer returns its verdict text and
+   the author task posts the machine-readable verdict comment bound to the
+   exact head (`independent-merge-review` §3). `pnpm merge <PR>` retargets the pull request from `main` to
    `staging` and squash-merges it there. Nobody pushes to `main` or `staging`
    directly.
 4. **Integration train.** A plain script (not an AI agent) runs the full

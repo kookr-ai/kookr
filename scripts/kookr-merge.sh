@@ -366,6 +366,58 @@ require_review_verdict() {
       | ascii_downcase | ltrimstr($prefix) | strip;
     def trusted: ((.authorAssociation // "") | ascii_upcase) as $a
       | (["OWNER","MEMBER","COLLABORATOR"] | index($a)) != null;
+    def mentions_head($body; $head):
+      if $head == "" then false
+      else
+        ($body | ascii_downcase | [ scan("[a-z0-9]+") ]) as $tokens
+        | ($head | test("^[0-9a-f]{7,}$")) as $isHexHead
+        | any($tokens[];
+            . as $tok
+            | ($tok == $head
+               or ($isHexHead and ($tok | test("^[0-9a-f]{7,40}$")) and ($head | startswith($tok))))
+          )
+      end;
+    def line_is_block:
+      (ascii_downcase | test("^kookr-review-verdict:\\s*block\\b"))
+      or test("^[#*>_\\s`-]*((independent|final|overall|merge|code|pr|agy(-cli)?)\\s+)*((review(er)?\\s+)?verdict|review(\\s+result)?|result)(\\s*\\([^)]*\\))?[\\s*_`]*[:\u2014\u2013-][\\s*_`]*\\b(block|fail|reject|changes[_\\s-]*requested)\\b"; "i")
+      or test("^#{1,6}\\s+.*\\b(BLOCK|FAIL|CHANGES_REQUESTED)\\b")
+      or test("^[*_`]*BLOCK[*_`]*(\\s*([:\u2014\u2013(-].*)?)?$");
+    def line_is_pass:
+      (ascii_downcase | test("^kookr-review-verdict:\\s*pass\\b"))
+      or test("^[#*>_\\s`-]*((independent|final|overall|merge|code|pr|agy(-cli)?)\\s+)*((review(er)?\\s+)?verdict|review(\\s+result)?|result)(\\s*\\([^)]*\\))?[\\s*_`]*[:\u2014\u2013-][\\s*_`]*\\bpass\\b"; "i")
+      or test("^#{1,6}\\s+.*\\bPASS\\b")
+      or test("^[*_`]*PASS[*_`]*(\\s*([:\u2014\u2013(-].*)?)?$");
+    def comment_ref:
+      ( (.body // "") | split("\n") | map(strip | gsub("[\r\t]+"; " ")) | map(select(length > 0)) | first // "" ) as $firstLine
+      | ( if ($firstLine | length) > 72 then ($firstLine[0:69] + "...") else $firstLine end ) as $snippet
+      | ( .url // "" ) as $url
+      | ( .id // "" ) as $id
+      | ( .createdAt // "" ) as $ts
+      | ( .author.login // "" ) as $login
+      | if $url != "" then
+          $url + (if $ts != "" then " (" + $ts + ")" else "" end)
+        elif $id != "" then
+          "comment " + $id + (if $ts != "" then " (" + $ts + ")" else "" end)
+        elif $ts != "" then
+          "comment at " + $ts + (if $login != "" then " by @" + $login else "" end) + (if $snippet != "" then ": \"" + $snippet + "\"" else "" end)
+        else
+          "comment" + (if $login != "" then " by @" + $login else "" end) + (if $snippet != "" then " \"" + $snippet + "\"" else "" end)
+        end;
+    def unmarked_pass_ref:
+      [ (.comments // [])[]
+        | select(trusted)
+        | select((.isMinimized // false) | not)
+        | (.body // "") as $body
+        | select(($body | contains($localGateMarker)) | not)
+        | select(mentions_head($body; $head))
+        | ($body | split("\n") | map(strip)) as $lines
+        | (any($lines[]; line_is_block)) as $isBlock
+        | (any($lines[]; line_is_pass)) as $isPass
+        | select($isBlock or $isPass)
+        | { ts: (.createdAt // ""), isBlock: $isBlock, isPass: $isPass, ref: comment_ref } ] as $cands
+      | if any($cands[]; .isBlock) then ""
+        else (($cands | sort_by(.ts) | map(select(.isPass)) | last | .ref) // "")
+        end;
     def verdicts:
       [ .comments[]
         | select(trusted)
@@ -406,6 +458,8 @@ require_review_verdict() {
         | tostring
       elif $mode == "latest-lane" then
         (if $v != null and $v.lane != "" then $v.lane else "none" end)
+      elif $mode == "unmarked-pass" then
+        unmarked_pass_ref
       elif $v == null then
         (if $hasLabel then "block:timeout-label" else "block:no-verdict" end)
       elif $v.verdict == "block" then
@@ -427,6 +481,7 @@ require_review_verdict() {
   run_gate_program() {
     printf '%s' "$view" | jq -r \
       --arg marker "$KOOKR_REVIEW_MARKER" \
+      --arg localGateMarker "$KOOKR_LOCAL_GATE_MARKER" \
       --arg tlabel "$KOOKR_REVIEW_TIMEOUT_LABEL" \
       --arg shaPrefix "$KOOKR_REVIEW_HEAD_SHA_PREFIX" \
       --arg pidPrefix "$KOOKR_REVIEW_PATCH_ID_PREFIX" \
@@ -478,7 +533,18 @@ require_review_verdict() {
       local why next_cmd
       next_cmd="get a fresh verdict bound to head ${head_sha:-<unknown>} (independent-merge-review skill; fix the findings first after a block), then run: $(rerun_command)"
       case "${decision#block:}" in
-        no-verdict) why="no reviewer verdict comment on the pull request" ;;
+        no-verdict)
+          local unmarked_pass
+          unmarked_pass="$(run_gate_program unmarked-pass)"
+          if [[ -n "$unmarked_pass" ]]; then
+            local lane_hint="${required_lane:-<agy|codex|claude>}"
+            echo "kookr-merge: found an unmarked PASS-looking comment on head $head_sha ($unmarked_pass); an unmarked comment never counts as a verdict, but if it came from a fresh-context reviewer on this head you can convert it instead of re-running the full review." >&2
+            why="no marked reviewer verdict comment on the pull request (found unmarked PASS-looking comment on head ${head_sha:0:12}: $unmarked_pass, missing '$KOOKR_REVIEW_MARKER' / 'kookr-review-verdict: pass' / 'review-head-sha: $head_sha')"
+            next_cmd="if $unmarked_pass came from a fresh-context reviewer for head ${head_sha}, convert it without re-running the full review: post a new PR comment (independent-merge-review §3) carrying '$KOOKR_REVIEW_MARKER', 'kookr-review-verdict: pass', 'review-lane: ${lane_hint}', 'review-head-sha: ${head_sha}' (plus 'review-patch-id:' when scripts/review-patch-id.sh exists) and the reviewer's summary via 'gh pr comment $PR${REPO_SLUG:+ --repo $REPO_SLUG} --body-file <file>', then run: $(rerun_command)"
+          else
+            why="no reviewer verdict comment on the pull request"
+          fi
+          ;;
         timeout-label) why="only the '$KOOKR_REVIEW_TIMEOUT_LABEL' label, which is telemetry and not a verdict" ;;
         blocked-finding) why="the latest verdict is 'block'" ;;
         unbound-verdict) why="the latest 'pass' names no review-head-sha or review-patch-id" ;;
