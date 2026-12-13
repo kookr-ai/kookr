@@ -68,13 +68,37 @@ export const ASK_WAIT_ATTACHED_MS = 5 * ASK_WAIT_POLL_INTERVAL_MS;
 export const ASK_WAIT_FALLBACK_MS = 15_000;
 
 /**
- * Matches secret key-value assignments whose value is wrapped in single or double quotes, including
- * JSON fields (`"api_key": "..."`) and multi-word quoted shell values (`password="my secret"`).
- * Runs before `redactSecrets` so spaces inside quotes do not leave trailing secret words exposed.
- * Bounded identifier quantifiers keep the match strictly linear in input length.
+ * Secret variable/field name suffixes matched in assignments (`key=value`, `key: value`, and
+ * quoted JSON/shell pairs). Covers both base keywords (`api_key`, `token`, `secret`, `password`,
+ * `passwd`, `private_key`) and common compound secret names (`secret_key`, `secret_access_key`,
+ * `secret_key_base`, `secret_value`, `secret_token`) without matching ordinary config identifiers
+ * such as `token_budget`, `token-count`, or `password_policy`.
  */
-const QUOTED_SECRET_ASSIGNMENT_RE =
-  /(?:(?:"[A-Za-z0-9_-]{0,40}(?:api[_-]?key|token|secret|password)"|'[A-Za-z0-9_-]{0,40}(?:api[_-]?key|token|secret|password)')|\b[A-Za-z0-9_-]{0,40}(?:api[_-]?key|token|secret|password))\s*[:=]\s*(?:"(?:\\[^\r\n]|[^"\\\r\n])+"|'(?:\\[^\r\n]|[^'\\\r\n])+')/gi;
+const SECRET_KEY_NAME =
+  '[A-Za-z0-9_-]{0,40}(?:api[_-]?key|token|password|passwd|private[_-]?key|secret(?:[_-]?(?:access[_-]?)?key(?:[_-]?base)?|[_-]?value|[_-]?token)?)';
+
+/**
+ * Matches secret key-value assignments whose value is wrapped in single or double quotes, including
+ * JSON fields (`"secret_key": "..."`) and multi-word quoted shell values (`password="my secret"`).
+ * Runs before `redactSecrets` so spaces inside quotes do not leave trailing secret words exposed.
+ */
+const QUOTED_SECRET_ASSIGNMENT_RE = new RegExp(
+  `(?:(?:"${SECRET_KEY_NAME}"|'${SECRET_KEY_NAME}')|\\b${SECRET_KEY_NAME})\\s*[:=]\\s*(?:"(?:\\\\[^\\r\\n]|[^"\\\\\\r\\n])+"|'(?:\\\\[^\\r\\n]|[^'\\\\\\r\\n])+')`,
+  'gi',
+);
+
+/**
+ * Matches unquoted assignments for compound secret names (such as `AWS_SECRET_ACCESS_KEY=...`,
+ * `STRIPE_SECRET_KEY=...`, `SECRET_KEY=...`, `SECRET_KEY_BASE=...`, `PRIVATE_KEY=...`) that the
+ * shared `redactSecrets` key-value pattern only checks when the identifier ends in the bare word.
+ */
+const UNQUOTED_SECRET_ASSIGNMENT_RE = new RegExp(`\\b${SECRET_KEY_NAME}\\s*[:=]\\s*[^\\s&]+`, 'gi');
+
+/**
+ * Additional standalone key prefixes not yet covered by `redactSecrets` (Stripe secret,
+ * restricted, and webhook signing keys use underscores rather than hyphens).
+ */
+const EXTRA_ASK_SECRET_PREFIX_RE = /\b(?:(?:sk|rk)_(?:live|test)|whsec)_[A-Za-z0-9]{16,}\b/g;
 
 /**
  * Matches a PEM private-key header whose block had no closing `-----END ...-----` line (for
@@ -89,12 +113,15 @@ const UNTERMINATED_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-
  * Unlike Telegram's whole-message `redactCredentials` helper (which rejects bare words such as
  * "token" or "secret" and replaces the entire string), operator questions routinely discuss LLM
  * token budgets, design tokens, or password policies. This helper masks only actual secret
- * formats — known key prefixes (`sk-`, `ghp_`, `xoxb-`, `AKIA`, JWTs, etc.), auth/cookie headers,
- * `key=value` / quoted secret assignments, and PEM blocks (including truncated private keys) — in
- * place with `[REDACTED]`.
+ * formats — known key prefixes (`sk-`, `sk_live_`, `ghp_`, `xoxb-`, `AKIA`, JWTs, etc.),
+ * auth/cookie headers, `key=value` / `key: value` / quoted secret assignments (including compound
+ * names like `AWS_SECRET_ACCESS_KEY` and `SECRET_KEY`), and PEM blocks (including truncated
+ * private keys) — in place with `[REDACTED]`.
  */
 export function redactAskSecrets(text: string): string {
   let out = text.replace(QUOTED_SECRET_ASSIGNMENT_RE, '[REDACTED]');
+  out = out.replace(UNQUOTED_SECRET_ASSIGNMENT_RE, '[REDACTED]');
+  out = out.replace(EXTRA_ASK_SECRET_PREFIX_RE, '[REDACTED]');
   out = redactSecrets(out);
   const pemMatch = UNTERMINATED_PRIVATE_KEY_RE.exec(out);
   if (pemMatch) {

@@ -1488,6 +1488,7 @@ describe('redactAskSecrets', () => {
     'Variant A uses design tokens; the secret sauce is compact spacing.',
     'Should we prompt for a password or rotate the API key automatically?',
     'Use token abc in the prose summary (400 tokens vs 600 tokens).',
+    'Settings: token_budget=8000, token-count: 500, password_policy: strict, secret_sauce=caching.',
     'The log already showed [REDACTED] — keep going?',
   ])('leaves ordinary prose untouched: %s', (text) => {
     expect(redactAskSecrets(text)).toBe(text);
@@ -1496,17 +1497,38 @@ describe('redactAskSecrets', () => {
   it.each([
     ['OpenAI key', synth('sk', '-', '0123456789abcdefghij')],
     ['OpenAI project key', synth('sk', '-proj-', '0123456789abcdefghij')],
+    ['Stripe live key', synth('sk', '_live_', '0123456789abcdefghij')],
+    ['Stripe webhook secret', synth('whsec', '_', '0123456789abcdefghij')],
     ['GitHub PAT', synth('ghp', '_', '0123456789abcdefghij')],
     ['Slack bot token', synth('xoxb', '-', '0123456789-abcdefghij')],
     ['AWS access key', synth('AKIA', 'IOSFODNN7EXAMPLE')],
+    ['AWS secret access key assignment', synth('AWS_SECRET_ACCESS_KEY=', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY')],
+    ['Stripe secret key assignment', synth('STRIPE_SECRET_KEY=', 'sk', '_live_', '0123456789abcdefghij')],
+    ['Django secret key assignment', synth('SECRET_KEY=', 'django-insecure-0123456789abcdef')],
+    ['Rails secret key base assignment', synth('SECRET_KEY_BASE=', '0123456789abcdef0123456789abcdef')],
+    ['private key assignment', 'PRIVATE_KEY=0123456789abcdef'],
     ['Bearer token', synth('Bearer ', 'eyJhbGciOiJIUzI1NiJ9')],
     ['unquoted assignment', 'token=0123456789abcdef'],
     ['quoted multi-word secret', 'password="my secret phrase"'],
     ['JSON secret pair', '"api_key": "super_secret_value"'],
+    ['JSON secret_key pair', '"secret_key": "my value here"'],
     ['JSON secret with escaped quote', '"api_key": "abc\\"def_secret"'],
   ])('masks only the %s span and keeps surrounding prose', (_label, secret) => {
     const out = redactAskSecrets(`Before ${secret} after`);
     expect(out).toBe('Before [REDACTED] after');
+  });
+
+  it('masks both halves of an AWS access-key + secret-access-key pair', () => {
+    const keyId = synth('AKIA', 'IOSFODNN7EXAMPLE');
+    const secretKey = synth('wJalrXUtnFEMI/K7MDENG/', 'bPxRfiCYEXAMPLEKEY');
+    const out = redactAskSecrets(`Rotate ${keyId} and AWS_SECRET_ACCESS_KEY=${secretKey} now?`);
+    expect(out).toBe('Rotate [REDACTED] and [REDACTED] now?');
+    expect(out).not.toContain(keyId);
+    expect(out).not.toContain(secretKey);
+  });
+
+  it('treats a secret keyword immediately followed by a colon as a key-value assignment', () => {
+    expect(redactAskSecrets('Max token: 8192 per call?')).toBe('Max [REDACTED] per call?');
   });
 
   it('masks a JSON-wrapped secret field while keeping braces', () => {
@@ -1536,11 +1558,15 @@ describe('redactAskSecrets', () => {
     expect(redactAskSecrets(`Don't leak 'password': 'hunter2' here`)).toBe(`Don't leak [REDACTED] here`);
   });
 
-  it('stays linear on large inputs with repeated PEM headers or dashes', () => {
-    const input = '-----BEGIN RSA PUBLIC KEY-----\n' + '-'.repeat(200_000) + '\n' + 'A'.repeat(200_000);
+  it('stays fast on max-context worst-case inputs and large PEM headers', () => {
+    const longIdentifier = 'a'.repeat(ASK_LIMITS.maxContextChars);
     const t0 = performance.now();
-    const out = redactAskSecrets(input);
-    expect(performance.now() - t0).toBeLessThan(500);
-    expect(out).toBe(input);
+    expect(redactAskSecrets(longIdentifier)).toBe(longIdentifier);
+    expect(performance.now() - t0).toBeLessThan(200);
+
+    const pemInput = '-----BEGIN RSA PUBLIC KEY-----\n' + '-'.repeat(200_000) + '\n' + 'A'.repeat(200_000);
+    const t1 = performance.now();
+    expect(redactAskSecrets(pemInput)).toBe(pemInput);
+    expect(performance.now() - t1).toBeLessThan(500);
   });
 });
