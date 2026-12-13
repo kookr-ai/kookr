@@ -11,6 +11,7 @@ import { FakeTerminalBackend } from '../src/adapters/fake-terminal-backend.js';
 import { FakeTerminalBridge } from '../src/server/fake-terminal-bridge.js';
 import { getProjectSummaries, getSnapshotAgentsForClient } from '../src/server/use-cases/get-snapshot.js';
 import { CodexRolloutScanner } from '../src/adapters/codex-rollout-scanner.js';
+import { CLAUDE_ACCOUNTS_FILE_ENV } from '../src/core/claude-accounts.js';
 import { clearLastCompletedSweepForTests } from '../src/server/use-cases/cross-project-cleanup-sweep.js';
 import type { Playbook } from '../src/core/playbook.js';
 import { createRelayServer, type RelayServerHandle } from '../relay/server.js';
@@ -34,6 +35,11 @@ process.env.KOOKR_PROMPT_SUBMIT_BRACKETED_PASTE ??= '0';
 // admission can still set them through the fixture env (issue #3619).
 process.env.KOOKR_ADMISSION_DATA_DIR_FREE_PERCENT ??= '0';
 process.env.KOOKR_ADMISSION_DATA_DIR_FREE_BYTES ??= '0';
+// Isolate the named Claude account registry from the host's
+// ~/.kookr/claude-accounts.json so a developer machine with registered accounts
+// does not leak an account-switcher chip into the nav footer (or risk mutating
+// the operator's real registry during tests).
+process.env[CLAUDE_ACCOUNTS_FILE_ENV] ??= join(tempDir, 'claude-accounts.json');
 
 function stableInjectedSessionId(tmuxName: string): string {
   return `e2e-${tmuxName.replace(/[^A-Za-z0-9_-]/g, '_')}`;
