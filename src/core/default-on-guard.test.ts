@@ -82,9 +82,20 @@ describe('hasOffDefault', () => {
     ['unset', '`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`'],
     ['unset', 'Boolean'],
     ['unset', '`true` / `false`.'],
+    ['unset (set `true` to turn on)', '`true` / `false`'],
+    ['unset (enable with `true`)', '`true` / `false`'],
     ['unset (off; set `true` to turn on)', '`true` / `false`'],
   ])('default %s with boolean switch accepted values %s is off', (def, accepted) => {
     expect(hasOffDefault(row('KOOKR_X', def, accepted))).toBe(true);
+  });
+
+  it('keeps an opt-in switch whose unset default mentions turning it on as off', () => {
+    expect(
+      hasOffDefault(row('KOOKR_X', 'unset (set `true` to turn on)', '`true` / `false`', 'Opt-in. Turns the thing on.')),
+    ).toBe(true);
+    expect(
+      hasOffDefault(row('KOOKR_X', 'unset (enable with `true`)', '`true` / `false`', 'Opt-in. Turns the thing on.')),
+    ).toBe(true);
   });
 
   it.each(['unset', 'not set', '`0`'])(
@@ -153,6 +164,7 @@ describe('hasOffDefault', () => {
     ['unset (on)', '`on` / `off`'],
     ['unset (on by default)', '`on` / `off`'],
     ['unset (treated as on)', '`on` / `off`'],
+    ['unset (defaults to on)', '`on` / `off`'],
     ['unset', '`0.1` to enable'],
     ['`1`', '`1` / `true`'],
     ['`0.5`', '`1`'],

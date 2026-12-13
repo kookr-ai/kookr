@@ -239,7 +239,7 @@ export function hasOffDefault(row: EnvVarRow): boolean {
   const def = normalize(row.defaultValue);
   if (/^(off|disabled|false)\b/.test(def)) return true;
   if (/^(unset|not set|0(?![\d.]))\s*\([^)]*\b(off|disabled)\b[^)]*\)/.test(def)) return true;
-  if (/^(unset|not set)\s*\([^)]*\b(on|enabled|true)\b[^)]*\)/.test(def)) return false;
+  if (/^(unset|not set)\s*\(\s*(?:treated as\s+|defaults? to\s+)?(?:on|enabled|true)\b/.test(def)) return false;
   if (!UNSET_DEFAULT.test(def)) return false;
   if (/^unset\b|^not set\b/.test(def) && /(^KOOKR_ENABLE_|_ENABLED$)/.test(row.name)) return true;
   if (acceptsBooleanSwitchValues(row.accepted)) return true;
