@@ -21,6 +21,13 @@
 # non-null mergedAt; REST: .merged == true). The caller remains responsible
 # for deleting the preserved branch later.
 #
+# Advisory CI checks — a check positively verified as advisory (a GitHub
+# Actions job with `continue-on-error: true` whose workflow run attempt
+# concluded `success`, or a check not listed when branch protection / rulesets
+# configure `required_status_checks`) is reported and does not block the merge.
+# Every gating failure (`executed-red`) still blocks, even when `local-verified`
+# is present.
+#
 # When GitHub Actions never executed the checks — an external billing/quota/
 # spending-limit block that "completes" every job as failure in seconds without
 # running the code, not a code failure — the merge may still proceed, but ONLY
@@ -590,28 +597,47 @@ zero_check_merge_eligible() {
   [[ "$mergeable" == "MERGEABLE" ]]
 }
 
+CLASSIFIER_JSON=""
+
 # run_head_check_classifier — classify the head SHA's check runs with the same
 # reusable classifier the delivery playbooks call (scripts/check-verification.mjs),
 # so kookr-merge and the playbooks agree bit-for-bit on what "never executed"
-# means. `$1` is the head SHA to classify — passed with `--sha` so the whole
-# merge path (classification, local-gate binding, and the final --match-head
-# pin) uses ONE head definition (`commits | last`). The classifier's human
-# summary is echoed to stderr for the run log. Returns its exit code: 0
-# executed-green/none-required, 10 never-executed, 20 executed-red, 30 pending,
-# 1 error. Any inability to classify (no node, classifier missing, gh error)
-# returns non-10 so the caller treats the failure as a real one — fail closed.
+# and "advisory" mean. `$1` is the head SHA to classify — passed with `--sha` so
+# the whole merge path (classification, local-gate binding, and the final
+# --match-head pin) uses ONE head definition (`commits | last`). Optional `$2`
+# is the PR base branch (`--base`) for branch-protection required-check lookup.
+# Stores the classifier's JSON in CLASSIFIER_JSON and echoes the human-readable
+# summary to stderr for the run log. Returns its exit code: 0 executed-green /
+# none-required, 10 never-executed, 20 executed-red, 30 pending, 1 error. Any
+# inability to classify (no node, classifier missing, gh error) returns 1 so the
+# caller treats the failure as a real one — fail closed.
 run_head_check_classifier() {
-  local head_sha="$1"
+  local head_sha="$1" base_ref="${2:-}"
+  CLASSIFIER_JSON=""
   if ! command -v node >/dev/null 2>&1; then
-    echo "kookr-merge: node is required to classify never-executed checks; treating the check failure as real" >&2
+    echo "kookr-merge: node is required to classify checks; treating the check failure as real" >&2
     return 1
   fi
   if [[ ! -f "$KOOKR_MERGE_CLASSIFIER" ]]; then
     echo "kookr-merge: check classifier not found at $KOOKR_MERGE_CLASSIFIER; treating the check failure as real" >&2
     return 1
   fi
-  local rc=0
-  node "$KOOKR_MERGE_CLASSIFIER" --sha "$head_sha" ${REPO_ARG[@]+"${REPO_ARG[@]}"} >&2 || rc=$?
+  local rc=0 out=""
+  local base_arg=()
+  if [[ -n "$base_ref" ]]; then
+    base_arg=(--base "$base_ref")
+  fi
+  out="$(node "$KOOKR_MERGE_CLASSIFIER" --sha "$head_sha" ${REPO_ARG[@]+"${REPO_ARG[@]}"} ${base_arg[@]+"${base_arg[@]}"} --json)" || rc=$?
+  CLASSIFIER_JSON="$out"
+  if [[ -n "$out" ]] && printf '%s' "$out" | jq -e '.classification' >/dev/null 2>&1; then
+    printf '%s' "$out" | jq -r '
+      "Classification: \((.classification // "") | ascii_upcase) — \(.summary // "")",
+      (if (.counts.superseded // 0) > 0 then "  (\(.counts.superseded) earlier attempt(s) superseded by a re-run of the same check)" else empty end),
+      ((.runs // [])[] | "  - \(.name): \(.verdict)\(if .reason then " (\(.reason))" else "" end)")
+    ' >&2
+  elif [[ -n "$out" ]]; then
+    printf '%s\n' "$out" >&2
+  fi
   return "$rc"
 }
 
@@ -645,20 +671,27 @@ local_gate_recorded_on_head() {
   [[ "$decision" == "ok" ]]
 }
 
-# never_executed_merge_allowed — the rollup looks failed; decide whether that is
-# actually an EXTERNAL never-executed block (GitHub Actions billing/quota) that
-# the recorded local gate waives, versus a check that RAN and failed on the code.
-# Returns 0 to ALLOW the merge (never-executed + local gate on the current head),
-# 1 to refuse (executed-red, still pending, classifier error, or never-executed
-# without the recorded local gate). executed-red is NEVER waived, even when the
-# local-verified label is present.
-never_executed_merge_allowed() {
-  local view head_sha rc=0
+# check_failure_disposition — the rollup looks failed; decide whether the merge
+# may proceed, should keep waiting, or must be refused:
+#   0 — ALLOW merge: either every failing check is positively verified as
+#       advisory (`continue-on-error` or not in `required_status_checks`) and
+#       all gating checks passed, OR checks never executed (billing/quota) and
+#       the local verification gate is recorded on the current head (#3396).
+#   2 — KEEP WAITING (only when `$1 == "allow-wait"`): other checks are still
+#       pending and every failing check is either already advisory or in an
+#       in-progress workflow run whose `continue-on-error` status is unsettled.
+#   1 — REFUSE: a gating check ran and failed (`executed-red`), rollup lag /
+#       `none-required`, classifier error, or `never-executed` without the
+#       recorded local gate. Gating `executed-red` is NEVER waived, even when
+#       the `local-verified` label is present.
+check_failure_disposition() {
+  local mode="${1:-settled}"
+  local view head_sha base_ref="" rc=0 advisory_only="" advisory_list="" can_wait=""
   # Resolve the head + comments once. `commits | last | .oid` is the same head
   # definition require_review_verdict pins the merge to, so classification, the
   # local-gate binding, and the final pin never disagree.
   if ! view="$(gh pr view "$PR" ${REPO_ARG[@]+"${REPO_ARG[@]}"} --json comments,labels,commits)"; then
-    echo "kookr-merge: could not read the PR for the local gate; treating the check failure as real" >&2
+    echo "kookr-merge: could not read the PR for check classification; treating the check failure as real" >&2
     return 1
   fi
   head_sha="$(printf '%s' "$view" | jq -r '((.commits // []) | last | .oid // "") | ascii_downcase')"
@@ -666,21 +699,63 @@ never_executed_merge_allowed() {
     echo "kookr-merge: could not resolve the PR head SHA; treating the check failure as real" >&2
     return 1
   fi
+  base_ref="$(gh pr view "$PR" ${REPO_ARG[@]+"${REPO_ARG[@]}"} --json baseRefName --jq .baseRefName 2>/dev/null || true)"
 
-  run_head_check_classifier "$head_sha" || rc=$?
-  if [[ "$rc" != "10" ]]; then
-    # 20 executed-red, 30 pending, 0 green (rollup lag), or 1 error — never waive.
+  run_head_check_classifier "$head_sha" "$base_ref" || rc=$?
+
+  if [[ "$rc" == "0" ]]; then
+    # Only allow exit 0 when the classifier positively verified advisory-only
+    # failure(s) on this head and every gating check passed. `none-required`
+    # (empty check-runs) or 0 advisory failures (rollup lag) still refuses.
+    advisory_only="$(printf '%s' "$CLASSIFIER_JSON" | jq -r '
+      if .classification == "executed-green"
+         and (.counts.advisoryFailed // 0) > 0
+         and (.counts.executedRed // 0) == 0
+         and (.counts.pending // 0) == 0
+         and (.counts.neverExecuted // 0) == 0
+      then "yes" else "no" end
+    ' 2>/dev/null || printf 'no')"
+    if [[ "$advisory_only" == "yes" ]]; then
+      advisory_list="$(printf '%s' "$CLASSIFIER_JSON" | jq -r '
+        [(.runs // [])[] | select(.verdict == "advisory-failed") | "\(.name)\(if .reason then " (\(.reason))" else "" end)"] | join(", ")
+      ' 2>/dev/null || printf 'advisory check(s)')"
+      echo "kookr-merge: only advisory check(s) failed ($advisory_list); all gating checks passed — proceeding with merge"
+      return 0
+    fi
     return 1
   fi
-  if local_gate_recorded_on_head "$view" "$head_sha"; then
-    echo "kookr-merge: checks never executed (external GitHub Actions billing/quota block, not a code failure); the PR carries the '$KOOKR_LOCAL_VERIFIED_LABEL' label and a local-gate comment bound to the current head — proceeding on the local verification gate (issue #3396)"
-    return 0
+
+  if [[ "$rc" == "10" ]]; then
+    if local_gate_recorded_on_head "$view" "$head_sha"; then
+      echo "kookr-merge: checks never executed (external GitHub Actions billing/quota block, not a code failure); the PR carries the '$KOOKR_LOCAL_VERIFIED_LABEL' label and a local-gate comment bound to the current head — proceeding on the local verification gate (issue #3396)"
+      return 0
+    fi
+    checks_refusal "the never-executed check waiver" \
+      "the checks never ran (GitHub Actions billing/quota block) and no local-gate record is bound to head ${head_sha:0:12}" \
+      "add the '$KOOKR_LOCAL_VERIFIED_LABEL' label and a local-gate comment with 'local-gate-head-sha: $head_sha', then run: $(rerun_command)"
+    echo "kookr-merge: checks never executed (billing/quota), but the local gate is not recorded on the current head." >&2
+    echo "kookr-merge: to merge, record local verification on this PR — add the '$KOOKR_LOCAL_VERIFIED_LABEL' label AND comment the local-gate result with a 'local-gate-head-sha: <current head>' line — then retry." >&2
+    return 1
   fi
-  checks_refusal "the never-executed check waiver" \
-    "the checks never ran (GitHub Actions billing/quota block) and no local-gate record is bound to head ${head_sha:0:12}" \
-    "add the '$KOOKR_LOCAL_VERIFIED_LABEL' label and a local-gate comment with 'local-gate-head-sha: $head_sha', then run: $(rerun_command)"
-  echo "kookr-merge: checks never executed (billing/quota), but the local gate is not recorded on the current head." >&2
-  echo "kookr-merge: to merge, record local verification on this PR — add the '$KOOKR_LOCAL_VERIFIED_LABEL' label AND comment the local-gate result with a 'local-gate-head-sha: <current head>' line — then retry." >&2
+
+  if [[ "$mode" == "allow-wait" ]] && [[ -n "$CLASSIFIER_JSON" ]]; then
+    if [[ "$rc" == "30" ]]; then
+      can_wait="$(printf '%s' "$CLASSIFIER_JSON" | jq -r '
+        if (.counts.executedRed // 0) == 0 and (.counts.advisoryFailed // 0) > 0 and (.counts.pending // 0) > 0
+        then "yes" else "no" end
+      ' 2>/dev/null || printf 'no')"
+      [[ "$can_wait" == "yes" ]] && return 2
+    elif [[ "$rc" == "20" ]]; then
+      can_wait="$(printf '%s' "$CLASSIFIER_JSON" | jq -r '
+        ([(.runs // [])[] | select(.verdict == "executed-red")]) as $reds
+        | if ($reds | length) > 0 and ($reds | all(.workflowPending == true))
+          then "yes" else "no" end
+      ' 2>/dev/null || printf 'no')"
+      [[ "$can_wait" == "yes" ]] && return 2
+    fi
+  fi
+
+  # 20 executed-red (gating), 30 pending (settled), or 1 error — never waive.
   return 1
 }
 
@@ -787,9 +862,12 @@ watch_checks() {
     else
       (( watch_rc != 0 )) || return 0
       # A non-zero --watch means at least one check settled as "not passing". That
-      # is a real red UNLESS the checks never executed (external billing/quota) and
-      # the local gate is recorded on the current head (issue #3396).
-      if never_executed_merge_allowed; then
+      # is a real red UNLESS only advisory check(s) failed while all gating checks
+      # passed, OR the checks never executed (external billing/quota) and the
+      # local gate is recorded on the current head (issue #3396).
+      local disp=0
+      check_failure_disposition "settled" || disp=$?
+      if [[ "$disp" == "0" ]]; then
         return 0
       fi
       checks_refusal "the checks" "gh pr checks --watch reported a check that did not pass (listed above)" \
@@ -858,16 +936,24 @@ watch_checks() {
     pending="$(printf '%s' "$checks" | jq '[(.statusCheckRollup // [])[] | select(.status != "COMPLETED")] | length')"
 
     if [[ "$failed" != "0" ]]; then
-      printf '%s\n' "$checks" | jq -r '(.statusCheckRollup // [])[] | select(.status == "COMPLETED" and (.conclusion as $c | $c != "SUCCESS" and $c != "SKIPPED" and $c != "NEUTRAL")) | "  \(.name): \(.conclusion)"' >&2
-      # A failing rollup is a real red UNLESS the checks never executed (external
+      local disp=0 disp_mode="settled"
+      if [[ "$pending" != "0" ]]; then
+        disp_mode="allow-wait"
+      fi
+      # A failing rollup is a real red UNLESS only advisory check(s) failed while
+      # all gating checks passed, OR the checks never executed (external
       # billing/quota block) and the local gate is recorded on the current head.
-      if never_executed_merge_allowed; then
+      check_failure_disposition "$disp_mode" || disp=$?
+      if [[ "$disp" == "0" ]]; then
         return 0
       fi
-      checks_refusal "the checks" \
-        "failed: $(printf '%s' "$checks" | jq -r '[(.statusCheckRollup // [])[] | select(.status == "COMPLETED" and (.conclusion as $c | $c != "SUCCESS" and $c != "SKIPPED" and $c != "NEUTRAL")) | "\(.name) (\(.conclusion))"] | join(", ")')" \
-        "fix the failing check, push, post a new review verdict for the new head, then run: $(rerun_command)"
-      return 3
+      if [[ "$disp" != "2" ]]; then
+        printf '%s\n' "$checks" | jq -r '(.statusCheckRollup // [])[] | select(.status == "COMPLETED" and (.conclusion as $c | $c != "SUCCESS" and $c != "SKIPPED" and $c != "NEUTRAL")) | "  \(.name): \(.conclusion)"' >&2
+        checks_refusal "the checks" \
+          "failed: $(printf '%s' "$checks" | jq -r '[(.statusCheckRollup // [])[] | select(.status == "COMPLETED" and (.conclusion as $c | $c != "SUCCESS" and $c != "SKIPPED" and $c != "NEUTRAL")) | "\(.name) (\(.conclusion))"] | join(", ")')" \
+          "fix the failing check, push, post a new review verdict for the new head, then run: $(rerun_command)"
+        return 3
+      fi
     fi
 
     if [[ "$pending" == "0" ]]; then

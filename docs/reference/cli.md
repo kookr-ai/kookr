@@ -918,16 +918,16 @@ classifier `kookr merge` uses, so the delivery playbooks can find out the CI
 state before acting on it instead of assuming it.
 
 ```bash
-kookr check-verification <PR> [--repo OWNER/NAME] [--json]
-kookr check-verification --sha <SHA> --repo OWNER/NAME [--json]
+kookr check-verification <PR> [--repo OWNER/NAME] [--base BRANCH] [--json]
+kookr check-verification --sha <SHA> --repo OWNER/NAME [--base BRANCH] [--json]
 kookr check-verification --from-file <check-runs.json> [--json]
 ```
 
 | Exit | Classification | Meaning |
 |---|---|---|
-| `0` | `executed-green` / `none-required` | Every check ran and passed, or the head has no checks. |
+| `0` | `executed-green` / `none-required` | Every gating check ran and passed (advisory failures are reported as `advisory-failed` without blocking), or the head has no checks. |
 | `10` | `never-executed` | A check "failed" without running (a billing or quota block). Merge only with recorded local-gate evidence. |
-| `20` | `executed-red` | A check ran and failed on the code. Never merge. |
+| `20` | `executed-red` | A gating check ran and failed on the code. Never merge. |
 | `30` | `pending` | A check is still running, or was cancelled. Wait. |
 | `1` | — | Usage or runtime error. |
 
@@ -956,6 +956,29 @@ check rollup does. The CLI reads the workflow behind each run from the Actions
 runs API. Any other event (for example `dynamic` Dependabot runs, which share
 one workflow on a commit yet check different things) and any run it cannot
 read keep their failure red.
+
+Advisory failures are reported with verdict `advisory-failed` instead of
+blocking the merge, using two fail-closed signals:
+
+1. **Continue-on-error Actions jobs (`continue-on-error`)** — if a failing
+   GitHub Actions job belongs to a completed workflow run attempt whose overall
+   conclusion is `success` (matching the job's exact `run_attempt`, or a
+   single-attempt run), GitHub Actions itself treated that job as
+   `continue-on-error: true`. This works even on repositories that do not
+   configure branch protection.
+2. **Non-required checks (`not-required`)** — when the PR's base branch (from
+   the PR metadata or `--base`) configures a non-empty list of required status
+   checks in classic branch protection or repository rulesets, any check not in
+   that list is advisory. Conversely, any check explicitly listed as required
+   always stays `executed-red` even if `continue-on-error: true` was set in the
+   workflow. If the branch configures no required checks or the protection API
+   cannot be read, this second signal stays inactive and gating failures still
+   block.
+
+`startup_failure` (broken workflow configuration) and aggregate legacy commit
+statuses are never waived as advisory. `kookr merge` uses this same classifier
+so advisory-only failures are reported and allowed to merge (without requiring
+`local-verified`), while every gating `executed-red` failure still blocks.
 
 Without `--repo`, the PR is resolved from the git remote of the current
 directory. The npm package ships the classifier, so the verb works from an

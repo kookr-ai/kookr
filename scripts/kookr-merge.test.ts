@@ -136,6 +136,17 @@ function makeStubDir(opts: {
   baseRef?: string;
   defaultBranch?: string;
   editExit?: number;
+  // Advisory CI checks surface: workflow runs (and per-attempt endpoints),
+  // Actions job attempts, classic branch protection required_status_checks,
+  // and repository branch rulesets. `workflowRunSequence` lets a test change a
+  // workflow run's payload across classifier passes (e.g. in_progress -> success).
+  workflowRuns?: Record<string, string>;
+  workflowRunSequence?: Record<string, string[]>;
+  actionsJobs?: Record<string, string>;
+  requiredStatusChecksJson?: string;
+  requiredStatusChecksExit?: number;
+  branchRulesJson?: string;
+  branchRulesExit?: number;
   // Read failures for the summary-block refusal rows (#3935). Each makes one
   // read exit 1; all default to 0. `checksReadExit` fails every
   // statusCheckRollup read, `mergeCommitExit` only the best-effort merge-commit
@@ -175,6 +186,22 @@ function makeStubDir(opts: {
   }
   writeFileSync(join(dir, 'annotations.json'), opts.annotationsJson ?? '[]');
   writeFileSync(join(dir, 'status.json'), opts.statusJson ?? '{"state":"pending","total_count":0,"statuses":[]}');
+  for (const [id, body] of Object.entries(opts.workflowRuns ?? {})) {
+    writeFileSync(join(dir, `wfrun.${id.replace(/\//g, '_')}.json`), body);
+  }
+  for (const [id, bodies] of Object.entries(opts.workflowRunSequence ?? {})) {
+    bodies.forEach((body, idx) => {
+      writeFileSync(join(dir, `wfrun.${id.replace(/\//g, '_')}.seq.${idx + 1}.json`), body);
+    });
+    writeFileSync(join(dir, `wfrun.${id.replace(/\//g, '_')}.seq.count`), String(bodies.length));
+  }
+  for (const [id, body] of Object.entries(opts.actionsJobs ?? {})) {
+    writeFileSync(join(dir, `job.${id}.json`), body);
+  }
+  if (opts.requiredStatusChecksJson !== undefined) {
+    writeFileSync(join(dir, 'required-checks.json'), opts.requiredStatusChecksJson);
+  }
+  writeFileSync(join(dir, 'branch-rules.json'), opts.branchRulesJson ?? '[]');
   writeFileSync(
     join(dir, 'closing.json'),
     JSON.stringify({
@@ -280,6 +307,35 @@ case "$args" in
     exit 0 ;;
   "api repos/"*"/commits/"*"/status"*)
     cat "$DIR/status.json"; exit 0 ;;
+  "api repos/"*"/actions/runs/"*)
+    sub="\${2#*/actions/runs/}"
+    key=$(printf '%s' "$sub" | sed 's#/#_#g')
+    if [ -f "$DIR/wfrun.$key.seq.count" ]; then
+      c=0; [ -f "$DIR/wfrun.$key.seq.idx" ] && c=$(cat "$DIR/wfrun.$key.seq.idx"); c=$((c + 1)); printf '%s' "$c" > "$DIR/wfrun.$key.seq.idx"
+      max=$(cat "$DIR/wfrun.$key.seq.count")
+      [ "$c" -le "$max" ] || c="$max"
+      cat "$DIR/wfrun.$key.seq.$c.json"; exit 0
+    fi
+    if [ -f "$DIR/wfrun.$key.json" ]; then
+      cat "$DIR/wfrun.$key.json"; exit 0
+    fi
+    echo "HTTP 404: Not Found" >&2; exit 1 ;;
+  "api repos/"*"/actions/jobs/"*)
+    jid="\${2#*/actions/jobs/}"
+    if [ -f "$DIR/job.$jid.json" ]; then
+      cat "$DIR/job.$jid.json"; exit 0
+    fi
+    echo "HTTP 404: Not Found" >&2; exit 1 ;;
+  "api repos/"*"/protection/required_status_checks"*)
+    if [ ${opts.requiredStatusChecksExit ?? (opts.requiredStatusChecksJson !== undefined ? 0 : 1)} -ne 0 ]; then
+      echo "gh: Branch not protected (HTTP 404)" >&2; exit ${opts.requiredStatusChecksExit ?? 1}
+    fi
+    cat "$DIR/required-checks.json"; exit 0 ;;
+  "api repos/"*"/rules/branches/"*)
+    if [ ${opts.branchRulesExit ?? 0} -ne 0 ]; then
+      echo "HTTP 500: Internal Server Error" >&2; exit ${opts.branchRulesExit ?? 1}
+    fi
+    cat "$DIR/branch-rules.json"; exit 0 ;;
   *"pr checks "*"--watch"*)
     exit ${opts.watchExit ?? 0} ;;
   *"--json state,isDraft,reviewDecision"*)
@@ -2800,6 +2856,230 @@ describe('post-merge local base branch sync', () => {
       expect(result.merged).toBe(true);
       expect(git(mainRepo, 'rev-parse', 'HEAD')).toBe(oldSha);
       expect(result.stderr).toContain('could not fetch origin/main');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('advisory CI checks (continue-on-error and non-required)', () => {
+  const ADV_HEAD = '2a2b2c2d2e2f202122232425262728292a2b2c2d';
+  const advReview = {
+    commits: [{ oid: ADV_HEAD }],
+    labels: [],
+    comments: [],
+  };
+  const actionsApp = { id: 15368, slug: 'github-actions' };
+  const makeCheckRun = (id: number, name: string, runId: number, conclusion: string) => ({
+    id,
+    name,
+    app: actionsApp,
+    check_suite: { id: 800 + runId },
+    details_url: `https://github.com/owner/repo/actions/runs/${runId}/job/${id}`,
+    status: 'completed',
+    conclusion,
+    started_at: '2026-12-13T10:00:00Z',
+    completed_at: '2026-12-13T10:02:00Z',
+    output: { annotations_count: 0 },
+  });
+  const ADVISORY_ROLLUP =
+    '{"statusCheckRollup":[{"name":"unittest","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"determinism","status":"COMPLETED","conclusion":"FAILURE"}],"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"}';
+
+  it('merges via --watch without local-verified when only a continue-on-error job failed, and reports it', () => {
+    const dir = makeStubDir({
+      checksResponses: [ADVISORY_ROLLUP],
+      watchExit: 1,
+      headSha: ADV_HEAD,
+      reviewJson: advReview,
+      checkRunsJson: JSON.stringify({
+        total_count: 2,
+        check_runs: [
+          makeCheckRun(101, 'unittest', 10, 'success'),
+          makeCheckRun(102, 'determinism', 10, 'failure'),
+        ],
+      }),
+      workflowRuns: {
+        '10': JSON.stringify({ id: 10, check_suite_id: 810, status: 'completed', conclusion: 'success', run_attempt: 1 }),
+      },
+    });
+    try {
+      const { status, stdout, stderr, merged } = runMerge(dir, { GH_HAS_WATCH: '1' }, ['123', '--repo', 'owner/repo']);
+      expect(status, stderr).toBe(0);
+      expect(merged).toBe(true);
+      expect(stdout).toContain('only advisory check(s) failed (determinism (continue-on-error))');
+      expect(stderr).toContain('determinism: advisory-failed (continue-on-error)');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('merges via the poll loop when only a continue-on-error job failed, and reports it', () => {
+    const dir = makeStubDir({
+      checksResponses: [ADVISORY_ROLLUP],
+      headSha: ADV_HEAD,
+      reviewJson: advReview,
+      checkRunsJson: JSON.stringify({
+        total_count: 2,
+        check_runs: [
+          makeCheckRun(101, 'unittest', 10, 'success'),
+          makeCheckRun(102, 'determinism', 10, 'failure'),
+        ],
+      }),
+      workflowRuns: {
+        '10': JSON.stringify({ id: 10, check_suite_id: 810, status: 'completed', conclusion: 'success', run_attempt: 1 }),
+      },
+    });
+    try {
+      const { status, stdout, stderr, merged } = runMerge(dir, {}, ['123', '--repo', 'owner/repo']);
+      expect(status, stderr).toBe(0);
+      expect(merged).toBe(true);
+      expect(stdout).toContain('only advisory check(s) failed (determinism (continue-on-error))');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('waits on the poll loop when a failing job belongs to an in-progress workflow run, then merges once the workflow concludes success', () => {
+    const POLL1_ROLLUP =
+      '{"statusCheckRollup":[{"name":"unittest","status":"IN_PROGRESS","conclusion":""},{"name":"determinism","status":"COMPLETED","conclusion":"FAILURE"}],"mergeStateStatus":"BLOCKED","mergeable":"UNKNOWN"}';
+    // Classifier reads check-runs twice per poll (first + verify pass), so
+    // poll 1 consumes sequence entries 1 & 2 (in_progress) and poll 2 consumes
+    // entries 3 & 4 (completed/success).
+    const dir = makeStubDir({
+      checksResponses: [POLL1_ROLLUP, POLL1_ROLLUP, ADVISORY_ROLLUP],
+      headSha: ADV_HEAD,
+      reviewJson: advReview,
+      checkRunsJson: JSON.stringify({
+        total_count: 2,
+        check_runs: [
+          makeCheckRun(101, 'unittest', 10, 'success'),
+          makeCheckRun(102, 'determinism', 10, 'failure'),
+        ],
+      }),
+      workflowRunSequence: {
+        '10': [
+          JSON.stringify({ id: 10, check_suite_id: 810, status: 'in_progress', conclusion: null, run_attempt: 1 }),
+          JSON.stringify({ id: 10, check_suite_id: 810, status: 'in_progress', conclusion: null, run_attempt: 1 }),
+          JSON.stringify({ id: 10, check_suite_id: 810, status: 'completed', conclusion: 'success', run_attempt: 1 }),
+          JSON.stringify({ id: 10, check_suite_id: 810, status: 'completed', conclusion: 'success', run_attempt: 1 }),
+        ],
+      },
+    });
+    try {
+      const { status, stdout, stderr, merged } = runMerge(dir, {}, ['123', '--repo', 'owner/repo']);
+      expect(status, stderr).toBe(0);
+      expect(merged).toBe(true);
+      expect(stdout).toContain('only advisory check(s) failed (determinism (continue-on-error))');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('merges when a non-required check failed and branch protection configures required_status_checks', () => {
+    const dir = makeStubDir({
+      checksResponses: [
+        '{"statusCheckRollup":[{"name":"unittest","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"experimental-probe","status":"COMPLETED","conclusion":"FAILURE"}],"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"}',
+      ],
+      headSha: ADV_HEAD,
+      reviewJson: advReview,
+      checkRunsJson: JSON.stringify({
+        total_count: 2,
+        check_runs: [
+          makeCheckRun(101, 'unittest', 10, 'success'),
+          makeCheckRun(102, 'experimental-probe', 11, 'failure'),
+        ],
+      }),
+      workflowRuns: {
+        '11': JSON.stringify({ id: 11, check_suite_id: 811, status: 'completed', conclusion: 'failure', run_attempt: 1 }),
+      },
+      requiredStatusChecksJson: JSON.stringify({ checks: [{ context: 'unittest' }] }),
+    });
+    try {
+      const { status, stdout, stderr, merged } = runMerge(dir, {}, ['123', '--repo', 'owner/repo']);
+      expect(status, stderr).toBe(0);
+      expect(merged).toBe(true);
+      expect(stdout).toContain('only advisory check(s) failed (experimental-probe (not-required))');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('still refuses with exit 3 when a gating check ran and failed (workflow run concluded failure)', () => {
+    const dir = makeStubDir({
+      checksResponses: [
+        '{"statusCheckRollup":[{"name":"unittest","status":"COMPLETED","conclusion":"FAILURE"}],"mergeStateStatus":"BLOCKED","mergeable":"MERGEABLE"}',
+      ],
+      headSha: ADV_HEAD,
+      reviewJson: localGateReview({ commits: [{ oid: ADV_HEAD }], comments: [localGateComment(ADV_HEAD)] }),
+      checkRunsJson: JSON.stringify({
+        total_count: 1,
+        check_runs: [makeCheckRun(101, 'unittest', 10, 'failure')],
+      }),
+      workflowRuns: {
+        '10': JSON.stringify({ id: 10, check_suite_id: 810, status: 'completed', conclusion: 'failure', run_attempt: 1 }),
+      },
+    });
+    try {
+      const { status, stderr, merged } = runMerge(dir, {}, ['123', '--repo', 'owner/repo']);
+      expect(status).toBe(3);
+      expect(merged).toBe(false);
+      expect(stderr).toContain('EXECUTED-RED');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('still refuses when a required check fails even if continue-on-error let its workflow succeed', () => {
+    const dir = makeStubDir({
+      checksResponses: [
+        '{"statusCheckRollup":[{"name":"macos","status":"COMPLETED","conclusion":"FAILURE"}],"mergeStateStatus":"BLOCKED","mergeable":"MERGEABLE"}',
+      ],
+      headSha: ADV_HEAD,
+      reviewJson: advReview,
+      checkRunsJson: JSON.stringify({
+        total_count: 1,
+        check_runs: [makeCheckRun(102, 'macos', 10, 'failure')],
+      }),
+      workflowRuns: {
+        '10': JSON.stringify({ id: 10, check_suite_id: 810, status: 'completed', conclusion: 'success', run_attempt: 1 }),
+      },
+      requiredStatusChecksJson: JSON.stringify({ checks: [{ context: 'macos' }] }),
+    });
+    try {
+      const { status, stderr, merged } = runMerge(dir, {}, ['123', '--repo', 'owner/repo']);
+      expect(status).toBe(3);
+      expect(merged).toBe(false);
+      expect(stderr).toContain('EXECUTED-RED');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('still refuses when both a gating check and an advisory check fail', () => {
+    const dir = makeStubDir({
+      checksResponses: [
+        '{"statusCheckRollup":[{"name":"unittest","status":"COMPLETED","conclusion":"FAILURE"},{"name":"determinism","status":"COMPLETED","conclusion":"FAILURE"}],"mergeStateStatus":"BLOCKED","mergeable":"MERGEABLE"}',
+      ],
+      headSha: ADV_HEAD,
+      reviewJson: advReview,
+      checkRunsJson: JSON.stringify({
+        total_count: 2,
+        check_runs: [
+          makeCheckRun(101, 'unittest', 10, 'failure'),
+          makeCheckRun(102, 'determinism', 11, 'failure'),
+        ],
+      }),
+      workflowRuns: {
+        '10': JSON.stringify({ id: 10, check_suite_id: 810, status: 'completed', conclusion: 'failure', run_attempt: 1 }),
+        '11': JSON.stringify({ id: 11, check_suite_id: 811, status: 'completed', conclusion: 'success', run_attempt: 1 }),
+      },
+    });
+    try {
+      const { status, stderr, merged } = runMerge(dir, {}, ['123', '--repo', 'owner/repo']);
+      expect(status).toBe(3);
+      expect(merged).toBe(false);
+      expect(stderr).toContain('EXECUTED-RED');
+      expect(stderr).toContain('determinism: advisory-failed (continue-on-error)');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
