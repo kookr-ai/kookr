@@ -82,22 +82,27 @@ describe('hasOffDefault', () => {
     ['unset', '`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`'],
     ['unset', 'Boolean'],
     ['unset', '`true` / `false`.'],
-    ['unset (set `true` to turn on)', '`true` / `false`'],
+    ['unset (off; set `true` to turn on)', '`true` / `false`'],
   ])('default %s with boolean switch accepted values %s is off', (def, accepted) => {
     expect(hasOffDefault(row('KOOKR_X', def, accepted))).toBe(true);
   });
 
   it.each(['unset', 'not set', '`0`'])(
-    'treats a default %s as off when accepted values are boolean and Effect starts with Opt-in',
+    'treats a default %s as off when accepted values are boolean or presence-flag and Effect starts with Opt-in',
     (def) => {
       expect(hasOffDefault(row('KOOKR_X', def, '`on` / `off`', 'Opt-in. Turns the thing on.'))).toBe(true);
-      expect(hasOffDefault(row('KOOKR_X', def, '`true` / `false`', 'Opt-in. Turns the thing on.'))).toBe(true);
+      expect(hasOffDefault(row('KOOKR_X', def, '`true` / `false` (case-insensitive)', 'Opt-in. Turns the thing on.'))).toBe(true);
+      expect(hasOffDefault(row('KOOKR_X', def, 'Set to `1`', 'Opt-in. Turns the thing on.'))).toBe(true);
+      expect(
+        hasOffDefault(row('KOOKR_X', def, '`1` / `true` / `yes` / `on`; anything else is off', 'Opt-in. Turns the thing on.')),
+      ).toBe(true);
+      expect(hasOffDefault(row('KOOKR_X', def, 'Any non-empty value', 'Opt-in. Turns the thing on.'))).toBe(true);
     },
   );
 
-  // Non-switch value-carrying rows (lists, caps, arbitrary values) must not be
-  // flagged as off-by-default switches even when Default is unset and Effect
-  // starts with "Opt-in" (regression for PR #4255 / KOOKR_LUCY_OPERATOR_PROVIDERS).
+  // Non-switch value-carrying rows (lists, caps, enums) must not be flagged as
+  // off-by-default switches even when Default is unset and Effect starts with
+  // "Opt-in" (regression for PR #4255 / KOOKR_LUCY_OPERATOR_PROVIDERS).
   it.each([
     [
       'KOOKR_LUCY_OPERATOR_PROVIDERS',
@@ -113,7 +118,6 @@ describe('hasOffDefault', () => {
     ],
     ['KOOKR_X_PROVIDERS', 'unset', 'Comma-separated provider tags to enable', 'Opt-in override.'],
     ['KOOKR_X_MAX_COUNT', 'unset', 'Non-negative integer', 'Opt-in cap for archives.'],
-    ['KOOKR_X', 'unset', 'Any non-empty value', 'Opt-in. Turns the thing on.'],
     ['KOOKR_X_MODE', 'unset', '`auto` / `fast` / `off`', 'Opt-in mode override.'],
   ])('does not treat non-switch row %s (%s) as an off switch', (name, def, accepted, effect) => {
     expect(hasOffDefault(row(name, def, accepted, effect))).toBe(false);
@@ -147,6 +151,8 @@ describe('hasOffDefault', () => {
     ['unset', '`0`'],
     ['unset', '`0` / `false` / `off` / `no`'],
     ['unset (on)', '`on` / `off`'],
+    ['unset (on by default)', '`on` / `off`'],
+    ['unset (treated as on)', '`on` / `off`'],
     ['unset', '`0.1` to enable'],
     ['`1`', '`1` / `true`'],
     ['`0.5`', '`1`'],
