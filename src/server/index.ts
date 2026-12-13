@@ -459,7 +459,8 @@ export interface KookrConfig {
   bypassAllPermissions?: boolean;
   /**
    * Root of the user's Claude config (scanned for `*-recon/recon-report.md`
-   * to discover skill-tracked OSS repos). Defaults to `~/.claude`.
+   * to discover skill-tracked OSS repos, and checked for `.credentials.json`
+   * by `QuotaAdapter`). Defaults to `~/.claude`.
    */
   claudeDir?: string;
   /**
@@ -4288,7 +4289,12 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   signalDeliveryService?.start();
 
   // --- Quota monitoring (polls Anthropic OAuth usage endpoint) ---
-  const quotaAdapter = new QuotaAdapter(120_000); // 120s interval
+  // Honor `claudeDir` when a test server isolates `~/.claude` so the poller
+  // never reads the host's real credentials or hits Anthropic's usage API.
+  const quotaCredentialsPath = claudeDir?.trim()
+    ? join(claudeDir.trim(), '.credentials.json')
+    : undefined;
+  const quotaAdapter = new QuotaAdapter(120_000, undefined, quotaCredentialsPath); // 120s interval
   // Live headroom for claude-code launch admission (issue #1894 / #1699 WS1.2)
   // + plan-quota rotation / binding-window cache (issue #1936). Wired after
   // the adapter is constructed; the launch-service deps object is already

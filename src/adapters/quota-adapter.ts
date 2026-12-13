@@ -8,7 +8,9 @@ import { redactSecrets } from '../core/redact-secrets.js';
 /** Poller status for diagnostics. */
 export type PollerState = 'idle' | 'polling' | 'healthy' | 'backoff' | 'auth_failed' | 'disabled';
 
-const CREDENTIALS_PATH = join(homedir(), '.claude', '.credentials.json');
+function defaultCredentialsPath(): string {
+  return join(homedir(), '.claude', '.credentials.json');
+}
 
 /** Cap for the operator-visible lastError on GET /api/health (issue #3312). */
 export const QUOTA_POLLER_LAST_ERROR_MAX_CHARS = 500;
@@ -33,9 +35,20 @@ export interface QuotaPollerHealthSnapshot {
  * before it leaves the process on `/api/health`. Node `ENOENT` messages
  * include the credentials file path; the health block must not.
  */
-export function sanitizeQuotaPollerLastError(message: string | null): string | null {
+export function sanitizeQuotaPollerLastError(
+  message: string | null,
+  credentialsPath?: string,
+): string | null {
   if (message === null) return null;
-  let out = message.split(CREDENTIALS_PATH).join('<credentials>');
+  const defaultPath = defaultCredentialsPath();
+  const customPath = credentialsPath?.trim();
+  let out = message;
+  if (customPath) {
+    out = out.split(customPath).join('<credentials>');
+  }
+  if (customPath !== defaultPath) {
+    out = out.split(defaultPath).join('<credentials>');
+  }
   const home = homedir();
   // Skip a one-character home (e.g. "/") so we do not rewrite every slash.
   if (home.length > 1) {
@@ -98,11 +111,17 @@ export class QuotaAdapter {
   private credentialsMtimeMs: number | null = null;
   private lastAttemptedToken: string | null = null;
   private fetchTimeoutMs: number;
+  private credentialsPath: string;
 
-  constructor(intervalMs = 120_000, fetchTimeoutMs = readQuotaFetchTimeoutMs()) {
+  constructor(
+    intervalMs = 120_000,
+    fetchTimeoutMs = readQuotaFetchTimeoutMs(),
+    credentialsPath?: string,
+  ) {
     this.baseIntervalMs = intervalMs;
     this.currentIntervalMs = intervalMs;
     this.fetchTimeoutMs = fetchTimeoutMs;
+    this.credentialsPath = credentialsPath?.trim() || defaultCredentialsPath();
   }
 
   /**
@@ -186,7 +205,7 @@ export class QuotaAdapter {
   getHealthSnapshot(): QuotaPollerHealthSnapshot {
     return {
       state: this.state,
-      lastError: sanitizeQuotaPollerLastError(this.lastError),
+      lastError: sanitizeQuotaPollerLastError(this.lastError, this.credentialsPath),
       currentIntervalMs: this.currentIntervalMs,
       consecutiveFailures: this.consecutiveFailures,
     };
@@ -358,14 +377,14 @@ export class QuotaAdapter {
   }
 
   private async readChangedAccessToken(): Promise<string | null> {
-    const credentialsStat = await stat(CREDENTIALS_PATH);
+    const credentialsStat = await stat(this.credentialsPath);
     if (credentialsStat.mtimeMs === this.credentialsMtimeMs) return null;
     return this.readAccessToken(credentialsStat.mtimeMs);
   }
 
   private async readAccessToken(knownMtimeMs?: number): Promise<string | null> {
-    const mtimeMs = knownMtimeMs ?? (await stat(CREDENTIALS_PATH)).mtimeMs;
-    const content = await readFile(CREDENTIALS_PATH, 'utf-8');
+    const mtimeMs = knownMtimeMs ?? (await stat(this.credentialsPath)).mtimeMs;
+    const content = await readFile(this.credentialsPath, 'utf-8');
     this.credentialsMtimeMs = mtimeMs;
     const creds = JSON.parse(content) as CredentialsFile;
     return creds.claudeAiOauth?.accessToken ?? null;

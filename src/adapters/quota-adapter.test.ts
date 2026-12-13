@@ -661,4 +661,96 @@ describe('QuotaAdapter', () => {
       expect(sanitized!.endsWith('...')).toBe(true);
     });
   });
+
+  describe('credentialsPath override', () => {
+    const defaultPath = join(homedir(), '.claude', '.credentials.json');
+    const customPath = '/tmp/kookr-e2e-isolated/claude/.credentials.json';
+
+    test('reads stat and credentials from the overridden path instead of ~/.claude/.credentials.json', async () => {
+      mockReadFile.mockResolvedValue(JSON.stringify({
+        claudeAiOauth: { accessToken: 'isolated-token' },
+      }));
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          five_hour: { utilization: 15, resets_at: '2026-08-02T18:00:00Z' },
+        }),
+      });
+      vi.stubGlobal('fetch', mockFetch);
+
+      const isolated = new QuotaAdapter(120_000, undefined, customPath);
+      expect(await isolated.poll()).toBe(true);
+
+      expect(mockStat).toHaveBeenCalledWith(customPath);
+      expect(mockReadFile).toHaveBeenCalledWith(customPath, 'utf-8');
+      expect(mockStat).not.toHaveBeenCalledWith(defaultPath);
+      expect(mockReadFile).not.toHaveBeenCalledWith(defaultPath, 'utf-8');
+    });
+
+    test('stays disabled with no fetch and redacts the custom path from health when missing', async () => {
+      mockStat.mockRejectedValue(
+        new Error(`ENOENT: no such file or directory, stat '${customPath}'`),
+      );
+      const mockFetch = vi.fn();
+      vi.stubGlobal('fetch', mockFetch);
+
+      const isolated = new QuotaAdapter(120_000, undefined, customPath);
+      expect(await isolated.poll()).toBe(false);
+
+      expect(isolated.getState()).toBe('disabled');
+      expect(isolated.getLatest()).toBeNull();
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      const snap = isolated.getHealthSnapshot();
+      expect(snap.state).toBe('disabled');
+      expect(snap.lastError).toContain('<credentials>');
+      expect(snap.lastError).not.toContain(customPath);
+
+      // Subsequent polls while disabled go through readChangedAccessToken() and
+      // must keep stat-ing customPath rather than falling back to defaultPath.
+      expect(await isolated.poll()).toBe(false);
+      expect(mockStat).toHaveBeenCalledTimes(2);
+      expect(mockStat).toHaveBeenNthCalledWith(1, customPath);
+      expect(mockStat).toHaveBeenNthCalledWith(2, customPath);
+      expect(mockStat).not.toHaveBeenCalledWith(defaultPath);
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      // Recovery from disabled reads the newly appearing customPath only.
+      mockStat.mockResolvedValue({ mtimeMs: 42 } as Awaited<ReturnType<typeof stat>>);
+      mockReadFile.mockResolvedValue(JSON.stringify({
+        claudeAiOauth: { accessToken: 'recovered-isolated-token' },
+      }));
+      mockFetch.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          five_hour: { utilization: 22, resets_at: '2026-08-02T18:00:00Z' },
+        }),
+      });
+      expect(await isolated.poll()).toBe(true);
+      expect(isolated.getState()).toBe('healthy');
+      expect(mockStat).toHaveBeenNthCalledWith(3, customPath);
+      expect(mockReadFile).toHaveBeenCalledWith(customPath, 'utf-8');
+      expect(mockStat).not.toHaveBeenCalledWith(defaultPath);
+      expect(mockReadFile).not.toHaveBeenCalledWith(defaultPath, 'utf-8');
+    });
+
+    test('falls back to the default ~/.claude/.credentials.json path when credentialsPath is blank', async () => {
+      mockReadFile.mockResolvedValue(JSON.stringify({
+        claudeAiOauth: { accessToken: 'default-token' },
+      }));
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ five_hour: null, seven_day: null }),
+      }));
+
+      const fallback = new QuotaAdapter(120_000, undefined, '   ');
+      expect(await fallback.poll()).toBe(true);
+
+      expect(mockStat).toHaveBeenCalledWith(defaultPath);
+      expect(mockReadFile).toHaveBeenCalledWith(defaultPath, 'utf-8');
+    });
+  });
 });
