@@ -316,13 +316,16 @@ async function readTracked(
 
 /**
  * The files whose text counts as "the tests" when a new source module must be referenced by one.
- * They follow `TEST_FILE_PATTERNS` in checklist.ts (`.test.` or `.spec.`, in `.ts`, `.tsx`, `.js` or `.jsx`).
+ * They follow `TEST_FILE_PATTERNS` in checklist.ts (`.test.` or `.spec.`, in `.ts`, `.tsx`, `.mts`,
+ * `.cts`, `.js`, `.jsx`, `.mjs` or `.cjs`).
  * The list once had only `*.test.ts` and `*.test.js`, so a new frontend module tested from a `.test.tsx`
- * file was reported as having no test.
+ * file (or a hook tested from a `.test.mjs` file) was reported as having no test.
  */
 export const TEST_CORPUS_PATHSPECS: readonly string[] = [
-  '*.test.ts', '*.test.tsx', '*.test.js', '*.test.jsx',
-  '*.spec.ts', '*.spec.tsx', '*.spec.js', '*.spec.jsx',
+  '*.test.ts', '*.test.tsx', '*.test.mts', '*.test.cts',
+  '*.test.js', '*.test.jsx', '*.test.mjs', '*.test.cjs',
+  '*.spec.ts', '*.spec.tsx', '*.spec.mts', '*.spec.cts',
+  '*.spec.js', '*.spec.jsx', '*.spec.mjs', '*.spec.cjs',
   '*/__tests__/*', 'test/*',
 ];
 
