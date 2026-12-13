@@ -509,7 +509,7 @@ describe('the test corpus a new source module is looked up in', () => {
     const candidate = 'plugin/hooks/probe.test.mjs';
     const baseGit = gitWithTests(candidate);
     const git: GitRunner = async (args) => {
-      if (args[0] === 'ls-files' && args[1] === '--') {
+      if (args[0] === 'ls-files' && args[1] === '--' && args.length > 3) {
         const specs = args.slice(2);
         const matched = specs.some((s) => s.startsWith('*.') && candidate.endsWith(s.slice(1)));
         return { stdout: matched ? candidate : '', stderr: '', exitCode: 0 };
@@ -519,6 +519,7 @@ describe('the test corpus a new source module is looked up in', () => {
     const read = async (p: string) =>
       p.endsWith('probe.test.mjs') ? "import { probe } from './zz-bubble-probe.js';" : readTests(p);
     const report = await collectAndVerify({ cwd: '/repo', base: 'main', body: null, gitRunner: git, readFileText: read });
+    expect(report.noOpinion).toBeUndefined();
     expect(report.results.some((r) => r.id === 'new-tests' && r.status === 'fail')).toBe(false);
   });
 
