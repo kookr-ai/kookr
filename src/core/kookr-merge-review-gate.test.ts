@@ -75,7 +75,15 @@ describe('kookr-merge.sh review-gate literals stay in sync with independent-revi
 function gateView(opts: {
   headOid: string;
   labels?: Array<{ name: string }>;
-  comments?: Array<{ body: string; createdAt?: string; authorAssociation?: string }>;
+  comments?: Array<{
+    body: string;
+    createdAt?: string;
+    authorAssociation?: string;
+    url?: string;
+    id?: string;
+    author?: { login?: string };
+    isMinimized?: boolean;
+  }>;
 }): object {
   return {
     commits: [{ oid: opts.headOid }],
@@ -379,6 +387,121 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     });
     expect(res.status).toBe(0);
     expect(res.stdout).toContain('FAKE-GH-MERGED');
+  });
+
+  describe('no-verdict refusal names an unmarked PASS-looking comment on the exact head', () => {
+    const head = '5069e7e0a1b2c3d4e5f678901234567890abcdef';
+    const commentUrl = 'https://github.com/owner/repo/pull/123#issuecomment-777';
+
+    test('still refuses with exit 4 (no-verdict), names the comment URL, and explains how to convert without re-reviewing', () => {
+      setView(
+        gateView({
+          headOid: head,
+          comments: [
+            {
+              authorAssociation: 'OWNER',
+              url: commentUrl,
+              createdAt: '2026-12-13T18:00:00Z',
+              body: `## Independent Review (agy): PASS\n\nReviewed commit \`${head.slice(0, 9)}\`. No blocking defects.`,
+            },
+          ],
+        }),
+      );
+      const res = run();
+      expect(res.status).toBe(4);
+      expect(res.stdout).not.toContain('FAKE-GH-MERGED');
+      expect(res.stderr).toContain('the independent-review gate (no-verdict)');
+      expect(res.stderr).toContain(commentUrl);
+      expect(res.stderr).toContain(INDEPENDENT_REVIEW_MARKER);
+      expect(res.stderr).toContain('kookr-review-verdict: pass');
+      expect(res.stderr).toContain(`review-head-sha: ${head}`);
+      expect(res.stderr).toMatch(/without re-running the full review/i);
+      expect(res.stderr).toContain('gh pr comment 123 --repo owner/repo --body-file');
+    });
+
+    test('names review-lane: agy in the conversion hint for Claude Kookr tasks', () => {
+      setView(
+        gateView({
+          headOid: head,
+          comments: [
+            {
+              authorAssociation: 'MEMBER',
+              url: commentUrl,
+              body: `<!-- machine-readable verdict -->\nkookr-review-verdict: pass\nreview-head-sha: ${head}`,
+            },
+          ],
+        }),
+      );
+      const res = run({ KOOKR_TASK_ID: 'task-claude-1', KOOKR_AGENT_TYPE: 'claude-code' });
+      expect(res.status).toBe(4);
+      expect(res.stdout).not.toContain('FAKE-GH-MERGED');
+      expect(res.stderr).toContain(commentUrl);
+      expect(res.stderr).toContain('review-lane: agy');
+    });
+
+    test('falls back to comment snippet when url and id are absent', () => {
+      setView(
+        gateView({
+          headOid: head,
+          comments: [
+            {
+              authorAssociation: 'COLLABORATOR',
+              body: `**Verdict:** PASS\nReviewed ${head}`,
+            },
+          ],
+        }),
+      );
+      const res = run();
+      expect(res.status).toBe(4);
+      expect(res.stderr).toContain('**Verdict:** PASS');
+      expect(res.stderr).toMatch(/convert it without re-running/i);
+    });
+
+    test.each([
+      [
+        'stale head SHA',
+        [{ authorAssociation: 'OWNER', url: commentUrl, body: '## Review: PASS\nReviewed 1111111222.' }],
+      ],
+      [
+        '7-char prefix collision with different 8th char',
+        [{ authorAssociation: 'OWNER', url: commentUrl, body: `## Review: PASS\nReviewed ${head.slice(0, 7)}999.` }],
+      ],
+      [
+        'untrusted author',
+        [{ authorAssociation: 'NONE', url: commentUrl, body: `## Review: PASS\nReviewed ${head}.` }],
+      ],
+      [
+        'minimized comment',
+        [{ authorAssociation: 'OWNER', url: commentUrl, isMinimized: true, body: `## Review: PASS\nReviewed ${head}.` }],
+      ],
+      [
+        'unmarked BLOCK comment that mentions tests pass',
+        [{ authorAssociation: 'OWNER', url: commentUrl, body: `## Review: BLOCK\nHead ${head}. Unit tests pass, but null deref.` }],
+      ],
+      [
+        'unmarked PASS followed by unmarked BLOCK on the same head',
+        [
+          { authorAssociation: 'OWNER', url: commentUrl, createdAt: '2026-12-13T18:00:00Z', body: `Verdict: PASS\nHead ${head}` },
+          { authorAssociation: 'OWNER', url: `${commentUrl}-2`, createdAt: '2026-12-13T18:05:00Z', body: `Verdict: BLOCK\nHead ${head}` },
+        ],
+      ],
+      [
+        'local-gate comment on exact head',
+        [{ authorAssociation: 'OWNER', url: commentUrl, body: `<!-- kookr-local-gate -->\nResult: PASS\nlocal-gate-head-sha: ${head}` }],
+      ],
+      [
+        'ordinary prose mentioning tests pass on exact head',
+        [{ authorAssociation: 'OWNER', url: commentUrl, body: `Pushed ${head.slice(0, 9)}. All targeted tests pass (42/42).` }],
+      ],
+    ])('does NOT suggest converting when %s', (_label, comments) => {
+      setView(gateView({ headOid: head, comments }));
+      const res = run();
+      expect(res.status).toBe(4);
+      expect(res.stdout).not.toContain('FAKE-GH-MERGED');
+      expect(res.stderr).toContain('no reviewer verdict comment on the pull request');
+      expect(res.stderr).not.toContain('unmarked PASS-looking comment');
+      expect(res.stderr).not.toContain(commentUrl);
+    });
   });
 });
 

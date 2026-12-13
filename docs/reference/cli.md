@@ -887,8 +887,8 @@ them in sequence.
   git-ignored, so it does not change the commit the markers are bound to.
   `pnpm deliver` creates `.tmp/` when it is missing. `--body-file` picks
   another path.
-- **`wait-verdict` only waits.** Since #3792 the reviewer posts its own verdict
-  comment. A `pass` whose `review-head-sha` equals the PR head lets the run go
+- **`wait-verdict` only waits.** The reviewer returns text and the author task
+  posts the marked verdict comment (`independent-merge-review` §3). A `pass` whose `review-head-sha` equals the PR head lets the run go
   on to `merge`. A `block` for that head, or one that names no head, stops the
   run (exit `4`). An older
   verdict, or no verdict at all, keeps it waiting until `--wait-timeout`

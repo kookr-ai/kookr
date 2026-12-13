@@ -6,6 +6,8 @@ import {
   parseVerdictComment,
   latestVerdict,
   evaluateMergeReviewGate,
+  findUnmarkedPassComment,
+  LOCAL_GATE_MARKER,
   computeReviewCoverage,
   isTrustedReviewComment,
   normalizeReviewLane,
@@ -495,5 +497,84 @@ describe('required review-lane enforcement (Claude Kookr tasks -> Antigravity)',
       requiredLane: 'agy',
     });
     expect(result).toMatchObject({ allowed: false, code: 'sticky-block' });
+  });
+});
+
+describe('findUnmarkedPassComment and no-verdict hint', () => {
+  const head = '5069e7e0a1b2c3d4e5f678901234567890abcdef';
+  const url = 'https://github.com/owner/repo/pull/99#issuecomment-42';
+
+  test('detects a trusted unmarked PASS-looking comment on the exact head (full or >=7-char hex prefix) without allowing merge', () => {
+    for (const body of [
+      `## Independent Review (agy): PASS\nReviewed \`${head.slice(0, 9)}\`.`,
+      `**Verdict:** PASS\nHead: ${head}`,
+      `PASS\n\nCommit ${head.slice(0, 7)} looks good.`,
+      `<!-- machine-readable verdict -->\nkookr-review-verdict: pass\nreview-head-sha: ${head}`,
+    ]) {
+      const result = evaluateMergeReviewGate({
+        comments: [{ authorAssociation: 'OWNER', url, createdAt: '2026-12-13T18:00:00Z', body }],
+        labels: [],
+        headSha: head,
+      });
+      expect(result.allowed).toBe(false);
+      expect(result.code).toBe('no-verdict');
+      expect(result.verdict).toBeNull();
+      expect(result.unmarkedPassHint).toBe(`${url} (2026-12-13T18:00:00Z)`);
+      expect(result.reason).toContain(url);
+    }
+  });
+
+  test('returns null for stale SHA, prefix collision, untrusted author, minimized, block-looking, local-gate, or prose comments', () => {
+    expect(
+      findUnmarkedPassComment(
+        [{ authorAssociation: 'OWNER', url, body: '## Review: PASS\nReviewed 1111111222.' }],
+        head,
+      ),
+    ).toBeNull();
+    expect(
+      findUnmarkedPassComment(
+        [{ authorAssociation: 'OWNER', url, body: `## Review: PASS\nReviewed ${head.slice(0, 7)}999.` }],
+        head,
+      ),
+    ).toBeNull();
+    expect(
+      findUnmarkedPassComment(
+        [{ authorAssociation: 'NONE', url, body: `## Review: PASS\nReviewed ${head}.` }],
+        head,
+      ),
+    ).toBeNull();
+    expect(
+      findUnmarkedPassComment(
+        [{ authorAssociation: 'OWNER', url, isMinimized: true, body: `## Review: PASS\nReviewed ${head}.` }],
+        head,
+      ),
+    ).toBeNull();
+    expect(
+      findUnmarkedPassComment(
+        [{ authorAssociation: 'OWNER', url, body: `## Review: BLOCK\nHead ${head}. All tests pass, but missing guard.` }],
+        head,
+      ),
+    ).toBeNull();
+    expect(
+      findUnmarkedPassComment(
+        [
+          { authorAssociation: 'OWNER', url, createdAt: '2026-12-13T18:00:00Z', body: `Verdict: PASS\nHead ${head}` },
+          { authorAssociation: 'OWNER', url: `${url}-2`, createdAt: '2026-12-13T18:05:00Z', body: `Verdict: BLOCK\nHead ${head}` },
+        ],
+        head,
+      ),
+    ).toBeNull();
+    expect(
+      findUnmarkedPassComment(
+        [{ authorAssociation: 'OWNER', url, body: `${LOCAL_GATE_MARKER}\nResult: PASS\nlocal-gate-head-sha: ${head}` }],
+        head,
+      ),
+    ).toBeNull();
+    expect(
+      findUnmarkedPassComment(
+        [{ authorAssociation: 'OWNER', url, body: `Pushed ${head.slice(0, 9)}. All targeted tests pass.` }],
+        head,
+      ),
+    ).toBeNull();
   });
 });

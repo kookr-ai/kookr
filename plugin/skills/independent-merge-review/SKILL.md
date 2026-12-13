@@ -1,7 +1,7 @@
 ---
 name: independent-merge-review
 group: agent-automation
-description: Before an autonomous self-merge, spawn a fresh-context reviewer (mandatory Antigravity `agy` lane for Claude Kookr tasks; Codex primary with Claude fallback for other tasks) that posts a machine-readable exact-head PR verdict. Hard merge gate on kookr-ai/kookr; advisory evidence on repos that document review as advisory.
+description: Before an autonomous self-merge, spawn a fresh-context reviewer (mandatory Antigravity `agy` lane for Claude Kookr tasks; Codex primary with Claude fallback for other tasks) to return a verdict, then post the machine-readable exact-head PR verdict comment yourself. Hard merge gate on kookr-ai/kookr; advisory evidence on repos that document review as advisory.
 keywords: independent review, merge gate, self-merge, reviewer verdict, antigravity reviewer, agy lane, codex reviewer, claude fallback, review-skipped-timeout, before merge, autonomous merge, advisory review
 related: pre-pr-review, pr-review-triage, git-commit-discipline
 ---
@@ -149,9 +149,10 @@ as an API reference), the next verdict may come from a **delta review**:
 - The implementer gives the reviewer the last-PASS sha. The reviewer checks it
   against the latest `pass` comment, reads only `git diff <that-sha>..HEAD`, and
   returns BLOCK if the diff is outside this category.
-- The reviewer is still fresh-context at the §2 strength and posts the normal
-  verdict comment, including `review-lane` and the new `review-head-sha`. The
-  merge wrapper still needs that exact-head `pass`.
+- The reviewer is still fresh-context at the §2 strength and returns its verdict
+  text; you post the normal marked verdict comment (§3), including `review-lane`
+  and the new `review-head-sha`. The merge wrapper still needs that exact-head
+  `pass`.
 - The full gate is **not** re-run for such an edit; the earlier green run stands.
 
 Without a `review-patch-id:` line on the PASS, a rebase gets the same treatment only when the sole change is the PR's own
@@ -161,9 +162,10 @@ that define agent behavior or a contract, needs a full review and gate.
 
 ## The verdict comment contract
 
-The reviewer posts **one** PR comment whose body carries these machine-readable
-lines (the merge gate and the `review:coverage` metric parse them; the literals
-live in `src/core/independent-review.ts`):
+After the reviewer returns its text, **you** (the author task) post **one** PR
+comment whose body carries these machine-readable lines (§3; the merge gate and
+the `review:coverage` metric parse them; the literals live in
+`src/core/independent-review.ts`):
 
 ```
 <!-- kookr-independent-review -->
@@ -482,7 +484,11 @@ The strength floor applies to both briefs. The budgets are targets inside the
 
 ### 3. Post the verdict comment
 
-Translate the reviewer's result into the contract above and post it:
+The reviewer returns plain text (do not ask it to run `gh pr comment` itself).
+Translate the reviewer's result into the contract above and post it yourself. If
+a fresh-context reviewer already posted an unmarked free-form PASS comment on
+this exact head, convert its summary into this marked block instead of
+re-running the full review:
 
 ```bash
 # Patch id of the reviewed diff, only where the repo ships the script.
@@ -515,7 +521,8 @@ finding, do exactly one:
   re-run this skill and post a fresh verdict for the new head. That review uses
   the round-2 brief of §2 (the fix diff), not a second full review.
 - **Rebut it** — if the finding is wrong, post a PR comment explaining why, then
-  re-run the reviewer so it can confirm and post a fresh `pass`. A rebuttal is
+  re-run the reviewer so it can confirm and return a fresh `pass` (which you
+  then post via §3). A rebuttal is
   not a merge authorization on its own; only a `pass` verdict is.
 
 **Whole-class fixes.** If a second BLOCK round names the same defect class as
@@ -691,7 +698,8 @@ backlog and sends defects through the issue budget. The rules:
   sits in a line the fix changes.
 - **Review 2 on H2** (`c3d4…`), a fix check on `git diff a1b2… c3d4…`: the new
   test covers the empty-history branch. The reviewer reads only the changed
-  lines, finds nothing new and posts `kookr-review-verdict: pass` for `c3d4…`,
+  lines and returns PASS with nothing new; the session posts
+  `kookr-review-verdict: pass` for `c3d4…`,
   repeating the follow-ups line for #4101 and the two nits. `kookr merge 4100`
   accepts this `pass`: it is the latest verdict and is bound to the current
   head H2.

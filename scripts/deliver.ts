@@ -10,8 +10,9 @@
 // review verdict that has not been posted yet. Every step stays callable on its
 // own; this is only the conductor.
 //
-// It never starts a reviewer and never posts a verdict: since #3792 the reviewer
-// posts its own verdict comment, and step `wait-verdict` only waits for it.
+// It never starts a reviewer and never posts a verdict: the reviewer returns
+// text and the author task posts the marked verdict comment
+// (independent-merge-review §3), while step `wait-verdict` only waits for it.
 //
 // Usage: see HELP_TEXT below, or docs/reference/cli.md ("pnpm deliver").
 //
@@ -550,7 +551,7 @@ export type VerdictState =
  * Classify `gh pr view --json comments,commits` output with the same decision
  * table `kookr merge` uses (evaluateMergeReviewGate), except that a BLOCK bound
  * to an older head means "wait": after a fix is pushed, the old BLOCK stays the
- * latest verdict until the reviewer posts on the new head. A BLOCK that names no
+ * latest verdict until the new head's verdict is posted. A BLOCK that names no
  * head cannot be tied to an older one, so it stops the run like a current one.
  */
 export function verdictState(viewJson: string, requiredLane?: string | null): VerdictState {

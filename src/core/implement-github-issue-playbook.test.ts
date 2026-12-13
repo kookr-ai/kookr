@@ -244,6 +244,9 @@ describe('implement-github-issue playbook', () => {
     expect(gateText).toContain('independent-merge-review');
     expect(gateText).toMatch(/rate-limited/i);
     expect(gateText).toContain('review-skipped-timeout');
+    // The reviewer returns text; the author task posts the marked PR comment itself.
+    expect(gateText).toMatch(/return its verdict text, then post the machine-readable verdict PR comment/i);
+    expect(gateText).not.toMatch(/that reviews the diff and posts a machine-readable verdict PR comment/i);
   });
 
   test('Phase 8 splits independent-review hard-gate vs advisory repo policy (issue #3027)', () => {
