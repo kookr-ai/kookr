@@ -11,8 +11,9 @@
 // increased." 12 PRs merged over those never-executed checks. This classifier
 // is the reusable step the delivery playbooks call before merging:
 //
-//   executed-green  — every check ran and passed (safe to merge)
-//   executed-red    — a check RAN and failed on the code (NEVER merge over)
+//   executed-green  — every gating check ran and passed (safe to merge;
+//                     advisory failures are reported but non-blocking)
+//   executed-red    — a gating check RAN and failed on the code (NEVER merge over)
 //   never-executed  — a check "failed" without running (billing/quota block);
 //                     merge only after the local gate ran and is recorded on
 //                     the PR
@@ -32,8 +33,8 @@
 // failure in place.
 //
 // Usage (also `kookr check-verification`, which runs this file from any repo):
-//   node scripts/check-verification.mjs <pr-number> [--repo owner/name]
-//   node scripts/check-verification.mjs --sha <sha> --repo owner/name
+//   node scripts/check-verification.mjs <pr-number> [--repo owner/name] [--base branch]
+//   node scripts/check-verification.mjs --sha <sha> --repo owner/name [--base branch]
 //   node scripts/check-verification.mjs --from-file <check-runs.json> [--json]
 //
 // Exit codes (so callers can branch without parsing stdout):
@@ -148,10 +149,89 @@ export function neverExecutedReason(run) {
 }
 
 /**
- * Classify a single check-run object into a verdict.
- * @returns {{name: string, status: string, conclusion: string|null, verdict: 'passed'|'pending'|'inconclusive'|'executed-red'|'never-executed', reason: string|null}}
+ * Normalize an optional list/set of required status check names (from branch
+ * protection / repository rulesets) into a lowercase Set, or null when absent
+ * or empty. An empty list means the branch configures no required checks, so
+ * branch protection cannot distinguish gating from advisory checks.
  */
-export function classifyRun(run) {
+function normalizeRequiredChecks(requiredChecks) {
+  if (!requiredChecks) return null;
+  const set = new Set();
+  for (const name of requiredChecks) {
+    if (typeof name === 'string') {
+      const trimmed = name.trim();
+      if (trimmed) set.add(trimmed.toLowerCase());
+    }
+  }
+  return set.size > 0 ? set : null;
+}
+
+function isExplicitlyRequired(run, requiredSet) {
+  if (!requiredSet || requiredSet.size === 0) return false;
+  const name = run && (run.name || run.context);
+  if (!name) return true; // unnamed check -> fail closed
+  return requiredSet.has(String(name).toLowerCase());
+}
+
+/**
+ * True when a failing GitHub Actions job belongs to a completed workflow run
+ * attempt whose overall conclusion is `success`. In GitHub Actions, a
+ * completed attempt concludes `success` despite a failing job only when that
+ * job ran with `continue-on-error: true`. Requiring an exact `run_attempt`
+ * match (or a single-attempt run) prevents a later passing re-run from
+ * excusing an un-superseded earlier attempt's gating failure.
+ */
+export function workflowRunPassedForJob(run) {
+  if (!run || !actionsJobId(run)) return false;
+  const wr = run.workflow_run;
+  if (!wr || wr.status !== 'completed' || wr.conclusion !== 'success') return false;
+  const jobRunId = actionsRunId(run);
+  if (wr.id != null && jobRunId != null && Number(wr.id) !== jobRunId) return false;
+  const wrAttempt = Number.isInteger(wr.run_attempt) && wr.run_attempt > 0 ? wr.run_attempt : null;
+  const jobAttempt = runAttempt(run);
+  if (wrAttempt === 1 && (jobAttempt == null || jobAttempt === 1)) return true;
+  if (wrAttempt != null && jobAttempt != null && wrAttempt === jobAttempt) return true;
+  return false;
+}
+
+/**
+ * If a failing run is positively verified as advisory (non-blocking), return
+ * the reason string (`'continue-on-error'` or `'not-required'`); otherwise
+ * return null so the run stays `executed-red`. Fail closed on every ambiguity:
+ *   - `startup_failure` (broken workflow YAML) is never advisory.
+ *   - Any check explicitly listed in branch protection / rulesets
+ *     `requiredChecks` is never advisory, even if `continue-on-error: true`
+ *     was set in YAML.
+ *   - Aggregate legacy commit statuses (`_aggregateStatus`) are never waived
+ *     by `requiredChecks` because individual failing contexts are not split.
+ */
+export function advisoryFailureReason(run, options = {}) {
+  if (!run || run.conclusion === 'startup_failure') return null;
+  const requiredSet = normalizeRequiredChecks(options.requiredChecks);
+  if (isExplicitlyRequired(run, requiredSet)) return null;
+  if (workflowRunPassedForJob(run)) return 'continue-on-error';
+  if (requiredSet && !run._aggregateStatus && (run.name || run.context)) {
+    return 'not-required';
+  }
+  return null;
+}
+
+function isWorkflowInProgressForJob(run, options = {}) {
+  if (!run || run.conclusion === 'startup_failure' || !actionsJobId(run)) return false;
+  const requiredSet = normalizeRequiredChecks(options.requiredChecks);
+  if (isExplicitlyRequired(run, requiredSet)) return false;
+  const wr = run.workflow_run;
+  if (!wr || typeof wr.status !== 'string' || !wr.status || wr.status === 'completed') return false;
+  const jobRunId = actionsRunId(run);
+  if (wr.id != null && jobRunId != null && Number(wr.id) !== jobRunId) return false;
+  return true;
+}
+
+/**
+ * Classify a single check-run object into a verdict.
+ * @returns {{name: string, status: string, conclusion: string|null, verdict: 'passed'|'advisory-failed'|'pending'|'inconclusive'|'executed-red'|'never-executed', reason: string|null, workflowPending?: boolean}}
+ */
+export function classifyRun(run, options = {}) {
   const name = (run && (run.name || run.context)) || '(unnamed check)';
   const status = (run && run.status) || 'unknown';
   const conclusion = run && run.conclusion != null ? String(run.conclusion) : null;
@@ -173,7 +253,15 @@ export function classifyRun(run) {
     if (reason) {
       return { name, status, conclusion, verdict: 'never-executed', reason };
     }
-    return { name, status, conclusion, verdict: 'executed-red', reason: 'executed-failure' };
+    const advisory = advisoryFailureReason(run, options);
+    if (advisory) {
+      return { name, status, conclusion, verdict: 'advisory-failed', reason: advisory };
+    }
+    const verdict = { name, status, conclusion, verdict: 'executed-red', reason: 'executed-failure' };
+    if (isWorkflowInProgressForJob(run, options)) {
+      verdict.workflowPending = true;
+    }
+    return verdict;
   }
 
   // Completed with an unknown/null conclusion — treat as unresolved rather than
@@ -366,11 +454,11 @@ function replacesAttempt(later, earlier, actions) {
  * @returns {{runs: Array<object>, superseded: number}} the deciding verdicts
  *   (in input order) and how many earlier attempts were dropped.
  */
-export function selectDecidingRuns(checkRuns) {
+function selectDecidingEntries(checkRuns, options = {}) {
   const groups = new Map();
   const order = [];
   checkRuns.forEach((run, index) => {
-    const entry = { run, index, verdict: classifyRun(run) };
+    const entry = { run, index, verdict: classifyRun(run, options) };
     const key = attemptKey(run);
     if (key == null) {
       order.push([entry]);
@@ -392,37 +480,52 @@ export function selectDecidingRuns(checkRuns) {
     for (const entry of group) if (isLaterAttempt(entry, latest)) latest = entry;
     const actions = actionsPositions(group);
     for (const entry of group) {
+      const nonBlocking = entry.verdict.verdict === 'passed' || entry.verdict.verdict === 'advisory-failed';
       const keep =
         entry === latest ||
-        (entry.verdict.verdict !== 'passed' && !group.some((other) => replacesAttempt(other, entry, actions)));
+        (!nonBlocking && !group.some((other) => replacesAttempt(other, entry, actions)));
       if (keep) deciding.push(entry);
       else superseded += 1;
     }
   }
   deciding.sort((x, y) => x.index - y.index);
-  return { runs: deciding.map((e) => e.verdict), superseded };
+  return { entries: deciding, superseded };
+}
+
+export function selectDecidingRuns(checkRuns, options = {}) {
+  const { entries, superseded } = selectDecidingEntries(checkRuns, options);
+  return { runs: entries.map((e) => e.verdict), superseded };
 }
 
 /**
  * Classify the whole set of check runs for a head SHA. When one check has
  * several attempts (re-runs), see `selectDecidingRuns` for which count.
- * @param {Array<object>|{check_runs: Array<object>}} input raw check-runs
+ * @param {Array<object>|{check_runs: Array<object>, required_checks?: Array<string>}} input raw check-runs
  *   (the `gh api .../check-runs` response, or just its array), with each failing
  *   run optionally carrying an `annotations` array.
+ * @param {{requiredChecks?: Iterable<string>|null}} [options]
  * @returns {{classification: string, mergeSafe: boolean, runs: Array<object>, counts: object, summary: string}}
  */
-export function classifyCheckRuns(input) {
+export function classifyCheckRuns(input, options = {}) {
   const checkRuns = Array.isArray(input)
     ? input
     : Array.isArray(input && input.check_runs)
       ? input.check_runs
       : [];
+  const requiredChecks =
+    options.requiredChecks !== undefined
+      ? options.requiredChecks
+      : input && !Array.isArray(input) && Array.isArray(input.required_checks)
+        ? input.required_checks
+        : null;
+  const effectiveOptions = { requiredChecks };
 
-  const { runs, superseded } = selectDecidingRuns(checkRuns);
+  const { runs, superseded } = selectDecidingRuns(checkRuns, effectiveOptions);
   const counts = {
     total: runs.length,
     superseded,
     passed: runs.filter((r) => r.verdict === 'passed').length,
+    advisoryFailed: runs.filter((r) => r.verdict === 'advisory-failed').length,
     executedRed: runs.filter((r) => r.verdict === 'executed-red').length,
     neverExecuted: runs.filter((r) => r.verdict === 'never-executed').length,
     pending: runs.filter((r) => r.verdict === 'pending' || r.verdict === 'inconclusive').length,
@@ -430,7 +533,8 @@ export function classifyCheckRuns(input) {
 
   // Priority: a real red always wins; then anything unresolved (still running or
   // cancelled/stale) must be settled before we trust the rest; then a
-  // billing/quota never-executed; otherwise everything passed; otherwise empty.
+  // billing/quota never-executed; otherwise every gating check passed (any
+  // advisory failures are reported but non-blocking); otherwise empty.
   let classification;
   if (runs.length === 0) {
     classification = CLASSIFICATIONS.NONE_REQUIRED;
@@ -448,14 +552,31 @@ export function classifyCheckRuns(input) {
     classification === CLASSIFICATIONS.EXECUTED_GREEN ||
     classification === CLASSIFICATIONS.NONE_REQUIRED;
 
-  return { classification, mergeSafe, runs, counts, summary: summarize(classification, counts) };
+  return { classification, mergeSafe, runs, counts, summary: summarize(classification, counts, runs) };
 }
 
-function summarize(classification, counts) {
+function advisoryFailureNames(runs) {
+  return runs
+    .filter((r) => r.verdict === 'advisory-failed')
+    .map((r) => (r.reason ? `${r.name} (${r.reason})` : r.name))
+    .join(', ');
+}
+
+function summarize(classification, counts, runs = []) {
+  const advisoryNames = counts.advisoryFailed > 0 ? advisoryFailureNames(runs) : '';
   switch (classification) {
     case CLASSIFICATIONS.EXECUTED_GREEN:
+      if (counts.advisoryFailed > 0) {
+        if (counts.passed > 0) {
+          return `all ${counts.passed} gating check(s) ran and passed; ${counts.advisoryFailed} advisory check(s) failed (${advisoryNames}) — non-blocking`;
+        }
+        return `0 gating check(s) failed; ${counts.advisoryFailed} advisory check(s) failed (${advisoryNames}) — non-blocking`;
+      }
       return `all ${counts.total} check(s) ran and passed`;
     case CLASSIFICATIONS.EXECUTED_RED:
+      if (counts.advisoryFailed > 0) {
+        return `${counts.executedRed} check(s) ran and failed on the code — never merge (plus ${counts.advisoryFailed} advisory failure(s): ${advisoryNames})`;
+      }
       return `${counts.executedRed} check(s) ran and failed on the code — never merge`;
     case CLASSIFICATIONS.NEVER_EXECUTED:
       return `${counts.neverExecuted} check(s) never executed (billing/quota) — merge only with recorded local-gate evidence`;
@@ -473,7 +594,25 @@ function summarize(classification, counts) {
 // ---------------------------------------------------------------------------
 
 function gh(args) {
-  return execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  try {
+    return execFileSync('gh', args, {
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    const detail = typeof err.stderr === 'string' ? err.stderr.trim() : '';
+    const wrapped = new Error(detail ? `gh ${args[0] || ''} failed: ${detail}` : err.message);
+    wrapped.status = err.status;
+    wrapped.stdout = err.stdout;
+    wrapped.stderr = err.stderr;
+    throw wrapped;
+  }
+}
+
+function isNotFoundGhError(err) {
+  const text = `${err && err.stderr ? err.stderr : ''}\n${err && err.stdout ? err.stdout : ''}\n${err && err.message ? err.message : ''}`;
+  return /HTTP 404|Branch not protected|Required status checks not enabled/i.test(text);
 }
 
 function resolveRepo(explicit) {
@@ -486,6 +625,63 @@ function resolveSha(repo, pr, explicitSha) {
   if (explicitSha) return explicitSha;
   const out = gh(['api', `repos/${repo}/pulls/${pr}`, '--jq', '.head.sha']);
   return out.trim();
+}
+
+function resolveBaseBranch(repo, pr, explicitBase) {
+  if (explicitBase) return explicitBase;
+  if (pr == null) return null;
+  try {
+    const out = gh(['api', `repos/${repo}/pulls/${pr}`, '--jq', '.base.ref']).trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch required status check context names configured on `baseBranch` from
+ * classic branch protection AND repository rulesets. Returns an array of
+ * context names (empty array when neither configures any required checks), or
+ * `null` when either endpoint fails with an unreadable error (e.g. 403/5xx) so
+ * callers fail closed rather than assuming a partial list is complete.
+ */
+function fetchRequiredChecks(repo, baseBranch) {
+  if (!baseBranch) return null;
+  const encoded = encodeURIComponent(baseBranch);
+  const required = new Set();
+
+  try {
+    const prot = JSON.parse(gh(['api', `repos/${repo}/branches/${encoded}/protection/required_status_checks`]));
+    if (prot && Array.isArray(prot.checks)) {
+      for (const c of prot.checks) {
+        if (c && typeof c.context === 'string' && c.context.trim()) required.add(c.context.trim());
+      }
+    }
+    if (prot && Array.isArray(prot.contexts)) {
+      for (const c of prot.contexts) {
+        if (typeof c === 'string' && c.trim()) required.add(c.trim());
+      }
+    }
+  } catch (err) {
+    if (!isNotFoundGhError(err)) return null;
+  }
+
+  try {
+    const rules = JSON.parse(gh(['api', `repos/${repo}/rules/branches/${encoded}`]));
+    if (Array.isArray(rules)) {
+      for (const rule of rules) {
+        const list = rule && rule.type === 'required_status_checks' && rule.parameters && rule.parameters.required_status_checks;
+        if (!Array.isArray(list)) continue;
+        for (const c of list) {
+          if (c && typeof c.context === 'string' && c.context.trim()) required.add(c.context.trim());
+        }
+      }
+    }
+  } catch (err) {
+    if (!isNotFoundGhError(err)) return null;
+  }
+
+  return [...required];
 }
 
 /**
@@ -577,8 +773,10 @@ function collectCheckRuns(repo, sha) {
     }
   }
 
-  enrichWorkflowRuns(repo, checkRuns);
+  const workflowRunCache = new Map();
+  enrichWorkflowRuns(repo, checkRuns, workflowRunCache);
   enrichActionsAttempts(repo, checkRuns);
+  enrichAdvisoryWorkflowRuns(repo, checkRuns, workflowRunCache);
 
   // Legacy commit statuses (Status API) are a separate required-check surface
   // from check runs. A red *required status* would otherwise be invisible here
@@ -596,12 +794,12 @@ function collectCheckRuns(repo, sha) {
     const combined = String(status.state || '').toLowerCase();
     if (statusCount > 0) {
       if (combined === 'success') {
-        checkRuns.push({ name: 'commit statuses (combined)', status: 'completed', conclusion: 'success', annotations: [] });
+        checkRuns.push({ name: 'commit statuses (combined)', status: 'completed', conclusion: 'success', annotations: [], _aggregateStatus: true });
       } else if (combined === 'pending') {
-        checkRuns.push({ name: 'commit statuses (combined)', status: 'in_progress', conclusion: null, annotations: [] });
+        checkRuns.push({ name: 'commit statuses (combined)', status: 'in_progress', conclusion: null, annotations: [], _aggregateStatus: true });
       } else {
         // failure | error — at least one required status failed somewhere.
-        checkRuns.push({ name: 'commit statuses (combined)', status: 'completed', conclusion: 'failure', annotations: [] });
+        checkRuns.push({ name: 'commit statuses (combined)', status: 'completed', conclusion: 'failure', annotations: [], _aggregateStatus: true });
       }
     }
   } catch {
@@ -615,10 +813,47 @@ function collectCheckRuns(repo, sha) {
       status: 'in_progress',
       conclusion: null,
       annotations: [],
+      _aggregateStatus: true,
     });
   }
 
   return checkRuns;
+}
+
+function buildWorkflowRunSnapshot(runId, wr) {
+  return {
+    id: runId,
+    workflow_id: wr.workflow_id,
+    event: wr.event,
+    head_branch: wr.head_branch,
+    pull_requests: Array.isArray(wr.pull_requests)
+      ? wr.pull_requests.map((pr) => ({ number: pr && pr.number, base: { ref: pr && pr.base && pr.base.ref } }))
+      : [],
+    status: wr.status,
+    conclusion: wr.conclusion,
+    run_attempt: wr.run_attempt,
+  };
+}
+
+function fetchWorkflowRunForCheck(repo, run, cache) {
+  const runId = actionsRunId(run);
+  if (runId == null) return null;
+  if (!cache.has(runId)) {
+    let raw = null;
+    try {
+      raw = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${runId}`]));
+    } catch {
+      raw = null;
+    }
+    cache.set(runId, raw);
+  }
+  const wr = cache.get(runId);
+  if (!wr || Number(wr.id) !== runId) return null;
+  // A workflow run whose suite is not this check run's own is not its run.
+  if (run.check_suite && run.check_suite.id != null && Number(wr.check_suite_id) !== Number(run.check_suite.id)) {
+    return null;
+  }
+  return buildWorkflowRunSnapshot(runId, wr);
 }
 
 /**
@@ -628,7 +863,7 @@ function collectCheckRuns(repo, sha) {
  * failed lookup leaves the run keyed by its suite, so a stale failure stays
  * red. Runs before `enrichActionsAttempts`, which groups by the result.
  */
-function enrichWorkflowRuns(repo, checkRuns) {
+function enrichWorkflowRuns(repo, checkRuns, cache = new Map()) {
   const suitesByName = new Map();
   for (const run of checkRuns) {
     const name = run && (run.name || run.context);
@@ -637,36 +872,12 @@ function enrichWorkflowRuns(repo, checkRuns) {
     if (!suitesByName.has(key)) suitesByName.set(key, new Set());
     suitesByName.get(key).add(run.check_suite.id);
   }
-  const cache = new Map();
   for (const run of checkRuns) {
     const name = run && (run.name || run.context);
     if (!name || run.workflow_run || !actionsJobId(run)) continue;
     const key = `${run.app && run.app.id != null ? run.app.id : ''}|${name}`;
     if (!suitesByName.has(key) || suitesByName.get(key).size < 2) continue;
-    const runId = actionsRunId(run);
-    if (runId == null) continue;
-    if (!cache.has(runId)) {
-      let found = null;
-      try {
-        const wr = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${runId}`]));
-        // A workflow run whose suite is not this check run's own is not its run.
-        if (wr && Number(wr.id) === runId && Number(wr.check_suite_id) === Number(run.check_suite.id)) {
-          found = {
-            id: runId,
-            workflow_id: wr.workflow_id,
-            event: wr.event,
-            head_branch: wr.head_branch,
-            pull_requests: Array.isArray(wr.pull_requests)
-              ? wr.pull_requests.map((pr) => ({ number: pr && pr.number, base: { ref: pr && pr.base && pr.base.ref } }))
-              : [],
-          };
-        }
-      } catch {
-        // Unknown workflow run: this check stays keyed by its suite.
-      }
-      cache.set(runId, found);
-    }
-    const found = cache.get(runId);
+    const found = fetchWorkflowRunForCheck(repo, run, cache);
     if (found) run.workflow_run = found;
   }
 }
@@ -697,7 +908,81 @@ function enrichActionsAttempts(repo, checkRuns) {
   }
 }
 
-function fetchCheckRuns(repo, sha) {
+/**
+ * For any unresolved failing Actions job (not already superseded by a later
+ * pass and not `never-executed`), fill in its workflow run (and exact attempt
+ * conclusion when the run had multiple attempts) so `advisoryFailureReason`
+ * can detect `continue-on-error: true` jobs whose workflow run attempt
+ * concluded `success`. Runs after `enrichActionsAttempts` so already-retired
+ * failures never trigger extra lookups.
+ */
+function enrichAdvisoryWorkflowRuns(repo, checkRuns, workflowRunCache = new Map()) {
+  const { entries } = selectDecidingEntries(checkRuns);
+  const attemptCache = new Map();
+  for (const entry of entries) {
+    const run = entry.run;
+    if (entry.verdict.verdict !== 'executed-red') continue;
+    if (!run || run.conclusion === 'startup_failure') continue;
+    const jobId = actionsJobId(run);
+    const runId = actionsRunId(run);
+    if (!jobId || runId == null) continue;
+
+    if (!run.workflow_run) {
+      const found = fetchWorkflowRunForCheck(repo, run, workflowRunCache);
+      if (found) run.workflow_run = found;
+    }
+    const wr = run.workflow_run;
+    if (!wr) continue;
+
+    // Multi-attempt workflow runs need the job's exact attempt so a later
+    // passing re-run cannot excuse an earlier attempt's un-superseded failure.
+    if (Number.isInteger(wr.run_attempt) && wr.run_attempt > 1 && runAttempt(run) == null) {
+      try {
+        run.run_attempt = JSON.parse(gh(['api', `repos/${repo}/actions/jobs/${jobId}`])).run_attempt;
+      } catch {
+        // Leave unknown; workflowRunPassedForJob fails closed.
+      }
+    }
+
+    const jobAttempt = runAttempt(run);
+    if (jobAttempt != null && wr.run_attempt !== jobAttempt) {
+      const cacheKey = `${runId}#${jobAttempt}`;
+      if (!attemptCache.has(cacheKey)) {
+        let att = null;
+        try {
+          att = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${runId}/attempts/${jobAttempt}`]));
+        } catch {
+          att = null;
+        }
+        attemptCache.set(cacheKey, att);
+      }
+      const att = attemptCache.get(cacheKey);
+      const suiteOk =
+        !run.check_suite ||
+        run.check_suite.id == null ||
+        att == null ||
+        att.check_suite_id == null ||
+        Number(att.check_suite_id) === Number(run.check_suite.id);
+      if (att && Number(att.id) === runId && Number(att.run_attempt) === jobAttempt && suiteOk) {
+        run.workflow_run = {
+          ...wr,
+          status: att.status,
+          conclusion: att.conclusion,
+          run_attempt: att.run_attempt,
+        };
+      }
+    }
+  }
+}
+
+function hasUnresolvedFailure(checkRuns) {
+  const { entries } = selectDecidingEntries(checkRuns);
+  return entries.some(
+    (e) => e.verdict.verdict === 'executed-red' || e.verdict.verdict === 'advisory-failed',
+  );
+}
+
+function fetchCheckRuns(repo, sha, { pr = null, baseBranch = null } = {}) {
   const first = collectCheckRuns(repo, sha);
   // Enumerating a mutable check set is not atomic: across our page reads a run
   // can be inserted, removed, or updated (its conclusion OR started_at flipped),
@@ -710,25 +995,41 @@ function fetchCheckRuns(repo, sha) {
   // entirely after this second read is the irreducible residual of a non-snapshot
   // API; the exact-head commit pin bounds it at merge time.
   const second = collectCheckRuns(repo, sha);
-  const firstClass = classifyCheckRuns(first).classification;
-  const secondClass = classifyCheckRuns(second).classification;
+
+  let requiredChecks = null;
+  if (hasUnresolvedFailure(first) || hasUnresolvedFailure(second)) {
+    const resolvedBase = resolveBaseBranch(repo, pr, baseBranch);
+    if (resolvedBase) {
+      requiredChecks = fetchRequiredChecks(repo, resolvedBase);
+    }
+  }
+
+  const classifyOpts = { requiredChecks };
+  const firstClass = classifyCheckRuns(first, classifyOpts).classification;
+  const secondClass = classifyCheckRuns(second, classifyOpts).classification;
   if (firstClass !== secondClass) {
     throw new Error(
       `check-runs verdict changed during pagination for ${sha} (${firstClass} -> ${secondClass}) — refusing to classify a set that mutated mid-scan`,
     );
   }
 
-  return { total_count: first.length, check_runs: first };
+  return {
+    total_count: first.length,
+    check_runs: first,
+    ...(requiredChecks != null ? { required_checks: requiredChecks } : {}),
+  };
 }
 
 function parseArgs(argv) {
-  const opts = { pr: null, repo: null, sha: null, fromFile: null, json: false };
+  const opts = { pr: null, repo: null, sha: null, base: null, fromFile: null, json: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--repo') opts.repo = argv[(i += 1)];
     else if (arg.startsWith('--repo=')) opts.repo = arg.slice('--repo='.length);
     else if (arg === '--sha') opts.sha = argv[(i += 1)];
     else if (arg.startsWith('--sha=')) opts.sha = arg.slice('--sha='.length);
+    else if (arg === '--base') opts.base = argv[(i += 1)];
+    else if (arg.startsWith('--base=')) opts.base = arg.slice('--base='.length);
     else if (arg === '--from-file') opts.fromFile = argv[(i += 1)];
     else if (arg.startsWith('--from-file=')) opts.fromFile = arg.slice('--from-file='.length);
     else if (arg === '--json') opts.json = true;
@@ -740,8 +1041,8 @@ function parseArgs(argv) {
 }
 
 const USAGE = `Usage (kookr check-verification takes the same arguments):
-  node scripts/check-verification.mjs <pr-number> [--repo owner/name] [--json]
-  node scripts/check-verification.mjs --sha <sha> --repo owner/name [--json]
+  node scripts/check-verification.mjs <pr-number> [--repo owner/name] [--base branch] [--json]
+  node scripts/check-verification.mjs --sha <sha> --repo owner/name [--base branch] [--json]
   node scripts/check-verification.mjs --from-file <check-runs.json> [--json]`;
 
 function printHuman(result, context) {
@@ -784,7 +1085,7 @@ function main() {
       }
       const repo = resolveRepo(opts.repo);
       const sha = resolveSha(repo, opts.pr, opts.sha);
-      const checkRuns = fetchCheckRuns(repo, sha);
+      const checkRuns = fetchCheckRuns(repo, sha, { pr: opts.pr, baseBranch: opts.base });
       result = classifyCheckRuns(checkRuns);
       const ref = opts.pr != null ? `#${opts.pr} @ ${sha.slice(0, 12)}` : sha.slice(0, 12);
       context = `Check verification for ${repo} ${ref}`;

@@ -464,7 +464,7 @@ export const KOOKR_COMPLETION_COMMANDS: readonly CommandCompletion[] = [
   },
   {
     name: 'check-verification',
-    flags: ['--repo', '--sha', '--from-file', '--json', '-h', '--help'],
+    flags: ['--repo', '--sha', '--base', '--from-file', '--json', '-h', '--help'],
   },
   {
     name: 'mutation-check',

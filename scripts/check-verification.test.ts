@@ -7,9 +7,11 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
+  advisoryFailureReason,
   classifyCheckRuns,
   classifyRun,
   neverExecutedReason,
+  workflowRunPassedForJob,
   NEVER_EXECUTED_ANNOTATION_PATTERN,
   EXIT_CODES,
   CLASSIFICATIONS,
@@ -830,9 +832,490 @@ esac
     );
   });
 
-  it('does not look up workflow runs when the check sits in one suite', () => {
-    // Same suite: the jobs API attempts (both 1) decide, and no workflow run is read.
-    expect(classifyWithStub({}, [500, 500])).toEqual({ status: EXIT_CODES['executed-red'], runLookups: [] });
+  it('does not look up workflow runs when a single-suite failure is already retired by a later attempt', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kookr-check-wfruns-retired-'));
+    try {
+      const stubDir = join(dir, 'bin');
+      spawnSync('mkdir', [stubDir]);
+      writeFileSync(
+        join(dir, 'runs.json'),
+        JSON.stringify({
+          total_count: 2,
+          check_runs: [
+            {
+              id: 202,
+              name: 'unit',
+              app: { id: 15368, slug: 'github-actions' },
+              check_suite: { id: 500 },
+              details_url: 'https://github.com/caller/repo/actions/runs/100/job/202',
+              status: 'completed',
+              conclusion: 'success',
+              started_at: '2026-11-10T11:00:00Z',
+              completed_at: '2026-11-10T11:03:00Z',
+              output: { annotations_count: 0 },
+            },
+            {
+              id: 101,
+              name: 'unit',
+              app: { id: 15368, slug: 'github-actions' },
+              check_suite: { id: 500 },
+              details_url: 'https://github.com/caller/repo/actions/runs/100/job/101',
+              status: 'completed',
+              conclusion: 'failure',
+              started_at: '2026-11-10T10:00:00Z',
+              completed_at: '2026-11-10T10:03:00Z',
+              output: { annotations_count: 0 },
+            },
+          ],
+        }),
+      );
+      writeFileSync(
+        join(stubDir, 'gh'),
+        `#!/bin/sh
+case "$*" in
+  *actions/runs/*) printf '%s\\n' "\${*##*/}" >> "${dir}/runs.log" ;;
+esac
+case "$*" in
+  *check-runs*) cat "${dir}/runs.json" ;;
+  *"/status") echo '{"state":"pending","total_count":0,"statuses":[]}' ;;
+  "api repos/caller/repo/actions/jobs/101") echo '{"run_attempt":1}' ;;
+  "api repos/caller/repo/actions/jobs/202") echo '{"run_attempt":2}' ;;
+  *) echo "unexpected gh call: $*" >&2; exit 9 ;;
+esac
+`,
+      );
+      chmodSync(join(stubDir, 'gh'), 0o755);
+      const env = { ...process.env, PATH: `${stubDir}:${process.env.PATH ?? ''}` };
+      const result = spawnSync(process.execPath, [CLASSIFIER, '--sha', 'abc123', '--repo', 'caller/repo'], { cwd: dir, env, encoding: 'utf8' });
+      const log = join(dir, 'runs.log');
+      const runLookups = existsSync(log) ? [...new Set(readFileSync(log, 'utf8').trim().split('\n'))].sort() : [];
+      expect(result.status).toBe(EXIT_CODES['executed-green']);
+      expect(runLookups).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('looks up the single-suite workflow run for an unresolved failing Actions job and stays red if unreadable', () => {
+    // Same suite and same attempt (1): failure 101 is unresolved, so the CLI
+    // checks actions/runs/100 to see whether the workflow concluded success
+    // (continue-on-error); when unreadable, it fails closed as executed-red.
+    expect(classifyWithStub({}, [500, 500])).toEqual({ status: EXIT_CODES['executed-red'], runLookups: ['100'] });
+  });
+});
+
+// Advisory CI failures (continue-on-error jobs and checks not in branch
+// protection / ruleset required_status_checks): reported, do not block merges;
+// gating failures still block.
+describe('classifyCheckRuns — advisory vs gating failures', () => {
+  const actions = { id: 15368, slug: 'github-actions' };
+  const actionsJob = (overrides: Record<string, unknown> = {}) => ({
+    id: 501,
+    name: 'determinism',
+    app: actions,
+    check_suite: { id: 900 },
+    details_url: 'https://github.com/o/r/actions/runs/42/job/501',
+    status: 'completed',
+    conclusion: 'failure',
+    started_at: '2026-12-13T10:00:00Z',
+    completed_at: '2026-12-13T10:01:00Z',
+    annotations: [],
+    ...overrides,
+  });
+
+  it('classifies a failing continue-on-error job (completed workflow run concluded success) as advisory-failed and merge-safe', () => {
+    const result = classifyCheckRuns([
+      actionsJob({
+        id: 500,
+        name: 'unittest',
+        conclusion: 'success',
+        details_url: 'https://github.com/o/r/actions/runs/42/job/500',
+      }),
+      actionsJob({
+        workflow_run: { id: 42, status: 'completed', conclusion: 'success', run_attempt: 1 },
+      }),
+    ]);
+    expect(result.classification).toBe(CLASSIFICATIONS.EXECUTED_GREEN);
+    expect(result.mergeSafe).toBe(true);
+    expect(result.counts.passed).toBe(1);
+    expect(result.counts.advisoryFailed).toBe(1);
+    expect(result.counts.executedRed).toBe(0);
+    const det = result.runs.find((r) => r.name === 'determinism');
+    expect(det).toMatchObject({ verdict: 'advisory-failed', reason: 'continue-on-error' });
+    expect(result.summary).toContain('determinism (continue-on-error)');
+  });
+
+  it('collapses repeated advisory failures of the same job across attempts into the latest attempt', () => {
+    const attempt = (id: number, runAttempt: number, start: string, end: string) =>
+      actionsJob({
+        id,
+        run_attempt: runAttempt,
+        started_at: start,
+        completed_at: end,
+        workflow_run: { id: 42, status: 'completed', conclusion: 'success', run_attempt: runAttempt },
+      });
+    const result = classifyCheckRuns([
+      actionsJob({ id: 500, name: 'unittest', conclusion: 'success', run_attempt: 3 }),
+      attempt(501, 1, '2026-12-13T10:00:00Z', '2026-12-13T10:01:00Z'),
+      attempt(502, 2, '2026-12-13T10:05:00Z', '2026-12-13T10:06:00Z'),
+      attempt(503, 3, '2026-12-13T10:10:00Z', '2026-12-13T10:11:00Z'),
+    ]);
+    expect(result.classification).toBe(CLASSIFICATIONS.EXECUTED_GREEN);
+    expect(result.counts.advisoryFailed).toBe(1);
+    expect(result.counts.superseded).toBe(2);
+  });
+
+  it('keeps a gating job red when its workflow run concluded failure', () => {
+    const result = classifyCheckRuns([
+      actionsJob({
+        name: 'unittest',
+        workflow_run: { id: 42, status: 'completed', conclusion: 'failure', run_attempt: 1 },
+      }),
+    ]);
+    expect(result.classification).toBe(CLASSIFICATIONS.EXECUTED_RED);
+    expect(result.mergeSafe).toBe(false);
+    expect(result.counts.executedRed).toBe(1);
+    expect(result.counts.advisoryFailed).toBe(0);
+  });
+
+  it('fails closed when workflow_run run_attempt does not match the failing job attempt', () => {
+    const mismatched = actionsJob({
+      run_attempt: 1,
+      workflow_run: { id: 42, status: 'completed', conclusion: 'success', run_attempt: 2 },
+    });
+    expect(workflowRunPassedForJob(mismatched)).toBe(false);
+    expect(classifyRun(mismatched).verdict).toBe('executed-red');
+
+    const unknownJobAttempt = actionsJob({
+      workflow_run: { id: 42, status: 'completed', conclusion: 'success', run_attempt: 2 },
+    });
+    expect(workflowRunPassedForJob(unknownJobAttempt)).toBe(false);
+    expect(classifyRun(unknownJobAttempt).verdict).toBe('executed-red');
+  });
+
+  it('marks an executed-red job with workflowPending when its workflow run is still in progress', () => {
+    const running = actionsJob({
+      workflow_run: { id: 42, status: 'in_progress', conclusion: null, run_attempt: 1 },
+    });
+    const verdict = classifyRun(running);
+    expect(verdict.verdict).toBe('executed-red');
+    expect(verdict.workflowPending).toBe(true);
+  });
+
+  it('never treats startup_failure as advisory, even if workflow_run or requiredChecks would otherwise waive it', () => {
+    const broken = actionsJob({
+      conclusion: 'startup_failure',
+      workflow_run: { id: 42, status: 'completed', conclusion: 'success', run_attempt: 1 },
+    });
+    expect(advisoryFailureReason(broken, { requiredChecks: ['unittest'] })).toBeNull();
+    expect(classifyRun(broken, { requiredChecks: ['unittest'] }).verdict).toBe('executed-red');
+  });
+
+  it('treats non-required checks as advisory when branch protection defines requiredChecks, while blocking required checks', () => {
+    const required = ['unittest', 'build'];
+    const optionalFail = classifyCheckRuns(
+      [
+        actionsJob({ id: 500, name: 'unittest', conclusion: 'success' }),
+        actionsJob({ id: 501, name: 'build', conclusion: 'success' }),
+        actionsJob({
+          id: 502,
+          name: 'nightly-probe',
+          workflow_run: { id: 43, status: 'completed', conclusion: 'failure', run_attempt: 1 },
+        }),
+      ],
+      { requiredChecks: required },
+    );
+    expect(optionalFail.classification).toBe(CLASSIFICATIONS.EXECUTED_GREEN);
+    expect(optionalFail.mergeSafe).toBe(true);
+    expect(optionalFail.counts.advisoryFailed).toBe(1);
+    expect(optionalFail.runs.find((r) => r.name === 'nightly-probe')).toMatchObject({
+      verdict: 'advisory-failed',
+      reason: 'not-required',
+    });
+
+    const requiredFail = classifyCheckRuns(
+      [
+        actionsJob({ id: 500, name: 'Unittest', conclusion: 'failure' }),
+        actionsJob({ id: 501, name: 'build', conclusion: 'success' }),
+      ],
+      { requiredChecks: required },
+    );
+    expect(requiredFail.classification).toBe(CLASSIFICATIONS.EXECUTED_RED);
+    expect(requiredFail.mergeSafe).toBe(false);
+    expect(requiredFail.counts.executedRed).toBe(1);
+  });
+
+  it('keeps an explicitly required check red even if continue-on-error let its workflow run succeed', () => {
+    const result = classifyCheckRuns(
+      [
+        actionsJob({
+          name: 'macos',
+          workflow_run: { id: 42, status: 'completed', conclusion: 'success', run_attempt: 1 },
+        }),
+      ],
+      { requiredChecks: ['macos'] },
+    );
+    expect(result.classification).toBe(CLASSIFICATIONS.EXECUTED_RED);
+    expect(result.mergeSafe).toBe(false);
+  });
+
+  it('never waives an aggregate legacy commit-status failure via requiredChecks', () => {
+    const result = classifyCheckRuns(
+      [
+        { name: 'unittest', status: 'completed', conclusion: 'success' },
+        { name: 'commit statuses (combined)', status: 'completed', conclusion: 'failure', _aggregateStatus: true },
+      ],
+      { requiredChecks: ['unittest'] },
+    );
+    expect(result.classification).toBe(CLASSIFICATIONS.EXECUTED_RED);
+  });
+
+  it('does not waive failures when requiredChecks is empty (unprotected branch)', () => {
+    const result = classifyCheckRuns(
+      [actionsJob({ name: 'unittest', workflow_run: { id: 42, status: 'completed', conclusion: 'failure', run_attempt: 1 } })],
+      { requiredChecks: [] },
+    );
+    expect(result.classification).toBe(CLASSIFICATIONS.EXECUTED_RED);
+  });
+
+  it('stays executed-red when a gating check fails alongside an advisory failure, and reports both', () => {
+    const result = classifyCheckRuns([
+      actionsJob({
+        id: 500,
+        name: 'unittest',
+        details_url: 'https://github.com/o/r/actions/runs/41/job/500',
+        check_suite: { id: 899 },
+        workflow_run: { id: 41, status: 'completed', conclusion: 'failure', run_attempt: 1 },
+      }),
+      actionsJob({
+        id: 501,
+        name: 'determinism',
+        workflow_run: { id: 42, status: 'completed', conclusion: 'success', run_attempt: 1 },
+      }),
+    ]);
+    expect(result.classification).toBe(CLASSIFICATIONS.EXECUTED_RED);
+    expect(result.counts.executedRed).toBe(1);
+    expect(result.counts.advisoryFailed).toBe(1);
+    expect(result.summary).toContain('determinism (continue-on-error)');
+  });
+
+  it('stays pending when an advisory check failed while a gating check is still running', () => {
+    const result = classifyCheckRuns([
+      { name: 'unittest', status: 'in_progress', conclusion: null },
+      actionsJob({
+        workflow_run: { id: 42, status: 'completed', conclusion: 'success', run_attempt: 1 },
+      }),
+    ]);
+    expect(result.classification).toBe(CLASSIFICATIONS.PENDING);
+    expect(result.counts.advisoryFailed).toBe(1);
+    expect(result.counts.pending).toBe(1);
+  });
+
+  it('honors required_checks embedded in the input envelope', () => {
+    const result = classifyCheckRuns({
+      check_runs: [
+        { name: 'unittest', status: 'completed', conclusion: 'success' },
+        { name: 'optional-lint', status: 'completed', conclusion: 'failure' },
+      ],
+      required_checks: ['unittest'],
+    });
+    expect(result.classification).toBe(CLASSIFICATIONS.EXECUTED_GREEN);
+    expect(result.counts.advisoryFailed).toBe(1);
+  });
+});
+
+describe('check-verification CLI — advisory CI detection via gh API', () => {
+  function runAdvisoryStub(opts: {
+    checkRuns: unknown[];
+    workflowRuns?: Record<string, string>;
+    workflowAttempts?: Record<string, string>;
+    jobs?: Record<string, string>;
+    protectionBody?: string;
+    protectionExit?: number;
+    rulesBody?: string;
+    rulesExit?: number;
+    extraArgs?: string[];
+  }) {
+    const dir = mkdtempSync(join(tmpdir(), 'kookr-check-advisory-'));
+    try {
+      const stubDir = join(dir, 'bin');
+      spawnSync('mkdir', [stubDir]);
+      writeFileSync(
+        join(dir, 'runs.json'),
+        JSON.stringify({ total_count: opts.checkRuns.length, check_runs: opts.checkRuns }),
+      );
+      const runArms = Object.entries(opts.workflowRuns ?? {})
+        .map(([id, body]) => `  "api repos/caller/repo/actions/runs/${id}") echo '${body}' ;;`)
+        .join('\n');
+      const attemptArms = Object.entries(opts.workflowAttempts ?? {})
+        .map(([path, body]) => `  "api repos/caller/repo/actions/runs/${path}") echo '${body}' ;;`)
+        .join('\n');
+      const jobArms = Object.entries(opts.jobs ?? {})
+        .map(([id, body]) => `  "api repos/caller/repo/actions/jobs/${id}") echo '${body}' ;;`)
+        .join('\n');
+      const protExit = opts.protectionExit ?? 1;
+      const protBody = opts.protectionBody ?? 'gh: Branch not protected (HTTP 404)';
+      const rulesExit = opts.rulesExit ?? 0;
+      const rulesBody = opts.rulesBody ?? '[]';
+      writeFileSync(
+        join(stubDir, 'gh'),
+        `#!/bin/sh
+case "$*" in
+  *check-runs*) cat "${dir}/runs.json" ;;
+  *"/status") echo '{"state":"pending","total_count":0,"statuses":[]}' ;;
+  *"/protection/required_status_checks"*)
+    if [ ${protExit} -ne 0 ]; then echo '${protBody}' >&2; exit ${protExit}; fi
+    echo '${protBody}' ;;
+  *"/rules/branches/"*)
+    if [ ${rulesExit} -ne 0 ]; then echo '${rulesBody}' >&2; exit ${rulesExit}; fi
+    echo '${rulesBody}' ;;
+${attemptArms}
+${runArms}
+${jobArms}
+  *) echo "unexpected gh call: $*" >&2; exit 9 ;;
+esac
+`,
+      );
+      chmodSync(join(stubDir, 'gh'), 0o755);
+      const env = { ...process.env, PATH: `${stubDir}:${process.env.PATH ?? ''}` };
+      return spawnSync(
+        process.execPath,
+        [CLASSIFIER, '--sha', 'abc123', '--repo', 'caller/repo', ...(opts.extraArgs ?? [])],
+        { cwd: dir, env, encoding: 'utf8' },
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const actions = { id: 15368, slug: 'github-actions' };
+  const makeRun = (id: number, name: string, runId: number, conclusion: string, startedAt: string, completedAt: string) => ({
+    id,
+    name,
+    app: actions,
+    check_suite: { id: 700 + runId },
+    details_url: `https://github.com/caller/repo/actions/runs/${runId}/job/${id}`,
+    status: 'completed',
+    conclusion,
+    started_at: startedAt,
+    completed_at: completedAt,
+    output: { annotations_count: 0 },
+  });
+
+  it('exits 0 (executed-green) and silences 404 protection noise when a continue-on-error job fails on an unprotected branch', () => {
+    const res = runAdvisoryStub({
+      checkRuns: [
+        makeRun(101, 'unittest', 10, 'success', '2026-12-13T10:00:00Z', '2026-12-13T10:02:00Z'),
+        makeRun(102, 'determinism', 10, 'failure', '2026-12-13T10:00:00Z', '2026-12-13T10:01:00Z'),
+      ],
+      workflowRuns: {
+        '10': JSON.stringify({ id: 10, check_suite_id: 710, status: 'completed', conclusion: 'success', run_attempt: 1 }),
+      },
+      extraArgs: ['--base', 'main'],
+    });
+    expect(res.status).toBe(EXIT_CODES['executed-green']);
+    expect(res.stderr).toBe('');
+    expect(res.stdout).toContain('EXECUTED-GREEN');
+    expect(res.stdout).toContain('determinism: advisory-failed (continue-on-error)');
+  });
+
+  it('handles multi-attempt continue-on-error failures by checking each attempt conclusion', () => {
+    const res = runAdvisoryStub({
+      checkRuns: [
+        makeRun(101, 'determinism', 10, 'failure', '2026-12-13T10:00:00Z', '2026-12-13T10:01:00Z'),
+        makeRun(102, 'determinism', 10, 'failure', '2026-12-13T10:05:00Z', '2026-12-13T10:06:00Z'),
+        makeRun(103, 'unittest', 10, 'success', '2026-12-13T10:05:00Z', '2026-12-13T10:07:00Z'),
+      ],
+      workflowRuns: {
+        '10': JSON.stringify({ id: 10, check_suite_id: 710, status: 'completed', conclusion: 'success', run_attempt: 2 }),
+      },
+      workflowAttempts: {
+        '10/attempts/1': JSON.stringify({ id: 10, check_suite_id: 710, status: 'completed', conclusion: 'success', run_attempt: 1 }),
+      },
+      jobs: {
+        '101': '{"run_attempt":1}',
+        '102': '{"run_attempt":2}',
+      },
+    });
+    expect(res.status).toBe(EXIT_CODES['executed-green']);
+    expect(res.stdout).toContain('determinism: advisory-failed (continue-on-error)');
+  });
+
+  it('stays executed-red when attempt 1 failed gatingly even though attempt 2 succeeded', () => {
+    // Fixed-name matrix partial re-run: attempt 1 had two `unit` legs (one failed,
+    // one passed) and attempt 2 only re-ran one leg, so attempt 1 is not retired.
+    // Checking /attempts/1 sees conclusion=failure and keeps it red.
+    const res = runAdvisoryStub({
+      checkRuns: [
+        makeRun(101, 'unit', 10, 'failure', '2026-12-13T10:00:00Z', '2026-12-13T10:01:00Z'),
+        makeRun(102, 'unit', 10, 'success', '2026-12-13T10:02:00Z', '2026-12-13T10:03:00Z'),
+        makeRun(201, 'unit', 10, 'success', '2026-12-13T10:05:00Z', '2026-12-13T10:06:00Z'),
+      ],
+      workflowRuns: {
+        '10': JSON.stringify({ id: 10, check_suite_id: 710, status: 'completed', conclusion: 'success', run_attempt: 2 }),
+      },
+      workflowAttempts: {
+        '10/attempts/1': JSON.stringify({ id: 10, check_suite_id: 710, status: 'completed', conclusion: 'failure', run_attempt: 1 }),
+      },
+      jobs: {
+        '101': '{"run_attempt":1}',
+        '102': '{"run_attempt":1}',
+        '201': '{"run_attempt":2}',
+      },
+    });
+    expect(res.status).toBe(EXIT_CODES['executed-red']);
+  });
+
+  it('classifies non-required checks as advisory when branch protection defines required_status_checks', () => {
+    const res = runAdvisoryStub({
+      checkRuns: [
+        makeRun(101, 'unittest', 10, 'success', '2026-12-13T10:00:00Z', '2026-12-13T10:02:00Z'),
+        makeRun(102, 'experimental-probe', 11, 'failure', '2026-12-13T10:00:00Z', '2026-12-13T10:01:00Z'),
+      ],
+      workflowRuns: {
+        '11': JSON.stringify({ id: 11, check_suite_id: 711, status: 'completed', conclusion: 'failure', run_attempt: 1 }),
+      },
+      protectionExit: 0,
+      protectionBody: JSON.stringify({ checks: [{ context: 'unittest' }] }),
+      extraArgs: ['--base', 'main'],
+    });
+    expect(res.status).toBe(EXIT_CODES['executed-green']);
+    expect(res.stdout).toContain('experimental-probe: advisory-failed (not-required)');
+  });
+
+  it('blocks a required check from repository rulesets even when its workflow run concluded success', () => {
+    const res = runAdvisoryStub({
+      checkRuns: [
+        makeRun(102, 'macos', 10, 'failure', '2026-12-13T10:00:00Z', '2026-12-13T10:01:00Z'),
+      ],
+      workflowRuns: {
+        '10': JSON.stringify({ id: 10, check_suite_id: 710, status: 'completed', conclusion: 'success', run_attempt: 1 }),
+      },
+      rulesBody: JSON.stringify([
+        { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'macos' }] } },
+      ]),
+      extraArgs: ['--base', 'main'],
+    });
+    expect(res.status).toBe(EXIT_CODES['executed-red']);
+  });
+
+  it('fails closed on required-check waiving when branch protection returns 403', () => {
+    const res = runAdvisoryStub({
+      checkRuns: [
+        makeRun(101, 'unittest', 10, 'success', '2026-12-13T10:00:00Z', '2026-12-13T10:02:00Z'),
+        makeRun(102, 'experimental-probe', 11, 'failure', '2026-12-13T10:00:00Z', '2026-12-13T10:01:00Z'),
+      ],
+      workflowRuns: {
+        '11': JSON.stringify({ id: 11, check_suite_id: 711, status: 'completed', conclusion: 'failure', run_attempt: 1 }),
+      },
+      protectionExit: 1,
+      protectionBody: 'gh: Must have admin rights to Repository (HTTP 403)',
+      rulesBody: JSON.stringify([
+        { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'unittest' }] } },
+      ]),
+      extraArgs: ['--base', 'main'],
+    });
+    expect(res.status).toBe(EXIT_CODES['executed-red']);
   });
 });
 
