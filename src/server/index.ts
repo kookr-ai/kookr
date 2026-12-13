@@ -1316,6 +1316,12 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
         isOpen: githubStateStore.isRefOpen(ref),
         author: state?.author ?? null,
         headBranch: state?.branch ?? null,
+        authorship: githubStateStore.authorshipOf(task.id, {
+          owner: ref.owner,
+          repo: ref.repo,
+          number: ref.number,
+          branch: state?.branch,
+        }),
       };
     });
     // Prefer the most recent session branch as the delivery head signal.

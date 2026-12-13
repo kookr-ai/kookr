@@ -133,22 +133,38 @@ export interface SelectDeliveredMergedPrOptions {
  * - a PR that another task pushed or opened while this task left no such
  *   evidence (`authorship === 'other'`, issue #3678), for example one this
  *   task only reviewed, commented on or merged.
- * Returns the first qualifying merged PR, so a stale PR listed first never
- * masks a real delivery listed after it.
+ * Returns the qualifying merged PR with the latest `mergedAt` (falling back to
+ * the first qualifying PR when timestamps are equal or absent), so a stale PR
+ * listed first never masks a real delivery listed after it and a multi-PR task
+ * attributes its most recent merge rather than an earlier one.
  */
 export function selectDeliveredMergedPr(
   prs: readonly TrackedPrRef[],
   opts: SelectDeliveredMergedPrOptions = {},
 ): MergedPrAttribution | null {
   const notBeforeMs = opts.notBefore === undefined ? undefined : toEpochMs(opts.notBefore);
-  const merged = prs.find(
-    (pr) => pr.status === 'merged'
-      && pr.detectedFrom !== PROMPT_DETECTED_FROM
-      && (notBeforeMs === undefined
-        || (atOrAfter(pr.mergedAt, notBeforeMs) && atOrAfter(pr.openedAt, notBeforeMs)))
-      && mergedIntoDeliveryBranch(pr)
-      && pr.authorship !== 'other',
-  );
+  let merged: TrackedPrRef | undefined;
+  let mergedMs = -Infinity;
+  for (const pr of prs) {
+    if (
+      pr.status !== 'merged'
+      || pr.detectedFrom === PROMPT_DETECTED_FROM
+      || (notBeforeMs !== undefined
+        && !(atOrAfter(pr.mergedAt, notBeforeMs) && atOrAfter(pr.openedAt, notBeforeMs)))
+      || !mergedIntoDeliveryBranch(pr)
+      || pr.authorship === 'other'
+    ) {
+      continue;
+    }
+    const candidateMs =
+      pr.mergedAt instanceof Date && Number.isFinite(pr.mergedAt.getTime())
+        ? pr.mergedAt.getTime()
+        : -Infinity;
+    if (!merged || candidateMs > mergedMs) {
+      merged = pr;
+      mergedMs = candidateMs;
+    }
+  }
   if (!merged) return null;
   return {
     prNumber: merged.number,

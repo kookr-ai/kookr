@@ -37,7 +37,10 @@ holds nothing back.
 Each path has its own protections, described in its section. The settle
 path, the auto-close delay and the TTL escalation share one live-work veto:
 they defer while a turn is running, the pane shows a human prompt, a viewer has
-the task open, or the task holds a confirmed-open PR.
+the task open, or the task holds a confirmed-open PR. The post-merge cleanup
+budget path keeps its age-only policy for a silent or hung agent (no live-turn,
+pane, or viewer veto), but also defers while the task holds another
+confirmed-open delivery PR.
 
 Every row above also defers while the operator has unsent text for the task,
 typed in its terminal or in the dashboard reply box, so a task is never closed
@@ -162,7 +165,12 @@ completion-ready TTL escalation instead, preserving its human-review gate.
 The budget is the **Post-merge cleanup budget** setting
 (`postMergeCleanupBudgetMinutes`, default **10 minutes**, range 1–120), read live
 each tick. Its clock starts when the sweep first observes the merge, so a
-just-delivered task always gets one full budget window of cleanup. A simulated
+just-delivered task always gets one full budget window of cleanup. While the
+task holds another confirmed-open delivery PR (`isHoldingOpenPr === true`), the
+budget path defers completion (without using one of the per-tick completion
+slots) and resets the budget clock so the later PR gets its own cleanup window
+once it merges; a single-PR task (or an unfetched PR reference, where the hold
+is unknown) still auto-completes on the normal 10-minute budget. A simulated
 post-merge hang self-completes within ~15 minutes (10 min budget + polling
 slack) — well before the hung-task reaper's hours-long threshold, which stays
 the backstop. The sweep drains gently (≤2 completions per batch, ≥60 s between
