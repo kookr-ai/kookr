@@ -50,6 +50,7 @@ import {
   type AutoCompleteDeliveredDeps,
 } from './delivered-task-completion-sweep.js';
 import { GitHubStateStore } from '../core/github-state-store.js';
+import { evaluateTaskOpenPrHold, type OpenPrHoldCandidate } from '../core/open-pr-hold.js';
 import { CHAIN_ENDED_WITHOUT_HANDOFF_BULLET } from '../core/completion/chain-handoff.js';
 import { storeResolverWithMergedPr } from './__fixtures__/delivered-pr-resolver.js';
 import type { GitHubPRState, GitHubReference } from '../core/github-types.js';
@@ -825,6 +826,19 @@ describe('autoCompleteDeliveredTasks — settle path after a post-merge "finishe
     saidFinished(taskStore, id);
     const r = await sweepAt(taskStore, AFTER_SETTLE, { isHoldingOpenPr: () => true });
     expect(r.completedTaskIds).toEqual([]);
+    expect(taskStore.getTask(id)?.status).toBe('inProgress');
+  });
+
+  test.each([
+    ['no open PR (false)', false],
+    ['unknown PR state (undefined)', undefined],
+  ])('single-PR task on the settle path still completes when isHoldingOpenPr returns %s', async (_label, hold) => {
+    const taskStore = new TaskStore();
+    const id = makeRunningTask(taskStore);
+    saidFinished(taskStore, id);
+    const r = await sweepAt(taskStore, AFTER_SETTLE, { isHoldingOpenPr: () => hold });
+    expect(r.completedTaskIds).toEqual([id]);
+    expect(taskStore.getTask(id)?.status).toBe('completed');
   });
 
   test('protection: an active Ralph loop blocks the completion', async () => {
@@ -1075,5 +1089,222 @@ describe('autoCompleteDeliveredTasks — chain-break marker (issue #3678)', () =
     taskStore.clearPendingSignal(id);
     await completeOverBudget(taskStore, id);
     expect(taskStore.getTask(id)?.chainEndedWithoutHandoff).toBeUndefined();
+  });
+});
+
+describe('autoCompleteDeliveredTasks — open-PR hold on the post-merge budget path', () => {
+  const BUDGET = DEFAULT_POST_MERGE_CLEANUP_BUDGET_MS;
+
+  test('defers while the task holds another confirmed-open PR, then gives a fresh cleanup window once it closes', async () => {
+    const taskStore = new TaskStore();
+    const id = makeRunningTask(taskStore);
+    const tracker = createDeliveredCompletionTracker();
+    let holdingOpenPr = false;
+    const sweep = (now: Date) =>
+      autoCompleteDeliveredTasks(
+        baseDeps(taskStore, () => MERGED, {
+          tracker,
+          now: () => now,
+          isHoldingOpenPr: () => holdingOpenPr,
+        }),
+      );
+
+    // T0: first PR merged, clock starts.
+    expect((await sweep(T0)).completedTaskIds).toEqual([]);
+
+    // Past budget, but a second PR is now confirmed open: must defer and reset the clock.
+    holdingOpenPr = true;
+    const pastFirstBudget = plus(T0, BUDGET + 5_000);
+    expect((await sweep(pastFirstBudget)).completedTaskIds).toEqual([]);
+    expect(taskStore.getTask(id)?.status).toBe('inProgress');
+
+    // Second PR merges at T0 + 30m: the task gets a fresh full budget window,
+    // not immediate closure on the first PR's stale clock.
+    holdingOpenPr = false;
+    const secondMergedAt = plus(T0, 30 * 60_000);
+    expect((await sweep(secondMergedAt)).completedTaskIds).toEqual([]);
+    expect((await sweep(plus(secondMergedAt, BUDGET - 1_000))).completedTaskIds).toEqual([]);
+    expect(taskStore.getTask(id)?.status).toBe('inProgress');
+
+    // Once the fresh cleanup budget elapses after the second merge, it completes.
+    expect((await sweep(plus(secondMergedAt, BUDGET))).completedTaskIds).toEqual([id]);
+    expect(taskStore.getTask(id)?.status).toBe('completed');
+  });
+
+  test('resets the budget clock when another PR opens mid-budget so the later PR gets a full window', async () => {
+    const taskStore = new TaskStore();
+    const id = makeRunningTask(taskStore);
+    const tracker = createDeliveredCompletionTracker();
+    let holdingOpenPr = false;
+    const sweep = (now: Date) =>
+      autoCompleteDeliveredTasks(
+        baseDeps(taskStore, () => MERGED, {
+          tracker,
+          now: () => now,
+          isHoldingOpenPr: () => holdingOpenPr,
+        }),
+      );
+
+    // T0: PR #1 merged.
+    expect((await sweep(T0)).completedTaskIds).toEqual([]);
+
+    // T0 + 5m (still within budget): PR #2 opens, clearing PR #1's clock.
+    holdingOpenPr = true;
+    expect((await sweep(plus(T0, 5 * 60_000))).completedTaskIds).toEqual([]);
+
+    // T0 + 12m: PR #2 merges. Because PR #1's clock was cleared, PR #2 starts fresh.
+    holdingOpenPr = false;
+    const secondMergedAt = plus(T0, 12 * 60_000);
+    expect((await sweep(secondMergedAt)).completedTaskIds).toEqual([]);
+    expect((await sweep(plus(secondMergedAt, BUDGET - 1_000))).completedTaskIds).toEqual([]);
+    expect((await sweep(plus(secondMergedAt, BUDGET))).completedTaskIds).toEqual([id]);
+  });
+
+  test.each([
+    ['no open PR (false)', false],
+    ['unknown PR state (undefined)', undefined],
+  ])('single-PR task still auto-completes on budget when isHoldingOpenPr returns %s', async (_label, hold) => {
+    const taskStore = new TaskStore();
+    const id = makeRunningTask(taskStore);
+    const tracker = createDeliveredCompletionTracker();
+    const isHoldingOpenPr = () => hold;
+
+    expect(
+      (await autoCompleteDeliveredTasks(baseDeps(taskStore, () => MERGED, { tracker, now: () => T0, isHoldingOpenPr })))
+        .completedTaskIds,
+    ).toEqual([]);
+    expect(
+      (
+        await autoCompleteDeliveredTasks(
+          baseDeps(taskStore, () => MERGED, { tracker, now: () => plus(T0, BUDGET), isHoldingOpenPr }),
+        )
+      ).completedTaskIds,
+    ).toEqual([id]);
+    expect(taskStore.getTask(id)?.status).toBe('completed');
+  });
+
+  test('a budget-path open-PR deferral does not consume a per-tick completion slot', async () => {
+    const taskStore = new TaskStore();
+    const ids = [0, 1, 2].map((i) => makeRunningTask(taskStore, `task ${i}`));
+    const heldId = ids[0]!;
+    const tracker = createDeliveredCompletionTracker();
+    const isHoldingOpenPr = (task: Task) => task.id === heldId;
+
+    await autoCompleteDeliveredTasks(
+      baseDeps(taskStore, () => MERGED, { tracker, now: () => T0, isHoldingOpenPr }),
+      { maxPerTick: 2 },
+    );
+    const r = await autoCompleteDeliveredTasks(
+      baseDeps(taskStore, () => MERGED, { tracker, now: () => plus(T0, BUDGET), isHoldingOpenPr }),
+      { maxPerTick: 2 },
+    );
+    expect(r.completedTaskIds).toEqual([ids[1], ids[2]]);
+    expect(taskStore.getTask(heldId)?.status).toBe('inProgress');
+  });
+
+  test('production attribution + open-PR hold: multi-PR batch task on main holds while worktree PR #2 is open, then completes naming PR #2', async () => {
+    const taskStore = new TaskStore();
+    const id = makeRunningTask(taskStore, 'parent batch task');
+    // Session lives in main checkout on `main`, while PRs are created from feature worktrees.
+    const session = taskStore.getTaskForMutation(id)!.sessions[0]!;
+    session.gitBranch = 'main';
+    const createdAt = taskStore.getTask(id)!.createdAt;
+
+    const store = new GitHubStateStore();
+    const makeRef = (num: number): GitHubReference => ({
+      type: 'pr',
+      owner: 'kookr-ai',
+      repo: 'kookr',
+      number: num,
+      url: `https://github.com/kookr-ai/kookr/pull/${num}`,
+      detectedAt: createdAt,
+      detectedFrom: `kookr-${id}`,
+      taskId: id,
+    });
+    const makePrState = (ref: GitHubReference, overrides: Partial<GitHubPRState>): GitHubPRState => ({
+      ref,
+      title: `PR #${ref.number}`,
+      status: 'open',
+      mergeable: 'MERGEABLE',
+      author: 'jeanibarz',
+      branch: `feat-pr-${ref.number}`,
+      baseBranch: 'main',
+      reviewDecision: null,
+      reviewers: [],
+      unresolvedThreads: [],
+      totalComments: 0,
+      checks: [],
+      createdAt: plus(createdAt, 10_000),
+      lastFetchedAt: plus(createdAt, 60_000),
+      ...overrides,
+    });
+
+    const pr1Ref = makeRef(101);
+    const pr2Ref = makeRef(102);
+    store.addReference(pr1Ref);
+    store.addReference(pr2Ref);
+    store.recordAuthorship(id, {
+      pushedBranches: [
+        { owner: 'kookr-ai', repo: 'kookr', branch: 'feat-pr-101' },
+        { owner: 'kookr-ai', repo: 'kookr', branch: 'feat-pr-102' },
+      ],
+      createdPrs: [
+        { owner: 'kookr-ai', repo: 'kookr', number: 101 },
+        { owner: 'kookr-ai', repo: 'kookr', number: 102 },
+      ],
+    });
+    store.updatePRState(makePrState(pr1Ref, { status: 'merged', mergedAt: plus(createdAt, 60_000) }));
+    store.updatePRState(makePrState(pr2Ref, { status: 'open' }));
+
+    // Mirrors production `isTaskHoldingOpenPr` in src/server/index.ts.
+    const isHoldingOpenPr = (task: Task): boolean | undefined => {
+      const candidates: OpenPrHoldCandidate[] = store
+        .getReferences(task.id)
+        .filter((r) => r.type === 'pr')
+        .map((r) => {
+          const state = store.getPRState(r);
+          return {
+            number: r.number,
+            owner: r.owner,
+            repo: r.repo,
+            detectedFrom: r.detectedFrom,
+            isOpen: store.isRefOpen(r),
+            author: state?.author ?? null,
+            headBranch: state?.branch ?? null,
+            authorship: store.authorshipOf(task.id, {
+              owner: r.owner,
+              repo: r.repo,
+              number: r.number,
+              branch: state?.branch,
+            }),
+          };
+        });
+      const taskBranch = task.sessions[task.sessions.length - 1]?.gitBranch ?? null;
+      return evaluateTaskOpenPrHold({ prs: candidates, taskBranch }).isHolding;
+    };
+
+    const resolveMergedPr = createStoreDeliveredPrResolver(store, () => ({
+      defaultBranch: 'main',
+      integrationBranch: 'staging',
+    }));
+    const tracker = createDeliveredCompletionTracker();
+    const sweep = (now: Date) =>
+      autoCompleteDeliveredTasks(
+        baseDeps(taskStore, resolveMergedPr, { tracker, now: () => now, isHoldingOpenPr }),
+      );
+
+    // PR #101 is merged, PR #102 is still open: never closes even 30m later.
+    const tObserve = plus(createdAt, 120_000);
+    expect((await sweep(tObserve)).completedTaskIds).toEqual([]);
+    expect((await sweep(plus(tObserve, 30 * 60_000))).completedTaskIds).toEqual([]);
+    expect(taskStore.getTask(id)?.status).toBe('inProgress');
+
+    // PR #102 merges: gets a fresh cleanup window and completes naming PR #102.
+    const pr2MergedAt = plus(tObserve, 35 * 60_000);
+    store.updatePRState(makePrState(pr2Ref, { status: 'merged', mergedAt: pr2MergedAt }));
+    expect((await sweep(pr2MergedAt)).completedTaskIds).toEqual([]);
+    expect((await sweep(plus(pr2MergedAt, BUDGET - 1_000))).completedTaskIds).toEqual([]);
+    expect((await sweep(plus(pr2MergedAt, BUDGET))).completedTaskIds).toEqual([id]);
+    expect(taskStore.getTask(id)?.completionDigest?.bullets[0]).toContain('PR #102');
   });
 });

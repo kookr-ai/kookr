@@ -20,7 +20,12 @@
  *
  * The budget clock starts when the sweep FIRST observes the merge (tracked in
  * memory, mirroring the auto-close throttle), so a just-delivered task always
- * gets one full budget window of cleanup before completion.
+ * gets one full budget window of cleanup before completion. The budget path
+ * keeps its age-only policy for a silent/hung agent (no live-turn, pane, or
+ * viewer veto), but defers while the operator is writing an unsent prompt
+ * (#4267) or while the task still holds another confirmed-open delivery PR
+ * (resetting the budget clock so that PR gets its own cleanup window once it
+ * merges).
  *
  * Settle path (issues #3930, #3983): a task that said "finished"
  * (`finishedSignalAt`) and whose own PR merged does not need the cleanup
@@ -170,10 +175,14 @@ export interface AutoCompleteDeliveredDeps {
   /** Cross-tick budget-clock + throttle state (created once per server). */
   tracker: DeliveredCompletionTracker;
   /**
-   * Live-work veto inputs for the settle path (issue #3930), same contract as
-   * the completion-ready sweep: the live pane text (a human prompt or
-   * permission dialog vetoes), whether a viewer has the task attached, and
-   * whether the task holds a confirmed-open PR (only a definite `true` vetoes).
+   * Live-work veto inputs, same contract as the completion-ready sweep:
+   * - `getTaskPaneText` and `isTaskSelectedByAnyConnection` guard the settle
+   *   path (issue #3930), where a live human prompt or attached viewer defers
+   *   completion;
+   * - `isHoldingOpenPr` guards BOTH the settle path and the post-merge budget
+   *   path (only a definite `true` vetoes; `false`/`undefined` do not), so a
+   *   multi-PR task is never auto-closed over its first merged PR while it
+   *   still holds another confirmed-open PR.
    * Each is optional; a missing reader never vetoes.
    */
   getTaskPaneText?: (
@@ -318,6 +327,32 @@ async function settlePathVeto(deps: AutoCompleteDeliveredDeps, taskId: string): 
 }
 
 /**
+ * Budget-path veto: keeps the age-only policy for a silent or hung agent (no
+ * live-turn, interactive-pane, or viewer veto, so a task stuck in post-merge
+ * cleanup still completes under #1560), while refusing to close a task that
+ * still holds another confirmed-open delivery PR or an unsent operator prompt
+ * (#4267). Re-reads the task to avoid TOCTOU staleness after earlier awaits.
+ * Only a definite `true` from `isHoldingOpenPr` vetoes (`false`/`undefined` do
+ * not), matching `settlePathVeto` and the live-work veto contract.
+ */
+function budgetPathVeto(
+  deps: AutoCompleteDeliveredDeps,
+  taskId: string,
+): { reasonText: string; holdingOpenPr: boolean } | null {
+  const fresh = deps.taskStore.getTask(taskId);
+  if (!fresh || fresh.status !== 'inProgress') {
+    return { reasonText: 'task is no longer running', holdingOpenPr: false };
+  }
+  if (deps.isHoldingOpenPr?.(fresh) === true) {
+    return { reasonText: liveWorkVetoReasonText('open_pr'), holdingOpenPr: true };
+  }
+  if (operatorDraftRegistry.hasUnsentDraft(fresh)) {
+    return { reasonText: liveWorkVetoReasonText('operator_draft'), holdingOpenPr: false };
+  }
+  return null;
+}
+
+/**
  * Complete running tasks whose PR merged once post-merge cleanup exceeds the
  * budget. See module header. Returns the ids completed this tick.
  */
@@ -365,7 +400,16 @@ export async function autoCompleteDeliveredTasks(
       settleMs,
       providerPaused,
     });
-    if (!decision.autoComplete) continue;
+    if (!decision.autoComplete) {
+      // A task that opened another PR during the cleanup window is no longer
+      // in post-merge cleanup; reset the budget clock so the next PR gets a
+      // full cleanup window once it merges rather than closing immediately on
+      // the older PR's elapsed clock.
+      if (decision.reason === 'within_budget' && deps.isHoldingOpenPr?.(task) === true) {
+        tracker.forget(task.id);
+      }
+      continue;
+    }
 
     // Per-batch cap: leave the rest for the next tick (drains a backlog gently).
     if (completedThisTick >= maxPerTick) break;
@@ -379,14 +423,13 @@ export async function autoCompleteDeliveredTasks(
         console.warn(`[delivered-complete] deferred task ${task.id} — ${veto} (PR #${merged.prNumber} merged)`);
         continue;
       }
-    } else if (operatorDraftRegistry.hasUnsentDraft(task)) {
-      // The budget path keeps its age-only policy for a silent agent, but
-      // never closes a task the operator is writing a prompt in.
-      console.warn(
-        `[delivered-complete] deferred task ${task.id} — ${liveWorkVetoReasonText('operator_draft')} `
-          + `(PR #${merged.prNumber} merged)`,
-      );
-      continue;
+    } else {
+      const veto = budgetPathVeto(deps, task.id);
+      if (veto) {
+        if (veto.holdingOpenPr) tracker.forget(task.id);
+        console.warn(`[delivered-complete] deferred task ${task.id} — ${veto.reasonText} (PR #${merged.prNumber} merged)`);
+        continue;
+      }
     }
     completedThisTick += 1;
 

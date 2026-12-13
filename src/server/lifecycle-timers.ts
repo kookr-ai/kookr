@@ -2016,8 +2016,9 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
             isProviderPaused: isTaskProviderPaused,
             tracker: deliveredCompletionTracker,
             // Issue #3930: the settle path completes a task minutes after its
-            // post-merge "finished" signal, so it needs the same live-work
-            // veto as the completion-ready sweep.
+            // post-merge "finished" signal behind the full live-work veto; the
+            // post-merge budget path also checks `isHoldingOpenPr` so a
+            // multi-PR task is never auto-closed while another PR is still open.
             isHoldingOpenPr: deps.isTaskHoldingOpenPr,
             isTaskSelectedByAnyConnection: deps.isTaskSelectedByAnyConnection,
             ...(deps.taskTailStore

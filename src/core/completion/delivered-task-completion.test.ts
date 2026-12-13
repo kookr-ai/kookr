@@ -525,6 +525,28 @@ describe('selectDeliveredMergedPr — base branch and authorship (issues #3983, 
       { ...pr, number: 7, authorship: 'self', baseBranch: 'main', deliveryBranches: ['main'] },
     ])?.prNumber).toBe(7);
   });
+
+  it('selects the most recently merged qualifying PR when a task delivered multiple PRs', () => {
+    const earlier = new Date('2026-12-01T10:00:00.000Z');
+    const later = new Date('2026-12-01T10:30:00.000Z');
+    expect(selectDeliveredMergedPr([
+      { ...pr, number: 101, mergedAt: earlier },
+      { ...pr, number: 102, mergedAt: later },
+    ])?.prNumber).toBe(102);
+    expect(selectDeliveredMergedPr([
+      { ...pr, number: 102, mergedAt: later },
+      { ...pr, number: 101, mergedAt: earlier },
+    ])?.prNumber).toBe(102);
+    // Known mergedAt beats unknown; equal/absent preserves first.
+    expect(selectDeliveredMergedPr([
+      { ...pr, number: 100 },
+      { ...pr, number: 101, mergedAt: earlier },
+    ])?.prNumber).toBe(101);
+    expect(selectDeliveredMergedPr([
+      { ...pr, number: 100 },
+      { ...pr, number: 101 },
+    ])?.prNumber).toBe(100);
+  });
 });
 
 describe('classifyDeliveredCompletion — new work asked for after the delivery', () => {

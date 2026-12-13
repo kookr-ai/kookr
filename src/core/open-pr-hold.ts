@@ -81,6 +81,15 @@ export interface OpenPrHoldCandidate {
   author?: string | null;
   /** PR head branch when state has been fetched. */
   headBranch?: string | null;
+  /**
+   * Who pushed or opened this PR, as recorded by `GitHubStateStore.authorshipOf`
+   * (issue #3678): `'self'` when this task pushed its head branch or opened it,
+   * `'other'` when only another task did, `'none'` (or absent) when no task left
+   * such evidence. Allows a task that creates PRs from fresh worktrees (whose
+   * branch differs from the session's initial checkout branch) to hold its own
+   * open PRs without relying on branch-name equality.
+   */
+  authorship?: 'self' | 'other' | 'none';
 }
 
 export interface EvaluateOpenPrHoldOpts {
@@ -143,6 +152,13 @@ export function isDeliveryOpenPr(
   taskBranch?: string | null,
 ): boolean {
   if (pr.detectedFrom === PROMPT_DETECTED_FROM) return false;
+
+  // Positive authorship evidence (#3678): this task itself pushed the head
+  // branch or opened this PR (e.g. from a fresh worktree whose branch differs
+  // from the session's initial checkout branch).
+  if (pr.authorship === 'self') return true;
+  // Negative authorship evidence: only another task pushed or opened this PR.
+  if (pr.authorship === 'other') return false;
 
   const branch =
     typeof taskBranch === 'string' && taskBranch.trim().length > 0

@@ -170,6 +170,74 @@ describe('evaluateTaskOpenPrHold (issue #2225)', () => {
       ),
     ).toBe(false);
   });
+
+  it('authorship=self holds even when headBranch differs from taskBranch (worktree / multi-PR task)', () => {
+    const evaluation = evaluateTaskOpenPrHold({
+      prs: [
+        pr({
+          number: 101,
+          isOpen: false,
+          author: 'jean',
+          headBranch: 'feat/pr-1',
+          authorship: 'self',
+        }),
+        pr({
+          number: 102,
+          isOpen: true,
+          author: 'jean',
+          headBranch: 'feat/pr-2',
+          authorship: 'self',
+        }),
+      ],
+      taskBranch: 'main',
+    });
+    expect(evaluation.isHolding).toBe(true);
+    expect(evaluation.reason).toBe('delivery_open');
+    expect(evaluation.sample?.prNumber).toBe(102);
+
+    // Once PR #102 closes/merges, the hold clears.
+    const afterMerge = evaluateTaskOpenPrHold({
+      prs: [
+        pr({ number: 101, isOpen: false, headBranch: 'feat/pr-1', authorship: 'self' }),
+        pr({ number: 102, isOpen: false, headBranch: 'feat/pr-2', authorship: 'self' }),
+      ],
+      taskBranch: 'main',
+    });
+    expect(afterMerge.isHolding).toBe(false);
+    expect(afterMerge.reason).toBe('all_closed_or_merged');
+  });
+
+  it('authorship=self never overrides prompt-cited exclusion', () => {
+    expect(
+      isDeliveryOpenPr(
+        pr({
+          number: 4,
+          detectedFrom: PROMPT_DETECTED_FROM,
+          isOpen: true,
+          headBranch: 'feat/pr-2',
+          authorship: 'self',
+        }),
+        'main',
+      ),
+    ).toBe(false);
+  });
+
+  it('authorship=other clears hold even when taskBranch is unknown or matches', () => {
+    const evaluation = evaluateTaskOpenPrHold({
+      prs: [
+        pr({
+          number: 55,
+          isOpen: true,
+          author: 'jean',
+          headBranch: 'feat/someone-elses',
+          authorship: 'other',
+        }),
+      ],
+      taskBranch: null,
+    });
+    expect(evaluation.isHolding).toBe(false);
+    expect(evaluation.reason).toBe('bot_or_foreign_open');
+  });
 });
 
 describe('OpenPrFailsafeReasonMetrics', () => {
