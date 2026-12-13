@@ -39,7 +39,9 @@ process.env.KOOKR_ADMISSION_DATA_DIR_FREE_BYTES ??= '0';
 // ~/.kookr/claude-accounts.json so a developer machine with registered accounts
 // does not leak an account-switcher chip into the nav footer (or risk mutating
 // the operator's real registry during tests).
-process.env[CLAUDE_ACCOUNTS_FILE_ENV] ??= join(tempDir, 'claude-accounts.json');
+if (!process.env[CLAUDE_ACCOUNTS_FILE_ENV]?.trim()) {
+  process.env[CLAUDE_ACCOUNTS_FILE_ENV] = join(tempDir, 'claude-accounts.json');
+}
 
 function stableInjectedSessionId(tmuxName: string): string {
   return `e2e-${tmuxName.replace(/[^A-Za-z0-9_-]/g, '_')}`;

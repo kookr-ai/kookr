@@ -41,11 +41,12 @@ export function sanitizeQuotaPollerLastError(
 ): string | null {
   if (message === null) return null;
   const defaultPath = defaultCredentialsPath();
+  const customPath = credentialsPath?.trim();
   let out = message;
-  if (credentialsPath) {
-    out = out.split(credentialsPath).join('<credentials>');
+  if (customPath) {
+    out = out.split(customPath).join('<credentials>');
   }
-  if (credentialsPath !== defaultPath) {
+  if (customPath !== defaultPath) {
     out = out.split(defaultPath).join('<credentials>');
   }
   const home = homedir();

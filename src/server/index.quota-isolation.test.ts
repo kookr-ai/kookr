@@ -7,7 +7,7 @@
  * `QuotaAdapter`, so a host with a logged-in Claude account never polls
  * Anthropic's usage endpoint or broadcasts a live `quotaStatus` into tests.
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -18,20 +18,35 @@ import type { KookrServerInternal } from './server-test-helpers.js';
 describe('server boot: QuotaAdapter claudeDir isolation', () => {
   let tempDir: string;
   let server: KookrServerInternal | null = null;
+  let savedHome: string | undefined;
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
     tempDir = mkdtempSync(join(tmpdir(), 'kookr-it-quota-isolation-'));
+    savedHome = process.env.HOME;
+    // Plant a decoy credentials file under a fake HOME so this test fails
+    // deterministically (even on clean CI hosts with no real ~/.claude login)
+    // if `createKookrServerInternal` stops honoring `claudeDir`.
+    const fakeHome = join(tempDir, 'home');
+    mkdirSync(join(fakeHome, '.claude'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.claude', '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'decoy-host-token' } }),
+      'utf-8',
+    );
+    process.env.HOME = fakeHome;
   });
 
   afterEach(async () => {
     vi.restoreAllMocks();
     await server?.close();
     server = null;
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  test('passing an empty claudeDir keeps QuotaAdapter disabled and never calls Anthropic', { timeout: 30_000 }, async () => {
+  test('passing an empty claudeDir ignores HOME/.claude/.credentials.json and never calls Anthropic', { timeout: 30_000 }, async () => {
     const anthropicUrls: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = typeof input === 'string'

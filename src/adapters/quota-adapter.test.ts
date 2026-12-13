@@ -706,6 +706,34 @@ describe('QuotaAdapter', () => {
       expect(snap.state).toBe('disabled');
       expect(snap.lastError).toContain('<credentials>');
       expect(snap.lastError).not.toContain(customPath);
+
+      // Subsequent polls while disabled go through readChangedAccessToken() and
+      // must keep stat-ing customPath rather than falling back to defaultPath.
+      expect(await isolated.poll()).toBe(false);
+      expect(mockStat).toHaveBeenCalledTimes(2);
+      expect(mockStat).toHaveBeenNthCalledWith(1, customPath);
+      expect(mockStat).toHaveBeenNthCalledWith(2, customPath);
+      expect(mockStat).not.toHaveBeenCalledWith(defaultPath);
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      // Recovery from disabled reads the newly appearing customPath only.
+      mockStat.mockResolvedValue({ mtimeMs: 42 } as Awaited<ReturnType<typeof stat>>);
+      mockReadFile.mockResolvedValue(JSON.stringify({
+        claudeAiOauth: { accessToken: 'recovered-isolated-token' },
+      }));
+      mockFetch.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          five_hour: { utilization: 22, resets_at: '2026-08-02T18:00:00Z' },
+        }),
+      });
+      expect(await isolated.poll()).toBe(true);
+      expect(isolated.getState()).toBe('healthy');
+      expect(mockStat).toHaveBeenNthCalledWith(3, customPath);
+      expect(mockReadFile).toHaveBeenCalledWith(customPath, 'utf-8');
+      expect(mockStat).not.toHaveBeenCalledWith(defaultPath);
+      expect(mockReadFile).not.toHaveBeenCalledWith(defaultPath, 'utf-8');
     });
 
     test('falls back to the default ~/.claude/.credentials.json path when credentialsPath is blank', async () => {
