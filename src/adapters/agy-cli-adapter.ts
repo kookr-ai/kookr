@@ -101,7 +101,17 @@ import {
 
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
 
-const DEFAULT_READY_TIMEOUT_MS = 20_000;
+/**
+ * Default budget waiting for Antigravity's interactive composer chrome
+ * (`? for shortcuts` / `shift+tab to cycle`) before pasting the initial prompt.
+ * `agy` is a ~345 MB self-contained binary that also opens its SQLite trajectory
+ * store and completes OAuth before painting the composer; under cold page-cache
+ * or heavy host I/O contention, boot can take 40–50 s (versus ~1–15 s warm).
+ * Waiting up to 90 s adds zero delay to warm launches (polling exits on the
+ * first 100 ms tick that sees the composer) while fitting well inside Kookr's
+ * 180 s top-level `launchTimeoutSeconds` ceiling.
+ */
+export const AGY_READY_TIMEOUT_MS = 90_000;
 const DEFAULT_READY_POLL_MS = 100;
 const DEFAULT_AGY_PROMPT_SUBMIT_CONFIRM_TIMEOUT_MS = 15_000;
 const DEFAULT_AGY_PROMPT_SUBMIT_RETRIES = 1;
@@ -208,7 +218,7 @@ export class AgyCliAdapter implements AgentAdapter {
     this.probeExec = options?.probeExec;
     this.sessionFs = options?.sessionFs;
     this.promptBracketedPaste = resolveBracketedPasteSubmit(options?.promptBracketedPaste);
-    this.promptReadyTimeoutMs = options?.promptReadyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+    this.promptReadyTimeoutMs = options?.promptReadyTimeoutMs ?? AGY_READY_TIMEOUT_MS;
     this.promptReadyPollMs = options?.promptReadyPollMs ?? DEFAULT_READY_POLL_MS;
     this.promptSubmitConfirmTimeoutMs =
       options?.promptSubmitConfirmTimeoutMs ?? DEFAULT_AGY_PROMPT_SUBMIT_CONFIRM_TIMEOUT_MS;
@@ -378,7 +388,7 @@ export class AgyCliAdapter implements AgentAdapter {
     let deliveryResult: InitialPromptDeliveryResult | undefined;
     try {
       deliveryResult = await raceAgainstLaunchAbort(
-        this.runAgentBootSequence(tmuxName, promptToSend, submitConfirmed),
+        this.runAgentBootSequence(tmuxName, promptToSend, submitConfirmed, opts?.signal),
         opts?.signal,
         tmuxName,
       );
@@ -427,8 +437,14 @@ export class AgyCliAdapter implements AgentAdapter {
     tmuxName: string,
     prompt: string,
     submitConfirmed: Promise<void>,
+    signal?: AbortSignal,
   ): Promise<InitialPromptDeliveryResult | undefined> {
-    await this.waitForReadyOrAbort(tmuxName);
+    let submitAcked = false;
+    void submitConfirmed.then(() => {
+      submitAcked = true;
+    });
+
+    const composerReady = await this.waitForReadyOrAbort(tmuxName, signal);
     if (!prompt.trim()) return undefined;
 
     const awaitSubmit = (timeoutMs: number) =>
@@ -448,11 +464,20 @@ export class AgyCliAdapter implements AgentAdapter {
 
     if (delivery.status !== 'unconfirmed') return delivery;
 
+    let rawBytes: Uint8Array = new Uint8Array(0);
     let display = '';
     try {
-      display = textDecoder.decode(await this.backend.captureBytes(tmuxName));
+      rawBytes = await this.backend.captureBytes(tmuxName);
+      display = textDecoder.decode(rawBytes);
     } catch {
       /* best-effort diagnosis */
+    }
+    if (submitAcked) {
+      return {
+        status: 'confirmed',
+        confirmationAttempts: delivery.confirmationAttempts,
+        enterWrites: delivery.enterWrites,
+      };
     }
     if (display && isAgyBusyOrResponding(display)) {
       console.warn(
@@ -466,6 +491,72 @@ export class AgyCliAdapter implements AgentAdapter {
       };
     }
 
+    const lateBlocker = display ? detectAgyBlockingStartupUI(display) : null;
+    if (lateBlocker) {
+      throw new AgyLaunchRefusedError(lateBlocker);
+    }
+
+    // If readiness polling timed out fail-open, the first paste went into an
+    // unready PTY and may have been discarded before `agy` entered raw mode.
+    // When composer chrome has since appeared and the pane is still idle,
+    // redeliver the prompt once cleanly rather than killing a freshly-ready
+    // session. Never redeliver when the composer was already ready before the
+    // first paste (avoids double-submitting a slow-to-ack prompt).
+    if (
+      !composerReady &&
+      !signal?.aborted &&
+      rawBytes.length > 0 &&
+      isAgyComposerReady(rawBytes)
+    ) {
+      console.warn(
+        `[agy-cli-adapter] composer became ready after fail-open timeout for ${tmuxName}; ` +
+          'redelivering initial prompt once',
+      );
+      const retryDelivery = await deliverInitialPromptToSession(this.backend, tmuxName, prompt, {
+        inputWriter: this.inputWriter,
+        bracketedPaste: this.promptBracketedPaste,
+        waitForReady: false,
+        awaitSubmit: this.promptBracketedPaste ? awaitSubmit : undefined,
+        submitConfirmTimeoutMs: this.promptSubmitConfirmTimeoutMs,
+        submitRetries: 0,
+        readyTimeoutMs: this.promptReadyTimeoutMs,
+        readyPollMs: this.promptReadyPollMs,
+      });
+      const combinedAttempts = delivery.confirmationAttempts + retryDelivery.confirmationAttempts;
+      const combinedEnters = delivery.enterWrites + retryDelivery.enterWrites;
+      if (retryDelivery.status !== 'unconfirmed') {
+        return {
+          status: retryDelivery.status,
+          confirmationAttempts: combinedAttempts,
+          enterWrites: combinedEnters,
+        };
+      }
+      try {
+        rawBytes = await this.backend.captureBytes(tmuxName);
+        display = textDecoder.decode(rawBytes);
+      } catch {
+        /* best-effort diagnosis */
+      }
+      if (submitAcked) {
+        return {
+          status: 'confirmed',
+          confirmationAttempts: combinedAttempts,
+          enterWrites: combinedEnters,
+        };
+      }
+      if (display && isAgyBusyOrResponding(display)) {
+        console.warn(
+          `[agy-cli-adapter] assuming initial prompt submitted for ${tmuxName} after late-ready redelivery: ` +
+            `pane is busy/responding without hook ack; excerpt: ${formatAgyPaneExcerpt(display)}`,
+        );
+        return {
+          status: 'assumed-submitted',
+          confirmationAttempts: combinedAttempts,
+          enterWrites: combinedEnters,
+        };
+      }
+    }
+
     throw new Error(
       `[agy-cli-adapter] Antigravity CLI did not acknowledge the initial prompt within ` +
         `${this.promptSubmitConfirmTimeoutMs}ms for session ${tmuxName}. ` +
@@ -476,25 +567,32 @@ export class AgyCliAdapter implements AgentAdapter {
   /**
    * Poll the PTY until Antigravity's composer chrome is visible (auto-confirming
    * the workspace-trust dialog once if shown), or fail closed on an auth screen.
-   * When `promptReadyTimeoutMs <= 0` or bracketed paste is disabled, only the
-   * auth-screen check runs.
+   * Returns `true` when composer chrome was observed (or readiness polling was
+   * disabled via `promptReadyTimeoutMs <= 0` / non-paste mode), and `false`
+   * when polling timed out fail-open.
    */
-  private async waitForReadyOrAbort(tmuxName: string): Promise<void> {
+  private async waitForReadyOrAbort(tmuxName: string, signal?: AbortSignal): Promise<boolean> {
+    let ready = true;
+    let finalBytes: Uint8Array | undefined;
     if (this.promptBracketedPaste && this.promptReadyTimeoutMs > 0) {
       const deadline = Date.now() + this.promptReadyTimeoutMs;
       let dismissedTrust = false;
-      let ready = false;
+      ready = false;
 
-      while (Date.now() <= deadline) {
+      while (!signal?.aborted && Date.now() <= deadline) {
         const bytes = await this.backend.captureBytes(tmuxName);
+        throwIfLaunchAborted(signal, tmuxName);
         if (isAgyComposerReady(bytes)) {
           ready = true;
+          finalBytes = bytes;
           break;
         }
         if (!dismissedTrust && isAgyWorkspaceTrustBlocking(bytes)) {
           dismissedTrust = true;
           await dismissAgyWorkspaceTrustDialog(tmuxName, { inputWriter: this.inputWriter });
-          await sleep(Math.min(TRUST_DISMISS_SETTLE_MS, Math.max(0, deadline - Date.now())));
+          const settleRemainingMs = deadline - Date.now();
+          if (settleRemainingMs <= 0) break;
+          await sleep(Math.min(TRUST_DISMISS_SETTLE_MS, settleRemainingMs), signal);
           continue;
         }
         if (isBracketedPasteModeEnabled(bytes)) {
@@ -505,22 +603,37 @@ export class AgyCliAdapter implements AgentAdapter {
             throw new AgyLaunchRefusedError(blocker);
           }
         }
-        await sleep(Math.min(this.promptReadyPollMs, Math.max(0, deadline - Date.now())));
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) break;
+        await sleep(Math.min(this.promptReadyPollMs, remainingMs), signal);
       }
 
+      throwIfLaunchAborted(signal, tmuxName);
+
+      // Re-check once after the final poll sleep in case composer chrome
+      // finished painting right as the timer overshot `deadline`.
       if (!ready) {
-        console.warn(
-          `[agy-cli-adapter] composer-ready poll timed out after ${this.promptReadyTimeoutMs}ms ` +
-            `for ${tmuxName}; proceeding fail-open`,
-        );
+        finalBytes = await this.backend.captureBytes(tmuxName);
+        throwIfLaunchAborted(signal, tmuxName);
+        if (isAgyComposerReady(finalBytes)) {
+          ready = true;
+        } else {
+          console.warn(
+            `[agy-cli-adapter] composer-ready poll timed out after ${this.promptReadyTimeoutMs}ms ` +
+              `for ${tmuxName}; proceeding fail-open`,
+          );
+        }
       }
     }
 
-    const display = textDecoder.decode(await this.backend.captureBytes(tmuxName));
+    const bytesForBlockerCheck = finalBytes ?? (await this.backend.captureBytes(tmuxName));
+    throwIfLaunchAborted(signal, tmuxName);
+    const display = textDecoder.decode(bytesForBlockerCheck);
     const blocker = detectAgyBlockingStartupUI(display);
     if (blocker) {
       throw new AgyLaunchRefusedError(blocker);
     }
+    return ready;
   }
 
   private armInitialPromptSubmitSignal(tmuxName: string): Promise<void> {
@@ -893,6 +1006,17 @@ async function fileExists(path: string): Promise<boolean> {
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
