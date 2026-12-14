@@ -573,6 +573,7 @@ export class AgyCliAdapter implements AgentAdapter {
    */
   private async waitForReadyOrAbort(tmuxName: string, signal?: AbortSignal): Promise<boolean> {
     let ready = true;
+    let finalBytes: Uint8Array | undefined;
     if (this.promptBracketedPaste && this.promptReadyTimeoutMs > 0) {
       const deadline = Date.now() + this.promptReadyTimeoutMs;
       let dismissedTrust = false;
@@ -583,6 +584,7 @@ export class AgyCliAdapter implements AgentAdapter {
         throwIfLaunchAborted(signal, tmuxName);
         if (isAgyComposerReady(bytes)) {
           ready = true;
+          finalBytes = bytes;
           break;
         }
         if (!dismissedTrust && isAgyWorkspaceTrustBlocking(bytes)) {
@@ -608,16 +610,25 @@ export class AgyCliAdapter implements AgentAdapter {
 
       throwIfLaunchAborted(signal, tmuxName);
 
+      // Re-check once after the final poll sleep in case composer chrome
+      // finished painting right as the timer overshot `deadline`.
       if (!ready) {
-        console.warn(
-          `[agy-cli-adapter] composer-ready poll timed out after ${this.promptReadyTimeoutMs}ms ` +
-            `for ${tmuxName}; proceeding fail-open`,
-        );
+        finalBytes = await this.backend.captureBytes(tmuxName);
+        throwIfLaunchAborted(signal, tmuxName);
+        if (isAgyComposerReady(finalBytes)) {
+          ready = true;
+        } else {
+          console.warn(
+            `[agy-cli-adapter] composer-ready poll timed out after ${this.promptReadyTimeoutMs}ms ` +
+              `for ${tmuxName}; proceeding fail-open`,
+          );
+        }
       }
     }
 
-    const display = textDecoder.decode(await this.backend.captureBytes(tmuxName));
+    const bytesForBlockerCheck = finalBytes ?? (await this.backend.captureBytes(tmuxName));
     throwIfLaunchAborted(signal, tmuxName);
+    const display = textDecoder.decode(bytesForBlockerCheck);
     const blocker = detectAgyBlockingStartupUI(display);
     if (blocker) {
       throw new AgyLaunchRefusedError(blocker);
