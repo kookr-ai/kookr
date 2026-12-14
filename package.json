@@ -119,7 +119,7 @@
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "@types/three": "0.170.0",
+    "@types/three": "0.187.0",
     "@types/web-push": "^3.6.4",
     "@vitejs/plugin-react": "^6.3.0",
     "@vitest/coverage-v8": "^4.1.11",
@@ -132,9 +132,9 @@
     "yaml": "^2.9.1"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.3.0",
-    "@google/genai": "^3.3.0",
-    "@hono/node-server": "^2.1.6",
+    "@anthropic-ai/sdk": "^1.20.0",
+    "@google/genai": "^3.9.0",
+    "@hono/node-server": "^2.1.11",
     "@types/ws": "^8.18.2",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-search": "^0.16.0",
@@ -145,18 +145,18 @@
     "@xterm/xterm": "^6.0.0",
     "agent-notebook": "0.12.0",
     "agent-wisdom": "0.3.0",
-    "better-sqlite3": "^13.0.3",
-    "cron-parser": "^5.10.2",
+    "better-sqlite3": "^13.2.0",
+    "cron-parser": "^5.10.7",
     "groq-sdk": "^1.6.0",
     "hono": "4.13.16",
     "node-pty": "^1.1.0",
-    "onnxruntime-web": "1.24.2",
+    "onnxruntime-web": "1.31.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "three": "0.170.0",
+    "three": "0.187.0",
     "web-push": "^4.0.0",
-    "ws": "^8.23.0",
+    "ws": "^8.23.2",
     "zod": "^4.6.7",
-    "zustand": "^5.0.16"
+    "zustand": "^5.1.0"
   }
 }
