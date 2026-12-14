@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   AGY_HELP_PROBE_TIMEOUT_MS,
+  AGY_READY_TIMEOUT_MS,
   AGY_VERSION_PROBE_TIMEOUT_MS,
   AgyCliAdapter,
   AgyLaunchRefusedError,
 } from './agy-cli-adapter.js';
 import { FakeTerminalBackend } from './fake-terminal-backend.js';
+import { LaunchAbortedError } from './launch-abort.js';
 import { TaskStore } from '../core/tasks.js';
 import type { AgentEvent, EventMeta } from '../core/types.js';
 
@@ -347,5 +349,225 @@ describe('AgyCliAdapter', () => {
     const adapter = new AgyCliAdapter(backend, taskStore, { sessionRoot, pluginDir: '' });
     const res = adapter.injectHookEvent('kookr-agy-bad', '{not json');
     expect(res.parseStatus).toBe('malformed');
+  });
+
+  test('default readiness budget waits past 20 s for slow cold boot without premature paste', async () => {
+    expect(AGY_READY_TIMEOUT_MS).toBe(90_000);
+    const adapter = new AgyCliAdapter(backend, taskStore, {
+      sessionRoot,
+      pluginDir: '',
+      promptBracketedPaste: true,
+    });
+    const task = taskStore.createTask('Cold boot test', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const prompt = 'Run 4-hour workflow';
+
+    let onBoot!: () => void;
+    const bootStarted = new Promise<void>((resolve) => {
+      onBoot = resolve;
+    });
+
+    try {
+      const launchPromise = adapter.launch(task.id, prompt, '/workspace/repo', undefined, {
+        tmuxName: 'kookr-agy-cold',
+        onPhase: (phase) => {
+          if (phase === 'agent-boot') {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+            onBoot();
+          }
+        },
+      });
+      await bootStarted;
+
+      // Advance 45 s while agy is still paging in / signing in (past the old 20 s timeout).
+      await vi.advanceTimersByTimeAsync(45_000);
+      const sessionBeforeReady = backend.sessions.get('kookr-agy-cold')!;
+      const decoder = new TextDecoder();
+      const writesBeforeReady = sessionBeforeReady.written.map((chunk) => decoder.decode(chunk)).join('');
+      expect(writesBeforeReady).not.toContain(prompt);
+
+      // Composer paints at 45 s; adapter pastes prompt + submits Enter after 500 ms settle.
+      backend.emit('kookr-agy-cold', 'Antigravity CLI 1.5.30\n? for shortcuts   Gemini 4 Neon (XHigh)\n');
+      await vi.advanceTimersByTimeAsync(700);
+      const writesAfterReady = sessionBeforeReady.written.map((chunk) => decoder.decode(chunk)).join('');
+      expect(writesAfterReady).toContain(prompt);
+
+      // Confirm submission via PreInvocation (invocationNum: 0 + lastUserInput).
+      adapter.injectHookEvent(
+        'kookr-agy-cold',
+        JSON.stringify({
+          conversationId: 'conv-cold-1',
+          rootConversationId: 'conv-cold-1',
+          hookEventName: 'PreInvocation',
+          invocationNum: 0,
+          lastUserInput: prompt,
+          cwd: '/workspace/repo',
+        }),
+      );
+
+      await expect(launchPromise).resolves.toBe('kookr-agy-cold');
+      expect(taskStore.getTask(task.id)?.sessions[0]?.promptDelivery).toMatchObject({
+        status: 'confirmed',
+        confirmationAttempts: 1,
+        enterWrites: 1,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('redelivers prompt once when composer paints after a fail-open readiness timeout', async () => {
+    const adapter = new AgyCliAdapter(backend, taskStore, {
+      sessionRoot,
+      pluginDir: '',
+      promptBracketedPaste: true,
+      promptReadyTimeoutMs: 40,
+      promptReadyPollMs: 10,
+      promptSubmitConfirmTimeoutMs: 40,
+      promptSubmitRetries: 0,
+    });
+    const task = taskStore.createTask('Late ready test', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const prompt = 'UNIQUE_PROMPT_BODY_LATE_READY';
+    const decoder = new TextDecoder();
+    let promptPasteCount = 0;
+
+    const origWriteSeq = backend.writeSequence.bind(backend);
+    backend.writeSequence = async (id, payloads) => {
+      await origWriteSeq(id, payloads);
+      const text = payloads.map((chunk) => decoder.decode(chunk)).join('');
+      if (text.includes(prompt)) {
+        promptPasteCount += 1;
+        if (promptPasteCount === 1) {
+          // Simulate agy finishing boot *after* the premature fail-open paste was dropped.
+          backend.emit(id, '\nAntigravity CLI 1.5.30\n>\n? for shortcuts   Gemini 4 Neon (XHigh)\n');
+        }
+      }
+    };
+    const origWrite = backend.write.bind(backend);
+    backend.write = async (id, data) => {
+      await origWrite(id, data);
+      if (promptPasteCount === 2 && decoder.decode(data) === '\r') {
+        // Second submit Enter triggers PreInvocation in the now-ready composer.
+        adapter.injectHookEvent(
+          id,
+          JSON.stringify({
+            conversationId: 'conv-late-1',
+            rootConversationId: 'conv-late-1',
+            hookEventName: 'PreInvocation',
+            invocationNum: 0,
+            lastUserInput: prompt,
+            cwd: '/workspace/repo',
+          }),
+        );
+      }
+    };
+
+    const sessionId = await adapter.launch(task.id, prompt, '/workspace/repo', undefined, {
+      tmuxName: 'kookr-agy-late-ready',
+    });
+    expect(sessionId).toBe('kookr-agy-late-ready');
+    expect(promptPasteCount).toBe(2);
+    expect(taskStore.getTask(task.id)?.sessions[0]?.promptDelivery).toMatchObject({
+      status: 'confirmed',
+      confirmationAttempts: 2,
+      enterWrites: 2,
+    });
+  });
+
+  test('does not double-paste when composer was already ready before the first paste', async () => {
+    const adapter = new AgyCliAdapter(backend, taskStore, {
+      sessionRoot,
+      pluginDir: '',
+      promptBracketedPaste: true,
+      promptReadyTimeoutMs: 100,
+      promptReadyPollMs: 10,
+      promptSubmitConfirmTimeoutMs: 30,
+      promptSubmitRetries: 0,
+    });
+    const task = taskStore.createTask('Already ready unconfirmed', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const prompt = 'UNIQUE_PROMPT_ALREADY_READY';
+    const decoder = new TextDecoder();
+    let promptPasteCount = 0;
+
+    const origCreate = backend.createSession.bind(backend);
+    backend.createSession = async (spec) => {
+      await origCreate(spec);
+      backend.emit(spec.id, 'Antigravity CLI 1.5.30\n? for shortcuts   Gemini 4 Neon (XHigh)\n');
+    };
+    const origWriteSeq = backend.writeSequence.bind(backend);
+    backend.writeSequence = async (id, payloads) => {
+      await origWriteSeq(id, payloads);
+      const text = payloads.map((chunk) => decoder.decode(chunk)).join('');
+      if (text.includes(prompt)) promptPasteCount += 1;
+    };
+
+    await expect(
+      adapter.launch(task.id, prompt, '/workspace/repo', undefined, {
+        tmuxName: 'kookr-agy-already-ready',
+      }),
+    ).rejects.toThrow(/did not acknowledge the initial prompt/);
+    expect(promptPasteCount).toBe(1);
+  });
+
+  test('refuses late auth blocker without redelivering prompt after fail-open timeout', async () => {
+    const adapter = new AgyCliAdapter(backend, taskStore, {
+      sessionRoot,
+      pluginDir: '',
+      promptBracketedPaste: true,
+      promptReadyTimeoutMs: 30,
+      promptReadyPollMs: 10,
+      promptSubmitConfirmTimeoutMs: 30,
+      promptSubmitRetries: 0,
+    });
+    const task = taskStore.createTask('Late auth blocker', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const prompt = 'UNIQUE_PROMPT_LATE_AUTH';
+    const decoder = new TextDecoder();
+    let promptPasteCount = 0;
+
+    const origWriteSeq = backend.writeSequence.bind(backend);
+    backend.writeSequence = async (id, payloads) => {
+      await origWriteSeq(id, payloads);
+      const text = payloads.map((chunk) => decoder.decode(chunk)).join('');
+      if (text.includes(prompt)) {
+        promptPasteCount += 1;
+        backend.emit(id, 'Sign in with Google to continue\n');
+      }
+    };
+
+    await expect(
+      adapter.launch(task.id, prompt, '/workspace/repo', undefined, {
+        tmuxName: 'kookr-agy-late-auth',
+      }),
+    ).rejects.toThrow(AgyLaunchRefusedError);
+    expect(promptPasteCount).toBe(1);
+  });
+
+  test('stops readiness polling promptly when launch AbortSignal fires', async () => {
+    const adapter = new AgyCliAdapter(backend, taskStore, {
+      sessionRoot,
+      pluginDir: '',
+      promptBracketedPaste: true,
+      promptReadyTimeoutMs: 60_000,
+      promptReadyPollMs: 10,
+    });
+    const task = taskStore.createTask('Abort poll test', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const controller = new AbortController();
+    let captureCalls = 0;
+    const origCapture = backend.captureBytes.bind(backend);
+    backend.captureBytes = async (id) => {
+      captureCalls += 1;
+      return origCapture(id);
+    };
+
+    const launchPromise = adapter.launch(task.id, 'Abort me', '/workspace/repo', undefined, {
+      tmuxName: 'kookr-agy-abort',
+      signal: controller.signal,
+    });
+
+    setTimeout(() => controller.abort(), 30);
+    await expect(launchPromise).rejects.toThrow(LaunchAbortedError);
+
+    const callsAtAbort = captureCalls;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(captureCalls).toBe(callsAtAbort);
   });
 });
