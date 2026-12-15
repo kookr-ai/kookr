@@ -894,7 +894,9 @@ export function AvatarDock({
     trackBubbleCard('bubble_card_opened');
     // Focus follows into the waiting strip (see openLucyOnWaiting); the minimise button only when nothing took it.
     restoreFocusRef.current = true;
-    openLucyOnWaiting();
+    // The column opens on the item the card shows, not on the question that closes soonest.
+    const item = decision.item;
+    openLucyOnWaiting(item === null ? undefined : item.kind === 'ask' ? `question:${item.ask.id}` : `permission:${item.card.promptId}`);
   };
   const dismissDecisionCard = (): void => {
     trackBubbleCard('bubble_card_dismissed');

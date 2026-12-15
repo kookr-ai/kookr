@@ -293,6 +293,8 @@ describe('buildLucyLiveBriefing: questions from tasks (kookr ask)', () => {
       ask({ id: 'p', options: ['Delete the one hundred and one merged worktrees', 'No'] }),
     ]);
     expect(text).toContain('Outcome: the task withdrew it 1 minute ago.');
+    expect(buildLucyLiveBriefing(tasks, NOW, [ask({ id: 'd', state: 'cancelled', resolution: 'dismissed', resolvedAt: NOW - 60_000 })]))
+      .toContain('Outcome: the operator chose not to answer it 1 minute ago.');
     expect(text).toContain('Choices: Delete the one hundred and one merged worktrees; No.');
   });
 

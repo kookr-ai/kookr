@@ -1163,6 +1163,13 @@ describe('AskService.answerFromDashboard with decline ("Don\'t answer")', () => 
     await tap(ask, 0);
     expect(await h.service.answerFromDashboard({ askId: ask.id, decline: true })).toMatchObject({ ok: false, reason: 'already_answered' });
 
+    const twice = await createOk({ question: 'Twice?' });
+    expect((await h.service.answerFromDashboard({ askId: twice.id, decline: true })).ok).toBe(true);
+    expect(await h.service.answerFromDashboard({ askId: twice.id, decline: true })).toMatchObject({ ok: false, reason: 'cancelled' });
+    const withdrawn = await createOk({ question: 'Withdrawn?' });
+    await h.service.cancel(withdrawn.id);
+    expect(await h.service.answerFromDashboard({ askId: withdrawn.id, decline: true })).toMatchObject({ ok: false, reason: 'cancelled' });
+
     const late = await createOk({ question: 'Late?', timeoutSec: 30 });
     h.clock.now += 31_000;
     expect(await h.service.answerFromDashboard({ askId: late.id, decline: true })).toMatchObject({ ok: false, reason: 'expired' });

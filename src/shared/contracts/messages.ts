@@ -814,7 +814,8 @@ export type ClientMessage =
   | { type: 'workspace:bulkRemoveProbablySafe'; rows: WorkspaceBulkRemoveRow[] }
   /**
    * The operator answers a `kookr ask` question in Lucy's panel: exactly one of
-   * a button (`optionIndex`) or typed text. Owner connections only.
+   * a button (`optionIndex`), typed text, or `decline` ("Don't answer": the task is
+   * told to decide by itself). Owner connections only.
    */
   | { type: 'answerAsk'; askId: string; optionIndex?: number; text?: string; decline?: true }
   /** The operator rates one item of the monthly wisdom review in the dashboard. Owner connections only. */

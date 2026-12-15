@@ -236,6 +236,11 @@ describe('buildLucyBoard questions from tasks', () => {
     expect(board).toContain('the session that asked ended before an answer was given 4 minutes ago');
   });
 
+  test('says when the operator chose not to answer a question', () => {
+    const board = buildLucyBoard({ ...base, asks: [ask({ id: 'a4', state: 'cancelled', resolution: 'dismissed', resolvedAt: NOW - 5 * 60_000 })] }, NOW);
+    expect(board).toContain('the operator chose not to answer it 5 minutes ago');
+  });
+
   test('names Kookr as the asker of its own question, and gives what was done when nobody answered', () => {
     const board = buildLucyBoard({ ...base, asks: [
       ask({ id: 's1', taskId: 'system:interrupted-tasks', taskName: undefined, system: 'interrupted-tasks', question: 'Resume them?' }),

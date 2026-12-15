@@ -4,6 +4,7 @@ import { Suspense, act, lazy } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { AvatarErrorBoundary } from './AvatarErrorBoundary.js';
+import { lazyWithReload } from '../lazy-with-reload.js';
 
 function Broken(): never {
   throw new Error('chunk missing');
@@ -59,6 +60,22 @@ describe('AvatarErrorBoundary', () => {
     act(() => { root.render(<AvatarErrorBoundary retryKey={0}><Flaky /></AvatarErrorBoundary>); });
     expect(container.textContent).toBe('');
     act(() => { root.render(<AvatarErrorBoundary retryKey={1}><Flaky /></AvatarErrorBoundary>); });
+    expect(container.textContent).toBe('lucy');
+  });
+
+  test('a panel whose code failed to download is fetched again when the operator asks for it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let attempts = 0;
+    const Panel = lazyWithReload(() => {
+      attempts += 1;
+      return attempts === 1 ? Promise.reject(new Error('network down')) : Promise.resolve({ default: () => <p>lucy</p> });
+    }, { retries: 0, retryDelayMs: 0, reload: () => {} });
+    const view = (key: number) => <AvatarErrorBoundary retryKey={key}><Suspense fallback={null}><Panel /></Suspense></AvatarErrorBoundary>;
+    await act(async () => { root.render(view(0)); });
+    expect(container.textContent).toBe('');
+    await act(async () => { root.render(view(1)); });
+    expect(attempts).toBe(2);
     expect(container.textContent).toBe('lucy');
   });
 

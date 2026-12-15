@@ -1,4 +1,5 @@
 import React from 'react';
+import { resetFailedLazyComponents } from '../lazy-with-reload.js';
 
 interface Props {
   children: React.ReactNode;
@@ -37,7 +38,10 @@ export class AvatarErrorBoundary extends React.Component<Props, State> {
 
   static getDerivedStateFromProps(props: Props, state: State): Partial<State> | null {
     if (!state.failed) return state.failedAt === props.retryKey ? null : { failedAt: props.retryKey };
-    return state.failedAt === props.retryKey ? null : { failed: false, failedAt: props.retryKey };
+    if (state.failedAt === props.retryKey) return null;
+    // A chunk that failed to download stays a cached rejection in React.lazy: let the next render fetch it again.
+    resetFailedLazyComponents();
+    return { failed: false, failedAt: props.retryKey };
   }
 
   componentDidCatch(error: unknown): void {

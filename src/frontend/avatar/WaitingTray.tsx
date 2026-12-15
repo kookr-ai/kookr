@@ -145,9 +145,9 @@ export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onIn
     seenTrayOpenRequests.current = trayOpenRequests;
   }, [trayOpenRequests]);
   // The card a dashboard row named, to bring into view once it is on screen (see the layout effect below).
-  const revealRef = useRef<string | null>(null);
-  // Counts presses, so pressing the row of the card already open still renders, and so still brings it into view.
-  const [revealSeq, setRevealSeq] = useState(0);
+  // Held in state, not a ref, so React's development double-mount keeps it; `seq` counts presses, so pressing the
+  // row of the card already open still renders, and so still brings it into view.
+  const [reveal, setReveal] = useState<{ seq: number; target: string } | null>(null);
   useEffect(() => {
     // Pressed on a dashboard row: open the card of the question that row names, not the one already open, here
     // when the panel was already open and on its first render when the press opened it. A permission prompt has
@@ -162,8 +162,7 @@ export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onIn
       setChosen(askId);
       setFoldedByHand(false);
     }
-    revealRef.current = target;
-    setRevealSeq((n) => n + 1);
+    setReveal((previous) => ({ seq: (previous?.seq ?? 0) + 1, target }));
     // Only a new press acts; the lists are read as they are at that moment.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trayOpenRequests]);
@@ -269,15 +268,16 @@ export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onIn
   // The card a dashboard row named is brought into view and lit for a moment, like the desk's "Next:" line, so
   // the press always shows something, also when that card was already open.
   useLayoutEffect(() => {
-    const target = revealRef.current;
-    if (target === null) return;
-    revealRef.current = null;
+    if (reveal === null) return;
+    const { target } = reveal;
     const selector = target.startsWith('question:')
       ? `[data-testid="avatar-ask"][data-ask-id="${target.slice('question:'.length)}"]`
       : `[data-prompt-id="${target.slice('permission:'.length)}"]`;
     const element = trayRef.current?.querySelector<HTMLElement>(selector);
     if (element) flash(element);
-  }, [revealSeq]);
+    // Once per press: `reveal` changes only on a press.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reveal]);
 
   // The list is as tall as its content, and gets there over a moment (the transition is in styles.css) so that
   // unfolding it or opening a card does not make the column jump. Its height is written here because a height of

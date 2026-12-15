@@ -486,5 +486,6 @@ export function __resetAvatarPanelPrefsForTests(): void {
   pageCovered = false;
   trayOpenRequests = 0;
   trayFocusRequestedAt = 0;
+  trayTarget = undefined;
   listeners.clear();
 }
