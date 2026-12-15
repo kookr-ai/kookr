@@ -17710,8 +17710,8 @@ button.coordinator-chain-member:focus-visible {
 .avatar-ask-outcome { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; color: var(--text-bright); }
 .avatar-ask-dismiss { flex: none; }
 /* "Don't answer": a quiet link under the answers, so it is never mistaken for one of them. */
-.avatar-ask-decline { align-self: flex-start; color: var(--text-muted); }
-.avatar-ask-decline:hover { color: var(--text-bright); }
+.avatar-ask .avatar-ask-decline { align-self: flex-start; color: var(--text-muted); }
+.avatar-ask .avatar-ask-decline:hover { color: var(--text-bright); }
 /* Shapes again: a tick for "answered", a bar for "closed without an answer". */
 .avatar-ask-check { flex: none; width: 9px; height: 5px; margin-bottom: 3px; border-left: 2px solid var(--teal); border-bottom: 2px solid var(--teal); transform: rotate(-45deg); }
 .avatar-ask-dash { flex: none; width: 9px; height: 2px; background: var(--text-muted); }

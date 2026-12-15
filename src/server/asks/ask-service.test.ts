@@ -1137,12 +1137,12 @@ describe('AskService.answerFromDashboard with decline ("Don\'t answer")', () => 
     expect(await tap(ask, 0)).toMatchObject({ ok: false, reason: 'cancelled' });
   });
 
-  it('types nothing when a kookr ask --wait poll is attached: the waiter prints it', async () => {
+  it('still types it when a kookr ask --wait poll is attached (like expiry), and the poll reads the resolution', async () => {
     const ask = await createOk();
     await h.service.pollForWaiter(ask.id);
     expect((await h.service.answerFromDashboard({ askId: ask.id, decline: true })).ok).toBe(true);
-    expect(h.deliver).not.toHaveBeenCalled();
-    expect(await h.service.get(ask.id)).toMatchObject({ state: 'cancelled', resolution: 'dismissed' });
+    expect(h.deliver).toHaveBeenCalledWith('t1', declinedAskTaskText(ask.id));
+    expect(await h.service.pollForWaiter(ask.id)).toMatchObject({ state: 'cancelled', resolution: 'dismissed' });
   });
 
   it('records it but types nothing when the task has ended', async () => {

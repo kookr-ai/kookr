@@ -105,8 +105,9 @@ interface AskRecord {
   `choice: decline`). The ask closes as `cancelled/dismissed`, the Telegram
   message is edited to say so (its reminders go with it), and the task gets
   `Operator chose not to answer ask <id>. Do not wait for an answer: decide by
-  yourself and carry on.` typed into its session, unless a `kookr ask --wait`
-  poll is attached: that prints the same instruction and exits 6. Kookr's own
+  yourself and carry on.` typed into its session (like the expiry notice, also
+  when a `kookr ask --wait` poll is attached, which prints the same
+  instruction and exits 6). Kookr's own
   questions refuse it (`not_declinable`) and show no link: each applies its
   default when it closes.
 * Session pinning (issue #3548): the ask records `sessionId`, the task's live

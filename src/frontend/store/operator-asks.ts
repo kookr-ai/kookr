@@ -74,7 +74,7 @@ const REFUSAL_TEXT: Record<AnswerRejection | 'unavailable' | 'offline' | 'no_rep
   forged: 'The answer was refused.',
   already_answered: 'This question was already answered.',
   expired: 'This question expired before your answer arrived.',
-  cancelled: 'The task withdrew this question.',
+  cancelled: 'This question was closed before your answer arrived.',
   wrong_chat: 'The answer was refused.',
   bad_option: 'That answer is empty or too long (1000 characters at most).',
   text_not_allowed: 'This question only accepts the buttons.',

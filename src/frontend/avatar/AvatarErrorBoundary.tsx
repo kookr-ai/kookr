@@ -4,7 +4,7 @@ interface Props {
   children: React.ReactNode;
   /**
    * Changes when the operator asks for the panel (a press on a dashboard row that opens Lucy). A panel that
-   * failed is then tried once more, so that press is never a dead click; if it fails again it hides again.
+   * failed is then tried once more instead of the press doing nothing; if it fails again it hides again.
    */
   retryKey?: number;
 }

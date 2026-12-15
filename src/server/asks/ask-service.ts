@@ -650,8 +650,8 @@ export class AskService {
   /**
    * The operator chose not to answer, from the dashboard ("Don't answer"). The question closes as
    * `cancelled/dismissed`, the Telegram message says so (which also removes its reminders), and the
-   * task is told to decide by itself: typed into its session like an answer, or printed by an attached
-   * `kookr ask --wait`, which reads the resolution. Kookr's own questions are refused: each has a default
+   * task is told to decide by itself: typed into its session, like the expiry notice, and also printed by
+   * an attached `kookr ask --wait`, which reads the resolution (typed as well, so a waiter that died is covered). Kookr's own questions are refused: each has a default
    * it applies when the question closes, and the operator can pick that option instead.
    */
   private async decline(askId: string): Promise<AnswerResult> {
@@ -664,16 +664,13 @@ export class AskService {
     if (ask.state === 'answered') return { ok: false, reason: 'already_answered', ask };
     if (ask.system !== undefined) return { ok: false, reason: 'not_declinable', ask };
 
-    const lastWaitPoll = this.waitPolls.get(ask.id);
     const skipReason = this.notTypedReason(ask);
     if (!this.transition(ask.id, 'cancelled', 'dismissed')) {
       return { ok: false, reason: 'already_answered', ask: this.deps.store.get(ask.id) };
     }
     const done = this.deps.store.get(ask.id) as AskRecord;
     await this.finalize(done, '🙅 Not answered: you chose not to answer this in Kookr.\nNothing more is needed here.');
-    // A `--wait` poll that is attached prints the outcome itself; typing it as well would say it twice.
-    const waiterAttached = lastWaitPoll !== undefined && this.now() - lastWaitPoll <= ASK_WAIT_ATTACHED_MS;
-    if (skipReason === undefined && !waiterAttached) {
+    if (skipReason === undefined) {
       await this.deliver(done, declinedAskTaskText(done.id)).catch(() => undefined);
     }
     return skipReason === undefined ? { ok: true, ask: done } : { ok: true, ask: done, notTyped: skipReason };
