@@ -58,12 +58,14 @@ answer is typed into this task's session as "Operator answered ask <id>: <label>
 With --wait the answer is printed instead and not typed; it is typed only if this
 command stops waiting before it reads the answer.
 An answer given after the task ended (or was relaunched in a new session) is
-still recorded, but nothing is typed.
+still recorded, but nothing is typed. The operator may also decline to answer: the
+task then gets "Operator chose not to answer ask <id>. ..." and decides by itself.
 Check an ask later with: GET /api/asks/<id>.
 
 Exit codes:
   0 answered, or created (no --wait)    5 expired with no answer
-  2 usage error                         6 cancelled (withdrawn, or never sent)
+  2 usage error                         6 cancelled (withdrawn, never sent, or the
+                                          operator chose not to answer: decide yourself)
   3 no Kookr server reachable           7 Telegram is not configured on this server
   4 server rejected the request         8 --wait window elapsed, ask still pending
 
@@ -470,6 +472,9 @@ export async function runAskCli(argv: string[], io: AskCliIo = {}): Promise<numb
     case 'expired':
       return fail('EXPIRED', `ask ${ask.id} expired with no answer.`, EXIT_EXPIRED, { askId: ask.id });
     default:
+      if (ask.resolution === 'dismissed') {
+        return fail('DECLINED', `the operator chose not to answer ask ${ask.id}. Do not wait for an answer: decide by yourself and carry on.`, EXIT_CANCELLED, { askId: ask.id, resolution: ask.resolution });
+      }
       return fail('CANCELLED', `ask ${ask.id} was cancelled${ask.resolution ? ` (${ask.resolution})` : ''}.`, EXIT_CANCELLED, { askId: ask.id, resolution: ask.resolution });
   }
 }

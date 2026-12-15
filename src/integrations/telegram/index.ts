@@ -922,6 +922,7 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
     wrong_chat: 'This button does not belong to this chat.',
     bad_option: 'Invalid answer (empty, or longer than 1000 characters).',
     text_not_allowed: 'This question only accepts the buttons.',
+    not_declinable: 'Kookr asked this one itself; pick one of its answers.',
     task_gone: 'The session that asked has ended, so the answer was not delivered.',
   };
 

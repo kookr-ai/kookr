@@ -503,6 +503,22 @@ describe('AvatarDock: questions from tasks (kookr ask)', () => {
     expect(q('avatar-bubble-card-asks')!.textContent).toContain('1 question for you');
   });
 
+  test('"Don\'t answer" sends a decline once, like a choice, and is not offered on a question Kookr asks itself', () => {
+    render();
+    push([ask()]);
+    click(q('avatar-ask-decline'));
+    expect(onAnswerAsk).toHaveBeenCalledWith(ASK, { decline: true });
+    expect(q('avatar-ask-note')!.textContent).toBe('Sending your answer…');
+    click(q('avatar-ask-decline'));
+    expect(onAnswerAsk).toHaveBeenCalledOnce();
+    push([ask({ system: 'interrupted-tasks', defaultOption: 'Resume' })]);
+    expect(q('avatar-ask-decline')).toBeNull();
+  });
+
+  test('a question the operator chose not to answer closes as "You chose not to answer"', () => {
+    expect(askOutcome(ask({ state: 'cancelled', resolution: 'dismissed' }))).toEqual({ text: 'You chose not to answer', answered: false });
+  });
+
   test('a question with a default says what happens if nobody answers, and when; one without says nothing', () => {
     render();
     push([ask()]);

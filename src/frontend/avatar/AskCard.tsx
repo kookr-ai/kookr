@@ -4,7 +4,8 @@
  * While the question is waiting it shows who asks, the question, the optional
  * background, a button per page the question links to (`kookr ask --link`) and
  * an "Open task" button that selects the asking task, then one button per
- * choice (plus a text box when the task accepts a typed answer). URLs written
+ * choice (plus a text box when the task accepts a typed answer), and "Don't answer" for a
+ * question the operator will not answer (the task then decides by itself). URLs written
  * in the question or its background are clickable too. Once it is closed it
  * turns into a one-line outcome that says where the answer came from
  * ("Answered on Telegram: …", "You answered: …"), because the same question is also on the operator's phone and they need to
@@ -123,6 +124,7 @@ export function askOutcome(ask: OperatorAskView): { text: string; answered: bool
     return { text: done ? done.replace(/\.$/, '') : 'Expired with no answer', answered: false };
   }
   if (ask.resolution === 'task_gone') return { text: 'The session that asked ended before an answer was given', answered: false };
+  if (ask.resolution === 'dismissed') return { text: 'You chose not to answer', answered: false };
   return { text: 'The task withdrew this question', answered: false };
 }
 
@@ -316,6 +318,21 @@ export function AskCard({ ask, submit, nowMs, onAnswer, onDismiss, onOpenTask, o
         </form>
       )}
       </div>
+      {!compact && !ask.system && (
+        // The operator will not answer: the question closes everywhere and the task is told to decide by itself.
+        // Kookr's own questions have no such button: each applies its default when it closes.
+        <button
+          type="button"
+          className="avatar-launch-link avatar-ask-decline"
+          onClick={() => answer({ decline: true })}
+          aria-disabled={sending || locked ? 'true' : undefined}
+          aria-label={`Don't answer the question "${shortQuestion(ask.question)}"; the task decides by itself`}
+          title="Close this question without answering; the task decides by itself"
+          data-testid="avatar-ask-decline"
+        >
+          Don't answer
+        </button>
+      )}
       {/* Always present, only emptied, so a refusal is announced when it appears. */}
       <p className="avatar-ask-note" role="status" data-testid="avatar-ask-note">
         {sending ? 'Sending your answer…' : refusal ?? (openTaskFailed ? OPEN_TASK_FAILED_TEXT : 'Also on Telegram. The first answer wins.')}

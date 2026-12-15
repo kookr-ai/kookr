@@ -264,12 +264,14 @@ const ClientMessageSchemaImpl = z.union([
     permissionRequest: permissionRequestBinding,
   }),
   z.object({ type: z.literal('rearmCircuitBreaker'), name: z.string() }),
-  // `kookr ask` answered in Lucy's panel. The service rejects a message that carries both or neither.
+  // `kookr ask` answered in Lucy's panel, or declined ("Don't answer"). The service rejects a message that
+  // carries more than one of the three, or none.
   z.object({
     type: z.literal('answerAsk'),
     askId: z.string().regex(/^[0-9a-f]{12}$/),
     optionIndex: z.number().int().min(0).max(ASK_LIMITS.maxOptions - 1).optional(),
     text: z.string().max(ASK_LIMITS.maxAnswerTextChars).optional(),
+    decline: z.literal(true).optional(),
   }),
   // The monthly wisdom review rated or submitted in the dashboard (issue #4316, M4).
   z.object({

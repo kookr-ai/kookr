@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
-import { ASK_LIMITS, type AskNotifier, type AskRecord } from '../../shared/contracts/asks.js';
+import { ASK_LIMITS, declinedAskTaskText, type AskNotifier, type AskRecord } from '../../shared/contracts/asks.js';
 import { TTSClientError } from '../../adapters/tts-client.js';
 import type { TaskStatus } from '../../core/task-status.js';
 import type { TaskStatus as ContractTaskStatus } from '../../shared/contracts/task-status.js';
@@ -1120,6 +1120,52 @@ describe('ask routes', () => {
       expect((await app.request(path, { method: 'PUT', body: '{"option":0}' })).status).toBe(404);
     }
     expect(h.store.get(created.ask.id)?.state).toBe('pending');
+  });
+});
+
+describe('AskService.answerFromDashboard with decline ("Don\'t answer")', () => {
+  it('closes the question as dismissed, tells the task to decide by itself, and closes the Telegram message', async () => {
+    const ask = await createOk();
+    const r = await h.service.answerFromDashboard({ askId: ask.id, decline: true });
+    expect(r).toMatchObject({ ok: true, ask: { state: 'cancelled', resolution: 'dismissed' } });
+    expect(h.store.get(ask.id)?.answer).toBeUndefined();
+    expect(h.deliver).toHaveBeenCalledWith('t1', declinedAskTaskText(ask.id));
+    const [, text] = h.notifier.finalizeAsk.mock.calls.at(-1) as [AskRecord, string];
+    expect(text).toContain('you chose not to answer');
+    // Closed: a later answer from either channel is refused.
+    expect(await h.service.answerFromDashboard({ askId: ask.id, optionIndex: 0 })).toMatchObject({ ok: false, reason: 'cancelled' });
+    expect(await tap(ask, 0)).toMatchObject({ ok: false, reason: 'cancelled' });
+  });
+
+  it('types nothing when a kookr ask --wait poll is attached: the waiter prints it', async () => {
+    const ask = await createOk();
+    await h.service.pollForWaiter(ask.id);
+    expect((await h.service.answerFromDashboard({ askId: ask.id, decline: true })).ok).toBe(true);
+    expect(h.deliver).not.toHaveBeenCalled();
+    expect(await h.service.get(ask.id)).toMatchObject({ state: 'cancelled', resolution: 'dismissed' });
+  });
+
+  it('records it but types nothing when the task has ended', async () => {
+    const ask = await createOk({ taskId: 't2' });
+    h.statuses.set('t2', 'completed' as TaskStatus);
+    expect(await h.service.answerFromDashboard({ askId: ask.id, decline: true })).toMatchObject({ ok: true, notTyped: expect.any(String) });
+    expect(h.deliver).not.toHaveBeenCalled();
+  });
+
+  it('refuses a question Kookr asks itself, a closed one, and decline sent with a choice', async () => {
+    const system = await h.service.createSystem({ system: 'interrupted-tasks', question: 'Resume?', options: ['Resume', 'Leave'] });
+    if (!system.ok) throw new Error('createSystem failed');
+    expect(await h.service.answerFromDashboard({ askId: system.ask.id, decline: true })).toMatchObject({ ok: false, reason: 'not_declinable' });
+    expect(h.store.get(system.ask.id)?.state).toBe('pending');
+
+    const ask = await createOk();
+    expect(await h.service.answerFromDashboard({ askId: ask.id, decline: true, optionIndex: 0 })).toMatchObject({ ok: false, reason: 'bad_option' });
+    await tap(ask, 0);
+    expect(await h.service.answerFromDashboard({ askId: ask.id, decline: true })).toMatchObject({ ok: false, reason: 'already_answered' });
+
+    const late = await createOk({ question: 'Late?', timeoutSec: 30 });
+    h.clock.now += 31_000;
+    expect(await h.service.answerFromDashboard({ askId: late.id, decline: true })).toMatchObject({ ok: false, reason: 'expired' });
   });
 });
 

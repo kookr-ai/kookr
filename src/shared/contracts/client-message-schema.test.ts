@@ -748,6 +748,15 @@ describe('ClientMessageSchema — answerAsk limits', () => {
   });
 });
 
+describe('ClientMessageSchema — answerAsk decline', () => {
+  test('accepts decline: true and nothing else as a decline', () => {
+    const parse = (decline: unknown) => ClientMessageSchema.safeParse({ type: 'answerAsk', askId: 'a1b2c3d4e5f6', decline }).success;
+    expect(parse(true)).toBe(true);
+    expect(parse(false)).toBe(false);
+    expect(parse('yes')).toBe(false);
+  });
+});
+
 describe('ClientMessageSchema — JSON round trips', () => {
   test('covers every known client message type', () => {
     expect(new Set(coveredClientMessageTypes)).toEqual(new Set(CLIENT_MESSAGE_TYPES));

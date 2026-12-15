@@ -337,6 +337,7 @@ function askOutcome(ask: OperatorAskView, nowMs: number): string {
   }
   if (ask.state === 'expired') return `it expired with no answer ${at}${ask.expiryOutcome ? `; ${boardText(ask.expiryOutcome, 200)}` : ''}`;
   if (ask.resolution === 'task_gone') return `the session that asked ended before an answer was given ${at}`;
+  if (ask.resolution === 'dismissed') return `the operator chose not to answer it ${at}`;
   return `the task withdrew it ${at}`;
 }
 
