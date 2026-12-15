@@ -278,14 +278,31 @@ export function consumeTrayFocusRequest(): boolean {
   return asked;
 }
 
+/** The item a press on a dashboard row named (`question:<askId>` or `permission:<promptId>`), and when. */
+let trayTarget: { id: string; at: number } | undefined;
+
+/**
+ * The item the last press on a dashboard row named, once, if that press is recent: the strip opens that
+ * question's card (not the one it had open) and brings it into view. A press whose panel never came up
+ * (it was still loading, or failed) is forgotten after a moment, so it cannot open a card later by surprise.
+ */
+export function consumeTrayTarget(): string | undefined {
+  const target = trayTarget;
+  trayTarget = undefined;
+  return target && Date.now() - target.at <= TRAY_FOCUS_REQUEST_MS ? target.id : undefined;
+}
+
 /**
  * Open Lucy on what waits for the operator: switch her panel on if it is off, bring her out of the bubble,
- * and unfold the "Waiting on you" strip. It answers nothing; the cards stay hers to answer.
+ * and unfold the "Waiting on you" strip. `target`, the `NeedsYouItem` id of the row pressed, is the card
+ * to open and show. It answers nothing; the cards stay hers to answer.
  */
-export function openLucyOnWaiting(): void {
+export function openLucyOnWaiting(target?: string): void {
   saveTrayExpanded(true);
   trayOpenRequests += 1;
   trayFocusRequestedAt = Date.now();
+  // Also called as a click handler elsewhere, so only a string counts as a target.
+  trayTarget = typeof target === 'string' ? { id: target, at: Date.now() } : undefined;
   updateAvatarPanelPrefs({ enabled: true, minimized: false });
 }
 

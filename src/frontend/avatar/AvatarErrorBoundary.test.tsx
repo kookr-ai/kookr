@@ -45,6 +45,23 @@ describe('AvatarErrorBoundary', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('avatar panel failed'), expect.any(Error));
   });
 
+  test('a panel that failed is tried again when the operator asks for it (retryKey changes)', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let broken = true;
+    function Flaky() {
+      if (broken) throw new Error('render failed');
+      return <p>lucy</p>;
+    }
+    act(() => { root.render(<AvatarErrorBoundary retryKey={0}><Flaky /></AvatarErrorBoundary>); });
+    expect(container.textContent).toBe('');
+    broken = false;
+    act(() => { root.render(<AvatarErrorBoundary retryKey={0}><Flaky /></AvatarErrorBoundary>); });
+    expect(container.textContent).toBe('');
+    act(() => { root.render(<AvatarErrorBoundary retryKey={1}><Flaky /></AvatarErrorBoundary>); });
+    expect(container.textContent).toBe('lucy');
+  });
+
   test('panel code that cannot be downloaded (a missing chunk) is contained the same way', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});

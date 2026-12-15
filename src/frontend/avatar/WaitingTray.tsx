@@ -48,7 +48,7 @@ import type { OperatorAskView } from '../../shared/contracts/asks.js';
 import type { AgentState } from '../../shared/protocol.js';
 import { dismissOperatorAsk, markAskSubmitting, type AskSubmitState } from '../store/operator-asks.js';
 import { permissionButtonsLive, useLucyPermission } from '../store/lucy-permission.js';
-import { consumeTrayFocusRequest, loadTrayExpanded, saveTrayExpanded, useTrayOpenRequests } from '../store/avatar-panel-prefs.js';
+import { consumeTrayFocusRequest, consumeTrayTarget, loadTrayExpanded, saveTrayExpanded, useTrayOpenRequests } from '../store/avatar-panel-prefs.js';
 import { buildNeedsYou, type NeedsYou, type NeedsYouItem } from '../store/needs-you.js';
 import { AskCard, askOutcome, closesInText, timeLeftText, type AskAnswerChoice } from './AskCard.js';
 import { LucyPermissionCards, PermissionCard, useSecondClock, type PermissionChoiceSender } from './LucyPermissionCard.js';
@@ -143,6 +143,29 @@ export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onIn
       setChosen((previous) => (previous === null ? undefined : previous));
     }
     seenTrayOpenRequests.current = trayOpenRequests;
+  }, [trayOpenRequests]);
+  // The card a dashboard row named, to bring into view once it is on screen (see the layout effect below).
+  const revealRef = useRef<string | null>(null);
+  // Counts presses, so pressing the row of the card already open still renders, and so still brings it into view.
+  const [revealSeq, setRevealSeq] = useState(0);
+  useEffect(() => {
+    // Pressed on a dashboard row: open the card of the question that row names, not the one already open, here
+    // when the panel was already open and on its first render when the press opened it. A permission prompt has
+    // no fold; its card is only brought into view.
+    const target = consumeTrayTarget();
+    if (target === undefined) return;
+    if (target.startsWith('question:')) {
+      const askId = target.slice('question:'.length);
+      const ask = pending.find((a) => a.id === askId);
+      if (!ask) return;
+      if (ask.taskEnded === true) setOpinionsOpen(true);
+      setChosen(askId);
+      setFoldedByHand(false);
+    }
+    revealRef.current = target;
+    setRevealSeq((n) => n + 1);
+    // Only a new press acts; the lists are read as they are at that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trayOpenRequests]);
   useEffect(() => {
     // Pressed on a dashboard row: keyboard focus follows into the strip, here when the panel was already
@@ -243,6 +266,19 @@ export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onIn
     showOpenCard();
   });
 
+  // The card a dashboard row named is brought into view and lit for a moment, like the desk's "Next:" line, so
+  // the press always shows something, also when that card was already open.
+  useLayoutEffect(() => {
+    const target = revealRef.current;
+    if (target === null) return;
+    revealRef.current = null;
+    const selector = target.startsWith('question:')
+      ? `[data-testid="avatar-ask"][data-ask-id="${target.slice('question:'.length)}"]`
+      : `[data-prompt-id="${target.slice('permission:'.length)}"]`;
+    const element = trayRef.current?.querySelector<HTMLElement>(selector);
+    if (element) flash(element);
+  }, [revealSeq]);
+
   // The list is as tall as its content, and gets there over a moment (the transition is in styles.css) so that
   // unfolding it or opening a card does not make the column jump. Its height is written here because a height of
   // "auto" cannot be animated. Once the height has settled, two things are decided from what is really on screen:
@@ -284,6 +320,14 @@ export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onIn
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const flashedRef = useRef<Element | null>(null);
   useEffect(() => () => clearTimeout(flashTimerRef.current), []);
+  function flash(target: HTMLElement): void {
+    target.scrollIntoView?.({ block: 'nearest' });
+    flashedRef.current?.classList.remove('avatar-desk-flash');
+    target.classList.add('avatar-desk-flash');
+    flashedRef.current = target;
+    clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = setTimeout(() => target.classList.remove('avatar-desk-flash'), FLASH_MS);
+  }
   const showNeedsItem = (item: NeedsYouItem): void => {
     const tray = trayRef.current;
     if (!tray) return;
@@ -299,13 +343,7 @@ export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onIn
     const target = selector !== null
       ? tray.querySelector<HTMLElement>(selector)
       : [...tray.querySelectorAll<HTMLElement>('[data-desk-finding]')].find((element) => element.dataset.deskFinding === item.id);
-    if (!target) return;
-    target.scrollIntoView?.({ block: 'nearest' });
-    flashedRef.current?.classList.remove('avatar-desk-flash');
-    target.classList.add('avatar-desk-flash');
-    flashedRef.current = target;
-    clearTimeout(flashTimerRef.current);
-    flashTimerRef.current = setTimeout(() => target.classList.remove('avatar-desk-flash'), FLASH_MS);
+    if (target) flash(target);
   };
 
   // A clock that stepped backwards (negative elapsed time) must not keep answers blocked.

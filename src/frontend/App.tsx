@@ -90,7 +90,7 @@ import {
 } from '../shared/contracts/shortcut-bindings.js';
 import type { VerbosityScale } from '../shared/contracts/speech.js';
 import { setSpeakVerbositySnapshot } from './hooks/useSpeakAgent.js';
-import { applyAvatarRoomAddress, setAvatarRoom, updateAvatarPanelPrefs, useAvatarPageCovered, useAvatarPanelPrefs } from './store/avatar-panel-prefs.js';
+import { applyAvatarRoomAddress, setAvatarRoom, updateAvatarPanelPrefs, useAvatarPageCovered, useAvatarPanelPrefs, useTrayOpenRequests } from './store/avatar-panel-prefs.js';
 import { askLucyWithContext } from './store/lucy-ask-context.js';
 import { buildAnswerAskMessage, type AskAnswerChoice } from './store/operator-asks.js';
 import { AvatarErrorBoundary } from './avatar/AvatarErrorBoundary.js';
@@ -515,6 +515,8 @@ export function App() {
   // once, before the panel's preferences are, so the first paint is already the room.
   useState(() => applyAvatarRoomAddress());
   const avatarPanelEnabled = useAvatarPanelPrefs().enabled;
+  // A press on a "Needs you" row asks for her panel: one that failed is tried again then (see AvatarErrorBoundary).
+  const lucyOpenRequests = useTrayOpenRequests();
   // Lucy covers the whole dashboard (her room, or the full-width sheet of a narrow window) only while her dock says
   // so: a saved room flag whose dock crashed or is still loading, or that is left over while her panel is off,
   // covers nothing. While she covers it the dashboard's shortcuts are held back and it goes inert underneath her.
@@ -2018,7 +2020,7 @@ export function App() {
         </Suspense>
       )}
       {avatarPanelEnabled && (
-        <AvatarErrorBoundary>
+        <AvatarErrorBoundary retryKey={lucyOpenRequests}>
           <Suspense fallback={null}>
             <AvatarDock
               attentionCount={findings.length}
