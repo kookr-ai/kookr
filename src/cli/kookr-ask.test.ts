@@ -239,6 +239,14 @@ describe('runAskCli --wait', () => {
     const gone = await wait([pollWith({ state: 'cancelled', resolution: 'task_gone' })]);
     expect(gone.code).toBe(EXIT_CANCELLED); expect(gone.io.errors.join()).toMatch(/task_gone/);
   });
+  it('exits 6 and tells the task to decide by itself when the operator chose not to answer', async () => {
+    const declined = await wait([pollWith({ state: 'cancelled', resolution: 'dismissed' })]);
+    expect(declined.code).toBe(EXIT_CANCELLED);
+    expect(declined.io.errors.join()).toMatch(/chose not to answer.*decide by yourself/);
+    const json = await wait([pollWith({ state: 'cancelled', resolution: 'dismissed' })], ['--wait', '--json']);
+    expect(json.code).toBe(EXIT_CANCELLED);
+    expect(JSON.parse([...json.io.logs, ...json.io.errors].find((l) => l.startsWith('{'))!)).toMatchObject({ ok: false, code: 'DECLINED', details: { resolution: 'dismissed' } });
+  });
   it('exits 8 when --wait=<s> elapses first, without polling forever', async () => {
     const r = await wait([pollWith({})], ['--wait=5']);
     expect(r.code).toBe(EXIT_STILL_PENDING);

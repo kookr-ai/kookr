@@ -82,7 +82,7 @@ export function createOperatorAsksPort(deps: OperatorAsksPortDeps): OperatorAsks
           actor: opts?.actor ?? DASHBOARD_ANSWER_ACTOR,
           askId: input.askId,
           ...(result.ask ? { taskId: result.ask.taskId } : {}),
-          choice: input.optionIndex !== undefined ? `option:${input.optionIndex}` : 'text',
+          choice: input.decline === true ? 'decline' : input.optionIndex !== undefined ? `option:${input.optionIndex}` : 'text',
           outcome: result.ok ? 'recorded' : result.reason,
           ...(result.ok && result.ask.taskDelivery ? { taskDelivery: result.ask.taskDelivery } : {}),
         });

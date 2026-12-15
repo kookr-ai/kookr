@@ -648,6 +648,19 @@ describe('handleWsConnection — kookr ask in Lucy\'s panel (operatorAsks / answ
     ]);
   });
 
+  it('passes "Don\'t answer" (decline) through to the ask service', async () => {
+    const ws = makeFakeWs();
+    const answer = vi.fn(async () => ({ ok: true as const, ask: pendingAsk }));
+    const { deps } = depsWithAsks(answer as never);
+    handleWsConnection(ws as unknown as WebSocket, registrar, deps, OWNER);
+    ws.send.mockClear();
+
+    await dispatch(ws, { type: 'answerAsk', askId: 'a1b2c3d4e5f6', decline: true });
+
+    expect(answer).toHaveBeenCalledWith({ askId: 'a1b2c3d4e5f6', decline: true });
+    expect(sentOf(ws)[0]).toEqual({ type: 'operatorAskResult', askId: 'a1b2c3d4e5f6', ok: true });
+  });
+
   it('refuses a viewer\'s answer before it reaches the ask service', async () => {
     const ws = makeFakeWs();
     const { deps, operatorAsks } = depsWithAsks();

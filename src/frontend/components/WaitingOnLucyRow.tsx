@@ -7,7 +7,7 @@ import { needsYouActionText, needsYouTimeLeftText, type NeedsYouItem } from '../
  *
  * It names the task and what it wants, and for a question how long is left. It does not print the question or
  * the command (Lucy's card does) and it has no answer buttons: pressing it opens Lucy's panel on her
- * "Waiting on you" strip and answers nothing.
+ * "Waiting on you" strip with this row's card open and in view, and answers nothing.
  */
 export function WaitingOnLucyRow({ item, variant }: { item: NeedsYouItem; variant: 'rail' | 'overview' }) {
   const name = item.taskName ?? 'A task';
@@ -24,7 +24,7 @@ export function WaitingOnLucyRow({ item, variant }: { item: NeedsYouItem; varian
       data-needs-kind={item.kind}
       aria-label={`${name} ${action}${timeLeft ? `, ${timeLeft}` : ''}. Open Lucy.`}
       title="Open Lucy to answer"
-      onClick={openLucyOnWaiting}
+      onClick={() => openLucyOnWaiting(item.id)}
     >
       <span className={classes.name}>{name}</span>
       <span className={classes.action}>{action}</span>

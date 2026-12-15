@@ -8,8 +8,11 @@
 
 export type AskState = 'pending' | 'answered' | 'expired' | 'cancelled';
 
-/** Why an ask reached its current state (more specific than `state`). */
-export type AskResolution = 'answered' | 'expired' | 'cancelled' | 'task_gone' | 'delivery_failed';
+/**
+ * Why an ask reached its current state (more specific than `state`). `dismissed`: the operator chose not to
+ * answer (the dashboard's "Don't answer"); the ask is `cancelled` and the task is told to decide by itself.
+ */
+export type AskResolution = 'answered' | 'expired' | 'cancelled' | 'task_gone' | 'delivery_failed' | 'dismissed';
 
 /** Where the operator answered: the Telegram chat, or Lucy's panel in the dashboard. */
 export type AskChannel = 'telegram' | 'dashboard';
@@ -353,6 +356,8 @@ export type AnswerRejection =
   | 'wrong_chat'
   | 'bad_option'
   | 'text_not_allowed'
+  /** "Don't answer" on a question Kookr asks itself: it has a default of its own, applied when it closes. */
+  | 'not_declinable'
   /** No longer produced: an answer after the task ended is recorded (`taskDelivery: 'skipped'`). Kept for older servers. */
   | 'task_gone';
 
@@ -372,11 +377,20 @@ export interface AnswerInput {
   text?: string;
 }
 
-/** Input for recording an operator answer given in the dashboard (Lucy's panel). Exactly one of the two. */
+/**
+ * Input for recording an operator answer given in the dashboard (Lucy's panel). Exactly one of the three:
+ * a choice, typed text, or `decline` ("Don't answer": the operator will not answer this question).
+ */
 export interface DashboardAnswerInput {
   askId: string;
   optionIndex?: number;
   text?: string;
+  decline?: true;
+}
+
+/** What is typed into the asking task when the operator chose not to answer its question. */
+export function declinedAskTaskText(askId: string): string {
+  return `Operator chose not to answer ask ${askId}. Do not wait for an answer: decide by yourself and carry on.`;
 }
 
 /**

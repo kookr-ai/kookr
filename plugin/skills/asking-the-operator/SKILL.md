@@ -164,6 +164,7 @@ then). Do not withdraw and re-ask to reword a question; ask once, well.
 | 0 | Answered (or created, without `--wait`) | Act on the answer. |
 | 5 | Expired, nobody answered | Do **not** re-ask the same thing. Take the safest option, and state in your report that you chose it unasked. You may also receive the message `Ask <id> expired with no answer.` in your session: it is the same news. |
 | 6 | Cancelled (withdrawn, or the question never reached Telegram) | Stop; nothing to act on. |
+| 6 | The operator chose not to answer (the message says so; JSON code `DECLINED`) | Do not ask again. Decide by yourself, take the safest option, and say in your report that the operator left it to you. Without `--wait` you receive `Operator chose not to answer ask <id>. ...` in your session instead. |
 | 7 | Telegram is not configured here | The operator cannot be reached this way. Do not retry; pick the safest option or stop and report the blocker. |
 | 4 | Rejected (rate limit, unknown/finished task, delivery failed) | Read the message. Do not hammer the command; fall back as for 7. |
 | 2 / 3 / 8 | Usage error / no server / `--wait` window elapsed | Fix the command, or continue; for 8 check the ask later. |

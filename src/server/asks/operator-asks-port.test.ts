@@ -123,6 +123,13 @@ describe('createOperatorAsksPort', () => {
     expect(JSON.stringify(appendAudit.mock.calls)).not.toContain('secret plan');
   });
 
+  it('records a "Don\'t answer" as choice decline', async () => {
+    const { port: p, service, appendAudit } = port({ ok: true, ask: answered });
+    await p.answer({ askId: 'a1b2c3d4e5f6', decline: true });
+    expect(service.answerFromDashboard).toHaveBeenCalledWith({ askId: 'a1b2c3d4e5f6', decline: true });
+    expect(appendAudit).toHaveBeenCalledWith('/data/audit.jsonl', expect.objectContaining({ choice: 'decline', outcome: 'recorded' }));
+  });
+
   it('names who sent the answer when it was not the owner pressing a button', async () => {
     const { port: p, appendAudit } = port({ ok: true, ask: answered });
     await p.answer({ askId: 'a1b2c3d4e5f6', optionIndex: 1 }, { actor: 'lucy-operator' });

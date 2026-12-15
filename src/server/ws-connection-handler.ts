@@ -613,6 +613,7 @@ function wireWsMessageHandlers(
               askId: msg.askId,
               ...(msg.optionIndex !== undefined ? { optionIndex: msg.optionIndex } : {}),
               ...(msg.text !== undefined ? { text: msg.text } : {}),
+              ...(msg.decline === true ? { decline: true as const } : {}),
             })
             : undefined;
         } catch (err) {

@@ -236,6 +236,20 @@ describe('Needs you with questions and permission prompts', () => {
     expect(toggle().getAttribute('aria-expanded')).toBe('true');
   });
 
+  test('pressing the row of the second question opens that question in the dock, not the one already open', () => {
+    localStorage.setItem(AVATAR_PANEL_KEY, JSON.stringify({ enabled: true, minimized: false }));
+    __resetAvatarPanelPrefsForTests();
+    act(() => root.render(<><Panel findings={[]} healthy={[makeWorking()]} /><AvatarDock attentionCount={0} /></>));
+    act(() => handleOperatorAsks([
+      ask({ id: 'aaaaaaaaaaaa', expiresAt: Date.now() + 10 * 60_000 }),
+      ask({ id: 'bbbbbbbbbbbb', taskName: 'Second task', expiresAt: Date.now() + 20 * 60_000 }),
+    ]));
+    const openCard = () => container.querySelector<HTMLElement>('[data-testid="avatar-ask"][data-ask-state="pending"]');
+    expect(openCard()!.dataset.askId).toBe('aaaaaaaaaaaa');
+    act(() => rows()[1].click());
+    expect(openCard()!.dataset.askId).toBe('bbbbbbbbbbbb');
+  });
+
   test('a question that runs out leaves the list within 15 seconds, without a server push', () => {
     vi.useFakeTimers();
     try {

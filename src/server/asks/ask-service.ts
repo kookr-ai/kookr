@@ -49,6 +49,7 @@ import {
   systemAskTaskId,
   type CreateAskResult,
   type DashboardAnswerInput,
+  declinedAskTaskText,
 } from '../../shared/contracts/asks.js';
 import type { AskStore } from './ask-store.js';
 
@@ -635,14 +636,44 @@ export class AskService {
     // A question not yet announced (its Telegram message is still being sent) was never shown in the dashboard either.
     const asked = this.deps.store.get(input.askId);
     if (!asked || !askWasAnnounced(asked)) return { ok: false, reason: 'not_found' };
+    const given = [input.optionIndex !== undefined, input.text !== undefined, input.decline === true].filter(Boolean).length;
+    if (given !== 1) return { ok: false, reason: 'bad_option', ask: this.deps.store.get(input.askId) };
+    if (input.decline === true) return this.decline(input.askId);
     const hasOption = input.optionIndex !== undefined;
-    const hasText = input.text !== undefined;
-    if (hasOption === hasText) return { ok: false, reason: 'bad_option', ask: this.deps.store.get(input.askId) };
     return this.settle(
       input.askId,
       hasOption ? { optionIndex: input.optionIndex } : { text: input.text },
       { via: 'dashboard' },
     );
+  }
+
+  /**
+   * The operator chose not to answer, from the dashboard ("Don't answer"). The question closes as
+   * `cancelled/dismissed`, the Telegram message says so (which also removes its reminders), and the
+   * task is told to decide by itself: typed into its session, like the expiry notice, and also printed by
+   * an attached `kookr ask --wait`, which reads the resolution (typed as well, so a waiter that died is covered). Kookr's own questions are refused: each has a default
+   * it applies when the question closes, and the operator can pick that option instead.
+   */
+  private async decline(askId: string): Promise<AnswerResult> {
+    let ask = this.deps.store.get(askId);
+    if (!ask) return { ok: false, reason: 'not_found' };
+    if (ask.state === 'pending' && ask.expiresAt <= this.now()) await this.expire(ask.id);
+    ask = this.deps.store.get(askId) as AskRecord;
+    if (ask.state === 'expired') return { ok: false, reason: 'expired', ask };
+    if (ask.state === 'cancelled') return { ok: false, reason: 'cancelled', ask };
+    if (ask.state === 'answered') return { ok: false, reason: 'already_answered', ask };
+    if (ask.system !== undefined) return { ok: false, reason: 'not_declinable', ask };
+
+    const skipReason = this.notTypedReason(ask);
+    if (!this.transition(ask.id, 'cancelled', 'dismissed')) {
+      return { ok: false, reason: 'already_answered', ask: this.deps.store.get(ask.id) };
+    }
+    const done = this.deps.store.get(ask.id) as AskRecord;
+    await this.finalize(done, '🙅 Not answered: you chose not to answer this in Kookr.\nNothing more is needed here.');
+    if (skipReason === undefined) {
+      await this.deliver(done, declinedAskTaskText(done.id)).catch(() => undefined);
+    }
+    return skipReason === undefined ? { ok: true, ask: done } : { ok: true, ask: done, notTyped: skipReason };
   }
 
   /**

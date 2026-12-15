@@ -593,6 +593,41 @@ describe('AvatarDock: the minimised bubble grows into a decision', () => {
       expect(q('avatar-ask')).not.toBeNull();
     });
 
+    // The dead click: a row names one question, but the press used to open whichever card the strip already had open.
+    const openCard = () => container.querySelector<HTMLElement>('[data-testid="avatar-ask"][data-ask-state="pending"]');
+    test('pressing the row of a question that is not the open one opens that question, not the soonest', () => {
+      render(false);
+      push([ask('a', { expiresAt: NOW + 10 * MIN }), ask('b', { expiresAt: NOW + 20 * MIN })]);
+      expect(openCard()!.dataset.askId).toBe('a');
+      act(() => openLucyOnWaiting('question:b'));
+      expect(openCard()!.dataset.askId).toBe('b');
+    });
+
+    test('pressing the row of a question after the operator folded its card opens that question', () => {
+      render(false);
+      push([ask('a', { expiresAt: NOW + 10 * MIN }), ask('b', { expiresAt: NOW + 20 * MIN })]);
+      click(q('avatar-ask-collapse'));
+      expect(openCard()).toBeNull();
+      act(() => openLucyOnWaiting('question:b'));
+      expect(openCard()!.dataset.askId).toBe('b');
+    });
+
+    test('pressing the row of a question while Lucy is minimised opens her on that question', () => {
+      render(true);
+      push([ask('a', { expiresAt: NOW + 10 * MIN }), ask('b', { expiresAt: NOW + 20 * MIN })]);
+      act(() => openLucyOnWaiting('question:b'));
+      expect(openCard()!.dataset.askId).toBe('b');
+    });
+
+    test('pressing the row of an already open question shows it: it is scrolled into view', () => {
+      render(false);
+      push([ask('a')]);
+      const scrolled = vi.fn();
+      openCard()!.scrollIntoView = scrolled;
+      act(() => openLucyOnWaiting('question:a'));
+      expect(scrolled).toHaveBeenCalled();
+    });
+
     test('a press on a dashboard row moves keyboard focus into the strip, in an open panel and in one it had to open (#4271)', () => {
       render(false);
       push([ask('a')]);

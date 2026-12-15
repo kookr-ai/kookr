@@ -51,7 +51,7 @@ interface AskRecord {
   delivery?: { chatId: number; messageId: number };   // the Telegram message
   answer?: { kind: 'option'; index: number; label: string } | { kind: 'text'; text: string };
   answeredAt?: number; answeredBy?: number;
-  resolution?: 'answered' | 'expired' | 'cancelled' | 'task_gone' | 'delivery_failed';
+  resolution?: 'answered' | 'expired' | 'cancelled' | 'task_gone' | 'delivery_failed' | 'dismissed';
   sessionId?: string;    // the task's live session (tmux name) at ask time; see "Session pinning"
   taskDelivery?: 'delivered' | 'failed' | 'skipped';
 }
@@ -99,6 +99,17 @@ interface AskRecord {
   terminal the answer is still recorded (`answered`, `taskDelivery: skipped`,
   issue #3926), **nothing is typed into any session**, and the Telegram message
   is edited to say so. Records from before #3926 may hold `cancelled/task_gone`.
+* "Don't answer": the dashboard card of a task's question has a "Don't answer"
+  link, for a question the operator will not answer. It is the `answerAsk`
+  socket message with `decline: true` (owner only, audited as
+  `choice: decline`). The ask closes as `cancelled/dismissed`, the Telegram
+  message is edited to say so (its reminders go with it), and the task gets
+  `Operator chose not to answer ask <id>. Do not wait for an answer: decide by
+  yourself and carry on.` typed into its session (like the expiry notice, also
+  when a `kookr ask --wait` poll is attached, which prints the same
+  instruction and exits 6). Kookr's own
+  questions refuse it (`not_declinable`) and show no link: each applies its
+  default when it closes.
 * Session pinning (issue #3548): the ask records `sessionId`, the task's live
   session when the question was asked. The answer is typed only while the live
   session is that one or continues its conversation: crash recovery and an

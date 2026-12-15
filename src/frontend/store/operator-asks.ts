@@ -24,8 +24,8 @@ import {
 } from '../../shared/contracts/asks.js';
 import type { ClientMessage } from '../../shared/contracts/messages.js';
 
-/** What the operator chose on a card: one of the buttons, or typed text. */
-export type AskAnswerChoice = { optionIndex: number } | { text: string };
+/** What the operator chose on a card: one of the buttons, typed text, or "Don't answer" (`decline`). */
+export type AskAnswerChoice = { optionIndex: number } | { text: string } | { decline: true };
 
 /** The socket message that carries an answer given in Lucy's panel. */
 export function buildAnswerAskMessage(askId: string, choice: AskAnswerChoice): Extract<ClientMessage, { type: 'answerAsk' }> {
@@ -74,10 +74,11 @@ const REFUSAL_TEXT: Record<AnswerRejection | 'unavailable' | 'offline' | 'no_rep
   forged: 'The answer was refused.',
   already_answered: 'This question was already answered.',
   expired: 'This question expired before your answer arrived.',
-  cancelled: 'The task withdrew this question.',
+  cancelled: 'This question was closed before your answer arrived.',
   wrong_chat: 'The answer was refused.',
   bad_option: 'That answer is empty or too long (1000 characters at most).',
   text_not_allowed: 'This question only accepts the buttons.',
+  not_declinable: 'Kookr asked this one itself, so it needs one of its answers.',
   task_gone: 'The session that asked has ended, so the answer was not delivered.',
   unavailable: 'Questions are not available on this server.',
   offline: 'Not connected to Kookr. Try again in a moment.',
