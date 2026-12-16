@@ -148,9 +148,9 @@ allowOtherAuthors: <true|false>
 - All of Phase 0 (Steps 0a–0f): there is nothing to select, and `TARGET` is the `issues` number. Take `REPO` from `repo`. Resolve `CURRENT_USER` and `ISSUE_TITLE` exactly as Steps 0b and 0f do (`gh api user -q .login`, then the title, which also names the task).
 - Ralph and `.batch-stop`: write no `.batch-stop` and no `$RALPH_VERDICT_FILE`. That covers Phase 9, the verdict lines of Phase 8, the verdict write in Phase 2.6, and Phase 4's "report `verdict: stalled`" for a worktree collision (report the `worktree_collision` blocker in your final message instead). Report the PR URL and its final state, or the blocker, in your final message instead.
 - Self-continuation: never spawn a successor, whatever `selfContinuation` would say.
-- Slot release: Phase 8's "Releasing this task's slot" section (including its `/complete` call) does not apply. The caller's prompt says when to signal `completion-ready`; the Phase 8.5 lesson decision still comes first.
+- Slot release: Phase 8's "Releasing this task's slot" section (including its `/complete` call) does not apply. The caller's prompt says when to signal `completion-ready`; the Phase 8.4 follow-up decision and the Phase 8.5 lesson decision still come first.
 
-**What it keeps, unchanged.** Phase 0d's author check (run it once on `TARGET` with the `allowOtherAuthors` above, before reading the body), Phases 1, 2.5–2.7, 3–8 and 8.5. Nothing else in this playbook is optional because a caller delegated to it.
+**What it keeps, unchanged.** Phase 0d's author check (run it once on `TARGET` with the `allowOtherAuthors` above, before reading the body), Phases 1, 2.5–2.7, 3–8, 8.4 and 8.5. Nothing else in this playbook is optional because a caller delegated to it.
 
 **Four rules the unit entry settles (the two procedures used to disagree).**
 1. **Base branch.** Phase 3 decides it: `staging` when `origin/staging` exists, otherwise the repository's default branch. The caller does not pass a base; the caller's own context pack uses the same rule.
@@ -850,6 +850,62 @@ In Ralph loop mode, do nothing extra — the loop already advances to the next t
 2. `curl -sS -X POST "${KOOKR_API_BASE_URL:-http://127.0.0.1:4800}/api/tasks/${KOOKR_TASK_ID}/complete"` so the parent leaves `inProgress` now.
 
 Do **not** leave the parent running while the child works, and do **not** rely on the one-hour auto-close grace alone — dense chains (spawn every few minutes) otherwise stack multiple live parents and hit `MAX_ACTIVE_TASKS`. The successor inherits `autoCloseOnSignal` automatically (server-side, via `parentTaskId`). Do NOT signal or complete while unit work remains. In Ralph loop mode, ignore this: the loop owns the task lifecycle and writes a verdict instead (Phase 9). Full contract: `self-continuation-task` skill → "Releasing the Task Slot".
+
+## Phase 8.4: File the follow-ups found outside this issue (required before completion-ready)
+
+While delivering one issue you often find a real problem you must not fix in this PR. It may sit outside the unit's write scope, need its own design decision, or widen the PR. Writing it in the PR body or the final report is not enough: no task picks work out of merged PR bodies, so the problem gets lost (#4493). File it as an issue. This phase runs in every mode, unit entry included, and whether or not this run merges. Do it once the PR exists, before the merge when you can, and in any case before Phase 8.5.
+
+**What counts.** A concrete problem that a later task could deliver on its own: a bug, a wrong result, a missing guard, or a test gap in code this PR does not change. This includes any limitation you wrote into the PR body or report as a "follow-up", a "known gap", or something "outside this unit" or "not fixed here". It counts whoever found it: you, a pre-PR specialist, or a reviewer whose finding `independent-merge-review` §4a did not file.
+
+**What does not.** These are left out so the anti-flood rule of #3903 still holds:
+- nits and style;
+- ideas or "could be nicer" with no defect behind them;
+- anything this PR fixes;
+- review defects already in the PR's `review-followup` issue (§4a rule 4). Do not file them twice.
+
+**One issue per independent problem.** §4a bundles review defects into one checklist issue per PR. Those defects are small items in or next to this PR's files. A follow-up here is different: it is a separate unit of work in other code, and a later task claims and delivers it alone. Put two findings in one issue only when one fix closes both.
+
+**Body.** Each issue says:
+- what is wrong, naming the file and function;
+- who is affected and how badly;
+- a suggested fix;
+- one acceptance check;
+- the line `Found while delivering #<TARGET> (PR #<PR_NUMBER>)`.
+
+Label it with the repository's own labels (`gh label list`): `bug` for a defect, `enhancement` otherwise.
+
+Every filing goes through the issue budget and the logged dedupe (`github-issue-workflow` §1). Never fall back to a bare `gh issue create` when a check fails:
+
+```bash
+# FU_COUNT = how many follow-ups you are about to file. Budget once, then dedupe each one.
+PLAN=$(kookr emission plan --repo "$REPO" --requested "$FU_COUNT" --json) || PLAN=""
+ALLOWED=$(printf '%s' "$PLAN" | jq -r '.plan.allowedBudget // 0' 2>/dev/null)
+FILED=""
+file_followup() {   # $1 = title, $2 = body file, $3 = label. Appends the outcome to FILED.
+  local dedupe match url
+  dedupe=$(kookr emission dedupe --repo "$REPO" --title "$1" --json) || dedupe=""
+  match=$(printf '%s' "$dedupe" | jq -r 'select(.isDuplicate == true) | .match.number' 2>/dev/null)
+  if [ -n "$match" ]; then
+    # An open issue already covers it: add what you found there instead of opening another.
+    gh issue comment "$match" --repo "$REPO" --body-file "$2" >/dev/null && FILED="$FILED #$match"
+  elif [ -n "$dedupe" ] && [ "${ALLOWED:-0}" -ge 1 ] 2>/dev/null; then
+    url=$(gh issue create --repo "$REPO" --title "$1" --label "$3" --body-file "$2") || return 1
+    ALLOWED=$((ALLOWED - 1)); FILED="$FILED #${url##*/}"
+  else
+    kookr emission defer --repo "$REPO" --title "$1" --source implement-github-issue \
+      --reason "issue budget refused or a check failed"
+    FILED="$FILED deferred:\"$1\""
+  fi
+}
+# file_followup "<title>" /tmp/followup-1.md bug   (once per follow-up; call it directly, not in $(...))
+```
+
+List the outcome in the PR body under `## Follow-ups`, editing the body after the merge if needed, and in your final report. Then record the decision in the Bash hook trail, as Phase 8.5 does for lessons. Print exactly one line:
+
+```bash
+printf 'Follow-up decision: filed%s\n' "$FILED"                # issues filed, commented on or deferred
+printf 'Follow-up decision: none: %s\n' '<one-line reason>'    # nothing outside the issue was found
+```
 
 ## Phase 8.5: Post-task KB lesson decision (required before completion-ready)
 

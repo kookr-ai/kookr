@@ -308,6 +308,28 @@ describe('implement-github-issue playbook', () => {
     expect(phase9Idx).toBeGreaterThan(phase85Idx);
   });
 
+  test('Phase 8.4 files out-of-scope follow-ups through the issue budget before the lesson decision (#4493)', () => {
+    // A problem the implementer leaves unfixed must become an issue, not only a
+    // PR-body note: no task picks work out of merged PR bodies.
+    const phase84Idx = pb.body.indexOf('Phase 8.4: File the follow-ups found outside this issue');
+    const phase85Idx = pb.body.indexOf('Phase 8.5: Post-task KB lesson decision');
+    expect(phase84Idx).toBeGreaterThan(0);
+    expect(phase85Idx).toBeGreaterThan(phase84Idx);
+    const phase84 = pb.body.slice(phase84Idx, phase85Idx);
+    // Every filing goes through the budget and the logged dedupe, and defers on refusal.
+    expect(phase84).toContain('kookr emission plan --repo "$REPO" --requested "$FU_COUNT" --json');
+    expect(phase84).toContain('kookr emission dedupe --repo "$REPO"');
+    expect(phase84).toContain('kookr emission defer --repo "$REPO"');
+    expect(phase84).toContain('Never fall back to a bare `gh issue create`');
+    // The #3903 anti-flood rule holds: nits and the review issue's defects are excluded.
+    expect(phase84).toContain('nits and style');
+    expect(phase84).toContain('Do not file them twice');
+    // The decision is visible in the hook trail, and unit entry runs the phase.
+    expect(phase84).toContain("printf 'Follow-up decision: filed%s\\n'");
+    expect(phase84).toContain("printf 'Follow-up decision: none: %s\\n'");
+    expect(pb.body).toContain('Phases 1, 2.5–2.7, 3–8, 8.4 and 8.5.');
+  });
+
   test('self-continuation handoff is terminal-agnostic with a mandatory pre-completion gate', () => {
     // Regression guard: a self-continuation chain must not die on the first
     // non-implementable / low-value / stalled target. The handoff must fire on

@@ -1041,7 +1041,7 @@ describe('one delivery procedure: the IGI unit entry used by Deliver GitHub Issu
       expect(igi.indexOf('## Unit entry')).toBeGreaterThan(-1);
       expect(igi.indexOf('## Unit entry')).toBeLessThan(igi.indexOf('## Phase 0: Pick the next target'));
       expect(unit).toContain('UNIT ENTRY: implement-github-issue');
-      for (const piece of ['All of Phase 0', '`.batch-stop`', '`$RALPH_VERDICT_FILE`', 'Self-continuation', 'Slot release', 'Phases 1, 2.5–2.7, 3–8 and 8.5']) {
+      for (const piece of ['All of Phase 0', '`.batch-stop`', '`$RALPH_VERDICT_FILE`', 'Self-continuation', 'Slot release', 'Phases 1, 2.5–2.7, 3–8, 8.4 and 8.5']) {
         expect(unit).toContain(piece);
       }
       expect(igi).toContain('(In **unit entry** mode this phase is replaced by the fail-closed check');
