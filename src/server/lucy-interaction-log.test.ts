@@ -457,7 +457,7 @@ describe('operator_turn records', () => {
       log.recordOperatorTurn!({
         conversationId: 'c1', end: 'answered', asked: 'What is running?', answer: 'Two tasks.',
         tools: ['read_board', 'x'.repeat(500), ...Array.from({ length: 40 }, () => 'read_task')],
-        model: 'deepseek/deepseek-v4.1-flash-1017', provider: 'Cohere', steps: 2,
+        model: 'deepseek/deepseek-v4.1-flash-1214', provider: 'Cohere', steps: 2,
         firstTextMs: 900, totalMs: 2100, inputTokens: 2400, outputTokens: 42, costUsd: 0.0003,
         askedWords: 3, answerWords: 2,
         ...({ toolResults: ['terminal output that must never be logged'] } as object),
@@ -467,7 +467,7 @@ describe('operator_turn records', () => {
       expect(rec).toEqual({
         v: 1, ts: expect.any(String), kind: 'operator_turn', conversationId: 'c1', end: 'answered',
         asked: 'What is running?', answer: 'Two tasks.', tools: expect.any(Array),
-        model: 'deepseek/deepseek-v4.1-flash-1017', provider: 'Cohere', steps: 2,
+        model: 'deepseek/deepseek-v4.1-flash-1214', provider: 'Cohere', steps: 2,
         firstTextMs: 900, totalMs: 2100, inputTokens: 2400, outputTokens: 42, costUsd: 0.0003,
         askedWords: 3, answerWords: 2,
       });

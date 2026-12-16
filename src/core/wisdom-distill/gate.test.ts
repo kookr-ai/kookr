@@ -12,7 +12,7 @@ describe('modelFamily', () => {
     expect(modelFamily('anthropic/claude-sonnet-5-5')).toBe('anthropic');
     expect(modelFamily('gpt-5.6-luna-pro')).toBe('openai');
     expect(modelFamily('openai/gpt-5.6-luna-pro')).toBe('openai');
-    expect(modelFamily('deepseek/deepseek-v4.1-flash-1017')).toBe('deepseek');
+    expect(modelFamily('deepseek/deepseek-v4.1-flash-1214')).toBe('deepseek');
     expect(modelFamily('qwen/qwen3.8-flash')).toBe('qwen');
     expect(modelFamily('google/gemini-3.8-flash')).toBe('google');
     expect(modelFamily('x-ai/grok-4.6')).toBe('xai');

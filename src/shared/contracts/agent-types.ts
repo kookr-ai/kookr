@@ -319,7 +319,7 @@ export const AGY_CLI_MODEL_IDS = [
 ] as const;
 /**
  * opencode models are free-form `provider/model` ids (e.g.
- * `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017`), so there is no fixed
+ * `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214`), so there is no fixed
  * allowlist; {@link isValidOpenCodeModelId} validates the shape instead.
  */
 export const OPENCODE_MODEL_IDS = [] as const;

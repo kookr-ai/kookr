@@ -111,7 +111,7 @@ export const DEFAULT_OPENCODE_PROMPT_SUBMIT_CONFIRM_TIMEOUT_MS = 30_000;
 /** Default TUI heap cap (MB); see KOOKR_OPENCODE_RAM_LIMIT_MB. */
 export const DEFAULT_OPENCODE_RAM_LIMIT_MB = 512;
 export const DEFAULT_OPENCODE_PROVIDER_ID = 'deepinfra';
-export const DEFAULT_OPENCODE_MODEL_ID = 'deepseek-ai/DeepSeek-V4.1-Flash-1017';
+export const DEFAULT_OPENCODE_MODEL_ID = 'deepseek-ai/DeepSeek-V4.1-Flash-1214';
 export const DEFAULT_OPENCODE_BASE_URL = 'https://api.deepinfra.com/v1/openai';
 export const DEFAULT_OPENCODE_API_KEY_ENV = 'OPENAI_API_KEY';
 

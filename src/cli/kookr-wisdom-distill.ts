@@ -56,7 +56,7 @@ Exit codes: 0 done or already ran; 1 error; 2 usage; 3 another run holds the loc
  * fallback. A DeepSeek drafter therefore gets "gate unavailable".
  */
 export const CHECKER_MODELS: ReadonlyArray<{ model: string; family: ModelFamily }> = [
-  { model: 'deepseek/deepseek-v4.1-flash-1017', family: 'deepseek' },
+  { model: 'deepseek/deepseek-v4.1-flash-1214', family: 'deepseek' },
 ];
 
 export interface WisdomDistillIo {

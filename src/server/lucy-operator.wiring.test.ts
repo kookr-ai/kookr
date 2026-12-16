@@ -97,7 +97,7 @@ describe('Lucy operator wiring (real server, fake model provider)', () => {
     warnings: [],
     model: {
       apiKey: 'sk-or-wiring',
-      model: 'deepseek/deepseek-v4.1-flash-1017',
+      model: 'deepseek/deepseek-v4.1-flash-1214',
       baseUrl: `http://127.0.0.1:${portOf(provider)}/api/v1`,
       providers: [],
       reasoning: 'medium',
@@ -204,7 +204,7 @@ describe('Lucy operator wiring (real server, fake model provider)', () => {
     expect(received).toHaveLength(2);
 
     const health = (await (await fetch(`${baseUrl}/api/health`)).json()) as { lucyOperator: Record<string, unknown> };
-    expect(health.lucyOperator).toMatchObject({ configured: true, model: 'deepseek/deepseek-v4.1-flash-1017', breakerOpen: true, lastSuccessAt: null });
+    expect(health.lucyOperator).toMatchObject({ configured: true, model: 'deepseek/deepseek-v4.1-flash-1214', breakerOpen: true, lastSuccessAt: null });
     expect(health.lucyOperator.lastFailure).toContain('Sail Research');
 
     // The breaker is open: the third turn is answered from the board without reaching the provider.
@@ -242,7 +242,7 @@ describe('Lucy operator wiring (real server, fake model provider)', () => {
     expect(received).toHaveLength(2);
     expect(received[0]!.auth).toBe('Bearer sk-or-wiring');
     expect(received[0]!.body).toMatchObject({
-      model: 'deepseek/deepseek-v4.1-flash-1017',
+      model: 'deepseek/deepseek-v4.1-flash-1214',
       stream: true,
       reasoning: { effort: 'medium' },
     });
@@ -268,7 +268,7 @@ describe('Lucy operator wiring (real server, fake model provider)', () => {
       asked: 'Show me the login task.',
       answer: 'Fix login flow is on your screen.',
       tools: ['show_task'],
-      model: 'deepseek/deepseek-v4.1-flash-1017',
+      model: 'deepseek/deepseek-v4.1-flash-1214',
       provider: 'Cohere',
       steps: 2,
     });

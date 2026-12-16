@@ -32,14 +32,14 @@ describe('resolveLucyOperatorConfig', () => {
       warnings: [],
       model: {
         apiKey: 'sk-or-key',
-        model: 'deepseek/deepseek-v4.1-flash-1017',
+        model: 'deepseek/deepseek-v4.1-flash-1214',
         baseUrl: 'https://openrouter.ai/api/v1',
         providers: [],
         reasoning: 'medium',
         appTitle: 'Kookr',
       },
     });
-    expect(DEFAULT_LUCY_OPERATOR_MODEL).toBe('deepseek/deepseek-v4.1-flash-1017');
+    expect(DEFAULT_LUCY_OPERATOR_MODEL).toBe('deepseek/deepseek-v4.1-flash-1214');
     expect(DEFAULT_LUCY_OPERATOR_PROVIDERS).toEqual([]);
   });
 
@@ -190,7 +190,7 @@ describe('resolveLucyOperatorConfig: the service (Baseten or OpenRouter)', () =>
   describe('an install that already runs on OpenRouter stays there (upgrade trap)', () => {
     const BOTH = { ...BT, ...KEY };
     test.each([
-      ['the OpenRouter default model is set', { KOOKR_LUCY_OPERATOR_MODEL: 'deepseek/deepseek-v4.1-flash-1017' }],
+      ['the OpenRouter default model is set', { KOOKR_LUCY_OPERATOR_MODEL: 'deepseek/deepseek-v4.1-flash-1214' }],
       ['an OpenRouter provider list is set', { KOOKR_LUCY_OPERATOR_PROVIDERS: 'deepinfra/fp8' }],
     ])('both keys, service not chosen, %s: OpenRouter, with one note', (_name, extra) => {
       const result = resolveLucyOperatorConfig({ ...BOTH, ...extra });
@@ -199,11 +199,11 @@ describe('resolveLucyOperatorConfig: the service (Baseten or OpenRouter)', () =>
     });
 
     test('naming Baseten overrides it', () => {
-      expect(resolveLucyOperatorConfig({ ...BOTH, KOOKR_LUCY_OPERATOR_MODEL: 'deepseek/deepseek-v4.1-flash-1017', KOOKR_LUCY_OPERATOR_PROVIDER: 'baseten' })).toMatchObject({ provider: 'baseten' });
+      expect(resolveLucyOperatorConfig({ ...BOTH, KOOKR_LUCY_OPERATOR_MODEL: 'deepseek/deepseek-v4.1-flash-1214', KOOKR_LUCY_OPERATOR_PROVIDER: 'baseten' })).toMatchObject({ provider: 'baseten' });
     });
 
     test('a Baseten key alone, or another model id, still means Baseten', () => {
-      expect(resolveLucyOperatorConfig({ ...BT, KOOKR_LUCY_OPERATOR_MODEL: 'deepseek/deepseek-v4.1-flash-1017' })).toMatchObject({ provider: 'baseten' });
+      expect(resolveLucyOperatorConfig({ ...BT, KOOKR_LUCY_OPERATOR_MODEL: 'deepseek/deepseek-v4.1-flash-1214' })).toMatchObject({ provider: 'baseten' });
       expect(resolveLucyOperatorConfig({ ...BOTH, KOOKR_LUCY_OPERATOR_MODEL: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast' })).toMatchObject({ provider: 'baseten', warnings: [] });
     });
   });

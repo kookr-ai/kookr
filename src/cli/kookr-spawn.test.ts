@@ -244,8 +244,8 @@ describe('parseArgs', () => {
   it('accepts opencode with provider/model ids and rejects non-provider ids for it', () => {
     expect(parseArgs(['--agent', 'opencode']).agent).toBe('opencode');
     expect(
-      parseArgs(['-a', 'opencode', '--model', 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017']).model,
-    ).toBe('deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017');
+      parseArgs(['-a', 'opencode', '--model', 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214']).model,
+    ).toBe('deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214');
     expect(() => parseArgs(['-a', 'opencode', '--model', 'claude-opus-5'])).toThrow(UsageError);
     expect(() => parseArgs(['-a', 'opencode', '--model', 'a//b'])).toThrow(UsageError);
     // provider/model ids are opencode-only: other agents keep the fixed allowlist.
@@ -255,7 +255,7 @@ describe('parseArgs', () => {
 
   it('keeps the opencode model-id mirror in parity with isValidOpenCodeModelId', () => {
     const cases = [
-      'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017', 'openai/gpt-5', 'a/b', 'a/b:free', 'p/m/x.y_z',
+      'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214', 'openai/gpt-5', 'a/b', 'a/b:free', 'p/m/x.y_z',
       'noslash', '/lead', 'trail/', 'a//b', 'a/../b', 'a/b c', 'a/b;rm', '-a/b', 'a/-b', 'a/b$',
       `p/${'x'.repeat(200)}`, '',
     ];

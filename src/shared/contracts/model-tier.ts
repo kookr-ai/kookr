@@ -28,7 +28,7 @@ export function resolveModelTier(
     case 'agy-cli':
       return { model: 'gemini-4-carbon-low' };
     case 'opencode':
-      return { model: 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017' };
+      return { model: 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214' };
     case 'hermes-fleet':
       // hermes-fleet is identity-only (jeanibarz/hermes-fleet#15): Kookr never launches it, so it
       // never resolves a tier model. Its reasoning model is locked inside its

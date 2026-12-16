@@ -1502,11 +1502,11 @@ describe('diagnostics routes', () => {
         taskStore: new TaskStore(),
         queue: new AttentionQueue(),
         buildInfo: {} as never,
-        lucyOperatorConfig: { enabled: true, ok: true, warnings: [], launch: true, model: { apiKey: 'sk-or-secret', model: 'deepseek/deepseek-v4.1-flash-1017', baseUrl: 'https://x', providers: [], reasoning: 'medium' } },
+        lucyOperatorConfig: { enabled: true, ok: true, warnings: [], launch: true, model: { apiKey: 'sk-or-secret', model: 'deepseek/deepseek-v4.1-flash-1214', baseUrl: 'https://x', providers: [], reasoning: 'medium' } },
         lucyModelHealth: { guard: (port) => port, recordFailure: () => {}, snapshot: () => snapshot },
       }).request('/api/health');
       const body = (await res.json()) as { lucyOperator?: unknown };
-      expect(body.lucyOperator).toEqual({ configured: true, provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash-1017', ...snapshot });
+      expect(body.lucyOperator).toEqual({ configured: true, provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash-1214', ...snapshot });
       expect(JSON.stringify(body)).not.toContain('sk-or-secret');
     });
 

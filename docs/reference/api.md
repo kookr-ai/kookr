@@ -597,7 +597,7 @@ no silent fallback. Allowed base ids for `claude-code`:
 For `codex-cli`, the accepted raw pin is `gpt-6-astra`. `grok-build` rejects a
 raw per-task `model` pin (use `modelTier` for portable policy or the
 agent-specific environment setting). `opencode` takes a free-form
-`provider/model` id (for example `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017`),
+`provider/model` id (for example `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214`),
 validated by shape only: a provider segment, then one or more model segments,
 no whitespace, shell metacharacters or `..`, at most 200 characters.
 Omitting `model` leaves the agent
@@ -611,7 +611,7 @@ default → unset**.
 value is `small`, which resolves after Kookr has selected the final agent:
 Claude Code → `claude-haiku-4-5`, Codex CLI → `gpt-5.6-luna` with `high`
 reasoning, Grok Build → `grok-4.6`, opencode →
-`deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017`. It cannot be combined with raw `model` or
+`deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214`. It cannot be combined with raw `model` or
 `effort` pins. A schedule can persist the same field while omitting `agentType`,
 so every fire follows the live Kookr default and then resolves the matching
 small target. Codex tier launches require the Kookr Codex fork's per-task model

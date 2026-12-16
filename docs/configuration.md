@@ -74,12 +74,12 @@ single provider:
 
 ```bash
 KOOKR_LLM_PROVIDER=openrouter        # openrouter | requesty | baseten | groq | gemini | anthropic | auto
-KOOKR_LLM_MODEL=deepseek/deepseek-v4.1-flash-1017
+KOOKR_LLM_MODEL=deepseek/deepseek-v4.1-flash-1214
 KOOKR_LLM_BASE_URL=https://openrouter.ai/api/v1
 ```
 
 **OpenRouter** is an OpenAI-compatible paid provider; Kookr defaults it to
-`deepseek/deepseek-v4.1-flash-1017` and sends every request with
+`deepseek/deepseek-v4.1-flash-1214` and sends every request with
 `reasoning: {enabled: false}` and no `provider` field: the routing rule on the
 OpenRouter account chooses the upstream, and Kookr never pins one. Hidden
 reasoning is off because this model otherwise spends short `max_tokens`

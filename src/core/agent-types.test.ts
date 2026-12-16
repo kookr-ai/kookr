@@ -669,7 +669,7 @@ describe('opencode agent type', () => {
   });
 
   test.each([
-    'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017',
+    'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214',
     'openrouter/anthropic/claude-sonnet-4.5',
     'provider/model:free',
   ])('accepts provider/model id %s', (model) => {

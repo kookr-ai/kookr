@@ -135,7 +135,7 @@ function fakeChecker(opts: { family?: ModelFamily; verdicts?: CheckOutcome[]; un
   const calls: FakeChecker['calls'] = [];
   const verdicts = [...(opts.verdicts ?? [])];
   const checker: BlindChecker = {
-    model: 'deepseek/deepseek-v4.1-flash-1017',
+    model: 'deepseek/deepseek-v4.1-flash-1214',
     family: opts.family ?? 'deepseek',
     async check(payload) {
       calls.push({ payload, serialized: JSON.stringify(payload) });
@@ -298,11 +298,11 @@ describe('the gate', () => {
     expect(Object.keys(approval).sort()).toEqual(['approved_by', 'at', 'evidence', 'method']);
     expect(approval.method).toBe('panel');
     expect(approval.approved_by).toContain('claude-opus-5-5');
-    expect(approval.approved_by).toContain('deepseek/deepseek-v4.1-flash-1017');
+    expect(approval.approved_by).toContain('deepseek/deepseek-v4.1-flash-1214');
     const evidence = approval.evidence.join('\n');
     expect(evidence).toContain('3 sources from 2 tasks');
     expect(evidence).toContain('validate --strict');
-    expect(evidence).toContain('blind check by deepseek/deepseek-v4.1-flash-1017 (deepseek family)');
+    expect(evidence).toContain('blind check by deepseek/deepseek-v4.1-flash-1214 (deepseek family)');
     expect(evidence).toContain('drafted by claude-opus-5-5 (anthropic family)');
     // The entry carries the real sources, with tasks only where recorded.
     const entry = readFileSync(join(store, 'techniques', 'w-2026-w48-01.md'), 'utf8');
@@ -382,7 +382,7 @@ describe('the gate', () => {
     await cycle(fixture(), checker, [technique(0)]);
     const report = readReport();
     expect(report.applied).toEqual([]);
-    expect(report.rejected[0]!.reason).toBe('blind check by deepseek/deepseek-v4.1-flash-1017: reject (a platitude)');
+    expect(report.rejected[0]!.reason).toBe('blind check by deepseek/deepseek-v4.1-flash-1214: reject (a platitude)');
     expect(storeIds()).not.toContain('techniques/w-2026-w48-01.md');
   });
 
@@ -425,8 +425,8 @@ describe('the gate', () => {
     const report = readReport();
     expect(report.applied.map((a) => a.claim)).toEqual([technique(0).claim]);
     expect(report.rejected.map((x) => x.reason)).toEqual([
-      'gate unavailable: deepseek/deepseek-v4.1-flash-1017 stopped answering (auth)',
-      'gate unavailable: deepseek/deepseek-v4.1-flash-1017 stopped answering (auth)',
+      'gate unavailable: deepseek/deepseek-v4.1-flash-1214 stopped answering (auth)',
+      'gate unavailable: deepseek/deepseek-v4.1-flash-1214 stopped answering (auth)',
     ]);
     expect(checker.calls).toHaveLength(2);
   });
@@ -720,7 +720,7 @@ describe('recovery after a run that died', () => {
     };
     await cycle(fixture(), checker, [technique(0), technique(1)], { over: { checker: throwing } });
     const report = readReport();
-    expect(report.rejected[0]!.reason).toBe('blind check by deepseek/deepseek-v4.1-flash-1017 gave no verdict (TypeError)');
+    expect(report.rejected[0]!.reason).toBe('blind check by deepseek/deepseek-v4.1-flash-1214 gave no verdict (TypeError)');
     expect(report.applied).toHaveLength(1);
   });
 
