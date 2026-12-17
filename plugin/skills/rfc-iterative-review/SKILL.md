@@ -50,6 +50,15 @@ Write the initial draft at `docs/rfc/rfc-<slug>.md` following the project's exis
 
 Study existing RFCs in `docs/rfc/` for tone, depth, and structure. Match them — don't invent a new format.
 
+### Propose builds, not measurement gates
+
+When the operator asks "what should we add" and the evidence already answers it, the proposal is a list of things to build, each specified concretely enough to implement: the event, message or field, what it carries, and where it goes. It is not a measurement plan with the features listed as "candidates".
+
+- **Finished features ship on.** A slice ships switched on and is measured after it ships. Do not put a reversible slice behind an off-by-default flag, an A/B, an oracle ceiling, a power analysis or a "decided by measurement" table. The only exceptions are the four hard-to-undo cases: the slice deletes or migrates data, spends money beyond normal model usage, sends something to a third party, or needs a credential or service the host may not have. Name the case that applies. "Old checkpoints or old clients would need retraining or an update" is not on that list when the repository already has a routine for it, such as a release train, a retrain or a version bump.
+- **External evidence counts.** When several independent sources converge, such as shipped products, field doctrine, published studies or the operator's own commissioned research, that is evidence, not opinion. Do not demand an in-repo experiment before building a cheap, reversible slice that this evidence supports.
+- **Measurement cannot cost more than the build.** If the proposed gate (A/B runs, seeds, a new eval section) costs more than building the slice and reverting it, build the slice instead. A measurement is a follow-up attached to a shipped slice, not a precondition for building it.
+- **The repository's own policy wins.** If the repository says new features default on (a PR template, CLAUDE.md or a contributing guide), the RFC follows it. Do not turn the policy into an open question for the operator.
+
 ## Phase 2 — Iterative Critic Review
 
 Run **3 review rounds** by default (the task prompt may specify a different number).
@@ -80,7 +89,7 @@ Launch the following subagents **in parallel** using the Agent tool. Select crit
 | `failure-mode-analyst` | Always — finds hidden assumptions, edge cases, what could go wrong |
 | `design-minimalist` | Always — catches over-abstraction, YAGNI violations, accidental complexity |
 | `socratic-challenger` | Always — exposes gaps through probing questions |
-| `ambition-amplifier` | Rounds 1-2 only, paired with `design-minimalist` (counterweight). Skip after round 3 unless the latest revision adds new "deferred" or "future work" items. |
+| `ambition-amplifier` | **Required in every round where `design-minimalist` runs, in rounds 1-2**, as its counterweight. Also required in any round after a revision that moved slices to "deferred", "future work", "candidates" or "gated on measurement". Otherwise skip after round 3. |
 | `assumption-archaeologist` | When the RFC proposes changes to behavior originally justified by an ADR's reasoning. Skip for UI polish, documentation-only RFCs, or organizational changes — the agent will respond "Out of scope". |
 | `operability-reviewer` | When the RFC affects runtime behavior, monitoring, recovery |
 | `delivery-pragmatist` | When the RFC involves migration, phased rollout, or risky sequencing |
@@ -104,6 +113,10 @@ Before launching a round's panel, run this gate. It converts the old prose rule 
 **The cap limits breadth, not depth.** `N` counts *distinct lenses in a round*. It never limits a single critic from re-reading source or re-verifying a suspicious pack claim, and it never suppresses the mandatory post-round-1 empirical check. See "Preserving redundancy" below.
 
 ### Adversarial pair: `ambition-amplifier` + `design-minimalist`
+
+A panel without the amplifier has only lenses that remove, delay or gate things: failure-mode analysis, minimalism and delivery all pull toward less. Several rounds of that panel shrink any proposal toward a measurement plan. Do not launch `design-minimalist` in rounds 1-2 without `ambition-amplifier` in the same round.
+
+**Brief critics neutrally.** Do not write a critic prompt that presumes the answer, such as "is the evidence strong enough for each slice?", "are the A/B gates measurable?" or "should any slice be cut or delayed?". Ask what the design gets wrong. A leading prompt overrides the critic's own defaults, including the ship-on rule.
 
 The two are deliberately paired adversaries — one pulls toward bigger scope, one pulls toward less code. When both produce conflicting verdicts on the same scope, the author writes one sentence in the RFC's "Critic feedback incorporated" section naming which they agreed with and why. The choice is not optional — leaving it implicit means the contradiction was rationalized rather than resolved.
 
@@ -156,10 +169,10 @@ The efficiency measures above (shared pack, panel cap) cut *wasteful* redundancy
 
 ### After each round
 
-1. **Triage feedback** — categorize each finding as: incorporate, reject with reason, or defer
+1. **Triage feedback** — categorize each finding as: incorporate, reject with reason, or defer. **Demoting a build slice is a scope change, not a simplification.** Turning a slice into a "candidate", gating it on a measurement or putting it behind an off-by-default flag is incorporated only if the finding names one of the four hard-to-undo cases (see "Propose builds, not measurement gates"). Otherwise reject it with that reason. "Simplify how a slice is built" is substantive; "do not build it yet" is not, unless it names one of those four cases.
 2. **Edit the RFC** — apply incorporated feedback directly to the document
 3. **Add a revision note** — at the bottom of the RFC or in the Status line (e.g., `Draft (v2 — post-review revision)`)
-4. **Intent preservation check** — before deciding whether to continue, re-read the original user ask, the RFC's Non-Goals, and its Alternatives considered section. Identify any explicit user motivation, constraint, or rejected alternative that is load-bearing. Verify the post-critic design still honors each one. If critic feedback would pivot away from one, the next revision must present that pivot as an explicit tradeoff/choice, not as the silent recommendation. If the original ask has no load-bearing motivation or rejected alternative, record this as a no-op: `Intent preservation check: no load-bearing motivation.`
+4. **Intent preservation check** — before deciding whether to continue, re-read the original user ask, the RFC's Non-Goals, and its Alternatives considered section. Identify any explicit user motivation, constraint, or rejected alternative that is load-bearing. Verify the post-critic design still honors each one. If critic feedback would pivot away from one, the next revision must present that pivot as an explicit tradeoff/choice, not as the silent recommendation. If the original ask has no load-bearing motivation or rejected alternative, record this as a no-op: `Intent preservation check: no load-bearing motivation.` **Relabelling does not pass this check.** If the operator asked for things to add and the RFC now builds fewer of them, calling the rest "a sequence with gates", "candidates" or "decided by measurement" does not preserve the intent. Count the items the operator asked for that the RFC will build now. If that count dropped, restore those items or state the drop as a tradeoff in the summary the operator reads first.
 5. **Early convergence** — if a round produces no substantive findings (only minor or already-addressed items), you may stop iterating early. Note this in your summary.
 6. **Before leaving Phase 2 — run the consensus attack** (below) **once**. This step is unconditional: it fires on *every* exit from the review loop, whether you converged early, exhausted the scheduled rounds, or stopped because probes falsified the premise. Do not treat it as a rider on early convergence — a last round that produced findings still exits through here.
 
