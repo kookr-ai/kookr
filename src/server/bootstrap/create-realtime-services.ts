@@ -28,7 +28,11 @@ import {
 } from '../viewer-connection-registry.js';
 import { ViewerAwareBroadcaster } from '../viewer-broadcaster.js';
 import { SnapshotStreamSequencer, stampSnapshotPosition, type StreamPosition } from '../snapshot-stream-sequencer.js';
-import { buildDeltaFromSnapshots, readWsDeltaEnabledFromEnv } from '../snapshot-delta.js';
+import {
+  buildDeltaFromSnapshots,
+  createSnapshotDeltaCache,
+  readWsDeltaEnabledFromEnv,
+} from '../snapshot-delta.js';
 import type { SnapshotPayloadSizeObservation } from '../snapshot-payload-size-policy.js';
 import type { Scope } from '../viewer-data-policy.js';
 import type { IsActorAllowedTerminalSession } from '../terminal-scope.js';
@@ -228,6 +232,7 @@ export async function createRealtimeServices(deps: RealtimeServicesDeps): Promis
   const enableWsDelta = (deps.enableWsDelta ?? readWsDeltaEnabledFromEnv()) && !!sequencer;
   /** Last fully-enriched snapshot that was stamped and fanned out (delta baseline). */
   let lastBroadcastSnapshot: SnapshotMessage | undefined;
+  const snapshotDeltaCache = createSnapshotDeltaCache();
   const broadcaster = new ViewerAwareBroadcaster({
     registry,
     buildScopedSnapshot:
@@ -339,7 +344,7 @@ export async function createRealtimeServices(deps: RealtimeServicesDeps): Promis
       if (enableWsDelta && lastBroadcastSnapshot) {
         const previous = lastBroadcastSnapshot;
         lastBroadcastSnapshot = msg;
-        const { delta } = buildDeltaFromSnapshots(previous, msg);
+        const { delta } = buildDeltaFromSnapshots(previous, msg, snapshotDeltaCache);
         broadcaster.broadcastDelta(delta, msg, previous.agents);
         return;
       }

@@ -1935,5 +1935,57 @@ describe('HookFileWatcher', () => {
         pollWatcher.stopAll();
       }
     }, 6000);
+
+    test('stop() while pollUntilExists stat() is in flight does not resurrect a watcher', async () => {
+      const tmuxName = 'kookr-poll-stop-race';
+      const hookFile = join(tempDir, `${tmuxName}.jsonl`);
+      let statStarted!: () => void;
+      const statStartedPromise = new Promise<void>((resolve) => { statStarted = resolve; });
+      let resolveStat!: () => void;
+      const statGate = new Promise<void>((resolve) => { resolveStat = resolve; });
+      let statCalls = 0;
+
+      const raceWatcher = new HookFileWatcher(tempDir, adapter, {
+        pollUntilExistsIntervalMs: 10,
+        statFile: async () => {
+          statCalls += 1;
+          statStarted();
+          await statGate;
+          return {};
+        },
+      });
+      registerSession(tmuxName);
+
+      try {
+        raceWatcher.watch(tmuxName, { replayExisting: true });
+        expect(raceWatcher.isWatching(tmuxName)).toBe(true);
+
+        // Wait until the pollUntilExists tick has entered await statFile(filePath).
+        await statStartedPromise;
+        expect(statCalls).toBe(1);
+
+        // Create the file on disk (so a buggy resurrection watch() would succeed),
+        // then stop() while statFile() is still pending.
+        writeFileSync(hookFile, JSON.stringify({
+          session_id: 'sess-race',
+          transcript_path: '/tmp/t.jsonl',
+          cwd: '/tmp',
+          hook_event_name: 'SessionStart',
+        }) + '\n');
+        raceWatcher.stop(tmuxName);
+        expect(raceWatcher.isWatching(tmuxName)).toBe(false);
+
+        // Now settle the in-flight stat(): without the post-await stopped/sentinel
+        // guard, pollUntilExists would call this.watch() and resurrect the watcher.
+        resolveStat();
+        await new Promise((r) => setTimeout(r, 40));
+
+        expect(raceWatcher.isWatching(tmuxName)).toBe(false);
+        expect(healthOf(raceWatcher, tmuxName)).toBeUndefined();
+        expect(events).toHaveLength(0);
+      } finally {
+        raceWatcher.stopAll();
+      }
+    }, 5000);
   });
 });

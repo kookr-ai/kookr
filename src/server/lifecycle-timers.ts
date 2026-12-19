@@ -742,6 +742,8 @@ export interface TimerHandles {
   snoozeExpiryInterval: ReturnType<typeof setInterval>;
   saveInterval: ReturnType<typeof setInterval>;
   quotaPollTimeout: ReturnType<typeof setTimeout> | null;
+  /** Stops the dynamic quota-polling setTimeout chain and prevents in-flight ticks from rescheduling. */
+  stopQuotaPoll?: () => void;
   /** Null unless a scheduled maintenance prune interval was configured. */
   maintenancePruneInterval: ReturnType<typeof setInterval> | null;
   /** Null unless the prune startup fire (issue #2635) is pending. */
@@ -2694,15 +2696,28 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
   // Uses setTimeout chain (not setInterval) so each tick respects the adapter's
   // current interval, which changes dynamically during backoff and recovery.
   let quotaPollTimeout: ReturnType<typeof setTimeout> | null = null;
+  let quotaPollStopped = false;
+  let stopQuotaPoll: (() => void) | undefined;
   if (deps.quotaAdapter) {
     const quotaAdapter = deps.quotaAdapter;
     timerHealth?.register('quotaPoll', quotaAdapter.getCurrentIntervalMs());
 
+    stopQuotaPoll = () => {
+      quotaPollStopped = true;
+      if (quotaPollTimeout) {
+        clearTimeout(quotaPollTimeout);
+        quotaPollTimeout = null;
+      }
+    };
+
     async function pollQuota(): Promise<void> {
+      if (quotaPollStopped) return;
+      quotaPollTimeout = null;
       const intervalMs = quotaAdapter.getCurrentIntervalMs();
       timerHealth?.recordFire('quotaPoll', intervalMs);
       try {
         const changed = await quotaAdapter.poll();
+        if (quotaPollStopped) return;
         if (changed) {
           const quota = quotaAdapter.getLatest();
           if (quota) broadcastToAll({ type: 'quotaStatus', quota });
@@ -2710,11 +2725,13 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
       } catch {
         // non-critical
       }
+      if (quotaPollStopped) return;
       // Schedule next poll using the adapter's (possibly updated) interval
       const nextIntervalMs = quotaAdapter.getCurrentIntervalMs();
       // Keep expected cadence current for overdue checks during backoff.
       timerHealth?.register('quotaPoll', nextIntervalMs);
       quotaPollTimeout = setTimeout(pollQuota, nextIntervalMs);
+      quotaPollTimeout.unref?.();
     }
 
     // Fire immediately on startup
@@ -3020,7 +3037,10 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
     livenessInterval,
     snoozeExpiryInterval,
     saveInterval,
-    quotaPollTimeout,
+    get quotaPollTimeout() {
+      return quotaPollTimeout;
+    },
+    stopQuotaPoll,
     maintenancePruneInterval,
     maintenancePruneStartupTimer,
     serverLogRotationInterval,
@@ -3065,6 +3085,7 @@ export function clearAllTimers(handles: TimerHandles): void {
   clearInterval(handles.livenessInterval);
   clearInterval(handles.snoozeExpiryInterval);
   clearInterval(handles.saveInterval);
+  handles.stopQuotaPoll?.();
   if (handles.quotaPollTimeout) clearTimeout(handles.quotaPollTimeout);
   if (handles.maintenancePruneInterval) clearInterval(handles.maintenancePruneInterval);
   if (handles.maintenancePruneStartupTimer) clearTimeout(handles.maintenancePruneStartupTimer);

@@ -242,4 +242,21 @@ describe('finding evidence review core', () => {
       expect(valid.review.verdict).toBe('timing_false_positive');
     }
   });
+
+  test('filters canonical prefixed secrets and URL userinfo from review metadata fields', () => {
+    const built = buildFindingEvidenceReviewInputV1(record({
+      id: 'finding-postgres://user:hunter2@db.internal/app',
+      agentId: `agent-${['123456789', ':AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawX'].join('')}`,
+      anomalySubType: ['github', '_pat_11AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPP'].join(''),
+    }), { hmacKey: HMAC_KEY });
+
+    expect(built.input.candidateId).toBe('[filtered]');
+    expect(built.input.agentId).toBe('[filtered]');
+    expect(built.input.finding.subType).toBe('[filtered]');
+    expect(built.privacyOmissions).toEqual(expect.arrayContaining([
+      'candidateId',
+      'agentId',
+      'finding.subType',
+    ]));
+  });
 });

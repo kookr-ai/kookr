@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSecretFieldName, redactSecrets } from './redact-secrets.js';
+import { containsSecret, isSecretFieldName, redactSecrets } from './redact-secrets.js';
 
 /** Split so secret scanners do not treat the assembled fixture as a live credential. */
 const secretFixture = (...parts: string[]): string => parts.join('');
@@ -129,5 +129,23 @@ describe('redactSecrets', () => {
     const t0 = performance.now();
     redactSecrets(input);
     expect(performance.now() - t0).toBeLessThan(500);
+  });
+
+  it('redacts URL userinfo credentials and Stripe live/test keys, and exposes containsSecret', () => {
+    expect(redactSecrets('db postgres://alice:hunter2@db.internal:5432/app'))
+      .toBe('db postgres://[REDACTED]@db.internal:5432/app');
+    const stripeSecret = secretFixture('sk', '_live_0123456789abcdefgh');
+    const stripeRestricted = secretFixture('rk', '_test_0123456789abcdefgh');
+    expect(redactSecrets(`keys ${stripeSecret} and ${stripeRestricted}`)).toBe('keys [REDACTED] and [REDACTED]');
+    expect(containsSecret('postgres://alice:hunter2@db.internal:5432/app')).toBe(true);
+    expect(containsSecret('ordinary log message')).toBe(false);
+  });
+
+  it('stays linear-time on 100k dotted strings (no URL_USERINFO_PATTERN ReDoS)', () => {
+    const input = 'a.'.repeat(50_000) + '://end';
+    const t0 = performance.now();
+    const out = redactSecrets(input);
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(out).toBe(input);
   });
 });

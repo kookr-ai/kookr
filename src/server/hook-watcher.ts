@@ -307,6 +307,8 @@ export class HookFileWatcher {
    */
   private cumulativeReadCount = 0;
   private pollIntervalMs: number;
+  private pollUntilExistsIntervalMs: number;
+  private statFile: (path: string) => Promise<unknown>;
   private adapter: HookEventInjector;
   private replayCheckpointPath: string | null;
   private replayCheckpoints: HookReplayCheckpointFile;
@@ -314,9 +316,16 @@ export class HookFileWatcher {
   constructor(
     private hooksDir: string,
     adapter: HookEventInjector,
-    options?: { pollIntervalMs?: number; replayCheckpointPath?: string },
+    options?: {
+      pollIntervalMs?: number;
+      pollUntilExistsIntervalMs?: number;
+      statFile?: (path: string) => Promise<unknown>;
+      replayCheckpointPath?: string;
+    },
   ) {
     this.pollIntervalMs = options?.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    this.pollUntilExistsIntervalMs = options?.pollUntilExistsIntervalMs ?? 1000;
+    this.statFile = options?.statFile ?? stat;
     this.adapter = adapter;
     this.replayCheckpointPath = options?.replayCheckpointPath ?? null;
     this.replayCheckpoints = this.loadReplayCheckpoints();
@@ -1003,21 +1012,38 @@ export class HookFileWatcher {
     if (this.watchers.has(tmuxName)) return;
     this.transitionMode(tmuxName, 'poll_until_exists', 'watch_file_missing');
 
-    const interval = setInterval(async () => {
-      try {
-        await stat(filePath);
-        clearInterval(interval);
-        // Remove sentinel before re-watching
-        this.watchers.delete(tmuxName);
-        this.watch(tmuxName, options);
-      } catch {
-        // File doesn't exist yet, keep polling
-      }
-    }, 1000);
+    let stopped = false;
+    let inFlight = false;
+
+    const interval = setInterval(() => {
+      if (stopped || inFlight) return;
+      inFlight = true;
+      void (async () => {
+        try {
+          await this.statFile(filePath);
+          if (stopped || this.watchers.get(tmuxName) !== sentinel) {
+            clearInterval(interval);
+            return;
+          }
+          stopped = true;
+          clearInterval(interval);
+          // Remove sentinel before re-watching
+          this.watchers.delete(tmuxName);
+          this.watch(tmuxName, options);
+        } catch {
+          // File doesn't exist yet, keep polling
+        } finally {
+          inFlight = false;
+        }
+      })();
+    }, this.pollUntilExistsIntervalMs);
 
     // Sentinel entry so isWatching returns true and stopAll cleans up
     const sentinel = {
-      close: () => clearInterval(interval),
+      close: () => {
+        stopped = true;
+        clearInterval(interval);
+      },
     } as FSWatcher;
     this.watchers.set(tmuxName, sentinel);
   }

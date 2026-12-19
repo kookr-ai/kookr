@@ -40,7 +40,14 @@ import {
 import { audioDropDecision, extractAudioAttachment, filenameFromFilePath, MAX_AUDIO_BYTES } from './audio.js';
 import { parseTaskCommand } from './parse-task.js';
 import { redactCredentials } from './redact.js';
-import { fetchTasksSummary, formatTasksReply, isTasksCommand, selectActiveTasks, type TaskSummaryRow } from './tasks-command.js';
+import {
+  fetchTasksSummary,
+  formatTasksReply,
+  isTasksCommand,
+  selectActiveTasks,
+  type FetchTasksSummaryOptions,
+  type TaskSummaryRow,
+} from './tasks-command.js';
 import { formatBriefReply, isBriefCommand, type BriefReply } from './brief-command.js';
 import type { OperatorInbox } from '../../shared/contracts/operator-inbox.js';
 import { rephrase } from './rephrase.js';
@@ -119,7 +126,7 @@ export interface StartTelegramTriggerDeps {
    * (issue #1394). Production leaves it unset and the default fetcher GETs
    * `${dashboardBaseUrl}/api/tasks?view=compact`.
    */
-  fetchTasksSummary?: (baseUrl: string) => Promise<TaskSummaryRow[]>;
+  fetchTasksSummary?: (baseUrl: string, options?: FetchTasksSummaryOptions) => Promise<TaskSummaryRow[]>;
   /** Server-lifecycle abort signal — see `VoiceWarmupOpts.lifecycleSignal` and issue #188. */
   lifecycleSignal?: AbortSignal;
   /**
@@ -818,7 +825,7 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
     const fetcher = deps.fetchTasksSummary ?? fetchTasksSummary;
     let rows: TaskSummaryRow[];
     try {
-      rows = await fetcher(deps.dashboardBaseUrl);
+      rows = await fetcher(deps.dashboardBaseUrl, { signal: deps.lifecycleSignal });
     } catch (err) {
       audit({ kind: 'tasks_query_failed', sender: userId, err: String(err) });
       await sendMessageSafe(chatId, 'Could not read task state right now — try again shortly.');

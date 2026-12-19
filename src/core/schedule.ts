@@ -1507,6 +1507,14 @@ export class ScheduleStore {
   }
 
   async persist(): Promise<void> {
+    if (this.loadError) {
+      // Refuse to overwrite an unparseable/unreadable schedules.json with an
+      // empty in-memory map (matching SettingsStore #2085). Preserving the file
+      // lets the operator repair it instead of losing every schedule on restart.
+      throw new Error(
+        `Cannot persist schedules while loadError is set (${this.loadError}). Repair or remove ${this.filePath} and restart Kookr before modifying schedules.`,
+      );
+    }
     const write = this.persistChain.then(async () => {
       await this.writeSchedules();
       // Persist the derived rollup alongside the ledger so it survives a

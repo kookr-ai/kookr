@@ -113,6 +113,10 @@ describe('fatal-error-counters (issue #3112)', () => {
       ['connection failed password="synthetic secret phrase"', /password=<redacted>/],
       // JWT with no nearby key.
       ['token rejected eyJhbGciOi.SUPERSECRETPAYLOAD.sig', /<redacted>/],
+      // Bare prefixed tokens and PEM blocks from canonical redact-secrets (split literals to avoid secret-scanner false positives).
+      [`telegram request https://api.telegram.org/bot${['123456789', ':AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawX'].join('')}/getUpdates failed`, /bot<redacted>\/getUpdates/],
+      [`github call failed for ${['github', '_pat_11AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPP'].join('')}`, /for <redacted>/],
+      [`aws error ${['AKIA', 'IOSFODNN7EXAMPLE'].join('')} denied`, /error <redacted> denied/],
     ];
     for (const [input, expected] of cases) {
       resetFatalErrorCounters();

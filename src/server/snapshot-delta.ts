@@ -63,17 +63,49 @@ export interface AgentDelta {
 }
 
 /**
+ * Reusable serialization cache passed across consecutive delta flushes so each
+ * agent, relation list, and aggregate field is stringified at most once per
+ * flush instead of re-stringifying the entire `previous` baseline every tick.
+ * Self-validating: if `snapshot !== previous`, the cache is ignored and rebuilt.
+ */
+export interface SnapshotDeltaCache {
+  snapshot?: SnapshotMessage;
+  agentJsonByKey: Map<string, string>;
+  relationsJson?: string;
+  aggregateJsonByKey: Partial<Record<keyof DeltaAggregateSnapshot, string>>;
+}
+
+export function createSnapshotDeltaCache(): SnapshotDeltaCache {
+  return {
+    agentJsonByKey: new Map(),
+    aggregateJsonByKey: {},
+  };
+}
+
+/**
  * Diff previous projected agents against current. Equality is JSON-deep so any
  * field change (events window, anomaly, turnState, …) produces an upsert. Keys
  * present only in `previous` become `removed` entries (`"agentId:taskId"`).
+ *
+ * When `previousJsonByKey` is provided, previous agents are not re-stringified;
+ * `nextJsonByKey` (if supplied) is populated with the current flush's serialized
+ * strings for reuse on the next tick.
  */
 export function diffProjectedAgents(
   previous: readonly AgentState[],
   current: readonly AgentState[],
+  previousJsonByKey?: ReadonlyMap<string, string>,
+  nextJsonByKey?: Map<string, string>,
 ): AgentDelta {
-  const prevByKey = new Map<string, string>();
-  for (const agent of previous) {
-    prevByKey.set(agentStreamKey(agent), JSON.stringify(agent));
+  let prevByKey: ReadonlyMap<string, string>;
+  if (previousJsonByKey) {
+    prevByKey = previousJsonByKey;
+  } else {
+    const computed = new Map<string, string>();
+    for (const agent of previous) {
+      computed.set(agentStreamKey(agent), JSON.stringify(agent));
+    }
+    prevByKey = computed;
   }
 
   const upserts: AgentState[] = [];
@@ -82,7 +114,9 @@ export function diffProjectedAgents(
     const key = agentStreamKey(agent);
     seen.add(key);
     const prevJson = prevByKey.get(key);
-    if (prevJson === undefined || prevJson !== JSON.stringify(agent)) {
+    const curJson = JSON.stringify(agent);
+    nextJsonByKey?.set(key, curJson);
+    if (prevJson === undefined || prevJson !== curJson) {
       upserts.push(agent);
     }
   }
@@ -98,12 +132,23 @@ export function diffProjectedAgents(
 function relationsEqual(
   a: readonly TaskRelation[] | undefined,
   b: readonly TaskRelation[] | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a && !b) return true;
-  if (!a || !b) return false;
-  if (a.length !== b.length) return false;
-  return JSON.stringify(a) === JSON.stringify(b);
+  prevJson?: string,
+): { equal: boolean; nextJson: string | undefined } {
+  if (a === b) {
+    return { equal: true, nextJson: prevJson };
+  }
+  if (!a && !b) {
+    return { equal: true, nextJson: undefined };
+  }
+  if (!a || !b) {
+    return { equal: false, nextJson: b ? JSON.stringify(b) : undefined };
+  }
+  const bJson = JSON.stringify(b);
+  if (a.length !== b.length) {
+    return { equal: false, nextJson: bJson };
+  }
+  const aJson = prevJson ?? JSON.stringify(a);
+  return { equal: aJson === bJson, nextJson: bJson };
 }
 
 /**
@@ -113,14 +158,28 @@ function relationsEqual(
 export function diffAggregates(
   previous: SnapshotMessage,
   current: SnapshotMessage,
+  previousJsonByKey?: Partial<Record<keyof DeltaAggregateSnapshot, string>>,
+  nextJsonByKey?: Partial<Record<keyof DeltaAggregateSnapshot, string>>,
 ): DeltaMessage['aggregates'] | undefined {
   const patch: NonNullable<DeltaMessage['aggregates']> = {};
   let any = false;
   for (const key of AGGREGATE_KEYS) {
     const prevVal = previous[key];
     const curVal = current[key];
-    if (prevVal === curVal) continue;
-    if (JSON.stringify(prevVal) === JSON.stringify(curVal)) continue;
+    if (prevVal === curVal) {
+      if (nextJsonByKey && previousJsonByKey && key in previousJsonByKey) {
+        nextJsonByKey[key] = previousJsonByKey[key];
+      }
+      continue;
+    }
+    const prevJson = previousJsonByKey && key in previousJsonByKey
+      ? previousJsonByKey[key]
+      : JSON.stringify(prevVal);
+    const curJson = JSON.stringify(curVal);
+    if (nextJsonByKey) {
+      nextJsonByKey[key] = curJson;
+    }
+    if (prevJson === curJson) continue;
     // Assign only defined values so the client shallow-merge does not clear
     // sticky fields that a sparse snapshot simply omitted.
     if (curVal !== undefined) {
@@ -141,21 +200,48 @@ export interface BuildDeltaResult {
 /**
  * Build a {@link DeltaMessage} from the previous fan-out baseline and the
  * newly-enriched snapshot for this flush. Requires `current.epoch`/`current.seq`
- * (the sequencer stamps them before this is called). Never mutates inputs.
+ * (the sequencer stamps them before this is called). Never mutates snapshot inputs.
  */
 export function buildDeltaFromSnapshots(
   previous: SnapshotMessage,
   current: SnapshotMessage,
+  cache?: SnapshotDeltaCache,
 ): BuildDeltaResult {
   if (current.epoch === undefined || current.seq === undefined) {
     throw new Error('buildDeltaFromSnapshots requires current.epoch and current.seq');
   }
 
-  const agents = diffProjectedAgents(previous.agents, current.agents);
-  const taskRelations = relationsEqual(previous.taskRelations, current.taskRelations)
+  const cacheHit = cache !== undefined && cache.snapshot === previous;
+  const nextAgentJsonByKey = cache ? new Map<string, string>() : undefined;
+  const nextAggregateJsonByKey: Partial<Record<keyof DeltaAggregateSnapshot, string>> | undefined = cache ? {} : undefined;
+
+  const agents = diffProjectedAgents(
+    previous.agents,
+    current.agents,
+    cacheHit ? cache.agentJsonByKey : undefined,
+    nextAgentJsonByKey,
+  );
+  const relDiff = relationsEqual(
+    previous.taskRelations,
+    current.taskRelations,
+    cacheHit ? cache.relationsJson : undefined,
+  );
+  const taskRelations = relDiff.equal
     ? undefined
     : (current.taskRelations ?? []);
-  const aggregates = diffAggregates(previous, current);
+  const aggregates = diffAggregates(
+    previous,
+    current,
+    cacheHit ? cache.aggregateJsonByKey : undefined,
+    nextAggregateJsonByKey,
+  );
+
+  if (cache && nextAgentJsonByKey && nextAggregateJsonByKey) {
+    cache.snapshot = current;
+    cache.agentJsonByKey = nextAgentJsonByKey;
+    cache.relationsJson = relDiff.nextJson;
+    cache.aggregateJsonByKey = nextAggregateJsonByKey;
+  }
 
   const hasAgents = agents.upserts.length > 0 || agents.removed.length > 0;
   const empty = !hasAgents && taskRelations === undefined && aggregates === undefined;

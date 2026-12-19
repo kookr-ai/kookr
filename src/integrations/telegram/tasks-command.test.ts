@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   describeBlocker,
+  fetchTasksSummary,
   formatTasksReply,
   isTasksCommand,
   selectActiveTasks,
@@ -191,5 +192,45 @@ describe('formatTasksReply', () => {
     const reply = formatTasksReply(rows);
     expect(reply.length).toBe(TASKS_REPLY_MAX_CHARS);
     expect(reply.endsWith('…')).toBe(true);
+  });
+});
+
+describe('fetchTasksSummary', () => {
+  it('aborts a stalled request when timeoutMs elapses', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => (
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(init.signal?.reason ?? new Error('aborted'));
+        });
+      })
+    ));
+    try {
+      await expect(
+        fetchTasksSummary('http://127.0.0.1:4800', { timeoutMs: 25 }),
+      ).rejects.toThrow(/timed out/i);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('propagates an external lifecycle AbortSignal', async () => {
+    const ac = new AbortController();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => (
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(init.signal?.reason ?? new Error('aborted'));
+        });
+      })
+    ));
+    try {
+      const promise = fetchTasksSummary('http://127.0.0.1:4800', {
+        timeoutMs: 10_000,
+        signal: ac.signal,
+      });
+      ac.abort(new Error('shutdown'));
+      await expect(promise).rejects.toThrow(/shutdown/i);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

@@ -294,6 +294,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   const [showHookSettings, setShowHookSettings] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [shareHeaderShares, setShareHeaderShares] = useState<TaskShareSummary[]>([]);
+  const lastShareTaskIdRef = useRef<string | undefined>(undefined);
   const [replySnippets, setReplySnippets] = useState<ReplySnippet[]>([]);
   const hookSettingsTriggerRef = useRef<HTMLButtonElement>(null);
   const conversationTabRef = useRef<HTMLButtonElement>(null);
@@ -439,33 +440,92 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
       return;
     }
 
+    // While TaskShareModal is open, the modal runs its own share refresh loop;
+    // skip duplicate polling here and refresh once when the modal closes.
+    if (showShareModal) {
+      return;
+    }
+
     let cancelled = false;
-    setShareHeaderShares((current) => current.length === 0 ? current : []);
+    let relayUnavailable = false;
+    let timer: number | null = null;
+    // Only reset the header hint when switching to a different task; closing
+    // TaskShareModal on the same task keeps the prior badge until refetch settles.
+    if (lastShareTaskIdRef.current !== agent.taskId) {
+      lastShareTaskIdRef.current = agent.taskId;
+      setShareHeaderShares((current) => current.length === 0 ? current : []);
+    }
+
+    function stopTimer() {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    }
+
+    function startTimer() {
+      if (cancelled || relayUnavailable || document.hidden || timer !== null) return;
+      timer = window.setInterval(() => {
+        void loadShareHeader();
+      }, 2_000);
+    }
+
     async function loadShareHeader() {
       try {
         const { ok, status, body } = await getTaskShares();
         if (cancelled) return;
         if (status === 409) {
+          // Relay is not configured on this server; stop polling until
+          // settings change or the user opens/closes the Share modal.
+          relayUnavailable = true;
+          stopTimer();
           setShareHeaderShares((current) => current.length === 0 ? current : []);
           return;
         }
         if (!ok) throw new Error(`share-list-${status}`);
-        const shares = body?.shares;
-        setShareHeaderShares(Array.isArray(shares) ? shares : []);
+        const shares = Array.isArray(body?.shares) ? body.shares : [];
+        setShareHeaderShares((current) => {
+          if (current.length === 0 && shares.length === 0) return current;
+          if (current.length === shares.length && JSON.stringify(current) === JSON.stringify(shares)) {
+            return current;
+          }
+          return shares;
+        });
       } catch {
         if (!cancelled) setShareHeaderShares((current) => current.length === 0 ? current : []);
       }
     }
 
-    void loadShareHeader();
-    const timer = window.setInterval(() => {
+    function handleVisibilityChange() {
+      if (document.hidden) {
+        stopTimer();
+      } else if (!relayUnavailable) {
+        void loadShareHeader();
+        startTimer();
+      }
+    }
+
+    function handleSettingsUpdated() {
+      relayUnavailable = false;
+      if (!document.hidden) {
+        void loadShareHeader();
+        startTimer();
+      }
+    }
+
+    if (!document.hidden) {
       void loadShareHeader();
-    }, 2_000);
+      startTimer();
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('kookr:settings-updated', handleSettingsUpdated);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stopTimer();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('kookr:settings-updated', handleSettingsUpdated);
     };
-  }, [agent?.taskId]);
+  }, [agent?.taskId, showShareModal]);
 
   // Bring the right pane (terminal or file) on screen in the tabbed
   // layout, remembering the tab to return to. Reads the tab from the store

@@ -275,4 +275,67 @@ describe('ReconReportWatcher', () => {
 
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  test('handles FSWatcher error events cleanly without throwing and clears dead watcher state', async () => {
+    const errorHandlers = new Map<string, (err: Error) => void>();
+    const closedPaths: string[] = [];
+    const customFs: Partial<OssSourceWatcherFs> = {
+      watch: (path, _opts, _listener) => ({
+        close: () => { closedPaths.push(path); },
+        on: (event: string, cb: (err: Error) => void) => {
+          if (event === 'error') errorHandlers.set(path, cb);
+        },
+      } as unknown as FSWatcher),
+      readdir: async () => ['grafana-grafana-recon'],
+      stat: async () => ({ isDirectory: () => true, isFile: () => false } as Awaited<ReturnType<OssSourceWatcherFs['stat']>>),
+    };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      watcher = new ReconReportWatcher({
+        claudeDir,
+        onChange: vi.fn(),
+        runFs: customFs,
+      });
+      watcher.start();
+      await flush();
+
+      expect(watcher.isWatchingClaudeDir()).toBe(true);
+      expect(watcher.isWatchingReconDir(reconDir)).toBe(true);
+
+      // Emitting an error on the recon dir watcher must not throw and must evict it.
+      expect(() => errorHandlers.get(reconDir)?.(new Error('ENOENT: dir removed'))).not.toThrow();
+      expect(watcher.isWatchingReconDir(reconDir)).toBe(false);
+      expect(closedPaths).toContain(reconDir);
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test('close() while refreshReconDirWatchers is awaiting readdir does not open leaked watchers', async () => {
+    let resolveReaddir!: (entries: string[]) => void;
+    const watchedPaths: string[] = [];
+    const customFs: Partial<OssSourceWatcherFs> = {
+      watch: (path) => {
+        watchedPaths.push(path);
+        return { close: () => {} } as FSWatcher;
+      },
+      readdir: () => new Promise<string[]>((resolve) => {
+        resolveReaddir = resolve;
+      }) as ReturnType<OssSourceWatcherFs['readdir']>,
+      stat: async () => ({ isDirectory: () => true, isFile: () => false } as Awaited<ReturnType<OssSourceWatcherFs['stat']>>),
+    };
+    watcher = new ReconReportWatcher({
+      claudeDir,
+      onChange: vi.fn(),
+      runFs: customFs,
+    });
+    watcher.start();
+    watcher.close();
+    resolveReaddir(['grafana-grafana-recon']);
+    await flush();
+
+    expect(watcher.isWatchingReconDir(reconDir)).toBe(false);
+    expect(watchedPaths).not.toContain(reconDir);
+  });
 });

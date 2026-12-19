@@ -181,19 +181,54 @@ export function formatTasksReply(rows: TaskSummaryRow[], opts: TasksReplyOptions
   return body.length > TASKS_REPLY_MAX_CHARS ? body.slice(0, TASKS_REPLY_MAX_CHARS - 1) + '…' : body;
 }
 
+export const DEFAULT_TASKS_FETCH_TIMEOUT_MS = 10_000;
+
+export interface FetchTasksSummaryOptions {
+  /** Maximum time to wait for headers and JSON body before aborting. */
+  timeoutMs?: number;
+  /** Optional external abort signal (e.g. server lifecycle shutdown). */
+  signal?: AbortSignal;
+}
+
 /**
  * Default production fetcher: GET `${baseUrl}/api/tasks?view=compact` and map
- * the rows to {@link TaskSummaryRow}. Never throws for a reachable-but-empty
- * server; a network/HTTP failure rejects so the caller can reply with an
- * error instead of a false "no tasks" state.
+ * the rows to {@link TaskSummaryRow}. Bounded by a timeout (default 10s) and
+ * optional abort signal so a stalled response cannot wedge the serial Telegram
+ * update loop. Never throws for a reachable-but-empty server; a network/HTTP
+ * failure rejects so the caller can reply with an error instead of a false
+ * "no tasks" state.
  */
-export async function fetchTasksSummary(baseUrl: string): Promise<TaskSummaryRow[]> {
+export async function fetchTasksSummary(
+  baseUrl: string,
+  options: FetchTasksSummaryOptions = {},
+): Promise<TaskSummaryRow[]> {
   const url = `${baseUrl.replace(/\/+$/, '')}/api/tasks?view=compact`;
-  const res = await fetch(url, { method: 'GET' });
-  if (!res.ok) {
-    throw new Error(`GET /api/tasks returned HTTP ${res.status}`);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TASKS_FETCH_TIMEOUT_MS;
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort(options.signal?.reason);
+  if (options.signal) {
+    if (options.signal.aborted) {
+      controller.abort(options.signal.reason);
+    } else {
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
   }
-  const json = (await res.json()) as unknown;
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`GET /api/tasks timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  timer.unref?.();
+
+  let json: unknown;
+  try {
+    const res = await fetch(url, { method: 'GET', signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`GET /api/tasks returned HTTP ${res.status}`);
+    }
+    json = (await res.json()) as unknown;
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onExternalAbort);
+  }
   if (!Array.isArray(json)) {
     throw new Error('GET /api/tasks did not return an array');
   }

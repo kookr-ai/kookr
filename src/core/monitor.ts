@@ -226,6 +226,23 @@ export class Monitor {
   private findingEvidenceAuditor = new FindingEvidenceAuditor();
   private agentTranscriptPaths = new Map<string, string>();
   /**
+   * Per-agent cache for synchronous transcript tail reads (`lastAssistantMessage`).
+   * Keyed by `(transcriptPath, eventCount)` so hot snapshot/read paths
+   * (`getEventAnomaly`, `getSnapshot`) do not re-read up to 256 KiB from disk on
+   * every coalesced WebSocket flush for idle `needs_input` agents. Negative
+   * (`null`) results expire after a short TTL so a transcript still flushing to
+   * disk when `Stop` arrives is picked up shortly afterward.
+   */
+  private transcriptContextCache = new Map<
+    string,
+    {
+      transcriptPath: string;
+      eventCount: number;
+      message: ReturnType<typeof lastAssistantMessage>;
+      checkedAtMs: number;
+    }
+  >();
+  /**
    * Outstanding-subagent policy (TTL + suppression). Extracted from Monitor so
    * the pure tracking/suppression policy is independently unit-testable
    * (issue #1464 first slice).
@@ -408,7 +425,7 @@ export class Monitor {
       || verdict.status === 'hook_disconnected';
 
     if (actionable) {
-      const rawAnomaly = this.withTranscriptContext(verdict.anomaly, agentId) ?? verdict.anomaly;
+      const rawAnomaly = this.withTranscriptContext(verdict.anomaly, agentId, { forceRefresh: true }) ?? verdict.anomaly;
       // One actionable verdict = one watchdog evaluation of this type. Recorded
       // pre-suppression so detection-stats rates read as admitted/raised for
       // watchdog-owned types (the event path records its own checks).
@@ -869,6 +886,7 @@ export class Monitor {
     this.watchdogVerdictStreak.delete(agentId);
     this.findingEvidenceAuditor.deleteAgent(agentId);
     this.agentTranscriptPaths.delete(agentId);
+    this.transcriptContextCache.delete(agentId);
     this.attentionQueue.purge(agentId);
     this.flushAndDeleteSubagents(agentId);
     // Per-agent retention that no other path cleans up (issue #1612): both are
@@ -920,12 +938,19 @@ export class Monitor {
         (event.type === 'session_start' || event.type === 'stop' || event.type === 'stop_failure')
         && event.transcriptPath
       ) {
+        if (this.agentTranscriptPaths.get(agentId) !== event.transcriptPath) {
+          this.transcriptContextCache.delete(agentId);
+        }
         this.agentTranscriptPaths.set(agentId, event.transcriptPath);
       }
     }
   }
 
-  private withTranscriptContext(anomaly: Anomaly | null, agentId: string): Anomaly | null {
+  private withTranscriptContext(
+    anomaly: Anomaly | null,
+    agentId: string,
+    options?: { forceRefresh?: boolean },
+  ): Anomaly | null {
     if (!anomaly) return null;
     if (!findingTranscriptContextEnabled()) return anomaly;
     if (anomaly.type !== 'needs_input' && anomaly.type !== 'stale_agent') return anomaly;
@@ -934,7 +959,31 @@ export class Monitor {
     const transcriptPath = this.agentTranscriptPaths.get(agentId);
     if (!transcriptPath) return anomaly;
 
-    const message = lastAssistantMessage(transcriptPath);
+    const eventCount = this._eventCounts.get(agentId) ?? 0;
+    const now = Date.now();
+    const cached = !options?.forceRefresh ? this.transcriptContextCache.get(agentId) : undefined;
+    // Reuse cached transcript reads across high-frequency snapshot ticks (16–250ms),
+    // but expire both non-null (5s) and null (2s) entries so a multi-turn transcript
+    // that finishes flushing shortly after Stop self-corrects without waiting for
+    // another hook event.
+    const cacheTtlMs = cached?.message !== null ? 5_000 : 2_000;
+    let message: ReturnType<typeof lastAssistantMessage>;
+    if (
+      cached
+      && cached.transcriptPath === transcriptPath
+      && cached.eventCount === eventCount
+      && now - cached.checkedAtMs < cacheTtlMs
+    ) {
+      message = cached.message;
+    } else {
+      message = lastAssistantMessage(transcriptPath);
+      this.transcriptContextCache.set(agentId, {
+        transcriptPath,
+        eventCount,
+        message,
+        checkedAtMs: now,
+      });
+    }
     if (!message) return anomaly;
 
     return {

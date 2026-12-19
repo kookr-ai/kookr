@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import type {
   CreateTaskShareApiResponse,
   ListTaskSharesApiResponse,
@@ -41,14 +43,21 @@ const SHARE_DURATIONS = [
   { label: '31 days', ms: 31 * ONE_DAY_MS },
 ] as const;
 const DEFAULT_TTL_MS = SHARE_DURATIONS[0].ms;
-const FOCUSABLE_SELECTOR = [
-  'button:not(:disabled)',
-  'input:not(:disabled)',
-  'select:not(:disabled)',
-  'textarea:not(:disabled)',
-  'a[href]',
-  '[tabindex]:not([tabindex="-1"])',
-].join(',');
+
+/** Mounted only while TaskShareModal is open so Escape and Tab focus trapping integrate with the shared modal stack. */
+function TaskShareModalFocusAndEscapeGuard({
+  dialogRef,
+  closeButtonRef,
+  onClose,
+}: {
+  dialogRef: RefObject<HTMLDivElement | null>;
+  closeButtonRef: RefObject<HTMLButtonElement | null>;
+  onClose: () => void;
+}) {
+  useDialogFocus({ dialogRef, initialFocusRef: closeButtonRef });
+  useEscapeToClose(onClose);
+  return null;
+}
 
 type ShareModalStatus = 'idle' | 'loading' | 'ready' | 'disabled' | 'error';
 type CopiedShareSecret = 'share-link' | 'share-id' | 'password' | 'invite';
@@ -268,7 +277,6 @@ export function TaskShareModal({ taskId, taskLabel, open, onClose, onSharesChang
   const sharesRef = useRef<TaskShareSummary[]>([]);
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const currentShares = useMemo(
     () => shares.filter((share) => share.taskId === taskId),
@@ -403,59 +411,38 @@ export function TaskShareModal({ taskId, taskLabel, open, onClose, onSharesChang
 
   useEffect(() => {
     if (!open || status !== 'ready') return;
-    const timer = window.setInterval(() => {
+    let timer: number | null = null;
+    const poll = () => {
       void loadShares().catch(() => {
         setStatus('error');
         setError('Share status is unavailable.');
       });
-    }, 2_000);
-    return () => window.clearInterval(timer);
-  }, [open, status]);
-
-  useEffect(() => {
-    if (!open) return;
-    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    window.setTimeout(() => {
-      (closeButtonRef.current ?? dialogRef.current)?.focus();
-    }, 0);
-    return () => {
-      previousFocusRef.current?.focus();
-      previousFocusRef.current = null;
     };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        onClose();
-        return;
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
       }
-      if (event.key !== 'Tab') return;
-      const dialog = dialogRef.current;
-      if (!dialog) return;
-      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-        .filter((element) => element.offsetParent !== null);
-      const first = focusable[0] ?? dialog;
-      const last = focusable[focusable.length - 1] ?? dialog;
-      if (!dialog.contains(document.activeElement)) {
-        event.preventDefault();
-        first.focus();
-        return;
+    };
+    const startTimer = () => {
+      if (document.hidden || timer !== null) return;
+      timer = window.setInterval(poll, 2_000);
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopTimer();
+      } else {
+        poll();
+        startTimer();
       }
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-        return;
-      }
-      if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, onClose]);
+    };
+    startTimer();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      stopTimer();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [open, status]);
 
   useEffect(() => {
     if (!open) {
@@ -617,6 +604,11 @@ export function TaskShareModal({ taskId, taskLabel, open, onClose, onSharesChang
     <div className="dialog-overlay" role="presentation" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose();
     }}>
+      <TaskShareModalFocusAndEscapeGuard
+        dialogRef={dialogRef}
+        closeButtonRef={closeButtonRef}
+        onClose={onClose}
+      />
       <div
         ref={dialogRef}
         className="dialog task-share-dialog"

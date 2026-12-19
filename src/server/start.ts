@@ -1,15 +1,18 @@
-// Load .env file if present (for ANTHROPIC_API_KEY and other config).
-// Must run before any module reads process.env.
-try {
-  process.loadEnvFile();
-} catch (err) {
-  const msg = err instanceof Error ? err.message : String(err);
-  console.warn(`[env] Warning: failed to load .env from ${process.cwd()}: ${msg}`);
-}
-
 import { accessSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import {
+  PACKAGE_ROOT,
+  loadOptionalEnvFile,
+  resolvePackageAssetPath,
+  resolveVendoredDtachCandidates,
+} from './package-paths.js';
+
+// Load optional .env file if present (for ANTHROPIC_API_KEY and other config).
+// Must run before reading process.env below. Checks cwd first, then the Kookr
+// package root so globally linked invocations still pick up Kookr's .env, and
+// stays silent when no .env exists.
+loadOptionalEnvFile();
 import { LocalDtachBackend } from '../adapters/local-dtach-backend.js';
 import { installLiveScreenModelsFromEnv } from './terminal-live-screen-models.js';
 import { TerminalHostBackend } from './terminal-host.js';
@@ -59,12 +62,13 @@ const SPEAK_FINDING_ENABLED = process.env.KOOKR_SPEAK !== 'false';
  * requirement on the dtach binary.
  */
 function resolveDtachBinaryOrExit(): string {
-  const vendored = join(process.cwd(), 'vendor', 'dtach', 'dtach');
-  try {
-    accessSync(vendored);
-    return vendored;
-  } catch {
-    // Fall through to PATH probe.
+  for (const vendored of resolveVendoredDtachCandidates(process.cwd(), PACKAGE_ROOT)) {
+    try {
+      accessSync(vendored);
+      return vendored;
+    } catch {
+      // Try next candidate or fall through to PATH probe.
+    }
   }
   // Best-effort PATH probe via `which`-equivalent — accessSync against a
   // relative name fails, so we instead trust the child-process layer's
@@ -166,7 +170,7 @@ async function main(): Promise<void> {
     }
     sttUrl = STT_URL_OVERRIDE.trim();
   } else if (STT_ENABLED) {
-    const sttDir = join(process.cwd(), 'stt');
+    const sttDir = resolvePackageAssetPath('stt');
     try {
       sttManager = await startSTT({
         sttDir,
@@ -198,7 +202,7 @@ async function main(): Promise<void> {
     }
     ttsUrl = TTS_URL_OVERRIDE.trim();
   } else if (TTS_ENABLED) {
-    const ttsDir = join(process.cwd(), 'tts');
+    const ttsDir = resolvePackageAssetPath('tts');
     try {
       ttsManager = await startTTS({
         ttsDir,
@@ -225,7 +229,7 @@ async function main(): Promise<void> {
   let lucyEars: LucyEarsHandle | undefined;
   if (ownsBundledLucyEars(process.env)) {
     lucyEars = startLucyEars({
-      earsDir: join(process.cwd(), 'lucy-ears'),
+      earsDir: resolvePackageAssetPath('lucy-ears'),
       port: parseLucyEarsPort(),
       startupTimeoutMs: parseLucyEarsTimeoutMs(),
     });
@@ -289,7 +293,7 @@ async function main(): Promise<void> {
     hooksDir: join(KOOKR_DIR, 'hooks'),
     settingsDir: join(KOOKR_DIR, 'settings'),
     serverCwd: process.cwd(),
-    frontendDir: join(process.cwd(), 'dist', 'frontend'),
+    frontendDir: resolvePackageAssetPath(join('dist', 'frontend')),
     saveIntervalMs: 5000,
     livenessIntervalMs: 5000,
     terminalBackend,

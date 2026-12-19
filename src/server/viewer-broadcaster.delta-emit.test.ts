@@ -122,4 +122,35 @@ describe('ViewerAwareBroadcaster.broadcastDelta (#1754 Stage 2)', () => {
     expect(msg.agents?.upserts.map((a) => a.agentId)).toEqual(['s1']);
     expect(msg.aggregates).toBeUndefined();
   });
+
+  test('skips full-snapshot serialization on healthy delta ticks and when no viewers are connected', () => {
+    const observe = vi.fn();
+    const seen: string[] = [];
+    const ws = fakeSocket((d) => seen.push(d));
+    const healthyBroadcaster = new ViewerAwareBroadcaster({
+      registry: stubRegistry([{ ws, actor: OWNER }]),
+      buildScopedSnapshot: () => snapshot(),
+      snapshotPayloadSizePolicy: { observe } as unknown as ConstructorParameters<typeof ViewerAwareBroadcaster>[0]['snapshotPayloadSizePolicy'],
+    });
+
+    healthyBroadcaster.broadcastDelta(delta({ seq: 2 }), snapshot({ seq: 2 }));
+    expect(seen).toHaveLength(1);
+    expect((JSON.parse(seen[0]) as ServerMessage).type).toBe('delta');
+    // Healthy delta ticks must not eagerly serialize the full re-base snapshot.
+    expect(observe).not.toHaveBeenCalled();
+
+    const emptyBroadcaster = new ViewerAwareBroadcaster({
+      registry: stubRegistry([]),
+      buildScopedSnapshot: () => snapshot(),
+      snapshotPayloadSizePolicy: { observe } as unknown as ConstructorParameters<typeof ViewerAwareBroadcaster>[0]['snapshotPayloadSizePolicy'],
+    });
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      emptyBroadcaster.broadcastDelta(delta({ seq: 3 }), snapshot({ seq: 3 }));
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(observe).not.toHaveBeenCalled();
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
 });

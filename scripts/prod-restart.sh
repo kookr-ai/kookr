@@ -577,7 +577,24 @@ rotate_server_log() {
   echo "Rotated previous server log to ${LOG_FILE}.1 (retaining ${generations} generation(s))"
 }
 
+sync_prod_env_symlink() {
+  # Mirror prod-update.sh: prefer explicit KOOKR_ENV_ROOT_DIR, then the sibling
+  # main checkout (`../kookr`) when restarting `kookr-prod`, rather than linking
+  # prod to a transient feature worktree that could later be removed.
+  local env_root=""
+  if [[ -n "${KOOKR_ENV_ROOT_DIR:-}" ]]; then
+    env_root="$(cd "${KOOKR_ENV_ROOT_DIR}" 2>/dev/null && pwd -P)" || true
+  elif [[ "$(basename "${APP_DIR}")" == "kookr-prod" && -f "${APP_DIR}/../kookr/.env" ]]; then
+    env_root="$(cd "${APP_DIR}/../kookr" 2>/dev/null && pwd -P)" || true
+  fi
+  if [[ -n "$env_root" && "$env_root" != "$APP_DIR" && -f "${env_root}/.env" && ! -e "${APP_DIR}/.env" ]]; then
+    ln -sfn "${env_root}/.env" "${APP_DIR}/.env"
+    echo "Linked ${env_root}/.env → ${APP_DIR}/.env"
+  fi
+}
+
 start_server() {
+  sync_prod_env_symlink
   rm -f "$PID_FILE"
   mkdir -p "$KOOKR_DIR"
   validate_log_generations
@@ -1253,6 +1270,7 @@ PHASE_M2_S=""
 PHASE_SMOKE_S=""
 
 if systemd_unit_active; then
+  sync_prod_env_symlink
   load_systemd_env_file
   configure_port_derived_values
   capture_predeploy_log_activity systemd
