@@ -15,6 +15,11 @@ function createMockFetcher(available = true): GitHubFetcher {
   };
 }
 
+/** The login the scanner scopes repo-health queries to; it has no public reader. */
+function resolvedLoginOf(scanner: GitHubScannerService): string | null {
+  return (scanner as unknown as { ghUserLogin: string | null }).ghUserLogin;
+}
+
 describe('GitHubScannerService', () => {
   let taskStore: TaskStore;
   let stateStore: GitHubStateStore;
@@ -273,6 +278,85 @@ describe('GitHubScannerService', () => {
   });
 
   describe('stop()', () => {
+    it('a stop() that lands while start() is still checking gh leaves no timers behind', async () => {
+      let resolveAvailable!: (available: boolean) => void;
+      const fetcher = createMockFetcher(true);
+      fetcher.isAvailable = vi.fn(() => new Promise<boolean>((resolve) => { resolveAvailable = resolve; }));
+      const onStarted = vi.fn();
+      scanner = new GitHubScannerService({
+        taskStore, stateStore, fetcher, config: DEFAULT_GITHUB_SCANNER_CONFIG, onChanges, onStarted,
+      });
+
+      const starting = scanner.start();
+      scanner.stop();
+      resolveAvailable(true);
+
+      expect(await starting).toBe(false);
+      expect(onStarted).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a stop() that lands while start() is resolving the login leaves no timers and no login behind', async () => {
+      let resolveLogin!: (login: string | null) => void;
+      const onStarted = vi.fn();
+      scanner = new GitHubScannerService({
+        taskStore, stateStore, fetcher: createMockFetcher(true), config: DEFAULT_GITHUB_SCANNER_CONFIG, onChanges, onStarted,
+        ghUserLoginResolver: () => new Promise<string | null>((resolve) => { resolveLogin = resolve; }),
+      });
+
+      const starting = scanner.start();
+      // Let start() get past the gh availability check and into the login lookup.
+      await vi.advanceTimersByTimeAsync(0);
+      scanner.stop();
+      resolveLogin('stale-login');
+
+      expect(await starting).toBe(false);
+      expect(onStarted).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(resolvedLoginOf(scanner)).toBeNull();
+    });
+
+    it('a superseded start() does not replace the login the newer start() resolved', async () => {
+      const loginResolvers: Array<(login: string | null) => void> = [];
+      scanner = new GitHubScannerService({
+        taskStore, stateStore, fetcher: createMockFetcher(true), config: DEFAULT_GITHUB_SCANNER_CONFIG, onChanges,
+        ghUserLoginResolver: () => new Promise<string | null>((resolve) => { loginResolvers.push(resolve); }),
+      });
+
+      const first = scanner.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loginResolvers).toHaveLength(1);
+      const second = scanner.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loginResolvers).toHaveLength(2);
+      loginResolvers[1]('current-login');
+      expect(await second).toBe(true);
+      loginResolvers[0]('stale-login');
+
+      expect(await first).toBe(false);
+      expect(resolvedLoginOf(scanner)).toBe('current-login');
+      expect(vi.getTimerCount()).toBe(2);
+    });
+
+    it('two overlapping start() calls arm one set of timers, which stop() clears', async () => {
+      const resolvers: Array<(available: boolean) => void> = [];
+      const fetcher = createMockFetcher(true);
+      fetcher.isAvailable = vi.fn(() => new Promise<boolean>((resolve) => { resolvers.push(resolve); }));
+      scanner = new GitHubScannerService({
+        taskStore, stateStore, fetcher, config: DEFAULT_GITHUB_SCANNER_CONFIG, onChanges,
+      });
+
+      const first = scanner.start();
+      const second = scanner.start();
+      for (const resolve of resolvers) resolve(true);
+
+      expect(await first).toBe(false);
+      expect(await second).toBe(true);
+      expect(vi.getTimerCount()).toBe(2);
+      scanner.stop();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('marks scanner as inactive', async () => {
       scanner = new GitHubScannerService({
         taskStore, stateStore,

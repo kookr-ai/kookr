@@ -3656,7 +3656,11 @@ Do the plugin thing.
 
       const runner = createRunner({
         maxFiresPerTick: 1,
-        fireTimeoutMs: 300,
+        // Well above a healthy fire's real fs-persist cost on a loaded verify
+        // lane (observed >1s there): a tighter cap also caps B's and C's
+        // healthy fires, so their executions are not recorded yet and the test
+        // flakes. Only Slow (which never settles) should hit it.
+        fireTimeoutMs: 3_000,
         launcher: async (opts) => {
           const taskId = `task-${++taskIdCounter}`;
           launched.push({ prompt: opts.prompt, cwd: opts.cwd });
@@ -4612,10 +4616,21 @@ Launch fine.
     });
     store.replace({ ...store.get(ok.id)!, createdAt: new Date(Date.now() - 2 * 60_000).toISOString() });
 
-    const CAP = 1_000;
+    // The cap must comfortably exceed the healthy fire's real fs-persist cost
+    // even on a loaded verify lane (observed >1s there), otherwise the healthy
+    // fire is itself capped and the test flakes.
+    const CAP = 3_000;
     const start = Date.now();
     let hungLauncherEntered = false;
-    let okLaunchedAtMs: number | undefined;
+    let okLaunched = false;
+    // Concurrency is proven by ORDER, not by absolute timing (which flakes under
+    // load): the ok fire must launch before the hung fire's cap elapses, i.e.
+    // before runFireBounded logs the "Hangs" cap warning.
+    let hungCapWarned = false;
+    let okLaunchedBeforeHungCap: boolean | undefined;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      if (String(args[0]).includes('fire() for "Hangs" exceeded')) hungCapWarned = true;
+    });
     // Capture the hung schedule's receipt status AT dead-man-check time to prove
     // the check runs BEFORE the fires reserve (decoupled), not merely once.
     let hungStatusAtCheck: string | undefined = 'sentinel';
@@ -4637,7 +4652,8 @@ Launch fine.
           hungLauncherEntered = true;
           return new Promise<never>(() => {}); // never settles — models a stuck launcher
         }
-        okLaunchedAtMs = Date.now() - start;
+        okLaunched = true;
+        okLaunchedBeforeHungCap = !hungCapWarned;
         return { task: { id: 'task-ok' } as any, queued: false };
       },
       getActiveCount: () => 0,
@@ -4646,7 +4662,11 @@ Launch fine.
       deadMan: { check: deadManCheck },
     });
 
-    await runner.tick();
+    try {
+      await runner.tick();
+    } finally {
+      warnSpy.mockRestore();
+    }
     const elapsed = Date.now() - start;
 
     // The tick was bounded — it did NOT wait on the never-settling launcher
@@ -4654,12 +4674,13 @@ Launch fine.
     expect(elapsed).toBeLessThan(CAP * 3);
     // The stuck launcher WAS entered — the cap is what let the tick move on.
     expect(hungLauncherEntered).toBe(true);
-    // Concurrency: the ok fire launched WELL BEFORE hung's cap elapsed. Under a
-    // sequential-but-bounded loop (hung first) ok would not launch until ~CAP;
-    // proving it launched early is what proves a hung fire does not *block* the
-    // others, not merely that they eventually run.
-    expect(okLaunchedAtMs).toBeDefined();
-    expect(okLaunchedAtMs!).toBeLessThan(CAP / 2);
+    // Concurrency: the ok fire launched BEFORE hung's cap elapsed. Under a
+    // sequential-but-bounded loop (hung first) ok would not launch until after
+    // hung's cap warning; proving it launched first is what proves a hung fire
+    // does not *block* the others, not merely that they eventually run.
+    expect(okLaunched).toBe(true);
+    expect(hungCapWarned).toBe(true);
+    expect(okLaunchedBeforeHungCap).toBe(true);
     // The dead-man self-check ran, and ran BEFORE the fires reserved (its
     // captured view of the hung schedule had no receipt yet) — i.e. decoupled
     // from, not gated behind, the fire loop.
