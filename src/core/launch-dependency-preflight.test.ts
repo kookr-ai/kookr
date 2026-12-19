@@ -94,6 +94,22 @@ describe('KB launch dependency preflight', () => {
     expect(redacted.length).toBeLessThanOrEqual(120);
   });
 
+  test('redacts provider tokens, prefixed variable assignments and Bearer headers', () => {
+    // Fixture credentials are assembled from parts so secret scanners do not flag them.
+    const githubToken = ['gh', 'p_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('');
+    const awsKey = ['AK', 'IA', 'ABCDEFGHIJKLMNOP'].join('');
+    const redacted = redactDiagnosticText(
+      `embedding provider failed: GITHUB_TOKEN=${githubToken} key ${awsKey} `
+      + 'OPENAI_API_KEY=plainvalue123 Authorization: Bearer abc123def456ghi789',
+    );
+
+    expect(redacted).not.toContain(githubToken);
+    expect(redacted).not.toContain(awsKey);
+    expect(redacted).not.toContain('plainvalue123');
+    expect(redacted).not.toContain('abc123def456ghi789');
+    expect(redacted).toContain('embedding provider failed');
+  });
+
   test('formats launch-preflight errors with operator action', () => {
     const error = new LaunchPreflightError([
       {

@@ -130,6 +130,8 @@ export class GitHubScannerService {
   private repoHealthRateLimitedUntilMs = 0;
   /** Generation counter — incremented on stop/reconfigure to cancel orphaned fetches. */
   private generation = 0;
+  /** Bumped by every start() and stop(), so a start() still awaiting `gh` can tell it was superseded. */
+  private startEpoch = 0;
 
   /** Repo-health cache: project id (`github.com/owner/repo`) → ProjectRepoHealth (view-model shape). */
   private repoHealth = new Map<string, ProjectRepoHealth>();
@@ -184,7 +186,14 @@ export class GitHubScannerService {
       this.stop();
     }
 
-    this.ghAvailable = await this.fetcher.isAvailable();
+    // The two awaits below can take seconds (`gh auth status`, retried). A
+    // stop() or a newer start() that lands meanwhile bumps `startEpoch`; this
+    // start must then give up instead of arming timers nobody can clear.
+    const epoch = ++this.startEpoch;
+
+    const ghAvailable = await this.fetcher.isAvailable();
+    if (epoch !== this.startEpoch) return false;
+    this.ghAvailable = ghAvailable;
     if (!this.ghAvailable) {
       console.warn('GitHub awareness disabled: gh CLI not authenticated. Run: gh auth login');
       return false;
@@ -192,13 +201,18 @@ export class GitHubScannerService {
 
     // Resolve the authenticated login once for scoping "needs attention" lists.
     if (this.ghUserLoginResolver) {
+      let resolvedLogin: string | null = null;
       try {
-        this.ghUserLogin = await this.ghUserLoginResolver();
-        if (this.ghUserLogin) {
-          console.log(`[github] resolved login: ${this.ghUserLogin}`);
-        }
+        resolvedLogin = await this.ghUserLoginResolver();
       } catch {
-        this.ghUserLogin = null;
+        resolvedLogin = null;
+      }
+      // Check before writing: a superseded start must not replace the login a
+      // newer start resolved.
+      if (epoch !== this.startEpoch) return false;
+      this.ghUserLogin = resolvedLogin;
+      if (this.ghUserLogin) {
+        console.log(`[github] resolved login: ${this.ghUserLogin}`);
       }
     }
 
@@ -248,6 +262,7 @@ export class GitHubScannerService {
   /** Stop all periodic scanning. Increments generation to cancel in-flight fetches. */
   stop(): void {
     this.generation++;
+    this.startEpoch++;
     if (this.scanInterval) {
       clearInterval(this.scanInterval);
       this.scanInterval = null;

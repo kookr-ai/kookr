@@ -809,6 +809,57 @@ describe('SettingsDialog tabs', () => {
     expect(relayUrlInput().value).toBe('http://new-relay.test');
   });
 
+  test('the relay status poll waits while the tab is hidden and resumes when it is shown', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url === '/api/settings') {
+        return { ok: true, json: async () => DEFAULT_SETTINGS } as Response;
+      }
+      if (url === '/api/share/csrf-token') {
+        return { ok: true, json: async () => ({ csrfToken: 'csrf-relay' }) } as Response;
+      }
+      if (url === '/api/relay-connection' && !init) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: { configured: true, source: 'stored', relayUrl: 'http://saved-relay.test', connectionState: 'connected', relayConnected: true },
+          }),
+        } as Response;
+      }
+      throw new Error(`unexpected fetch ${String(url)}`);
+    });
+    await flush();
+    const sharingTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+      .find((tab) => tab.textContent?.trim() === 'Sharing');
+    await act(async () => {
+      sharingTab!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await flush();
+    await flush();
+    const polls = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/relay-connection' && !init).length;
+    const advance = async (ms: number) => {
+      await act(async () => {
+        vi.advanceTimersByTime(ms);
+        await Promise.resolve();
+      });
+      await flush();
+    };
+
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      const pollsWhenHidden = polls();
+      await advance(10_000);
+      expect(polls()).toBe(pollsWhenHidden);
+
+      hidden.mockReturnValue(false);
+      await advance(2_100);
+      expect(polls()).toBeGreaterThan(pollsWhenHidden);
+    } finally {
+      hidden.mockRestore();
+    }
+  });
+
   test('connects relay credentials from the Sharing tab with the share CSRF token', async () => {
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockImplementation(async (url, init) => {

@@ -1050,7 +1050,13 @@ export function isQuotaHeadroomAdmissionError(err: unknown): err is QuotaHeadroo
 export function snapshotCapacityLedger(deps: LaunchServiceDeps, maxActive: number): CapacityLedger {
   if (deps.getCapacityLedger) return deps.getCapacityLedger();
   const reservedActiveSlots = deps.getReservedActiveSlots?.();
-  return buildCapacityLedger(deps.taskStore.listTasks(), {
+  // Read-only pass: the non-cloning view avoids deep-copying every task record
+  // (finished history included) to build an error body. Minimal test stores may
+  // only implement `listTasks`.
+  const tasks: readonly Task[] = typeof deps.taskStore.viewTasks === 'function'
+    ? deps.taskStore.viewTasks()
+    : deps.taskStore.listTasks();
+  return buildCapacityLedger(tasks, {
     now: Date.now(),
     maxActiveTasks: maxActive,
     isHungSuspect: () => false,
