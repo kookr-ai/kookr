@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { KOOKR_COMPLETION_COMMANDS } from './kookr-completion.js';
-import { CLAUDE_CODE_MODEL_IDS, CODEX_CLI_MODEL_IDS } from '../shared/contracts/agent-types.js';
+import { AGY_CLI_MODEL_IDS, CLAUDE_CODE_MODEL_IDS, CODEX_CLI_MODEL_IDS } from '../shared/contracts/agent-types.js';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -64,6 +64,13 @@ describe('Claude model allowlist copies match CLAUDE_CODE_MODEL_IDS (#3649)', ()
   it('docs/reference/api.md claude-code allowed base ids', () => {
     const copy = extractApiDocClaudeIds(readRepoFile('docs/reference/api.md'));
     expect(copy, 'stale copy: docs/reference/api.md "Allowed base ids for `claude-code`" list').toEqual(CONTRACT);
+  });
+
+  it('bin/kookr-spawn.js AGY_MODEL_IDS matches AGY_CLI_MODEL_IDS', () => {
+    const copy = extractArrayLiteral(readRepoFile('bin/kookr-spawn.js'), 'AGY_MODEL_IDS');
+    expect(copy, 'stale copy: bin/kookr-spawn.js AGY_MODEL_IDS — update it to match AGY_CLI_MODEL_IDS').toEqual([
+      ...AGY_CLI_MODEL_IDS,
+    ]);
   });
 
   it('extractors see a stale copy (guards the parser, not the copies)', () => {

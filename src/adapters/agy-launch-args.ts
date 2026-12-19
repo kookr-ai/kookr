@@ -16,8 +16,16 @@
 /** Env var overriding the Antigravity CLI binary path (default: `agy`). */
 export const AGY_AGENT_BIN_ENV = 'KOOKR_AGY_BIN';
 
-/** Env var overriding the default Antigravity CLI model (unset = CLI default). */
+/** Env var overriding the default Antigravity CLI model (default: {@link DEFAULT_AGY_MODEL}). */
 export const AGY_MODEL_ENV = 'KOOKR_AGY_MODEL';
+
+/**
+ * Default Antigravity CLI model used when neither a per-task model pin nor
+ * `KOOKR_AGY_MODEL` is set.
+ */
+export const DEFAULT_AGY_MODEL = 'gemini-helium-xhigh';
+
+const HELIUM_EFFORT_SUFFIXES = new Set(['low', 'medium', 'high', 'xhigh']);
 
 export interface AgyEphemeralSettings {
   altScreenMode: 'never';
@@ -43,15 +51,25 @@ export interface BuildAgyLaunchArgsOptions {
 
 /**
  * Resolve the model for an Antigravity launch: explicit per-task pin >
- * `KOOKR_AGY_MODEL` env > `undefined` (let `agy` use its own default).
+ * `KOOKR_AGY_MODEL` env > {@link DEFAULT_AGY_MODEL} (`gemini-helium-xhigh`).
+ *
+ * Antigravity CLI rejects mismatched `--model <id>-<effort>` + `--effort <other>`
+ * pairs (for example `--model gemini-helium-xhigh --effort medium` exits 1).
+ * When falling back to the default Helium model with an explicit `effort`,
+ * select the matching `gemini-helium-<effort>` variant so the flags agree.
  */
 export function resolveAgyModel(
   requestedModel?: string,
   env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
+  effort?: string,
+): string {
   if (requestedModel && requestedModel.trim()) return requestedModel.trim();
   const fromEnv = env[AGY_MODEL_ENV]?.trim();
-  return fromEnv && fromEnv.length > 0 ? fromEnv : undefined;
+  if (fromEnv && fromEnv.length > 0) return fromEnv;
+  if (effort && HELIUM_EFFORT_SUFFIXES.has(effort)) {
+    return `gemini-helium-${effort}`;
+  }
+  return DEFAULT_AGY_MODEL;
 }
 
 /**

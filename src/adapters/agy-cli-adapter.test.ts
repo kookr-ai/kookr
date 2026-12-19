@@ -140,6 +140,43 @@ describe('AgyCliAdapter', () => {
     expect(adapter.getEffectiveHookSettings(sessionId)).toBeUndefined();
   });
 
+  test('defaults to gemini-helium-xhigh and aligns effort without conflicting flags', async () => {
+    const adapter = new AgyCliAdapter(backend, taskStore, {
+      agentBin: '/usr/local/bin/agy',
+      sessionRoot,
+      pluginDir: '',
+      env: {},
+      promptBracketedPaste: false,
+      promptReadyTimeoutMs: 0,
+    });
+
+    const tDefault = taskStore.createTask('Default launch', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const sDefault = await adapter.launch(tDefault.id, 'Default launch', '/workspace/repo', undefined, {
+      tmuxName: 'kookr-agy-default-model',
+    });
+    const defaultArgs = backend.sessions.get(sDefault)!.spec.args;
+    expect(defaultArgs[defaultArgs.indexOf('--model') + 1]).toBe('gemini-helium-xhigh');
+    expect(defaultArgs).not.toContain('--effort');
+
+    const tMed = taskStore.createTask('Medium effort', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const sMed = await adapter.launch(tMed.id, 'Medium effort', '/workspace/repo', undefined, {
+      tmuxName: 'kookr-agy-medium-effort',
+      effort: 'medium',
+    });
+    const medArgs = backend.sessions.get(sMed)!.spec.args;
+    expect(medArgs[medArgs.indexOf('--model') + 1]).toBe('gemini-helium-medium');
+    expect(medArgs[medArgs.indexOf('--effort') + 1]).toBe('medium');
+
+    const tMax = taskStore.createTask('Max effort', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const sMax = await adapter.launch(tMax.id, 'Max effort', '/workspace/repo', undefined, {
+      tmuxName: 'kookr-agy-max-effort',
+      effort: 'max',
+    });
+    const maxArgs = backend.sessions.get(sMax)!.spec.args;
+    expect(maxArgs[maxArgs.indexOf('--model') + 1]).toBe('gemini-helium-xhigh');
+    expect(maxArgs[maxArgs.indexOf('--effort') + 1]).toBe('xhigh');
+  });
+
   test('auto-dismisses workspace trust prompt and refuses blocking auth screen', async () => {
     const adapter = new AgyCliAdapter(backend, taskStore, {
       sessionRoot,

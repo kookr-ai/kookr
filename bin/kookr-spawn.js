@@ -108,6 +108,10 @@ const CLAUDE_MODEL_IDS = [
   'claude-haiku-4-5',
 ];
 const AGY_MODEL_IDS = [
+  'gemini-helium-xhigh',
+  'gemini-helium-high',
+  'gemini-helium-medium',
+  'gemini-helium-low',
   'gemini-4-neon-xhigh',
   'gemini-4-neon-high',
   'gemini-4-neon-medium',

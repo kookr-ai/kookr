@@ -293,9 +293,13 @@ export const CODEX_CLI_MODEL_IDS = ['gpt-6-astra'] as const;
 export const GROK_BUILD_MODEL_IDS = [] as const;
 /**
  * Antigravity CLI (`agy --model <id>`) model ids advertised by `agy models`.
- * Covers Gemini 4 families, Orchestrator variants, and Antigravity-hosted Claude ids.
+ * Covers Gemini Helium, Gemini 4 families, Orchestrator variants, and Antigravity-hosted Claude ids.
  */
 export const AGY_CLI_MODEL_IDS = [
+  'gemini-helium-xhigh',
+  'gemini-helium-high',
+  'gemini-helium-medium',
+  'gemini-helium-low',
   'gemini-4-neon-xhigh',
   'gemini-4-neon-high',
   'gemini-4-neon-medium',
