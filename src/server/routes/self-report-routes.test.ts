@@ -128,6 +128,34 @@ describe('self-report routes (#2977)', () => {
     }
   });
 
+  test('a credential in the detail is hidden in the alert and in the server log line', async () => {
+    const warn = vi.fn();
+    const local = new Hono();
+    const seen: AlertMessage[] = [];
+    registerSelfReportRoutes(local, { emitOperationalAlert: (m) => { seen.push(m); }, log: { warn } });
+    const token = ['gh', 'p_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
+    await local.request(SELF_REPORT_PATH, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId: 'a', kind: 'environment_broken', detail: `git push failed with GH_TOKEN=${token}\nsecond line` }),
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.details).not.toContain(token);
+    expect(seen[0]!.details).toContain('git push failed');
+    expect(seen[0]!.details).toContain('second line');
+    const logged = warn.mock.calls.map((c) => String(c[0])).join('\n');
+    expect(logged).toContain('git push failed');
+    expect(logged).not.toContain(token);
+  });
+
+  test('a credential that straddles the length cut is hidden whole, not left as a readable first half', async () => {
+    const token = ['gh', 'p_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
+    // The cut at 2,000 characters falls 20 characters into the token.
+    await post({ agentId: 'a', kind: 'other', detail: `${'x'.repeat(1_979)} ${token}` });
+    expect(recorded[0]!.details.length).toBeLessThanOrEqual(2_000);
+    expect(recorded[0]!.details).not.toContain(token.slice(0, 20));
+  });
+
   test('an over-long detail is truncated rather than logged whole', async () => {
     await post({ agentId: 'a', kind: 'other', detail: 'x'.repeat(5_000) });
     expect(recorded[0]!.details).toHaveLength(2_000);

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -113,8 +113,20 @@ export async function ensureClaudeWorkspaceTrusted(
     if (!changed) return 'unchanged';
 
     await mkdir(dirname(configPath), { recursive: true });
+    // The rename swaps in a new file, so carry over the permission bits of the
+    // one it replaces: an owner-only config (it can hold MCP server settings
+    // with credentials) must not come back readable by other users. Same rule
+    // as the Codex config writer.
+    let existingMode: number | undefined;
+    try {
+      existingMode = (await stat(configPath)).mode & 0o777;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
     const tmpPath = `${configPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
-    await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf-8');
+    await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf-8', mode: existingMode ?? 0o666 });
+    // writeFile applies the mode through the umask; chmod sets the exact bits.
+    if (existingMode !== undefined) await chmod(tmpPath, existingMode);
     await rename(tmpPath, configPath);
     return 'updated';
   };

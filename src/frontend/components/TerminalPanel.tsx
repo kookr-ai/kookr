@@ -241,6 +241,10 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
   const pendingJumpLinesRef = useRef(0);
   const jumpLatestTimerRef = useRef<number | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  // Read by xterm's key handler, which is installed once and would otherwise
+  // see a stale `menu`.
+  const menuOpenRef = useRef(false);
+  menuOpenRef.current = menu !== null;
   // Image drop/paste: `dropActive` shows the "drop here" overlay while a file
   // is dragged over the terminal; `imageNotice` reports upload progress and
   // results. `busy` marks the in-flight "Uploading…" text; every other notice
@@ -560,6 +564,15 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
         e.preventDefault();
         e.stopPropagation();
         closeSearch();
+        return false;
+      }
+      if (menuOpenRef.current && e.type === 'keydown' && e.key === 'Escape') {
+        // Escape dismisses the right-click menu. Without this branch xterm
+        // sends ESC to the agent (which interrupts a running turn) and cancels
+        // the event, so the window listener that closes the menu never runs.
+        e.preventDefault();
+        e.stopPropagation();
+        setMenu(null);
         return false;
       }
       if (e.altKey && e.type === 'keydown') return false;

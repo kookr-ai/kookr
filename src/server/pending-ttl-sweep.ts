@@ -46,7 +46,9 @@ export async function expirePendingTasks(
   opts: { now?: Date; ttlMs?: number } = {},
 ): Promise<ExpirePendingTasksResult> {
   const now = opts.now ?? new Date();
-  const entries = listExpiredPendingTasks(deps.taskStore.listTasks(), {
+  // Only pending tasks can expire. Asking the store for them avoids a deep copy
+  // of every task record, finished history included, on each 5-second tick.
+  const entries = listExpiredPendingTasks(deps.taskStore.listTasks({ status: 'pending' }), {
     now,
     ttlMs: opts.ttlMs,
     hasFreshLaunchReservation: (id) => deps.taskStore.hasFreshLaunchReservation(id),

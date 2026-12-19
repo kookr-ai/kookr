@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -67,6 +67,21 @@ describe('upsertClaudeWorkspaceTrust', () => {
 });
 
 describe('ensureClaudeWorkspaceTrusted', () => {
+  test.skipIf(process.platform === 'win32')('keeps the permission bits of the config it replaces', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'claude-config-'));
+    const configPath = join(tempDir, '.claude.json');
+    try {
+      for (const mode of [0o600, 0o640]) {
+        await writeFile(configPath, JSON.stringify({ projects: {} }), 'utf-8');
+        await chmod(configPath, mode);
+        expect(await ensureClaudeWorkspaceTrusted(join(tempDir, `ws-${mode}`), { configPath })).toBe('updated');
+        expect((await stat(configPath)).mode & 0o777).toBe(mode);
+      }
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   test('writes a trusted entry and does not rewrite when already trusted', async () => {
     const tempDir = await mkdtemp(join(tmpdir(), 'claude-config-'));
     const configPath = join(tempDir, '.claude.json');

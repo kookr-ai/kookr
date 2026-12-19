@@ -334,7 +334,11 @@ export class AchievementWatcher {
     }
 
     // five-agents / ten-agents: check concurrent running agent count
-    const runningCount = taskStore.listTasks({ status: 'inProgress' }).length;
+    // This runs for every agent event, so count in place: listTasks() would
+    // deep-copy every running task just to take the length. Once both are
+    // unlocked there is nothing left to check.
+    if ('five-agents' in this.unlockedMap && 'ten-agents' in this.unlockedMap) return;
+    const runningCount = taskStore.countTasks({ status: 'inProgress' });
     if (runningCount >= 5) this.tryUnlock('five-agents', unlocks);
     if (runningCount >= 10) this.tryUnlock('ten-agents', unlocks);
   }

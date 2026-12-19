@@ -62,4 +62,37 @@ describe('opencode container runtime wiring', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  test('a reconcile pass still running when the next tick fires is not started a second time', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-rt-'));
+    let releaseFirstPass!: () => void;
+    const firstPassHeld = new Promise<void>((resolve) => { releaseFirstPass = resolve; });
+    let listCalls = 0;
+    class SlowDocker extends FakeDocker {
+      override async listContainers(label: { key: string; value: string }) {
+        listCalls += 1;
+        if (listCalls === 1) await firstPassHeld;
+        return super.listContainers(label);
+      }
+    }
+    try {
+      const rt = await createOpenCodeContainerRuntime({
+        taskStore: new TaskStore(), backend: new FakeTerminalBackend(), hooksDir: join(dir, 'hooks'), docker: new SlowDocker(),
+        env: { KOOKR_OPENCODE_CONTAINERS: 'true', KOOKR_OPENCODE_CONTAINER_IMAGE: 'img:1' },
+        reconcileIntervalMs: 5,
+      });
+      rt!.startReconciler();
+      await vi.waitFor(() => expect(listCalls).toBe(1));
+      // Many intervals pass while the first pass is held inside its first docker call.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const callsWhileHeld = listCalls;
+      releaseFirstPass();
+      // The guard is released when the pass ends: later ticks run again.
+      await vi.waitFor(() => expect(listCalls).toBeGreaterThan(callsWhileHeld));
+      rt!.stop();
+      expect(callsWhileHeld).toBe(1);
+    } finally {
+      releaseFirstPass();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

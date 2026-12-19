@@ -49,6 +49,22 @@ describe('expirePendingTasks (issue #1526 Phase C / C3)', () => {
     await rm(auditDir, { recursive: true, force: true });
   });
 
+  it('asks the store for pending tasks only, so finished history is not copied on every tick', async () => {
+    const staleId = seedPending(store, TTL_MS + 60_000);
+    const done = store.createTask({ prompt: 'finished long ago', cwd: '/tmp' });
+    store.startTask(done.id, 'tmux-done', 'claude', '/tmp');
+    const listTasks = vi.spyOn(store, 'listTasks');
+
+    const result = await expirePendingTasks(
+      { taskStore: store, lifecycleDeps: makeLifecycleDeps(), auditLogPath, broadcastToAll: vi.fn() },
+      { ttlMs: TTL_MS },
+    );
+
+    expect(result.expiredTaskIds).toEqual([staleId]);
+    expect(listTasks.mock.calls).toEqual([[{ status: 'pending' }]]);
+    expect(listTasks.mock.results[0]!.value.map((t: { id: string }) => t.id)).toEqual([staleId]);
+  });
+
   it('cancels an expired pending with reason + system:pending-ttl audit row; fresh pendings untouched', async () => {
     const staleId = seedPending(store, TTL_MS + 60_000);
     const freshId = seedPending(store, TTL_MS - 60_000);

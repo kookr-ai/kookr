@@ -115,6 +115,9 @@ describe('reapAwaitingPollFinishedAwaitingAckTasks (issue #2170)', () => {
     expect(taskStore.completeTask).not.toHaveBeenCalled();
     expect(coordinator.getWarning('task-1')).toBeDefined();
     expect(metrics.getSnapshot().warnedTotal).toBe(1);
+    // Only running tasks are requested: a bare listTasks() deep-copies the
+    // whole store, finished history included, on every 5-second tick.
+    expect(taskStore.listTasks.mock.calls).toEqual([[{ status: 'inProgress' }]]);
 
     const rows = await readAuditRows(auditLogPath);
     expect(rows).toHaveLength(1);

@@ -63,6 +63,42 @@ function installGuestRule(
 }
 
 describe('SessionStreamPublisher', () => {
+  it('stop() during the first session sync leaves no sync timer running', async () => {
+    const backend = new FakeTerminalBackend();
+    let releaseFirstList!: () => void;
+    const firstListHeld = new Promise<void>((resolve) => { releaseFirstList = resolve; });
+    let listCalls = 0;
+    backend.listSessions = async () => {
+      listCalls += 1;
+      if (listCalls === 1) await firstListHeld;
+      return [];
+    };
+    const publisher = createSessionStreamPublisher({
+      terminalBackend: backend,
+      remoteNodeClient: makeRemoteClient(),
+      env: { KOOKR_RELAY_TRUSTED: 'true' },
+      syncIntervalMs: 4321,
+      logger: { warn: vi.fn() },
+    });
+
+    const started = publisher.start();
+    await vi.waitFor(() => expect(listCalls).toBe(1));
+    publisher.stop();
+
+    // stop() ran while start() was still awaiting the first sync, so it had no
+    // timer to clear. start() must not arm one once the sync returns.
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    try {
+      releaseFirstList();
+      await started;
+      const syncTimers = setIntervalSpy.mock.calls.filter(([, delay]) => delay === 4321);
+      expect(syncTimers).toEqual([]);
+    } finally {
+      for (const result of setIntervalSpy.mock.results) clearInterval(result.value as NodeJS.Timeout);
+      setIntervalSpy.mockRestore();
+    }
+  });
+
   it('NFR-TERM-001: upstream loss invalidates a silent cursor and fences old publication consent', async () => {
     const backend = new FakeTerminalBackend();
     await backend.createSession({ id: 's1', command: 'agent', args: [] });

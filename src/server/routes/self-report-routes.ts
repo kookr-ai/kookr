@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import { parseJsonObject } from './shared.js';
+import { redactSecrets } from '../../shared/redact-secrets.js';
 import type { ServerMessage } from '../../shared/contracts/messages.js';
 
 type AlertMessage = Extract<ServerMessage, { type: 'alert' }>;
@@ -118,7 +119,13 @@ export function registerSelfReportRoutes(app: Hono, deps: SelfReportRouteDeps): 
       summary: KIND_SUMMARY[kind],
       // Validated trimmed, so store trimmed: otherwise a leading newline makes
       // the operator-facing first line of the log entry blank.
-      details: detail.trim().slice(0, MAX_DETAIL_CHARS),
+      //
+      // Redacted before the cut: an agent reporting a broken environment tends
+      // to paste the failing command or an env dump, and this text goes on to
+      // the dashboard, the alert log, the server log and the operator's
+      // Telegram and Discord. Cutting first could split a credential so that
+      // its first half no longer matches any pattern.
+      details: redactSecrets(detail.trim()).slice(0, MAX_DETAIL_CHARS),
       severity: 'warning',
       operationalAlert: {
         // One key per (agent, kind): a repeat report from the same agent about
