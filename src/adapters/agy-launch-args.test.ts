@@ -4,6 +4,7 @@ import {
   DEFAULT_AGY_MODEL,
   buildAgyLaunchArgs,
   buildAgySettings,
+  resolveAgyLaunchModelAndEffort,
   resolveAgyModel,
   translateAllowlistForAgy,
 } from './agy-launch-args.js';
@@ -95,5 +96,33 @@ describe('agy-launch-args', () => {
     expect(resolveAgyModel(undefined, { [AGY_MODEL_ENV]: 'gemini-4-neon-high' }, 'low')).toBe(
       'gemini-4-neon-high',
     );
+  });
+
+  test('resolveAgyLaunchModelAndEffort aligns any suffixed Helium model with its effort suffix', () => {
+    expect(resolveAgyLaunchModelAndEffort(undefined, {})).toEqual({ model: 'gemini-helium-xhigh' });
+    expect(resolveAgyLaunchModelAndEffort(undefined, {}, 'medium')).toEqual({
+      model: 'gemini-helium-medium',
+      effort: 'medium',
+    });
+    expect(resolveAgyLaunchModelAndEffort(undefined, {}, 'max')).toEqual({
+      model: 'gemini-helium-xhigh',
+      effort: 'xhigh',
+    });
+    // --model-tier small (gemini-helium-low) combined with configured default effort (high/max)
+    expect(resolveAgyLaunchModelAndEffort('gemini-helium-low', {}, 'high')).toEqual({
+      model: 'gemini-helium-low',
+      effort: 'low',
+    });
+    expect(resolveAgyLaunchModelAndEffort('gemini-helium-xhigh', {}, 'max')).toEqual({
+      model: 'gemini-helium-xhigh',
+      effort: 'xhigh',
+    });
+    // Env-pinned Helium aligns effort; env-pinned non-Helium preserves effort verbatim.
+    expect(
+      resolveAgyLaunchModelAndEffort(undefined, { [AGY_MODEL_ENV]: 'gemini-helium-high' }, 'low'),
+    ).toEqual({ model: 'gemini-helium-high', effort: 'high' });
+    expect(
+      resolveAgyLaunchModelAndEffort(undefined, { [AGY_MODEL_ENV]: 'gemini-4-neon-high' }, 'max'),
+    ).toEqual({ model: 'gemini-4-neon-high', effort: 'max' });
   });
 });

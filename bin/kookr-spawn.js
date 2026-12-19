@@ -263,14 +263,15 @@ Options:
                            agy-cli:     low|medium|high|xhigh|max.
                            grok-build:  omit --effort (server rejects any value).
       --model <id>         Pin the model for this task (default: agent CLI /
-                           env default). claude-code accepts known Claude ids
+                           env default; agy-cli defaults to gemini-helium-xhigh).
+                           claude-code accepts known Claude ids
                            (e.g. claude-opus-5, claude-fable-5,
                            claude-opus-4-8, claude-sonnet-5,
                            claude-haiku-4-5 and dated
                            suffixes). codex-cli accepts gpt-6-astra.
                            agy-cli accepts Antigravity model ids (e.g.
-                           gemini-4-carbon-low, gemini-4-carbon-high,
-                           claude-sonnet-4-6). grok-build rejects --model
+                           gemini-helium-xhigh, gemini-helium-low,
+                           gemini-4-neon-high). grok-build rejects --model
                            (use --model-tier for portable model intent).
                            opencode (scoped worker, never auto-selected) takes
                            a provider/model id, e.g.
@@ -286,7 +287,8 @@ Options:
                            --chrome), as a playbook's \`chrome: true\` does.
                            Implies --agent claude-code.
       --model-tier <tier>  Portable model intent resolved after agent choice.
-                           small = Haiku, Luna/high, or Grok 4.6.
+                           small = Haiku, Luna/high, Grok 4.6, or Gemini Helium
+                           low (agy-cli).
                            Codex requires the Kookr fork; stock/older binaries
                            fail closed (run pnpm codex:rebuild from Kookr).
       --criteria <text>    Acceptance criteria. Note: this is argv-exposed.

@@ -82,9 +82,8 @@ import {
 } from './agy-transcript-scanner.js';
 import {
   AGY_AGENT_BIN_ENV,
-  AGY_MODEL_ENV,
   buildAgyLaunchArgs,
-  resolveAgyModel,
+  resolveAgyLaunchModelAndEffort,
 } from './agy-launch-args.js';
 import {
   detectAgyBlockingStartupUI,
@@ -328,27 +327,24 @@ export class AgyCliAdapter implements AgentAdapter {
       }
     }
 
-    // Resolve model pin: per-task override (validated) > KOOKR_AGY_MODEL env > DEFAULT_AGY_MODEL.
-    let model: string | undefined;
-    let usingDefaultHelium = false;
+    // Resolve model pin + effort together: validated per-task pin > KOOKR_AGY_MODEL >
+    // DEFAULT_AGY_MODEL (gemini-helium-xhigh), aligning any suffixed Helium model
+    // with its effort level so `agy` never rejects mismatched --model / --effort flags.
+    let requestedModel: string | undefined;
     if (opts?.model) {
       if (isValidModelForAgent(this.agentType, opts.model)) {
-        model = opts.model;
+        requestedModel = opts.model;
       } else {
         console.warn(
           `[agy-cli-adapter] ignoring invalid model "${opts.model}" for ${this.agentType}`,
         );
       }
     }
-    if (!model) {
-      usingDefaultHelium = !this.env[AGY_MODEL_ENV]?.trim();
-      model = resolveAgyModel(undefined, this.env, effort);
-    }
-
-    // Gemini Helium's highest supported reasoning level in `agy` is `xhigh`
-    // (`--model gemini-helium-xhigh --effort max` exits 1), so clamp `max` to
-    // `xhigh` when using the default Helium model.
-    const launchEffort = usingDefaultHelium && effort === 'max' ? 'xhigh' : effort;
+    const { model, effort: launchEffort } = resolveAgyLaunchModelAndEffort(
+      requestedModel,
+      this.env,
+      effort,
+    );
 
     const args = buildAgyLaunchArgs({
       sessionDir,

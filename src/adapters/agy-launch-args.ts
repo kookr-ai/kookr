@@ -26,6 +26,7 @@ export const AGY_MODEL_ENV = 'KOOKR_AGY_MODEL';
 export const DEFAULT_AGY_MODEL = 'gemini-helium-xhigh';
 
 const HELIUM_EFFORT_SUFFIXES = new Set(['low', 'medium', 'high', 'xhigh']);
+const HELIUM_MODEL_SUFFIX_RE = /^gemini-helium-(low|medium|high|xhigh)$/;
 
 export interface AgyEphemeralSettings {
   altScreenMode: 'never';
@@ -70,6 +71,35 @@ export function resolveAgyModel(
     return `gemini-helium-${effort}`;
   }
   return DEFAULT_AGY_MODEL;
+}
+
+export interface ResolvedAgyModelAndEffort {
+  model: string;
+  effort?: string;
+}
+
+/**
+ * Resolve both `model` and `effort` for an Antigravity launch in one place.
+ *
+ * Antigravity CLI exits 1 when a `gemini-helium-<level>` model id is paired
+ * with a disagreeing `--effort` flag (for example `--model gemini-helium-low
+ * --effort high` when `--model-tier small` runs under a configured default
+ * effort, or `--model gemini-helium-xhigh --effort max`). Whenever the resolved
+ * model is a suffixed Gemini Helium variant and an effort is present, align the
+ * effort flag to that model's suffix so `agy` never rejects the launch.
+ */
+export function resolveAgyLaunchModelAndEffort(
+  requestedModel?: string,
+  env: NodeJS.ProcessEnv = process.env,
+  effort?: string,
+): ResolvedAgyModelAndEffort {
+  const model = resolveAgyModel(requestedModel, env, effort);
+  if (!effort) return { model };
+  const heliumMatch = HELIUM_MODEL_SUFFIX_RE.exec(model);
+  if (heliumMatch) {
+    return { model, effort: heliumMatch[1] };
+  }
+  return { model, effort };
 }
 
 /**

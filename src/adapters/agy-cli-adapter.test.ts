@@ -175,6 +175,66 @@ describe('AgyCliAdapter', () => {
     const maxArgs = backend.sessions.get(sMax)!.spec.args;
     expect(maxArgs[maxArgs.indexOf('--model') + 1]).toBe('gemini-helium-xhigh');
     expect(maxArgs[maxArgs.indexOf('--effort') + 1]).toBe('xhigh');
+
+    // Explicit Helium pin with mismatched effort aligns to the model's suffix.
+    const tPinned = taskStore.createTask('Pinned Helium', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const sPinned = await adapter.launch(tPinned.id, 'Pinned Helium', '/workspace/repo', undefined, {
+      tmuxName: 'kookr-agy-pinned-helium',
+      model: 'gemini-helium-xhigh',
+      effort: 'max',
+    });
+    const pinnedArgs = backend.sessions.get(sPinned)!.spec.args;
+    expect(pinnedArgs[pinnedArgs.indexOf('--model') + 1]).toBe('gemini-helium-xhigh');
+    expect(pinnedArgs[pinnedArgs.indexOf('--effort') + 1]).toBe('xhigh');
+
+    // Invalid opts.model falls back to default Helium with effort alignment.
+    const tInvalid = taskStore.createTask('Invalid pin', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const sInvalid = await adapter.launch(tInvalid.id, 'Invalid pin', '/workspace/repo', undefined, {
+      tmuxName: 'kookr-agy-invalid-pin',
+      model: 'not-a-real-model',
+      effort: 'low',
+    });
+    const invalidArgs = backend.sessions.get(sInvalid)!.spec.args;
+    expect(invalidArgs[invalidArgs.indexOf('--model') + 1]).toBe('gemini-helium-low');
+    expect(invalidArgs[invalidArgs.indexOf('--effort') + 1]).toBe('low');
+
+    // --model-tier small (gemini-helium-low) under a configured default effort ('high')
+    // must align effort to 'low' so `agy` does not exit 1 on mismatched flags.
+    const adapterWithDefaultEffort = new AgyCliAdapter(backend, taskStore, {
+      agentBin: '/usr/local/bin/agy',
+      sessionRoot,
+      pluginDir: '',
+      env: {},
+      resolveDefaultEffort: () => 'high',
+      promptBracketedPaste: false,
+      promptReadyTimeoutMs: 0,
+    });
+    const tSmall = taskStore.createTask('Small tier', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const sSmall = await adapterWithDefaultEffort.launch(tSmall.id, 'Small tier', '/workspace/repo', undefined, {
+      tmuxName: 'kookr-agy-small-tier-default-effort',
+      model: 'gemini-helium-low',
+    });
+    const smallArgs = backend.sessions.get(sSmall)!.spec.args;
+    expect(smallArgs[smallArgs.indexOf('--model') + 1]).toBe('gemini-helium-low');
+    expect(smallArgs[smallArgs.indexOf('--effort') + 1]).toBe('low');
+
+    // Non-Helium KOOKR_AGY_MODEL preserves explicit effort (no Helium clamp).
+    const adapterWithEnvModel = new AgyCliAdapter(backend, taskStore, {
+      agentBin: '/usr/local/bin/agy',
+      sessionRoot,
+      pluginDir: '',
+      env: { KOOKR_AGY_MODEL: 'gemini-4-neon-high' },
+      promptBracketedPaste: false,
+      promptReadyTimeoutMs: 0,
+    });
+    const tEnv = taskStore.createTask('Env model', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const sEnv = await adapterWithEnvModel.launch(tEnv.id, 'Env model', '/workspace/repo', undefined, {
+      tmuxName: 'kookr-agy-env-model-max',
+      effort: 'max',
+    });
+    const envArgs = backend.sessions.get(sEnv)!.spec.args;
+    expect(envArgs[envArgs.indexOf('--model') + 1]).toBe('gemini-4-neon-high');
+    expect(envArgs[envArgs.indexOf('--effort') + 1]).toBe('max');
   });
 
   test('auto-dismisses workspace trust prompt and refuses blocking auth screen', async () => {

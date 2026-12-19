@@ -66,17 +66,19 @@ describe('Claude model allowlist copies match CLAUDE_CODE_MODEL_IDS (#3649)', ()
     expect(copy, 'stale copy: docs/reference/api.md "Allowed base ids for `claude-code`" list').toEqual(CONTRACT);
   });
 
-  it('bin/kookr-spawn.js AGY_MODEL_IDS matches AGY_CLI_MODEL_IDS', () => {
-    const copy = extractArrayLiteral(readRepoFile('bin/kookr-spawn.js'), 'AGY_MODEL_IDS');
-    expect(copy, 'stale copy: bin/kookr-spawn.js AGY_MODEL_IDS — update it to match AGY_CLI_MODEL_IDS').toEqual([
-      ...AGY_CLI_MODEL_IDS,
-    ]);
-  });
-
   it('extractors see a stale copy (guards the parser, not the copies)', () => {
     const staleJs = "const CLAUDE_MODEL_IDS = [\n  'claude-opus-5',\n];";
     expect(extractArrayLiteral(staleJs, 'CLAUDE_MODEL_IDS')).toEqual(['claude-opus-5']);
     const staleDoc = 'Allowed base ids for `claude-code`:\n\n- `claude-opus-5`, `claude-haiku-4-5`\n- dated suffixes of `claude-x`';
     expect(extractApiDocClaudeIds(staleDoc)).toEqual(['claude-opus-5', 'claude-haiku-4-5']);
+  });
+});
+
+describe('Antigravity model allowlist copies match AGY_CLI_MODEL_IDS', () => {
+  it('bin/kookr-spawn.js AGY_MODEL_IDS', () => {
+    const copy = extractArrayLiteral(readRepoFile('bin/kookr-spawn.js'), 'AGY_MODEL_IDS');
+    expect(copy, 'stale copy: bin/kookr-spawn.js AGY_MODEL_IDS — update it to match AGY_CLI_MODEL_IDS').toEqual([
+      ...AGY_CLI_MODEL_IDS,
+    ]);
   });
 });
