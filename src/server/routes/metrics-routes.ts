@@ -17,7 +17,6 @@ import { buildCapacityLedger, type CapacityLedger } from '../../core/capacity-le
 import { resolveTaskAttentionSignals } from '../task-attention-signals.js';
 import { MAX_ACTIVE_TASKS } from '../config.js';
 import type { RouteDeps } from './shared.js';
-import type { Task } from '../../core/tasks.js';
 import type { LessonYieldSnapshot } from '../../core/lesson-decision.js';
 import { getGitHubStateFetchFailureSnapshot } from '../../adapters/github-fetcher.js';
 
@@ -179,13 +178,7 @@ export function collectCapacityLedger(deps: Pick<
 >): CapacityLedger {
   const capacitySampledAtMs = Date.now();
   const maxActiveTasks = deps.getMaxActiveTasks?.() ?? MAX_ACTIVE_TASKS;
-  // The ledger only reads the tasks, so take the store's non-cloning view:
-  // `listTasks()` deep-copies every record, finished history included, on each
-  // scrape. Lightweight test stores may only implement `listTasks`.
-  const store = deps.taskStore;
-  const tasks: readonly Task[] = !store
-    ? []
-    : typeof store.viewTasks === 'function' ? store.viewTasks() : store.listTasks();
+  const tasks = deps.taskStore?.listTasks() ?? [];
   const reservationSettings = deps.settings?.get();
   return buildCapacityLedger(tasks, {
     now: capacitySampledAtMs,

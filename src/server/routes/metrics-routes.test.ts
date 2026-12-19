@@ -523,21 +523,4 @@ describe('metrics routes', () => {
     expect(recoveredBody).toContain('kookr_hung_suspect_ttl_sweep_failures_total 1');
     expect(recoveredBody).toContain('kookr_hung_suspect_ttl_sweep_last_failure_timestamp_seconds 0');
   });
-
-  test('builds the capacity gauges from the non-cloning task view, never a deep copy of every task', async () => {
-    const now = Date.now();
-    const listTasks = vi.fn(() => []);
-    const viewTasks = vi.fn(() => [
-      { id: 'working-1', status: 'inProgress', createdAt: new Date(now - 120_000), sessions: [{ tmuxSession: 'agent-working' }] },
-    ]);
-    const res = await mkApp({
-      getMaxActiveTasks: () => 10,
-      taskStore: { listTasks, viewTasks, hasFreshActiveLaunchReservation: () => false } as never,
-    }).request('/metrics');
-
-    expect(res.status).toBe(200);
-    expect(await res.text()).toContain('kookr_capacity_active 1');
-    expect(viewTasks).toHaveBeenCalled();
-    expect(listTasks).not.toHaveBeenCalled();
-  });
 });

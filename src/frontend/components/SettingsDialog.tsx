@@ -321,9 +321,6 @@ function RelayConnectionSection() {
     }
     void boot();
     const timer = window.setInterval(() => {
-      // Nobody reads the status in a background tab, and the next tick after
-      // the tab is shown again catches up within 2 seconds.
-      if (document.hidden) return;
       // Status polling is best-effort; keep the last visible state instead of
       // replacing an otherwise usable form with a transient refresh error.
       void loadStatus({ seedForm: false }).catch(() => undefined);

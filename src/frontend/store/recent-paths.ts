@@ -44,12 +44,6 @@ export class RecentPaths {
   }
 
   private save(paths: string[]): void {
-    // Best-effort: a full or blocked browser store must not throw into the
-    // launch submit handlers, which record the path before sending the task.
-    try {
-      this.storage.setItem(STORAGE_KEY, JSON.stringify(paths));
-    } catch {
-      // The list simply is not remembered this time.
-    }
+    this.storage.setItem(STORAGE_KEY, JSON.stringify(paths));
   }
 }

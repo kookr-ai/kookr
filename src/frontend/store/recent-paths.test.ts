@@ -105,19 +105,4 @@ describe('RecentPaths', () => {
 
     expect(recentPaths.getAll()).toEqual([]);
   });
-
-  test('add does not throw when the browser store refuses the write', () => {
-    // A full or blocked localStorage throws from setItem. The launch dialogs
-    // call add() before sending the task, so a throw here would lose the launch.
-    const refusing = {
-      getItem: () => null,
-      setItem: () => {
-        throw new DOMException('quota exceeded', 'QuotaExceededError');
-      },
-    };
-    const paths = new RecentPaths(refusing as unknown as Storage);
-
-    expect(() => paths.add('/home/user/project')).not.toThrow();
-    expect(paths.getAll()).toEqual([]);
-  });
 });

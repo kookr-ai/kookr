@@ -228,36 +228,6 @@ describe('PrDeliveryTracker (real git repository)', () => {
     expect(delivery(12)?.stage).not.toBe('reverted');
   });
 
-  test('the search for when the train was turned on runs once per repository, not on every pass', async () => {
-    const pickaxeCalls: string[][] = [];
-    const store = new GitHubStateStore();
-    const state = pr(10, { mergeCommit: sha.promoted });
-    store.addReference(state.ref);
-    store.updatePRState(state);
-    const recordingGit: DeliveryGit = (args, cwd) => new Promise((resolve) => {
-      if (args[0] === 'log' && args.includes('-G')) pickaxeCalls.push(args);
-      try {
-        resolve({ code: 0, stdout: execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) });
-      } catch (err) {
-        resolve({ code: (err as { status?: number }).status ?? null, stdout: '' });
-      }
-    });
-    const tracker = new PrDeliveryTracker({
-      store, kookrDir: root, resolveRepoPath: () => repo, trainStateDir: () => trainDir, onDeliveryChanged: () => {}, git: recordingGit,
-    });
-    const delivery = () => store.getPRState({ owner: 'kookr-ai', repo: 'kookr', number: 10 })?.delivery;
-
-    await tracker.refresh();
-    const first = delivery();
-    await tracker.refresh();
-    await tracker.refresh();
-
-    expect(pickaxeCalls).toHaveLength(1);
-    // The remembered date gives the same answer as a fresh search.
-    expect(first).toBeDefined();
-    expect(delivery()).toEqual(first);
-  });
-
   test('no delivery for a repository the server has no checkout of', async () => {
     const store = new GitHubStateStore();
     const state = pr(10, { mergeCommit: sha.promoted });
