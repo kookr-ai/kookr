@@ -11,3 +11,9 @@ export interface MainDeps {
 }
 
 export function main(deps?: MainDeps): Promise<never | void>;
+
+export function doctorCliDeps(input: {
+  env: Record<string, string | undefined>;
+  out: unknown;
+  cwd: string;
+}): { env: Record<string, string | undefined>; out: unknown; cwd: string; loadServerEnv: boolean };
