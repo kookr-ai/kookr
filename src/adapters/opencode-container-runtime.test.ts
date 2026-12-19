@@ -95,4 +95,36 @@ describe('opencode container runtime wiring', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  test('a reconcile pass that fails does not stop later passes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-rt-'));
+    let listCalls = 0;
+    class CountingDocker extends FakeDocker {
+      override async listContainers(label: { key: string; value: string }) {
+        listCalls += 1;
+        return super.listContainers(label);
+      }
+    }
+    const warn = vi.fn();
+    // Make every pass reject: the quarantine file names a container that no
+    // longer exists, so the pass must rewrite it, and the temporary file it
+    // writes through cannot be created because a directory has its name.
+    writeFileSync(join(dir, 'container-quarantine.json'), JSON.stringify({ 'kookr-oc-gone-tok1': '2026-01-01T00:00:00.000Z' }));
+    mkdirSync(join(dir, 'container-quarantine.json.tmp'));
+    try {
+      const rt = await createOpenCodeContainerRuntime({
+        taskStore: new TaskStore(), backend: new FakeTerminalBackend(), hooksDir: join(dir, 'hooks'), docker: new CountingDocker(),
+        env: { KOOKR_OPENCODE_CONTAINERS: 'true', KOOKR_OPENCODE_CONTAINER_IMAGE: 'img:1' },
+        reconcileIntervalMs: 5, warn,
+      });
+      rt!.startReconciler();
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('[containers] reconcile failed')));
+      // The guard is released after a failed pass too, or the reconciler
+      // would never run again: later ticks keep listing containers.
+      const callsAtFirstFailure = listCalls;
+      await vi.waitFor(() => expect(listCalls).toBeGreaterThan(callsAtFirstFailure + 1));
+      rt!.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

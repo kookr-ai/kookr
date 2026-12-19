@@ -150,10 +150,13 @@ describe('self-report routes (#2977)', () => {
 
   test('a credential that straddles the length cut is hidden whole, not left as a readable first half', async () => {
     const token = ['gh', 'p_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
-    // The cut at 2,000 characters falls 20 characters into the token.
-    await post({ agentId: 'a', kind: 'other', detail: `${'x'.repeat(1_979)} ${token}` });
+    // The cut at 2,000 characters falls 10 characters into the token. Cutting
+    // before redacting would leave "ghp_" plus 6 characters, too short for the
+    // token pattern to match, so that prefix would be published.
+    await post({ agentId: 'a', kind: 'other', detail: `${'x'.repeat(1_989)} ${token}` });
     expect(recorded[0]!.details.length).toBeLessThanOrEqual(2_000);
-    expect(recorded[0]!.details).not.toContain(token.slice(0, 20));
+    expect(recorded[0]!.details).not.toContain(token.slice(0, 10));
+    expect(recorded[0]!.details).not.toContain(['gh', 'p_'].join(''));
   });
 
   test('an over-long detail is truncated rather than logged whole', async () => {
