@@ -77,6 +77,18 @@ check "b3: 0-byte settings, hooks registered" \
   jq_ok '(.hooks.PreToolUse | length) > 0 and (.hooks.UserPromptSubmit | length) > 0' "$S"
 check "b4: 0-byte settings, no temp file left" no_temp_left "$H"
 
+# (b'') a blank but non-empty settings file makes jq print nothing and exit 0:
+# that must fail loudly too, not replace the file with an empty one.
+H=$(new_home blank)
+S="$H/.claude/settings.json"
+printf '\n' > "$S"
+cp "$S" "$ROOT/blank.orig"
+run_installer "$H"
+check "b6: blank settings, install exits non-zero" [ "$RC" -ne 0 ]
+check "b7: blank settings, no 'settings registered' line" no_match 'settings registered'
+check "b8: blank settings, bytes unchanged" cmp -s "$S" "$ROOT/blank.orig"
+check "b9: blank settings, no temp file left" no_temp_left "$H"
+
 # (b') missing settings file is seeded too.
 H=$(new_home missing)
 S="$H/.claude/settings.json"
@@ -118,6 +130,14 @@ run_installer "$H" --uninstall
 check "d6: uninstall exits 0" [ "$RC" -eq 0 ]
 check "d7: uninstall leaves no registered hook" [ "$(total_entries "$S")" = "0" ]
 
+# (d'') uninstall with a 0-byte settings file has nothing to unregister.
+H=$(new_home empty-uninstall)
+S="$H/.claude/settings.json"
+: > "$S"
+run_installer "$H" --uninstall
+check "d8: uninstall on 0-byte settings exits 0" [ "$RC" -eq 0 ]
+check "d9: uninstall on 0-byte settings, no 'Could not update' line" no_match 'Could not update'
+
 # (e) a symlinked settings file stays a symlink and the target gets the hooks.
 H=$(new_home symlink)
 mkdir -p "$H/dotfiles"
@@ -130,6 +150,12 @@ check "e3: link target holds the hooks" \
   jq_ok '(.hooks.PreToolUse | length) > 0' "$H/dotfiles/settings.json"
 check "e4: no temp file left next to the target" \
   [ -z "$(find "$H/dotfiles" -maxdepth 1 -name 'settings.json.*' -print)" ]
+
+run_installer "$H" --uninstall
+check "e5: uninstall on symlinked settings exits 0" [ "$RC" -eq 0 ]
+check "e6: settings.json is still a symlink after uninstall" [ -L "$H/.claude/settings.json" ]
+check "e7: link target has no registered hook after uninstall" \
+  [ "$(total_entries "$H/dotfiles/settings.json")" = "0" ]
 
 # (f) the temp file is created next to the settings file, not in the system
 # temp directory: an unusable TMPDIR must not matter.

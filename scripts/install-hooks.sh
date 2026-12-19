@@ -224,7 +224,7 @@ print_global_assets() {
   done
 }
 
-# Follow symlinks by hand (readlink -f / realpath are not on stock macOS) so a
+# Follow symlinks by hand (stock macOS has no realpath or full-resolve readlink) so a
 # dotfiles-managed settings.json stays a link: the atomic replace below then
 # swaps the link's target instead of replacing the link with a regular file.
 resolve_link() {
@@ -253,7 +253,7 @@ update_settings() {
   tmp=$(mktemp "${file}.XXXXXX") || die "Could not create a temporary file next to $file."
   if ! jq "$@" "$file" > "$tmp" || [ ! -s "$tmp" ]; then
     rm -f "$tmp"
-    die "Could not update $file: it is probably not valid JSON. Fix or move it aside and re-run."
+    die "Could not update $file: it is blank or not valid JSON. Fix or move it aside and re-run."
   fi
   mv "$tmp" "$file"
 }

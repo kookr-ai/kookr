@@ -91,6 +91,25 @@ describe('standing orders store', () => {
       expect(readFileSync(file, 'utf-8')).toBe(DAMAGED);
     });
 
+    test('a damaged file the operator deleted before the first save does not block saving', async () => {
+      writeFileSync(file, DAMAGED);
+      const store = open();
+      rmSync(file);
+      expect((await store.add('first')).ok).toBe(true);
+      expect((await store.add('second')).ok).toBe(true);
+      expect(copies()).toHaveLength(0);
+      expect(open().list().map((o) => o.text)).toEqual(['first', 'second']);
+    });
+
+    test('a damaged file the operator repaired before the first save is built on, not moved aside', async () => {
+      writeFileSync(file, DAMAGED);
+      const store = open();
+      writeFileSync(file, JSON.stringify({ version: 1, orders: [{ id: 'kept', text: 'repaired by hand', createdAt: 1 }] }));
+      expect((await store.add('new one')).ok).toBe(true);
+      expect(copies()).toHaveLength(0);
+      expect(open().list().map((o) => o.text)).toEqual(['repaired by hand', 'new one']);
+    });
+
     test('the first save moves the damaged file aside, warns with its path, and writes the new order', async () => {
       writeFileSync(file, DAMAGED);
       const warnings: string[] = [];

@@ -11,8 +11,8 @@
  *
  * The file is owner-only and written atomically. A missing or damaged file reads as no orders, and reading never
  * touches the disk. The first save after a damaged read moves the damaged file aside (`<file>.corrupt-<time>`)
- * so the operator's old words are not overwritten; a file that could not be read at all is read again
- * before a save, and the save is refused if it still cannot be read.
+ * so the operator's old words are not overwritten. After any load that was not clean the file is read again
+ * before a save (it may have been repaired or deleted since), and the save is refused if it cannot be read.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -85,10 +85,11 @@ export function createStandingOrdersStore(options: { filePath: string; now?: () 
   // One write at a time, so two requests cannot save over each other.
   let chain: Promise<unknown> = Promise.resolve();
 
-  // After a read error other than "no such file" the file may hold orders we never saw, so read it again
-  // before building on the empty list. If it still cannot be read, refuse rather than write over it.
+  // A load that was not clean is stale by the time of a save: the operator may have repaired or deleted the
+  // file since, and after a read error it may hold orders we never saw. Read it again before building on
+  // the list in memory. If it cannot be read at all, refuse rather than write over it.
   const refresh = (): void => {
-    if (state !== 'unreadable') return;
+    if (state === 'ok') return;
     const again = readOrders(options.filePath, warn);
     if (again.state === 'unreadable') throw new Error(`standing orders file ${options.filePath} cannot be read; not saving over it`);
     orders = again.orders;
