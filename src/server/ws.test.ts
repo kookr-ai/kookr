@@ -1650,6 +1650,30 @@ describe('WebSocket MessageRouter', () => {
     expect(remaining).toEqual([t3.id, t4.id].sort());
   });
 
+  test('clearCompleted releases hook-ingestion state through the lifecycle deps the server passes in', async () => {
+    // Production hands the router its lifecycle deps (index.ts); the router
+    // strips the auto-retry from them and must keep everything else, including
+    // the hook pipeline that a cleared session has to be dropped from.
+    const forgetSession = vi.fn();
+    const wired = new MessageRouter({
+      taskStore, queue, monitor, adapter,
+      send: () => {},
+      serverCwd: '/test/cwd',
+      lifecycleDeps: {
+        adapter, monitor, taskStore,
+        hookIngestion: { forgetSession },
+      } as unknown as NonNullable<ConstructorParameters<typeof MessageRouter>[0]['lifecycleDeps']>,
+    });
+    const done = taskStore.createTask('Done', '/cwd');
+    taskStore.addSession(done.id, { tmuxSession: 'kookr-cleared', agentType: 'claude-code', cwd: '/cwd', createdAt: new Date() });
+    taskStore.completeTask(done.id);
+
+    await wired.handleMessage({ type: 'clearCompleted' });
+
+    expect(taskStore.getTask(done.id)).toBeUndefined();
+    expect(forgetSession.mock.calls).toEqual([['kookr-cleared']]);
+  });
+
   test('clearCompleted with projectId only sweeps completed + cancelled tasks in that project', async () => {
     const projectADone = taskStore.createTask({ prompt: 'A done', cwd: '/cwd/a', projectId: 'github.com/org/a' });
     const projectACancelled = taskStore.createTask({ prompt: 'A cancelled', cwd: '/cwd/a', projectId: 'github.com/org/a' });

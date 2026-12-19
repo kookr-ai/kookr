@@ -539,6 +539,26 @@ describe('deploy-routes', () => {
       expect(res2.status).toBe(409);
     });
 
+    it('two triggers sent at the same moment start one deploy', async () => {
+      await mkdir(prodDir, { recursive: true });
+      await writeProdUpdateFixture(mainDir, 'sleep 2');
+      const messages: ServerMessage[] = [];
+      const app = new Hono();
+      registerDeployRoutes(app, {
+        serverCwd: mainDir,
+        serverPort: 4800,
+        broadcastToAll: (msg) => { messages.push(msg); },
+      } satisfies DeployRouteDeps);
+
+      const responses = await Promise.all([
+        app.request('/api/deploy/trigger', { method: 'POST' }),
+        app.request('/api/deploy/trigger', { method: 'POST' }),
+      ]);
+
+      expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(messages).toHaveLength(1);
+    });
+
     it('broadcasts deployLifecycle starting on successful trigger (issue #1980)', async () => {
       await mkdir(prodDir, { recursive: true });
       await writeProdUpdateFixture(mainDir);

@@ -214,8 +214,11 @@ describe('structural helpers', () => {
       openaiProject: ['sk', 'proj', 'b'.repeat(40)].join('-'),
       openaiLegacy: ['sk', 'c'.repeat(40)].join('-'),
       githubFineGrained: ['github', 'pat', '1'.repeat(82)].join('_'),
+      githubClassic: ['ghp', 'a'.repeat(36)].join('_'),
       githubOauth: ['gho', 'a'.repeat(36)].join('_'),
+      githubUser: ['ghu', 'a'.repeat(36)].join('_'),
       githubServer: ['ghs', 'a'.repeat(36)].join('_'),
+      githubRefresh: ['ghr', 'a'.repeat(36)].join('_'),
       slackBot: ['xoxb', '1'.repeat(24)].join('-'),
       gitlab: ['glpat', 'x'.repeat(20)].join('-'),
       huggingFace: ['hf', 'y'.repeat(34)].join('_'),
@@ -225,6 +228,24 @@ describe('structural helpers', () => {
       expect(hit, name).toMatchObject({ file: 'src/a.ts' });
       expect(JSON.stringify(hit), name).not.toContain(token);
     }
+  });
+
+  it('scanSecrets keeps the index it reports for each pattern (new patterns go at the end)', () => {
+    // `patternIndex` is the only thing a hit says about the kind of secret, so
+    // reordering the list would silently change what an existing index means.
+    const byIndex: string[] = [
+      ['sk', 'c'.repeat(40)].join('-'),
+      AWS_KEY,
+      ['ghp', 'a'.repeat(36)].join('_'),
+      ['-----BEGIN RSA', 'PRIVATE KEY-----'].join(' '),
+      ['github', 'pat', '1'.repeat(82)].join('_'),
+      ['xoxb', '1'.repeat(24)].join('-'),
+      ['glpat', 'x'.repeat(20)].join('-'),
+      ['hf', 'y'.repeat(34)].join('_'),
+    ];
+    byIndex.forEach((token, index) => {
+      expect(scanSecrets([{ file: 'src/a.ts', text: `k = "${token}"` }])?.patternIndex, `pattern ${index}`).toBe(index);
+    });
   });
 
   it('scanSecrets keeps its low false-positive rate on ordinary code', () => {

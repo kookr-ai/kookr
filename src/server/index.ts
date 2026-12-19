@@ -306,7 +306,7 @@ import { type OssSourceWatcherFs } from './oss-source-watcher.js';
 import { migrateLegacyProtectedWorktree } from '../adapters/worktree-marker.js';
 import { cleanupReconciledTaskWorktrees, reclaimEndedChainWorktree } from '../adapters/git-worktree.js';
 import { createContributionWorkspaceServices } from './bootstrap/create-contribution-workspace-services.js';
-import { createAutoRetryFreeCompleteTask, createServerLifecycleDeps } from './bootstrap/create-lifecycle-deps.js';
+import { createAutoRetryFreeCompleteTask, createServerLifecycleDeps, withLifecycleOverrides } from './bootstrap/create-lifecycle-deps.js';
 import type { ScheduleService } from './schedule-service.js';
 import { createAgentRuntime, type AgentRuntimeDeps } from './bootstrap/create-agent-runtime.js';
 import type { CodexRolloutScanner } from '../adapters/codex-rollout-scanner.js';
@@ -4372,7 +4372,10 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     interactionLog, telemetryLog, buildInfo, serverStartedAt,
     serverCwd, sttUrl, ttsUrl, abortPendingSuggestion,
     lucyInteractionLog,
-    lifecycleDeps: serverLifecycleDeps, watchdog,
+    // The dashboard deletes and clears tasks over this router: give those paths
+    // the hook pipeline too, as the HTTP task routes do, so a removed session's
+    // in-memory hook state is released.
+    lifecycleDeps: withLifecycleOverrides(serverLifecycleDeps, { hookIngestion }), watchdog,
     agentLifecycleDeps: lifecycleDeps, broadcastToAll,
     broadcastProjectSummaries,
     // issue #1526 Phase C / C3: launches arriving over this wiring come from

@@ -415,6 +415,10 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
         error: `Update script not found at ${prodUpdateScript}. Start the Kookr server from its checkout, or run "pnpm prod:update" there.`,
       }, 400);
     }
+    // The checks above awaited: a second request may have started meanwhile.
+    if (deploying) {
+      return c.json({ error: 'Deployment already in progress' }, 409);
+    }
 
     // Issue #1980: mark in-flight and notify connected clients *before* the
     // child starts so dashboards still receive deployLifecycle over a live WS.

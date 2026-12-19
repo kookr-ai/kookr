@@ -91,6 +91,35 @@ describe('AchievementsPanel reset', () => {
     expect(confirmOpen()).toBe(true);
   });
 
+  test('cancelling mid-reset stops waiting, so a late reply changes nothing', async () => {
+    await openConfirm();
+    click(/^Reset$/);
+    click(/^Cancel$/);
+    expect(confirmOpen()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    ack({ success: true });
+    expect(useKookrStore.getState().achievements).toEqual(UNLOCKED);
+  });
+
+  test('a reply, accepted or refused, leaves no listener and no timer behind', async () => {
+    const add = vi.spyOn(window, 'addEventListener');
+    const remove = vi.spyOn(window, 'removeEventListener');
+    const ackListeners = () =>
+      add.mock.calls.filter(([type]) => type === 'achievement-reset-ack').length
+      - remove.mock.calls.filter(([type]) => type === 'achievement-reset-ack').length;
+    await openConfirm();
+    click(/^Reset$/);
+    expect(ackListeners()).toBe(1);
+    ack({ success: false, error: 'nope' });
+    expect(ackListeners()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    click(/^Reset$/);
+    expect(ackListeners()).toBe(1);
+    ack({ success: true });
+    expect(ackListeners()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   test('the request is sent once while a reset is in flight', async () => {
     const send = await openConfirm();
     click(/^Reset$/);
