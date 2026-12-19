@@ -467,6 +467,28 @@ describe('TopBar spend and the System Usage section (issue #3561 slice 5b)', () 
   });
 
 
+  test('Escape closes the System popover without reaching the global Escape shortcut', () => {
+    render();
+    // Registered before the popover opens, like the app's window-level shortcut.
+    const globalShortcutSpy = vi.fn();
+    window.addEventListener('keydown', globalShortcutSpy);
+    try {
+      act(() => {
+        container.querySelector<HTMLButtonElement>('[data-testid="system-indicator"]')!.click();
+      });
+      expect(container.querySelector('#system-popover')).not.toBeNull();
+
+      act(() => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+
+      expect(container.querySelector('#system-popover')).toBeNull();
+      expect(globalShortcutSpy).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', globalShortcutSpy);
+    }
+  });
+
   test('Help & shortcuts in System closes the detail and opens the help', () => {
     const onShowShortcuts = vi.fn();
     render({ onShowShortcuts });

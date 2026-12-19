@@ -34,9 +34,14 @@ function setup(
   fetchImpl = vi.fn(async () => new Response('ok', { status: 200 })),
   configOverrides: Partial<WebhookConfig> = {},
   now = () => sentAt,
+  taskOverrides: { prompt?: string; name?: string } = {},
 ) {
   const taskStore = new TaskStore();
-  const task = taskStore.createTask({ prompt: 'Fix the webhook tests', cwd: '/repo', name: 'Webhook tests' });
+  const task = taskStore.createTask({
+    prompt: taskOverrides.prompt ?? 'Fix the webhook tests',
+    cwd: '/repo',
+    name: taskOverrides.name ?? 'Webhook tests',
+  });
   taskStore.addSession(task.id, {
     tmuxSession: 'session-1',
     agentType: 'claude-code',
@@ -723,6 +728,37 @@ describe('validateWebhookUrl (#2063)', () => {
       ok: false,
       reason: 'webhook URL host is not allowed',
     });
+  });
+});
+
+describe('payload redaction', () => {
+  // Split so secret scanners do not flag the literals.
+  const tokenIn = (n: string) => ['github', '_pat_', `11ABCDEFG${n}`, 'x'.repeat(60)].join('');
+
+  test('sends no credential from the explanation, task prompt or task name, and signs the redacted body', async () => {
+    const [t1, t2, t3] = [tokenIn('1'), tokenIn('2'), tokenIn('3')];
+    const fetchImpl = vi.fn(async () => new Response('ok', { status: 200 }));
+    const { notifier } = setup(fetchImpl, { signingSecrets: ['shh'] }, undefined, {
+      prompt: `Deploy with ${t2} then verify`,
+      name: `Run ${t3} job`,
+    });
+
+    await notifier.notifyFinding({
+      agentId: 'session-1',
+      fingerprint: 'fp-redact',
+      anomaly: anomaly({ explanation: `Last message: "login ${t1} failed"` }),
+    });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const init = fetchImpl.mock.calls[0][1] as RequestInit;
+    const body = String(init.body);
+    for (const token of [t1, t2, t3]) expect(body).not.toContain(token);
+    const parsed = JSON.parse(body);
+    expect(parsed.finding.explanation).toBe('Last message: "login [REDACTED] failed"');
+    expect(parsed.task.prompt).toBe('Deploy with [REDACTED] then verify');
+    expect(parsed.task.name).toBe('Run [REDACTED] job');
+    const timestamp = Math.floor(sentAt.getTime() / 1_000);
+    expect(init.headers).toMatchObject({ 'X-Kookr-Signature': signature('shh', timestamp, body) });
   });
 });
 

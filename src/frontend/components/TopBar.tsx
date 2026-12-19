@@ -176,6 +176,9 @@ export function TopBar({
     }
     function handleKey(e: KeyboardEvent) {
       if (e.key !== 'Escape') return;
+      // Closing the popover is the whole job of this Escape; keep it from
+      // reaching the global "deselect task" shortcut.
+      e.stopPropagation();
       setShowPopover(false);
       // Return focus only when it was in the System control (or nowhere), so
       // Escape in a dialog opened from a readout does not steal its focus.

@@ -46,6 +46,7 @@ import type { EmptyEnterAdvanceScreen } from '../terminal-input-draft.js';
 import { useTerminalEmptyEnterAdvance } from '../store/terminal-empty-enter-pref.js';
 import { TaskCompletionDigest } from './TaskCompletionDigest.js';
 import { TranscriptView, TranscriptToggle } from './TranscriptView.js';
+import { hasOpenEscapeLayer } from '../hooks/useEscapeToClose.js';
 
 type LazyModule = Record<string, unknown> & { default?: Record<string, unknown> };
 
@@ -685,6 +686,9 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   useEffect(() => {
     if (coveredByLucy || (!fileOnScreen && !editOnScreen)) return;
     function handleKeyDown(e: KeyboardEvent) {
+      // A dialog on top owns this Escape (the shared stack closes it). Both
+      // listeners run on window in capture, so leave the pane open here.
+      if (hasOpenEscapeLayer()) return;
       if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         e.stopPropagation();

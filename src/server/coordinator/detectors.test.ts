@@ -3,8 +3,9 @@ import { mkdtemp, realpath, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { hashPrompt } from '../hash-prompt.js';
+import type { CoordinatorSuppressionReader } from './suppression-store.js';
 import type { CoordinatorDetectorOutput } from '../../shared/contracts/coordinator.js';
 import {
   buildCoordinatorSnapshotState,
@@ -374,5 +375,85 @@ describe('runDetectors', () => {
 
     expect(outputs).toEqual([]);
     expect(elapsedMs).toBeLessThan(200);
+  });
+});
+
+describe('runDetectors suppression lookups', () => {
+  const completedTasks = Array.from({ length: 50 }, (_, index) => task({
+    id: `done-${index}`,
+    status: 'completed',
+    completionDigest: { summary: 'finished' } as CoordinatorTask['completionDigest'],
+  }));
+  // Every third task is suppressed, so a reader that always answers false (or true) fails.
+  const suppressedIds = new Set(completedTasks.filter((_, index) => index % 3 === 0).map((candidate) => candidate.id));
+  const answer = (detectorId: string, _agentType: string, _now?: Date, taskId?: string): boolean =>
+    detectorId === 'done_not_cleared' && taskId !== undefined && suppressedIds.has(taskId);
+
+  test('reads suppressions once per pass, not once per output', () => {
+    const passReader = { isSuppressed: vi.fn(answer) };
+    const suppressions = {
+      isSuppressed: vi.fn(() => false),
+      readerFor: vi.fn(() => passReader),
+    } satisfies CoordinatorSuppressionReader;
+
+    const outputs = runDetectors({ tasks: completedTasks }, [], { now: NOW, suppressions });
+
+    expect(suppressions.readerFor).toHaveBeenCalledTimes(1);
+    expect(suppressions.readerFor).toHaveBeenCalledWith(NOW);
+    expect(suppressions.isSuppressed).not.toHaveBeenCalled();
+    expect(passReader.isSuppressed).toHaveBeenCalledTimes(50);
+    expect(outputs.map((output) => output.taskId)).toEqual(
+      completedTasks.filter((candidate) => !suppressedIds.has(candidate.id)).map((candidate) => candidate.id),
+    );
+    expect(outputs.length).toBe(50 - suppressedIds.size);
+  });
+
+  test('passes the task agent type and id to the pass reader', () => {
+    const passReader = { isSuppressed: vi.fn(() => false) };
+    const claudeTask = task({
+      id: 'done-claude',
+      status: 'completed',
+      agentType: 'claude-code',
+      completionDigest: { summary: 'finished' } as CoordinatorTask['completionDigest'],
+    });
+
+    runDetectors({ tasks: [claudeTask] }, [], {
+      now: NOW,
+      suppressions: { isSuppressed: vi.fn(), readerFor: () => passReader },
+    });
+
+    expect(passReader.isSuppressed).toHaveBeenCalledWith('done_not_cleared', 'claude-code', NOW, 'done-claude');
+  });
+
+  test('falls back to the plain reader when readerFor is absent', () => {
+    const suppressions = { isSuppressed: vi.fn(answer) };
+
+    const outputs = runDetectors({ tasks: completedTasks }, [], { now: NOW, suppressions });
+
+    expect(suppressions.isSuppressed).toHaveBeenCalledTimes(50);
+    expect(outputs.length).toBe(50 - suppressedIds.size);
+    expect(outputs.some((output) => suppressedIds.has(output.taskId))).toBe(false);
+  });
+
+  test('does not read suppressions when no detector produced output', () => {
+    const suppressions = { isSuppressed: vi.fn(), readerFor: vi.fn() };
+
+    expect(runDetectors({ tasks: [task({ id: 'quiet' })] }, [], { now: NOW, suppressions })).toEqual([]);
+    expect(suppressions.readerFor).not.toHaveBeenCalled();
+  });
+
+  test('uses the first task when ids repeat', () => {
+    const passReader = { isSuppressed: vi.fn(() => false) };
+    const digest = { summary: 'finished' } as CoordinatorTask['completionDigest'];
+    const first = task({ id: 'dup', status: 'completed', agentType: 'claude-code', completionDigest: digest });
+    const second = task({ id: 'dup', status: 'completed', agentType: 'codex-cli', completionDigest: digest });
+
+    runDetectors({ tasks: [first, second] }, [], {
+      now: NOW,
+      suppressions: { isSuppressed: vi.fn(), readerFor: () => passReader },
+    });
+
+    expect(passReader.isSuppressed).toHaveBeenCalledWith('done_not_cleared', 'claude-code', NOW, 'dup');
+    expect(passReader.isSuppressed).not.toHaveBeenCalledWith('done_not_cleared', 'codex-cli', NOW, 'dup');
   });
 });

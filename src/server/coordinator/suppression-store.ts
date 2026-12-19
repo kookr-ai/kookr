@@ -32,6 +32,13 @@ interface CoordinatorSuppressionFile {
 
 export interface CoordinatorSuppressionReader {
   isSuppressed(detectorId: CoordinatorDetectorId, agentType: AgentType, now?: Date, taskId?: string): boolean;
+  /**
+   * Optional: a reader that loads (and prunes) the store once and answers every
+   * lookup from that load. Meant to live for one detector pass only, so a write
+   * made between passes is always seen by the next one. Readers without it are
+   * used as-is.
+   */
+  readerFor?(now: Date): CoordinatorSuppressionReader;
 }
 
 export interface CoordinatorSuppressionRegistry extends CoordinatorSuppressionReader {
@@ -51,16 +58,21 @@ export class CoordinatorSuppressionStore implements CoordinatorSuppressionRegist
 
   isSuppressed(detectorId: CoordinatorDetectorId, agentType: AgentType, now = new Date(), taskId?: string): boolean {
     assertAgentType(agentType);
+    return hasActiveSuppression(this.readAndPrune(now), detectorId, agentType, now, taskId);
+  }
+
+  /**
+   * One read (and prune) of the file, then answers from memory. The result is
+   * not kept on the store: call this again for the next pass.
+   */
+  readerFor(now: Date): CoordinatorSuppressionReader {
     const state = this.readAndPrune(now);
-    const keys = [
-      ...(taskId ? [taskAcknowledgementKey(detectorId, agentType, taskId)] : []),
-      suppressionKey(detectorId, agentType),
-    ];
-    return keys.some((key) => {
-      const entry = state.suppressions.find((candidate) => candidate.key === key);
-      // Active entries only remain after prune; mirror isActive for clarity.
-      return entry ? isActive(entry, now) : false;
-    });
+    return {
+      isSuppressed(detectorId, agentType, at = now, taskId) {
+        assertAgentType(agentType);
+        return hasActiveSuppression(state, detectorId, agentType, at, taskId);
+      },
+    };
   }
 
   suppress(detectorId: CoordinatorDetectorId, agentType: AgentType, now = new Date()): CoordinatorSuppressionEntry {
@@ -225,6 +237,24 @@ export function atomicWriteTextFileSync(
     }
     throw err;
   }
+}
+
+function hasActiveSuppression(
+  state: CoordinatorSuppressionFile,
+  detectorId: CoordinatorDetectorId,
+  agentType: AgentType,
+  now: Date,
+  taskId?: string,
+): boolean {
+  const keys = [
+    ...(taskId ? [taskAcknowledgementKey(detectorId, agentType, taskId)] : []),
+    suppressionKey(detectorId, agentType),
+  ];
+  return keys.some((key) => {
+    const entry = state.suppressions.find((candidate) => candidate.key === key);
+    // Active entries only remain after prune; mirror isActive for clarity.
+    return entry ? isActive(entry, now) : false;
+  });
 }
 
 /** True when `suppressedUntil` is strictly after `now` (same clock rule as isSuppressed). */

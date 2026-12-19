@@ -257,13 +257,21 @@ describe('ProjectSidebar interactions', () => {
     });
     expect(document.activeElement).toBe(buttons[buttons.length - 1]);
 
-    await act(async () => {
-      (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
-    });
-    await flush();
+    // The global "deselect task" shortcut listens on window in the bubble phase; Escape that closes the menu must not reach it.
+    const globalShortcutSpy = vi.fn();
+    window.addEventListener('keydown', globalShortcutSpy);
+    try {
+      await act(async () => {
+        (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
+      });
+      await flush();
+    } finally {
+      window.removeEventListener('keydown', globalShortcutSpy);
+    }
 
     expect(document.body.querySelector('.project-sidebar-menu')).toBeNull();
     expect(document.activeElement).toBe(iconA);
+    expect(globalShortcutSpy).not.toHaveBeenCalled();
   });
 
   test('move actions in context menu reorder within the current section', async () => {

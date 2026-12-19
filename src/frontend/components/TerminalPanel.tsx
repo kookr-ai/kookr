@@ -837,12 +837,20 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
   useEffect(() => {
     if (!menu) return;
     function closeMenu() { setMenu(null); }
-    function onKey(e: KeyboardEvent) { if (e.key === 'Escape') setMenu(null); }
+    // Capture phase: the global "deselect task" shortcut listens on the same
+    // target in the bubble phase, and stopPropagation cannot stop a sibling
+    // listener on the same target and phase. Capture runs first, so the menu
+    // takes Escape alone (and xterm never sees it, so no ESC byte reaches the agent).
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      setMenu(null);
+    }
     window.addEventListener('mousedown', closeMenu);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('mousedown', closeMenu);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [menu]);
 

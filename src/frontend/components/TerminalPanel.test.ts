@@ -2935,6 +2935,30 @@ describe('TerminalPanel', () => {
     expect(withoutMenu.event.preventDefault).not.toHaveBeenCalled();
   });
 
+  test('Escape that closes the right-click menu does not reach the global Escape shortcut, and with no menu it still reaches the window', () => {
+    // Registered before the menu opens, on the same target and phase as the app's "deselect task" shortcut.
+    const globalShortcutSpy = vi.fn();
+    window.addEventListener('keydown', globalShortcutSpy);
+    try {
+      act(() => {
+        root.render(React.createElement(TerminalPanel, { tmuxName: 'kookr-test', visible: true }));
+      });
+      const xterm = container.querySelector('.terminal-xterm') as HTMLElement;
+      act(() => { xterm.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });
+      expect(container.querySelector('.terminal-context-menu')).not.toBeNull();
+
+      act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+      expect(container.querySelector('.terminal-context-menu')).toBeNull();
+      expect(globalShortcutSpy).not.toHaveBeenCalled();
+
+      // Menu gone: Escape is not swallowed by the panel any more.
+      act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+      expect(globalShortcutSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('keydown', globalShortcutSpy);
+    }
+  });
+
   test('Escape closes search before reaching the terminal session', () => {
     act(() => {
       root.render(React.createElement(TerminalPanel, { tmuxName: 'kookr-test', visible: true }));

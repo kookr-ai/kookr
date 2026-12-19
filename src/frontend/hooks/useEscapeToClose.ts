@@ -32,6 +32,11 @@ function handleWindowEscape(e: KeyboardEvent): void {
   top();
 }
 
+/** True while any dialog or panel holds a layer of the Escape stack. */
+export function hasOpenEscapeLayer(): boolean {
+  return escapeStack.length > 0;
+}
+
 /**
  * Registers a layered window-level capture-phase keydown handler for Escape.
  * Only the topmost mounted modal closes on Escape, and propagation is halted

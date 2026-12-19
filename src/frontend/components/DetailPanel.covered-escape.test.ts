@@ -82,6 +82,21 @@ describe('DetailPanel under Lucy\'s Desk: Escape', () => {
     expect(filePaneShown()).toBe(false);
   });
 
+  test('with a dialog layer on top of the on-screen file pane, one Escape closes only the dialog; the next closes the pane', async () => {
+    await openFilePane();
+    const onClose = vi.fn();
+    render(React.createElement(InspectorStandIn, { onClose }));
+    escape();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(filePaneShown()).toBe(true);
+
+    // The dialog is gone (its owner unmounts it); Escape reaches the pane again.
+    render(null);
+    escape();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(filePaneShown()).toBe(false);
+  });
+
   test('covered by the Desk, Escape closes the inspector and leaves the hidden file pane alone', async () => {
     await openFilePane();
     act(() => setAvatarPageCovered(true));
