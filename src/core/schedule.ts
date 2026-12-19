@@ -1512,7 +1512,7 @@ export class ScheduleStore {
       // empty in-memory map (matching SettingsStore #2085). Preserving the file
       // lets the operator repair it instead of losing every schedule on restart.
       throw new Error(
-        `Cannot persist schedules while loadError is set (${this.loadError}). Repair or remove ${this.filePath} first.`,
+        `Cannot persist schedules while loadError is set (${this.loadError}). Repair or remove ${this.filePath} and restart Kookr before modifying schedules.`,
       );
     }
     const write = this.persistChain.then(async () => {

@@ -81,4 +81,21 @@ describe('package-paths', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]?.[0]).toContain('EACCES: permission denied');
   });
+
+  it('warns when a candidate .env is a dangling symlink instead of ignoring ENOENT silently', () => {
+    const warn = vi.fn();
+    const loaded = loadOptionalEnvFile({
+      cwd: '/tmp/kookr-prod',
+      packageRoot: '/tmp/kookr-prod',
+      loadEnvFile: () => {
+        throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
+      },
+      isDanglingSymlink: () => true,
+      warn,
+    });
+
+    expect(loaded).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain('broken symlink');
+  });
 });

@@ -578,11 +578,18 @@ rotate_server_log() {
 }
 
 sync_prod_env_symlink() {
-  local source_root=""
-  source_root="$(cd "${RESTART_SCRIPT_DIR}/.." 2>/dev/null && pwd -P)" || true
-  if [[ -n "$source_root" && "$source_root" != "$APP_DIR" && -f "${source_root}/.env" && ! -e "${APP_DIR}/.env" ]]; then
-    ln -sfn "${source_root}/.env" "${APP_DIR}/.env"
-    echo "Linked ${source_root}/.env → ${APP_DIR}/.env"
+  # Mirror prod-update.sh: prefer explicit KOOKR_ENV_ROOT_DIR, then the sibling
+  # main checkout (`../kookr`) when restarting `kookr-prod`, rather than linking
+  # prod to a transient feature worktree that could later be removed.
+  local env_root=""
+  if [[ -n "${KOOKR_ENV_ROOT_DIR:-}" ]]; then
+    env_root="$(cd "${KOOKR_ENV_ROOT_DIR}" 2>/dev/null && pwd -P)" || true
+  elif [[ "$(basename "${APP_DIR}")" == "kookr-prod" && -f "${APP_DIR}/../kookr/.env" ]]; then
+    env_root="$(cd "${APP_DIR}/../kookr" 2>/dev/null && pwd -P)" || true
+  fi
+  if [[ -n "$env_root" && "$env_root" != "$APP_DIR" && -f "${env_root}/.env" && ! -e "${APP_DIR}/.env" ]]; then
+    ln -sfn "${env_root}/.env" "${APP_DIR}/.env"
+    echo "Linked ${env_root}/.env → ${APP_DIR}/.env"
   fi
 }
 

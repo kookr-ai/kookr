@@ -17,7 +17,8 @@
  * can still compose the full canonical token list without drift.
  */
 const PREFIXED_SECRET_PATTERNS: RegExp[] = [
-  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/g, // OpenAI / Stripe / generic prefixed API keys (also matches sk-ant-)
+  /\bsk-[A-Za-z0-9_-]{16,}\b/g, // OpenAI / Anthropic style API key (also matches sk-ant-)
+  /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g, // Stripe live/test secret, publishable, and restricted keys
   /\bAKIA[A-Z0-9]{16}\b/g, // AWS access key
   /\bgithub_pat_[A-Za-z0-9_]{22,}\b/g, // GitHub fine-grained PAT
   /\bgh[pousr]_[A-Za-z0-9_]{16,}\b/g, // GitHub classic PAT / OAuth / App / refresh tokens

@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 /**
@@ -40,6 +41,7 @@ export interface LoadOptionalEnvOptions {
   cwd?: string;
   packageRoot?: string;
   loadEnvFile?: (path: string) => void;
+  isDanglingSymlink?: (path: string) => boolean;
   warn?: (message: string) => void;
 }
 
@@ -47,16 +49,25 @@ function isEnoentError(err: unknown): boolean {
   return typeof err === 'object' && err !== null && 'code' in err && (err as { code?: unknown }).code === 'ENOENT';
 }
 
+function defaultIsDanglingSymlink(envPath: string): boolean {
+  try {
+    return lstatSync(envPath).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Load an optional `.env` file, checking `cwd/.env` first (so per-directory
  * overrides win) and falling back to `<PACKAGE_ROOT>/.env` when started from
- * outside the Kookr checkout. Missing `.env` files (`ENOENT`) are silent;
- * permission or parse failures still log a warning.
+ * outside the Kookr checkout. Truly absent `.env` files (`ENOENT`) are silent;
+ * dangling symlinks, permission errors, and parse failures log a warning.
  */
 export function loadOptionalEnvFile(options: LoadOptionalEnvOptions = {}): string | null {
   const cwd = resolve(options.cwd ?? process.cwd());
   const packageRoot = resolve(options.packageRoot ?? PACKAGE_ROOT);
   const loadEnvFile = options.loadEnvFile ?? ((path: string) => process.loadEnvFile(path));
+  const isDanglingSymlink = options.isDanglingSymlink ?? defaultIsDanglingSymlink;
   const warn = options.warn ?? ((message: string) => console.warn(message));
 
   const candidates = cwd === packageRoot
@@ -69,6 +80,9 @@ export function loadOptionalEnvFile(options: LoadOptionalEnvOptions = {}): strin
       return envPath;
     } catch (err) {
       if (isEnoentError(err)) {
+        if (isDanglingSymlink(envPath)) {
+          warn(`[env] Warning: ${envPath} is a broken symlink (target missing)`);
+        }
         continue;
       }
       const msg = err instanceof Error ? err.message : String(err);

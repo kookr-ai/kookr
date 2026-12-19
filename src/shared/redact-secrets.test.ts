@@ -131,12 +131,12 @@ describe('redactSecrets', () => {
     expect(performance.now() - t0).toBeLessThan(500);
   });
 
-  it('redacts URL userinfo credentials and pk-/rk- prefixed keys, and exposes containsSecret', () => {
+  it('redacts URL userinfo credentials and Stripe live/test keys, and exposes containsSecret', () => {
     expect(redactSecrets('db postgres://alice:hunter2@db.internal:5432/app'))
       .toBe('db postgres://[REDACTED]@db.internal:5432/app');
-    const pkDash = secretFixture('pk', '-live-0123456789abcdefgh');
-    const rkDash = secretFixture('rk', '-live-0123456789abcdefgh');
-    expect(redactSecrets(`keys ${pkDash} and ${rkDash}`)).toBe('keys [REDACTED] and [REDACTED]');
+    const stripeSecret = secretFixture('sk', '_live_0123456789abcdefgh');
+    const stripeRestricted = secretFixture('rk', '_test_0123456789abcdefgh');
+    expect(redactSecrets(`keys ${stripeSecret} and ${stripeRestricted}`)).toBe('keys [REDACTED] and [REDACTED]');
     expect(containsSecret('postgres://alice:hunter2@db.internal:5432/app')).toBe(true);
     expect(containsSecret('ordinary log message')).toBe(false);
   });

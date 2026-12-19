@@ -962,12 +962,17 @@ export class Monitor {
     const eventCount = this._eventCounts.get(agentId) ?? 0;
     const now = Date.now();
     const cached = !options?.forceRefresh ? this.transcriptContextCache.get(agentId) : undefined;
+    // Reuse cached transcript reads across high-frequency snapshot ticks (16–250ms),
+    // but expire both non-null (5s) and null (2s) entries so a multi-turn transcript
+    // that finishes flushing shortly after Stop self-corrects without waiting for
+    // another hook event.
+    const cacheTtlMs = cached?.message !== null ? 5_000 : 2_000;
     let message: ReturnType<typeof lastAssistantMessage>;
     if (
       cached
       && cached.transcriptPath === transcriptPath
       && cached.eventCount === eventCount
-      && (cached.message !== null || now - cached.checkedAtMs < 2_000)
+      && now - cached.checkedAtMs < cacheTtlMs
     ) {
       message = cached.message;
     } else {

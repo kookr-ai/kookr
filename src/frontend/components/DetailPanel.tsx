@@ -294,6 +294,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   const [showHookSettings, setShowHookSettings] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [shareHeaderShares, setShareHeaderShares] = useState<TaskShareSummary[]>([]);
+  const lastShareTaskIdRef = useRef<string | undefined>(undefined);
   const [replySnippets, setReplySnippets] = useState<ReplySnippet[]>([]);
   const hookSettingsTriggerRef = useRef<HTMLButtonElement>(null);
   const conversationTabRef = useRef<HTMLButtonElement>(null);
@@ -448,7 +449,12 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     let cancelled = false;
     let relayUnavailable = false;
     let timer: number | null = null;
-    setShareHeaderShares((current) => current.length === 0 ? current : []);
+    // Only reset the header hint when switching to a different task; closing
+    // TaskShareModal on the same task keeps the prior badge until refetch settles.
+    if (lastShareTaskIdRef.current !== agent.taskId) {
+      lastShareTaskIdRef.current = agent.taskId;
+      setShareHeaderShares((current) => current.length === 0 ? current : []);
+    }
 
     function stopTimer() {
       if (timer !== null) {
