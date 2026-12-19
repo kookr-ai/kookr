@@ -301,12 +301,13 @@ esac
 ```
 
 The script pipes the prompt on stdin (so EOF closes cleanly and dash-leading
-prompts never collide with flags), runs `claude` with `--safe-mode` (skipping
-hooks, plugins, and MCP servers while preserving auth), read-only tools
-(`--permission-mode dontAsk --tools Read,Grep,Glob,Bash` plus a read-only
-`--allowedTools` allowlist for `Read`, `Grep`, `Glob`, and read-only `git`
-commands), `--no-session-persistence --disable-slash-commands`, strips the
-implementer's Kookr task-identity and nested-Claude env vars (`KOOKR_TASK_ID`,
+prompts never collide with flags), runs `claude` with `--safe-mode --restricted`
+(skipping hooks, plugins, MCP servers, and user/project/local settings files
+while preserving auth), strictly read-only file tools
+(`--permission-mode dontAsk --tools Read,Grep,Glob --allowedTools Read,Grep,Glob`
+with no `Bash`/`Edit`/`Write` and `--add-dir` for the staged diff directory),
+`--no-session-persistence --disable-slash-commands`, strips the implementer's
+Kookr task-identity and nested-Claude env vars (`KOOKR_TASK_ID`,
 `KOOKR_PARENT_TASK_ID`, `KOOKR_AGENT_ID`, `KOOKR_AGENT_TYPE`, `CLAUDECODE`,
 `CLAUDE_CODE_ENTRYPOINT`), checks availability with a low-effort preflight
 (`KOOKR_CLAUDE_REVIEW_PREFLIGHT_TIMEOUT`, default 60 s), and runs the review at

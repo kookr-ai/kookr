@@ -150,12 +150,15 @@ describe('claude-review-lane CLI', () => {
     expect(c[0].claudecode).toBeNull();
     expect(c[0].entrypoint).toBeNull();
     expect(c[0].args).toContain('--safe-mode');
+    expect(c[0].args).toContain('--restricted');
     expect(c[0].args).toContain('--no-session-persistence');
     expect(c[0].args).toContain('--disable-slash-commands');
     expect(c[0].args).toContain('--permission-mode');
     expect(c[0].args[c[0].args.indexOf('--permission-mode') + 1]).toBe('dontAsk');
     expect(c[0].args[c[0].args.indexOf('--effort') + 1]).toBe('low');
     expect(c[1].args[c[1].args.indexOf('--effort') + 1]).toBe('high');
+    expect(c[1].args).toContain('--restricted');
+    expect(c[1].args).toContain('--add-dir');
     expect(c[1].prompt).toBe('Review the diff and return VERDICT: PASS or BLOCK.');
     // No --model when KOOKR_CLAUDE_REVIEW_MODEL is unset.
     expect(c[0].args).not.toContain('--model');
@@ -244,19 +247,33 @@ describe('claude-review-lane helpers', () => {
       .toMatchObject({ preflightTimeoutS: 60, reviewTimeoutS: 540 });
   });
 
-  test('claudeArgs puts -p last and enforces read-only tools without Edit/Write', () => {
-    const args = claudeArgs(readSettings({ KOOKR_CLAUDE_REVIEW_MODEL: 'opus' }), { effort: 'high' });
+  test('claudeArgs enforces --restricted and read-only file tools without Bash/Edit/Write', () => {
+    const args = claudeArgs(readSettings({ KOOKR_CLAUDE_REVIEW_MODEL: 'opus' }), { effort: 'high', addDirs: ['/tmp', '/tmp'] });
     expect(args.at(-1)).toBe('-p');
     expect(args).toContain('--safe-mode');
+    expect(args).toContain('--restricted');
     expect(args).toContain('--permission-mode');
     expect(args[args.indexOf('--permission-mode') + 1]).toBe('dontAsk');
     const tools = args[args.indexOf('--tools') + 1];
-    expect(tools).not.toMatch(/\b(Edit|Write|NotebookEdit|WebFetch)\b/);
+    expect(tools).toBe('Read,Grep,Glob');
+    expect(tools).not.toMatch(/\b(Bash|Edit|Write|NotebookEdit|WebFetch|WebSearch|Agent)\b/);
     const allowed = args[args.indexOf('--allowedTools') + 1];
-    expect(allowed).toContain('Read');
-    expect(allowed).toContain('Bash(git diff *)');
-    expect(allowed).not.toContain('Edit');
-    expect(allowed).not.toContain('Write');
+    expect(allowed).toBe('Read,Grep,Glob');
+    expect(allowed).not.toContain('Bash');
+    expect(allowed).not.toContain('--output');
+    // Deduplicates --add-dir entries.
+    expect(args.filter((a) => a === '--add-dir')).toHaveLength(1);
+    expect(args[args.indexOf('--add-dir') + 1]).toBe('/tmp');
+  });
+
+  test('parseArgs accepts repeatable --add-dir and rejects missing value or unknown flags', () => {
+    expect(parseArgs(['--prompt-file', 'a', '--add-dir', '/tmp', '--add-dir', '/var/tmp'])).toEqual({
+      promptFile: 'a',
+      repoDir: null,
+      addDirs: ['/tmp', '/var/tmp'],
+    });
+    expect(() => parseArgs(['--prompt-file', 'a', '--add-dir'])).toThrow(/--add-dir requires a directory/);
+    expect(() => parseArgs(['--prompt-file', 'a', '--bogus'])).toThrow(/unknown argument: --bogus/);
   });
 
   test('sanitizeReviewerEnv removes Kookr task-identity and nested-Claude vars while keeping PATH', () => {
@@ -271,10 +288,6 @@ describe('claude-review-lane helpers', () => {
       CLAUDE_CODE_ENTRYPOINT: 'cli',
     });
     expect(clean).toEqual({ PATH: '/usr/bin', HOME: '/home/user' });
-  });
-
-  test('parseArgs rejects unknown flags', () => {
-    expect(() => parseArgs(['--prompt-file', 'a', '--bogus'])).toThrow(/unknown argument: --bogus/);
   });
 
   test('runLane surfaces spawn errors as EXIT_CLAUDE_UNUSABLE', () => {

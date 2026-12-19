@@ -1,17 +1,18 @@
 #!/usr/bin/env node
 // Claude Code (`claude`) reviewer lane for the independent-merge-review skill.
 //
-// Runs one read-only headless Claude Code review with all known CLI hazards
-// handled up front:
+// Runs one strictly read-only headless Claude Code review with all known CLI
+// and sandbox hazards handled up front:
 //   1. The prompt is piped on stdin (`input: prompt`) so stdin always reaches
 //      EOF cleanly and dash-leading prompts (e.g. YAML front matter) never
 //      collide with CLI flags.
-//   2. `--safe-mode` skips hooks, installed plugins, MCP servers, and
-//      retrospective Stop hooks while preserving auth and built-in tools.
-//   3. `--permission-mode dontAsk` paired with `--tools Read,Grep,Glob,Bash`
-//      and a read-only `--allowedTools` list keeps the reviewer strictly
-//      read-only while allowing it to inspect the diff file, source files, and
-//      read-only git commands without hanging on permission prompts.
+//   2. `--safe-mode --restricted` skips hooks, installed plugins, MCP servers,
+//      AND ignores user/project/local settings files (preventing ~/.claude/settings.json
+//      or an untrusted PR's .claude/settings.json from widening permissions).
+//   3. `--permission-mode dontAsk --tools Read,Grep,Glob --allowedTools Read,Grep,Glob`
+//      removes Bash, Edit, Write, and all other mutating/shell tools entirely —
+//      the reviewer has file-read/search tools only, with `--add-dir` granting
+//      read access to the staged diff directory (e.g. /tmp).
 //   4. `--no-session-persistence --disable-slash-commands` keeps each review
 //      ephemeral and clean.
 //   5. A short low-effort preflight call verifies binary, auth, quota, and
@@ -21,7 +22,7 @@
 //      Claude guard vars (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT) are stripped so
 //      the reviewer runs in a clean, independent context.
 //
-// Usage: node claude-review-lane.mjs --prompt-file <file> [--repo-dir <dir>]
+// Usage: node claude-review-lane.mjs --prompt-file <file> [--repo-dir <dir>] [--add-dir <dir>...]
 //
 // Exit codes (stable; mirrors agy-review-lane.mjs and codex-review-lane.mjs):
 //   0  review ran; the reviewer's final message is on stdout
@@ -37,7 +38,8 @@
 //                                           (with the preflight, inside the skill's 10-minute budget)
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, readFileSync, realpathSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const EXIT_OK = 0;
@@ -50,17 +52,10 @@ export const MAX_PROMPT_BYTES = 100 * 1024;
 
 const PREFLIGHT_PROMPT = 'Reply with exactly the word OK and nothing else.';
 
-const READ_ONLY_TOOLS = 'Read,Grep,Glob,Bash';
-const READ_ONLY_ALLOWED_TOOLS = [
-  'Read',
-  'Grep',
-  'Glob',
-  'Bash(git diff *)',
-  'Bash(git log *)',
-  'Bash(git show *)',
-  'Bash(git status*)',
-  'Bash(git rev-parse *)',
-].join(',');
+// Strictly read-only file inspection tools only: no Bash, Edit, Write, WebFetch,
+// or subagent tools. Combined with `--restricted`, the reviewer cannot execute
+// shell commands or write files anywhere on disk.
+const READ_ONLY_TOOLS = 'Read,Grep,Glob';
 
 const STRIPPED_TASK_ENV_KEYS = [
   'KOOKR_TASK_ID',
@@ -72,12 +67,16 @@ const STRIPPED_TASK_ENV_KEYS = [
 ];
 
 export function parseArgs(argv) {
-  const out = { promptFile: null, repoDir: null };
+  const out = { promptFile: null, repoDir: null, addDirs: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--prompt-file') out.promptFile = argv[++i] ?? null;
     else if (a === '--repo-dir') out.repoDir = argv[++i] ?? null;
-    else throw new Error(`unknown argument: ${a}`);
+    else if (a === '--add-dir') {
+      const dir = argv[++i];
+      if (!dir) throw new Error('--add-dir requires a directory');
+      out.addDirs.push(dir);
+    } else throw new Error(`unknown argument: ${a}`);
   }
   if (!out.promptFile) throw new Error('--prompt-file is required');
   return out;
@@ -113,16 +112,19 @@ export function readSettings(env = process.env) {
 
 // The review runs at high reasoning effort whatever the host config says (the
 // skill's strength floor); the preflight only has to answer OK, so it runs low.
-export function claudeArgs(settings, { effort = 'high' } = {}) {
+export function claudeArgs(settings, { effort = 'high', addDirs = [] } = {}) {
   const args = [
     '--safe-mode',
+    '--restricted',
     '--permission-mode', 'dontAsk',
     '--tools', READ_ONLY_TOOLS,
-    '--allowedTools', READ_ONLY_ALLOWED_TOOLS,
+    '--allowedTools', READ_ONLY_TOOLS,
     '--effort', effort,
     '--no-session-persistence',
     '--disable-slash-commands',
   ];
+  const uniqueDirs = [...new Set(addDirs.filter(Boolean))];
+  for (const dir of uniqueDirs) args.push('--add-dir', dir);
   if (settings.model) args.push('--model', settings.model);
   args.push('-p');
   return args;
@@ -160,7 +162,7 @@ function tail(s, n = 400) {
  * Returns { code, stdout, reason }. `reason` explains an EXIT_CLAUDE_UNUSABLE
  * so the caller can surface why the Claude lane failed.
  */
-export function runLane({ prompt, repoDir = null, env = process.env }) {
+export function runLane({ prompt, repoDir = null, addDirs = [], env = process.env }) {
   const settings = readSettings(env);
   const unusable = (reason) => ({ code: EXIT_CLAUDE_UNUSABLE, stdout: '', reason });
 
@@ -184,9 +186,13 @@ export function runLane({ prompt, repoDir = null, env = process.env }) {
     return unusable(`preflight failed (model ${model}, exit ${pre.status}): ${tail(pre.stderr + pre.stdout)}`);
   }
 
+  // Under `--restricted`, file tools are confined to cwd and `--add-dir` paths.
+  // Always include the system tmpdir (where `/tmp/kookr-review-*.diff` is staged)
+  // plus any caller-supplied directories.
+  const effectiveAddDirs = [...new Set([tmpdir(), ...addDirs].filter(Boolean))];
   const rev = runClaude(
     claude,
-    claudeArgs(settings, { effort: 'high' }),
+    claudeArgs(settings, { effort: 'high', addDirs: effectiveAddDirs }),
     prompt,
     settings.reviewTimeoutS,
     repoDir,
@@ -214,7 +220,8 @@ function main() {
     process.stderr.write(`claude-review-lane: ${e.message}\n`);
     process.exit(EXIT_USAGE);
   }
-  const r = runLane({ prompt, repoDir: args.repoDir });
+  const promptDir = dirname(resolve(args.promptFile));
+  const r = runLane({ prompt, repoDir: args.repoDir, addDirs: [promptDir, ...args.addDirs] });
   if (r.code === EXIT_OK) process.stdout.write(r.stdout);
   else process.stderr.write(`claude-review-lane: Claude lane unusable: ${r.reason}\n`);
   process.exit(r.code);

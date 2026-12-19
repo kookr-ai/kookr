@@ -357,8 +357,8 @@ export async function buildAgentLaunchContext(
   }
 
   // Expose the concrete agent harness running this task so hooks, delivery
-  // scripts, and the merge gate know which agent is executing (e.g. pairing
-  // Claude tasks with Antigravity review and Antigravity tasks with Claude review).
+  // scripts, and the merge gate know which agent is executing (e.g. requiring
+  // Antigravity review for Claude Kookr tasks).
   const resolvedAgentType = opts.agentType ?? task?.agentType;
   if (resolvedAgentType) {
     env.KOOKR_AGENT_TYPE = resolvedAgentType;

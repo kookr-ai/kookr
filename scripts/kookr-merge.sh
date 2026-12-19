@@ -366,11 +366,11 @@ require_review_verdict() {
     def strip: gsub("^\\s+|\\s+$"; "");
     def norm_lane: ascii_downcase | strip | if . == "antigravity" or . == "agy-cli" then "agy" elif . == "claude-code" then "claude" else . end;
     def field($lines; $prefix):
-      ( [ $lines[] | select(ascii_downcase | startswith($prefix)) ] | last // "" )
-      | ascii_downcase | ltrimstr($prefix) | strip;
+      ( [ $lines[] | select(ascii_downcase | startswith($prefix))
+          | ascii_downcase | ltrimstr($prefix) | strip | select(length > 0) ] | last // "" );
     def field_raw($lines; $prefix):
-      ( [ $lines[] | select(ascii_downcase | startswith($prefix)) ] | last // "" )
-      | .[($prefix | length):] | strip;
+      ( [ $lines[] | select(ascii_downcase | startswith($prefix))
+          | .[($prefix | length):] | strip | select(length > 0) ] | last // "" );
     def trusted: ((.authorAssociation // "") | ascii_upcase) as $a
       | (["OWNER","MEMBER","COLLABORATOR"] | index($a)) != null;
     def mentions_head($body; $head):
