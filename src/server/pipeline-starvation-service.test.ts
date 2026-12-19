@@ -988,6 +988,65 @@ describe('PipelineStarvationService (#1715)', () => {
       const state = JSON.parse(stateRaw) as { kickBatchWhenScoutCompletes?: boolean };
       expect(state.kickBatchWhenScoutCompletes).toBeUndefined();
     });
+
+    // #4503: non-scout playbooks whose rendered prompts mention idea-scout
+    // must neither kick a batch nor consume the pending arm / cooldown.
+    test.each([
+      ['parallel-issue-batch.md', 'Parallel Issue Batch for jeanibarz/lucy: if empty, run idea-scout'],
+      ['tactiswarm-iterative-cycle.md', 'Tactiswarm cycle for jeanibarz/lucy: see repository idea scout notes'],
+    ])('explicit non-scout playbook %s mentioning idea-scout does not kick (#4503)', async (playbookId, prompt) => {
+      process.env.KOOKR_PIPELINE_BATCH_KICK = '1';
+      const first = await service.handleBatchOutcome({
+        outcome: outcome({ runKey: `non-scout-${playbookId}` }),
+        localPath: checkout,
+      });
+      expect(first.state.kickBatchWhenScoutCompletes).toBe(true);
+
+      const other = store.createTask({
+        prompt,
+        cwd: checkout,
+        playbookId,
+        projectId: 'github.com/jeanibarz/lucy',
+        playbookParameterValues: { repoFullName: 'jeanibarz/lucy' },
+      });
+      store.startTask(other.id);
+      store.completeTask(other.id);
+
+      const kick = await service.maybeKickBatchOnScoutTerminal(other.id, { kind: 'completed' });
+      expect(kick).toBeNull();
+      expect(launches).toHaveLength(1); // scout only
+
+      // The pending arm survives, so the real scout still kicks afterwards.
+      const stateRaw = await readFile(join(stateDir, 'jeanibarz-lucy.json'), 'utf-8');
+      const state = JSON.parse(stateRaw) as { kickBatchWhenScoutCompletes?: boolean };
+      expect(state.kickBatchWhenScoutCompletes).toBe(true);
+
+      const real = await service.maybeKickBatchOnScoutTerminal(first.spawnedScoutTaskId!, { kind: 'completed' });
+      expect(real?.result).toBe('batch_kicked');
+      expect(launches).toHaveLength(2);
+    });
+
+    test.each([
+      'repository idea scout for jeanibarz/lucy',
+      'run idea-scout for jeanibarz/lucy',
+    ])('unstamped CLI scout (no playbookId) with prompt %j still kicks', async (prompt) => {
+      process.env.KOOKR_PIPELINE_BATCH_KICK = '1';
+      const first = await service.handleBatchOutcome({
+        outcome: outcome({ runKey: `cli-scout-${prompt.length}` }),
+        localPath: checkout,
+      });
+      expect(first.state.kickBatchWhenScoutCompletes).toBe(true);
+
+      const cliScout = store.createTask({ prompt, cwd: checkout });
+      expect(cliScout.playbookId).toBeFalsy();
+      store.startTask(cliScout.id);
+      store.completeTask(cliScout.id);
+
+      const kick = await service.maybeKickBatchOnScoutTerminal(cliScout.id, { kind: 'completed' });
+      expect(kick?.result).toBe('batch_kicked');
+      expect(launches).toHaveLength(2);
+      expect(launches[1]!.playbookId).toMatch(/parallel-issue-batch/);
+    });
   });
 
   test('done after starvation alert emits recovered operational alert', async () => {

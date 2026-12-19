@@ -15,7 +15,6 @@ import { isTerminatedAtLaunch } from '../shared/contracts/task.js';
 import {
   defaultIdeaScoutRepoStateDir,
   isIdeaScoutPlaybookId,
-  isParallelIssueBatchPlaybookId,
   repoToPlaybookSlug,
   SUCCESSFUL_IDEATION_LOOKBACK_MS,
 } from './pipeline-starvation.js';
@@ -155,26 +154,30 @@ export async function findRecentSuccessfulIdeationAtMs(
 }
 
 /**
- * True when `task` looks like a repository-idea-scout for `repo` (by playbookId
- * + projectId, with prompt fallback only when playbookId is missing — batch
- * playbook bodies mention idea-scout and must not false-positive).
+ * True when `task` is a repository-idea-scout, whatever its repo: its
+ * playbookId names the idea-scout playbook, or — only when playbookId is
+ * unset (CLI-spawned scouts) — its prompt mentions the idea scout. A task
+ * stamped with any other playbook never counts: parallel-issue-batch and
+ * tactiswarm-iterative-cycle prompts mention idea-scout and must not
+ * false-positive (issue #4503).
+ */
+export function isIdeaScoutTask(task: Pick<Task, 'playbookId' | 'prompt'>): boolean {
+  if (isIdeaScoutPlaybookId(task.playbookId)) return true;
+  if (task.playbookId) return false;
+  const prompt = (task.prompt ?? '').toLowerCase();
+  return prompt.includes('repository idea scout') || prompt.includes('idea-scout');
+}
+
+/**
+ * True when `task` looks like a repository-idea-scout for `repo`: an
+ * idea-scout per {@link isIdeaScoutTask}, matched to `repo` by projectId or
+ * by repo name in its projectId, name or prompt.
  */
 export function isIdeaScoutTaskForRepo(repo: string, task: Task): boolean {
+  if (!isIdeaScoutTask(task)) return false;
   const projectId = projectIdFromRepoSpecifier(repo)?.toLowerCase() ?? null;
   const slug = repoToPlaybookSlug(repo);
   const repoLower = repo.trim().toLowerCase();
-
-  // Explicit non-scout playbooks (e.g. parallel-issue-batch) never count —
-  // their rendered prompts reference idea-scout / pipeline-starvation.
-  if (isParallelIssueBatchPlaybookId(task.playbookId)) return false;
-
-  const isScoutPlaybook = isIdeaScoutPlaybookId(task.playbookId);
-  if (!isScoutPlaybook) {
-    // Prompt fallback only when playbookId is unset (CLI-spawned scouts).
-    if (task.playbookId) return false;
-    const prompt = (task.prompt ?? '').toLowerCase();
-    if (!prompt.includes('repository idea scout') && !prompt.includes('idea-scout')) return false;
-  }
   if (projectId && task.projectId?.toLowerCase() === projectId) return true;
   const hay = `${task.projectId ?? ''} ${task.name ?? ''} ${task.prompt ?? ''}`.toLowerCase();
   return hay.includes(repoLower) || hay.includes(slug);
