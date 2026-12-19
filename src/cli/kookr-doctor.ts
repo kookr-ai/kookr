@@ -29,6 +29,7 @@ import {
 import { prodSmokeTickAlertPath } from '../server/prod-smoke-tick.js';
 import { resolveMaintenancePruneIntervalHours } from '../server/maintenance-prune-schedule.js';
 import { isDefaultOnFlagEnabled } from '../core/default-on-flag.js';
+import { PACKAGE_ROOT, resolveVendoredDtachCandidates } from '../server/package-paths.js';
 import { autoPortAmbiguous, resolveKookrDataDir } from './kookr-maintenance.js';
 import {
   parseGithubStatusBody,
@@ -309,6 +310,8 @@ type ProdSmokeTickAlertReader = (alertPath: string) => AlertArtifact | null;
 interface RunDoctorDeps {
   env?: NodeJS.ProcessEnv;
   cwd?: string;
+  /** Optional package root override for vendored asset checks (defaults to PACKAGE_ROOT). */
+  packageRoot?: string;
   out?: Pick<typeof console, 'log' | 'error'>;
   commandRunner?: CommandRunner;
   access?: (path: string, mode?: number) => Promise<void>;
@@ -585,6 +588,7 @@ export async function runDoctorCli(argv = process.argv.slice(2), deps: RunDoctor
 export async function buildDoctorJsonReport(deps: RunDoctorDeps = {}): Promise<DoctorJsonReport> {
   const env = deps.env ?? process.env;
   const cwd = deps.cwd ?? process.cwd();
+  const packageRoot = deps.packageRoot ?? PACKAGE_ROOT;
   const run = deps.commandRunner ?? execFileCommand;
   const accessFn = deps.access ?? access;
   const checks: DoctorCheck[] = [];
@@ -592,7 +596,7 @@ export async function buildDoctorJsonReport(deps: RunDoctorDeps = {}): Promise<D
   checks.push(await checkNode(run));
   checks.push(await checkPnpm(run));
   checks.push(await checkGit(run));
-  checks.push(await checkDtach(cwd, accessFn, run));
+  checks.push(await checkDtach(cwd, accessFn, run, packageRoot));
   checks.push(await checkNodePty(deps.loadNodePty ?? (() => import('node-pty'))));
   checks.push(await checkPersistence(env, accessFn));
   const hostPlatform = deps.platform ?? platform();
@@ -693,27 +697,31 @@ async function checkDtach(
   cwd: string,
   accessFn: (path: string, mode?: number) => Promise<void>,
   run: CommandRunner,
+  packageRoot: string = PACKAGE_ROOT,
 ): Promise<DoctorCheck> {
-  const dtachPath = join(cwd, 'vendor', 'dtach', 'dtach');
-  try {
-    await accessFn(dtachPath, constants.X_OK);
-    return okCheck('runtime.dtach', 'dtach binary', 'runtime', 'vendor/dtach/dtach is executable', true);
-  } catch {
-    // Mirror server startup: prefer the vendored binary, but accept a system
-    // dtach resolved by PATH when the vendored copy is unavailable.
-    const systemDtach = await run('dtach', ['-V'], { timeoutMs: 2_000 }).catch(commandErrorResult);
-    if (systemDtach.exitCode === 0) {
-      return okCheck('runtime.dtach', 'dtach binary', 'runtime', 'system dtach is available on PATH', true);
+  const candidates = resolveVendoredDtachCandidates(cwd, packageRoot);
+  for (const dtachPath of candidates) {
+    try {
+      await accessFn(dtachPath, constants.X_OK);
+      return okCheck('runtime.dtach', 'dtach binary', 'runtime', 'vendor/dtach/dtach is executable', true);
+    } catch {
+      // Try the next vendored candidate before falling back to PATH.
     }
-    return failCheck(
-      'runtime.dtach',
-      'dtach binary',
-      'runtime',
-      'dtach is unavailable from both vendor/dtach/dtach and PATH',
-      firstNonEmpty(systemDtach.stderr, systemDtach.stdout, dtachPath),
-      'Run `pnpm build:dtach` to compile the vendored copy, or install dtach via your package manager.',
-    );
   }
+  // Mirror server startup: prefer the vendored binary, but accept a system
+  // dtach resolved by PATH when the vendored copy is unavailable.
+  const systemDtach = await run('dtach', ['-V'], { timeoutMs: 2_000 }).catch(commandErrorResult);
+  if (systemDtach.exitCode === 0) {
+    return okCheck('runtime.dtach', 'dtach binary', 'runtime', 'system dtach is available on PATH', true);
+  }
+  return failCheck(
+    'runtime.dtach',
+    'dtach binary',
+    'runtime',
+    'dtach is unavailable from both vendor/dtach/dtach and PATH',
+    firstNonEmpty(systemDtach.stderr, systemDtach.stdout, candidates[0]),
+    'Run `pnpm build:dtach` to compile the vendored copy, or install dtach via your package manager.',
+  );
 }
 
 /**

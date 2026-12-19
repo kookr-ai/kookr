@@ -3981,4 +3981,30 @@ describe('startLifecycleTimers FAA close ownership at the 5-minute mark (issue #
       clearAllTimers(handles);
     }
   });
+
+  test('clearAllTimers stops an in-flight quotaAdapter poll from rescheduling future polls', async () => {
+    let resolveFirstPoll!: (changed: boolean) => void;
+    const poll = vi.fn<() => Promise<boolean>>(
+      () => new Promise<boolean>((resolve) => {
+        resolveFirstPoll = resolve;
+      }),
+    );
+    const quotaAdapter = {
+      poll,
+      getCurrentIntervalMs: () => 25,
+      getLatest: () => null,
+    } as unknown as TimerDeps['quotaAdapter'];
+
+    const handles = startLifecycleTimers(wiringDeps({ quotaAdapter }));
+    expect(poll).toHaveBeenCalledTimes(1);
+
+    // Stop timers while the initial poll is still in flight.
+    clearAllTimers(handles);
+    resolveFirstPoll(false);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    // Must never schedule or run a second poll after clearAllTimers().
+    expect(poll).toHaveBeenCalledTimes(1);
+    expect(handles.quotaPollTimeout).toBeNull();
+  });
 });

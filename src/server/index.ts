@@ -5120,12 +5120,28 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       console.error('Error closing task sqlite store on shutdown:', err);
     }
 
+    // Isolate each store's shutdown save so an error in one never skips saving
+    // the others, and never overwrite a corrupt schedules.json with an empty map.
     try {
       await ossAttemptStore.save();
-      await projectConfigStore.save();
-      await scheduleStore.persist();
     } catch (err) {
-      console.error('Error saving on shutdown:', err);
+      console.error('Error saving ossAttemptStore on shutdown:', err);
+    }
+    try {
+      await projectConfigStore.save();
+    } catch (err) {
+      console.error('Error saving projectConfigStore on shutdown:', err);
+    }
+    if (scheduleStore.getLoadError()) {
+      console.warn(
+        `[schedules] Skipping shutdown persist to preserve unreadable schedules.json (${scheduleStore.getLoadError()})`,
+      );
+    } else {
+      try {
+        await scheduleStore.persist();
+      } catch (err) {
+        console.error('Error saving scheduleStore on shutdown:', err);
+      }
     }
 
     // Drain any pending suggestion lifecycles before shutdown

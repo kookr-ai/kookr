@@ -1,10 +1,11 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 
 import type { AgentState } from '../shared/contracts/agent-state.js';
 import type { SnapshotMessage } from '../shared/contracts/messages.js';
 import {
   agentStreamKey,
   buildDeltaFromSnapshots,
+  createSnapshotDeltaCache,
   diffAggregates,
   diffProjectedAgents,
   readWsDeltaEnabledFromEnv,
@@ -103,6 +104,27 @@ describe('snapshot-delta (#1754 Stage 2)', () => {
       expect(delta.agents?.upserts).toHaveLength(1);
       expect(delta.aggregates?.totalSpendUsd).toBe(2);
       expect(delta.taskRelations).toHaveLength(1);
+    });
+
+    test('reuses cached per-agent JSON across consecutive flushes without re-stringifying previous', () => {
+      const cache = createSnapshotDeltaCache();
+      const s1 = snap({ seq: 1, agents: [agent({ agentId: 'a1', taskId: 't1' }), agent({ agentId: 'a2', taskId: 't2' })] });
+      const s2 = snap({ seq: 2, agents: [agent({ agentId: 'a1', taskId: 't1' }), agent({ agentId: 'a2', taskId: 't2', taskName: 'changed' })] });
+      const s3 = snap({ seq: 3, agents: [agent({ agentId: 'a1', taskId: 't1' }), agent({ agentId: 'a2', taskId: 't2', taskName: 'changed' })] });
+
+      // First flush warms cache from s1 -> s2.
+      const first = buildDeltaFromSnapshots(s1, s2, cache);
+      expect(first.delta.agents?.upserts.map((a) => a.agentId)).toEqual(['a2']);
+
+      // Second flush (s2 -> s3) reuses s2's cached strings and only stringifies s3's 2 agents.
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+      try {
+        const second = buildDeltaFromSnapshots(s2, s3, cache);
+        expect(second.empty).toBe(true);
+        expect(stringifySpy).toHaveBeenCalledTimes(2);
+      } finally {
+        stringifySpy.mockRestore();
+      }
     });
   });
 

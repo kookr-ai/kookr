@@ -1,3 +1,5 @@
+import { redactPrefixedSecretsAndPem } from '../shared/redact-secrets.js';
+
 /**
  * Process-fatal error counters (issue #3112).
  *
@@ -51,7 +53,7 @@ let lastFatalAt: string | null = null;
  * top of the primary defense (storing the message only, never the error object).
  */
 function redactSecrets(text: string): string {
-  return text
+  const structuredScrubbed = text
     // `Authorization: Bearer <token>` / `Authorization=Basic <token>`
     .replace(/\b(authorization\s*[:=]\s*)(bearer|basic|digest|token)\s+\S+/gi, '$1$2 <redacted>')
     // bare `Bearer <token>` / `Basic <token>`
@@ -69,6 +71,9 @@ function redactSecrets(text: string): string {
     // JWT-like tokens (base64url header.payload.signature), which carry claims
     // even without a nearby key.
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9._-]+/g, '<redacted>');
+  // Compose canonical prefixed-token + PEM scrubbing so /api/health never leaks
+  // Telegram bot tokens, GitHub PATs, AWS keys, OpenAI/Anthropic keys, or PEM blocks.
+  return redactPrefixedSecretsAndPem(structuredScrubbed, '<redacted>');
 }
 
 /**

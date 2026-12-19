@@ -1,4 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
+import { containsSecret } from '../shared/redact-secrets.js';
 import type { FindingEvidenceAuditRecord, FindingEvidenceObservation } from '../shared/contracts/anomalies.js';
 
 export const FINDING_EVIDENCE_REVIEW_INPUT_SCHEMA_VERSION = 'finding-evidence-review-input.v1';
@@ -129,11 +130,6 @@ export const M1_REVIEWABLE_AUDIT_VERDICTS = ['possible_false_positive', 'transie
 
 const MAX_SAFE_STRING_CHARS = 256;
 const MAX_RATIONALE_CHARS = 600;
-const SECRET_PATTERNS = [
-  /sk-[A-Za-z0-9_-]{16,}/,
-  /gh[pousr]_[A-Za-z0-9_]{16,}/,
-  /(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S+/i,
-];
 
 export function isM1FindingEvidenceReviewCandidate(record: FindingEvidenceAuditRecord): boolean {
   return (M1_REVIEWABLE_AUDIT_VERDICTS as readonly string[]).includes(record.verdict);
@@ -308,7 +304,7 @@ function privacyOmissionsForRecord(record: FindingEvidenceAuditRecord): string[]
 }
 
 function safeMetadataString(value: string, field: string, privacyOmissions: string[]): string {
-  if (SECRET_PATTERNS.some((pattern) => pattern.test(value))) {
+  if (containsSecret(value)) {
     privacyOmissions.push(field);
     return '[filtered]';
   }

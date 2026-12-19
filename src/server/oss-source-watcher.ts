@@ -32,6 +32,7 @@ export interface ReconReportWatcherDeps extends BaseWatcherDeps {
 export class OssRegistryWatcher {
   private watcher: FSWatcher | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
   private readonly fs: OssSourceWatcherFs;
   private readonly debounceMs: number;
   private readonly enabled: () => boolean;
@@ -44,19 +45,31 @@ export class OssRegistryWatcher {
 
   start(): void {
     if (!this.enabled() || this.watcher) return;
+    this.closed = false;
     const targetName = basename(this.deps.registryPath);
     try {
-      this.watcher = this.fs.watch(dirname(this.deps.registryPath), { persistent: false }, (_eventType, filename) => {
-        if (!this.enabled()) return;
+      const watcher = this.fs.watch(dirname(this.deps.registryPath), { persistent: false }, (_eventType, filename) => {
+        if (this.closed || !this.enabled()) return;
         if (!filename || filename.toString() !== targetName) return;
         this.scheduleIfFileExists(this.deps.registryPath);
       });
+      if (typeof watcher.on === 'function') {
+        watcher.on('error', (err) => {
+          console.warn('[oss-source-watcher] Registry watcher error:', err instanceof Error ? err.message : err);
+          if (this.watcher === watcher) {
+            this.watcher = null;
+          }
+          try { watcher.close(); } catch { /* already closed */ }
+        });
+      }
+      this.watcher = watcher;
     } catch {
       // Missing ~/.kookr is not fatal; startup should remain fail-open.
     }
   }
 
   close(): void {
+    this.closed = true;
     if (this.watcher) {
       this.watcher.close();
       this.watcher = null;
@@ -72,13 +85,14 @@ export class OssRegistryWatcher {
   }
 
   private scheduleIfFileExists(filePath: string): void {
+    if (this.closed) return;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(async () => {
       this.timer = null;
-      if (!this.enabled()) return;
+      if (this.closed || !this.enabled()) return;
       try {
         const fileStat = await this.fs.stat(filePath);
-        if (!fileStat.isFile()) return;
+        if (this.closed || !fileStat.isFile()) return;
       } catch {
         return;
       }
@@ -95,6 +109,7 @@ export class ReconReportWatcher {
   private claudeWatcher: FSWatcher | null = null;
   private reconWatchers = new Map<string, FSWatcher>();
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
   private readonly fs: OssSourceWatcherFs;
   private readonly debounceMs: number;
   private readonly enabled: () => boolean;
@@ -107,20 +122,32 @@ export class ReconReportWatcher {
 
   start(): void {
     if (!this.enabled() || this.claudeWatcher) return;
+    this.closed = false;
     void this.refreshReconDirWatchers();
     try {
-      this.claudeWatcher = this.fs.watch(this.deps.claudeDir, { persistent: false }, (_eventType, filename) => {
-        if (!this.enabled()) return;
+      const watcher = this.fs.watch(this.deps.claudeDir, { persistent: false }, (_eventType, filename) => {
+        if (this.closed || !this.enabled()) return;
         if (!filename || !filename.toString().endsWith('-recon')) return;
         void this.refreshReconDirWatchers();
         void this.scheduleIfReportExists(join(this.deps.claudeDir, filename.toString(), 'recon-report.md'));
       });
+      if (typeof watcher.on === 'function') {
+        watcher.on('error', (err) => {
+          console.warn('[oss-source-watcher] Claude dir watcher error:', err instanceof Error ? err.message : err);
+          if (this.claudeWatcher === watcher) {
+            this.claudeWatcher = null;
+          }
+          try { watcher.close(); } catch { /* already closed */ }
+        });
+      }
+      this.claudeWatcher = watcher;
     } catch {
       // Missing ~/.claude is a no-op; no polling is started.
     }
   }
 
   close(): void {
+    this.closed = true;
     if (this.claudeWatcher) {
       this.claudeWatcher.close();
       this.claudeWatcher = null;
@@ -144,20 +171,23 @@ export class ReconReportWatcher {
   }
 
   private async refreshReconDirWatchers(): Promise<void> {
-    if (!this.enabled()) return;
+    if (this.closed || !this.enabled()) return;
     let entries: string[];
     try {
       entries = await this.fs.readdir(this.deps.claudeDir);
     } catch {
       return;
     }
+    if (this.closed || !this.enabled()) return;
 
     const current = new Set<string>();
     for (const entry of entries) {
+      if (this.closed || !this.enabled()) return;
       if (!entry.endsWith('-recon')) continue;
       const dirPath = join(this.deps.claudeDir, entry);
       try {
         const dirStat = await this.fs.stat(dirPath);
+        if (this.closed || !this.enabled()) return;
         if (!dirStat.isDirectory()) continue;
       } catch {
         continue;
@@ -168,6 +198,7 @@ export class ReconReportWatcher {
       }
     }
 
+    if (this.closed) return;
     for (const [dirPath, watcher] of this.reconWatchers) {
       if (current.has(dirPath)) continue;
       watcher.close();
@@ -176,12 +207,22 @@ export class ReconReportWatcher {
   }
 
   private watchReconDir(dirPath: string): void {
+    if (this.closed || !this.enabled()) return;
     try {
       const watcher = this.fs.watch(dirPath, { persistent: false }, (_eventType, filename) => {
-        if (!this.enabled()) return;
+        if (this.closed || !this.enabled()) return;
         if (!filename || filename.toString() !== 'recon-report.md') return;
         void this.scheduleIfReportExists(join(dirPath, 'recon-report.md'));
       });
+      if (typeof watcher.on === 'function') {
+        watcher.on('error', (err) => {
+          console.warn(`[oss-source-watcher] Recon watcher error for ${dirPath}:`, err instanceof Error ? err.message : err);
+          if (this.reconWatchers.get(dirPath) === watcher) {
+            this.reconWatchers.delete(dirPath);
+          }
+          try { watcher.close(); } catch { /* already closed */ }
+        });
+      }
       this.reconWatchers.set(dirPath, watcher);
     } catch {
       // Directory may have disappeared between readdir/stat/watch.
@@ -189,17 +230,17 @@ export class ReconReportWatcher {
   }
 
   private async scheduleIfReportExists(reportPath: string): Promise<void> {
-    if (!this.enabled()) return;
+    if (this.closed || !this.enabled()) return;
     try {
       const reportStat = await this.fs.stat(reportPath);
-      if (!reportStat.isFile()) return;
+      if (this.closed || !this.enabled() || !reportStat.isFile()) return;
     } catch {
       return;
     }
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(async () => {
       this.timer = null;
-      if (!this.enabled()) return;
+      if (this.closed || !this.enabled()) return;
       try {
         await this.deps.onChange();
       } catch (err) {

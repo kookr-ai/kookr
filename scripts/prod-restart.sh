@@ -577,7 +577,17 @@ rotate_server_log() {
   echo "Rotated previous server log to ${LOG_FILE}.1 (retaining ${generations} generation(s))"
 }
 
+sync_prod_env_symlink() {
+  local source_root=""
+  source_root="$(cd "${RESTART_SCRIPT_DIR}/.." 2>/dev/null && pwd -P)" || true
+  if [[ -n "$source_root" && "$source_root" != "$APP_DIR" && -f "${source_root}/.env" && ! -e "${APP_DIR}/.env" ]]; then
+    ln -sfn "${source_root}/.env" "${APP_DIR}/.env"
+    echo "Linked ${source_root}/.env → ${APP_DIR}/.env"
+  fi
+}
+
 start_server() {
+  sync_prod_env_symlink
   rm -f "$PID_FILE"
   mkdir -p "$KOOKR_DIR"
   validate_log_generations
@@ -1253,6 +1263,7 @@ PHASE_M2_S=""
 PHASE_SMOKE_S=""
 
 if systemd_unit_active; then
+  sync_prod_env_symlink
   load_systemd_env_file
   configure_port_derived_values
   capture_predeploy_log_activity systemd

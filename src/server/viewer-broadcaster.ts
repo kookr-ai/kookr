@@ -360,8 +360,15 @@ export class ViewerAwareBroadcaster {
       // Fall through: this flush's frames resume normally below.
     }
 
-    const allSnapshot = serializeSnapshot(fullSnapshot, 'all', this.snapshotPayloadSizePolicy);
-    const allDeltaData = JSON.stringify(delta);
+    // No connected dashboard viewers: skip serializing both delta and full
+    // re-base snapshots completely.
+    if (connections.length === 0) return;
+
+    // Lazily serialize the full `all` snapshot and `all` delta: on healthy
+    // steady-state ticks no client needs a full re-base, so eagerly calling
+    // serializeSnapshot(fullSnapshot) wastes full-fleet JSON.stringify every flush.
+    let allSnapshot: SerializedSnapshot | undefined;
+    let allDeltaData: string | undefined;
     const scopedSnapshotCache = new Map<string, SerializedSnapshot>();
     const scopedDeltaCache = new Map<string, string>();
     let baseClientAgents: AgentState[] | undefined;
@@ -378,6 +385,7 @@ export class ViewerAwareBroadcaster {
           let serialized: SerializedSnapshot;
           let scopeKey: string;
           if (scope.kind === 'all') {
+            allSnapshot ??= serializeSnapshot(fullSnapshot, 'all', this.snapshotPayloadSizePolicy);
             serialized = allSnapshot;
             scopeKey = 'all';
           } else {
@@ -409,6 +417,7 @@ export class ViewerAwareBroadcaster {
 
         // Healthy path: scoped or all-scope delta.
         if (scope.kind === 'all') {
+          allDeltaData ??= JSON.stringify(delta);
           this.send(ws, allDeltaData, 'delta', 'all');
           continue;
         }

@@ -9,8 +9,15 @@
  * formats — treat it as a guardrail, not a guarantee. Callers that handle
  * higher-risk input should prefer an enum/structured field over free text.
  */
-const SECRET_PATTERNS: RegExp[] = [
-  /\bsk-[A-Za-z0-9_-]{16,}\b/g, // OpenAI-style API key (also matches sk-ant-)
+/**
+ * Prefixed token and credential patterns shared across all redaction surfaces
+ * (free-text dashboard notes, `/api/health` fatal error messages, external LLM
+ * review inputs). Kept separate from header/key-value patterns so structured
+ * callers that preserve header names (e.g. `Authorization: Bearer <redacted>`)
+ * can still compose the full canonical token list without drift.
+ */
+const PREFIXED_SECRET_PATTERNS: RegExp[] = [
+  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/g, // OpenAI / Stripe / generic prefixed API keys (also matches sk-ant-)
   /\bAKIA[A-Z0-9]{16}\b/g, // AWS access key
   /\bgithub_pat_[A-Za-z0-9_]{22,}\b/g, // GitHub fine-grained PAT
   /\bgh[pousr]_[A-Za-z0-9_]{16,}\b/g, // GitHub classic PAT / OAuth / App / refresh tokens
@@ -18,13 +25,16 @@ const SECRET_PATTERNS: RegExp[] = [
   /\bxox[bpa]-[A-Za-z0-9-]{16,}\b/g, // Slack bot / user / legacy app token
   /\bxapp-[A-Za-z0-9-]{16,}\b/g, // Slack app-level token
   /\bAIza[A-Za-z0-9_-]{20,}\b/g, // Google API key
-  /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g, // Telegram bot token
+  /(?:\b|(?<=\bbot))\d{8,10}:[A-Za-z0-9_-]{35}\b/g, // Telegram bot token (standalone or inside /bot<token>/ API URLs)
   /\bglpat-[A-Za-z0-9_-]{16,}\b/g, // GitLab PAT
   /\bhf_[A-Za-z0-9]{16,}\b/g, // HuggingFace token
   /\bnpm_[A-Za-z0-9]{16,}\b/g, // npm token
   /\bpypi-[A-Za-z0-9_-]{16,}\b/g, // PyPI token
   /\bdckr_pat_[A-Za-z0-9_-]{16,}\b/g, // Docker PAT
   /\bya29\.[A-Za-z0-9_-]+\b/g, // Google OAuth token
+];
+
+const HEADER_AND_KV_SECRET_PATTERNS: RegExp[] = [
   /\b(?:[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password))\s*[:=]\s*[^\s&]+/gi, // key-value credentials
   // HTTP Authorization header values (Bearer, Basic, raw tokens — whole header)
   /\bAuthorization\s*[:=]\s*[^\r\n]+/gi,
@@ -33,6 +43,9 @@ const SECRET_PATTERNS: RegExp[] = [
   // Cookie / Set-Cookie header values (session tokens in log lines)
   /\b(?:Set-)?Cookie\s*[:=]\s*[^\r\n]+/gi,
 ];
+
+/** URL userinfo: `scheme://user:pass@host` (preserves scheme and host). */
+const URL_USERINFO_PATTERN = /\b([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/gi;
 
 const PEM_BEGIN = '-----BEGIN ';
 const PEM_END = '-----END ';
@@ -55,7 +68,7 @@ function skipPemLabel(s: string, from: number): number {
  * BEGIN headers with no END. Unterminated blocks are left untouched (as the
  * old regex did). Each position is visited a bounded number of times.
  */
-function redactPemBlocks(s: string): string {
+function redactPemBlocks(s: string, replacement = '[REDACTED]'): string {
   let out = '';
   let last = 0;
   let from = 0;
@@ -85,17 +98,34 @@ function redactPemBlocks(s: string): string {
     }
     // No terminator anywhere after this point means none for later BEGINs either.
     if (end === -1) break;
-    out += s.slice(last, begin) + '[REDACTED]';
+    out += s.slice(last, begin) + replacement;
     last = end;
     from = end;
   }
   return last === 0 ? s : out + s.slice(last);
 }
 
-export function redactSecrets(s: string): string {
+/**
+ * Redact known prefixed tokens (API keys, PATs, AWS keys, Telegram bot tokens,
+ * JWTs, etc.) and PEM blocks without altering structured headers like
+ * `Authorization: Bearer <redacted>`.
+ */
+export function redactPrefixedSecretsAndPem(s: string, replacement = '[REDACTED]'): string {
   let out = s;
-  for (const re of SECRET_PATTERNS) out = out.replace(re, '[REDACTED]');
-  return redactPemBlocks(out);
+  for (const re of PREFIXED_SECRET_PATTERNS) out = out.replace(re, replacement);
+  return redactPemBlocks(out, replacement);
+}
+
+export function redactSecrets(s: string, replacement = '[REDACTED]'): string {
+  let out = s.replace(URL_USERINFO_PATTERN, `$1${replacement}@`);
+  for (const re of PREFIXED_SECRET_PATTERNS) out = out.replace(re, replacement);
+  for (const re of HEADER_AND_KV_SECRET_PATTERNS) out = out.replace(re, replacement);
+  return redactPemBlocks(out, replacement);
+}
+
+/** Returns true if `s` contains any credential shape matched by {@link redactSecrets}. */
+export function containsSecret(s: string): boolean {
+  return redactSecrets(s) !== s;
 }
 
 export function isSecretFieldName(name: string): boolean {

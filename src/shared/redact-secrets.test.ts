@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSecretFieldName, redactSecrets } from './redact-secrets.js';
+import { containsSecret, isSecretFieldName, redactSecrets } from './redact-secrets.js';
 
 /** Split so secret scanners do not treat the assembled fixture as a live credential. */
 const secretFixture = (...parts: string[]): string => parts.join('');
@@ -129,5 +129,15 @@ describe('redactSecrets', () => {
     const t0 = performance.now();
     redactSecrets(input);
     expect(performance.now() - t0).toBeLessThan(500);
+  });
+
+  it('redacts URL userinfo credentials and pk-/rk- prefixed keys, and exposes containsSecret', () => {
+    expect(redactSecrets('db postgres://alice:hunter2@db.internal:5432/app'))
+      .toBe('db postgres://[REDACTED]@db.internal:5432/app');
+    const pkDash = secretFixture('pk', '-live-0123456789abcdefgh');
+    const rkDash = secretFixture('rk', '-live-0123456789abcdefgh');
+    expect(redactSecrets(`keys ${pkDash} and ${rkDash}`)).toBe('keys [REDACTED] and [REDACTED]');
+    expect(containsSecret('postgres://alice:hunter2@db.internal:5432/app')).toBe(true);
+    expect(containsSecret('ordinary log message')).toBe(false);
   });
 });

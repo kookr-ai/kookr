@@ -2897,6 +2897,33 @@ describe('kookr doctor --json', () => {
     });
   });
 
+  it('finds vendored dtach from packageRoot when invoked outside the Kookr repo checkout', async () => {
+    const run = commandRunner(happyFixtures({
+      dtach: { exitCode: 127, stdout: '', stderr: 'not found' },
+    }));
+    const probedPaths: string[] = [];
+
+    const report = await buildDoctorJsonReport({
+      env: { ...opsOkEnv, KOOKR_DIR: '/tmp/kookr-doctor-writable' },
+      cwd: '/tmp/unrelated-user-project',
+      packageRoot: '/opt/kookr-install',
+      commandRunner: run,
+      access: async (path: string) => {
+        probedPaths.push(path);
+        if (path === '/opt/kookr-install/vendor/dtach/dtach') return;
+        if (path.includes('dtach')) throw new Error('ENOENT');
+      },
+      ...hermeticOps,
+    });
+
+    expect(report.ok).toBe(true);
+    expect(probedPaths).toContain('/opt/kookr-install/vendor/dtach/dtach');
+    expect(report.checks.find((check) => check.id === 'runtime.dtach')).toMatchObject({
+      status: 'ok',
+      summary: 'vendor/dtach/dtach is executable',
+    });
+  });
+
   it('prints JSON and returns an exit code based on required failures', async () => {
     const run = commandRunner(happyFixtures());
     const logs: string[] = [];

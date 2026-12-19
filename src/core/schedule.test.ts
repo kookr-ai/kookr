@@ -1732,4 +1732,20 @@ describe('failure backoff (issue #4186)', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('refuses to overwrite a corrupt schedules.json when loadError is set', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kookr-schedule-corrupt-'));
+    try {
+      const corruptContent = '{ not valid json';
+      await writeFile(join(dir, 'schedules.json'), corruptContent, 'utf-8');
+      const store = new ScheduleStore(dir);
+      await store.load();
+      expect(store.getLoadError()).toBeDefined();
+      await expect(store.persist()).rejects.toThrow(/loadError/i);
+      const onDisk = await readFile(join(dir, 'schedules.json'), 'utf-8');
+      expect(onDisk).toBe(corruptContent);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

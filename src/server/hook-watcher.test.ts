@@ -1935,5 +1935,35 @@ describe('HookFileWatcher', () => {
         pollWatcher.stopAll();
       }
     }, 6000);
+
+    test('stop() during pollUntilExists does not resurrect a watcher when the file appears', async () => {
+      const tmuxName = 'kookr-poll-stop-race';
+      const hookFile = join(tempDir, `${tmuxName}.jsonl`);
+      const raceWatcher = new HookFileWatcher(tempDir, adapter);
+      registerSession(tmuxName);
+
+      try {
+        raceWatcher.watch(tmuxName, { replayExisting: true });
+        expect(raceWatcher.isWatching(tmuxName)).toBe(true);
+
+        // Stop while the file does not exist yet (poll_until_exists mode).
+        raceWatcher.stop(tmuxName);
+        expect(raceWatcher.isWatching(tmuxName)).toBe(false);
+
+        // Create the file afterwards and wait longer than the 1s poll interval.
+        writeFileSync(hookFile, JSON.stringify({
+          session_id: 'sess-race',
+          transcript_path: '/tmp/t.jsonl',
+          cwd: '/tmp',
+          hook_event_name: 'SessionStart',
+        }) + '\n');
+
+        await new Promise((r) => setTimeout(r, 1250));
+        expect(raceWatcher.isWatching(tmuxName)).toBe(false);
+        expect(events).toHaveLength(0);
+      } finally {
+        raceWatcher.stopAll();
+      }
+    }, 5000);
   });
 });

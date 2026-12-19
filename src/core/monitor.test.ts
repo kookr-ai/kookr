@@ -224,6 +224,39 @@ describe('Monitor', () => {
     });
   });
 
+  test('caches transcriptContext across repeated snapshot reads until new events arrive', () => {
+    process.env.KOOKR_FINDING_TRANSCRIPT_CONTEXT = 'true';
+    const firstLine = JSON.stringify({
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'First question?' }] },
+    });
+    const secondLine = JSON.stringify({
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Updated question?' }] },
+    });
+
+    withTempTranscript(`${firstLine}\n`, (transcriptPath) => {
+      monitor.processEvents('agent-1', [
+        { type: 'session_start', sessionId: 's1', transcriptPath },
+        makeStop('s1', 'Waiting'),
+      ]);
+
+      expect(monitor.getSnapshot()[0].anomaly?.transcriptContext?.lastAssistantMessage.excerpt)
+        .toBe('First question?');
+
+      // Overwrite the file on disk without new hook events: repeated snapshot reads
+      // must hit the in-memory cache rather than synchronously re-reading disk.
+      writeFileSync(transcriptPath, `${secondLine}\n`);
+      expect(monitor.getSnapshot()[0].anomaly?.transcriptContext?.lastAssistantMessage.excerpt)
+        .toBe('First question?');
+
+      // Once a new event arrives, the cache invalidates and picks up the new excerpt.
+      monitor.processEvents('agent-1', [makeStop('s1', 'Still waiting')]);
+      expect(monitor.getSnapshot()[0].anomaly?.transcriptContext?.lastAssistantMessage.excerpt)
+        .toBe('Updated question?');
+    });
+  });
+
   test('flag-on stale_agent watchdog finding includes last assistant transcript message', () => {
     process.env.KOOKR_FINDING_TRANSCRIPT_CONTEXT = '1';
     const line = JSON.stringify({

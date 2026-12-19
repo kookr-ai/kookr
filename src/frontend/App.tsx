@@ -1081,16 +1081,6 @@ export function App() {
       if (lucyCoversDashboard) {
         return;
       }
-      if (matchesShortcutAction(e, shortcutBindings, 'next_bottleneck')) {
-        e.preventDefault();
-        track({ type: 'shortcut_used', key: formatShortcutBinding(shortcutBindings.next_bottleneck), action: 'next_bottleneck', context: 'global' });
-        nextBottleneck();
-      }
-      if (matchesShortcutAction(e, shortcutBindings, 'quick_launch')) {
-        e.preventDefault();
-        track({ type: 'shortcut_used', key: formatShortcutBinding(shortcutBindings.quick_launch), action: 'quick_launch', context: 'global' });
-        openModal('quickLaunch');
-      }
       if (matchesShortcutAction(e, shortcutBindings, 'stt_toggle')) {
         e.preventDefault();
         // Voice shortcut toggles recording — target the right mic button.
@@ -1111,6 +1101,42 @@ export function App() {
             target.click();
           }
         }
+        return;
+      }
+      // When any modal/dialog is open (not just bugReport/shareViewer), block global
+      // dashboard shortcuts so keystrokes cannot silently replace the open modal,
+      // discard unsaved form edits, or send raw PTY digits to a hidden task behind it.
+      const anyDialogOpen =
+        activeModal !== null
+        || showCommandPalette
+        || showAchievements
+        || ossShowView
+        || confirmAction !== null
+        || hasDashboardDialogOpen(dashboardRef.current);
+      if (anyDialogOpen) {
+        // Still allow the self-toggling shortcuts to close the panel they own.
+        if (activeModal === 'shortcuts' && matchesShortcutAction(e, shortcutBindings, 'toggle_shortcuts_help')) {
+          const tag = (e.target as HTMLElement)?.tagName;
+          if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+            e.preventDefault();
+            toggleModal('shortcuts');
+          }
+        } else if (showAchievements && activeModal === null && matchesShortcutAction(e, shortcutBindings, 'toggle_achievements')) {
+          e.preventDefault();
+          track({ type: 'shortcut_used', key: formatShortcutBinding(shortcutBindings.toggle_achievements), action: 'toggle_achievements', context: 'global' });
+          toggleAchievementsPanel();
+        }
+        return;
+      }
+      if (matchesShortcutAction(e, shortcutBindings, 'next_bottleneck')) {
+        e.preventDefault();
+        track({ type: 'shortcut_used', key: formatShortcutBinding(shortcutBindings.next_bottleneck), action: 'next_bottleneck', context: 'global' });
+        nextBottleneck();
+      }
+      if (matchesShortcutAction(e, shortcutBindings, 'quick_launch')) {
+        e.preventDefault();
+        track({ type: 'shortcut_used', key: formatShortcutBinding(shortcutBindings.quick_launch), action: 'quick_launch', context: 'global' });
+        openModal('quickLaunch');
       }
       if (matchesShortcutAction(e, shortcutBindings, 'snooze_dialog')) {
         e.preventDefault();
@@ -1301,7 +1327,7 @@ export function App() {
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [nextBottleneck, nextTask, advanceEmptyEnter, previousTask, send, shortcutBindings, modalBlocksShortcuts, lucyCoversDashboard, showOperations, openModal, toggleModal, openCompleteConfirmation, toggleProjectSidebar, toggleTerminalFocusMode, selectProject, toggleAchievementsPanel, wideDetailActive, selectedAgent]);
+  }, [nextBottleneck, nextTask, advanceEmptyEnter, previousTask, send, shortcutBindings, modalBlocksShortcuts, activeModal, showCommandPalette, showAchievements, ossShowView, confirmAction, lucyCoversDashboard, showOperations, openModal, toggleModal, openCompleteConfirmation, toggleProjectSidebar, toggleTerminalFocusMode, selectProject, toggleAchievementsPanel, wideDetailActive, selectedAgent]);
 
   useEffect(() => {
     if (!selectedProject || !agentsHydrated || !projectSummariesHydrated) return;
