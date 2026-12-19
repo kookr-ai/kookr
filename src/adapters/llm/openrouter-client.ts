@@ -3,7 +3,7 @@
  *
  * OpenRouter exposes an OpenAI-compatible chat completions API, so this client
  * is a small `fetch` wrapper rather than another SDK dependency. It works with
- * any OpenRouter-hosted model; Kookr defaults to `deepseek/deepseek-v4.1-flash-1017`.
+ * any OpenRouter-hosted model; Kookr defaults to `deepseek/deepseek-v4.1-flash-1214`.
  * Requests carry no `provider` field: the routing rule on the OpenRouter account
  * chooses which upstream serves them (operator decision, 2026-11-23).
  * In the `auto` provider chain it is tried last, since OpenRouter is paid.
@@ -24,7 +24,7 @@
 import { OpenAiCompatibleLlmClient } from './openai-compatible-client.js';
 import type { LlmClient, LlmCompletionDetail, LlmCompletionRequest } from '../../core/llm-types.js';
 
-const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
 /**
  * Top-level request fields sent with every OpenRouter call: disable hidden
  * reasoning so short completions return text. No `provider` field, so the
@@ -45,7 +45,7 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 export interface OpenRouterClientOptions {
   /** OpenRouter API key. Sent as `Authorization: Bearer <key>`; never logged. */
   apiKey: string;
-  /** Model id, e.g. `deepseek/deepseek-v4.1-flash-1017`. */
+  /** Model id, e.g. `deepseek/deepseek-v4.1-flash-1214`. */
   model?: string;
   /** OpenAI-compatible base URL. Defaults to `https://openrouter.ai/api/v1`. */
   baseUrl?: string;

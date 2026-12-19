@@ -64,7 +64,7 @@ describe('OpenRouterLlmClient', () => {
   test('exposes provider name and default model', () => {
     const client = new OpenRouterLlmClient({ apiKey: API_KEY });
     expect(client.provider).toBe('openrouter');
-    expect(client.model).toBe('deepseek/deepseek-v4.1-flash-1017');
+    expect(client.model).toBe('deepseek/deepseek-v4.1-flash-1214');
   });
 
   test('honors a custom model id', () => {
@@ -93,7 +93,7 @@ describe('OpenRouterLlmClient', () => {
     expect(headers['X-Title']).toBe('Kookr');
 
     const body = requestBody(fetchMock);
-    expect(body.model).toBe('deepseek/deepseek-v4.1-flash-1017');
+    expect(body.model).toBe('deepseek/deepseek-v4.1-flash-1214');
     expect(body.max_tokens).toBe(64);
     expect(body.messages).toEqual([
       { role: 'system', content: 'You are concise.' },

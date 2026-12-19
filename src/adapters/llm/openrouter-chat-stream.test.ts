@@ -10,7 +10,7 @@ import {
 
 const CONFIG: OpenRouterChatStreamConfig = {
   apiKey: 'sk-or-test-key',
-  model: 'deepseek/deepseek-v4.1-flash-1017',
+  model: 'deepseek/deepseek-v4.1-flash-1214',
   baseUrl: 'https://openrouter.example/api/v1/',
   providers: ['deepinfra/fp8', 'novita'],
   reasoning: 'medium',
@@ -42,7 +42,7 @@ async function collect(events: AsyncIterable<LucyModelEvent>): Promise<LucyModel
 describe('buildOpenRouterChatBody', () => {
   test('with an opt-in provider list: those providers in order, no other provider, reasoning level, usage', () => {
     expect(buildOpenRouterChatBody(CONFIG, REQUEST)).toEqual({
-      model: 'deepseek/deepseek-v4.1-flash-1017',
+      model: 'deepseek/deepseek-v4.1-flash-1214',
       messages: [{ role: 'user', content: 'hi' }],
       stream: true,
       max_tokens: 1500,
@@ -245,7 +245,7 @@ describe('provider errors keep the provider and the codes (R8-F10)', () => {
       message: 'Provider returned error',
       code: 429,
       metadata: {
-        raw: 'deepseek/deepseek-v4.1-flash-1017 is temporarily rate-limited upstream. Please retry shortly, ...',
+        raw: 'deepseek/deepseek-v4.1-flash-1214 is temporarily rate-limited upstream. Please retry shortly, ...',
         provider_name: 'Sail Research',
         is_byok: false,
         provider_error_code: 'ttft_deadline_guard',

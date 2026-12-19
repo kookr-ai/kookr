@@ -24,7 +24,7 @@ import {
   type OpenRouterChatStreamConfig,
 } from '../../adapters/llm/openrouter-chat-stream.js';
 
-export const DEFAULT_LUCY_OPERATOR_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+export const DEFAULT_LUCY_OPERATOR_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
 /**
  * No provider: the request carries no `provider` field and the routing rule on the
  * OpenRouter account decides which provider serves it (operator decision, 2026-11-23).

@@ -59,7 +59,7 @@ function make(over: Partial<OpenCodeContainerAdapterConfig> = {}, env: Record<st
     {
       image: 'opencode-worker-kookr:s1', cap: 1, runtimeRoot: join(root, 'rt'), dataRoot: join(root, 'data'),
       hostBinDir: join(repo, 'bin'), hostPluginHooksDir: join(repo, 'plugin', 'hooks'),
-      model: { providerId: 'deepinfra', modelId: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', baseUrl: 'https://api.deepinfra.com/v1/openai', apiKeyEnv: 'OPENAI_API_KEY' },
+      model: { providerId: 'deepinfra', modelId: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', baseUrl: 'https://api.deepinfra.com/v1/openai', apiKeyEnv: 'OPENAI_API_KEY' },
       env: env as NodeJS.ProcessEnv, user: '4242:4242', sleep: async () => undefined, readyTimeoutMs: 50, canaryTimeoutMs: 50,
       ledgerSize: async () => 1, ...over,
     },

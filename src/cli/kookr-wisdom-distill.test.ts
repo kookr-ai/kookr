@@ -35,8 +35,8 @@ describe('openRouterChecker', () => {
 
   it('picks DeepSeek, is unavailable for a DeepSeek drafter, and ignores KOOKR_LLM_MODEL', () => {
     const env = { OPENROUTER_API_KEY: 'k', KOOKR_LLM_MODEL: 'anthropic/claude-sonnet-5-5' };
-    expect((openRouterChecker(env)('anthropic') as BlindChecker).model).toBe('deepseek/deepseek-v4.1-flash-1017');
-    expect((openRouterChecker(env)('openai') as BlindChecker).model).toBe('deepseek/deepseek-v4.1-flash-1017');
+    expect((openRouterChecker(env)('anthropic') as BlindChecker).model).toBe('deepseek/deepseek-v4.1-flash-1214');
+    expect((openRouterChecker(env)('openai') as BlindChecker).model).toBe('deepseek/deepseek-v4.1-flash-1214');
     expect(openRouterChecker(env)('deepseek')).toEqual({ unavailable: 'no checker model of a family other than deepseek' });
     for (const c of CHECKER_MODELS) expect(c.family).not.toBe('anthropic');
   });
@@ -46,7 +46,7 @@ describe('openRouterChecker', () => {
     const checker = openRouterChecker({ OPENROUTER_API_KEY: 'k', KOOKR_LLM_MODEL: 'other/model' })('anthropic') as BlindChecker;
     expect(await checker.check(PAYLOAD)).toEqual({ verdict: 'keep', reason: 'general' });
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.body.model).toBe('deepseek/deepseek-v4.1-flash-1017');
+    expect(calls[0]!.body.model).toBe('deepseek/deepseek-v4.1-flash-1214');
     const messages = calls[0]!.body.messages as Array<{ role: string; content: string }>;
     const user = messages.find((m) => m.role === 'user')!;
     const sent = JSON.parse(user.content) as Record<string, unknown>;

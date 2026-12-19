@@ -31,7 +31,7 @@ picker and round-robin.
 3. Restart the server. A startup warning explains why `opencode` was skipped
    if the binary is missing or on the wrong version.
 
-Defaults: provider `deepinfra`, model `deepseek-ai/DeepSeek-V4.1-Flash-1017`,
+Defaults: provider `deepinfra`, model `deepseek-ai/DeepSeek-V4.1-Flash-1214`,
 permissions `allow` (unattended workers must not stall on prompts).
 
 A per-task model pin is routed to this single configured provider: use `<model id>` or `deepinfra/<model id>`. A pin that names a different provider (for example `openrouter/...`) passes validation but fails on the first turn with a model-not-found error, because the adapter composes exactly one provider.
@@ -55,7 +55,7 @@ A per-task model pin is routed to this single configured provider: use `<model i
 ```sh
 kookr spawn --agent opencode "Fix #123: ..."
 kookr spawn --agent opencode --profile scoped-fix "Fix #123: ..."
-kookr spawn --agent opencode --model deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017 "..."
+kookr spawn --agent opencode --model deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214 "..."
 ```
 
 `--profile` requires `--agent opencode`. The same field is `profile` on

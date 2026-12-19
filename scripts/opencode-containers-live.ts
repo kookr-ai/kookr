@@ -8,7 +8,7 @@
  * Default mode drives the REAL adapter, REAL docker and the REAL image against a local mock OpenAI-compatible provider
  * (reachable from containers on the docker bridge gateway), so every control-plane check is deterministic and costs no
  * tokens. `--real-model` runs ONE smoke with the real provider (OPENAI_API_KEY / OPENAI_BASE_URL from the environment,
- * model deepseek-ai/DeepSeek-V4.1-Flash-1017) and prints the wrapper-vs-REST verdict and the first real-model RSS.
+ * model deepseek-ai/DeepSeek-V4.1-Flash-1214) and prints the wrapper-vs-REST verdict and the first real-model RSS.
  *
  * Hermetic: a fresh temp root holds the data dir, runtime dir, instance id, repo and intents; nothing under ~/.kookr or
  * the production server is read or written. Only containers this script launched (recorded by exact name) are removed,
@@ -101,7 +101,7 @@ function makeAdapter(over: Partial<OpenCodeContainerAdapterConfig> = {}, env?: N
       hostBinDir: join(REPO, 'bin'), hostPluginHooksDir: join(REPO, 'plugin', 'hooks'),
       profilesDir: join(REPO, 'plugin', 'opencode-profiles'), env: e,
       model: {
-        providerId: 'deepinfra', modelId: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', apiKeyEnv: 'OPENAI_API_KEY',
+        providerId: 'deepinfra', modelId: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', apiKeyEnv: 'OPENAI_API_KEY',
         baseUrl: REAL ? (process.env.OPENAI_BASE_URL ?? 'https://api.deepinfra.com/v1/openai') : `http://${mock.ip}:9999/v1`,
       },
       ...over,

@@ -270,7 +270,7 @@ Options:
                            (use --model-tier for portable model intent).
                            opencode (scoped worker, never auto-selected) takes
                            a provider/model id, e.g.
-                           deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017.
+                           deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214.
       --profile <id>       opencode worker profile (scoped-fix, reviewer,
                            test-auditor); requires --agent opencode. The
                            server validates the id.
@@ -600,7 +600,7 @@ function parseArgs(argv) {
   if (out.agent === 'opencode' && out.model !== null) {
     if (!isValidOpenCodeModelId(out.model)) {
       throw new UsageError(
-        `--model for opencode must be a provider/model id (e.g. deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017; got: ${out.model})`,
+        `--model for opencode must be a provider/model id (e.g. deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214; got: ${out.model})`,
       );
     }
   } else if (out.model !== null && !isKnownModelId(out.model)) {

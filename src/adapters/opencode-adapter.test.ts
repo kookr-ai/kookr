@@ -382,7 +382,7 @@ describe('OpenCodeAdapter', () => {
     const adapter = makeAdapter();
     const { id } = await launch(adapter);
     const config = JSON.parse(readFileSync(backend.sessions.get(id)!.spec.env!.OPENCODE_CONFIG!, 'utf-8'));
-    expect(config.model).toBe('deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017');
+    expect(config.model).toBe('deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214');
     expect(config.permission).toEqual({ edit: 'allow', bash: 'allow', external_directory: 'allow' });
   });
 
