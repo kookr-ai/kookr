@@ -44,7 +44,6 @@ import {
   evaluatePipelineStarvationRefill,
   hasOpenStarvationEpisode,
   isBatchKickInCooldown,
-  isIdeaScoutPlaybookId,
   isKickBatchPendingArmed,
   isParallelIssueBatchInFlightForRepo,
   isParallelIssueBatchPlaybookId,
@@ -68,6 +67,7 @@ import {
   countTerminatedAtLaunchIdeaScoutsForRepo,
   findRecentSuccessfulIdeationDetails,
   isIdeaScoutInFlightForRepo,
+  isIdeaScoutTask,
 } from '../core/pipeline-starvation-ideation.js';
 import {
   loadPipelineStarvationState,
@@ -509,13 +509,9 @@ export class PipelineStarvationService {
 
     const task = this.deps.taskStore.getTask(taskId);
     if (!task) return null;
-    if (!isIdeaScoutPlaybookId(task.playbookId)) {
-      // Prompt fallback for CLI-spawned scouts without playbookId stamp.
-      const prompt = (task.prompt ?? '').toLowerCase();
-      if (!prompt.includes('repository idea scout') && !prompt.includes('idea-scout')) {
-        return null;
-      }
-    }
+    // Prompt fallback only for CLI-spawned scouts with no playbookId; other
+    // playbooks whose prompts mention idea-scout must not kick (#4503).
+    if (!isIdeaScoutTask(task)) return null;
 
     const repo = resolveRepoFromTask(task);
     if (!repo) return null;

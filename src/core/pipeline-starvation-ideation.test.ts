@@ -9,11 +9,25 @@ import {
   findRecentSuccessfulIdeationAtMs,
   findRecentSuccessfulIdeationDetails,
   isIdeaScoutInFlightForRepo,
+  isIdeaScoutTask,
 } from './pipeline-starvation-ideation.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual, readFile: vi.fn(actual.readFile) };
+});
+
+describe('isIdeaScoutTask (#4503)', () => {
+  test.each([
+    ['repository-idea-scout.md', 'anything', true],
+    ['parallel-issue-batch.md', 'if empty, run idea-scout', false],
+    ['tactiswarm-iterative-cycle.md', 'see repository idea scout notes', false],
+    [undefined, 'Repository Idea Scout for o/r', true],
+    [undefined, 'run idea-scout for o/r', true],
+    [undefined, 'fix a bug in o/r', false],
+  ])('playbookId=%s prompt=%j -> %s', (playbookId, prompt, expected) => {
+    expect(isIdeaScoutTask({ playbookId, prompt })).toBe(expected);
+  });
 });
 
 describe('scout completion timestamp selection', () => {
