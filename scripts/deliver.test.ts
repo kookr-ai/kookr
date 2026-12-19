@@ -29,13 +29,14 @@ const BODY = '/tmp/body.md';
 /** Git root of the current directory in the fakes: a checkout other than the script's own `/repo`. */
 const WORKTREE = '/work';
 
-function verdictComment(verdict: 'pass' | 'block', sha: string, createdAt: string, lane?: string) {
+function verdictComment(verdict: 'pass' | 'block', sha: string, createdAt: string, lane?: string, laneFallback?: string) {
   return {
     authorAssociation: 'MEMBER',
     body: [
       '<!-- kookr-independent-review -->',
       `kookr-review-verdict: ${verdict}`,
       ...(lane ? [`review-lane: ${lane}`] : []),
+      ...(laneFallback ? [`review-lane-fallback: ${laneFallback}`] : []),
       `review-head-sha: ${sha}`,
       '',
     ].join('\n'),
@@ -419,7 +420,7 @@ describe('verdictState', () => {
     expect(verdictState(agyPass, 'agy')).toEqual({ kind: 'pass', head: HEAD });
   });
 
-  test('wait-verdict stops with EXIT_NEEDS_DECISION on wrong-lane in a Claude Kookr task', async () => {
+  test('wait-verdict stops with EXIT_NEEDS_DECISION on wrong-lane in Claude and Antigravity Kookr tasks, and accepts documented fallback', async () => {
     const { deps, calls, logs } = fakeDeps({
       existingPr: '42',
       views: [prView([verdictComment('pass', HEAD, '2026-11-18T01:00:00Z', 'claude')])],
@@ -429,6 +430,21 @@ describe('verdictState', () => {
     expect(code).toBe(EXIT_NEEDS_DECISION);
     expect(calls).not.toContain('kookr merge 42');
     expect(logs.at(-1)).toMatch(/review-lane 'agy'/);
+
+    const agyWrong = fakeDeps({
+      existingPr: '42',
+      views: [prView([verdictComment('pass', HEAD, '2026-11-18T01:00:00Z', 'agy')])],
+      env: { KOOKR_TASK_ID: 'task-2', KOOKR_AGENT_TYPE: 'agy-cli' },
+    });
+    expect(await deliver(opts('--from', 'wait-verdict'), agyWrong.deps, CMDS)).toBe(EXIT_NEEDS_DECISION);
+    expect(agyWrong.logs.at(-1)).toMatch(/review-lane 'claude'/);
+
+    const agyFallback = fakeDeps({
+      existingPr: '42',
+      views: [prView([verdictComment('pass', HEAD, '2026-11-18T01:00:00Z', 'agy', 'claude quota exhausted (exit 3)')])],
+      env: { KOOKR_TASK_ID: 'task-2', KOOKR_AGENT_TYPE: 'agy-cli' },
+    });
+    expect(await deliver(opts('--from', 'wait-verdict', '--to', 'wait-verdict'), agyFallback.deps, CMDS)).toBe(0);
   });
 });
 

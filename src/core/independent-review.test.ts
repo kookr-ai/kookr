@@ -3,6 +3,8 @@ import {
   INDEPENDENT_REVIEW_MARKER,
   REVIEW_SKIPPED_TIMEOUT_LABEL,
   CLAUDE_REQUIRED_REVIEW_LANE,
+  AGY_REQUIRED_REVIEW_LANE,
+  REVIEW_LANE_FALLBACK_LINE_PREFIX,
   parseVerdictComment,
   latestVerdict,
   evaluateMergeReviewGate,
@@ -18,10 +20,12 @@ function verdictComment(opts: {
   verdict: 'pass' | 'block';
   headSha?: string;
   lane?: string;
+  laneFallback?: string;
   extra?: string;
 }): string {
   const lines = [INDEPENDENT_REVIEW_MARKER, `kookr-review-verdict: ${opts.verdict}`];
   if (opts.lane) lines.push(`review-lane: ${opts.lane}`);
+  if (opts.laneFallback !== undefined) lines.push(`${REVIEW_LANE_FALLBACK_LINE_PREFIX} ${opts.laneFallback}`);
   if (opts.headSha) lines.push(`review-head-sha: ${opts.headSha}`);
   if (opts.extra) lines.push('', opts.extra);
   return lines.join('\n');
@@ -421,43 +425,61 @@ describe('evaluateMergeReviewGate: diff-bound verdicts (patch id, #3788)', () =>
   });
 });
 
-describe('required review-lane enforcement (Claude Kookr tasks -> Antigravity)', () => {
+describe('required review-lane enforcement (cross-harness Claude <-> Antigravity + quota fallback)', () => {
   const head = 'e'.repeat(40);
 
-  test('normalizeReviewLane canonicalizes agy aliases and handles empty inputs', () => {
+  test('normalizeReviewLane canonicalizes agy and claude aliases and handles empty inputs', () => {
     expect(normalizeReviewLane('agy')).toBe('agy');
     expect(normalizeReviewLane('AGY-CLI')).toBe('agy');
     expect(normalizeReviewLane(' Antigravity ')).toBe('agy');
     expect(normalizeReviewLane('claude')).toBe('claude');
+    expect(normalizeReviewLane('CLAUDE-CODE')).toBe('claude');
     expect(normalizeReviewLane('codex')).toBe('codex');
     expect(normalizeReviewLane('')).toBeNull();
     expect(normalizeReviewLane(null)).toBeNull();
   });
 
-  test('resolveRequiredReviewLane requires agy for Claude Kookr tasks only', () => {
+  test('resolveRequiredReviewLane pairs Claude <-> Antigravity for Kookr tasks only', () => {
     expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'claude-code' })).toBe(CLAUDE_REQUIRED_REVIEW_LANE);
     expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'claude' })).toBe(CLAUDE_REQUIRED_REVIEW_LANE);
     expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1' }, 'claude-code')).toBe(CLAUDE_REQUIRED_REVIEW_LANE);
-    // Non-Claude Kookr tasks and non-Kookr sessions are not pinned.
-    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'agy-cli' })).toBeNull();
+    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'agy-cli' })).toBe(AGY_REQUIRED_REVIEW_LANE);
+    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'agy' })).toBe(AGY_REQUIRED_REVIEW_LANE);
+    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'antigravity' })).toBe(AGY_REQUIRED_REVIEW_LANE);
+    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1' }, 'agy-cli')).toBe(AGY_REQUIRED_REVIEW_LANE);
+    // Other Kookr agents and non-Kookr sessions are not pinned.
     expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'codex-cli' })).toBeNull();
     expect(resolveRequiredReviewLane({ KOOKR_AGENT_TYPE: 'claude-code' })).toBeNull();
+    expect(resolveRequiredReviewLane({ KOOKR_AGENT_TYPE: 'agy-cli' })).toBeNull();
     expect(resolveRequiredReviewLane({})).toBeNull();
   });
 
   test('KOOKR_MERGE_REQUIRED_REVIEW_LANE overrides or disables the default policy', () => {
     expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'claude-code', KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'none' })).toBeNull();
+    expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'agy-cli', KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'none' })).toBeNull();
     expect(resolveRequiredReviewLane({ KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'claude-code', KOOKR_MERGE_REQUIRED_REVIEW_LANE: '' })).toBeNull();
     expect(resolveRequiredReviewLane({ KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'antigravity' })).toBe('agy');
+    expect(resolveRequiredReviewLane({ KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'claude-code' })).toBe('claude');
     expect(resolveRequiredReviewLane({ KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'codex' })).toBe('codex');
   });
 
-  test.each(['claude', 'codex', undefined])('refuses PASS from lane %s when agy is required', (lane) => {
+  test.each(['claude', 'codex', undefined])('refuses PASS from lane %s when agy is required without fallback reason', (lane) => {
     const result = evaluateMergeReviewGate({
       comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', headSha: head, lane }) }],
       labels: [],
       headSha: head,
       requiredLane: 'agy',
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.code).toBe('wrong-lane');
+  });
+
+  test.each(['agy', 'codex', undefined])('refuses PASS from lane %s when claude is required without fallback reason', (lane) => {
+    const result = evaluateMergeReviewGate({
+      comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', headSha: head, lane }) }],
+      labels: [],
+      headSha: head,
+      requiredLane: 'claude',
     });
     expect(result.allowed).toBe(false);
     expect(result.code).toBe('wrong-lane');
@@ -473,6 +495,66 @@ describe('required review-lane enforcement (Claude Kookr tasks -> Antigravity)',
     expect(result).toMatchObject({ allowed: true, code: 'pass', boundBy: 'head-sha' });
   });
 
+  test.each(['claude', 'claude-code'])('allows PASS from lane %s when claude is required', (lane) => {
+    const result = evaluateMergeReviewGate({
+      comments: [{ authorAssociation: 'OWNER', body: verdictComment({ verdict: 'pass', headSha: head, lane }) }],
+      labels: [],
+      headSha: head,
+      requiredLane: 'claude',
+    });
+    expect(result).toMatchObject({ allowed: true, code: 'pass', boundBy: 'head-sha' });
+  });
+
+  test('allows same-harness fallback PASS when review-lane and non-empty review-lane-fallback are both present', () => {
+    const claudeFallback = evaluateMergeReviewGate({
+      comments: [{
+        authorAssociation: 'OWNER',
+        body: verdictComment({ verdict: 'pass', headSha: head, lane: 'claude', laneFallback: 'agy quota exhausted (exit 3)' }),
+      }],
+      labels: [],
+      headSha: head,
+      requiredLane: 'agy',
+    });
+    expect(claudeFallback).toMatchObject({ allowed: true, code: 'pass', boundBy: 'head-sha' });
+    expect(claudeFallback.reason).toContain('agy quota exhausted (exit 3)');
+
+    const agyFallback = evaluateMergeReviewGate({
+      comments: [{
+        authorAssociation: 'OWNER',
+        body: verdictComment({ verdict: 'pass', headSha: head, lane: 'agy', laneFallback: 'claude rate limited (exit 3)' }),
+      }],
+      labels: [],
+      headSha: head,
+      requiredLane: 'claude',
+    });
+    expect(agyFallback).toMatchObject({ allowed: true, code: 'pass', boundBy: 'head-sha' });
+    expect(agyFallback.reason).toContain('claude rate limited (exit 3)');
+  });
+
+  test('refuses PASS with empty review-lane-fallback or missing review-lane even when fallback is present', () => {
+    const emptyFallback = evaluateMergeReviewGate({
+      comments: [{
+        authorAssociation: 'OWNER',
+        body: verdictComment({ verdict: 'pass', headSha: head, lane: 'claude', laneFallback: '   ' }),
+      }],
+      labels: [],
+      headSha: head,
+      requiredLane: 'agy',
+    });
+    expect(emptyFallback).toMatchObject({ allowed: false, code: 'wrong-lane' });
+
+    const missingLane = evaluateMergeReviewGate({
+      comments: [{
+        authorAssociation: 'OWNER',
+        body: verdictComment({ verdict: 'pass', headSha: head, laneFallback: 'agy quota exhausted' }),
+      }],
+      labels: [],
+      headSha: head,
+      requiredLane: 'agy',
+    });
+    expect(missingLane).toMatchObject({ allowed: false, code: 'wrong-lane' });
+  });
+
   test('a later agy PASS after an earlier claude PASS on the same head is allowed', () => {
     const result = evaluateMergeReviewGate({
       comments: [
@@ -486,11 +568,11 @@ describe('required review-lane enforcement (Claude Kookr tasks -> Antigravity)',
     expect(result).toMatchObject({ allowed: true, code: 'pass' });
   });
 
-  test('sticky-block still takes precedence over wrong-lane', () => {
+  test('sticky-block still takes precedence over wrong-lane and fallback', () => {
     const result = evaluateMergeReviewGate({
       comments: [
         { authorAssociation: 'OWNER', createdAt: '2026-12-01T10:00:00Z', body: verdictComment({ verdict: 'block', headSha: head, lane: 'agy' }) },
-        { authorAssociation: 'OWNER', createdAt: '2026-12-01T10:05:00Z', body: verdictComment({ verdict: 'pass', headSha: head, lane: 'claude' }) },
+        { authorAssociation: 'OWNER', createdAt: '2026-12-01T10:05:00Z', body: verdictComment({ verdict: 'pass', headSha: head, lane: 'claude', laneFallback: 'agy quota exhausted' }) },
       ],
       labels: [],
       headSha: head,

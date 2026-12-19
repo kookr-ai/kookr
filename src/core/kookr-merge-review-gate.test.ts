@@ -161,11 +161,12 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     writeFileSync(viewFile, JSON.stringify(json));
   }
 
-  const verdictBody = (verdict: string, sha: string, lane?: string) =>
+  const verdictBody = (verdict: string, sha: string, lane?: string, laneFallback?: string) =>
     [
       INDEPENDENT_REVIEW_MARKER,
       `kookr-review-verdict: ${verdict}`,
       ...(lane ? [`review-lane: ${lane}`] : []),
+      ...(laneFallback !== undefined ? [`review-lane-fallback: ${laneFallback}`] : []),
       `review-head-sha: ${sha}`,
     ].join('\n');
 
@@ -371,14 +372,105 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     }
   });
 
-  test('non-Claude Kookr task still accepts claude/codex review lanes', () => {
+  test('Claude Kookr task allows fallback PASS from claude when review-lane-fallback is non-empty', () => {
+    setView(gateView({
+      headOid: 'abc123',
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude', 'agy quota exhausted (exit 3)') }],
+    }));
+    const res = run({ KOOKR_TASK_ID: 'task-claude-1', KOOKR_AGENT_TYPE: 'claude-code' });
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('FAKE-GH-MERGED');
+    expect(res.stdout).toContain('agy quota exhausted (exit 3)');
+  });
+
+  test('Antigravity Kookr task refuses PASS from agy, codex, or missing lane without fallback with exit 4 (wrong-lane)', () => {
+    for (const lane of ['agy', 'codex', undefined]) {
+      setView(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', lane) }] }));
+      const res = run({ KOOKR_TASK_ID: 'task-agy-1', KOOKR_AGENT_TYPE: 'agy-cli' });
+      expect(res.status).toBe(4);
+      expect(res.stderr).toMatch(/wrong-lane/);
+      expect(res.stderr).toMatch(/claude-review-lane\.mjs/);
+      expect(res.stdout).not.toContain('FAKE-GH-MERGED');
+    }
+  });
+
+  test('Antigravity Kookr task allows PASS from claude/claude-code lane, and agy fallback when review-lane-fallback is set', () => {
+    for (const lane of ['claude', 'claude-code']) {
+      setView(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', lane) }] }));
+      const res = run({ KOOKR_TASK_ID: 'task-agy-1', KOOKR_AGENT_TYPE: 'agy-cli' });
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain('FAKE-GH-MERGED');
+    }
+    setView(gateView({
+      headOid: 'abc123',
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'agy', 'claude quota exhausted (exit 3)') }],
+    }));
+    const fbRes = run({ KOOKR_TASK_ID: 'task-agy-1', KOOKR_AGENT_TYPE: 'agy-cli' });
+    expect(fbRes.status).toBe(0);
+    expect(fbRes.stdout).toContain('FAKE-GH-MERGED');
+    expect(fbRes.stdout).toContain('claude quota exhausted (exit 3)');
+  });
+
+  test('bash gate refuses empty fallback, missing review-lane with fallback, and sticky-block with fallback', () => {
+    // Empty review-lane-fallback: is ignored -> wrong-lane.
+    setView(gateView({
+      headOid: 'abc123',
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude', '   ') }],
+    }));
+    const emptyFb = run({ KOOKR_TASK_ID: 'task-claude-1', KOOKR_AGENT_TYPE: 'claude-code' });
+    expect(emptyFb.status).toBe(4);
+    expect(emptyFb.stderr).toMatch(/wrong-lane/);
+
+    // Missing review-lane: even with non-empty fallback -> wrong-lane.
+    setView(gateView({
+      headOid: 'abc123',
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', undefined, 'agy quota exhausted') }],
+    }));
+    const noLane = run({ KOOKR_TASK_ID: 'task-claude-1', KOOKR_AGENT_TYPE: 'claude-code' });
+    expect(noLane.status).toBe(4);
+    expect(noLane.stderr).toMatch(/wrong-lane/);
+
+    // Sticky-block still takes precedence over fallback PASS on the same head.
+    setView(gateView({
+      headOid: 'abc123',
+      comments: [
+        { authorAssociation: 'OWNER', createdAt: '2026-12-01T10:00:00Z', body: verdictBody('block', 'abc123', 'agy') },
+        { authorAssociation: 'OWNER', createdAt: '2026-12-01T10:05:00Z', body: verdictBody('pass', 'abc123', 'claude', 'agy quota exhausted') },
+      ],
+    }));
+    const sticky = run({ KOOKR_TASK_ID: 'task-claude-1', KOOKR_AGENT_TYPE: 'claude-code' });
+    expect(sticky.status).toBe(4);
+    expect(sticky.stderr).toMatch(/sticky-block/);
+
+    // Repeated fallback line where trailing line is empty still keeps last non-empty reason (matches TS).
+    setView(gateView({
+      headOid: 'abc123',
+      comments: [{
+        authorAssociation: 'OWNER',
+        body: [
+          INDEPENDENT_REVIEW_MARKER,
+          'kookr-review-verdict: pass',
+          'review-lane: claude',
+          'review-lane-fallback: agy quota exhausted',
+          'review-lane-fallback:   ',
+          'review-head-sha: abc123',
+        ].join('\n'),
+      }],
+    }));
+    const repeatedFb = run({ KOOKR_TASK_ID: 'task-claude-1', KOOKR_AGENT_TYPE: 'claude-code' });
+    expect(repeatedFb.status).toBe(0);
+    expect(repeatedFb.stdout).toContain('FAKE-GH-MERGED');
+    expect(repeatedFb.stdout).toContain('agy quota exhausted');
+  });
+
+  test('non-paired Kookr task (e.g. codex-cli) accepts any valid review lane', () => {
     setView(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }] }));
-    const res = run({ KOOKR_TASK_ID: 'task-agy-1', KOOKR_AGENT_TYPE: 'agy-cli' });
+    const res = run({ KOOKR_TASK_ID: 'task-codex-1', KOOKR_AGENT_TYPE: 'codex-cli' });
     expect(res.status).toBe(0);
     expect(res.stdout).toContain('FAKE-GH-MERGED');
   });
 
-  test('KOOKR_MERGE_REQUIRED_REVIEW_LANE=none overrides the Claude task lane pin', () => {
+  test('KOOKR_MERGE_REQUIRED_REVIEW_LANE=none overrides the cross-harness lane pin', () => {
     setView(gateView({ headOid: 'abc123', comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }] }));
     const res = run({
       KOOKR_TASK_ID: 'task-claude-1',

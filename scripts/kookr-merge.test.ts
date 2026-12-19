@@ -2308,6 +2308,43 @@ describe('diff-bound review verdicts (#3788)', () => {
     }
   });
 
+  it('merges a patch-id pass via fallback lane when review-lane-fallback is present on a cross-harness task', () => {
+    const pr = rebasedPr('clean');
+    const dir = makeStubDir({
+      checksResponses: [CLEAN],
+      modernGh: true,
+      reviewJson: {
+        commits: [{ oid: pr.newSha }],
+        labels: [],
+        comments: [{
+          createdAt: '2026-11-01T10:00:00Z',
+          authorAssociation: 'OWNER',
+          body: [
+            '<!-- kookr-independent-review -->',
+            'kookr-review-verdict: pass',
+            'review-lane: claude',
+            'review-lane-fallback: agy quota exhausted (exit 3)',
+            `review-head-sha: ${pr.oldSha}`,
+            `review-patch-id: ${pr.oldPid}`,
+          ].join('\n'),
+        }],
+      },
+    });
+    try {
+      const result = runMerge(
+        dir,
+        { KOOKR_MERGE_REQUIRE_REVIEW: '1', KOOKR_TASK_ID: 'task-claude-1', KOOKR_AGENT_TYPE: 'claude-code' },
+        ['123'],
+        pr.repo,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("via fallback lane 'claude' (agy quota exhausted (exit 3))");
+      expect(result.merged).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('blocks a stale SHA whose patch id differs from the current diff', () => {
     const pr = rebasedPr('changed');
     const result = gate(pr, [comment('pass', pr.oldSha, pr.oldPid)]);

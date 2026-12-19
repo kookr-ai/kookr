@@ -131,6 +131,7 @@ export function normalizeReviewLane(lane) {
   const value = String(lane ?? '').trim().toLowerCase();
   if (!value) return null;
   if (value === 'antigravity' || value === 'agy-cli') return 'agy';
+  if (value === 'claude-code') return 'claude';
   return value;
 }
 
@@ -147,10 +148,13 @@ export function resolveRequiredReviewLane({ task = null, env = process.env } = {
   if (hasTaskId && (rawAgent === 'claude-code' || rawAgent === 'claude')) {
     return 'agy';
   }
+  if (hasTaskId && (rawAgent === 'agy-cli' || rawAgent === 'agy' || rawAgent === 'antigravity')) {
+    return 'claude';
+  }
   return null;
 }
 
-/** Latest verdict comment: { verdict, headSha, lane } or null. Pass trusted bodies only. */
+/** Latest verdict comment: { verdict, headSha, lane, laneFallback } or null. Pass trusted bodies only. */
 export function latestVerdict(commentBodies) {
   let found = null;
   for (const body of commentBodies) {
@@ -159,14 +163,18 @@ export function latestVerdict(commentBodies) {
     if (!v) continue;
     const sha = /review-head-sha:\s*([0-9a-f]{7,40})/i.exec(body);
     let laneValue = null;
+    let laneFallback = null;
     for (const rawLine of body.split(/\r?\n/)) {
       const m = /^\s*review-lane:\s*(\S+)/i.exec(rawLine);
       if (m) laneValue = m[1].toLowerCase();
+      const fb = /^\s*review-lane-fallback:\s*(.+?)\s*$/i.exec(rawLine);
+      if (fb && fb[1]) laneFallback = fb[1];
     }
     found = {
       verdict: v[1].toLowerCase(),
       headSha: sha ? sha[1].toLowerCase() : null,
       lane: laneValue,
+      laneFallback,
     };
   }
   return found;
@@ -196,8 +204,16 @@ export function decide({ event, testOutcome, pr, mergeAuthority, advisoryReview,
   if (!v) {
     if (reqLane === 'agy') {
       return (
-        `PR #${pr.number} is open with no independent review verdict. Claude Kookr tasks must be reviewed by Antigravity: ` +
-        `run the Antigravity review lane (agy-review-lane.mjs in independent-merge-review) and post the exact-head verdict with review-lane: agy, then continue to the merge gate.`
+        `PR #${pr.number} is open with no independent review verdict. Claude Kookr tasks use Antigravity for review: ` +
+        `run the Antigravity review lane (agy-review-lane.mjs in independent-merge-review) and post the exact-head verdict with review-lane: agy ` +
+        `(or if Antigravity is unavailable/quota-exhausted after retry, fall back to a fresh-context Claude reviewer with review-lane-fallback: <reason>), then continue to the merge gate.`
+      );
+    }
+    if (reqLane === 'claude') {
+      return (
+        `PR #${pr.number} is open with no independent review verdict. Antigravity Kookr tasks use Claude for review: ` +
+        `run the Claude review lane (claude-review-lane.mjs in independent-merge-review) and post the exact-head verdict with review-lane: claude ` +
+        `(or if Claude is unavailable/quota-exhausted after retry, fall back to a fresh-context Antigravity reviewer with review-lane-fallback: <reason>), then continue to the merge gate.`
       );
     }
     return (
@@ -212,10 +228,27 @@ export function decide({ event, testOutcome, pr, mergeAuthority, advisoryReview,
   if (!fresh) {
     return `PR #${pr.number} head moved since the last review verdict. Re-run the independent review for the current head.`;
   }
-  if (reqLane && normalizeReviewLane(v.lane) !== reqLane) {
+  const actualLane = normalizeReviewLane(v.lane);
+  const hasFallback = Boolean(actualLane) && Boolean(v.laneFallback?.trim());
+  if (reqLane && actualLane !== reqLane && !hasFallback) {
+    if (reqLane === 'claude') {
+      return (
+        `PR #${pr.number} has a pass verdict from review-lane '${v.lane ?? 'none'}', but this task requires review-lane 'claude' ` +
+        `(Antigravity Kookr tasks use Claude by default). Run claude-review-lane.mjs from the independent-merge-review skill and post a fresh verdict with review-lane: claude ` +
+        `(or record review-lane-fallback: <reason> if Claude is unavailable/quota-exhausted).`
+      );
+    }
+    if (reqLane === 'agy') {
+      return (
+        `PR #${pr.number} has a pass verdict from review-lane '${v.lane ?? 'none'}', but this task requires review-lane 'agy' ` +
+        `(Claude Kookr tasks use Antigravity by default). Run agy-review-lane.mjs from the independent-merge-review skill and post a fresh verdict with review-lane: agy ` +
+        `(or record review-lane-fallback: <reason> if Antigravity is unavailable/quota-exhausted).`
+      );
+    }
     return (
-      `PR #${pr.number} has a pass verdict from review-lane '${v.lane ?? 'none'}', but this task requires review-lane '${reqLane}' ` +
-      `(Claude Kookr tasks must be reviewed by Antigravity). Run agy-review-lane.mjs from the independent-merge-review skill and post a fresh verdict with review-lane: ${reqLane}.`
+      `PR #${pr.number} has a pass verdict from review-lane '${v.lane ?? 'none'}', but this task requires review-lane '${reqLane}'. ` +
+      `Run the '${reqLane}' review lane from the independent-merge-review skill and post a fresh verdict with review-lane: ${reqLane} ` +
+      `(or record review-lane-fallback: <reason> if '${reqLane}' is unavailable/quota-exhausted).`
     );
   }
   return `PR #${pr.number} is open, reviewed (pass) and this task holds merge authority. Run the merge gate (kookr merge) now.`;
