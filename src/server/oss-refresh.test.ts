@@ -1033,7 +1033,8 @@ describe('OssRefresher — real gh subprocess', () => {
   });
 
   afterEach(() => {
-    process.env.PATH = savedPath;
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
     rmSync(tempDir, { recursive: true, force: true });
   });
 

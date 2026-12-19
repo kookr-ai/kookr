@@ -109,31 +109,46 @@ describe('push payload redactor', () => {
 });
 
 describe('push label redaction keeps up with the shared token list', () => {
-  // One sample per vendor prefix in src/shared/redact-secrets.ts. The first
-  // assertion fails when a sample stops matching the shared list, so a prefix
-  // added there has to be added here, and then to push.ts.
+  // The shortest token each vendor pattern in src/shared/redact-secrets.ts
+  // accepts. The first assertion fails when a sample stops matching the shared
+  // list, so a prefix added or loosened there has to be mirrored here, and
+  // then in push.ts.
+  const n = (count: number): string => '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH'.slice(0, count);
   it.each([
-    secretFixture('sk', '-abcdefghijklmnop1234'),
-    secretFixture('sk_', 'live_0123456789abcdefghij'),
-    secretFixture('AK', 'IA0123456789ABCDEF'),
-    secretFixture('github', '_pat_0123456789abcdefghijklmn'),
-    secretFixture('ghp', '_0123456789abcdefghijklmn'),
-    secretFixture('eyJ', 'hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.SflKxwRJSMeKKF2QT4fw'),
-    secretFixture('xoxb', '-0123456789-abcdefghij'),
-    secretFixture('xoxp', '-0123456789-abcdefghij'),
-    secretFixture('xapp', '-1-A0123456789-abcdefghij'),
-    secretFixture('AI', 'za0123456789abcdefghijklmn'),
-    secretFixture('123456789', ':ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi'),
-    secretFixture('glpat', '-0123456789abcdefghij'),
-    secretFixture('hf', '_0123456789abcdefghij'),
-    secretFixture('npm', '_0123456789abcdefghij'),
-    secretFixture('pypi', '-0123456789abcdefghij'),
-    secretFixture('dckr', '_pat_0123456789abcdefghij'),
-    secretFixture('ya29', '.abcdEFGH_ijklMNOP'),
+    secretFixture('sk', '-', n(16)),
+    secretFixture('sk_', 'live_', n(16)),
+    secretFixture('pk_', 'live_', n(16)),
+    secretFixture('rk_', 'test_', n(16)),
+    secretFixture('AK', 'IA', '0123456789ABCDEF'),
+    secretFixture('github', '_pat_', n(22)),
+    secretFixture('ghp', '_', n(16)),
+    secretFixture('gho', '_', n(16)),
+    secretFixture('ghu', '_', n(16)),
+    secretFixture('ghs', '_', n(16)),
+    secretFixture('ghr', '_', n(16)),
+    secretFixture('eyJ', 'a.b.c'),
+    secretFixture('xoxb', '-', n(16)),
+    secretFixture('xoxp', '-', n(16)),
+    secretFixture('xoxa', '-', n(16)),
+    secretFixture('xapp', '-', n(16)),
+    secretFixture('AI', 'za', n(20)),
+    secretFixture('12345678', ':', n(35)),
+    secretFixture('https://api.telegram.org/bot12345678', ':', n(35), '/getMe'),
+    secretFixture('glpat', '-', n(16)),
+    secretFixture('hf', '_', n(16)),
+    secretFixture('npm', '_', n(16)),
+    secretFixture('pypi', '-', n(16)),
+    secretFixture('dckr', '_pat_', n(16)),
+    secretFixture('ya29', '.a'),
   ])('a label carrying %s falls back to the task id', (token) => {
     const label = `Deploy with ${token}`;
     expect(redactPrefixedSecretsAndPem(label)).not.toBe(label);
     expect(redactTaskShortLabel(label, '1234567890abcdef')).toBe(taskLabelFallback('1234567890abcdef'));
+  });
+
+  it('keeps an ordinary label that only looks a little like a token', () => {
+    expect(redactTaskShortLabel('Fix ghp_ prefix docs and npm_config notes', '1234567890abcdef'))
+      .toBe('Fix ghp prefix docs and npm config notes');
   });
 });
 

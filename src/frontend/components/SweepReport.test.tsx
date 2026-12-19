@@ -221,6 +221,10 @@ describe('SweepReport', () => {
       projectId: 'github.com/acme/proj-needs-call',
       worktreePath: '/repos/acme/wt-needs-call',
     });
+    // The request left, so the row waits for its detail.
+    const pending = container.querySelector<HTMLButtonElement>('[data-testid="sweep-report-run-diagnostic"]');
+    expect(pending?.textContent).toBe('Running…');
+    expect(pending?.disabled).toBe(true);
   });
 
   test('"Run diagnostic" that could not be sent (socket closed) leaves the row clickable, not on "Running…"', () => {

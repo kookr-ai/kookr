@@ -63,7 +63,7 @@ export async function executeWithPipeline<Req extends CommandEnvelope, Res>(
     // and the action would run twice. The journal recorded the result in
     // memory before the failed write, so a retry of this key replays `accepted`.
     console.warn(
-      `[remote-command] ${request.action} ${request.commandId} executed, but its result row could not be written: ${err instanceof Error ? err.message : String(err)}`,
+      `[remote-command] ${request.action} ${request.commandId} executed, but recording its result failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
   return accepted;

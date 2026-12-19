@@ -47,13 +47,14 @@ const MAX_TASK_LABEL_LENGTH = 64;
 // This list is kept here on purpose: modules under src/remote may not load
 // code from outside it (load-purity.test.ts), so the shared list in
 // src/shared/redact-secrets.ts cannot be imported. push.test.ts checks that
-// every vendor token shape the shared list knows is also caught here.
+// the shortest token of every vendor prefix the shared list knows is also
+// caught here.
 const SECRET_PATTERNS: RegExp[] = [
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+  /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
   /\bsk-[A-Za-z0-9_-]{16,}\b/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{22,}\b/g,
-  /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g,
+  /\bgh[pousr]_[A-Za-z0-9_]{16,}\b/g,
   /\bxox[abprs]-[A-Za-z0-9-]{16,}\b/g,
   /\bxapp-[A-Za-z0-9-]{16,}\b/g,
   /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g,

@@ -477,7 +477,7 @@ describe('CommandJournal and pipeline', () => {
     try {
       const first = await executeWithPipeline({ journal, handler, request: command(), isOwnerLocal: () => true });
       expect(first).toMatchObject({ outcome: 'accepted', result: { executions: 1 } });
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('result row could not be written'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('recording its result failed'));
 
       const retry = await executeWithPipeline({ journal, handler, request: command({ commandId: asCommandId('cmd-retry') }), isOwnerLocal: () => true });
       expect(retry).toMatchObject({ commandId: 'cmd-retry', outcome: 'accepted', result: { executions: 1 } });
