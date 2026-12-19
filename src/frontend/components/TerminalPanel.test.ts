@@ -2903,6 +2903,38 @@ describe('TerminalPanel', () => {
     expect(container.textContent).toContain('No matches');
   });
 
+  test('Escape closes the right-click menu and is not sent to the terminal session', () => {
+    act(() => {
+      root.render(React.createElement(TerminalPanel, { tmuxName: 'kookr-test', visible: true }));
+    });
+    const terminal = mocks.terminalInstances[0];
+    const escape = () => {
+      const event = {
+        type: 'keydown', key: 'Escape', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,
+        preventDefault: vi.fn(), stopPropagation: vi.fn(),
+      };
+      let handled: boolean | undefined;
+      act(() => { handled = terminal.keyHandler?.(event as unknown as KeyboardEvent); });
+      return { handled, event };
+    };
+
+    const xterm = container.querySelector('.terminal-xterm') as HTMLElement;
+    act(() => { xterm.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });
+    expect(container.querySelector('.terminal-context-menu')).not.toBeNull();
+
+    // false tells xterm not to process the key, so no ESC byte reaches the agent.
+    const withMenu = escape();
+    expect(withMenu.handled).toBe(false);
+    expect(withMenu.event.preventDefault).toHaveBeenCalled();
+    expect(withMenu.event.stopPropagation).toHaveBeenCalled();
+    expect(container.querySelector('.terminal-context-menu')).toBeNull();
+
+    // With the menu gone, Escape goes to the agent again.
+    const withoutMenu = escape();
+    expect(withoutMenu.handled).toBe(true);
+    expect(withoutMenu.event.preventDefault).not.toHaveBeenCalled();
+  });
+
   test('Escape closes search before reaching the terminal session', () => {
     act(() => {
       root.render(React.createElement(TerminalPanel, { tmuxName: 'kookr-test', visible: true }));

@@ -62,6 +62,7 @@ export interface CreateContainerRuntimeDeps {
   docker?: DockerRunnerPort;
   a2a?: A2aClientPort;
   kookrDir?: string;
+  reconcileIntervalMs?: number;
 }
 
 /** Undefined when the flag is off or the runtime cannot be configured (the reason is warned once, never silent). */
@@ -102,11 +103,19 @@ export async function createOpenCodeContainerRuntime(deps: CreateContainerRuntim
     logFile: join(kookrDir, 'container-reconcile.jsonl'), quarantineFile: join(kookrDir, 'container-quarantine.json'),
   });
   let timer: NodeJS.Timeout | undefined;
+  // One pass at a time. A pass can outlast the interval (each docker call may
+  // take up to 30 s and the actions run one after another); a second pass
+  // started meanwhile would stop and remove the same containers again and
+  // rewrite the quarantine file from a copy read before the first pass's write.
+  let passRunning = false;
   const tick = (): void => {
+    if (passRunning) return;
+    passRunning = true;
     void reconciler.reconcile()
       .then(() => adapter.sweepRuntime(tasks, DEFAULT_TERMINAL_RETENTION_MS))
       .then((removed) => { if (removed.length > 0) console.log(`[containers] removed runtime state: ${removed.join(', ')}`); })
-      .catch((e) => warn(`[containers] reconcile failed: ${(e as Error).message}`));
+      .catch((e) => warn(`[containers] reconcile failed: ${(e as Error).message}`))
+      .finally(() => { passRunning = false; });
   };
   return {
     adapter,
@@ -117,7 +126,7 @@ export async function createOpenCodeContainerRuntime(deps: CreateContainerRuntim
     startReconciler() {
       if (timer) return;
       tick();
-      timer = setInterval(tick, RECONCILE_INTERVAL_MS);
+      timer = setInterval(tick, deps.reconcileIntervalMs ?? RECONCILE_INTERVAL_MS);
       timer.unref();
     },
     stop() {

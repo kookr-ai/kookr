@@ -193,6 +193,10 @@ export function createSessionStreamPublisher(opts: SessionStreamPublisherOptions
         droppedBySession.set(id, state.droppedFrames + 1);
       });
       await publisher.syncSessions();
+      // stop() may have run while the first sync was listing sessions. It found
+      // no timer to clear then, so arming one now would leave an interval that
+      // nothing can stop.
+      if (stopped) return;
       syncTimer = setInterval(() => {
         void publisher.syncSessions().catch((err) => {
           logger.warn(`[remote-terminal] session stream sync failed: ${err instanceof Error ? err.message : String(err)}`);

@@ -268,7 +268,9 @@ export async function reapAwaitingPollFinishedAwaitingAckTasks(
   const deadlineMs = deps.getDeadlineMs?.() ?? DEFAULT_FAA_ACK_REAP_DEADLINE_MS;
   const graceMs = deps.getGraceMs?.() ?? DEFAULT_FAA_ACK_REAP_GRACE_SECONDS * 1000;
 
-  const selection = selectExpiredFinishedAwaitingAckTasks(deps.taskStore.listTasks(), {
+  // Only running tasks can be selected. Asking the store for them avoids a deep
+  // copy of every task record, finished history included, on each 5-second tick.
+  const selection = selectExpiredFinishedAwaitingAckTasks(deps.taskStore.listTasks({ status: 'inProgress' }), {
     now,
     ttlMs: deadlineMs,
     isHoldingOpenPr: deps.isHoldingOpenPr,

@@ -278,6 +278,62 @@ describe('kookr dispatcher', () => {
   });
 });
 
+describe('kookr push test', () => {
+  const run = async (env: Record<string, string>, fetchImpl: () => Promise<unknown>) => {
+    const fetchSpy = vi.fn(fetchImpl);
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const deps = makeDeps();
+      await main({ argv: ['push', 'test', 'device-1'], env, out: deps.out, err: deps.err, exit: deps.exit });
+      return { ...deps, fetchSpy };
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  };
+
+  it('names the relay and the network reason when the relay cannot be reached', async () => {
+    const refused = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }) });
+    const r = await run({ KOOKR_RELAY_URL: 'http://127.0.0.1:9' }, () => Promise.reject(refused));
+    expect(r.codes).toEqual([1]);
+    const text = r.errors.join('\n');
+    expect(text).toContain('could not reach the relay at http://127.0.0.1:9 (ECONNREFUSED)');
+    expect(text).toContain('KOOKR_RELAY_URL');
+  });
+
+  it('says the relay did not answer when the request times out', async () => {
+    const timeout = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+    const r = await run({ KOOKR_RELAY_URL: 'http://relay.example' }, () => Promise.reject(timeout));
+    expect(r.codes).toEqual([1]);
+    expect(r.errors.join('\n')).toContain('could not reach the relay at http://relay.example (no answer within 10s)');
+  });
+
+  it('rejects a relay URL that is not a URL as a usage error, without a request', async () => {
+    const r = await run({ KOOKR_RELAY_URL: 'not a url' }, () => Promise.reject(new Error('unreachable')));
+    expect(r.codes).toEqual([2]);
+    expect(r.errors.join('\n')).toContain('KOOKR_RELAY_URL is not a valid URL: not a url');
+    expect(r.fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('still reports a delivered push and sends the admin token and a time limit', async () => {
+    const r = await run(
+      { KOOKR_RELAY_URL: 'http://relay.example', KOOKR_RELAY_ADMIN_TOKEN: 'admin-tok' },
+      () => Promise.resolve(new Response(JSON.stringify({ result: 'delivered', statusCode: 201 }), { status: 200 })),
+    );
+    expect(r.codes).toEqual([0]);
+    expect(r.logs).toEqual(['Push test delivered for device-1', 'statusCode=201']);
+    const [url, init] = r.fetchSpy.mock.calls[0] as unknown as [URL, RequestInit & { headers: Record<string, string> }];
+    expect(String(url)).toBe('http://relay.example/relay/admin/push/test');
+    expect(init.headers.authorization).toBe('Bearer admin-tok');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('keeps exit 1 with the HTTP status when the relay refuses', async () => {
+    const r = await run({ KOOKR_RELAY_URL: 'http://relay.example' }, () => Promise.resolve(new Response('{"error":"nope"}', { status: 403 })));
+    expect(r.codes).toEqual([1]);
+    expect(r.errors.join('\n')).toContain('Push test failed: HTTP 403 {"error":"nope"}');
+  });
+});
+
 // Issue #4358: `kookr drain --help` used to POST /api/admin/drain and cordon
 // the live node. Help and unknown arguments must never reach the server.
 describe('kookr drain / resume dispatch', () => {

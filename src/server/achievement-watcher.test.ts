@@ -93,6 +93,28 @@ describe('AchievementWatcher', () => {
       expect(unlocks.map((u) => u.id)).toContain('five-agents');
     });
 
+    test('counting running agents never deep-copies task records, and stops once both unlocks exist', () => {
+      const taskStore = new TaskStore();
+      for (let i = 0; i < 10; i++) {
+        const task = taskStore.createTask(`task ${i}`, '/cwd');
+        taskStore.startTask(task.id, `tmux-${i}`, 'claude', '/cwd');
+      }
+      const listTasks = vi.spyOn(taskStore, 'listTasks');
+      const countTasks = vi.spyOn(taskStore, 'countTasks');
+      // Not a session_start: the count runs for every kind of agent event.
+      const event: AgentEvent = { type: 'stop', sessionId: 's1' } as AgentEvent;
+
+      watcher.check({ type: 'agent', event, taskStore, serverCwd: '/srv' });
+      expect(unlocks.map((u) => u.id)).toEqual(expect.arrayContaining(['five-agents', 'ten-agents']));
+      expect(listTasks).not.toHaveBeenCalled();
+      expect(countTasks).toHaveBeenCalledTimes(1);
+
+      // Both unlocked: later events have nothing left to count.
+      watcher.check({ type: 'agent', event, taskStore, serverCwd: '/srv' });
+      expect(countTasks).toHaveBeenCalledTimes(1);
+      expect(listTasks).not.toHaveBeenCalled();
+    });
+
     test('ten-agents unlocks when 10+ tasks are inProgress', () => {
       const taskStore = new TaskStore();
       for (let i = 0; i < 10; i++) {

@@ -354,8 +354,7 @@ async function main({
   }
 
   if (command === 'push') {
-    await runPushCommand(rest);
-    return exit(0);
+    return runPushCommand(rest, { env, out, err, exit });
   }
 
   if (command === 'completion') {
@@ -1145,33 +1144,59 @@ async function loadCompletionModule() {
   return importMaybeTs(entry);
 }
 
-async function runPushCommand(argv) {
+/** How long `kookr push test` waits for the relay before giving up. */
+const PUSH_TEST_TIMEOUT_MS = 10_000;
+
+async function runPushCommand(argv, { env, out, err, exit }) {
   if (argv[0] !== 'test' || !argv[1] || argv.length > 2) {
-    console.error('Usage: kookr push test <deviceId>');
-    process.exit(2);
+    err.error('Usage: kookr push test <deviceId>');
+    return exit(2);
   }
-  const relayUrl = process.env.KOOKR_RELAY_URL;
+  const relayUrl = env.KOOKR_RELAY_URL;
   if (!relayUrl) {
-    console.error('KOOKR_RELAY_URL is required for `kookr push test <deviceId>`.');
-    process.exit(2);
+    err.error('KOOKR_RELAY_URL is required for `kookr push test <deviceId>`.');
+    return exit(2);
   }
-  const url = new URL('/relay/admin/push/test', relayUrl);
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      ...(process.env.KOOKR_RELAY_ADMIN_TOKEN ? { authorization: `Bearer ${process.env.KOOKR_RELAY_ADMIN_TOKEN}` } : {}),
-    },
-    body: JSON.stringify({ deviceId: argv[1] }),
-  });
+  let url;
+  try {
+    url = new URL('/relay/admin/push/test', relayUrl);
+  } catch {
+    // Without this the operator sees only "[kookr] Invalid URL", with no hint
+    // of which setting is wrong.
+    err.error(`KOOKR_RELAY_URL is not a valid URL: ${relayUrl}`);
+    return exit(2);
+  }
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(env.KOOKR_RELAY_ADMIN_TOKEN ? { authorization: `Bearer ${env.KOOKR_RELAY_ADMIN_TOKEN}` } : {}),
+      },
+      body: JSON.stringify({ deviceId: argv[1] }),
+      signal: AbortSignal.timeout(PUSH_TEST_TIMEOUT_MS),
+    });
+  } catch (e) {
+    // fetch() reports every network failure as "fetch failed"; the reason
+    // (ECONNREFUSED, ENOTFOUND, ...) is on the cause.
+    const timedOut = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    const reason = timedOut
+      ? `no answer within ${PUSH_TEST_TIMEOUT_MS / 1000}s`
+      : (e?.cause?.code ?? e?.cause?.message ?? (e instanceof Error ? e.message : String(e)));
+    err.error(`Push test failed: could not reach the relay at ${url.origin} (${reason}).`);
+    err.error('Check that the relay is running and that KOOKR_RELAY_URL points at it.');
+    return exit(1);
+  }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    console.error(`Push test failed: HTTP ${res.status} ${JSON.stringify(body)}`);
-    process.exit(1);
+    err.error(`Push test failed: HTTP ${res.status} ${JSON.stringify(body)}`);
+    return exit(1);
   }
-  console.log(`Push test ${body.result ?? 'unknown'} for ${argv[1]}`);
-  if (body.statusCode) console.log(`statusCode=${body.statusCode}`);
-  if (body.error) console.log(`error=${body.error}`);
+  out.log(`Push test ${body.result ?? 'unknown'} for ${argv[1]}`);
+  if (body.statusCode) out.log(`statusCode=${body.statusCode}`);
+  if (body.error) out.log(`error=${body.error}`);
+  return exit(0);
 }
 
 function isInvokedDirectly() {
