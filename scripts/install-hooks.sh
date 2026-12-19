@@ -224,6 +224,40 @@ print_global_assets() {
   done
 }
 
+# Follow symlinks by hand (readlink -f / realpath are not on stock macOS) so a
+# dotfiles-managed settings.json stays a link: the atomic replace below then
+# swaps the link's target instead of replacing the link with a regular file.
+resolve_link() {
+  local p="$1" t hops=0
+  while [ -L "$p" ] && [ "$hops" -lt 40 ]; do
+    t=$(readlink "$p")
+    case "$t" in
+      /*) p="$t" ;;
+      *)  p="$(dirname "$p")/$t" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  printf '%s' "$p"
+}
+
+# Run jq over the settings file and swap the result in atomically. A failed jq
+# (usually a settings file that is not valid JSON) must stop the installer:
+# `jq > tmp && mv` alone would skip the mv but let the caller go on to report
+# success. The temp file lives next to the settings file so the mv is a rename
+# on one filesystem, and it is removed on failure; the settings file is left
+# untouched.
+update_settings() {
+  local file="$1"
+  shift
+  local tmp
+  tmp=$(mktemp "${file}.XXXXXX") || die "Could not create a temporary file next to $file."
+  if ! jq "$@" "$file" > "$tmp" || [ ! -s "$tmp" ]; then
+    rm -f "$tmp"
+    die "Could not update $file: it is probably not valid JSON. Fix or move it aside and re-run."
+  fi
+  mv "$tmp" "$file"
+}
+
 register_hook() {
   local name="$1"
   local event="$2"
@@ -247,20 +281,20 @@ register_hook() {
       '{matcher: $matcher, hooks: [{type: "command", command: $cmd}]}')
   fi
 
-  if [ ! -f "$SETTINGS" ]; then
-    printf '{"hooks":{}}' > "$SETTINGS"
-  fi
+  # A missing or empty file is seeded; jq on an empty file prints nothing and
+  # exits 0, which would otherwise look like a successful no-op.
+  local file
+  file=$(resolve_link "$SETTINGS")
+  [ -s "$file" ] || printf '{"hooks":{}}\n' > "$file"
 
   # Idempotently add the entry under hooks.<event> (create if missing).
-  local tmp
-  tmp=$(mktemp)
   # Dedup key is (command, if): one hook script may be registered under several
   # `if` filters (e.g. gh-pr-merge-gate.sh for both `gh pr merge*` and
   # `gh api*`, issue #2944), so keying on command alone would drop the second.
   # Note: jq's `//` has lower precedence than `==`, so the equality needs its
   # own parens or `"" == $cmd` evaluates first and the `//` short-circuits
   # on any non-null command.
-  jq --argjson entry "$entry" --arg cmd "$dest" --arg event "$event" --arg ifc "$if_cond" '
+  update_settings "$file" --argjson entry "$entry" --arg cmd "$dest" --arg event "$event" --arg ifc "$if_cond" '
     .hooks = (.hooks // {})
     | .hooks[$event] = (.hooks[$event] // [])
     | if any(.hooks[$event][]?;
@@ -269,7 +303,7 @@ register_hook() {
       then .
       else .hooks[$event] += [$entry]
       end
-  ' "$SETTINGS" > "$tmp" && mv "$tmp" "$SETTINGS"
+  '
 
   printf '  settings registered: event=%s matcher=%s if=%s cmd=%s\n' \
     "$event" "${matcher:-<none>}" "${if_cond:-<none>}" "$dest"
@@ -279,16 +313,17 @@ unregister_hook() {
   local name="$1"
   local event="$2"
   local dest="$DEST_DIR/$name"
-  [ -f "$SETTINGS" ] || return 0
-  local tmp
-  tmp=$(mktemp)
-  jq --arg cmd "$dest" --arg event "$event" '
+  local file
+  file=$(resolve_link "$SETTINGS")
+  # Nothing registered in a missing or empty file.
+  [ -s "$file" ] || return 0
+  update_settings "$file" --arg cmd "$dest" --arg event "$event" '
     if (.hooks[$event] // null) then
       .hooks[$event] |= map(select(
         (((.hooks // [])[0].command) // "") != $cmd
       ))
     else . end
-  ' "$SETTINGS" > "$tmp" && mv "$tmp" "$SETTINGS"
+  '
   printf '  settings unregistered: event=%s cmd=%s\n' "$event" "$dest"
 }
 

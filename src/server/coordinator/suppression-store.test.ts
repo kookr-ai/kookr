@@ -294,3 +294,80 @@ describe('TS-COORD-005: atomic coordinator-suppressions writes (#2297)', () => {
     expect(existsSync(finalPath)).toBe(true);
   });
 });
+
+describe('per-pass suppression reader', () => {
+  const LATER = new Date('2026-07-16T12:00:00.000Z');
+
+  test('answers like isSuppressed for global, task-scoped and expired keys', () => {
+    const directory = createTempDirectory();
+    const store = new CoordinatorSuppressionStore(directory);
+    store.suppress('stale', 'claude-code', NOW);
+    store.acknowledgeTask('done_not_cleared', 'codex-cli', 'task-1', NOW);
+    store.suppress('duplicate', 'grok-build', new Date('2026-06-01T12:00:00.000Z'));
+
+    const reader = store.readerFor(LATER);
+    const cases: Array<[Parameters<typeof store.isSuppressed>[0], AgentType, string | undefined, boolean]> = [
+      ['stale', 'claude-code', undefined, true],
+      ['stale', 'claude-code', 'task-9', true],
+      ['stale', 'codex-cli', undefined, false],
+      ['done_not_cleared', 'codex-cli', 'task-1', true],
+      ['done_not_cleared', 'codex-cli', 'task-2', false],
+      ['done_not_cleared', 'codex-cli', undefined, false],
+      ['duplicate', 'grok-build', undefined, false],
+    ];
+    for (const [detectorId, agentType, taskId, expected] of cases) {
+      expect(reader.isSuppressed(detectorId, agentType, LATER, taskId), `${detectorId}/${agentType}/${taskId}`).toBe(expected);
+      expect(store.isSuppressed(detectorId, agentType, LATER, taskId), `store ${detectorId}/${agentType}/${taskId}`).toBe(expected);
+    }
+  });
+
+  test('rejects an unknown agent type like isSuppressed does', () => {
+    const store = new CoordinatorSuppressionStore(createTempDirectory());
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(() => store.readerFor(NOW).isSuppressed('stale', UNKNOWN_AGENT_TYPE, NOW)).toThrow('Unknown agent type');
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  test('prunes expired entries once on creation and keeps active ones', () => {
+    const directory = createTempDirectory();
+    const file = join(directory, 'coordinator-suppressions.json');
+    const store = new CoordinatorSuppressionStore(directory);
+    store.suppress('stale', 'claude-code', NOW);
+    store.suppress('duplicate', 'claude-code', new Date('2026-06-01T12:00:00.000Z'));
+    expect(JSON.parse(readFileSync(file, 'utf8')).suppressions).toHaveLength(2);
+
+    const reader = store.readerFor(LATER);
+
+    expect(JSON.parse(readFileSync(file, 'utf8')).suppressions.map((entry: { key: string }) => entry.key)).toEqual(['stale:claude-code']);
+    expect(reader.isSuppressed('stale', 'claude-code', LATER)).toBe(true);
+  });
+
+  test('does not cache across passes: a write by another instance shows up in the next reader', () => {
+    const directory = createTempDirectory();
+    const a = new CoordinatorSuppressionStore(directory);
+    const b = new CoordinatorSuppressionStore(directory);
+
+    const first = a.readerFor(NOW);
+    expect(first.isSuppressed('stale', 'claude-code', NOW)).toBe(false);
+    expect(a.isSuppressed('stale', 'claude-code', NOW)).toBe(false);
+
+    b.suppress('stale', 'claude-code', NOW);
+
+    expect(a.isSuppressed('stale', 'claude-code', NOW)).toBe(true);
+    expect(a.readerFor(NOW).isSuppressed('stale', 'claude-code', NOW)).toBe(true);
+  });
+
+  test('a reader is a snapshot of one pass: it does not re-read the file per lookup', () => {
+    const directory = createTempDirectory();
+    const a = new CoordinatorSuppressionStore(directory);
+    const b = new CoordinatorSuppressionStore(directory);
+
+    const reader = a.readerFor(NOW);
+    b.suppress('stale', 'claude-code', NOW);
+
+    expect(reader.isSuppressed('stale', 'claude-code', NOW)).toBe(false);
+  });
+});

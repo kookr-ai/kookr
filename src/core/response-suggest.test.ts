@@ -91,6 +91,34 @@ describe('generateSuggestedResponses', () => {
     expect(call.userMessage).toContain('Task: Fix authentication flow');
   });
 
+  // Split so secret scanners do not flag the literal.
+  const TOKEN = ['github', '_pat_', '11ABCDEFG0', 'x'.repeat(60)].join('');
+
+  test('redacts credentials in the last message before the request leaves', async () => {
+    const client = mockClient('["suggestion"]');
+    await generateSuggestedResponses(client, {
+      lastAssistantMessage: `The push failed with token ${TOKEN} so should I retry?`,
+    });
+
+    const call = (client.complete as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(call.userMessage).not.toContain(TOKEN);
+    expect(call.userMessage).toContain('[REDACTED]');
+    expect(call.userMessage).toContain('so should I retry?');
+  });
+
+  test('redacts credentials in the task prompt before the request leaves', async () => {
+    const client = mockClient('["suggestion"]');
+    await generateSuggestedResponses(client, {
+      lastAssistantMessage: 'What next?',
+      taskPrompt: `Deploy using ${TOKEN} then verify`,
+    });
+
+    const call = (client.complete as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(call.userMessage).not.toContain(TOKEN);
+    expect(call.userMessage).toContain('[REDACTED]');
+    expect(call.userMessage).toContain('then verify');
+  });
+
   test('includes cwd when provided', async () => {
     const client = mockClient('["suggestion"]');
     const ctx: SuggestionContext = {

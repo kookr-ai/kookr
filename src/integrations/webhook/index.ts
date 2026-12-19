@@ -4,6 +4,7 @@ import type { Anomaly, AnomalySeverity } from '../../core/types.js';
 import type { Task, TaskStore } from '../../core/tasks.js';
 import type { DeliveryTraceRecorder } from '../../core/delivery-trace.js';
 import type { ProjectWebhookRoutingSettings } from '../../shared/contracts/project-config.js';
+import { redactSecrets } from '../../shared/redact-secrets.js';
 import { dashboardTaskUrl } from '../../shared/dashboard-task-url.js';
 
 export const WEBHOOK_PAYLOAD_SCHEMA_VERSION = 'kookr.finding.webhook.v1';
@@ -339,6 +340,7 @@ export class WebhookNotifier {
     this.deliveryGeneration.set(key, (this.deliveryGeneration.get(key) ?? 0) + 1);
   }
 
+  /** Credential-shaped text is redacted here so the signed body is the redacted body. */
   buildPayload(event: WebhookFindingEvent): WebhookFindingPayload {
     const task = this.taskStore.findTaskBySession(event.agentId);
     const latestTask = task ? this.taskStore.getTask(task.id) ?? task : undefined;
@@ -358,7 +360,7 @@ export class WebhookNotifier {
         agentId: event.agentId,
         type: event.anomaly.type,
         severity: event.anomaly.severity,
-        explanation: event.anomaly.explanation,
+        explanation: redactSecrets(event.anomaly.explanation),
         detectedAt: event.anomaly.detectedAt.toISOString(),
         ...(event.anomaly.count !== undefined ? { count: event.anomaly.count } : {}),
         ...(event.anomaly.subType ? { subType: event.anomaly.subType } : {}),
@@ -368,8 +370,8 @@ export class WebhookNotifier {
       ...(latestTask ? {
         task: {
           id: latestTask.id,
-          ...(latestTask.name ? { name: latestTask.name } : {}),
-          prompt: latestTask.prompt,
+          ...(latestTask.name ? { name: redactSecrets(latestTask.name) } : {}),
+          prompt: redactSecrets(latestTask.prompt),
           cwd: latestTask.cwd,
           status: latestTask.status,
         },

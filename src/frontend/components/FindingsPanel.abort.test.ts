@@ -122,6 +122,24 @@ describe('FindingsPanel — control-room batch abort (issue #1325)', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  test('Escape that closes the More actions menu does not reach the global Escape shortcut', () => {
+    root = renderPanel(container, ['task-1'], [makeAgent({ taskId: 'task-1' })], send);
+    // Registered before the menu opens, like the app's window-level shortcut.
+    const globalShortcutSpy = vi.fn();
+    window.addEventListener('keydown', globalShortcutSpy);
+    try {
+      openMoreActions();
+      expect(queryButtonByText('Abort all active tasks…')).toBeDefined();
+
+      act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+
+      expect(queryButtonByText('Abort all active tasks…')).toBeUndefined();
+      expect(globalShortcutSpy).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', globalShortcutSpy);
+    }
+  });
+
   test('confirming Abort all sends one batchAbortTasks with the active task IDs', () => {
     const findings = [
       makeAgent({ agentId: 'a1', taskId: 'task-1' }),

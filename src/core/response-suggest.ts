@@ -9,6 +9,7 @@
  */
 
 import type { LlmClient } from './llm-client.js';
+import { redactSecrets } from './redact-secrets.js';
 import { logResponseSuggestions } from './training-data-logger.js';
 
 // Budget for a single LLM call. OpenRouter floors this up internally, since
@@ -47,13 +48,15 @@ export async function generateSuggestedResponses(
   ctx: SuggestionContext,
   signal?: AbortSignal,
 ): Promise<string[]> {
+  // The agent's last message and the task prompt can hold credentials the agent
+  // just printed or was given; this request goes to a third-party model API.
   const contextParts: string[] = [];
-  if (ctx.taskPrompt) contextParts.push(`Task: ${ctx.taskPrompt}`);
+  if (ctx.taskPrompt) contextParts.push(`Task: ${redactSecrets(ctx.taskPrompt)}`);
   if (ctx.cwd) contextParts.push(`Working directory: ${ctx.cwd}`);
   if (ctx.recentToolCalls?.length) {
     contextParts.push(`Recent agent actions: ${ctx.recentToolCalls.join(', ')}`);
   }
-  contextParts.push(`\nAgent's last message:\n${ctx.lastAssistantMessage}`);
+  contextParts.push(`\nAgent's last message:\n${redactSecrets(ctx.lastAssistantMessage)}`);
 
   try {
     const text = await client.complete({

@@ -707,7 +707,11 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
     }
 
     function handleEscape(event: KeyboardEvent) {
-      if (event.key === 'Escape') closeMenu(true);
+      if (event.key !== 'Escape') return;
+      // The menu owns this key: stop it here so the global "deselect task"
+      // shortcut does not also run.
+      event.stopPropagation();
+      closeMenu(true);
     }
 
     window.addEventListener('mousedown', handlePointerDown, true);

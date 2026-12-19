@@ -361,7 +361,7 @@ Top-level fields:
 | `agentId` | string | yes | Session/agent identifier the finding was raised for. |
 | `type` | string | yes | Anomaly type (see [Findings Reference](reference/findings.md)), e.g. `needs_input`, `stale_agent`. |
 | `severity` | string | yes | One of `info`, `warning`, `critical`. |
-| `explanation` | string | yes | Human-readable, per-instance explanation of the finding. |
+| `explanation` | string | yes | Human-readable, per-instance explanation of the finding. Credential-shaped substrings are replaced with `[REDACTED]`. |
 | `detectedAt` | string | yes | ISO 8601 timestamp of when the anomaly was detected. |
 | `count` | number | no | Occurrence count for repeated anomalies, when applicable. |
 | `subType` | string | no | Finer classification for some types, e.g. `stop` or `ask_user_question`. |
@@ -373,8 +373,8 @@ Top-level fields:
 | Field | Type | Always present | Meaning |
 | --- | --- | --- | --- |
 | `id` | string | yes | Task identifier. |
-| `name` | string | no | Human-friendly task name, when set. |
-| `prompt` | string | yes | The task's prompt text. |
+| `name` | string | no | Human-friendly task name, when set. Credential-shaped substrings are replaced with `[REDACTED]`. |
+| `prompt` | string | yes | The task's prompt text. Credential-shaped substrings are replaced with `[REDACTED]`. |
 | `cwd` | string | yes | Working directory the task runs in. |
 | `status` | string | yes | Task status: one of `open`, `pending`, `inProgress`, `completed`, `terminated`, `cancelled`. |
 

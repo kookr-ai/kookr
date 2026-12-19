@@ -70,12 +70,23 @@ export function runDetectors(
   const now = opts.now ?? new Date();
   const staleAfterMs = opts.staleAfterMs ?? DEFAULT_STALE_AFTER_MS;
 
-  return [
+  const outputs = [
     ...detectDeclaredEdges(tasks),
     ...detectStaleTasks(tasks, auditTail, now, staleAfterMs),
     ...detectDuplicateTasks(tasks),
     ...detectDoneNotClearedTasks(tasks),
-  ].filter((output) => !isSuppressed(output, tasks, now, opts.suppressions));
+  ];
+  if (!opts.suppressions || outputs.length === 0) return outputs;
+
+  // Read the suppression file once for the whole pass and look tasks up by id,
+  // instead of re-reading and re-scanning per output. Nothing here outlives the call.
+  const reader = opts.suppressions.readerFor?.(now) ?? opts.suppressions;
+  const tasksById = new Map<string, CoordinatorTask>();
+  for (const task of tasks) {
+    // First match wins, as a linear search would.
+    if (!tasksById.has(task.id)) tasksById.set(task.id, task);
+  }
+  return outputs.filter((output) => !isSuppressed(output, tasksById, now, reader));
 }
 
 export function buildCoordinatorSnapshotState(
@@ -95,12 +106,11 @@ export function buildCoordinatorSnapshotState(
 
 function isSuppressed(
   output: CoordinatorDetectorOutput,
-  tasks: readonly CoordinatorTask[],
+  tasksById: ReadonlyMap<string, CoordinatorTask>,
   now: Date,
-  suppressions?: CoordinatorSuppressionReader,
+  suppressions: CoordinatorSuppressionReader,
 ): boolean {
-  if (!suppressions) return false;
-  const task = tasks.find((candidate) => candidate.id === output.taskId);
+  const task = tasksById.get(output.taskId);
   return task ? suppressions.isSuppressed(output.detectorId, task.agentType, now, task.id) : false;
 }
 

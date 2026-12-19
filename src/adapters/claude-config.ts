@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -124,10 +124,17 @@ export async function ensureClaudeWorkspaceTrusted(
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     const tmpPath = `${configPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
-    await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf-8', mode: existingMode ?? 0o666 });
-    // writeFile applies the mode through the umask; chmod sets the exact bits.
-    if (existingMode !== undefined) await chmod(tmpPath, existingMode);
-    await rename(tmpPath, configPath);
+    try {
+      await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf-8', mode: existingMode ?? 0o666 });
+      // writeFile applies the mode through the umask; chmod sets the exact bits.
+      if (existingMode !== undefined) await chmod(tmpPath, existingMode);
+      await rename(tmpPath, configPath);
+    } catch (error) {
+      // The temp file is a full copy of the config (it can hold credentials), so
+      // do not leave it behind. A failed cleanup must not hide the real error.
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+      throw error;
+    }
     return 'updated';
   };
 

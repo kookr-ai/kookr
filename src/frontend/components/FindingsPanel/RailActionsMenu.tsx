@@ -55,6 +55,8 @@ export function RailActionsMenu({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // Keep the key from reaching the global "deselect task" shortcut.
+        e.stopPropagation();
         setMenuOpen(false);
         triggerRef.current?.focus();
         return;
