@@ -4,6 +4,98 @@ import { loadTasks, CorruptTaskFileError } from '../../core/task-persistence.js'
 import type { Task } from '../../core/tasks.js';
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_CACHED_TASKS_FILES = 16;
+
+interface StampedSnapshot {
+  path: string;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
+}
+
+interface CachedSnapshotSet {
+  manifestKey: string;
+  tasks: Map<string, Task>;
+}
+
+interface LatestManifest {
+  manifestKey: string;
+  scanSeq: number;
+}
+
+let nextScanSeq = 0;
+const snapshotSetCache = new Map<string, CachedSnapshotSet>();
+const inFlightSnapshotLoads = new Map<string, Promise<Map<string, Task>>>();
+const latestManifestByTasksFile = new Map<string, LatestManifest>();
+
+function buildManifestKey(stamped: StampedSnapshot[]): string {
+  return stamped
+    .map((s) => `${s.path}\0${s.size}\0${s.mtimeMs}\0${s.ctimeMs}\0${s.ino}`)
+    .join('\n');
+}
+
+function readCachedSnapshotSet(tasksFile: string, manifestKey: string): Map<string, Task> | null {
+  const cached = snapshotSetCache.get(tasksFile);
+  if (!cached || cached.manifestKey !== manifestKey) return null;
+  // Refresh insertion order for LRU eviction.
+  snapshotSetCache.delete(tasksFile);
+  snapshotSetCache.set(tasksFile, cached);
+  return cached.tasks;
+}
+
+function recordLatestManifest(tasksFile: string, manifestKey: string, scanSeq: number): void {
+  const prev = latestManifestByTasksFile.get(tasksFile);
+  if (!prev || scanSeq >= prev.scanSeq) {
+    latestManifestByTasksFile.set(tasksFile, { manifestKey, scanSeq });
+  }
+}
+
+function writeCachedSnapshotSet(tasksFile: string, manifestKey: string, tasks: Map<string, Task>): void {
+  // Guard against an older in-flight sweep overwriting a newer manifest.
+  if (latestManifestByTasksFile.get(tasksFile)?.manifestKey !== manifestKey) return;
+  snapshotSetCache.delete(tasksFile);
+  snapshotSetCache.set(tasksFile, { manifestKey, tasks });
+  while (snapshotSetCache.size > MAX_CACHED_TASKS_FILES) {
+    const oldestKey = snapshotSetCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    snapshotSetCache.delete(oldestKey);
+    const oldestLatest = latestManifestByTasksFile.get(oldestKey);
+    if (oldestLatest === undefined || !inFlightSnapshotLoads.has(`${oldestKey}\0${oldestLatest.manifestKey}`)) {
+      latestManifestByTasksFile.delete(oldestKey);
+    }
+  }
+}
+
+async function loadSnapshotTasks(stamped: StampedSnapshot[]): Promise<Map<string, Task>> {
+  const historical = new Map<string, Task>();
+  for (const { path } of stamped) {
+    let result;
+    try {
+      result = await loadTasks(path);
+    } catch (err) {
+      if (err instanceof CorruptTaskFileError) {
+        console.warn(`[load-historical-tasks] skipping corrupt snapshot ${path}`);
+        continue;
+      }
+      throw err;
+    }
+    for (const t of result.tasks) {
+      historical.set(t.id, t);
+    }
+  }
+  return historical;
+}
+
+function mergeLiveAndHistorical(liveTasks: Task[], historical: Map<string, Task>): Task[] {
+  const merged = new Map<string, Task>();
+  for (const t of liveTasks) merged.set(t.id, t);
+  for (const [id, t] of historical) {
+    if (merged.has(id)) continue;
+    merged.set(id, t);
+  }
+  return Array.from(merged.values());
+}
 
 /**
  * Read swept-task history from on-disk snapshots and union with the live store.
@@ -26,9 +118,17 @@ const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
  *     of a still-live or recently-swept task is the most accurate reflection of
  *     its terminal state.
  *
+ * Caching: snapshot files are immutable once rotated, so the merged snapshot
+ * map is cached per `tasksFile` and keyed by the sorted snapshot manifest
+ * (`path`, `size`, `mtimeMs`, `ctimeMs`, `ino`). Any added, removed, replaced,
+ * or modified snapshot invalidates the entry immediately, and concurrent callers
+ * seeing the same manifest share one in-flight load. Live tasks are never cached
+ * and are merged on top on every call so live mutations appear immediately.
+ * Callers must treat returned `Task` objects as read-only.
+ *
  * Best-effort: a corrupt snapshot file is logged and skipped, never thrown. The
- * caller (cost-comparison route) is read-only telemetry — degraded data is
- * preferable to a 500.
+ * caller (cost-comparison / outcome-ledger routes) is read-only telemetry —
+ * degraded data is preferable to a 500.
  *
  * Bounds: the existing snapshot rotation caps daily files at 7 (one per UTC
  * day, 7-day retention) and predelete files at 5, so the union covers ~12
@@ -49,6 +149,7 @@ export async function loadHistoricalTasks(
   liveTasks: Task[],
   tasksFile: string,
 ): Promise<Task[]> {
+  const scanSeq = ++nextScanSeq;
   const dir = dirname(tasksFile);
   const base = basename(tasksFile);
   const dailyPrefix = `${base}.daily.`;
@@ -58,6 +159,8 @@ export async function loadHistoricalTasks(
   try {
     entries = await readdir(dir);
   } catch {
+    snapshotSetCache.delete(tasksFile);
+    latestManifestByTasksFile.delete(tasksFile);
     return liveTasks;
   }
 
@@ -65,41 +168,64 @@ export async function loadHistoricalTasks(
     .filter(e => e.startsWith(dailyPrefix) || e.startsWith(predeletePrefix))
     .map(e => join(dir, e));
 
-  if (snapshotPaths.length === 0) return liveTasks;
+  if (snapshotPaths.length === 0) {
+    snapshotSetCache.delete(tasksFile);
+    latestManifestByTasksFile.delete(tasksFile);
+    return liveTasks;
+  }
 
-  const stamped: { path: string; mtimeMs: number }[] = [];
+  const stamped: StampedSnapshot[] = [];
   for (const p of snapshotPaths) {
     try {
       const s = await stat(p);
-      stamped.push({ path: p, mtimeMs: s.mtimeMs });
+      stamped.push({
+        path: p,
+        size: s.size,
+        mtimeMs: s.mtimeMs,
+        ctimeMs: s.ctimeMs,
+        ino: s.ino,
+      });
     } catch {
       // Snapshot vanished between readdir and stat (concurrent prune). Benign.
     }
   }
-  stamped.sort((a, b) => a.mtimeMs - b.mtimeMs);
+  if (stamped.length === 0) {
+    snapshotSetCache.delete(tasksFile);
+    latestManifestByTasksFile.delete(tasksFile);
+    return liveTasks;
+  }
+  stamped.sort((a, b) => a.mtimeMs - b.mtimeMs || a.path.localeCompare(b.path));
 
-  const liveIds = new Set(liveTasks.map(t => t.id));
-  const merged = new Map<string, Task>();
-  for (const t of liveTasks) merged.set(t.id, t);
-
-  for (const { path } of stamped) {
-    let result;
-    try {
-      result = await loadTasks(path);
-    } catch (err) {
-      if (err instanceof CorruptTaskFileError) {
-        console.warn(`[load-historical-tasks] skipping corrupt snapshot ${path}`);
-        continue;
-      }
-      throw err;
-    }
-    for (const t of result.tasks) {
-      if (liveIds.has(t.id)) continue;
-      merged.set(t.id, t);
-    }
+  const manifestKey = buildManifestKey(stamped);
+  const cached = readCachedSnapshotSet(tasksFile, manifestKey);
+  if (cached) {
+    recordLatestManifest(tasksFile, manifestKey, scanSeq);
+    return mergeLiveAndHistorical(liveTasks, cached);
   }
 
-  return Array.from(merged.values());
+  recordLatestManifest(tasksFile, manifestKey, scanSeq);
+  const inFlightKey = `${tasksFile}\0${manifestKey}`;
+  let pending = inFlightSnapshotLoads.get(inFlightKey);
+  if (!pending) {
+    pending = loadSnapshotTasks(stamped)
+      .then((historical) => {
+        writeCachedSnapshotSet(tasksFile, manifestKey, historical);
+        return historical;
+      })
+      .finally(() => {
+        inFlightSnapshotLoads.delete(inFlightKey);
+        if (
+          !snapshotSetCache.has(tasksFile)
+          && latestManifestByTasksFile.get(tasksFile)?.manifestKey === manifestKey
+        ) {
+          latestManifestByTasksFile.delete(tasksFile);
+        }
+      });
+    inFlightSnapshotLoads.set(inFlightKey, pending);
+  }
+
+  const historical = await pending;
+  return mergeLiveAndHistorical(liveTasks, historical);
 }
 
 /**
