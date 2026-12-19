@@ -1,4 +1,5 @@
 import type { LaunchDependency } from './playbook.js';
+import { redactSecrets } from './redact-secrets.js';
 
 export type LaunchPreflightFailureCategory =
   | 'server_reachability'
@@ -223,7 +224,10 @@ function recommendedKbAction(category: LaunchPreflightFailureCategory): string {
 }
 
 export function redactDiagnosticText(input: string, maxLength = 500): string {
-  const redacted = input
+  // The shared redactor first (provider tokens, `NAME_TOKEN=` assignments,
+  // Bearer headers, URL credentials); the local rules below then cover the
+  // short `sk-` values and query parameters it leaves alone.
+  const redacted = redactSecrets(input)
     .replace(/\/home\/[^/\s]+/g, '~')
     .replace(/([?&](?:token|api[_-]?key|password|secret)=)[^&\s]+/gi, '$1<redacted>')
     .replace(/\b(token|api[_-]?key|password|secret)=\S+/gi, '$1=<redacted>')

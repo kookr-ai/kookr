@@ -160,11 +160,19 @@ export function parseChainArgs(argv: string[]): Parsed {
   };
 }
 
-function baseUrl(env: NodeJS.ProcessEnv): string {
+/**
+ * The server to talk to, or `null` when `KOOKR_PORT` is set to something that
+ * is not a port (for example `auto`). Falling back to :4800 there would send a
+ * chain start or stop to whichever other Kookr instance listens on it.
+ */
+function baseUrl(env: NodeJS.ProcessEnv): string | null {
   const explicit = env.KOOKR_API_BASE_URL?.trim();
   if (explicit) return explicit.replace(/\/+$/, '');
-  const port = env.KOOKR_PORT?.trim();
-  return `http://127.0.0.1:${port && /^\d+$/.test(port) ? port : '4800'}`;
+  const raw = env.KOOKR_PORT?.trim();
+  if (!raw) return 'http://127.0.0.1:4800';
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return `http://127.0.0.1:${port}`;
 }
 
 export async function runChainCli(argv: string[], io: ChainCliIo = {}): Promise<number> {
@@ -184,10 +192,18 @@ export async function runChainCli(argv: string[], io: ChainCliIo = {}): Promise<
     return EXIT_USER_ERROR;
   }
 
+  const base = baseUrl(env);
+  if (base === null) {
+    const message = `KOOKR_PORT must be an integer in 1..65535 (got: ${env.KOOKR_PORT?.trim()}). Set it to the port your server printed at startup, or set KOOKR_API_BASE_URL.`;
+    if (parsed.json) out.log(JSON.stringify({ ok: false, error: message }));
+    else err.error(`kookr chain: ${message}`);
+    return EXIT_USER_ERROR;
+  }
+
   let url: string;
   let body: Record<string, unknown>;
   if (parsed.kind === 'start') {
-    url = `${baseUrl(env)}/api/playbook-chains`;
+    url = `${base}/api/playbook-chains`;
     body = {
       playbookPath: parsed.playbook,
       cwd: resolve(io.cwd ?? process.cwd(), parsed.dir ?? '.'),
@@ -208,7 +224,7 @@ export async function runChainCli(argv: string[], io: ChainCliIo = {}): Promise<
       else err.error(`kookr chain: ${message}`);
       return EXIT_USER_ERROR;
     }
-    url = `${baseUrl(env)}/api/tasks/${encodeURIComponent(taskId)}/chain/stop`;
+    url = `${base}/api/tasks/${encodeURIComponent(taskId)}/chain/stop`;
     body = {
       by: ownTaskId !== undefined && taskId === ownTaskId ? 'agent' : 'operator',
       ...(parsed.reason ? { reason: parsed.reason } : {}),

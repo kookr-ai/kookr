@@ -273,6 +273,43 @@ describe('GitHubScannerService', () => {
   });
 
   describe('stop()', () => {
+    it('a stop() that lands while start() is still checking gh leaves no timers behind', async () => {
+      let resolveAvailable!: (available: boolean) => void;
+      const fetcher = createMockFetcher(true);
+      fetcher.isAvailable = vi.fn(() => new Promise<boolean>((resolve) => { resolveAvailable = resolve; }));
+      const onStarted = vi.fn();
+      scanner = new GitHubScannerService({
+        taskStore, stateStore, fetcher, config: DEFAULT_GITHUB_SCANNER_CONFIG, onChanges, onStarted,
+      });
+
+      const starting = scanner.start();
+      scanner.stop();
+      resolveAvailable(true);
+
+      expect(await starting).toBe(false);
+      expect(onStarted).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('two overlapping start() calls arm one set of timers, which stop() clears', async () => {
+      const resolvers: Array<(available: boolean) => void> = [];
+      const fetcher = createMockFetcher(true);
+      fetcher.isAvailable = vi.fn(() => new Promise<boolean>((resolve) => { resolvers.push(resolve); }));
+      scanner = new GitHubScannerService({
+        taskStore, stateStore, fetcher, config: DEFAULT_GITHUB_SCANNER_CONFIG, onChanges,
+      });
+
+      const first = scanner.start();
+      const second = scanner.start();
+      for (const resolve of resolvers) resolve(true);
+
+      expect(await first).toBe(false);
+      expect(await second).toBe(true);
+      expect(vi.getTimerCount()).toBe(2);
+      scanner.stop();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('marks scanner as inactive', async () => {
       scanner = new GitHubScannerService({
         taskStore, stateStore,

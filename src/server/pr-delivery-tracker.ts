@@ -151,6 +151,12 @@ export class PrDeliveryTracker {
   private readonly settled = new Map<string, PrDeliveryState>();
   /** Train state directory per checkout (resolving it runs git). */
   private readonly trainDirs = new Map<string, string>();
+  /**
+   * When each repository's train was turned on, by repo path. The answer is the
+   * oldest matching commit on main, so it never changes once found; only a
+   * found date is kept, and a failed or empty read is retried on the next pass.
+   */
+  private readonly integrationSince = new Map<string, string>();
   /** Delivery branches by `owner/repo` (lower case), refreshed with each pass (issue #3983). */
   private readonly deliveryBranches = new Map<string, DeliveryBranches>();
   /** Default branch per checkout (`origin/HEAD`, else a cached `ls-remote`). */
@@ -255,11 +261,17 @@ export class PrDeliveryTracker {
   private async readRepoFacts(repoPath: string, integrationBranch: string): Promise<RepoFacts> {
     // When the train was turned on: the oldest commit on main whose change to
     // the config touches an `integrationBranch` line (the file may predate it).
-    const added = await this.git(
-      ['log', '--reverse', '--format=%cI', '-G', 'integrationBranch', `origin/${TRAIN_TARGET_BRANCH}`, '--', '.kookr/delivery-gate.json'],
-      repoPath,
-    );
-    const since = added.code === 0 ? (added.stdout.split('\n')[0] ?? '').trim() : '';
+    // That pickaxe search walks the file's whole history, so run it once per
+    // repository instead of on every tracker pass.
+    let since = this.integrationSince.get(repoPath) ?? '';
+    if (!since) {
+      const added = await this.git(
+        ['log', '--reverse', '--format=%cI', '-G', 'integrationBranch', `origin/${TRAIN_TARGET_BRANCH}`, '--', '.kookr/delivery-gate.json'],
+        repoPath,
+      );
+      since = added.code === 0 ? (added.stdout.split('\n')[0] ?? '').trim() : '';
+      if (since) this.integrationSince.set(repoPath, since);
+    }
     let trainDir = this.trainDirs.get(repoPath);
     if (trainDir === undefined) {
       try {
