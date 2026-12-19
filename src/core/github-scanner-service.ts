@@ -201,15 +201,19 @@ export class GitHubScannerService {
 
     // Resolve the authenticated login once for scoping "needs attention" lists.
     if (this.ghUserLoginResolver) {
+      let resolvedLogin: string | null = null;
       try {
-        this.ghUserLogin = await this.ghUserLoginResolver();
-        if (this.ghUserLogin) {
-          console.log(`[github] resolved login: ${this.ghUserLogin}`);
-        }
+        resolvedLogin = await this.ghUserLoginResolver();
       } catch {
-        this.ghUserLogin = null;
+        resolvedLogin = null;
       }
+      // Check before writing: a superseded start must not replace the login a
+      // newer start resolved.
       if (epoch !== this.startEpoch) return false;
+      this.ghUserLogin = resolvedLogin;
+      if (this.ghUserLogin) {
+        console.log(`[github] resolved login: ${this.ghUserLogin}`);
+      }
     }
 
     console.log('GitHub PR awareness enabled (polling every', this.config.stateFetchIntervalMs / 1000, 's)');
