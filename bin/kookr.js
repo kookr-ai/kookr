@@ -1097,16 +1097,6 @@ async function runDoctorCommand(argv, { env = process.env, out = console, err = 
     return;
   }
   const here = dirname(fileURLToPath(import.meta.url));
-  if (env === process.env) {
-    // Same order as the server: the `.env` in the working directory, else the
-    // one beside the installed package (doctor is often run from elsewhere).
-    for (const envPath of [join(process.cwd(), '.env'), join(here, '..', '.env')]) {
-      try {
-        process.loadEnvFile(envPath);
-        break;
-      } catch {}
-    }
-  }
   const distEntry = join(here, '..', 'dist', 'cli', 'kookr-doctor.js');
   const sourceEntry = join(here, '..', 'src', 'cli', 'kookr-doctor.ts');
   const entry = existsSync(distEntry) ? distEntry : sourceEntry;
@@ -1116,7 +1106,14 @@ async function runDoctorCommand(argv, { env = process.env, out = console, err = 
     process.exit(1);
   }
   const mod = await importMaybeTs(entry);
-  process.exitCode = await mod.runDoctorCli(argv, { env, out, cwd: process.cwd() });
+  // Doctor loads the server's `.env` itself, with the server's own loader, so
+  // the two cannot disagree. Only for the real environment, never an injected one.
+  process.exitCode = await mod.runDoctorCli(argv, {
+    env,
+    out,
+    cwd: process.cwd(),
+    loadServerEnv: env === process.env,
+  });
 }
 
 async function runPrChecklistCommand(argv, { env = process.env, out = console, err = console } = {}) {

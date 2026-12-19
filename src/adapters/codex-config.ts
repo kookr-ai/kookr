@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -41,9 +41,19 @@ export async function ensureCodexWorkspaceTrusted(
     // Write a sibling temp file and rename it over the config: a plain
     // writeFile truncates first, so a crash (or a reader such as Codex itself)
     // in that window would see an empty or half-written user config.
+    // The rename swaps in a new file, so carry over the permission bits of the
+    // one it replaces: an owner-only config must not become world-readable.
+    let existingMode: number | undefined;
+    try {
+      existingMode = (await stat(configPath)).mode & 0o777;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
     const tmpPath = `${configPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
     try {
-      await writeFile(tmpPath, updated, 'utf-8');
+      await writeFile(tmpPath, updated, { encoding: 'utf-8', mode: existingMode ?? 0o666 });
+      // writeFile applies the mode through the umask; chmod sets the exact bits.
+      if (existingMode !== undefined) await chmod(tmpPath, existingMode);
       await rename(tmpPath, configPath);
     } catch (error) {
       await rm(tmpPath, { force: true });

@@ -295,9 +295,9 @@ function RelayConnectionSection() {
   const [recoveryResult, setRecoveryResult] = useState<string | null>(null);
 
   // `seedForm` copies the saved relay URL, node id and display name into the
-  // editable fields. Only the first load does that: the 2-second status poll
-  // must leave the fields alone, or it puts the saved value back over whatever
-  // the operator is typing.
+  // editable fields. The first load and a finished recovery action do that; the
+  // 2-second status poll must leave the fields alone, or it puts the saved
+  // value back over whatever the operator is typing.
   const loadStatus = useCallback(async ({ seedForm }: { seedForm: boolean }) => {
     const body = await getRelayConnection();
     setStatus(body.status);

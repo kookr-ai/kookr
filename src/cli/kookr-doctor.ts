@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { constants, readFileSync } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import { homedir, platform } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import {
   classifyKbDoctorCommandResult,
@@ -29,7 +29,7 @@ import {
 import { prodSmokeTickAlertPath } from '../server/prod-smoke-tick.js';
 import { resolveMaintenancePruneIntervalHours } from '../server/maintenance-prune-schedule.js';
 import { isDefaultOnFlagEnabled } from '../core/default-on-flag.js';
-import { PACKAGE_ROOT, resolveVendoredDtachCandidates } from '../server/package-paths.js';
+import { loadOptionalEnvFile, PACKAGE_ROOT, resolveVendoredDtachCandidates } from '../server/package-paths.js';
 import { autoPortAmbiguous, resolveKookrDataDir } from './kookr-maintenance.js';
 import {
   parseGithubStatusBody,
@@ -417,6 +417,14 @@ interface RunDoctorDeps {
    */
   readServerDotenv?: (cwd: string, packageRoot: string) => string | null;
   /**
+   * When true, `runDoctorCli` first loads the server's `.env` into the process
+   * environment, as the server does at boot, so every check sees the server's
+   * settings. The `kookr` binary sets it for a real run; tests leave it unset.
+   */
+  loadServerEnv?: boolean;
+  /** Override for the loader `loadServerEnv` uses (default: the server's own `loadOptionalEnvFile`). */
+  loadServerEnvFile?: (options: { cwd: string; packageRoot: string }) => unknown;
+  /**
    * Optional override for the cross-tier playbook comparison (issue #4142).
    * Defaults to {@link findPlaybookTierShadows} on the doctor cwd. Tests
    * inject a fixture so the host's user and plugin playbooks never leak into
@@ -569,6 +577,13 @@ export async function runDoctorCli(argv = process.argv.slice(2), deps: RunDoctor
     out.error(args.error);
     out.error(HELP_TEXT);
     return 2;
+  }
+
+  if (deps.loadServerEnv) {
+    (deps.loadServerEnvFile ?? loadOptionalEnvFile)({
+      cwd: deps.cwd ?? process.cwd(),
+      packageRoot: deps.packageRoot ?? PACKAGE_ROOT,
+    });
   }
 
   const report = await buildDoctorJsonReport(deps);
@@ -2997,11 +3012,14 @@ async function checkKbLaunchDependency(run: CommandRunner): Promise<DoctorCheck[
  * binaries instead of the configured ones.
  */
 export function readServerDotenvFromDisk(cwd: string, packageRoot: string): string | null {
-  for (const dir of new Set([cwd, packageRoot])) {
+  for (const dir of new Set([resolve(cwd), resolve(packageRoot)])) {
     try {
       return readFileSync(join(dir, '.env'), 'utf8');
-    } catch {
-      // Absent or unreadable here: try the next location.
+    } catch (err) {
+      // Only a missing file moves on to the next location. The server stops at
+      // a `.env` it cannot read rather than loading a different one, so doctor
+      // must not report on a file the server would not use.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null;
     }
   }
   return null;
