@@ -52,9 +52,9 @@ Subagent hooks carry `conversationId !== rootConversationId` and are classified 
 ## Configuration
 
 - `KOOKR_AGY_BIN` — path or command name for the `agy` binary (default: `agy`).
-- `KOOKR_AGY_MODEL` — optional default model ID (default: unset, uses `agy`'s configured default).
+- `KOOKR_AGY_MODEL` — optional default model ID override (default: `gemini-helium-xhigh`; when a per-task `--effort` or configured `agentEffort['agy-cli']` default is set without a model pin, adapts to the matching `gemini-helium-<effort>` variant, clamping `max` to `xhigh`; any suffixed `gemini-helium-<level>` model aligns a disagreeing effort flag to its suffix so `agy` never rejects the launch).
 - `KOOKR_AGY_REVIEW_MODEL`, `KOOKR_AGY_REVIEW_PREFLIGHT_TIMEOUT` (default `60`), `KOOKR_AGY_REVIEW_TIMEOUT` (default `540`) — settings for the headless Antigravity independent-review lane (`plugin/skills/independent-merge-review/scripts/agy-review-lane.mjs`), which is the primary reviewer for Claude Kookr tasks (`KOOKR_AGENT_TYPE=claude-code`) and same-harness fallback for Antigravity tasks when Claude (`claude-review-lane.mjs`) is unavailable/quota-exhausted (enforced by `kookr merge`, `pnpm deliver`, and `delivery-step-stop.mjs`).
-- Per-task flags: `--agent agy-cli` (or aliases `agy`, `antigravity`), `--effort low|medium|high|xhigh|max`, `--model <id>`, `--model-tier small` (maps to `gemini-4-carbon-low`).
+- Per-task flags: `--agent agy-cli` (or aliases `agy`, `antigravity`), `--effort low|medium|high|xhigh|max`, `--model <id>`, `--model-tier small` (maps to `gemini-helium-low`).
 
 ## Verification
 

@@ -83,7 +83,7 @@ import {
 import {
   AGY_AGENT_BIN_ENV,
   buildAgyLaunchArgs,
-  resolveAgyModel,
+  resolveAgyLaunchModelAndEffort,
 } from './agy-launch-args.js';
 import {
   detectAgyBlockingStartupUI,
@@ -327,26 +327,31 @@ export class AgyCliAdapter implements AgentAdapter {
       }
     }
 
-    // Resolve model pin: per-task override (validated) > KOOKR_AGY_MODEL env > CLI default.
-    let model: string | undefined;
+    // Resolve model pin + effort together: validated per-task pin > KOOKR_AGY_MODEL >
+    // DEFAULT_AGY_MODEL (gemini-helium-xhigh), aligning any suffixed Helium model
+    // with its effort level so `agy` never rejects mismatched --model / --effort flags.
+    let requestedModel: string | undefined;
     if (opts?.model) {
       if (isValidModelForAgent(this.agentType, opts.model)) {
-        model = opts.model;
+        requestedModel = opts.model;
       } else {
         console.warn(
           `[agy-cli-adapter] ignoring invalid model "${opts.model}" for ${this.agentType}`,
         );
       }
-    } else {
-      model = resolveAgyModel(undefined, this.env);
     }
+    const { model, effort: launchEffort } = resolveAgyLaunchModelAndEffort(
+      requestedModel,
+      this.env,
+      effort,
+    );
 
     const args = buildAgyLaunchArgs({
       sessionDir,
       settingsPath: composed.settingsPath,
       bypassAllPermissions: bypassPermissions,
       model,
-      effort,
+      effort: launchEffort,
       resumeSessionId: useResume ? resume!.sessionId : undefined,
     });
 

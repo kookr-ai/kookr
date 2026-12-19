@@ -26,7 +26,7 @@ export function resolveModelTier(
     case 'grok-build':
       return { model: 'grok-4.6' };
     case 'agy-cli':
-      return { model: 'gemini-4-carbon-low' };
+      return { model: 'gemini-helium-low' };
     case 'opencode':
       return { model: 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1214' };
     case 'hermes-fleet':
