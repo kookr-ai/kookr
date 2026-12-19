@@ -45,8 +45,12 @@ const HEADER_AND_KV_SECRET_PATTERNS: RegExp[] = [
   /\b(?:Set-)?Cookie\s*[:=]\s*[^\r\n]+/gi,
 ];
 
-/** URL userinfo: `scheme://user:pass@host` (preserves scheme and host). */
-const URL_USERINFO_PATTERN = /\b([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/gi;
+/**
+ * URL userinfo: `scheme://user:pass@host` (preserves scheme and host).
+ * Explicit quantifier bounds keep worst-case matching strictly linear O(N)
+ * even on adversarial inputs like 200k dotted characters (`a.a.a...`).
+ */
+const URL_USERINFO_PATTERN = /\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/@:]{0,256}:[^\s/@]{0,1024}@/gi;
 
 const PEM_BEGIN = '-----BEGIN ';
 const PEM_END = '-----END ';
@@ -118,7 +122,9 @@ export function redactPrefixedSecretsAndPem(s: string, replacement = '[REDACTED]
 }
 
 export function redactSecrets(s: string, replacement = '[REDACTED]'): string {
-  let out = s.replace(URL_USERINFO_PATTERN, `$1${replacement}@`);
+  let out = s.includes('://')
+    ? s.replace(URL_USERINFO_PATTERN, `$1${replacement}@`)
+    : s;
   for (const re of PREFIXED_SECRET_PATTERNS) out = out.replace(re, replacement);
   for (const re of HEADER_AND_KV_SECRET_PATTERNS) out = out.replace(re, replacement);
   return redactPemBlocks(out, replacement);

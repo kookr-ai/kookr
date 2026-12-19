@@ -66,8 +66,8 @@ function redactSecrets(text: string): string {
       /(["']?\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|auth[_-]?token|token|secret|password|passwd|pwd)\b["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"',;)}\]]+)/gi,
       '$1<redacted>',
     )
-    // URL userinfo: `scheme://user:pass@host`
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/gi, '$1<redacted>@')
+    // URL userinfo: `scheme://user:pass@host` (bounded quantifiers prevent ReDoS)
+    .replace(/\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/@:]{0,256}:[^\s/@]{0,1024}@/gi, '$1<redacted>@')
     // JWT-like tokens (base64url header.payload.signature), which carry claims
     // even without a nearby key.
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9._-]+/g, '<redacted>');

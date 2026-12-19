@@ -140,4 +140,12 @@ describe('redactSecrets', () => {
     expect(containsSecret('postgres://alice:hunter2@db.internal:5432/app')).toBe(true);
     expect(containsSecret('ordinary log message')).toBe(false);
   });
+
+  it('stays linear-time on 100k dotted strings (no URL_USERINFO_PATTERN ReDoS)', () => {
+    const input = 'a.'.repeat(50_000) + '://end';
+    const t0 = performance.now();
+    const out = redactSecrets(input);
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(out).toBe(input);
+  });
 });
