@@ -375,7 +375,10 @@ export class PrDeliveryTracker {
       'log', '-n', '1', '--format=%H%x09%cI', '--fixed-strings', '--all-match',
       '--grep', `This reverts commit ${commit}`,
       '--grep', 'Kookr-Integration-Train: revert',
-      `origin/${repo.integrationBranch}`,
+      // A revert of `commit` can only come after it, so walk just the commits
+      // made since. Without the range git reads the branch back to its root on
+      // every pass for every merge still waiting in the integration branch.
+      `${commit}..origin/${repo.integrationBranch}`,
     ], repoPath);
     if (r.code !== 0) return null;
     const [revertCommit, committedAt] = r.stdout.trim().split('\t');

@@ -42,6 +42,30 @@ function agent(overrides: Partial<AgentState> = {}): AgentState {
 }
 
 describe('bug report bundle', () => {
+  test('the operator note is scrubbed of every token family the shared list knows', () => {
+    // Built at runtime so no fixture looks like a real credential to a scanner.
+    const tokens = [
+      ['github', 'pat', 'A'.repeat(82)].join('_'),
+      ['xoxb', '1'.repeat(24)].join('-'),
+      ['glpat', 'x'.repeat(20)].join('-'),
+      ['hf', 'y'.repeat(34)].join('_'),
+      ['npm', 'z'.repeat(36)].join('_'),
+    ];
+    const { serialized, bundle } = buildBugReportBundle({
+      agents: [],
+      selectedAgentId: null,
+      selectedProject: null,
+      buildInfo: null,
+      serverStartedAt: null,
+      alerts: [],
+      wireObservations: [],
+      note: `seen in the log: ${tokens.join(' and ')} end of note`,
+    });
+    for (const token of tokens) expect(serialized).not.toContain(token);
+    expect(bundle.note).toContain('[redacted secret]');
+    expect(bundle.note).toContain('end of note');
+  });
+
   test('projects selected agent through an allowlisted DTO', () => {
     const snapshot = toBugReportAgentSnapshot(agent());
 

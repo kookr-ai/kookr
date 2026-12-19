@@ -1061,7 +1061,13 @@ export class TaskLifecycleCommands {
     this.deps.taskStore.deleteTask(task.id);
     // Same contract as deleteTask: drop GitHub rows once the task record is gone
     // so clear-completed cannot leave the poller walking finished refs.
-    this.deps.getLifecycleDeps().githubStateStore?.removeTask(task.id);
+    const lifecycleDeps = this.deps.getLifecycleDeps();
+    lifecycleDeps.githubStateStore?.removeTask(task.id);
+    // And the hook pipeline's per-session state, which nothing else releases
+    // and which every snapshot re-reads for as long as the server runs.
+    for (const session of task.sessions) {
+      lifecycleDeps.hookIngestion?.forgetSession(session.tmuxSession);
+    }
     if (opts.gcFeedbackBundle) {
       this.gcFeedbackBundle(task.id);
       this.gcTaskSnapshotBundle(task.id);

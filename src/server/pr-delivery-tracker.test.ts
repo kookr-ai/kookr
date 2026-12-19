@@ -196,6 +196,38 @@ describe('PrDeliveryTracker (real git repository)', () => {
     }
   });
 
+  test('the revert search walks only commits made after the merge, not the whole branch', async () => {
+    const logCalls: string[][] = [];
+    const store = new GitHubStateStore();
+    const states = [pr(11, { mergeCommit: sha.reverted }), pr(12, { mergeCommit: sha.waiting })];
+    for (const state of states) {
+      store.addReference(state.ref);
+      store.updatePRState(state);
+    }
+    const recordingGit: DeliveryGit = (args, cwd) => new Promise((resolve) => {
+      if (args[0] === 'log' && args.includes('--grep')) logCalls.push(args);
+      try {
+        resolve({ code: 0, stdout: execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) });
+      } catch (err) {
+        resolve({ code: (err as { status?: number }).status ?? null, stdout: '' });
+      }
+    });
+    const tracker = new PrDeliveryTracker({
+      store, kookrDir: root, resolveRepoPath: () => repo, trainStateDir: () => trainDir, onDeliveryChanged: () => {}, git: recordingGit,
+    });
+    await tracker.refresh();
+
+    expect(logCalls.length).toBeGreaterThan(0);
+    for (const args of logCalls) {
+      const commit = args.find((a) => a.startsWith('This reverts commit '))!.slice('This reverts commit '.length);
+      expect(args.at(-1)).toBe(`${commit}..origin/staging`);
+    }
+    // Narrowing the walk must not lose the answer: a real revert is still found, a clean merge is not.
+    const delivery = (n: number) => store.getPRState({ owner: 'kookr-ai', repo: 'kookr', number: n })?.delivery;
+    expect(delivery(11)).toMatchObject({ stage: 'reverted', revert: { revertCommit: sha.revert } });
+    expect(delivery(12)?.stage).not.toBe('reverted');
+  });
+
   test('no delivery for a repository the server has no checkout of', async () => {
     const store = new GitHubStateStore();
     const state = pr(10, { mergeCommit: sha.promoted });

@@ -175,15 +175,43 @@ export class WorkspaceAttemptRepository {
   private load(): void {
     if (!this.filePath || !existsSync(this.filePath)) return;
 
+    let raw: string;
     try {
-      const raw = readFileSync(this.filePath, 'utf-8');
+      raw = readFileSync(this.filePath, 'utf-8');
+    } catch (err) {
+      // Not readable right now (permissions, I/O, not a regular file): this says
+      // nothing about the content, so the file is left where it is.
+      console.warn('[workspace] Failed to load workspace attempt history:', err instanceof Error ? err.message : err);
+      return;
+    }
+
+    try {
       const parsed = JSON.parse(raw) as Partial<WorkspaceAttemptFile>;
       for (const attempt of parsed.attempts ?? []) {
         this.attempts.set(attempt.attemptId, attempt);
       }
     } catch (err) {
-      console.warn('[workspace] Failed to load workspace attempt history:', err instanceof Error ? err.message : err);
       this.attempts.clear();
+      // The content is damaged, and the next persist() replaces this file. Move
+      // it aside first: the attempt history is an audit record and may be
+      // recoverable by hand.
+      const keptAt = this.setAsideDamagedFile();
+      console.warn(
+        '[workspace] Failed to load workspace attempt history:',
+        err instanceof Error ? err.message : err,
+        keptAt ? `(kept as ${keptAt})` : '(could not be moved aside; the next write replaces it)',
+      );
+    }
+  }
+
+  private setAsideDamagedFile(): string | null {
+    if (!this.filePath) return null;
+    const target = `${this.filePath}.corrupt-${new Date().toISOString()}-${randomUUID().slice(0, 8)}`;
+    try {
+      renameSync(this.filePath, target);
+      return target;
+    } catch {
+      return null;
     }
   }
 

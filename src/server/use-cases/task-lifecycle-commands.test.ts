@@ -791,6 +791,23 @@ describe('TaskLifecycleCommands.clearFinishedTasks', () => {
     expect(stop).not.toHaveBeenCalled();
   });
 
+  test('releases hook-ingestion state for each cleared session and no other', async () => {
+    const taskStore = new TaskStore();
+    const completed = taskStore.createTask('Done', '/repo');
+    addSession(taskStore, completed.id, 'kookr-done');
+    taskStore.completeTask(completed.id);
+    const active = taskStore.createTask('Still running', '/repo');
+    addSession(taskStore, active.id, 'kookr-active');
+    const forgetSession = vi.fn();
+    const { deps } = makeDeps(taskStore, { takePredeleteSnapshot: vi.fn(async () => undefined) });
+    const base = deps.getLifecycleDeps;
+    deps.getLifecycleDeps = () => ({ ...base(), hookIngestion: { forgetSession } } as never);
+
+    await new TaskLifecycleCommands(deps).clearFinishedTasks();
+
+    expect(forgetSession.mock.calls).toEqual([['kookr-done']]);
+  });
+
   test('keeps finished tasks that still own dependency-probe cleanup', async () => {
     const taskStore = new TaskStore();
     const fenced = taskStore.createTask({

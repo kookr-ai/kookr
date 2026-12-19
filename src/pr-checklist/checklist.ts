@@ -142,12 +142,23 @@ export const BOX_EVIDENCE: Record<string, BoxEvidence> = {
   },
 };
 
-// Conservative committed-secret patterns (low false-positive).
+// Conservative committed-secret patterns (low false-positive): each one needs a
+// vendor prefix followed by a long run of token characters, so ordinary
+// identifiers do not match. A hit is reported as `patternIndex`, so add new
+// patterns at the end.
 export const SECRET_PATTERNS: RegExp[] = [
-  /\bsk-[A-Za-z0-9]{20,}\b/, // OpenAI-style
+  // OpenAI and Anthropic keys. `sk-ant-api03-…` and `sk-proj-…` have a hyphen
+  // within the first few characters and hyphens or underscores in the body, so
+  // they get their own branch; a bare `sk-` still needs 20 letters or digits in
+  // a row, which keeps hyphenated class names and slugs from matching.
+  /\bsk-(?:(?:ant-[a-z0-9]+-|proj-)[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,}\b)/,
   /\bAKIA[0-9A-Z]{16}\b/, // AWS access key id
-  /\bghp_[A-Za-z0-9]{36}\b/, // GitHub PAT
+  /\bgh[pousr]_[A-Za-z0-9]{36,}\b/, // GitHub classic, OAuth, user, server and refresh tokens
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/, // PEM private key
+  /\bgithub_pat_[A-Za-z0-9_]{22,}\b/, // GitHub fine-grained PAT
+  /\bxox[abprs]-[A-Za-z0-9-]{16,}\b/, // Slack
+  /\bglpat-[A-Za-z0-9_-]{20,}\b/, // GitLab PAT
+  /\bhf_[A-Za-z0-9]{30,}\b/, // Hugging Face
 ];
 
 const MARKER_LINE = /^[ \t]*(~~)?-\s*\[( |x|X)\]\s*(~~)?\s*<!--\s*(?:kookr:check:|pr:)([a-z0-9-]+)\s*-->(.*)$/gm;

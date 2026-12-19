@@ -31,6 +31,12 @@ function makeApp(
   return app;
 }
 
+/** A harmless stand-in for scripts/prod-update.sh, so a trigger has something to run. */
+async function writeProdUpdateFixture(repoDir: string, body = 'exit 0'): Promise<void> {
+  await mkdir(join(repoDir, 'scripts'), { recursive: true });
+  await writeFile(join(repoDir, 'scripts', 'prod-update.sh'), `#!/usr/bin/env bash\n${body}\n`);
+}
+
 async function writeInstallHooksFixture(repoDir: string): Promise<void> {
   await mkdir(join(repoDir, 'scripts'), { recursive: true });
   await mkdir(join(repoDir, 'hooks'), { recursive: true });
@@ -494,8 +500,34 @@ describe('deploy-routes', () => {
       expect(res.status).toBe(400);
     });
 
+    it('refuses to start, and announces nothing, when the update script is missing', async () => {
+      // The server was started from a directory that is not the Kookr checkout
+      // (a linked `kookr` run from $HOME): the prod tree exists, the script does not.
+      await mkdir(prodDir, { recursive: true });
+      const messages: ServerMessage[] = [];
+      const app = new Hono();
+      registerDeployRoutes(app, {
+        serverCwd: mainDir,
+        serverPort: 4800,
+        broadcastToAll: (msg) => { messages.push(msg); },
+      } satisfies DeployRouteDeps);
+
+      const res = await app.request('/api/deploy/trigger', { method: 'POST' });
+      expect(res.status).toBe(400);
+      const body = await res.json() as { error: string };
+      expect(body.error).toContain(join(mainDir, 'scripts', 'prod-update.sh'));
+      expect(messages).toEqual([]);
+
+      // Not stuck "deploying": once the script is there, the next trigger starts.
+      await writeProdUpdateFixture(mainDir);
+      const retry = await app.request('/api/deploy/trigger', { method: 'POST' });
+      expect(retry.status).toBe(200);
+    });
+
     it('returns 409 when already deploying', async () => {
       await mkdir(prodDir, { recursive: true });
+      // Outlives both requests, so the first deploy is still in flight for the second.
+      await writeProdUpdateFixture(mainDir, 'sleep 2');
       const app = makeApp(mainDir);
 
       const res1 = await app.request('/api/deploy/trigger', { method: 'POST' });
@@ -507,8 +539,29 @@ describe('deploy-routes', () => {
       expect(res2.status).toBe(409);
     });
 
+    it('two triggers sent at the same moment start one deploy', async () => {
+      await mkdir(prodDir, { recursive: true });
+      await writeProdUpdateFixture(mainDir, 'sleep 2');
+      const messages: ServerMessage[] = [];
+      const app = new Hono();
+      registerDeployRoutes(app, {
+        serverCwd: mainDir,
+        serverPort: 4800,
+        broadcastToAll: (msg) => { messages.push(msg); },
+      } satisfies DeployRouteDeps);
+
+      const responses = await Promise.all([
+        app.request('/api/deploy/trigger', { method: 'POST' }),
+        app.request('/api/deploy/trigger', { method: 'POST' }),
+      ]);
+
+      expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(messages).toHaveLength(1);
+    });
+
     it('broadcasts deployLifecycle starting on successful trigger (issue #1980)', async () => {
       await mkdir(prodDir, { recursive: true });
+      await writeProdUpdateFixture(mainDir);
       const events: string[] = [];
       const messages: ServerMessage[] = [];
       const app = new Hono();
@@ -534,6 +587,7 @@ describe('deploy-routes', () => {
 
     it('survives an async spawn error and releases the in-flight flag (issue #4357)', async () => {
       await mkdir(prodDir, { recursive: true });
+      await writeProdUpdateFixture(mainDir);
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       // An empty PATH makes spawn('bash') fail asynchronously with ENOENT.
       vi.stubEnv('PATH', '');

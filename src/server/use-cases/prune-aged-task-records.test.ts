@@ -232,6 +232,17 @@ describe('pruneAgedTaskRecords', () => {
     expect(monitor.unregisterAgent).toHaveBeenCalledTimes(1);
   });
 
+  it('releases hook-ingestion state for each pruned session and no other', async () => {
+    const store = new TaskStore();
+    seedTask(store, { session: 'aged-session', finishedAt: AGED });
+    seedTask(store, { session: 'recent-session', finishedAt: RECENT });
+    const hookIngestion = { forgetSession: vi.fn() };
+
+    await pruneAgedTaskRecords({ taskStore: store, monitor: monitorSpy(), hookIngestion, now: () => NOW.getTime() });
+
+    expect(hookIngestion.forgetSession.mock.calls).toEqual([['aged-session']]);
+  });
+
   it('drops GitHub store rows for each pruned task', async () => {
     const store = new TaskStore();
     const aged = seedTask(store, { session: 'aged-session', finishedAt: AGED });
