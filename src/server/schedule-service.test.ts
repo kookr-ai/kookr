@@ -1329,6 +1329,44 @@ describe('ScheduleService consecutive-failure alerting (issue #1665)', () => {
     }
   });
 
+  it('coalesces consecutive pause-skip executions in executionLedger on the write path', async () => {
+    const { service, store, cleanup } = alertServiceHarness(2);
+    try {
+      const schedule = store.create({
+        name: 'Paused-project-coalesce',
+        cron: '* * * * *',
+        playbook: { path: 'daily.md', parameters: {} },
+        cwd: '/tmp',
+      });
+
+      const ticks = [
+        '2026-01-01T09:05:00.000Z',
+        '2026-01-01T09:10:00.000Z',
+        '2026-01-01T09:15:00.000Z',
+      ];
+      for (const at of ticks) {
+        const r = await service.reserveExecution(store.get(schedule.id)!, 'cron', at);
+        await service.markExecutionOutcome(schedule.id, r.id, 'skipped_project_automation', 'project_automation', 'Project paused');
+      }
+      const afterProjectPause = store.get(schedule.id)!.executionLedger;
+      expect(afterProjectPause).toHaveLength(1);
+      expect(afterProjectPause[0].outcome).toBe('skipped_project_automation');
+      expect(afterProjectPause[0].scheduledFor).toBe('2026-01-01T09:15:00.000Z');
+
+      // Switching to SAFE MODE appends a distinct row; a second SAFE MODE tick coalesces into it.
+      for (const at of ['2026-01-01T09:20:00.000Z', '2026-01-01T09:25:00.000Z']) {
+        const r = await service.reserveExecution(store.get(schedule.id)!, 'cron', at);
+        await service.markExecutionOutcome(schedule.id, r.id, 'skipped_safe_mode', 'safe_mode', 'Safe mode');
+      }
+      const afterSafeMode = store.get(schedule.id)!.executionLedger;
+      expect(afterSafeMode).toHaveLength(2);
+      expect(afterSafeMode.map((e) => e.outcome)).toEqual(['skipped_project_automation', 'skipped_safe_mode']);
+      expect(afterSafeMode[1].scheduledFor).toBe('2026-01-01T09:25:00.000Z');
+    } finally {
+      cleanup();
+    }
+  });
+
   it('counts a GENUINE terminal failure (timeout) through recordTaskTerminalOutcome and can fire on it', async () => {
     const { service, store, alerts, cleanup } = alertServiceHarness(2);
     try {

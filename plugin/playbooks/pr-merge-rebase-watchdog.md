@@ -3,6 +3,8 @@ name: PR Merge/Rebase Watchdog
 description: Sweep open automation PRs that have gone BEHIND the base branch or landed in a DIRTY/conflicting state, update or rebase the mergeable ones and merge when green, and surface the genuinely conflicted ones instead of leaving them stuck forever.
 repo-tags: [github]
 tags: [workflow, loopable]
+model: claude-haiku-5-5
+effort: low
 deliveryPreAuthorized: true
 # A watchdog sweep is finished once it has classified every open automation PR
 # and taken (or dry-run reported) one action per stuck PR. Auto-complete the

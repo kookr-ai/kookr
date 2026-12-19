@@ -22,6 +22,7 @@ import {
   computeFailureBackoff,
   isTriggerLimitExhausted,
   isProviderBootFailureReason,
+  coalesceConsecutivePauseSkips,
   pruneExecutionLedger,
   recordProviderFailure,
   clearProviderFailure,
@@ -2071,14 +2072,16 @@ function upsertLedgerEntry(
   const index = ledger.findIndex((candidate) => candidate.id === entry.id);
   // Only an append grows the ledger, so it is the sole path that can breach the
   // cap (issue #1392) — prune the newest entry in, keeping pending rows a later
-  // reconcile depends on. An in-place update never changes length, so it stays
-  // untouched.
-  if (index === -1) return pruneExecutionLedger([...ledger, entry]);
-  return [
+  // reconcile depends on. Coalesce consecutive identical pause-skip rows in
+  // both append and in-place outcome transitions so paused schedules do not
+  // fill the ledger with hundreds of identical skip entries.
+  if (index === -1) return pruneExecutionLedger(coalesceConsecutivePauseSkips([...ledger, entry]));
+  const updated = [
     ...ledger.slice(0, index),
     { ...ledger[index], ...entry },
     ...ledger.slice(index + 1),
   ];
+  return coalesceConsecutivePauseSkips(updated);
 }
 
 function ledgerKeyFor(scheduleId: string, trigger: 'cron' | 'manual', key: string): string {

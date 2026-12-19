@@ -3,6 +3,7 @@ name: Goal Supervisor
 description: "Keeps a set of operator-stated GOALS progressing all day with no operator in the loop. Every run it (1) snapshots the Kookr task fleet, (2) UNBLOCKS tasks waiting on input/permission/questions by deciding the safe forward answer, (2b) VERIFIES DELIVERY LANDED by sweeping each goal repo's own open-PR list (skipping any repo PR Watch already covers) and spawning a merge/rebase child for any self-authored (computer-account) PR left open with no owning task — merging only its own account's PRs, never external contributors' PRs — so PRs never pile up unmerged, (3) SPAWNS work toward each goal when there is free capacity (weighted across goals) picking ready unowned issues that fit the goal's charter, (3b) when a goal has no implementable leaf auto-triggers idea-scout so the goal keeps generating its own next steps (scout to file to implement to benchmark), and (4) records + briefs. It drives and decides every TECHNICAL choice itself; it does not implement, merge, or deploy itself. Spawned children on the operator's own repos MUST merge when safe. It NEVER makes billing/quota/subscription/payment decisions and NEVER auto-approves destructive or irreversible actions — those are the only two things it escalates to the human. Time-bound and cadence are schedule-level (cron + maxTriggers); kill anytime by disabling the schedule or engaging SAFE MODE."
 repo-tags: [github]
 tags: [workflow, orchestration]
+effort: medium
 deliveryPreAuthorized: true
 autoCloseOnSignal: true
 parameters:

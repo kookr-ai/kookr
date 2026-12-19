@@ -7,6 +7,7 @@ import {
   ScheduleValidationError,
   scheduleResolutionSignature,
   pruneExecutionLedger,
+  coalesceConsecutivePauseSkips,
   isPendingLedgerEntry,
   hasScheduleLoopConfig,
   isScheduleFailurePolicy,
@@ -1744,6 +1745,81 @@ describe('failure backoff (issue #4186)', () => {
       await expect(store.persist()).rejects.toThrow(/loadError/i);
       const onDisk = await readFile(join(dir, 'schedules.json'), 'utf-8');
       expect(onDisk).toBe(corruptContent);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('coalesceConsecutivePauseSkips', () => {
+  const entry = (
+    id: string,
+    outcome: ScheduleExecutionLedgerEntry['outcome'],
+    reasonCode?: ScheduleExecutionLedgerEntry['reasonCode'],
+    extra: Partial<ScheduleExecutionLedgerEntry> = {},
+  ): ScheduleExecutionLedgerEntry => ({
+    id,
+    scheduleId: 'sched-1',
+    trigger: 'cron',
+    decision: 'on_time',
+    evaluatedAt: '2026-12-19T00:00:00.000Z',
+    outcome,
+    ...(reasonCode ? { reasonCode } : {}),
+    ...extra,
+  });
+
+  it('collapses consecutive identical skipped_project_automation and skipped_safe_mode rows into the newest entry', () => {
+    const ledger = [
+      entry('e1', 'completed'),
+      entry('e2', 'skipped_project_automation', 'project_automation'),
+      entry('e3', 'skipped_project_automation', 'project_automation'),
+      entry('e4', 'skipped_project_automation', 'project_automation'),
+      entry('e5', 'skipped_safe_mode', 'safe_mode'),
+      entry('e6', 'skipped_safe_mode', 'safe_mode'),
+      entry('e7', 'completed'),
+      entry('e8', 'skipped_project_automation', 'project_automation'),
+    ];
+    const compacted = coalesceConsecutivePauseSkips(ledger);
+    expect(compacted.map((e) => e.id)).toEqual(['e1', 'e4', 'e6', 'e7', 'e8']);
+  });
+
+  it('does not collapse non-pause skip outcomes, distinct reasonCodes, or rows carrying a taskId', () => {
+    const ledger = [
+      entry('a1', 'skipped_active', 'previous_run_active'),
+      entry('a2', 'skipped_active', 'previous_run_active'),
+      entry('r1', 'skipped_project_automation', 'project_automation'),
+      entry('r2', 'skipped_project_automation', 'none'),
+      entry('p1', 'skipped_project_automation', 'project_automation', { taskId: 't1' }),
+      entry('p2', 'skipped_project_automation', 'project_automation'),
+      entry('p3', 'skipped_project_automation', 'project_automation', { taskId: 't2' }),
+    ];
+    expect(coalesceConsecutivePauseSkips(ledger).map((e) => e.id)).toEqual(['a1', 'a2', 'r1', 'r2', 'p1', 'p2', 'p3']);
+  });
+
+  it('compacts bloated legacy pause-skip runs (> MAX_LEDGER_ENTRIES) before pruning so older runs survive', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'schedule-coalesce-load-'));
+    try {
+      const count = MAX_LEDGER_ENTRIES + 50;
+      const repeated = Array.from({ length: count }, (_, i) =>
+        entry(`skip-${i}`, 'skipped_project_automation', 'project_automation', {
+          evaluatedAt: new Date(Date.UTC(2026, 11, 19, 0, i)).toISOString(),
+        }),
+      );
+      await writeFile(join(dir, 'schedules.json'), JSON.stringify([{
+        id: 'sched-1',
+        name: 'Paused schedule',
+        cron: '* * * * *',
+        playbook: { path: 'x.md', parameters: {} },
+        cwd: '/tmp',
+        enabled: true,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        executionLedger: [entry('ok-0', 'completed'), ...repeated],
+      }]), 'utf-8');
+      const store = new ScheduleStore(dir);
+      await store.load();
+      const loaded = store.get('sched-1');
+      expect(loaded?.executionLedger.map((e) => e.id)).toEqual(['ok-0', `skip-${count - 1}`]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
