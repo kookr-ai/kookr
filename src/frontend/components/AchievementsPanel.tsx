@@ -51,6 +51,7 @@ export function AchievementsPanel({ onClose, send, shortcutBindings = defaultSho
   const setAchievementsEnabled = useKookrStore((s) => s.setAchievementsEnabled);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   // Group catalog by category
   const grouped = useMemo(() => {
@@ -82,27 +83,54 @@ export function AchievementsPanel({ onClose, send, shortcutBindings = defaultSho
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [onClose, shortcutBindings]);
 
+  // The reset reply arrives as a window event (see useWebSocket). `stopWaiting`
+  // removes the listener and the timer of the reset in flight, if there is one.
+  const stopWaitingRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopWaitingRef.current?.(), []);
+
+  const closeResetConfirm = useCallback(() => {
+    stopWaitingRef.current?.();
+    setResetting(false);
+    setResetError(null);
+    setShowResetConfirm(false);
+  }, []);
+
   const handleReset = useCallback(() => {
+    // One request at a time: a second click or Enter must not send it again.
+    if (stopWaitingRef.current) return;
     setResetting(true);
-    send({ type: 'achievement:reset' });
+    setResetError(null);
 
-    // Listen for ack with timeout
-    const timeout = setTimeout(() => {
-      setResetting(false);
-      setShowResetConfirm(false);
-    }, 5000);
-
-    function onAck(e: Event) {
+    function stopWaiting() {
       clearTimeout(timeout);
-      const detail = (e as CustomEvent).detail;
-      if (detail.success) {
-        useKookrStore.setState({ achievements: {} });
+      window.removeEventListener('achievement-reset-ack', onAck);
+      stopWaitingRef.current = null;
+    }
+    // A refused or unanswered reset keeps the dialog open and says so, instead
+    // of closing as if the progress had been cleared.
+    function fail(message: string) {
+      stopWaiting();
+      setResetting(false);
+      setResetError(message);
+    }
+    function onAck(e: Event) {
+      const detail = (e as CustomEvent<{ success?: boolean; error?: string }>).detail;
+      if (!detail?.success) {
+        fail(detail?.error ? `Reset failed: ${detail.error}` : 'Reset failed.');
+        return;
       }
+      stopWaiting();
+      useKookrStore.setState({ achievements: {} });
       setResetting(false);
       setShowResetConfirm(false);
-      window.removeEventListener('achievement-reset-ack', onAck);
     }
+    const timeout = setTimeout(() => {
+      fail('No reply from Kookr. The reset may not have happened; try again.');
+    }, 5000);
     window.addEventListener('achievement-reset-ack', onAck);
+    stopWaitingRef.current = stopWaiting;
+
+    send({ type: 'achievement:reset' });
   }, [send]);
 
   const handleToggleEnabled = useCallback(() => {
@@ -118,9 +146,12 @@ export function AchievementsPanel({ onClose, send, shortcutBindings = defaultSho
         message="Reset all achievement progress? This cannot be undone."
         confirmLabel={resetting ? 'Resetting...' : 'Reset'}
         confirmClass="btn-danger"
+        confirmDisabled={resetting}
         onConfirm={handleReset}
-        onClose={() => setShowResetConfirm(false)}
-      />
+        onClose={closeResetConfirm}
+      >
+        {resetError ? <div role="alert" className="settings-error">{resetError}</div> : null}
+      </ConfirmDialog>
     );
   }
 

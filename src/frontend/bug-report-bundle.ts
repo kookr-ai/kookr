@@ -1,6 +1,7 @@
 import type { AgentState, BuildInfo, SessionHealthSnapshot } from '../shared/protocol.js';
 import type { BugReportRecordedAlert, BugReportWireObservation } from './bug-report-recorder.js';
 import type { DebugTimelineEntry } from './debug-timeline.js';
+import { redactPrefixedSecretsAndPem } from '../shared/redact-secrets.js';
 import type {
   SelectionFlickerIncidentSummary,
   SelectionRoutingCandidateSummary,
@@ -401,6 +402,9 @@ function redactText(value: string): string {
   for (const pattern of SECRET_VALUE_PATTERNS) {
     text = text.replace(pattern, '[redacted secret]');
   }
+  // The patterns above are this bundle's own; the shared list also knows the
+  // vendor-prefixed tokens they miss (fine-grained GitHub, Slack, GitLab, npm…).
+  text = redactPrefixedSecretsAndPem(text, '[redacted secret]');
   text = text.replace(HOME_PATH_RE, '[redacted path]');
   text = text.replace(NON_HOME_ABSOLUTE_PATH_RE, (match) => {
     const prefix = /^[\s"'(]/.test(match[0]) ? match[0] : '';

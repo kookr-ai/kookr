@@ -4080,6 +4080,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       },
       auditLogPath: join(kookrDir, 'audit.jsonl'),
       githubStateStore,
+      hookIngestion,
       // Durable transcript capture gate: when capture is enabled, do not prune a
       // terminal task whose conversation has not yet been captured and is still
       // within the grace window (the next sweep retries). Inert when disabled.

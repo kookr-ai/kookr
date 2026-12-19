@@ -1,0 +1,114 @@
+// @vitest-environment happy-dom
+/**
+ * Resetting achievements: the confirm dialog must report a refused or
+ * unanswered reset instead of closing as if it had worked, send the request
+ * once, and stop listening for the reply once it is no longer wanted.
+ */
+import React from 'react';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createKookrStore, useKookrStore } from '../store/useStore.js';
+import { AchievementsPanel } from './AchievementsPanel.js';
+
+let container: HTMLDivElement;
+let root: Root;
+const UNLOCKED: Record<string, string> = { first_task: '2026-01-01T00:00:00.000Z' };
+
+function button(label: RegExp): HTMLButtonElement {
+  const found = Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
+    .find((b) => label.test(b.textContent ?? ''));
+  expect(found, `button ${label}`).toBeTruthy();
+  return found!;
+}
+
+function click(label: RegExp) {
+  act(() => { button(label).click(); });
+}
+
+function ack(detail: { success: boolean; error?: string }) {
+  act(() => {
+    window.dispatchEvent(new CustomEvent('achievement-reset-ack', { detail: { type: 'achievement:reset:ack', ...detail } }));
+  });
+}
+
+async function openConfirm(send = vi.fn()) {
+  root = createRoot(container);
+  await act(async () => { root.render(<AchievementsPanel onClose={() => {}} send={send} />); });
+  click(/Reset Progress/);
+  return send;
+}
+
+const confirmOpen = () => document.querySelector('.confirm-dialog') !== null;
+const alertText = () => document.querySelector('.confirm-dialog [role="alert"]')?.textContent ?? '';
+
+beforeEach(() => {
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers();
+  const fresh = createKookrStore().getState();
+  useKookrStore.setState(Object.fromEntries(Object.entries(fresh).filter(([, value]) => typeof value !== 'function')));
+  useKookrStore.setState({ achievements: UNLOCKED });
+  container = document.createElement('div');
+  document.body.appendChild(container);
+});
+
+afterEach(() => {
+  act(() => { root.unmount(); });
+  container.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('AchievementsPanel reset', () => {
+  test('a successful reply clears the achievements and closes the dialog', async () => {
+    const send = await openConfirm();
+    click(/^Reset$/);
+    expect(send).toHaveBeenCalledWith({ type: 'achievement:reset' });
+    ack({ success: true });
+    expect(useKookrStore.getState().achievements).toEqual({});
+    expect(confirmOpen()).toBe(false);
+  });
+
+  test('a refused reset keeps the dialog open and shows the reason', async () => {
+    await openConfirm();
+    click(/^Reset$/);
+    ack({ success: false, error: 'disk is read-only' });
+    expect(confirmOpen()).toBe(true);
+    expect(alertText()).toContain('disk is read-only');
+    expect(useKookrStore.getState().achievements).toEqual(UNLOCKED);
+    // The button is usable again for a retry.
+    expect(button(/^Reset$/).disabled).toBe(false);
+  });
+
+  test('no reply within five seconds is reported, and a late reply is then ignored', async () => {
+    await openConfirm();
+    click(/^Reset$/);
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(confirmOpen()).toBe(true);
+    expect(alertText()).toMatch(/no reply/i);
+    ack({ success: true });
+    expect(useKookrStore.getState().achievements).toEqual(UNLOCKED);
+    expect(confirmOpen()).toBe(true);
+  });
+
+  test('the request is sent once while a reset is in flight', async () => {
+    const send = await openConfirm();
+    click(/^Reset$/);
+    expect(button(/Resetting/).disabled).toBe(true);
+    act(() => { button(/Resetting/).click(); });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  test('closing the panel mid-reset removes the reply listener and the timer', async () => {
+    const remove = vi.spyOn(window, 'removeEventListener');
+    await openConfirm();
+    click(/^Reset$/);
+    act(() => { root.unmount(); });
+    expect(remove.mock.calls.some(([type]) => type === 'achievement-reset-ack')).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    root = createRoot(container);
+  });
+});

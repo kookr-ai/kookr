@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -437,6 +437,26 @@ describe('WorkspaceAttemptRepository', () => {
 
       const reloaded = new WorkspaceAttemptRepository(filePath);
       expect(reloaded.listByProject('proj')).toEqual([]);
+    });
+
+    it('keeps a corrupt file aside instead of overwriting it on the next write', () => {
+      const filePath = join(tempDir, 'workspace-attempts.json');
+      const damaged = '{"version":1,"attempts":[{"attemptId":"a-1","projectId":"proj"';
+      writeFileSync(filePath, damaged, 'utf-8');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const reloaded = new WorkspaceAttemptRepository(filePath);
+        reloaded.createAttempt({ type: 'preflight', projectId: 'proj', reasonCode: 'cleanup_requested', source: 'workspace_ui', evidenceSummary: 'after damage' });
+
+        const kept = readdirSync(tempDir).filter((name) => name.startsWith('workspace-attempts.json.corrupt-'));
+        expect(kept).toHaveLength(1);
+        expect(readFileSync(join(tempDir, kept[0]!), 'utf-8')).toBe(damaged);
+        expect(warn.mock.calls.some((call) => String(call.join(' ')).includes(kept[0]!))).toBe(true);
+        // The live file holds only what was written after the damage was found.
+        expect(new WorkspaceAttemptRepository(filePath).listByProject('proj')).toHaveLength(1);
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 });

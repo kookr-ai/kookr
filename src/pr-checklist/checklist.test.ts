@@ -206,6 +206,37 @@ describe('structural helpers', () => {
     expect(JSON.stringify(hit)).not.toContain(AWS_KEY); // never echoes the value
     expect(scanSecrets([{ file: 'x', text: `k="${AWS_KEY}" // pragma: allowlist secret` }])).toBeNull();
   });
+
+  it('scanSecrets catches the token families most likely to be committed here', () => {
+    // Built at runtime so no fixture looks like a real credential to a scanner.
+    const fixtures: Record<string, string> = {
+      anthropic: ['sk', 'ant', 'api03', 'A'.repeat(40)].join('-'),
+      openaiProject: ['sk', 'proj', 'b'.repeat(40)].join('-'),
+      openaiLegacy: ['sk', 'c'.repeat(40)].join('-'),
+      githubFineGrained: ['github', 'pat', '1'.repeat(82)].join('_'),
+      githubOauth: ['gho', 'a'.repeat(36)].join('_'),
+      githubServer: ['ghs', 'a'.repeat(36)].join('_'),
+      slackBot: ['xoxb', '1'.repeat(24)].join('-'),
+      gitlab: ['glpat', 'x'.repeat(20)].join('-'),
+      huggingFace: ['hf', 'y'.repeat(34)].join('_'),
+    };
+    for (const [name, token] of Object.entries(fixtures)) {
+      const hit = scanSecrets([{ file: 'src/a.ts', text: `const k = "${token}"` }]);
+      expect(hit, name).toMatchObject({ file: 'src/a.ts' });
+      expect(JSON.stringify(hit), name).not.toContain(token);
+    }
+  });
+
+  it('scanSecrets keeps its low false-positive rate on ordinary code', () => {
+    for (const text of [
+      'const cls = "sk-button-primary-large-rounded";',
+      'import { ghp } from "./ghp_helpers";',
+      'const hf_model = "bert"; const xoxb = 1;',
+      'task-sk-1 github_pat_placeholder glpat-short',
+    ]) {
+      expect(scanSecrets([{ file: 'src/a.ts', text }]), text).toBeNull();
+    }
+  });
 });
 
 describe('evaluateStructural', () => {

@@ -405,6 +405,17 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
       return c.json({ error: 'Production directory not found' }, 400);
     }
 
+    // The script is looked up in the directory the server was started from. If
+    // that is not a Kookr checkout, bash would exit 127 with its output
+    // discarded, after the dashboard was already told a deploy had started.
+    try {
+      await access(prodUpdateScript);
+    } catch {
+      return c.json({
+        error: `Update script not found at ${prodUpdateScript}. Start the Kookr server from its checkout, or run "pnpm prod:update" there.`,
+      }, 400);
+    }
+
     // Issue #1980: mark in-flight and notify connected clients *before* the
     // child starts so dashboards still receive deployLifecycle over a live WS.
     // Script-path prod:restart (no trigger) does not emit this event.

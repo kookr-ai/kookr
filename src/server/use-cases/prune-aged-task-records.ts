@@ -2,6 +2,7 @@ import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import type { Monitor } from '../../core/monitor.js';
+import type { HookIngestion } from '../hook-ingestion.js';
 import type { Task, TaskStore } from '../../core/tasks.js';
 import { isChainSettled } from '../../shared/contracts/playbook-chain.js';
 import { isAgedTerminalTask, taskSnapshotRecencyMs } from './snapshot-projection.js';
@@ -75,6 +76,13 @@ export interface PruneAgedTaskRecordsDeps {
   archiveTerminalTasks?: (tasks: readonly Task[]) => Promise<void>;
   /** Audit log path (`<dataDir>/audit.jsonl`); rows are best-effort. */
   auditLogPath?: string;
+  /**
+   * Release the hook pipeline's in-memory state for each pruned session
+   * (dedup cache, sequence counters, diagnostics, coordinator audit rows).
+   * Same contract as operator delete: without it that state is kept, and
+   * re-read on every snapshot, until the server restarts.
+   */
+  hookIngestion?: Pick<HookIngestion, 'forgetSession'>;
   /**
    * Drop in-memory GitHub refs for each pruned task (issue #2485). Same
    * contract as operator delete/clear-completed: once the task record is
@@ -253,6 +261,9 @@ export async function pruneAgedTaskRecords(
     try {
       deps.taskStore.deleteTask(task.id);
       deps.githubStateStore?.removeTask(task.id);
+      for (const session of task.sessions) {
+        deps.hookIngestion?.forgetSession(session.tmuxSession);
+      }
       prunedTaskIds.push(task.id);
     } catch (err) {
       console.warn(`[task-record-prune] failed to delete task ${task.id}:`, err);

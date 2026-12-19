@@ -1518,7 +1518,7 @@ Error bodies are `{ error, code }`.
 | `POST /api/oss-attempts/refresh` | Refresh PR and issue state for tracked OSS attempts |
 | `POST /api/oss-attempts/events` | Record an OSS attempt event, used by hooks |
 | `GET /api/deploy/status` | Production-update job status, toolkit/plugin freshness, and optional `lastRestart` phase timings from the last successful `prod:restart` |
-| `POST /api/deploy/trigger` | Trigger a `pnpm prod:update` job. On success, broadcasts WebSocket `deployLifecycle` with `phase: "starting"` before the child process starts (issue #1980). |
+| `POST /api/deploy/trigger` | Trigger a `pnpm prod:update` job. On success, broadcasts WebSocket `deployLifecycle` with `phase: "starting"` before the child process starts (issue #1980). Returns `400`, and broadcasts nothing, when the production directory or `scripts/prod-update.sh` (looked up in the directory the server was started from) is missing. |
 | `POST /api/deploy/toolkit-refresh` | Reinstall user-global Kookr hooks/toolkit symlinks from the production worktree |
 | `GET /api/plugins` | Fleet inventory for the Plugin Manager: every installed Claude Code plugin with id, installed/available version, tri-state `enablement` (enabled/disabled/default), `staleness` (state + source + `observedAt`), `loadSource`, best-effort always-on `alwaysOnTokens`, and `uninstallGuard`. Degrades to an empty list rather than erroring. When `KOOKR_PLUGIN_LOADOUTS` is on, opening it also runs the observe pass that detects plugin versions changed outside Kookr. |
 | `POST /api/plugins/:id/update` | Update one plugin via `claude plugin update <id> -y --json` through the shared mutation lock + backup (R8). 409 (naming the lock holder) when a mutation is already in flight; no update-all. |
