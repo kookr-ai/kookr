@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ensureCodexWorkspaceTrusted, upsertCodexTrustEntry } from './codex-config.js';
@@ -19,6 +19,31 @@ describe('ensureCodexWorkspaceTrusted', () => {
       expect(existsSync(codexConfigPath)).toBe(true);
       // No .codex directory should appear in the workspace
       expect(existsSync(join(workspaceCwd, '.codex'))).toBe(false);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test('overlapping launches keep every trust entry and the existing settings', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'codex-config-concurrent-'));
+    const codexHome = join(tempDir, 'codex-home');
+    const codexConfigPath = join(codexHome, 'config.toml');
+    await mkdir(codexHome, { recursive: true });
+    await writeFile(codexConfigPath, 'model = "operator-choice"\n', 'utf-8');
+    const workspaces = Array.from({ length: 20 }, (_, index) => join(tempDir, `workspace-${index}`));
+
+    try {
+      await Promise.all(
+        workspaces.map((cwd) => ensureCodexWorkspaceTrusted(cwd, { configPath: codexConfigPath })),
+      );
+
+      const content = await readFile(codexConfigPath, 'utf-8');
+      expect(content).toContain('model = "operator-choice"');
+      for (const cwd of workspaces) {
+        expect(content).toContain(`[projects."${cwd}"]`);
+      }
+      // The temp files used for the atomic replace are all renamed away.
+      expect(await readdir(codexHome)).toEqual(['config.toml']);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

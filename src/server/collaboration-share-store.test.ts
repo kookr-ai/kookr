@@ -1,5 +1,6 @@
 import { chmodSync, statSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -131,6 +132,20 @@ describe('CollaborationShareStore persistence', () => {
         subject: { kind: 'task', taskId: 'task-after-corrupt' },
       }),
     ]);
+  });
+
+  test('keeps a quarantined copy of an unparseable store file before saving over it', async () => {
+    const truncated = '{"version":1,"policyVersion":';
+    await writeFile(filePath, truncated, 'utf8');
+
+    const shareStore = store(filePath);
+    await shareStore.load();
+    await shareStore.createOutboundInvite(PRINCIPAL, { taskId: 'task-after-corrupt' });
+
+    const quarantined = (await readdir(dirname(filePath)))
+      .filter((name) => name.startsWith(`${basename(filePath)}.corrupt-`));
+    expect(quarantined).toHaveLength(1);
+    expect(await readFile(join(dirname(filePath), quarantined[0]!), 'utf8')).toBe(truncated);
   });
 
   test('drops unknown store envelope versions instead of loading future-shape trust state', async () => {

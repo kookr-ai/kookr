@@ -1096,12 +1096,17 @@ async function runDoctorCommand(argv, { env = process.env, out = console, err = 
     process.exitCode = 0;
     return;
   }
-  if (env === process.env) {
-    try {
-      process.loadEnvFile();
-    } catch {}
-  }
   const here = dirname(fileURLToPath(import.meta.url));
+  if (env === process.env) {
+    // Same order as the server: the `.env` in the working directory, else the
+    // one beside the installed package (doctor is often run from elsewhere).
+    for (const envPath of [join(process.cwd(), '.env'), join(here, '..', '.env')]) {
+      try {
+        process.loadEnvFile(envPath);
+        break;
+      } catch {}
+    }
+  }
   const distEntry = join(here, '..', 'dist', 'cli', 'kookr-doctor.js');
   const sourceEntry = join(here, '..', 'src', 'cli', 'kookr-doctor.ts');
   const entry = existsSync(distEntry) ? distEntry : sourceEntry;

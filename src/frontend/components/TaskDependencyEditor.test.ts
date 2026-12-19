@@ -267,4 +267,39 @@ describe('TaskDependencyEditor', () => {
       body: JSON.stringify({ blocked_by: [] }),
     });
   });
+
+  test('shows why a removal failed inside the relationships menu, and keeps the dependency', async () => {
+    const blocker = makeAgent({
+      agentId: 'blocker-agent',
+      taskId: 'task-blocker',
+      taskName: 'CI smoke verification',
+    });
+    const agent = makeAgent({
+      agentId: 'agent-1',
+      taskId: 'task-1',
+      taskName: 'Deploy production restart fix',
+      blocked_by: ['task:task-blocker'],
+    });
+    useKookrStore.setState({ agents: [agent, blocker] });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({ ok: false, error: 'edge update rejected' }),
+    } as Response);
+
+    act(() => {
+      root.render(React.createElement(TaskDependencyEditor, { agent }));
+    });
+    act(() => {
+      (container.querySelector('.dependency-menu-trigger') as HTMLButtonElement).click();
+    });
+    const removeLabel = 'button[aria-label="Remove CI smoke verification (task-blo)"]';
+    await act(async () => {
+      (container.querySelector(removeLabel) as HTMLButtonElement).click();
+    });
+
+    const alert = container.querySelector('#task-dependency-menu [role="alert"]');
+    expect(alert?.textContent).toBe('edge update rejected');
+    expect(container.querySelector(removeLabel)).not.toBeNull();
+  });
 });

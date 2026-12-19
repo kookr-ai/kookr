@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -6,29 +7,56 @@ interface EnsureCodexWorkspaceTrustedOptions {
   configPath?: string;
 }
 
+/**
+ * Serialize in-process writers of the Codex config. Each launch reads the
+ * whole file, adds one trust entry and writes the whole file back, so two
+ * overlapping launches would otherwise each write a copy that lacks the
+ * other's entry (same guard as `claude-config.ts`).
+ */
+let writeChain: Promise<unknown> = Promise.resolve();
+
 export async function ensureCodexWorkspaceTrusted(
   cwd: string,
   options?: EnsureCodexWorkspaceTrustedOptions,
 ): Promise<void> {
-  const configPath = options?.configPath ?? getDefaultCodexConfigPath();
+  const run = async (): Promise<void> => {
+    const configPath = options?.configPath ?? getDefaultCodexConfigPath();
 
-  let existing = '';
-  try {
-    existing = await readFile(configPath, 'utf-8');
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT') {
+    let existing = '';
+    try {
+      existing = await readFile(configPath, 'utf-8');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        throw error;
+      }
+    }
+
+    const updated = upsertCodexTrustEntry(existing, cwd);
+    if (updated === existing) {
+      return;
+    }
+
+    await mkdir(dirname(configPath), { recursive: true });
+    // Write a sibling temp file and rename it over the config: a plain
+    // writeFile truncates first, so a crash (or a reader such as Codex itself)
+    // in that window would see an empty or half-written user config.
+    const tmpPath = `${configPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
+    try {
+      await writeFile(tmpPath, updated, 'utf-8');
+      await rename(tmpPath, configPath);
+    } catch (error) {
+      await rm(tmpPath, { force: true });
       throw error;
     }
-  }
+  };
 
-  const updated = upsertCodexTrustEntry(existing, cwd);
-  if (updated === existing) {
-    return;
-  }
-
-  await mkdir(dirname(configPath), { recursive: true });
-  await writeFile(configPath, updated, 'utf-8');
+  const next = writeChain.then(run, run);
+  writeChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
 }
 
 export function upsertCodexTrustEntry(content: string, cwd: string): string {

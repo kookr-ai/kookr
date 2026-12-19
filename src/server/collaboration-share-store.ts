@@ -346,7 +346,12 @@ export class CollaborationShareStore {
 
   async load(): Promise<void> {
     if (!this.filePath) return;
-    const loaded = normalizeStoreFile(await readJsonFile<unknown>(this.filePath, null));
+    // Keep a copy of an unparseable file before the next save overwrites it:
+    // it holds grants, revocation tombstones and the policy version.
+    const loaded = normalizeStoreFile(await readJsonFile<unknown>(this.filePath, null, {
+      quarantineCorrupt: true,
+      warningPrefix: 'collaboration-share-store',
+    }));
     this.policyVersion = loaded.policyVersion;
     this.invites = new Map(loaded.invites.map((invite) => [invite.inviteId, cloneInvite(invite)]));
     this.grants = new Map(loaded.grants.map((grant) => [grant.grantId, cloneGrant(grant)]));

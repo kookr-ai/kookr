@@ -411,11 +411,11 @@ interface RunDoctorDeps {
   /**
    * Optional override for reading the server's `.env` so doctor resolves
    * KOOKR_CODEX_BIN the way the server does (issue #3413). Defaults to reading
-   * `${cwd}/.env`. Returns the file contents, or null when absent/unreadable.
-   * Tests inject a fixture so the repo's real `.env` never leaks into hermetic
-   * runs.
+   * `${cwd}/.env`, then `${packageRoot}/.env`. Returns the file contents, or
+   * null when absent/unreadable. Tests inject a fixture so the repo's real
+   * `.env` never leaks into hermetic runs.
    */
-  readServerDotenv?: (cwd: string) => string | null;
+  readServerDotenv?: (cwd: string, packageRoot: string) => string | null;
   /**
    * Optional override for the cross-tier playbook comparison (issue #4142).
    * Defaults to {@link findPlaybookTierShadows} on the doctor cwd. Tests
@@ -611,7 +611,7 @@ export async function buildDoctorJsonReport(deps: RunDoctorDeps = {}): Promise<D
   checks.push(await checkGithubScannerBackoff(env, deps.probeGithubScannerStatus));
   checks.push(await checkPluginFleet(env, deps.probePluginFleet));
   checks.push(...await checkKbLaunchDependency(run));
-  const serverDotenv = parseServerDotenv((deps.readServerDotenv ?? defaultReadServerDotenv)(cwd));
+  const serverDotenv = parseServerDotenv((deps.readServerDotenv ?? readServerDotenvFromDisk)(cwd, packageRoot));
   checks.push(...await checkAgentBinaries(env, run, deps.now ?? (() => new Date()), serverDotenv));
   checks.push(await checkHttpLatency(env, deps.probeHttpLatency));
   checks.push(await checkResourceWatchdog(env, deps.probeResourceWatchdogEnabled));
@@ -2989,13 +2989,22 @@ async function checkKbLaunchDependency(run: CommandRunner): Promise<DoctorCheck[
   }];
 }
 
-/** Default `.env` reader: the server loads `.env` from its working directory. */
-function defaultReadServerDotenv(cwd: string): string | null {
-  try {
-    return readFileSync(join(cwd, '.env'), 'utf8');
-  } catch {
-    return null;
+/**
+ * Default `.env` reader. Mirrors the server's `loadOptionalEnvFile`: the `.env`
+ * in the working directory wins, and when there is none the one beside the
+ * installed Kookr package is used. Without the second step, `kookr doctor` run
+ * from any other directory ignored Kookr's `.env` and checked the stock agent
+ * binaries instead of the configured ones.
+ */
+export function readServerDotenvFromDisk(cwd: string, packageRoot: string): string | null {
+  for (const dir of new Set([cwd, packageRoot])) {
+    try {
+      return readFileSync(join(dir, '.env'), 'utf8');
+    } catch {
+      // Absent or unreadable here: try the next location.
+    }
   }
+  return null;
 }
 
 /**

@@ -110,6 +110,9 @@ function createMockDeps(): {
     monitor: monitorMock,
     taskStore: {
       findTaskBySession: vi.fn().mockReturnValue(null),
+      // The per-event processors read the owner through the non-cloning view;
+      // answer it from the same stub so tests configure one lookup.
+      viewTaskBySession: vi.fn((tmuxName: string) => deps.taskStore.findTaskBySession(tmuxName)),
       updateSession: vi.fn(),
       recordSessionActivity: vi.fn(),
       listTasks: vi.fn().mockReturnValue([]),

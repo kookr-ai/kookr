@@ -294,9 +294,14 @@ function RelayConnectionSection() {
   const [error, setError] = useState<string | null>(null);
   const [recoveryResult, setRecoveryResult] = useState<string | null>(null);
 
-  const loadStatus = useCallback(async () => {
+  // `seedForm` copies the saved relay URL, node id and display name into the
+  // editable fields. Only the first load does that: the 2-second status poll
+  // must leave the fields alone, or it puts the saved value back over whatever
+  // the operator is typing.
+  const loadStatus = useCallback(async ({ seedForm }: { seedForm: boolean }) => {
     const body = await getRelayConnection();
     setStatus(body.status);
+    if (!seedForm) return;
     if (body.status.relayUrl) setRelayUrl(body.status.relayUrl);
     if (body.status.nodeId) setNodeId(body.status.nodeId);
     if (body.status.displayName) setDisplayName(body.status.displayName);
@@ -309,7 +314,7 @@ function RelayConnectionSection() {
         const { ok, status, body: tokenBody } = await getShareCsrfToken();
         if (!ok) throw new Error(`csrf-${status}`);
         if (!cancelled && typeof tokenBody?.csrfToken === 'string') setCsrfToken(tokenBody.csrfToken);
-        await loadStatus();
+        await loadStatus({ seedForm: true });
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Relay status unavailable');
       }
@@ -318,7 +323,7 @@ function RelayConnectionSection() {
     const timer = window.setInterval(() => {
       // Status polling is best-effort; keep the last visible state instead of
       // replacing an otherwise usable form with a transient refresh error.
-      void loadStatus().catch(() => undefined);
+      void loadStatus({ seedForm: false }).catch(() => undefined);
     }, 2_000);
     return () => {
       cancelled = true;
@@ -365,7 +370,7 @@ function RelayConnectionSection() {
         throw new Error(`${payload.result.message} ${payload.result.verification}`);
       }
       setRecoveryResult(`${payload.result.message} ${payload.result.verification}`);
-      await loadStatus().catch(() => undefined);
+      await loadStatus({ seedForm: true }).catch(() => undefined);
       if (action === 'rotateNodeCredential' || action === 'repairRelayPairing') setRelayAdminToken('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Recovery action failed');

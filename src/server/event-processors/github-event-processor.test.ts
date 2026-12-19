@@ -8,7 +8,7 @@ describe('GitHubEventProcessor', () => {
       processEventsImmediate: vi.fn().mockResolvedValue(undefined),
     };
     const taskLookup = {
-      findTaskBySession: vi.fn().mockReturnValue({ id: 'task-1', status: 'inProgress' }),
+      viewTaskBySession: vi.fn().mockReturnValue({ id: 'task-1', status: 'inProgress' }),
     };
     const processor = createGitHubEventProcessor({ githubScanner, taskLookup });
 
@@ -35,7 +35,7 @@ describe('GitHubEventProcessor', () => {
       isActive: vi.fn().mockReturnValue(false),
       processEventsImmediate: vi.fn().mockResolvedValue(undefined),
     };
-    const taskLookup = { findTaskBySession: vi.fn() };
+    const taskLookup = { viewTaskBySession: vi.fn() };
     const processor = createGitHubEventProcessor({
       githubScanner,
       taskLookup,
@@ -47,7 +47,7 @@ describe('GitHubEventProcessor', () => {
       postState: undefined,
     });
 
-    expect(taskLookup.findTaskBySession).not.toHaveBeenCalled();
+    expect(taskLookup.viewTaskBySession).not.toHaveBeenCalled();
     expect(githubScanner.processEventsImmediate).not.toHaveBeenCalled();
   });
 
@@ -58,7 +58,7 @@ describe('GitHubEventProcessor', () => {
     };
     const processor = createGitHubEventProcessor({
       githubScanner,
-      taskLookup: { findTaskBySession: vi.fn().mockReturnValue({ id: 'task-1', status: 'completed' }) },
+      taskLookup: { viewTaskBySession: vi.fn().mockReturnValue({ id: 'task-1', status: 'completed' }) },
     });
 
     processor.process({
