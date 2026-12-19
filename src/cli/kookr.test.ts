@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
-import { HELP_TEXT, main } from '../../bin/kookr.js';
+import { HELP_TEXT, doctorCliDeps, main } from '../../bin/kookr.js';
 import { HELP_TEXT as RALPH_HELP_TEXT } from '../../bin/kookr-ralph.js';
 import { HELP_TEXT as SPAWN_HELP_TEXT } from '../../bin/kookr-spawn.js';
 import { HELP_TEXT as STATUS_HELP_TEXT } from '../../bin/kookr-status.js';
@@ -152,6 +152,18 @@ describe('kookr dispatcher', () => {
     await main({ argv: ['wat'], env: {}, out: deps.out, err: deps.err, exit: deps.exit });
     expect(deps.codes).toEqual([2]);
     expect(deps.errors.join('\n')).toContain('Unknown command: wat');
+  });
+
+  it('asks doctor to load the server .env for the real environment only', () => {
+    const out = makeDeps().out;
+    expect(doctorCliDeps({ env: process.env, out, cwd: '/work' })).toEqual({
+      env: process.env,
+      out,
+      cwd: '/work',
+      loadServerEnv: true,
+    });
+    // An injected environment (tests, embedding callers) must stay untouched.
+    expect(doctorCliDeps({ env: {}, out, cwd: '/work' }).loadServerEnv).toBe(false);
   });
 
   it('dispatches doctor help through the main binary', async () => {

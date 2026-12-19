@@ -10,7 +10,8 @@ interface GitHubEventScanner {
 }
 
 interface GitHubTaskLookup {
-  findTaskBySession(tmuxName: string): GitHubTask | null | undefined;
+  /** Read-only view (no clone): this runs on every hook event and only reads `id` and `status`. */
+  viewTaskBySession(tmuxName: string): GitHubTask | null | undefined;
 }
 
 export interface GitHubEventProcessorDeps {
@@ -30,7 +31,7 @@ export function createGitHubEventProcessor({
     process({ tmuxName, event, postState }) {
       // Feed events to GitHub scanner for immediate reference extraction.
       if (!githubScanner.isActive()) return;
-      const ghTask = taskLookup.findTaskBySession(tmuxName);
+      const ghTask = taskLookup.viewTaskBySession(tmuxName);
       if (ghTask && ghTask.status === 'inProgress') {
         const ghEvents = postState?.events.slice(-20) ?? [event];
         void githubScanner.processEventsImmediate(tmuxName, ghEvents, ghTask.id);

@@ -218,7 +218,11 @@ export function TaskDependencyEditor({ agent }: Props) {
             aria-haspopup="dialog"
             aria-expanded={menuOpen}
             aria-controls="task-dependency-menu"
-            onClick={() => setMenuOpen((current) => !current)}
+            onClick={() => {
+              // A message left by an earlier failed change must not greet a reopened menu.
+              setError(null);
+              setMenuOpen((current) => !current);
+            }}
           >
             <span>{relationCount}</span>
           </button>
@@ -231,6 +235,7 @@ export function TaskDependencyEditor({ agent }: Props) {
           blocks={blocks}
           tasksById={tasksById}
           saving={saving}
+          error={error}
           onRemove={removeEdge}
           onAdd={openAddDialog}
           onClose={() => setMenuOpen(false)}
@@ -260,6 +265,7 @@ function TaskDependencyMenu({
   blocks,
   tasksById,
   saving,
+  error,
   onRemove,
   onAdd,
   onClose,
@@ -268,6 +274,8 @@ function TaskDependencyMenu({
   blocks: TaskDependencyEdge[];
   tasksById: ReadonlyMap<string, TaskOption>;
   saving: boolean;
+  /** Why the last removal failed. Removal happens here, so the reason must show here. */
+  error: string | null;
   onRemove: (field: EdgeField, edge: TaskDependencyEdge) => void;
   onAdd: (field: EdgeField) => void;
   onClose: () => void;
@@ -330,6 +338,7 @@ function TaskDependencyMenu({
           Add downstream
         </button>
       </div>
+      {error && <div className="dependency-error" role="alert">{error}</div>}
     </div>
   );
 }

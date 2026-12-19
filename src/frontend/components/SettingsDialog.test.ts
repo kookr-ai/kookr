@@ -751,6 +751,64 @@ describe('SettingsDialog tabs', () => {
     }
   });
 
+  test('the relay status poll does not put the saved value back over what the operator is typing', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url === '/api/settings') {
+        return { ok: true, json: async () => DEFAULT_SETTINGS } as Response;
+      }
+      if (url === '/api/share/csrf-token') {
+        return { ok: true, json: async () => ({ csrfToken: 'csrf-relay' }) } as Response;
+      }
+      if (url === '/api/relay-connection' && !init) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: {
+              configured: true,
+              source: 'stored',
+              relayUrl: 'http://saved-relay.test',
+              nodeId: 'saved-node',
+              connectionState: 'connected',
+              relayConnected: true,
+            },
+          }),
+        } as Response;
+      }
+      throw new Error(`unexpected fetch ${String(url)}`);
+    });
+    await flush();
+
+    const sharingTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+      .find((tab) => tab.textContent?.trim() === 'Sharing');
+    await act(async () => {
+      sharingTab!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await flush();
+    await flush();
+
+    const relayUrlInput = () =>
+      Array.from(container.querySelectorAll<HTMLInputElement>('.settings-field input'))[0]!;
+    // The first load fills the form from the saved connection.
+    expect(relayUrlInput().value).toBe('http://saved-relay.test');
+
+    await act(async () => {
+      changeInput(relayUrlInput(), 'http://new-relay.test');
+    });
+    const pollsBefore = fetchMock.mock.calls.filter(([url, init]) => url === '/api/relay-connection' && !init).length;
+    await act(async () => {
+      vi.advanceTimersByTime(2_100);
+      await Promise.resolve();
+    });
+    await flush();
+    await flush();
+
+    const pollsAfter = fetchMock.mock.calls.filter(([url, init]) => url === '/api/relay-connection' && !init).length;
+    expect(pollsAfter).toBeGreaterThan(pollsBefore);
+    expect(relayUrlInput().value).toBe('http://new-relay.test');
+  });
+
   test('connects relay credentials from the Sharing tab with the share CSRF token', async () => {
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockImplementation(async (url, init) => {

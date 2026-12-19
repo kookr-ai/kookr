@@ -47,6 +47,17 @@ describe('redactCredentials', () => {
     expect(redactCredentials('curl -H "Authorization: Bearer eyJhbGciOi..."')).toMatch(/redacted/);
   });
 
+  // Fixtures are assembled from parts so secret scanners do not flag them.
+  it.each([
+    ['fine-grained GitHub token', ['github', '_pat_', 'A'.repeat(30)].join('')],
+    ['Slack bot credential', ['xoxb', '1234567890', 'abcdefghijklmnop'].join('-')],
+    ['Google API key', ['AIza', 'B'.repeat(35)].join('')],
+    ['GitLab personal access credential', ['glpat', 'c'.repeat(24)].join('-')],
+    ['password inside a URL', ['https://deploy', ':hunter2hunter2', '@example.com/repo.git'].join('')],
+  ])('redacts a bare %s that carries no keyword marker', (_label, sample) => {
+    expect(redactCredentials(`Fix the deploy using ${sample} today`)).toMatch(/redacted/);
+  });
+
   it('is case-insensitive', () => {
     expect(redactCredentials('PASSWORD=foo')).toMatch(/redacted/);
     expect(redactCredentials('Token=foo')).toMatch(/redacted/);

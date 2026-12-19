@@ -33,6 +33,19 @@ describe('SessionActivityProcessor', () => {
     expect(lastEventAt(store, taskId, 'agent-2')).toBeUndefined();
   });
 
+  // This runs once per hook event: it must read the owner through the
+  // non-cloning view, never the lookup that deep-copies the whole task.
+  test('does not deep-copy the owning task to stamp activity', () => {
+    const { store, taskId } = storeWithSessions();
+    const cloningLookup = vi.spyOn(store, 'findTaskBySession');
+    const processor = createSessionActivityProcessor({ taskLookup: store, now: () => 1234 });
+
+    processor.process('agent-1');
+
+    expect(cloningLookup).not.toHaveBeenCalled();
+    expect(lastEventAt(store, taskId, 'agent-1')).toBe(1234);
+  });
+
   // Regression for #4389: a hook event is liveness, not a change to the task.
   test('does not bump task.updatedAt but still marks the task dirty', () => {
     const { store, taskId } = storeWithSessions();
@@ -49,7 +62,7 @@ describe('SessionActivityProcessor', () => {
   test('does nothing when no owner task is found', () => {
     const recordSessionActivity = vi.fn();
     const processor = createSessionActivityProcessor({
-      taskLookup: { findTaskBySession: vi.fn().mockReturnValue(null), recordSessionActivity },
+      taskLookup: { viewTaskBySession: vi.fn().mockReturnValue(null), recordSessionActivity },
       now: () => 1234,
     });
 
@@ -61,7 +74,7 @@ describe('SessionActivityProcessor', () => {
     const recordSessionActivity = vi.fn();
     const processor = createSessionActivityProcessor({
       taskLookup: {
-        findTaskBySession: vi.fn().mockReturnValue({ id: 't1', sessions: [{ tmuxSession: 'other' }] }),
+        viewTaskBySession: vi.fn().mockReturnValue({ id: 't1', sessions: [{ tmuxSession: 'other' }] }),
         recordSessionActivity,
       },
       now: () => 1234,

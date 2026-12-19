@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { GROK_DEFAULT_AUTH_SCOPE } from '../adapters/grok-auth-preflight.js';
 import {
   buildDoctorJsonReport,
+  readServerDotenvFromDisk,
   DEFAULT_DASHBOARD_URL,
   DEFAULT_HOOK_REPLAY_FILE_BYTES_SOFT_BOUND,
   DEFAULT_HOOK_REPLAY_SESSION_SOFT_BOUND,
@@ -3415,6 +3416,69 @@ describe('kookr doctor codex resolution from the server .env (issue #3413)', () 
     const codex = report.checks.find((c) => c.id === 'agent.codex');
     expect(codex).toMatchObject({ status: 'ok', required: true });
     expect(codex?.summary).toContain(FORK_PATH);
+  });
+
+  it('reads the .env beside the installed package when the working directory has none', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'kookr-doctor-dotenv-'));
+    try {
+      const cwd = join(root, 'some-project');
+      const packageRoot = join(root, 'kookr-install');
+      mkdirSync(cwd);
+      mkdirSync(packageRoot);
+      writeFileSync(join(packageRoot, '.env'), `KOOKR_CODEX_BIN=${FORK_PATH}\n`);
+
+      const report = await buildDoctorJsonReport({
+        env: {},
+        cwd,
+        packageRoot,
+        commandRunner: commandRunner(codexFixtures('Usage: codex --plugin-dir <path>\n')),
+        access: async () => {},
+        now: () => new Date('2026-08-13T12:00:00.000Z'),
+        ...hermeticOps,
+        // Use the real on-disk reader, pointed at the temp directories above.
+        readServerDotenv: undefined,
+      });
+      const codex = report.checks.find((c) => c.id === 'agent.codex');
+      expect(codex).toMatchObject({ status: 'ok', required: true });
+      expect(codex?.summary).toContain(FORK_PATH);
+
+      // A `.env` in the working directory still wins over the package one.
+      writeFileSync(join(cwd, '.env'), 'KOOKR_CODEX_BIN=codex\n');
+      expect(readServerDotenvFromDisk(cwd, packageRoot)).toBe('KOOKR_CODEX_BIN=codex\n');
+
+      // A `.env` in the working directory that cannot be read (here: it is a
+      // directory) is not skipped in favour of the package one: the server
+      // would not load the package file either.
+      rmSync(join(cwd, '.env'));
+      mkdirSync(join(cwd, '.env'));
+      expect(readServerDotenvFromDisk(cwd, packageRoot)).toBeNull();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('loads the server .env before running the checks only when the binary asks for it', async () => {
+    const loadServerEnvFile = vi.fn();
+    const base = {
+      env: {},
+      cwd: '/somewhere/else',
+      packageRoot: '/opt/kookr-install',
+      out: { log: () => {}, error: () => {} },
+      commandRunner: commandRunner(happyFixtures()),
+      access: async () => {},
+      now: () => new Date('2026-08-13T12:00:00.000Z'),
+      ...hermeticOps,
+      loadServerEnvFile,
+    };
+
+    await runDoctorCli(['--json'], base);
+    expect(loadServerEnvFile).not.toHaveBeenCalled();
+
+    await runDoctorCli(['--json'], { ...base, loadServerEnv: true });
+    expect(loadServerEnvFile).toHaveBeenCalledExactlyOnceWith({
+      cwd: '/somewhere/else',
+      packageRoot: '/opt/kookr-install',
+    });
   });
 
   it('falls back to a bare `codex` when neither the env nor .env set it', async () => {

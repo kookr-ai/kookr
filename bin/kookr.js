@@ -1090,16 +1090,20 @@ async function runSignalEmitCommand(argv, { env = process.env, out = console, er
   process.exitCode = await mod.runSignalEmitCli(argv);
 }
 
+/**
+ * What `kookr doctor` hands to the doctor module. Doctor loads the server's
+ * `.env` itself, with the server's own loader, so the two cannot disagree; it
+ * does so only for the real process environment, never an injected one.
+ */
+function doctorCliDeps({ env, out, cwd }) {
+  return { env, out, cwd, loadServerEnv: env === process.env };
+}
+
 async function runDoctorCommand(argv, { env = process.env, out = console, err = console } = {}) {
   if (argv.includes('-h') || argv.includes('--help')) {
     out.log(DOCTOR_HELP_TEXT);
     process.exitCode = 0;
     return;
-  }
-  if (env === process.env) {
-    try {
-      process.loadEnvFile();
-    } catch {}
   }
   const here = dirname(fileURLToPath(import.meta.url));
   const distEntry = join(here, '..', 'dist', 'cli', 'kookr-doctor.js');
@@ -1111,7 +1115,7 @@ async function runDoctorCommand(argv, { env = process.env, out = console, err = 
     process.exit(1);
   }
   const mod = await importMaybeTs(entry);
-  process.exitCode = await mod.runDoctorCli(argv, { env, out, cwd: process.cwd() });
+  process.exitCode = await mod.runDoctorCli(argv, doctorCliDeps({ env, out, cwd: process.cwd() }));
 }
 
 async function runPrChecklistCommand(argv, { env = process.env, out = console, err = console } = {}) {
@@ -1188,4 +1192,4 @@ if (isInvokedDirectly()) {
   });
 }
 
-export { HELP_TEXT, main };
+export { HELP_TEXT, doctorCliDeps, main };
