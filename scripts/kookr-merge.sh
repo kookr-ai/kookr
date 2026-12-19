@@ -99,6 +99,7 @@ KOOKR_REVIEW_TIMEOUT_LABEL='review-skipped-timeout'
 KOOKR_REVIEW_HEAD_SHA_PREFIX='review-head-sha:'
 KOOKR_REVIEW_PATCH_ID_PREFIX='review-patch-id:'
 KOOKR_REVIEW_LANE_PREFIX='review-lane:'
+KOOKR_REVIEW_LANE_FALLBACK_PREFIX='review-lane-fallback:'
 
 # Integration-branch configuration reader (issue #3788); absent => behave as before.
 if [[ -f "$KOOKR_MERGE_DIR/lib/delivery-gate.sh" ]]; then
@@ -290,13 +291,14 @@ retarget_to_integration_branch() {
   RETARGETED_FROM="$default"
 }
 
-# normalize_review_lane — canonicalize review-lane aliases (`antigravity`, `agy-cli` -> `agy`).
+# normalize_review_lane — canonicalize review-lane aliases (`antigravity`, `agy-cli` -> `agy`; `claude-code` -> `claude`).
 # Portable across bash 3.2 (macOS) and bash 5+ (Linux). Mirrors normalizeReviewLane in independent-review.ts.
 normalize_review_lane() {
   local raw
   raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
   case "$raw" in
     antigravity|agy-cli) printf 'agy' ;;
+    claude-code) printf 'claude' ;;
     *) printf '%s' "$raw" ;;
   esac
 }
@@ -305,7 +307,8 @@ normalize_review_lane() {
 # Mirrors resolveRequiredReviewLane in src/core/independent-review.ts:
 #  1. Explicit KOOKR_MERGE_REQUIRED_REVIEW_LANE wins (`""`/`none`/`any`/`0`/`false` disables).
 #  2. Claude Kookr tasks (KOOKR_TASK_ID set + KOOKR_AGENT_TYPE=claude-code|claude) require `agy`.
-#  3. Otherwise empty (any lane accepted).
+#  3. Antigravity Kookr tasks (KOOKR_TASK_ID set + KOOKR_AGENT_TYPE=agy-cli|agy|antigravity) require `claude`.
+#  4. Otherwise empty (any lane accepted).
 resolve_required_review_lane() {
   if [[ -n "${KOOKR_MERGE_REQUIRED_REVIEW_LANE+x}" ]]; then
     local explicit
@@ -320,6 +323,7 @@ resolve_required_review_lane() {
     agent_type="$(printf '%s' "${KOOKR_AGENT_TYPE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     case "$agent_type" in
       claude-code|claude) printf 'agy'; return 0 ;;
+      agy-cli|agy|antigravity) printf 'claude'; return 0 ;;
     esac
   fi
 }
@@ -360,10 +364,13 @@ require_review_verdict() {
   # shellcheck disable=SC2016  # jq program, not shell
   local program='
     def strip: gsub("^\\s+|\\s+$"; "");
-    def norm_lane: ascii_downcase | strip | if . == "antigravity" or . == "agy-cli" then "agy" else . end;
+    def norm_lane: ascii_downcase | strip | if . == "antigravity" or . == "agy-cli" then "agy" elif . == "claude-code" then "claude" else . end;
     def field($lines; $prefix):
       ( [ $lines[] | select(ascii_downcase | startswith($prefix)) ] | last // "" )
       | ascii_downcase | ltrimstr($prefix) | strip;
+    def field_raw($lines; $prefix):
+      ( [ $lines[] | select(ascii_downcase | startswith($prefix)) ] | last // "" )
+      | .[($prefix | length):] | strip;
     def trusted: ((.authorAssociation // "") | ascii_upcase) as $a
       | (["OWNER","MEMBER","COLLABORATOR"] | index($a)) != null;
     def mentions_head($body; $head):
@@ -429,7 +436,8 @@ require_review_verdict() {
         | select($verdict == "pass" or $verdict == "block")
         | { ts: ($ts // ""), verdict: $verdict,
             sha: field($lines; $shaPrefix), pid: field($lines; $pidPrefix),
-            lane: field($lines; $lanePrefix) } ];
+            lane: field($lines; $lanePrefix),
+            fallback: field_raw($lines; $fallbackPrefix) } ];
     ([ .labels[]?.name | ascii_downcase ] | index($tlabel)) as $hasLabel
     | verdicts as $vs
     | ( $vs | sort_by(.ts) | last ) as $v
@@ -458,6 +466,8 @@ require_review_verdict() {
         | tostring
       elif $mode == "latest-lane" then
         (if $v != null and $v.lane != "" then $v.lane else "none" end)
+      elif $mode == "latest-fallback" then
+        (if $v != null then $v.fallback else "" end)
       elif $mode == "unmarked-pass" then
         unmarked_pass_ref
       elif $v == null then
@@ -470,12 +480,13 @@ require_review_verdict() {
         "block:stale-verdict"
       elif $blockedThis then
         "block:sticky-block"
-      elif ($reqLane != "" and (($v.lane | norm_lane) != ($reqLane | norm_lane))) then
+      elif ($reqLane != "" and (($v.lane | norm_lane) != ($reqLane | norm_lane))
+            and ((($v.lane | norm_lane) == "") or ($v.fallback == ""))) then
         "block:wrong-lane"
       elif $shaMatch then
-        "allow:pass"
+        (if ($reqLane != "" and (($v.lane | norm_lane) != ($reqLane | norm_lane))) then "allow:pass-fallback" else "allow:pass" end)
       else
-        "allow:pass-patch-id"
+        (if ($reqLane != "" and (($v.lane | norm_lane) != ($reqLane | norm_lane))) then "allow:pass-patch-id-fallback" else "allow:pass-patch-id" end)
       end
   '
   run_gate_program() {
@@ -486,6 +497,7 @@ require_review_verdict() {
       --arg shaPrefix "$KOOKR_REVIEW_HEAD_SHA_PREFIX" \
       --arg pidPrefix "$KOOKR_REVIEW_PATCH_ID_PREFIX" \
       --arg lanePrefix "$KOOKR_REVIEW_LANE_PREFIX" \
+      --arg fallbackPrefix "$KOOKR_REVIEW_LANE_FALLBACK_PREFIX" \
       --arg head "$head_sha" \
       --arg cpid "$current_pid" \
       --arg reqLane "$required_lane" \
@@ -521,6 +533,14 @@ require_review_verdict() {
       echo "kookr-merge: review verdict matches the PR diff (patch id); head moved without changing the diff"
       return 0
       ;;
+    allow:pass-patch-id-fallback)
+      echo "kookr-merge: review verdict matches the PR diff (patch id) via fallback lane '$(run_gate_program latest-lane)' ($(run_gate_program latest-fallback)); head moved without changing the diff"
+      return 0
+      ;;
+    allow:pass-fallback)
+      echo "kookr-merge: independent-review gate: pass via fallback lane '$(run_gate_program latest-lane)' ($(run_gate_program latest-fallback))"
+      return 0
+      ;;
     allow:*)
       echo "kookr-merge: independent-review gate: ${decision#allow:}"
       return 0
@@ -553,8 +573,20 @@ require_review_verdict() {
         wrong-lane)
           local actual_lane
           actual_lane="$(run_gate_program latest-lane)"
-          why="the latest 'pass' came from review-lane '$actual_lane', but this task requires review-lane '$required_lane' (Claude Kookr tasks must be reviewed by Antigravity)"
-          next_cmd="run the Antigravity review lane (agy-review-lane.mjs in the independent-merge-review skill) for head ${head_sha:-<unknown>} and post a verdict with 'review-lane: $required_lane', then run: $(rerun_command)"
+          case "$required_lane" in
+            agy)
+              why="the latest 'pass' came from review-lane '$actual_lane', but this task requires cross-harness review-lane 'agy' (Claude Kookr tasks use Antigravity by default; fallback requires a non-empty 'review-lane-fallback:' reason)"
+              next_cmd="run the Antigravity review lane (agy-review-lane.mjs in the independent-merge-review skill) for head ${head_sha:-<unknown>} and post a verdict with 'review-lane: agy' (or if Antigravity is unavailable/quota-exhausted after retry, fall back to a fresh-context Claude reviewer and include 'review-lane-fallback: <reason>'), then run: $(rerun_command)"
+              ;;
+            claude)
+              why="the latest 'pass' came from review-lane '$actual_lane', but this task requires cross-harness review-lane 'claude' (Antigravity Kookr tasks use Claude by default; fallback requires a non-empty 'review-lane-fallback:' reason)"
+              next_cmd="run the Claude review lane (claude-review-lane.mjs in the independent-merge-review skill) for head ${head_sha:-<unknown>} and post a verdict with 'review-lane: claude' (or if Claude is unavailable/quota-exhausted after retry, fall back to a fresh-context Antigravity reviewer and include 'review-lane-fallback: <reason>'), then run: $(rerun_command)"
+              ;;
+            *)
+              why="the latest 'pass' came from review-lane '$actual_lane', but this task requires review-lane '$required_lane' (or a non-empty 'review-lane-fallback:' reason when '$required_lane' is unavailable)"
+              next_cmd="run the '$required_lane' review lane (independent-merge-review skill) for head ${head_sha:-<unknown>} and post a verdict with 'review-lane: $required_lane' (or record 'review-lane-fallback: <reason>' if unavailable), then run: $(rerun_command)"
+              ;;
+          esac
           ;;
         *) why="${decision#block:}" ;;
       esac

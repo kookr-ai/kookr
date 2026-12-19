@@ -261,13 +261,16 @@ reviewers' own working time.
    file (`*.test.*`, `*.spec.*`, including shell tests such as `*.test.sh`). Skill, playbook, agent, `CLAUDE.md` and other
    Markdown that defines behaviour is **not** docs. For such a diff, drop the
    `correctness` and `test` bodies and send only the `lint-like` bodies. This
-   pass may run on the cheap `lint-like` model (for non-Claude tasks); you still
+   pass may run on the cheap `lint-like` model (for non-paired tasks); you still
    post the normal marked verdict comment (`independent-merge-review` §3) from
    its returned text, with "lint-level pass" in its summary line,
    because the merge wrapper needs a `pass` for every pull request. For Claude
-   Kookr tasks (`KOOKR_AGENT_TYPE=claude-code`), every independent review —
-   including this lint-level pass — MUST still run through Antigravity
-   (`agy-review-lane.mjs`, `review-lane: agy`).
+   Kookr tasks (`KOOKR_AGENT_TYPE=claude-code`), run through Antigravity
+   (`agy-review-lane.mjs`, `review-lane: agy`); for Antigravity Kookr tasks
+   (`KOOKR_AGENT_TYPE=agy-cli`), run through Claude (`claude-review-lane.mjs`,
+   `review-lane: claude`), falling back to same-harness fresh-context review
+   with `review-lane-fallback: <reason>` only when the primary lane exits 3
+   (unavailable or quota-exhausted).
 4. **The marker records the started review.** The hook checks the marker
    before the fast gate runs, so the marker cannot mean "review passed".
    Write it right after starting the reviewer on H:

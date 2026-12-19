@@ -87,13 +87,15 @@ describe('independent-merge-review skill (issue #3027)', () => {
     expect(elseIdx).toBeGreaterThan(advisoryIdx);
   });
 
-  test('requires Antigravity (agy) review lane for Claude Kookr tasks with no fallback', () => {
+  test('pairs Claude <-> Antigravity cross-harness review with quota fallback', () => {
     expect(skill).toContain('agy-review-lane.mjs');
+    expect(skill).toContain('claude-review-lane.mjs');
     expect(skill).toContain('KOOKR_AGENT_TYPE=claude-code');
+    expect(skill).toContain('KOOKR_AGENT_TYPE=agy-cli');
     expect(skill).toContain('review-lane: agy');
+    expect(skill).toContain('review-lane: claude');
+    expect(skill).toContain('review-lane-fallback:');
     expect(skill).toMatch(/wrong-lane/);
-    expect(skill).toMatch(/Antigravity \(`agy`\) is the only permitted\s+reviewer lane/);
-    expect(skill).toMatch(/do NOT fall back to Claude or Codex/i);
   });
 
   test('specifies that the reviewer returns text and the author task posts the marked verdict block', () => {

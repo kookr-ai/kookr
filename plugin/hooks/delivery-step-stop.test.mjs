@@ -14,7 +14,14 @@ const tu = (id, command) =>
 const tr = (id, text, is_error) =>
   JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: text, is_error }] } });
 const SHA = 'a'.repeat(40);
-const verdict = (v, sha = SHA, lane = 'claude') => `<!-- kookr-independent-review -->\nkookr-review-verdict: ${v}\nreview-lane: ${lane}\nreview-head-sha: ${sha}`;
+const verdict = (v, sha = SHA, lane = 'claude', laneFallback = null) =>
+  [
+    '<!-- kookr-independent-review -->',
+    `kookr-review-verdict: ${v}`,
+    `review-lane: ${lane}`,
+    ...(laneFallback ? [`review-lane-fallback: ${laneFallback}`] : []),
+    `review-head-sha: ${sha}`,
+  ].join('\n');
 // Plain strings are comments by a trusted author (MEMBER); objects are passed as given.
 const pr = (comments = []) => ({
   number: 7,
@@ -120,17 +127,18 @@ describe('trusted comment authors (#4335)', () => {
 });
 
 describe('latestVerdict', () => {
-  it('takes the most recent verdict and extracts lane', () => {
-    expect(latestVerdict([verdict('block', SHA, 'codex'), 'chatter', verdict('pass', SHA, 'agy')])).toEqual({
+  it('takes the most recent verdict and extracts lane and fallback reason', () => {
+    expect(latestVerdict([verdict('block', SHA, 'codex'), 'chatter', verdict('pass', SHA, 'agy', 'claude quota exhausted')])).toEqual({
       verdict: 'pass',
       headSha: SHA,
       lane: 'agy',
+      laneFallback: 'claude quota exhausted',
     });
   });
 });
 
-describe('required review-lane enforcement (Claude Kookr tasks -> Antigravity)', () => {
-  it('nudges a Claude Kookr task when no verdict exists or when verdict came from non-agy lane', () => {
+describe('required review-lane enforcement (cross-harness Claude <-> Antigravity + fallback)', () => {
+  it('nudges a Claude Kookr task when no verdict exists or when verdict came from non-agy lane without fallback', () => {
     expect(decide({ event: ev(), testOutcome: 'green', pr: pr(), mergeAuthority: true, requiredLane: 'agy' }))
       .toMatch(/agy-review-lane\.mjs/);
     expect(decide({ event: ev(), testOutcome: 'green', pr: pr([verdict('pass', SHA, 'claude')]), mergeAuthority: true, requiredLane: 'agy' }))
@@ -141,19 +149,40 @@ describe('required review-lane enforcement (Claude Kookr tasks -> Antigravity)',
       .toMatch(/kookr merge/);
     expect(decide({ event: ev(), testOutcome: 'green', pr: pr([verdict('pass', SHA, 'antigravity')]), mergeAuthority: true, requiredLane: 'agy' }))
       .toMatch(/kookr merge/);
+    expect(decide({ event: ev(), testOutcome: 'green', pr: pr([verdict('pass', SHA, 'claude', 'agy quota exhausted')]), mergeAuthority: true, requiredLane: 'agy' }))
+      .toMatch(/kookr merge/);
+  });
+
+  it('nudges an Antigravity Kookr task when no verdict exists or when verdict came from non-claude lane without fallback', () => {
+    expect(decide({ event: ev(), testOutcome: 'green', pr: pr(), mergeAuthority: true, requiredLane: 'claude' }))
+      .toMatch(/claude-review-lane\.mjs/);
+    expect(decide({ event: ev(), testOutcome: 'green', pr: pr([verdict('pass', SHA, 'agy')]), mergeAuthority: true, requiredLane: 'claude' }))
+      .toMatch(/requires review-lane 'claude'/);
+    expect(decide({ event: ev(), testOutcome: 'green', pr: pr([verdict('pass', SHA, 'claude')]), mergeAuthority: true, requiredLane: 'claude' }))
+      .toMatch(/kookr merge/);
+    expect(decide({ event: ev(), testOutcome: 'green', pr: pr([verdict('pass', SHA, 'claude-code')]), mergeAuthority: true, requiredLane: 'claude' }))
+      .toMatch(/kookr merge/);
+    expect(decide({ event: ev(), testOutcome: 'green', pr: pr([verdict('pass', SHA, 'agy', 'claude quota exhausted')]), mergeAuthority: true, requiredLane: 'claude' }))
+      .toMatch(/kookr merge/);
   });
 
   it('normalizeReviewLane and resolveRequiredReviewLane match src/core/independent-review.ts', () => {
-    for (const lane of ['agy', 'AGY-CLI', 'antigravity', 'claude', 'codex', '', null, undefined]) {
+    for (const lane of ['agy', 'AGY-CLI', 'antigravity', 'claude', 'claude-code', 'codex', '', null, undefined]) {
       expect(normalizeReviewLane(lane)).toBe(normalizeReviewLaneTs(lane));
     }
     const cases = [
       { env: { KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'claude-code' }, task: null },
       { env: { KOOKR_TASK_ID: 't1' }, task: { agentType: 'claude-code' } },
       { env: { KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'agy-cli' }, task: { agentType: 'claude-code' } },
+      { env: { KOOKR_TASK_ID: 't1' }, task: { agentType: 'agy-cli' } },
+      { env: { KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'antigravity' }, task: null },
+      { env: { KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'codex-cli' }, task: null },
       { env: { KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'claude-code', KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'none' }, task: null },
+      { env: { KOOKR_TASK_ID: 't1', KOOKR_AGENT_TYPE: 'agy-cli', KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'none' }, task: null },
       { env: { KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'antigravity' }, task: null },
+      { env: { KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'claude-code' }, task: null },
       { env: { KOOKR_AGENT_TYPE: 'claude-code' }, task: null },
+      { env: { KOOKR_AGENT_TYPE: 'agy-cli' }, task: null },
       { env: {}, task: null },
     ];
     for (const c of cases) {

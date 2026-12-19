@@ -38,6 +38,14 @@ export const REVIEW_PATCH_ID_LINE_PREFIX = 'review-patch-id:';
 export const REVIEW_LANE_LINE_PREFIX = 'review-lane:';
 
 /**
+ * Optional line recording why a same-harness (or non-primary) fallback lane was
+ * used when the primary cross-harness lane was unavailable or quota-exhausted.
+ * When non-empty alongside a non-empty `review-lane:`, the gate allows the
+ * fallback verdict instead of refusing with `wrong-lane`.
+ */
+export const REVIEW_LANE_FALLBACK_LINE_PREFIX = 'review-lane-fallback:';
+
+/**
  * Label applied when the reviewer did not return a verdict inside the latency
  * budget. It is telemetry only; it never authorizes an autonomous merge.
  */
@@ -49,8 +57,11 @@ export const REQUIRE_REVIEW_ENV = 'KOOKR_MERGE_REQUIRE_REVIEW';
 /**
  * Env var that pins the required `review-lane:` for `kookr-merge.sh`, `deliver.ts`,
  * and the stop hook. Set to `none`/`any`/`0`/`false` to disable lane pinning.
- * When unset, Claude Kookr tasks (`KOOKR_TASK_ID` + `KOOKR_AGENT_TYPE=claude-code`)
- * default to requiring `agy` (Antigravity).
+ * When unset, Kookr tasks use cross-harness pairing by default:
+ * - Claude tasks (`KOOKR_TASK_ID` + `KOOKR_AGENT_TYPE=claude-code|claude`) -> `agy`
+ * - Antigravity tasks (`KOOKR_TASK_ID` + `KOOKR_AGENT_TYPE=agy-cli|agy|antigravity`) -> `claude`
+ * Same-harness fallback is allowed when the verdict records a non-empty
+ * `review-lane-fallback:` reason (e.g. primary lane quota exhausted / exit 3).
  */
 export const REQUIRE_REVIEW_LANE_ENV = 'KOOKR_MERGE_REQUIRED_REVIEW_LANE';
 
@@ -60,17 +71,22 @@ export const AGENT_TYPE_ENV = 'KOOKR_AGENT_TYPE';
 /** Canonical review lane required for Claude Kookr tasks. */
 export const CLAUDE_REQUIRED_REVIEW_LANE = 'agy';
 
+/** Canonical review lane required for Antigravity Kookr tasks. */
+export const AGY_REQUIRED_REVIEW_LANE = 'claude';
+
 export type ReviewVerdict = 'pass' | 'block';
 export type ReviewLane = 'agy' | 'codex' | 'claude' | string;
 
 /**
- * Normalize a review-lane identifier so aliases (`antigravity`, `agy-cli`) match
- * the canonical `agy` lane. Returns null for empty/absent values.
+ * Normalize a review-lane identifier so aliases (`antigravity`, `agy-cli` -> `agy`;
+ * `claude-code` -> `claude`) match their canonical lane names. Returns null for
+ * empty/absent values.
  */
 export function normalizeReviewLane(lane: string | null | undefined): string | null {
   const value = (lane ?? '').trim().toLowerCase();
   if (!value) return null;
   if (value === 'antigravity' || value === 'agy-cli') return CLAUDE_REQUIRED_REVIEW_LANE;
+  if (value === 'claude-code') return AGY_REQUIRED_REVIEW_LANE;
   return value;
 }
 
@@ -82,7 +98,9 @@ export function normalizeReviewLane(lane: string | null | undefined): string | n
  *     disables lane pinning; any other value pins that normalized lane.
  *  2. Claude Kookr task (`KOOKR_TASK_ID` set and `agentType` / `KOOKR_AGENT_TYPE`
  *     is `claude-code` or `claude`): requires `agy` (Antigravity).
- *  3. Otherwise: `null` (any lane accepted).
+ *  3. Antigravity Kookr task (`KOOKR_TASK_ID` set and `agentType` / `KOOKR_AGENT_TYPE`
+ *     is `agy-cli`, `agy`, or `antigravity`): requires `claude` (Claude Code).
+ *  4. Otherwise: `null` (any lane accepted).
  */
 export function resolveRequiredReviewLane(
   env: Record<string, string | undefined> = process.env,
@@ -100,6 +118,9 @@ export function resolveRequiredReviewLane(
   if (hasTaskId && (rawAgent === 'claude-code' || rawAgent === 'claude')) {
     return CLAUDE_REQUIRED_REVIEW_LANE;
   }
+  if (hasTaskId && (rawAgent === 'agy-cli' || rawAgent === 'agy' || rawAgent === 'antigravity')) {
+    return AGY_REQUIRED_REVIEW_LANE;
+  }
   return null;
 }
 
@@ -109,6 +130,8 @@ export interface ParsedVerdict {
   /** Stable patch id of the reviewed diff, when the verdict carries one. */
   patchId?: string | null;
   lane: ReviewLane | null;
+  /** Non-empty fallback reason (`review-lane-fallback:`) when primary lane was unavailable/quota-exhausted. */
+  laneFallback?: string | null;
 }
 
 export interface ReviewComment {
@@ -156,6 +179,7 @@ export function parseVerdictComment(body: string): ParsedVerdict | null {
   let headSha: string | null = null;
   let patchId: string | null = null;
   let lane: ReviewLane | null = null;
+  let laneFallback: string | null = null;
 
   for (const rawLine of body.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -171,11 +195,17 @@ export function parseVerdictComment(body: string): ParsedVerdict | null {
     } else if (line.toLowerCase().startsWith(REVIEW_LANE_LINE_PREFIX)) {
       const value = line.slice(REVIEW_LANE_LINE_PREFIX.length).trim();
       if (value) lane = value.toLowerCase();
+    } else if (line.toLowerCase().startsWith(REVIEW_LANE_FALLBACK_LINE_PREFIX)) {
+      const value = line.slice(REVIEW_LANE_FALLBACK_LINE_PREFIX.length).trim();
+      if (value) laneFallback = value;
     }
   }
 
   if (!verdict) return null;
-  return patchId ? { verdict, headSha, patchId, lane } : { verdict, headSha, lane };
+  const parsed: ParsedVerdict = { verdict, headSha, lane };
+  if (patchId) parsed.patchId = patchId;
+  if (laneFallback) parsed.laneFallback = laneFallback;
+  return parsed;
 }
 
 /**
@@ -328,9 +358,11 @@ export interface MergeReviewGateInput {
   /** Defaults to true. When false the gate is a no-op (`disabled`). */
   requireReview?: boolean;
   /**
-   * Optional required `review-lane:` (e.g. `'agy'` for Claude Kookr tasks).
-   * When set, a `pass` verdict whose lane is missing or does not match
-   * (after {@link normalizeReviewLane}) is refused with code `'wrong-lane'`.
+   * Optional required `review-lane:` (e.g. `'agy'` for Claude Kookr tasks,
+   * `'claude'` for Antigravity Kookr tasks). When set, a `pass` verdict whose
+   * lane is missing, or whose lane does not match (after {@link normalizeReviewLane})
+   * without a non-empty `review-lane-fallback:` reason, is refused with code
+   * `'wrong-lane'`.
    */
   requiredLane?: ReviewLane | null;
 }
@@ -461,20 +493,27 @@ export function evaluateMergeReviewGate(input: MergeReviewGateInput): MergeRevie
       }
       const requiredLane = normalizeReviewLane(input.requiredLane);
       const actualLane = normalizeReviewLane(verdict.lane);
-      if (requiredLane && actualLane !== requiredLane) {
+      const hasFallback = Boolean(actualLane) && Boolean(verdict.laneFallback?.trim());
+      if (requiredLane && actualLane !== requiredLane && !hasFallback) {
         return {
           allowed: false,
           code: 'wrong-lane',
-          reason: `independent-review PASS came from lane '${verdict.lane ?? 'none'}', but this task requires review-lane '${requiredLane}' — re-run the required reviewer lane and post a fresh verdict`,
+          reason: `independent-review PASS came from lane '${verdict.lane ?? 'none'}', but this task requires review-lane '${requiredLane}' — re-run the required reviewer lane and post a fresh verdict (or record 'review-lane-fallback: <reason>' if '${requiredLane}' is unavailable/quota-exhausted)`,
           verdict,
         };
       }
+      const fallbackSuffix =
+        requiredLane && actualLane !== requiredLane && hasFallback
+          ? ` (fallback lane '${actualLane}': ${verdict.laneFallback!.trim()})`
+          : '';
       return {
         allowed: true,
         code: 'pass',
-        reason: shaMatch
-          ? 'independent-review verdict is PASS for the current head'
-          : 'independent-review verdict is PASS for the current diff (patch id); the head moved without changing the diff',
+        reason:
+          (shaMatch
+            ? 'independent-review verdict is PASS for the current head'
+            : 'independent-review verdict is PASS for the current diff (patch id); the head moved without changing the diff') +
+          fallbackSuffix,
         verdict,
         boundBy: shaMatch ? 'head-sha' : 'patch-id',
       };
