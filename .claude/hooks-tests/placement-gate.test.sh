@@ -185,6 +185,41 @@ assert_case \
   0 \
   ""
 
+# An event that names no skills/ or agents/ path leaves before git or node start.
+# Stand-ins first on PATH record any start; the real tools stay reachable for
+# the control case, which must still reach both.
+stub_dir=$(cd "$(mktemp -d -t placement-gate-stub.XXXXXX)" && pwd -P)
+real_git=$(command -v git)
+real_node=$(command -v node)
+printf '#!/bin/sh\necho git >> "%s/started"\nexec "%s" "$@"\n' "$stub_dir" "$real_git" > "$stub_dir/git"
+printf '#!/bin/sh\necho node >> "%s/started"\nexec "%s" "$@"\n' "$stub_dir" "$real_node" > "$stub_dir/node"
+chmod +x "$stub_dir/git" "$stub_dir/node"
+
+run_with_stubs() {
+  : > "$stub_dir/started"
+  (cd "$kookr_repo" && printf '%s' "$1" | PATH="$stub_dir:$PATH" "$GATE" >/dev/null 2>&1) || true
+}
+
+unrelated_event=$(event_bash "ls -la && pnpm test")
+run_with_stubs "$unrelated_event"
+if [ -s "$stub_dir/started" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL: unrelated command starts no subprocess — started: %s\n' "$(tr '\n' ' ' < "$stub_dir/started")" >&2
+else
+  PASS=$((PASS + 1))
+  printf 'PASS: unrelated command starts no subprocess\n'
+fi
+
+run_with_stubs "$(event_write "$kookr_repo/.claude/skills/stub-check/SKILL.md")"
+if grep -q '^git$' "$stub_dir/started" && grep -q '^node$' "$stub_dir/started"; then
+  PASS=$((PASS + 1))
+  printf 'PASS: a skills path still reaches git and node\n'
+else
+  FAIL=$((FAIL + 1))
+  printf 'FAIL: a skills path still reaches git and node — started: %s\n' "$(tr '\n' ' ' < "$stub_dir/started")" >&2
+fi
+
+rm -rf "$stub_dir"
 rm -rf "$kookr_repo" "$plain_repo"
 
 if [ "$FAIL" -ne 0 ]; then

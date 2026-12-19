@@ -90,6 +90,22 @@ describe('exclusion filters', () => {
     expect(exclusionReason('Run the narrow test first; a 40-char sha like 0123456789abcdef0123456789abcdef01234567 is fine')).toBeNull();
   });
 
+  it('drops vendor tokens that only the shared token list knows', () => {
+    const fake = (...parts: string[]): string => parts.join('');
+    for (const token of [
+      fake('sk_', 'live_0123456789abcdefghij'),
+      fake('glpat', '-0123456789abcdefghij'),
+      fake('hf', '_0123456789abcdefghij'),
+      fake('npm', '_0123456789abcdefghij'),
+      fake('pypi', '-0123456789abcdefghij'),
+      fake('dckr', '_pat_0123456789abcdefghij'),
+      fake('AI', 'za0123456789abcdefghijklmn'),
+    ]) {
+      expect(exclusionReason(`set it with ${token} before the run`), token.slice(0, 6)).toBe('secret');
+    }
+    expect(exclusionReason('npm_config_registry and hf_hub are plain names')).toBeNull();
+  });
+
   it('redacts home directories, keeps the rest of the path', () => {
     expect(redactHomePaths('see /home/someone/.cache/x and /Users/other/y')).toBe('see ~/.cache/x and ~/y');
   });

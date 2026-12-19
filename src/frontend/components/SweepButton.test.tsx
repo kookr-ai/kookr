@@ -166,4 +166,21 @@ describe('SweepButton confirm dialog', () => {
     expect(send).toHaveBeenCalledWith({ type: 'workspace:sweep' });
     expect(useKookrStore.getState().sweepRunning).toBe(true);
   });
+
+  test('a sweep that could not be sent (socket closed) does not leave the button stuck on "in progress"', async () => {
+    const { container, root, send } = await renderSweepButton({ send: vi.fn(() => false) });
+    roots.push(root);
+
+    await openConfirm(container);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="sweep-confirm-go"]')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(send).toHaveBeenCalledWith({ type: 'workspace:sweep' });
+    expect(useKookrStore.getState().sweepRunning).toBe(false);
+    expect(container.querySelector('[data-testid="sweep-confirm"]')).toBeNull();
+  });
 });

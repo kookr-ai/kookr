@@ -568,6 +568,28 @@ describe('kookr issue main — owner / list outcomes', () => {
 });
 
 describe('kookr issue main — R25 unreachable-server handling', () => {
+  it('claim with both default ports answering fails closed at once and names KOOKR_PORT', async () => {
+    const { out, err, errs } = mkIO();
+    const exit = mkExit();
+    const sleep = mkSleep();
+    const fetchMock = vi.fn(async () => jsonResponse({ status: 'ok', serverStartedAt: '2026-12-19T00:00:00.000Z' }, 200));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await main({ argv: ['claim', '779'], env: { KOOKR_TASK_ID: 't-1' }, out, err, exit, sleep });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // Still fail closed, but without the 13 s retry ladder: the state is not transient.
+    expect(exit.calls).toEqual([EXIT_NO_SERVER]);
+    expect(sleep.calls).toEqual([]);
+    const text = errs.join('\n');
+    expect(text).toMatch(/two Kookr instances are reachable on :4800 and :4801/);
+    expect(text).toMatch(/KOOKR_PORT/);
+    expect(text).toMatch(/do NOT start work on this issue/);
+    expect(text).not.toMatch(/no Kookr server reachable/);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/issue'))).toBe(false);
+  });
+
   it('claim retries 3 times with 1s/3s/9s backoff, then exits 3', async () => {
     const { out, err, errs } = mkIO();
     const exit = mkExit();

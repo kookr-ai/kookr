@@ -26,6 +26,7 @@
  * task, so it gets none: it still counts as a source, but never as a task.
  */
 import { createHash } from 'node:crypto';
+import { redactPrefixedSecretsAndPem } from '../../shared/redact-secrets.js';
 
 export type PoolSource = 'agent-task-lessons' | 'notebooks' | '_wisdom';
 /** The package's source kinds that this run produces. */
@@ -127,6 +128,9 @@ export type ExclusionReason = 'secret' | 'personal-data' | 'agent-message';
 /** Why `text` must not enter the pool or the store, or null when it may. */
 export function exclusionReason(text: string): ExclusionReason | null {
   if (SECRET_PATTERNS.some((re) => re.test(text))) return 'secret';
+  // The shared vendor-token list knows prefixes the list above does not
+  // (Stripe, GitLab, Hugging Face, npm, PyPI, Docker, Google, Telegram).
+  if (redactPrefixedSecretsAndPem(text) !== text) return 'secret';
   if (PERSONAL_PATTERNS.some((re) => re.test(text))) return 'personal-data';
   if (AGENT_MESSAGE_PATTERNS.some((re) => re.test(text))) return 'agent-message';
   return null;

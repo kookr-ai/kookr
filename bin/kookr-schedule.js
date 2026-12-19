@@ -217,7 +217,12 @@ async function attemptOnce({ env, invoke }) {
   if (resolved.kind === 'invalid_port') {
     return { kind: 'invalid_port', raw: resolved.raw };
   }
-  if (resolved.kind === 'ambiguous' || resolved.kind === 'none') {
+  if (resolved.kind === 'ambiguous') {
+    // Two servers answered: not "no server". Carried on the outcome so the
+    // message can say so and name KOOKR_PORT.
+    return { kind: 'unreachable', ambiguousPorts: resolved.ports };
+  }
+  if (resolved.kind === 'none') {
     return { kind: 'unreachable' };
   }
   try {
@@ -351,19 +356,36 @@ function invalidPort({ args, out, err, exit, raw }) {
 const NO_SERVER_MESSAGE =
   'kookr schedule: no Kookr server reachable — start the server (or set KOOKR_PORT / KOOKR_API_BASE_URL).';
 
-function noServer({ args, out, err, exit }) {
+// What to tell the operator when no request went through. Two servers answering
+// (stable on one default port, a dev server on the other) and a request that
+// failed against a live server are not "no server": each gets its own wording.
+function noServerReport(outcome) {
+  const ports = outcome && Array.isArray(outcome.ambiguousPorts) ? outcome.ambiguousPorts : null;
+  if (ports) {
+    return {
+      code: 'AMBIGUOUS_PORT',
+      message: `kookr schedule: two Kookr instances are reachable on ${ports.map((p) => `:${p}`).join(' and ')}. Set KOOKR_PORT to choose one.`,
+      details: { subcommand: 'schedule', ports },
+    };
+  }
+  const cause = outcome && typeof outcome.error === 'string' && outcome.error !== '' ? ` (${outcome.error})` : '';
+  return { code: 'NO_SERVER', message: `${NO_SERVER_MESSAGE}${cause}`, details: { subcommand: 'schedule' } };
+}
+
+function noServer({ outcome, args, out, err, exit }) {
+  const report = noServerReport(outcome);
   if (args.json) {
     return exitJson({
       out,
       exit,
       exitCode: EXIT_NO_SERVER,
       ok: false,
-      code: 'NO_SERVER',
-      message: NO_SERVER_MESSAGE,
-      details: { subcommand: 'schedule' },
+      code: report.code,
+      message: report.message,
+      details: report.details,
     });
   }
-  err.error(NO_SERVER_MESSAGE);
+  err.error(report.message);
   return exit(EXIT_NO_SERVER);
 }
 
@@ -412,7 +434,7 @@ async function handleList({ args, env, out, err, exit }) {
   const listPath = args.archived ? `${API_PATH}/archived` : API_PATH;
   const outcome = await attemptOnce({ env, invoke: (baseUrl) => requestJson({ baseUrl, method: 'GET', path: listPath }) });
   if (outcome.kind === 'invalid_port') return invalidPort({ args, out, err, exit, raw: outcome.raw });
-  if (outcome.kind === 'unreachable') return noServer({ args, out, err, exit });
+  if (outcome.kind === 'unreachable') return noServer({ outcome: outcome, args, out, err, exit });
 
   const { status, json, text } = outcome.result;
   if (status !== 200) return serverError({ args, out, err, exit, status, json, text });
@@ -463,7 +485,7 @@ async function handleRun({ args, env, out, err, exit }) {
     invoke: (baseUrl) => requestJson({ baseUrl, method: 'POST', path: `${API_PATH}/${encodeURIComponent(id)}/run` }),
   });
   if (outcome.kind === 'invalid_port') return invalidPort({ args, out, err, exit, raw: outcome.raw });
-  if (outcome.kind === 'unreachable') return noServer({ args, out, err, exit });
+  if (outcome.kind === 'unreachable') return noServer({ outcome: outcome, args, out, err, exit });
 
   const { status, json, text } = outcome.result;
   if (status !== 200) return serverError({ args, out, err, exit, status, json, text });
@@ -519,7 +541,7 @@ async function handleBulkRecover({ args, env, out, err, exit }) {
     invoke: (baseUrl) => requestJson({ baseUrl, method: 'POST', path: `${API_PATH}/recover`, body }),
   });
   if (outcome.kind === 'invalid_port') return invalidPort({ args, out, err, exit, raw: outcome.raw });
-  if (outcome.kind === 'unreachable') return noServer({ args, out, err, exit });
+  if (outcome.kind === 'unreachable') return noServer({ outcome: outcome, args, out, err, exit });
 
   const { status, json, text } = outcome.result;
   if (status !== 200) return serverError({ args, out, err, exit, status, json, text });
@@ -560,7 +582,7 @@ async function handleSetEnabled({ args, env, out, err, exit, enabled }) {
     invoke: (baseUrl) => requestJson({ baseUrl, method: 'PATCH', path: `${API_PATH}/${encodeURIComponent(id)}`, body: { enabled } }),
   });
   if (outcome.kind === 'invalid_port') return invalidPort({ args, out, err, exit, raw: outcome.raw });
-  if (outcome.kind === 'unreachable') return noServer({ args, out, err, exit });
+  if (outcome.kind === 'unreachable') return noServer({ outcome: outcome, args, out, err, exit });
 
   const { status, json, text } = outcome.result;
   if (status !== 200) return serverError({ args, out, err, exit, status, json, text });
@@ -601,7 +623,7 @@ async function handleArchive({ args, env, out, err, exit, archived }) {
     invoke: (baseUrl) => requestJson({ baseUrl, method: 'POST', path, body }),
   });
   if (outcome.kind === 'invalid_port') return invalidPort({ args, out, err, exit, raw: outcome.raw });
-  if (outcome.kind === 'unreachable') return noServer({ args, out, err, exit });
+  if (outcome.kind === 'unreachable') return noServer({ outcome: outcome, args, out, err, exit });
 
   const { status, json, text } = outcome.result;
   if (status !== 200) return serverError({ args, out, err, exit, status, json, text });
@@ -636,7 +658,7 @@ async function handleBatchEnable({ args, env, out, err, exit }) {
     invoke: (baseUrl) => requestJson({ baseUrl, method: 'GET', path: API_PATH }),
   });
   if (listOutcome.kind === 'invalid_port') return invalidPort({ args, out, err, exit, raw: listOutcome.raw });
-  if (listOutcome.kind === 'unreachable') return noServer({ args, out, err, exit });
+  if (listOutcome.kind === 'unreachable') return noServer({ outcome: listOutcome, args, out, err, exit });
 
   const { status, json, text } = listOutcome.result;
   if (status !== 200) return serverError({ args, out, err, exit, status, json, text });

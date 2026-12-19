@@ -11,11 +11,20 @@ if [ "${KOOKR_PLACEMENT_GATE_SKIP:-}" = "1" ]; then
   exit 0
 fi
 
+payload=$(cat)
+
+# This hook runs before every Bash, Edit and Write call, and every rule below
+# needs a path under a skills/ or agents/ directory. An event that names
+# neither cannot warn, so it leaves here without starting git or node.
+case "$payload" in
+  *skills*|*agents*) ;;
+  *) exit 0 ;;
+esac
+
 if ! REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null); then
   exit 0
 fi
 
-payload=$(cat)
 if [ "${#payload}" -gt 65536 ]; then
   echo "placement-gate: hook event over 64KB; skipping placement check." >&2
   exit 0

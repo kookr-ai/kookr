@@ -66,10 +66,27 @@ export function useCost24h(): Cost24h | null {
       }
     };
     void load();
-    const timer = setInterval(() => { void load(); }, 60_000);
+    // Each request makes the server re-read the task history snapshots and the
+    // interaction log, so a tab nobody is looking at does not ask. It catches
+    // up once when it becomes visible again.
+    let skippedWhileHidden = false;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'hidden') {
+        skippedWhileHidden = true;
+        return;
+      }
+      void load();
+    }, 60_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' || !skippedWhileHidden) return;
+      skippedWhileHidden = false;
+      void load();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       cancelled = true;
       clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
   return cost24h;

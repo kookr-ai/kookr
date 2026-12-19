@@ -191,7 +191,12 @@ async function attemptOnce({ env, sleep, invoke }) {
   if (resolved.kind === 'invalid_port') {
     return { kind: 'invalid_port', raw: resolved.raw };
   }
-  if (resolved.kind === 'ambiguous' || resolved.kind === 'none') {
+  if (resolved.kind === 'ambiguous') {
+    // Two servers answered: not "no server". Carried on the outcome so the
+    // message can say so and name KOOKR_PORT.
+    return { kind: 'unreachable', ambiguousPorts: resolved.ports };
+  }
+  if (resolved.kind === 'none') {
     return { kind: 'unreachable' };
   }
   try {
@@ -209,7 +214,8 @@ async function withRetries({ env, sleep, invoke, maxRetries }) {
       await sleep(RETRY_DELAYS_MS[attempt - 1]);
     }
     last = await attemptOnce({ env, sleep, invoke });
-    if (last.kind !== 'unreachable') return last;
+    // Two servers answering is not transient: waiting 13 s would not change it.
+    if (last.kind !== 'unreachable' || last.ambiguousPorts) return last;
   }
   return last;
 }
@@ -307,7 +313,7 @@ async function handleClaim({ args, env, out, err, exit, sleep }) {
   });
 
   if (outcome.kind === 'invalid_port') return invalidPort({ args, out, err, exit, raw: outcome.raw });
-  if (outcome.kind === 'unreachable') return noServer({ args, out, err, exit, retried: true });
+  if (outcome.kind === 'unreachable') return noServer({ outcome: outcome, args, out, err, exit, retried: true });
 
   const { status, json } = outcome.result;
 
@@ -391,7 +397,7 @@ async function handleRelease({ args, env, out, err, exit, sleep }) {
   });
 
   if (outcome.kind === 'invalid_port') return invalidPort({ args, out, err, exit, raw: outcome.raw });
-  if (outcome.kind === 'unreachable') return noServer({ args, out, err, exit, retried: true });
+  if (outcome.kind === 'unreachable') return noServer({ outcome: outcome, args, out, err, exit, retried: true });
 
   const { status, json } = outcome.result;
 
@@ -452,7 +458,7 @@ async function handleOwner({ args, env, out, err, exit, sleep }) {
   });
 
   if (outcome.kind === 'invalid_port') return invalidPort({ args, out, err, exit, raw: outcome.raw });
-  if (outcome.kind === 'unreachable') return noServer({ args, out, err, exit, retried: false });
+  if (outcome.kind === 'unreachable') return noServer({ outcome: outcome, args, out, err, exit, retried: false });
 
   const { status, json } = outcome.result;
 
@@ -502,7 +508,7 @@ async function handleList({ args, env, out, err, exit, sleep }) {
   });
 
   if (outcome.kind === 'invalid_port') return invalidPort({ args, out, err, exit, raw: outcome.raw });
-  if (outcome.kind === 'unreachable') return noServer({ args, out, err, exit, retried: false });
+  if (outcome.kind === 'unreachable') return noServer({ outcome: outcome, args, out, err, exit, retried: false });
 
   const { status, json } = outcome.result;
 
@@ -550,17 +556,24 @@ function invalidPort({ args, out, err, exit, raw }) {
   return userError({ args, out, err, exit, message: `KOOKR_PORT must be an integer in 1..65535 (got: ${raw})` });
 }
 
-function noServer({ args, out, err, exit, retried }) {
-  const message = retried ? NO_SERVER_MESSAGE_RETRIED : NO_SERVER_MESSAGE_SINGLE_TRY;
+function noServer({ outcome, args, out, err, exit, retried }) {
+  // Still fail closed (same exit code): ownership was not verified. But two
+  // servers answering, or a request that failed against a live server, is not
+  // "no server", and the operator needs to know which to fix it.
+  const ports = outcome && Array.isArray(outcome.ambiguousPorts) ? outcome.ambiguousPorts : null;
+  const cause = outcome && typeof outcome.error === 'string' && outcome.error !== '' ? ` Last error: ${outcome.error}` : '';
+  const message = ports
+    ? `kookr issue: two Kookr instances are reachable on ${ports.map((p) => `:${p}`).join(' and ')}. Set KOOKR_PORT to choose one — treating ownership as unverifiable; do NOT start work on this issue (fail closed).`
+    : `${retried ? NO_SERVER_MESSAGE_RETRIED : NO_SERVER_MESSAGE_SINGLE_TRY}${cause}`;
   if (args.json) {
     return exitJson({
       out,
       exit,
       exitCode: EXIT_NO_SERVER,
       ok: false,
-      code: 'NO_SERVER',
+      code: ports ? 'AMBIGUOUS_PORT' : 'NO_SERVER',
       message,
-      details: { subcommand: 'issue' },
+      details: ports ? { subcommand: 'issue', ports } : { subcommand: 'issue' },
     });
   }
   err.error(message);

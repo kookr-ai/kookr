@@ -2091,8 +2091,8 @@ export function App() {
           message={`Sweep merged and squash-merged worktrees across ${projectSummaries.length} project${projectSummaries.length !== 1 ? 's' : ''}?`}
           confirmLabel="Sweep"
           onConfirm={() => {
-            useKookrStore.getState().setSweepRunning(true);
-            send({ type: 'workspace:sweep' });
+            // Same rule as SweepButton: no "running" state for a request that never left.
+            if (send({ type: 'workspace:sweep' }) !== false) useKookrStore.getState().setSweepRunning(true);
             closeModal();
           }}
           onClose={closeModal}

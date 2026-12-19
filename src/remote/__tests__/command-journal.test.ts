@@ -462,6 +462,45 @@ describe('CommandJournal and pipeline', () => {
     for (const grant of grants) expect(restarted.hasTombstone(asGrantId(grant))).toBe(true);
   });
 
+  it('reports a command that ran as accepted when only its result row fails to write, and replays it without running again', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kookr-command-result-write-'));
+    const journal = await CommandJournal.open({ kookrDir: dir, nodeId: asNodeId('node-1'), nodeEpoch: asNodeEpoch('1') });
+    let executions = 0;
+    const handler = {
+      action: 'presetReply' as const,
+      authorize: () => ({ ok: true as const }),
+      validate: () => ({ ok: true as const }),
+      execute: async () => ({ executions: ++executions }),
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    appendFileHook.failWhen = (data) => typeof data === 'string' && data.includes('"command.result"');
+    try {
+      const first = await executeWithPipeline({ journal, handler, request: command(), isOwnerLocal: () => true });
+      expect(first).toMatchObject({ outcome: 'accepted', result: { executions: 1 } });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('result row could not be written'));
+
+      const retry = await executeWithPipeline({ journal, handler, request: command({ commandId: asCommandId('cmd-retry') }), isOwnerLocal: () => true });
+      expect(retry).toMatchObject({ commandId: 'cmd-retry', outcome: 'accepted', result: { executions: 1 } });
+      expect(executions).toBe(1);
+    } finally {
+      appendFileHook.failWhen = null;
+      warn.mockRestore();
+    }
+  });
+
+  it('still reports rejected when the handler itself throws', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kookr-command-exec-throw-'));
+    const journal = await CommandJournal.open({ kookrDir: dir, nodeId: asNodeId('node-1'), nodeEpoch: asNodeEpoch('1') });
+    const handler = {
+      action: 'presetReply' as const,
+      authorize: () => ({ ok: true as const }),
+      validate: () => ({ ok: true as const }),
+      execute: async (): Promise<never> => { throw new Error('agent gone'); },
+    };
+    const result = await executeWithPipeline({ journal, handler, request: command(), isOwnerLocal: () => true });
+    expect(result).toMatchObject({ outcome: 'rejected', reason: 'agent gone' });
+  });
+
   it('does not snapshot rows queued behind the append that triggers compaction (a queued append may still fail)', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kookr-command-snapshot-queued-'));
     const journal = await CommandJournal.open({

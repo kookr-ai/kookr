@@ -6,7 +6,8 @@ import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import type { ClientMessage } from '../../shared/protocol.js';
 
 interface Props {
-  send: (msg: ClientMessage) => void;
+  /** Returns false when the message could not be sent (socket not open). */
+  send: (msg: ClientMessage) => boolean | void;
   /** Number of known projects — shown in the confirmation dialog. */
   projectCount: number;
 }
@@ -95,8 +96,9 @@ export function SweepButton({ send, projectCount }: Props) {
       : `Sweep merged and squash-merged worktrees across ${projectCount} project(s)`;
 
   function triggerSweep() {
-    setSweepRunning(true);
-    send({ type: 'workspace:sweep' });
+    // A request that never left gets no progress and no report: don't show a
+    // sweep as running (and the button as disabled) for it.
+    if (send({ type: 'workspace:sweep' }) !== false) setSweepRunning(true);
     setConfirming(false);
   }
 
