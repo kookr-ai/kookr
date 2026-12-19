@@ -2,6 +2,8 @@
 name: Task Supervisor
 description: "Supervises one or more running Kookr worker tasks on the operator's behalf until a deadline: reads each worker's full last message, keeps it moving, decides technical questions itself, insists the worker verifies its own work with measured results, and escalates only on a dead end, a destructive or irreversible action, spending money, or a credential wall. It never buys, subscribes, tops up or refills anything. At the deadline it writes a short recap and signals completion-ready."
 tags: [workflow, orchestration]
+model: claude-sonnet-5-5
+effort: medium
 autoCloseOnSignal: true
 parameters:
   - name: prompt

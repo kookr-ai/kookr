@@ -587,6 +587,45 @@ export function pruneExecutionLedger(
   return survivingPending.length === 0 ? tail : [...survivingPending, ...tail];
 }
 
+const COALESCABLE_PAUSE_SKIP_OUTCOMES: ReadonlySet<ScheduleExecutionOutcome> = new Set([
+  'skipped_project_automation',
+  'skipped_safe_mode',
+]);
+
+/**
+ * Collapse consecutive identical pause-skip entries (`skipped_project_automation`
+ * or `skipped_safe_mode`) into the newest entry in each run.
+ *
+ * A paused project or engaged SAFE MODE does not produce distinct execution work
+ * on every cron tick — keeping hundreds of identical skip rows per paused
+ * schedule bloats `schedules.json` to megabytes and forces large atomic rewrites
+ * on every tick. Retaining the latest row of each continuous pause run preserves
+ * liveness, dead-man suppression, and latest-skip timestamps while keeping the
+ * ledger compact.
+ */
+export function coalesceConsecutivePauseSkips(
+  ledger: ScheduleExecutionLedgerEntry[],
+): ScheduleExecutionLedgerEntry[] {
+  if (ledger.length < 2) return ledger;
+  const out: ScheduleExecutionLedgerEntry[] = [];
+  for (const entry of ledger) {
+    const prev = out[out.length - 1];
+    if (
+      prev !== undefined
+      && COALESCABLE_PAUSE_SKIP_OUTCOMES.has(entry.outcome)
+      && prev.outcome === entry.outcome
+      && prev.reasonCode === entry.reasonCode
+      && !prev.taskId
+      && !entry.taskId
+    ) {
+      out[out.length - 1] = entry;
+    } else {
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
 /**
  * Git provenance of the playbook text a fire actually read (issue #2945).
  * Recorded on the schedule receipt so a silent stale checkout cannot hide
@@ -1688,9 +1727,9 @@ function normalizeExecutionLedger(raw: unknown): ScheduleExecutionLedgerEntry[] 
     return entry ? [entry] : [];
   });
   // Bound a legacy ledger that grew unbounded before the cap existed (issue
-  // #1392) — a node loading an oversized schedules.json converges to the cap on
-  // first read rather than carrying the bloat forward.
-  return pruneExecutionLedger(entries);
+  // #1392) and collapse repeated pause-skip runs — a node loading an oversized
+  // schedules.json converges on first read rather than carrying bloat forward.
+  return pruneExecutionLedger(coalesceConsecutivePauseSkips(entries));
 }
 
 function normalizeExecutionLedgerEntry(raw: unknown): ScheduleExecutionLedgerEntry | undefined {
