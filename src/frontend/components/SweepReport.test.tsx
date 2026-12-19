@@ -221,6 +221,26 @@ describe('SweepReport', () => {
       projectId: 'github.com/acme/proj-needs-call',
       worktreePath: '/repos/acme/wt-needs-call',
     });
+    // The request left, so the row waits for its detail.
+    const pending = container.querySelector<HTMLButtonElement>('[data-testid="sweep-report-run-diagnostic"]');
+    expect(pending?.textContent).toBe('Running…');
+    expect(pending?.disabled).toBe(true);
+  });
+
+  test('"Run diagnostic" that could not be sent (socket closed) leaves the row clickable, not on "Running…"', () => {
+    send = vi.fn(() => false);
+    useKookrStore.setState({ sweepReport: makeReport(), sweepReportOpen: true });
+
+    render();
+
+    const find = () => container.querySelector<HTMLButtonElement>('[data-testid="sweep-report-run-diagnostic"]');
+    act(() => {
+      find()?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(find()?.textContent).toBe('Run diagnostic');
+    expect(find()?.disabled).toBe(false);
   });
 
   test('offers to reopen the last sweep report from the reconnect snapshot when closed and no live report', () => {

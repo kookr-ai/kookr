@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
+import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
 import { OssAttemptStore } from '../core/oss-attempt-store.js';
 import { OssRefresher, extractAllIssueNumbersFromBody } from './oss-refresh.js';
@@ -1021,4 +1021,42 @@ describe('OssRefresher — zombie-PR detection', () => {
 
     logSpy.mockRestore();
   });
+});
+
+describe('OssRefresher — real gh subprocess', () => {
+  let tempDir: string;
+  let savedPath: string | undefined;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'oss-refresh-gh-'));
+    savedPath = process.env.PATH;
+  });
+
+  afterEach(() => {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test('a gh call that never returns is killed, and the next refresh is not blocked behind it', async () => {
+    // A stand-in `gh` that hangs: no injected runGh, so the default subprocess path runs.
+    const marker = join(tempDir, 'calls');
+    writeFileSync(marker, '');
+    writeFileSync(join(tempDir, 'gh'), `#!/bin/sh\necho call >> "${marker}"\nexec sleep 30\n`);
+    chmodSync(join(tempDir, 'gh'), 0o755);
+    process.env.PATH = `${tempDir}${delimiter}${savedPath ?? ''}`;
+    const store = new OssAttemptStore(tempDir);
+    const registryPath = join(tempDir, 'oss-repos.json');
+    writeFileSync(registryPath, JSON.stringify({ version: 1, repos: { 'grafana/grafana': { status: 'active' } } }));
+
+    const refresher = new OssRefresher({ store, registryPath, ghTimeoutMs: 300 });
+    const started = Date.now();
+    const first = await refresher.refresh();
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(first.errors).toEqual([{ repo: 'grafana/grafana', message: 'gh pr list failed: gh pr list timed out after 300ms' }]);
+
+    // The shared in-flight promise settled, so a second refresh starts a new run.
+    await refresher.refresh();
+    expect(readFileSync(marker, 'utf-8').trim().split('\n')).toHaveLength(2);
+  }, 20_000);
 });

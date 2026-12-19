@@ -568,6 +568,68 @@ describe('kookr issue main — owner / list outcomes', () => {
 });
 
 describe('kookr issue main — R25 unreachable-server handling', () => {
+  it('reports AMBIGUOUS_PORT with the ports in --json mode when both default ports answer', async () => {
+    const { out, err, logs } = mkIO();
+    const exit = mkExit();
+    const sleep = mkSleep();
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ status: 'ok', serverStartedAt: '2026-12-19T00:00:00.000Z' }, 200)));
+    try {
+      await main({ argv: ['claim', '779', '--json'], env: { KOOKR_TASK_ID: 't-1' }, out, err, exit, sleep });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(exit.calls).toEqual([EXIT_NO_SERVER]);
+    const envelope = JSON.parse(logs.join('\n')) as { ok: boolean; code: string; details: { subcommand: string; ports: number[] } };
+    expect(envelope.ok).toBe(false);
+    expect(envelope.code).toBe('AMBIGUOUS_PORT');
+    expect(envelope.details).toEqual({ subcommand: 'issue', ports: [4800, 4801] });
+  });
+
+  it('appends the request error when requests to a chosen server keep failing', async () => {
+    const { out, err, errs } = mkIO();
+    const exit = mkExit();
+    const sleep = mkSleep();
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('The operation was aborted due to timeout'); }));
+    try {
+      await main({
+        argv: ['claim', '779'],
+        env: { KOOKR_TASK_ID: 't-1', KOOKR_API_BASE_URL: 'http://127.0.0.1:4800' },
+        out,
+        err,
+        exit,
+        sleep,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(exit.calls).toEqual([EXIT_NO_SERVER]);
+    const text = errs.join('\n');
+    expect(text).toMatch(/no Kookr server reachable after 4 attempts/);
+    expect(text).toMatch(/Last error: The operation was aborted due to timeout/);
+  });
+
+  it('claim with both default ports answering fails closed at once and names KOOKR_PORT', async () => {
+    const { out, err, errs } = mkIO();
+    const exit = mkExit();
+    const sleep = mkSleep();
+    const fetchMock = vi.fn(async () => jsonResponse({ status: 'ok', serverStartedAt: '2026-12-19T00:00:00.000Z' }, 200));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await main({ argv: ['claim', '779'], env: { KOOKR_TASK_ID: 't-1' }, out, err, exit, sleep });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // Still fail closed, but without the 13 s retry ladder: the state is not transient.
+    expect(exit.calls).toEqual([EXIT_NO_SERVER]);
+    expect(sleep.calls).toEqual([]);
+    const text = errs.join('\n');
+    expect(text).toMatch(/two Kookr instances are reachable on :4800 and :4801/);
+    expect(text).toMatch(/KOOKR_PORT/);
+    expect(text).toMatch(/do NOT start work on this issue/);
+    expect(text).not.toMatch(/no Kookr server reachable/);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/issue'))).toBe(false);
+  });
+
   it('claim retries 3 times with 1s/3s/9s backoff, then exits 3', async () => {
     const { out, err, errs } = mkIO();
     const exit = mkExit();

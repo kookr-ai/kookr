@@ -256,8 +256,9 @@ export function SweepReport({ send }: Props) {
   const report = sweepReport;
 
   function handleRunDiagnostic(row: SweepReportRow) {
+    // No detail can arrive for a request that never left: don't leave the row on "Running…".
+    if (send({ type: 'workspace:getCleanupDetail', projectId: row.projectId, worktreePath: row.worktreePath }) === false) return;
     setPending({ projectId: row.projectId, worktreePath: row.worktreePath });
-    send({ type: 'workspace:getCleanupDetail', projectId: row.projectId, worktreePath: row.worktreePath });
   }
 
   function toggleSelected(worktreePath: string) {

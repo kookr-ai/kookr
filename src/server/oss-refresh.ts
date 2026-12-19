@@ -97,7 +97,17 @@ export interface RefreshDeps {
   runGh?: (args: string[]) => Promise<{ stdout: string; stderr: string }>;
   /** Override for tests — reads the registry file from this path. */
   registryPath?: string;
+  /** How long one `gh` call may run before it is killed. Default {@link DEFAULT_GH_TIMEOUT_MS}. */
+  ghTimeoutMs?: number;
 }
+
+/**
+ * Upper bound for one `gh` subprocess. Calls run one after another and
+ * `refresh()` hands every caller the same in-flight promise, so a single `gh`
+ * that never returns (stalled network, credential prompt) would otherwise block
+ * every later refresh until the server restarts.
+ */
+export const DEFAULT_GH_TIMEOUT_MS = 60_000;
 
 interface GhPrListItem {
   number: number;
@@ -557,14 +567,22 @@ export class OssRefresher {
 
   private async runGh(args: string[]): Promise<{ stdout: string; stderr: string }> {
     if (this.deps.runGh) return this.deps.runGh(args);
+    const timeoutMs = this.deps.ghTimeoutMs ?? DEFAULT_GH_TIMEOUT_MS;
     try {
       const result = await execFileAsync('gh', args, {
         maxBuffer: 16 * 1024 * 1024,
         env: { ...process.env },
+        timeout: timeoutMs,
+        killSignal: 'SIGKILL',
       });
       return { stdout: result.stdout, stderr: result.stderr };
     } catch (e) {
-      throw new Error((e as Error).message);
+      const err = e as Error & { killed?: boolean; signal?: string | null; code?: unknown };
+      // An oversized output is killed with the same signal; only the timer is a timeout.
+      if (err.killed && err.signal === 'SIGKILL' && err.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+        throw new Error(`gh ${args.slice(0, 2).join(' ')} timed out after ${timeoutMs}ms`);
+      }
+      throw new Error(err.message);
     }
   }
 }

@@ -293,6 +293,43 @@ describe('kookr schedule main — argument validation', () => {
   });
 });
 
+describe('kookr schedule: no request went through', () => {
+  it('says two instances answered, and names KOOKR_PORT, when both default ports are up', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ status: 'ok', serverStartedAt: '2026-12-19T00:00:00.000Z' }, 200));
+    vi.stubGlobal('fetch', fetchMock);
+    const io = mkIO();
+    const exit = mkExit();
+    await main({ argv: ['list'], env: {}, out: io.out, err: io.err, exit });
+    expect(exit.calls).toEqual([EXIT_NO_SERVER]);
+    const text = io.errs.join('\n');
+    expect(text).toMatch(/two Kookr instances are reachable on :4800 and :4801/);
+    expect(text).toMatch(/KOOKR_PORT/);
+    expect(text).not.toMatch(/no Kookr server reachable/);
+    // No request was sent to either instance.
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/schedules'))).toBe(false);
+  });
+
+  it('reports AMBIGUOUS_PORT with the ports in --json mode', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ status: 'ok', serverStartedAt: '2026-12-19T00:00:00.000Z' }, 200)));
+    const io = mkIO();
+    const exit = mkExit();
+    await main({ argv: ['list', '--json'], env: {}, out: io.out, err: io.err, exit });
+    expect(exit.calls).toEqual([EXIT_NO_SERVER]);
+    const envelope = JSON.parse(io.logs.join('\n')) as { code: string; details: { ports: number[] } };
+    expect(envelope.code).toBe('AMBIGUOUS_PORT');
+    expect(envelope.details.ports).toEqual([4800, 4801]);
+  });
+
+  it('includes the request error when the request to a chosen server fails', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('The operation was aborted due to timeout'); }));
+    const io = mkIO();
+    const exit = mkExit();
+    await main({ argv: ['list'], env: { ...BASE_ENV }, out: io.out, err: io.err, exit });
+    expect(exit.calls).toEqual([EXIT_NO_SERVER]);
+    expect(io.errs.join('\n')).toMatch(/no Kookr server reachable.*\(The operation was aborted due to timeout\)/);
+  });
+});
+
 describe('kookr schedule list', () => {
   it('renders one line per schedule', async () => {
     const fetchMock = vi.fn(async () => jsonResponse({ revision: 1, schedules: [SCHEDULE_A, SCHEDULE_B], status: {} }, 200));

@@ -36,16 +36,9 @@ export async function executeWithPipeline<Req extends CommandEnvelope, Res>(
   if (replay) return replay as CommandResult<Res>;
 
   await journal.appendIntent(request);
+  let result: Res;
   try {
-    const result = await handler.execute(request);
-    const accepted: CommandResult<Res> = {
-      commandId: request.commandId,
-      action: request.action,
-      outcome: 'accepted',
-      result,
-    };
-    await journal.appendResult(request, accepted);
-    return accepted;
+    result = await handler.execute(request);
   } catch (err) {
     const rejected: CommandResult<Res> = {
       commandId: request.commandId,
@@ -56,4 +49,22 @@ export async function executeWithPipeline<Req extends CommandEnvelope, Res>(
     await journal.appendResult(request, rejected);
     return rejected;
   }
+  const accepted: CommandResult<Res> = {
+    commandId: request.commandId,
+    action: request.action,
+    outcome: 'accepted',
+    result,
+  };
+  try {
+    await journal.appendResult(request, accepted);
+  } catch (err) {
+    // The action already ran. Reporting it as rejected because its audit row
+    // could not be written would invite a retry under a new idempotency key,
+    // and the action would run twice. The journal recorded the result in
+    // memory before the failed write, so a retry of this key replays `accepted`.
+    console.warn(
+      `[remote-command] ${request.action} ${request.commandId} executed, but recording its result failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  return accepted;
 }

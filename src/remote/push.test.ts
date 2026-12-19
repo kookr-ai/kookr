@@ -11,6 +11,7 @@ import {
 } from './push.js';
 import type { RemoteNodeClient } from './node-client.js';
 import { asNodeEpoch, asNodeId } from './ids.js';
+import { redactPrefixedSecretsAndPem } from '../shared/redact-secrets.js';
 
 const secretFixture = (...parts: string[]): string => parts.join('');
 
@@ -87,6 +88,11 @@ describe('push payload redactor', () => {
     ['Docker PAT', secretFixture('dckr', '_pat_0123456789abcdefghij')],
     ['Google OAuth token', secretFixture('ya29', '.abcdEFGH_ijklMNOP')],
     ['base64 credential', secretFixture('Basic ', 'dXNlcjpwYXNzd29yZHNob3VsZG5vdGxlYWs=')],
+    ['Stripe live key', secretFixture('sk_', 'live_0123456789abcdefghij')],
+    ['Google API key', secretFixture('AI', 'za0123456789abcdefghijklmn')],
+    ['Slack user token', secretFixture('xoxp', '-0123456789-abcdefghij')],
+    ['Slack app token', secretFixture('xapp', '-1-A0123456789-abcdefghij')],
+    ['Telegram bot token', secretFixture('123456789', ':ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi')],
     ['spaced API key context', 'api key: 0123456789abcdef0123456789abcdef'],
     ['contextual hex token', 'token: 0123456789abcdef0123456789abcdef01234567'],
     ['contextual base64 secret', 'secret=dGhpcy1pcy1hLXNlY3JldC12YWx1ZQ=='],
@@ -99,6 +105,50 @@ describe('push payload redactor', () => {
     for (const token of secretLike.split(/[ .:_-]+/).filter((part) => part.length >= 12)) {
       expect(redacted).not.toContain(token);
     }
+  });
+});
+
+describe('push label redaction keeps up with the shared token list', () => {
+  // The shortest token each vendor pattern in src/shared/redact-secrets.ts
+  // accepts. The first assertion fails when a sample stops matching the shared
+  // list, so a prefix added or loosened there has to be mirrored here, and
+  // then in push.ts.
+  const n = (count: number): string => '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH'.slice(0, count);
+  it.each([
+    secretFixture('sk', '-', n(16)),
+    secretFixture('sk_', 'live_', n(16)),
+    secretFixture('pk_', 'live_', n(16)),
+    secretFixture('rk_', 'test_', n(16)),
+    secretFixture('AK', 'IA', '0123456789ABCDEF'),
+    secretFixture('github', '_pat_', n(22)),
+    secretFixture('ghp', '_', n(16)),
+    secretFixture('gho', '_', n(16)),
+    secretFixture('ghu', '_', n(16)),
+    secretFixture('ghs', '_', n(16)),
+    secretFixture('ghr', '_', n(16)),
+    secretFixture('eyJ', 'a.b.c'),
+    secretFixture('xoxb', '-', n(16)),
+    secretFixture('xoxp', '-', n(16)),
+    secretFixture('xoxa', '-', n(16)),
+    secretFixture('xapp', '-', n(16)),
+    secretFixture('AI', 'za', n(20)),
+    secretFixture('12345678', ':', n(35)),
+    secretFixture('https://api.telegram.org/bot12345678', ':', n(35), '/getMe'),
+    secretFixture('glpat', '-', n(16)),
+    secretFixture('hf', '_', n(16)),
+    secretFixture('npm', '_', n(16)),
+    secretFixture('pypi', '-', n(16)),
+    secretFixture('dckr', '_pat_', n(16)),
+    secretFixture('ya29', '.a'),
+  ])('a label carrying %s falls back to the task id', (token) => {
+    const label = `Deploy with ${token}`;
+    expect(redactPrefixedSecretsAndPem(label)).not.toBe(label);
+    expect(redactTaskShortLabel(label, '1234567890abcdef')).toBe(taskLabelFallback('1234567890abcdef'));
+  });
+
+  it('keeps an ordinary label that only looks a little like a token', () => {
+    expect(redactTaskShortLabel('Fix ghp_ prefix docs and npm_config notes', '1234567890abcdef'))
+      .toBe('Fix ghp prefix docs and npm config notes');
   });
 });
 
