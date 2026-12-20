@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   mapAgyUsageToTokenUsage,
+  readAgyTranscriptStepType,
   readAgyTranscriptUsage,
   readLastAgyAssistantMessage,
 } from './agy-transcript-scanner.js';
@@ -108,6 +109,26 @@ describe('agy-transcript-scanner', () => {
     expect(readLastAgyAssistantMessage(file)).toBe('Final answer with summary.');
     expect(readLastAgyAssistantMessage(file, { maxChars: 12 })).toBe('Final answer');
     expect(readLastAgyAssistantMessage('/nonexistent/file.jsonl')).toBeNull();
+  });
+
+  test('readAgyTranscriptStepType returns latest step type within the tail window', () => {
+    const file = makeTmpFile([
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'x'.repeat(200) }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'RUNNING' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Done.' }),
+      JSON.stringify({ step_index: 2, type: 'SYSTEM_MESSAGE', content: 'background finished' }),
+      '{malformed line',
+    ]);
+
+    expect(readAgyTranscriptStepType(file, 0)).toBe('USER_INPUT');
+    expect(readAgyTranscriptStepType(file, 1)).toBe('PLANNER_RESPONSE');
+    expect(readAgyTranscriptStepType(file, 2)).toBe('SYSTEM_MESSAGE');
+    expect(readAgyTranscriptStepType(file, 99)).toBeNull();
+    expect(readAgyTranscriptStepType(file, -1)).toBeNull();
+    expect(readAgyTranscriptStepType(file, Number.NaN)).toBeNull();
+    // Window too small to reach step 0 skips the truncated leading line safely.
+    expect(readAgyTranscriptStepType(file, 0, { maxBytes: 120 })).toBeNull();
+    expect(readAgyTranscriptStepType('/nonexistent/file.jsonl', 0)).toBeNull();
   });
 
   test('normalizeVendorLines normalizes Antigravity USER_INPUT and PLANNER_RESPONSE records', () => {

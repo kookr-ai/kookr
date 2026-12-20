@@ -35,6 +35,16 @@ describe('agy-hook-decoder', () => {
     expect(child.isSubagent).toBe(true);
     expect(child.rawSessionId).toBe('conv-child-99');
     expect(child.rawRootConversationId).toBe('conv-root-1');
+
+    const preInv = extractAgyHookHeader(
+      JSON.stringify({ ...BASE, hookEventName: 'PreInvocation', initialNumSteps: 117 }),
+    );
+    expect(preInv.rawInitialNumSteps).toBe(117);
+
+    const badSteps = extractAgyHookHeader(
+      JSON.stringify({ ...BASE, hookEventName: 'PreInvocation', initialNumSteps: -1 }),
+    );
+    expect(badSteps.rawInitialNumSteps).toBeUndefined();
   });
 
   test('throws HookParseError on malformed JSON', () => {

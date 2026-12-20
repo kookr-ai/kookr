@@ -15,11 +15,13 @@
  *   flat `tool_name` / `tool_input` keys. `PostToolUse` carries `result` and
  *   optional `error` (non-empty string on tool failure).
  * - Antigravity has no separate `UserPromptSubmit` event: `PreInvocation` with
- *   `invocationNum === 0` fires at the start of every user turn with
- *   `lastUserInput` populated, so we normalize that first invocation into
- *   `user_prompt` (giving Kookr initial-prompt submission acknowledgement and
- *   follow-up turn transitions) and drop subsequent `invocationNum > 0`
- *   tool-loop invocations cleanly.
+ *   `invocationNum === 0` fires at the start of every invocation loop — both
+ *   real user turns and background/subagent `SYSTEM_MESSAGE` wakeups — carrying
+ *   `lastUserInput` (which stays stuck on the previous prompt across wakeups).
+ *   This pure decoder maps `invocationNum === 0` into `user_prompt` (and drops
+ *   subsequent `invocationNum > 0` tool-loop invocations); `AgyCliAdapter`
+ *   validates `rawInitialNumSteps` against the transcript step so synthetic
+ *   wakeups are dropped before entering the activity stream.
  * - Subagent hooks carry `conversationId !== rootConversationId`, allowing the
  *   adapter to classify child-session activity cleanly without guessing.
  */
@@ -88,6 +90,7 @@ export interface RawAgyHookHeader {
   rawTurnId?: string;
   rawHookEventName?: string;
   rawTranscriptPath?: string;
+  rawInitialNumSteps?: number;
   isSubagent: boolean;
 }
 
@@ -102,11 +105,18 @@ export function extractAgyHookHeader(raw: string): RawAgyHookHeader {
   const rootConversationId = str(parsed.rootConversationId);
   const isSubagent =
     Boolean(conversationId && rootConversationId && conversationId !== rootConversationId);
+  const rawInitialNumSteps =
+    typeof parsed.initialNumSteps === 'number' &&
+    Number.isSafeInteger(parsed.initialNumSteps) &&
+    parsed.initialNumSteps >= 0
+      ? parsed.initialNumSteps
+      : undefined;
   return {
     rawSessionId: conversationId,
     rawRootConversationId: rootConversationId,
     rawHookEventName: str(parsed.hookEventName),
     rawTranscriptPath: str(parsed.transcriptPath),
+    ...(rawInitialNumSteps !== undefined ? { rawInitialNumSteps } : {}),
     isSubagent,
   };
 }

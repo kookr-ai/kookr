@@ -347,6 +347,276 @@ describe('AgyCliAdapter', () => {
     });
   });
 
+  describe('PreInvocation(0) wakeup filtering', () => {
+    // Verified against live agy hook logs: on real user turns, initialNumSteps
+    // includes the triggering USER_INPUT (e.g. step 4 -> initialNumSteps 5).
+    // On SYSTEM_MESSAGE wakeups, initialNumSteps excludes the triggering
+    // SYSTEM_MESSAGE (e.g. step 3 SYSTEM_MESSAGE -> initialNumSteps 3, so
+    // initialNumSteps - 1 points to the prior PLANNER_RESPONSE/GENERIC step).
+    function setupWakeupHarness(tmuxName: string) {
+      const transcriptFile = join(sessionRoot, `${tmuxName}-transcript.jsonl`);
+      const writeSteps = (steps: Array<Record<string, unknown>>) => {
+        writeFileSync(transcriptFile, steps.map((s) => JSON.stringify(s)).join('\n') + '\n');
+      };
+      const adapter = new AgyCliAdapter(backend, taskStore, {
+        sessionRoot,
+        pluginDir: '',
+        promptBracketedPaste: false,
+        promptReadyTimeoutMs: 0,
+      });
+      const emitted: AgentEvent[] = [];
+      adapter.onEvent((_tmux, event) => emitted.push(event));
+      const sendPreInv = (
+        initialNumSteps: number,
+        lastUserInput: string,
+        opts?: { origin?: 'replay'; conversationId?: string; rootConversationId?: string; transcriptPath?: string },
+      ) =>
+        adapter.injectHookEvent(
+          tmuxName,
+          JSON.stringify({
+            conversationId: opts?.conversationId ?? 'conv-wakeup-1',
+            rootConversationId: opts?.rootConversationId ?? 'conv-wakeup-1',
+            hookEventName: 'PreInvocation',
+            invocationNum: 0,
+            initialNumSteps,
+            lastUserInput,
+            cwd: '/workspace/repo',
+            transcriptPath: opts?.transcriptPath ?? transcriptFile,
+          }),
+          undefined,
+          opts?.origin ? { origin: opts.origin } : undefined,
+        );
+      return { adapter, emitted, transcriptFile, writeSteps, sendPreInv };
+    }
+
+    test('drops repeated wakeups while keeping repeated real USER_INPUT turns and one-shot mid-turn prompts', async () => {
+      const h = setupWakeupHarness('kookr-agy-wakeup');
+      const task = taskStore.createTask('Initial prompt', '/workspace/repo', undefined, undefined, 'agy-cli');
+      await h.adapter.launch(task.id, 'Initial prompt', '/workspace/repo', undefined, {
+        tmuxName: 'kookr-agy-wakeup',
+      });
+
+      const steps: Array<Record<string, unknown>> = [
+        { step_index: 0, type: 'USER_INPUT', content: 'Initial prompt' },
+        { step_index: 1, type: 'SYSTEM_MESSAGE', content: 'SDK instructions' },
+      ];
+      h.writeSteps(steps);
+      h.adapter.injectHookEvent(
+        'kookr-agy-wakeup',
+        JSON.stringify({
+          conversationId: 'conv-wakeup-1',
+          rootConversationId: 'conv-wakeup-1',
+          hookEventName: 'SessionStart',
+          cwd: '/workspace/repo',
+          transcriptPath: h.transcriptFile,
+        }),
+      );
+      expect(h.sendPreInv(1, 'Initial prompt')).toMatchObject({ parseStatus: 'ok', parentage: 'parent' });
+
+      // Wakeup after parked Stop: step[2] is PLANNER_RESPONSE, same lastUserInput -> dropped.
+      steps.push(
+        { step_index: 2, type: 'PLANNER_RESPONSE', content: 'Waiting for subagents.' },
+        { step_index: 3, type: 'SYSTEM_MESSAGE', content: 'Subagent finished.' },
+      );
+      h.writeSteps(steps);
+      expect(h.sendPreInv(3, 'Initial prompt')).toMatchObject({ parseStatus: 'dropped', parentage: 'parent' });
+
+      // Real user follow-up "continue" twice in a row (step[n-1] === USER_INPUT) -> both kept.
+      steps.push({ step_index: 4, type: 'USER_INPUT', content: 'continue' });
+      h.writeSteps(steps);
+      expect(h.sendPreInv(5, 'continue')).toMatchObject({ parseStatus: 'ok', parentage: 'parent' });
+
+      steps.push(
+        { step_index: 5, type: 'PLANNER_RESPONSE', content: 'Still working.' },
+        { step_index: 6, type: 'USER_INPUT', content: 'continue' },
+      );
+      h.writeSteps(steps);
+      expect(h.sendPreInv(7, 'continue')).toMatchObject({ parseStatus: 'ok', parentage: 'parent' });
+
+      // Mid-turn prompt that surfaced on a later wakeup: step[n-1] is PLANNER_RESPONSE,
+      // changed lastUserInput -> kept once, repeat dropped.
+      steps.push(
+        { step_index: 7, type: 'PLANNER_RESPONSE', content: 'Done with step.' },
+        { step_index: 8, type: 'SYSTEM_MESSAGE', content: 'Task finished.' },
+      );
+      h.writeSteps(steps);
+      expect(h.sendPreInv(8, 'New mid-turn request')).toMatchObject({ parseStatus: 'ok', parentage: 'parent' });
+      steps.push(
+        { step_index: 9, type: 'PLANNER_RESPONSE', content: 'Continuing.' },
+        { step_index: 10, type: 'SYSTEM_MESSAGE', content: 'Another task finished.' },
+      );
+      h.writeSteps(steps);
+      expect(h.sendPreInv(10, 'New mid-turn request')).toMatchObject({ parseStatus: 'dropped', parentage: 'parent' });
+
+      expect(h.emitted.filter((e) => e.type === 'user_prompt').map((e) => e.prompt)).toEqual([
+        'Initial prompt',
+        'continue',
+        'continue',
+        'New mid-turn request',
+      ]);
+      await h.adapter.stop('kookr-agy-wakeup');
+    });
+
+    test('live empty-state PreInvocation(0) still confirms launch and fails open when prior step is SYSTEM_MESSAGE', async () => {
+      const transcriptFile = join(sessionRoot, 'boot-sysmsg-transcript.jsonl');
+      writeFileSync(
+        transcriptFile,
+        [
+          { step_index: 0, type: 'USER_INPUT', content: 'Boot prompt' },
+          { step_index: 1, type: 'SYSTEM_MESSAGE', content: 'Injected context' },
+        ]
+          .map((s) => JSON.stringify(s))
+          .join('\n') + '\n',
+      );
+      const adapter = new AgyCliAdapter(backend, taskStore, {
+        sessionRoot,
+        pluginDir: '',
+        promptBracketedPaste: true,
+        promptReadyTimeoutMs: 5_000,
+        promptReadyPollMs: 10,
+        promptSubmitConfirmTimeoutMs: 2_000,
+        promptSubmitRetries: 0,
+      });
+      const emitted: AgentEvent[] = [];
+      adapter.onEvent((_tmux, event) => emitted.push(event));
+      const task = taskStore.createTask('Boot prompt', '/workspace/repo', undefined, undefined, 'agy-cli');
+
+      const origWrite = backend.write.bind(backend);
+      const decoder = new TextDecoder();
+      let injected = false;
+      backend.write = async (name, data) => {
+        await origWrite(name, data);
+        const text = typeof data === 'string' ? data : decoder.decode(data);
+        if (name === 'kookr-agy-boot-sysmsg' && !injected && text === '\r') {
+          injected = true;
+          setTimeout(() => {
+            adapter.injectHookEvent(
+              name,
+              JSON.stringify({
+                conversationId: 'conv-boot-sysmsg',
+                rootConversationId: 'conv-boot-sysmsg',
+                hookEventName: 'PreInvocation',
+                invocationNum: 0,
+                initialNumSteps: 2,
+                lastUserInput: 'Boot prompt',
+                cwd: '/workspace/repo',
+                transcriptPath: transcriptFile,
+              }),
+            );
+          }, 10);
+        }
+      };
+
+      const origCreate = backend.createSession.bind(backend);
+      backend.createSession = async (spec) => {
+        await origCreate(spec);
+        queueMicrotask(() => {
+          backend.emit(spec.id, 'Antigravity CLI 1.5.30\n? for shortcuts   Gemini 4 Neon (XHigh)\n');
+        });
+      };
+
+      const launchPromise = adapter.launch(task.id, 'Boot prompt', '/workspace/repo', undefined, {
+        tmuxName: 'kookr-agy-boot-sysmsg',
+      });
+      await expect(launchPromise).resolves.toBe('kookr-agy-boot-sysmsg');
+      expect(taskStore.getTask(task.id)?.sessions[0].promptDelivery?.status).toBe('confirmed');
+      expect(emitted.filter((e) => e.type === 'user_prompt').map((e) => e.prompt)).toEqual(['Boot prompt']);
+      await adapter.stop('kookr-agy-boot-sysmsg');
+    });
+
+    test('rotated-ledger replay starting mid-session drops non-USER_INPUT step immediately', () => {
+      const h = setupWakeupHarness('kookr-agy-replay-rot');
+      h.writeSteps([
+        { step_index: 9, type: 'PLANNER_RESPONSE', content: 'Previous reply.' },
+        { step_index: 10, type: 'SYSTEM_MESSAGE', content: 'Background wakeup.' },
+      ]);
+      const res = h.sendPreInv(10, 'Initial prompt', { origin: 'replay' });
+      expect(res).toMatchObject({ parseStatus: 'dropped' });
+      expect(h.emitted).toHaveLength(0);
+    });
+
+    test('falls back to prompt-hash dedup when transcript is missing or step is outside the 1 MB tail window', () => {
+      const missing = setupWakeupHarness('kookr-agy-missing');
+      const missingPath = join(sessionRoot, 'does-not-exist.jsonl');
+      expect(missing.sendPreInv(1, 'Prompt A', { transcriptPath: missingPath })).toMatchObject({ parseStatus: 'ok' });
+      expect(missing.sendPreInv(3, 'Prompt A', { transcriptPath: missingPath })).toMatchObject({ parseStatus: 'dropped' });
+      expect(missing.sendPreInv(5, 'Prompt B', { transcriptPath: missingPath })).toMatchObject({ parseStatus: 'ok' });
+      expect(missing.emitted.filter((e) => e.type === 'user_prompt').map((e) => e.prompt)).toEqual([
+        'Prompt A',
+        'Prompt B',
+      ]);
+
+      const oversized = setupWakeupHarness('kookr-agy-oversized');
+      const bigFile = join(sessionRoot, 'oversized.jsonl');
+      writeFileSync(
+        bigFile,
+        [
+          JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Old prompt' }),
+          JSON.stringify({ step_index: 1, type: 'GENERIC', content: 'x'.repeat(1_200_000) }),
+        ].join('\n') + '\n',
+      );
+      expect(oversized.sendPreInv(1, 'Old prompt', { transcriptPath: bigFile })).toMatchObject({ parseStatus: 'ok' });
+      expect(oversized.sendPreInv(3, 'Old prompt', { transcriptPath: bigFile })).toMatchObject({ parseStatus: 'dropped' });
+      expect(oversized.sendPreInv(5, 'New prompt', { transcriptPath: bigFile })).toMatchObject({ parseStatus: 'ok' });
+    });
+
+    test('drops re-delivered older wakeup after a newer prompt without rolling back prompt state', () => {
+      const h = setupWakeupHarness('kookr-agy-redeliver');
+      h.writeSteps([
+        { step_index: 0, type: 'USER_INPUT', content: 'Prompt A' },
+        { step_index: 1, type: 'PLANNER_RESPONSE', content: 'Waiting on background work.' },
+        { step_index: 2, type: 'SYSTEM_MESSAGE', content: 'Wakeup 1.' },
+        { step_index: 3, type: 'USER_INPUT', content: 'Prompt B' },
+        { step_index: 4, type: 'PLANNER_RESPONSE', content: 'Waiting again.' },
+        { step_index: 5, type: 'SYSTEM_MESSAGE', content: 'Wakeup 2.' },
+      ]);
+
+      // Simulate restart: hydrateFromLedger replays only accepted rows (A, B),
+      // then the hook file watcher re-delivers dropped wakeups W1 and W2.
+      expect(h.sendPreInv(1, 'Prompt A', { origin: 'replay' })).toMatchObject({ parseStatus: 'ok' });
+      expect(h.sendPreInv(4, 'Prompt B', { origin: 'replay' })).toMatchObject({ parseStatus: 'ok' });
+      // W1 carries stale Prompt A with initialNumSteps=2 <= high-water mark 4.
+      expect(h.sendPreInv(2, 'Prompt A', { origin: 'replay' })).toMatchObject({ parseStatus: 'dropped' });
+      // W2 carries Prompt B with initialNumSteps=5 > 4; hash still equals B (not rolled back to A).
+      expect(h.sendPreInv(5, 'Prompt B', { origin: 'replay' })).toMatchObject({ parseStatus: 'dropped' });
+
+      expect(h.emitted.filter((e) => e.type === 'user_prompt').map((e) => e.prompt)).toEqual([
+        'Prompt A',
+        'Prompt B',
+      ]);
+    });
+
+    test('keeps child PreInvocation(0) and separate conversationIds isolated from parent prompt hash', () => {
+      const h = setupWakeupHarness('kookr-agy-conv-iso');
+      h.writeSteps([
+        { step_index: 0, type: 'USER_INPUT', content: 'Parent prompt' },
+        { step_index: 1, type: 'PLANNER_RESPONSE', content: 'Waiting.' },
+      ]);
+      // Bind parent session id first.
+      h.adapter.injectHookEvent(
+        'kookr-agy-conv-iso',
+        JSON.stringify({
+          conversationId: 'conv-parent',
+          rootConversationId: 'conv-parent',
+          hookEventName: 'SessionStart',
+          cwd: '/workspace/repo',
+          transcriptPath: h.transcriptFile,
+        }),
+      );
+      expect(h.sendPreInv(1, 'Parent prompt', { conversationId: 'conv-parent', rootConversationId: 'conv-parent' }))
+        .toMatchObject({ parseStatus: 'ok', parentage: 'parent' });
+      // Child PreInvocation(0) is left untouched and does not overwrite parent hash.
+      expect(h.sendPreInv(1, 'Child text', { conversationId: 'conv-child', rootConversationId: 'conv-parent' }))
+        .toMatchObject({ parseStatus: 'ok', parentage: 'child' });
+      // Unknown conversationId keeps its own slot and does not reset parent hash.
+      expect(h.sendPreInv(1, 'Other text', { conversationId: 'conv-other', rootConversationId: 'conv-other' }))
+        .toMatchObject({ parseStatus: 'ok' });
+      // Parent wakeup with stale prompt is still dropped (hash was not clobbered).
+      expect(h.sendPreInv(2, 'Parent prompt', { conversationId: 'conv-parent', rootConversationId: 'conv-parent' }))
+        .toMatchObject({ parseStatus: 'dropped', parentage: 'parent' });
+    });
+  });
+
   test('carries early SessionStart conversationId and transcriptPath into addSession when hook fires during boot', async () => {
     const transcriptFile = join(sessionRoot, 'early-transcript.jsonl');
     writeFileSync(transcriptFile, '{"step_index":0,"type":"USER_INPUT"}\n');
