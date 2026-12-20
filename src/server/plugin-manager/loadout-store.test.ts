@@ -1,7 +1,11 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+function corruptCopies(dir: string, filename: string): string[] {
+  return readdirSync(dir).filter((f) => f.startsWith(`${filename}.corrupt-`));
+}
 import {
   LoadoutStore,
   LOADOUT_STORE_FILENAME,
@@ -26,19 +30,99 @@ describe('LoadoutStore', () => {
     dir = mkdtempSync(join(tmpdir(), 'kookr-loadout-store-'));
     store = new LoadoutStore(dir);
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => {
+    vi.restoreAllMocks();
+    chmodSync(dir, 0o755);
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   test('missing file reads as an empty, versioned store', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const data = await store.read();
     expect(data.version).toBe(1);
     expect(data.levels).toEqual({ 'task-type': {}, playbook: {}, project: {} });
+    expect(warn).not.toHaveBeenCalled();
   });
 
-  test('malformed file reads as empty (never throws)', async () => {
-    writeFileSync(join(dir, LOADOUT_STORE_FILENAME), '{ not json');
+  test('malformed file warns and reads as empty without touching disk', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const filePath = join(dir, LOADOUT_STORE_FILENAME);
+    writeFileSync(filePath, '{ not json');
     const data = await store.read();
     expect(data.levels.project).toEqual({});
+    expect(readFileSync(filePath, 'utf8')).toBe('{ not json');
+    expect(corruptCopies(dir, LOADOUT_STORE_FILENAME)).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain(filePath);
   });
+
+  test('read() warns and returns empty on non-ENOENT error (EISDIR)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const filePath = join(dir, LOADOUT_STORE_FILENAME);
+    mkdirSync(filePath);
+    const data = await store.read();
+    expect(data.levels.project).toEqual({});
+    expect(statSync(filePath).isDirectory()).toBe(true);
+    expect(corruptCopies(dir, LOADOUT_STORE_FILENAME)).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  test('setLevelState rethrows non-ENOENT read error without writing or quarantining', async () => {
+    const filePath = join(dir, LOADOUT_STORE_FILENAME);
+    mkdirSync(filePath);
+    await expect(
+      store.setLevelState('project', 'p', { plugins: { 'a@m': true } }),
+    ).rejects.toMatchObject({ code: 'EISDIR' });
+    expect(statSync(filePath).isDirectory()).toBe(true);
+    expect(corruptCopies(dir, LOADOUT_STORE_FILENAME)).toEqual([]);
+  });
+
+  test.each([
+    ['invalid JSON', '{ not json'],
+    ['JSON null', 'null'],
+    ['JSON array', '[]'],
+  ])('setLevelState quarantines %s and warns before writing', async (_label, body) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const filePath = join(dir, LOADOUT_STORE_FILENAME);
+    writeFileSync(filePath, body);
+
+    await store.setLevelState('project', 'p', { plugins: { 'a@m': true } });
+
+    const copies = corruptCopies(dir, LOADOUT_STORE_FILENAME);
+    expect(copies).toHaveLength(1);
+    expect(readFileSync(join(dir, copies[0]), 'utf8')).toBe(body);
+    expect((await store.read()).levels.project.p).toEqual({ plugins: { 'a@m': true } });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain(copies[0]);
+  });
+
+  test('setLevelState rejects reserved keys without quarantining a corrupt file', async () => {
+    const filePath = join(dir, LOADOUT_STORE_FILENAME);
+    writeFileSync(filePath, '{ not json');
+    await expect(
+      store.setLevelState('project', '__proto__', { plugins: { 'a@m': true } }),
+    ).rejects.toBeInstanceOf(ReservedLoadoutKeyError);
+    expect(readFileSync(filePath, 'utf8')).toBe('{ not json');
+    expect(corruptCopies(dir, LOADOUT_STORE_FILENAME)).toEqual([]);
+  });
+
+  test.skipIf(process.getuid?.() === 0)(
+    'setLevelState fails without overwriting corrupt file if quarantine fails',
+    async () => {
+      const filePath = join(dir, LOADOUT_STORE_FILENAME);
+      writeFileSync(filePath, '{ not json');
+      chmodSync(dir, 0o555);
+      try {
+        await expect(
+          store.setLevelState('project', 'p', { plugins: { 'a@m': true } }),
+        ).rejects.toThrow();
+      } finally {
+        chmodSync(dir, 0o755);
+      }
+      expect(readFileSync(filePath, 'utf8')).toBe('{ not json');
+      expect(corruptCopies(dir, LOADOUT_STORE_FILENAME)).toEqual([]);
+    },
+  );
 
   test('setLevelState persists and round-trips; empty plugins removes the entry', async () => {
     await store.setLevelState('project', 'github.com/o/r', { plugins: { 'stripe@mkt': false } });
@@ -134,11 +218,14 @@ describe('LoadoutStore — fleet file (plugin-fleet.json)', () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    chmodSync(dir, 0o755);
     rmSync(dir, { recursive: true, force: true });
   });
 
   test('absent file reads as an empty set with status missing', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(await store.readFleet()).toEqual({ plugins: {}, status: 'missing' });
+    expect(warn).not.toHaveBeenCalled();
   });
 
   test('empty set file reads as empty with status ok', async () => {
@@ -150,10 +237,69 @@ describe('LoadoutStore — fleet file (plugin-fleet.json)', () => {
     ['not JSON', '{ nope'],
     ['no plugins key', JSON.stringify({ version: 1 })],
     ['plugins is an array', JSON.stringify({ version: 1, plugins: ['a@m'] })],
-  ])('malformed file (%s) reads as empty with status malformed, never throws', async (_label, body) => {
-    writeFileSync(join(dir, PLUGIN_FLEET_FILENAME), body);
+  ])('malformed file (%s) warns and reads as empty with status malformed without touching disk', async (_label, body) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const filePath = join(dir, PLUGIN_FLEET_FILENAME);
+    writeFileSync(filePath, body);
     expect(await store.readFleet()).toEqual({ plugins: {}, status: 'malformed' });
+    expect(readFileSync(filePath, 'utf8')).toBe(body);
+    expect(corruptCopies(dir, PLUGIN_FLEET_FILENAME)).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain(filePath);
   });
+
+  test('readFleet warns and returns malformed on non-ENOENT error (EISDIR)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const filePath = join(dir, PLUGIN_FLEET_FILENAME);
+    mkdirSync(filePath);
+    expect(await store.readFleet()).toEqual({ plugins: {}, status: 'malformed' });
+    expect(statSync(filePath).isDirectory()).toBe(true);
+    expect(corruptCopies(dir, PLUGIN_FLEET_FILENAME)).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  test('writeFleet rethrows non-ENOENT read error without writing or quarantining', async () => {
+    const filePath = join(dir, PLUGIN_FLEET_FILENAME);
+    mkdirSync(filePath);
+    await expect(store.writeFleet({ 'a@m': true })).rejects.toMatchObject({ code: 'EISDIR' });
+    expect(statSync(filePath).isDirectory()).toBe(true);
+    expect(corruptCopies(dir, PLUGIN_FLEET_FILENAME)).toEqual([]);
+  });
+
+  test.each([
+    ['not JSON', '{ nope'],
+    ['plugins is an array', JSON.stringify({ version: 1, plugins: ['a@m'] })],
+  ])('writeFleet quarantines malformed fleet file (%s) and warns before replacing', async (_label, body) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const filePath = join(dir, PLUGIN_FLEET_FILENAME);
+    writeFileSync(filePath, body);
+
+    const res = await store.writeFleet({ 'a@m': true });
+    expect(res).toEqual({ before: {}, after: { 'a@m': true } });
+
+    const copies = corruptCopies(dir, PLUGIN_FLEET_FILENAME);
+    expect(copies).toHaveLength(1);
+    expect(readFileSync(join(dir, copies[0]), 'utf8')).toBe(body);
+    expect(await store.readFleet()).toEqual({ plugins: { 'a@m': true }, status: 'ok' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain(copies[0]);
+  });
+
+  test.skipIf(process.getuid?.() === 0)(
+    'writeFleet fails without overwriting corrupt fleet file if quarantine fails',
+    async () => {
+      const filePath = join(dir, PLUGIN_FLEET_FILENAME);
+      writeFileSync(filePath, '{ nope');
+      chmodSync(dir, 0o555);
+      try {
+        await expect(store.writeFleet({ 'a@m': true })).rejects.toThrow();
+      } finally {
+        chmodSync(dir, 0o755);
+      }
+      expect(readFileSync(filePath, 'utf8')).toBe('{ nope');
+      expect(corruptCopies(dir, PLUGIN_FLEET_FILENAME)).toEqual([]);
+    },
+  );
 
   test('writeFleet round-trips, drops non-booleans, and returns before/after', async () => {
     await store.writeFleet({ 'a@m': true });

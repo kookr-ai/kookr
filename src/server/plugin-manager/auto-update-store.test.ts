@@ -1,8 +1,12 @@
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AutoUpdateStore, AUTO_UPDATE_STORE_FILENAME } from './auto-update-store.js';
+
+function corruptCopies(dir: string, filename: string): string[] {
+  return readdirSync(dir).filter((f) => f.startsWith(`${filename}.corrupt-`));
+}
 
 describe('AutoUpdateStore', () => {
   let dir: string;
@@ -12,17 +16,157 @@ describe('AutoUpdateStore', () => {
     dir = mkdtempSync(join(tmpdir(), 'kookr-au-store-'));
     store = new AutoUpdateStore(dir);
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => {
+    vi.restoreAllMocks();
+    chmodSync(dir, 0o755);
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   test('missing file reads empty; absent policy ⇒ off', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const data = await store.read();
     expect(data.policies).toEqual({});
     expect(await store.getPolicy('a@m')).toBe('off');
+    expect(warn).not.toHaveBeenCalled();
   });
 
-  test('malformed file reads empty (never throws)', async () => {
-    writeFileSync(join(dir, AUTO_UPDATE_STORE_FILENAME), '{ not json');
+  test('malformed file warns and reads empty without touching disk', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const filePath = join(dir, AUTO_UPDATE_STORE_FILENAME);
+    writeFileSync(filePath, '{ not json');
     expect((await store.read()).policies).toEqual({});
+    expect(readFileSync(filePath, 'utf8')).toBe('{ not json');
+    expect(corruptCopies(dir, AUTO_UPDATE_STORE_FILENAME)).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain(filePath);
+  });
+
+  test('read() warns and returns empty on non-ENOENT error (EISDIR)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const filePath = join(dir, AUTO_UPDATE_STORE_FILENAME);
+    mkdirSync(filePath);
+    expect((await store.read()).policies).toEqual({});
+    expect(statSync(filePath).isDirectory()).toBe(true);
+    expect(corruptCopies(dir, AUTO_UPDATE_STORE_FILENAME)).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  test('update() rethrows non-ENOENT read error without mutating, quarantining, or writing', async () => {
+    const filePath = join(dir, AUTO_UPDATE_STORE_FILENAME);
+    mkdirSync(filePath);
+    const mutate = vi.fn();
+    await expect(store.update(mutate)).rejects.toMatchObject({ code: 'EISDIR' });
+    expect(mutate).not.toHaveBeenCalled();
+    expect(statSync(filePath).isDirectory()).toBe(true);
+    expect(corruptCopies(dir, AUTO_UPDATE_STORE_FILENAME)).toEqual([]);
+  });
+
+  test.each([
+    ['invalid JSON', '{ not json'],
+    ['JSON null', 'null'],
+    ['JSON array', '[]'],
+  ])('update() quarantines %s and warns before writing', async (_label, body) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const filePath = join(dir, AUTO_UPDATE_STORE_FILENAME);
+    writeFileSync(filePath, body);
+
+    await store.update((d) => {
+      d.policies['a@m'] = 'apply-when-idle';
+    });
+
+    const copies = corruptCopies(dir, AUTO_UPDATE_STORE_FILENAME);
+    expect(copies).toHaveLength(1);
+    expect(readFileSync(join(dir, copies[0]), 'utf8')).toBe(body);
+    expect((await store.read()).policies).toEqual({ 'a@m': 'apply-when-idle' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain(copies[0]);
+  });
+
+  test('update() leaves corrupt file intact when mutate throws, and chain recovers', async () => {
+    const filePath = join(dir, AUTO_UPDATE_STORE_FILENAME);
+    writeFileSync(filePath, '{ not json');
+
+    await expect(
+      store.update(() => {
+        throw new Error('mutate failed');
+      }),
+    ).rejects.toThrow('mutate failed');
+
+    expect(readFileSync(filePath, 'utf8')).toBe('{ not json');
+    expect(corruptCopies(dir, AUTO_UPDATE_STORE_FILENAME)).toEqual([]);
+
+    await store.setPolicy('a@m', 'apply-when-idle');
+    expect(corruptCopies(dir, AUTO_UPDATE_STORE_FILENAME)).toHaveLength(1);
+    expect(await store.getPolicy('a@m')).toBe('apply-when-idle');
+  });
+
+  test.skipIf(process.getuid?.() === 0)(
+    'update() fails without overwriting corrupt file if quarantine fails',
+    async () => {
+      const filePath = join(dir, AUTO_UPDATE_STORE_FILENAME);
+      writeFileSync(filePath, '{ not json');
+      chmodSync(dir, 0o555);
+      try {
+        await expect(store.setPolicy('a@m', 'apply-when-idle')).rejects.toThrow();
+      } finally {
+        chmodSync(dir, 0o755);
+      }
+      expect(readFileSync(filePath, 'utf8')).toBe('{ not json');
+      expect(corruptCopies(dir, AUTO_UPDATE_STORE_FILENAME)).toEqual([]);
+    },
+  );
+
+  test('concurrent update() calls serialize so earlier mutations are visible and none are lost', async () => {
+    let sawFirst = false;
+    await Promise.all([
+      store.update((d) => {
+        d.policies['first@m'] = 'apply-when-idle';
+      }),
+      store.update((d) => {
+        sawFirst = d.policies['first@m'] === 'apply-when-idle';
+        d.policies['second@m'] = 'apply-when-idle';
+      }),
+      store.update((d) => {
+        d.observed['third@m'] = '1.2.3';
+      }),
+    ]);
+
+    expect(sawFirst).toBe(true);
+    const data = await store.read();
+    expect(data.policies).toEqual({
+      'first@m': 'apply-when-idle',
+      'second@m': 'apply-when-idle',
+    });
+    expect(data.observed).toEqual({ 'third@m': '1.2.3' });
+  });
+
+  test('concurrent update() calls on a corrupt file quarantine once and keep every mutation', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    writeFileSync(join(dir, AUTO_UPDATE_STORE_FILENAME), '{ corrupt');
+
+    await Promise.all([
+      store.setPolicy('a@m', 'apply-when-idle'),
+      store.setPolicy('b@m', 'apply-when-idle'),
+      store.setPolicy('c@m', 'apply-when-idle'),
+    ]);
+
+    const copies = corruptCopies(dir, AUTO_UPDATE_STORE_FILENAME);
+    expect(copies).toHaveLength(1);
+    expect(readFileSync(join(dir, copies[0]), 'utf8')).toBe('{ corrupt');
+    expect((await store.read()).policies).toEqual({
+      'a@m': 'apply-when-idle',
+      'b@m': 'apply-when-idle',
+      'c@m': 'apply-when-idle',
+    });
+  });
+
+  test('update() chain recovers after a non-ENOENT read error', async () => {
+    const filePath = join(dir, AUTO_UPDATE_STORE_FILENAME);
+    mkdirSync(filePath);
+    await expect(store.setPolicy('a@m', 'apply-when-idle')).rejects.toMatchObject({ code: 'EISDIR' });
+    rmSync(filePath, { recursive: true });
+    await store.setPolicy('b@m', 'apply-when-idle');
+    expect(await store.getPolicy('b@m')).toBe('apply-when-idle');
   });
 
   test('setPolicy persists; off removes the entry', async () => {
