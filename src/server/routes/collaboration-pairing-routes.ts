@@ -32,8 +32,12 @@ export function registerCollaborationPairingRoutes(app: Hono, deps: RouteDeps): 
     if (!body) return c.json({ error: 'invalid-pairing-verification' }, 400);
 
     try {
-      const store = new ContactIdentityStore({ kookrDir: deps.kookrDir });
-      await store.load();
+      const store = deps.collaborationIdentityStore ?? new ContactIdentityStore({ kookrDir: deps.kookrDir });
+      if (deps.collaborationIdentityStore) {
+        await store.ensureLoaded();
+      } else {
+        await store.load();
+      }
       return c.json(await store.verifyAcceptedPairing(body), 201);
     } catch (err) {
       if (err instanceof CollaborationPairingError) return c.json({ error: err.code }, err.status as never);
