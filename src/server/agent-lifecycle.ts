@@ -4,7 +4,7 @@ import { isTerminalStatus, type TerminationCause, type TerminationReason } from 
 import type { Monitor } from '../core/monitor.js';
 import type { AttentionQueue } from '../core/attention-queue.js';
 import type { Watchdog } from '../core/watchdog.js';
-import type { AgentEvent } from '../core/types.js';
+import type { AgentEvent, TokenUsage } from '../core/types.js';
 import type { HookFileWatcher } from './hook-watcher.js';
 import type { DeferredInteractionLogWriter } from '../core/interaction-log.js';
 import { nowISO } from '../core/interaction-log.js';
@@ -305,6 +305,14 @@ export interface LifecycleDeps {
      * reached — leaving them re-scanned every 5s for the process lifetime.
      */
     unregisterTask?(taskId: string): void;
+    /**
+     * Run a final incremental scan before teardown unregisters transcripts
+     * (issue #4527), so tokens written after the last timer tick or Stop hook
+     * are not dropped.
+     */
+    scanTask?(taskId: string): Promise<boolean>;
+    /** Read aggregated task usage after {@link scanTask} so teardown can persist it. */
+    getUsage?(taskId: string): TokenUsage | undefined;
   };
   suppressionTracker?: { reset(agentId: string): void };
   /** Optional queue — used to clear task-keyed snoozes on terminal transitions. */
@@ -440,23 +448,106 @@ async function persistSessionTailBestEffort(
   }
 }
 
+function isAllZeroTokenUsage(usage: TokenUsage): boolean {
+  return usage.inputTokens === 0
+    && usage.outputTokens === 0
+    && usage.cacheReadTokens === 0
+    && usage.cacheWriteTokens === 0
+    && usage.costUsd === 0;
+}
+
+function sameTokenUsage(a: TokenUsage | undefined, b: TokenUsage): boolean {
+  return a !== undefined
+    && a.costUsd === b.costUsd
+    && a.inputTokens === b.inputTokens
+    && a.outputTokens === b.outputTokens
+    && a.cacheReadTokens === b.cacheReadTokens
+    && a.cacheWriteTokens === b.cacheWriteTokens
+    && a.model === b.model
+    && a.pricingQuality === b.pricingQuality;
+}
+
+/**
+ * Flush the final incremental transcript scan into `TaskStore` before teardown
+ * drops the task's transcripts (issue #4527).
+ *
+ * Checking `changed || (!isAllZeroTokenUsage(usage) && !sameTokenUsage(storedUsage, usage))`
+ * covers two cases: a background `scanAll` may have parsed the new bytes while
+ * awaiting another task (leaving `scanTask` returning `false` even though the
+ * store is still stale), while a restarted task whose transcript file is now
+ * unreadable returns all zeros with `changed === false` and must not overwrite
+ * persisted spending.
+ *
+ * Best-effort: scan or persistence errors are logged and never block teardown.
+ */
+async function flushTaskTokenUsageBestEffort(taskId: string, deps: LifecycleDeps): Promise<void> {
+  const tracker = deps.tokenTracker;
+  if (!tracker?.scanTask || !tracker.getUsage) return;
+  if (typeof deps.taskStore.updateTokenUsage !== 'function') return;
+  try {
+    const changed = await tracker.scanTask(taskId);
+    const usage = tracker.getUsage(taskId);
+    if (!usage) return;
+    const storedUsage = typeof deps.taskStore.getTask === 'function'
+      ? deps.taskStore.getTask(taskId)?.tokenUsage
+      : undefined;
+    if (changed || (!isAllZeroTokenUsage(usage) && !sameTokenUsage(storedUsage, usage))) {
+      deps.taskStore.updateTokenUsage(taskId, usage);
+    }
+  } catch (err) {
+    console.warn(
+      `[lifecycle] final token scan failed for task ${taskId}:`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
+/**
+ * Remove every transcript belonging to a task in one synchronous step so the
+ * periodic token scanner never observes child-only or parent-only totals.
+ */
+function unregisterTaskTranscripts(task: Task, deps: LifecycleDeps): void {
+  const tracker = deps.tokenTracker;
+  if (!tracker) return;
+  if (typeof tracker.unregisterTask === 'function') {
+    tracker.unregisterTask(task.id);
+    return;
+  }
+  for (const session of task.sessions) {
+    if (session.transcriptPath) {
+      tracker.unregister(session.transcriptPath);
+    }
+  }
+}
+
 /**
  * Clean up all resources associated with a single agent session.
  * Stops tmux, unregisters from monitor/watchdog/shadow, and stops hook watcher.
  * Safe to call on already-dead sessions (adapter.stop is a graceful no-op).
  * When a task id can be resolved, captures a durable terminal tail before stop.
+ *
+ * Transcript removal happens after `adapter.stop()` (or is deferred to the
+ * caller via `skipTranscriptUnregister`) so a concurrent periodic token scan
+ * cannot drop the parent transcript while child transcripts remain registered
+ * and overwrite `TaskStore.tokenUsage` with child-only totals (issue #4527).
  */
 export async function cleanupSessionResources(
   tmuxName: string,
   deps: LifecycleDeps,
+  opts?: { skipTranscriptUnregister?: boolean },
 ): Promise<void> {
   const owningTask = findOwningTask(deps.taskStore, tmuxName);
   if (owningTask) {
     await persistSessionTailBestEffort(owningTask.id, tmuxName, deps);
   }
-  unregisterTranscript(tmuxName, deps);
   await deps.adapter.stop(tmuxName);
   forgetSessionBookkeeping(tmuxName, deps);
+  if (!opts?.skipTranscriptUnregister) {
+    if (owningTask) {
+      await flushTaskTokenUsageBestEffort(owningTask.id, deps);
+    }
+    unregisterTranscript(tmuxName, deps);
+  }
 }
 
 /**
@@ -471,15 +562,16 @@ async function stopAllLiveSessions(
 ): Promise<void> {
   for (const session of task.sessions) {
     if (session.lastStatus !== 'completed' && session.lastStatus !== 'aborted') {
-      // cleanupSessionResources snapshots the tail before stop (when store is wired).
-      await cleanupSessionResources(session.tmuxSession, deps);
+      // Keep every transcript registered until all sessions have stopped and
+      // the final scan finishes, preventing child-only undercounts (issue #4527).
+      await cleanupSessionResources(session.tmuxSession, deps, { skipTranscriptUnregister: true });
       deps.taskStore.updateSession(task.id, session.tmuxSession, { lastStatus: finalSessionStatus });
     }
   }
-  // The task is now terminal: drop any remaining transcripts for it — notably
-  // subagent (sidechain) transcripts, which per-session unregister never
-  // touched (issue #1620, change d).
-  deps.tokenTracker?.unregisterTask?.(task.id);
+  await flushTaskTokenUsageBestEffort(task.id, deps);
+  // The task is now terminal: drop every transcript for it atomically — parent
+  // and subagent (sidechain) transcripts together (issue #1620, #4527).
+  unregisterTaskTranscripts(task, deps);
 }
 
 function completeLiveSessionsInBackground(task: Task, deps: LifecycleDeps): void {
@@ -626,8 +718,18 @@ export async function completeTask(
     handoffSnapshot?: Task;
   } = {},
 ): Promise<void> {
+  const initialTask = deps.taskStore.getTask(taskId);
+  if (!initialTask) throw new Error(`Task not found: ${taskId}`);
+  // Flush final tokens before synchronous unregister inside completeLiveSessionsInBackground
+  // (issue #4527). Re-read afterward and bail out if a concurrent transition won the await.
+  if (!isTerminalStatus(initialTask.status) && deps.tokenTracker?.scanTask && deps.tokenTracker.getUsage) {
+    await flushTaskTokenUsageBestEffort(taskId, deps);
+  }
   const task = deps.taskStore.getTask(taskId);
   if (!task) throw new Error(`Task not found: ${taskId}`);
+  if (task.status !== initialTask.status) {
+    return;
+  }
   const completionEvents = captureCompletionEvents(task, deps);
   const chainBreak = task.status === 'inProgress' && endsChainWithoutHandoff(opts.handoffSnapshot ?? task);
 
