@@ -3,7 +3,7 @@ import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Task } from '../core/tasks.js';
-import { TaskStore, LAUNCH_RESERVATION_TTL_MS } from '../core/tasks.js';
+import { InvalidTransitionError, TaskStore, LAUNCH_RESERVATION_TTL_MS } from '../core/tasks.js';
 import { TokenTracker } from '../core/token-tracker.js';
 import {
   registerNewAgent,
@@ -1426,9 +1426,9 @@ describe('final transcript scan and atomic teardown (issue #4527)', () => {
     ]);
   });
 
-  test('completeTask bails out when a concurrent transition wins while awaiting scanTask', async () => {
+  test('completeTask throws InvalidTransitionError when a concurrent cancel wins while awaiting scanTask', async () => {
     const inProgress = lifecycleTask({
-      id: 'task-race-complete',
+      id: 'task-race-cancel',
       status: 'inProgress',
       sessions: [{ tmuxSession: 'kookr-s1', lastStatus: 'inProgress' }] as any,
     });
@@ -1448,10 +1448,86 @@ describe('final transcript scan and atomic teardown (issue #4527)', () => {
     (deps.taskStore as any).updateTokenUsage = vi.fn();
     (deps.taskStore.getTask as ReturnType<typeof vi.fn>).mockReturnValue(inProgress);
 
-    await completeTask('task-race-complete', deps);
-
+    await expect(completeTask('task-race-cancel', deps)).rejects.toThrow(InvalidTransitionError);
     expect(deps.taskStore.completeTask).not.toHaveBeenCalled();
     expect(unregisterTask).not.toHaveBeenCalled();
+  });
+
+  test('completeTask proceeds on the re-read task when a concurrent terminate wins while awaiting scanTask', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask({ prompt: 'race terminate', cwd: '/repo', agentType: 'agy-cli' });
+    taskStore.startTask(task.id);
+    taskStore.addSession(task.id, aSession({
+      tmuxSession: 'kookr-race-term',
+      agentType: 'agy-cli',
+      cwd: '/repo',
+      lastStatus: 'completed',
+    }));
+
+    const unregisterTask = vi.fn();
+    const deps = makeLifecycleDeps({
+      taskStore,
+      tokenTracker: {
+        unregister: vi.fn(),
+        unregisterTask,
+        scanTask: vi.fn(async () => {
+          taskStore.terminateTask(task.id);
+          return false;
+        }),
+        getUsage: vi.fn(() => undefined),
+      },
+    });
+
+    await completeTask(task.id, deps);
+
+    expect(taskStore.getTask(task.id)?.status).toBe('completed');
+    expect(unregisterTask).toHaveBeenCalledWith(task.id);
+  });
+
+  test('TaskLifecycleCommands.completeTask reports already_terminal when a concurrent cancel wins during scanTask', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask({ prompt: 'race cmd cancel', cwd: '/repo', agentType: 'agy-cli' });
+    taskStore.startTask(task.id);
+    taskStore.addSession(task.id, aSession({
+      tmuxSession: 'kookr-race-cmd',
+      agentType: 'agy-cli',
+      cwd: '/repo',
+      lastStatus: 'running',
+    }));
+    taskStore.setPendingSignal(task.id, { kind: 'completion_ready', raisedAt: '2026-01-02T00:00:00.000Z' });
+
+    const clearPendingSignalSpy = vi.spyOn(taskStore, 'clearPendingSignal');
+    const broadcastToAll = vi.fn();
+    const deps = makeLifecycleDeps({
+      taskStore,
+      tokenTracker: {
+        unregister: vi.fn(),
+        unregisterTask: vi.fn(),
+        scanTask: vi.fn(async () => {
+          taskStore.cancelTask(task.id);
+          return false;
+        }),
+        getUsage: vi.fn(() => undefined),
+      },
+    });
+    const commands = new TaskLifecycleCommands({
+      taskStore,
+      monitor: { getAgentEvents: () => [] },
+      queue: { purgeTask: vi.fn() },
+      adapter: deps.adapter,
+      hookWatcher: deps.hookWatcher,
+      watchdog: deps.watchdog,
+      serverCwd: '/repo',
+      broadcastToAll,
+      getLifecycleDeps: () => deps,
+    } as never);
+
+    const result = await commands.completeTask(task.id);
+
+    expect(result).toMatchObject({ outcome: 'already_terminal' });
+    expect(taskStore.getTask(task.id)?.status).toBe('cancelled');
+    expect(clearPendingSignalSpy).not.toHaveBeenCalled();
+    expect(broadcastToAll).not.toHaveBeenCalled();
   });
 
   test('direct cleanupSessionResources waits for adapter.stop() and flushes before unregistering', async () => {

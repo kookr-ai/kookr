@@ -1,4 +1,4 @@
-import type { Task, TaskStore } from '../core/tasks.js';
+import { InvalidTransitionError, type Task, type TaskStore } from '../core/tasks.js';
 import { launchPermissionOverrideOption } from './launch-permission-override.js';
 import { isTerminalStatus, type TerminationCause, type TerminationReason } from '../core/task-status.js';
 import type { Monitor } from '../core/monitor.js';
@@ -529,7 +529,10 @@ function unregisterTaskTranscripts(task: Task, deps: LifecycleDeps): void {
  * Transcript removal happens after `adapter.stop()` (or is deferred to the
  * caller via `skipTranscriptUnregister`) so a concurrent periodic token scan
  * cannot drop the parent transcript while child transcripts remain registered
- * and overwrite `TaskStore.tokenUsage` with child-only totals (issue #4527).
+ * during the stop itself (issue #4527). Callers ending an entire task should
+ * use `stopAllLiveSessions` (or `unregisterTask`) rather than single-session
+ * removal, which still leaves sibling/child transcripts registered until the
+ * task itself is unregistered.
  */
 export async function cleanupSessionResources(
   tmuxName: string,
@@ -721,14 +724,17 @@ export async function completeTask(
   const initialTask = deps.taskStore.getTask(taskId);
   if (!initialTask) throw new Error(`Task not found: ${taskId}`);
   // Flush final tokens before synchronous unregister inside completeLiveSessionsInBackground
-  // (issue #4527). Re-read afterward and bail out if a concurrent transition won the await.
+  // (issue #4527). Re-read afterward: proceed when completion is still valid
+  // (`inProgress`, or `terminated` acked to `completed`), otherwise throw
+  // InvalidTransitionError so callers report already_terminal instead of
+  // silently returning success.
   if (!isTerminalStatus(initialTask.status) && deps.tokenTracker?.scanTask && deps.tokenTracker.getUsage) {
     await flushTaskTokenUsageBestEffort(taskId, deps);
   }
   const task = deps.taskStore.getTask(taskId);
   if (!task) throw new Error(`Task not found: ${taskId}`);
-  if (task.status !== initialTask.status) {
-    return;
+  if (task.status !== initialTask.status && task.status !== 'inProgress' && task.status !== 'terminated') {
+    throw new InvalidTransitionError(task.status, 'completed');
   }
   const completionEvents = captureCompletionEvents(task, deps);
   const chainBreak = task.status === 'inProgress' && endsChainWithoutHandoff(opts.handoffSnapshot ?? task);
