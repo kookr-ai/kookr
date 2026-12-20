@@ -26,6 +26,7 @@ import {
   buildSettingsMutationAuditRow,
 } from '../core/settings-mutation-audit.js';
 import { resolveSafeModeStatus } from '../core/automation-kill-switch.js';
+import { runSettingsExclusive } from './settings-exclusive.js';
 
 /**
  * Narrow dependency contract for the shared settings-mutation helper (issue
@@ -77,25 +78,35 @@ export async function applyDefaultAgentUpdate(
 ): Promise<DefaultAgentUpdateResult> {
   if (!deps.settings) return { updated: false, reason: 'settings_not_configured' };
 
-  const prev = deps.settings.get();
-  if (prev.defaultAgentType === agent) return { updated: true };
+  const settingsStore = deps.settings;
+  // Serialize read-modify-write with other settings writers keyed by the shared
+  // settings object (issue #4523) so overlapping updates cannot clobber each
+  // other's fields or short-circuit against a stale snapshot.
+  const result = await runSettingsExclusive(settingsStore, async () => {
+    const prev = settingsStore.get();
+    if (prev.defaultAgentType === agent) {
+      return { changed: false as const, prev, committed: prev };
+    }
 
-  const { settings: validated } = validateSettingsWithWarnings({
-    ...(prev as unknown as Record<string, unknown>),
-    defaultAgentType: agent,
+    const { settings: validated } = validateSettingsWithWarnings({
+      ...(prev as unknown as Record<string, unknown>),
+      defaultAgentType: agent,
+    });
+    await settingsStore.update(validated);
+    return { changed: true as const, prev, committed: settingsStore.get() };
   });
-  await deps.settings.update(validated);
+  if (!result.changed) return { updated: true };
 
   // Durable settings-mutation audit (issue #1710). Best-effort.
   const actor = resolveLifecycleActor('api', actorHeader);
   const auditRow = buildSettingsMutationAuditRow({
-    previous: prev as unknown as Record<string, unknown>,
-    next: deps.settings.get() as unknown as Record<string, unknown>,
+    previous: result.prev as unknown as Record<string, unknown>,
+    next: result.committed as unknown as Record<string, unknown>,
     actor: { source: 'api', actorId: actor.actorId },
   });
   await appendSettingsMutationAudit(deps.auditLogPath, auditRow);
 
-  const committed = deps.settings.get();
+  const committed = settingsStore.get();
   deps.broadcastToAll(
     createSnapshotMessage({
       monitor: deps.monitor,
@@ -107,10 +118,10 @@ export async function applyDefaultAgentUpdate(
       safeMode: resolveSafeModeStatus({
         automationKillSwitch: committed.automationKillSwitch,
         safeModeSince: committed.safeModeSince,
-        loadError: deps.settings?.getLoadError?.(),
+        loadError: settingsStore.getLoadError?.(),
       }),
     }),
   );
   // Confirm the committed value actually took (validation could normalize it).
-  return { updated: deps.settings.get().defaultAgentType === agent };
+  return { updated: result.committed.defaultAgentType === agent };
 }

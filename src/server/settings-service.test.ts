@@ -9,8 +9,9 @@ vi.mock('../core/settings-mutation-audit.js', () => ({
 }));
 
 import { applyDefaultAgentUpdate, type SettingsMutationDeps } from './settings-service.js';
+import { runSettingsExclusive } from './settings-exclusive.js';
 import { createSnapshotMessage } from './use-cases/get-snapshot.js';
-import { appendSettingsMutationAudit } from '../core/settings-mutation-audit.js';
+import { appendSettingsMutationAudit, buildSettingsMutationAuditRow } from '../core/settings-mutation-audit.js';
 import { DEFAULT_SETTINGS, type KookrSettings } from '../core/settings-store.js';
 import type { AgentType } from '../shared/contracts/agent-types.js';
 
@@ -69,5 +70,97 @@ describe('applyDefaultAgentUpdate', () => {
     expect(update.mock.calls[0][0]).toMatchObject({ defaultAgentType: 'claude-code' });
     expect(appendSettingsMutationAudit).toHaveBeenCalledTimes(1);
     expect(broadcastToAll).toHaveBeenCalledTimes(1);
+  });
+
+  test('waits for an in-flight runSettingsExclusive write and preserves its fields (issue #4523)', async () => {
+    const { deps, update } = fakeDeps('grok-build');
+    const settingsStore = deps.settings!;
+    const realUpdate = update.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    update.mockImplementation(async (next: KookrSettings) => {
+      calls += 1;
+      if (calls === 1) await gate;
+      return realUpdate(next);
+    });
+
+    const mute = runSettingsExclusive(settingsStore, async () => {
+      const current = settingsStore.get();
+      await settingsStore.update({ ...current, lucySaysMutedKinds: ['task_stalled'] });
+    });
+    await vi.waitFor(() => expect(calls).toBe(1));
+
+    const updateDefault = applyDefaultAgentUpdate(deps, 'claude-code', 'someactor');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    const [, res] = await Promise.all([mute, updateDefault]);
+
+    expect(res).toEqual({ updated: true });
+    expect(settingsStore.get().defaultAgentType).toBe('claude-code');
+    expect(settingsStore.get().lucySaysMutedKinds).toEqual(['task_stalled']);
+  });
+
+  test('holds runSettingsExclusive across read and write so a concurrent writer does not clobber defaultAgentType (issue #4523)', async () => {
+    const { deps, update } = fakeDeps('grok-build');
+    const settingsStore = deps.settings!;
+    const realUpdate = update.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    update.mockImplementation(async (next: KookrSettings) => {
+      calls += 1;
+      if (calls === 1) await gate;
+      return realUpdate(next);
+    });
+
+    const updateDefault = applyDefaultAgentUpdate(deps, 'claude-code', 'someactor');
+    await vi.waitFor(() => expect(calls).toBe(1));
+
+    const mute = runSettingsExclusive(settingsStore, async () => {
+      const current = settingsStore.get();
+      await settingsStore.update({ ...current, lucySaysMutedKinds: ['task_stalled'] });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    const [res] = await Promise.all([updateDefault, mute]);
+
+    expect(res).toEqual({ updated: true });
+    expect(settingsStore.get().defaultAgentType).toBe('claude-code');
+    expect(settingsStore.get().lucySaysMutedKinds).toEqual(['task_stalled']);
+  });
+
+  test('does not short-circuit against a stale defaultAgentType while another writer is in flight (issue #4523)', async () => {
+    const { deps, update } = fakeDeps('claude-code');
+    const settingsStore = deps.settings!;
+    const realUpdate = update.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    update.mockImplementation(async (next: KookrSettings) => {
+      calls += 1;
+      if (calls === 1) await gate;
+      return realUpdate(next);
+    });
+
+    const changeAway = runSettingsExclusive(settingsStore, async () => {
+      const current = settingsStore.get();
+      await settingsStore.update({ ...current, defaultAgentType: 'grok-build' });
+    });
+    await vi.waitFor(() => expect(calls).toBe(1));
+
+    // Starts while stored value is still 'claude-code', before changeAway commits 'grok-build'.
+    const restoreDefault = applyDefaultAgentUpdate(deps, 'claude-code', 'someactor');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    const [, res] = await Promise.all([changeAway, restoreDefault]);
+
+    expect(res).toEqual({ updated: true });
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(settingsStore.get().defaultAgentType).toBe('claude-code');
+    expect(buildSettingsMutationAuditRow).toHaveBeenCalledTimes(1);
+    const auditInput = vi.mocked(buildSettingsMutationAuditRow).mock.calls[0][0];
+    expect(auditInput.previous.defaultAgentType).toBe('grok-build');
+    expect(auditInput.next.defaultAgentType).toBe('claude-code');
   });
 });

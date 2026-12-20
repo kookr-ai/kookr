@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import type { QuotaStatus } from '../../core/quota-types.js';
 import { resolveOrchestrationPausePath } from '../../core/orchestration-pause.js';
 import type { RouteDeps } from './shared.js';
 import { registerOrchestrationRoutes } from './orchestration-routes.js';
+import { runSettingsExclusive } from '../settings-exclusive.js';
 
 function mkDeps(dir: string, options: {
   initial?: Partial<KookrSettings>;
@@ -216,5 +217,61 @@ describe('orchestration routes (issue #2672)', () => {
     const app = mkApp({});
     const res = await app.request('/api/orchestration/status');
     expect(res.status).toBe(500);
+  });
+
+  it('POST /pause and POST /resume serialize with runSettingsExclusive on deps.settings (issue #4523)', async () => {
+    const deps = mkDeps(dir);
+    const settingsStore = deps.settings!;
+    const realUpdate = settingsStore.update;
+    let release!: () => void;
+    let gate = new Promise<void>((resolve) => { release = resolve; });
+    let holdNext = true;
+    let heldCalls = 0;
+    settingsStore.update = async (next: KookrSettings) => {
+      if (holdNext) {
+        holdNext = false;
+        heldCalls += 1;
+        await gate;
+      }
+      return realUpdate(next);
+    };
+    const app = mkApp(deps);
+
+    const muteDuringPause = runSettingsExclusive(settingsStore, async () => {
+      const current = settingsStore.get();
+      await settingsStore.update({ ...current, lucySaysMutedKinds: ['task_stalled'] });
+    });
+    await vi.waitFor(() => expect(heldCalls).toBe(1));
+    const pauseReq = app.request('/api/orchestration/pause', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ by: 'jean' }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    const [, pauseRes] = await Promise.all([muteDuringPause, pauseReq]);
+    expect(pauseRes.status).toBe(200);
+    expect(settingsStore.get().automationKillSwitch).toBe(true);
+    expect(settingsStore.get().lucySaysMutedKinds).toEqual(['task_stalled']);
+
+    gate = new Promise<void>((resolve) => { release = resolve; });
+    holdNext = true;
+    const autonomyDuringResume = runSettingsExclusive(settingsStore, async () => {
+      const current = settingsStore.get();
+      await settingsStore.update({ ...current, lucyAutonomy: 'careful' });
+    });
+    await vi.waitFor(() => expect(heldCalls).toBe(2));
+    const resumeReq = app.request('/api/orchestration/resume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ by: 'jean' }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    const [, resumeRes] = await Promise.all([autonomyDuringResume, resumeReq]);
+    expect(resumeRes.status).toBe(200);
+    expect(settingsStore.get().automationKillSwitch).toBe(false);
+    expect(settingsStore.get().lucySaysMutedKinds).toEqual(['task_stalled']);
+    expect(settingsStore.get().lucyAutonomy).toBe('careful');
   });
 });

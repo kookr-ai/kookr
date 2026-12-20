@@ -19,6 +19,7 @@ import { dirname } from 'node:path';
 
 import type { KookrSettings } from '../core/settings-store.js';
 import { resolveSafeModeStatus, type SafeModeStatus } from '../core/automation-kill-switch.js';
+import { runSettingsExclusive } from './settings-exclusive.js';
 import {
   buildPauseRecord,
   buildPauseProvenance,
@@ -140,6 +141,13 @@ export interface OrchestrationPauseServiceDeps {
   getSettings: () => KookrSettings;
   /** Whole-document settings update (owns the `safeModeSince` transition). */
   updateSettings: (settings: KookrSettings) => Promise<string[]>;
+  /**
+   * Shared settings store object used to serialize read-modify-write updates
+   * with `PUT /api/settings`, `POST /api/lucy/says-mute`, and
+   * `applyDefaultAgentUpdate` via {@link runSettingsExclusive}. Falls back to
+   * `updateSettings` when omitted (for standalone unit tests).
+   */
+  settingsOwner?: object;
   /** Settings load failure that forced fail-closed SAFE MODE, if any. */
   getSettingsLoadError?: () => string | undefined;
   /** Default-agent quota sample (Phase B). Absent ⇒ no quota block. */
@@ -155,13 +163,16 @@ export class OrchestrationPauseService {
     return (this.deps.now?.() ?? new Date()).toISOString();
   }
 
-  private safeModeStatus(): SafeModeStatus {
-    const settings = this.deps.getSettings();
+  private safeModeStatus(settings: KookrSettings = this.deps.getSettings()): SafeModeStatus {
     return resolveSafeModeStatus({
       automationKillSwitch: settings.automationKillSwitch,
       safeModeSince: settings.safeModeSince,
       loadError: this.deps.getSettingsLoadError?.(),
     });
+  }
+
+  private settingsLockOwner(): object {
+    return this.deps.settingsOwner ?? this.deps.updateSettings;
   }
 
   /** Current pause status, including the Phase B quota sample + recommendation. */
@@ -212,40 +223,47 @@ export class OrchestrationPauseService {
     quota?: OrchestrationQuotaSample;
     notes?: string[];
   }): Promise<OrchestrationStatus> {
-    const state = readPauseStateSync(this.deps.kookrDir);
-    const existing = getCurrentPauseRecord(state.records)
-      ?? state.records.filter((record) => record.lifecycle === 'unresolved').at(-1)
-      ?? null;
-    // A human pause is sticky: a soft-quota pause must never overwrite it
-    // (that would silently make an operator hold auto-resumable, defeating the
-    // module's headline guarantee). Leave the human record and SAFE MODE as-is.
-    if (input.source === 'soft-quota' && existing?.paused && existing.source === 'human') {
-      return this.status();
-    }
-    const settings = this.deps.getSettings();
-    if (!settings.automationKillSwitch) {
-      await this.deps.updateSettings({ ...settings, automationKillSwitch: true });
-    }
-    // Preserve the original pause instant when re-pausing under the same source.
-    const atIso =
-      existing?.paused && existing.source === input.source && existing.pausedAt
-        ? existing.pausedAt
-        : this.nowIso();
-    const next = buildPauseRecord({
-      ...(existing?.lifecycle === 'active' && existing.source === input.source
-        ? { id: existing.id }
-        : {}),
-      source: input.source,
-      reason: input.reason,
-      by: input.by,
-      atIso,
-      ...(input.quota ? { quota: input.quota } : {}),
-      ...(input.notes ? { notes: input.notes } : {}),
+    const lockOwner = this.settingsLockOwner();
+    // Serialize the pause-record read/write together with the settings
+    // read-modify-write so overlapping pause/resume calls cannot split-brain
+    // `automationKillSwitch` against `quota-pause.json`, and overlapping
+    // settings writers cannot clobber each other's fields (issue #4523).
+    await runSettingsExclusive(lockOwner, async () => {
+      const state = readPauseStateSync(this.deps.kookrDir);
+      const existing = getCurrentPauseRecord(state.records)
+        ?? state.records.filter((record) => record.lifecycle === 'unresolved').at(-1)
+        ?? null;
+      // A human pause is sticky: a soft-quota pause must never overwrite it
+      // (that would silently make an operator hold auto-resumable, defeating the
+      // module's headline guarantee). Leave the human record and SAFE MODE as-is.
+      if (input.source === 'soft-quota' && existing?.paused && existing.source === 'human') {
+        return;
+      }
+      const settings = this.deps.getSettings();
+      if (!settings.automationKillSwitch) {
+        await this.deps.updateSettings({ ...settings, automationKillSwitch: true });
+      }
+      // Preserve the original pause instant when re-pausing under the same source.
+      const atIso =
+        existing?.paused && existing.source === input.source && existing.pausedAt
+          ? existing.pausedAt
+          : this.nowIso();
+      const next = buildPauseRecord({
+        ...(existing?.lifecycle === 'active' && existing.source === input.source
+          ? { id: existing.id }
+          : {}),
+        source: input.source,
+        reason: input.reason,
+        by: input.by,
+        atIso,
+        ...(input.quota ? { quota: input.quota } : {}),
+        ...(input.notes ? { notes: input.notes } : {}),
+      });
+      const records = existing?.lifecycle === 'active'
+        ? state.records.map((record) => record.id === existing.id ? next : record)
+        : [...state.records, next];
+      writePauseStateSync(this.deps.kookrDir, { schemaVersion: 3, records });
     });
-    const records = existing?.lifecycle === 'active'
-      ? state.records.map((record) => record.id === existing.id ? next : record)
-      : [...state.records, next];
-    writePauseStateSync(this.deps.kookrDir, { schemaVersion: 3, records });
     return this.status();
   }
 
@@ -258,57 +276,66 @@ export class OrchestrationPauseService {
     by: string;
     auto?: boolean;
   }): Promise<{ status: OrchestrationStatus; resumed: boolean; reason?: string; transitionId?: string }> {
-    const state = readPauseStateSync(this.deps.kookrDir);
-    const record = getCurrentPauseRecord(state.records);
-    // Auto-resume (the orchestrator's soft-quota path) only ever lifts a
-    // soft-quota pause. It declines a human pause AND a pause engaged outside
-    // this wrapper (SAFE MODE flipped directly, no record) — mirroring the pure
-    // `evaluateSoftQuotaPause` guard so the service does not lift something the
-    // soft-quota rule never engaged. A human `resume` (auto=false) lifts anything.
-    if (input.auto && record?.source !== 'soft-quota') {
-      const reason = record?.paused && record.source === 'human'
-        ? 'human pause is sticky; auto-resume declined'
-        : 'pause was not engaged by the soft-quota rule; auto-resume declined';
-      return { status: this.status(), resumed: false, reason };
-    }
-    // Capture whether the fleet was actually paused BEFORE we disengage. A
-    // paused→live edge only exists when it was paused; a human `resume` on an
-    // already-live fleet (or a replayed resume of one already resumed) must NOT
-    // be reported as a transition, or an edge-triggered consumer would fire on
-    // a non-edge and re-fire on every replay (issue #2797 review).
-    const wasPausedBefore = this.status().paused;
-    const settings = this.deps.getSettings();
-    if (settings.automationKillSwitch) {
-      await this.deps.updateSettings({ ...settings, automationKillSwitch: false });
-    }
-    const closedAt = this.nowIso();
-    const closedId = record?.id;
-    // Turning SAFE MODE off invokes the settings side effect, which closes an
-    // active kill-switch record. Refine that transition to the operation that
-    // actually requested it after the settings write completes.
-    const afterSettings = readPauseStateSync(this.deps.kookrDir);
-    const records = afterSettings.records.map((candidate) => {
-      if (!closedId || candidate.id !== closedId) return candidate;
-      if (candidate.lifecycle === 'active') {
-        return closePauseRecord(candidate, {
-          lifecycle: 'ended',
-          atIso: closedAt,
-          by: input.by,
-          source: input.auto ? 'auto-resume' : 'explicit-resume',
-        });
+    // Hold the settings lock across the pause-record read, settings
+    // read-modify-write, and record close so concurrent pause/resume calls
+    // cannot split-brain `automationKillSwitch` against `quota-pause.json` or
+    // miss a paused→live edge (issue #2797 review, issue #4523).
+    const outcome = await runSettingsExclusive(this.settingsLockOwner(), async () => {
+      const state = readPauseStateSync(this.deps.kookrDir);
+      const record = getCurrentPauseRecord(state.records);
+      // Auto-resume (the orchestrator's soft-quota path) only ever lifts a
+      // soft-quota pause. It declines a human pause AND a pause engaged outside
+      // this wrapper (SAFE MODE flipped directly, no record) — mirroring the pure
+      // `evaluateSoftQuotaPause` guard so the service does not lift something the
+      // soft-quota rule never engaged. A human `resume` (auto=false) lifts anything.
+      if (input.auto && record?.source !== 'soft-quota') {
+        const reason = record?.paused && record.source === 'human'
+          ? 'human pause is sticky; auto-resume declined'
+          : 'pause was not engaged by the soft-quota rule; auto-resume declined';
+        return { declined: true as const, reason };
       }
-      if (candidate.lifecycle === 'cancelled') {
-        return {
-          ...candidate,
-          lifecycle: 'ended' as const,
-          endedAt: closedAt,
-          endedBy: input.by,
-          endSource: input.auto ? 'auto-resume' : 'explicit-resume',
-        };
+      const settings = this.deps.getSettings();
+      // Capture whether the fleet was actually paused right before we disengage.
+      // A paused→live edge only exists when it was paused; a human `resume` on
+      // an already-live fleet must NOT report a transition (issue #2797 review).
+      const wasPausedBefore = this.safeModeStatus(settings).engaged || isActivePauseRecord(record);
+      if (settings.automationKillSwitch) {
+        await this.deps.updateSettings({ ...settings, automationKillSwitch: false });
       }
-      return candidate;
+      const closedAt = this.nowIso();
+      const closedId = record?.id;
+      // Turning SAFE MODE off invokes the settings side effect, which closes an
+      // active kill-switch record. Refine that transition to the operation that
+      // actually requested it after the settings write completes.
+      const afterSettings = readPauseStateSync(this.deps.kookrDir);
+      const records = afterSettings.records.map((candidate) => {
+        if (!closedId || candidate.id !== closedId) return candidate;
+        if (candidate.lifecycle === 'active') {
+          return closePauseRecord(candidate, {
+            lifecycle: 'ended',
+            atIso: closedAt,
+            by: input.by,
+            source: input.auto ? 'auto-resume' : 'explicit-resume',
+          });
+        }
+        if (candidate.lifecycle === 'cancelled') {
+          return {
+            ...candidate,
+            lifecycle: 'ended' as const,
+            endedAt: closedAt,
+            endedBy: input.by,
+            endSource: input.auto ? 'auto-resume' : 'explicit-resume',
+          };
+        }
+        return candidate;
+      });
+      writePauseStateSync(this.deps.kookrDir, { schemaVersion: 3, records });
+      return { declined: false as const, wasPausedBefore, closedId, closedAt };
     });
-    writePauseStateSync(this.deps.kookrDir, { schemaVersion: 3, records });
+    if (outcome.declined) {
+      return { status: this.status(), resumed: false, reason: outcome.reason };
+    }
+    const { wasPausedBefore, closedId, closedAt } = outcome;
     // Report the actually-observed final state, not an assumption: if the
     // record clear failed (EACCES/EPERM — not swallowed ENOENT), `status()`
     // still reads `paused`, so `resumed` reflects reality rather than intent.

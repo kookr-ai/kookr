@@ -26,6 +26,7 @@ function buildService(deps: RouteDeps): OrchestrationPauseService | null {
     kookrDir,
     getSettings: () => settings.get(),
     updateSettings: (next) => settings.update(next),
+    settingsOwner: settings,
     ...(settings.getLoadError ? { getSettingsLoadError: () => settings.getLoadError!() } : {}),
     getQuotaSample: () => {
       const agentType = deps.getDefaultAgentType?.() ?? settings.get().defaultAgentType;
