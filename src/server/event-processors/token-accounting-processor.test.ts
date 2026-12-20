@@ -310,4 +310,24 @@ describe('TokenAccountingProcessor', () => {
     expect(tokenTracker.register).toHaveBeenCalledWith('/agy/parent.jsonl', 'agy-task', { format: 'agy' });
     expect(tokenTracker.register).toHaveBeenCalledWith('/agy/child-1.jsonl', 'agy-task', { format: 'agy' });
   });
+
+  test('does not register transcriptPath on stop or stop_failure for non-agy tasks', () => {
+    const taskStore = { findTaskBySession: vi.fn().mockReturnValue(mockTask('claude-task', 'claude-code')) };
+    const tokenTracker = { register: vi.fn() };
+    const processor = createTokenAccountingProcessor({
+      taskLookup: taskStore,
+      transcriptRegistry: tokenTracker,
+    });
+
+    processor.process({
+      tmuxName: 'kookr-claude',
+      event: { type: 'stop', sessionId: 's1', lastMessage: '', transcriptPath: '/claude/session.jsonl' },
+    });
+    processor.process({
+      tmuxName: 'kookr-claude',
+      event: { type: 'stop_failure', sessionId: 's1', error: 'err', lastMessage: '', transcriptPath: '/claude/session-2.jsonl' },
+    });
+
+    expect(tokenTracker.register).not.toHaveBeenCalled();
+  });
 });

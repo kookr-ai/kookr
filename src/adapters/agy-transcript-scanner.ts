@@ -16,8 +16,11 @@
  * - Deduplicating by `step_index` prevents double-counting if a step is
  *   re-emitted as it transitions to `DONE`.
  *
- * `AgyCliAdapter` invokes this scanner on `Stop` and `stop()` to keep
- * `TaskStore.tokenUsage` accurate and to populate `Stop.lastMessage` (since
+ * `AgyCliAdapter` invokes this scanner on `Stop` and `stop()` only when
+ * `externalTokenTracking` is false (standalone callers) to keep
+ * `TaskStore.tokenUsage` populated; the Kookr server meters `agy-cli` parent
+ * and subagent transcripts incrementally via `TokenTracker`. The adapter still
+ * uses `readLastAgyAssistantMessage` to populate `Stop.lastMessage` (since
  * Antigravity's Stop hook payload does not embed the final assistant text).
  */
 import { createReadStream, closeSync, fstatSync, openSync, readSync } from 'node:fs';

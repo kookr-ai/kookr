@@ -79,6 +79,18 @@ describe('collectBootTranscriptRegistrations', () => {
     ]);
   });
 
+  test('falls back to task.agentType when session.agentType is omitted for non-Claude tasks', () => {
+    const tasks = [
+      makeTask({
+        id: 'codex-legacy',
+        status: 'inProgress',
+        agentType: 'codex-cli',
+        sessions: [{ transcriptPath: '/t/codex-rollout.jsonl', agentType: undefined }],
+      }),
+    ];
+    expect(collectBootTranscriptRegistrations(tasks)).toEqual([]);
+  });
+
   test('skips sessions without a transcript path', () => {
     const tasks = [
       makeTask({ id: 't', status: 'inProgress', sessions: [{}, { transcriptPath: '/t/has.jsonl' }] }),
