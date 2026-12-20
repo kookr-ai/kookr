@@ -73,6 +73,8 @@ function orderedMembership(ordered: string[], ids: string[]): string[] {
 export class ProjectSidebarStore {
   private state: ProjectSidebarState = { ...DEFAULT_PROJECT_SIDEBAR_STATE, catalog: {} };
   private filePath: string;
+  /** Promise chain that serializes save() calls so writes cannot finish out of order. */
+  private saveChain: Promise<void> = Promise.resolve();
 
   constructor(kookrDir: string) {
     this.filePath = join(kookrDir, 'project-sidebar.json');
@@ -85,8 +87,15 @@ export class ProjectSidebarStore {
     }));
   }
 
-  async save(): Promise<void> {
-    await atomicWriteFile(this.filePath, JSON.stringify(this.state));
+  save(): Promise<void> {
+    const next = this.saveChain.then(async () => {
+      // Serialize inside the chained task so each write persists the latest
+      // in-memory state instead of a snapshot captured before waiting.
+      await atomicWriteFile(this.filePath, JSON.stringify(this.state));
+    });
+    // Keep the chain alive on rejection so a failed save never blocks later saves.
+    this.saveChain = next.catch(() => undefined);
+    return next;
   }
 
   getState(): ProjectSidebarState {
