@@ -986,13 +986,13 @@ installed `kookr` as well as from a source checkout.
 
 ## Server Discovery
 
-`kookr spawn`, `kookr stop`, `kookr open`, `kookr reply`, `kookr answer`, `kookr reopen`, `kookr account switch`, `kookr ask`, `kookr peek`, `kookr signal`, `kookr status`, `kookr brief`, `kookr ops`, and `kookr github` discover the active Kookr instance with this precedence:
+`kookr spawn`, `kookr stop`, `kookr open`, `kookr reply`, `kookr answer`, `kookr reopen`, `kookr account switch`, `kookr ask`, `kookr peek`, `kookr signal`, `kookr status`, `kookr drain`, `kookr resume`, `kookr migrate`, `kookr brief`, `kookr ops`, and `kookr github` discover the active Kookr instance with this precedence:
 
 1. `KOOKR_API_BASE_URL`
 2. `KOOKR_PORT`
 3. Probe local ports `4800` and `4801`
 
-Ambiguity handling differs by command family: `kookr spawn` / `kookr stop` / `kookr open` / `kookr reply` / `kookr answer` / `kookr reopen` / `kookr account switch` / `kookr peek` / `kookr signal` / `kookr ralph` exit with an ambiguity error when both default ports respond and no explicit target is set. `kookr status`, `kookr brief`, `kookr ops`, and `kookr github` pick the first healthy port (`4800`, then `4801`).
+Ambiguity handling differs by command family: `kookr spawn` / `kookr stop` / `kookr open` / `kookr reply` / `kookr answer` / `kookr reopen` / `kookr account switch` / `kookr peek` / `kookr signal` / `kookr ralph` exit with an ambiguity error when both default ports respond and no explicit target is set. `kookr status`, `kookr drain`, `kookr resume`, `kookr migrate`, `kookr brief`, `kookr ops`, and `kookr github` pick the first healthy port (`4800`, then `4801`), verifying that `/api/health` returns a non-empty string `serverStartedAt`.
 
 ## JSON Output
 
@@ -1696,10 +1696,11 @@ Pass `--json` to any of these (`kookr drain --json`, `kookr resume --json`, `koo
 
 Exit codes are identical to the default text mode in both cases.
 
-Target selection:
+Target selection mirrors `kookr status`:
 
+- `KOOKR_API_BASE_URL=<url>` targets an explicit server URL (takes precedence; trailing slashes are trimmed).
 - `KOOKR_PORT=<port>` targets a specific local instance on `127.0.0.1`.
-- When `KOOKR_PORT` is unset, Kookr probes ports `4800` then `4801`.
+- When neither is set, Kookr probes ports `4800` then `4801` and accepts only a `/api/health` response with a non-empty string `serverStartedAt`.
 - If `KOOKR_ADMIN_TOKEN` is set, the CLI forwards it in the admin-token header.
 
 Exit behavior:
@@ -2552,6 +2553,9 @@ working-tree state), not a conversation transplant.
 | `--dry-run` | Print the plan and exit without launching |
 | `--yes`, `-y` | Skip the confirmation prompt |
 | `--json` | Emit one machine-readable envelope on stdout instead of human text. Requires `--yes` for a real migration (or use `--dry-run`); no confirmation prompt is shown under `--json`. |
+
+Target selection mirrors `kookr status`: `KOOKR_API_BASE_URL`, then `KOOKR_PORT`,
+otherwise Kookr probes ports `4800` then `4801` (verifying `serverStartedAt`).
 
 Exit codes: `0` migrated/queued (or dry-run found candidates), `1` declined at
 the prompt, `2` bad flags, `3` no server found, `4` server error, `5` every

@@ -19,7 +19,7 @@
 
 import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
-import { resolvePort } from './kookr-status.js';
+import { resolveBaseUrl } from './kookr-status.js';
 
 const ADMIN_TOKEN_HEADER = 'x-kookr-admin-token';
 
@@ -96,7 +96,7 @@ async function runDrainCli(argv, { env = process.env, out = console, fetchImpl =
   // `kookr drain status` reads state without mutating; `kookr drain` / `kookr resume` mutate.
   const action = isStatus ? 'status' : verb;
 
-  const resolved = await resolvePort(env);
+  const resolved = await resolveBaseUrl(env);
   if (resolved.kind === 'invalid') {
     return fail(out, json, {
       code: 'USER_ERROR',
@@ -107,12 +107,12 @@ async function runDrainCli(argv, { env = process.env, out = console, fetchImpl =
   if (resolved.kind === 'none') {
     return fail(out, json, {
       code: 'NO_SERVER',
-      message: 'Kookr is not running on the default ports. Set KOOKR_PORT if using a non-default port.',
+      message: 'Kookr is not running on the default ports. Set KOOKR_API_BASE_URL or KOOKR_PORT if using a non-default server.',
       exitCode: 1,
     });
   }
 
-  const base = `http://127.0.0.1:${resolved.port}`;
+  const base = resolved.baseUrl;
   const path = action === 'resume' ? '/api/admin/resume' : '/api/admin/drain';
   const method = action === 'status' ? 'GET' : 'POST';
 
@@ -125,9 +125,12 @@ async function runDrainCli(argv, { env = process.env, out = console, fetchImpl =
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    const target = resolved.kind === 'explicit' && resolved.source === 'baseUrl'
+      ? `at ${base}`
+      : `on port ${resolved.port}`;
     return fail(out, json, {
       code: 'UNREACHABLE',
-      message: `Failed to reach Kookr on port ${resolved.port}: ${msg}`,
+      message: `Failed to reach Kookr ${target}: ${msg}`,
       exitCode: 1,
     });
   }

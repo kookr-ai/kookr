@@ -20,7 +20,7 @@
 
 import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
-import { resolvePort } from './kookr-status.js';
+import { resolveBaseUrl } from './kookr-status.js';
 
 const ACCEPTED_AGENTS = new Set(['claude-code', 'codex-cli', 'grok-build', 'agy-cli']);
 // Migratable-preview reads can shell out to `git` per candidate task; migrate
@@ -81,6 +81,7 @@ nothing eligible / all blocked). ok:false is reserved for a command that could
 not run at all (bad flags, no server reachable, server error).
 
 Environment:
+  KOOKR_API_BASE_URL   Base URL of a running Kookr server (takes precedence).
   KOOKR_PORT           Specific port on 127.0.0.1.
   KOOKR_API_TOKEN       Bearer token, forwarded when the server is non-loopback.
 
@@ -442,7 +443,7 @@ async function main({
     return exit(EXIT_OK);
   }
 
-  const resolved = await resolvePort(env);
+  const resolved = await resolveBaseUrl(env);
   if (resolved.kind === 'invalid') {
     const message = `KOOKR_PORT must be an integer between 1 and 65535 (got: ${JSON.stringify(resolved.raw)}).`;
     if (args.json) return failJson(out, exit, { code: 'USER_ERROR', message, exitCode: EXIT_USER_ERROR });
@@ -450,12 +451,12 @@ async function main({
     return exit(EXIT_USER_ERROR);
   }
   if (resolved.kind === 'none') {
-    const message = 'Kookr is not running on the default ports. Set KOOKR_PORT if using a non-default port.';
+    const message = 'Kookr is not running on the default ports. Set KOOKR_API_BASE_URL or KOOKR_PORT if using a non-default server.';
     if (args.json) return failJson(out, exit, { code: 'NO_SERVER', message, exitCode: EXIT_NO_SERVER });
     err.error(message);
     return exit(EXIT_NO_SERVER);
   }
-  const baseUrl = `http://127.0.0.1:${resolved.port}`;
+  const baseUrl = resolved.baseUrl;
 
   const scope = resolveScope(args);
 
@@ -469,14 +470,17 @@ async function main({
     env,
   });
   if (migratable.kind !== 'ok') {
+    const target = resolved.kind === 'explicit' && resolved.source === 'baseUrl'
+      ? `at ${baseUrl}`
+      : `on port ${resolved.port}`;
     if (args.json) {
       return failJson(out, exit, {
         code: 'SERVER_ERROR',
-        message: `failed to reach Kookr on port ${resolved.port}: ${migratable.message}`,
+        message: `failed to reach Kookr ${target}: ${migratable.message}`,
         exitCode: EXIT_SERVER_ERROR,
       });
     }
-    err.error(`kookr-migrate: failed to reach Kookr on port ${resolved.port}: ${migratable.message}`);
+    err.error(`kookr-migrate: failed to reach Kookr ${target}: ${migratable.message}`);
     return exit(EXIT_SERVER_ERROR);
   }
 

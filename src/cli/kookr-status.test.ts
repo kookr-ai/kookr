@@ -35,6 +35,7 @@ import {
   renderReport,
   parsePortEnv,
   parseStatusArgs,
+  resolveBaseUrl,
   resolvePort,
   apiAuthHeaders,
   main,
@@ -3207,6 +3208,54 @@ describe('kookr-status main (integration-style)', () => {
     });
   });
 
+  it('routes status requests to KOOKR_API_BASE_URL over KOOKR_PORT and trims trailing slashes', async () => {
+    const requested: string[] = [];
+    globalThis.fetch = vi.fn(async (url: string | URL) => {
+      const href = typeof url === 'string' ? url : url.href;
+      requested.push(href);
+      if (href === 'http://127.0.0.1:4801/api/health') {
+        return new Response(
+          JSON.stringify({ status: 'ok', serverStartedAt: new Date(Date.now() - 60_000).toISOString() }),
+          { status: 200 },
+        );
+      }
+      if (href === 'http://127.0.0.1:4801/api/snapshot') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (href === 'http://127.0.0.1:4801/api/ready') {
+        return new Response(JSON.stringify({ ready: true, checks: {} }), { status: 200 });
+      }
+      throw new Error(`unexpected URL: ${href}`);
+    }) as typeof fetch;
+
+    const deps = makeDeps({ KOOKR_API_BASE_URL: 'http://127.0.0.1:4801///', KOOKR_PORT: '4800' });
+    await main({ ...deps, argv: ['--json'] });
+    const envelope = parseSingleJsonLog(deps.logs);
+    expect(deps.exits).toEqual([0]);
+    expect(envelope).toMatchObject({ ok: true, code: 'OK', details: { port: 4801 } });
+    expect(requested.every((href) => href.startsWith('http://127.0.0.1:4801/'))).toBe(true);
+  });
+
+  it('reports unreachable remote KOOKR_API_BASE_URL cleanly without local port restart intent', async () => {
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error('ECONNREFUSED')) as typeof fetch;
+    const deps = makeDeps({ KOOKR_API_BASE_URL: 'https://remote.example.com/kookr/' });
+    await main({ ...deps, argv: ['--json'] });
+    const envelope = parseSingleJsonLog(deps.logs);
+    expect(deps.exits).toEqual([1]);
+    expect(envelope).toMatchObject({
+      ok: false,
+      code: 'SERVER_ERROR',
+      details: {
+        port: 443,
+        baseUrl: 'https://remote.example.com/kookr',
+        resolvedKind: 'explicit',
+        restartIntent: { state: 'none' },
+      },
+    });
+    expect(envelope.message).toContain('Failed to reach Kookr at https://remote.example.com/kookr');
+    expect(envelope.message).not.toContain('unexpected outage');
+  });
+
   it('errors out on explicit port when the server is unreachable', async () => {
     globalThis.fetch = vi.fn().mockRejectedValue(new Error('ECONNREFUSED')) as typeof fetch;
     const deps = makeDeps({ KOOKR_PORT: '9999' });
@@ -4686,6 +4735,7 @@ describe('kookr-status main degraded snapshot path (issue #2848)', () => {
 
 describe('kookr-status resolvePort', () => {
   const originalFetch = globalThis.fetch;
+  const validHealthBody = JSON.stringify({ status: 'ok', serverStartedAt: '2026-12-20T00:00:00.000Z' });
   afterEach(() => {
     globalThis.fetch = originalFetch;
   });
@@ -4705,7 +4755,7 @@ describe('kookr-status resolvePort', () => {
     globalThis.fetch = vi.fn(async (url: string | URL) => {
       const href = typeof url === 'string' ? url : url.href;
       attempted.push(href);
-      if (href.includes(':4800/')) return new Response('{}', { status: 200 });
+      if (href.includes(':4800/')) return new Response(validHealthBody, { status: 200 });
       throw new Error('nope');
     }) as typeof fetch;
     const result = await resolvePort({});
@@ -4716,7 +4766,18 @@ describe('kookr-status resolvePort', () => {
   it('falls through to 4801 when 4800 is down', async () => {
     globalThis.fetch = vi.fn(async (url: string | URL) => {
       const href = typeof url === 'string' ? url : url.href;
-      if (href.includes(':4801/')) return new Response('{}', { status: 200 });
+      if (href.includes(':4801/')) return new Response(validHealthBody, { status: 200 });
+      throw new Error('nope');
+    }) as typeof fetch;
+    const result = await resolvePort({});
+    expect(result).toEqual({ kind: 'auto', port: 4801 });
+  });
+
+  it('rejects non-Kookr HTTP 200 /api/health responses and falls through to 4801', async () => {
+    globalThis.fetch = vi.fn(async (url: string | URL) => {
+      const href = typeof url === 'string' ? url : url.href;
+      if (href.includes(':4800/')) return new Response('{}', { status: 200 });
+      if (href.includes(':4801/')) return new Response(validHealthBody, { status: 200 });
       throw new Error('nope');
     }) as typeof fetch;
     const result = await resolvePort({});
@@ -4727,6 +4788,97 @@ describe('kookr-status resolvePort', () => {
     globalThis.fetch = vi.fn().mockRejectedValue(new Error('down')) as typeof fetch;
     const result = await resolvePort({});
     expect(result).toEqual({ kind: 'none' });
+  });
+});
+
+describe('kookr-status resolveBaseUrl', () => {
+  const originalFetch = globalThis.fetch;
+  const validHealthBody = JSON.stringify({ status: 'ok', serverStartedAt: '2026-12-20T00:00:00.000Z' });
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('prefers KOOKR_API_BASE_URL over KOOKR_PORT and trims whitespace and trailing slashes', async () => {
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as typeof fetch;
+    const result = await resolveBaseUrl({
+      KOOKR_API_BASE_URL: '  http://127.0.0.1:4801///  ',
+      KOOKR_PORT: 'not-a-port',
+    });
+    expect(result).toEqual({
+      kind: 'explicit',
+      baseUrl: 'http://127.0.0.1:4801',
+      port: 4801,
+      source: 'baseUrl',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('preserves path prefixes and infers default scheme ports from KOOKR_API_BASE_URL', async () => {
+    expect(await resolveBaseUrl({ KOOKR_API_BASE_URL: 'https://kookr.example.com/sub/' })).toEqual({
+      kind: 'explicit',
+      baseUrl: 'https://kookr.example.com/sub',
+      port: 443,
+      source: 'baseUrl',
+    });
+    expect(await resolveBaseUrl({ KOOKR_API_BASE_URL: 'http://kookr.example.com/' })).toEqual({
+      kind: 'explicit',
+      baseUrl: 'http://kookr.example.com',
+      port: 80,
+      source: 'baseUrl',
+    });
+  });
+
+  it('falls through to KOOKR_PORT when KOOKR_API_BASE_URL is blank', async () => {
+    expect(await resolveBaseUrl({ KOOKR_API_BASE_URL: '   ', KOOKR_PORT: '4801' })).toEqual({
+      kind: 'explicit',
+      baseUrl: 'http://127.0.0.1:4801',
+      port: 4801,
+      source: 'port',
+    });
+  });
+
+  it('returns invalid when KOOKR_API_BASE_URL is unset and KOOKR_PORT is invalid', async () => {
+    expect(await resolveBaseUrl({ KOOKR_PORT: 'nope' })).toMatchObject({ kind: 'invalid', raw: 'nope' });
+  });
+
+  it.each([
+    ['missing serverStartedAt', '{}'],
+    ['empty serverStartedAt', JSON.stringify({ serverStartedAt: '' })],
+    ['non-string serverStartedAt', JSON.stringify({ serverStartedAt: 12345 })],
+    ['non-JSON body', 'ok'],
+  ])('rejects non-Kookr /api/health (%s) during auto-detect', async (_label, body) => {
+    globalThis.fetch = vi.fn(async (url: string | URL) => {
+      const href = typeof url === 'string' ? url : url.href;
+      if (href.includes(':4800/')) return new Response(body, { status: 200 });
+      if (href.includes(':4801/')) return new Response(validHealthBody, { status: 200 });
+      throw new Error('nope');
+    }) as typeof fetch;
+    expect(await resolveBaseUrl({})).toEqual({
+      kind: 'auto',
+      baseUrl: 'http://127.0.0.1:4801',
+      port: 4801,
+    });
+  });
+
+  it('forwards KOOKR_API_TOKEN from env when probing /api/health', async () => {
+    const headersSeen: HeadersInit[] = [];
+    globalThis.fetch = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      if (init?.headers) headersSeen.push(init.headers);
+      return new Response(validHealthBody, { status: 200 });
+    }) as typeof fetch;
+    const result = await resolveBaseUrl({ KOOKR_API_TOKEN: 'tok-123' });
+    expect(result).toEqual({
+      kind: 'auto',
+      baseUrl: 'http://127.0.0.1:4800',
+      port: 4800,
+    });
+    expect(headersSeen[0]).toEqual({ Authorization: 'Bearer tok-123' });
+  });
+
+  it('returns none when both ports fail or return non-Kookr /api/health', async () => {
+    globalThis.fetch = vi.fn(async () => new Response('{"status":"ok"}', { status: 200 })) as typeof fetch;
+    expect(await resolveBaseUrl({})).toEqual({ kind: 'none' });
   });
 });
 

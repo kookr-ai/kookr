@@ -12,8 +12,8 @@ import {
   EXIT_ALL_BLOCKED,
 } from '../../bin/kookr-migrate.js';
 
-// An explicit KOOKR_PORT short-circuits port auto-detection so resolvePort never
-// touches the network (see bin/kookr-status.js resolvePort).
+// An explicit KOOKR_PORT short-circuits port auto-detection so resolveBaseUrl never
+// touches the network (see bin/kookr-status.js resolveBaseUrl).
 const ENV = { KOOKR_PORT: '4800' } as Record<string, string | undefined>;
 
 function mkIo() {
@@ -200,7 +200,7 @@ describe('kookr migrate --json', () => {
   });
 
   it('no server reachable under --json → { ok:false, code:"NO_SERVER" }, exit EXIT_NO_SERVER', async () => {
-    // No KOOKR_PORT → resolvePort probes the default ports; make every probe fail.
+    // No KOOKR_API_BASE_URL/KOOKR_PORT → resolveBaseUrl probes the default ports; make every probe fail.
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('ECONNREFUSED'); }));
 
     const io = mkIo();
@@ -213,6 +213,71 @@ describe('kookr migrate --json', () => {
     expect(parsed.ok).toBe(false);
     expect(parsed.code).toBe('NO_SERVER');
     expect(parsed.message).toContain('not running');
+  });
+
+  it('prefers KOOKR_API_BASE_URL over KOOKR_PORT and trims trailing slashes', async () => {
+    const candidates = [
+      { taskId: 't1', name: 'fix bug', fromAgent: 'claude-code', cwd: '/repo', status: 'running', eligible: true, worktreeShared: false },
+    ];
+    const results = [{ taskId: 't1', outcome: 'migrated', newTaskId: 'n1' }];
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(200, { targetAgent: 'codex-cli', candidates }))
+      .mockResolvedValueOnce(jsonResponse(200, { targetAgent: 'codex-cli', defaultUpdated: false, results }));
+    vi.stubGlobal('fetch', fetchImpl);
+
+    const io = mkIo();
+    await main({
+      argv: ['--to', 'codex-cli', '--all', '--yes', '--json'],
+      env: { KOOKR_API_BASE_URL: 'http://127.0.0.1:4801///', KOOKR_PORT: '4800' },
+      out: io.out,
+      err: io.err,
+      exit: io.exit,
+    });
+
+    expect(io.codes).toEqual([EXIT_OK]);
+    expect(String(fetchImpl.mock.calls[0][0])).toMatch(/^http:\/\/127\.0\.0\.1:4801\/api\/tasks\/migratable/);
+    expect(String(fetchImpl.mock.calls[1][0])).toBe('http://127.0.0.1:4801/api/tasks/migrate');
+  });
+
+  it('reports the target URL when KOOKR_API_BASE_URL is unreachable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('ECONNREFUSED'); }));
+
+    const io = mkIo();
+    await main({
+      argv: ['--to', 'codex-cli', '--all', '--dry-run', '--json'],
+      env: { KOOKR_API_BASE_URL: 'https://kookr.example.com/api/' },
+      out: io.out,
+      err: io.err,
+      exit: io.exit,
+    });
+
+    expect(io.codes).toEqual([EXIT_SERVER_ERROR]);
+    const parsed = JSON.parse(io.logs[0]);
+    expect(parsed.ok).toBe(false);
+    expect(parsed.code).toBe('SERVER_ERROR');
+    expect(parsed.message).toContain('failed to reach Kookr at https://kookr.example.com/api');
+  });
+
+  it('auto-detect skips non-Kookr HTTP 200 /api/health on 4800 and targets 4801', async () => {
+    const fetchImpl = vi.fn(async (url: string | URL) => {
+      const href = typeof url === 'string' ? url : url.href;
+      if (href === 'http://127.0.0.1:4800/api/health') return new Response('{}', { status: 200 });
+      if (href === 'http://127.0.0.1:4801/api/health') {
+        return new Response(JSON.stringify({ serverStartedAt: '2026-12-20T00:00:00.000Z' }), { status: 200 });
+      }
+      if (href.startsWith('http://127.0.0.1:4801/api/tasks/migratable')) {
+        return jsonResponse(200, { targetAgent: 'codex-cli', candidates: [] });
+      }
+      throw new Error(`unexpected URL: ${href}`);
+    });
+    vi.stubGlobal('fetch', fetchImpl);
+
+    const io = mkIo();
+    await main({ argv: ['--to', 'codex-cli', '--all', '--dry-run', '--json'], env: {}, out: io.out, err: io.err, exit: io.exit });
+
+    expect(io.codes).toEqual([EXIT_ALL_BLOCKED]);
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).startsWith('http://127.0.0.1:4801/api/tasks/migratable'))).toBe(true);
   });
 
   it('parse error under --json → { ok:false, code:"USER_ERROR" } envelope, exit EXIT_USER_ERROR', async () => {
