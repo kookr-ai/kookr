@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { SHA_RE, cleanGitEnv, createSnapshotManager, resolveDefaultBranchSha, snapshotKey } from './snapshots.js';
 
 let work: string;
@@ -172,10 +172,17 @@ describe('snapshots', () => {
     for (let i = 0; i < 25; i++) {
       const cleaning = mgr.cleanup(new Set());
       if (i % 3 === 0) await new Promise((r) => setImmediate(r));
-      const ensuring = mgr.ensureCurrent('proj');
+      // With pinMs: 0, the pin timer can fire while a slow cleanup is still finishing,
+      // so sample existence when ensureCurrent resolves (before the next timer turn)
+      // and assert after Promise.all so cleanup always finishes before afterEach removes work.
+      let completeAtResolve = false;
+      const ensuring = mgr.ensureCurrent('proj').then((s) => {
+        completeAtResolve = existsSync(join(s.dir, 'src', 'a.ts'));
+        return s;
+      });
       const [, snap] = await Promise.all([cleaning, ensuring]);
       expect(snap.dir).toBe(first.dir);
-      expect(existsSync(join(snap.dir, 'src', 'a.ts'))).toBe(true); // the returned snapshot is complete, always
+      expect(completeAtResolve).toBe(true); // the returned snapshot is complete, always
       await new Promise((r) => setTimeout(r, 2));
     }
   });
@@ -193,14 +200,19 @@ describe('snapshots', () => {
   });
 
   test('one call\'s pin expiring does not unpin a snapshot a later call just pinned', async () => {
-    const mgr = createSnapshotManager({ root, projects: { proj: { repoDir: repo, githubRepo: 'o/n' } }, pinMs: 80 });
-    const a = await mgr.ensureCurrent('proj');
-    await new Promise((r) => setTimeout(r, 60));
-    await mgr.ensureCurrent('proj'); // second call, pinned from now for 80 ms
-    await new Promise((r) => setTimeout(r, 40)); // first pin has expired; second has not
-    expect(await mgr.cleanup(new Set())).toEqual([]);
-    expect(existsSync(join(a.dir, 'src', 'a.ts'))).toBe(true);
-    await new Promise((r) => setTimeout(r, 120)); // both expired
-    expect(await mgr.cleanup(new Set())).toEqual([snapshotKey('proj', a.sha)]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mgr = createSnapshotManager({ root, projects: { proj: { repoDir: repo, githubRepo: 'o/n' } }, pinMs: 80 });
+      const a = await mgr.ensureCurrent('proj');
+      vi.advanceTimersByTime(60);
+      await mgr.ensureCurrent('proj'); // second call, pinned from now for 80 ms
+      vi.advanceTimersByTime(40); // first pin has expired; second has not
+      expect(await mgr.cleanup(new Set())).toEqual([]);
+      expect(existsSync(join(a.dir, 'src', 'a.ts'))).toBe(true);
+      vi.advanceTimersByTime(40); // second pin has now expired too
+      expect(await mgr.cleanup(new Set())).toEqual([snapshotKey('proj', a.sha)]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
