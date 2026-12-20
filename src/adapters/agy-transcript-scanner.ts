@@ -28,6 +28,7 @@ import { estimateCost, lookupPricing } from '../core/pricing-tables.js';
 const PLANNER_RESPONSE_MARKER = '"PLANNER_RESPONSE"';
 const DEFAULT_LAST_MESSAGE_MAX_BYTES = 256 * 1024;
 const DEFAULT_LAST_MESSAGE_MAX_CHARS = 2_000;
+const DEFAULT_STEP_LOOKUP_MAX_BYTES = 1024 * 1024;
 
 export interface AgyTranscriptUsage {
   /** Uncached prompt tokens summed across deduplicated PLANNER_RESPONSE steps. */
@@ -164,17 +165,15 @@ export function mapAgyUsageToTokenUsage(usage: AgyTranscriptUsage): TokenUsage {
 }
 
 /**
- * Read the tail of an Antigravity transcript JSONL file and extract the last
- * non-empty `PLANNER_RESPONSE` assistant `content` string. Tail-only so large
- * transcripts never block the Stop-hook path.
+ * Walk complete JSONL lines from the end of `transcriptPath` within a bounded
+ * trailing byte window. Returning a defined value from `visit` stops early and
+ * returns that value; otherwise returns `null`.
  */
-export function readLastAgyAssistantMessage(
+function findInTranscriptTail<T>(
   transcriptPath: string,
-  options: { maxBytes?: number; maxChars?: number } = {},
-): string | null {
-  const maxBytes = Math.max(1, options.maxBytes ?? DEFAULT_LAST_MESSAGE_MAX_BYTES);
-  const maxChars = Math.max(1, options.maxChars ?? DEFAULT_LAST_MESSAGE_MAX_CHARS);
-
+  maxBytes: number,
+  visit: (line: string) => T | undefined,
+): T | null {
   let fd: number | null = null;
   try {
     fd = openSync(transcriptPath, 'r');
@@ -194,6 +193,7 @@ export function readLastAgyAssistantMessage(
       const rawEnd = lineEnd;
       lineEnd = i;
       if (rawEnd <= lineStart) continue;
+      // Skip a potentially truncated leading line when the window starts mid-file.
       if (readStart > 0 && lineStart === 0) continue;
 
       const lineBuf =
@@ -201,19 +201,9 @@ export function readLastAgyAssistantMessage(
           ? chunk.subarray(lineStart, rawEnd - 1)
           : chunk.subarray(lineStart, rawEnd);
       const text = lineBuf.toString('utf8').trim();
-      if (!text || !text.includes(PLANNER_RESPONSE_MARKER)) continue;
-
-      let parsed: RawAgyTranscriptStep;
-      try {
-        parsed = JSON.parse(text) as RawAgyTranscriptStep;
-      } catch {
-        continue;
-      }
-      if (parsed.type !== 'PLANNER_RESPONSE') continue;
-      if (typeof parsed.content !== 'string') continue;
-      const cleaned = parsed.content.replace(/\r\n/g, '\n').trim();
-      if (!cleaned) continue;
-      return cleaned.length > maxChars ? cleaned.slice(0, maxChars) : cleaned;
+      if (!text) continue;
+      const result = visit(text);
+      if (result !== undefined) return result;
     }
   } catch {
     return null;
@@ -227,4 +217,61 @@ export function readLastAgyAssistantMessage(
     }
   }
   return null;
+}
+
+/**
+ * Read the tail of an Antigravity transcript JSONL file and extract the last
+ * non-empty `PLANNER_RESPONSE` assistant `content` string. Tail-only so large
+ * transcripts never block the Stop-hook path.
+ */
+export function readLastAgyAssistantMessage(
+  transcriptPath: string,
+  options: { maxBytes?: number; maxChars?: number } = {},
+): string | null {
+  const maxBytes = Math.max(1, options.maxBytes ?? DEFAULT_LAST_MESSAGE_MAX_BYTES);
+  const maxChars = Math.max(1, options.maxChars ?? DEFAULT_LAST_MESSAGE_MAX_CHARS);
+
+  return findInTranscriptTail(transcriptPath, maxBytes, (text) => {
+    if (!text.includes(PLANNER_RESPONSE_MARKER)) return undefined;
+    let parsed: RawAgyTranscriptStep;
+    try {
+      parsed = JSON.parse(text) as RawAgyTranscriptStep;
+    } catch {
+      return undefined;
+    }
+    if (parsed.type !== 'PLANNER_RESPONSE') return undefined;
+    if (typeof parsed.content !== 'string') return undefined;
+    const cleaned = parsed.content.replace(/\r\n/g, '\n').trim();
+    if (!cleaned) return undefined;
+    return cleaned.length > maxChars ? cleaned.slice(0, maxChars) : cleaned;
+  });
+}
+
+/**
+ * Look up the `type` (e.g. `USER_INPUT`, `PLANNER_RESPONSE`, `SYSTEM_MESSAGE`)
+ * of a specific `step_index` in the tail of an Antigravity transcript JSONL
+ * file. Scanning backwards returns the latest emitted record when a step is
+ * updated in place. Returns `null` when the file is unreadable or the step is
+ * outside the tail window.
+ */
+export function readAgyTranscriptStepType(
+  transcriptPath: string,
+  stepIndex: number,
+  options: { maxBytes?: number } = {},
+): string | null {
+  if (!Number.isSafeInteger(stepIndex) || stepIndex < 0) return null;
+  const maxBytes = Math.max(1, options.maxBytes ?? DEFAULT_STEP_LOOKUP_MAX_BYTES);
+  const stepIndexPattern = new RegExp(`"step_index"\\s*:\\s*${stepIndex}(?![0-9.eE])`);
+
+  return findInTranscriptTail(transcriptPath, maxBytes, (text) => {
+    if (!stepIndexPattern.test(text)) return undefined;
+    let parsed: RawAgyTranscriptStep;
+    try {
+      parsed = JSON.parse(text) as RawAgyTranscriptStep;
+    } catch {
+      return undefined;
+    }
+    if (parsed.step_index !== stepIndex) return undefined;
+    return typeof parsed.type === 'string' && parsed.type.length > 0 ? parsed.type : undefined;
+  });
 }

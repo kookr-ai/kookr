@@ -16,7 +16,7 @@
  *   `altScreenMode: "never"` and translated permission allowlist rules.
  * - Neither the workspace checkout nor `~/.gemini/config/` is mutated.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -77,6 +77,7 @@ import type { TerminalBackend } from './terminal-backend.js';
 import { extractAgyHookHeader, parseAgyHookEvent, type RawAgyHookHeader } from './agy-hook-decoder.js';
 import {
   mapAgyUsageToTokenUsage,
+  readAgyTranscriptStepType,
   readAgyTranscriptUsage,
   readLastAgyAssistantMessage,
 } from './agy-transcript-scanner.js';
@@ -180,6 +181,10 @@ export class AgyCliAdapter implements AgentAdapter {
   private sessionDirs = new Map<string, string>();
   private transcriptPaths = new Map<string, string>();
   private lastDisplays = new Map<string, string>();
+  private lastPreInvocationPrompts = new Map<
+    string,
+    Map<string, { hash: string; maxInitialNumSteps?: number }>
+  >();
   private initialPromptSubmitResolvers = new Map<string, () => void>();
 
   private inputWriter: TerminalInputWriterPort;
@@ -657,6 +662,7 @@ export class AgyCliAdapter implements AgentAdapter {
     this.sequenceCounters.delete(tmuxName);
     this.transcriptPaths.delete(tmuxName);
     this.lastDisplays.delete(tmuxName);
+    this.lastPreInvocationPrompts.delete(tmuxName);
     try {
       await this.backend.killSession(tmuxName);
     } catch {
@@ -701,6 +707,7 @@ export class AgyCliAdapter implements AgentAdapter {
       this.sequenceCounters.delete(tmuxName);
       this.transcriptPaths.delete(tmuxName);
       this.lastDisplays.delete(tmuxName);
+      this.lastPreInvocationPrompts.delete(tmuxName);
       await this.cleanupSessionDir(tmuxName);
     }
   }
@@ -775,6 +782,41 @@ export class AgyCliAdapter implements AgentAdapter {
       this.transcriptPaths.set(tmuxName, header.rawTranscriptPath);
     }
 
+    const parentage = this.updateParentage(tmuxName, event, header, observedAtIso);
+
+    // Unblock initial prompt confirmation on non-child live user_prompt
+    // (PreInvocation invocationNum === 0) BEFORE the wakeup filter so launch
+    // acknowledgement can never be swallowed by a non-USER_INPUT prior step.
+    // Never resolve on SessionStart, which fires during CLI boot before the
+    // initial prompt is delivered.
+    if (parentage !== 'child' && !isReplay && event.type === 'user_prompt') {
+      const resolver = this.initialPromptSubmitResolvers.get(tmuxName);
+      if (resolver) {
+        this.initialPromptSubmitResolvers.delete(tmuxName);
+        resolver();
+      }
+    }
+
+    // Antigravity re-fires PreInvocation(invocationNum=0) on background-task
+    // and subagent SYSTEM_MESSAGE wakeups with the previous `lastUserInput`
+    // unchanged. Filter those out before dispatch so the activity panel does
+    // not repeat the initial prompt after every agent reply.
+    if (
+      header.rawHookEventName === 'PreInvocation' &&
+      parentage !== 'child' &&
+      event.type === 'user_prompt' &&
+      this.shouldDropStalePreInvocationPrompt(tmuxName, header, event.prompt, isReplay)
+    ) {
+      return {
+        parseStatus: 'dropped',
+        agentType: this.agentType,
+        rawSessionId: header.rawSessionId,
+        rawTurnId: header.rawTurnId,
+        rawHookEventName: header.rawHookEventName,
+        parentage,
+      };
+    }
+
     // Enrich Stop / StopFailure lastMessage from Antigravity's transcript tail
     // (or bounded pane tail fallback) on live events.
     if (!isReplay && (event.type === 'stop' || event.type === 'stop_failure') && !event.lastMessage) {
@@ -786,8 +828,6 @@ export class AgyCliAdapter implements AgentAdapter {
       }
     }
 
-    const parentage = this.updateParentage(tmuxName, event, header, observedAtIso);
-
     const sequence = externalSequence ?? this.nextSequence(tmuxName);
     const meta: EventMeta = {
       parentage,
@@ -796,17 +836,6 @@ export class AgyCliAdapter implements AgentAdapter {
       ...(options?.origin ? { origin: options.origin } : {}),
       ...(event.sessionId ? { rawSessionId: event.sessionId } : {}),
     };
-
-    // Unblock initial prompt confirmation ONLY on non-child user_prompt
-    // (PreInvocation invocationNum === 0). Never resolve on SessionStart,
-    // which fires during CLI boot before the initial prompt is delivered.
-    if (parentage !== 'child' && !isReplay && event.type === 'user_prompt') {
-      const resolver = this.initialPromptSubmitResolvers.get(tmuxName);
-      if (resolver) {
-        this.initialPromptSubmitResolvers.delete(tmuxName);
-        resolver();
-      }
-    }
 
     // Refresh git info after git branch/checkout commands finish.
     if (
@@ -878,6 +907,74 @@ export class AgyCliAdapter implements AgentAdapter {
     } catch {
       /* best-effort telemetry */
     }
+  }
+
+  /**
+   * Decide whether a parent `PreInvocation(invocationNum=0)` event is a
+   * synthetic background/subagent wakeup rather than a fresh user prompt.
+   *
+   * On a real user turn, `transcript[initialNumSteps - 1]` is `USER_INPUT`.
+   * When a `SYSTEM_MESSAGE` wakes the agent after a parked `Stop`, that prior
+   * step is `PLANNER_RESPONSE` or `GENERIC` and `lastUserInput` repeats the
+   * previous prompt.
+   *
+   * `hook-ingestion` only caches `ok` rows (never `dropped` ones), so a
+   * dropped wakeup can be re-delivered after a later prompt (restart file
+   * replay or HTTP/file dual delivery). Tracking the highest `initialNumSteps`
+   * per conversation ensures any non-`USER_INPUT` event at or below that
+   * high-water mark is dropped without comparing hashes or rolling back state.
+   * Live events with no prior recorded prompt fail open; replays with no prior
+   * recorded prompt drop non-`USER_INPUT` steps so rotated-ledger replays
+   * starting mid-session still suppress wakeups.
+   */
+  private shouldDropStalePreInvocationPrompt(
+    tmuxName: string,
+    header: RawAgyHookHeader,
+    prompt: string,
+    isReplay: boolean,
+  ): boolean {
+    const promptHash = createHash('sha256').update(prompt).digest('hex');
+    const convKey = header.rawSessionId ?? '';
+    let byConv = this.lastPreInvocationPrompts.get(tmuxName);
+    if (!byConv) {
+      byConv = new Map<string, { hash: string; maxInitialNumSteps?: number }>();
+      this.lastPreInvocationPrompts.set(tmuxName, byConv);
+    }
+    const prev = byConv.get(convKey);
+    const steps = header.rawInitialNumSteps;
+
+    const transcriptPath = header.rawTranscriptPath ?? this.transcriptPaths.get(tmuxName);
+    const prevStepIndex = steps !== undefined && steps > 0 ? steps - 1 : null;
+    const prevStepType =
+      transcriptPath && prevStepIndex !== null
+        ? readAgyTranscriptStepType(transcriptPath, prevStepIndex)
+        : null;
+
+    const isStaleStep =
+      steps !== undefined &&
+      prev?.maxInitialNumSteps !== undefined &&
+      steps <= prev.maxInitialNumSteps;
+
+    if (prevStepType !== 'USER_INPUT' && isStaleStep) {
+      return true;
+    }
+
+    const advance = () => {
+      if (isStaleStep) return;
+      const nextMaxSteps = steps ?? prev?.maxInitialNumSteps;
+      byConv!.set(convKey, {
+        hash: promptHash,
+        ...(nextMaxSteps !== undefined ? { maxInitialNumSteps: nextMaxSteps } : {}),
+      });
+    };
+
+    if (prevStepType === 'USER_INPUT') {
+      advance();
+      return false;
+    }
+    const drop = prev === undefined ? isReplay && prevStepType !== null : promptHash === prev.hash;
+    advance();
+    return drop;
   }
 
   private paneTailLastMessage(tmuxName: string): string {
