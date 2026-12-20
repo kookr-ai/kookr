@@ -99,30 +99,36 @@ export async function configureRemoteCommandHandler(deps: RemoteCommandHandlerDe
   });
 
   remoteNodeClient.setCommandHandler(async (command) => {
-    const authorize = () => {
+    const authorizeGrant = () => {
       if (command.grantId === `owner-local:${command.nodeId}`) {
         if (!isOwnerLocal({ actorId: command.actorId })) {
           return { ok: false as const, reason: 'owner identity required' };
         }
-      } else {
-        const requiredGrant = runtime.grantForRemoteCommandAction(command.action);
-        if (!remotePolicyCache || !requiredGrant) return { ok: false as const, reason: 'invalid grant' };
-        const decisions = subjectsForCommand(command)
-          .map((subject) => runtime.evaluateGrantById(remotePolicyCache, command.grantId, subject, requiredGrant));
-        const decision = decisions.find((candidate) => candidate.allowed) ?? decisions[0];
-        if (!decision.allowed) {
-          return { ok: false as const, reason: `grant ${decision.reason}` };
-        }
-        if (
-          bypassAllPermissions
-          && (command.action === 'permissionApprove' || command.action === 'launch')
-        ) {
-          return {
-            ok: false as const,
-            reason: 'unsafe local permission mode requires local owner confirmation',
-          };
-        }
+        return { ok: true as const, grantsChecked: ['admin' as const] };
       }
+      const requiredGrant = runtime.grantForRemoteCommandAction(command.action);
+      if (!remotePolicyCache || !requiredGrant) return { ok: false as const, reason: 'invalid grant' };
+      const decisions = subjectsForCommand(command)
+        .map((subject) => runtime.evaluateGrantById(remotePolicyCache, command.grantId, subject, requiredGrant));
+      const decision = decisions.find((candidate) => candidate.allowed) ?? decisions[0];
+      if (!decision.allowed) {
+        return { ok: false as const, reason: `grant ${decision.reason}` };
+      }
+      if (
+        bypassAllPermissions
+        && (command.action === 'permissionApprove' || command.action === 'launch')
+      ) {
+        return {
+          ok: false as const,
+          reason: 'unsafe local permission mode requires local owner confirmation',
+        };
+      }
+      return { ok: true as const, grantsChecked: [requiredGrant] };
+    };
+
+    const authorize = () => {
+      const grantDecision = authorizeGrant();
+      if (!grantDecision.ok) return grantDecision;
       const task = taskStore.findTaskBySession(command.sessionId);
       if (!task) return { ok: false as const, reason: 'unknown session' };
       const session = task.sessions.find((candidate) => candidate.tmuxSession === command.sessionId);
@@ -307,15 +313,32 @@ export async function configureRemoteCommandHandler(deps: RemoteCommandHandlerDe
         if (!remoteLaunchBroker) {
           return await commandJournal.appendPreAuditReject(command, 'launch feature disabled');
         }
-        const launchCommand = {
+        let authorizedLaunchCommand: Parameters<typeof remoteLaunchBroker.handle>[0] = {
           ...command,
-          grantsChecked: ['launch' as const],
+          grantsChecked: [],
         } as Parameters<typeof remoteLaunchBroker.handle>[0];
         return await runtime.executeWithPipeline({
           journal: commandJournal,
-          request: launchCommand,
+          request: authorizedLaunchCommand,
           isOwnerLocal,
-          handler: remoteLaunchBroker,
+          handler: {
+            action: 'launch',
+            authorize: async () => {
+              const grantDecision = authorizeGrant();
+              if (!grantDecision.ok) return grantDecision;
+              authorizedLaunchCommand = {
+                ...command,
+                grantsChecked: grantDecision.grantsChecked,
+              } as Parameters<typeof remoteLaunchBroker.handle>[0];
+              return await remoteLaunchBroker.authorize(authorizedLaunchCommand);
+            },
+            validate: () => remoteLaunchBroker.validate(authorizedLaunchCommand),
+            execute: async () => {
+              const result = await remoteLaunchBroker.handle(authorizedLaunchCommand);
+              if (!result.ok) throw new Error(result.message);
+              return result.value;
+            },
+          },
         });
       }
       case 'leaseAcquire': {

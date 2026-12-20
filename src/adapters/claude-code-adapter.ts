@@ -708,10 +708,18 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return tmuxName;
   }
 
-  private async cleanupFailedLaunch(tmuxName: string): Promise<void> {
-    this.initialPromptSubmitResolvers.delete(tmuxName);
+  private clearSessionState(tmuxName: string): void {
     this.settingsMap.delete(tmuxName);
     this.tmuxToTaskId.delete(tmuxName);
+    this.identities.delete(tmuxName);
+    this.sequenceCounters.delete(tmuxName);
+    this.inferredWorktreeRoots.delete(tmuxName);
+    this.pendingToolGitPaths.delete(tmuxName);
+  }
+
+  private async cleanupFailedLaunch(tmuxName: string): Promise<void> {
+    this.initialPromptSubmitResolvers.delete(tmuxName);
+    this.clearSessionState(tmuxName);
     try {
       await this.backend.killSession(tmuxName);
     } catch {
@@ -757,8 +765,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (resolver) resolver();
     this.initialPromptSubmitResolvers.delete(tmuxName);
     await this.backend.killSession(tmuxName);
-    this.settingsMap.delete(tmuxName);
-    this.tmuxToTaskId.delete(tmuxName);
+    this.clearSessionState(tmuxName);
   }
 
   /**

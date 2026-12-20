@@ -1399,4 +1399,34 @@ describe('resolveCodexCodeModeHost / missing-host preflight (issue #2001)', () =
       /codex-cli launch refused.*codex-code-mode-host/i,
     );
   });
+
+  test('stop() clears all per-session runtime maps', async () => {
+    const backend = new FakeTerminalBackend();
+    const taskStore = new TaskStore();
+    const adapter = new CodexCliAdapter(backend, taskStore, { trustWorkspace: false, probeExec: forkProbeExec });
+    const sessionId = 'codex-session-leak-test';
+    const internals = adapter as unknown as {
+      identities: Map<string, unknown>;
+      sequenceCounters: Map<string, number>;
+      inferredWorktreeRoots: Map<string, string>;
+      pendingToolGitPaths: Map<string, Map<string, string>>;
+      settingsMap: Map<string, unknown>;
+      tmuxToTaskId: Map<string, string>;
+    };
+    internals.settingsMap.set(sessionId, {});
+    internals.tmuxToTaskId.set(sessionId, 'task-1');
+    internals.identities.set(sessionId, { sessionId });
+    internals.sequenceCounters.set(sessionId, 5);
+    internals.inferredWorktreeRoots.set(sessionId, '/wt');
+    internals.pendingToolGitPaths.set(sessionId, new Map([['tu-1', '/wt']]));
+
+    await adapter.stop(sessionId);
+
+    expect(internals.settingsMap.has(sessionId)).toBe(false);
+    expect(internals.tmuxToTaskId.has(sessionId)).toBe(false);
+    expect(internals.identities.has(sessionId)).toBe(false);
+    expect(internals.sequenceCounters.has(sessionId)).toBe(false);
+    expect(internals.inferredWorktreeRoots.has(sessionId)).toBe(false);
+    expect(internals.pendingToolGitPaths.has(sessionId)).toBe(false);
+  });
 });

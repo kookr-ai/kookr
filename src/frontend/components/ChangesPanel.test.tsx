@@ -258,6 +258,54 @@ describe('ChangesPanel (#4024)', () => {
     await flush();
     expect(q('changes-diff')?.textContent).toBe('GitHub shows no text diff for this file (binary, or too large).');
   });
+
+  test('switching taskId resets the previous task list, header, and expanded diffs', async () => {
+    let resolveTask2!: (res: Response) => void;
+    routes['/api/tasks/task-2/changes'] = {
+      status: 200,
+      body: {
+        kind: 'ok',
+        baseRef: 'main',
+        branch: 'feat-task-2',
+        repoRoot: '/work/task2',
+        files: [{ path: 'src/app/WidgetExport.tsx', status: 'modified', added: 1, removed: 0 }],
+        truncated: false,
+      },
+    };
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      calls.push(url);
+      if (url === '/api/tasks/task-2/changes') {
+        return new Promise<Response>((resolve) => { resolveTask2 = resolve; });
+      }
+      const r = reply(url);
+      return Promise.resolve({ ok: r.status < 400, status: r.status, json: () => Promise.resolve(r.body) } as Response);
+    }));
+
+    await render('task-1');
+    act(() => rows()[0].click());
+    await flush();
+    expect(q('changes-summary')?.textContent).toContain('feat-widget-export');
+    expect(q('changes-diff')).not.toBeNull();
+
+    // Switch to task-2 while its list request is still pending.
+    act(() => { root!.render(<ChangesPanel taskId="task-2" />); });
+    expect(container.textContent).toContain('Loading changes…');
+    expect(q('changes-summary')).toBeNull();
+    expect(q('changes-diff')).toBeNull();
+
+    // Even after task-2's list resolves, the shared path must NOT stay expanded.
+    await act(async () => {
+      resolveTask2({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(routes['/api/tasks/task-2/changes'] && (routes['/api/tasks/task-2/changes'] as Reply).body),
+      } as Response);
+    });
+    await flush();
+    expect(q('changes-summary')?.textContent).toContain('feat-task-2');
+    expect(rows()[0].getAttribute('aria-expanded')).toBe('false');
+    expect(calls).not.toContain('/api/tasks/task-2/changes/file?path=src%2Fapp%2FWidgetExport.tsx');
+  });
 });
 
 describe('editPathInRepo', () => {

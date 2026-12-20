@@ -2213,4 +2213,35 @@ describe('ClaudeCodeAdapter model pin (#1518)', () => {
       if (result.kind === 'ok') expect(result.version).not.toContain('Usage');
     });
   });
+
+  test('stop() clears all per-session runtime maps', async () => {
+    const localBackend = new FakeTerminalBackend();
+    const localTaskStore = new TaskStore();
+    const adapter = new ClaudeCodeAdapter(localBackend, localTaskStore);
+    const sessionId = 'claude-session-leak-test';
+    // Seed every per-session map and verify stop() clears all of them.
+    const internals = adapter as unknown as {
+      identities: Map<string, unknown>;
+      sequenceCounters: Map<string, number>;
+      inferredWorktreeRoots: Map<string, string>;
+      pendingToolGitPaths: Map<string, Map<string, string>>;
+      settingsMap: Map<string, unknown>;
+      tmuxToTaskId: Map<string, string>;
+    };
+    internals.settingsMap.set(sessionId, {});
+    internals.tmuxToTaskId.set(sessionId, 'task-1');
+    internals.identities.set(sessionId, { sessionId });
+    internals.sequenceCounters.set(sessionId, 3);
+    internals.inferredWorktreeRoots.set(sessionId, '/wt');
+    internals.pendingToolGitPaths.set(sessionId, new Map([['tu-1', '/wt']]));
+
+    await adapter.stop(sessionId);
+
+    expect(internals.settingsMap.has(sessionId)).toBe(false);
+    expect(internals.tmuxToTaskId.has(sessionId)).toBe(false);
+    expect(internals.identities.has(sessionId)).toBe(false);
+    expect(internals.sequenceCounters.has(sessionId)).toBe(false);
+    expect(internals.inferredWorktreeRoots.has(sessionId)).toBe(false);
+    expect(internals.pendingToolGitPaths.has(sessionId)).toBe(false);
+  });
 });

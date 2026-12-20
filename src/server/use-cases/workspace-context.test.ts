@@ -169,4 +169,31 @@ describe('resolveWorkspaceContext', () => {
       taskStore: { getAllTasks: () => [] },
     })).rejects.toThrow('Unable to determine repository root');
   });
+
+  it('prefers viewTasks(), deduplicates repeated cwds, and memoizes getProjectId per root', async () => {
+    mockGitResponses({
+      '/wt-1 rev-parse --path-format=absolute --git-common-dir': '/repo/.git',
+      '/wt-2 rev-parse --path-format=absolute --git-common-dir': '/repo/.git',
+      '-C /repo remote get-url origin': 'git@github.com:org/repo.git',
+    });
+    const getAllTasks = vi.fn(() => {
+      throw new Error('getAllTasks() must not be called when viewTasks() is present');
+    });
+    const viewTasks = vi.fn(() => [
+      { cwd: '/wt-1', projectId: 'github.com/org/repo', sessions: [{ cwd: '/wt-1' }, { cwd: '/wt-2' }] },
+      { cwd: '/wt-1', projectId: 'github.com/org/repo', sessions: [{ cwd: '/wt-2' }] },
+      { cwd: '/wt-2', projectId: 'github.com/org/repo', sessions: [{ cwd: '/wt-1' }] },
+    ]);
+
+    const context = await resolveWorkspaceContext('github.com/org/repo', {
+      serverCwd: '/server',
+      taskStore: { getAllTasks, viewTasks },
+    });
+
+    expect(context.repoPath).toBe('/repo');
+    expect(viewTasks).toHaveBeenCalledTimes(1);
+    expect(getAllTasks).not.toHaveBeenCalled();
+    // 2 unique candidate paths (/wt-1, /wt-2) + 1 remote lookup for shared root (/repo).
+    expect(mockExecFile).toHaveBeenCalledTimes(3);
+  });
 });

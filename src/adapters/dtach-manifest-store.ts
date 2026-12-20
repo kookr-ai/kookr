@@ -84,13 +84,13 @@ export class DtachManifestStore {
   }
 
   readForRecovery(): DtachManifestRecoveryRead {
-    if (!existsSync(this.manifestPath)) return { kind: 'missing' };
     try {
       const raw = readFileSync(this.manifestPath, 'utf-8');
       const parsed = JSON.parse(raw) as DtachManifestFile;
       if (parsed.version !== 1) throw new Error(`unsupported manifest version ${parsed.version}`);
       return { kind: 'valid', manifest: parsed };
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return { kind: 'missing' };
       return { kind: 'invalid' };
     }
   }
@@ -102,7 +102,11 @@ export class DtachManifestStore {
 
   async update(fn: (manifest: DtachManifestFile) => void): Promise<void> {
     await this.withLock(() => {
-      const manifest = this.read();
+      const recovery = this.readForRecovery();
+      if (recovery.kind === 'invalid') {
+        throw new Error(`Refusing to update invalid dtach manifest: ${this.manifestPath}`);
+      }
+      const manifest = recovery.kind === 'valid' ? recovery.manifest : this.emptyManifest();
       fn(manifest);
       this.writeAtomic(manifest);
     });

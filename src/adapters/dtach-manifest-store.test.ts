@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -55,6 +55,27 @@ describe('DtachManifestStore', () => {
 
     expect(existsSync(manifestPath)).toBe(false);
     expect(readdirSync(tmpDir).some((name) => name.startsWith('manifest.json.corrupt-'))).toBe(true);
+  });
+
+  it('refuses to overwrite an invalid manifest during update()', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'dtach-manifest-test-'));
+    const manifestPath = join(tmpDir, 'manifest.json');
+    const store = new DtachManifestStore(manifestPath, 'test-instance');
+    writeFileSync(manifestPath, '{not-json', { mode: 0o600 });
+
+    await expect(
+      store.update((manifest) => {
+        manifest.entries.push({
+          sessionId: 'new-session',
+          pid: 99,
+          startedAt: '2026-05-19T00:00:00.000Z',
+          status: 'active',
+          sock: '/tmp/new-session.sock',
+        });
+      }),
+    ).rejects.toThrow(/Refusing to update invalid dtach manifest/);
+
+    expect(readFileSync(manifestPath, 'utf-8')).toBe('{not-json');
   });
 
   it('re-creates an instance directory that was swept away under a running server (#3042)', async () => {

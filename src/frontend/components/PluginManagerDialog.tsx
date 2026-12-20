@@ -245,18 +245,24 @@ export function PluginManagerDialog({ isOpen, onClose, onRestartSession }: Plugi
       run: async () => {
         clearRowError(p.id);
         const scope: OwnSessionScope = 'user';
-        const { ok, body } = await ownSessionSetEnablement({ pluginId: p.id, value, scope });
-        if (ok && body && 'status' in body && body.status === 'applied') {
-          setPlugins((prev) =>
-            prev ? prev.map((x) => (x.id === p.id ? { ...x, enablement: body.enablement } : x)) : prev,
-          );
-          void loadDrift();
-          return;
+        try {
+          const { ok, body } = await ownSessionSetEnablement({ pluginId: p.id, value, scope });
+          if (ok && body && 'status' in body && body.status === 'applied') {
+            setPlugins((prev) =>
+              prev ? prev.map((x) => (x.id === p.id ? { ...x, enablement: body.enablement } : x)) : prev,
+            );
+            void loadDrift();
+            return;
+          }
+          const err = body as { error?: string } | null;
+          const message = err?.error ?? 'Change failed.';
+          setRowError((prev) => ({ ...prev, [p.id]: message }));
+          return { error: message };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          setRowError((prev) => ({ ...prev, [p.id]: message }));
+          return { error: message };
         }
-        const err = body as { error?: string } | null;
-        const message = err?.error ?? 'Change failed.';
-        setRowError((prev) => ({ ...prev, [p.id]: message }));
-        return { error: message };
       },
     });
   }
@@ -266,6 +272,9 @@ export function PluginManagerDialog({ isOpen, onClose, onRestartSession }: Plugi
     setConfirming(true);
     try {
       await pending.run();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setLoadError((prev) => prev ?? message);
     } finally {
       setConfirming(false);
       setPending(null);
@@ -290,24 +299,30 @@ export function PluginManagerDialog({ isOpen, onClose, onRestartSession }: Plugi
     setPending({
       title: `Install ${pluginNameFromId(pluginId)} for your own sessions`,
       run: async () => {
-        const { ok, body } = await ownSessionInstall({
-          pluginId,
-          ...(source ? { marketplaceSource: source } : {}),
-          enableAfterInstall: installEnable,
-          scope: 'user',
-        });
-        if (ok && body && 'status' in body && body.status === 'applied') {
-          setInstallId('');
-          setInstallSource('');
-          setShowInstall(false);
-          void load();
-          void loadDrift();
-          return;
+        try {
+          const { ok, body } = await ownSessionInstall({
+            pluginId,
+            ...(source ? { marketplaceSource: source } : {}),
+            enableAfterInstall: installEnable,
+            scope: 'user',
+          });
+          if (ok && body && 'status' in body && body.status === 'applied') {
+            setInstallId('');
+            setInstallSource('');
+            setShowInstall(false);
+            void load();
+            void loadDrift();
+            return;
+          }
+          const err = body as { error?: string } | null;
+          const message = err?.error ?? 'Install failed.';
+          setInstallError(message);
+          return { error: message };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          setInstallError(message);
+          return { error: message };
         }
-        const err = body as { error?: string } | null;
-        const message = err?.error ?? 'Install failed.';
-        setInstallError(message);
-        return { error: message };
       },
     });
   }

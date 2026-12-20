@@ -664,10 +664,18 @@ export class CodexCliAdapter implements AgentAdapter {
     await this.inputWriter.writeInput(tmuxName, translateKeystroke(key), { reason: 'adapter-send-keystroke' });
   }
 
-  async stop(tmuxName: string): Promise<void> {
-    await this.backend.killSession(tmuxName);
+  private clearSessionState(tmuxName: string): void {
     this.settingsMap.delete(tmuxName);
     this.tmuxToTaskId.delete(tmuxName);
+    this.identities.delete(tmuxName);
+    this.sequenceCounters.delete(tmuxName);
+    this.inferredWorktreeRoots.delete(tmuxName);
+    this.pendingToolGitPaths.delete(tmuxName);
+  }
+
+  async stop(tmuxName: string): Promise<void> {
+    await this.backend.killSession(tmuxName);
+    this.clearSessionState(tmuxName);
   }
 
   async captureDisplay(tmuxName: string): Promise<string> {

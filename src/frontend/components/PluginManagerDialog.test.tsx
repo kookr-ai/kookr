@@ -337,4 +337,38 @@ describe('PluginManagerDialog', () => {
     expect(text()).toContain('KOOKR_PLUGIN_AUTO_UPDATE');
     expect(text()).toContain('x@m · skipped · busy');
   });
+
+  test('surfaces network rejections from own-session enablement and install mutations', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.includes('/own-session/enablement')) {
+        throw new Error('enablement network down');
+      }
+      if (init?.method === 'POST' && url.includes('/own-session/install')) {
+        throw new Error('install network down');
+      }
+      if (url.includes('drift')) return jsonResponse({ drift: null, configEpoch: 1 });
+      if (url.includes('auto-update')) return jsonResponse({ plugins: [], recentDecisions: [], applyEnabled: false });
+      return jsonResponse({ plugins: [plugin({ id: 'x@m', uninstallGuard: false, enablement: 'enabled' })] });
+    });
+    await renderWith({ plugins: [] }, fetchMock);
+
+    await act(async () => buttonByText('Disable').click());
+    await act(async () => buttonByText('Apply').click());
+    await act(async () => {});
+    expect(text()).toContain('enablement network down');
+
+    await act(async () => buttonByText('+ Add a plugin').click());
+    const idInput = container.querySelector('.plugin-install-form input') as HTMLInputElement;
+    expect(idInput).toBeTruthy();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(idInput, 'foo@bar');
+      idInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => buttonByText('Install').click());
+    await act(async () => buttonByText('Apply').click());
+    await act(async () => {});
+    expect(text()).toContain('install network down');
+  });
 });
