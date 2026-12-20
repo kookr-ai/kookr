@@ -4,7 +4,7 @@
 // Contract: reads `AgentState[]` from /api/snapshot, `{ serverStartedAt,
 // build.version }` from /api/health, and the readiness verdict from /api/ready
 // (see src/server/routes/diagnostics-routes.ts).
-// Auto-detects port (4800 → 4801) when KOOKR_PORT is unset.
+// Resolves KOOKR_API_BASE_URL, then KOOKR_PORT, else probes ports (4800 → 4801).
 
 import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
@@ -54,6 +54,7 @@ Options:
   -h, --help                Show this help.
 
 Environment:
+  KOOKR_API_BASE_URL             Base URL of a running Kookr server (takes precedence).
   KOOKR_PORT                     Specific port on 127.0.0.1.
   KOOKR_STATUS_JSON_MAX_BYTES    Max serialized size of --json output
                                  (default: 81920 / 80 KiB).
@@ -67,9 +68,9 @@ function apiAuthHeaders(env = process.env) {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-async function fetchJson(url, timeoutMs = 2000) {
+async function fetchJson(url, timeoutMs = 2000, env = process.env) {
   const res = await fetch(url, {
-    headers: apiAuthHeaders(),
+    headers: apiAuthHeaders(env),
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
@@ -145,15 +146,87 @@ function parsePortEnv(raw) {
   return { kind: 'valid', port };
 }
 
+function portFromBaseUrl(baseUrl) {
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.port) {
+      const port = Number(parsed.port);
+      return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+    }
+    if (parsed.protocol === 'https:') return 443;
+    if (parsed.protocol === 'http:') return 80;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackBaseUrl(baseUrl) {
+  try {
+    const host = new URL(baseUrl).hostname;
+    return (
+      host === 'localhost'
+      || host === '127.0.0.1'
+      || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+      || host === '::1'
+      || host === '[::1]'
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Verify /api/health returns a non-empty string serverStartedAt so a non-Kookr
+// listener answering HTTP 200 on 4800/4801 is never mistaken for Kookr
+// (matching bin/kookr-spawn.js and bin/kookr-ralph.js).
+async function probeHealth(baseUrl, env = process.env) {
+  try {
+    const json = await fetchJson(`${baseUrl}/api/health`, 500, env);
+    return typeof json?.serverStartedAt === 'string' && json.serverStartedAt.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveBaseUrl(env = process.env) {
+  const rawBaseUrl = typeof env.KOOKR_API_BASE_URL === 'string'
+    ? env.KOOKR_API_BASE_URL.trim().replace(/\/+$/, '')
+    : '';
+  if (rawBaseUrl !== '') {
+    return {
+      kind: 'explicit',
+      baseUrl: rawBaseUrl,
+      port: portFromBaseUrl(rawBaseUrl),
+      source: 'baseUrl',
+    };
+  }
+  const parsed = parsePortEnv(env.KOOKR_PORT);
+  if (parsed.kind === 'invalid') return { kind: 'invalid', raw: parsed.raw };
+  if (parsed.kind === 'valid') {
+    return {
+      kind: 'explicit',
+      baseUrl: `http://127.0.0.1:${parsed.port}`,
+      port: parsed.port,
+      source: 'port',
+    };
+  }
+  for (const port of PORTS_TO_TRY) {
+    const baseUrl = `http://127.0.0.1:${port}`;
+    if (await probeHealth(baseUrl, env)) {
+      return { kind: 'auto', baseUrl, port };
+    }
+  }
+  return { kind: 'none' };
+}
+
 async function resolvePort(env = process.env) {
   const parsed = parsePortEnv(env.KOOKR_PORT);
   if (parsed.kind === 'invalid') return { kind: 'invalid', raw: parsed.raw };
   if (parsed.kind === 'valid') return { kind: 'explicit', port: parsed.port };
   for (const port of PORTS_TO_TRY) {
-    try {
-      await fetchJson(`http://127.0.0.1:${port}/api/health`, 500);
+    if (await probeHealth(`http://127.0.0.1:${port}`, env)) {
       return { kind: 'auto', port };
-    } catch {}
+    }
   }
   return { kind: 'none' };
 }
@@ -1160,7 +1233,7 @@ function renderReport({ port, health, agents, readiness, degraded }) {
 
   const { statusCounts, severityCounts, findings, totalCost } = summarize(agents);
 
-  lines.push(`Kookr on port ${port}${buildLabel}`);
+  lines.push(port != null ? `Kookr on port ${port}${buildLabel}` : `Kookr${buildLabel}`);
   lines.push(`Uptime:  ${uptime}`);
   if (readiness) {
     if (readiness.status === 'ready') {
@@ -1932,7 +2005,7 @@ async function main({ argv = process.argv.slice(2), env = process.env, out = con
     return exit(0);
   }
 
-  const resolved = await resolvePort(env);
+  const resolved = await resolveBaseUrl(env);
   if (resolved.kind === 'invalid') {
     if (args.json) {
       return exitJson({
@@ -1973,13 +2046,12 @@ async function main({ argv = process.argv.slice(2), env = process.env, out = con
     out.error(
       `Kookr is not running on ports ${PORTS_TO_TRY.join(', ')}.\n` +
       `${cause}\n` +
-      `Set KOOKR_PORT if using a non-default port.`,
+      `Set KOOKR_API_BASE_URL or KOOKR_PORT if using a non-default server.`,
     );
     return exit(1);
   }
 
-  const { port } = resolved;
-  const base = `http://127.0.0.1:${port}`;
+  const { port, baseUrl: base } = resolved;
 
   // Issue #2848: health is the required liveness probe; the full event snapshot
   // is optional. Fetch both in parallel (bounded deadlines) but treat only a
@@ -1998,11 +2070,16 @@ async function main({ argv = process.argv.slice(2), env = process.env, out = con
 
   if (healthResult.status === 'rejected') {
     const msg = `/api/health: ${errMessage(healthResult.reason)}`;
-    // Issue #2410: an explicit-port fetch failure is also an "API unreachable"
-    // case — read the marker for this port to tell a planned redeploy apart
-    // from an unexpected outage.
+    const isBaseUrl = resolved.kind === 'explicit' && resolved.source === 'baseUrl';
+    // Issue #2410: an explicit-port or loopback base-URL fetch failure is also
+    // an "API unreachable" case — read the marker for this local port to tell a
+    // planned redeploy apart from an unexpected outage. Skip local markers for
+    // remote KOOKR_API_BASE_URL targets so a host outage never reads :4800's marker.
+    const localPort = !isBaseUrl || isLoopbackBaseUrl(base) ? port : null;
     const now = Date.now();
-    const { intent, message: cause } = readUnreachableCause({ port, env, now });
+    const { intent, message: cause } = localPort !== null
+      ? readUnreachableCause({ port: localPort, env, now })
+      : { intent: null, message: 'check that the target server is reachable and accepting connections.' };
     if (args.json) {
       return exitJson({
         out,
@@ -2010,11 +2087,14 @@ async function main({ argv = process.argv.slice(2), env = process.env, out = con
         exitCode: 1,
         ok: false,
         code: 'SERVER_ERROR',
-        message: resolved.kind === 'explicit'
-          ? `Failed to reach Kookr on port ${port} (${msg}). ${cause}`
-          : `Failed to reach Kookr on port ${port}: ${msg}. ${cause}`,
+        message: isBaseUrl
+          ? `Failed to reach Kookr at ${base} (${msg}). ${cause}`
+          : resolved.kind === 'explicit'
+            ? `Failed to reach Kookr on port ${port} (${msg}). ${cause}`
+            : `Failed to reach Kookr on port ${port}: ${msg}. ${cause}`,
         details: {
           port,
+          ...(isBaseUrl ? { baseUrl: base } : {}),
           resolvedKind: resolved.kind,
           error: msg,
           restartIntent: restartIntentJson(intent, now),
@@ -2022,7 +2102,13 @@ async function main({ argv = process.argv.slice(2), env = process.env, out = con
         jsonOptions,
       });
     }
-    if (resolved.kind === 'explicit') {
+    if (isBaseUrl) {
+      out.error(
+        `Failed to reach Kookr at ${base} (${msg}).\n` +
+        `${cause}\n` +
+        `Is Kookr running? KOOKR_API_BASE_URL=${base}.`,
+      );
+    } else if (resolved.kind === 'explicit') {
       out.error(
         `Failed to reach Kookr on port ${port} (${msg}).\n` +
         `${cause}\n` +
@@ -2268,6 +2354,7 @@ export {
   summarizeIntegrationTrain,
   summarizeStartupRecovery,
   renderReport,
+  resolveBaseUrl,
   resolvePort,
   parsePortEnv,
   parseStatusArgs,

@@ -507,7 +507,7 @@ export interface DegradedRenderContext {
 }
 
 export interface RenderReportArgs {
-  port: number;
+  port: number | null;
   health: HealthLike;
   agents: AgentLike[];
   readiness?: ReadinessStatus;
@@ -515,6 +515,12 @@ export interface RenderReportArgs {
 }
 
 export function summarizeTasks(tasks: TaskLike[]): TaskSummary;
+
+export type BaseUrlResolution =
+  | { kind: 'explicit'; baseUrl: string; port: number | null; source: 'baseUrl' | 'port' }
+  | { kind: 'auto'; baseUrl: string; port: number }
+  | { kind: 'invalid'; raw: string | undefined }
+  | { kind: 'none' };
 
 export type PortResolution =
   | { kind: 'explicit'; port: number }
@@ -624,6 +630,7 @@ export function parseStatusArgs(argv: string[]): {
 export function parsePortEnv(
   raw: string | undefined,
 ): { kind: 'unset' } | { kind: 'valid'; port: number } | { kind: 'invalid'; raw: string };
+export function resolveBaseUrl(env?: Record<string, string | undefined>): Promise<BaseUrlResolution>;
 export function resolvePort(env?: Record<string, string | undefined>): Promise<PortResolution>;
 export function main(deps?: MainDeps): Promise<void>;
 export function apiAuthHeaders(env?: Record<string, string | undefined>): Record<string, string>;

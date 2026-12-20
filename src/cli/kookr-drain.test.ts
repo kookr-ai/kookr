@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 // The CLI ships as a plain ESM .js file in bin/ (same pattern as bin/kookr.js)
 // so it runs without a build step. Types come from bin/kookr-drain.d.ts.
 import { runDrainCli, formatStatus } from '../../bin/kookr-drain.js';
@@ -17,9 +17,13 @@ function jsonResponse(status: number, body: unknown) {
   return { ok: status >= 200 && status < 300, status, json: async () => body };
 }
 
-// An explicit KOOKR_PORT short-circuits port auto-detection so resolvePort never
-// touches the network (see bin/kookr-status.js resolvePort).
+// An explicit KOOKR_PORT short-circuits port auto-detection so resolveBaseUrl never
+// touches the network (see bin/kookr-status.js resolveBaseUrl).
 const ENV = { KOOKR_PORT: '4800' } as Record<string, string | undefined>;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('runDrainCli', () => {
   it('drain → POST /api/admin/drain and prints DRAINING state', async () => {
@@ -238,6 +242,55 @@ describe('runDrainCli', () => {
     const parsed = JSON.parse(logs[0]);
     expect(parsed.ok).toBe(false);
     expect(parsed.code).toBe('UNREACHABLE');
+  });
+
+  it('prefers KOOKR_API_BASE_URL over KOOKR_PORT and trims trailing slashes', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(200, { accepting: false, draining: true, changed: true }),
+    );
+    const { out } = mkOut();
+    const code = await runDrainCli(['drain'], {
+      env: { KOOKR_API_BASE_URL: 'http://127.0.0.1:4801///', KOOKR_PORT: '4800' },
+      out,
+      fetchImpl: fetchImpl as never,
+    });
+
+    expect(code).toBe(0);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:4801/api/admin/drain');
+    expect(init.method).toBe('POST');
+  });
+
+  it('reports the target URL when KOOKR_API_BASE_URL is unreachable', async () => {
+    const fetchImpl = vi.fn(async () => { throw new Error('ECONNREFUSED'); });
+    const { out, errors } = mkOut();
+    const code = await runDrainCli(['resume'], {
+      env: { KOOKR_API_BASE_URL: 'https://kookr.example.com/api/' },
+      out,
+      fetchImpl: fetchImpl as never,
+    });
+
+    expect(code).toBe(1);
+    expect(errors.join('\n')).toContain('Failed to reach Kookr at https://kookr.example.com/api: ECONNREFUSED');
+  });
+
+  it('auto-detect skips non-Kookr HTTP 200 /api/health on 4800 and targets 4801', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => {
+      const href = typeof url === 'string' ? url : url.href;
+      if (href === 'http://127.0.0.1:4800/api/health') return new Response('{}', { status: 200 });
+      if (href === 'http://127.0.0.1:4801/api/health') {
+        return new Response(JSON.stringify({ serverStartedAt: '2026-12-20T00:00:00.000Z' }), { status: 200 });
+      }
+      throw new Error(`unexpected probe: ${href}`);
+    }));
+    const fetchImpl = vi.fn(async () => jsonResponse(200, { accepting: true, draining: false, runningTasks: 0 }));
+    const { out } = mkOut();
+    const code = await runDrainCli(['drain', 'status'], { env: {}, out, fetchImpl: fetchImpl as never });
+
+    expect(code).toBe(0);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:4801/api/admin/drain');
+    expect(init.method).toBe('GET');
   });
 });
 
