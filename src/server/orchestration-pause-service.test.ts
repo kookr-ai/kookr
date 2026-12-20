@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +16,7 @@ import {
   readPauseStateSync,
   readPauseRecordSync,
 } from './orchestration-pause-service.js';
+import { runSettingsExclusive } from './settings-exclusive.js';
 
 /**
  * A settings double that applies the same kill-switch transition the real
@@ -313,5 +314,123 @@ describe('OrchestrationPauseService', () => {
     expect(existsSync(path)).toBe(true);
     expect(readPauseRecordSync(dir)?.mechanism).toBe('external-hold');
     expect(readPauseRecordSync(dir)?.paused).toBe(true);
+  });
+
+  it('pause waits for an in-flight runSettingsExclusive write and preserves its fields (issue #4523)', async () => {
+    const settings = makeSettings(() => fixedNow);
+    const realUpdate = settings.update;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let startedFirst = false;
+    settings.update = async (next: KookrSettings) => {
+      if (!startedFirst) {
+        startedFirst = true;
+        await gate;
+      }
+      return realUpdate(next);
+    };
+    const svc = new OrchestrationPauseService({
+      kookrDir: dir,
+      getSettings: settings.get,
+      updateSettings: settings.update,
+      settingsOwner: settings,
+      now: () => fixedNow,
+    });
+
+    const mute = runSettingsExclusive(settings, async () => {
+      const current = settings.get();
+      await settings.update({ ...current, lucySaysMutedKinds: ['task_stalled'] });
+    });
+    await vi.waitFor(() => expect(startedFirst).toBe(true));
+
+    const pausePromise = svc.pause({ source: 'human', reason: 'quota', by: 'jean' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await Promise.all([mute, pausePromise]);
+
+    expect(settings.peek().automationKillSwitch).toBe(true);
+    expect(settings.peek().lucySaysMutedKinds).toEqual(['task_stalled']);
+  });
+
+  it('resume waits for an in-flight runSettingsExclusive write and preserves its fields (issue #4523)', async () => {
+    const settings = makeSettings(() => fixedNow);
+    const svc = new OrchestrationPauseService({
+      kookrDir: dir,
+      getSettings: settings.get,
+      updateSettings: settings.update,
+      settingsOwner: settings,
+      now: () => fixedNow,
+    });
+    await svc.pause({ source: 'human', reason: 'quota', by: 'jean' });
+
+    const realUpdate = settings.update;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let startedFirst = false;
+    const gatedUpdate = async (next: KookrSettings) => {
+      if (!startedFirst) {
+        startedFirst = true;
+        await gate;
+      }
+      return realUpdate(next);
+    };
+    const resumeSvc = new OrchestrationPauseService({
+      kookrDir: dir,
+      getSettings: settings.get,
+      updateSettings: gatedUpdate,
+      settingsOwner: settings,
+      now: () => fixedNow,
+    });
+
+    const mute = runSettingsExclusive(settings, async () => {
+      const current = settings.get();
+      await gatedUpdate({ ...current, lucySaysMutedKinds: ['task_stalled'] });
+    });
+    await vi.waitFor(() => expect(startedFirst).toBe(true));
+
+    const resumePromise = resumeSvc.resume({ by: 'jean' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    const [, result] = await Promise.all([mute, resumePromise]);
+
+    expect(result.resumed).toBe(true);
+    expect(settings.peek().automationKillSwitch).toBe(false);
+    expect(settings.peek().lucySaysMutedKinds).toEqual(['task_stalled']);
+  });
+
+  it('resume observes a pause that commits while resume waits on the settings lock (issue #4523)', async () => {
+    const settings = makeSettings(() => fixedNow);
+    const realUpdate = settings.update;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let startedPauseWrite = false;
+    const gatedUpdate = async (next: KookrSettings) => {
+      if (!startedPauseWrite) {
+        startedPauseWrite = true;
+        await gate;
+      }
+      return realUpdate(next);
+    };
+    const svc = new OrchestrationPauseService({
+      kookrDir: dir,
+      getSettings: settings.get,
+      updateSettings: gatedUpdate,
+      settingsOwner: settings,
+      now: () => fixedNow,
+    });
+
+    const pausePromise = svc.pause({ source: 'human', reason: 'quota', by: 'jean' });
+    await vi.waitFor(() => expect(startedPauseWrite).toBe(true));
+
+    // Before pause commits, settings.automationKillSwitch is still false.
+    const resumePromise = svc.resume({ by: 'jean' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    const [, result] = await Promise.all([pausePromise, resumePromise]);
+
+    expect(settings.peek().automationKillSwitch).toBe(false);
+    expect(result.resumed).toBe(true);
+    expect(result.transitionId).toBeTruthy();
+    expect(readPauseRecordSync(dir)).toBeNull();
   });
 });
