@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 // The CLI ships as a plain ESM .js file in bin/ (same pattern as bin/kookr.js)
 // so it runs without a build step. Types come from bin/kookr-status.d.ts.
@@ -3254,6 +3257,25 @@ describe('kookr-status main (integration-style)', () => {
     });
     expect(envelope.message).toContain('Failed to reach Kookr at https://remote.example.com/kookr');
     expect(envelope.message).not.toContain('unexpected outage');
+  });
+
+  it('uses local restart-intent diagnosis and text-mode URL error for unreachable loopback KOOKR_API_BASE_URL', async () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'kookr-status-home-'));
+    vi.stubEnv('HOME', tmpHome);
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error('ECONNREFUSED')) as typeof fetch;
+    try {
+      const deps = makeDeps({ KOOKR_API_BASE_URL: 'http://127.0.0.1:4801/' });
+      await main(deps);
+      expect(deps.exits).toEqual([1]);
+      expect(deps.logs).toEqual([]);
+      const stderr = deps.errors.join('\n');
+      expect(stderr).toContain('Failed to reach Kookr at http://127.0.0.1:4801');
+      expect(stderr).toContain('unexpected outage');
+      expect(stderr).toContain('KOOKR_API_BASE_URL=http://127.0.0.1:4801');
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(tmpHome, { recursive: true, force: true });
+    }
   });
 
   it('errors out on explicit port when the server is unreachable', async () => {
