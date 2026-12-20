@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
+import * as persistenceUtils from '../core/persistence-utils.js';
 import { TaskStore } from '../core/tasks.js';
 import { FakeDocker } from '../containers/fake-docker.js';
 import { FakeTerminalBackend } from './fake-terminal-backend.js';
@@ -106,10 +107,9 @@ describe('opencode container runtime wiring', () => {
     }
     const warn = vi.fn();
     // Make every pass reject: the quarantine file names a container that no
-    // longer exists, so the pass must rewrite it, and the temporary file it
-    // writes through cannot be created because a directory has its name.
+    // longer exists, so the pass must rewrite it, and atomicWriteFile fails.
     writeFileSync(join(dir, 'container-quarantine.json'), JSON.stringify({ 'kookr-oc-gone-tok1': '2026-01-01T00:00:00.000Z' }));
-    mkdirSync(join(dir, 'container-quarantine.json.tmp'));
+    const writeSpy = vi.spyOn(persistenceUtils, 'atomicWriteFile').mockRejectedValue(new Error('disk full'));
     try {
       const rt = await createOpenCodeContainerRuntime({
         taskStore: new TaskStore(), backend: new FakeTerminalBackend(), hooksDir: join(dir, 'hooks'), docker: new CountingDocker(),
@@ -124,6 +124,7 @@ describe('opencode container runtime wiring', () => {
       await vi.waitFor(() => expect(listCalls).toBeGreaterThan(callsAtFirstFailure + 1));
       rt!.stop();
     } finally {
+      writeSpy.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     }
   });
