@@ -92,7 +92,19 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
   const fresh = (list: ReadonlyArray<LucyStoredConversation>): LucyStoredConversation[] =>
     list.filter((c) => now() - c.lastUsedAt <= options.retentionMs && c.messages.length > 0);
 
-  const probeDiskState = (): { state: 'ok' | 'damaged' | 'unreadable'; raw?: string; error?: string } => {
+  const parseDiskData = (data: Record<string, unknown>): {
+    conversations: LucyStoredConversation[];
+    launches: LucyStoredLaunches;
+  } => ({
+    conversations: fresh((Array.isArray(data.conversations) ? data.conversations : []).map(parseConversation).filter((c): c is LucyStoredConversation => c !== undefined)),
+    launches: {
+      launchedFrom: (Array.isArray(data.launchedFrom) ? data.launchedFrom : []).filter(isPair),
+      reports: (Array.isArray(data.reports) ? data.reports : []).filter(isPair),
+      reportedDone: (Array.isArray(data.reportedDone) ? data.reportedDone : []).filter((id): id is string => typeof id === 'string'),
+    },
+  });
+
+  const probeDiskState = (): { state: 'ok' | 'damaged' | 'unreadable'; data?: Record<string, unknown>; error?: string } => {
     let raw: string;
     try {
       raw = readFileSync(options.filePath, 'utf-8');
@@ -105,10 +117,23 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return { state: 'damaged' };
       }
-      return { state: 'ok', raw };
+      return { state: 'ok', data: parsed as Record<string, unknown> };
     } catch {
       return { state: 'damaged' };
     }
+  };
+
+  const mergeRecoveredDiskData = (disk: { conversations: LucyStoredConversation[]; launches: LucyStoredLaunches }): void => {
+    const convIds = new Set(conversations.map((c) => c.id));
+    conversations = [...disk.conversations.filter((c) => !convIds.has(c.id)), ...conversations];
+    const fromIds = new Set(launches.launchedFrom.map(([id]) => id));
+    const reportIds = new Set(launches.reports.map(([id]) => id));
+    const doneIds = new Set([...(disk.launches.reportedDone ?? []), ...(launches.reportedDone ?? [])]);
+    launches = {
+      launchedFrom: [...disk.launches.launchedFrom.filter(([id]) => !fromIds.has(id)), ...launches.launchedFrom],
+      reports: [...disk.launches.reports.filter(([id]) => !reportIds.has(id)), ...launches.reports],
+      reportedDone: [...doneIds],
+    };
   };
 
   const load = (): void => {
@@ -124,14 +149,10 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
       warn(`${options.filePath} is damaged; starting with an empty memory`);
       return;
     }
-    if (probed.raw === undefined) return;
-    const data = JSON.parse(probed.raw) as Record<string, unknown>;
-    conversations = fresh((Array.isArray(data.conversations) ? data.conversations : []).map(parseConversation).filter((c): c is LucyStoredConversation => c !== undefined));
-    launches = {
-      launchedFrom: (Array.isArray(data.launchedFrom) ? data.launchedFrom : []).filter(isPair),
-      reports: (Array.isArray(data.reports) ? data.reports : []).filter(isPair),
-      reportedDone: (Array.isArray(data.reportedDone) ? data.reportedDone : []).filter((id): id is string => typeof id === 'string'),
-    };
+    if (probed.data === undefined) return;
+    const parsed = parseDiskData(probed.data);
+    conversations = parsed.conversations;
+    launches = parsed.launches;
   };
 
   /** The text to write: redacted, aged out and cut to the byte cap, oldest first. */
@@ -161,13 +182,12 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
     if (timer) { clearTimeout(timer); timer = undefined; }
     if (!dirty) return writing;
     dirty = false;
-    const data = serialize();
     writing = writing.then(async () => {
       try {
         if (loadState !== 'ok') {
           const again = probeDiskState();
-          loadState = again.state;
           if (again.state === 'unreadable') {
+            loadState = 'unreadable';
             dirty = true;
             warn(`${options.filePath} cannot be read; not writing over it (${again.error})`);
             return;
@@ -176,8 +196,15 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
             const copy = await quarantineCorruptJsonFile(options.filePath);
             loadState = 'ok';
             warn(`${options.filePath} was damaged; moved it to ${copy} before saving`);
+          } else {
+            if (again.data !== undefined) {
+              mergeRecoveredDiskData(parseDiskData(again.data));
+              warn(`${options.filePath} became readable; merged existing state before saving`);
+            }
+            loadState = 'ok';
           }
         }
+        const data = serialize();
         mkdirSync(dirname(options.filePath), { recursive: true });
         await atomicWriteFile(options.filePath, data, { mode: 0o600 });
       } catch (err) {
