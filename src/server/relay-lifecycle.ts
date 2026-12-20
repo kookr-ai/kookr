@@ -6,7 +6,7 @@ import { createConnection } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 
-import { envRelayConnectionCredentials, loadStoredRelayConnectionCredentials, type RelayConnectionCredentials } from './relay-connection-store.js';
+import { envRelayConnectionCredentials, loadStoredRelayConnectionCredentials, normalizeRelayUrl, type RelayConnectionCredentials } from './relay-connection-store.js';
 import {
   type RelayDoctorReport,
   type RelayEnvDiagnosis,
@@ -261,8 +261,21 @@ export async function diagnoseRelayNode(opts: RelayLifecycleOptions = {}): Promi
     return { state: 'not-configured', message: 'No node credential is configured.' };
   }
   try {
+    // Fail closed on blocked metadata / link-local / credentialed URLs before
+    // sending the bearer token, matching validateNodeCredentials() (issue #2107).
+    normalizeRelayUrl(credentials.relayUrl);
+  } catch (err) {
+    return {
+      state: 'error',
+      relayUrl: credentials.relayUrl,
+      nodeId: credentials.nodeId,
+      message: err instanceof Error ? err.message : 'Relay URL is invalid.',
+    };
+  }
+  try {
     const res = await fetch(new URL('/relay/node/status', credentials.relayUrl), {
       headers: { authorization: `Bearer ${credentials.relayToken}` },
+      redirect: 'error',
       signal: AbortSignal.timeout(RELAY_HTTP_TIMEOUT_MS),
     });
     if (res.status === 401 || res.status === 403) {
@@ -618,10 +631,12 @@ async function fetchRelayPolicySummary(opts: RelayLifecycleOptions): Promise<Rel
     const [nodesRes, invitationsRes] = await Promise.all([
       fetch(new URL('/relay/admin/nodes', config.relayUrl), {
         headers,
+        redirect: 'error',
         signal: AbortSignal.timeout(RELAY_HTTP_TIMEOUT_MS),
       }),
       fetch(new URL('/relay/admin/invitations', config.relayUrl), {
         headers,
+        redirect: 'error',
         signal: AbortSignal.timeout(RELAY_HTTP_TIMEOUT_MS),
       }),
     ]);

@@ -161,6 +161,7 @@ async function validateNodeCredentials(credentials: RelayConnectionCredentials):
     const statusUrl = new URL('/relay/node/status', credentials.relayUrl);
     const res = await fetch(statusUrl, {
       headers: { authorization: `Bearer ${credentials.relayToken}` },
+      redirect: 'error',
       signal: AbortSignal.timeout(RELAY_HTTP_TIMEOUT_MS),
     });
     if (res.status === 401 || res.status === 403) {
@@ -229,6 +230,7 @@ async function requestNodePairing(input: RelayConnectionPairRequest): Promise<Re
       body: JSON.stringify({
         ...(parsed.displayName ? { displayName: parsed.displayName } : {}),
       }),
+      redirect: 'error',
       signal: AbortSignal.timeout(RELAY_HTTP_TIMEOUT_MS),
     });
   } catch {
@@ -286,6 +288,7 @@ async function requestHostedNodePairing(
       body: JSON.stringify({
         ...(displayName ? { displayName } : {}),
       }),
+      redirect: 'error',
       signal: AbortSignal.timeout(RELAY_HTTP_TIMEOUT_MS),
     });
   } catch {
@@ -343,6 +346,7 @@ async function requestNodeTokenRotation(
     ), {
       method: 'POST',
       headers: { authorization: `Bearer ${relayAdminToken}` },
+      redirect: 'error',
       signal: AbortSignal.timeout(RELAY_HTTP_TIMEOUT_MS),
     });
   } catch {

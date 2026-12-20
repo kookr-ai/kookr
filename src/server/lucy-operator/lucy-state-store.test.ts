@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -80,5 +80,30 @@ describe('lucy state store', () => {
     const b = open();
     expect(b.loadConversations().map((c) => c.id)).toEqual(['ok']);
     expect(b.loadLaunches()).toEqual({ launchedFrom: [['a', 'b']], reports: [], reportedDone: [] });
+  });
+
+  test('saving after a damaged file quarantines the damaged bytes before writing new state', async () => {
+    writeFileSync(file, '{not json');
+    const a = open();
+    expect(a.loadConversations()).toEqual([]);
+    a.saveConversations([conv('fresh', clock)]);
+    await a.flush();
+
+    const quarantined = readdirSync(dir).filter((name) => name.startsWith('lucy-conversations.json.corrupt-'));
+    expect(quarantined).toHaveLength(1);
+    expect(readFileSync(join(dir, quarantined[0]!), 'utf-8')).toBe('{not json');
+    expect(open().loadConversations().map((c) => c.id)).toEqual(['fresh']);
+  });
+
+  test('saving after a non-ENOENT read error refuses to overwrite the path', async () => {
+    mkdirSync(file); // EISDIR across users including root
+    const warnings: string[] = [];
+    const a = createLucyStateStore({ filePath: file, retentionMs: DAY, now: () => clock, warn: (m) => warnings.push(m) });
+    expect(a.loadConversations()).toEqual([]);
+    a.saveConversations([conv('fresh', clock)]);
+    await a.flush();
+
+    expect(statSync(file).isDirectory()).toBe(true);
+    expect(warnings.some((w) => w.includes('not writing over it'))).toBe(true);
   });
 });

@@ -95,8 +95,8 @@ const ENV_CONSTRAINTS: EnvConstraint[] = [
   },
   {
     variable: 'KOOKR_STARTUP_CHECK_INTERVAL_SECONDS',
-    validate: isPositiveInteger,
-    description: 'positive integer seconds',
+    validate: isPositiveNumber,
+    description: 'positive number of seconds',
   },
   {
     variable: 'KOOKR_STT_HEALTH_TIMEOUT_S',
