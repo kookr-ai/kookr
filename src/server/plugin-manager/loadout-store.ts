@@ -10,14 +10,17 @@
  * The store is desired-state only (intent). Resolution into a typed
  * `ResolvedLoadout` is the pure {@link resolveLoadout} in core; this class just
  * reads/writes the per-level maps and offers a convenience that resolves for a
- * launch context. Reads are malformed-tolerant: a missing or unparseable file
- * resolves to empty, never throws (a loadout store that 500s must not be able
- * to block a spawn).
+ * launch context. Reads are malformed-tolerant: a missing file resolves to
+ * empty silently, and an unreadable or corrupt file logs a warning and resolves
+ * to empty without touching disk (a loadout store that 500s must not be able to
+ * block a spawn). Writes treat only `ENOENT` as empty, rethrow non-`ENOENT`
+ * read errors without writing, and quarantine unparseable or malformed JSON
+ * before replacing it.
  */
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { atomicWriteFile } from '../../core/persistence-utils.js';
+import { atomicWriteFile, quarantineCorruptJsonFile } from '../../core/persistence-utils.js';
 import { nowISO } from '../../core/interaction-log.js';
 import {
   resolveLoadout,
@@ -445,6 +448,19 @@ function coerceStoreData(parsed: unknown): LoadoutStoreData {
   return out;
 }
 
+type StoreReadState =
+  | { status: 'missing' | 'ok'; data: LoadoutStoreData }
+  | { status: 'malformed' | 'unreadable'; data: LoadoutStoreData; error: unknown };
+
+type FleetReadState =
+  | { plugins: Record<string, boolean>; status: 'missing' | 'ok' }
+  | { plugins: Record<string, boolean>; status: 'malformed'; error: unknown }
+  | { plugins: Record<string, boolean>; status: 'unreadable'; error: unknown };
+
+function isEnoentError(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+}
+
 export class LoadoutStore {
   private readonly path: string;
   private readonly fleetPath: string;
@@ -466,67 +482,135 @@ export class LoadoutStore {
     return this.fleetPath;
   }
 
-  /** Read the whole store. Malformed-tolerant: missing/unparseable → empty. */
-  async read(): Promise<LoadoutStoreData> {
+  private async readStoreState(): Promise<StoreReadState> {
     let raw: string;
     try {
       raw = await readFile(this.path, 'utf8');
-    } catch {
-      return emptyStoreData();
+    } catch (err) {
+      if (isEnoentError(err)) return { status: 'missing', data: emptyStoreData() };
+      return { status: 'unreadable', data: emptyStoreData(), error: err };
     }
+    let parsed: unknown;
     try {
-      return coerceStoreData(JSON.parse(raw));
-    } catch {
-      return emptyStoreData();
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      return { status: 'malformed', data: emptyStoreData(), error: err };
     }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return {
+        status: 'malformed',
+        data: emptyStoreData(),
+        error: new Error(`Expected JSON object in ${this.path}`),
+      };
+    }
+    return { status: 'ok', data: coerceStoreData(parsed) };
   }
 
-  /**
-   * Read the fleet set. Never throws: a missing file is an empty set, and a
-   * malformed one reads as empty with `status: 'malformed'` so diagnostics can
-   * say so (a broken fleet file must not block a spawn).
-   */
-  async readFleet(): Promise<FleetFileRead> {
+  /** Read the whole store. Malformed-tolerant: missing → empty; unreadable/corrupt → warn and return empty. */
+  async read(): Promise<LoadoutStoreData> {
+    const state = await this.readStoreState();
+    if (state.status === 'unreadable') {
+      console.warn(`[loadout] failed to read ${this.path}; returning empty defaults`, state.error);
+    } else if (state.status === 'malformed') {
+      console.warn(`[loadout] corrupt JSON in ${this.path}; returning empty defaults`, state.error);
+    }
+    return state.data;
+  }
+
+  private async readFleetState(): Promise<FleetReadState> {
     let raw: string;
     try {
       raw = await readFile(this.fleetPath, 'utf8');
-    } catch {
-      return { plugins: {}, status: 'missing' };
+    } catch (err) {
+      if (isEnoentError(err)) return { plugins: {}, status: 'missing' };
+      return { plugins: {}, status: 'unreadable', error: err };
     }
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(raw) as { plugins?: unknown } | null;
-      const clean = cleanPluginMap(parsed?.plugins);
-      return clean ? { plugins: clean, status: 'ok' } : { plugins: {}, status: 'malformed' };
-    } catch {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      return { plugins: {}, status: 'malformed', error: err };
+    }
+    const clean =
+      typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? cleanPluginMap((parsed as { plugins?: unknown }).plugins)
+        : null;
+    if (!clean) {
+      return {
+        plugins: {},
+        status: 'malformed',
+        error: new Error(`Expected JSON object with a plugins map in ${this.fleetPath}`),
+      };
+    }
+    return { plugins: clean, status: 'ok' };
+  }
+
+  /**
+   * Read the fleet set. Never throws: a missing file is an empty set, and an
+   * unreadable or malformed one warns and reads as empty with
+   * `status: 'malformed'` so diagnostics can say so (a broken fleet file must
+   * not block a spawn).
+   */
+  async readFleet(): Promise<FleetFileRead> {
+    const state = await this.readFleetState();
+    if (state.status === 'unreadable') {
+      console.warn(`[loadout] failed to read ${this.fleetPath}; returning empty fleet`, state.error);
       return { plugins: {}, status: 'malformed' };
     }
+    if (state.status === 'malformed') {
+      console.warn(`[loadout] corrupt fleet file ${this.fleetPath}; returning empty fleet`, state.error);
+      return { plugins: {}, status: 'malformed' };
+    }
+    return state;
   }
 
   /**
    * Replace the fleet set. Logs the before and after sets (RFC section 1, "What
    * a change reaches"). Non-boolean values are dropped. Returns both sets.
+   * Non-`ENOENT` read errors rethrow without writing; malformed fleet files are
+   * quarantined before replacement.
    */
   async writeFleet(plugins: Record<string, boolean>): Promise<{ before: Record<string, boolean>; after: Record<string, boolean> }> {
-    const before = (await this.readFleet()).plugins;
+    const prev = await this.readFleetState();
+    if (prev.status === 'unreadable') throw prev.error;
     const after = cleanPluginMap(plugins) ?? {};
     const sorted = Object.fromEntries(Object.entries(after).sort(([a], [b]) => a.localeCompare(b)));
+    if (prev.status === 'malformed') {
+      const quarantinedPath = await quarantineCorruptJsonFile(this.fleetPath);
+      console.warn(
+        `[loadout] corrupt fleet file ${this.fleetPath}; quarantined at ${quarantinedPath} before writing`,
+        prev.error,
+      );
+    }
     await atomicWriteFile(this.fleetPath, `${JSON.stringify({ version: 1, plugins: sorted }, null, 2)}\n`);
-    console.log(`[loadout] fleet set changed: before=${JSON.stringify(before)} after=${JSON.stringify(sorted)}`);
-    return { before, after: sorted };
+    console.log(`[loadout] fleet set changed: before=${JSON.stringify(prev.plugins)} after=${JSON.stringify(sorted)}`);
+    return { before: prev.plugins, after: sorted };
   }
 
-  /** Overwrite the desired state at one scope key (authoring route). Empty `plugins` removes the entry. */
+  /**
+   * Overwrite the desired state at one scope key (authoring route). Empty
+   * `plugins` removes the entry. Non-`ENOENT` read errors rethrow without
+   * writing; corrupt JSON is quarantined before replacement.
+   */
   async setLevelState(level: ScopedLoadoutLevel, key: string, state: LoadoutDesiredState): Promise<LoadoutStoreData> {
     if (isReservedLoadoutKey(key)) throw new ReservedLoadoutKeyError(key);
-    const data = await this.read();
+    const current = await this.readStoreState();
+    if (current.status === 'unreadable') throw current.error;
     const clean = cleanPluginMap(state.plugins) ?? {};
     if (Object.keys(clean).length === 0) {
-      delete data.levels[level][key];
+      delete current.data.levels[level][key];
     } else {
-      data.levels[level][key] = { plugins: clean };
+      current.data.levels[level][key] = { plugins: clean };
     }
-    await atomicWriteFile(this.path, `${JSON.stringify(data, null, 2)}\n`);
-    return data;
+    if (current.status === 'malformed') {
+      const quarantinedPath = await quarantineCorruptJsonFile(this.path);
+      console.warn(
+        `[loadout] corrupt JSON in ${this.path}; quarantined at ${quarantinedPath} before writing`,
+        current.error,
+      );
+    }
+    await atomicWriteFile(this.path, `${JSON.stringify(current.data, null, 2)}\n`);
+    return current.data;
   }
 
   /**

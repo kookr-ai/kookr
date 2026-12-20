@@ -6,13 +6,17 @@
  * (`<kookrDir>/plugin-auto-update.json`), same shape discipline as
  * `LoadoutStore` / `ConfigEpochStore`.
  *
- * Reads are malformed-tolerant: a missing or unparseable file resolves to empty,
- * never throws (an auto-update store that 500s must not be able to block a spawn
- * or the fleet view). Writes are read-modify-write with an atomic replace.
+ * Reads are malformed-tolerant: a missing file resolves to empty silently, and
+ * an unreadable or corrupt file logs a warning and resolves to empty without
+ * touching disk (an auto-update store that 500s must not be able to block a
+ * spawn or the fleet view). Writes serialize through an internal promise chain,
+ * treat only `ENOENT` as empty, rethrow non-`ENOENT` read errors without
+ * writing, quarantine unparseable or non-object JSON before replacing it, and
+ * persist via atomic replace.
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { atomicWriteFile } from '../../core/persistence-utils.js';
+import { atomicWriteFile, quarantineCorruptJsonFile } from '../../core/persistence-utils.js';
 import {
   AUTO_UPDATE_POLICIES,
   DEFAULT_AUTO_UPDATE_POLICY,
@@ -124,8 +128,17 @@ function coerceData(parsed: unknown): AutoUpdateStoreData {
   return out;
 }
 
+type ReadState =
+  | { status: 'missing' | 'ok'; data: AutoUpdateStoreData }
+  | { status: 'malformed' | 'unreadable'; data: AutoUpdateStoreData; error: unknown };
+
+function isEnoentError(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+}
+
 export class AutoUpdateStore {
   private readonly path: string;
+  private updateChain: Promise<void> = Promise.resolve();
 
   constructor(dataDir: string, filename: string = AUTO_UPDATE_STORE_FILENAME) {
     this.path = join(dataDir, filename);
@@ -135,31 +148,71 @@ export class AutoUpdateStore {
     return this.path;
   }
 
-  /** Read the whole store (malformed/missing → empty). */
-  async read(): Promise<AutoUpdateStoreData> {
+  private async readState(): Promise<ReadState> {
     let raw: string;
     try {
       raw = await readFile(this.path, 'utf8');
-    } catch {
-      return emptyData();
+    } catch (err) {
+      if (isEnoentError(err)) return { status: 'missing', data: emptyData() };
+      return { status: 'unreadable', data: emptyData(), error: err };
     }
+    let parsed: unknown;
     try {
-      return coerceData(JSON.parse(raw));
-    } catch {
-      return emptyData();
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      return { status: 'malformed', data: emptyData(), error: err };
     }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return {
+        status: 'malformed',
+        data: emptyData(),
+        error: new Error(`Expected JSON object in ${this.path}`),
+      };
+    }
+    return { status: 'ok', data: coerceData(parsed) };
+  }
+
+  /** Read the whole store (missing → empty; unreadable/corrupt → warn and return empty). */
+  async read(): Promise<AutoUpdateStoreData> {
+    const state = await this.readState();
+    if (state.status === 'unreadable') {
+      console.warn(`[auto-update-store] failed to read ${this.path}; returning empty defaults`, state.error);
+    } else if (state.status === 'malformed') {
+      console.warn(`[auto-update-store] corrupt JSON in ${this.path}; returning empty defaults`, state.error);
+    }
+    return state.data;
   }
 
   private async write(data: AutoUpdateStoreData): Promise<void> {
     await atomicWriteFile(this.path, `${JSON.stringify(data, null, 2)}\n`);
   }
 
-  /** Mutate the store under a read-modify-write and persist atomically. */
+  /**
+   * Mutate the store under a serialized read-modify-write and persist atomically.
+   * Non-`ENOENT` read errors rethrow without writing; corrupt JSON is quarantined
+   * after `mutate` succeeds and before the replacement is written.
+   */
   async update(mutate: (data: AutoUpdateStoreData) => void): Promise<AutoUpdateStoreData> {
-    const data = await this.read();
-    mutate(data);
-    await this.write(data);
-    return data;
+    const run = this.updateChain.then(async () => {
+      const state = await this.readState();
+      if (state.status === 'unreadable') throw state.error;
+      mutate(state.data);
+      if (state.status === 'malformed') {
+        const quarantinedPath = await quarantineCorruptJsonFile(this.path);
+        console.warn(
+          `[auto-update-store] corrupt JSON in ${this.path}; quarantined at ${quarantinedPath} before writing`,
+          state.error,
+        );
+      }
+      await this.write(state.data);
+      return state.data;
+    });
+    // Keep the chain alive after a rejection so subsequent updates still run.
+    this.updateChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   /** The policy for a plugin (absent ⇒ default `off`). */

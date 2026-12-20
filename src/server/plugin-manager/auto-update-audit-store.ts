@@ -3,14 +3,17 @@
  * "Audit state machine: every evaluation writes a durable decision record —
  * INCLUDING skips"). One versioned JSON file under the Kookr data dir, a bounded
  * ring (oldest records pruned past the cap) so the log cannot grow without
- * limit. Malformed-tolerant like the other plugin-manager stores.
+ * limit. Reads warn and return empty on unreadable or corrupt files without
+ * touching disk. Appends serialize through an internal promise chain, treat
+ * only `ENOENT` as empty, rethrow non-`ENOENT` read errors without writing, and
+ * quarantine unparseable or malformed JSON before replacing it.
  *
  * Decisions are stored oldest-first on disk; {@link recent} returns them
  * newest-first for display.
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { atomicWriteFile } from '../../core/persistence-utils.js';
+import { atomicWriteFile, quarantineCorruptJsonFile } from '../../core/persistence-utils.js';
 import type { AutoUpdateDecision, AutoUpdateEvalState } from '../../shared/contracts/plugins.js';
 
 export const AUTO_UPDATE_AUDIT_FILENAME = 'plugin-auto-update-audit.json';
@@ -51,8 +54,17 @@ function coerceDecision(value: unknown): AutoUpdateDecision | null {
   return out;
 }
 
+type ReadState =
+  | { status: 'missing' | 'ok'; decisions: AutoUpdateDecision[] }
+  | { status: 'malformed' | 'unreadable'; decisions: AutoUpdateDecision[]; error: unknown };
+
+function isEnoentError(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+}
+
 export class AutoUpdateAuditStore {
   private readonly path: string;
+  private appendChain: Promise<void> = Promise.resolve();
 
   constructor(
     dataDir: string,
@@ -66,30 +78,78 @@ export class AutoUpdateAuditStore {
     return this.path;
   }
 
-  /** Read the raw oldest-first log (malformed/missing → empty). */
-  async readAll(): Promise<AutoUpdateDecision[]> {
+  private async readState(): Promise<ReadState> {
     let raw: string;
     try {
       raw = await readFile(this.path, 'utf8');
-    } catch {
-      return [];
+    } catch (err) {
+      if (isEnoentError(err)) return { status: 'missing', decisions: [] };
+      return { status: 'unreadable', decisions: [], error: err };
     }
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(raw) as Partial<AuditData>;
-      if (!Array.isArray(parsed?.decisions)) return [];
-      return parsed.decisions.map(coerceDecision).filter((d): d is AutoUpdateDecision => d !== null);
-    } catch {
-      return [];
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      return { status: 'malformed', decisions: [], error: err };
     }
+    const decisions =
+      typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Partial<AuditData>).decisions
+        : undefined;
+    if (!Array.isArray(decisions)) {
+      return {
+        status: 'malformed',
+        decisions: [],
+        error: new Error(`Expected JSON object with a decisions array in ${this.path}`),
+      };
+    }
+    return {
+      status: 'ok',
+      decisions: decisions.map(coerceDecision).filter((d): d is AutoUpdateDecision => d !== null),
+    };
   }
 
-  /** Append a decision, pruning oldest past the cap. */
+  /** Read the raw oldest-first log (missing → empty; unreadable/corrupt → warn and return empty). */
+  async readAll(): Promise<AutoUpdateDecision[]> {
+    const state = await this.readState();
+    if (state.status === 'unreadable') {
+      console.warn(`[auto-update-audit-store] failed to read ${this.path}; returning empty audit log`, state.error);
+    } else if (state.status === 'malformed') {
+      console.warn(`[auto-update-audit-store] corrupt JSON in ${this.path}; returning empty audit log`, state.error);
+    }
+    return state.decisions;
+  }
+
+  /**
+   * Append a decision through a serialized read-modify-write, pruning oldest
+   * past the cap. Non-`ENOENT` read errors rethrow without writing; corrupt JSON
+   * is quarantined before replacement.
+   */
   async append(decision: AutoUpdateDecision): Promise<void> {
-    const all = await this.readAll();
-    all.push(decision);
-    const trimmed = all.length > this.max ? all.slice(all.length - this.max) : all;
-    const data: AuditData = { version: AUTO_UPDATE_AUDIT_VERSION, decisions: trimmed };
-    await atomicWriteFile(this.path, `${JSON.stringify(data, null, 2)}\n`);
+    const run = this.appendChain.then(async () => {
+      const state = await this.readState();
+      if (state.status === 'unreadable') throw state.error;
+      state.decisions.push(decision);
+      const trimmed =
+        state.decisions.length > this.max
+          ? state.decisions.slice(state.decisions.length - this.max)
+          : state.decisions;
+      const data: AuditData = { version: AUTO_UPDATE_AUDIT_VERSION, decisions: trimmed };
+      if (state.status === 'malformed') {
+        const quarantinedPath = await quarantineCorruptJsonFile(this.path);
+        console.warn(
+          `[auto-update-audit-store] corrupt JSON in ${this.path}; quarantined at ${quarantinedPath} before writing`,
+          state.error,
+        );
+      }
+      await atomicWriteFile(this.path, `${JSON.stringify(data, null, 2)}\n`);
+    });
+    // Keep the chain alive after a rejection so subsequent appends still run.
+    this.appendChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   /** The most recent decisions, newest first, capped at `limit`. */
