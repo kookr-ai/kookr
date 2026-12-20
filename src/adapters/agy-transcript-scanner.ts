@@ -23,7 +23,7 @@
 import { createReadStream, closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { TokenUsage } from '../core/types.js';
-import { estimateCost, lookupPricing } from '../core/pricing-tables.js';
+import { estimateCost, lookupPricingWithEffortFallback } from '../core/pricing-tables.js';
 
 const PLANNER_RESPONSE_MARKER = '"PLANNER_RESPONSE"';
 const DEFAULT_LAST_MESSAGE_MAX_BYTES = 256 * 1024;
@@ -148,8 +148,7 @@ export async function readAgyTranscriptUsage(transcriptPath: string): Promise<Ag
 export function mapAgyUsageToTokenUsage(usage: AgyTranscriptUsage): TokenUsage {
   let costUsd = 0;
   if (usage.model) {
-    const baseModel = usage.model.replace(/-(?:low|medium|high|xhigh|max)$/, '');
-    const pricing = lookupPricing(usage.model) ?? lookupPricing(baseModel);
+    const pricing = lookupPricingWithEffortFallback(usage.model);
     if (pricing) {
       costUsd = estimateCost(usage.inputTokens, usage.outputTokens, 0, usage.cacheReadTokens, pricing);
     }

@@ -117,6 +117,18 @@ export function lookupPricing(model: string): ModelPricing | null {
   return p;
 }
 
+/**
+ * Exact-match lookup that falls back once to the model id with a trailing
+ * reasoning-effort suffix (`-low`, `-medium`, `-high`, `-xhigh`, `-max`)
+ * stripped. Returns `null` when neither id has a populated pricing row, so
+ * callers that meter subscription harnesses (e.g. Antigravity CLI) record
+ * honest-zero cost instead of substituting Claude Sonnet pricing.
+ */
+export function lookupPricingWithEffortFallback(model: string): ModelPricing | null {
+  const baseModel = model.replace(/-(?:low|medium|high|xhigh|max)$/, '');
+  return lookupPricing(model) ?? lookupPricing(baseModel);
+}
+
 const DEFAULT_PRICING_LEGACY: ModelPricing = MODEL_PRICING['claude-sonnet-4-6'];
 const warnedUnknownPricingModels = new Set<string>();
 

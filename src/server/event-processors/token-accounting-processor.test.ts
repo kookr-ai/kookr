@@ -223,4 +223,91 @@ describe('TokenAccountingProcessor', () => {
 
     expect(tokenTracker.register).not.toHaveBeenCalled();
   });
+
+  test('registers agy-cli parent and child transcripts with format agy on session_start and stop', () => {
+    const taskStore = { findTaskBySession: vi.fn().mockReturnValue(mockTask('agy-task', 'agy-cli')) };
+    const tokenTracker = { register: vi.fn(), unregister: vi.fn() };
+    const processor = createTokenAccountingProcessor({
+      taskLookup: taskStore,
+      transcriptRegistry: tokenTracker,
+    });
+
+    processor.process({
+      tmuxName: 'kookr-agy',
+      event: { type: 'session_start', sessionId: 'parent-1', transcriptPath: '/agy/parent.jsonl' },
+    });
+    processor.process({
+      tmuxName: 'kookr-agy',
+      event: { type: 'session_start', sessionId: 'child-1', transcriptPath: '/agy/child-1.jsonl' },
+    });
+    // A child whose SessionStart was missed still registers on stop.
+    processor.process({
+      tmuxName: 'kookr-agy',
+      event: { type: 'stop', sessionId: 'child-2', lastMessage: '', transcriptPath: '/agy/child-2.jsonl' },
+    });
+    processor.process({
+      tmuxName: 'kookr-agy',
+      event: { type: 'stop_failure', sessionId: 'child-3', error: 'boom', lastMessage: '', transcriptPath: '/agy/child-3.jsonl' },
+    });
+    // Claude-specific subagent_start / subagent_stop path guessing must not run for agy-cli.
+    processor.process({
+      tmuxName: 'kookr-agy',
+      event: {
+        type: 'subagent_start',
+        sessionId: 'parent-1',
+        agentId: 'sub-99',
+        agentType: 'general-purpose',
+        transcriptPath: '/agy/parent.jsonl',
+      },
+    });
+    processor.process({
+      tmuxName: 'kookr-agy',
+      event: {
+        type: 'subagent_stop',
+        sessionId: 'parent-1',
+        agentId: 'sub-99',
+        agentType: 'general-purpose',
+        lastMessage: '',
+        agentTranscriptPath: '/agy/sub-99.jsonl',
+      },
+    });
+
+    expect(tokenTracker.register).toHaveBeenCalledTimes(4);
+    expect(tokenTracker.register).toHaveBeenNthCalledWith(1, '/agy/parent.jsonl', 'agy-task', { format: 'agy' });
+    expect(tokenTracker.register).toHaveBeenNthCalledWith(2, '/agy/child-1.jsonl', 'agy-task', { format: 'agy' });
+    expect(tokenTracker.register).toHaveBeenNthCalledWith(3, '/agy/child-2.jsonl', 'agy-task', { format: 'agy' });
+    expect(tokenTracker.register).toHaveBeenNthCalledWith(4, '/agy/child-3.jsonl', 'agy-task', { format: 'agy' });
+    expect(tokenTracker.unregister).not.toHaveBeenCalled();
+  });
+
+  test('drains multiple pending agy-cli session_start paths without clobbering child transcripts', () => {
+    const taskStore = {
+      findTaskBySession: vi.fn()
+        .mockReturnValueOnce(null)
+        .mockReturnValueOnce(null)
+        .mockReturnValue(mockTask('agy-task', 'agy-cli')),
+    };
+    const tokenTracker = { register: vi.fn() };
+    const processor = createTokenAccountingProcessor({
+      taskLookup: taskStore,
+      transcriptRegistry: tokenTracker,
+    });
+
+    processor.process({
+      tmuxName: 'kookr-agy',
+      event: { type: 'session_start', sessionId: 'parent-1', transcriptPath: '/agy/parent.jsonl' },
+    });
+    processor.process({
+      tmuxName: 'kookr-agy',
+      event: { type: 'session_start', sessionId: 'child-1', transcriptPath: '/agy/child-1.jsonl' },
+    });
+    processor.process({
+      tmuxName: 'kookr-agy',
+      event: { type: 'tool_use', sessionId: 'parent-1', toolName: 'run_command', toolUseId: 'tu-1' },
+    });
+
+    expect(tokenTracker.register).toHaveBeenCalledTimes(2);
+    expect(tokenTracker.register).toHaveBeenCalledWith('/agy/parent.jsonl', 'agy-task', { format: 'agy' });
+    expect(tokenTracker.register).toHaveBeenCalledWith('/agy/child-1.jsonl', 'agy-task', { format: 'agy' });
+  });
 });

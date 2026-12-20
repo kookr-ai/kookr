@@ -168,6 +168,14 @@ export interface AgyCliAdapterOptions {
   promptReadyPollMs?: number;
   promptSubmitConfirmTimeoutMs?: number;
   promptSubmitRetries?: number;
+  /**
+   * When true, the caller owns live token metering (e.g. the Kookr server's
+   * incremental `TokenTracker` covering both parent and subagent transcripts),
+   * so this adapter skips its parent-only `Stop`/`stop()` transcript rescan
+   * and never overwrites aggregated totals with parent-only counts.
+   * Defaults to false so standalone adapter callers keep stop-time metering.
+   */
+  externalTokenTracking?: boolean;
 }
 
 export class AgyCliAdapter implements AgentAdapter {
@@ -204,6 +212,7 @@ export class AgyCliAdapter implements AgentAdapter {
   private promptReadyPollMs: number;
   private promptSubmitConfirmTimeoutMs: number;
   private promptSubmitRetries: number;
+  private externalTokenTracking: boolean;
 
   constructor(
     private backend: TerminalBackend,
@@ -228,6 +237,7 @@ export class AgyCliAdapter implements AgentAdapter {
     this.promptSubmitConfirmTimeoutMs =
       options?.promptSubmitConfirmTimeoutMs ?? DEFAULT_AGY_PROMPT_SUBMIT_CONFIRM_TIMEOUT_MS;
     this.promptSubmitRetries = options?.promptSubmitRetries ?? DEFAULT_AGY_PROMPT_SUBMIT_RETRIES;
+    this.externalTokenTracking = options?.externalTokenTracking ?? false;
   }
 
   async preflight(): Promise<PreflightResult> {
@@ -889,6 +899,7 @@ export class AgyCliAdapter implements AgentAdapter {
   }
 
   private async recordSessionTokenUsage(tmuxName: string): Promise<void> {
+    if (this.externalTokenTracking) return;
     const task =
       (this.tmuxToTaskId.get(tmuxName)
         ? this.taskStore.getTask(this.tmuxToTaskId.get(tmuxName)!)

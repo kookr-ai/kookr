@@ -1,10 +1,13 @@
 import type { Task } from '../core/task-read-model.js';
 import { isTerminalStatus } from '../core/task-status.js';
+import type { TranscriptFormat } from '../core/token-tracker.js';
 
 /** A transcript that should be registered with the token tracker at boot. */
 export interface BootTranscriptRegistration {
   transcriptPath: string;
   taskId: string;
+  /** Transcript schema; omitted for Claude Code (the TokenTracker default). */
+  format?: TranscriptFormat;
 }
 
 /**
@@ -21,21 +24,41 @@ export interface BootTranscriptRegistration {
  * (token-accounting-processor) behavior:
  *  - **Non-terminal tasks only.** A completed / terminated / cancelled task will
  *    never grow again, so there is nothing to re-scan.
- *  - **Claude Code transcripts only.** The token tracker parses Claude Code
- *    JSONL; Codex / Grok sessions are metered elsewhere and their rollout files
- *    are a different (and often huge) format. The event path only ever
- *    registers Claude `session_start` transcripts, so boot must match. A
- *    missing `agentType` is treated as Claude Code (the historical default) to
- *    avoid dropping legitimate older sessions.
+ *  - **Claude Code and Antigravity CLI (`agy-cli`) transcripts only.** Codex /
+ *    Grok / opencode sessions are metered elsewhere and their rollout files use
+ *    other (often huge) formats. A missing `session.agentType` falls back to
+ *    `task.agentType` (or Claude Code when both are absent). For `agy-cli`,
+ *    persisted child subagent transcripts (`childSessionIds[*].transcriptPath`)
+ *    are registered alongside the parent transcript so subagent tokens keep
+ *    streaming after a server restart.
  */
 export function collectBootTranscriptRegistrations(tasks: Task[]): BootTranscriptRegistration[] {
   const registrations: BootTranscriptRegistration[] = [];
+  const seenPaths = new Set<string>();
+  const add = (transcriptPath: string, taskId: string, format?: TranscriptFormat): void => {
+    if (!transcriptPath || seenPaths.has(transcriptPath)) return;
+    seenPaths.add(transcriptPath);
+    registrations.push(format ? { transcriptPath, taskId, format } : { transcriptPath, taskId });
+  };
+
   for (const task of tasks) {
     if (isTerminalStatus(task.status)) continue;
     for (const session of task.sessions) {
-      if (session.agentType && session.agentType !== 'claude-code') continue;
-      if (!session.transcriptPath) continue;
-      registrations.push({ transcriptPath: session.transcriptPath, taskId: task.id });
+      const effectiveAgentType = session.agentType ?? task.agentType;
+      if (effectiveAgentType && effectiveAgentType !== 'claude-code' && effectiveAgentType !== 'agy-cli') {
+        continue;
+      }
+      const format: TranscriptFormat | undefined = effectiveAgentType === 'agy-cli' ? 'agy' : undefined;
+      if (session.transcriptPath) {
+        add(session.transcriptPath, task.id, format);
+      }
+      if (effectiveAgentType === 'agy-cli' && session.childSessionIds) {
+        for (const child of Object.values(session.childSessionIds)) {
+          if (child?.transcriptPath) {
+            add(child.transcriptPath, task.id, 'agy');
+          }
+        }
+      }
     }
   }
   return registrations;
