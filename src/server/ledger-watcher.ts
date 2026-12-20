@@ -34,8 +34,20 @@ export function startLedgerWatcher({
   let ledgerWatcher: FSWatcher | null = null;
   let ledgerReloadTimer: ReturnType<typeof setTimeout> | null = null;
   let rearmTimer: ReturnType<typeof setTimeout> | null = null;
+  let healthTimer: ReturnType<typeof setTimeout> | null = null;
   let rearmAttempt = 0;
   let closed = false;
+  // Reset backoff only after a re-armed watcher stays error-free for the
+  // longest retry delay; otherwise a watcher that opens cleanly and fails
+  // soon after would loop at the shortest delay forever.
+  const rearmResetMs = rearmDelaysMs[rearmDelaysMs.length - 1];
+
+  const clearHealthTimer = (): void => {
+    if (healthTimer) {
+      clearTimeout(healthTimer);
+      healthTimer = null;
+    }
+  };
 
   const scheduleReload = (): void => {
     if (closed) return;
@@ -86,7 +98,13 @@ export function startLedgerWatcher({
         scheduleRearm();
         return;
       }
-      rearmAttempt = 0;
+      clearHealthTimer();
+      healthTimer = setTimeout(() => {
+        healthTimer = null;
+        if (closed) return;
+        rearmAttempt = 0;
+      }, rearmResetMs);
+      healthTimer.unref?.();
       // Pick up whatever was appended while nothing was watching.
       scheduleReload();
     }, delay);
@@ -99,6 +117,7 @@ export function startLedgerWatcher({
     watcher.on('error', (err: unknown) => {
       if (ledgerWatcher !== watcher) return;
       ledgerWatcher = null;
+      clearHealthTimer();
       console.warn('[ledger-watcher] Ledger watch failed; retrying:', err instanceof Error ? err.message : err);
       try {
         watcher.close();
@@ -123,6 +142,7 @@ export function startLedgerWatcher({
       if (ledgerReloadTimer) clearTimeout(ledgerReloadTimer);
       if (rearmTimer) clearTimeout(rearmTimer);
       rearmTimer = null;
+      clearHealthTimer();
     },
   };
 }
