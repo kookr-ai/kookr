@@ -1380,6 +1380,150 @@ describe('private-network collaboration listener', () => {
     expect(JSON.stringify(updates)).not.toContain('secret prompt');
   }, 15_000);
 
+  it('shares one ContactIdentityStore between pairing verify, diagnostics, and the live listener', async () => {
+    const kookrDir = await mkdtemp(join(tmpdir(), 'kookr-collaboration-shared-store-'));
+    const tasksFile = join(kookrDir, 'tasks.json');
+    const collaborationPort = await reservePort();
+    const previousEnv = {
+      KOOKR_COLLABORATION_PROFILES: process.env.KOOKR_COLLABORATION_PROFILES,
+      KOOKR_COLLABORATION_LISTENER: process.env.KOOKR_COLLABORATION_LISTENER,
+      KOOKR_COLLABORATION_PRIVATE_NETWORK: process.env.KOOKR_COLLABORATION_PRIVATE_NETWORK,
+      KOOKR_COLLABORATION_CONTACT_SHARE_VIEW_ONLY: process.env.KOOKR_COLLABORATION_CONTACT_SHARE_VIEW_ONLY,
+      KOOKR_COLLABORATION_PORT: process.env.KOOKR_COLLABORATION_PORT,
+    };
+    try {
+      process.env.KOOKR_COLLABORATION_PROFILES = 'true';
+      process.env.KOOKR_COLLABORATION_LISTENER = 'true';
+      process.env.KOOKR_COLLABORATION_PRIVATE_NETWORK = 'true';
+      process.env.KOOKR_COLLABORATION_CONTACT_SHARE_VIEW_ONLY = 'true';
+      process.env.KOOKR_COLLABORATION_PORT = String(collaborationPort);
+      kookrServer = await createKookrServerInternal({
+        port: 0,
+        host: '127.0.0.1',
+        kookrDir,
+        tasksFile,
+        hooksDir: join(kookrDir, 'hooks'),
+        settingsDir: join(kookrDir, 'settings'),
+        serverCwd: '/test/cwd',
+        frontendDir: join(kookrDir, 'frontend'),
+        saveIntervalMs: 600_000,
+        livenessIntervalMs: 600_000,
+        terminalBackend: new FakeTerminalBackend(),
+        claudeDir: join(kookrDir, 'claude'),
+      });
+    } finally {
+      for (const [key, value] of Object.entries(previousEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+
+    const baseUrl = `http://127.0.0.1:${collaborationPort}`;
+    const initiator = keyPair();
+    const recipient = keyPair();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+    const offerRes = await postJson(baseUrl, '/api/collaboration/pairing/offers', {
+      publicKey: initiator.publicKey,
+      nonce: 'live-offer-nonce',
+      commitment: 'live-offer-commitment',
+      expiresAt,
+      label: 'Jean desktop',
+    });
+    expect(offerRes.status).toBe(201);
+    const offer = await offerRes.json() as { pairingId: string };
+
+    const acceptedRes = await postJson(baseUrl, '/api/collaboration/pairing/accept', {
+      pairingId: offer.pairingId,
+      publicKey: recipient.publicKey,
+      nonce: 'live-accept-nonce',
+      commitment: 'live-accept-commitment',
+      expiresAt,
+      label: 'Alice laptop',
+    });
+    expect(acceptedRes.status).toBe(201);
+    const pending = await acceptedRes.json() as {
+      pairingId: string;
+      verifiedFingerprint: string;
+      verificationCode: string;
+    };
+
+    const dashboardAddress = kookrServer.httpServer.address();
+    if (!dashboardAddress || typeof dashboardAddress === 'string') {
+      throw new Error('Expected dashboard httpServer to be bound to a TCP port');
+    }
+    const dashboardUrl = `http://127.0.0.1:${dashboardAddress.port}`;
+    const csrfRes = await fetch(`${dashboardUrl}/api/share/csrf-token`);
+    expect(csrfRes.status).toBe(200);
+    const { csrfToken } = await csrfRes.json() as { csrfToken: string };
+
+    const verifyRes = await fetch(`${dashboardUrl}/api/collaboration/pairing/verify`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Origin: dashboardUrl,
+        'x-kookr-csrf': csrfToken,
+      },
+      body: JSON.stringify({
+        pairingId: pending.pairingId,
+        verifiedFingerprint: pending.verifiedFingerprint,
+        verificationCode: pending.verificationCode,
+      }),
+    });
+    expect(verifyRes.status).toBe(201);
+    const verified = await verifyRes.json() as {
+      contact: { contactId: string };
+      device: { deviceId: string };
+    };
+
+    const diagnosticsRes = await fetch(`${dashboardUrl}/api/collaboration/diagnostics`);
+    expect(diagnosticsRes.status).toBe(200);
+    await expect(diagnosticsRes.json()).resolves.toMatchObject({
+      summary: { state: 'configured' },
+      trust: { trustedContacts: 1, verifiedDevices: 1 },
+    });
+
+    // Without restarting the listener, the newly verified device authenticates immediately.
+    const firstSigned = await signedGet({
+      baseUrl,
+      path: '/api/collaboration/shared-task-updates',
+      privateKey: recipient.privateKey,
+      contactId: verified.contact.contactId,
+      deviceId: verified.device.deviceId,
+      timestamp: new Date().toISOString(),
+      nonce: 'live-auth-nonce-1',
+    });
+    expect(firstSigned.status).toBe(200);
+
+    // A later listener mutation must not overwrite disk with a pre-verification snapshot.
+    const secondOfferRes = await postJson(baseUrl, '/api/collaboration/pairing/offers', {
+      publicKey: keyPair().publicKey,
+      nonce: 'live-second-offer',
+      commitment: 'live-second-commitment',
+      expiresAt,
+      label: 'Second offer',
+    });
+    expect(secondOfferRes.status).toBe(201);
+
+    const persisted = JSON.parse(await readFile(join(kookrDir, 'collaboration-identities.json'), 'utf-8')) as {
+      contacts: Array<{ contactId: string }>;
+      acceptedAuthNonces: Array<{ nonce: string }>;
+    };
+    expect(persisted.contacts.map((c) => c.contactId)).toEqual([verified.contact.contactId]);
+    expect(persisted.acceptedAuthNonces.map((n) => n.nonce)).toContain('live-auth-nonce-1');
+
+    const secondSigned = await signedGet({
+      baseUrl,
+      path: '/api/collaboration/shared-task-updates',
+      privateKey: recipient.privateKey,
+      contactId: verified.contact.contactId,
+      deviceId: verified.device.deviceId,
+      timestamp: new Date().toISOString(),
+      nonce: 'live-auth-nonce-2',
+    });
+    expect(secondSigned.status).toBe(200);
+  }, 15_000);
+
   it('rejects unpaired devices and prevents declined or expired invites from creating grants', async () => {
     let currentTime = new Date('2026-05-21T00:00:00.000Z');
     const now = () => currentTime;

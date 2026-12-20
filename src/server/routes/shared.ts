@@ -1026,6 +1026,14 @@ export interface RouteDeps {
   remoteShare?: RemoteShareDeps;
   /** Phase 1 Contact Share recipient inbox/read-model. Optional in tests. */
   contactShare?: ContactShareReadModel;
+  /**
+   * Shared private-network contact identity store (issue #4519). Threaded from
+   * server bootstrap so pairing verification, diagnostics, and the
+   * collaboration listener operate on one instance instead of overwriting each
+   * other's snapshots. Optional so standalone route tests can omit it and fall
+   * back to loading from `kookrDir`.
+   */
+  collaborationIdentityStore?: import('../contact-identity-store.js').ContactIdentityStore;
   /** Local-owner diagnostics for the private-network collaboration listener. */
   collaborationDiagnostics?: {
     get: () => Promise<CollaborationDiagnostics>;

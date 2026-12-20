@@ -1,10 +1,28 @@
 import { chmodSync, statSync } from 'node:fs';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, createSign, generateKeyPairSync } from 'node:crypto';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const atomicWriteControl = vi.hoisted(() => ({
+  intercept: null as null | ((proceed: () => Promise<void>) => Promise<void>),
+  calls: 0,
+}));
+
+vi.mock('../core/persistence-utils.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../core/persistence-utils.js')>();
+  return {
+    ...actual,
+    atomicWriteFile: async (...args: Parameters<typeof actual.atomicWriteFile>) => {
+      atomicWriteControl.calls += 1;
+      const proceed = () => actual.atomicWriteFile(...args);
+      if (atomicWriteControl.intercept) return atomicWriteControl.intercept(proceed);
+      return proceed();
+    },
+  };
+});
 
 import {
   collaborationDeviceRequestPayload,
@@ -95,6 +113,22 @@ async function createVerifiedPairing(opts: {
 }
 
 describe('ContactIdentityStore', () => {
+  const tempDirs: string[] = [];
+
+  async function trackedTempKookrDir(): Promise<string> {
+    const dir = await tempKookrDir();
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(async () => {
+    atomicWriteControl.intercept = null;
+    atomicWriteControl.calls = 0;
+    while (tempDirs.length > 0) {
+      await rm(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
   it('persists collaboration-identities.json with owner-only mode 0o600', async () => {
     const kookrDir = await tempKookrDir();
     const now = () => new Date('2026-05-21T00:00:00.000Z');
@@ -409,5 +443,222 @@ describe('ContactIdentityStore', () => {
       verifiedFingerprint: pending.verifiedFingerprint,
       verificationCode: pending.verificationCode,
     })).rejects.toMatchObject({ code: 'pairing-expired' });
+  });
+
+  it('serializes concurrent mutations so no offers or auth nonces are lost and replays fail cleanly', async () => {
+    const kookrDir = await trackedTempKookrDir();
+    const current = new Date('2026-05-21T00:00:00.000Z');
+    const store = new ContactIdentityStore({ kookrDir, now: () => current });
+    await store.load();
+
+    const initiator = keyPair();
+    const recipient = keyPair();
+    const [offerA, offerB] = await Promise.all([
+      store.createPairingOffer({
+        publicKey: initiator.publicKey,
+        nonce: 'concurrent-offer-a',
+        commitment: 'commitment-a',
+        expiresAt: '2026-05-21T00:10:00.000Z',
+        label: 'Offer A',
+      }),
+      store.createPairingOffer({
+        publicKey: initiator.publicKey,
+        nonce: 'concurrent-offer-b',
+        commitment: 'commitment-b',
+        expiresAt: '2026-05-21T00:10:00.000Z',
+        label: 'Offer B',
+      }),
+    ]);
+
+    const acceptResults = await Promise.allSettled([
+      store.acceptPairingOffer({
+        pairingId: offerA.pairingId,
+        publicKey: recipient.publicKey,
+        nonce: 'concurrent-accept-1',
+        commitment: 'accept-commitment-1',
+        expiresAt: '2026-05-21T00:10:00.000Z',
+        label: 'Alice laptop',
+      }),
+      store.acceptPairingOffer({
+        pairingId: offerA.pairingId,
+        publicKey: recipient.publicKey,
+        nonce: 'concurrent-accept-2',
+        commitment: 'accept-commitment-2',
+        expiresAt: '2026-05-21T00:10:00.000Z',
+        label: 'Alice laptop',
+      }),
+    ]);
+    const acceptedOk = acceptResults.filter((r) => r.status === 'fulfilled');
+    const acceptedErr = acceptResults.filter((r) => r.status === 'rejected');
+    expect(acceptedOk).toHaveLength(1);
+    expect(acceptedErr).toHaveLength(1);
+    expect((acceptedErr[0] as PromiseRejectedResult).reason).toMatchObject({
+      code: 'pairing-replay',
+      status: 409,
+    });
+
+    const accepted = (acceptedOk[0] as PromiseFulfilledResult<Awaited<ReturnType<ContactIdentityStore['acceptPairingOffer']>>>).value;
+    const verifyResults = await Promise.allSettled([
+      store.verifyAcceptedPairing({
+        pairingId: offerA.pairingId,
+        verifiedFingerprint: accepted.verifiedFingerprint,
+        verificationCode: accepted.verificationCode,
+      }),
+      store.verifyAcceptedPairing({
+        pairingId: offerA.pairingId,
+        verifiedFingerprint: accepted.verifiedFingerprint,
+        verificationCode: accepted.verificationCode,
+      }),
+    ]);
+    const verifiedOk = verifyResults.filter((r) => r.status === 'fulfilled');
+    const verifiedErr = verifyResults.filter((r) => r.status === 'rejected');
+    expect(verifiedOk).toHaveLength(1);
+    expect(verifiedErr).toHaveLength(1);
+    expect((verifiedErr[0] as PromiseRejectedResult).reason).toMatchObject({
+      code: 'pairing-not-ready-for-verification',
+      status: 409,
+    });
+
+    const verified = (verifiedOk[0] as PromiseFulfilledResult<Awaited<ReturnType<ContactIdentityStore['verifyAcceptedPairing']>>>).value;
+    const baseAuth = {
+      contactId: verified.contact.contactId,
+      deviceId: verified.device.deviceId,
+      audience: 'http://127.0.0.1:4802',
+      method: 'GET',
+      path: '/api/collaboration/shared-task-updates',
+      bodySha256: createHash('sha256').update('').digest('hex'),
+      timestamp: '2026-05-21T00:00:00.000Z',
+    };
+    const authA = { ...baseAuth, nonce: 'concurrent-nonce-a' };
+    const authB = { ...baseAuth, nonce: 'concurrent-nonce-b' };
+    const sigA = signDeviceRequest({ privateKey: recipient.privateKey, ...authA });
+    const sigB = signDeviceRequest({ privateKey: recipient.privateKey, ...authB });
+
+    const [dupA, dupB] = await Promise.allSettled([
+      store.verifyDeviceRequest({ ...authA, signature: sigA }),
+      store.verifyDeviceRequest({ ...authA, signature: sigA }),
+    ]);
+    const dupResults = [dupA, dupB];
+    expect(dupResults.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect((dupResults.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({
+      code: 'replayed-device-signature',
+      status: 401,
+    });
+
+    await store.verifyDeviceRequest({ ...authB, signature: sigB });
+
+    const raw = JSON.parse(await readFile(join(kookrDir, 'collaboration-identities.json'), 'utf-8')) as {
+      pairingOffers: Array<{ pairingId: string }>;
+      contacts: Array<{ contactId: string }>;
+      acceptedAuthNonces: Array<{ nonce: string }>;
+    };
+    expect(raw.pairingOffers.map((o) => o.pairingId).sort()).toEqual([offerA.pairingId, offerB.pairingId].sort());
+    expect(raw.contacts.map((c) => c.contactId)).toEqual([verified.contact.contactId]);
+    expect(raw.acceptedAuthNonces.map((n) => n.nonce).sort()).toEqual(['concurrent-nonce-a', 'concurrent-nonce-b']);
+
+    const reloaded = new ContactIdentityStore({ kookrDir, now: () => current });
+    await reloaded.load();
+    await expect(reloaded.verifyDeviceRequest({ ...authA, signature: sigA }))
+      .rejects.toMatchObject({ code: 'replayed-device-signature' });
+    await expect(reloaded.verifyDeviceRequest({ ...authB, signature: sigB }))
+      .rejects.toMatchObject({ code: 'replayed-device-signature' });
+  });
+
+  it('keeps prior state when persist fails and does not wedge the write lock', async () => {
+    const kookrDir = await trackedTempKookrDir();
+    const current = new Date('2026-05-21T00:00:00.000Z');
+    const store = new ContactIdentityStore({ kookrDir, now: () => current });
+    await store.load();
+
+    const initiator = keyPair();
+    const recipient = keyPair();
+    const offer = await store.createPairingOffer({
+      publicKey: initiator.publicKey,
+      nonce: 'lock-offer',
+      commitment: 'lock-commitment',
+      expiresAt: '2026-05-21T00:10:00.000Z',
+      label: 'Jean desktop',
+    });
+    const accepted = await store.acceptPairingOffer({
+      pairingId: offer.pairingId,
+      publicKey: recipient.publicKey,
+      nonce: 'lock-accept',
+      commitment: 'lock-accept-commitment',
+      expiresAt: '2026-05-21T00:10:00.000Z',
+      label: 'Alice laptop',
+    });
+
+    atomicWriteControl.calls = 0;
+    let enteredWrite!: () => void;
+    const writeStarted = new Promise<void>((resolve) => { enteredWrite = resolve; });
+    let releaseWrite!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+
+    let firstIntercepted = true;
+    atomicWriteControl.intercept = async (proceed) => {
+      if (firstIntercepted) {
+        firstIntercepted = false;
+        enteredWrite();
+        await gate;
+        throw new Error('simulated disk failure');
+      }
+      return proceed();
+    };
+
+    const failingVerify = store.verifyAcceptedPairing({
+      pairingId: offer.pairingId,
+      verifiedFingerprint: accepted.verifiedFingerprint,
+      verificationCode: accepted.verificationCode,
+    });
+    await writeStarted;
+
+    // While the write is in flight, a queued mutation has not entered
+    // atomicWriteFile and readers must not observe the uncommitted contact.
+    const queuedOffer = store.createPairingOffer({
+      publicKey: initiator.publicKey,
+      nonce: 'queued-offer',
+      commitment: 'queued-commitment',
+      expiresAt: '2026-05-21T00:10:00.000Z',
+      label: 'Queued offer',
+    });
+    expect(store.listContacts()).toEqual([]);
+    expect(atomicWriteControl.calls).toBe(1);
+
+    releaseWrite();
+    await expect(failingVerify).rejects.toThrow('simulated disk failure');
+    expect(store.listContacts()).toEqual([]);
+
+    // The write lock remains usable after a failure.
+    const createdAfterFailure = await queuedOffer;
+    expect(createdAfterFailure.label).toBe('Queued offer');
+
+    const verified = await store.verifyAcceptedPairing({
+      pairingId: offer.pairingId,
+      verifiedFingerprint: accepted.verifiedFingerprint,
+      verificationCode: accepted.verificationCode,
+    });
+    expect(store.listContacts()).toEqual([verified.contact]);
+  });
+
+  it('ensureLoaded reads disk only once while load explicitly reloads', async () => {
+    const kookrDir = await trackedTempKookrDir();
+    const current = new Date('2026-05-21T00:00:00.000Z');
+    const seeder = await createVerifiedPairing({ kookrDir, now: () => current });
+
+    const shared = new ContactIdentityStore({ kookrDir, now: () => current });
+    await shared.ensureLoaded();
+    expect(shared.listContacts()).toEqual([seeder.verified.contact]);
+
+    await writeFile(join(kookrDir, 'collaboration-identities.json'), JSON.stringify({
+      version: 1,
+      contacts: [],
+      pairingOffers: [],
+      acceptedAuthNonces: [],
+    }));
+    await shared.ensureLoaded();
+    expect(shared.listContacts()).toEqual([seeder.verified.contact]);
+
+    await shared.load();
+    expect(shared.listContacts()).toEqual([]);
   });
 });

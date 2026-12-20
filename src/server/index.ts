@@ -3160,6 +3160,14 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   // `privateNetworkNodeId` + `privateNetworkAuditLog` are constructed earlier
   // (alongside the viewer-grant store) so the sweep audit hook is wired before
   // the sweep timer starts; see that block above.
+  // Share one ContactIdentityStore across the dashboard pairing-verify route,
+  // diagnostics, and the private-network collaboration listener so a pairing
+  // verified over HTTP is visible immediately and later listener mutations do
+  // not overwrite it with a stale snapshot (issue #4519).
+  const privateNetworkIdentityStore = new ContactIdentityStore({
+    kookrDir,
+    auditLog: privateNetworkAuditLog,
+  });
   let collaborationListenerForDiagnostics: CollaborationListenerHandle | null = null;
   let privateNetworkLastAuthFailure: CollaborationAuthFailureDiagnostic | undefined;
   const findingEvidenceReviewSampler = new FindingEvidenceReviewSampler({
@@ -3516,6 +3524,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     getCleanupWorktreeOnComplete,
     relayConnection: remoteRelayRuntime.relayConnection,
     contactShare,
+    collaborationIdentityStore: privateNetworkIdentityStore,
     collaborationDiagnostics: {
       get: async () => {
         const config = collaborationListenerForDiagnostics?.config ?? readPrivateNetworkCollaborationConfig({
@@ -3523,18 +3532,17 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
           dashboardHost: host,
           dashboardPort: port,
         });
-        const identityStore = new ContactIdentityStore({ kookrDir, auditLog: privateNetworkAuditLog });
         const shareStore = new CollaborationShareStore({
           kookrDir,
           auditLog: privateNetworkAuditLog,
           taskExists: (taskId) => Boolean(taskStore.getTask(taskId)),
         });
-        await identityStore.load();
+        await privateNetworkIdentityStore.ensureLoaded();
         await shareStore.load();
         return buildCollaborationDiagnostics({
           config,
           listenerStatus: collaborationListenerForDiagnostics?.status ?? 'disabled',
-          trust: identityStore.diagnostics(),
+          trust: privateNetworkIdentityStore.diagnostics(),
           shares: shareStore.diagnostics(),
           audit: privateNetworkAuditLog.status(),
           ...(privateNetworkLastAuthFailure ? { lastAuthFailure: privateNetworkLastAuthFailure } : {}),
@@ -4887,6 +4895,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     dashboardHost: host,
     dashboardPort: port,
     kookrDir,
+    identityStore: privateNetworkIdentityStore,
     auditLog: privateNetworkAuditLog,
     recordAuthFailure: (failure) => {
       privateNetworkLastAuthFailure = failure;

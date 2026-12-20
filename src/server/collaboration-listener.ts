@@ -376,6 +376,7 @@ export async function startConfiguredPrivateNetworkCollaborationListener(opts: {
   dashboardHost: string;
   dashboardPort: number;
   kookrDir?: string;
+  identityStore?: ContactIdentityStore;
   taskExists?: (taskId: string) => boolean;
   projectTaskForShare?: (taskId: string) => RemoteTaskProjectionV1 | null | undefined;
   auditLog?: CollaborationAuditLog;
@@ -389,9 +390,10 @@ export async function startConfiguredPrivateNetworkCollaborationListener(opts: {
 
   try {
     const auditLog = opts.auditLog ?? new CollaborationAuditLog({ kookrDir: opts.kookrDir });
+    const identityStore = opts.identityStore ?? new ContactIdentityStore({ kookrDir: opts.kookrDir, auditLog });
     return await startPrivateNetworkCollaborationListener(config, {
       auditLog,
-      identityStore: new ContactIdentityStore({ kookrDir: opts.kookrDir, auditLog }),
+      identityStore,
       shareStore: new CollaborationShareStore({ kookrDir: opts.kookrDir, taskExists: opts.taskExists, auditLog }),
       recordAuthFailure: opts.recordAuthFailure,
       taskExists: opts.taskExists,

@@ -367,6 +367,9 @@ export class ContactIdentityStore {
   private contacts = new Map<string, ContactIdentity>();
   private pairingOffers = new Map<string, StoredPairingOffer>();
   private acceptedAuthNonces = new Map<string, AcceptedAuthNonce>();
+  /** Async write mutex — serializes load and mutating operations across concurrent callers. */
+  private writeLock: Promise<void> = Promise.resolve();
+  private loaded = false;
 
   constructor(opts: {
     kookrDir?: string;
@@ -390,51 +393,52 @@ export class ContactIdentityStore {
 
   async load(): Promise<void> {
     if (!this.filePath) return;
-    const loaded = normalizeStoreFile(await readJsonFile<unknown>(this.filePath, null, {
-      quarantineCorrupt: true,
-      warningPrefix: 'contact-identity-store',
-    }));
-    this.contacts = new Map(loaded.contacts.map((contact) => [contact.contactId, cloneContact(contact)]));
-    this.pairingOffers = new Map(loaded.pairingOffers.map((offer) => [offer.pairingId, { ...offer }]));
-    this.acceptedAuthNonces = new Map(
-      loaded.acceptedAuthNonces
-        .filter((nonce) => !this.isExpiredAuthNonce(nonce.expiresAt))
-        .map((nonce) => [this.authNonceKey(nonce.contactId, nonce.deviceId, nonce.nonce), nonce]),
-    );
+    await this.withWriteLock(() => this.loadUnlocked());
+  }
+
+  async ensureLoaded(): Promise<void> {
+    if (!this.filePath || this.loaded) return;
+    await this.withWriteLock(async () => {
+      if (this.loaded) return;
+      await this.loadUnlocked();
+    });
   }
 
   async createPairingOffer(raw: unknown): Promise<CreatePairingOfferResponse> {
     const request = parsePairingOfferRequest(raw);
     if (!request) throw new CollaborationPairingError('invalid-pairing-offer', 400);
-    const now = this.now();
-    const expiresAtMs = parseDateMs(request.expiresAt);
-    if (!expiresAtMs || expiresAtMs <= now.getTime() || expiresAtMs > now.getTime() + MAX_PAIRING_TTL_MS) {
-      throw new CollaborationPairingError('invalid-pairing-expiry', 400);
-    }
+    return this.withWriteLock(async () => {
+      const now = this.now();
+      const expiresAtMs = parseDateMs(request.expiresAt);
+      if (!expiresAtMs || expiresAtMs <= now.getTime() || expiresAtMs > now.getTime() + MAX_PAIRING_TTL_MS) {
+        throw new CollaborationPairingError('invalid-pairing-expiry', 400);
+      }
 
-    const offer: StoredPairingOffer = {
-      ...request,
-      pairingId: this.idGenerator(),
-      createdAt: now.toISOString(),
-      status: 'pending',
-    };
-    this.pairingOffers.set(offer.pairingId, offer);
-    await this.save();
-    await this.appendAudit('pairing.created', {
-      pairingId: offer.pairingId,
-      expiresAt: offer.expiresAt,
-      label: offer.label,
+      const offer: StoredPairingOffer = {
+        ...request,
+        pairingId: this.idGenerator(),
+        createdAt: now.toISOString(),
+        status: 'pending',
+      };
+      const nextOffers = new Map(this.pairingOffers);
+      nextOffers.set(offer.pairingId, offer);
+      await this.persist({ pairingOffers: nextOffers }, now.getTime());
+      await this.appendAudit('pairing.created', {
+        pairingId: offer.pairingId,
+        expiresAt: offer.expiresAt,
+        label: offer.label,
+      });
+      return {
+        schemaVersion: COLLABORATION_PAIRING_OFFER_SCHEMA_VERSION,
+        pairingId: offer.pairingId,
+        publicKey: offer.publicKey,
+        nonce: offer.nonce,
+        commitment: offer.commitment,
+        expiresAt: offer.expiresAt,
+        label: offer.label,
+        createdAt: offer.createdAt,
+      };
     });
-    return {
-      schemaVersion: COLLABORATION_PAIRING_OFFER_SCHEMA_VERSION,
-      pairingId: offer.pairingId,
-      publicKey: offer.publicKey,
-      nonce: offer.nonce,
-      commitment: offer.commitment,
-      expiresAt: offer.expiresAt,
-      label: offer.label,
-      createdAt: offer.createdAt,
-    };
   }
 
   previewPairingVerification(raw: unknown): PendingPairingVerification {
@@ -461,121 +465,143 @@ export class ContactIdentityStore {
   async acceptPairingOffer(raw: unknown): Promise<AcceptPairingOfferResponse> {
     const request = parseAcceptPairingRequest(raw);
     if (!request) throw new CollaborationPairingError('invalid-pairing-accept', 400);
-    const offer = this.pairingOffers.get(request.pairingId);
-    if (!offer) throw new CollaborationPairingError('pairing-not-found', 404);
+    return this.withWriteLock(async () => {
+      const offer = this.pairingOffers.get(request.pairingId);
+      if (!offer) throw new CollaborationPairingError('pairing-not-found', 404);
 
-    const now = this.now();
-    if (offer.status !== 'pending') {
-      await this.appendAudit('pairing.rejected', { pairingId: offer.pairingId, reason: 'pairing-replay' });
-      throw new CollaborationPairingError('pairing-replay', 409);
-    }
-    const offerExpiresAtMs = parseDateMs(offer.expiresAt);
-    const acceptExpiresAtMs = parseDateMs(request.expiresAt);
-    if (!offerExpiresAtMs || offerExpiresAtMs <= now.getTime() || !acceptExpiresAtMs || acceptExpiresAtMs <= now.getTime()) {
-      offer.status = 'expired';
-      offer.rejectedAt = now.toISOString();
-      offer.rejectionReason = 'pairing-expired';
-      await this.save();
-      await this.appendAudit('pairing.expired', { pairingId: offer.pairingId, expiresAt: offer.expiresAt });
-      throw new CollaborationPairingError('pairing-expired', 410);
-    }
+      const now = this.now();
+      if (offer.status !== 'pending') {
+        await this.appendAudit('pairing.rejected', { pairingId: offer.pairingId, reason: 'pairing-replay' });
+        throw new CollaborationPairingError('pairing-replay', 409);
+      }
+      const offerExpiresAtMs = parseDateMs(offer.expiresAt);
+      const acceptExpiresAtMs = parseDateMs(request.expiresAt);
+      if (!offerExpiresAtMs || offerExpiresAtMs <= now.getTime() || !acceptExpiresAtMs || acceptExpiresAtMs <= now.getTime()) {
+        const nextOffers = new Map(this.pairingOffers);
+        nextOffers.set(offer.pairingId, {
+          ...offer,
+          status: 'expired',
+          rejectedAt: now.toISOString(),
+          rejectionReason: 'pairing-expired',
+        });
+        await this.persist({ pairingOffers: nextOffers }, now.getTime());
+        await this.appendAudit('pairing.expired', { pairingId: offer.pairingId, expiresAt: offer.expiresAt });
+        throw new CollaborationPairingError('pairing-expired', 410);
+      }
 
-    const acceptMaterial: PairingPartyMaterial = {
-      publicKey: request.publicKey,
-      nonce: request.nonce,
-      commitment: request.commitment,
-      expiresAt: request.expiresAt,
-      label: request.label,
-    };
-    const verifiedFingerprint = fingerprintForPairing(offer, acceptMaterial);
-    const verificationCode = verificationCodeForFingerprint(verifiedFingerprint);
-    offer.status = 'accepted';
-    offer.accept = acceptMaterial;
-    offer.verifiedFingerprint = verifiedFingerprint;
-    offer.verificationCode = verificationCode;
-    offer.acceptedAt = now.toISOString();
-    await this.save();
-    await this.appendAudit('pairing.accepted', {
-      pairingId: offer.pairingId,
-      verifiedFingerprint,
-      label: request.label,
+      const acceptMaterial: PairingPartyMaterial = {
+        publicKey: request.publicKey,
+        nonce: request.nonce,
+        commitment: request.commitment,
+        expiresAt: request.expiresAt,
+        label: request.label,
+      };
+      const verifiedFingerprint = fingerprintForPairing(offer, acceptMaterial);
+      const verificationCode = verificationCodeForFingerprint(verifiedFingerprint);
+      const acceptedAt = now.toISOString();
+      const nextOffers = new Map(this.pairingOffers);
+      nextOffers.set(offer.pairingId, {
+        ...offer,
+        status: 'accepted',
+        accept: acceptMaterial,
+        verifiedFingerprint,
+        verificationCode,
+        acceptedAt,
+      });
+      await this.persist({ pairingOffers: nextOffers }, now.getTime());
+      await this.appendAudit('pairing.accepted', {
+        pairingId: offer.pairingId,
+        verifiedFingerprint,
+        label: request.label,
+      });
+      return {
+        schemaVersion: COLLABORATION_PAIRING_ACCEPT_SCHEMA_VERSION,
+        pairingId: offer.pairingId,
+        verifiedFingerprint,
+        verificationCode,
+        expiresAt: offer.expiresAt,
+        acceptedAt,
+        trustState: 'pending-local-verification',
+      };
     });
-    return {
-      schemaVersion: COLLABORATION_PAIRING_ACCEPT_SCHEMA_VERSION,
-      pairingId: offer.pairingId,
-      verifiedFingerprint,
-      verificationCode,
-      expiresAt: offer.expiresAt,
-      acceptedAt: offer.acceptedAt,
-      trustState: 'pending-local-verification',
-    };
   }
 
   async verifyAcceptedPairing(raw: unknown): Promise<VerifyPairingResult> {
     const input = parseVerifyPairingRequest(raw);
     if (!input) throw new CollaborationPairingError('invalid-pairing-verification', 400);
-    const offer = this.pairingOffers.get(input.pairingId);
-    if (!offer || offer.status !== 'accepted' || !offer.accept || !offer.verifiedFingerprint || !offer.verificationCode) {
-      throw new CollaborationPairingError('pairing-not-ready-for-verification', 409);
-    }
-    const now = this.now();
-    const offerExpiresAtMs = parseDateMs(offer.expiresAt);
-    const acceptExpiresAtMs = parseDateMs(offer.accept.expiresAt);
-    if (!offerExpiresAtMs || offerExpiresAtMs <= now.getTime() || !acceptExpiresAtMs || acceptExpiresAtMs <= now.getTime()) {
-      offer.status = 'expired';
-      offer.rejectedAt = now.toISOString();
-      offer.rejectionReason = 'pairing-expired';
-      await this.save();
-      await this.appendAudit('pairing.expired', { pairingId: offer.pairingId, expiresAt: offer.expiresAt });
-      throw new CollaborationPairingError('pairing-expired', 410);
-    }
-    if (input.verifiedFingerprint !== offer.verifiedFingerprint || input.verificationCode !== offer.verificationCode) {
-      await this.rejectOffer(offer, 'pairing-verification-mismatch', now);
-      throw new CollaborationPairingError('pairing-verification-mismatch', 409);
-    }
+    return this.withWriteLock(async () => {
+      const offer = this.pairingOffers.get(input.pairingId);
+      if (!offer || offer.status !== 'accepted' || !offer.accept || !offer.verifiedFingerprint || !offer.verificationCode) {
+        throw new CollaborationPairingError('pairing-not-ready-for-verification', 409);
+      }
+      const now = this.now();
+      const offerExpiresAtMs = parseDateMs(offer.expiresAt);
+      const acceptExpiresAtMs = parseDateMs(offer.accept.expiresAt);
+      if (!offerExpiresAtMs || offerExpiresAtMs <= now.getTime() || !acceptExpiresAtMs || acceptExpiresAtMs <= now.getTime()) {
+        const nextOffers = new Map(this.pairingOffers);
+        nextOffers.set(offer.pairingId, {
+          ...offer,
+          status: 'expired',
+          rejectedAt: now.toISOString(),
+          rejectionReason: 'pairing-expired',
+        });
+        await this.persist({ pairingOffers: nextOffers }, now.getTime());
+        await this.appendAudit('pairing.expired', { pairingId: offer.pairingId, expiresAt: offer.expiresAt });
+        throw new CollaborationPairingError('pairing-expired', 410);
+      }
+      if (input.verifiedFingerprint !== offer.verifiedFingerprint || input.verificationCode !== offer.verificationCode) {
+        await this.rejectOffer(offer, 'pairing-verification-mismatch', now);
+        throw new CollaborationPairingError('pairing-verification-mismatch', 409);
+      }
 
-    const verifiedAt = now.toISOString();
-    const contactId = idFromPublicKey('contact', offer.accept.publicKey);
-    const deviceId = idFromPublicKey('device', offer.accept.publicKey);
-    const existingContact = this.contacts.get(contactId);
-    const existingDevice = existingContact?.devices.find((candidate) => candidate.deviceId === deviceId);
-    if (existingContact?.trustState === 'blocked' || existingDevice?.trustState === 'revoked') {
-      await this.appendAudit('pairing.rejected', { pairingId: offer.pairingId, reason: 'device-revoked' });
-      throw new CollaborationPairingError('device-revoked', 409);
-    }
+      const verifiedAt = now.toISOString();
+      const contactId = idFromPublicKey('contact', offer.accept.publicKey);
+      const deviceId = idFromPublicKey('device', offer.accept.publicKey);
+      const existingContact = this.contacts.get(contactId);
+      const existingDevice = existingContact?.devices.find((candidate) => candidate.deviceId === deviceId);
+      if (existingContact?.trustState === 'blocked' || existingDevice?.trustState === 'revoked') {
+        await this.appendAudit('pairing.rejected', { pairingId: offer.pairingId, reason: 'device-revoked' });
+        throw new CollaborationPairingError('device-revoked', 409);
+      }
 
-    const device: ContactDeviceIdentity = {
-      deviceId,
-      publicKey: offer.accept.publicKey,
-      label: offer.accept.label,
-      verifiedAt,
-      trustState: 'verified',
-    };
-    const contact: ContactIdentity = {
-      contactId,
-      displayName: offer.accept.label,
-      verifiedFingerprint: offer.verifiedFingerprint,
-      trustState: 'verified',
-      devices: [device],
-    };
-    this.contacts.set(contactId, cloneContact(contact));
-    offer.status = 'verified';
-    offer.verifiedAt = verifiedAt;
-    await this.save();
-    await this.appendAudit('pairing.verified', {
-      pairingId: offer.pairingId,
-      contactId,
-      deviceId,
-      verifiedFingerprint: offer.verifiedFingerprint,
+      const device: ContactDeviceIdentity = {
+        deviceId,
+        publicKey: offer.accept.publicKey,
+        label: offer.accept.label,
+        verifiedAt,
+        trustState: 'verified',
+      };
+      const contact: ContactIdentity = {
+        contactId,
+        displayName: offer.accept.label,
+        verifiedFingerprint: offer.verifiedFingerprint,
+        trustState: 'verified',
+        devices: [device],
+      };
+      const nextContacts = new Map(this.contacts);
+      nextContacts.set(contactId, cloneContact(contact));
+      const nextOffers = new Map(this.pairingOffers);
+      nextOffers.set(offer.pairingId, {
+        ...offer,
+        status: 'verified',
+        verifiedAt,
+      });
+      await this.persist({ contacts: nextContacts, pairingOffers: nextOffers }, now.getTime());
+      await this.appendAudit('pairing.verified', {
+        pairingId: offer.pairingId,
+        contactId,
+        deviceId,
+        verifiedFingerprint: offer.verifiedFingerprint,
+      });
+      return {
+        pairingId: offer.pairingId,
+        contact: cloneContact(contact),
+        device: cloneDevice(device),
+        verifiedFingerprint: offer.verifiedFingerprint,
+        verificationCode: offer.verificationCode,
+        verifiedAt,
+      };
     });
-    return {
-      pairingId: offer.pairingId,
-      contact: cloneContact(contact),
-      device: cloneDevice(device),
-      verifiedFingerprint: offer.verifiedFingerprint,
-      verificationCode: offer.verificationCode,
-      verifiedAt,
-    };
   }
 
   listContacts(): ContactIdentity[] {
@@ -602,107 +628,168 @@ export class ContactIdentityStore {
   }
 
   async revokeDevice(contactId: string, deviceId: string): Promise<ContactDeviceIdentity | null> {
-    const contact = this.contacts.get(contactId);
-    const device = contact?.devices.find((candidate) => candidate.deviceId === deviceId);
-    if (!contact || !device) return null;
-    const revokedAt = this.now().toISOString();
-    device.trustState = 'revoked';
-    device.revokedAt = revokedAt;
-    await this.save();
-    await this.appendAudit('pairing.revoked', { contactId, deviceId, revokedAt });
-    return cloneDevice(device);
+    return this.withWriteLock(async () => {
+      const contact = this.contacts.get(contactId);
+      const device = contact?.devices.find((candidate) => candidate.deviceId === deviceId);
+      if (!contact || !device) return null;
+      const now = this.now();
+      const revokedAt = now.toISOString();
+      const nextContact = cloneContact(contact);
+      const nextDevice = nextContact.devices.find((candidate) => candidate.deviceId === deviceId)!;
+      nextDevice.trustState = 'revoked';
+      nextDevice.revokedAt = revokedAt;
+      const nextContacts = new Map(this.contacts);
+      nextContacts.set(contactId, nextContact);
+      await this.persist({ contacts: nextContacts }, now.getTime());
+      await this.appendAudit('pairing.revoked', { contactId, deviceId, revokedAt });
+      return cloneDevice(nextDevice);
+    });
   }
 
   async verifyDeviceRequest(input: DeviceAuthInput): Promise<VerifiedDevicePrincipal> {
     if (!input.contactId || !input.deviceId || !input.timestamp || !input.nonce || !input.signature) {
       throw new CollaborationPairingError('unverified-device', 401);
     }
-    const contact = this.contacts.get(input.contactId);
-    const device = contact?.devices.find((candidate) => candidate.deviceId === input.deviceId);
-    if (!contact || contact.trustState !== 'verified' || !device || device.trustState !== 'verified') {
-      throw new CollaborationPairingError('unverified-device', 401);
-    }
-    const timestampMs = parseDateMs(input.timestamp);
-    if (!timestampMs || Math.abs(this.now().getTime() - timestampMs) > DEVICE_AUTH_MAX_SKEW_MS) {
-      throw new CollaborationPairingError('stale-device-signature', 401);
-    }
-    this.pruneAcceptedAuthNonces();
-    const nonceKey = this.authNonceKey(input.contactId, input.deviceId, input.nonce);
-    if (this.acceptedAuthNonces.has(nonceKey)) {
-      throw new CollaborationPairingError('replayed-device-signature', 401);
-    }
-    const verifier = createVerify('sha256');
-    verifier.update(collaborationDeviceRequestPayload({
-      contactId: input.contactId,
-      deviceId: input.deviceId,
-      audience: input.audience,
-      method: input.method,
-      path: input.path,
-      query: input.query,
-      bodySha256: input.bodySha256,
-      timestamp: input.timestamp,
-      nonce: input.nonce,
-    }));
-    verifier.end();
-    let verified = false;
-    try {
-      verified = verifier.verify(device.publicKey, input.signature, 'base64url');
-    } catch {
-      verified = false;
-    }
-    if (!verified) {
-      throw new CollaborationPairingError('unverified-device', 401);
-    }
-    this.acceptedAuthNonces.set(nonceKey, {
-      contactId: input.contactId,
-      deviceId: input.deviceId,
-      nonce: input.nonce,
-      acceptedAt: this.now().toISOString(),
-      expiresAt: new Date(Math.max(this.now().getTime(), timestampMs) + DEVICE_AUTH_MAX_SKEW_MS).toISOString(),
+    const { contactId, deviceId, timestamp, nonce, signature } = input;
+    return this.withWriteLock(async () => {
+      const contact = this.contacts.get(contactId);
+      const device = contact?.devices.find((candidate) => candidate.deviceId === deviceId);
+      if (!contact || contact.trustState !== 'verified' || !device || device.trustState !== 'verified') {
+        throw new CollaborationPairingError('unverified-device', 401);
+      }
+      const now = this.now();
+      const nowMs = now.getTime();
+      const timestampMs = parseDateMs(timestamp);
+      if (!timestampMs || Math.abs(nowMs - timestampMs) > DEVICE_AUTH_MAX_SKEW_MS) {
+        throw new CollaborationPairingError('stale-device-signature', 401);
+      }
+      const nonceKey = this.authNonceKey(contactId, deviceId, nonce);
+      const existingNonce = this.acceptedAuthNonces.get(nonceKey);
+      if (existingNonce && !this.isExpiredAuthNonce(existingNonce.expiresAt, nowMs)) {
+        throw new CollaborationPairingError('replayed-device-signature', 401);
+      }
+      const verifier = createVerify('sha256');
+      verifier.update(collaborationDeviceRequestPayload({
+        contactId,
+        deviceId,
+        audience: input.audience,
+        method: input.method,
+        path: input.path,
+        query: input.query,
+        bodySha256: input.bodySha256,
+        timestamp,
+        nonce,
+      }));
+      verifier.end();
+      let verified = false;
+      try {
+        verified = verifier.verify(device.publicKey, signature, 'base64url');
+      } catch {
+        verified = false;
+      }
+      if (!verified) {
+        throw new CollaborationPairingError('unverified-device', 401);
+      }
+      const nextNonces = this.filterLiveAuthNonces(this.acceptedAuthNonces, nowMs);
+      nextNonces.set(nonceKey, {
+        contactId,
+        deviceId,
+        nonce,
+        acceptedAt: now.toISOString(),
+        expiresAt: new Date(Math.max(nowMs, timestampMs) + DEVICE_AUTH_MAX_SKEW_MS).toISOString(),
+      });
+      await this.persist({ acceptedAuthNonces: nextNonces }, nowMs);
+      return { contactId, deviceId };
     });
-    await this.save();
-    return { contactId: input.contactId, deviceId: input.deviceId };
+  }
+
+  private async withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.writeLock.then(fn);
+    // Keep the lock chain alive even if this operation rejects, so a single
+    // failed mutation or disk write does not wedge later callers.
+    this.writeLock = run.then(() => {}, () => {});
+    return run;
+  }
+
+  private async loadUnlocked(): Promise<void> {
+    if (!this.filePath) return;
+    const loaded = normalizeStoreFile(await readJsonFile<unknown>(this.filePath, null, {
+      quarantineCorrupt: true,
+      warningPrefix: 'contact-identity-store',
+    }));
+    const nowMs = this.now().getTime();
+    this.contacts = new Map(loaded.contacts.map((contact) => [contact.contactId, cloneContact(contact)]));
+    this.pairingOffers = new Map(loaded.pairingOffers.map((offer) => [offer.pairingId, { ...offer }]));
+    this.acceptedAuthNonces = new Map(
+      loaded.acceptedAuthNonces
+        .filter((nonce) => !this.isExpiredAuthNonce(nonce.expiresAt, nowMs))
+        .map((nonce) => [this.authNonceKey(nonce.contactId, nonce.deviceId, nonce.nonce), nonce]),
+    );
+    this.loaded = true;
   }
 
   private authNonceKey(contactId: string, deviceId: string, nonce: string): string {
     return `${contactId}\0${deviceId}\0${nonce}`;
   }
 
-  private isExpiredAuthNonce(acceptedAt: string): boolean {
-    const expiresAtMs = parseDateMs(acceptedAt);
-    return !expiresAtMs || this.now().getTime() > expiresAtMs;
+  private isExpiredAuthNonce(expiresAt: string, nowMs = this.now().getTime()): boolean {
+    const expiresAtMs = parseDateMs(expiresAt);
+    return !expiresAtMs || nowMs > expiresAtMs;
   }
 
-  private pruneAcceptedAuthNonces(): void {
-    for (const [key, nonce] of this.acceptedAuthNonces) {
-      if (this.isExpiredAuthNonce(nonce.expiresAt)) this.acceptedAuthNonces.delete(key);
+  private filterLiveAuthNonces(
+    source: Map<string, AcceptedAuthNonce>,
+    nowMs = this.now().getTime(),
+  ): Map<string, AcceptedAuthNonce> {
+    const live = new Map<string, AcceptedAuthNonce>();
+    for (const [key, nonce] of source) {
+      if (!this.isExpiredAuthNonce(nonce.expiresAt, nowMs)) live.set(key, nonce);
     }
+    return live;
   }
 
   private async rejectOffer(offer: StoredPairingOffer, reason: string, now: Date): Promise<void> {
-    offer.status = 'rejected';
-    offer.rejectedAt = now.toISOString();
-    offer.rejectionReason = reason;
-    await this.save();
+    const nextOffers = new Map(this.pairingOffers);
+    nextOffers.set(offer.pairingId, {
+      ...offer,
+      status: 'rejected',
+      rejectedAt: now.toISOString(),
+      rejectionReason: reason,
+    });
+    await this.persist({ pairingOffers: nextOffers }, now.getTime());
     await this.appendAudit('pairing.rejected', { pairingId: offer.pairingId, reason });
   }
 
-  private async save(): Promise<void> {
-    if (!this.filePath) return;
-    await mkdir(dirname(this.filePath), { recursive: true });
-    this.pruneAcceptedAuthNonces();
-    const data: ContactIdentityStoreFile = {
-      version: CONTACT_IDENTITY_STORE_VERSION,
-      contacts: this.listContacts(),
-      pairingOffers: [...this.pairingOffers.values()].map((offer) => ({ ...offer })),
-      acceptedAuthNonces: [...this.acceptedAuthNonces.values()]
-        .filter((nonce) => !this.isExpiredAuthNonce(nonce.expiresAt)),
-    };
-    // Pairing public keys, nonces, and contact device material — match sibling
-    // secret stores (share-grants, relay credentials) with owner-only mode.
-    await atomicWriteFile(this.filePath, JSON.stringify(data, null, 2), {
-      mode: 0o600,
-    });
+  private async persist(
+    next: {
+      contacts?: Map<string, ContactIdentity>;
+      pairingOffers?: Map<string, StoredPairingOffer>;
+      acceptedAuthNonces?: Map<string, AcceptedAuthNonce>;
+    },
+    nowMs: number,
+  ): Promise<void> {
+    const contacts = next.contacts ?? this.contacts;
+    const pairingOffers = next.pairingOffers ?? this.pairingOffers;
+    const liveNonces = this.filterLiveAuthNonces(next.acceptedAuthNonces ?? this.acceptedAuthNonces, nowMs);
+    if (this.filePath) {
+      await mkdir(dirname(this.filePath), { recursive: true });
+      const data: ContactIdentityStoreFile = {
+        version: CONTACT_IDENTITY_STORE_VERSION,
+        contacts: [...contacts.values()].map(cloneContact),
+        pairingOffers: [...pairingOffers.values()].map((offer) => ({ ...offer })),
+        acceptedAuthNonces: [...liveNonces.values()],
+      };
+      // Pairing public keys, nonces, and contact device material — match sibling
+      // secret stores (share-grants, relay credentials) with owner-only mode.
+      await atomicWriteFile(this.filePath, JSON.stringify(data, null, 2), {
+        mode: 0o600,
+      });
+    }
+    // Commit in-memory maps only after the durable write succeeds so readers
+    // never observe uncommitted state and a failed write leaves memory intact.
+    this.contacts = contacts;
+    this.pairingOffers = pairingOffers;
+    this.acceptedAuthNonces = liveNonces;
   }
 
   private async appendAudit(kind: PairingAuditEventKind, detail: PairingAuditDetail): Promise<void> {
