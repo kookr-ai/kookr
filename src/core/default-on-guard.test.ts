@@ -85,6 +85,10 @@ describe('hasOffDefault', () => {
     ['unset (set `true` to turn on)', '`true` / `false`'],
     ['unset (enable with `true`)', '`true` / `false`'],
     ['unset (off; set `true` to turn on)', '`true` / `false`'],
+    ['unset (`true` to enable)', '`true` / `false`'],
+    ['unset (enabled by setting `true`)', '`true` / `false`'],
+    ['unset (on request)', '`on` / `off`'],
+    ['unset (on first run only)', '`on` / `off`'],
   ])('default %s with boolean switch accepted values %s is off', (def, accepted) => {
     expect(hasOffDefault(row('KOOKR_X', def, accepted))).toBe(true);
   });
