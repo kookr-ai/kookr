@@ -330,4 +330,167 @@ describe('TokenAccountingProcessor', () => {
 
     expect(tokenTracker.register).not.toHaveBeenCalled();
   });
+
+  test('re-registers persisted agy-cli child transcripts on session_start across same and reopened sessions', () => {
+    const task = {
+      ...mockTask('agy-reopen', 'agy-cli'),
+      sessions: [
+        {
+          tmuxSession: 'kookr-agy-1',
+          agentType: 'agy-cli' as const,
+          createdAt: new Date(),
+          cwd: '/repo',
+          transcriptPath: '/agy/parent.jsonl',
+          childSessionIds: {
+            'child-1': {
+              firstSeenAt: '2026-01-01T00:00:00.000Z',
+              transcriptPath: '/agy/child-1.jsonl',
+              reason: 'inherited_settings' as const,
+            },
+            'child-dup': {
+              firstSeenAt: '2026-01-01T00:01:00.000Z',
+              transcriptPath: '/agy/child-1.jsonl',
+              reason: 'inherited_settings' as const,
+            },
+            'child-parent-dup': {
+              firstSeenAt: '2026-01-01T00:02:00.000Z',
+              transcriptPath: '/agy/parent.jsonl',
+              reason: 'inherited_settings' as const,
+            },
+            'child-no-path': {
+              firstSeenAt: '2026-01-01T00:03:00.000Z',
+              reason: 'inherited_settings' as const,
+            },
+          },
+        },
+        {
+          tmuxSession: 'kookr-agy-2',
+          agentType: 'agy-cli' as const,
+          createdAt: new Date(),
+          cwd: '/repo',
+          childSessionIds: {
+            'child-2': {
+              firstSeenAt: '2026-01-02T00:00:00.000Z',
+              transcriptPath: '/agy/child-2.jsonl',
+              reason: 'inherited_settings' as const,
+            },
+          },
+        },
+        {
+          tmuxSession: 'kookr-other',
+          agentType: 'claude-code' as const,
+          createdAt: new Date(),
+          cwd: '/repo',
+          childSessionIds: {
+            'ignored-child': {
+              firstSeenAt: '2026-01-02T00:00:00.000Z',
+              transcriptPath: '/claude/child.jsonl',
+              reason: 'inherited_settings' as const,
+            },
+          },
+        },
+      ],
+    };
+    const tokenTracker = { register: vi.fn() };
+    const processor = createTokenAccountingProcessor({
+      taskLookup: { findTaskBySession: vi.fn().mockReturnValue(task) },
+      transcriptRegistry: tokenTracker,
+    });
+
+    // Reopened session emitting session_start re-registers its parent and every
+    // persisted agy-cli child transcript once, skipping duplicates and non-agy sessions.
+    processor.process({
+      tmuxName: 'kookr-agy-2',
+      event: { type: 'session_start', sessionId: 'parent-1', transcriptPath: '/agy/parent.jsonl' },
+    });
+
+    expect(tokenTracker.register.mock.calls).toEqual([
+      ['/agy/parent.jsonl', 'agy-reopen', { format: 'agy' }],
+      ['/agy/child-1.jsonl', 'agy-reopen', { format: 'agy' }],
+      ['/agy/child-2.jsonl', 'agy-reopen', { format: 'agy' }],
+    ]);
+  });
+
+  test('re-registers persisted agy-cli child transcripts when deferred session_start drains (including without transcriptPath)', () => {
+    const task = {
+      ...mockTask('agy-deferred', 'agy-cli'),
+      sessions: [
+        {
+          tmuxSession: 'kookr-agy-1',
+          agentType: 'agy-cli' as const,
+          createdAt: new Date(),
+          cwd: '/repo',
+          childSessionIds: {
+            'child-1': {
+              firstSeenAt: '2026-01-01T00:00:00.000Z',
+              transcriptPath: '/agy/child-1.jsonl',
+              reason: 'inherited_settings' as const,
+            },
+          },
+        },
+      ],
+    };
+    const taskStore = {
+      findTaskBySession: vi.fn()
+        // Same-event lookup + immediate pending retry both run during session_start.
+        .mockReturnValueOnce(null)
+        .mockReturnValueOnce(null)
+        .mockReturnValue(task),
+    };
+    const tokenTracker = { register: vi.fn() };
+    const processor = createTokenAccountingProcessor({
+      taskLookup: taskStore,
+      transcriptRegistry: tokenTracker,
+    });
+
+    processor.process({
+      tmuxName: 'kookr-agy-1',
+      event: { type: 'session_start', sessionId: 'parent-1' },
+    });
+    expect(tokenTracker.register).not.toHaveBeenCalled();
+
+    processor.process({
+      tmuxName: 'kookr-agy-1',
+      event: { type: 'tool_use', sessionId: 'parent-1', toolName: 'read_file', toolUseId: 'tu-1' },
+    });
+
+    expect(tokenTracker.register.mock.calls).toEqual([
+      ['/agy/child-1.jsonl', 'agy-deferred', { format: 'agy' }],
+    ]);
+  });
+
+  test('does not re-register persisted childSessionIds on session_start for non-agy tasks', () => {
+    const task = {
+      ...mockTask('claude-reopen', 'claude-code'),
+      sessions: [
+        {
+          tmuxSession: 'kookr-claude',
+          agentType: 'claude-code' as const,
+          createdAt: new Date(),
+          cwd: '/repo',
+          childSessionIds: {
+            'child-1': {
+              firstSeenAt: '2026-01-01T00:00:00.000Z',
+              transcriptPath: '/claude/child-1.jsonl',
+              reason: 'inherited_settings' as const,
+            },
+          },
+        },
+      ],
+    };
+    const tokenTracker = { register: vi.fn() };
+    const processor = createTokenAccountingProcessor({
+      taskLookup: { findTaskBySession: vi.fn().mockReturnValue(task) },
+      transcriptRegistry: tokenTracker,
+    });
+
+    processor.process({
+      tmuxName: 'kookr-claude',
+      event: { type: 'session_start', sessionId: 's1', transcriptPath: '/claude/parent.jsonl' },
+    });
+
+    expect(tokenTracker.register.mock.calls).toEqual([
+      ['/claude/parent.jsonl', 'claude-reopen'],
+    ]);
+  });
 });

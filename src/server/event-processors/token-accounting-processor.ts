@@ -3,7 +3,14 @@ import type { AgentEvent } from '../../core/types.js';
 import type { TranscriptRegisterOptions } from '../../core/token-tracker.js';
 import { deriveSubagentTranscriptPath } from '../../core/subagent-transcript-path.js';
 
-type TokenOwnerTask = Pick<Task, 'id' | 'agentType'>;
+type TokenOwnerSession = {
+  agentType?: Task['agentType'];
+  childSessionIds?: Task['sessions'][number]['childSessionIds'];
+};
+
+type TokenOwnerTask = Pick<Task, 'id' | 'agentType'> & {
+  sessions?: TokenOwnerSession[];
+};
 
 interface TaskSessionLookup {
   findTaskBySession(tmuxName: string): TokenOwnerTask | null | undefined;
@@ -44,6 +51,9 @@ export function createTokenAccountingProcessor({
   // keep every unseen path so parent and child registrations do not clobber
   // each other before the next event drains them.
   const pendingTranscriptRegistrations = new Map<string, Set<string>>();
+  // Sessions whose session_start arrived before the task was findable and
+  // still need persisted agy-cli child transcripts re-registered on drain.
+  const pendingAgyChildSync = new Set<string>();
 
   const queuePending = (tmuxName: string, transcriptPath: string): void => {
     let paths = pendingTranscriptRegistrations.get(tmuxName);
@@ -68,6 +78,27 @@ export function createTokenAccountingProcessor({
     transcriptRegistry.register(transcriptPath, task.id);
   };
 
+  // On task reopen, persisted agy-cli child transcripts are not announced by a
+  // new child hook until a subagent speaks again. Re-register them alongside
+  // the parent session_start so live scans match boot-time registration.
+  const registerPersistedAgyChildren = (
+    task: TokenOwnerTask,
+    excludePaths?: ReadonlySet<string>,
+  ): void => {
+    if (task.agentType !== 'agy-cli' || !task.sessions) return;
+    const seen = new Set<string>(excludePaths);
+    for (const session of task.sessions) {
+      const effectiveAgentType = session.agentType ?? task.agentType;
+      if (effectiveAgentType !== 'agy-cli' || !session.childSessionIds) continue;
+      for (const child of Object.values(session.childSessionIds)) {
+        const transcriptPath = child?.transcriptPath;
+        if (!transcriptPath || seen.has(transcriptPath)) continue;
+        seen.add(transcriptPath);
+        registerTranscript(task, transcriptPath);
+      }
+    }
+  };
+
   // `${tmuxName}\u0000${agentId}` -> the transcript path guessed at SubagentStart.
   const guessedSubagentPaths = new Map<string, string>();
   const subagentKey = (tmuxName: string, agentId: string): string => `${tmuxName}\u0000${agentId}`;
@@ -80,12 +111,20 @@ export function createTokenAccountingProcessor({
       // (or Stop for agy-cli if SessionStart was missed) with a distinct
       // transcriptPath registers a separate transcript associated with the
       // parent task. See rfc-activity-log-reliability §3.
-      if (event.type === 'session_start' && event.transcriptPath) {
+      if (event.type === 'session_start') {
         const task = taskLookup.findTaskBySession(tmuxName);
         if (task) {
-          registerTranscript(task, event.transcriptPath);
+          let excluded: Set<string> | undefined;
+          if (event.transcriptPath) {
+            registerTranscript(task, event.transcriptPath);
+            excluded = new Set([event.transcriptPath]);
+          }
+          registerPersistedAgyChildren(task, excluded);
         } else {
-          queuePending(tmuxName, event.transcriptPath);
+          if (event.transcriptPath) {
+            queuePending(tmuxName, event.transcriptPath);
+          }
+          pendingAgyChildSync.add(tmuxName);
         }
       }
 
@@ -141,13 +180,22 @@ export function createTokenAccountingProcessor({
 
       // Retry pending registrations on any subsequent event.
       const pending = pendingTranscriptRegistrations.get(tmuxName);
-      if (pending) {
+      const needsChildSync = pendingAgyChildSync.has(tmuxName);
+      if (pending || needsChildSync) {
         const task = taskLookup.findTaskBySession(tmuxName);
         if (task) {
-          for (const transcriptPath of pending) {
-            registerTranscript(task, transcriptPath);
+          const drained = new Set<string>();
+          if (pending) {
+            for (const transcriptPath of pending) {
+              registerTranscript(task, transcriptPath);
+              drained.add(transcriptPath);
+            }
+            pendingTranscriptRegistrations.delete(tmuxName);
           }
-          pendingTranscriptRegistrations.delete(tmuxName);
+          if (needsChildSync) {
+            registerPersistedAgyChildren(task, drained);
+            pendingAgyChildSync.delete(tmuxName);
+          }
         }
       }
     },

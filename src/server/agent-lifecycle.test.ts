@@ -1,10 +1,15 @@
 import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Task } from '../core/tasks.js';
-import { TaskStore, LAUNCH_RESERVATION_TTL_MS } from '../core/tasks.js';
+import { InvalidTransitionError, TaskStore, LAUNCH_RESERVATION_TTL_MS } from '../core/tasks.js';
+import { TokenTracker } from '../core/token-tracker.js';
 import {
   registerNewAgent,
   handleTerminalInput,
   handleTerminalKeystroke,
+  cleanupSessionResources,
   completeTask,
   cancelTask,
   terminateTask,
@@ -1165,6 +1170,396 @@ describe('terminal transitions unregister token transcripts (issue #1620 change 
     await completeTask('task-88', deps);
 
     expect(unregisterTask).toHaveBeenCalledWith('task-88');
+  });
+});
+
+describe('final transcript scan and atomic teardown (issue #4527)', () => {
+  const agyStep = (stepIndex: number, inputTokens: number, outputTokens: number, cacheReadTokens = 0) =>
+    `${JSON.stringify({
+      step_index: stepIndex,
+      type: 'PLANNER_RESPONSE',
+      model: 'gemini-helium-xhigh',
+      input_tokens: inputTokens,
+      output_tokens: outputTokens,
+      cache_read_tokens: cacheReadTokens,
+    })}\n`;
+
+  function setupAgyTaskWithTranscripts(dir: string) {
+    const parentPath = join(dir, 'parent.jsonl');
+    const childPath = join(dir, 'child.jsonl');
+    writeFileSync(parentPath, agyStep(1, 1_000, 100));
+    writeFileSync(childPath, agyStep(1, 500, 50));
+
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask({ prompt: 'agy task', cwd: dir, agentType: 'agy-cli' });
+    taskStore.startTask(task.id);
+    taskStore.addSession(task.id, aSession({
+      tmuxSession: 'kookr-agy-1',
+      agentType: 'agy-cli',
+      cwd: dir,
+      transcriptPath: parentPath,
+      lastStatus: 'running',
+    }));
+
+    const tokenTracker = new TokenTracker();
+    tokenTracker.register(parentPath, task.id, { format: 'agy' });
+    tokenTracker.register(childPath, task.id, { format: 'agy' });
+    return { taskStore, taskId: task.id, tokenTracker, parentPath, childPath };
+  }
+
+  test.each([
+    ['cancelTask', cancelTask],
+    ['terminateTask', terminateTask],
+  ])('%s keeps parent transcript registered during adapter.stop(), flushes final parent+child usage, and unregisters atomically', async (_name, transition) => {
+    const dir = mkdtempSync(join(tmpdir(), 'kookr-4527-'));
+    try {
+      const { taskStore, taskId, tokenTracker, parentPath } = setupAgyTaskWithTranscripts(dir);
+      // Simulate the last periodic scan before more parent tokens land mid-turn.
+      await tokenTracker.scanAll();
+      taskStore.updateTokenUsage(taskId, tokenTracker.getUsage(taskId)!);
+
+      appendFileSync(parentPath, agyStep(2, 2_000, 300, 400));
+
+      let usageDuringStop: ReturnType<TokenTracker['getUsage']>;
+      const unregisterSpy = vi.spyOn(tokenTracker, 'unregister');
+      const unregisterTaskSpy = vi.spyOn(tokenTracker, 'unregisterTask');
+      const deps = makeLifecycleDeps({
+        taskStore,
+        tokenTracker,
+        adapter: {
+          stop: vi.fn(async () => {
+            // If the 5s tokenScanInterval fires mid-stop, parent + child must both
+            // still be registered so TaskStore.tokenUsage is never overwritten with
+            // child-only totals.
+            await tokenTracker.scanAll();
+            usageDuringStop = tokenTracker.getUsage(taskId);
+            // Extra tokens flushed right before exit must also be captured.
+            appendFileSync(parentPath, agyStep(3, 500, 75));
+          }),
+        },
+      });
+
+      await transition(taskId, deps);
+
+      expect(usageDuringStop).toMatchObject({
+        inputTokens: 3_500,
+        outputTokens: 450,
+        cacheReadTokens: 400,
+      });
+      expect(unregisterSpy).not.toHaveBeenCalled();
+      expect(unregisterTaskSpy).toHaveBeenCalledTimes(1);
+      expect(unregisterTaskSpy).toHaveBeenCalledWith(taskId);
+      expect(tokenTracker.getUsage(taskId)).toBeUndefined();
+      expect(taskStore.getTask(taskId)?.tokenUsage).toMatchObject({
+        inputTokens: 4_000,
+        outputTokens: 525,
+        cacheReadTokens: 400,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('completeTask flushes final transcript usage before unregistering', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kookr-4527-complete-'));
+    try {
+      const { taskStore, taskId, tokenTracker, parentPath } = setupAgyTaskWithTranscripts(dir);
+      await tokenTracker.scanAll();
+      appendFileSync(parentPath, agyStep(2, 700, 80));
+
+      const deps = makeLifecycleDeps({ taskStore, tokenTracker });
+      await completeTask(taskId, deps);
+
+      expect(tokenTracker.getUsage(taskId)).toBeUndefined();
+      expect(taskStore.getTask(taskId)?.tokenUsage).toMatchObject({
+        inputTokens: 2_200,
+        outputTokens: 230,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('does not overwrite persisted tokenUsage with all-zero usage when scanTask reports unchanged', async () => {
+    const persisted = {
+      inputTokens: 900,
+      outputTokens: 120,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.42,
+    };
+    const task = lifecycleTask({
+      id: 'task-zero-guard',
+      status: 'inProgress',
+      tokenUsage: persisted,
+      sessions: [{ tmuxSession: 'kookr-s1', lastStatus: 'inProgress' }] as any,
+    });
+    const updateTokenUsage = vi.fn();
+    const unregisterTask = vi.fn();
+    const deps = makeLifecycleDeps({
+      tokenTracker: {
+        unregister: vi.fn(),
+        unregisterTask,
+        scanTask: vi.fn().mockResolvedValue(false),
+        getUsage: vi.fn().mockReturnValue({
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 0,
+        }),
+      },
+    });
+    (deps.taskStore as any).updateTokenUsage = updateTokenUsage;
+    (deps.taskStore.getTask as ReturnType<typeof vi.fn>).mockReturnValue(task);
+
+    await cancelTask('task-zero-guard', deps);
+
+    expect(updateTokenUsage).not.toHaveBeenCalled();
+    expect(unregisterTask).toHaveBeenCalledWith('task-zero-guard');
+  });
+
+  test('persists non-zero usage even when scanTask returns false (already parsed by scanAll)', async () => {
+    const latest = {
+      inputTokens: 1_500,
+      outputTokens: 200,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.75,
+    };
+    const task = lifecycleTask({
+      id: 'task-already-parsed',
+      status: 'inProgress',
+      tokenUsage: {
+        inputTokens: 1_000,
+        outputTokens: 100,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0.5,
+      },
+      sessions: [{ tmuxSession: 'kookr-s1', lastStatus: 'inProgress' }] as any,
+    });
+    const updateTokenUsage = vi.fn();
+    const deps = makeLifecycleDeps({
+      tokenTracker: {
+        unregister: vi.fn(),
+        unregisterTask: vi.fn(),
+        scanTask: vi.fn().mockResolvedValue(false),
+        getUsage: vi.fn().mockReturnValue(latest),
+      },
+    });
+    (deps.taskStore as any).updateTokenUsage = updateTokenUsage;
+    (deps.taskStore.getTask as ReturnType<typeof vi.fn>).mockReturnValue(task);
+
+    await terminateTask('task-already-parsed', deps);
+
+    expect(updateTokenUsage).toHaveBeenCalledWith('task-already-parsed', latest);
+  });
+
+  test('still unregisters task transcripts when final scanTask rejects', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const task = lifecycleTask({
+      id: 'task-scan-fail',
+      status: 'inProgress',
+      sessions: [{ tmuxSession: 'kookr-s1', lastStatus: 'inProgress' }] as any,
+    });
+    const unregisterTask = vi.fn();
+    const deps = makeLifecycleDeps({
+      tokenTracker: {
+        unregister: vi.fn(),
+        unregisterTask,
+        scanTask: vi.fn().mockRejectedValue(new Error('disk error')),
+        getUsage: vi.fn(),
+      },
+    });
+    (deps.taskStore as any).updateTokenUsage = vi.fn();
+    (deps.taskStore.getTask as ReturnType<typeof vi.fn>).mockReturnValue(task);
+
+    await cancelTask('task-scan-fail', deps);
+
+    expect(unregisterTask).toHaveBeenCalledWith('task-scan-fail');
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('final token scan failed for task task-scan-fail'),
+      'disk error',
+    );
+    warnSpy.mockRestore();
+  });
+
+  test('falls back to unregistering all session transcripts after adapter.stop() when unregisterTask is absent', async () => {
+    const events: string[] = [];
+    const task = lifecycleTask({
+      id: 'task-no-unregister-task',
+      status: 'inProgress',
+      sessions: [
+        { tmuxSession: 'kookr-s1', lastStatus: 'inProgress', transcriptPath: '/t/s1.jsonl' },
+        { tmuxSession: 'kookr-s2', lastStatus: 'inProgress', transcriptPath: '/t/s2.jsonl' },
+      ] as any,
+    });
+    const deps = makeLifecycleDeps({
+      adapter: {
+        stop: vi.fn(async (name: string) => {
+          events.push(`stop:${name}`);
+        }),
+      },
+      tokenTracker: {
+        unregister: vi.fn((path: string) => {
+          events.push(`unregister:${path}`);
+        }),
+        scanTask: vi.fn(async () => {
+          events.push('scanTask');
+          return false;
+        }),
+        getUsage: vi.fn(() => undefined),
+      },
+    });
+    (deps.taskStore as any).updateTokenUsage = vi.fn();
+    (deps.taskStore.getTask as ReturnType<typeof vi.fn>).mockReturnValue(task);
+
+    await cancelTask('task-no-unregister-task', deps);
+
+    expect(events).toEqual([
+      'stop:kookr-s1',
+      'stop:kookr-s2',
+      'scanTask',
+      'unregister:/t/s1.jsonl',
+      'unregister:/t/s2.jsonl',
+    ]);
+  });
+
+  test('completeTask throws InvalidTransitionError when a concurrent cancel wins while awaiting scanTask', async () => {
+    const inProgress = lifecycleTask({
+      id: 'task-race-cancel',
+      status: 'inProgress',
+      sessions: [{ tmuxSession: 'kookr-s1', lastStatus: 'inProgress' }] as any,
+    });
+    const cancelled = { ...inProgress, status: 'cancelled' as const };
+    const unregisterTask = vi.fn();
+    const deps = makeLifecycleDeps({
+      tokenTracker: {
+        unregister: vi.fn(),
+        unregisterTask,
+        scanTask: vi.fn(async () => {
+          (deps.taskStore.getTask as ReturnType<typeof vi.fn>).mockReturnValue(cancelled);
+          return false;
+        }),
+        getUsage: vi.fn(() => undefined),
+      },
+    });
+    (deps.taskStore as any).updateTokenUsage = vi.fn();
+    (deps.taskStore.getTask as ReturnType<typeof vi.fn>).mockReturnValue(inProgress);
+
+    await expect(completeTask('task-race-cancel', deps)).rejects.toThrow(InvalidTransitionError);
+    expect(deps.taskStore.completeTask).not.toHaveBeenCalled();
+    expect(unregisterTask).not.toHaveBeenCalled();
+  });
+
+  test('completeTask proceeds on the re-read task when a concurrent terminate wins while awaiting scanTask', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask({ prompt: 'race terminate', cwd: '/repo', agentType: 'agy-cli' });
+    taskStore.startTask(task.id);
+    taskStore.addSession(task.id, aSession({
+      tmuxSession: 'kookr-race-term',
+      agentType: 'agy-cli',
+      cwd: '/repo',
+      lastStatus: 'completed',
+    }));
+
+    const unregisterTask = vi.fn();
+    const deps = makeLifecycleDeps({
+      taskStore,
+      tokenTracker: {
+        unregister: vi.fn(),
+        unregisterTask,
+        scanTask: vi.fn(async () => {
+          taskStore.terminateTask(task.id);
+          return false;
+        }),
+        getUsage: vi.fn(() => undefined),
+      },
+    });
+
+    await completeTask(task.id, deps);
+
+    expect(taskStore.getTask(task.id)?.status).toBe('completed');
+    expect(unregisterTask).toHaveBeenCalledWith(task.id);
+  });
+
+  test('TaskLifecycleCommands.completeTask reports already_terminal when a concurrent cancel wins during scanTask', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask({ prompt: 'race cmd cancel', cwd: '/repo', agentType: 'agy-cli' });
+    taskStore.startTask(task.id);
+    taskStore.addSession(task.id, aSession({
+      tmuxSession: 'kookr-race-cmd',
+      agentType: 'agy-cli',
+      cwd: '/repo',
+      lastStatus: 'running',
+    }));
+    taskStore.setPendingSignal(task.id, { kind: 'completion_ready', raisedAt: '2026-01-02T00:00:00.000Z' });
+
+    const clearPendingSignalSpy = vi.spyOn(taskStore, 'clearPendingSignal');
+    const broadcastToAll = vi.fn();
+    const deps = makeLifecycleDeps({
+      taskStore,
+      tokenTracker: {
+        unregister: vi.fn(),
+        unregisterTask: vi.fn(),
+        scanTask: vi.fn(async () => {
+          taskStore.cancelTask(task.id);
+          return false;
+        }),
+        getUsage: vi.fn(() => undefined),
+      },
+    });
+    const commands = new TaskLifecycleCommands({
+      taskStore,
+      monitor: { getAgentEvents: () => [] },
+      queue: { purgeTask: vi.fn() },
+      adapter: deps.adapter,
+      hookWatcher: deps.hookWatcher,
+      watchdog: deps.watchdog,
+      serverCwd: '/repo',
+      broadcastToAll,
+      getLifecycleDeps: () => deps,
+    } as never);
+
+    const result = await commands.completeTask(task.id);
+
+    expect(result).toMatchObject({ outcome: 'already_terminal' });
+    expect(taskStore.getTask(task.id)?.status).toBe('cancelled');
+    expect(clearPendingSignalSpy).not.toHaveBeenCalled();
+    expect(broadcastToAll).not.toHaveBeenCalled();
+  });
+
+  test('direct cleanupSessionResources waits for adapter.stop() and flushes before unregistering', async () => {
+    const events: string[] = [];
+    const task = lifecycleTask({
+      id: 'task-direct-cleanup',
+      status: 'inProgress',
+      sessions: [{ tmuxSession: 'kookr-s1', lastStatus: 'inProgress', transcriptPath: '/t/direct.jsonl' }] as any,
+    });
+    const deps = makeLifecycleDeps({
+      adapter: {
+        stop: vi.fn(async () => {
+          events.push('stop');
+        }),
+      },
+      tokenTracker: {
+        unregister: vi.fn(() => {
+          events.push('unregister');
+        }),
+        scanTask: vi.fn(async () => {
+          events.push('scanTask');
+          return false;
+        }),
+        getUsage: vi.fn(() => undefined),
+      },
+    });
+    (deps.taskStore as any).updateTokenUsage = vi.fn();
+    (deps.taskStore.findTaskBySession as ReturnType<typeof vi.fn>).mockReturnValue(task);
+
+    await cleanupSessionResources('kookr-s1', deps);
+
+    expect(events).toEqual(['stop', 'scanTask', 'unregister']);
   });
 });
 
