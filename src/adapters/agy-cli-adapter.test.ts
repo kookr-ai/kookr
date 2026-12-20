@@ -347,6 +347,63 @@ describe('AgyCliAdapter', () => {
     });
   });
 
+  test('skips parent-only tokenUsage writes on Stop and stop() when externalTokenTracking is enabled', async () => {
+    const adapter = new AgyCliAdapter(backend, taskStore, {
+      sessionRoot,
+      pluginDir: '',
+      promptBracketedPaste: false,
+      promptReadyTimeoutMs: 0,
+      promptSubmitConfirmTimeoutMs: 50,
+      promptSubmitRetries: 0,
+      externalTokenTracking: true,
+    });
+    const task = taskStore.createTask('External metering', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const sessionId = 'kookr-agy-external-tokens';
+    const transcriptFile = join(sessionRoot, 'agy-external-transcript.jsonl');
+    writeFileSync(
+      transcriptFile,
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-helium-xhigh',
+        input_tokens: 100,
+        cache_read_tokens: 200,
+        output_tokens: 10,
+        content: 'Done.',
+      }) + '\n',
+    );
+    await adapter.launch(task.id, 'Go', '/workspace/repo', {
+      tmuxName: sessionId,
+      skipReadinessPoll: true,
+    });
+    // Simulate TokenTracker having already recorded aggregated parent+child totals.
+    const aggregated = {
+      inputTokens: 9000,
+      outputTokens: 800,
+      cacheReadTokens: 50000,
+      cacheWriteTokens: 0,
+      costUsd: 0,
+      model: 'gemini-helium-xhigh',
+    };
+    taskStore.updateTokenUsage(task.id, aggregated);
+
+    adapter.injectHookEvent(
+      sessionId,
+      JSON.stringify({
+        conversationId: 'conv-parent-ext',
+        rootConversationId: 'conv-parent-ext',
+        hookEventName: 'Stop',
+        cwd: '/workspace/repo',
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        transcriptPath: transcriptFile,
+      }),
+    );
+    await adapter.stop(sessionId);
+
+    expect(taskStore.getTask(task.id)?.tokenUsage).toEqual(aggregated);
+  });
+
   describe('PreInvocation(0) wakeup filtering', () => {
     // Verified against live agy hook logs: on real user turns, initialNumSteps
     // includes the triggering USER_INPUT (e.g. step 4 -> initialNumSteps 5).

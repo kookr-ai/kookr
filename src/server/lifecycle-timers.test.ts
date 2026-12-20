@@ -1438,6 +1438,68 @@ describe('startLifecycleTimers token usage scan', () => {
       clearAllTimers(handles);
     }
   });
+
+  test.each([
+    ['cacheReadTokens', { cacheReadTokens: 4_000 }],
+    ['cacheWriteTokens', { cacheWriteTokens: 1_500 }],
+  ] as const)('saves usage again when only %s changed', async (field, delta) => {
+    vi.useFakeTimers();
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask({ prompt: 'cache-only step update', cwd: '/tmp' });
+    taskStore.addSession(task.id, aSession({ tmuxSession: `agent-${field}`, lastStatus: 'running' }));
+    const counts = {
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 200,
+      cacheWriteTokens: 50,
+      costUsd: 0,
+      model: 'gemini-helium-xhigh',
+    };
+    taskStore.updateTokenUsage(task.id, counts);
+    const updated = { ...counts, [field]: counts[field] + delta[field] };
+    const recordTokenActivity = vi.fn();
+    const handles = startLifecycleTimers({
+      monitor: {
+        getSnapshot: () => [],
+        getAgentEvents: () => [],
+        applyWatchdogVerdict: vi.fn(),
+        sampleFindingEvidence: vi.fn(),
+        getCurrentAnomaly: vi.fn(),
+      } as any,
+      taskStore,
+      queue: new AttentionQueue(),
+      adapter: { captureDisplay: vi.fn(async () => '') } as any,
+      adapterRegistry: {} as any,
+      tokenTracker: {
+        scanGrowth: vi.fn(async () => []),
+        scanAll: vi.fn(async () => undefined),
+        getTrackedTaskIds: vi.fn(() => [task.id]),
+        getUsage: vi.fn(() => updated),
+      } as any,
+      watchdog: {
+        getTrackedAgents: vi.fn(() => []),
+        recordTokenActivity,
+        tick: vi.fn(),
+      } as any,
+      hookWatcher: { drainNow: vi.fn(async () => undefined) } as any,
+      terminalBackend: { listSessions: vi.fn(async () => []) } as any,
+      hooksDir: '/tmp/hooks',
+      tasksFile: '/tmp/tasks.json',
+      serverCwd: '/tmp/repo',
+      saveIntervalMs: 60_000,
+      livenessIntervalMs: 60_000,
+      broadcastToAll: vi.fn(),
+      budgetChecker: new BudgetChecker(0),
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(taskStore.getTask(task.id)?.tokenUsage?.[field]).toBe(updated[field]);
+      expect(recordTokenActivity).toHaveBeenCalledWith(`agent-${field}`);
+    } finally {
+      clearAllTimers(handles);
+    }
+  });
 });
 
 describe('startLifecycleTimers hung-task reaper wiring (issue #1526 Phase A)', () => {

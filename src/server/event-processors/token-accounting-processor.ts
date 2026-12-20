@@ -1,5 +1,6 @@
 import type { Task } from '../../core/tasks.js';
 import type { AgentEvent } from '../../core/types.js';
+import type { TranscriptRegisterOptions } from '../../core/token-tracker.js';
 import { deriveSubagentTranscriptPath } from '../../core/subagent-transcript-path.js';
 
 type TokenOwnerTask = Pick<Task, 'id' | 'agentType'>;
@@ -9,7 +10,7 @@ interface TaskSessionLookup {
 }
 
 interface TranscriptRegistry {
-  register(transcriptPath: string, taskId: string): void;
+  register(transcriptPath: string, taskId: string, options?: TranscriptRegisterOptions): void;
   /** Stop tracking one transcript. Optional so narrow test doubles keep working. */
   unregister?(transcriptPath: string): void;
 }
@@ -38,21 +39,32 @@ export function createTokenAccountingProcessor({
   taskLookup,
   transcriptRegistry,
 }: TokenAccountingProcessorDeps): TokenAccountingProcessor {
-  // Pending transcript registrations: if session_start arrives before the task
-  // is findable (race between hook event and task creation), retry on next event.
-  const pendingTranscriptRegistrations = new Map<string, string>();
+  // Pending transcript registrations: if session_start (or an agy stop) arrives
+  // before the task is findable (race between hook event and task creation),
+  // keep every unseen path so parent and child registrations do not clobber
+  // each other before the next event drains them.
+  const pendingTranscriptRegistrations = new Map<string, Set<string>>();
 
-  // The shared TokenTracker parses the Claude Code transcript schema
-  // (`message.usage` with `input_tokens`/`output_tokens`/…). Grok Build writes a
-  // different JSONL schema and is metered by its own adapter at stop time
-  // (issue #1581); registering a Grok transcript here would only yield phantom
-  // all-zero usage (empty Claude-format buckets), which the periodic/stop token
-  // scans then write over the adapter's real counts. Skip non-Claude transcripts.
-  const registerClaudeTranscript = (task: TokenOwnerTask, transcriptPath: string): void => {
-    // opencode, grok-build, and agy-cli use non-Claude transcript schemas and
-    // meter token usage directly inside their own adapters; skip them here so
-    // Claude's TokenTracker does not overwrite real counts with zeros.
-    if (task.agentType === 'grok-build' || task.agentType === 'opencode' || task.agentType === 'agy-cli') return;
+  const queuePending = (tmuxName: string, transcriptPath: string): void => {
+    let paths = pendingTranscriptRegistrations.get(tmuxName);
+    if (!paths) {
+      paths = new Set<string>();
+      pendingTranscriptRegistrations.set(tmuxName, paths);
+    }
+    paths.add(transcriptPath);
+  };
+
+  // The shared TokenTracker parses Claude Code (`message.usage`) and
+  // Antigravity CLI (`PLANNER_RESPONSE`) transcript schemas incrementally.
+  // Grok Build and opencode write different schemas and meter token usage
+  // inside their own adapters; skip them here so TokenTracker does not
+  // overwrite real counts with zeros.
+  const registerTranscript = (task: TokenOwnerTask, transcriptPath: string): void => {
+    if (task.agentType === 'grok-build' || task.agentType === 'opencode') return;
+    if (task.agentType === 'agy-cli') {
+      transcriptRegistry.register(transcriptPath, task.id, { format: 'agy' });
+      return;
+    }
     transcriptRegistry.register(transcriptPath, task.id);
   };
 
@@ -65,15 +77,22 @@ export function createTokenAccountingProcessor({
       // Token tracking runs for ALL parentages: a cross-session child writing to
       // the same Kookr hook file still has tokens that should roll up to the
       // parent task. The token tracker is path-keyed, so a child SessionStart
-      // with a distinct transcriptPath registers a separate transcript that
-      // findTaskBySession associates with the parent task. See
-      // rfc-activity-log-reliability §3.
+      // (or Stop for agy-cli if SessionStart was missed) with a distinct
+      // transcriptPath registers a separate transcript associated with the
+      // parent task. See rfc-activity-log-reliability §3.
       if (event.type === 'session_start' && event.transcriptPath) {
         const task = taskLookup.findTaskBySession(tmuxName);
         if (task) {
-          registerClaudeTranscript(task, event.transcriptPath);
+          registerTranscript(task, event.transcriptPath);
         } else {
-          pendingTranscriptRegistrations.set(tmuxName, event.transcriptPath);
+          queuePending(tmuxName, event.transcriptPath);
+        }
+      }
+
+      if ((event.type === 'stop' || event.type === 'stop_failure') && event.transcriptPath) {
+        const task = taskLookup.findTaskBySession(tmuxName);
+        if (task?.agentType === 'agy-cli') {
+          registerTranscript(task, event.transcriptPath);
         }
       }
 
@@ -88,8 +107,8 @@ export function createTokenAccountingProcessor({
       if (event.type === 'subagent_start') {
         const guessed = deriveSubagentTranscriptPath(event.transcriptPath, event.agentId);
         const parentTask = guessed ? taskLookup.findTaskBySession(tmuxName) : null;
-        if (guessed && parentTask) {
-          registerClaudeTranscript(parentTask, guessed);
+        if (guessed && parentTask && parentTask.agentType !== 'agy-cli') {
+          registerTranscript(parentTask, guessed);
           if (guessedSubagentPaths.size >= MAX_GUESSED_SUBAGENT_PATHS) {
             const oldest = guessedSubagentPaths.keys().next().value;
             if (oldest !== undefined) guessedSubagentPaths.delete(oldest);
@@ -114,17 +133,20 @@ export function createTokenAccountingProcessor({
             transcriptRegistry.unregister?.(guessed);
           }
           const parentTask = taskLookup.findTaskBySession(tmuxName);
-          if (parentTask) {
-            registerClaudeTranscript(parentTask, event.agentTranscriptPath);
+          if (parentTask && parentTask.agentType !== 'agy-cli') {
+            registerTranscript(parentTask, event.agentTranscriptPath);
           }
         }
       }
 
-      // Retry pending registration on any subsequent event.
-      if (pendingTranscriptRegistrations.has(tmuxName)) {
+      // Retry pending registrations on any subsequent event.
+      const pending = pendingTranscriptRegistrations.get(tmuxName);
+      if (pending) {
         const task = taskLookup.findTaskBySession(tmuxName);
         if (task) {
-          registerClaudeTranscript(task, pendingTranscriptRegistrations.get(tmuxName)!);
+          for (const transcriptPath of pending) {
+            registerTranscript(task, transcriptPath);
+          }
           pendingTranscriptRegistrations.delete(tmuxName);
         }
       }

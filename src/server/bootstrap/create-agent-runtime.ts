@@ -259,6 +259,10 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
     env: deps.agyEnv ?? process.env,
     resolveDefaultEffort: () => deps.getAgentEffort?.()['agy-cli'],
     probeExec: effectiveAgyProbeExec,
+    // The Kookr server tracks agy-cli parent + subagent transcripts live inside
+    // TokenTracker; disable the adapter's parent-only Stop/stop() rescan so it
+    // never overwrites aggregated parent+child totals.
+    externalTokenTracking: true,
   });
   const agyPreflight = await agyCliAdapter.preflight();
   if (agyPreflight.kind === 'ok') {

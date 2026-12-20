@@ -7,21 +7,27 @@ import { collectBootTranscriptRegistrations } from './boot-transcript-registrati
 function makeTask(overrides: {
   id: string;
   status: TaskStatus;
-  sessions: Array<{ transcriptPath?: string; agentType?: AgentType }>;
+  agentType?: AgentType;
+  sessions: Array<{
+    transcriptPath?: string;
+    agentType?: AgentType;
+    childSessionIds?: Record<string, { firstSeenAt: string; transcriptPath?: string; reason: 'inherited_settings' }>;
+  }>;
 }): Task {
   return {
     id: overrides.id,
     prompt: 'p',
     cwd: '/tmp',
-    agentType: 'claude-code',
+    agentType: overrides.agentType ?? 'claude-code',
     status: overrides.status,
     createdAt: new Date(0),
     sessions: overrides.sessions.map((s, i) => ({
       tmuxSession: `${overrides.id}-s${i}`,
-      agentType: s.agentType ?? 'claude-code',
+      agentType: s.agentType,
       cwd: '/tmp',
       createdAt: new Date(0),
       ...(s.transcriptPath ? { transcriptPath: s.transcriptPath } : {}),
+      ...(s.childSessionIds ? { childSessionIds: s.childSessionIds } : {}),
     })),
   } as unknown as Task;
 }
@@ -73,12 +79,85 @@ describe('collectBootTranscriptRegistrations', () => {
     ]);
   });
 
+  test('falls back to task.agentType when session.agentType is omitted for non-Claude tasks', () => {
+    const tasks = [
+      makeTask({
+        id: 'codex-legacy',
+        status: 'inProgress',
+        agentType: 'codex-cli',
+        sessions: [{ transcriptPath: '/t/codex-rollout.jsonl', agentType: undefined }],
+      }),
+    ];
+    expect(collectBootTranscriptRegistrations(tasks)).toEqual([]);
+  });
+
   test('skips sessions without a transcript path', () => {
     const tasks = [
       makeTask({ id: 't', status: 'inProgress', sessions: [{}, { transcriptPath: '/t/has.jsonl' }] }),
     ];
     expect(collectBootTranscriptRegistrations(tasks)).toEqual([
       { transcriptPath: '/t/has.jsonl', taskId: 't' },
+    ]);
+  });
+
+  test('registers non-terminal agy-cli parent and persisted child transcripts with format agy, deduped', () => {
+    const tasks = [
+      makeTask({
+        id: 'agy-live',
+        status: 'inProgress',
+        agentType: 'agy-cli',
+        sessions: [
+          {
+            transcriptPath: '/agy/parent.jsonl',
+            agentType: 'agy-cli',
+            childSessionIds: {
+              'child-1': { firstSeenAt: '2026-12-20T00:00:00Z', transcriptPath: '/agy/child-1.jsonl', reason: 'inherited_settings' },
+              'child-dup': { firstSeenAt: '2026-12-20T00:00:00Z', transcriptPath: '/agy/parent.jsonl', reason: 'inherited_settings' },
+              'child-no-path': { firstSeenAt: '2026-12-20T00:00:00Z', reason: 'inherited_settings' },
+            },
+          },
+        ],
+      }),
+      makeTask({
+        id: 'agy-legacy',
+        status: 'inProgress',
+        agentType: 'agy-cli',
+        sessions: [{ transcriptPath: '/agy/legacy.jsonl', agentType: undefined }],
+      }),
+      makeTask({
+        id: 'agy-done',
+        status: 'completed',
+        agentType: 'agy-cli',
+        sessions: [
+          {
+            transcriptPath: '/agy/done.jsonl',
+            agentType: 'agy-cli',
+            childSessionIds: {
+              'child-done': { firstSeenAt: '2026-12-20T00:00:00Z', transcriptPath: '/agy/done-child.jsonl', reason: 'inherited_settings' },
+            },
+          },
+        ],
+      }),
+      makeTask({
+        id: 'claude-with-child',
+        status: 'inProgress',
+        agentType: 'claude-code',
+        sessions: [
+          {
+            transcriptPath: '/claude/parent.jsonl',
+            agentType: 'claude-code',
+            childSessionIds: {
+              'cross': { firstSeenAt: '2026-12-20T00:00:00Z', transcriptPath: '/claude/cross.jsonl', reason: 'inherited_settings' },
+            },
+          },
+        ],
+      }),
+    ];
+    expect(collectBootTranscriptRegistrations(tasks)).toEqual([
+      { transcriptPath: '/agy/parent.jsonl', taskId: 'agy-live', format: 'agy' },
+      { transcriptPath: '/agy/child-1.jsonl', taskId: 'agy-live', format: 'agy' },
+      { transcriptPath: '/agy/legacy.jsonl', taskId: 'agy-legacy', format: 'agy' },
+      { transcriptPath: '/claude/parent.jsonl', taskId: 'claude-with-child' },
     ]);
   });
 });

@@ -1139,6 +1139,138 @@ describe('TokenTracker', () => {
     expect(tracker.getUsage('task-1')).toBeUndefined();
     expect(tracker.getTrackedTaskIds()).toEqual([]);
   });
+
+  describe('Antigravity CLI (agy) transcripts', () => {
+    test('scans parent and subagent transcripts incrementally with honest-zero pricing for unpriced Gemini models', async () => {
+      const parentPath = join(dir, 'agy-parent.jsonl');
+      const childPath = join(dir, 'agy-child.jsonl');
+      writeJsonl(parentPath, [
+        { step_index: 0, type: 'USER_INPUT', content: 'Fix it' },
+        { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-helium-xhigh', input_tokens: 1000, cache_read_tokens: 2000, output_tokens: 150 },
+      ]);
+      writeJsonl(childPath, [
+        { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-helium-high', input_tokens: 3000, cache_read_tokens: 5000, output_tokens: 400 },
+      ]);
+
+      tracker.register(parentPath, 'agy-task', { format: 'agy' });
+      tracker.register(childPath, 'agy-task', { format: 'agy' });
+
+      // Pre-existing bytes are not reported as fresh streaming growth.
+      expect(await tracker.scanGrowth()).toEqual([]);
+
+      await tracker.scanAll();
+      expect(tracker.readCount).toBe(2);
+      expect(tracker.getUsage('agy-task')).toEqual({
+        inputTokens: 4000,
+        outputTokens: 550,
+        cacheReadTokens: 7000,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+        model: 'gemini-helium-high',
+      });
+      expect(tracker.getModel('agy-task')).toBe('gemini-helium-high');
+
+      // Re-scanning unchanged files does not re-read disk bytes.
+      await tracker.scanAll();
+      expect(tracker.readCount).toBe(2);
+
+      // Appending a new parent step plus a mid-write partial line updates totals cleanly.
+      const partial = '{"step_index":3,"type":"PLANNER_RESPONSE"';
+      appendJsonl(parentPath, [
+        { step_index: 2, type: 'PLANNER_RESPONSE', model: 'gemini-helium-xhigh', input_tokens: 500, cache_read_tokens: 1000, output_tokens: 100 },
+      ]);
+      appendFileSync(parentPath, partial, 'utf-8');
+
+      const growths = await tracker.scanGrowth();
+      expect(growths).toHaveLength(1);
+      expect(growths[0].taskId).toBe('agy-task');
+
+      await tracker.scanAll();
+      expect(tracker.getUsage('agy-task')).toEqual({
+        inputTokens: 4500,
+        outputTokens: 650,
+        cacheReadTokens: 8000,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+        model: 'gemini-helium-high',
+      });
+    });
+
+    test('deduplicates repeated step_index across incremental scans and resets on truncation', async () => {
+      const path = join(dir, 'agy-dedup.jsonl');
+      writeJsonl(path, [
+        { step_index: 5, type: 'PLANNER_RESPONSE', model: 'gemini-helium-xhigh', input_tokens: 100, cache_read_tokens: 200, output_tokens: 20 },
+      ]);
+      tracker.register(path, 'agy-task', { format: 'agy' });
+      await tracker.scanAll();
+
+      // Same step_index re-emitted with updated counts and model replaces the prior entry.
+      appendJsonl(path, [
+        { step_index: 5, type: 'PLANNER_RESPONSE', model: 'gemini-helium-high', input_tokens: 100, cache_read_tokens: 300, output_tokens: 60 },
+        { step_index: 6, type: 'CHECKPOINT', input_tokens: 9999, output_tokens: 9999 },
+      ]);
+      await tracker.scanAll();
+      expect(tracker.getUsage('agy-task')).toEqual({
+        inputTokens: 100,
+        outputTokens: 60,
+        cacheReadTokens: 300,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+        model: 'gemini-helium-high',
+      });
+
+      // File truncated and rewritten: prior step map resets instead of double-counting.
+      writeJsonl(path, [
+        { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', input_tokens: 50, cache_read_tokens: 10, output_tokens: 5 },
+      ]);
+      await tracker.scanAll();
+      expect(tracker.getUsage('agy-task')).toEqual({
+        inputTokens: 50,
+        outputTokens: 5,
+        cacheReadTokens: 10,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+        model: 'gemini-4-neon-high',
+      });
+    });
+
+    test('prices routed Anthropic models exactly and omits pricingQuality when mixed with unpriced Gemini steps', async () => {
+      const path = join(dir, 'agy-anthropic.jsonl');
+      writeJsonl(path, [
+        { step_index: 1, type: 'PLANNER_RESPONSE', model: 'claude-sonnet-5-5-high', input_tokens: 1_000_000, cache_read_tokens: 0, output_tokens: 1_000_000 },
+      ]);
+      tracker.register(path, 'agy-priced', { format: 'agy' });
+      await tracker.scanAll();
+
+      const priced = tracker.getUsage('agy-priced')!;
+      expect(priced.costUsd).toBeCloseTo(12, 4); // $2 input + $10 output for claude-sonnet-5-5
+      expect(priced.pricingQuality).toBe('exact');
+      expect(priced.model).toBe('claude-sonnet-5-5-high');
+
+      appendJsonl(path, [
+        { step_index: 2, type: 'PLANNER_RESPONSE', model: 'gemini-helium-xhigh', input_tokens: 500, cache_read_tokens: 0, output_tokens: 50 },
+      ]);
+      await tracker.scanAll();
+      const mixed = tracker.getUsage('agy-priced')!;
+      expect(mixed.costUsd).toBeCloseTo(12, 4);
+      expect(mixed.pricingQuality).toBeUndefined();
+    });
+
+    test('scanTask reports changed when only cacheReadTokens increased', async () => {
+      const path = join(dir, 'agy-cache-only.jsonl');
+      writeJsonl(path, [
+        { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-helium-xhigh', input_tokens: 100, cache_read_tokens: 0, output_tokens: 10 },
+      ]);
+      tracker.register(path, 'agy-cache', { format: 'agy' });
+      await tracker.scanTask('agy-cache');
+
+      appendJsonl(path, [
+        { step_index: 2, type: 'PLANNER_RESPONSE', model: 'gemini-helium-xhigh', input_tokens: 0, cache_read_tokens: 4000, output_tokens: 0 },
+      ]);
+      expect(await tracker.scanTask('agy-cache')).toBe(true);
+      expect(tracker.getUsage('agy-cache')?.cacheReadTokens).toBe(4000);
+    });
+  });
 });
 
 describe('estimateCost', () => {

@@ -1,7 +1,19 @@
 import { open, stat } from 'node:fs/promises';
 import { statSync } from 'node:fs';
 import type { TokenUsage } from './types.js';
-import { resolvePricing, estimateCost } from './pricing-tables.js';
+import {
+  resolvePricing,
+  estimateCost,
+  lookupPricingWithEffortFallback,
+} from './pricing-tables.js';
+
+/** Transcript JSONL schema handled by {@link TokenTracker}. */
+export type TranscriptFormat = 'claude' | 'agy';
+
+export interface TranscriptRegisterOptions {
+  /** Transcript schema. Defaults to `'claude'`. */
+  format?: TranscriptFormat;
+}
 
 /**
  * A transcript file that has grown since the last `scanAll`, but whose new bytes
@@ -69,8 +81,25 @@ interface TokenTotals {
   cacheWriteTokens: number;
 }
 
+interface AgyStepUsage {
+  model: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+}
+
+interface RawAgyTranscriptEntry {
+  step_index?: unknown;
+  type?: unknown;
+  model?: unknown;
+  input_tokens?: unknown;
+  output_tokens?: unknown;
+  cache_read_tokens?: unknown;
+}
+
 interface TranscriptState {
   taskId: string;
+  format: TranscriptFormat;
   /**
    * Byte offset into the on-disk transcript up to which `scanOne` has parsed
    * complete records. The incremental reader seeks here and reads only the
@@ -112,6 +141,14 @@ interface TranscriptState {
    * where per-content-block duplicates shared identical usage blocks.
    */
   lastLegacySignature: string | null;
+  /**
+   * Per-`step_index` latest-seen usage for Antigravity (`agy`) transcripts, so
+   * a step re-emitted as it reaches `DONE` replaces its prior counters instead
+   * of double-counting.
+   */
+  agySteps: Map<string, AgyStepUsage>;
+  /** Monotonic fallback key counter for Antigravity steps missing `step_index`. */
+  agyFallbackIdx: number;
 }
 
 function updateBucket(
@@ -185,10 +222,37 @@ function usageMatchesTotals(usage: UsageBlock, totals: UsageBlock): boolean {
     && (usage.cache_creation_input_tokens == null || usage.cache_creation_input_tokens === totals.cache_creation_input_tokens);
 }
 
+function toPositiveFinite(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function isZeroBucket(bucket: UsageBucket): boolean {
+  return bucket.inputTokens === 0
+    && bucket.outputTokens === 0
+    && bucket.cacheReadTokens === 0
+    && bucket.cacheWriteTokens === 0;
+}
+
+function bucketWeight(bucket: UsageBucket): number {
+  return bucket.inputTokens + bucket.outputTokens + bucket.cacheReadTokens + bucket.cacheWriteTokens;
+}
+
+function dominantModel(weights: Map<string, number>): string | null {
+  let bestModel: string | null = null;
+  let bestWeight = -1;
+  for (const [model, weight] of weights) {
+    if (weight > bestWeight) {
+      bestModel = model;
+      bestWeight = weight;
+    }
+  }
+  return bestModel;
+}
+
 /**
- * Tracks token usage across Claude Code transcript JSONL files.
- * Reads incrementally (offset-based) to avoid re-parsing entire files.
- * Aggregates per-task across multiple sessions.
+ * Tracks token usage across Claude Code and Antigravity CLI (`agy`) transcript
+ * JSONL files. Reads incrementally (offset-based) to avoid re-parsing entire
+ * files, and aggregates per-task across all sessions and subagent transcripts.
  */
 export class TokenTracker {
   /** transcript path → incremental state */
@@ -218,7 +282,7 @@ export class TokenTracker {
   cumulativeReadChars = 0;
 
   /** Register a transcript file for a task. */
-  register(transcriptPath: string, taskId: string): void {
+  register(transcriptPath: string, taskId: string, options?: TranscriptRegisterOptions): void {
     if (this.transcripts.has(transcriptPath)) return;
     // Seed byteOffset to the file's current size so scanGrowth treats
     // pre-existing bytes as "already accounted for" rather than as fresh
@@ -228,6 +292,7 @@ export class TokenTracker {
     try { initialByteOffset = statSync(transcriptPath).size; } catch { /* file not created yet */ }
     this.transcripts.set(transcriptPath, {
       taskId,
+      format: options?.format ?? 'claude',
       parseByteOffset: 0,
       byteOffset: initialByteOffset,
       tokenBuckets: new Map(),
@@ -236,6 +301,8 @@ export class TokenTracker {
       models: new Set(),
       perMsgUsage: new Map(),
       lastLegacySignature: null,
+      agySteps: new Map(),
+      agyFallbackIdx: 0,
     });
     let paths = this.taskToTranscripts.get(taskId);
     if (!paths) {
@@ -313,7 +380,12 @@ export class TokenTracker {
       const before = totalTokenCounts(state);
       await this.scanOne(path, state);
       const after = totalTokenCounts(state);
-      if (after.inputTokens !== before.inputTokens || after.outputTokens !== before.outputTokens) {
+      if (
+        after.inputTokens !== before.inputTokens
+        || after.outputTokens !== before.outputTokens
+        || after.cacheReadTokens !== before.cacheReadTokens
+        || after.cacheWriteTokens !== before.cacheWriteTokens
+      ) {
         changed = true;
       }
     }
@@ -329,12 +401,46 @@ export class TokenTracker {
     let cacheWriteTokens = 0;
     let costUsd = 0;
     let pricingQuality: TokenUsage['pricingQuality'];
+    let hasUnpricedAgy = false;
     let model: string | null = null;
+    const agyModelWeights = new Map<string, number>();
 
     for (const path of this.taskToTranscripts.get(taskId) ?? []) {
       const state = this.transcripts.get(path);
       if (!state) continue;
       found = true;
+
+      if (state.format === 'agy') {
+        for (const bucket of state.tokenBuckets.values()) {
+          if (isZeroBucket(bucket)) continue;
+          inputTokens += bucket.inputTokens;
+          outputTokens += bucket.outputTokens;
+          cacheReadTokens += bucket.cacheReadTokens;
+          cacheWriteTokens += bucket.cacheWriteTokens;
+          if (bucket.model) {
+            agyModelWeights.set(
+              bucket.model,
+              (agyModelWeights.get(bucket.model) ?? 0) + bucketWeight(bucket),
+            );
+          }
+          // Antigravity runs subscription-plan models without published API
+          // rates alongside routed Anthropic models: exact match (with effort
+          // suffix stripped) bills normally; misses record honest-zero cost
+          // instead of falling back to Claude Sonnet pricing.
+          const pricing = bucket.model ? lookupPricingWithEffortFallback(bucket.model) : null;
+          if (pricing) {
+            costUsd += estimateCost(
+              bucket.inputTokens, bucket.outputTokens,
+              bucket.cacheWriteTokens, bucket.cacheReadTokens, pricing,
+            );
+            if (pricingQuality !== 'fallback') pricingQuality = 'exact';
+          } else {
+            hasUnpricedAgy = true;
+          }
+        }
+        continue;
+      }
+
       model ??= firstObservedModel(state);
       for (const bucket of state.tokenBuckets.values()) {
         inputTokens += bucket.inputTokens;
@@ -366,16 +472,19 @@ export class TokenTracker {
     }
 
     if (!found) return undefined;
+    const resolvedModel = model ?? dominantModel(agyModelWeights);
+    const resolvedPricingQuality =
+      pricingQuality === 'fallback' ? 'fallback' : hasUnpricedAgy ? undefined : pricingQuality;
     return {
       inputTokens,
       outputTokens,
       cacheReadTokens,
       cacheWriteTokens,
       costUsd,
-      // Same as getModel: the first model the transcripts report, verbatim
-      // (dated ids included); the dashboard shows it as what ran (#3559).
-      ...(model ? { model } : {}),
-      ...(pricingQuality ? { pricingQuality } : {}),
+      // Same as getModel: the first model Claude transcripts report (or the
+      // dominant model across Antigravity steps), verbatim (#3559).
+      ...(resolvedModel ? { model: resolvedModel } : {}),
+      ...(resolvedPricingQuality ? { pricingQuality: resolvedPricingQuality } : {}),
     };
   }
 
@@ -386,19 +495,33 @@ export class TokenTracker {
 
   /**
    * First model observed across the task's registered transcripts, verbatim
-   * (`<synthetic>` placeholders skipped). It answers "which model did this
-   * task run on": `getUsage` carries it as `TokenUsage.model`, and the
+   * (`<synthetic>` placeholders skipped). For Antigravity transcripts, picks
+   * the highest-token-weight model across steps. It answers "which model did
+   * this task run on": `getUsage` carries it as `TokenUsage.model`, and the
    * cost-comparison surface shows it per Claude row and checks it for the R17
    * pricing-staleness banner.
    */
   getModel(taskId: string): string | null {
+    const agyModelWeights = new Map<string, number>();
+    let agyFirstModel: string | null = null;
     for (const path of this.taskToTranscripts.get(taskId) ?? []) {
       const state = this.transcripts.get(path);
       if (!state) continue;
+      if (state.format === 'agy') {
+        agyFirstModel ??= firstObservedModel(state);
+        for (const bucket of state.tokenBuckets.values()) {
+          if (!bucket.model || isZeroBucket(bucket)) continue;
+          agyModelWeights.set(
+            bucket.model,
+            (agyModelWeights.get(bucket.model) ?? 0) + bucketWeight(bucket),
+          );
+        }
+        continue;
+      }
       const model = firstObservedModel(state);
       if (model) return model;
     }
-    return null;
+    return dominantModel(agyModelWeights) ?? agyFirstModel;
   }
 
   private scanOne(path: string, state: TranscriptState): Promise<void> {
@@ -448,6 +571,8 @@ export class TokenTracker {
       state.models.clear();
       state.perMsgUsage.clear();
       state.lastLegacySignature = null;
+      state.agySteps.clear();
+      state.agyFallbackIdx = 0;
     }
 
     // Read only the appended bytes ([start, size)) from the byte offset, never
@@ -503,8 +628,53 @@ export class TokenTracker {
       // A valid JSON line need not be an object (`null`, `42`, `"x"`, `[]`).
       if (!isJsonObject(parsed)) continue;
 
-      this.processEntry(state, parsed as TranscriptCostEntry);
+      if (state.format === 'agy') {
+        this.processAgyEntry(state, parsed as RawAgyTranscriptEntry);
+      } else {
+        this.processEntry(state, parsed as TranscriptCostEntry);
+      }
     }
+  }
+
+  private processAgyEntry(state: TranscriptState, entry: RawAgyTranscriptEntry): void {
+    if (entry.type !== 'PLANNER_RESPONSE') return;
+    const inputTokens = toPositiveFinite(entry.input_tokens);
+    const outputTokens = toPositiveFinite(entry.output_tokens);
+    const cacheReadTokens = toPositiveFinite(entry.cache_read_tokens);
+    if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0) return;
+
+    const key =
+      typeof entry.step_index === 'number' && Number.isFinite(entry.step_index)
+        ? `step:${entry.step_index}`
+        : `anon:${state.agyFallbackIdx++}`;
+    const model = typeof entry.model === 'string' && entry.model.length > 0 ? entry.model : null;
+    const previous = state.agySteps.get(key);
+    if (previous) {
+      updateBucket(
+        state,
+        previous.model,
+        {
+          input_tokens: previous.inputTokens,
+          output_tokens: previous.outputTokens,
+          cache_read_input_tokens: previous.cacheReadTokens,
+          cache_creation_input_tokens: 0,
+        },
+        -1,
+      );
+    }
+    state.agySteps.set(key, { model, inputTokens, outputTokens, cacheReadTokens });
+    rememberModel(state, model ?? undefined);
+    updateBucket(
+      state,
+      model,
+      {
+        input_tokens: inputTokens,
+        output_tokens: outputTokens,
+        cache_read_input_tokens: cacheReadTokens,
+        cache_creation_input_tokens: 0,
+      },
+      1,
+    );
   }
 
   private processEntry(state: TranscriptState, entry: TranscriptCostEntry): void {

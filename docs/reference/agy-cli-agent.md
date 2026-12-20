@@ -46,7 +46,9 @@ Subagent hooks carry `conversationId !== rootConversationId` and are classified 
 
 ### Token Metering and Resume
 
-- `src/adapters/agy-transcript-scanner.ts` reads `PLANNER_RESPONSE` records from Antigravity's `transcript_full.jsonl`, deduplicates by `step_index`, sums uncached `input_tokens`, `output_tokens`, and `cache_read_tokens`, and updates `TaskStore.tokenUsage` on `Stop` and session teardown. `TokenAccountingProcessor` skips `agy-cli` so Claude's `TokenTracker` never overwrites these counts.
+- On the Kookr server, `TokenAccountingProcessor` and `collectBootTranscriptRegistrations` register Antigravity parent and subagent (`childSessionIds`) `transcript_full.jsonl` files with `TokenTracker` using `format: 'agy'`. `TokenTracker` reads newly appended `PLANNER_RESPONSE` lines incrementally (stat-first, offset-based), deduplicates by `step_index`, sums uncached `input_tokens`, `output_tokens`, and `cache_read_tokens` across parent and child transcripts, and updates `TaskStore.tokenUsage` every 5 s (plus immediately on `Stop`/`StopFailure`) so live fleet token rates (`FleetVitals`), watchdog freshness, and task totals stay current mid-turn.
+- Pricing uses exact model lookup (with trailing effort suffixes `-low`/`-medium`/`-high`/`-xhigh`/`-max` stripped) via `lookupPricingWithEffortFallback`; models without published API rates (such as Gemini Helium / Neon / Carbon / Hydrogen) record honest-zero `costUsd: 0` instead of falling back to Claude Sonnet pricing.
+- `AgyCliAdapter` sets `externalTokenTracking: true` under the server so its standalone `Stop`/`stop()` helper (`src/adapters/agy-transcript-scanner.ts`) never overwrites `TokenTracker`'s parent+child totals with parent-only counts. Standalone adapter callers without `TokenTracker` keep the stop-time fallback.
 - `agy-cli` supports native resume (`--resume <conversationId>`) via `ResumeContext` on reopen and crash recovery.
 
 ## Configuration
