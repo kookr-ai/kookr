@@ -107,33 +107,39 @@ describe('lucy state store', () => {
     expect(warnings.some((w) => w.includes('not writing over it'))).toBe(true);
   });
 
-  test('when an unreadable or damaged file becomes valid before saving, existing disk entries are merged instead of wiped', async () => {
-    mkdirSync(file); // simulate initial unreadable state (EISDIR)
-    const warnings: string[] = [];
-    const a = createLucyStateStore({ filePath: file, retentionMs: DAY, now: () => clock, warn: (m) => warnings.push(m) });
-    expect(a.loadConversations()).toEqual([]);
+  test.each(['unreadable', 'damaged'] as const)(
+    'when a %s file becomes valid before saving, existing disk bytes are backed up and survive subsequent wholesale saves',
+    async (initialMode) => {
+      if (initialMode === 'unreadable') mkdirSync(file); // EISDIR across users including root
+      else writeFileSync(file, '{not json');
+      const warnings: string[] = [];
+      const a = createLucyStateStore({ filePath: file, retentionMs: DAY, now: () => clock, warn: (m) => warnings.push(m) });
+      expect(a.loadConversations()).toEqual([]);
 
-    // Operator repairs/restores the file before Lucy flushes a new conversation.
-    rmSync(file, { recursive: true, force: true });
-    writeFileSync(file, JSON.stringify({
-      version: 1,
-      conversations: [conv('restored', clock, 2, 'kept')],
-      launchedFrom: [['task-old', 'restored']],
-      reports: [['task-old', 'old report']],
-      reportedDone: ['task-old'],
-    }));
+      // Operator repairs/restores the file before Lucy flushes a new conversation.
+      rmSync(file, { recursive: true, force: true });
+      const restoredRaw = JSON.stringify({
+        version: 1,
+        conversations: [conv('restored', clock, 2, 'kept')],
+        launchedFrom: [['task-old', 'restored']],
+        reports: [['task-old', 'old report']],
+        reportedDone: ['task-old'],
+      });
+      writeFileSync(file, restoredRaw);
 
-    a.saveConversations([conv('new-conv', clock, 2, 'fresh')]);
-    a.saveLaunches({ launchedFrom: [['task-new', 'new-conv']], reports: [], reportedDone: [] });
-    await a.flush();
+      // First save and second wholesale save (mirroring service.ts / launch-controller.ts).
+      a.saveConversations([conv('new-conv', clock, 2, 'fresh')]);
+      a.saveLaunches({ launchedFrom: [['task-new', 'new-conv']], reports: [], reportedDone: [] });
+      await a.flush();
+      a.saveConversations([conv('new-conv', clock, 2, 'fresh-2')]);
+      a.saveLaunches({ launchedFrom: [['task-new', 'new-conv']], reports: [], reportedDone: [] });
+      await a.flush();
 
-    const after = open();
-    expect(after.loadConversations().map((c) => c.id).sort()).toEqual(['new-conv', 'restored']);
-    expect(after.loadLaunches()).toEqual({
-      launchedFrom: [['task-old', 'restored'], ['task-new', 'new-conv']],
-      reports: [['task-old', 'old report']],
-      reportedDone: ['task-old'],
-    });
-    expect(warnings.some((w) => w.includes('merged existing state'))).toBe(true);
-  });
+      const backups = readdirSync(dir).filter((name) => name.startsWith('lucy-conversations.json.corrupt-'));
+      expect(backups).toHaveLength(1);
+      expect(readFileSync(join(dir, backups[0]!), 'utf-8')).toBe(restoredRaw);
+      expect(open().loadConversations().map((c) => c.id)).toEqual(['new-conv']);
+      expect(warnings.some((w) => w.includes('moved it to'))).toBe(true);
+    },
+  );
 });

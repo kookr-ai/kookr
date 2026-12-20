@@ -92,18 +92,6 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
   const fresh = (list: ReadonlyArray<LucyStoredConversation>): LucyStoredConversation[] =>
     list.filter((c) => now() - c.lastUsedAt <= options.retentionMs && c.messages.length > 0);
 
-  const parseDiskData = (data: Record<string, unknown>): {
-    conversations: LucyStoredConversation[];
-    launches: LucyStoredLaunches;
-  } => ({
-    conversations: fresh((Array.isArray(data.conversations) ? data.conversations : []).map(parseConversation).filter((c): c is LucyStoredConversation => c !== undefined)),
-    launches: {
-      launchedFrom: (Array.isArray(data.launchedFrom) ? data.launchedFrom : []).filter(isPair),
-      reports: (Array.isArray(data.reports) ? data.reports : []).filter(isPair),
-      reportedDone: (Array.isArray(data.reportedDone) ? data.reportedDone : []).filter((id): id is string => typeof id === 'string'),
-    },
-  });
-
   const probeDiskState = (): { state: 'ok' | 'damaged' | 'unreadable'; data?: Record<string, unknown>; error?: string } => {
     let raw: string;
     try {
@@ -123,19 +111,6 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
     }
   };
 
-  const mergeRecoveredDiskData = (disk: { conversations: LucyStoredConversation[]; launches: LucyStoredLaunches }): void => {
-    const convIds = new Set(conversations.map((c) => c.id));
-    conversations = [...disk.conversations.filter((c) => !convIds.has(c.id)), ...conversations];
-    const fromIds = new Set(launches.launchedFrom.map(([id]) => id));
-    const reportIds = new Set(launches.reports.map(([id]) => id));
-    const doneIds = new Set([...(disk.launches.reportedDone ?? []), ...(launches.reportedDone ?? [])]);
-    launches = {
-      launchedFrom: [...disk.launches.launchedFrom.filter(([id]) => !fromIds.has(id)), ...launches.launchedFrom],
-      reports: [...disk.launches.reports.filter(([id]) => !reportIds.has(id)), ...launches.reports],
-      reportedDone: [...doneIds],
-    };
-  };
-
   const load = (): void => {
     if (loaded) return;
     loaded = true;
@@ -150,9 +125,13 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
       return;
     }
     if (probed.data === undefined) return;
-    const parsed = parseDiskData(probed.data);
-    conversations = parsed.conversations;
-    launches = parsed.launches;
+    const data = probed.data;
+    conversations = fresh((Array.isArray(data.conversations) ? data.conversations : []).map(parseConversation).filter((c): c is LucyStoredConversation => c !== undefined));
+    launches = {
+      launchedFrom: (Array.isArray(data.launchedFrom) ? data.launchedFrom : []).filter(isPair),
+      reports: (Array.isArray(data.reports) ? data.reports : []).filter(isPair),
+      reportedDone: (Array.isArray(data.reportedDone) ? data.reportedDone : []).filter((id): id is string => typeof id === 'string'),
+    };
   };
 
   /** The text to write: redacted, aged out and cut to the byte cap, oldest first. */
@@ -196,11 +175,14 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
             const copy = await quarantineCorruptJsonFile(options.filePath);
             loadState = 'ok';
             warn(`${options.filePath} was damaged; moved it to ${copy} before saving`);
+          } else if (again.data !== undefined) {
+            // Callers hold their own maps and replace the store wholesale on
+            // every save, so merging here would be lost on the next flush. Move
+            // the recovered file aside so its bytes survive until inspected.
+            const copy = await quarantineCorruptJsonFile(options.filePath);
+            loadState = 'ok';
+            warn(`${options.filePath} became readable after an unclean load; moved it to ${copy} before saving`);
           } else {
-            if (again.data !== undefined) {
-              mergeRecoveredDiskData(parseDiskData(again.data));
-              warn(`${options.filePath} became readable; merged existing state before saving`);
-            }
             loadState = 'ok';
           }
         }
