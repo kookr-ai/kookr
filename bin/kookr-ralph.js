@@ -28,6 +28,7 @@ Options:
 
 Environment:
   KOOKR_API_BASE_URL   Base URL of a running Kookr server.
+  KOOKR_API_TOKEN      Bearer token for non-loopback Kookr servers.
   KOOKR_PORT           Specific port on 127.0.0.1.
 `;
 
@@ -81,9 +82,16 @@ async function fetchJson(url, init = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
   return { res, json, text };
 }
 
-async function probeHealth(baseUrl) {
+function apiAuthHeaders(env = process.env) {
+  const token = env.KOOKR_API_TOKEN?.trim();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+async function probeHealth(baseUrl, env = process.env) {
   try {
-    const { res, json } = await fetchJson(`${baseUrl}/api/health`, {}, PROBE_TIMEOUT_MS);
+    const authHeaders = apiAuthHeaders(env);
+    const init = Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {};
+    const { res, json } = await fetchJson(`${baseUrl}/api/health`, init, PROBE_TIMEOUT_MS);
     return res.ok && typeof json?.serverStartedAt === 'string';
   } catch {
     return false;
@@ -99,7 +107,7 @@ async function resolveBaseUrl(env = process.env) {
   if (parsed.kind === 'valid') return { kind: 'explicit', baseUrl: `http://127.0.0.1:${parsed.port}` };
 
   const probes = await Promise.all(
-    PORTS_TO_TRY.map((port) => probeHealth(`http://127.0.0.1:${port}`)),
+    PORTS_TO_TRY.map((port) => probeHealth(`http://127.0.0.1:${port}`, env)),
   );
   const up = PORTS_TO_TRY.filter((_, i) => probes[i]);
   if (up.length > 1) return { kind: 'ambiguous', ports: up };
@@ -107,8 +115,10 @@ async function resolveBaseUrl(env = process.env) {
   return { kind: 'none', ports: PORTS_TO_TRY };
 }
 
-async function requestRalphStatus({ baseUrl, taskId }) {
-  const { res, json, text } = await fetchJson(`${baseUrl}/api/tasks`);
+async function requestRalphStatus({ baseUrl, taskId, env = process.env }) {
+  const authHeaders = apiAuthHeaders(env);
+  const init = Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {};
+  const { res, json, text } = await fetchJson(`${baseUrl}/api/tasks`, init);
   if (!res.ok) {
     return { kind: 'server_error', status: res.status, message: json?.error ?? text ?? `HTTP ${res.status}` };
   }
@@ -121,12 +131,15 @@ async function requestRalphStatus({ baseUrl, taskId }) {
   return { kind: 'status', taskId, task, ralphLoop: task.ralphLoop };
 }
 
-async function requestRalphControl({ baseUrl, command, taskId }) {
+async function requestRalphControl({ baseUrl, command, taskId, env = process.env }) {
   const method = command === 'cancel' ? 'DELETE' : 'POST';
   const suffix = command === 'cancel' ? '' : `/${command}`;
   const { res, json, text } = await fetchJson(`${baseUrl}/api/tasks/${encodeURIComponent(taskId)}/ralph-loop${suffix}`, {
     method,
-    headers: { 'User-Agent': `kookr-ralph node/${process.versions.node}` },
+    headers: {
+      'User-Agent': `kookr-ralph node/${process.versions.node}`,
+      ...apiAuthHeaders(env),
+    },
   });
   if (!res.ok) {
     return { kind: 'server_error', status: res.status, message: json?.error ?? text ?? `HTTP ${res.status}` };
@@ -258,8 +271,8 @@ async function main({
   let result;
   try {
     result = args.command === 'status'
-      ? await requestRalphStatus({ baseUrl: resolved.baseUrl, taskId: args.taskId })
-      : await requestRalphControl({ baseUrl: resolved.baseUrl, command: args.command, taskId: args.taskId });
+      ? await requestRalphStatus({ baseUrl: resolved.baseUrl, taskId: args.taskId, env })
+      : await requestRalphControl({ baseUrl: resolved.baseUrl, command: args.command, taskId: args.taskId, env });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     if (args.json) {

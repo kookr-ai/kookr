@@ -604,4 +604,22 @@ describeResetModes('relay state reset owner-only backups (#2779)', () => {
     }
     expect(statSync(join(backupDir, 'manifest.json')).mode & 0o777).toBe(0o600);
   });
+
+  it('rejects cleanly without leaking pid/state files when relay spawn fails with ENOENT', async () => {
+    const configDir = await tempDir('kookr-relay-spawn-enoent-');
+    const kookrDir = join(configDir, '.kookr');
+    const paths = relayLifecyclePaths(kookrDir);
+    const missingCwd = join(configDir, 'does-not-exist');
+    const port = await freePort();
+    const env = {
+      KOOKR_DIR: kookrDir,
+      KOOKR_RELAY_BIND_HOST: '127.0.0.1',
+      KOOKR_RELAY_PORT: String(port),
+      KOOKR_RELAY_INSECURE_DEV: '1',
+    };
+
+    await expect(startRelay({ cwd: missingCwd, kookrDir, env })).rejects.toThrow(/ENOENT/);
+    expect(() => readFileSync(paths.pidPath, 'utf8')).toThrow();
+    expect(() => readFileSync(paths.statePath, 'utf8')).toThrow();
+  });
 });

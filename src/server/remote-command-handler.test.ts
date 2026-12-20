@@ -409,4 +409,114 @@ describe('configureRemoteCommandHandler', () => {
     expect(recordInputReceived).toHaveBeenCalledTimes(2);
     expect(recordInputReceived).toHaveBeenCalledWith('session-1');
   });
+
+  test('enforces grant authorization and bypassAllPermissions on remote launch and delegates through handle()', async () => {
+    let commandHandler: ((command: CommandEnvelope) => Promise<CommandResult>) | null = null;
+    const brokerAuthorize = vi.fn(() => ({ ok: true as const }));
+    const brokerValidate = vi.fn(() => ({ ok: true as const }));
+    const brokerHandle = vi.fn(async () => ({
+      ok: true as const,
+      value: { taskId: 'task-launched', queued: false, duplicate: false },
+    }));
+    const brokerExecute = vi.fn(async () => {
+      throw new Error('execute() must not bypass handle()');
+    });
+    const evaluateGrantById = vi.fn((_cache: unknown, grantId: string) =>
+      grantId === 'grant-launch'
+        ? { allowed: true as const, reason: 'ok' }
+        : { allowed: false as const, reason: 'missing-launch-grant' },
+    );
+    const tempDir = await mkdtemp(join(tmpdir(), 'kookr-remote-launch-authz-'));
+    const commandJournal = await CommandJournal.open({
+      kookrDir: tempDir,
+      nodeId: 'node-1' as never,
+      nodeEpoch: '1' as never,
+      now: () => new Date('2026-05-15T19:02:00.000Z'),
+    });
+
+    const makeLaunchCommand = (commandId: string, grantId: string, idempotencyKey: string): CommandEnvelope => ({
+      commandId,
+      actorId: 'collab-1',
+      clientId: 'client-1',
+      nodeId: 'node-1',
+      nodeEpoch: '1',
+      sessionId: '',
+      sessionEpoch: '1',
+      grantId,
+      idempotencyKey,
+      action: 'launch',
+      baseRevision: 0,
+      payload: {
+        type: 'launch',
+        projectId: 'github.com/org/repo',
+        prompt: 'hello',
+      },
+    } as unknown as CommandEnvelope);
+
+    const setup = async (bypassAllPermissions: boolean) => {
+      await configureRemoteCommandHandler({
+        runtime: {
+          executeWithPipeline,
+          grantForRemoteCommandAction,
+          RemotePermissionBroker,
+          evaluateGrantById: evaluateGrantById as unknown as RemoteCommandHandlerDeps['runtime']['evaluateGrantById'],
+          isPresetReplyId: vi.fn(),
+          sendPresetReply: vi.fn(),
+        } as unknown as RemoteCommandHandlerDeps['runtime'],
+        remoteNodeClient: {
+          setCommandHandler: (handler) => { commandHandler = handler; },
+        } as unknown as RemoteCommandHandlerDeps['remoteNodeClient'],
+        commandJournal,
+        adapter: {} as unknown as RemoteCommandHandlerDeps['adapter'],
+        monitor: {} as unknown as RemoteCommandHandlerDeps['monitor'],
+        queue: {} as unknown as RemoteCommandHandlerDeps['queue'],
+        interactionLog: { append: vi.fn() } as unknown as RemoteCommandHandlerDeps['interactionLog'],
+        abortPendingSuggestion: vi.fn(),
+        taskStore: {
+          findTaskBySession: vi.fn(() => undefined),
+        } as unknown as RemoteCommandHandlerDeps['taskStore'],
+        remotePolicyCache: {} as unknown as RemoteCommandHandlerDeps['remotePolicyCache'],
+        bypassAllPermissions,
+        remoteLaunchBroker: {
+          action: 'launch',
+          authorize: brokerAuthorize,
+          validate: brokerValidate,
+          execute: brokerExecute,
+          handle: brokerHandle,
+        } as unknown as RemoteCommandHandlerDeps['remoteLaunchBroker'],
+        markDone: vi.fn(),
+        remoteInputAdapter: null,
+        controllerLeaseManager: null,
+        now: () => new Date('2026-05-15T19:02:00.000Z'),
+      });
+    };
+
+    try {
+      await setup(false);
+      const denied = await commandHandler!(makeLaunchCommand('cmd-l1', 'grant-view-only', 'idem-l1'));
+      expect(denied).toMatchObject({ outcome: 'rejected-pre-audit', reason: 'grant missing-launch-grant' });
+      expect(brokerAuthorize).not.toHaveBeenCalled();
+      expect(brokerHandle).not.toHaveBeenCalled();
+
+      const accepted = await commandHandler!(makeLaunchCommand('cmd-l2', 'grant-launch', 'idem-l2'));
+      expect(accepted).toMatchObject({
+        outcome: 'accepted',
+        result: { taskId: 'task-launched', queued: false, duplicate: false },
+      });
+      expect(brokerAuthorize).toHaveBeenCalledWith(expect.objectContaining({ grantsChecked: ['launch'] }));
+      expect(brokerHandle).toHaveBeenCalledWith(expect.objectContaining({ grantsChecked: ['launch'] }));
+      expect(brokerExecute).not.toHaveBeenCalled();
+
+      brokerHandle.mockClear();
+      await setup(true);
+      const bypassBlocked = await commandHandler!(makeLaunchCommand('cmd-l3', 'grant-launch', 'idem-l3'));
+      expect(bypassBlocked).toMatchObject({
+        outcome: 'rejected-pre-audit',
+        reason: 'unsafe local permission mode requires local owner confirmation',
+      });
+      expect(brokerHandle).not.toHaveBeenCalled();
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -135,6 +135,51 @@ describe('kookr ralph API calls', () => {
       message: 'conversation context is lost',
     });
   });
+
+  it('forwards KOOKR_API_TOKEN as a Bearer header on health, status, and control calls', async () => {
+    const authHeaders: Array<{ url?: string; auth?: string }> = [];
+    const api = await startFakeApi((req) => {
+      authHeaders.push({ url: req.url, auth: req.headers.authorization });
+      if (req.url === '/api/health') return { status: 200, body: JSON.stringify({ serverStartedAt: '2026-06-07T00:00:00.000Z' }) };
+      if (req.url === '/api/tasks') return { status: 200, body: JSON.stringify([{ id: 'task-1', ralphLoop: { status: 'running', currentIteration: 1, iterationCap: 3, cumulativeIterations: 1 } }]) };
+      return { status: 200, body: JSON.stringify({ ok: true, status: 'paused' }) };
+    });
+    server = api.server;
+    const token = ['test', '_api_token_123'].join('');
+    const env = { KOOKR_API_TOKEN: token };
+
+    await requestRalphStatus({ baseUrl: api.baseUrl, taskId: 'task-1', env });
+    await requestRalphControl({ baseUrl: api.baseUrl, command: 'pause', taskId: 'task-1', env });
+
+    const out = makeConsoleCapture();
+    const err = makeConsoleCapture();
+    const { codes, exit } = makeExitCapture();
+    await main({ argv: ['status', 'task-1'], env: { KOOKR_API_BASE_URL: api.baseUrl, KOOKR_API_TOKEN: token }, out: out.io, err: err.io, exit });
+    expect(codes).toEqual([EXIT_OK]);
+    expect(authHeaders).toEqual([
+      { url: '/api/tasks', auth: `Bearer ${token}` },
+      { url: '/api/tasks/task-1/ralph-loop/pause', auth: `Bearer ${token}` },
+      { url: '/api/tasks', auth: `Bearer ${token}` },
+    ]);
+
+    // Also verify auto-detect health probe forwards KOOKR_API_TOKEN.
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      text: async () => JSON.stringify({ serverStartedAt: '2026-06-07T00:00:00.000Z' }),
+    } as Response);
+    try {
+      const probeOut = makeConsoleCapture();
+      const probeErr = makeConsoleCapture();
+      const probeExit = makeExitCapture();
+      await main({ argv: ['status', 'task-1'], env: { KOOKR_API_TOKEN: token }, out: probeOut.io, err: probeErr.io, exit: probeExit.exit });
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'http://127.0.0.1:4800/api/health',
+        expect.objectContaining({ headers: { Authorization: `Bearer ${token}` } }),
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });
 
 describe('kookr ralph main', () => {

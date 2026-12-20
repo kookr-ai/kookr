@@ -14,7 +14,10 @@ interface TaskLike {
 }
 
 export interface WorkspaceContextDeps {
-  taskStore: { getAllTasks(): TaskLike[] };
+  taskStore: {
+    getAllTasks(): TaskLike[];
+    viewTasks?(): readonly TaskLike[];
+  };
   serverCwd: string;
   serverProjectId?: string;
   projectConfigStore?: Pick<ProjectConfigStore, 'getConfig'>;
@@ -37,25 +40,36 @@ export async function resolveWorkspaceContext(
   deps: WorkspaceContextDeps,
 ): Promise<WorkspaceContext> {
   const roots = new Set<string>();
+  const checkedPaths = new Set<string>();
+  const rootProjectIds = new Map<string, Promise<string | null>>();
+
+  const addCandidate = async (path: string): Promise<void> => {
+    if (checkedPaths.has(path)) return;
+    checkedPaths.add(path);
+    await addMatchingRepoRoot(roots, projectId, path, rootProjectIds);
+  };
 
   const localPath = deps.projectConfigStore?.getConfig(projectId)?.localPath;
   if (localPath) {
-    await addMatchingRepoRoot(roots, projectId, localPath);
+    await addCandidate(localPath);
   }
 
   if (deps.serverProjectId && deps.serverProjectId === projectId) {
-    await addMatchingRepoRoot(roots, projectId, deps.serverCwd);
+    await addCandidate(deps.serverCwd);
   }
 
   if (deps.includeTaskFallback !== false) {
-    for (const task of deps.taskStore.getAllTasks()) {
+    const tasks = deps.taskStore.viewTasks
+      ? deps.taskStore.viewTasks()
+      : deps.taskStore.getAllTasks();
+    for (const task of tasks) {
       if (task.projectId !== projectId) continue;
 
-      await addMatchingRepoRoot(roots, projectId, task.cwd);
+      await addCandidate(task.cwd);
 
       for (const session of task.sessions) {
         if (!session.cwd) continue;
-        await addMatchingRepoRoot(roots, projectId, session.cwd);
+        await addCandidate(session.cwd);
       }
     }
   }
@@ -71,7 +85,12 @@ export async function resolveWorkspaceContext(
   throw new Error(`Multiple repository roots found for ${projectId}`);
 }
 
-async function addMatchingRepoRoot(roots: Set<string>, projectId: string, path: string): Promise<void> {
+async function addMatchingRepoRoot(
+  roots: Set<string>,
+  projectId: string,
+  path: string,
+  rootProjectIds: Map<string, Promise<string | null>>,
+): Promise<void> {
   const root = await resolveCanonicalRepoRoot(path);
   if (!root) return;
 
@@ -80,7 +99,12 @@ async function addMatchingRepoRoot(roots: Set<string>, projectId: string, path: 
     return;
   }
 
-  const currentProjectId = await getProjectId(root);
+  let lookup = rootProjectIds.get(root);
+  if (!lookup) {
+    lookup = getProjectId(root);
+    rootProjectIds.set(root, lookup);
+  }
+  const currentProjectId = await lookup;
   if (currentProjectId === projectId) {
     roots.add(root);
   }

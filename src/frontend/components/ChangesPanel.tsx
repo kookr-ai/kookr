@@ -87,7 +87,7 @@ export function ChangesPanel({ taskId, edit = null, onCloseEdit }: ChangesPanelP
   if (!taskId) {
     return <div className="changes-panel" data-testid="changes-panel">{editCard}</div>;
   }
-  return <TaskChangeList taskId={taskId} edit={edit} editCard={editCard} />;
+  return <TaskChangeList key={taskId} taskId={taskId} edit={edit} editCard={editCard} />;
 }
 
 function TaskChangeList({ taskId, edit, editCard }: { taskId: string; edit: ChangesEdit | null; editCard: React.ReactNode }) {

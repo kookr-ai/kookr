@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { W_OK } from 'node:constants';
-import { once } from 'node:events';
-import { accessSync, copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { appendFile } from 'node:fs/promises';
+import { accessSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFile, open } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -340,31 +339,51 @@ export async function startRelay(opts: RelayLifecycleOptions = {}): Promise<stri
 
   const command = relayServerCommand(config.cwd);
   await appendFile(config.paths.logPath, `[relay-lifecycle] starting at ${new Date().toISOString()}\n`, 'utf8');
-  const logStream = createWriteStream(config.paths.logPath, { flags: 'a' });
-  await once(logStream, 'open');
-  const child = spawn(command[0]!, command.slice(1), {
-    cwd: config.cwd,
-    detached: true,
-    stdio: ['ignore', logStream, logStream],
-    env: {
-      ...process.env,
-      ...loadDotEnv(config.envFilePath),
-      ...(opts.env ?? {}),
-      PORT: String(config.port),
-      KOOKR_RELAY_BIND_HOST: config.bindHost,
-      KOOKR_RELAY_STATE_DB_PATH: config.stateDbPath,
-      // Issue #1723: declare our pid so a die-with-parent watchdog (enabled only
-      // in the test suite) watches THIS launcher and reaps the relay if we die.
-      // Inert in production, where the watchdog is disabled and the relay is
-      // meant to outlive the CLI.
-      KOOKR_RELAY_PARENT_PID: String(process.pid),
-    },
-  });
-  child.unref();
-  if (!child.pid) throw new Error('Relay process did not expose a pid.');
-  writeFileSync(config.paths.pidPath, `${child.pid}\n`, 'utf8');
-  writeRelayState(config, child.pid, command);
-  return `Relay starting as pid ${child.pid} on ${config.relayUrl}. Logs: ${config.paths.logPath}`;
+  const logHandle = await open(config.paths.logPath, 'a');
+  try {
+    const child = spawn(command[0]!, command.slice(1), {
+      cwd: config.cwd,
+      detached: true,
+      stdio: ['ignore', logHandle.fd, logHandle.fd],
+      env: {
+        ...process.env,
+        ...loadDotEnv(config.envFilePath),
+        ...(opts.env ?? {}),
+        PORT: String(config.port),
+        KOOKR_RELAY_BIND_HOST: config.bindHost,
+        KOOKR_RELAY_STATE_DB_PATH: config.stateDbPath,
+        // Issue #1723: declare our pid so a die-with-parent watchdog (enabled only
+        // in the test suite) watches THIS launcher and reaps the relay if we die.
+        // Inert in production, where the watchdog is disabled and the relay is
+        // meant to outlive the CLI.
+        KOOKR_RELAY_PARENT_PID: String(process.pid),
+      },
+    });
+    // Wait for either 'spawn' or 'error' so async spawn failures (ENOENT/EACCES)
+    // reject cleanly with the real errno instead of crashing as an unhandled
+    // EventEmitter error or leaving a stale pid/state file behind.
+    await new Promise<void>((resolveSpawn, rejectSpawn) => {
+      const onError = (err: Error): void => {
+        child.removeListener('spawn', onSpawn);
+        rejectSpawn(err);
+      };
+      const onSpawn = (): void => {
+        child.removeListener('error', onError);
+        // Guard against any late emitter error after spawn succeeds.
+        child.on('error', () => undefined);
+        resolveSpawn();
+      };
+      child.once('error', onError);
+      child.once('spawn', onSpawn);
+    });
+    child.unref();
+    if (!child.pid) throw new Error('Relay process did not expose a pid.');
+    writeFileSync(config.paths.pidPath, `${child.pid}\n`, 'utf8');
+    writeRelayState(config, child.pid, command);
+    return `Relay starting as pid ${child.pid} on ${config.relayUrl}. Logs: ${config.paths.logPath}`;
+  } finally {
+    await logHandle.close().catch(() => undefined);
+  }
 }
 
 export async function stopRelay(opts: RelayLifecycleOptions = {}): Promise<string> {
