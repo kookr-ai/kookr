@@ -68,6 +68,8 @@ export class ProjectConfigStore {
   private readonly maxZeroDrainIssueLimit: number | undefined;
   /** Last whole-file quarantine warning; fail-open (rows empty), not a second SAFE MODE. */
   private loadWarning: string | undefined;
+  /** Promise chain that serializes save() calls so writes cannot finish out of order. */
+  private saveChain: Promise<void> = Promise.resolve();
 
   constructor(kookrDir: string, options: { maxZeroDrainIssueLimit?: number } = {}) {
     this.filePath = join(kookrDir, 'project-configs.json');
@@ -162,12 +164,19 @@ export class ProjectConfigStore {
     return [...this.blockedRepos];
   }
 
-  async save(): Promise<void> {
-    const arr = Array.from(this.configs.values());
-    // Compact JSON (issue #2318): drop pretty-print to cut rewrite amplification
-    // on a frequently updated operator config store. Load still accepts legacy
-    // pretty-printed files via JSON.parse.
-    await atomicWriteFile(this.filePath, JSON.stringify(arr));
+  save(): Promise<void> {
+    const next = this.saveChain.then(async () => {
+      // Capture and serialize inside the chained task so each write persists the
+      // latest in-memory state instead of a snapshot captured before waiting.
+      const arr = Array.from(this.configs.values());
+      // Compact JSON (issue #2318): drop pretty-print to cut rewrite amplification
+      // on a frequently updated operator config store. Load still accepts legacy
+      // pretty-printed files via JSON.parse.
+      await atomicWriteFile(this.filePath, JSON.stringify(arr));
+    });
+    // Keep the chain alive on rejection so a failed save never blocks later saves.
+    this.saveChain = next.catch(() => undefined);
+    return next;
   }
 
   getConfig(project: string): ProjectConfig | undefined {
