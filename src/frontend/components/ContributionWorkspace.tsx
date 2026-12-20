@@ -79,11 +79,13 @@ export function ContributionWorkspace({ send, projectId, onClose }: Props) {
   const requestCleanupDetail = useCallback((candidate: CleanupCandidateAssessment) => {
     if (!candidate.worktreePath) return;
     setWorkspaceCleanupDetailLoading(true);
-    send({
+    if (!send({
       type: 'workspace:getCleanupDetail',
       projectId,
       worktreePath: candidate.worktreePath,
-    });
+    })) {
+      setWorkspaceCleanupDetailLoading(false);
+    }
   }, [projectId, send, setWorkspaceCleanupDetailLoading]);
 
   return (

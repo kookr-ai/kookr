@@ -226,12 +226,14 @@ describe('in-progress flags when the connection is lost', () => {
 
     useKookrStore.getState().startBulkRemove();
     useKookrStore.getState().setWorkspaceLoading(true);
+    useKookrStore.getState().setWorkspaceCleanupDetailLoading(true);
     markPermissionPressed('prompt-1', true);
 
     socket.emitClose();
 
     expect(useKookrStore.getState().bulkRemoveRunning).toBe(false);
     expect(useKookrStore.getState().workspaceLoading).toBe(false);
+    expect(useKookrStore.getState().workspaceCleanupDetailLoading).toBe(false);
     expect(getLucyPermissionSnapshot().pressed.size).toBe(0);
   });
 

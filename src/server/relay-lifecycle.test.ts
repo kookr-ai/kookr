@@ -622,4 +622,35 @@ describeResetModes('relay state reset owner-only backups (#2779)', () => {
     expect(() => readFileSync(paths.pidPath, 'utf8')).toThrow();
     expect(() => readFileSync(paths.statePath, 'utf8')).toThrow();
   });
+
+  it('refuses blocked metadata URLs in diagnoseRelayNode and disables redirects on fetch', async () => {
+    const kookrDir = await tempDir('kookr-relay-ssrf-');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ nodeId: 'node-1' }), { status: 200 }),
+    );
+    await writeFile(join(kookrDir, 'relay-connection.json'), JSON.stringify({
+      schemaVersion: 'relay-connection.v1',
+      relayUrl: 'http://169.254.169.254',
+      nodeId: 'node-1',
+      relayToken: ['tok', 'en-value'].join('-'),
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }));
+
+    const blocked = await diagnoseRelayNode({ kookrDir, env: {} });
+    expect(blocked.state).toBe('not-configured');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Bypass the file loader via env with a valid URL to verify redirect: 'error'.
+    const allowed = await diagnoseRelayNode({
+      kookrDir,
+      env: {
+        KOOKR_RELAY_URL: 'https://relay.example.com',
+        KOOKR_RELAY_TOKEN: ['tok', 'en-value'].join('-'),
+      },
+    });
+    expect(allowed.state).toBe('ok');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const init = fetchSpy.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(init?.redirect).toBe('error');
+  });
 });

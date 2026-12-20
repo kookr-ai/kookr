@@ -247,6 +247,7 @@ export function useWebSocket() {
         // reclaim the server is still running sets its flag again from the
         // next progress message.
         useKookrStore.getState().setWorkspaceLoading(false);
+        useKookrStore.getState().setWorkspaceCleanupDetailLoading(false);
         useKookrStore.getState().cancelBulkRemove();
         clearPermissionPresses();
         hasHydratedProjectSidebarRef.current = false;

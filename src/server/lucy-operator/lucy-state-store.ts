@@ -15,7 +15,7 @@
 
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { atomicWriteFile } from '../../core/persistence-utils.js';
+import { atomicWriteFile, quarantineCorruptJsonFile } from '../../core/persistence-utils.js';
 import type { LucyHistoryMessage } from '../../core/lucy-operator/turn.js';
 import { redactSpeechSecrets } from '../../core/task-speech-summary.js';
 
@@ -82,6 +82,9 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
   let conversations: LucyStoredConversation[] = [];
   let launches: LucyStoredLaunches = { launchedFrom: [], reports: [] };
   let loaded = false;
+  // Mirrors standing-orders-store.ts: unreadable refuses overwrite; damaged is
+  // quarantined before the next write so prior memory is never silently wiped.
+  let loadState: 'ok' | 'damaged' | 'unreadable' = 'ok';
   let dirty = false;
   let timer: NodeJS.Timeout | undefined;
   let writing: Promise<void> = Promise.resolve();
@@ -89,27 +92,46 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
   const fresh = (list: ReadonlyArray<LucyStoredConversation>): LucyStoredConversation[] =>
     list.filter((c) => now() - c.lastUsedAt <= options.retentionMs && c.messages.length > 0);
 
-  const load = (): void => {
-    if (loaded) return;
-    loaded = true;
+  const probeDiskState = (): { state: 'ok' | 'damaged' | 'unreadable'; data?: Record<string, unknown>; error?: string } => {
     let raw: string;
     try {
       raw = readFileSync(options.filePath, 'utf-8');
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') warn(`could not read ${options.filePath}: ${err instanceof Error ? err.message : String(err)}`);
-      return;
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'ok' };
+      return { state: 'unreadable', error: err instanceof Error ? err.message : String(err) };
     }
     try {
-      const data = JSON.parse(raw) as Record<string, unknown>;
-      conversations = fresh((Array.isArray(data.conversations) ? data.conversations : []).map(parseConversation).filter((c): c is LucyStoredConversation => c !== undefined));
-      launches = {
-        launchedFrom: (Array.isArray(data.launchedFrom) ? data.launchedFrom : []).filter(isPair),
-        reports: (Array.isArray(data.reports) ? data.reports : []).filter(isPair),
-        reportedDone: (Array.isArray(data.reportedDone) ? data.reportedDone : []).filter((id): id is string => typeof id === 'string'),
-      };
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { state: 'damaged' };
+      }
+      return { state: 'ok', data: parsed as Record<string, unknown> };
     } catch {
-      warn(`${options.filePath} is damaged; starting with an empty memory`);
+      return { state: 'damaged' };
     }
+  };
+
+  const load = (): void => {
+    if (loaded) return;
+    loaded = true;
+    const probed = probeDiskState();
+    loadState = probed.state;
+    if (probed.state === 'unreadable') {
+      warn(`could not read ${options.filePath}: ${probed.error}`);
+      return;
+    }
+    if (probed.state === 'damaged') {
+      warn(`${options.filePath} is damaged; starting with an empty memory`);
+      return;
+    }
+    if (probed.data === undefined) return;
+    const data = probed.data;
+    conversations = fresh((Array.isArray(data.conversations) ? data.conversations : []).map(parseConversation).filter((c): c is LucyStoredConversation => c !== undefined));
+    launches = {
+      launchedFrom: (Array.isArray(data.launchedFrom) ? data.launchedFrom : []).filter(isPair),
+      reports: (Array.isArray(data.reports) ? data.reports : []).filter(isPair),
+      reportedDone: (Array.isArray(data.reportedDone) ? data.reportedDone : []).filter((id): id is string => typeof id === 'string'),
+    };
   };
 
   /** The text to write: redacted, aged out and cut to the byte cap, oldest first. */
@@ -139,9 +161,32 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
     if (timer) { clearTimeout(timer); timer = undefined; }
     if (!dirty) return writing;
     dirty = false;
-    const data = serialize();
     writing = writing.then(async () => {
       try {
+        if (loadState !== 'ok') {
+          const again = probeDiskState();
+          if (again.state === 'unreadable') {
+            loadState = 'unreadable';
+            dirty = true;
+            warn(`${options.filePath} cannot be read; not writing over it (${again.error})`);
+            return;
+          }
+          if (again.state === 'damaged') {
+            const copy = await quarantineCorruptJsonFile(options.filePath);
+            loadState = 'ok';
+            warn(`${options.filePath} was damaged; moved it to ${copy} before saving`);
+          } else if (again.data !== undefined) {
+            // Callers hold their own maps and replace the store wholesale on
+            // every save, so merging here would be lost on the next flush. Move
+            // the recovered file aside so its bytes survive until inspected.
+            const copy = await quarantineCorruptJsonFile(options.filePath);
+            loadState = 'ok';
+            warn(`${options.filePath} became readable after an unclean load; moved it to ${copy} before saving`);
+          } else {
+            loadState = 'ok';
+          }
+        }
+        const data = serialize();
         mkdirSync(dirname(options.filePath), { recursive: true });
         await atomicWriteFile(options.filePath, data, { mode: 0o600 });
       } catch (err) {

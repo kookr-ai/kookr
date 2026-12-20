@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -81,4 +81,65 @@ describe('lucy state store', () => {
     expect(b.loadConversations().map((c) => c.id)).toEqual(['ok']);
     expect(b.loadLaunches()).toEqual({ launchedFrom: [['a', 'b']], reports: [], reportedDone: [] });
   });
+
+  test('saving after a damaged file quarantines the damaged bytes before writing new state', async () => {
+    writeFileSync(file, '{not json');
+    const a = open();
+    expect(a.loadConversations()).toEqual([]);
+    a.saveConversations([conv('fresh', clock)]);
+    await a.flush();
+
+    const quarantined = readdirSync(dir).filter((name) => name.startsWith('lucy-conversations.json.corrupt-'));
+    expect(quarantined).toHaveLength(1);
+    expect(readFileSync(join(dir, quarantined[0]!), 'utf-8')).toBe('{not json');
+    expect(open().loadConversations().map((c) => c.id)).toEqual(['fresh']);
+  });
+
+  test('saving after a non-ENOENT read error refuses to overwrite the path', async () => {
+    mkdirSync(file); // EISDIR across users including root
+    const warnings: string[] = [];
+    const a = createLucyStateStore({ filePath: file, retentionMs: DAY, now: () => clock, warn: (m) => warnings.push(m) });
+    expect(a.loadConversations()).toEqual([]);
+    a.saveConversations([conv('fresh', clock)]);
+    await a.flush();
+
+    expect(statSync(file).isDirectory()).toBe(true);
+    expect(warnings.some((w) => w.includes('not writing over it'))).toBe(true);
+  });
+
+  test.each(['unreadable', 'damaged'] as const)(
+    'when a %s file becomes valid before saving, existing disk bytes are backed up and survive subsequent wholesale saves',
+    async (initialMode) => {
+      if (initialMode === 'unreadable') mkdirSync(file); // EISDIR across users including root
+      else writeFileSync(file, '{not json');
+      const warnings: string[] = [];
+      const a = createLucyStateStore({ filePath: file, retentionMs: DAY, now: () => clock, warn: (m) => warnings.push(m) });
+      expect(a.loadConversations()).toEqual([]);
+
+      // Operator repairs/restores the file before Lucy flushes a new conversation.
+      rmSync(file, { recursive: true, force: true });
+      const restoredRaw = JSON.stringify({
+        version: 1,
+        conversations: [conv('restored', clock, 2, 'kept')],
+        launchedFrom: [['task-old', 'restored']],
+        reports: [['task-old', 'old report']],
+        reportedDone: ['task-old'],
+      });
+      writeFileSync(file, restoredRaw);
+
+      // First save and second wholesale save (mirroring service.ts / launch-controller.ts).
+      a.saveConversations([conv('new-conv', clock, 2, 'fresh')]);
+      a.saveLaunches({ launchedFrom: [['task-new', 'new-conv']], reports: [], reportedDone: [] });
+      await a.flush();
+      a.saveConversations([conv('new-conv', clock, 2, 'fresh-2')]);
+      a.saveLaunches({ launchedFrom: [['task-new', 'new-conv']], reports: [], reportedDone: [] });
+      await a.flush();
+
+      const backups = readdirSync(dir).filter((name) => name.startsWith('lucy-conversations.json.corrupt-'));
+      expect(backups).toHaveLength(1);
+      expect(readFileSync(join(dir, backups[0]!), 'utf-8')).toBe(restoredRaw);
+      expect(open().loadConversations().map((c) => c.id)).toEqual(['new-conv']);
+      expect(warnings.some((w) => w.includes('moved it to'))).toBe(true);
+    },
+  );
 });

@@ -760,6 +760,42 @@ describe('payload redaction', () => {
     const timestamp = Math.floor(sentAt.getTime() / 1_000);
     expect(init.headers).toMatchObject({ 'X-Kookr-Signature': signature('shh', timestamp, body) });
   });
+
+  test('evicts deliveryGeneration entries once deliveries settle or idle keys are cleared', async () => {
+    let rejectFetch!: (err: Error) => void;
+    const deferredFetch = vi.fn(() => new Promise<Response>((_resolve, reject) => {
+      rejectFetch = reject;
+    }));
+    const { notifier } = setup(deferredFetch, { maxAttempts: 1, failureCooldownMs: 60_000 });
+    const internal = notifier as unknown as {
+      deliveryGeneration: Map<string, number>;
+      inFlightCount: Map<string, number>;
+      failureCooldownUntil: Map<string, number>;
+    };
+
+    // Clearing a never-seen or idle key must not retain an entry.
+    notifier.clearFingerprint({ agentId: 'session-1', fingerprint: 'idle-key' });
+    expect(internal.deliveryGeneration.size).toBe(0);
+
+    // Clearing while in flight keeps the generation bump only until settlement,
+    // prevents cooldown re-arming, and then cleans up both maps.
+    const event = {
+      agentId: 'session-1',
+      anomaly: anomaly({ eventId: 'evt-race' }),
+      fingerprint: 'permission_blocked::in-flight-clear',
+    };
+    const delivery = notifier.notifyFinding(event);
+    expect(internal.inFlightCount.size).toBe(1);
+    expect(internal.deliveryGeneration.size).toBe(1);
+
+    notifier.clearFingerprint(event);
+    rejectFetch(new Error('network down'));
+    await expect(delivery).resolves.toBe(false);
+
+    expect(internal.failureCooldownUntil.size).toBe(0);
+    expect(internal.inFlightCount.size).toBe(0);
+    expect(internal.deliveryGeneration.size).toBe(0);
+  });
 });
 
 describe('payload body schema documentation', () => {

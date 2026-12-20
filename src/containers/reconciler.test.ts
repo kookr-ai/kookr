@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -160,5 +160,53 @@ describe('ContainerReconciler', () => {
     const lines = readFileSync(join(dir, 'log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     expect(lines[0]).toMatchObject({ kind: 'quarantine_stop', result: 'error' });
     expect(existsSync(join(dir, 'q.json'))).toBe(false); // clock not started when the stop failed
+  });
+
+  test('corrupt quarantine file holds unknown containers and is never overwritten', async () => {
+    const qFile = join(dir, 'q.json');
+    writeFileSync(qFile, '{corrupt');
+    docker.containers = [container()];
+    const rec = make();
+    const r = await rec.reconcile();
+    expect(r.actions[0]!.kind).toBe('hold');
+    expect(r.errors).toBe(1);
+    expect(rec.consecutiveFailures).toBe(1);
+    expect(docker.calls).toEqual([]);
+    expect(readFileSync(qFile, 'utf8')).toBe('{corrupt');
+    const lines = readFileSync(join(dir, 'log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(lines[0]).toMatchObject({ kind: 'quarantine_unreadable' });
+  });
+
+  test('unreadable quarantine file (non-ENOENT) holds unknown containers instead of resetting clocks', async () => {
+    const qFile = join(dir, 'q.json');
+    mkdirSync(qFile); // EISDIR across users including root
+    docker.containers = [container()];
+    const r = await make().reconcile();
+    expect(r.actions[0]!.kind).toBe('hold');
+    expect(r.errors).toBe(1);
+    expect(docker.calls).toEqual([]);
+  });
+
+  test('overlapping reconcile calls serialize without colliding or losing quarantine timestamps', async () => {
+    const c1 = container({ name: 'kookr-oc-aaaaaaaa-tok1', task: 't1' });
+    const c2 = container({ name: 'kookr-oc-bbbbbbbb-tok2', task: 't2' });
+    docker.containers = [c1, c2];
+    const rec = make();
+    const origStop = docker.stopContainer.bind(docker);
+    docker.stopContainer = async (name, grace, id) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return origStop(name, grace, id);
+    };
+
+    const [r1, r2] = await Promise.all([rec.reconcile(), rec.reconcile()]);
+    expect(r1.errors).toBe(0);
+    expect(r2.errors).toBe(0);
+    expect(docker.calls).toEqual([
+      'stop kookr-oc-aaaaaaaa-tok1',
+      'stop kookr-oc-bbbbbbbb-tok2',
+    ]);
+    expect(r2.actions.map((a) => a.kind)).toEqual(['quarantine_keep', 'quarantine_keep']);
+    const saved = JSON.parse(readFileSync(join(dir, 'q.json'), 'utf8')) as Record<string, string>;
+    expect(Object.keys(saved).sort()).toEqual(['kookr-oc-aaaaaaaa-tok1', 'kookr-oc-bbbbbbbb-tok2']);
   });
 });

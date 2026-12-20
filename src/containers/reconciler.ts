@@ -1,5 +1,6 @@
-import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { atomicWriteFile } from '../core/persistence-utils.js';
 import {
   CONTAINER_NAME_PREFIX,
   LABEL_INSTANCE,
@@ -74,6 +75,7 @@ export class ContainerReconciler {
   lastReconcileAt?: Date;
   consecutiveFailures = 0;
   private readonly now: () => Date;
+  private reconcileChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly d: ReconcilerDeps) {
     this.now = d.now ?? (() => new Date());
@@ -83,30 +85,46 @@ export class ContainerReconciler {
     return name.startsWith(CONTAINER_NAME_PREFIX) && labels[LABEL_INSTANCE] === this.d.instanceId && !!labels[LABEL_TASK];
   }
 
-  private async readQuarantine(): Promise<Record<string, string>> {
+  private async readQuarantine(): Promise<{ state: 'ok'; entries: Record<string, string> } | { state: 'unreadable'; error: string }> {
+    let raw: string;
     try {
-      const v = JSON.parse(await readFile(this.d.quarantineFile, 'utf8')) as unknown;
-      return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, string>) : {};
-    } catch {
-      return {};
+      raw = await readFile(this.d.quarantineFile, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'ok', entries: {} };
+      return { state: 'unreadable', error: err instanceof Error ? err.message : String(err) };
+    }
+    try {
+      const v = JSON.parse(raw) as unknown;
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        return { state: 'ok', entries: v as Record<string, string> };
+      }
+      return { state: 'unreadable', error: 'quarantine file must contain a JSON object' };
+    } catch (err) {
+      return { state: 'unreadable', error: err instanceof Error ? err.message : String(err) };
     }
   }
 
   private async writeQuarantine(q: Record<string, string>): Promise<void> {
     await mkdir(dirname(this.d.quarantineFile), { recursive: true, mode: 0o700 });
-    const tmp = `${this.d.quarantineFile}.tmp`;
-    await writeFile(tmp, JSON.stringify(q), { mode: 0o600 });
-    await rename(tmp, this.d.quarantineFile);
+    await atomicWriteFile(this.d.quarantineFile, JSON.stringify(q), { mode: 0o600 });
   }
 
   /** What `reconcile()` would do. Reads Docker and Kookr state; changes nothing. */
   async plan(): Promise<ReconcileAction[]> {
+    const { actions } = await this.planWithQuarantine();
+    return actions;
+  }
+
+  private async planWithQuarantine(): Promise<{
+    actions: ReconcileAction[];
+    quarantine: { state: 'ok'; entries: Record<string, string> } | { state: 'unreadable'; error: string };
+  }> {
     const now = this.now().getTime();
     const grace = this.d.graceMs ?? DEFAULT_GRACE_MS;
     const retention = this.d.terminalRetentionMs ?? DEFAULT_TERMINAL_RETENTION_MS;
     const quarantineMs = this.d.quarantineMs ?? DEFAULT_QUARANTINE_MS;
     const containers = await this.d.docker.listContainers({ key: LABEL_INSTANCE, value: this.d.instanceId });
-    const quarantine = await this.readQuarantine();
+    const quarantineState = await this.readQuarantine();
     const actions: ReconcileAction[] = [];
     const removing = new Set<string>(); // container names slated for removal
     const survivingTasks = new Set<string>(); // task ids that still have a container after this pass
@@ -133,8 +151,10 @@ export class ContainerReconciler {
       } else if (live.state === 'terminal') {
         act(now - live.endedAt.getTime() >= retention ? 'stop_remove' : 'keep_terminal',
           now - live.endedAt.getTime() >= retention ? 'task terminal, retention elapsed' : 'task terminal, within retention');
+      } else if (quarantineState.state !== 'ok') {
+        act('hold', 'quarantine state unreadable; refusing to reset clock or remove');
       } else {
-        const since = quarantine[c.name];
+        const since = quarantineState.entries[c.name];
         if (!since) act('quarantine_stop', 'no task record for this container');
         else if (now - Date.parse(since) >= quarantineMs) act('remove_quarantined', 'quarantine elapsed');
         else act('quarantine_keep', 'quarantined, clock running');
@@ -156,27 +176,43 @@ export class ContainerReconciler {
       if (liveness.state === 'store_unreadable' || liveness.state === 'live') continue; // a live task's network is never removed
       actions.push({ kind: 'remove_network', name: n.name, id: n.id, taskId, reason: 'no container of this task remains' });
     }
-    return actions;
+    return { actions, quarantine: quarantineState };
   }
 
   /** Plan, apply, and log. Never throws for a single failed action; counts it instead. */
   async reconcile(): Promise<ReconcileResult> {
+    // Serialize overlapping passes so two runs cannot race on quarantine.json
+    // or issue duplicate stop/remove commands for the same container.
+    const run = this.reconcileChain.then(() => this.reconcileOnce(), () => this.reconcileOnce());
+    this.reconcileChain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private async reconcileOnce(): Promise<ReconcileResult> {
     const at = this.now();
     let actions: ReconcileAction[];
+    let quarantineState: { state: 'ok'; entries: Record<string, string> } | { state: 'unreadable'; error: string };
     try {
-      actions = await this.plan();
+      const planned = await this.planWithQuarantine();
+      actions = planned.actions;
+      quarantineState = planned.quarantine;
     } catch (err) {
       this.consecutiveFailures++;
       await this.log({ at: at.toISOString(), kind: 'plan_failed', error: String(err) });
       return { actions: [], errors: 1, at: at.toISOString() };
     }
-    const quarantine = await this.readQuarantine();
-    let qDirty = false;
     let errors = 0;
     const grace = DEFAULT_STOP_GRACE_S;
-    // Drop quarantine entries for containers that are no longer quarantine candidates.
-    const live = new Set(actions.filter((a) => a.kind === 'quarantine_stop' || a.kind === 'quarantine_keep' || a.kind === 'remove_quarantined').map((a) => a.name));
-    for (const name of Object.keys(quarantine)) if (!live.has(name)) { delete quarantine[name]; qDirty = true; }
+    const quarantine = quarantineState.state === 'ok' ? { ...quarantineState.entries } : undefined;
+    let qDirty = false;
+    if (quarantineState.state === 'unreadable') {
+      errors++;
+      await this.log({ at: at.toISOString(), kind: 'quarantine_unreadable', error: quarantineState.error });
+    } else if (quarantine) {
+      // Drop quarantine entries for containers that are no longer quarantine candidates.
+      const live = new Set(actions.filter((a) => a.kind === 'quarantine_stop' || a.kind === 'quarantine_keep' || a.kind === 'remove_quarantined').map((a) => a.name));
+      for (const name of Object.keys(quarantine)) if (!live.has(name)) { delete quarantine[name]; qDirty = true; }
+    }
 
     for (const a of actions) {
       let result: 'ok' | 'error' | 'noop' = 'noop';
@@ -184,14 +220,18 @@ export class ContainerReconciler {
       try {
         if (a.kind === 'quarantine_stop') {
           await this.d.docker.stopContainer(a.name, grace, a.id);
-          quarantine[a.name] = at.toISOString();
-          qDirty = true;
+          if (quarantine) {
+            quarantine[a.name] = at.toISOString();
+            qDirty = true;
+          }
           result = 'ok';
         } else if (a.kind === 'stop_remove' || a.kind === 'remove_quarantined') {
           await this.d.docker.stopContainer(a.name, grace, a.id);
           await this.d.docker.removeContainer(a.name, a.id);
-          delete quarantine[a.name];
-          qDirty = true;
+          if (quarantine) {
+            delete quarantine[a.name];
+            qDirty = true;
+          }
           result = 'ok';
         } else if (a.kind === 'remove_network') {
           await this.d.docker.removeNetwork(a.name, a.id);
@@ -205,7 +245,7 @@ export class ContainerReconciler {
       // Routine no-op decisions are not logged every 60 s; only changes and errors are.
       if (result !== 'noop') await this.log({ at: at.toISOString(), ...a, result, ...(error ? { error } : {}) });
     }
-    if (qDirty) await this.writeQuarantine(quarantine);
+    if (quarantine && qDirty) await this.writeQuarantine(quarantine);
     this.lastReconcileAt = at;
     this.consecutiveFailures = errors > 0 ? this.consecutiveFailures + 1 : 0;
     return { actions, errors, at: at.toISOString() };
