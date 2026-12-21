@@ -63,13 +63,15 @@ export interface ModelPricing {
  */
 export const MODEL_PRICING: Record<string, ModelPricing> = {
   // Anthropic
-  // Fable 5.2/5.1 and Opus/Sonnet 5.5 bill cache reads below the usual 10% of
-  // input (2.5% on Fable 5.2/5.1, 5% on Opus/Sonnet 5.5) — rates below are the
-  // published per-MTok numbers, not derived.
+  // Fable 5.2/5.1 and Opus/Sonnet 5.6/5.5 bill cache reads below the usual 10%
+  // of input (2.5% on Fable 5.2/5.1, 5% on Opus/Sonnet 5.6/5.5) — rates below
+  // are the published per-MTok numbers, not derived.
   'claude-fable-5-2':  { vendor: 'anthropic', lastVerified: '2026-11-09', inputPerMTok: 8,    outputPerMTok: 40,  cacheWritePerMTok: 10,     cacheReadPerMTok: 0.20  },
   'claude-fable-5-1':  { vendor: 'anthropic', lastVerified: '2026-11-09', inputPerMTok: 10,   outputPerMTok: 50,  cacheWritePerMTok: 12.5,   cacheReadPerMTok: 0.25  },
+  'claude-opus-5-6':   { vendor: 'anthropic', lastVerified: '2026-12-21', inputPerMTok: 4,    outputPerMTok: 20,  cacheWritePerMTok: 5,      cacheReadPerMTok: 0.20  },
   'claude-opus-5-5':   { vendor: 'anthropic', lastVerified: '2026-11-09', inputPerMTok: 4,    outputPerMTok: 20,  cacheWritePerMTok: 5,      cacheReadPerMTok: 0.20  },
   'claude-opus-5':     { vendor: 'anthropic', lastVerified: '2026-08-28', inputPerMTok: 5,    outputPerMTok: 25,  cacheWritePerMTok: 6.25,   cacheReadPerMTok: 0.5   },
+  'claude-sonnet-5-6': { vendor: 'anthropic', lastVerified: '2026-12-21', inputPerMTok: 2,    outputPerMTok: 10,  cacheWritePerMTok: 2.5,    cacheReadPerMTok: 0.10  },
   'claude-sonnet-5-5': { vendor: 'anthropic', lastVerified: '2026-11-09', inputPerMTok: 2,    outputPerMTok: 10,  cacheWritePerMTok: 2.5,    cacheReadPerMTok: 0.10  },
   'claude-sonnet-5':   { vendor: 'anthropic', lastVerified: '2026-11-09', inputPerMTok: 2,    outputPerMTok: 10,  cacheWritePerMTok: 2.5,    cacheReadPerMTok: 0.20  },
   // Haiku 5.5 pricing is tiered: the row below is the ≤100K-prompt-token tier;
