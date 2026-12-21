@@ -23,7 +23,7 @@ importers:
         version: 3.12.0
       '@hono/node-server':
         specifier: ^2.1.11
-        version: 2.1.13(hono@4.13.16)
+        version: 2.1.13(hono@5.0.3)
       '@types/ws':
         specifier: ^8.18.2
         version: 8.18.2
@@ -64,8 +64,8 @@ importers:
         specifier: ^1.6.0
         version: 1.6.0
       hono:
-        specifier: 4.13.16
-        version: 4.13.16
+        specifier: 5.0.3
+        version: 5.0.3
       node-pty:
         specifier: ^1.1.0
         version: 1.1.0(patch_hash=65917ba0f1d1ca53261fb8aa435dcee8d4c3aaca60ce5425c2faccaaa2fa88db)
@@ -984,9 +984,9 @@ packages:
     resolution: {integrity: sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ==}
     engines: {node: '>=8'}
 
-  hono@4.13.16:
-    resolution: {integrity: sha512-AOLOEhvrV+iH92xXCnFr/5+3KjPKcI3xP63XJtX5spAnkznPdHijlIsUTpi7/9EhWqrTCekw5c5zh1K+YsVw7A==}
-    engines: {node: '>=16.9.0'}
+  hono@5.0.3:
+    resolution: {integrity: sha512-2xMH6gh8+aX9cAOtx+IflNZIwEHP5tvs7ENACWW07kyAIAdSqKl3XkfcTvZLfIgmAuPvhOSVcCW6toMOMpHANw==}
+    engines: {node: '>=22.12.0'}
 
   html-encoding-sniffer@7.0.0:
     resolution: {integrity: sha512-UikN5yr7xsCDAq87Or5or0PAlD3HJJOKVzM05az588WnpDJ4Ux7a2A53Qi6gofGg2/EtvF/H4hCi/TXfCW4Y6w==}
@@ -1710,9 +1710,9 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@hono/node-server@2.1.13(hono@4.13.16)':
+  '@hono/node-server@2.1.13(hono@5.0.3)':
     dependencies:
-      hono: 4.13.16
+      hono: 5.0.3
 
   '@isaacs/fs-minipass@4.0.1':
     dependencies:
@@ -2204,7 +2204,7 @@ snapshots:
 
   has-flag@4.0.0: {}
 
-  hono@4.13.16: {}
+  hono@5.0.3: {}
 
   html-encoding-sniffer@7.0.0:
     dependencies:
