@@ -47,10 +47,16 @@ describe('lookupPricing — strict exact-match', () => {
     });
   });
 
-  test('pins the rate pairs that differ only in cache reads (Sonnet 5 vs 5.5) and Haiku 5.5', () => {
+  test('pins the rate pairs that differ only in cache reads (Sonnet 5 vs 5.6/5.5), Opus 5.6/5.5, and Haiku 5.5', () => {
     // claude-sonnet-5 and claude-sonnet-5-5 share input/output/cache-write and
     // differ ONLY in cacheReadPerMTok — a row transposition would pass the
     // drift guard, so pin both explicitly.
+    expect(lookupPricing('claude-opus-5-6')).toMatchObject({
+      inputPerMTok: 4, outputPerMTok: 20, cacheWritePerMTok: 5, cacheReadPerMTok: 0.20,
+    });
+    expect(lookupPricing('claude-sonnet-5-6')).toMatchObject({
+      inputPerMTok: 2, outputPerMTok: 10, cacheWritePerMTok: 2.5, cacheReadPerMTok: 0.10,
+    });
     expect(lookupPricing('claude-sonnet-5-5')).toMatchObject({
       inputPerMTok: 2, outputPerMTok: 10, cacheWritePerMTok: 2.5, cacheReadPerMTok: 0.10,
     });
@@ -239,6 +245,18 @@ describe('resolvePricing — match honesty', () => {
     // Refusal direction of the boundary (intended): a non-`-` extension no
     // longer prefix-matches at all and falls to the Sonnet default.
     expect(resolvePricing('claude-fable-5x').match).toBe('fallback');
+  });
+
+  test('dated 5.6 snapshots prefix-match the 5.6 rows without colliding with 5', () => {
+    const opusDated = resolvePricing('claude-opus-5-6-20261221');
+    expect(opusDated.match).toBe('prefix');
+    expect(opusDated.pricing).toBe(MODEL_PRICING['claude-opus-5-6']);
+    const sonnetDated = resolvePricing('claude-sonnet-5-6-20261221');
+    expect(sonnetDated.match).toBe('prefix');
+    expect(sonnetDated.pricing).toBe(MODEL_PRICING['claude-sonnet-5-6']);
+    const opus5Dated = resolvePricing('claude-opus-5-20260828');
+    expect(opus5Dated.match).toBe('prefix');
+    expect(opus5Dated.pricing).toBe(MODEL_PRICING['claude-opus-5']);
   });
 
   test('unknown model is fallback Sonnet', () => {
