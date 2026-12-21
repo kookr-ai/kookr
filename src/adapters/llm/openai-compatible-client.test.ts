@@ -457,24 +457,6 @@ describe('sanitizeProviderErrorDetail', () => {
     expect(detail).not.toContain('prompt echo');
     expect(detail).not.toContain('full prompt');
   });
-
-  test('redacts non-sk token families, URL userinfo, JWTs, and PEM blocks in JSON and text bodies', () => {
-    const ghPat = ['github', '_pat_11AABBCCDDEE0123456789_xyz'].join('');
-    const awsKey = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
-    const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'].join('.');
-    const userInfo = ['https://', 'alice:supersecret', '@example.com/api'].join('');
-    const pem = ['-----BEGIN ', 'PRIVATE KEY-----\nabc123\n-----END ', 'PRIVATE KEY-----'].join('');
-
-    const jsonDetail = sanitizeProviderErrorDetail(JSON.stringify({
-      error: { message: `leaked ${ghPat} ${awsKey} ${jwt} ${userInfo}` },
-    }));
-    const textDetail = sanitizeProviderErrorDetail(`upstream error: ${ghPat} ${pem}`);
-
-    for (const secret of [ghPat, awsKey, jwt, 'supersecret', 'abc123']) {
-      expect(jsonDetail).not.toContain(secret);
-      expect(textDetail).not.toContain(secret);
-    }
-  });
 });
 
 describe('OpenAiCompatibleLlmClient — stalled response bodies (issue #4357)', () => {

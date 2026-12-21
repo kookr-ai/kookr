@@ -110,7 +110,7 @@ export async function autoCloseStaleCompletionReadyTasks(
   // (≤ maxCloses teardown broadcasts per tick) while never letting a deferral
   // consume a drain slot.
   const maxCloses = opts.maxPerTick ?? DEFAULT_MAX_AUTO_CLOSE_PER_TICK;
-  const entries = selectAutoClosableCompletionReadyTasks(deps.taskStore.viewTasks(), {
+  const entries = selectAutoClosableCompletionReadyTasks(deps.taskStore.listTasks(), {
     now: opts.now,
     thresholdMs: opts.thresholdMs ?? DEFAULT_STALE_COMPLETION_READY_THRESHOLD_MS,
     ttlMs: opts.ttlMs,

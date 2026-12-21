@@ -257,8 +257,6 @@ export class WebhookNotifier {
    * notified if clearFingerprint / a newer delivery already advanced it.
    */
   private readonly deliveryGeneration = new Map<string, number>();
-  /** Number of active in-flight deliveries per dedupe key; bounds deliveryGeneration. */
-  private readonly inFlightCount = new Map<string, number>();
   private readonly deliveryCounts: WebhookDeliveryCounts = {
     success: 0,
     failed: 0,
@@ -306,7 +304,6 @@ export class WebhookNotifier {
 
     const myGeneration = (this.deliveryGeneration.get(dedupeKey) ?? 0) + 1;
     this.deliveryGeneration.set(dedupeKey, myGeneration);
-    this.inFlightCount.set(dedupeKey, (this.inFlightCount.get(dedupeKey) ?? 0) + 1);
     this.notified.add(dedupeKey);
     const payload = this.buildPayload(event);
     try {
@@ -332,14 +329,6 @@ export class WebhookNotifier {
         error: err instanceof Error ? err.message : String(err),
       });
       return false;
-    } finally {
-      const remaining = (this.inFlightCount.get(dedupeKey) ?? 1) - 1;
-      if (remaining <= 0) {
-        this.inFlightCount.delete(dedupeKey);
-        this.deliveryGeneration.delete(dedupeKey);
-      } else {
-        this.inFlightCount.set(dedupeKey, remaining);
-      }
     }
   }
 
@@ -347,13 +336,8 @@ export class WebhookNotifier {
     const key = this.dedupeKey(event);
     this.notified.delete(key);
     this.failureCooldownUntil.delete(key);
-    // Only retain a bumped generation while a delivery is in flight; once idle,
-    // no stale failure can race so deleting prevents unbounded map growth.
-    if (this.inFlightCount.has(key)) {
-      this.deliveryGeneration.set(key, (this.deliveryGeneration.get(key) ?? 0) + 1);
-    } else {
-      this.deliveryGeneration.delete(key);
-    }
+    // Bump generation so an in-flight failure cannot re-arm cooldown.
+    this.deliveryGeneration.set(key, (this.deliveryGeneration.get(key) ?? 0) + 1);
   }
 
   /** Credential-shaped text is redacted here so the signed body is the redacted body. */

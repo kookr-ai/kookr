@@ -494,21 +494,6 @@ describe('autoCompleteDeliveredTasks (issue #1560)', () => {
     expect(taskStore.listTasks().every((t) => t.status === 'completed')).toBe(true);
   });
 
-  test('uses viewTasks() instead of cloning the full task store with listTasks()', async () => {
-    const taskStore = new TaskStore();
-    const tracker = createDeliveredCompletionTracker();
-    makeRunningTask(taskStore, 'delivered task');
-    const listSpy = vi.spyOn(taskStore, 'listTasks');
-    const viewSpy = vi.spyOn(taskStore, 'viewTasks');
-
-    await autoCompleteDeliveredTasks(
-      baseDeps(taskStore, () => undefined, { tracker, now: () => T0 }),
-    );
-
-    expect(listSpy).not.toHaveBeenCalled();
-    expect(viewSpy).toHaveBeenCalled();
-  });
-
   test('issue #1667: provider-paused child is never auto-completed as delivered; resumes after pause clears', async () => {
     const taskStore = new TaskStore();
     const id = makeRunningTask(taskStore);

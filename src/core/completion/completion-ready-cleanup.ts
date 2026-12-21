@@ -68,7 +68,7 @@ export function classifyCompletionReadyClosePolicy(
 }
 
 export function listStaleCompletionReadyTasks(
-  tasks: readonly Task[],
+  tasks: Task[],
   opts: {
     now?: Date;
     thresholdMs?: number;
@@ -177,7 +177,7 @@ export interface SelectAutoClosableOptions {
  * re-deriving the eligibility filter over {@link listStaleCompletionReadyTasks}.
  */
 export function selectAutoClosableCompletionReadyTasks(
-  tasks: readonly Task[],
+  tasks: Task[],
   opts: SelectAutoClosableOptions = {},
 ): StaleCompletionReadyTask[] {
   const entries = listStaleCompletionReadyTasks(tasks, {

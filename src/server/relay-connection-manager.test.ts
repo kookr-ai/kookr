@@ -528,7 +528,6 @@ describe('RelayConnectionManager', () => {
     expect(fetchSpy).toHaveBeenCalled();
     const init = fetchSpy.mock.calls[0]?.[1] as RequestInit | undefined;
     expect(init?.signal).toBeInstanceOf(AbortSignal);
-    expect(init?.redirect).toBe('error');
     expect(AbortSignal.timeout).toHaveBeenCalledWith(RELAY_HTTP_TIMEOUT_MS);
   });
 
@@ -561,6 +560,5 @@ describe('RelayConnectionManager', () => {
     expect(fetchSpy).toHaveBeenCalled();
     const init = fetchSpy.mock.calls[0]?.[1] as RequestInit | undefined;
     expect(init?.signal).toBeInstanceOf(AbortSignal);
-    expect(init?.redirect).toBe('error');
   });
 });

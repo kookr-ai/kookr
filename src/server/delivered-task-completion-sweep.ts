@@ -376,18 +376,7 @@ export async function autoCompleteDeliveredTasks(
   const maxPerTick = opts.maxPerTick ?? DEFAULT_MAX_DELIVERED_COMPLETE_PER_TICK;
   let completedThisTick = 0;
 
-  // Scan the read-only live view synchronously so we never clone terminal
-  // history on the 60s sweep; candidates are re-read via getTask() before any
-  // await or mutation below.
-  const candidates: Array<{
-    taskId: string;
-    merged: MergedPrAttribution;
-    elapsedSinceMergeMs: number;
-    path: DeliveredCompletionPath;
-    waitMs: number;
-  }> = [];
-
-  for (const task of deps.taskStore.viewTasks()) {
+  for (const task of deps.taskStore.listTasks()) {
     // A non-running task can never be delivered-completed here; forget its clock.
     if (task.status !== 'inProgress') {
       tracker.forget(task.id);
@@ -422,41 +411,25 @@ export async function autoCompleteDeliveredTasks(
       continue;
     }
 
-    const path: DeliveredCompletionPath =
-      decision.reason === 'finished_after_merge' ? 'finished_after_merge' : 'post_merge_budget_exceeded';
-    const waitMs = path === 'finished_after_merge' ? settleMs : budgetMs;
-    candidates.push({
-      taskId: task.id,
-      merged,
-      elapsedSinceMergeMs: decision.elapsedSinceMergeMs ?? 0,
-      path,
-      waitMs,
-    });
-  }
-
-  for (const candidate of candidates) {
     // Per-batch cap: leave the rest for the next tick (drains a backlog gently).
     if (completedThisTick >= maxPerTick) break;
 
-    const { taskId, merged, elapsedSinceMergeMs, path, waitMs } = candidate;
+    const path: DeliveredCompletionPath =
+      decision.reason === 'finished_after_merge' ? 'finished_after_merge' : 'post_merge_budget_exceeded';
+    const waitMs = path === 'finished_after_merge' ? settleMs : budgetMs;
     if (path === 'finished_after_merge') {
-      const veto = await settlePathVeto(deps, taskId);
+      const veto = await settlePathVeto(deps, task.id);
       if (veto) {
-        console.warn(`[delivered-complete] deferred task ${taskId} — ${veto} (PR #${merged.prNumber} merged)`);
+        console.warn(`[delivered-complete] deferred task ${task.id} — ${veto} (PR #${merged.prNumber} merged)`);
         continue;
       }
     } else {
-      const veto = budgetPathVeto(deps, taskId);
+      const veto = budgetPathVeto(deps, task.id);
       if (veto) {
-        if (veto.holdingOpenPr) tracker.forget(taskId);
-        console.warn(`[delivered-complete] deferred task ${taskId} — ${veto.reasonText} (PR #${merged.prNumber} merged)`);
+        if (veto.holdingOpenPr) tracker.forget(task.id);
+        console.warn(`[delivered-complete] deferred task ${task.id} — ${veto.reasonText} (PR #${merged.prNumber} merged)`);
         continue;
       }
-    }
-    const task = deps.taskStore.getTask(taskId);
-    if (!task || task.status !== 'inProgress') {
-      tracker.forget(taskId);
-      continue;
     }
     completedThisTick += 1;
 
@@ -489,7 +462,7 @@ export async function autoCompleteDeliveredTasks(
       deps.taskStore.clearPendingSignal(task.id);
       tracker.forget(task.id);
       completedTaskIds.push(task.id);
-      await recordDeliveredAutoComplete(deps, task, merged, elapsedSinceMergeMs, waitMs, path);
+      await recordDeliveredAutoComplete(deps, task, merged, decision.elapsedSinceMergeMs ?? 0, waitMs, path);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[delivered-complete] auto-complete failed for task ${task.id}: ${message}`);

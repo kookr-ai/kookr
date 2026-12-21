@@ -223,19 +223,6 @@ describe('runConfigPreflight', () => {
     expect(result.issues.every((issue) => issue.severity === 'fatal')).toBe(true);
   });
 
-  it('accepts fractional KOOKR_STARTUP_CHECK_INTERVAL_SECONDS matching scripts/prod-restart.sh default', async () => {
-    const result = await runConfigPreflight(
-      { KOOKR_STARTUP_CHECK_INTERVAL_SECONDS: '0.2' } as NodeJS.ProcessEnv,
-      {
-        cwd: '/repo',
-        access: makeAccess(['/tools/bin/claude', '/tools/bin/codex']),
-        stat: makeStat(['/tools/bin/claude', '/tools/bin/codex']),
-      },
-    );
-    const issue = result.issues.find((item) => item.variable === 'KOOKR_STARTUP_CHECK_INTERVAL_SECONDS');
-    expect(issue).toBeUndefined();
-  });
-
   it('validates every documented numeric env-var constraint in the preflight table', async () => {
     const invalidValues: Record<string, string> = {
       KOOKR_PORT: '70000',
@@ -243,7 +230,7 @@ describe('runConfigPreflight', () => {
       KOOKR_TTS_PORT: '0',
       KOOKR_REQUEST_BODY_LIMIT_BYTES: '0',
       KOOKR_STARTUP_TIMEOUT_SECONDS: '-1',
-      KOOKR_STARTUP_CHECK_INTERVAL_SECONDS: '0',
+      KOOKR_STARTUP_CHECK_INTERVAL_SECONDS: '1.5',
       KOOKR_STT_HEALTH_TIMEOUT_S: '0',
       KOOKR_SESSION_BRIDGE_OUTPUT_BATCH_MS: '-1',
       KOOKR_SESSION_BRIDGE_BACKPRESSURE_RETRY_MS: '0',

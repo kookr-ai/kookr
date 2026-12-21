@@ -1309,25 +1309,4 @@ describe('reconcileStaleOpenLaunches — disposition ledger (issue #1540 review 
     expect(receipt?.reason).toBe('server_restart'); // original cause preserved
     expect(receipt?.bookkeepingError).toContain('disposition-ledger write failed');
   });
-
-  test('uses viewTasks() instead of cloning the full task store with listTasks()', async () => {
-    const taskStore = new TaskStore();
-    const t = taskStore.createTask('Running task', '/cwd');
-    taskStore.addSession(t.id, {
-      tmuxSession: 'kookr-view-only',
-      agentType: 'claude-code',
-      cwd: '/cwd',
-      createdAt: new Date(),
-      lastStatus: 'running',
-    });
-    const listSpy = vi.spyOn(taskStore, 'listTasks');
-    const viewSpy = vi.spyOn(taskStore, 'viewTasks');
-    const backend = new FakeTerminalBackend();
-    await backend.createSession(spec('kookr-view-only'));
-
-    const result = await reconcile(taskStore, backend);
-    expect(result.resumed).toEqual(['kookr-view-only']);
-    expect(listSpy).not.toHaveBeenCalled();
-    expect(viewSpy).toHaveBeenCalled();
-  });
 });

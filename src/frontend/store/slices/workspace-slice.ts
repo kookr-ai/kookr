@@ -108,7 +108,6 @@ export function createWorkspaceSlice(set: StoreSet, get: StoreGet): WorkspaceSli
     clearWorkspaceView: () => {
       set({
         workspaceView: null,
-        workspaceLoading: false,
         workspaceError: null,
         workspaceCleanupDetail: null,
         workspaceCleanupDetailLoading: false,

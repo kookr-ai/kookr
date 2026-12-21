@@ -13,7 +13,6 @@ import {
   type LlmCompletionRequest,
   type LlmProviderFailureCategory,
 } from '../../core/llm-types.js';
-import { redactSecrets } from '../../shared/redact-secrets.js';
 
 export type OpenAiCompatibleProvider = 'openrouter' | 'requesty' | 'baseten';
 
@@ -104,10 +103,8 @@ function providerFailure(category: LlmProviderFailureCategory, message: string):
 }
 
 function redactString(value: string): string {
-  // Delegate to the canonical redactor so non-sk- token families (GitHub, AWS,
-  // JWT, PEM, URL userinfo, etc.) never leak through provider error messages,
-  // then scrub any shorter or provider-specific sk_ / sk-or_ / req_ keys.
-  return redactSecrets(value)
+  return value
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
     .replace(/\b(?:sk|sk-or|req)_[A-Za-z0-9._-]{8,}\b/g, '[REDACTED_KEY]')
     .replace(/\bsk-[A-Za-z0-9._-]{8,}\b/g, '[REDACTED_KEY]');
 }

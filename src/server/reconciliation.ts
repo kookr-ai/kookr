@@ -117,40 +117,12 @@ export async function reconcile(
 
   const accountedFor = new Set<string>();
 
-  const snapshots = taskStore.viewTasks().flatMap((task) => {
+  for (const task of taskStore.listTasks()) {
     const exactProbeSessionId = task.launchAdmission?.status === 'probing'
       ? task.launchAdmission.sessionId
       : undefined;
     const exactProbeSessionAttached = exactProbeSessionId === undefined
       || task.sessions.some((session) => session.tmuxSession === exactProbeSessionId);
-    const sessions = task.sessions
-      .filter((session) => session.lastStatus !== 'completed' && session.lastStatus !== 'aborted')
-      .map((session) => ({
-        tmuxSession: session.tmuxSession,
-        cwd: session.cwd,
-        gitIsWorktree: session.gitIsWorktree,
-        worktreeHealth: session.worktreeHealth,
-        gitBranch: session.gitBranch,
-        gitCommit: session.gitCommit,
-        gitDir: session.gitDir,
-        gitIsDetached: session.gitIsDetached,
-      }));
-    const needsSettlementCheck = exactProbeSessionId !== undefined
-      || task.status === 'inProgress'
-      || task.status === 'open';
-    if (!needsSettlementCheck && sessions.length === 0) return [];
-    return [{
-      id: task.id,
-      exactProbeSessionId,
-      exactProbeSessionAttached,
-      needsSettlementCheck,
-      sessions,
-    }];
-  });
-
-  for (const task of snapshots) {
-    const exactProbeSessionId = task.exactProbeSessionId;
-    const exactProbeSessionAttached = task.exactProbeSessionAttached;
     if (exactProbeSessionId) {
       // The persisted marker owns this preallocated terminal even in the
       // create-before-attach window. Do not report it as an orphan merely
@@ -158,11 +130,15 @@ export async function reconcile(
       accountedFor.add(exactProbeSessionId);
     }
     for (const session of task.sessions) {
+      if (session.lastStatus === 'completed' || session.lastStatus === 'aborted') {
+        continue;
+      }
+
       accountedFor.add(session.tmuxSession);
 
       let sessionIsLive = liveSessions.has(session.tmuxSession);
-      const exactProbeSession = exactProbeSessionId !== undefined
-        && exactProbeSessionId === session.tmuxSession;
+      const exactProbeSession = task.launchAdmission?.status === 'probing'
+        && task.launchAdmission.sessionId === session.tmuxSession;
       if (!sessionIsLive && exactProbeSession) {
         // listSessions is a point-in-time snapshot. A probe can attach after
         // that await but before task iteration, consuming its reservation; a
@@ -255,9 +231,7 @@ export async function reconcile(
     // gap; reconciliation must not racily mark the parent task 'terminated'
     // during that window. See docs/rfc/rfc-ralph-loop-batch-mode-findings.md
     // Phase 0.
-    if (!task.needsSettlementCheck) continue;
-    const latestTask = taskStore.getTask(task.id);
-    if (!latestTask) continue;
+    const latestTask = taskStore.getTask(task.id) ?? task;
     const ralphActive =
       latestTask.ralphLoop?.status === 'running' || latestTask.ralphLoop?.status === 'paused';
     const allSessionsDone = latestTask.sessions.length > 0

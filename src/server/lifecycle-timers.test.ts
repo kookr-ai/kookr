@@ -716,23 +716,6 @@ describe('autoCloseStaleCompletionReadyTasks', () => {
       expect(await readAuditRows(auditLogPath)).toEqual([]);
       expect(broadcastToAll).not.toHaveBeenCalled();
     });
-
-    test('uses viewTasks() instead of cloning the full task store with listTasks()', async () => {
-      const taskStore = new TaskStore();
-      const task = taskStore.createTask({ prompt: 'Completed history', cwd: '/tmp' });
-      startTask(taskStore, task.id);
-      taskStore.completeTask(task.id);
-      const listSpy = vi.spyOn(taskStore, 'listTasks');
-      const viewSpy = vi.spyOn(taskStore, 'viewTasks');
-
-      await autoCloseStaleCompletionReadyTasks(
-        { taskStore, lifecycleDeps: lifecycleDeps(taskStore) },
-        { now: new Date('2026-06-21T01:00:00.000Z'), ttlMs: 2 * 60 * 60 * 1000 },
-      );
-
-      expect(listSpy).not.toHaveBeenCalled();
-      expect(viewSpy).toHaveBeenCalled();
-    });
   });
 });
 
