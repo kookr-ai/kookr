@@ -1309,4 +1309,44 @@ describe('reconcileStaleOpenLaunches — disposition ledger (issue #1540 review 
     expect(receipt?.reason).toBe('server_restart'); // original cause preserved
     expect(receipt?.bookkeepingError).toContain('disposition-ledger write failed');
   });
+
+  test('reconcile ignores a session attached mid-await rather than marking it completed (#4557)', async () => {
+    const taskStore = new TaskStore();
+    const backend = new FakeTerminalBackend();
+    const task = taskStore.createTask('Concurrent launch', '/cwd');
+    taskStore.startTask(task.id);
+    taskStore.setLaunchAdmission(task.id, {
+      status: 'probing',
+      sessionId: 'kookr-probe',
+      dependencies: [],
+      parkedAt: new Date().toISOString(),
+    });
+    taskStore.addSession(task.id, {
+      tmuxSession: 'kookr-probe',
+      agentType: 'claude-code',
+      cwd: '/cwd',
+      createdAt: new Date(),
+      lastStatus: 'running',
+    });
+    const origIsAlive = backend.isAlive.bind(backend);
+    backend.isAlive = async (id: string) => {
+      if (id === 'kookr-probe') {
+        // Simulate a concurrent launch attaching a fresh session mid-reconcile.
+        taskStore.addSession(task.id, {
+          tmuxSession: 'kookr-late',
+          agentType: 'claude-code',
+          cwd: '/cwd',
+          createdAt: new Date(),
+          lastStatus: 'running',
+        });
+        return true;
+      }
+      return origIsAlive(id);
+    };
+
+    const result = await reconcile(taskStore, backend);
+    expect(result.markedCompleted).not.toContain('kookr-late');
+    const late = taskStore.getTask(task.id)!.sessions.find((s) => s.tmuxSession === 'kookr-late');
+    expect(late?.lastStatus).toBe('running');
+  });
 });

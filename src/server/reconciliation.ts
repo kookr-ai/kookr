@@ -117,7 +117,17 @@ export async function reconcile(
 
   const accountedFor = new Set<string>();
 
-  for (const task of taskStore.viewTasks()) {
+  // Snapshot only the shallow task/session fields reconciliation reads across
+  // awaits — avoids structuredClone of multi-KB prompts on every 5s tick while
+  // keeping addSession() mutations during an await from joining this pass.
+  const taskSnapshots = Array.from(taskStore.viewTasks()).map((task) => ({
+    id: task.id,
+    status: task.status,
+    launchAdmission: task.launchAdmission ? { ...task.launchAdmission } : undefined,
+    sessions: task.sessions.map((session) => ({ ...session })),
+  }));
+
+  for (const task of taskSnapshots) {
     const exactProbeSessionId = task.launchAdmission?.status === 'probing'
       ? task.launchAdmission.sessionId
       : undefined;
@@ -233,7 +243,8 @@ export async function reconcile(
     // gap; reconciliation must not racily mark the parent task 'terminated'
     // during that window. See docs/rfc/rfc-ralph-loop-batch-mode-findings.md
     // Phase 0.
-    const latestTask = taskStore.getTask(task.id) ?? task;
+    const latestTask = taskStore.getTask(task.id);
+    if (!latestTask) continue;
     const ralphActive =
       latestTask.ralphLoop?.status === 'running' || latestTask.ralphLoop?.status === 'paused';
     const allSessionsDone = latestTask.sessions.length > 0

@@ -534,7 +534,7 @@ describe('task-sqlite-store', () => {
     db.close();
   });
 
-  test('vacuumIfBloated reclaims freelist pages once bloated past thresholds', () => {
+  test('flush auto-vacuums a bloated database and skips clean checkpoints', () => {
     const db = new TaskSqliteStore(resolveTaskSqlitePath(tasksFile));
     const mem = new TaskStore();
     const bigPrompt = 'x'.repeat(20_000);
@@ -552,9 +552,12 @@ describe('task-sqlite-store', () => {
       snoozes: null,
       suppressionState: null,
     });
-    // Verify flush auto-vacuumed or manual vacuumIfBloated reports clean.
+    // Check immediately via a no-op vacuumIfBloated call: flush should already have vacuumed.
     const check = db.vacuumIfBloated({ minPages: 16, minFreelistRatio: 0.5 });
+    expect(check.vacuumed).toBe(false);
     expect(check.freelistCount).toBe(0);
+    // Clean checkpoint() should be a no-op (no throw, WAL already truncated).
+    expect(() => db.checkpoint()).not.toThrow();
     db.close();
   });
 });
