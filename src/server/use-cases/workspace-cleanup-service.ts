@@ -575,13 +575,21 @@ function completeWithSummary(
   return summary;
 }
 
+const DEFAULT_GIT_TIMEOUT_MS = 30_000;
+const DEFAULT_GIT_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
+
 async function runGit(
   repoPath: string,
   args: string[],
   signal?: AbortSignal,
 ): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await execFile('git', ['-C', repoPath, ...args], { signal, env: gitExecEnv() });
+    const { stdout, stderr } = await execFile('git', ['-C', repoPath, ...args], {
+      signal,
+      timeout: DEFAULT_GIT_TIMEOUT_MS,
+      maxBuffer: DEFAULT_GIT_MAX_BUFFER_BYTES,
+      env: gitExecEnv(),
+    });
     return { ok: true, stdout: stdout.trim(), stderr: stderr.trim() };
   } catch (err) {
     const stderr = err && typeof err === 'object' && 'stderr' in err

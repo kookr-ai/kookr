@@ -7,6 +7,8 @@ import type {
 } from './github-types.js';
 import type { TaskStore } from './tasks.js';
 
+const MAX_RECENT_CHANGES_PER_TASK = 50;
+
 /**
  * In-memory store for GitHub state per task.
  * Tracks known references, their current state, and recent changes.
@@ -256,10 +258,13 @@ export class GitHubStateStore {
     return undefined;
   }
 
-  /** Record a state change for a task. */
+  /** Record a state change for a task (capped at MAX_RECENT_CHANGES_PER_TASK). */
   addChange(taskId: string, change: GitHubStateChange): void {
     const changes = this.recentChanges.get(taskId) ?? [];
     changes.push(change);
+    if (changes.length > MAX_RECENT_CHANGES_PER_TASK) {
+      changes.splice(0, changes.length - MAX_RECENT_CHANGES_PER_TASK);
+    }
     this.recentChanges.set(taskId, changes);
   }
 
