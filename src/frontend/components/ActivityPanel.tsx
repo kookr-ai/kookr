@@ -349,15 +349,17 @@ export interface InFlightTool {
 }
 
 export function findInFlightTool(events: AgentEvent[]): InFlightTool | null {
+  const closedIds = new Set<string>();
+  const closedNames = new Set<string>();
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i];
+    if (ev.type === 'tool_result' || ev.type === 'tool_error') {
+      if (ev.toolUseId) closedIds.add(ev.toolUseId);
+      if (ev.toolName) closedNames.add(ev.toolName);
+      continue;
+    }
     if (ev.type !== 'tool_use') continue;
-    // The most recent tool_use. Open unless a later result/error closes it.
-    const closed = events.slice(i + 1).some(
-      (later) =>
-        (later.type === 'tool_result' || later.type === 'tool_error') &&
-        (ev.toolUseId ? later.toolUseId === ev.toolUseId : later.toolName === ev.toolName),
-    );
+    const closed = ev.toolUseId ? closedIds.has(ev.toolUseId) : closedNames.has(ev.toolName);
     if (closed) return null;
     return {
       index: i,

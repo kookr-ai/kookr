@@ -94,4 +94,22 @@ describe('activity history merging', () => {
 
     expect(merged.activityMeta).toEqual(previous.activityMeta);
   });
+
+  test('caps retained browser history at MAX_CLIENT_ACTIVITY_EVENTS keeping newest (#4557)', () => {
+    const previous = agent(Array.from({ length: 495 }, (_, i) => tool(i + 1)));
+    const incoming = agent(Array.from({ length: 20 }, (_, i) => tool(490 + i)));
+
+    const merged = mergeActivityAgent(previous, incoming);
+    expect(merged.events).toHaveLength(500);
+    expect(merged.events[0]?.eventSeq).toBe(10);
+    expect(merged.events[499]?.eventSeq).toBe(509);
+  });
+
+  test('returning the same tail returns previous.events unchanged without duplicating', () => {
+    const previous = agent([tool(1), tool(2), tool(3)]);
+    const incoming = agent([tool(2), tool(3)]);
+
+    const merged = mergeActivityAgent(previous, incoming);
+    expect(merged.events).toBe(previous.events);
+  });
 });

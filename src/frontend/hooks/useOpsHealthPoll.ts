@@ -443,16 +443,29 @@ export function useOpsHealthPoll(intervalMs: number = OPS_HEALTH_POLL_INTERVAL_M
       }
     }
 
+    function onVisibilityChange(): void {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void poll();
+      }
+    }
+
     void poll();
     if (intervalMs > 0) {
       timer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         void poll();
       }, intervalMs);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
     }
 
     return () => {
       cancelled = true;
       if (timer) clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }, [handleOpsHealth, intervalMs]);
 }
