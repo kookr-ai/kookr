@@ -502,4 +502,62 @@ describe('task-sqlite-store', () => {
     expect(db.loadAll().tasks.find((t) => t.id === target.id)?.name).toBe('only-me');
     db.close();
   });
+
+  test('flush skips SQLite writes when snoozes and suppressionState are unchanged', () => {
+    const db = new TaskSqliteStore(resolveTaskSqlitePath(tasksFile));
+    const snoozes = [{ taskId: 't1', kind: 'finding' as const, agentId: 'a1', expiresAt: 123 }];
+    const suppression = [{ agentId: 'a1', suppressedUntil: 456 }];
+    db.importSnapshot({ tasks: [], snoozes, suppressionState: suppression });
+
+    const noop = db.flush({
+      tasks: [],
+      deletedTaskIds: [],
+      relations: null,
+      replaceRelations: false,
+      snoozes,
+      suppressionState: suppression,
+    });
+    expect(noop.taskUpserts).toBe(0);
+    expect(noop.durationMs).toBe(0);
+
+    // Changing one entry still persists properly.
+    const changed = db.flush({
+      tasks: [],
+      deletedTaskIds: [],
+      relations: null,
+      replaceRelations: false,
+      snoozes: [],
+      suppressionState: suppression,
+    });
+    expect(changed.durationMs).toBeGreaterThanOrEqual(0);
+    expect(db.loadAll().snoozes).toEqual([]);
+    db.close();
+  });
+
+  test('flush auto-vacuums a bloated database and skips clean checkpoints', () => {
+    const db = new TaskSqliteStore(resolveTaskSqlitePath(tasksFile));
+    const mem = new TaskStore();
+    const bigPrompt = 'x'.repeat(20_000);
+    const ids: string[] = [];
+    for (let i = 0; i < 60; i++) {
+      const t = mem.createTask(bigPrompt, '/repo');
+      ids.push(t.id);
+    }
+    db.importSnapshot({ tasks: mem.getAllTasks() });
+    db.flush({
+      tasks: [],
+      deletedTaskIds: ids.slice(0, 55),
+      relations: null,
+      replaceRelations: false,
+      snoozes: null,
+      suppressionState: null,
+    });
+    // Check immediately via a no-op vacuumIfBloated call: flush should already have vacuumed.
+    const check = db.vacuumIfBloated({ minPages: 16, minFreelistRatio: 0.5 });
+    expect(check.vacuumed).toBe(false);
+    expect(check.freelistCount).toBe(0);
+    // Clean checkpoint() should be a no-op (no throw, WAL already truncated).
+    expect(() => db.checkpoint()).not.toThrow();
+    db.close();
+  });
 });

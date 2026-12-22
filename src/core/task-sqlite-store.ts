@@ -127,6 +127,10 @@ export class TaskSqliteStore {
   private readonly insertSnoozeStmt: Database.Statement;
   private readonly clearSuppressionStmt: Database.Statement;
   private readonly insertSuppressionStmt: Database.Statement;
+  private lastSnoozesJson: string | null = null;
+  private lastSuppressionJson: string | null = null;
+  private walDirty = false;
+  private lastVacuumAttemptMs = 0;
 
   constructor(private readonly dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -227,7 +231,52 @@ export class TaskSqliteStore {
   }
 
   checkpoint(): void {
+    if (!this.walDirty) return;
     this.db.pragma('wal_checkpoint(TRUNCATE)');
+    this.walDirty = false;
+  }
+
+  /**
+   * Reclaim empty freelist pages when the database grows past `minPages`
+   * (default 256 = 1 MiB) and at least `minFreelistRatio` (default 50%) of
+   * pages are free. Safe only outside an active SQLite transaction.
+   */
+  vacuumIfBloated(opts: {
+    minPages?: number;
+    minFreelistRatio?: number;
+    cooldownMs?: number;
+    nowMs?: number;
+  } = {}): {
+    vacuumed: boolean;
+    pageCount: number;
+    freelistCount: number;
+    reclaimedBytes: number;
+  } {
+    const minPages = opts.minPages ?? 256;
+    const minFreelistRatio = opts.minFreelistRatio ?? 0.5;
+    const cooldownMs = opts.cooldownMs ?? 0;
+    const nowMs = opts.nowMs ?? Date.now();
+    const pageCount = Number(this.db.pragma('page_count', { simple: true }) ?? 0);
+    const freelistCount = Number(this.db.pragma('freelist_count', { simple: true }) ?? 0);
+    const pageSize = Number(this.db.pragma('page_size', { simple: true }) ?? 4096);
+    if (
+      pageCount < minPages
+      || pageCount === 0
+      || freelistCount / pageCount < minFreelistRatio
+      || (cooldownMs > 0 && this.lastVacuumAttemptMs > 0 && nowMs - this.lastVacuumAttemptMs < cooldownMs)
+    ) {
+      return { vacuumed: false, pageCount, freelistCount, reclaimedBytes: 0 };
+    }
+    this.lastVacuumAttemptMs = nowMs;
+    this.db.pragma('wal_checkpoint(TRUNCATE)');
+    this.db.exec('VACUUM');
+    // VACUUM writes rebuilt pages into the WAL; truncate it immediately so the
+    // WAL does not stay at live-data size while walDirty is false.
+    this.db.pragma('wal_checkpoint(TRUNCATE)');
+    this.walDirty = false;
+    const afterPageCount = Number(this.db.pragma('page_count', { simple: true }) ?? pageCount);
+    const reclaimedBytes = Math.max(0, (pageCount - afterPageCount) * pageSize);
+    return { vacuumed: true, pageCount, freelistCount, reclaimedBytes };
   }
 
   getMeta(key: string): string | undefined {
@@ -273,6 +322,10 @@ export class TaskSqliteStore {
       }
     });
     run();
+    // Update caches only after commit so a rolled-back transaction never leaves stale state.
+    this.lastSnoozesJson = JSON.stringify(input.snoozes ?? []);
+    this.lastSuppressionJson = JSON.stringify(input.suppressionState ?? []);
+    this.walDirty = true;
     this.assertIntegrity();
   }
 
@@ -359,6 +412,9 @@ export class TaskSqliteStore {
       : 0;
 
     const migratedFrom = this.getMeta('migrated_from');
+    this.lastSnoozesJson = JSON.stringify(snoozes);
+    this.lastSuppressionJson = JSON.stringify(suppressionState);
+    if (quarantinedRows > 0) this.walDirty = true;
     return {
       tasks,
       lifetimeSpendUsd,
@@ -382,6 +438,34 @@ export class TaskSqliteStore {
     let taskDeletes = 0;
     let bytes = 0;
     const replaceRelations = Boolean(input.replaceRelations && input.relations);
+    const nextSnoozesJson =
+      input.snoozes !== undefined && input.snoozes !== null
+        ? JSON.stringify(input.snoozes)
+        : null;
+    const nextSuppressionJson =
+      input.suppressionState !== undefined && input.suppressionState !== null
+        ? JSON.stringify(input.suppressionState)
+        : null;
+    const snoozesChanged = nextSnoozesJson !== null && nextSnoozesJson !== this.lastSnoozesJson;
+    const suppressionChanged =
+      nextSuppressionJson !== null && nextSuppressionJson !== this.lastSuppressionJson;
+
+    if (
+      input.deletedTaskIds.length === 0
+      && input.tasks.length === 0
+      && !replaceRelations
+      && input.lifetimeSpendUsd === undefined
+      && !snoozesChanged
+      && !suppressionChanged
+    ) {
+      return {
+        taskUpserts: 0,
+        taskDeletes: 0,
+        relationReplace: false,
+        durationMs: 0,
+        bytes: 0,
+      };
+    }
 
     const run = this.db.transaction(() => {
       for (const id of input.deletedTaskIds) {
@@ -402,15 +486,25 @@ export class TaskSqliteStore {
       if (input.lifetimeSpendUsd !== undefined) {
         this.setMetaStmt.run('lifetime_spend_usd', String(input.lifetimeSpendUsd));
       }
-      if (input.snoozes !== undefined && input.snoozes !== null) {
+      if (snoozesChanged && input.snoozes) {
         this.replaceSnoozes(input.snoozes);
       }
-      if (input.suppressionState !== undefined && input.suppressionState !== null) {
+      if (suppressionChanged && input.suppressionState) {
         this.replaceSuppression(input.suppressionState);
       }
       this.setMetaStmt.run('schema_version', TASK_SQLITE_SCHEMA_VERSION);
     });
     run();
+    if (snoozesChanged) this.lastSnoozesJson = nextSnoozesJson;
+    if (suppressionChanged) this.lastSuppressionJson = nextSuppressionJson;
+    this.walDirty = true;
+    if (taskDeletes > 0) {
+      try {
+        this.vacuumIfBloated({ cooldownMs: 60 * 60 * 1000 });
+      } catch (err) {
+        console.warn('[task-sqlite] vacuumIfBloated failed:', err);
+      }
+    }
 
     return {
       taskUpserts,

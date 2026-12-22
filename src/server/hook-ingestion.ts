@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { debuglog } from 'node:util';
+
+const hookIngestionDebug = debuglog('hook-ingestion');
 import type { HttpPushTracker } from '../core/http-push-tracker.js';
 import type { TaskStore } from '../core/tasks.js';
 import type { ActivityLedger, ActivityLedgerRow, HookEnvelopeV1 } from '../core/activity-ledger.js';
@@ -419,7 +422,7 @@ export class HookIngestion implements HookEventInjector {
         result: malformed,
         projection: 'diagnostic_only',
       });
-      console.debug('[hook-ingestion] event ingested', {
+      hookIngestionDebug('event ingested %j', {
         eventId,
         kookrSessionId,
         sequence,
@@ -473,9 +476,9 @@ export class HookIngestion implements HookEventInjector {
         ...(result.rawHookEventName ? { rawHookEventName: result.rawHookEventName } : {}),
       },
     });
-    // Structured lineage log (#705): one line per ingested event carrying the
-    // correlation id operators use to trace this event through the pipeline.
-    console.debug('[hook-ingestion] event ingested', {
+    // Structured lineage log (#705): opt-in via Node's built-in
+    // NODE_DEBUG=hook-ingestion because logging every hook event churns server.log.
+    hookIngestionDebug('event ingested %j', {
       eventId,
       kookrSessionId,
       sequence,
