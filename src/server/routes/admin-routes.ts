@@ -12,7 +12,7 @@ import { timingSafeTokenEqual } from '../admin-token.js';
 
 const ADMIN_TOKEN_HEADER = 'x-kookr-admin-token';
 
-export function getRemoteAddress(c: Context): string | undefined {
+function getRemoteAddress(c: Context): string | undefined {
   try {
     return getConnInfo(c).remote.address;
   } catch {

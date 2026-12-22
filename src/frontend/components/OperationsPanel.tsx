@@ -4,7 +4,6 @@ import { DetectionStatsPanel } from './DetectionStatsPanel.js';
 import { SessionHealthPanel } from './SessionHealthPanel.js';
 import { CircuitBreakerPanel } from './CircuitBreakerPanel.js';
 import { AudioAlertsPanel } from './AudioAlertsPanel.js';
-import { MaintenancePanel } from './MaintenancePanel.js';
 import { FindingEvidenceDiagnosticsPanel } from './FindingEvidenceDiagnosticsPanel.js';
 import { LiveFrictionCalibrationPanel } from './LiveFrictionCalibrationPanel.js';
 import { OutcomeLedgerPanel, type OutcomeLedgerProjectOption } from './OutcomeLedgerPanel.js';
@@ -75,7 +74,6 @@ export function OperationsPanel({
             onOpenTask={onOpenOutcomeTask}
           />
           <AudioAlertsPanel />
-          <MaintenancePanel />
           <DetectionStatsPanel defaultExpanded showEmpty />
           <SessionHealthPanel />
           <PipelineStarvationPanel />

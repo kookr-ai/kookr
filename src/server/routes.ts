@@ -10,7 +10,6 @@ import { registerObservedActivityRoutes } from './routes/observed-activity-route
 import { registerDelegationRoutes } from './delegation/routes.js';
 import { registerMetricsRoutes } from './routes/metrics-routes.js';
 import { registerAdminRoutes } from './routes/admin-routes.js';
-import { registerMaintenanceRoutes } from './routes/maintenance-routes.js';
 import { registerProjectRoutes } from './routes/project-routes.js';
 import { registerDeployRoutes } from './routes/deploy-routes.js';
 import { registerPluginRoutes } from './routes/plugin-routes.js';
@@ -176,7 +175,6 @@ export function createRoutes(deps: RouteDeps): Hono {
   registerDelegationRoutes(app, sharedDeps);
   registerMetricsRoutes(app, sharedDeps);
   registerAdminRoutes(app, sharedDeps);
-  registerMaintenanceRoutes(app, sharedDeps);
   registerSettingsRoutes(app, sharedDeps);
   registerClaudeAccountRoutes(app, sharedDeps);
   registerOrchestrationRoutes(app, sharedDeps);

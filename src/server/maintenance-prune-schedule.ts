@@ -581,25 +581,6 @@ export async function runScheduledMaintenancePrune(
 // settles, including task-record pruning and archive compaction after disk failure.
 const maintenancePruneOwners = new Set<string>();
 
-/**
- * Run `fn` only if no scheduled, emergency, or manual maintenance sweep is
- * currently executing for `dataDir`. Returns `{ acquired: false }` on overlap
- * without running `fn`; releases the lock in `finally` even if `fn` throws.
- */
-export async function runWithMaintenancePruneLock<T>(
-  dataDir: string,
-  fn: () => Promise<T>,
-): Promise<{ acquired: true; value: T } | { acquired: false }> {
-  const key = resolve(dataDir);
-  if (maintenancePruneOwners.has(key)) return { acquired: false };
-  maintenancePruneOwners.add(key);
-  try {
-    return { acquired: true, value: await fn() };
-  } finally {
-    maintenancePruneOwners.delete(key);
-  }
-}
-
 function tryStartMaintenancePrune(
   config: MaintenancePruneScheduleConfig,
 ): Promise<MaintenancePruneResult | null> | null {

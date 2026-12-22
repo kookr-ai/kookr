@@ -5,11 +5,6 @@ import type {
   OutcomeLedgerResponse,
 } from '../../shared/contracts/outcome-ledger.js';
 import type { TimeToUnblockSnapshot } from '../../shared/contracts/time-to-unblock.js';
-import type {
-  MaintenancePruneRequest,
-  MaintenancePruneResponse,
-  MaintenanceStatusResponse,
-} from '../../shared/contracts/maintenance.js';
 
 export interface CostComparisonQuery {
   window: string;
@@ -100,24 +95,5 @@ export function getTimeToUnblock(signal?: AbortSignal): Promise<TimeToUnblockSna
   return getJson<TimeToUnblockSnapshot>('/api/diagnostics/time-to-unblock', {
     cache: 'no-store',
     signal,
-  });
-}
-
-/** GET maintenance status (disk headroom, SQLite freelist, orphan browsers). */
-export function getMaintenanceStatus(signal?: AbortSignal): Promise<MaintenanceStatusResponse> {
-  return getJson<MaintenanceStatusResponse>('/api/maintenance/status', {
-    cache: 'no-store',
-    signal,
-  });
-}
-
-/** POST to preview (`dryRun: true`) or execute conservative maintenance cleanup. */
-export async function runMaintenancePrune(
-  request: MaintenancePruneRequest,
-): Promise<ApiResult<MaintenancePruneResponse | { error?: string } | null>> {
-  return fetchResult<MaintenancePruneResponse | { error?: string }>('/api/maintenance/prune', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(request),
   });
 }

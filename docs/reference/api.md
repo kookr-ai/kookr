@@ -1506,8 +1506,6 @@ Error bodies are `{ error, code }`.
 | `GET /api/admin/drain` | Current drain/resume state and running-task count |
 | `POST /api/admin/drain` | Enter drain mode, refusing new task launches while running agents continue |
 | `POST /api/admin/resume` | Leave drain mode and accept new task launches |
-| `GET /api/maintenance/status` | Data-directory free space, `tasks.sqlite` freelist bloat, scheduled-prune health, and read-only suspected orphaned SwiftShader headless Chrome list (loopback or admin token) |
-| `POST /api/maintenance/prune` | Preview (`dryRun: true` by default) or execute conservative data-directory cleanup with optional `vacuum: true` SQLite compaction; returns `409` if another sweep is already running (loopback or admin token) |
 | `GET /api/orchestration/status` | Orchestration pause state (SAFE MODE) + pause record + default-agent quota sample |
 | `POST /api/orchestration/pause` | Engage SAFE MODE and write the pause record (human or soft-quota) |
 | `POST /api/orchestration/resume` | Disengage SAFE MODE and close the current pause record |
