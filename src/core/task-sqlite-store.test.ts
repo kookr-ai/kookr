@@ -558,6 +558,11 @@ describe('task-sqlite-store', () => {
     expect(check.freelistCount).toBe(0);
     // Clean checkpoint() should be a no-op (no throw, WAL already truncated).
     expect(() => db.checkpoint()).not.toThrow();
+    const stats = db.getStorageStats();
+    expect(stats.pageCount).toBeGreaterThan(0);
+    expect(stats.pageSize).toBeGreaterThan(0);
+    expect(stats.freelistCount).toBe(0);
+    expect(stats.freelistRatio).toBe(0);
     db.close();
   });
 });

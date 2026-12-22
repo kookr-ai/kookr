@@ -724,6 +724,24 @@ export interface RouteDeps {
   getMaintenancePruneHealth?: () =>
     import('../maintenance-prune-schedule.js').MaintenancePruneHealthSnapshot | undefined;
   /**
+   * Read-only SQLite page/freelist counts for `GET /api/maintenance/status`
+   * (umbrella #4557). Null when running in JSON mode; absent in partial harnesses.
+   */
+  getTaskStoreStorageStats?: () =>
+    import('../../shared/contracts/maintenance.js').TaskStoreStorageStats | null;
+  /**
+   * On-demand bloated-freelist compaction for `POST /api/maintenance/prune`
+   * with `{ dryRun: false, vacuum: true }` (umbrella #4557).
+   */
+  vacuumTaskStoreIfBloated?: () =>
+    import('../../shared/contracts/maintenance.js').TaskStoreVacuumResult | null;
+  /** Optional `/proc` snapshot seam for `GET /api/maintenance/status` tests. */
+  listProcesses?: () => import('../../core/orphan-process-scanner.js').ProcessSnapshot[];
+  /** Optional cwd-existence seam for `GET /api/maintenance/status` tests. */
+  maintenanceCwdExists?: (dir: string) => boolean;
+  /** Optional prune-core seam for `POST /api/maintenance/prune` tests. */
+  runMaintenancePrune?: typeof import('../../core/maintenance-prune.js').planAndPruneMaintenance;
+  /**
    * Server-log rotation health (issue #3113). `/api/health` reads only the
    * in-memory snapshot (last tick timestamp, last error message, last skip
    * reason) so a persistently failing size-cap rotation (ENOSPC / EACCES /

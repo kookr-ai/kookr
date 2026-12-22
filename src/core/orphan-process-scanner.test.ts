@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   classifyProcess,
   evaluateRelayOrphanBound,
+  findSuspectedOrphanSwiftShaderChromes,
   isKookrDtachMasterCmdline,
+  isSwiftShaderHeadlessChromeCmdline,
   isTestRunnerSpawnedRelayEnviron,
   isTestSpawnedRelayEnviron,
   resolveRelayOrphanBound,
@@ -343,5 +345,109 @@ describe('resolveRelayOrphanBound', () => {
     expect(resolveRelayOrphanBound({ KOOKR_RELAY_ORPHAN_ALERT_BOUND: '2.9' })).toBe(2);
     expect(resolveRelayOrphanBound({ KOOKR_RELAY_ORPHAN_ALERT_BOUND: '-1' })).toBe(DEFAULT_RELAY_ORPHAN_BOUND);
     expect(resolveRelayOrphanBound({ KOOKR_RELAY_ORPHAN_ALERT_BOUND: 'nope' })).toBe(DEFAULT_RELAY_ORPHAN_BOUND);
+  });
+});
+
+describe('isSwiftShaderHeadlessChromeCmdline', () => {
+  it('matches root headless Chrome/Chromium processes using SwiftShader', () => {
+    expect(
+      isSwiftShaderHeadlessChromeCmdline(
+        '/opt/google/chrome/chrome --headless=new --use-angle=swiftshader --remote-debugging-port=9599',
+      ),
+    ).toBe(true);
+    expect(
+      isSwiftShaderHeadlessChromeCmdline(
+        '/ms-playwright/chrome-headless-shell --use-angle=swiftshader-webgl',
+      ),
+    ).toBe(true);
+  });
+
+  it('excludes helper subprocesses (--type=...) and unrelated commands', () => {
+    expect(
+      isSwiftShaderHeadlessChromeCmdline(
+        '/opt/google/chrome/chrome --type=gpu-process --use-angle=swiftshader',
+      ),
+    ).toBe(false);
+    expect(
+      isSwiftShaderHeadlessChromeCmdline('grep --use-angle=swiftshader /proc/123/cmdline'),
+    ).toBe(false);
+    expect(
+      isSwiftShaderHeadlessChromeCmdline('/opt/google/chrome/chrome --headless=new'),
+    ).toBe(false);
+  });
+});
+
+describe('findSuspectedOrphanSwiftShaderChromes', () => {
+  const NOW = 10_000_000;
+
+  it('flags deleted-cwd roots past grace period and long-lived roots, ignores fresh live runs and unreadable cwds', () => {
+    const procs: ProcessSnapshot[] = [
+      proc({
+        pid: 101,
+        cmdline: '/opt/chrome/chrome --headless --use-angle=swiftshader',
+        rssBytes: 200_000,
+        startTimeMs: NOW - 120_000,
+        cwd: '/tmp/deleted-wt',
+      }),
+      proc({
+        pid: 102,
+        cmdline: '/opt/chrome/chrome --headless --use-angle=swiftshader',
+        rssBytes: 500_000,
+        startTimeMs: NOW - 2 * 3_600_000,
+        cwd: '/tmp/live-wt',
+      }),
+      proc({
+        pid: 103,
+        cmdline: '/opt/chrome/chrome --headless --use-angle=swiftshader',
+        rssBytes: 900_000,
+        startTimeMs: NOW - 30_000,
+        cwd: '/tmp/deleted-wt',
+      }),
+      proc({
+        pid: 104,
+        cmdline: '/opt/chrome/chrome --headless --use-angle=swiftshader',
+        rssBytes: 300_000,
+        startTimeMs: NOW - 120_000,
+        cwd: '/tmp/live-wt',
+      }),
+      proc({
+        pid: 105,
+        cmdline: '/opt/chrome/chrome --headless --use-angle=swiftshader',
+        rssBytes: 400_000,
+        startTimeMs: NOW - 120_000,
+        cwd: null,
+      }),
+      proc({
+        pid: 106,
+        cmdline: '/opt/chrome/chrome --type=renderer --use-angle=swiftshader',
+        rssBytes: 999_000,
+        startTimeMs: NOW - 3 * 3_600_000,
+        cwd: '/tmp/deleted-wt',
+      }),
+    ];
+
+    const found = findSuspectedOrphanSwiftShaderChromes(procs, {
+      now: NOW,
+      cwdExists: (dir) => dir === '/tmp/live-wt',
+    });
+
+    expect(found).toEqual([
+      {
+        pid: 102,
+        ageMs: 2 * 3_600_000,
+        rssBytes: 500_000,
+        cwd: '/tmp/live-wt',
+        cwdExists: true,
+        reason: 'long-lived-swiftshader',
+      },
+      {
+        pid: 101,
+        ageMs: 120_000,
+        rssBytes: 200_000,
+        cwd: '/tmp/deleted-wt',
+        cwdExists: false,
+        reason: 'deleted-cwd',
+      },
+    ]);
   });
 });
