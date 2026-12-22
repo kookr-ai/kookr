@@ -321,7 +321,11 @@ export class HookIngestion implements HookEventInjector {
       }
     };
 
-    const existing = this.cache.get(key);
+    let existing = this.cache.get(key);
+    if (existing && !existing.hydrated && existing.ts < now - this.dedupTtlMs) {
+      this.cache.delete(key);
+      existing = undefined;
+    }
     if (existing) {
       httpTrackerCall();
       if (existing.hydrated) {
@@ -871,7 +875,14 @@ export class HookIngestion implements HookEventInjector {
     });
   }
 
+  private lastGcMs = 0;
+
   private gcExpired(now: number): void {
+    const minIntervalMs = Math.min(this.dedupTtlMs, 10_000);
+    if (this.lastGcMs > 0 && now >= this.lastGcMs && now - this.lastGcMs < minIntervalMs) {
+      return;
+    }
+    this.lastGcMs = now;
     const threshold = now - this.dedupTtlMs;
     for (const [key, entry] of this.cache) {
       if (entry.ts < threshold) this.cache.delete(key);

@@ -533,7 +533,12 @@ export async function cleanupWorkspaceCandidate(
 async function createDirtyRecoveryArtifact(repoPath: string, worktreePath: string): Promise<string | undefined> {
   const beforeStash = await runGit(repoPath, ['rev-parse', '--verify', 'refs/stash']);
   const recoveryMessage = `kookr workspace cleanup ${new Date().toISOString()} ${worktreePath}`;
-  const stashPush = await runGit(worktreePath, ['stash', 'push', '--all', '-m', recoveryMessage]);
+  const stashPush = await runGit(
+    worktreePath,
+    ['stash', 'push', '--all', '-m', recoveryMessage],
+    undefined,
+    DIRTY_STASH_TIMEOUT_MS,
+  );
   if (!stashPush.ok) {
     return undefined;
   }
@@ -575,13 +580,26 @@ function completeWithSummary(
   return summary;
 }
 
+const DEFAULT_GIT_TIMEOUT_MS = 30_000;
+// `git stash push --all` hashes ignored trees (e.g. node_modules, dist) and
+// runs git clean; give it a 5-minute budget so large WSL worktrees can finish
+// without risking a half-cleaned worktree.
+const DIRTY_STASH_TIMEOUT_MS = 5 * 60_000;
+const DEFAULT_GIT_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
+
 async function runGit(
   repoPath: string,
   args: string[],
   signal?: AbortSignal,
+  timeoutMs = DEFAULT_GIT_TIMEOUT_MS,
 ): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await execFile('git', ['-C', repoPath, ...args], { signal, env: gitExecEnv() });
+    const { stdout, stderr } = await execFile('git', ['-C', repoPath, ...args], {
+      signal,
+      timeout: timeoutMs,
+      maxBuffer: DEFAULT_GIT_MAX_BUFFER_BYTES,
+      env: gitExecEnv(),
+    });
     return { ok: true, stdout: stdout.trim(), stderr: stderr.trim() };
   } catch (err) {
     const stderr = err && typeof err === 'object' && 'stderr' in err

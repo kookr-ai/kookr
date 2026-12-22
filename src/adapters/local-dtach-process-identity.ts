@@ -70,6 +70,7 @@ export function isDtachMasterProcess(pid: number, sock: string, dtachBinary: str
     try {
       const command = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {
         encoding: 'utf8',
+        timeout: 5_000,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
       return isDtachMasterArgv(command.trim().split(/\s+/), sock, dtachBinary);
@@ -176,6 +177,7 @@ export function findDtachMasterPidWithPs(sock: string, dtachBinary: string): num
   try {
     const output = execFileSync('ps', ['-axo', 'pid=,command='], {
       encoding: 'utf8',
+      timeout: 5_000,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     for (const line of output.split('\n')) {

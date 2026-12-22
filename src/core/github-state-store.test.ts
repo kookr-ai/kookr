@@ -385,4 +385,25 @@ describe('GitHubStateStore authorship across a restart (issue #4077)', () => {
       warn.mockRestore();
     }
   });
+
+  test('caps recentChanges per task at 50 entries keeping the newest (#4557)', () => {
+    const store = new GitHubStateStore();
+    for (let i = 0; i < 65; i++) {
+      store.addChange('t1', {
+        taskId: 't1',
+        type: 'pr',
+        owner: 'kookr-ai',
+        repo: 'kookr',
+        number: i,
+        field: 'status',
+        oldValue: 'open',
+        newValue: 'merged',
+        timestamp: new Date(i * 1000).toISOString(),
+      });
+    }
+    const kept = store.peekChanges('t1');
+    expect(kept).toHaveLength(50);
+    expect(kept[0]?.number).toBe(15);
+    expect(kept[49]?.number).toBe(64);
+  });
 });

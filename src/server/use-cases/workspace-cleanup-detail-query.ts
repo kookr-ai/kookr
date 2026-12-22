@@ -143,9 +143,17 @@ function normalizeStatusDigest(rawStatus: string | undefined): string {
     .join('\n');
 }
 
+const DEFAULT_GIT_TIMEOUT_MS = 30_000;
+const DEFAULT_GIT_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
+
 async function runGit(cwd: string, ...args: string[]): Promise<string | undefined> {
   try {
-    const { stdout } = await execFile('git', args, { cwd, env: gitExecEnv() });
+    const { stdout } = await execFile('git', args, {
+      cwd,
+      timeout: DEFAULT_GIT_TIMEOUT_MS,
+      maxBuffer: DEFAULT_GIT_MAX_BUFFER_BYTES,
+      env: gitExecEnv(),
+    });
     return stdout.replace(/\n+$/, '');
   } catch {
     return undefined;

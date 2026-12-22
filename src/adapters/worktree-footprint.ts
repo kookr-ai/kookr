@@ -59,6 +59,8 @@ async function measureLastTouched(
   try {
     const { stdout } = await execFile('git', ['-C', worktreePath, 'rev-parse', '--git-path', 'index'], {
       env: gitExecEnv(),
+      timeout: 30_000,
+      maxBuffer: 1024 * 1024,
       signal,
     });
     const indexPathRaw = stdout.trim();
