@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { debuglog } from 'node:util';
+
+const hookIngestionDebug = debuglog('hook-ingestion');
 import type { HttpPushTracker } from '../core/http-push-tracker.js';
 import type { TaskStore } from '../core/tasks.js';
 import type { ActivityLedger, ActivityLedgerRow, HookEnvelopeV1 } from '../core/activity-ledger.js';
@@ -419,19 +422,17 @@ export class HookIngestion implements HookEventInjector {
         result: malformed,
         projection: 'diagnostic_only',
       });
-      if (process.env.KOOKR_LOG_HOOK_INGESTION === '1') {
-        console.debug('[hook-ingestion] event ingested', {
-          eventId,
-          kookrSessionId,
-          sequence,
-          source,
-          ...(lagSample ? {
-            lagMs: lagSample.lagMs,
-            writeTimestampSource: lagSample.writeTimestampSource,
-          } : {}),
-          parseStatus: malformed.parseStatus,
-        });
-      }
+      hookIngestionDebug('event ingested %j', {
+        eventId,
+        kookrSessionId,
+        sequence,
+        source,
+        ...(lagSample ? {
+          lagMs: lagSample.lagMs,
+          writeTimestampSource: lagSample.writeTimestampSource,
+        } : {}),
+        parseStatus: malformed.parseStatus,
+      });
       throw err;
     }
 
@@ -475,23 +476,21 @@ export class HookIngestion implements HookEventInjector {
         ...(result.rawHookEventName ? { rawHookEventName: result.rawHookEventName } : {}),
       },
     });
-    // Structured lineage log (#705), opt-in via KOOKR_LOG_HOOK_INGESTION=1
-    // because emitting a multi-line object on every hook event churns server.log.
-    if (process.env.KOOKR_LOG_HOOK_INGESTION === '1') {
-      console.debug('[hook-ingestion] event ingested', {
-        eventId,
-        kookrSessionId,
-        sequence,
-        source,
-        ...(lagSample ? {
-          lagMs: lagSample.lagMs,
-          writeTimestampSource: lagSample.writeTimestampSource,
-        } : {}),
-        parentage: result.parentage ?? 'unknown',
-        parseStatus: result.parseStatus,
-        ...(result.rawHookEventName ? { rawHookEventName: result.rawHookEventName } : {}),
-      });
-    }
+    // Structured lineage log (#705): opt-in via Node's built-in
+    // NODE_DEBUG=hook-ingestion because logging every hook event churns server.log.
+    hookIngestionDebug('event ingested %j', {
+      eventId,
+      kookrSessionId,
+      sequence,
+      source,
+      ...(lagSample ? {
+        lagMs: lagSample.lagMs,
+        writeTimestampSource: lagSample.writeTimestampSource,
+      } : {}),
+      parentage: result.parentage ?? 'unknown',
+      parseStatus: result.parseStatus,
+      ...(result.rawHookEventName ? { rawHookEventName: result.rawHookEventName } : {}),
+    });
     return { dispatched: result.parseStatus === 'ok', contentHash, eventId, origin, injectResult: result };
   }
 
