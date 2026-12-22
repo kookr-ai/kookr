@@ -312,6 +312,15 @@ function formatHuman(
         lines.push(`    - ${action} activity/${basename(r.path)}  (${owner}, ${r.reason}, ${r.ageDays}d, ${formatBytes(r.bytes)})`);
         continue;
       }
+      if (r.kind === 'settings-file') {
+        const owner = r.taskId ? `task ${r.taskId}` : 'orphan';
+        lines.push(`    - ${action} settings/${basename(r.path)}  (${owner}, ${r.reason}, ${r.ageDays}d, ${formatBytes(r.bytes)})`);
+        continue;
+      }
+      if (r.kind === 'stop-nudge') {
+        lines.push(`    - ${action} stop-nudge/${r.fileName}  (${r.reason}, ${r.ageDays}d, ${formatBytes(r.bytes)})`);
+        continue;
+      }
       if (r.kind === 'first-hook-miss-report') {
         lines.push(`    - ${action} reports/${basename(r.path)}  (${r.reason}, ${r.ageDays}d, ${formatBytes(r.bytes)})`);
         continue;

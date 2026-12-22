@@ -1288,4 +1288,62 @@ describe('planAndPruneMaintenance', () => {
     expect(calls).toEqual([2, 2]);
     expect(result.removed.filter((p) => p.kind === 'atomic-write-temp')).toHaveLength(2);
   });
+
+  test('prunes aged legacy .jsonl.gz hook logs and activity ledgers while protecting active sessions', async () => {
+    await writeTasks([
+      { id: 't-active', status: 'inProgress', updatedAt: daysAgo(1), sessions: [{ tmuxSession: 'kookr-live' }] },
+      { id: 't-old', status: 'completed', updatedAt: daysAgo(45), sessions: [{ tmuxSession: 'kookr-done' }] },
+    ]);
+    await mkdir(join(dataDir, 'activity'), { recursive: true });
+    const oldDate = new Date(now() - 45 * 24 * 60 * 60 * 1000);
+    const paths = {
+      liveHook: join(dataDir, 'hooks', 'kookr-live.jsonl.gz'),
+      doneHook: join(dataDir, 'hooks', 'kookr-done.jsonl.gz'),
+      doneHookRot: join(dataDir, 'hooks', 'kookr-done.jsonl.1.gz'),
+      orphanAct: join(dataDir, 'activity', 'kookr-ghost.jsonl.gz'),
+    };
+    for (const p of Object.values(paths)) {
+      await writeFile(p, 'gz', 'utf8');
+      await utimes(p, oldDate, oldDate);
+    }
+
+    const result = await planAndPruneMaintenance({ dataDir, maxAgeDays: 30, now });
+    expect(await exists(paths.liveHook)).toBe(true);
+    expect(await exists(paths.doneHook)).toBe(false);
+    expect(await exists(paths.doneHookRot)).toBe(false);
+    expect(await exists(paths.orphanAct)).toBe(false);
+    expect(result.removed.filter((p) => p.kind === 'hook-log')).toHaveLength(2);
+    expect(result.removed.filter((p) => p.kind === 'activity-ledger')).toHaveLength(1);
+  });
+
+  test('prunes aged settings/ and stop-nudge/ entries while protecting active tasks and sessions', async () => {
+    await writeTasks([
+      { id: 'task-live-1', status: 'inProgress', updatedAt: daysAgo(45), sessions: [{ tmuxSession: 'kookr-live' }] },
+      { id: 'task-done-1', status: 'completed', updatedAt: daysAgo(45), sessions: [{ tmuxSession: 'kookr-done' }] },
+    ]);
+    await mkdir(join(dataDir, 'settings'), { recursive: true });
+    await mkdir(join(dataDir, 'stop-nudge'), { recursive: true });
+    const oldDate = new Date(now() - 45 * 24 * 60 * 60 * 1000);
+    const freshDate = new Date(now() - 5 * 24 * 60 * 60 * 1000);
+    const liveSettings = join(dataDir, 'settings', 'kookr-live.json');
+    const doneSettings = join(dataDir, 'settings', 'kookr-done.json');
+    const donePrompt = join(dataDir, 'settings', 'kookr-done.prompt.txt');
+    const liveMarker = join(dataDir, 'stop-nudge', 'task-live-1');
+    const doneMarker = join(dataDir, 'stop-nudge', 'task-done-1');
+    const freshMarker = join(dataDir, 'stop-nudge', 'task-orphan-fresh');
+    for (const p of [liveSettings, doneSettings, donePrompt, liveMarker, doneMarker, freshMarker]) {
+      await writeFile(p, '{}', 'utf8');
+      await utimes(p, p === freshMarker ? freshDate : oldDate, p === freshMarker ? freshDate : oldDate);
+    }
+
+    const result = await planAndPruneMaintenance({ dataDir, maxAgeDays: 30, now });
+    expect(await exists(liveSettings)).toBe(true);
+    expect(await exists(doneSettings)).toBe(false);
+    expect(await exists(donePrompt)).toBe(false);
+    expect(await exists(liveMarker)).toBe(true);
+    expect(await exists(doneMarker)).toBe(false);
+    expect(await exists(freshMarker)).toBe(true);
+    expect(result.removed.filter((p) => p.kind === 'settings-file')).toHaveLength(2);
+    expect(result.removed.filter((p) => p.kind === 'stop-nudge')).toHaveLength(1);
+  });
 });

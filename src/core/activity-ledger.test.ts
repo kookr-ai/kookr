@@ -252,4 +252,17 @@ describe('ActivityLedger', () => {
     expect(() => ledger.pathFor('../escape')).toThrow('Invalid Kookr session id');
     expect(() => ledger.pathFor('kookr/escape')).toThrow('Invalid Kookr session id');
   });
+
+  it('evicts settled writeQueues entries so finished sessions do not leak memory', async () => {
+    const dir = makeDir();
+    try {
+      const ledger = new ActivityLedger(dir);
+      await ledger.append({ envelope: envelope({ kookrSessionId: 'kookr-ephemeral' }) });
+      await new Promise((r) => setTimeout(r, 10));
+      const queues = (ledger as unknown as { writeQueues: Map<string, Promise<void>> }).writeQueues;
+      expect(queues.has('kookr-ephemeral')).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

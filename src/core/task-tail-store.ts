@@ -5,7 +5,7 @@
  * teardown so GET /api/tasks/:id/tail and GET /api/capture/:sessionId can
  * still return output after the dtach ring is gone.
  */
-import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -385,19 +385,51 @@ export class TaskTailStore {
       throw err;
     }
 
+    const nowMs = this.now();
     for (const name of entries) {
+      if (name.endsWith('.json.gz')) {
+        const path = join(this.dir, name);
+        try {
+          const st = await stat(path);
+          if (st.isFile() && nowMs - st.mtimeMs > this.retentionMs) {
+            await this.safeUnlink(path);
+            removed += 1;
+          }
+        } catch {
+          // vanished or unreadable — skip safely
+        }
+        continue;
+      }
       if (!name.endsWith('.json')) continue;
       const path = join(this.dir, name);
       const record = await this.readRaw(path);
       if (!record) continue;
-      if (this.isExpired(record)) {
+      if (this.isExpired(record, nowMs)) {
         const taskRemoved = await this.withTaskMutation(record.taskId, () => this.removeRecord(record));
         if (taskRemoved) removed += 1;
       }
     }
 
+    try {
+      const sessionNames = await readdir(this.bySessionDir);
+      for (const name of sessionNames) {
+        if (!name.endsWith('.json.gz')) continue;
+        const path = join(this.bySessionDir, name);
+        try {
+          const st = await stat(path);
+          if (st.isFile() && nowMs - st.mtimeMs > this.retentionMs) {
+            await this.safeUnlink(path);
+          }
+        } catch {
+          // vanished or unreadable — skip safely
+        }
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+
     for (const { path, record } of await this.listSessionRecords()) {
-      if (!this.isExpired(record)) continue;
+      if (!this.isExpired(record, nowMs)) continue;
       // Same per-task lock as save(), and removeMatchingFile re-reads, so a
       // fresh save landing on this session id is never deleted.
       await this.withTaskMutation(record.taskId, () => this.removeMatchingFile(path, record));
