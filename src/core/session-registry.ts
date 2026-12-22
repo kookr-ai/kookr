@@ -219,11 +219,25 @@ export class SessionRegistry {
     if (!task) return;
     const session = task.sessions.find((s) => s.tmuxSession === tmuxSession);
     if (!session) return;
-    session.gitBranch = gitInfo.branch ?? undefined;
-    session.gitCommit = gitInfo.commit ?? undefined;
-    session.gitDir = gitInfo.gitDir;
-    session.gitIsWorktree = gitInfo.isWorktree || undefined;
-    session.gitIsDetached = gitInfo.isDetached || undefined;
+    const nextBranch = gitInfo.branch ?? undefined;
+    const nextCommit = gitInfo.commit ?? undefined;
+    const nextGitDir = gitInfo.gitDir;
+    const nextIsWorktree = gitInfo.isWorktree || undefined;
+    const nextIsDetached = gitInfo.isDetached || undefined;
+    if (
+      session.gitBranch === nextBranch
+      && session.gitCommit === nextCommit
+      && session.gitDir === nextGitDir
+      && session.gitIsWorktree === nextIsWorktree
+      && session.gitIsDetached === nextIsDetached
+    ) {
+      return;
+    }
+    session.gitBranch = nextBranch;
+    session.gitCommit = nextCommit;
+    session.gitDir = nextGitDir;
+    session.gitIsWorktree = nextIsWorktree;
+    session.gitIsDetached = nextIsDetached;
     task.updatedAt = new Date();
     this.host.markTaskDirty(taskId);
   }
@@ -238,9 +252,13 @@ export class SessionRegistry {
     if (!task) return;
     const session = task.sessions.find((s) => s.tmuxSession === tmuxSession);
     if (!session) return;
+    const nextRegistryStale = opts.registryStale || undefined;
+    if (session.worktreeHealth === health && session.worktreeRegistryStale === nextRegistryStale) {
+      return;
+    }
     session.worktreeHealth = health;
     session.worktreeHealthObservedAt = new Date().toISOString();
-    session.worktreeRegistryStale = opts.registryStale || undefined;
+    session.worktreeRegistryStale = nextRegistryStale;
     task.updatedAt = new Date();
     this.host.markTaskDirty(taskId);
   }

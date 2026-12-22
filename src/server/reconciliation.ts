@@ -117,7 +117,7 @@ export async function reconcile(
 
   const accountedFor = new Set<string>();
 
-  for (const task of taskStore.listTasks()) {
+  for (const task of taskStore.viewTasks()) {
     const exactProbeSessionId = task.launchAdmission?.status === 'probing'
       ? task.launchAdmission.sessionId
       : undefined;
@@ -207,8 +207,10 @@ export async function reconcile(
                 || session.gitDir !== info.gitDir
                 || session.gitIsWorktree !== (info.isWorktree || undefined)
                 || session.gitIsDetached !== (info.isDetached || undefined);
-              taskStore.updateSessionGitInfo(task.id, session.tmuxSession, info);
-              if (changed) result.worktreesChanged.push(session.tmuxSession);
+              if (changed) {
+                taskStore.updateSessionGitInfo(task.id, session.tmuxSession, info);
+                result.worktreesChanged.push(session.tmuxSession);
+              }
             }
           } catch {
             // graceful degradation
@@ -364,7 +366,7 @@ export function reconcileStaleOpenLaunches(
   dispositionLedgerPath?: string,
 ): string[] {
   const terminated: string[] = [];
-  for (const task of taskStore.listTasks()) {
+  for (const task of taskStore.viewTasks()) {
     if (task.status !== 'open') continue;
     if (task.sessions.length > 0) continue;
     if (taskStore.hasFreshLaunchReservation(task.id)) continue;

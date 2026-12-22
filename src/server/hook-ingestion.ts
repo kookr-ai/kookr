@@ -419,17 +419,19 @@ export class HookIngestion implements HookEventInjector {
         result: malformed,
         projection: 'diagnostic_only',
       });
-      console.debug('[hook-ingestion] event ingested', {
-        eventId,
-        kookrSessionId,
-        sequence,
-        source,
-        ...(lagSample ? {
-          lagMs: lagSample.lagMs,
-          writeTimestampSource: lagSample.writeTimestampSource,
-        } : {}),
-        parseStatus: malformed.parseStatus,
-      });
+      if (process.env.KOOKR_LOG_HOOK_INGESTION === '1') {
+        console.debug('[hook-ingestion] event ingested', {
+          eventId,
+          kookrSessionId,
+          sequence,
+          source,
+          ...(lagSample ? {
+            lagMs: lagSample.lagMs,
+            writeTimestampSource: lagSample.writeTimestampSource,
+          } : {}),
+          parseStatus: malformed.parseStatus,
+        });
+      }
       throw err;
     }
 
@@ -473,21 +475,23 @@ export class HookIngestion implements HookEventInjector {
         ...(result.rawHookEventName ? { rawHookEventName: result.rawHookEventName } : {}),
       },
     });
-    // Structured lineage log (#705): one line per ingested event carrying the
-    // correlation id operators use to trace this event through the pipeline.
-    console.debug('[hook-ingestion] event ingested', {
-      eventId,
-      kookrSessionId,
-      sequence,
-      source,
-      ...(lagSample ? {
-        lagMs: lagSample.lagMs,
-        writeTimestampSource: lagSample.writeTimestampSource,
-      } : {}),
-      parentage: result.parentage ?? 'unknown',
-      parseStatus: result.parseStatus,
-      ...(result.rawHookEventName ? { rawHookEventName: result.rawHookEventName } : {}),
-    });
+    // Structured lineage log (#705), opt-in via KOOKR_LOG_HOOK_INGESTION=1
+    // because emitting a multi-line object on every hook event churns server.log.
+    if (process.env.KOOKR_LOG_HOOK_INGESTION === '1') {
+      console.debug('[hook-ingestion] event ingested', {
+        eventId,
+        kookrSessionId,
+        sequence,
+        source,
+        ...(lagSample ? {
+          lagMs: lagSample.lagMs,
+          writeTimestampSource: lagSample.writeTimestampSource,
+        } : {}),
+        parentage: result.parentage ?? 'unknown',
+        parseStatus: result.parseStatus,
+        ...(result.rawHookEventName ? { rawHookEventName: result.rawHookEventName } : {}),
+      });
+    }
     return { dispatched: result.parseStatus === 'ok', contentHash, eventId, origin, injectResult: result };
   }
 

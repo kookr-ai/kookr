@@ -316,6 +316,31 @@ describe('SessionRegistry', () => {
     expect(s.worktreeRegistryStale).toBe(true);
     expect(s.worktreeHealthObservedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(host.dirty.has('t1')).toBe(true);
+
+    // Repeating with identical values must not bump updatedAt or dirty the task.
+    const stampedAt = host.getTask('t1')!.updatedAt;
+    host.dirty.clear();
+    registry.updateSessionWorktreeHealth('t1', 'kookr-a', 'stale', { registryStale: true });
+    expect(host.dirty.has('t1')).toBe(false);
+    expect(host.getTask('t1')!.updatedAt).toBe(stampedAt);
+  });
+
+  test('updateSessionGitInfo skips bumping updatedAt and dirtying when unchanged', () => {
+    host.put(makeTask({ id: 't1', status: 'inProgress' }));
+    registry.addSession('t1', makeSession('kookr-a'));
+    const info = {
+      branch: 'feat/x',
+      commit: 'abc123',
+      gitDir: '/repo/.git/worktrees/x',
+      isWorktree: true,
+      isDetached: false,
+    };
+    registry.updateSessionGitInfo('t1', 'kookr-a', info);
+    const stampedAt = host.getTask('t1')!.updatedAt;
+    host.dirty.clear();
+    registry.updateSessionGitInfo('t1', 'kookr-a', info);
+    expect(host.dirty.has('t1')).toBe(false);
+    expect(host.getTask('t1')!.updatedAt).toBe(stampedAt);
   });
 
   test('updateSessionCwd updates cwd only', () => {
