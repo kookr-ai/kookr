@@ -11952,7 +11952,7 @@ button.project-drawer-link:focus-visible {
 }
 .maintenance-metric-label {
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 12px;
 }
 .maintenance-warn {
   color: var(--orange, #f59e0b);
@@ -11982,7 +11982,7 @@ button.project-drawer-link:focus-visible {
   gap: 10px;
   color: var(--text-secondary);
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: 12px;
 }
 .session-health-body {
   display: flex;
