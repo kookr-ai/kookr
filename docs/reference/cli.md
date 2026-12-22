@@ -2615,7 +2615,7 @@ kookr maintenance prune --playbook-keep-last 5
 kookr maintenance prune --json
 ```
 
-The command operates directly on disk and does not require the Kookr server to be running. By default it targets `~/.kookr`, or `~/.kookr-<port>` when `KOOKR_PORT` is set to a non-default numeric port. Pass `--dir` to target a specific data directory, especially for instances launched with `KOOKR_PORT=auto`.
+The command operates directly on disk and does not require the Kookr server to be running. It loads `.env` using the same lookup rules as the server before resolving `KOOKR_PORT` and `KOOKR_TASK_STORE`. By default it targets `~/.kookr`, or `~/.kookr-<port>` when `KOOKR_PORT` is set to a non-default numeric port. Pass `--dir` to target a specific data directory, especially for instances launched with `KOOKR_PORT=auto`. If `kookr` is not on your interactive shell `PATH` (it is injected automatically only for Kookr-spawned agent sessions), run `pnpm link --global` once in the checkout or invoke `node <kookr-repo>/bin/kookr.js maintenance prune ...` directly.
 
 Options:
 
@@ -2623,16 +2623,21 @@ Options:
 - `--max-age-days <n>` - prune eligible artifacts older than `n` days; the default is 30.
 - `--playbook-max-age-days <n>` - age threshold (days) for `playbook-state` run directories; defaults to `--max-age-days`.
 - `--playbook-keep-last <k>` - always keep the newest `k` runs per playbook regardless of age; the default is 0 (age-only).
+- `--operator-signal-delivered-max-age-days <n>` - age threshold (days) for delivered files under `playbook-state/operator-signals/`; the default is 7.
+- `--operator-signal-undelivered-max-age-days <n>` - age threshold (days) for undelivered files under `playbook-state/operator-signals/`; the default is 30.
+- `--operator-signal-min-age-days <n>` - minimum age floor (days) before operator-signal files are eligible; the default is 1.
 - `--atomic-temp-max-age-days <n>` - age threshold for recognized root-level atomic-write temporary files; the default is 7 days.
 - `--dir <path>` - use an explicit Kookr data directory.
 - `--json` - print the prune result as JSON.
+- `-h`, `--help` - print usage and exit `0`.
 
-The prune is intentionally conservative. It removes hook-event logs under `<dataDir>/hooks/*.jsonl` — including rotated `<session>.jsonl.N` generations (issue #1433) — activity ledgers under `<dataDir>/activity/*.jsonl(.1)`, and `playbook-state/<playbook>/<runKey>` run directories, in every case only for terminal tasks older than the age threshold plus aged orphans, plus aged numbered `server.log.N` generations. It also sweeps only the explicit root-level atomic-write allowlist documented in [data-directory.md](data-directory.md#maintenance-prune) after the separate seven-day default threshold. A fresh temp file or one held open by a live process is preserved; if open-file verification cannot complete, the sweep fails closed. The check is repeated immediately before each deletion to narrow the check/delete race, which is still inherently possible if a process opens the path after that check. Human and JSON reports include the temp sweep's examined, planned, removed, skipped, and byte totals; dry-run reports reclaimable bytes without deleting. A file that disappears before unlink is not counted as removed or reclaimed. A live/in-progress session's artifacts and an active task's playbook run are never eligible. It preserves task history, crash-recovery data, interaction logs, contribution history, and other stores whose mapping or audit value is ambiguous. Bare `.tmp-write` and `.tmp-prune` names are excluded from the root allowlist because those suffixes belong to nested marker files. The same sweep can run automatically on a server-side timer via `KOOKR_MAINTENANCE_PRUNE_INTERVAL_HOURS` (every 24 hours by default; `0` or `off` turns it off).
+The prune is intentionally conservative. It removes hook-event logs under `<dataDir>/hooks/*.jsonl` — including rotated `<session>.jsonl.N` generations (issue #1433) — activity ledgers under `<dataDir>/activity/*.jsonl(.1)`, and `playbook-state/<playbook>/<runKey>` run directories, in every case only for terminal tasks older than the age threshold plus aged orphans, plus aged numbered `server.log.N` generations. It also sweeps only the explicit root-level atomic-write allowlist documented in [data-directory.md](data-directory.md#maintenance-prune) after the separate seven-day default threshold. A fresh temp file or one held open by a live process is preserved; if open-file verification cannot complete, the sweep fails closed. The open-file check is repeated once as a batch before execution starts (and file age is rechecked immediately before each deletion) to narrow the check/delete race, which is still inherently possible if a process opens the path after that check. Human and JSON reports include the temp sweep's examined, planned, removed, skipped, and byte totals; dry-run reports reclaimable bytes without deleting. A file that disappears before unlink is not counted as removed or reclaimed. A live/in-progress session's artifacts and an active task's playbook run are never eligible. It preserves task history, crash-recovery data, interaction logs, contribution history, and other stores whose mapping or audit value is ambiguous. Bare `.tmp-write` and `.tmp-prune` names are excluded from the root allowlist because those suffixes belong to nested marker files. The same sweep can run automatically on a server-side timer via `KOOKR_MAINTENANCE_PRUNE_INTERVAL_HOURS` (every 24 hours by default; `0` or `off` turns it off).
 
 Kookr's operational disk-pressure alert points operators here when the
 filesystem containing the data directory stays below the configured free-space
-floors. Run `kookr maintenance prune --dry-run --dir <dataDir>` first to inspect
-what Kookr can safely remove. The alert does not auto-prune, throttle writes, or
+floors, interpolating the sampled data directory path (or omitting `--dir` if
+unknown) and noting the `node <kookr-repo>/bin/kookr.js` fallback when `kookr`
+is not on your shell `PATH`. The alert does not auto-prune, throttle writes, or
 create a separate persistence store; if filesystem statistics are unavailable
 or unreadable, the sampled disk fields are reported as absent and the alert rule
 waits for readable samples.

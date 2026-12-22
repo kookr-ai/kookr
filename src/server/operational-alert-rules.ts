@@ -647,10 +647,13 @@ function buildRecoveryAlert(
   };
 }
 
+const CLI_PATH_HINT =
+  'If `kookr` is not on your shell PATH, run `pnpm link --global` in the Kookr checkout or invoke `node <kookr-repo>/bin/kookr.js` directly.';
+
 const PROCESS_RSS_REMEDIATION =
-  'Inspect `/api/diagnostics/hook-ingestion` and the active task count for retained ' +
-  'state, run `kookr maintenance prune --dry-run` to review conservative cleanup ' +
-  'candidates, and clear finished tasks (clearCompleted) to release their retained snapshots.';
+  'Inspect `/api/diagnostics/hook-ingestion`, `[mem-ledger]` lines in `server.log`, and the active task count for retained state; ' +
+  'clear finished tasks in the UI (`clearCompleted`) to release their retained snapshots; ' +
+  'restart Kookr if RSS stays elevated. Disk pruning (`kookr maintenance prune`) does not free in-memory RSS.';
 
 function buildProcessRssBreachAlert(args: {
   value: number;
@@ -706,6 +709,9 @@ function buildDataDirectoryDiskBreachAlert(args: {
 }): Extract<ServerMessage, { type: 'alert' }> {
   const severity: AnomalySeverity = 'warning';
   const location = args.path ?? 'unknown data directory';
+  const dirFlag = args.path
+    ? ` --dir ${/\s/.test(args.path) ? JSON.stringify(args.path) : args.path}`
+    : '';
   return {
     type: 'alert',
     agentId: OPERATIONAL_ALERT_AGENT_ID,
@@ -714,7 +720,8 @@ function buildDataDirectoryDiskBreachAlert(args: {
       `Sustained operational alert: filesystem containing ${location} has ` +
       `${formatDiskFree(args.freePercent, args.freeBytes)} free for ` +
       `${args.sustainSamples} consecutive samples (threshold ${formatDiskThresholds(args.percentThreshold, args.bytesThreshold)}). ` +
-      'Run `kookr maintenance prune --dry-run --dir <dataDir>` to inspect conservative cleanup candidates.',
+      `Run \`kookr maintenance prune --dry-run${dirFlag}\` to inspect conservative cleanup candidates. ` +
+      CLI_PATH_HINT,
     severity,
     operationalAlert: {
       key: 'resource:data_directory_disk_free',

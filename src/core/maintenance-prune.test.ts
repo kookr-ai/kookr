@@ -1252,4 +1252,40 @@ describe('planAndPruneMaintenance', () => {
       planAndPruneMaintenance({ dataDir, maxAgeDays: 30, operatorSignalMinAgeDays: 0, now }),
     ).rejects.toThrow(/operatorSignalMinAgeDays/);
   });
+
+  test('ignores stray empty-session .jsonl and .jsonl.1 files in hooks/', async () => {
+    await writeTasks([]);
+    const bare = join(dataDir, 'hooks', '.jsonl');
+    const bareRotated = join(dataDir, 'hooks', '.jsonl.1');
+    await writeFile(bare, '{}\n', 'utf8');
+    await writeFile(bareRotated, '{}\n', 'utf8');
+    const old = new Date(now() - 45 * 24 * 60 * 60 * 1000);
+    await utimes(bare, old, old);
+    await utimes(bareRotated, old, old);
+
+    const result = await planAndPruneMaintenance({ dataDir, maxAgeDays: 30, now });
+    expect(result.planned.filter((p) => p.kind === 'hook-log')).toHaveLength(0);
+    expect(await exists(bare)).toBe(true);
+    expect(await exists(bareRotated)).toBe(true);
+  });
+
+  test('batches atomic-write temp open-file checks once at plan and once before execution', async () => {
+    await writeTasks([]);
+    await writeAtomicTemp('.tmp-123e4567-e89b-12d3-a456-426614174021', 20);
+    await writeAtomicTemp('.tmp-123e4567-e89b-12d3-a456-426614174022', 20);
+    const calls: number[] = [];
+
+    const result = await planAndPruneMaintenance({
+      dataDir,
+      maxAgeDays: 30,
+      now,
+      openFileChecker: async (paths) => {
+        calls.push(paths.length);
+        return new Map(paths.map((path) => [path, 'closed'] as const));
+      },
+    });
+
+    expect(calls).toEqual([2, 2]);
+    expect(result.removed.filter((p) => p.kind === 'atomic-write-temp')).toHaveLength(2);
+  });
 });

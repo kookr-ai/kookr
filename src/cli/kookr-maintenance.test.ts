@@ -76,6 +76,31 @@ describe('runMaintenanceCli', () => {
     expect(c.errors.join('\n')).toMatch(/kookr maintenance prune/);
   });
 
+  test('--help and -h print usage and return 0 at both verb and subcommand levels', async () => {
+    for (const argv of [['--help'], ['-h'], ['help'], ['prune', '--help'], ['backup', '-h']]) {
+      const c = captureConsole();
+      const code = await runMaintenanceCli(argv, { out: c.out });
+      expect(code).toBe(0);
+      expect(c.logs.join('\n')).toMatch(/kookr maintenance prune/);
+      expect(c.errors).toHaveLength(0);
+    }
+  });
+
+  test('loadServerEnv calls loadServerEnvFile when enabled', async () => {
+    let called = 0;
+    const c = captureConsole();
+    const code = await runMaintenanceCli(['prune', '--dry-run', '--dir', dataDir], {
+      out: c.out,
+      loadServerEnv: true,
+      loadServerEnvFile: () => {
+        called += 1;
+        return null;
+      },
+    });
+    expect(code).toBe(0);
+    expect(called).toBe(1);
+  });
+
   test('rejects an unknown flag', async () => {
     const c = captureConsole();
     const code = await runMaintenanceCli(['prune', '--nope'], { out: c.out });
@@ -114,7 +139,7 @@ describe('runMaintenanceCli', () => {
     const code = await runMaintenanceCli(['prune', '--dry-run', '--dir', dataDir], { out: c.out });
     expect(code).toBe(0);
     expect(c.logs.join('\n')).toMatch(/dry-run/);
-    expect(c.logs.join('\n')).toMatch(/kookr-old\.jsonl/);
+    expect(c.logs.join('\n')).toMatch(/hooks\/kookr-old\.jsonl/);
     expect(await exists(join(dataDir, 'hooks', 'kookr-old.jsonl'))).toBe(true);
   });
 
@@ -464,5 +489,20 @@ validate_log_generations
         { cwd: process.cwd() },
       ),
     ).rejects.toMatchObject({ code: 2 });
+  });
+
+  test('bin/kookr resolves both absolute and relative symlinks', async () => {
+    const { symlink, realpath } = await import('node:fs/promises');
+    const { relative } = await import('node:path');
+    const shim = join(process.cwd(), 'bin', 'kookr');
+    const absLink = join(dataDir, 'kookr-abs');
+    const relLink = join(dataDir, 'kookr-rel');
+    await symlink(shim, absLink);
+    await symlink(relative(await realpath(dataDir), await realpath(shim)), relLink);
+
+    for (const linkPath of [absLink, relLink]) {
+      const { stdout } = await execFileAsync(linkPath, ['maintenance', '--help']);
+      expect(stdout).toMatch(/kookr maintenance prune/);
+    }
   });
 });
