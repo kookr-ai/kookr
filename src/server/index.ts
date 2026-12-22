@@ -3614,6 +3614,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       };
       return composeMaintenancePruneHealth(maintenancePruneHealth.getSnapshot(), emergency);
     },
+    getTaskStoreStorageStats: () => taskSqliteStore?.getStorageStats() ?? null,
+    vacuumTaskStoreIfBloated: () => taskSqliteStore?.vacuumIfBloated() ?? null,
     getHookReplayCheckpointStats: () => hookWatcher.getReplayCheckpointStats(),
     // Process-fatal counters (issue #3112): since-boot unhandledRejection /
     // uncaughtException totals + last message/timestamp, stamped by the fatal
