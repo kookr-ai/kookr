@@ -182,6 +182,10 @@ test('clear aborts the old inference and suppresses its late preview', async () 
   expect(await partial).toMatchObject({ fixedText: '', activeText: 'New recording' });
 });
 
+// Multi-minute fixtures push up to 610s of 16 kHz PCM through AudioBuffer and
+// the fake backend (~2.5s solo for 610s); on a loaded integration-train host
+// running lanes concurrently, 310s hit 4.8s and 610s exceeded the 5s default
+// (#4563 revert). Give this parameterized lifecycle test room to finish.
 test.each([45, 120, 290, 310, 610])('preserves each encoded segment once across %is of audio and the final 100ms', async (duration) => {
   // CPU lifecycle fixture: each second is an integer marker, decoded by the
   // fake backend. This accelerated run tests segment ownership, not ASR quality
@@ -228,7 +232,7 @@ test.each([45, 120, 290, 310, 610])('preserves each encoded segment once across 
   expect(messages.filter((message) => message.is_final)).toHaveLength(1);
   expect(Math.max(...transcribe.mock.calls.map(([audio]) => audio.length)))
     .toBeLessThanOrEqual(16000 * 300);
-});
+}, 30_000);
 
 test('clear while stop is draining cannot reset or finalize the next recording', async () => {
   const ws = await connect();
