@@ -237,6 +237,22 @@ export class TaskSqliteStore {
   }
 
   /**
+   * Read-only SQLite page and freelist counts for bloat diagnostics.
+   */
+  getStorageStats(): {
+    pageCount: number;
+    freelistCount: number;
+    pageSize: number;
+    freelistRatio: number;
+  } {
+    const pageCount = Number(this.db.pragma('page_count', { simple: true }) ?? 0);
+    const freelistCount = Number(this.db.pragma('freelist_count', { simple: true }) ?? 0);
+    const pageSize = Number(this.db.pragma('page_size', { simple: true }) ?? 4096);
+    const freelistRatio = pageCount > 0 ? freelistCount / pageCount : 0;
+    return { pageCount, freelistCount, pageSize, freelistRatio };
+  }
+
+  /**
    * Reclaim empty freelist pages when the database grows past `minPages`
    * (default 256 = 1 MiB) and at least `minFreelistRatio` (default 50%) of
    * pages are free. Safe only outside an active SQLite transaction.
@@ -256,13 +272,11 @@ export class TaskSqliteStore {
     const minFreelistRatio = opts.minFreelistRatio ?? 0.5;
     const cooldownMs = opts.cooldownMs ?? 0;
     const nowMs = opts.nowMs ?? Date.now();
-    const pageCount = Number(this.db.pragma('page_count', { simple: true }) ?? 0);
-    const freelistCount = Number(this.db.pragma('freelist_count', { simple: true }) ?? 0);
-    const pageSize = Number(this.db.pragma('page_size', { simple: true }) ?? 4096);
+    const { pageCount, freelistCount, pageSize, freelistRatio } = this.getStorageStats();
     if (
       pageCount < minPages
       || pageCount === 0
-      || freelistCount / pageCount < minFreelistRatio
+      || freelistRatio < minFreelistRatio
       || (cooldownMs > 0 && this.lastVacuumAttemptMs > 0 && nowMs - this.lastVacuumAttemptMs < cooldownMs)
     ) {
       return { vacuumed: false, pageCount, freelistCount, reclaimedBytes: 0 };

@@ -11908,6 +11908,82 @@ button.project-drawer-link:focus-visible {
   font-size: 12px;
   font-weight: 600;
 }
+
+/* --- Maintenance & Repair Section --- */
+.maintenance-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.maintenance-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.maintenance-run-btn {
+  border-color: var(--orange, #f59e0b);
+}
+.maintenance-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 8px 8px;
+  font-size: 12px;
+}
+.maintenance-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 6px;
+}
+.maintenance-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-dim);
+  border-radius: 4px;
+  background: var(--bg-card);
+}
+.maintenance-metric-label {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.maintenance-warn {
+  color: var(--orange, #f59e0b);
+  font-weight: 600;
+}
+.maintenance-orphans,
+.maintenance-result {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-dim);
+  border-radius: 4px;
+  background: var(--bg-card);
+}
+.maintenance-result-summary {
+  font-weight: 600;
+}
+.maintenance-categories {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.maintenance-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+}
 .session-health-body {
   display: flex;
   flex-direction: column;
