@@ -11,5 +11,14 @@
 # This delegates to the Node dispatcher (`bin/kookr.js`). The agent reaches the
 # running server via the `KOOKR_API_BASE_URL` / `KOOKR_TASK_ID` env vars Kookr
 # injects at launch, so it does not matter which checkout's `kookr.js` runs.
-dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+target=$0
+while [ -L "$target" ]; do
+  link_dir=$(CDPATH= cd -- "$(dirname -- "$target")" && pwd)
+  target=$(readlink "$target")
+  case "$target" in
+    /*) ;;
+    *) target="$link_dir/$target" ;;
+  esac
+done
+dir=$(CDPATH= cd -- "$(dirname -- "$target")" && pwd)
 exec node "$dir/kookr.js" "$@"

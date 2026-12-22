@@ -610,6 +610,7 @@ async function planHookLogRemovals({
     } else {
       continue;
     }
+    if (!tmuxSession) continue;
 
     const filePath = join(hooksDir, fileName);
     let bytes = 0;
@@ -1446,6 +1447,16 @@ export async function planAndPruneMaintenance(
   // Stable, deterministic ordering for output and tests.
   result.planned.sort((a, b) => a.path.localeCompare(b.path));
 
+  const atomicTempPaths = dryRun
+    ? []
+    : result.planned
+        .filter((removal) => removal.kind === 'atomic-write-temp')
+        .map((removal) => removal.path);
+  const executionOpenStates =
+    atomicTempPaths.length > 0
+      ? await openFileChecker(atomicTempPaths)
+      : new Map<string, 'open' | 'closed' | 'unknown'>();
+
   const removedOperatorSignalNames: string[] = [];
   for (const removal of result.planned) {
     if (dryRun) {
@@ -1453,12 +1464,11 @@ export async function planAndPruneMaintenance(
       continue;
     }
     if (removal.kind === 'atomic-write-temp') {
-      const openStates = await openFileChecker([removal.path]);
       const safety = await verifyAtomicWriteTempBeforeRemoval(
         removal,
         atomicWriteTempMaxAgeDays,
         now,
-        openStates.get(removal.path) ?? 'unknown',
+        executionOpenStates.get(removal.path) ?? 'unknown',
       );
       if (safety !== 'safe') {
         if (safety === 'open') {

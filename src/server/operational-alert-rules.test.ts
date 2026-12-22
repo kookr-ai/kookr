@@ -378,7 +378,9 @@ describe('OperationalAlertEvaluator', () => {
       severity: 'warning',
     });
     expect(fired[0].summary).toContain('data-directory disk space');
-    expect(fired[0].details).toContain('kookr maintenance prune --dry-run --dir <dataDir>');
+    expect(fired[0].details).toContain('kookr maintenance prune --dry-run --dir /tmp/kookr-data');
+    expect(fired[0].details).not.toContain('<dataDir>');
+    expect(fired[0].details).toContain('node <kookr-repo>/bin/kookr.js');
     expect(fired[0].operationalAlert).toEqual({
       key: 'resource:data_directory_disk_free',
       metric: 'data_directory_disk_free',
@@ -475,10 +477,12 @@ describe('OperationalAlertEvaluator', () => {
       severity: 'warning',
     });
     expect(fired[0].summary).toContain('High Kookr process RSS');
-    // Remediation hints reference only real surfaces.
+    // Remediation hints reference only real surfaces and do not tell operators
+    // to run disk pruning for an in-memory RSS spike.
     expect(fired[0].details).toContain('/api/diagnostics/hook-ingestion');
-    expect(fired[0].details).toContain('kookr maintenance prune --dry-run');
+    expect(fired[0].details).toContain('[mem-ledger]');
     expect(fired[0].details).toContain('clearCompleted');
+    expect(fired[0].details).toContain('does not free in-memory RSS');
     expect(fired[0].operationalAlert).toEqual({
       key: 'resource:process_rss',
       metric: 'process_rss',

@@ -395,7 +395,7 @@ async function main({
   // Data-directory retention/compaction sweep (issue #706). Operates directly
   // on the on-disk data dir rather than booting a server, so it dispatches here.
   if (command === 'maintenance') {
-    await runMaintenanceCommand(rest);
+    await runMaintenanceCommand(rest, { env, out, err });
     return exit(process.exitCode ?? 0);
   }
 
@@ -584,18 +584,23 @@ function readPackageVersion() {
   return packageJson.version;
 }
 
-async function runMaintenanceCommand(argv) {
+async function runMaintenanceCommand(argv, { env = process.env, out = console, err = console } = {}) {
   const here = dirname(fileURLToPath(import.meta.url));
   const distEntry = join(here, '..', 'dist', 'cli', 'kookr-maintenance.js');
   const sourceEntry = join(here, '..', 'src', 'cli', 'kookr-maintenance.ts');
   const entry = existsSync(distEntry) ? distEntry : sourceEntry;
   if (!existsSync(entry)) {
-    console.error('[kookr] maintenance module not found at ' + entry);
-    console.error('[kookr] Run `pnpm build:server` (or `npm run build:server`) first.');
-    process.exit(1);
+    err.error('[kookr] maintenance module not found at ' + entry);
+    err.error('[kookr] Run `pnpm build:server` (or `npm run build:server`) first.');
+    process.exitCode = 1;
+    return;
   }
   const mod = await importMaybeTs(entry);
-  process.exitCode = await mod.runMaintenanceCli(argv);
+  process.exitCode = await mod.runMaintenanceCli(argv, {
+    env,
+    out: { log: (...a) => out.log(...a), error: (...a) => err.error(...a) },
+    loadServerEnv: true,
+  });
 }
 
 async function runLessonCommand(argv, { env = process.env, out = console, err = console } = {}) {

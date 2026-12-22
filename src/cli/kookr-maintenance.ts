@@ -11,6 +11,7 @@ import {
   type AtomicWriteTempOpenFileChecker,
   type MaintenancePruneResult,
 } from '../core/maintenance-prune.js';
+import { loadOptionalEnvFile, PACKAGE_ROOT } from '../server/package-paths.js';
 
 /**
  * `kookr maintenance` wraps pure disk-maintenance cores. It operates directly
@@ -59,6 +60,7 @@ type MaintenanceVerb = 'prune' | 'backup';
 
 interface ParsedArgs {
   error?: string;
+  help?: boolean;
   verb?: MaintenanceVerb;
   dryRun: boolean;
   json: boolean;
@@ -83,6 +85,10 @@ const USAGE = [
 
 function parseArgs(argv: string[]): ParsedArgs {
   const parsed: ParsedArgs = { dryRun: false, json: false };
+  if (argv[0] === '-h' || argv[0] === '--help' || argv[0] === 'help') {
+    parsed.help = true;
+    return parsed;
+  }
   if (argv[0] !== 'prune' && argv[0] !== 'backup') {
     parsed.error = USAGE;
     return parsed;
@@ -91,6 +97,10 @@ function parseArgs(argv: string[]): ParsedArgs {
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i];
     switch (arg) {
+      case '-h':
+      case '--help':
+        parsed.help = true;
+        return parsed;
       case '--dry-run':
         if (parsed.verb !== 'prune') {
           parsed.error = '--dry-run is only supported for `kookr maintenance prune`.';
@@ -237,12 +247,37 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatHuman(result: MaintenancePruneResult): string {
+function formatHuman(
+  result: MaintenancePruneResult,
+  opts?: {
+    playbookMaxAgeDays?: number;
+    playbookKeepLast?: number;
+    operatorSignalDeliveredMaxAgeDays?: number;
+    operatorSignalUndeliveredMaxAgeDays?: number;
+    operatorSignalMinAgeDays?: number;
+    atomicWriteTempMaxAgeDays?: number;
+  },
+): string {
   const lines: string[] = [];
   const verb = result.dryRun ? 'Would remove' : 'Removed';
   lines.push(`Kookr maintenance prune — ${result.dataDir}`);
   if (result.dryRun) lines.push('  dry-run — no changes made');
-  lines.push(`  age threshold: ${result.maxAgeDays} days`);
+  const thresholdParts = [`default: ${result.maxAgeDays}d`];
+  if (opts?.playbookMaxAgeDays !== undefined) thresholdParts.push(`playbook: ${opts.playbookMaxAgeDays}d`);
+  if (opts?.playbookKeepLast !== undefined) thresholdParts.push(`playbook-keep-last: ${opts.playbookKeepLast}`);
+  if (opts?.operatorSignalDeliveredMaxAgeDays !== undefined) {
+    thresholdParts.push(`signal-delivered: ${opts.operatorSignalDeliveredMaxAgeDays}d`);
+  }
+  if (opts?.operatorSignalUndeliveredMaxAgeDays !== undefined) {
+    thresholdParts.push(`signal-undelivered: ${opts.operatorSignalUndeliveredMaxAgeDays}d`);
+  }
+  if (opts?.operatorSignalMinAgeDays !== undefined) {
+    thresholdParts.push(`signal-min: ${opts.operatorSignalMinAgeDays}d`);
+  }
+  if (opts?.atomicWriteTempMaxAgeDays !== undefined) {
+    thresholdParts.push(`atomic-temp: ${opts.atomicWriteTempMaxAgeDays}d`);
+  }
+  lines.push(`  age threshold: ${result.maxAgeDays} days` + (thresholdParts.length > 1 ? ` (${thresholdParts.slice(1).join(', ')})` : ''));
   if (result.atomicWriteTempSweep) {
     const sweep = result.atomicWriteTempSweep;
     lines.push(
@@ -269,12 +304,16 @@ function formatHuman(result: MaintenancePruneResult): string {
           : 'preserved';
       if (r.kind === 'hook-log') {
         const owner = r.taskId ? `task ${r.taskId}` : 'orphan';
-        lines.push(`    - ${action} ${basename(r.path)}  (${owner}, ${r.reason}, ${r.ageDays}d, ${formatBytes(r.bytes)})`);
+        lines.push(`    - ${action} hooks/${basename(r.path)}  (${owner}, ${r.reason}, ${r.ageDays}d, ${formatBytes(r.bytes)})`);
         continue;
       }
       if (r.kind === 'activity-ledger') {
         const owner = r.taskId ? `task ${r.taskId}` : 'orphan';
         lines.push(`    - ${action} activity/${basename(r.path)}  (${owner}, ${r.reason}, ${r.ageDays}d, ${formatBytes(r.bytes)})`);
+        continue;
+      }
+      if (r.kind === 'first-hook-miss-report') {
+        lines.push(`    - ${action} reports/${basename(r.path)}  (${r.reason}, ${r.ageDays}d, ${formatBytes(r.bytes)})`);
         continue;
       }
       if (r.kind === 'playbook-state-run') {
@@ -323,16 +362,35 @@ export async function runMaintenanceCli(
     out = console,
     env = process.env,
     openFileChecker,
+    loadServerEnv = false,
+    loadServerEnvFile,
+    cwd,
+    packageRoot,
   }: {
     out?: Pick<Console, 'log' | 'error'>;
     env?: NodeJS.ProcessEnv;
     openFileChecker?: AtomicWriteTempOpenFileChecker;
+    loadServerEnv?: boolean;
+    loadServerEnvFile?: typeof loadOptionalEnvFile;
+    cwd?: string;
+    packageRoot?: string;
   } = {},
 ): Promise<number> {
   const parsed = parseArgs(argv);
+  if (parsed.help) {
+    out.log(USAGE);
+    return 0;
+  }
   if (parsed.error) {
     out.error(parsed.error);
     return 2;
+  }
+
+  if (loadServerEnv) {
+    (loadServerEnvFile ?? loadOptionalEnvFile)({
+      cwd: cwd ?? process.cwd(),
+      packageRoot: packageRoot ?? PACKAGE_ROOT,
+    });
   }
 
   const dataDir = parsed.dir ?? resolveKookrDataDir(env);
@@ -363,8 +421,20 @@ export async function runMaintenanceCli(
       operatorSignalMinAgeDays: parsed.operatorSignalMinAgeDays,
       atomicWriteTempMaxAgeDays: parsed.atomicWriteTempMaxAgeDays,
       openFileChecker,
+      env,
     });
-    out.log(parsed.json ? JSON.stringify(result, null, 2) : formatHuman(result));
+    out.log(
+      parsed.json
+        ? JSON.stringify(result, null, 2)
+        : formatHuman(result, {
+            playbookMaxAgeDays: parsed.playbookMaxAgeDays,
+            playbookKeepLast: parsed.playbookKeepLast,
+            operatorSignalDeliveredMaxAgeDays: parsed.operatorSignalDeliveredMaxAgeDays,
+            operatorSignalUndeliveredMaxAgeDays: parsed.operatorSignalUndeliveredMaxAgeDays,
+            operatorSignalMinAgeDays: parsed.operatorSignalMinAgeDays,
+            atomicWriteTempMaxAgeDays: parsed.atomicWriteTempMaxAgeDays,
+          }),
+    );
     return 0;
   } catch (err) {
     out.error(`kookr maintenance: ${err instanceof Error ? err.message : String(err)}`);
