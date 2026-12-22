@@ -29,7 +29,6 @@ export interface SuspectedOrphanBrowser {
   pid: number;
   ageMs: number | null;
   rssBytes: number;
-  cwd: string | null;
   cwdExists: boolean;
   reason: SuspectedOrphanBrowserReason;
 }

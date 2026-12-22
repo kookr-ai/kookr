@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { Context, Hono } from 'hono';
 import {
   planAndPruneMaintenance,
@@ -35,6 +36,16 @@ function summarizeRemovalsByKind(items: readonly PlannedRemoval[]): MaintenanceP
     .sort((a, b) => b.bytes - a.bytes || a.kind.localeCompare(b.kind));
 }
 
+function sanitizeWarning(message: string, dataDir: string): string {
+  const resolved = resolve(dataDir);
+  let out = message;
+  for (const prefix of new Set([resolved, dataDir])) {
+    if (prefix.length > 0) out = out.replaceAll(prefix, '<dataDir>');
+  }
+  // Redact any remaining absolute POSIX paths outside dataDir (e.g., temp dirs).
+  return out.replace(/(^|[\s:('"])\/[^\s:;,'")]+/g, '$1<path>');
+}
+
 function parsePruneRequestBody(payload: unknown):
   | { ok: true; value: { dryRun: boolean; maxAgeDays?: number; vacuum: boolean } }
   | { ok: false; error: string } {
@@ -52,7 +63,7 @@ function parsePruneRequestBody(payload: unknown):
     return { ok: false, error: 'invalid-vacuum' };
   }
   if (raw.maxAgeDays !== undefined) {
-    if (typeof raw.maxAgeDays !== 'number' || !Number.isFinite(raw.maxAgeDays) || raw.maxAgeDays <= 0) {
+    if (typeof raw.maxAgeDays !== 'number' || !Number.isFinite(raw.maxAgeDays) || raw.maxAgeDays < 1) {
       return { ok: false, error: 'invalid-max-age-days' };
     }
   }
@@ -123,7 +134,13 @@ export function registerMaintenanceRoutes(app: Hono, deps: RouteDeps): void {
           }
         : null,
       sqlite,
-      suspectedOrphanBrowsers: suspected.slice(0, MAX_REPORTED_ORPHAN_BROWSERS),
+      suspectedOrphanBrowsers: suspected.slice(0, MAX_REPORTED_ORPHAN_BROWSERS).map((entry) => ({
+        pid: entry.pid,
+        ageMs: entry.ageMs,
+        rssBytes: entry.rssBytes,
+        cwdExists: entry.cwdExists,
+        reason: entry.reason,
+      })),
       suspectedOrphanBrowserCount: suspected.length,
       suspectedOrphanBrowserRssBytes: totalRssBytes,
     };
@@ -156,6 +173,8 @@ export function registerMaintenanceRoutes(app: Hono, deps: RouteDeps): void {
         dryRun,
         ...(maxAgeDays !== undefined ? { maxAgeDays } : {}),
       });
+      // VACUUM runs synchronously on the event loop while holding the prune lock;
+      // acceptable for an explicit operator-triggered compaction.
       const vacuumResult = !dryRun && vacuum
         ? (deps.vacuumTaskStoreIfBloated?.() ?? null)
         : null;
@@ -185,7 +204,9 @@ export function registerMaintenanceRoutes(app: Hono, deps: RouteDeps): void {
         reclaimedBytes: result.reclaimedBytes,
         categories: summarizeRemovalsByKind(items),
         warningsCount: result.warnings.length,
-        warnings: result.warnings.slice(0, MAX_REPORTED_WARNINGS),
+        warnings: result.warnings
+          .slice(0, MAX_REPORTED_WARNINGS)
+          .map((warning) => sanitizeWarning(warning, deps.kookrDir)),
         vacuum: vacuumResult,
       };
       return c.json(body);

@@ -85,7 +85,7 @@ export function MaintenancePanel({
 
   const handleRunCleanup = useCallback(async () => {
     const confirmed = window.confirm(
-      'Run maintenance cleanup now? This removes aged rotated logs, expired settings/stop-nudge files, and compacts tasks.sqlite if at least 50% empty. Live session files and browser processes are never touched.',
+      'Run maintenance cleanup now? This removes aged logs, ledgers, playbook-state runs, reports, expired settings/stop-nudge files, and temp files, and compacts tasks.sqlite if at least 50% empty. Live session files and browser processes are never touched.',
     );
     if (!confirmed) return;
 

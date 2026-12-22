@@ -43,7 +43,6 @@ function sampleStatus(overrides: Partial<MaintenanceStatusResponse> = {}): Maint
         pid: 808486,
         ageMs: 3 * 3_600_000,
         rssBytes: 400 * 1024 * 1024,
-        cwd: '/deleted/worktree',
         cwdExists: false,
         reason: 'deleted-cwd',
       },

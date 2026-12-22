@@ -33,20 +33,24 @@ function buildApp(overrides: Partial<RouteDeps> = {}) {
   return { app, kookrDir };
 }
 
-function makePruneResult(overrides: Partial<MaintenancePruneResult> = {}): MaintenancePruneResult {
+function makePruneResult(kookrDir: string, overrides: Partial<MaintenancePruneResult> = {}): MaintenancePruneResult {
   return {
-    dataDir: '/secret/kookr-dir',
+    dataDir: kookrDir,
     dryRun: true,
     maxAgeDays: 14,
     planned: [
-      { kind: 'hook-log', path: '/secret/kookr-dir/hooks/a.jsonl.gz', bytes: 300, reason: 'orphan-aged' },
-      { kind: 'hook-log', path: '/secret/kookr-dir/hooks/b.jsonl.gz', bytes: 200, reason: 'orphan-aged' },
-      { kind: 'settings-file', path: '/secret/kookr-dir/settings/s.json', bytes: 100, reason: 'orphan-aged' },
+      { kind: 'hook-log', path: `${kookrDir}/hooks/a.jsonl.gz`, bytes: 300, reason: 'orphan-aged' },
+      { kind: 'hook-log', path: `${kookrDir}/hooks/b.jsonl.gz`, bytes: 200, reason: 'orphan-aged' },
+      { kind: 'settings-file', path: `${kookrDir}/settings/s.json`, bytes: 100, reason: 'orphan-aged' },
     ],
     removed: [],
     reclaimedBytes: 600,
     preserved: [],
-    warnings: Array.from({ length: 25 }, (_, i) => `warn-${i}`),
+    warnings: [
+      `Failed to remove ${kookrDir}/hooks/locked.jsonl.gz: EPERM`,
+      'Preserved open atomic-write temp file: /other/secret/tmp/file.tmp',
+      ...Array.from({ length: 23 }, (_, i) => `warn-${i}`),
+    ],
     ...overrides,
   };
 }
@@ -110,6 +114,7 @@ describe('maintenance routes', () => {
     expect(res.status).toBe(200);
     const raw = await res.text();
     expect(raw).not.toContain(kookrDir);
+    expect(raw).not.toContain('/tmp/wt');
     const body = JSON.parse(raw) as {
       dataDirectory: { diskFreePercent: number };
       sqlite: { freelistRatio: number };
@@ -125,16 +130,17 @@ describe('maintenance routes', () => {
     expect(body.suspectedOrphanBrowserRssBytes).toBe(325 * 1024);
   });
 
-  test('POST /api/maintenance/prune defaults to dryRun, aggregates by kind, and caps warnings', async () => {
+  test('POST /api/maintenance/prune defaults to dryRun, aggregates by kind, redacts paths, and caps warnings', async () => {
     process.env.KOOKR_ADMIN_TOKEN = 'tok';
-    const runMaintenancePrune = vi.fn(async () => makePruneResult());
+    const kookrDir = makeTempDir();
+    const runMaintenancePrune = vi.fn(async () => makePruneResult(kookrDir));
     const vacuumTaskStoreIfBloated = vi.fn(() => ({
       vacuumed: true,
       pageCount: 1000,
       freelistCount: 900,
       reclaimedBytes: 3_000_000,
     }));
-    const { app } = buildApp({ runMaintenancePrune, vacuumTaskStoreIfBloated });
+    const { app } = buildApp({ kookrDir, runMaintenancePrune, vacuumTaskStoreIfBloated });
 
     const res = await app.request('/api/maintenance/prune', {
       method: 'POST',
@@ -144,7 +150,10 @@ describe('maintenance routes', () => {
     expect(runMaintenancePrune).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true }));
     expect(vacuumTaskStoreIfBloated).not.toHaveBeenCalled();
 
-    const body = await res.json() as {
+    const raw = await res.text();
+    expect(raw).not.toContain(kookrDir);
+    expect(raw).not.toContain('/other/secret');
+    const body = JSON.parse(raw) as {
       dryRun: boolean;
       plannedCount: number;
       removedCount: number;
@@ -164,14 +173,17 @@ describe('maintenance routes', () => {
     ]);
     expect(body.warningsCount).toBe(25);
     expect(body.warnings).toHaveLength(20);
+    expect(body.warnings[0]).toBe('Failed to remove <dataDir>/hooks/locked.jsonl.gz: EPERM');
+    expect(body.warnings[1]).toBe('Preserved open atomic-write temp file: <path>');
     expect(body.vacuum).toBeNull();
   });
 
   test('POST /api/maintenance/prune executes cleanup + vacuum and rejects overlapping sweep with 409', async () => {
     process.env.KOOKR_ADMIN_TOKEN = 'tok';
-    const runMaintenancePrune = vi.fn(async () => makePruneResult({
+    const kookrDir = makeTempDir();
+    const runMaintenancePrune = vi.fn(async () => makePruneResult(kookrDir, {
       dryRun: false,
-      removed: [{ kind: 'hook-log', path: '/x/a.gz', bytes: 300, reason: 'orphan-aged' }],
+      removed: [{ kind: 'hook-log', path: `${kookrDir}/a.gz`, bytes: 300, reason: 'orphan-aged' }],
       reclaimedBytes: 300,
       warnings: [],
     }));
@@ -181,7 +193,7 @@ describe('maintenance routes', () => {
       freelistCount: 400,
       reclaimedBytes: 1_500_000,
     }));
-    const { app, kookrDir } = buildApp({ runMaintenancePrune, vacuumTaskStoreIfBloated });
+    const { app } = buildApp({ kookrDir, runMaintenancePrune, vacuumTaskStoreIfBloated });
 
     let releaseLock!: () => void;
     const held = runWithMaintenancePruneLock(kookrDir, () => new Promise<void>((resolve) => {
@@ -231,5 +243,6 @@ describe('maintenance routes', () => {
     expect((await app.request('/api/maintenance/prune', { method: 'POST', headers, body: '[]' })).status).toBe(400);
     expect((await app.request('/api/maintenance/prune', { method: 'POST', headers, body: '{"dryRun":"no"}' })).status).toBe(400);
     expect((await app.request('/api/maintenance/prune', { method: 'POST', headers, body: '{"maxAgeDays":0}' })).status).toBe(400);
+    expect((await app.request('/api/maintenance/prune', { method: 'POST', headers, body: '{"maxAgeDays":0.5}' })).status).toBe(400);
   });
 });
