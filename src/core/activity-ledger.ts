@@ -99,6 +99,10 @@ export class ActivityLedger {
       .catch(() => { /* swallow previous failure for chain continuity */ })
       .then(() => this.appendOnce(row));
     this.writeQueues.set(session, next);
+    void next.then(
+      () => { if (this.writeQueues.get(session) === next) this.writeQueues.delete(session); },
+      () => { if (this.writeQueues.get(session) === next) this.writeQueues.delete(session); },
+    );
     return next;
   }
 

@@ -97,6 +97,8 @@ import { resolveTaskStoreMode, TASK_SQLITE_BUSY_TIMEOUT_MS } from './task-sqlite
 
 const HOOKS_DIRNAME = 'hooks';
 const ACTIVITY_DIRNAME = 'activity';
+const SETTINGS_DIRNAME = 'settings';
+const STOP_NUDGE_DIRNAME = 'stop-nudge';
 const PLAYBOOK_STATE_DIRNAME = 'playbook-state';
 /** Flat diagnostic reports written by reapers (`first-hook-miss`, hung-task, …). */
 const REPORTS_DIRNAME = 'reports';
@@ -121,6 +123,12 @@ const ATOMIC_WRITE_TEMP_RE = /^(?:\.tmp-(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{
  *  the numeric generation. Shared by hook logs (issue #1433) and the activity
  *  ledger's rotated `.jsonl.1` companion. */
 const ROTATED_JSONL_RE = /^(.*)\.jsonl\.(\d+)$/;
+/** Compressed legacy JSONL segment: `<session>.jsonl.gz` or `<session>.jsonl.N.gz`. */
+const GZIPPED_JSONL_RE = /^(.*)\.jsonl(?:\.(\d+))?\.gz$/;
+/** Session-keyed adapter files under `settings/`: `<session>.json` or `<session>.prompt.txt`. */
+const SETTINGS_FILE_RE = /^([^.].+)\.(?:json|prompt\.txt)$/;
+/** Stop-nudge marker basename written by `bin/kookr-stop-nudge.js` (safe task id, optional suffix). */
+const STOP_NUDGE_MARKER_RE = /^([A-Za-z0-9_-]+)(?:\.[A-Za-z0-9_-]+)?$/;
 const DEFAULT_MAX_AGE_DAYS = 30;
 /** Keep the newest N runs per playbook regardless of age (0 = age-only). */
 const DEFAULT_PLAYBOOK_STATE_KEEP_LAST = 0;
@@ -272,6 +280,20 @@ export interface AtomicWriteTempPlannedRemoval extends PlannedRemovalBase {
   fileName: string;
 }
 
+export interface SettingsFilePlannedRemoval extends PlannedRemovalBase {
+  kind: 'settings-file';
+  reason: 'completed-task-aged' | 'orphan-aged';
+  taskId?: string;
+  sessionName: string;
+}
+
+export interface StopNudgePlannedRemoval extends PlannedRemovalBase {
+  kind: 'stop-nudge';
+  reason: 'completed-task-aged' | 'orphan-aged';
+  taskId?: string;
+  fileName: string;
+}
+
 export type PlannedRemoval =
   | HookLogPlannedRemoval
   | ActivityLedgerPlannedRemoval
@@ -279,7 +301,9 @@ export type PlannedRemoval =
   | PlaybookStateRunPlannedRemoval
   | OperatorSignalPlannedRemoval
   | FirstHookMissReportPlannedRemoval
-  | AtomicWriteTempPlannedRemoval;
+  | AtomicWriteTempPlannedRemoval
+  | SettingsFilePlannedRemoval
+  | StopNudgePlannedRemoval;
 
 export interface AtomicWriteTempSweepReport {
   /** Number of allowlisted regular files inspected. */
@@ -600,11 +624,15 @@ async function planHookLogRemovals({
     // `<tmux>.jsonl.N` (issue #1433). Both map to the same owning session so a
     // terminal/orphan session's whole rotation set is aged and pruned together.
     const rotated = ROTATED_JSONL_RE.exec(fileName);
+    const gzipped = rotated ? null : GZIPPED_JSONL_RE.exec(fileName);
     let tmuxSession: string;
     let generation: number | undefined;
     if (rotated) {
       tmuxSession = rotated[1];
       generation = Number(rotated[2]);
+    } else if (gzipped) {
+      tmuxSession = gzipped[1];
+      if (gzipped[2] !== undefined) generation = Number(gzipped[2]);
     } else if (fileName.endsWith('.jsonl')) {
       tmuxSession = fileName.slice(0, -'.jsonl'.length);
     } else {
@@ -672,11 +700,15 @@ async function planActivityLedgerRemovals({
     // A ledger file is either `<session>.jsonl` (primary) or its rotated
     // `<session>.jsonl.N` companion; both map to the same owning session.
     const rotated = ROTATED_JSONL_RE.exec(fileName);
+    const gzipped = rotated ? null : GZIPPED_JSONL_RE.exec(fileName);
     let kookrSessionId: string;
     let generation: number | undefined;
     if (rotated) {
       kookrSessionId = rotated[1];
       generation = Number(rotated[2]);
+    } else if (gzipped) {
+      kookrSessionId = gzipped[1];
+      if (gzipped[2] !== undefined) generation = Number(gzipped[2]);
     } else if (fileName.endsWith('.jsonl')) {
       kookrSessionId = fileName.slice(0, -'.jsonl'.length);
     } else {
@@ -1290,6 +1322,120 @@ async function verifyAtomicWriteTempBeforeRemoval(
   return 'safe';
 }
 
+async function planSettingsRemovals({
+  dataDir,
+  maxAgeDays,
+  now,
+  classification,
+  warnings,
+}: {
+  dataDir: string;
+  maxAgeDays: number;
+  now: () => number;
+  classification: SessionClassification;
+  warnings: string[];
+}): Promise<PlannedRemoval[]> {
+  const planned: PlannedRemoval[] = [];
+  const thresholdMs = now() - maxAgeDays * MS_PER_DAY;
+  const settingsDir = join(dataDir, SETTINGS_DIRNAME);
+  let files: string[];
+  try {
+    files = await readdir(settingsDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return planned;
+    warnings.push(`Could not read settings directory ${settingsDir}: ${(err as Error).message}`);
+    return planned;
+  }
+  for (const fileName of files) {
+    const match = SETTINGS_FILE_RE.exec(fileName);
+    if (!match) continue;
+    const sessionName = match[1];
+    if (!sessionName) continue;
+    const filePath = join(settingsDir, fileName);
+    let bytes = 0;
+    let mtimeMs = now();
+    try {
+      const st = await stat(filePath);
+      if (!st.isFile()) continue;
+      bytes = st.size;
+      mtimeMs = st.mtimeMs;
+    } catch {
+      continue;
+    }
+    const verdict = classifySessionKeyedFile(sessionName, mtimeMs, thresholdMs, now, classification);
+    if (!verdict) continue;
+    planned.push({
+      path: filePath,
+      kind: 'settings-file',
+      reason: verdict.reason,
+      taskId: verdict.taskId,
+      sessionName,
+      bytes,
+      ageDays: verdict.ageDays,
+    });
+  }
+  return planned;
+}
+
+async function planStopNudgeRemovals({
+  dataDir,
+  maxAgeDays,
+  now,
+  classification,
+  warnings,
+}: {
+  dataDir: string;
+  maxAgeDays: number;
+  now: () => number;
+  classification: SessionClassification;
+  warnings: string[];
+}): Promise<PlannedRemoval[]> {
+  const planned: PlannedRemoval[] = [];
+  const thresholdMs = now() - maxAgeDays * MS_PER_DAY;
+  const stopNudgeDir = join(dataDir, STOP_NUDGE_DIRNAME);
+  let files: string[];
+  try {
+    files = await readdir(stopNudgeDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return planned;
+    warnings.push(`Could not read stop-nudge directory ${stopNudgeDir}: ${(err as Error).message}`);
+    return planned;
+  }
+  // Build sanitized active task ids to match bin/kookr-stop-nudge.js markerPath().
+  const sanitizedActive = new Set<string>();
+  for (const id of classification.activeTaskIds) {
+    sanitizedActive.add(id.replace(/[^A-Za-z0-9_-]/g, '_'));
+  }
+  for (const fileName of files) {
+    const match = STOP_NUDGE_MARKER_RE.exec(fileName);
+    if (!match) continue;
+    const markerTaskId = match[1];
+    if (sanitizedActive.has(markerTaskId)) continue;
+    const filePath = join(stopNudgeDir, fileName);
+    let bytes = 0;
+    let mtimeMs = now();
+    try {
+      const st = await stat(filePath);
+      if (!st.isFile()) continue;
+      bytes = st.size;
+      mtimeMs = st.mtimeMs;
+    } catch {
+      continue;
+    }
+    if (mtimeMs >= thresholdMs) continue;
+    const ageDays = Math.floor(Math.max(0, now() - mtimeMs) / MS_PER_DAY);
+    planned.push({
+      path: filePath,
+      kind: 'stop-nudge',
+      reason: 'orphan-aged',
+      fileName,
+      bytes,
+      ageDays,
+    });
+  }
+  return planned;
+}
+
 async function removeArtifact(removal: PlannedRemoval): Promise<void> {
   if (removal.kind === 'playbook-state-run') {
     await rm(removal.path, { recursive: true, force: true });
@@ -1424,6 +1570,8 @@ export async function planAndPruneMaintenance(
     result.planned.push(
       ...(await planHookLogRemovals({ dataDir, maxAgeDays, now, classification, warnings })),
       ...(await planActivityLedgerRemovals({ dataDir, maxAgeDays, now, classification, warnings })),
+      ...(await planSettingsRemovals({ dataDir, maxAgeDays, now, classification, warnings })),
+      ...(await planStopNudgeRemovals({ dataDir, maxAgeDays, now, classification, warnings })),
       ...(await planServerLogGenerationRemovals({ dataDir, maxAgeDays, now, warnings })),
       ...(await planFirstHookMissReportRemovals({ dataDir, maxAgeDays, now, warnings })),
       ...(await planPlaybookStateRemovals({

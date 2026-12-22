@@ -338,4 +338,28 @@ describe('TaskTailStore', () => {
     expect(parsed.text).toBe('hi');
     expect(parsed.taskId).toBe('t');
   });
+
+  test('purgeExpired removes expired legacy .json.gz files while keeping fresh ones', async () => {
+    const { utimes } = await import('node:fs/promises');
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    const bySession = join(dir, 'by-session');
+    mkdirSync(bySession, { recursive: true });
+    const oldGz = join(dir, 'old-task.json.gz');
+    const freshGz = join(dir, 'fresh-task.json.gz');
+    const oldSessGz = join(bySession, 'old-sess.json.gz');
+    const freshSessGz = join(bySession, 'fresh-sess.json.gz');
+    const oldTime = new Date(nowMs - 10 * 24 * 60 * 60 * 1000);
+    const freshTime = new Date(nowMs - 1 * 24 * 60 * 60 * 1000);
+    for (const [p, t] of [[oldGz, oldTime], [freshGz, freshTime], [oldSessGz, oldTime], [freshSessGz, freshTime]] as const) {
+      writeFileSync(p, 'gz');
+      await utimes(p, t, t);
+    }
+
+    const removed = await store.purgeExpired();
+    expect(removed).toBe(1);
+    expect(existsSync(oldGz)).toBe(false);
+    expect(existsSync(freshGz)).toBe(true);
+    expect(existsSync(oldSessGz)).toBe(false);
+    expect(existsSync(freshSessGz)).toBe(true);
+  });
 });
