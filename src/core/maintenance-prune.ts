@@ -887,7 +887,8 @@ async function checkOpenFiles(filePaths: readonly string[]): Promise<Map<string,
 
 /**
  * Plan stale root-level atomic-write temps. The planner performs the first
- * descriptor check; the executor repeats it immediately before unlinking to
+ * descriptor check; the executor repeats it once as a batch right before
+ * running deletions (and rechecks file age immediately before each unlink) to
  * narrow the check/delete race. There is no portable atomic "unlink only when
  * unopened" syscall, so a process that opens a file after the final check can
  * still race; writers should therefore use short-lived temps and the sweep

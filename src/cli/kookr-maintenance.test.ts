@@ -490,4 +490,19 @@ validate_log_generations
       ),
     ).rejects.toMatchObject({ code: 2 });
   });
+
+  test('bin/kookr resolves both absolute and relative symlinks', async () => {
+    const { symlink, realpath } = await import('node:fs/promises');
+    const { relative } = await import('node:path');
+    const shim = join(process.cwd(), 'bin', 'kookr');
+    const absLink = join(dataDir, 'kookr-abs');
+    const relLink = join(dataDir, 'kookr-rel');
+    await symlink(shim, absLink);
+    await symlink(relative(await realpath(dataDir), await realpath(shim)), relLink);
+
+    for (const linkPath of [absLink, relLink]) {
+      const { stdout } = await execFileAsync(linkPath, ['maintenance', '--help']);
+      expect(stdout).toMatch(/kookr maintenance prune/);
+    }
+  });
 });

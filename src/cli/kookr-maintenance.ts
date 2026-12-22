@@ -386,6 +386,7 @@ export async function runMaintenanceCli(
     return 2;
   }
 
+  // Mirrors kookr-doctor: loadOptionalEnvFile populates process.env (not a custom env copy).
   if (loadServerEnv) {
     (loadServerEnvFile ?? loadOptionalEnvFile)({
       cwd: cwd ?? process.cwd(),

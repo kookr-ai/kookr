@@ -390,6 +390,35 @@ describe('OperationalAlertEvaluator', () => {
     expect(alertsFor(evaluator, lowSpace)).toEqual([]);
   });
 
+  test('data-directory disk pressure omits --dir when path is null and quotes paths with spaces', () => {
+    const nullEvaluator = createOperationalAlertEvaluator({
+      ...DISABLED,
+      dataDirectoryFreePercent: 5,
+      sustainSamples: 1,
+    });
+    const nullSample = status({
+      dataDirectoryDiskFreePercent: 4,
+      dataDirectoryDiskTotalBytes: 100_000_000_000,
+    });
+    nullSample.host.dataDirectory.path = null;
+    const nullFired = alertsFor(nullEvaluator, nullSample);
+    expect(nullFired[0].details).toContain('`kookr maintenance prune --dry-run`');
+    expect(nullFired[0].details).not.toContain('--dir');
+
+    const spaceEvaluator = createOperationalAlertEvaluator({
+      ...DISABLED,
+      dataDirectoryFreePercent: 5,
+      sustainSamples: 1,
+    });
+    const spaceSample = status({
+      dataDirectoryDiskFreePercent: 4,
+      dataDirectoryDiskTotalBytes: 100_000_000_000,
+    });
+    spaceSample.host.dataDirectory.path = '/tmp/my kookr data';
+    const spaceFired = alertsFor(spaceEvaluator, spaceSample);
+    expect(spaceFired[0].details).toContain('--dir "/tmp/my kookr data"');
+  });
+
   test('data-directory disk pressure can breach on byte floor and clears after full recovery', () => {
     const evaluator = createOperationalAlertEvaluator({
       ...DISABLED,

@@ -709,7 +709,9 @@ function buildDataDirectoryDiskBreachAlert(args: {
 }): Extract<ServerMessage, { type: 'alert' }> {
   const severity: AnomalySeverity = 'warning';
   const location = args.path ?? 'unknown data directory';
-  const dirFlag = args.path ? ` --dir ${args.path}` : '';
+  const dirFlag = args.path
+    ? ` --dir ${/\s/.test(args.path) ? JSON.stringify(args.path) : args.path}`
+    : '';
   return {
     type: 'alert',
     agentId: OPERATIONAL_ALERT_AGENT_ID,
