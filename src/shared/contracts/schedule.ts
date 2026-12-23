@@ -477,7 +477,10 @@ export interface ScheduleStatusSnapshot {
 
 export interface ScheduleListResponse {
   revision: number;
-  /** Each `executionLedger` holds only the newest {@link SCHEDULE_LIST_LEDGER_ENTRIES} runs. */
+  /**
+   * Each `executionLedger` holds only the newest {@link SCHEDULE_LIST_LEDGER_ENTRIES}
+   * runs, unless the full ledger was requested (`?ledger=full`).
+   */
   schedules: ScheduleResponse[];
   status: ScheduleStatusSnapshot;
 }

@@ -60,8 +60,8 @@ const AGGREGATE_KEYS = [
 
 /**
  * The part of a session health snapshot that says something about the session.
- * The rest (when it was generated, the age of each signal, how far the terminal
- * has advanced) moves on every flush of a perfectly unchanged agent.
+ * The rest (when it was generated, the age and last progress of each signal, how
+ * far the terminal has advanced) moves on every flush of a perfectly unchanged agent.
  */
 function comparableSessionHealth(health: SessionHealthSnapshot): unknown {
   const { generatedAt: _generatedAt, progress: _progress, signals, browser, unknownDetail, coordinatedStall, ...rest } = health;
