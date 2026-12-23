@@ -83,7 +83,7 @@ export function registerScheduleRoutes(app: Hono, deps: RouteDeps): void {
         },
       });
     }
-    return c.json(deps.scheduleService.listResponse());
+    return c.json(deps.scheduleService.listResponse({ fullLedger: c.req.query("ledger") === "full" }));
   });
 
   // Fast ROI rollup endpoints (issue #1584). Read ONLY the materialized

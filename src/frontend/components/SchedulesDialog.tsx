@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { AgentSelection, AgentState, Playbook, PlaybookSourceIdentity, ScheduleResponse, ScheduleRollup } from '../../shared/protocol.js';
 import { buildAgentSelectionOptions } from '../../shared/protocol.js';
+import { SCHEDULE_LIST_LEDGER_ENTRIES } from '../../shared/contracts/schedule.js';
 import { useKookrStore } from '../store/useStore.js';
 import { useShallow } from 'zustand/react/shallow';
 import { isTerminalTaskStatus } from '../agent-buckets.js';
@@ -783,7 +784,7 @@ export function SchedulesDialog({ onClose, prefill, onCreated }: Props) {
                   )}
                   {schedule.executionLedger.length > 0 && (
                     <div className="schedule-ledger">
-                      {schedule.executionLedger.slice(-3).reverse().map((entry) => (
+                      {schedule.executionLedger.slice(-SCHEDULE_LIST_LEDGER_ENTRIES).reverse().map((entry) => (
                         <div key={entry.id} className="schedule-ledger-entry" title={entry.message}>
                           <span className="schedule-ledger-time">{formatScheduleRelativeTime(entry.completedAt ?? entry.evaluatedAt)}</span>
                           <span>{ledgerSummary(entry)}</span>

@@ -9,6 +9,7 @@
 
 import type { AgentState } from '../shared/contracts/agent-state.js';
 import type { DeltaMessage, SnapshotMessage } from '../shared/contracts/messages.js';
+import type { SessionHealthSnapshot } from '../shared/contracts/session-health.js';
 import type { TaskRelation } from '../shared/contracts/task-relations.js';
 
 /** Stable map key matching the client store and the wire `removed[]` contract. */
@@ -57,6 +58,38 @@ const AGGREGATE_KEYS = [
   'bypassAllPermissions',
 ] as const satisfies ReadonlyArray<keyof DeltaAggregateSnapshot>;
 
+/**
+ * The part of a session health snapshot that says something about the session.
+ * The rest (when it was generated, the age of each signal, how far the terminal
+ * has advanced) moves on every flush of a perfectly unchanged agent.
+ */
+function comparableSessionHealth(health: SessionHealthSnapshot): unknown {
+  const { generatedAt: _generatedAt, progress: _progress, signals, browser, unknownDetail, coordinatedStall, ...rest } = health;
+  return {
+    ...rest,
+    signals: {
+      pty: signals.pty.state,
+      hooks: signals.hooks.state,
+      transcript: [signals.transcript.state, signals.transcript.present],
+    },
+    browser: { ...browser, lastLiveByteAt: null },
+    unknownDetail: unknownDetail && { ...unknownDetail, signalAgesMs: null },
+    coordinatedStall: coordinatedStall && { ...coordinatedStall, detectedAt: null },
+  };
+}
+
+/**
+ * What two versions of an agent are compared by. An upsert carries the agent
+ * with its whole event window, so letting clock readings alone count as a change
+ * re-sent every live agent on every flush. An upsert that does go out still
+ * carries the current health snapshot, clock readings included.
+ */
+function agentComparisonJson(agent: AgentState): string {
+  return JSON.stringify(agent.sessionHealth
+    ? { ...agent, sessionHealth: comparableSessionHealth(agent.sessionHealth) }
+    : agent);
+}
+
 export interface AgentDelta {
   upserts: AgentState[];
   removed: string[];
@@ -84,7 +117,8 @@ export function createSnapshotDeltaCache(): SnapshotDeltaCache {
 
 /**
  * Diff previous projected agents against current. Equality is JSON-deep so any
- * field change (events window, anomaly, turnState, …) produces an upsert. Keys
+ * field change (events window, anomaly, turnState, …) produces an upsert, except
+ * the clock readings {@link agentComparisonJson} leaves out. Keys
  * present only in `previous` become `removed` entries (`"agentId:taskId"`).
  *
  * When `previousJsonByKey` is provided, previous agents are not re-stringified;
@@ -103,7 +137,7 @@ export function diffProjectedAgents(
   } else {
     const computed = new Map<string, string>();
     for (const agent of previous) {
-      computed.set(agentStreamKey(agent), JSON.stringify(agent));
+      computed.set(agentStreamKey(agent), agentComparisonJson(agent));
     }
     prevByKey = computed;
   }
@@ -114,7 +148,7 @@ export function diffProjectedAgents(
     const key = agentStreamKey(agent);
     seen.add(key);
     const prevJson = prevByKey.get(key);
-    const curJson = JSON.stringify(agent);
+    const curJson = agentComparisonJson(agent);
     nextJsonByKey?.set(key, curJson);
     if (prevJson === undefined || prevJson !== curJson) {
       upserts.push(agent);

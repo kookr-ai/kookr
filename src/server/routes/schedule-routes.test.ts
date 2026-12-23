@@ -85,6 +85,25 @@ describe('schedule routes', () => {
         }),
       ]);
     });
+
+    test('lists only the newest runs of a long ledger, and all of them on request', async () => {
+      const schedule = await seedSchedule(service, tempDir);
+      const ids = Array.from({ length: 8 }, (_, i) => `${schedule.id}:cron:${i}`);
+      store.replace({
+        ...store.get(schedule.id)!,
+        executionLedger: ids.map((id, i) => ({
+          id, scheduleId: schedule.id, trigger: 'cron' as const, decision: 'cron_due' as const,
+          evaluatedAt: `2026-01-01T0${i}:00:00.000Z`, outcome: 'completed' as const,
+        })),
+      });
+      const app = mkApp({ scheduleService: service });
+      const listed = async (path: string) =>
+        (await (await app.request(path)).json()).schedules[0].executionLedger.map((e: { id: string }) => e.id);
+
+      expect(await listed('/api/schedules')).toEqual(ids.slice(-3));
+      expect(await listed('/api/schedules?ledger=full')).toEqual(ids);
+      expect(store.get(schedule.id)!.executionLedger).toHaveLength(8);
+    });
   });
 
   // ---------------------------------------------------------------------------
