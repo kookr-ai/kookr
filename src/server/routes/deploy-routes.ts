@@ -230,12 +230,11 @@ async function resolveAvailablePlugin(prodDir: string | null, serverCwd: string)
  * not-yet-installed user is nudged to install, not just to update. Never throws.
  */
 async function readPluginVersionStatus(
-  prodDir: string | null,
-  serverCwd: string,
+  readAvailable: () => Promise<AvailablePlugin>,
   homeDir: string,
 ): Promise<PluginVersionStatus | undefined> {
   try {
-    const { availableVersion, pluginId } = await resolveAvailablePlugin(prodDir, serverCwd);
+    const { availableVersion, pluginId } = await readAvailable();
     return await getPluginVersionStatus({ homeDir, pluginId, availableVersion });
   } catch {
     return undefined;
@@ -281,14 +280,95 @@ function commandFailureMessage(err: unknown): string {
   return String(err);
 }
 
+interface ProdFreshness {
+  currentCommit: string;
+  currentShort: string;
+  latestCommit: string;
+  latestShort: string;
+  behindCount: number;
+  commits: { hash: string; subject: string }[];
+}
+
+/** Fetch `origin` and compare the production checkout against `origin/main`. */
+async function readProdFreshness(prodDir: string): Promise<ProdFreshness> {
+  await git(prodDir, 'fetch', 'origin');
+
+  const [currentCommit, currentShort, latestCommit, latestShort, behindStr] =
+    await Promise.all([
+      git(prodDir, 'rev-parse', 'HEAD'),
+      git(prodDir, 'rev-parse', '--short', 'HEAD'),
+      git(prodDir, 'rev-parse', 'origin/main'),
+      git(prodDir, 'rev-parse', '--short', 'origin/main'),
+      git(prodDir, 'rev-list', '--count', 'HEAD..origin/main'),
+    ]);
+
+  const behindCount = parseInt(behindStr, 10);
+  let commits: ProdFreshness['commits'] = [];
+  if (behindCount > 0) {
+    const log = await git(prodDir, 'log', '--format=%h|%s', 'HEAD..origin/main');
+    commits = log
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const sep = line.indexOf('|');
+        return { hash: line.slice(0, sep), subject: line.slice(sep + 1) };
+      });
+  }
+  return { currentCommit, currentShort, latestCommit, latestShort, behindCount, commits };
+}
+
+/** How long a deploy-status git reading is reused before the next request reads again. */
+export const DEPLOY_GIT_STATUS_TTL_MS = 60_000;
+
+/**
+ * Remember the last successful `read` per key for `ttlMs`, and share one read
+ * between concurrent callers. A failed read is never remembered.
+ */
+function cachedByKey<T>(read: (key: string) => Promise<T>, ttlMs: number): {
+  get(key: string): Promise<T>;
+  clear(): void;
+} {
+  let entry: { key: string; expiresAt: number; value: Promise<T> } | null = null;
+  return {
+    get(key) {
+      if (entry && entry.key === key && Date.now() < entry.expiresAt) return entry.value;
+      const value = read(key);
+      const mine = { key, expiresAt: Number.POSITIVE_INFINITY, value };
+      entry = mine;
+      value.then(
+        () => { mine.expiresAt = Date.now() + ttlMs; },
+        () => { if (entry === mine) entry = null; },
+      );
+      return value;
+    },
+    clear() {
+      entry = null;
+    },
+  };
+}
+
 export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
   const prodUpdateScript = resolveProdUpdateScript(deps.serverCwd);
   const runningPort = deps.serverPort;
   const hookHomeDir = deps.hookHomeDir ?? homedir();
   let deploying = false;
   let toolkitRefreshing = false;
+  // Every dashboard load asks for the deploy status. Uncached, that is a network
+  // `git fetch` (seconds of waiting) plus about eight git processes, and
+  // starting a process blocks the server's event loop.
+  const prodFreshness = cachedByKey(readProdFreshness, DEPLOY_GIT_STATUS_TTL_MS);
+  const availablePlugin = cachedByKey(
+    (prodDir) => resolveAvailablePlugin(prodDir, deps.serverCwd),
+    DEPLOY_GIT_STATUS_TTL_MS,
+  );
+  const clearGitStatus = (): void => {
+    prodFreshness.clear();
+    availablePlugin.clear();
+  };
 
+  // `?refresh=1` (the popover's Refresh button) skips the remembered reading.
   app.get('/api/deploy/status', async (c) => {
+    if (c.req.query('refresh') === '1') clearGitStatus();
     // lastRestart is best-effort (issue #1973): never 500 if the metrics file
     // is missing or corrupt — omit the field instead.
     const lastRestart = await readLastRestartMetrics(resolveDeployMetricsDir(deps));
@@ -313,7 +393,7 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
     // Computed before the prod-existence gate so the install nudge reaches a
     // first-time user who has no kookr-prod tree (falls back to the running
     // server's own checkout for the available version).
-    const pluginStatus = await readPluginVersionStatus(prodDir, deps.serverCwd, hookHomeDir);
+    const pluginStatus = await readPluginVersionStatus(() => availablePlugin.get(prodDir), hookHomeDir);
     const pluginField = pluginStatus ? { plugin: pluginStatus } : {};
 
     try {
@@ -331,30 +411,8 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
     const toolkitStatus = await readToolkitStatus(prodDir, hookHomeDir);
 
     try {
-      await git(prodDir, 'fetch', 'origin');
-
-      const [currentCommit, currentShort, latestCommit, latestShort, behindStr] =
-        await Promise.all([
-          git(prodDir, 'rev-parse', 'HEAD'),
-          git(prodDir, 'rev-parse', '--short', 'HEAD'),
-          git(prodDir, 'rev-parse', 'origin/main'),
-          git(prodDir, 'rev-parse', '--short', 'origin/main'),
-          git(prodDir, 'rev-list', '--count', 'HEAD..origin/main'),
-        ]);
-
-      const behindCount = parseInt(behindStr, 10);
-
-      let commits: { hash: string; subject: string }[] = [];
-      if (behindCount > 0) {
-        const log = await git(prodDir, 'log', '--format=%h|%s', 'HEAD..origin/main');
-        commits = log
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => {
-            const sep = line.indexOf('|');
-            return { hash: line.slice(0, sep), subject: line.slice(sep + 1) };
-          });
-      }
+      const { currentCommit, currentShort, latestCommit, latestShort, behindCount, commits } =
+        await prodFreshness.get(prodDir);
 
       return c.json({
         configured: true,
@@ -424,6 +482,7 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
     // child starts so dashboards still receive deployLifecycle over a live WS.
     // Script-path prod:restart (no trigger) does not emit this event.
     deploying = true;
+    clearGitStatus();
     deps.broadcastToAll?.({ type: 'deployLifecycle', phase: 'starting' });
 
     let child;
@@ -448,6 +507,7 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
     safetyTimer.unref();
     child.on('exit', () => {
       deploying = false;
+      clearGitStatus();
       clearTimeout(safetyTimer);
     });
     // spawn() reports ENOENT/EACCES asynchronously via 'error' (no 'exit'

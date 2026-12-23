@@ -304,3 +304,21 @@ describe('74d1d038 fixture: stall → not completed → resume (issue #1667)', (
     expect(afterResume).toHaveLength(1);
   });
 });
+
+describe('classifyProviderPause repeated reads', () => {
+  it('serializes a tool response once however often the event is asked about', () => {
+    let serialized = 0;
+    const toolResponse = { toJSON: () => { serialized++; return { stdout: 'all green' }; } };
+    const event = { type: 'tool_result', agentId: 'a', toolName: 'Bash', toolResponse, timestamp: new Date() } as unknown as AgentEvent;
+    for (let i = 0; i < 5; i++) expect(isProviderPaused({ events: [event] })).toBe(false);
+    expect(serialized).toBe(1);
+  });
+
+  it('remembers a verdict per event, not per agent', () => {
+    const result = (stdout: string) => ({ type: 'tool_result', agentId: 'a', toolName: 'Bash', toolResponse: { stdout }, timestamp: new Date() }) as unknown as AgentEvent;
+    const clean = result('ok');
+    expect(isProviderPaused({ events: [clean] })).toBe(false);
+    expect(isProviderPaused({ events: [clean, result('job was not started because spending limit')] })).toBe(true);
+    expect(isProviderPaused({ events: [clean] })).toBe(false);
+  });
+});

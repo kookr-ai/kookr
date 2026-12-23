@@ -101,6 +101,23 @@ function textLooksPaused(text: string): boolean {
   return PROVIDER_PAUSE_TEXT_RE.test(text);
 }
 
+/**
+ * Verdict per tool_result event. Every liveness tick asks about the same
+ * retained events from several sweeps, and serializing a tool response can cost
+ * far more than the match. Events are never modified once recorded, so one
+ * answer holds for the event's lifetime; the WeakMap drops it with the event.
+ */
+const toolResultBlockVerdicts = new WeakMap<AgentEvent, boolean>();
+
+function toolResultShowsAccountBlock(event: Extract<AgentEvent, { type: 'tool_result' }>): boolean {
+  const known = toolResultBlockVerdicts.get(event);
+  if (known !== undefined) return known;
+  const surface = stringifyToolSurface(event.toolResponse);
+  const verdict = surface !== null && GITHUB_ACTIONS_ACCOUNT_BLOCK_RE.test(surface);
+  toolResultBlockVerdicts.set(event, verdict);
+  return verdict;
+}
+
 /** Flatten a tool_result payload into scannable text (string or JSON). */
 function stringifyToolSurface(value: unknown): string | null {
   if (typeof value === 'string') return value;
@@ -149,15 +166,12 @@ export function classifyProviderPause(evidence: ProviderPauseEvidence): Provider
     // via `gh run view` (#1694), so that narrow wording still counts. Generic
     // rate-limit / quota text in tool output and notifications is something the
     // agent read, not evidence about its own provider state (#3574).
-    if (event.type === 'tool_result') {
-      const surface = stringifyToolSurface(event.toolResponse);
-      if (surface && GITHUB_ACTIONS_ACCOUNT_BLOCK_RE.test(surface)) {
-        return {
-          paused: true,
-          reason: PROVIDER_PAUSED_REASON,
-          detail: 'tool_result',
-        };
-      }
+    if (event.type === 'tool_result' && toolResultShowsAccountBlock(event)) {
+      return {
+        paused: true,
+        reason: PROVIDER_PAUSED_REASON,
+        detail: 'tool_result',
+      };
     }
   }
 

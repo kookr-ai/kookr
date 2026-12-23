@@ -77,10 +77,11 @@ export interface DeployStatus {
 /**
  * GET the deploy/plugin status surface. Parses the body before inspecting
  * `ok` (a malformed body rejects) so callers can render an error payload that
- * accompanies a non-2xx response.
+ * accompanies a non-2xx response. The server reuses its git reading for a
+ * minute; `refresh` asks it to read again.
  */
-export async function getDeployStatus(): Promise<ApiResult<DeployStatus>> {
-  const res = await apiFetch('/api/deploy/status');
+export async function getDeployStatus(options: { refresh?: boolean } = {}): Promise<ApiResult<DeployStatus>> {
+  const res = await apiFetch(options.refresh ? '/api/deploy/status?refresh=1' : '/api/deploy/status');
   const body = (await res.json()) as DeployStatus;
   return { ok: res.ok, status: res.status, body };
 }

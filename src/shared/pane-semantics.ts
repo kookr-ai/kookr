@@ -30,16 +30,36 @@ export function stripTerminalControls(text: string): string {
     .replace(ANSI_SINGLE_CHAR_RE, '');
 }
 
-// Matches one CSI sequence: ESC [ <params> <intermediates> <final>. Parameter
-// bytes are 0x30–0x3F (digits, ';', and the '?' private-marker), intermediates
-// 0x20–0x2F, final 0x40–0x7E. Sticky so it can be anchored at a given index via
-// `lastIndex` without slicing the remaining text (keeps reconstruction linear).
-const CSI_SEQUENCE_RE = /\x1b\[([0-?]*)[ -/]*([@-~])/y;
-// ESC-family sequences whose selector byte in [()*+#] introduces a charset/DEC
-// sequence taking one further byte (e.g. ESC(B) — consume it too so the final
-// byte is not mistaken for printable text).
-const ESC_CHARSET_INTRODUCERS = new Set(['(', ')', '*', '+', '#']);
-const DEL_CHAR = '\x7f';
+// Character codes the reconstruction loop dispatches on. The input is up to a
+// megabyte per session on the watchdog's 5 s tick, so the loop compares codes
+// instead of allocating a one-character string or a regex match per step.
+const CODE_BEL = 0x07;
+const CODE_BACKSPACE = 0x08;
+const CODE_LF = 0x0a;
+const CODE_CR = 0x0d;
+const CODE_ESC = 0x1b;
+const CODE_SPACE = 0x20;
+const CODE_0 = 0x30;
+const CODE_9 = 0x39;
+const CODE_SEMICOLON = 0x3b;
+const CODE_BRACKET_OPEN = 0x5b;
+const CODE_BACKSLASH = 0x5c;
+const CODE_BRACKET_CLOSE = 0x5d;
+const CODE_DEL = 0x7f;
+const FINAL_H = 0x48;
+const FINAL_d = 0x64;
+const FINAL_f = 0x66;
+const FINAL_m = 0x6d;
+
+/** ESC selectors `( ) * + #`: a charset/DEC sequence taking one further byte. */
+function isCharsetIntroducer(code: number): boolean {
+  return (code >= 0x28 && code <= 0x2b) || code === 0x23;
+}
+
+/** Smallest row allocation: one typical terminal width. */
+const MIN_ROW_UNITS = 128;
+/** `String.fromCharCode` takes its input as arguments, so convert in chunks. */
+const STRING_CHUNK_UNITS = 4096;
 
 // Guards against a bogus cursor move (`ESC[99999H`, `ESC[99999B`, `ESC[99999C`)
 // forcing a huge grid/line allocation on the watchdog's per-tick hot path — the
@@ -57,14 +77,113 @@ const MAX_COLUMNS = 1000;
  */
 function inferScreenHeight(text: string): number {
   let max = 0;
-  const re = /\x1b\[([0-9;]*)[Hfd]/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    // parseInt stops at ';'; no temporary parameter array is needed per move.
-    const row = parseInt(m[1] || '1', 10);
-    if (!Number.isNaN(row)) max = Math.max(max, row);
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) !== CODE_ESC || text.charCodeAt(i + 1) !== CODE_BRACKET_OPEN) continue;
+    let j = i + 2;
+    let row = 0;
+    let digits = 0;
+    let code = text.charCodeAt(j);
+    for (; code >= CODE_0 && code <= CODE_9; code = text.charCodeAt(++j)) {
+      row = row * 10 + (code - CODE_0);
+      digits++;
+    }
+    const firstFieldEnd = j;
+    while ((code >= CODE_0 && code <= CODE_9) || code === CODE_SEMICOLON) code = text.charCodeAt(++j);
+    if (code === FINAL_H || code === FINAL_f || code === FINAL_d) {
+      // No parameters at all means row 1; an empty first field (`ESC[;5H`)
+      // carries no row and is ignored.
+      if (digits > 0) max = Math.max(max, row);
+      else if (firstFieldEnd === i + 2 && j === firstFieldEnd) max = Math.max(max, 1);
+    }
+    i = j - 1; // parameters cannot start a sequence; resume at the final byte
   }
   return max >= 2 ? Math.min(max, MAX_INFERRED_SCREEN_HEIGHT) : Infinity;
+}
+
+/**
+ * One reconstructed row. Text that only ever grows stays a plain string, so a
+ * line-oriented log costs one append per line. The first write into the middle
+ * of the row switches it to a buffer of UTF-16 code units edited in place: a
+ * redrawing TUI overwrites the same few rows thousands of times per megabyte,
+ * and building a new string per write costs far more than the write itself.
+ */
+class ScreenRow {
+  private str = '';
+  private units: Uint16Array | null = null;
+  /** True while `units`, not `str`, holds the row. */
+  private buffered = false;
+  length = 0;
+
+  /** Write `text[from, to)` at `col`, padding any gap before it with spaces. */
+  write(text: string, from: number, to: number, col: number): void {
+    const end = col + (to - from);
+    if (!this.buffered) {
+      if (col >= this.length) {
+        const gap = col - this.length;
+        const run = text.slice(from, to);
+        this.str = this.length === 0 && gap === 0 ? run : this.str + (gap > 0 ? ' '.repeat(gap) : '') + run;
+        this.length = end;
+        return;
+      }
+      this.toBuffer(end);
+    }
+    const units = this.ensureCapacity(end);
+    if (col > this.length) units.fill(CODE_SPACE, this.length, col);
+    for (let at = col, i = from; i < to; i++, at++) units[at] = text.charCodeAt(i);
+    if (end > this.length) this.length = end;
+  }
+
+  /** Drop everything from `col` on. Never extends the row. */
+  truncate(col: number): void {
+    if (col >= this.length) return;
+    this.length = col;
+    if (col === 0) {
+      this.str = '';
+      this.buffered = false;
+    } else if (!this.buffered) {
+      this.str = this.str.slice(0, col);
+    }
+  }
+
+  /** Blank the first `count` columns without changing the row's length. */
+  blankStart(count: number): void {
+    if (count === 0) return;
+    if (!this.buffered) this.toBuffer(this.length);
+    this.units!.fill(CODE_SPACE, 0, count);
+  }
+
+  toString(): string {
+    if (!this.buffered) return this.str;
+    let out = '';
+    for (let i = 0; i < this.length; i += STRING_CHUNK_UNITS) {
+      const chunk = this.units!.subarray(i, Math.min(this.length, i + STRING_CHUNK_UNITS));
+      out += String.fromCharCode.apply(null, chunk as unknown as number[]);
+    }
+    return out;
+  }
+
+  private toBuffer(end: number): void {
+    // A write into the middle may end before the row does; keep the whole row.
+    const needed = Math.max(end, this.length);
+    // The buffer outlives `truncate(0)`, so a redrawn row reuses it.
+    if (!this.units || this.units.length < needed) {
+      this.units = new Uint16Array(Math.max(needed, MIN_ROW_UNITS));
+    }
+    const { str, units } = this;
+    for (let i = 0; i < str.length; i++) units[i] = str.charCodeAt(i);
+    this.str = '';
+    this.buffered = true;
+  }
+
+  private ensureCapacity(needed: number): Uint16Array {
+    let units = this.units!;
+    if (needed > units.length) {
+      const next = new Uint16Array(Math.max(needed, units.length * 2));
+      next.set(units.subarray(0, this.length));
+      units = this.units = next;
+    }
+    return units;
+  }
 }
 
 /**
@@ -93,16 +212,28 @@ function inferScreenHeight(text: string): number {
  * which is the point; change detection is preserved because output still varies
  * iff the visible content varies.
  */
-export function visibleLinesFromTerminalText(text: string): string[] {
+export function visibleLinesFromTerminalText(text: string): readonly string[] {
+  if (text === lastReconstruction.text) return lastReconstruction.lines;
+  const lines = reconstructVisibleLines(text);
+  lastReconstruction = { text, lines };
+  return lines;
+}
+
+// The watchdog tick, its two shadow strategies and the reaper guards all read
+// the same capture one after another. Remembering only the latest one makes that
+// a single parse per session per tick, and retains at most one capture.
+let lastReconstruction: { text: string; lines: readonly string[] } = { text: '', lines: Object.freeze(['']) };
+
+function reconstructVisibleLines(text: string): readonly string[] {
   const screenHeight = inferScreenHeight(text);
   const scrolls = Number.isFinite(screenHeight);
-  const lines = [''];
-  let line = 0; // absolute index into `lines` of the cursor's row
+  const rows: ScreenRow[] = [new ScreenRow()];
+  let line = 0; // absolute index into `rows` of the cursor's row
   let col = 0;
   let screenTop = 0; // absolute index of the visible screen's first row
 
   const ensureLine = (idx: number) => {
-    while (lines.length <= idx) lines.push('');
+    while (rows.length <= idx) rows.push(new ScreenRow());
   };
   const scrollIntoView = () => {
     if (scrolls && line > screenTop + screenHeight - 1) {
@@ -118,171 +249,186 @@ export function visibleLinesFromTerminalText(text: string): string[] {
   // The lowest row a downward move (CUD/CNL) may reach: the screen bottom when
   // scrolling, else at most one row past existing content. Bounds the grid so a
   // large relative-move count cannot amplify a few bytes into a huge array.
-  const downRowLimit = () => (scrolls ? screenTop + screenHeight - 1 : lines.length);
+  const downRowLimit = () => (scrolls ? screenTop + screenHeight - 1 : rows.length);
   // Column clamped to [0, MAX_COLUMNS] so a bogus CUF/CHA/CUP-col cannot force a
-  // giant `' '.repeat(col)` pad. Natural left-to-right printing is unaffected.
+  // giant space pad. Natural left-to-right printing is unaffected.
   const clampCol = (c: number) => Math.max(0, Math.min(c, MAX_COLUMNS));
-  const writeText = (text: string) => {
-    ensureLine(line);
-    let s = lines[line];
-    if (s.length < col) s += ' '.repeat(col - s.length);
-    lines[line] = s.slice(0, col) + text + s.slice(col + text.length);
-    col += text.length;
-  };
 
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
+  const length = text.length;
+  for (let i = 0; i < length; i++) {
+    const code = text.charCodeAt(i);
 
-    if (char === '\x1b') {
-      if (text[i + 1] === ']') {
+    if (code === CODE_ESC) {
+      const selector = text.charCodeAt(i + 1); // NaN past the end
+      if (selector === CODE_BRACKET_CLOSE) {
         // OSC … ST (ESC\) or BEL — consumed and ignored.
         let j = i + 2;
-        while (j < text.length && text[j] !== '\x07' && !(text[j] === '\x1b' && text[j + 1] === '\\')) j++;
-        i = text[j] === '\x1b' ? j + 1 : j;
+        for (; j < length; j++) {
+          const c = text.charCodeAt(j);
+          if (c === CODE_BEL) break;
+          if (c === CODE_ESC && text.charCodeAt(j + 1) === CODE_BACKSLASH) {
+            j++;
+            break;
+          }
+        }
+        i = j;
         continue;
       }
-      if (text[i + 1] === '[') {
-        CSI_SEQUENCE_RE.lastIndex = i;
-        const m = CSI_SEQUENCE_RE.exec(text);
-        if (m) {
-          i += m[0].length - 1;
-          const params = m[1];
-          const final = m[2];
-          // Colour/style changes do not move the cursor. Avoid splitting and
-          // parsing parameters for the most common escape in coloured output.
-          if (final === 'm') continue;
-          // Skip DEC/private-marker sequences (params led by ? < = >), and parse
-          // params NaN-safe: a non-numeric field (e.g. a `:` sub-parameter) maps
-          // to undefined so `?? default` applies rather than propagating NaN into
-          // a row/col — which would index `lines[NaN]` and throw on this hot path.
-          if (/^[?<=>]/.test(params)) continue;
-          const nums = params.split(';').map((p) => {
-            const v = parseInt(p, 10);
-            return Number.isNaN(v) ? undefined : v;
-          });
-          const n1 = nums[0];
-          const n2 = nums[1];
-          switch (final) {
-            case 'H': // CUP
-            case 'f': // HVP
-              line = screenTop + clampRow((n1 ?? 1) - 1);
-              col = clampCol((n2 ?? 1) - 1);
-              ensureLine(line);
-              break;
-            case 'A': // CUU
-              line = Math.max(screenTop, line - (n1 ?? 1));
-              break;
-            case 'B': // CUD
-              line = Math.min(line + (n1 ?? 1), downRowLimit());
-              ensureLine(line);
-              break;
-            case 'C': // CUF
-              col = clampCol(col + (n1 ?? 1));
-              break;
-            case 'D': // CUB
-              col = Math.max(0, col - (n1 ?? 1));
-              break;
-            case 'E': // CNL
-              line = Math.min(line + (n1 ?? 1), downRowLimit());
-              col = 0;
-              ensureLine(line);
-              break;
-            case 'F': // CPL
-              line = Math.max(screenTop, line - (n1 ?? 1));
-              col = 0;
-              break;
-            case 'G': // CHA
-              col = clampCol((n1 ?? 1) - 1);
-              break;
-            case 'd': // VPA
-              line = screenTop + clampRow((n1 ?? 1) - 1);
-              ensureLine(line);
-              break;
-            case 'K': { // EL — erase in line
-              ensureLine(line);
-              const mode = n1 ?? 0;
-              if (mode === 0) lines[line] = lines[line].slice(0, col);
-              else if (mode === 1) {
-                const clear = Math.min(col + 1, lines[line].length);
-                lines[line] = ' '.repeat(clear) + lines[line].slice(clear);
-              } else if (mode === 2) lines[line] = '';
-              break;
-            }
-            case 'J': { // ED — erase in display
-              const mode = n1 ?? 0;
-              if (mode === 0) {
-                ensureLine(line);
-                lines[line] = lines[line].slice(0, col);
-                lines.length = line + 1;
-              } else if (mode === 2 || mode === 3) {
-                if (scrolls) {
-                  for (let k = screenTop; k < lines.length; k++) lines[k] = '';
-                  line = screenTop;
-                  col = 0;
-                } else {
-                  lines.length = 0;
-                  lines.push('');
-                  line = 0;
-                  screenTop = 0;
-                  col = 0;
-                }
-              }
-              break;
-            }
-            default:
-              break; // SGR (m), DECSTBM (r), DECSCUSR (space q), … — ignore.
-          }
+      if (selector === CODE_BRACKET_OPEN) {
+        // One CSI sequence: ESC [ <params 0x30–0x3F> <intermediates 0x20–0x2F>
+        // <final 0x40–0x7E>.
+        const paramsStart = i + 2;
+        let j = paramsStart;
+        let c = text.charCodeAt(j);
+        while (c >= 0x30 && c <= 0x3f) c = text.charCodeAt(++j);
+        const paramsEnd = j;
+        while (c >= 0x20 && c <= 0x2f) c = text.charCodeAt(++j);
+        if (!(c >= 0x40 && c <= 0x7e)) {
+          // A CSI intro (ESC[) that did not complete — e.g. a sequence truncated
+          // at the end of the ring. Drop both bytes, as the prior CSI strip did,
+          // rather than leaving a stray `[` to print.
+          i += 1;
           continue;
         }
-        // A CSI intro (ESC[) that did not complete — e.g. a sequence truncated
-        // at the end of the ring. Drop both bytes, as the prior CSI strip did,
-        // rather than leaving a stray `[` to print.
-        i += 1;
+        i = j;
+        // Colour/style changes do not move the cursor. Skip them before parsing
+        // parameters: they are the most common escape in coloured output.
+        if (c === FINAL_m) continue;
+        // Skip DEC/private-marker sequences (params led by ? < = >).
+        if (paramsEnd > paramsStart && text.charCodeAt(paramsStart) >= 0x3c) continue;
+
+        // The first two `;`-separated fields. A field that does not start with a
+        // digit (empty, or a `:` sub-parameter) stays undefined so `?? default`
+        // applies rather than carrying NaN into a row or column.
+        let n1: number | undefined;
+        let n2: number | undefined;
+        let at = paramsStart;
+        for (let field = 0; field < 2 && at < paramsEnd; field++) {
+          let value: number | undefined;
+          let d = text.charCodeAt(at);
+          while (at < paramsEnd && d >= CODE_0 && d <= CODE_9) {
+            value = (value ?? 0) * 10 + (d - CODE_0);
+            d = text.charCodeAt(++at);
+          }
+          while (at < paramsEnd && text.charCodeAt(at) !== CODE_SEMICOLON) at++;
+          at++; // past the separator
+          if (field === 0) n1 = value;
+          else n2 = value;
+        }
+
+        switch (c) {
+          case FINAL_H: // CUP
+          case FINAL_f: // HVP
+            line = screenTop + clampRow((n1 ?? 1) - 1);
+            col = clampCol((n2 ?? 1) - 1);
+            ensureLine(line);
+            break;
+          case 0x41: // A — CUU
+            line = Math.max(screenTop, line - (n1 ?? 1));
+            break;
+          case 0x42: // B — CUD
+            line = Math.min(line + (n1 ?? 1), downRowLimit());
+            ensureLine(line);
+            break;
+          case 0x43: // C — CUF
+            col = clampCol(col + (n1 ?? 1));
+            break;
+          case 0x44: // D — CUB
+            col = Math.max(0, col - (n1 ?? 1));
+            break;
+          case 0x45: // E — CNL
+            line = Math.min(line + (n1 ?? 1), downRowLimit());
+            col = 0;
+            ensureLine(line);
+            break;
+          case 0x46: // F — CPL
+            line = Math.max(screenTop, line - (n1 ?? 1));
+            col = 0;
+            break;
+          case 0x47: // G — CHA
+            col = clampCol((n1 ?? 1) - 1);
+            break;
+          case FINAL_d: // VPA
+            line = screenTop + clampRow((n1 ?? 1) - 1);
+            ensureLine(line);
+            break;
+          case 0x4b: { // K — EL, erase in line
+            ensureLine(line);
+            const row = rows[line];
+            const mode = n1 ?? 0;
+            if (mode === 0) row.truncate(col);
+            else if (mode === 1) row.blankStart(Math.min(col + 1, row.length));
+            else if (mode === 2) row.truncate(0);
+            break;
+          }
+          case 0x4a: { // J — ED, erase in display
+            const mode = n1 ?? 0;
+            if (mode === 0) {
+              ensureLine(line);
+              rows[line].truncate(col);
+              rows.length = line + 1;
+            } else if (mode === 2 || mode === 3) {
+              if (scrolls) {
+                for (let k = screenTop; k < rows.length; k++) rows[k].truncate(0);
+                line = screenTop;
+              } else {
+                rows.length = 1;
+                rows[0].truncate(0);
+                line = 0;
+                screenTop = 0;
+              }
+              col = 0;
+            }
+            break;
+          }
+          default:
+            break; // DECSTBM (r), DECSCUSR (space q), … — ignore.
+        }
         continue;
       }
       // Other ESC sequence: consume ESC + its 1-byte selector (plus one more
-      // byte for charset/DEC introducers). No worse than the prior strip, which
-      // only removed CSI/OSC/C1 forms.
-      const next = text[i + 1];
-      i += next !== undefined && ESC_CHARSET_INTRODUCERS.has(next) ? 2 : 1;
+      // byte for charset/DEC introducers, e.g. ESC(B, so the final byte is not
+      // mistaken for printable text).
+      i += isCharsetIntroducer(selector) ? 2 : 1;
       continue;
     }
 
-    if (char === '\r') {
+    if (code === CODE_CR) {
       // CRLF ends a line; bare CR is a terminal redraw that returns to column 0.
       // Replays can contain duplicated CRs before LF, so collapse those first.
       let next = i + 1;
-      while (text[next] === '\r') next++;
-      if (text[next] === '\n') {
-        i = next - 1;
-        col = 0;
-        continue;
-      }
-      lines[line] = '';
+      while (text.charCodeAt(next) === CODE_CR) next++;
       col = 0;
+      if (text.charCodeAt(next) === CODE_LF) i = next - 1;
+      else rows[line].truncate(0);
       continue;
     }
-    if (char === '\n') {
+    if (code === CODE_LF) {
       line += 1;
       col = 0;
       ensureLine(line);
       scrollIntoView();
       continue;
     }
-    if (char === '\b' || char === DEL_CHAR) {
-      lines[line] = lines[line].slice(0, -1);
+    if (code === CODE_BACKSPACE || code === CODE_DEL) {
+      const row = rows[line];
+      row.truncate(Math.max(0, row.length - 1));
       col = Math.max(0, col - 1);
       continue;
     }
-    // Write a printable run in one splice. Per-character splicing repeatedly
-    // copies the entire row and becomes quadratic on long tool-output lines.
+    // Write a whole printable run at once.
     let end = i + 1;
-    while (end < text.length && !'\x1b\r\n\b\x7f'.includes(text[end])) end++;
-    writeText(text.slice(i, end));
+    for (; end < length; end++) {
+      const c = text.charCodeAt(end);
+      if (c === CODE_ESC || c === CODE_CR || c === CODE_LF || c === CODE_BACKSPACE || c === CODE_DEL) break;
+    }
+    ensureLine(line);
+    rows[line].write(text, i, end, col);
+    col += end - i;
     i = end - 1;
   }
 
-  return lines;
+  return Object.freeze(rows.map((row) => row.toString()));
 }
 
 // Claude Code's input prompt: ❯ on its own line, often surrounded by horizontal rules.

@@ -196,10 +196,10 @@ export function TopBar({
   }, [showPopover]);
 
   // Check deploy status when popover opens
-  const checkDeployStatus = useCallback(async () => {
+  const checkDeployStatus = useCallback(async (options?: { refresh?: boolean }) => {
     setDeployLoading(true);
     try {
-      const { ok, body: data } = await getDeployStatus();
+      const { ok, body: data } = await getDeployStatus(options);
       if (ok) {
         // Toolkit install/stale status now comes from the plugin read model
         // (/api/plugins), not the deploy-status `plugin` field (slice 1d).
@@ -603,7 +603,7 @@ export function TopBar({
                         ) : (
                           <div className="deploy-uptodate">Production is up to date</div>
                         )}
-                        <button className="deploy-refresh" onClick={checkDeployStatus} disabled={deployLoading}>
+                        <button className="deploy-refresh" onClick={() => void checkDeployStatus({ refresh: true })} disabled={deployLoading}>
                           {deployLoading ? 'Checking...' : 'Refresh'}
                         </button>
                       </>

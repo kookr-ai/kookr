@@ -175,6 +175,51 @@ describe('deploy-routes', () => {
       expect(body.commits[1].subject).toBe('feat: add feature A');
     });
 
+    it('reuses the git reading between dashboard loads until a refresh is asked for', async () => {
+      const originDir = join(root, 'origin.git');
+      await mkdir(originDir);
+      execFileSync('git', ['init', '--bare', '-b', 'main'], { cwd: originDir, env: cleanEnv });
+      execFileSync('git', ['clone', originDir, prodDir], { env: cleanEnv });
+      const commit = (dir: string, subject: string) => execFileSync('git', [
+        '-c', 'user.email=test@test.com', '-c', 'user.name=Test', 'commit', '--allow-empty', '-m', subject,
+      ], { cwd: dir, env: cleanEnv });
+      commit(prodDir, 'init');
+      execFileSync('git', ['push', 'origin', 'HEAD:main'], { cwd: prodDir, env: cleanEnv });
+      const devDir = join(root, 'dev');
+      execFileSync('git', ['clone', originDir, devDir], { env: cleanEnv });
+
+      const app = makeApp(mainDir);
+      const behind = async (path: string) => (await (await app.request(path)).json()).behindCount;
+      expect(await behind('/api/deploy/status')).toBe(0);
+
+      commit(devDir, 'feat: shipped meanwhile');
+      execFileSync('git', ['push', 'origin', 'HEAD:main'], { cwd: devDir, env: cleanEnv });
+
+      expect(await behind('/api/deploy/status')).toBe(0);
+      expect(await behind('/api/deploy/status?refresh=1')).toBe(1);
+      expect(await behind('/api/deploy/status')).toBe(1);
+    });
+
+    it('does not remember a failed git reading', async () => {
+      await mkdir(prodDir, { recursive: true }); // exists, but is not a git checkout yet
+      const app = makeApp(mainDir);
+      expect((await (await app.request('/api/deploy/status')).json()).error).toBeTruthy();
+
+      const originDir = join(root, 'origin.git');
+      await mkdir(originDir);
+      execFileSync('git', ['init', '--bare', '-b', 'main'], { cwd: originDir, env: cleanEnv });
+      execFileSync('git', ['init', '-b', 'main'], { cwd: prodDir, env: cleanEnv });
+      execFileSync('git', ['remote', 'add', 'origin', originDir], { cwd: prodDir, env: cleanEnv });
+      execFileSync('git', [
+        '-c', 'user.email=test@test.com', '-c', 'user.name=Test', 'commit', '--allow-empty', '-m', 'init',
+      ], { cwd: prodDir, env: cleanEnv });
+      execFileSync('git', ['push', 'origin', 'HEAD:main'], { cwd: prodDir, env: cleanEnv });
+
+      const body = await (await app.request('/api/deploy/status')).json();
+      expect(body.error).toBeUndefined();
+      expect(body.behindCount).toBe(0);
+    });
+
     it('surfaces stale toolkit symlinks against the production worktree', async () => {
       const originDir = join(root, 'origin.git');
       const oldDir = join(root, 'kookr-old');
