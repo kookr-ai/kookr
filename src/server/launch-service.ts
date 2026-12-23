@@ -614,7 +614,10 @@ export class AgentUnavailableError extends Error {
   readonly agentType: AgentType;
   readonly availability: AgentAvailabilityEntry;
   constructor(agentType: AgentType, availability: AgentAvailabilityEntry) {
-    const next = availability.nextCheckAt ? ` Next automatic re-check at ${availability.nextCheckAt}.` : '';
+    // A re-check still running when the launch gave up waiting reports no next time.
+    const next = availability.nextCheckAt
+      ? ` Next automatic re-check at ${availability.nextCheckAt}.`
+      : ' A re-check is running now; retry in a moment.';
     super(
       `Agent "${agentType}" is unavailable: ${availability.reason ?? 'its binary preflight failed'}.` +
         ` Kookr registers it automatically once the binary responds; no restart is needed.${next}`,

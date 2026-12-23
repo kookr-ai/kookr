@@ -79,6 +79,13 @@ export interface AgentAvailabilityServiceOptions {
    * when it is younger than this, so a burst of launches spawns at most one probe.
    */
   onDemandMinIntervalMs?: number;
+  /**
+   * Longest time an on-demand check makes its caller wait. A re-probe of a
+   * slow binary can take tens of seconds; the launch request returns before
+   * the CLI's own 10 s POST timeout and the check finishes in the background
+   * (registering the agent if it passes).
+   */
+  onDemandMaxWaitMs?: number;
   /** PATH lookup seam; defaults to a filesystem-only lookup on `process.env.PATH`. */
   resolveOnPath?: (binary: string) => Promise<string | null>;
   now?: () => number;
@@ -90,6 +97,8 @@ export const DEFAULT_AGENT_REPROBE_DELAYS_MS: readonly number[] = [
 ];
 export const DEFAULT_MISSING_BINARY_POLL_MS = 60_000;
 export const DEFAULT_ON_DEMAND_MIN_INTERVAL_MS = 5_000;
+/** Below `kookr spawn`'s 10 s POST timeout, so the CLI always gets the 503 with its reason. */
+export const DEFAULT_ON_DEMAND_MAX_WAIT_MS = 6_000;
 
 interface DeferredState {
   agent: DeferredAgent;
@@ -108,6 +117,7 @@ export class AgentAvailabilityService {
   private readonly retryDelaysMs: readonly number[];
   private readonly missingBinaryPollMs: number;
   private readonly onDemandMinIntervalMs: number;
+  private readonly onDemandMaxWaitMs: number;
   private readonly resolveOnPath: (binary: string) => Promise<string | null>;
   private readonly now: () => number;
   private stopped = false;
@@ -117,6 +127,7 @@ export class AgentAvailabilityService {
     this.retryDelaysMs = options.retryDelaysMs?.length ? options.retryDelaysMs : DEFAULT_AGENT_REPROBE_DELAYS_MS;
     this.missingBinaryPollMs = options.missingBinaryPollMs ?? DEFAULT_MISSING_BINARY_POLL_MS;
     this.onDemandMinIntervalMs = options.onDemandMinIntervalMs ?? DEFAULT_ON_DEMAND_MIN_INTERVAL_MS;
+    this.onDemandMaxWaitMs = options.onDemandMaxWaitMs ?? DEFAULT_ON_DEMAND_MAX_WAIT_MS;
     this.resolveOnPath = options.resolveOnPath ?? ((binary) => resolveExecutableOnPath(binary, process.env));
     this.now = options.now ?? Date.now;
   }
@@ -164,21 +175,35 @@ export class AgentAvailabilityService {
   /**
    * Called before launching an agent that is not registered. Checks the agent
    * now (joining a check already in flight) unless the last check is very
-   * recent, and returns its availability. Returns `undefined` for an agent
-   * this service does not track.
+   * recent, and returns its availability. Waits at most `onDemandMaxWaitMs`:
+   * a slower check keeps running in the background and registers the agent
+   * if it passes, while the caller gets the current (unavailable) entry.
+   * Returns `undefined` for an agent this service does not track.
    */
   async ensureAvailable(agentType: AgentType): Promise<AgentAvailabilityEntry | undefined> {
     const state = this.deferred.get(agentType);
     if (!state) return this.entries.get(agentType);
-    if (state.inFlight) {
-      await state.inFlight;
-    } else if (
-      state.lastCheckedAtMs === undefined
-      || this.now() - state.lastCheckedAtMs >= this.onDemandMinIntervalMs
+    let check = state.inFlight;
+    if (
+      !check
+      && (state.lastCheckedAtMs === undefined || this.now() - state.lastCheckedAtMs >= this.onDemandMinIntervalMs)
     ) {
-      await this.check(state);
+      check = this.check(state);
     }
-    return this.entries.get(agentType);
+    if (check) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const waitLimit = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, this.onDemandMaxWaitMs);
+        timer.unref?.();
+      });
+      try {
+        await Promise.race([check, waitLimit]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    const entry = this.entries.get(agentType);
+    return entry ? { ...entry } : undefined;
   }
 
   /** Availability of every optional agent probed at startup. */
@@ -233,6 +258,7 @@ export class AgentAvailabilityService {
       state.timer = undefined;
     }
     const { agent, entry } = state;
+    entry.nextCheckAt = undefined; // set again when the next check is scheduled
     let onPath: string | null;
     try {
       onPath = await this.resolveOnPath(agent.binary);
@@ -276,6 +302,7 @@ export class AgentAvailabilityService {
         return;
       }
       this.deferred.delete(agent.agentType);
+      if (this.stopped) return;
       const nowIso = new Date(this.now()).toISOString();
       const recovered: AgentAvailabilityEntry = {
         agentType: agent.agentType,

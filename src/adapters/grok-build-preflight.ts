@@ -87,12 +87,15 @@ export interface ResolveGrokInstalledStateOptions {
  * canonical identity + manifest qualification. Returns `{kind:'absent'}` when
  * the binary cannot be found or does not respond to `grok version`.
  */
+/** Budget for the startup `grok version` probe. */
+export const DEFAULT_GROK_VERSION_PROBE_TIMEOUT_MS = 5000;
+
 export async function resolveGrokInstalledState(
   opts: ResolveGrokInstalledStateOptions,
 ): Promise<GrokInstalledState> {
   const env = opts.env ?? process.env;
   const exec = opts.exec ?? defaultExec;
-  const timeoutMs = opts.timeoutMs ?? 5000;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_GROK_VERSION_PROBE_TIMEOUT_MS;
 
   let versionInfo: GrokVersionInfo | null;
   try {
@@ -150,6 +153,6 @@ function describeVersionError(bin: string, err: unknown): string {
   const code = (err as NodeJS.ErrnoException)?.code;
   if (code === 'ENOENT') return `binary "${bin}" not found on PATH`;
   if (code === 'EACCES') return `binary "${bin}" not executable (permission denied)`;
-  if (code === 'ETIMEDOUT') return `binary "${bin}" timed out responding to "version"`;
+  if (classifyProbeError(err) === 'timeout') return `binary "${bin}" timed out responding to "version"`;
   return `"${bin} version" failed: ${err instanceof Error ? err.message : String(err)}`;
 }

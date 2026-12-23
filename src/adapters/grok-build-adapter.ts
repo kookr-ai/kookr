@@ -27,7 +27,7 @@ import type {
   ResumeContext,
 } from './agent-adapter.js';
 import { LaunchAbortedError, raceAgainstLaunchAbort, throwIfLaunchAborted } from './launch-abort.js';
-import type { ProbeExecRunner } from './probe-agent-binary.js';
+import { PREFLIGHT_RETRY_TIMEOUT_SCALE, type ProbeExecRunner } from './probe-agent-binary.js';
 import {
   childSessionStorageKey,
   classifyHookParentage,
@@ -69,6 +69,7 @@ import {
 } from './grok-readiness.js';
 import { normalizePaneForActivity } from '../shared/pane-semantics.js';
 import {
+  DEFAULT_GROK_VERSION_PROBE_TIMEOUT_MS,
   resolveGrokInstalledState,
   type GrokInstalledState,
 } from './grok-build-preflight.js';
@@ -434,13 +435,14 @@ export class GrokBuildAdapter implements AgentAdapter {
   }
 
   /** Resolve installed identity/qualification (memoized). */
-  private resolveInstalledState(force = false): Promise<GrokInstalledState> {
+  private resolveInstalledState(force = false, timeoutMs?: number): Promise<GrokInstalledState> {
     if (this.installedStateOverride) return Promise.resolve(this.installedStateOverride);
     if (force || this.installedStateProbe === undefined) {
       this.installedStateProbe = resolveGrokInstalledState({
         agentBin: this.agentBin,
         exec: this.probeExec,
         env: this.env,
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       });
     }
     return this.installedStateProbe;
@@ -454,8 +456,11 @@ export class GrokBuildAdapter implements AgentAdapter {
    * supervisionStatus} reports it unsupported, and {@link launch} refuses it).
    */
   async preflight(options?: PreflightOptions): Promise<PreflightResult> {
-    // A re-probe must not reuse the memoized failure from startup.
-    const state = await this.resolveInstalledState(options?.retry === true);
+    // A re-probe after a failed startup preflight drops the memoized failure
+    // and gets a wider budget than the startup probe.
+    const state = options?.retry
+      ? await this.resolveInstalledState(true, DEFAULT_GROK_VERSION_PROBE_TIMEOUT_MS * PREFLIGHT_RETRY_TIMEOUT_SCALE)
+      : await this.resolveInstalledState();
     if (state.kind === 'absent') {
       return {
         kind: 'absent',

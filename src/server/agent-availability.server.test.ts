@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WebSocket } from 'ws';
+import { AgyCliAdapter } from '../adapters/agy-cli-adapter.js';
 import { FakeTerminalBackend } from '../adapters/fake-terminal-backend.js';
 import { AgentAvailabilityService } from './agent-availability.js';
 import { createKookrServerInternal } from './index.js';
@@ -24,12 +25,13 @@ describe('server: agent that failed its startup preflight', () => {
     tempDir = mkdtempSync(join(tmpdir(), 'kookr-agent-availability-'));
   });
   afterEach(async () => {
+    vi.restoreAllMocks();
     ws?.close();
     await server?.close();
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  test('is reported on /api/health, refused with its reason, then listed once a re-probe passes', { timeout: 60_000 }, async () => {
+  test('is reported on /api/health, refused with its reason, then launched and listed once the binary responds', { timeout: 60_000 }, async () => {
     let hostBusy = true;
     const agyProbeExec = vi.fn(async () => {
       if (hostBusy) {
@@ -103,11 +105,26 @@ describe('server: agent that failed its startup preflight', () => {
     await vi.waitFor(() => expect(snapshots.length).toBeGreaterThan(0), { timeout: 10_000 });
     expect(snapshots[0]!.availableAgentTypes?.map((a) => a.type)).not.toContain('agy-cli');
 
-    // 4. The host calms down; the next check registers agy-cli and pushes a
-    //    snapshot that lists it — no restart.
+    // 4. The host calms down. A pinned launch through the real HTTP path
+    //    re-checks agy-cli on the spot, registers it and launches on it — no
+    //    restart. (The agy launch itself is stubbed: the fake terminal backend
+    //    never paints agy's prompt screen.)
     hostBusy = false;
-    const entry = await agentAvailability.ensureAvailable('agy-cli');
-    expect(entry).toMatchObject({ status: 'available', version: '1.5.23' });
+    const launch = vi.spyOn(AgyCliAdapter.prototype, 'launch').mockResolvedValue('kookr-agy-recovered');
+    const launched = await fetch(`${baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'hello again agy', cwd: tempDir, agentType: 'agy-cli' }),
+    });
+    expect(launched.status).toBe(201);
+    expect(await launched.json()).toMatchObject({ agentType: 'agy-cli' });
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(agentAvailability.snapshot().find((e) => e.agentType === 'agy-cli')).toMatchObject({
+      status: 'available',
+      version: '1.5.23',
+    });
+
+    // 5. Open dashboards get a snapshot that lists agy-cli.
     await vi.waitFor(
       () => expect(snapshots.at(-1)!.availableAgentTypes?.map((a) => a.type)).toContain('agy-cli'),
       { timeout: 10_000 },
