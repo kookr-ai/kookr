@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { endTestRun, setup, startTestRun, sweepDeadRunTmpDirs, teardown } from './test-run-id.global.js';
+import { endTestRun, isExecutableTmpfs, setup, startTestRun, sweepDeadRunTmpDirs, teardown } from './test-run-id.global.js';
 import {
   TEST_ORPHAN_MIN_AGE_MS,
   TEST_RUN_ID_ENV,
@@ -71,6 +71,41 @@ describe('startTestRun / endTestRun', () => {
     expect(env[TEST_RUN_ID_ENV]).toBe(state.runId);
     endTestRun(env, state);
     expect(env).toEqual({ TMPDIR: '/var/folders/x/T' });
+  });
+
+  describe('memory-backed base', () => {
+    const start = (env: NodeJS.ProcessEnv, fastBase: () => string | null) => {
+      const state = startTestRun(env, { platform: 'linux', fastBase });
+      endTestRun({}, state);
+      return dirname(state.runTmpDir!);
+    };
+
+    it('is used when available, over TMPDIR', () => {
+      expect(start({ TMPDIR: '/nonexistent' }, () => base)).toBe(base);
+    });
+
+    it('falls back to TMPDIR when unavailable', () => {
+      expect(start({ TMPDIR: base }, () => null)).toBe(base);
+    });
+
+    it('is not used with KOOKR_TEST_TMPFS=0', () => {
+      expect(start({ TMPDIR: base, KOOKR_TEST_TMPFS: '0' }, () => '/nonexistent')).toBe(base);
+    });
+
+    it('does not move a nested run away from its parent', () => {
+      const parent = join(base, `${TEST_RUN_TMPDIR_PREFIX}${process.pid}-aaaaaa`);
+      expect(start({ TMPDIR: parent }, () => '/nonexistent')).toBe(base);
+    });
+  });
+
+  it.each([
+    ['tmpfs', 'none /dev/shm tmpfs rw,nosuid,nodev 0 0', true],
+    ['noexec tmpfs', 'none /dev/shm tmpfs rw,noexec 0 0', false],
+    ['a disk', '/dev/sda /dev/shm ext4 rw 0 0', false],
+    ['not mounted', 'none /run/shm tmpfs rw 0 0', false],
+    ['remounted noexec later', 'a /dev/shm tmpfs rw 0 0\nb /dev/shm tmpfs rw,noexec 0 0', false],
+  ])('isExecutableTmpfs: %s', (_name, mounts, expected) => {
+    expect(isExecutableTmpfs(mounts, '/dev/shm')).toBe(expected);
   });
 });
 
