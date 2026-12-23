@@ -10,7 +10,14 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { PreflightResult } from './agent-adapter.js';
-import { probeAgentBinary, type ProbeExecRunner } from './probe-agent-binary.js';
+import {
+  DEFAULT_PROBE_TIMEOUT_MS,
+  DEFAULT_VERSION_PROBE_TIMEOUT_MS,
+  PREFLIGHT_RETRY_TIMEOUT_SCALE,
+  probeAgentBinary,
+  type ProbeExecRunner,
+  type ProbeFailureCause,
+} from './probe-agent-binary.js';
 
 export const OPENCODE_PINNED_VERSION = '1.19.5';
 export const OPENCODE_BIN_ENV = 'KOOKR_OPENCODE_BIN';
@@ -56,20 +63,28 @@ export interface OpenCodePreflightOptions {
   exec?: ProbeExecRunner;
   /** Overrides the resolved binary (constructor `agentBin`). */
   resolution?: OpenCodeBinResolution;
+  /** A re-probe after a failed startup preflight: wider probe timeouts. */
+  retry?: boolean;
 }
 
 export async function preflightOpenCode(opts: OpenCodePreflightOptions = {}): Promise<PreflightResult> {
   const env = opts.env ?? process.env;
   const { bin, configuredVia } = opts.resolution ?? resolveOpenCodeBin(env);
-  const absent = (reason: string): PreflightResult => ({
+  const absent = (reason: string, cause?: ProbeFailureCause): PreflightResult => ({
     kind: 'absent',
     reason,
     configuredVia,
     envVarName: OPENCODE_BIN_ENV,
+    ...(cause ? { cause } : {}),
   });
 
-  const probe = await probeAgentBinary(bin, { exec: opts.exec });
-  if (probe.kind === 'absent') return absent(probe.reason);
+  const scale = opts.retry ? PREFLIGHT_RETRY_TIMEOUT_SCALE : 1;
+  const probe = await probeAgentBinary(bin, {
+    exec: opts.exec,
+    versionTimeoutMs: DEFAULT_VERSION_PROBE_TIMEOUT_MS * scale,
+    timeoutMs: DEFAULT_PROBE_TIMEOUT_MS * scale,
+  });
+  if (probe.kind === 'absent') return absent(probe.reason, probe.cause);
   if (probe.version !== OPENCODE_PINNED_VERSION && !allowAnyVersion(env)) {
     return absent(
       `opencode ${probe.version} at "${bin}" does not match pinned ${OPENCODE_PINNED_VERSION} ` +

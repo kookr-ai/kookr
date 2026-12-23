@@ -40,6 +40,7 @@ import type {
   AdapterLaunchOptions,
   AgentAdapter,
   EffectiveHookSettings,
+  PreflightOptions,
   PreflightResult,
   ResumeContext,
 } from './agent-adapter.js';
@@ -263,7 +264,8 @@ export class OpenCodeAdapter implements AgentAdapter {
   private inputWriter: TerminalInputWriterPort;
   private hooksDir: string;
   private serverPort?: number;
-  private agentBin: string;
+  /** The binary the adapter probes and launches (command name or path). */
+  readonly agentBin: string;
   private agentBinConfiguredVia: 'env' | 'default';
   private model: OpenCodeModelConfig;
   private permission: 'allow' | 'ask';
@@ -337,13 +339,19 @@ export class OpenCodeAdapter implements AgentAdapter {
       options?.promptSubmitConfirmTimeoutMs ?? DEFAULT_OPENCODE_PROMPT_SUBMIT_CONFIRM_TIMEOUT_MS;
   }
 
-  /** Pinned-version binary probe (memoized; `launch` does not re-probe). */
-  preflight(): Promise<PreflightResult> {
-    this.preflightProbe ??= preflightOpenCode({
-      env: this.env,
-      exec: this.probeExec,
-      resolution: { bin: this.agentBin, configuredVia: this.agentBinConfiguredVia },
-    });
+  /**
+   * Pinned-version binary probe (memoized; `launch` does not re-probe). A
+   * `retry` re-probe after a failed startup preflight replaces the memo.
+   */
+  preflight(options?: PreflightOptions): Promise<PreflightResult> {
+    if (options?.retry || this.preflightProbe === undefined) {
+      this.preflightProbe = preflightOpenCode({
+        env: this.env,
+        exec: this.probeExec,
+        resolution: { bin: this.agentBin, configuredVia: this.agentBinConfiguredVia },
+        retry: options?.retry === true,
+      });
+    }
     return this.preflightProbe;
   }
 

@@ -166,7 +166,30 @@ describe('probeAgentBinary', () => {
     expect(result).toEqual({
       kind: 'absent',
       reason: 'binary "agy" timed out responding to probe',
+      cause: 'timeout',
     });
+  });
+
+  test('a missing binary is reported as not-found after one spawn attempt (no --help retry)', async () => {
+    const calls: string[] = [];
+    const exec: ProbeExecRunner = async (_file, args) => {
+      calls.push(args.join(' '));
+      throw Object.assign(new Error('spawn agy ENOENT'), { code: 'ENOENT' });
+    };
+    const result = await probeAgentBinary('agy', { exec });
+    expect(result).toMatchObject({ kind: 'absent', cause: 'not-found' });
+    expect(calls).toEqual(['--version']);
+  });
+
+  test('a non-zero exit is a transient failure that still tries --help', async () => {
+    const calls: string[] = [];
+    const exec: ProbeExecRunner = async (_file, args) => {
+      calls.push(args.join(' '));
+      throw Object.assign(new Error('Command failed'), { code: 2 });
+    };
+    const result = await probeAgentBinary('agy', { exec });
+    expect(result).toMatchObject({ kind: 'absent', cause: 'failed' });
+    expect(calls).toEqual(['--version', '--help']);
   });
 
   test('respects timeoutMs and versionTimeoutMs overrides', async () => {

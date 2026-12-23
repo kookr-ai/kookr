@@ -14,6 +14,7 @@ import type {
   PausedSchedulesStatus,
   TaskNamerStatus,
   TimerHealthStatus,
+  UnavailableAgentStatus,
 } from '../store/store-types.js';
 
 /** Default poll interval for `/api/health` ops-health projections (smoke + watchdog + FAA residual + pipeline starvation + launch deps + paused schedules + timer health). */
@@ -404,6 +405,28 @@ export function parseTaskNamer(value: unknown): TaskNamerStatus | null {
 }
 
 /**
+ * Parse `GET /api/health.agentAvailability` into the agents that are
+ * currently unavailable. Returns null when the block is missing (older
+ * server); an empty list when every optional agent is available.
+ */
+export function parseUnavailableAgents(value: unknown): UnavailableAgentStatus[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: UnavailableAgentStatus[] = [];
+  for (const item of value) {
+    const rec = asRecord(item);
+    if (!rec || rec.status !== 'unavailable' || typeof rec.agentType !== 'string') continue;
+    out.push({
+      agentType: rec.agentType,
+      reason: typeof rec.reason === 'string' ? rec.reason : 'binary preflight failed',
+      cause: typeof rec.cause === 'string' ? rec.cause : null,
+      unavailableSinceMs: parseIsoMs(rec.unavailableSince),
+      nextCheckAtMs: parseIsoMs(rec.nextCheckAt),
+    });
+  }
+  return out;
+}
+
+/**
  * Poll `GET /api/health` for smoke-tick failing streak, resourceWatchdog
  * enablement, capacity FAA residual, pipeline-starvation drought state,
  * launch-dependency degradation, fail-closed paused schedules,
@@ -437,6 +460,7 @@ export function useOpsHealthPoll(intervalMs: number = OPS_HEALTH_POLL_INTERVAL_M
           lessonYield: parseLessonYield(rec.lessonYield),
           timerHealth: parseTimerHealth(rec.timerHealth),
           taskNamer: parseTaskNamer(rec.taskNamer),
+          unavailableAgents: parseUnavailableAgents(rec.agentAvailability),
         });
       } catch {
         // Soft: pills stay at last known state; dashboard remains usable.

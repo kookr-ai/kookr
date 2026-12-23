@@ -4,9 +4,11 @@ import type { ProbePath } from '../adapters/probe-agent-binary.js';
 import type { AgentType } from '../core/agent-types.js';
 
 /**
- * Per-adapter preflight summary surfaced to operators via `/api/health.agents`
- * and logged at startup. Mirrors {@link PreflightResult} but adds the agent
- * type so callers can index by it without correlating arrays.
+ * Per-adapter preflight summary logged at startup. Mirrors
+ * {@link PreflightResult} but adds the agent type so callers can index by it
+ * without correlating arrays. Operators read optional-agent availability
+ * (including agents that failed their preflight and are being re-probed) on
+ * `/api/health.agentAvailability`; see `agent-availability.ts`.
  */
 export type AgentPreflightSnapshot =
   | {

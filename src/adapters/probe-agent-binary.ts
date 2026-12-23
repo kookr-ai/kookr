@@ -33,7 +33,29 @@ export const UNKNOWN_VERSION = 'unknown';
  */
 export type ProbeOutcome =
   | { kind: 'ok'; resolvedPath: string; version: string; probePath: ProbePath }
-  | { kind: 'absent'; reason: string };
+  | { kind: 'absent'; reason: string; cause: ProbeFailureCause };
+
+/**
+ * Why a probe failed, as data rather than prose. `not-found` and
+ * `not-executable` mean the binary is really not usable as installed; a
+ * `timeout` or `failed` probe may succeed on a later attempt (a busy host, a
+ * cold page cache), so callers treat those as transient.
+ */
+export type ProbeFailureCause = 'not-found' | 'not-executable' | 'timeout' | 'failed';
+
+/** True for causes where re-running the same probe later can succeed. */
+export function isTransientProbeCause(cause: ProbeFailureCause | undefined): boolean {
+  return cause === 'timeout' || cause === 'failed';
+}
+
+/**
+ * Multiplier applied to an adapter's probe timeouts when it re-probes after a
+ * failed startup preflight (`preflight({ retry: true })`). The startup probe
+ * keeps the tight budget so boot stays fast; a later re-probe runs in the
+ * background (or for an explicit launch) and can afford to wait for a binary
+ * that is merely slow on a loaded host.
+ */
+export const PREFLIGHT_RETRY_TIMEOUT_SCALE = 3;
 
 /**
  * Spawned-process result shape that {@link probeAgentBinary} expects from
@@ -85,9 +107,14 @@ export async function probeAgentBinary(
 
   const versionAttempt = await tryProbe(exec, bin, '--version', versionTimeoutMs);
   if (versionAttempt.kind === 'ok') return versionAttempt;
+  // A missing or non-executable binary fails the same way for `--help`;
+  // skip the second spawn attempt.
+  if (versionAttempt.cause === 'not-found' || versionAttempt.cause === 'not-executable') {
+    return versionAttempt;
+  }
   const helpAttempt = await tryProbe(exec, bin, '--help', helpTimeoutMs);
   if (helpAttempt.kind === 'ok') return helpAttempt;
-  return { kind: 'absent', reason: versionAttempt.reason };
+  return { kind: 'absent', reason: versionAttempt.reason, cause: versionAttempt.cause };
 }
 
 async function tryProbe(
@@ -100,11 +127,11 @@ async function tryProbe(
     const { stdout } = await exec(bin, [probePath], { timeout: timeoutMs });
     const trimmed = stdout.trim();
     if (!trimmed) {
-      return { kind: 'absent', reason: `${bin} ${probePath} produced empty output` };
+      return { kind: 'absent', reason: `${bin} ${probePath} produced empty output`, cause: 'failed' };
     }
     return { kind: 'ok', resolvedPath: bin, version: extractVersion(trimmed), probePath };
   } catch (err) {
-    return { kind: 'absent', reason: describeProbeError(bin, err) };
+    return { kind: 'absent', reason: describeProbeError(bin, err), cause: classifyProbeError(err) };
   }
 }
 
@@ -119,6 +146,18 @@ function extractVersion(stdout: string): string {
   const firstLine = stdout.split('\n')[0]!.trim();
   const match = firstLine.match(/[\d]+(?:\.[\d]+){1,3}(?:-[A-Za-z0-9.]+)?/);
   return match ? match[0] : UNKNOWN_VERSION;
+}
+
+/** Classify an exec failure into a {@link ProbeFailureCause}. */
+export function classifyProbeError(err: unknown): ProbeFailureCause {
+  if (!(err instanceof Error)) return 'failed';
+  const execErr = err as NodeJS.ErrnoException & { killed?: boolean; signal?: NodeJS.Signals | null };
+  if (execErr.code === 'ENOENT') return 'not-found';
+  if (execErr.code === 'EACCES') return 'not-executable';
+  if (execErr.code === 'ETIMEDOUT' || (execErr.killed === true && (execErr.signal === 'SIGTERM' || execErr.signal === 'SIGKILL'))) {
+    return 'timeout';
+  }
+  return 'failed';
 }
 
 function describeProbeError(bin: string, err: unknown): string {
@@ -196,7 +235,7 @@ export async function resolveInstalledBinaryIdentity(
   deps: IdentityFsDeps = {},
 ): Promise<BinaryIdentityOutcome> {
   const env = deps.env ?? process.env;
-  const resolveExec = deps.resolveExecutablePath ?? defaultResolveExecutablePath;
+  const resolveExec = deps.resolveExecutablePath ?? resolveExecutableOnPath;
   const rp = deps.realpath ?? ((p) => realpath(p));
   const st =
     deps.stat ??
@@ -238,8 +277,12 @@ export async function resolveInstalledBinaryIdentity(
   }
 }
 
-/** PATH-resolve a bare command; pass through an already-absolute path if executable. */
-async function defaultResolveExecutablePath(
+/**
+ * PATH-resolve a bare command; pass through an already-absolute path if
+ * executable. Filesystem checks only — never spawns the binary — so it is
+ * cheap enough to poll for a binary that is not installed yet.
+ */
+export async function resolveExecutableOnPath(
   bin: string,
   env: NodeJS.ProcessEnv,
 ): Promise<string | null> {

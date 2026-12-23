@@ -38,11 +38,12 @@ import type {
   AdapterLaunchOptions,
   AgentAdapter,
   EffectiveHookSettings,
+  PreflightOptions,
   PreflightResult,
   ResumeContext,
 } from './agent-adapter.js';
 import { DEFAULT_RESUME_CONTINUATION_MESSAGE } from './agent-adapter.js';
-import { probeAgentBinary, type ProbeExecRunner } from './probe-agent-binary.js';
+import { PREFLIGHT_RETRY_TIMEOUT_SCALE, probeAgentBinary, type ProbeExecRunner } from './probe-agent-binary.js';
 import { HookParseError } from '../core/hook-parser.js';
 import {
   childSessionStorageKey,
@@ -198,7 +199,8 @@ export class AgyCliAdapter implements AgentAdapter {
   private inputWriter: TerminalInputWriterPort;
   private hooksDir: string;
   private serverPort?: number;
-  private agentBin: string;
+  /** The binary the adapter probes and launches (command name or path). */
+  readonly agentBin: string;
   private agentBinConfiguredVia: 'env' | 'default';
   private bypassAllPermissions: boolean;
   private pluginDir?: string;
@@ -240,16 +242,18 @@ export class AgyCliAdapter implements AgentAdapter {
     this.externalTokenTracking = options?.externalTokenTracking ?? false;
   }
 
-  async preflight(): Promise<PreflightResult> {
+  async preflight(options?: PreflightOptions): Promise<PreflightResult> {
+    const scale = options?.retry ? PREFLIGHT_RETRY_TIMEOUT_SCALE : 1;
     const probe = await probeAgentBinary(this.agentBin, {
       exec: this.probeExec,
-      versionTimeoutMs: AGY_VERSION_PROBE_TIMEOUT_MS,
-      timeoutMs: AGY_HELP_PROBE_TIMEOUT_MS,
+      versionTimeoutMs: AGY_VERSION_PROBE_TIMEOUT_MS * scale,
+      timeoutMs: AGY_HELP_PROBE_TIMEOUT_MS * scale,
     });
     if (probe.kind === 'ok') return probe;
     return {
       kind: 'absent',
       reason: probe.reason,
+      cause: probe.cause,
       configuredVia: this.agentBinConfiguredVia,
       envVarName: AGY_AGENT_BIN_ENV,
     };

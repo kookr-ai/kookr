@@ -710,6 +710,23 @@ export interface TaskNamerStatus {
   failedAttempts: number;
 }
 
+/**
+ * One optional agent (codex-cli, grok-build, agy-cli, opencode) that failed
+ * its binary preflight, from `GET /api/health.agentAvailability`. Kookr keeps
+ * re-probing it and lists it again by itself once the binary responds.
+ */
+export interface UnavailableAgentStatus {
+  agentType: string;
+  /** Why the last probe failed, e.g. `binary "agy" timed out responding to probe`. */
+  reason: string;
+  /** `not-found`, `not-executable`, `timeout`, `failed` or `refused`, when known. */
+  cause: string | null;
+  /** Epoch ms of the failed startup probe. */
+  unavailableSinceMs: number | null;
+  /** Epoch ms of the next automatic re-check. */
+  nextCheckAtMs: number | null;
+}
+
 /** Decision-bucket counts from `GET /api/health.lessonYield` (lesson-yield.v2). */
 export interface LessonYieldBucketCounts {
   wroteLesson: number;
@@ -742,6 +759,7 @@ export interface OpsHealthPayload {
   lessonYield?: LessonYieldStatus | null;
   timerHealth?: TimerHealthStatus | null;
   taskNamer?: TaskNamerStatus | null;
+  unavailableAgents?: UnavailableAgentStatus[] | null;
 }
 
 export interface SystemStatusSlice {
@@ -772,6 +790,11 @@ export interface SystemStatusSlice {
   timerHealth: TimerHealthStatus | null;
   /** LLM task-namer health from `/api/health.taskNamer` (issue #3616). */
   taskNamer: TaskNamerStatus | null;
+  /**
+   * Optional agents whose binary preflight failed, from
+   * `/api/health.agentAvailability`. Null on an older server.
+   */
+  unavailableAgents: UnavailableAgentStatus[] | null;
 
   /** Latest machine + fleet vitals sample; `null` until the first one arrives (or on an older server). */
   fleetVitals: FleetVitalsSample | null;

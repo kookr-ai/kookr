@@ -26,6 +26,7 @@ import type {
   ProdSmokeTickStatus,
   ResourceWatchdogStatus,
   TaskNamerStatus,
+  UnavailableAgentStatus,
   TimerHealthStatus,
 } from '../store/store-types.js';
 import type { SystemResourceStatus } from '../../shared/protocol.js';
@@ -64,6 +65,11 @@ import {
   formatTaskNamerTitle,
   shouldShowTaskNamerPill,
 } from './task-namer-pill.js';
+import {
+  formatAgentUnavailableLabel,
+  formatAgentUnavailableTitle,
+  shouldShowAgentUnavailablePill,
+} from './agent-unavailable-pill.js';
 
 /*
  * System detail (issue #3561 slice 2, "quiet chrome"). The readouts that used
@@ -86,6 +92,7 @@ export interface SystemAttentionInput {
   pausedSchedules?: PausedSchedulesStatus | null;
   timerHealth?: TimerHealthStatus | null;
   taskNamer?: TaskNamerStatus | null;
+  unavailableAgents?: UnavailableAgentStatus[] | null;
   resourceStatus?: SystemResourceStatus | null;
   /** True when the resource sample is too old to trust (then it raises nothing). */
   resourceStale?: boolean;
@@ -120,6 +127,9 @@ export function systemAttentionReasons(input: SystemAttentionInput): string[] {
   if (shouldShowPausedSchedulesPill(input.pausedSchedules ?? null)) reasons.push('schedules paused');
   if (shouldShowTimerOverduePill(input.timerHealth ?? null)) reasons.push('lifecycle timers overdue');
   if (shouldShowTaskNamerPill(input.taskNamer)) reasons.push('task namer failing');
+  if (shouldShowAgentUnavailablePill(input.unavailableAgents)) {
+    reasons.push(`agent unavailable: ${input.unavailableAgents!.map((a) => a.agentType).join(', ')}`);
+  }
   const resources = input.resourceStatus;
   if (resources && !input.resourceStale) {
     const hot = (severity: string) => severity === 'high' || severity === 'critical';
@@ -170,6 +180,7 @@ export function useSystemAttentionReasons(): string[] {
   const pausedSchedules = useKookrStore((s) => s.pausedSchedules);
   const timerHealth = useKookrStore((s) => s.timerHealth);
   const taskNamer = useKookrStore((s) => s.taskNamer);
+  const unavailableAgents = useKookrStore((s) => s.unavailableAgents);
   const resourceStatus = useKookrStore((s) => s.resourceStatus);
   const resourceStale = useResourceStatusStale();
   // Selected as a level, not the sample, so the memo below is recomputed only
@@ -185,6 +196,7 @@ export function useSystemAttentionReasons(): string[] {
     pausedSchedules,
     timerHealth,
     taskNamer,
+    unavailableAgents,
     resourceStatus,
     resourceStale,
     vramLevel: currentVramLevel,
@@ -196,6 +208,7 @@ export function useSystemAttentionReasons(): string[] {
     pausedSchedules,
     timerHealth,
     taskNamer,
+    unavailableAgents,
     resourceStatus,
     resourceStale,
     currentVramLevel,
@@ -351,6 +364,7 @@ function OpsHealthPills({
   const pausedSchedules = useKookrStore((s) => s.pausedSchedules);
   const timerHealth = useKookrStore((s) => s.timerHealth);
   const taskNamer = useKookrStore((s) => s.taskNamer);
+  const unavailableAgents = useKookrStore((s) => s.unavailableAgents);
 
   const smokeFailures = prodSmokeTick?.consecutiveFailures ?? 0;
   const showSmoke = smokeFailures >= 1;
@@ -362,6 +376,7 @@ function OpsHealthPills({
   const showPausedSchedules = shouldShowPausedSchedulesPill(pausedSchedules);
   const showTimerOverdue = shouldShowTimerOverduePill(timerHealth);
   const showTaskNamer = shouldShowTaskNamerPill(taskNamer);
+  const showAgentUnavailable = shouldShowAgentUnavailablePill(unavailableAgents);
 
   if (
     !showSmoke
@@ -371,6 +386,7 @@ function OpsHealthPills({
     && !showPausedSchedules
     && !showTimerOverdue
     && !showTaskNamer
+    && !showAgentUnavailable
   ) return null;
 
   const smokeTitle = showSmoke
@@ -545,6 +561,17 @@ function OpsHealthPills({
           role="status"
         >
           {formatTaskNamerLabel(taskNamer)}
+        </span>
+      )}
+      {showAgentUnavailable && unavailableAgents && (
+        <span
+          className="ops-health-pill ops-health-agent-unavailable"
+          data-testid="ops-health-agent-unavailable-pill"
+          title={formatAgentUnavailableTitle(unavailableAgents)}
+          aria-label={formatAgentUnavailableTitle(unavailableAgents)}
+          role="status"
+        >
+          {formatAgentUnavailableLabel(unavailableAgents)}
         </span>
       )}
     </span>

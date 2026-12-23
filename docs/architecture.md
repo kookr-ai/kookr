@@ -492,6 +492,7 @@ kookr/
 │   │   ├── fake-terminal-bridge.ts        # Fake terminal for E2E / demo mode
 │   │   ├── agent-lifecycle.ts             # Agent launch/stop/cleanup + pending-task promotion
 │   │   ├── agent-preflight.ts             # Agent binary availability/version preflight
+│   │   ├── agent-availability.ts          # Re-probes agents whose startup preflight failed; registers them late
 │   │   ├── launch-service.ts              # High-level launch orchestration
 │   │   ├── event-pipeline.ts              # Wires adapter events into monitor/tracker/watchdog
 │   │   ├── lifecycle-timers.ts            # Thin scheduler: registers/clears periodic timers (token-scan, watchdog, liveness, save, snooze, maintenance)

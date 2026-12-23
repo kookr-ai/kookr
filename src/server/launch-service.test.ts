@@ -7,7 +7,7 @@ import { join, relative } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { TaskStore, LAUNCH_RESERVATION_TTL_MS } from '../core/tasks.js';
 import { AdapterRegistry } from '../adapters/agent-adapter.js';
-import { checkSubmission, launchTask, launchFreshTaskSession, launchPhaseTimingsOf, CwdValidationError, isCwdValidationError, DrainModeError, AutomationKillSwitchError, AgentBlacklistedError, isAgentBlacklistedError, AgentNotLaunchableError, isAgentNotLaunchableError, GrokAuthUnavailableError, isGrokAuthUnavailableError, EffortValidationError, ModelValidationError, ProfileValidationError, LaunchTimeoutError, isLaunchTimeoutError, isPendingQueueFullError, isSpawnBurstLimitError, isHostLoadAdmissionError, isQuotaHeadroomAdmissionError, IssueClaimHeldError, isIssueClaimHeldError, RelaunchDeniedError, isRelaunchDeniedError, IssueClaimLeaseRequiredError, isIssueClaimLeaseRequiredError, type PendingQueueFullError, type SpawnBurstLimitError, type HostLoadAdmissionError, type QuotaHeadroomAdmissionError, type LaunchServiceDeps } from './launch-service.js';
+import { checkSubmission, launchTask, launchFreshTaskSession, launchPhaseTimingsOf, CwdValidationError, isCwdValidationError, DrainModeError, AutomationKillSwitchError, AgentBlacklistedError, isAgentBlacklistedError, AgentNotLaunchableError, isAgentNotLaunchableError, type AgentUnavailableError, isAgentUnavailableError, GrokAuthUnavailableError, isGrokAuthUnavailableError, EffortValidationError, ModelValidationError, ProfileValidationError, LaunchTimeoutError, isLaunchTimeoutError, isPendingQueueFullError, isSpawnBurstLimitError, isHostLoadAdmissionError, isQuotaHeadroomAdmissionError, IssueClaimHeldError, isIssueClaimHeldError, RelaunchDeniedError, isRelaunchDeniedError, IssueClaimLeaseRequiredError, isIssueClaimLeaseRequiredError, type PendingQueueFullError, type SpawnBurstLimitError, type HostLoadAdmissionError, type QuotaHeadroomAdmissionError, type LaunchServiceDeps } from './launch-service.js';
 import { IssueClaimRegistry } from '../core/issue-claim-registry.js';
 import type { ClaimEvent, ClaimTaskPort, ClaimTaskView } from '../core/issue-claim-types.js';
 import { isTerminalStatus } from '../core/task-status.js';
@@ -6825,5 +6825,80 @@ describe('launchTask per-schedule provider avoidance (issue #3085)', () => {
     });
     expect(result.task.agentType).toBe('claude-code');
     expect(result.agentSubstitutionChain).toBeUndefined();
+  });
+});
+
+// Regression: an optional agent whose startup preflight failed (agy-cli on a
+// loaded host) is not registered. A launch pinned to it must re-check it on
+// the spot and proceed once the binary responds, not fail until a restart.
+describe('launch pinned to an agent whose startup preflight failed', () => {
+  let store: TaskStore;
+  let deps: LaunchServiceDeps;
+  const agyAdapter = (): any => ({
+    agentType: 'agy-cli',
+    launch: vi.fn().mockResolvedValue('tmux-agy'),
+    sendInput: vi.fn(),
+    sendKeystroke: vi.fn(),
+    stop: vi.fn(),
+    captureDisplay: vi.fn(),
+    onEvent: vi.fn(),
+    onRefreshNeeded: vi.fn(),
+    injectHookEvent: vi.fn(),
+  });
+
+  beforeEach(() => {
+    store = new TaskStore();
+    deps = makeDeps(store);
+  });
+
+  it('re-checks the agent, registers it when the binary now responds, and launches it', async () => {
+    const adapter = agyAdapter();
+    const ensureAvailable = vi.fn(async () => {
+      deps.adapterRegistry.register(adapter);
+      return { agentType: 'agy-cli' as const, status: 'available' as const, binary: 'agy', reprobeCount: 1 };
+    });
+    const result = await launchTask({ ...deps, agentAvailability: { ensureAvailable } }, {
+      prompt: 'run on agy',
+      cwd: '/tmp',
+      agentType: 'agy-cli',
+    });
+    expect(ensureAvailable).toHaveBeenCalledWith('agy-cli');
+    expect(result.task.agentType).toBe('agy-cli');
+    expect(adapter.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses with agent_unavailable and the probe reason when the re-check still fails, creating no task', async () => {
+    const ensureAvailable = vi.fn(async () => ({
+      agentType: 'agy-cli' as const,
+      status: 'unavailable' as const,
+      binary: 'agy',
+      reason: 'binary "agy" timed out responding to probe',
+      cause: 'timeout' as const,
+      nextCheckAt: '2026-12-23T12:00:00.000Z',
+      reprobeCount: 2,
+    }));
+    try {
+      await launchTask({ ...deps, agentAvailability: { ensureAvailable } }, {
+        prompt: 'run on agy',
+        cwd: '/tmp',
+        agentType: 'agy-cli',
+      });
+      expect.unreachable('expected AgentUnavailableError');
+    } catch (err) {
+      expect(isAgentUnavailableError(err)).toBe(true);
+      expect((err as AgentUnavailableError).code).toBe('agent_unavailable');
+      expect((err as Error).message).toContain('timed out responding to probe');
+    }
+    expect(store.listTasks()).toHaveLength(0);
+  });
+
+  it('does not re-check an agent that is already registered', async () => {
+    const ensureAvailable = vi.fn();
+    await launchTask({ ...deps, agentAvailability: { ensureAvailable } }, {
+      prompt: 'run on codex',
+      cwd: '/tmp',
+      agentType: 'codex-cli',
+    });
+    expect(ensureAvailable).not.toHaveBeenCalled();
   });
 });

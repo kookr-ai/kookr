@@ -22,6 +22,7 @@ import type {
   AgentAdapter,
   AdapterLaunchOptions,
   EffectiveHookSettings,
+  PreflightOptions,
   PreflightResult,
   ResumeContext,
 } from './agent-adapter.js';
@@ -372,7 +373,8 @@ export class GrokBuildAdapter implements AgentAdapter {
   private inputWriter: TerminalInputWriterPort;
   private hooksDir: string;
   private serverPort?: number;
-  private agentBin: string;
+  /** The binary the adapter probes and launches (command name or path). */
+  readonly agentBin: string;
   private agentBinConfiguredVia: 'env' | 'default';
   private model: string;
   private bypassAllPermissions: boolean;
@@ -451,12 +453,14 @@ export class GrokBuildAdapter implements AgentAdapter {
    * installed-but-unqualified build is still "present" — {@link
    * supervisionStatus} reports it unsupported, and {@link launch} refuses it).
    */
-  async preflight(): Promise<PreflightResult> {
-    const state = await this.resolveInstalledState();
+  async preflight(options?: PreflightOptions): Promise<PreflightResult> {
+    // A re-probe must not reuse the memoized failure from startup.
+    const state = await this.resolveInstalledState(options?.retry === true);
     if (state.kind === 'absent') {
       return {
         kind: 'absent',
         reason: state.reason,
+        ...(state.cause ? { cause: state.cause } : {}),
         configuredVia: this.agentBinConfiguredVia,
         envVarName: GROK_AGENT_BIN_ENV,
       };

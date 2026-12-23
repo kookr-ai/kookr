@@ -20,6 +20,7 @@ import {
   DrainModeError,
   isAgentBlacklistedError,
   isAgentNotLaunchableError,
+  isAgentUnavailableError,
   isGrokAuthUnavailableError,
   isCwdValidationError,
   isEffortValidationError,
@@ -1074,6 +1075,17 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
           code: err.code,
           agentType: err.agentType,
         }, 403);
+      }
+      if (isAgentUnavailableError(err)) {
+        // Pinned optional agent whose binary failed its preflight and an
+        // on-the-spot re-check. Recoverable: Kookr keeps re-probing it and
+        // registers it once the binary responds.
+        return c.json({
+          error: err.message,
+          code: err.code,
+          agentType: err.agentType,
+          availability: err.availability,
+        }, 503);
       }
       if (isAgentNotLaunchableError(err)) {
         // Identity-only agent type explicitly pinned (jeanibarz/hermes-fleet#15: hermes-fleet).

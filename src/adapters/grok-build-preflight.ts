@@ -16,8 +16,10 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
+  classifyProbeError,
   resolveInstalledBinaryIdentity,
   type IdentityFsDeps,
+  type ProbeFailureCause,
   type InstalledBinaryIdentity,
   type ProbeExecRunner,
 } from './probe-agent-binary.js';
@@ -65,7 +67,7 @@ export type GrokInstalledState =
       identity: InstalledBinaryIdentity;
       qualification: QualificationResult;
     }
-  | { kind: 'absent'; reason: string };
+  | { kind: 'absent'; reason: string; cause?: ProbeFailureCause };
 
 export interface ResolveGrokInstalledStateOptions {
   agentBin: string;
@@ -97,7 +99,7 @@ export async function resolveGrokInstalledState(
     const { stdout } = await exec(opts.agentBin, ['version'], { timeout: timeoutMs });
     versionInfo = parseGrokVersionOutput(stdout);
   } catch (err) {
-    return { kind: 'absent', reason: describeVersionError(opts.agentBin, err) };
+    return { kind: 'absent', reason: describeVersionError(opts.agentBin, err), cause: classifyProbeError(err) };
   }
   if (!versionInfo) {
     return { kind: 'absent', reason: `"${opts.agentBin} version" output was not recognized as a Grok build` };
