@@ -287,10 +287,15 @@ interface ProdFreshness {
   latestShort: string;
   behindCount: number;
   commits: { hash: string; subject: string }[];
+  availablePlugin: AvailablePlugin;
 }
 
-/** Fetch `origin` and compare the production checkout against `origin/main`. */
-async function readProdFreshness(prodDir: string): Promise<ProdFreshness> {
+/**
+ * Fetch `origin` and compare the production checkout against `origin/main`. The
+ * available plugin version is read after the fetch, so it belongs to the same
+ * `origin/main` as the commit list.
+ */
+async function readProdFreshness(prodDir: string, serverCwd: string): Promise<ProdFreshness> {
   await git(prodDir, 'fetch', 'origin');
 
   const [currentCommit, currentShort, latestCommit, latestShort, behindStr] =
@@ -314,7 +319,8 @@ async function readProdFreshness(prodDir: string): Promise<ProdFreshness> {
         return { hash: line.slice(0, sep), subject: line.slice(sep + 1) };
       });
   }
-  return { currentCommit, currentShort, latestCommit, latestShort, behindCount, commits };
+  const availablePlugin = await resolveAvailablePlugin(prodDir, serverCwd);
+  return { currentCommit, currentShort, latestCommit, latestShort, behindCount, commits, availablePlugin };
 }
 
 /** How long a deploy-status git reading is reused before the next request reads again. */
@@ -356,19 +362,14 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
   // Every dashboard load asks for the deploy status. Uncached, that is a network
   // `git fetch` (seconds of waiting) plus about eight git processes, and
   // starting a process blocks the server's event loop.
-  const prodFreshness = cachedByKey(readProdFreshness, DEPLOY_GIT_STATUS_TTL_MS);
-  const availablePlugin = cachedByKey(
-    (prodDir) => resolveAvailablePlugin(prodDir, deps.serverCwd),
+  const prodFreshness = cachedByKey(
+    (prodDir) => readProdFreshness(prodDir, deps.serverCwd),
     DEPLOY_GIT_STATUS_TTL_MS,
   );
-  const clearGitStatus = (): void => {
-    prodFreshness.clear();
-    availablePlugin.clear();
-  };
 
   // `?refresh=1` (the popover's Refresh button) skips the remembered reading.
   app.get('/api/deploy/status', async (c) => {
-    if (c.req.query('refresh') === '1') clearGitStatus();
+    if (c.req.query('refresh') === '1') prodFreshness.clear();
     // lastRestart is best-effort (issue #1973): never 500 if the metrics file
     // is missing or corrupt — omit the field instead.
     const lastRestart = await readLastRestartMetrics(resolveDeployMetricsDir(deps));
@@ -390,18 +391,22 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
       );
     }
 
-    // Computed before the prod-existence gate so the install nudge reaches a
-    // first-time user who has no kookr-prod tree (falls back to the running
-    // server's own checkout for the available version).
-    const pluginStatus = await readPluginVersionStatus(() => availablePlugin.get(prodDir), hookHomeDir);
-    const pluginField = pluginStatus ? { plugin: pluginStatus } : {};
+    const readPluginField = async (
+      readAvailable: () => Promise<AvailablePlugin>,
+    ): Promise<{ plugin?: PluginVersionStatus }> => {
+      const plugin = await readPluginVersionStatus(readAvailable, hookHomeDir);
+      return plugin ? { plugin } : {};
+    };
+    const pluginWithoutFreshness = () => resolveAvailablePlugin(prodDir, deps.serverCwd);
 
     try {
       await access(prodDir);
     } catch {
+      // Still report the plugin, so the install nudge reaches a first-time user
+      // who has no kookr-prod tree (falls back to the running server's checkout).
       return c.json({
         configured: false,
-        ...pluginField,
+        ...(await readPluginField(pluginWithoutFreshness)),
         runningPort,
         prodPort: PROD_PORT,
         ...lastRestartField,
@@ -411,8 +416,9 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
     const toolkitStatus = await readToolkitStatus(prodDir, hookHomeDir);
 
     try {
-      const { currentCommit, currentShort, latestCommit, latestShort, behindCount, commits } =
+      const { currentCommit, currentShort, latestCommit, latestShort, behindCount, commits, availablePlugin } =
         await prodFreshness.get(prodDir);
+      const pluginField = await readPluginField(async () => availablePlugin);
 
       return c.json({
         configured: true,
@@ -436,7 +442,7 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
           configured: true,
           error: err instanceof Error ? err.message : String(err),
           ...toolkitStatus,
-          ...pluginField,
+          ...(await readPluginField(pluginWithoutFreshness)),
           runningPort,
           prodPort: PROD_PORT,
           ...lastRestartField,
@@ -482,7 +488,7 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
     // child starts so dashboards still receive deployLifecycle over a live WS.
     // Script-path prod:restart (no trigger) does not emit this event.
     deploying = true;
-    clearGitStatus();
+    prodFreshness.clear();
     deps.broadcastToAll?.({ type: 'deployLifecycle', phase: 'starting' });
 
     let child;
@@ -507,7 +513,7 @@ export function registerDeployRoutes(app: Hono, deps: DeployRouteDeps): void {
     safetyTimer.unref();
     child.on('exit', () => {
       deploying = false;
-      clearGitStatus();
+      prodFreshness.clear();
       clearTimeout(safetyTimer);
     });
     // spawn() reports ENOENT/EACCES asynchronously via 'error' (no 'exit'

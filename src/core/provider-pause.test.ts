@@ -306,19 +306,23 @@ describe('74d1d038 fixture: stall → not completed → resume (issue #1667)', (
 });
 
 describe('classifyProviderPause repeated reads', () => {
-  it('serializes a tool response once however often the event is asked about', () => {
+  const result = (toolResponse: unknown): AgentEvent =>
+    ({ type: 'tool_result', sessionId: 's', toolName: 'Bash', toolResponse });
+
+  it.each([
+    ['all green', false],
+    ['job was not started because of a spending limit', true],
+  ])('serializes a tool response once however often it is asked about: %s', (stdout, paused) => {
     let serialized = 0;
-    const toolResponse = { toJSON: () => { serialized++; return { stdout: 'all green' }; } };
-    const event = { type: 'tool_result', agentId: 'a', toolName: 'Bash', toolResponse, timestamp: new Date() } as unknown as AgentEvent;
-    for (let i = 0; i < 5; i++) expect(isProviderPaused({ events: [event] })).toBe(false);
+    const event = result({ toJSON: () => { serialized++; return { stdout }; } });
+    for (let i = 0; i < 5; i++) expect(isProviderPaused({ events: [event] })).toBe(paused);
     expect(serialized).toBe(1);
   });
 
   it('remembers a verdict per event, not per agent', () => {
-    const result = (stdout: string) => ({ type: 'tool_result', agentId: 'a', toolName: 'Bash', toolResponse: { stdout }, timestamp: new Date() }) as unknown as AgentEvent;
-    const clean = result('ok');
+    const clean = result({ stdout: 'ok' });
     expect(isProviderPaused({ events: [clean] })).toBe(false);
-    expect(isProviderPaused({ events: [clean, result('job was not started because spending limit')] })).toBe(true);
+    expect(isProviderPaused({ events: [clean, result({ stdout: 'not started because spending limit' })] })).toBe(true);
     expect(isProviderPaused({ events: [clean] })).toBe(false);
   });
 });

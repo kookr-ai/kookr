@@ -427,6 +427,10 @@ describe('visibleLinesFromTerminalText — rows edited in place', () => {
     expect(visibleLinesFromTerminalText(`abcdef${at(1, 2)}X\x1b[1K${at(1, 5)}\x1b[Kz\x7f`)).toEqual(['   d']);
   });
 
+  test('writing past the end of an edited row pads with spaces, not leftovers', () => {
+    expect(visibleLinesFromTerminalText(`abcdef${at(1, 2)}X${at(1, 4)}\x1b[K${at(1, 6)}!`)).toEqual(['aXc  !']);
+  });
+
   test('keeps multi-unit characters intact across an in-place edit', () => {
     expect(visibleLinesFromTerminalText(`❯ 😀 ok${at(1, 1)}›`)).toEqual(['› 😀 ok']);
   });

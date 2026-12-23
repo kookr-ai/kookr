@@ -200,24 +200,63 @@ describe('deploy-routes', () => {
       expect(await behind('/api/deploy/status')).toBe(1);
     });
 
+    it('reports the plugin version of the commit a refresh has just fetched', async () => {
+      const originDir = join(root, 'origin.git');
+      await mkdir(originDir);
+      execFileSync('git', ['init', '--bare', '-b', 'main'], { cwd: originDir, env: cleanEnv });
+      execFileSync('git', ['clone', originDir, prodDir], { env: cleanEnv });
+      const release = async (dir: string, version: string) => {
+        await mkdir(join(dir, 'plugin', '.claude-plugin'), { recursive: true });
+        await writeFile(
+          join(dir, 'plugin', '.claude-plugin', 'plugin.json'),
+          JSON.stringify({ name: 'kookr-toolkit', version }),
+        );
+        execFileSync('git', ['add', '.'], { cwd: dir, env: cleanEnv });
+        execFileSync('git', [
+          '-c', 'user.email=test@test.com', '-c', 'user.name=Test', 'commit', '-m', `release ${version}`,
+        ], { cwd: dir, env: cleanEnv });
+        execFileSync('git', ['push', 'origin', 'HEAD:main'], { cwd: dir, env: cleanEnv });
+      };
+      await release(prodDir, '1.0.0');
+      const devDir = join(root, 'dev');
+      execFileSync('git', ['clone', originDir, devDir], { env: cleanEnv });
+
+      const app = makeApp(mainDir, 4800, join(root, 'home'));
+      const available = async (path: string) =>
+        (await (await app.request(path)).json()).plugin?.availableVersion;
+      expect(await available('/api/deploy/status')).toBe('1.0.0');
+
+      await release(devDir, '1.1.0');
+      expect(await available('/api/deploy/status?refresh=1')).toBe('1.1.0');
+    });
+
     it('does not remember a failed git reading', async () => {
       await mkdir(prodDir, { recursive: true }); // exists, but is not a git checkout yet
-      const app = makeApp(mainDir);
-      expect((await (await app.request('/api/deploy/status')).json()).error).toBeTruthy();
+      const app = makeApp(mainDir, 4800, join(root, 'home'));
+      const failed = await (await app.request('/api/deploy/status')).json();
+      expect(failed.error).toBeTruthy();
+      expect(failed.plugin?.availableVersion ?? null).toBeNull();
 
       const originDir = join(root, 'origin.git');
       await mkdir(originDir);
       execFileSync('git', ['init', '--bare', '-b', 'main'], { cwd: originDir, env: cleanEnv });
       execFileSync('git', ['init', '-b', 'main'], { cwd: prodDir, env: cleanEnv });
       execFileSync('git', ['remote', 'add', 'origin', originDir], { cwd: prodDir, env: cleanEnv });
+      await mkdir(join(prodDir, 'plugin', '.claude-plugin'), { recursive: true });
+      await writeFile(
+        join(prodDir, 'plugin', '.claude-plugin', 'plugin.json'),
+        JSON.stringify({ name: 'kookr-toolkit', version: '2.0.0' }),
+      );
+      execFileSync('git', ['add', '.'], { cwd: prodDir, env: cleanEnv });
       execFileSync('git', [
-        '-c', 'user.email=test@test.com', '-c', 'user.name=Test', 'commit', '--allow-empty', '-m', 'init',
+        '-c', 'user.email=test@test.com', '-c', 'user.name=Test', 'commit', '-m', 'init',
       ], { cwd: prodDir, env: cleanEnv });
       execFileSync('git', ['push', 'origin', 'HEAD:main'], { cwd: prodDir, env: cleanEnv });
 
       const body = await (await app.request('/api/deploy/status')).json();
       expect(body.error).toBeUndefined();
       expect(body.behindCount).toBe(0);
+      expect(body.plugin?.availableVersion).toBe('2.0.0');
     });
 
     it('surfaces stale toolkit symlinks against the production worktree', async () => {
