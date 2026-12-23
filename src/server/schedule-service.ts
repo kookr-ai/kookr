@@ -45,7 +45,7 @@ import {
   isRecoveryCriticalSchedule,
 } from '../core/critical-schedule-rearm.js';
 import type { ServerMessage } from '../shared/contracts/messages.js';
-import { SCHEDULE_LIST_LEDGER_ENTRIES } from '../shared/contracts/schedule.js';
+import { SCHEDULE_LIST_LEDGER_ENTRIES } from '../shared/schedule-list-ledger.js';
 import { ScheduleValidator, validateCron } from './schedule-validator.js';
 import { OPERATIONAL_ALERT_AGENT_ID } from './operational-alert-rules.js';
 

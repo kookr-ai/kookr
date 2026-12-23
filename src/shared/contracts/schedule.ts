@@ -430,12 +430,6 @@ export interface ScheduleResponse extends Schedule {
   playbookResolution?: PlaybookResolutionState;
 }
 
-/**
- * Runs per schedule in the schedule list, newest last: what the Schedules dialog
- * shows. The full ledger grows by an entry per run and dominated the list.
- */
-export const SCHEDULE_LIST_LEDGER_ENTRIES = 3;
-
 export interface ScheduleStatusSnapshot {
   timezone: string;
   runnerStartedAt?: string;
@@ -477,10 +471,6 @@ export interface ScheduleStatusSnapshot {
 
 export interface ScheduleListResponse {
   revision: number;
-  /**
-   * Each `executionLedger` holds only the newest {@link SCHEDULE_LIST_LEDGER_ENTRIES}
-   * runs, unless the full ledger was requested (`?ledger=full`).
-   */
   schedules: ScheduleResponse[];
   status: ScheduleStatusSnapshot;
 }

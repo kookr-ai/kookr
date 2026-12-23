@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { AgentSelection, AgentState, Playbook, PlaybookSourceIdentity, ScheduleResponse, ScheduleRollup } from '../../shared/protocol.js';
 import { buildAgentSelectionOptions } from '../../shared/protocol.js';
-import { SCHEDULE_LIST_LEDGER_ENTRIES } from '../../shared/contracts/schedule.js';
+import { SCHEDULE_LIST_LEDGER_ENTRIES } from '../../shared/schedule-list-ledger.js';
 import { useKookrStore } from '../store/useStore.js';
 import { useShallow } from 'zustand/react/shallow';
 import { isTerminalTaskStatus } from '../agent-buckets.js';
