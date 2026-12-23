@@ -45,6 +45,7 @@ import {
   isRecoveryCriticalSchedule,
 } from '../core/critical-schedule-rearm.js';
 import type { ServerMessage } from '../shared/contracts/messages.js';
+import { SCHEDULE_LIST_LEDGER_ENTRIES } from '../shared/schedule-list-ledger.js';
 import { ScheduleValidator, validateCron } from './schedule-validator.js';
 import { OPERATIONAL_ALERT_AGENT_ID } from './operational-alert-rules.js';
 
@@ -656,10 +657,20 @@ export class ScheduleService {
     return { failureBackoff: computeFailureBackoff(schedule.cron, consecutiveFailures, anchor) };
   }
 
-  listResponse(): ScheduleListResponse {
+  /**
+   * The schedule list, sent on every dashboard load and pushed on every schedule
+   * change. `fullLedger` keeps every retained run instead of the newest few.
+   */
+  listResponse(options: { fullLedger?: boolean } = {}): ScheduleListResponse {
+    const schedules = this.store.listWithComputed();
     return {
       revision: this.store.getRevision(),
-      schedules: this.store.listWithComputed(),
+      schedules: options.fullLedger
+        ? schedules
+        : schedules.map((schedule) => ({
+          ...schedule,
+          executionLedger: schedule.executionLedger.slice(-SCHEDULE_LIST_LEDGER_ENTRIES),
+        })),
       status: this.getStatusSnapshot(),
     };
   }

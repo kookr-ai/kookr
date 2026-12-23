@@ -1,9 +1,10 @@
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ScheduleStore } from '../../core/schedule.js';
+import { ScheduleStore, type ScheduleListResponse } from '../../core/schedule.js';
+import { SCHEDULE_LIST_LEDGER_ENTRIES } from '../../shared/schedule-list-ledger.js';
 import { ScheduleService } from '../schedule-service.js';
 import { ScheduleValidator } from '../schedule-validator.js';
 import { registerScheduleRoutes } from './schedule-routes.js';
@@ -84,6 +85,51 @@ describe('schedule routes', () => {
           reasonCode: 'stale_catch_up',
         }),
       ]);
+    });
+
+    test('lists only the newest runs of a long ledger, and all of them on request', async () => {
+      const schedule = await seedSchedule(service, tempDir);
+      const ids = Array.from({ length: SCHEDULE_LIST_LEDGER_ENTRIES + 5 }, (_, i) => `${schedule.id}:cron:${i}`);
+      store.replace({
+        ...store.get(schedule.id)!,
+        executionLedger: ids.map((id, i) => ({
+          id, scheduleId: schedule.id, trigger: 'cron' as const, decision: 'cron_due' as const,
+          evaluatedAt: `2026-01-01T0${i}:00:00.000Z`, outcome: 'completed' as const,
+        })),
+      });
+      const app = mkApp({ scheduleService: service });
+      const listed = async (path: string) =>
+        (await (await app.request(path)).json()).schedules[0].executionLedger.map((e: { id: string }) => e.id);
+
+      expect(await listed('/api/schedules')).toEqual(ids.slice(-3));
+      expect(await listed('/api/schedules?ledger=full')).toEqual(ids);
+      expect(store.get(schedule.id)!.executionLedger).toHaveLength(ids.length);
+    });
+
+    test('pushes only the newest runs when a schedule changes', async () => {
+      const broadcast = vi.fn<(payload: ScheduleListResponse) => void>();
+      const pushing = new ScheduleService({ store, validator: new ScheduleValidator(), broadcast });
+      const schedule = await seedSchedule(pushing, tempDir);
+      const ids = Array.from({ length: SCHEDULE_LIST_LEDGER_ENTRIES + 5 }, (_, i) => `${schedule.id}:cron:${i}`);
+      store.replace({
+        ...store.get(schedule.id)!,
+        executionLedger: ids.map((id, i) => ({
+          id, scheduleId: schedule.id, trigger: 'cron' as const, decision: 'cron_due' as const,
+          evaluatedAt: `2026-01-01T0${i}:00:00.000Z`, outcome: 'completed' as const,
+        })),
+      });
+      broadcast.mockClear();
+
+      const res = await mkApp({ scheduleService: pushing }).request(`/api/schedules/${schedule.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Renamed' }),
+      });
+
+      expect(res.status).toBe(200);
+      const pushed = broadcast.mock.lastCall?.[0].schedules[0];
+      expect(pushed?.name).toBe('Renamed');
+      expect(pushed?.executionLedger.map((entry) => entry.id)).toEqual(ids.slice(-3));
     });
   });
 

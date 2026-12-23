@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 
+import { classifySessionHealth, type SessionHealthInput } from '../core/session-health.js';
 import type { AgentState } from '../shared/contracts/agent-state.js';
 import type { SnapshotMessage } from '../shared/contracts/messages.js';
 import {
@@ -62,6 +63,102 @@ describe('snapshot-delta (#1754 Stage 2)', () => {
       const d = diffProjectedAgents(prev, next);
       expect(d.upserts.map((u) => agentStreamKey(u)).sort()).toEqual(['s1:t1', 's3:t3']);
       expect(d.removed).toEqual(['s2:t2']);
+    });
+  });
+
+  describe('session health clock readings', () => {
+    const sample = (now: number, overrides: Partial<SessionHealthInput> = {}) => agent({
+      agentId: 's1',
+      taskId: 't1',
+      sessionHealth: classifySessionHealth({
+        sessionId: 's1',
+        now,
+        restartEpoch: 0,
+        taskStatus: 'inProgress',
+        turnState: 'running',
+        pty: { ringHead: now, lastByteAt: now - 5 },
+        hooks: { lastEventAt: now - 900 },
+        transcript: { present: true, lastRecordAt: now - 400 },
+        backend: {
+          socketPresent: true, identityVerified: true, masterPid: 1, agentPid: 2, attachChildAlive: true,
+          recoveryInProgress: false, attachGeneration: 1, reattachCount: 0, lastAttachAt: 1,
+        },
+        browser: { bridgeOpen: true, lastOpenAt: 1, lastReplayAt: 1, lastLiveByteAt: now - 5 },
+        ...overrides,
+      }),
+    });
+    const NOW = 1_000_000;
+
+    test('an agent whose only change is elapsed time is not sent again', () => {
+      const [before, after] = [sample(NOW), sample(NOW + 250)];
+      expect(after.sessionHealth).not.toEqual(before.sessionHealth);
+      expect(diffProjectedAgents([before], [after])).toEqual({ upserts: [], removed: [] });
+    });
+
+    test('nor is one whose health is unknown or part of a coordinated stall', () => {
+      const unknown = (now: number) => sample(now, { turnState: 'unknown' });
+      expect(unknown(NOW).sessionHealth?.unknownDetail).toBeDefined();
+      const agedUnknown = sample(NOW + 250, { turnState: 'unknown', hooks: { lastEventAt: NOW - 900 } });
+      expect(agedUnknown.sessionHealth?.unknownDetail).not.toEqual(unknown(NOW).sessionHealth?.unknownDetail);
+      expect(diffProjectedAgents([unknown(NOW)], [agedUnknown]).upserts).toEqual([]);
+
+      const stalled = (now: number) => {
+        const base = sample(now);
+        return {
+          ...base,
+          sessionHealth: {
+            ...base.sessionHealth!,
+            coordinatedStall: {
+              id: 'coordinated-stall:1', rootCause: 'coordinated-provider-stall' as const,
+              detectedAt: new Date(now).toISOString(), sessionIds: ['s1', 's2'], windowMs: 10,
+              restartEpoch: new Date(0).toISOString(), postRestart: true, evidence: [],
+            },
+          },
+        };
+      };
+      expect(diffProjectedAgents([stalled(NOW)], [stalled(NOW + 250)]).upserts).toEqual([]);
+      expect(diffProjectedAgents([sample(NOW)], [stalled(NOW)]).upserts).toEqual([stalled(NOW)]);
+    });
+
+    test.each([
+      ['terminal state', { pty: { state: 'stale' } }],
+      ['hook state', { hooks: { state: 'stale' } }],
+      ['transcript state', { transcript: { state: 'stale' } }],
+      ['transcript presence', { transcript: { present: false } }],
+    ] as const)('a changed %s is sent on its own', (_name, change) => {
+      const base = sample(NOW);
+      const { signals } = base.sessionHealth!;
+      const changed = {
+        ...base,
+        sessionHealth: {
+          ...base.sessionHealth!,
+          signals: {
+            pty: { ...signals.pty, ...('pty' in change ? change.pty : {}) },
+            hooks: { ...signals.hooks, ...('hooks' in change ? change.hooks : {}) },
+            transcript: { ...signals.transcript, ...('transcript' in change ? change.transcript : {}) },
+          },
+        },
+      };
+      expect(diffProjectedAgents([base], [changed]).upserts).toEqual([changed]);
+    });
+
+    test('a changed classification is sent, with the current clock readings', () => {
+      const stalled = sample(NOW + 3_600_000, {
+        pty: { ringHead: NOW, lastByteAt: NOW + 3_600_000 - 5 },
+        hooks: { lastEventAt: NOW },
+        transcript: { present: true, lastRecordAt: NOW },
+      });
+      expect(stalled.sessionHealth?.classification).not.toBe(sample(NOW).sessionHealth?.classification);
+      expect(diffProjectedAgents([sample(NOW)], [stalled]).upserts).toEqual([stalled]);
+    });
+
+    test('a detached terminal is sent even when the session keeps its events', () => {
+      const base = sample(NOW);
+      const detached = {
+        ...base,
+        sessionHealth: { ...base.sessionHealth!, backend: { ...base.sessionHealth!.backend, attachState: 'stalled' as const } },
+      };
+      expect(diffProjectedAgents([base], [detached]).upserts).toEqual([detached]);
     });
   });
 
