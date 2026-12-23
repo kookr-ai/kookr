@@ -7,8 +7,11 @@ import {
 
 /** Upper bound on one `nvidia-smi` call. A healthy call takes about 0.1 s. */
 export const GPU_PROBE_TIMEOUT_MS = 3_000;
-/** A reading older than this is no longer shown as current. */
-export const GPU_READING_MAX_AGE_MS = 20_000;
+/**
+ * A reading older than this is no longer shown as current. Long enough that one
+ * failed probe between two good ones (they run every 10 s) does not blank it.
+ */
+export const GPU_READING_MAX_AGE_MS = 30_000;
 /**
  * How long to wait before running `nvidia-smi` again on a host that does not
  * have it. Most hosts never gain a GPU while the server runs, so this only has

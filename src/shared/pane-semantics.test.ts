@@ -405,3 +405,42 @@ describe('normalizePaneForActivity', () => {
     });
   });
 });
+
+describe('visibleLinesFromTerminalText — rows edited in place', () => {
+  const at = (row: number, col: number) => `\x1b[${row};${col}H`;
+
+  test('overwriting the start of a row wider than a terminal keeps its tail', () => {
+    const wide = 'x'.repeat(400);
+    expect(visibleLinesFromTerminalText(`${wide}${at(1, 1)}AB`)).toEqual([`AB${'x'.repeat(398)}`]);
+  });
+
+  test('a row edited in place can still grow past its first allocation', () => {
+    const tail = 'y'.repeat(700);
+    expect(visibleLinesFromTerminalText(`abc${at(1, 2)}Z${tail}`)).toEqual([`aZ${tail}`]);
+  });
+
+  test('a redrawn row shows nothing of the longer text it replaced', () => {
+    expect(visibleLinesFromTerminalText(`long old text${at(1, 3)}#\rnew${at(1, 6)}!`)).toEqual(['new  !']);
+  });
+
+  test('erasing and rewriting mixes with in-place edits', () => {
+    expect(visibleLinesFromTerminalText(`abcdef${at(1, 2)}X\x1b[1K${at(1, 5)}\x1b[Kz\x7f`)).toEqual(['   d']);
+  });
+
+  test('writing past the end of an edited row pads with spaces, not leftovers', () => {
+    expect(visibleLinesFromTerminalText(`abcdef${at(1, 2)}X${at(1, 4)}\x1b[K${at(1, 6)}!`)).toEqual(['aXc  !']);
+  });
+
+  test('keeps multi-unit characters intact across an in-place edit', () => {
+    expect(visibleLinesFromTerminalText(`❯ 😀 ok${at(1, 1)}›`)).toEqual(['› 😀 ok']);
+  });
+
+  test('repeated reads of one capture share a single, read-only reconstruction', () => {
+    const capture = 'one\r\ntwo';
+    const first = visibleLinesFromTerminalText(capture);
+    expect(visibleLinesFromTerminalText(['one', 'two'].join('\r\n'))).toBe(first);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(visibleLinesFromTerminalText('other')).toEqual(['other']);
+    expect(visibleLinesFromTerminalText(capture)).toEqual(['one', 'two']);
+  });
+});

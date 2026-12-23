@@ -16,8 +16,12 @@ import {
 import { summarizeGpuDevices } from '../core/gpu-metrics.js';
 import type { GpuProbeSnapshot } from './gpu-probe.js';
 
-/** How often `nvidia-smi` is run. Slower than the vitals tick: one call costs about 0.1 s of wall time. */
-export const FLEET_VITALS_GPU_REFRESH_MS = 4_000;
+/**
+ * How often `nvidia-smi` is run. Much slower than the vitals tick: starting a
+ * process blocks the server's event loop, for longer the more memory the server
+ * holds, and that delays every other request.
+ */
+export const FLEET_VITALS_GPU_REFRESH_MS = 10_000;
 /** Tools listed in `topTools`. */
 const TOP_TOOL_COUNT = 3;
 /**
