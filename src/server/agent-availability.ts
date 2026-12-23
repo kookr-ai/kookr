@@ -86,7 +86,7 @@ export interface AgentAvailabilityServiceOptions {
    * (registering the agent if it passes).
    */
   onDemandMaxWaitMs?: number;
-  /** PATH lookup seam; defaults to a filesystem-only lookup on `process.env.PATH`. */
+  /** PATH lookup seam; defaults to a filesystem-only lookup on the server process PATH. */
   resolveOnPath?: (binary: string) => Promise<string | null>;
   now?: () => number;
 }
