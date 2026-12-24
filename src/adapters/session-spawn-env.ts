@@ -39,7 +39,7 @@ import { stripInheritedClaudeAccountEnv } from './claude-account-env.js';
  *
  * Keep this list minimal: only variables that are actively harmful when an
  * agent reads them as self-describing belong here. Anything an agent legitimately
- * needs — credentials, PATH, locale — must keep flowing through.
+ * needs — model credentials, PATH, locale — must keep flowing through.
  */
 export const NON_INHERITABLE_AGENT_ENV_VARS: readonly string[] = [
   // Claude Code: suppresses transcript persistence for nested sessions, which
@@ -54,8 +54,24 @@ export const NON_INHERITABLE_AGENT_ENV_VARS: readonly string[] = [
 ];
 
 /**
- * Return a copy of `env` with every {@link NON_INHERITABLE_AGENT_ENV_VARS} entry
- * removed.
+ * Credentials for the operator's own alert channels. Only the server reads them:
+ * agents alert the operator through the Kookr API (`kookr ask`, `kookr signal`).
+ * An agent that lists its environment writes every value into its transcript
+ * and sends it to the model provider; 45 transcripts of one month held one of
+ * these two that way (rfc-ux-dogfooding-findings-2026-12-run4.md, D4-F1).
+ *
+ * This prevents accidents and is not a security boundary: an agent runs as the
+ * same user and can read `.env`. Add a name only when nothing an agent runs
+ * reads it; model-provider keys, for one, are used by the projects agents work on.
+ */
+export const SERVER_ONLY_CREDENTIAL_ENV_VARS: readonly string[] = [
+  'KOOKR_DISCORD_WEBHOOK_URL',
+  'KOOKR_TELEGRAM_BOT_TOKEN',
+];
+
+/**
+ * Return a copy of `env` with every {@link NON_INHERITABLE_AGENT_ENV_VARS} and
+ * {@link SERVER_ONLY_CREDENTIAL_ENV_VARS} entry removed.
  *
  * Applied to the *inherited* portion only, before any caller-supplied `spec.env`
  * is merged on top. A caller that deliberately sets one of these variables for a
@@ -68,6 +84,7 @@ export function stripNonInheritableAgentEnv(env: NodeJS.ProcessEnv): NodeJS.Proc
   // not this server (see stripInheritedClaudeAccountEnv).
   const next: NodeJS.ProcessEnv = stripInheritedClaudeAccountEnv({ ...env });
   for (const name of NON_INHERITABLE_AGENT_ENV_VARS) delete next[name];
+  for (const name of SERVER_ONLY_CREDENTIAL_ENV_VARS) delete next[name];
   return next;
 }
 
@@ -79,9 +96,10 @@ export function stripNonInheritableAgentEnv(env: NodeJS.ProcessEnv): NodeJS.Proc
  * Order matters and is asserted by tests:
  *  1. `'replace'` starts from the caller's allowlist alone; `'inherit'` (the
  *     default) starts from the server's environment minus
- *     {@link NON_INHERITABLE_AGENT_ENV_VARS}.
+ *     {@link NON_INHERITABLE_AGENT_ENV_VARS} and
+ *     {@link SERVER_ONLY_CREDENTIAL_ENV_VARS}.
  *  2. `specEnv` is merged on top, so a caller that deliberately sets one of the
- *     stripped markers still wins.
+ *     stripped variables still wins.
  *  3. TERM is normalized last, so neither an inherited nor an explicit
  *     `TERM=dumb` can reach a PTY-backed agent TUI.
  */

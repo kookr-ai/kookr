@@ -33,6 +33,8 @@ const PREFIXED_SECRET_PATTERNS: RegExp[] = [
   /\bpypi-[A-Za-z0-9_-]{16,}\b/g, // PyPI token
   /\bdckr_pat_[A-Za-z0-9_-]{16,}\b/g, // Docker PAT
   /\bya29\.[A-Za-z0-9_-]+\b/g, // Google OAuth token
+  // Discord incoming-webhook address: whoever holds it can post, so the path is the credential
+  /\bdiscord(?:app)?\.com\/api\/(?:v\d{1,2}\/)?webhooks\/\d{15,21}\/[A-Za-z0-9_-]{20,}/gi,
 ];
 
 const HEADER_AND_KV_SECRET_PATTERNS: RegExp[] = [
