@@ -3,7 +3,7 @@
 - **Status**: Draft (living document, updated after every finding)
 - **Author**: Claude (Opus 5.6), dogfooding session on the operator's live dashboard
 - **Date**: 2026-12-24 (clock times are UTC)
-- **Base**: production runs `origin/main` @ `136cdadac`. Code references are to `origin/staging` @ `d16acacb9`, from which
+- **Base**: production ran `origin/main` @ `136cdadac` at 06:30. Code references are to `origin/staging` @ `d16acacb9`, from which
   this branch and the fixes were cut, because it holds run 4's fixes, not yet in production.
 - **Focus**: none given.
 - **Method**: fifth and last run of one night. Runs 1 to 4 covered launching, the home page, completing and restarting. This run
@@ -30,7 +30,8 @@ A finish time is stored for the tasks behind 14 of the 18. Their questions cause
 
 One example: "Computer is available — Arm 0 training finished cleanly […]. Ready to resume?" was asked on 20 December at 12:21. The agent's last
 recorded event came five seconds later. After seven reminders the operator chose "Resume now", 21 hours after the question, and no agent
-received it. (No finish time is stored for this task; that it had ended follows from the silence and from the undelivered answer.) A folder for
+received it. (No finish time is stored for this task. Its agent recorded nothing more, and the answer was not delivered, so it had ended or been
+relaunched.) A folder for
 a later training arm in the same project, `runs/era3_c4/era3_arm1_s43`, is dated 20 December, 20:12, so the work may already have moved on
 by then; whether it is the same experiment was not established.
 
@@ -41,7 +42,7 @@ by then; whether it is the same experiment was not established.
 `src/server/asks/ask-service.ts:887`) and the list behind `kookr brief` (`src/server/operator-inbox.ts:276`) do not check.
 
 **Fix (built in this run).** Once the task has ended, the reminder reads "Question still open: asked 5 h ago, closes in 19 h. The task
-that asked has ended. Your answer will be recorded, but not sent to an agent unless you reopen the task." `kookr brief` and `/brief` on Telegram say the same. The schedule
+that asked has ended. Your answer will be recorded, but not sent to an agent unless you reopen the task first." `kookr brief` and `/brief` on Telegram say the same. The schedule
 is unchanged.
 
 The dashboard is already right: "Needs you" leaves out the questions of ended tasks, and Lucy's panel lists them apart, as opinion requests.
@@ -100,6 +101,9 @@ is collected in issue #4589, because no run of this chain follows.
 | D4-F1 alert credentials handed to agents | Fixed on `staging` (#4587). **Open**: the operator must replace both credentials |
 | D4-F2 `.env` changes ignored on redeploy | Fixed on `staging` (#4588) |
 | D4-F3 waiting task called stuck after a redeploy | Fixed on `staging` (#4585) |
+| D5-F1 "Still waiting" after the task ended | Fix built on branch `fix/ended-task-questions`, delivered with this report |
+| D5-F2 a chain's next run and earlier questions | **Open**; needs a decision |
+| D5-F3 terminal reported as damaged until the next restart | Fix built on branch `fix/stale-degraded-backend`, delivered with this report |
 
 ## Things that worked well (keep-list)
 

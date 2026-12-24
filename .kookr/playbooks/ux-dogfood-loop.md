@@ -317,7 +317,7 @@ whether to proceed to implementation.
 
 ## Phase 5 — Close the loop
 
-- **Close your own questions before you end.** `kookr ask cancel <id>` works only for the task that asked, so
+- **Close your own questions before you end.** Among tasks, only the one that asked can run `kookr ask cancel <id>`, so
   a question left open and out of date keeps reminding the operator, and no later run can withdraw it. An answer
   that comes after your task has ended reaches no agent: put decisions that can wait on a GitHub issue. In the last
   iteration of a chain, put them all there, with every finding of the chain that is still open.
