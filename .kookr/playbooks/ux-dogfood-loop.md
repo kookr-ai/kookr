@@ -64,7 +64,8 @@ the first run of this loop) — match its format and depth.
    final report): `git worktree add ../kookr-dogfood-<yyyymm> -b rfc/ux-dogfooding-<yyyymm> origin/main`.
 3. Seed `docs/rfc/rfc-ux-dogfooding-findings-<yyyy-mm>.md` with: status Draft,
    method, empty Findings / Things-that-worked-well / Session-log sections.
-4. **Look for work earlier runs left unpushed** before measuring anything:
+4. **Look for work earlier runs left unpushed** before measuring anything (in a chain, start with
+   `kookr peek $KOOKR_PARENT_TASK_ID`: the previous iteration may have been closed mid-delivery):
    `git branch --list 'rfc/ux-dogfooding-*'` and the fix branches their RFCs name,
    checked against `git ls-remote --heads origin`. If a previous run built fixes
    that never reached the remote and were never merged (a merged pull request's
@@ -298,6 +299,11 @@ whether to proceed to implementation.
 
 - If the session surfaced lessons about *this playbook's process itself*,
   update this playbook in the same PR as the RFC.
+- **Merge last, all together.** Kookr can close a task about ten minutes after its first merge and
+  kill its background jobs, as it did to a run on 24 December 2026 with four branches undelivered. The
+  fix from run 2 of that night keeps a working task open for at most two hours after its last merge.
+  So open every pull request first, finish the notebook and lesson steps, and only then merge them
+  one after the other.
 - Merge the RFC's pull request once the gates pass (the delivery cycle; do not
   ask).
 - Signal completion when the deliverables are pushed and their pull requests are
