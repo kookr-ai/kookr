@@ -656,7 +656,7 @@ know something. She cannot act on tasks yet.
 - **Language.** You can speak English or French (it follows the dictation language). She always answers
   in English, because her voices are English voices.
 - **What it needs.** The speech service (`KOOKR_TTS`), a helper model on Baseten
-  (`KOOKR_BASETEN_API_KEY`), and Lucy's ears: a local speech recogniser (LFM3-Omni-2B in llama.cpp, about
+  (`KOOKR_BASETEN_API_KEY`) or OpenRouter (`KOOKR_OPENROUTER_API_KEY`), and Lucy's ears: a local speech recogniser (LFM3-Omni-2B in llama.cpp, about
   3.2 GB of GPU memory, NVIDIA GPU) that Kookr starts and stops itself
   with `KOOKR_LUCY_EARS=true` (or that you run yourself and point to with `KOOKR_LUCY_EARS_URL`). Setup and measured timings: [Lucy live](reference/lucy-live.md).
 - **Licence.** The bundled avatar file is CC BY-NC 4.0, not Apache-2.0 like the code — see

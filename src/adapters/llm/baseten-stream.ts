@@ -1,5 +1,6 @@
 /**
- * Streaming chat completion against Baseten's OpenAI-compatible endpoint.
+ * Streaming chat completion against Baseten's OpenAI-compatible endpoint. OpenRouter accepts the
+ * same request except for the reasoning setting (see `reasoningField`), so Lucy live uses this for both.
  *
  * The regular Baseten client (`baseten-client.ts`) waits for the whole reply. Lucy live
  * speaks while the model is still writing, so it needs each piece of text as soon as
@@ -16,6 +17,12 @@ export interface BasetenStreamConfig {
   apiKey: string;
   model: string;
   baseUrl: string;
+  /** Name used in error messages when the endpoint is not Baseten. */
+  serviceName?: string;
+  /** How the service takes the reasoning setting. Default `effort` (Baseten); OpenRouter uses `object`. */
+  reasoningField?: 'effort' | 'object';
+  /** Extra request headers, such as OpenRouter's app attribution. */
+  extraHeaders?: Record<string, string>;
 }
 
 /** Same environment lookup as `createBasetenLlmClientFromEnv`; null when no key is set. */
@@ -44,7 +51,7 @@ export interface StreamChatRequest {
    * field out of the request, for a model that refuses it.
    */
   reasoningEffort?: BasetenReasoningEffort | null;
-  /** Cuts the request when no byte arrives for this long, in ms. Default 15 s. */
+  /** Cuts the request when the model sends no text or reasoning for this long, in ms. Default 15 s. */
   timeoutMs?: number;
 }
 
@@ -62,6 +69,12 @@ export class BasetenStreamError extends Error {
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 
+function reasoningSetting(config: BasetenStreamConfig, effort: BasetenReasoningEffort | null = 'none'): Record<string, unknown> {
+  if (effort === null) return {};
+  if (config.reasoningField !== 'object') return { reasoning_effort: effort };
+  return { reasoning: effort === 'none' ? { enabled: false } : { effort } };
+}
+
 /**
  * Pulls complete lines out of a byte stream that may split them anywhere, and turns
  * `data:` lines into text deltas. Lines that are not `data:` (comments, `event:`) and
@@ -70,6 +83,13 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 export class SseDeltaParser {
   private buffer = '';
   done = false;
+  /** Set when the service reports a failure inside a stream it had already accepted. */
+  error: string | undefined;
+  /**
+   * Goes up when the model sends text or reasoning. Keep-alives do not count: OpenRouter sends
+   * `: OPENROUTER PROCESSING` for as long as the model behind it has not started.
+   */
+  activity = 0;
 
   /** Feed decoded text; returns the deltas completed by it, in order. */
   push(chunk: string): string[] {
@@ -105,17 +125,37 @@ export class SseDeltaParser {
     } catch {
       return;
     }
-    const content = extractDelta(json);
+    const error = extractError(json);
+    if (error) {
+      this.error = error;
+      this.done = true;
+      return;
+    }
+    const { content, reasoning } = extractDelta(json);
+    if (content || reasoning) this.activity += 1;
     if (content) out.push(content);
   }
 }
 
-function extractDelta(json: unknown): string | undefined {
+/** The error code only: the provider's own text may repeat what was sent to it. */
+function extractError(json: unknown): string | undefined {
   if (typeof json !== 'object' || json === null) return undefined;
+  const error = (json as { error?: unknown }).error;
+  if (error === undefined || error === null) return undefined;
+  const code = typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  return typeof code === 'number' || typeof code === 'string' ? `code ${String(code).slice(0, 40)}` : 'no code given';
+}
+
+/** `reasoning` only says whether the model is thinking; that text is never used. */
+function extractDelta(json: unknown): { content?: string; reasoning?: boolean } {
+  if (typeof json !== 'object' || json === null) return {};
   const choices = (json as { choices?: unknown }).choices;
-  if (!Array.isArray(choices) || choices.length === 0) return undefined;
-  const delta = (choices[0] as { delta?: { content?: unknown } } | null)?.delta;
-  return typeof delta?.content === 'string' ? delta.content : undefined;
+  if (!Array.isArray(choices) || choices.length === 0) return {};
+  const delta = (choices[0] as { delta?: { content?: unknown; reasoning?: unknown; reasoning_content?: unknown } } | null)?.delta;
+  return {
+    content: typeof delta?.content === 'string' ? delta.content : undefined,
+    reasoning: Boolean(delta?.reasoning || delta?.reasoning_content),
+  };
 }
 
 /**
@@ -128,6 +168,7 @@ export async function* streamBasetenChat(
   req: StreamChatRequest,
   fetchImpl: typeof fetch = fetch,
 ): AsyncGenerator<string, void, void> {
+  const service = config.serviceName ?? 'Baseten';
   const controller = new AbortController();
   const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   let timedOut = false;
@@ -140,15 +181,20 @@ export async function* streamBasetenChat(
     }, timeoutMs);
   };
   const onCallerAbort = (): void => controller.abort();
-  if (req.signal?.aborted) throw new BasetenStreamError('aborted', 'Baseten stream aborted by caller');
+  if (req.signal?.aborted) throw new BasetenStreamError('aborted', `${service} stream aborted by caller`);
   req.signal?.addEventListener('abort', onCallerAbort, { once: true });
 
   const failure = (err: unknown): BasetenStreamError => {
-    if (timedOut) return new BasetenStreamError('timeout', `Baseten stream stalled for ${timeoutMs}ms`);
-    if (req.signal?.aborted) return new BasetenStreamError('aborted', 'Baseten stream aborted by caller');
+    if (timedOut) return new BasetenStreamError('timeout', `${service} stream stalled for ${timeoutMs}ms`);
+    if (req.signal?.aborted) return new BasetenStreamError('aborted', `${service} stream aborted by caller`);
     const reason = err instanceof Error ? err.message : String(err);
-    return new BasetenStreamError('network', `Baseten stream failed: ${reason}`);
+    return new BasetenStreamError('network', `${service} stream failed: ${reason}`);
   };
+
+  // Set last, and through Headers: whatever its letter case, an extra header cannot replace the key.
+  const headers = new Headers(config.extraHeaders);
+  headers.set('content-type', 'application/json');
+  headers.set('authorization', `Bearer ${config.apiKey}`);
 
   try {
     arm();
@@ -156,14 +202,14 @@ export async function* streamBasetenChat(
     try {
       res = await fetchImpl(`${config.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` },
+        headers,
         body: JSON.stringify({
           model: config.model,
           messages: req.messages,
           stream: true,
           max_tokens: req.maxTokens ?? 200,
           temperature: req.temperature ?? 0.3,
-          ...(req.reasoningEffort === null ? {} : { reasoning_effort: req.reasoningEffort ?? 'none' }),
+          ...reasoningSetting(config, req.reasoningEffort),
         }),
         signal: controller.signal,
       });
@@ -173,11 +219,14 @@ export async function* streamBasetenChat(
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       // The key is in a header, never the body, so echoing a short body is safe.
-      throw new BasetenStreamError('http', `Baseten returned HTTP ${res.status}: ${body.slice(0, 200)}`, res.status);
+      throw new BasetenStreamError('http', `${service} returned HTTP ${res.status}: ${body.slice(0, 200)}`, res.status);
     }
-    if (!res.body) throw new BasetenStreamError('bad-response', 'Baseten response has no body');
+    if (!res.body) throw new BasetenStreamError('bad-response', `${service} response has no body`);
 
     const parser = new SseDeltaParser();
+    const failOnStreamError = (): void => {
+      if (parser.error) throw new BasetenStreamError('bad-response', `${service} reported an error during the reply (${parser.error})`);
+    };
     const decoder = new TextDecoder();
     const reader = res.body.getReader();
     try {
@@ -188,13 +237,17 @@ export async function* streamBasetenChat(
         } catch (err) {
           throw failure(err);
         }
-        arm();
         if (chunk.done) break;
-        for (const delta of parser.push(decoder.decode(chunk.value, { stream: true }))) yield delta;
+        const seen = parser.activity;
+        const deltas = parser.push(decoder.decode(chunk.value, { stream: true }));
+        if (parser.activity > seen) arm();
+        for (const delta of deltas) yield delta;
+        failOnStreamError();
         if (parser.done) return;
       }
       for (const delta of parser.push(decoder.decode())) yield delta;
       for (const delta of parser.end()) yield delta;
+      failOnStreamError();
     } finally {
       // Stop reading and drop the connection; ignore errors from an already-closed body.
       reader.cancel().catch(() => {});

@@ -1,5 +1,5 @@
 /**
- * Builds the real Lucy live service: wires the speech recogniser, the Baseten stream,
+ * Builds the real Lucy live service: wires the speech recogniser, the helper-model stream,
  * the speech service, the live task list and the interaction log into the ports of
  * {@link LucyLiveSession}, and returns the connection handler the HTTP server calls
  * for each authenticated `/ws/lucy-live` upgrade.
@@ -14,7 +14,8 @@ import { synthesize } from '../../adapters/tts-client.js';
 import { randomUUID } from 'node:crypto';
 import type { LucyOperatorService } from '../lucy-operator/service.js';
 import { buildLucyLiveBriefing, type BriefingNeed, type BriefingTask, type BriefingTrainHealth } from '../../core/lucy-live/briefing.js';
-import { createBasetenLlmClientFromEnv } from '../../adapters/llm/baseten-client.js';
+import { BasetenLlmClient } from '../../adapters/llm/baseten-client.js';
+import { OpenRouterLlmClient } from '../../adapters/llm/openrouter-client.js';
 import { buildAnswerMatchPrompt, parseAnswerMatch, pendingVoiceAsks, type AnswerMatch, type VoiceAskChoice } from '../../core/lucy-live/voice-answer.js';
 import { openableVoiceAsks } from '../../core/lucy-live/open-intent.js';
 import { buildAskSpeech } from '../../core/operator-asks.js';
@@ -22,7 +23,8 @@ import { redactSpeechSecrets } from '../../core/task-speech-summary.js';
 import { countSpokenWords, DISABLED_LUCY_INTERACTION_LOG, type LucyInteractionLog } from '../lucy-interaction-log.js';
 import type { LucyUnpromptedLog } from '../lucy-unprompted.js';
 import type { AnswerResult, DashboardAnswerInput, OperatorAskView } from '../../shared/contracts/asks.js';
-import type { LucyLiveConfig } from './config.js';
+import type { LlmClient } from '../../core/llm-types.js';
+import type { LucyLiveBrain, LucyLiveConfig } from './config.js';
 import { LucyLiveSession, type LucyLivePorts } from './session.js';
 import { bindLucyLiveSocket } from './ws-handler.js';
 
@@ -43,7 +45,7 @@ export interface LucyLiveDeps {
    * `getAsks`, a question can be read and discussed by voice but not answered.
    */
   answerAsk?: (input: DashboardAnswerInput) => Promise<AnswerResult>;
-  /** Test seam: the non-streaming call that maps spoken words to a choice. Default: the Baseten helper model. */
+  /** Test seam: the non-streaming call that maps spoken words to a choice. Default: the helper model. */
   matchAnswer?: (req: { transcript: string; asks: readonly VoiceAskChoice[]; signal: AbortSignal }) => Promise<AnswerMatch>;
   /** Voice resolved at call time, like the speech routes (settings first, then the install default). */
   getVoice: () => string;
@@ -106,7 +108,7 @@ export function createLucyLive(deps: LucyLiveDeps): LucyLiveService {
           },
           ...(deps.getAsks && deps.answerAsk ? {
             pendingAsks: () => pendingVoiceAsks(deps.getAsks!()),
-            matchAnswer: deps.matchAnswer ?? matchWithHelperModel,
+            matchAnswer: deps.matchAnswer ?? matchWithHelperModel(deps.config.brain),
             answerAsk: (askId: string, optionIndex: number) => deps.answerAsk!({ askId, optionIndex }),
           } : {}),
           ...(deps.getAsks ? {
@@ -204,7 +206,7 @@ function helperAnswerStream(
     const remember = (): void => {
       if (omitReasoningEffort) return;
       omitReasoningEffort = true;
-      warn(`the helper model (${brain.model}) refused reasoning_effort "none" with HTTP 400; it is now asked without that setting, so her answers may start later.`);
+      warn(`the helper model (${brain.model}) refused to switch reasoning off (HTTP 400); it is now asked without that setting, so her answers may start later.`);
     };
     for await (const delta of streamBasetenChat(brain, { ...req, reasoningEffort: null })) {
       remember();
@@ -232,18 +234,34 @@ async function* streamFromOperator(
   }
 }
 
+const ANSWER_MATCH_TIMEOUT_MS = 6000;
+
 /** The mapping call: one non-streaming completion, no reasoning, JSON out. A failure is reported to the caller, who then sends nothing. */
-async function matchWithHelperModel(req: { transcript: string; asks: readonly VoiceAskChoice[]; signal: AbortSignal }): Promise<AnswerMatch> {
-  const client = createBasetenLlmClientFromEnv({ ...process.env, KOOKR_BASETEN_REASONING_EFFORT: 'none' });
-  if (!client) throw new Error('no Baseten key is configured');
-  const { system, user } = buildAnswerMatchPrompt(req.transcript, req.asks);
-  const raw = await client.complete({
-    system,
-    userMessage: user,
-    maxTokens: 60,
-    timeoutMs: 6000,
-    signal: req.signal,
-    responseFormat: { type: 'json_object' },
-  });
-  return parseAnswerMatch(raw, req.asks);
+function matchWithHelperModel(brain: LucyLiveBrain): (req: { transcript: string; asks: readonly VoiceAskChoice[]; signal: AbortSignal }) => Promise<AnswerMatch> {
+  const client = answerMatchClient(brain);
+  return async (req) => {
+    const { system, user } = buildAnswerMatchPrompt(req.transcript, req.asks);
+    const raw = await client.complete({
+      system,
+      userMessage: user,
+      maxTokens: 60,
+      timeoutMs: ANSWER_MATCH_TIMEOUT_MS,
+      signal: req.signal,
+      responseFormat: { type: 'json_object' },
+    });
+    return parseAnswerMatch(raw, req.asks);
+  };
+}
+
+/**
+ * Built from the chosen service only, so spoken words never reach the other one. Both clients raise
+ * short timeouts to 20 s unless given one of their own; she cannot wait that long.
+ */
+export function answerMatchClient(brain: LucyLiveBrain): LlmClient {
+  const { apiKey, model, baseUrl } = brain;
+  if (!apiKey.trim()) throw new Error(`no ${brain.provider} key is configured`);
+  const common = { apiKey, model, baseUrl, timeoutMs: ANSWER_MATCH_TIMEOUT_MS };
+  return brain.provider === 'openrouter'
+    ? new OpenRouterLlmClient({ ...common, httpReferer: brain.httpReferer, appTitle: brain.appTitle })
+    : new BasetenLlmClient({ ...common, reasoningEffort: 'none' });
 }

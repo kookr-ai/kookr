@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BasetenStreamError,
   readBasetenStreamConfig,
@@ -77,7 +77,18 @@ describe('streamBasetenChat', () => {
     expect(seen?.url).toBe('https://example.test/v1/chat/completions');
     const body = JSON.parse(String(seen?.init.body));
     expect(body).toMatchObject({ model: 'm', stream: true, max_tokens: 200, temperature: 0.3, reasoning_effort: 'none' });
-    expect((seen?.init.headers as Record<string, string>).authorization).toBe('Bearer k');
+    expect(new Headers(seen?.init.headers).get('authorization')).toBe('Bearer k');
+  });
+
+  it('sends the extra headers of the service, which cannot replace the key', async () => {
+    let headers = new Headers();
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      headers = new Headers(init.headers);
+      return streamOf([sse(delta('Hi')), sse('[DONE]')]);
+    }) as unknown as typeof fetch;
+    const config = { ...CONFIG, extraHeaders: { 'X-Title': 'T', Authorization: 'other', 'Content-Type': 'text/plain' } };
+    await collect(streamBasetenChat(config, { messages: [] }, fetchImpl));
+    expect(Object.fromEntries(headers)).toEqual({ 'x-title': 'T', authorization: 'Bearer k', 'content-type': 'application/json' });
   });
 
   it('throws an http error without leaking the key', async () => {
@@ -87,6 +98,20 @@ describe('streamBasetenChat', () => {
     expect((err as BasetenStreamError).kind).toBe('http');
     expect((err as Error).message).not.toContain('Bearer');
     expect((err as BasetenStreamError).status).toBe(401);
+  });
+
+  it.each([
+    [undefined, { enabled: false }],
+    ['none', { enabled: false }],
+    ['low', { effort: 'low' }],
+    [null, undefined],
+  ] as const)('sends OpenRouter its own reasoning field (%s)', async (reasoningEffort, expected) => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      new Response('data: [DONE]\n\n', { status: 200 }));
+    await collect(streamBasetenChat({ ...CONFIG, reasoningField: 'object' }, { messages: [], reasoningEffort }, fetchImpl));
+    const body = JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
+    expect(body.reasoning).toEqual(expected);
+    expect(body).not.toHaveProperty('reasoning_effort');
   });
 
   it('leaves reasoning_effort out of the request when asked to (null)', async () => {
@@ -131,6 +156,43 @@ describe('streamBasetenChat', () => {
       .rejects.toMatchObject({ kind: 'aborted' });
   });
 
+  /** Sends `chunk` every 10 ms, `count` times, then ends the stream; stops when the request is aborted. */
+  const ticking = (chunk: string, count: number): typeof fetch => (async (_url: string, init: RequestInit) =>
+    new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        let sent = 0;
+        const timer = setInterval(() => {
+          controller.enqueue(new TextEncoder().encode(chunk));
+          if (++sent === count) { clearInterval(timer); controller.close(); }
+        }, 10);
+        init.signal?.addEventListener('abort', () => { clearInterval(timer); controller.error(new Error('aborted')); });
+      },
+    }))) as unknown as typeof fetch;
+
+  it('times out when only keep-alives arrive', async () => {
+    vi.useFakeTimers();
+    try {
+      const run = expect(collect(streamBasetenChat(CONFIG, { messages: [], timeoutMs: 50 }, ticking(': OPENROUTER PROCESSING\n\n', 20))))
+        .rejects.toMatchObject({ kind: 'timeout' });
+      await vi.advanceTimersByTimeAsync(400);
+      await run;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['reasoning', 'reasoning_content'])('keeps waiting while the model sends %s', async (field) => {
+    vi.useFakeTimers();
+    try {
+      const thinking = `data: ${JSON.stringify({ choices: [{ delta: { [field]: 'hm' } }] })}\n\n`;
+      const run = expect(collect(streamBasetenChat(CONFIG, { messages: [], timeoutMs: 50 }, ticking(thinking, 20)))).resolves.toEqual([]);
+      await vi.advanceTimersByTimeAsync(400);
+      await run;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('times out a stalled stream', async () => {
     const fetchImpl = (async (_u: string, init: RequestInit) => {
       const body = new ReadableStream<Uint8Array>({
@@ -140,6 +202,33 @@ describe('streamBasetenChat', () => {
     }) as unknown as typeof fetch;
     await expect(collect(streamBasetenChat(CONFIG, { messages: [], timeoutMs: 20 }, fetchImpl)))
       .rejects.toMatchObject({ kind: 'timeout' });
+  });
+});
+
+describe('serviceName', () => {
+  it('names the configured service in errors', async () => {
+    const fetchImpl = (async () => new Response('down', { status: 500 })) as unknown as typeof fetch;
+    const run = async (config: BasetenStreamConfig): Promise<void> => {
+      for await (const _ of streamBasetenChat(config, { messages: [] }, fetchImpl)) void _;
+    };
+    await expect(run({ ...CONFIG, serviceName: 'OpenRouter' })).rejects.toThrow('OpenRouter returned HTTP 500');
+    await expect(run(CONFIG)).rejects.toThrow('Baseten returned HTTP 500');
+  });
+});
+
+describe('an error reported inside the stream', () => {
+  it.each([
+    ['before any text', [], ''],
+    ['after some text', [delta('Two tasks ')], 'Two tasks '],
+  ])('fails the reply %s instead of ending it as complete', async (_when, before, spoken) => {
+    const body = sse(...before, JSON.stringify({ error: { code: 429, message: 'secret prompt text' }, choices: [] }));
+    let text = '';
+    const run = (async () => {
+      const fetchImpl = (async () => streamOf([body])) as unknown as typeof fetch;
+      for await (const d of streamBasetenChat({ ...CONFIG, serviceName: 'OpenRouter' }, { messages: [] }, fetchImpl)) text += d;
+    })();
+    await expect(run).rejects.toMatchObject({ kind: 'bad-response', message: 'OpenRouter reported an error during the reply (code 429)' });
+    expect(text).toBe(spoken);
   });
 });
 
