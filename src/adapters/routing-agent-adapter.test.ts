@@ -46,6 +46,26 @@ describe('RoutingAgentAdapter', () => {
     router = new RoutingAgentAdapter(taskStore, registry);
   });
 
+  test('forwards events and refreshes once from an agent registered after the router was built', () => {
+    const agyAdapter = createMockAdapter('agy-cli') as ReturnType<typeof createMockAdapter> & {
+      _emitEvent: (t: string, e: any) => void;
+      _emitRefresh: () => void;
+    };
+    const onEvent = vi.fn();
+    const onRefresh = vi.fn();
+    router.onEvent(onEvent);
+    router.onRefreshNeeded(onRefresh);
+
+    registry.register(agyAdapter);
+    registry.register(agyAdapter);
+    agyAdapter._emitEvent('kookr-agy-1', { type: 'session_start' });
+    agyAdapter._emitRefresh();
+
+    expect(onEvent).toHaveBeenCalledTimes(1);
+    expect(onEvent).toHaveBeenCalledWith('kookr-agy-1', { type: 'session_start' }, undefined);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
   describe('resolve routing', () => {
     test('routes to correct adapter based on session agentType', async () => {
       const task = taskStore.createTask({ prompt: 'test', cwd: '/cwd', agentType: 'codex-cli' });

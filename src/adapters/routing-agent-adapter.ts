@@ -31,7 +31,7 @@ export class RoutingAgentAdapter implements AgentAdapter {
      */
     private onProgrammaticInput?: (tmuxName: string) => void,
   ) {
-    for (const adapter of registry.getAll()) {
+    registry.onRegistered((adapter) => {
       adapter.onEvent((tmuxName, event, meta) => {
         for (const handler of this.eventHandlers) {
           handler(tmuxName, event, meta);
@@ -42,7 +42,7 @@ export class RoutingAgentAdapter implements AgentAdapter {
           handler();
         }
       });
-    }
+    });
   }
 
   async launch(
