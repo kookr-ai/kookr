@@ -57,6 +57,8 @@ import {
   type CompletionPath,
 } from '../core/lesson-decision.js';
 import { appendAuditRow } from '../core/audit-log.js';
+import { terminalSourceFromActor } from '../core/terminal-receipt.js';
+import type { TerminalTransitionSource } from '../shared/contracts/task.js';
 import { CHAIN_ENDED_WITHOUT_HANDOFF_BULLET, endsChainWithoutHandoff } from '../core/completion/chain-handoff.js';
 import {
   planTerminalClassification,
@@ -194,18 +196,22 @@ export async function registerNewAgent(task: Task, deps: AgentLifecycleDeps): Pr
     autoNameTask(task.id, displayPromptForTask(task), task.cwd, task.criteria);
   }
 
-  // Resolve project identity (fire-and-forget — non-blocking).
+  // Resolve project identity (fire-and-forget — non-blocking). The launch
+  // service already asked for it at creation; this covers a task that still has
+  // none (created before that existed, or started before the lookup returned).
   // Also stamp ProjectConfig.localPath on first task start so the launch
   // dialog can pre-fill the cwd for project-drawer launches. The store
   // call awaits its own save, so a process crash immediately after stamping
   // does not lose the value.
-  if (!task.projectId && deps.taskStore) {
+  if (deps.taskStore && (!task.projectId || deps.projectConfigStore)) {
     const store = deps.taskStore;
     const configStore = deps.projectConfigStore;
     getProjectId(task.cwd)
       .then(async (projectId) => {
-        store.setProjectId(task.id, projectId);
-        if (configStore) {
+        if (!task.projectId) store.setProjectId(task.id, projectId);
+        // A task launched for another project than its folder's says nothing
+        // about where that project lives.
+        if (configStore && (!task.projectId || task.projectId === projectId)) {
           const canonical = deriveCanonicalPath(task.cwd);
           if (canonical) {
             await configStore.setLocalPathIfUnset(projectId, canonical);
@@ -687,6 +693,8 @@ export async function completeTask(
     actorSource?: string;
     /** Override inferred completion path. */
     completionPath?: CompletionPath;
+    /** Who closed the task, when neither the actor nor the completion path says it. */
+    terminalSource?: TerminalTransitionSource;
     /** Override default lessonGateExempt when undecided. */
     lessonGateExempt?: string;
     /** When true, do not stamp lessonGateExempt (decision already verified). */
@@ -782,10 +790,11 @@ export async function completeTask(
 
   completeLiveSessionsInBackground(task, deps);
   deps.queue?.purgeTask(taskId);
-  // The terminal receipt's initiator (issue #2847) is derived inside the store
-  // from the completion path stamped on the record just above — agent self vs
-  // operator vs recovery — so no extra argument is threaded here.
-  deps.taskStore.completeTask(taskId);
+  // The store derives the receipt's initiator (issue #2847) from the completion
+  // path stamped just above, unless the caller or the actor settles it.
+  const terminalSource = opts.terminalSource ?? terminalSourceFromActor(opts.actorSource);
+  if (terminalSource) deps.taskStore.completeTask(taskId, { source: terminalSource });
+  else deps.taskStore.completeTask(taskId);
   if (chainBreak) await recordChainEndedWithoutHandoff(task, deps, opts.actorSource);
   markCompletedMissingWorktreesCleanedUp(task, deps);
   scheduleNoEventCriteriaVerdict(task, completionEvents, deps);

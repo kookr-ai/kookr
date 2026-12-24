@@ -3033,6 +3033,9 @@ describe('launchTask', () => {
     expect(disposed.terminationReason).toBe('unknown');
     expect(disposed.sessions).toHaveLength(0);
 
+    // It belongs to its folder's project, or that project's list would hide it.
+    await vi.waitFor(() => expect(store.getTask(disposed.id)?.projectId).toBe('local/tmp'));
+
     // Retry (no idempotency key) is not blocked by dedup — a terminal task
     // never matches the active-only dedup — so a fresh task launches.
     (adapter.launch as ReturnType<typeof vi.fn>).mockResolvedValueOnce('tmux-session');

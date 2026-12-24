@@ -11,6 +11,7 @@ import { isOpenCodeProfileError, resolveOpenCodeProfile } from '../adapters/open
 import { stat } from 'node:fs/promises';
 import { expandConfiguredCwd } from './cwd-paths.js';
 import type { Task, TaskLaunchHealthSummary, TaskStore } from '../core/tasks.js';
+import { getProjectId } from '../core/project-identity.js';
 import { launchPermissionOverrideOption, relaunchPermissionOverride } from './launch-permission-override.js';
 import type { LaunchOpts, LaunchResult as SharedLaunchResult } from '../shared/contracts/launch.js';
 import type { DeliveryAuthorization, TaskDispositionReason, TaskLaunchIntent } from '../shared/contracts/task.js';
@@ -2364,6 +2365,18 @@ async function launchTaskCore(
     // half_open_probe_busy when no task was persisted.
     deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
     throw err;
+  }
+
+  // Name the task's project now, not once its agent runs: a launch that fails
+  // would otherwise belong to no project and vanish from that project's list.
+  // Not awaited: a slow git must not delay the launch.
+  if (!task.projectId) {
+    const createdTaskId = task.id;
+    void getProjectId(opts.cwd).then((projectId) => {
+      if (!taskStore.getTask(createdTaskId)?.projectId) taskStore.setProjectId(createdTaskId, projectId);
+    }).catch((err) => {
+      console.error(`[launch] could not resolve the project of task ${createdTaskId}:`, err);
+    });
   }
 
   // A playbook-chain iteration must be on disk before its agent starts: the

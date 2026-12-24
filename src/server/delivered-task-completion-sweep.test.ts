@@ -214,6 +214,8 @@ describe('autoCompleteDeliveredTasks (issue #1560)', () => {
     expect(digest).toBeDefined();
     expect(digest!.bullets[0]).toContain('PR #1542');
     expect(digest!.prUrls).toEqual([MERGED.prUrl]);
+    // The agent never said it was finished, so the record must not credit it.
+    expect(taskStore.getTask(id)?.terminalReceipt?.source).toBe('delivered_sweep');
   });
 
   test('AC: the signal flows through the #1541 outbox / autoCloseOnSignal path', async () => {
@@ -764,6 +766,8 @@ describe('autoCompleteDeliveredTasks — settle path after a post-merge "finishe
       }),
     ]);
     expect(taskStore.getTask(id)?.completionDigest?.bullets[0]).toContain('settle time');
+    // Here the agent did say it was finished.
+    expect(taskStore.getTask(id)?.terminalReceipt?.source).toBe('task_self');
   });
 
   test('does not complete inside the settle time', async () => {

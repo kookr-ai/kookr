@@ -307,6 +307,44 @@ describe('registerNewAgent', () => {
     expect(mockDeriveCanonicalPath).toHaveBeenCalledWith('/canonical/repo-prod');
   });
 
+  test('stamps localPath for a task whose project was already resolved at launch', async () => {
+    const setLocalPathIfUnset = vi.fn().mockResolvedValue(true);
+    const setProjectId = vi.fn();
+    const deps = makeDeps({
+      taskStore: { setProjectId } as any,
+      projectConfigStore: { setLocalPathIfUnset } as any,
+    });
+    mockGetProjectId.mockResolvedValue('github.com/org/repo');
+    mockDeriveCanonicalPath.mockReturnValue('/canonical/repo');
+
+    await registerNewAgent(lifecycleTask({ projectId: 'github.com/org/repo' }), deps);
+
+    await vi.waitFor(() => {
+      expect(setLocalPathIfUnset).toHaveBeenCalledWith('github.com/org/repo', '/canonical/repo');
+    });
+    expect(setProjectId).not.toHaveBeenCalled();
+  });
+
+  test('does not record the folder as home of another project the task was launched for', async () => {
+    const setLocalPathIfUnset = vi.fn().mockResolvedValue(true);
+    const setProjectId = vi.fn();
+    const deps = makeDeps({
+      taskStore: { setProjectId } as any,
+      projectConfigStore: { setLocalPathIfUnset } as any,
+    });
+    const resolved = Promise.resolve('github.com/org/repo');
+    mockGetProjectId.mockReturnValue(resolved);
+    mockDeriveCanonicalPath.mockReturnValue('/canonical/repo');
+
+    await registerNewAgent(lifecycleTask({ projectId: 'github.com/other/target' }), deps);
+    await resolved;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(mockGetProjectId).toHaveBeenCalled();
+    expect(setLocalPathIfUnset).not.toHaveBeenCalled();
+    expect(setProjectId).not.toHaveBeenCalled();
+  });
+
   test('skips localPath stamp when deriveCanonicalPath returns null', async () => {
     const setLocalPathIfUnset = vi.fn().mockResolvedValue(false);
     const deps = makeDeps({

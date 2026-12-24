@@ -487,6 +487,7 @@ export type TerminalTransitionSource =
   | 'schedule' // schedule/sentinel runner
   | 'task_self' // the task's own agent (self-signal, outbox drain, session death)
   | 'supervisor' // supervisor/batch controller
+  | 'delivered_sweep' // Kookr closed it after its merge; the agent never said it was finished
   | 'unknown' // new transition with no declared source
   | 'unknown_legacy'; // synthesized for a row that predates the receipt
 

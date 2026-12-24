@@ -110,6 +110,25 @@ describe('TaskLifecycleCommands.completeTask', () => {
     expect(mockCleanupTaskWorktrees).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ['the dashboard', { source: 'websocket', actorId: 'conn-1' }, 'user'],
+    // API callers include agents, so the agent's own signal stays the better witness.
+    ['the API', { source: 'api', actorId: 'cli' }, 'task_self'],
+  ] as const)('a task that signalled "finished", completed from %s, records who closed it', async (_label, actor, source) => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask('Signalled, then completed', '/repo');
+    addSession(taskStore, task.id);
+    taskStore.setPendingSignal(task.id, {
+      kind: 'completion_ready', raisedAt: new Date().toISOString(), source: 'http',
+    });
+    const { deps } = makeDeps(taskStore);
+
+    await new TaskLifecycleCommands(deps).completeTask(task.id, { actor });
+
+    expect(taskStore.getTask(task.id)?.terminalReceipt?.source).toBe(source);
+    expect(taskStore.getTask(task.id)?.completionPath).toBe('normal');
+  });
+
   test('issue #3678: an operator completing a chain task with no successor or stop reason marks the chain break', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kookr-chain-break-user-'));
     try {

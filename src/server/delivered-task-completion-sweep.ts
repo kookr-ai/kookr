@@ -490,6 +490,8 @@ export async function autoCompleteDeliveredTasks(
       });
       await completeTask(task.id, deps.lifecycleDeps, {
         actorSource: DELIVERED_AUTO_COMPLETE_ACTOR,
+        // On the settle path the agent did say it was finished; here nobody did.
+        ...(path === 'post_merge_budget_exceeded' ? { terminalSource: 'delivered_sweep' as const } : {}),
         // `task` is the clone read before the raise above: the sweep's own
         // completion_ready is not the task's chain stop reason (issue #3678).
         handoffSnapshot: task,
