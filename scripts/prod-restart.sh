@@ -613,7 +613,7 @@ drop_inherited_env_file_settings() {
   local name
   for name in $(compgen -e); do
     case "$name" in
-      PATH | HOME | KOOKR_PORT) continue ;;
+      PATH | HOME | KOOKR_PORT | APP_DIR) continue ;;
     esac
     # A readonly name (UID) cannot be unset; it must not stop the launch, which
     # comes after the old server has stopped.
@@ -1276,7 +1276,7 @@ run_post_deploy_smoke() {
   status=0
   # The new server read its API token afresh, so the checks must too.
   local -a smoke_node=(node)
-  if setting_came_from_env_file KOOKR_API_TOKEN; then
+  if [[ "$mode" != "systemd" ]] && setting_came_from_env_file KOOKR_API_TOKEN; then
     unset KOOKR_API_TOKEN
     smoke_node=(node "--env-file=${APP_DIR}/.env")
   fi

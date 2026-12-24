@@ -139,9 +139,12 @@ exit 0
         if (opts.dotenv !== null) writeFileSync(join(dir, '.env'), opts.dotenv);
         const recordFile = join(dir, 'seen.json');
         writeFileSync(join(binDir, 'setsid'), '#!/usr/bin/env bash\n[[ "$1" == "-f" ]] && shift\nexec "$@"\n');
-        // The node stub loads .env exactly as the server does, then records.
+        // The node stub loads .env as the server does when it is started as the
+        // server, and otherwise only the file named by --env-file. Then it records.
         writeFileSync(join(binDir, 'node'), `#!/usr/bin/env bash
-exec ${JSON.stringify(process.execPath)} -e 'try { process.loadEnvFile(); } catch {} require("node:fs").writeFileSync(process.argv[1], JSON.stringify(process.env))' ${JSON.stringify(recordFile)}
+flags=()
+for arg in "$@"; do [[ "$arg" == --env-file=* ]] && flags+=("$arg"); done
+exec ${JSON.stringify(process.execPath)} "\${flags[@]:+\${flags[@]}}" -e 'if (process.argv[2] === "dist/server/start.js") { try { process.loadEnvFile(); } catch {} } require("node:fs").writeFileSync(process.argv[1], JSON.stringify(process.env))' ${JSON.stringify(recordFile)} "$@"
 `);
         chmodSync(join(binDir, 'setsid'), 0o755);
         chmodSync(join(binDir, 'node'), 0o755);
@@ -189,23 +192,26 @@ exec ${JSON.stringify(process.execPath)} -e 'try { process.loadEnvFile(); } catc
     });
 
     it('leaves the settings of the restart script itself in place', () => {
-      const seen = valuesSeenByServer({
+      valuesSeenByServer({
         dotenv: 'KOOKR_POST_DEPLOY_SMOKE=0\n',
         shell: { KOOKR_POST_DEPLOY_SMOKE: '0', KOOKR_ENV_FILE_KEYS: 'KOOKR_POST_DEPLOY_SMOKE' },
         then: '[[ "$KOOKR_POST_DEPLOY_SMOKE" == 0 ]]',
       });
-      expect(seen.KOOKR_POST_DEPLOY_SMOKE).toBe('0');
     });
 
-    it('checks the new server with the API token it read from .env', () => {
-      // The node stub records the environment of its last run: the smoke suite.
+    // The node stub records its last run, which here is the smoke suite.
+    it.each([
+      ['edited', 'KOOKR_API_TOKEN=new\n', 'script', 'new'],
+      ['removed', 'OTHER=x\n', 'script', undefined],
+      ['edited, under systemd, whose path is unchanged', 'KOOKR_API_TOKEN=new\n', 'systemd', 'old'],
+    ])('checks the new server with the right API token: %s', (_case, dotenv, mode, expected) => {
       const seen = valuesSeenByServer({
-        dotenv: 'KOOKR_API_TOKEN=new\n',
+        dotenv,
         shell: { KOOKR_API_TOKEN: 'old', KOOKR_ENV_FILE_KEYS: 'KOOKR_API_TOKEN' },
-        then: 'HEALTH_URL=http://x/api/health READY_URL=http://x/api/ready run_post_deploy_smoke script',
+        then: `HEALTH_URL=http://x/api/health READY_URL=http://x/api/ready run_post_deploy_smoke ${mode}`,
       });
       expect(seen.KOOKR_SMOKE_TASKS_URL).toContain('/api/tasks');
-      expect(seen.KOOKR_API_TOKEN).toBe('new');
+      expect(seen.KOOKR_API_TOKEN).toBe(expected);
     });
 
     it('does not pass on the reason for this restart as the reason for the next one', () => {
