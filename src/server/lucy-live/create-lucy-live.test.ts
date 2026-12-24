@@ -459,18 +459,24 @@ describe('answerMatchClient', () => {
     expect(() => answerMatchClient({ provider: 'openrouter', apiKey: ' ', model: 'm', baseUrl: 'https://openrouter.ai/api/v1' })).toThrow('no openrouter key');
   });
 
-  it('gives up on OpenRouter after 6 s, whatever the general timeout setting says', async () => {
+  it.each(['openrouter', 'baseten'] as const)('gives up on %s after 6 s, whatever the general timeout setting says', async (provider) => {
     vi.stubEnv('KOOKR_LLM_TIMEOUT_MS', '60000');
-    const timeout = vi.spyOn(globalThis, 'setTimeout');
-    const abortTimeout = vi.spyOn(AbortSignal, 'timeout');
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: '{}' } }] }), { status: 200 })));
-    await answerMatchClient({ provider: 'openrouter', apiKey: 'k', model: 'm', baseUrl: 'https://openrouter.ai/api/v1' })
-      .complete({ system: 's', userMessage: 'u', maxTokens: 10, timeoutMs: 6000 });
-    const waits = [...timeout.mock.calls.map((c) => c[1]), ...abortTimeout.mock.calls.map((c) => c[0])];
-    timeout.mockRestore();
-    abortTimeout.mockRestore();
-    expect(waits).toContain(6000);
-    expect(waits).not.toContain(20_000);
-    expect(waits).not.toContain(60_000);
+    vi.useFakeTimers();
+    try {
+      let aborted = false;
+      vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => { aborted = true; reject(new Error('aborted')); });
+      })));
+      const done = answerMatchClient({ provider, apiKey: 'k', model: 'm', baseUrl: 'https://model.test/v1' })
+        .complete({ system: 's', userMessage: 'u', maxTokens: 10, timeoutMs: 6000 })
+        .catch(() => null);
+      await vi.advanceTimersByTimeAsync(5900);
+      expect(aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(aborted).toBe(true);
+      await done;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

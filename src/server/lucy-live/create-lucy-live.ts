@@ -14,8 +14,8 @@ import { synthesize } from '../../adapters/tts-client.js';
 import { randomUUID } from 'node:crypto';
 import type { LucyOperatorService } from '../lucy-operator/service.js';
 import { buildLucyLiveBriefing, type BriefingNeed, type BriefingTask, type BriefingTrainHealth } from '../../core/lucy-live/briefing.js';
-import { createBasetenLlmClientFromEnv } from '../../adapters/llm/baseten-client.js';
-import { createOpenRouterLlmClientFromEnv } from '../../adapters/llm/openrouter-client.js';
+import { BasetenLlmClient } from '../../adapters/llm/baseten-client.js';
+import { OpenRouterLlmClient } from '../../adapters/llm/openrouter-client.js';
 import { buildAnswerMatchPrompt, parseAnswerMatch, pendingVoiceAsks, type AnswerMatch, type VoiceAskChoice } from '../../core/lucy-live/voice-answer.js';
 import { openableVoiceAsks } from '../../core/lucy-live/open-intent.js';
 import { buildAskSpeech } from '../../core/operator-asks.js';
@@ -253,24 +253,19 @@ function matchWithHelperModel(brain: LucyLiveBrain): (req: { transcript: string;
   };
 }
 
-/** Built from the chosen service only, so spoken words never reach the other one. */
+/**
+ * Built from the chosen service only, so spoken words never reach the other one. Both clients raise
+ * short timeouts to 20 s unless given one of their own; she cannot wait that long.
+ */
 export function answerMatchClient(brain: LucyLiveBrain): LlmClient {
-  const client = brain.provider === 'openrouter'
-    ? createOpenRouterLlmClientFromEnv({
-      KOOKR_LLM_HTTP_REFERER: process.env.KOOKR_LLM_HTTP_REFERER,
-      KOOKR_LLM_APP_TITLE: process.env.KOOKR_LLM_APP_TITLE,
-      KOOKR_OPENROUTER_API_KEY: brain.apiKey,
-      KOOKR_LLM_MODEL: brain.model,
-      KOOKR_LLM_BASE_URL: brain.baseUrl,
-      // The client raises short timeouts to 20 s unless told otherwise; she cannot wait that long.
-      KOOKR_LLM_TIMEOUT_MS: String(ANSWER_MATCH_TIMEOUT_MS),
+  const { apiKey, model, baseUrl } = brain;
+  if (!apiKey.trim()) throw new Error(`no ${brain.provider} key is configured`);
+  const common = { apiKey, model, baseUrl, timeoutMs: ANSWER_MATCH_TIMEOUT_MS };
+  return brain.provider === 'openrouter'
+    ? new OpenRouterLlmClient({
+      ...common,
+      httpReferer: process.env.KOOKR_LLM_HTTP_REFERER,
+      appTitle: process.env.KOOKR_LLM_APP_TITLE,
     })
-    : createBasetenLlmClientFromEnv({
-      KOOKR_BASETEN_API_KEY: brain.apiKey,
-      KOOKR_BASETEN_MODEL: brain.model,
-      KOOKR_BASETEN_BASE_URL: brain.baseUrl,
-      KOOKR_BASETEN_REASONING_EFFORT: 'none',
-    });
-  if (!client) throw new Error(`no ${brain.provider} key is configured`);
-  return client;
+    : new BasetenLlmClient({ ...common, reasoningEffort: 'none' });
 }
