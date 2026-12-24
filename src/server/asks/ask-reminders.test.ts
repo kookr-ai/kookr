@@ -112,9 +112,18 @@ describe('ask reminders', () => {
     for (const text of texts.slice(1)) {
       expect(text).not.toContain('Still waiting');
       expect(text).toContain('Question still open: asked');
-      expect(text).toContain('The task that asked has ended. Your answer will be recorded, but not sent to an agent.');
+      expect(text).toContain('The task that asked has ended. Your answer will be recorded, but not sent to an agent unless you reopen the task.');
       expect(text).toContain('Ship it?');
     }
+  });
+
+  it("does not say that a task has ended for Kookr's own question, whose answer Kookr acts on", async () => {
+    const r = await h.service.createSystem({ system: 'interrupted-tasks', question: 'Resume 2 tasks?', options: ['Resume', 'Leave stopped'], timeoutSec: 24 * 60 * 60 });
+    expect(r.ok).toBe(true);
+    await runUntil(15 * MIN);
+    const text = h.notifier.sendAskReminder.mock.calls[0][1] as string;
+    expect(text).toContain('Still waiting for your answer');
+    expect(text).not.toContain('has ended');
   });
 
   it('sends nothing more once the question is answered in the dashboard', async () => {

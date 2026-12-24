@@ -280,7 +280,7 @@ export function buildOperatorInbox(sources: OperatorInboxSources): OperatorInbox
       summary: askerEnded ? 'asked you a question, then ended' : 'asks you a question',
       since: isoOrEmpty(ask.createdAt),
       howToAnswer: askerEnded
-        ? `${HOW_TO_ANSWER.question}; it will be recorded, but not sent to an agent`
+        ? `${HOW_TO_ANSWER.question}; it will be recorded, but not sent to an agent unless you reopen the task`
         : HOW_TO_ANSWER.question,
       ...(ask.system !== undefined
         ? { taskName: 'Kookr' }

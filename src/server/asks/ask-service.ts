@@ -899,7 +899,7 @@ export function reminderText(ask: AskRecord, now: number, askerEnded = false): s
   const short = chars.length > 120 ? `${chars.slice(0, 119).join('')}…` : ask.question;
   return [
     `⏰ ${askerEnded ? 'Question still open' : 'Still waiting for your answer'}: asked ${formatWaitDuration(now - ask.createdAt)} ago, closes in ${formatWaitDuration(ask.expiresAt - now)}.`,
-    ...(askerEnded ? ['The task that asked has ended. Your answer will be recorded, but not sent to an agent.'] : []),
+    ...(askerEnded ? ['The task that asked has ended. Your answer will be recorded, but not sent to an agent unless you reopen the task.'] : []),
     '',
     `❓ ${short}`,
     '',

@@ -194,7 +194,7 @@ describe('buildOperatorInbox', () => {
 
     for (const item of [question(() => ({ ...asker, status: 'completed' })), question(() => undefined)]) {
       expect(item.summary).toBe('asked you a question, then ended');
-      expect(item.howToAnswer).toBe("answer it on Telegram, or in Lucy's panel in the dashboard; it will be recorded, but not sent to an agent");
+      expect(item.howToAnswer).toBe("answer it on Telegram, or in Lucy's panel in the dashboard; it will be recorded, but not sent to an agent unless you reopen the task");
     }
     const running = buildOperatorInbox(base).items.find((item) => item.kind === 'question')!;
     expect(running.summary).toBe('asks you a question');
