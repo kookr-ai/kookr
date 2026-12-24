@@ -322,6 +322,25 @@ describe('liveness tick wires the delivered-completion sweep (issue #3983)', () 
     }
   });
 
+  test('passes what the watchdog knows about the agent, so a working task is not closed', async () => {
+    vi.useFakeTimers();
+    const watchdog = new Watchdog();
+    watchdog.registerAgent('s1', 1_000, 1_000);
+    watchdog.recordEvents('s1', [{ type: 'stop', sessionId: 's1', lastMessage: '', activeBackgroundTaskCount: 1 }], 5_000);
+
+    const handles = startLifecycleTimers(wiringDeps({ resolveMergedPr: vi.fn(() => null), watchdog }));
+    try {
+      await vi.waitFor(() => expect(deliveredCalls.length).toBeGreaterThan(0));
+      const getWorkEvidence = deliveredCalls[0].deps.getWorkEvidence as (task: unknown, nowMs: number) => unknown;
+      expect(getWorkEvidence({ sessions: [{ tmuxSession: 's1' }] }, 6_000)).toEqual({
+        lastActivityAtMs: 5_000,
+        parkedOnBackgroundWork: true,
+      });
+    } finally {
+      clearAllTimers(handles);
+    }
+  });
+
   test('a failing pane-text read reads as no pane text, not as an error', async () => {
     vi.useFakeTimers();
     const taskTailStore = {

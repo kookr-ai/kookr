@@ -24,7 +24,7 @@ setting in `settings.json`.
 | Said finished, signal still pending, slots are short | 5 minutes, unless the ack reaper's warning (next row) is counting down | none (capacity-pressure soft TTL) | finishedAwaitingAck reclaim (#2355) |
 | Said finished, signal still pending (any task) | 6 minutes: 5, then a 60-second warning the operator can veto | `finishedAwaitingAckAckReapMinutes`, `finishedAwaitingAckAckReapGraceSeconds` | finishedAwaitingAck ack reaper (#2170) |
 | Said finished, signal still pending (any task, open-PR fail-safe) | 15 minutes | `finishedAwaitingAckTtlMinutes` | finishedAwaitingAck TTL reclaim (#1884) |
-| Own pull request merged, no "finished" on record or merge time unknown (launched with auto-close) | 10 minutes after the merge is first seen | `postMergeCleanupBudgetMinutes` (1–120) | [Delivery-aware auto-completion](#delivery-aware-auto-completion-issue-1560) |
+| Own pull request merged, no "finished" on record or merge time unknown (launched with auto-close) | 10 minutes after the merge is first seen, or after the agent's last activity if it is still working (at most 2 hours after the merge) | `postMergeCleanupBudgetMinutes` (1–120) | [Delivery-aware auto-completion](#delivery-aware-auto-completion-issue-1560) |
 | Said finished, signal still pending (launched with auto-close) | 30 minutes | `autoCloseCompletionReadyDelayMin` (1–1440) | this page, top |
 | Said finished, signal still pending (not launched with auto-close) | 120 minutes | `completionReadyTtlMinutes` (5–10080) | [TTL escalation](#ttl-escalation-for-non-opted-in-tasks-issue-1526) |
 
@@ -165,7 +165,16 @@ completion-ready TTL escalation instead, preserving its human-review gate.
 The budget is the **Post-merge cleanup budget** setting
 (`postMergeCleanupBudgetMinutes`, default **10 minutes**, range 1–120), read live
 each tick. Its clock starts when the sweep first observes the merge, so a
-just-delivered task always gets one full budget window of cleanup. While the
+just-delivered task always gets one full budget window of cleanup.
+
+An agent that is still working keeps its task. Once the budget has passed, the
+task closes only when the agent has reported nothing for a full budget and is not
+waiting for its own background commands (such as a push or a review). A wait counts
+for up to 45 minutes after the turn that started it. Two hours after the merge the
+task closes whatever the agent is doing, so an endless check-rerun loop cannot hold
+a slot.
+
+While the
 task holds another confirmed-open delivery PR (`isHoldingOpenPr === true`), the
 budget path defers completion (without using one of the per-tick completion
 slots) and resets the budget clock so the later PR gets its own cleanup window
