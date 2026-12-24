@@ -1,7 +1,7 @@
-import { appendFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { TaskStore, type Task } from '../../core/tasks.js';
 import {
@@ -15,6 +15,19 @@ import {
 } from './task-archive.js';
 import * as segments from './task-archive-segment.js';
 
+/** Runs before the code under test opens a file, to change the archive at that exact moment. */
+let beforeOpen: ((path: string) => Promise<void>) | undefined;
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      await beforeOpen?.(String(args[0]));
+      return actual.open(...args);
+    },
+  };
+});
+
 const NOW = new Date('2026-09-15T12:00:00Z').getTime();
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -26,6 +39,7 @@ async function makeArchiveDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  beforeOpen = undefined;
   await Promise.all(tmpDirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
@@ -471,5 +485,87 @@ describe('reading segments through their index', () => {
     const last = await readArchivedTasks(dir, { limit: 2, cursor: rest.nextCursor });
     expect(last.records.map((r) => r.task.id)).toEqual(['late']);
     expect(last.nextCursor).toBeUndefined();
+  });
+
+  it.each([
+    ['larger', ['x', 'y', 'z', 'w', 'v']],
+    ['the same size', ['x', 'y', 'x']],
+  ])('re-reads and safely compacts a segment overwritten in place, now %s', async (_name, now) => {
+    const { dir, path } = await seedSegment(`${['a', 'b', 'a'].map((id) => line(id)).join('\n')}\n`);
+    expect(await ids(dir)).toEqual(['a', 'b']);
+    await writeFile(path, `${now.map((id) => line(id)).join('\n')}\n`, 'utf-8'); // keeps the inode
+    await utimes(path, new Date(), new Date(Date.now() + 5_000));
+
+    const expected = [...new Set(now)].sort();
+    await compactTaskArchive(dir, { now: () => NOW });
+    expect(await ids(dir)).toEqual(expected);
+    expect((await readFile(path, 'utf-8')).trim().split('\n').map((l) => JSON.parse(l).task.id).sort()).toEqual(expected);
+  });
+
+  it('finds every task of a segment overwritten in place by a larger one', async () => {
+    const { dir, path } = await seedSegment(`${line('a')}\n${line('b')}\n`);
+    expect(await ids(dir)).toEqual(['a', 'b']);
+    await writeFile(path, `${['x', 'y', 'z'].map((id) => line(id)).join('\n')}\n`, 'utf-8'); // keeps the inode
+    // Looked up before anything reads an outdated position and notices.
+    expect((await readArchivedTaskById(dir, 'x'))?.id).toBe('x');
+    expect(await readArchivedTaskById(dir, 'a')).toBeUndefined();
+  });
+
+  it('copies nothing when a record is not where the index says', async () => {
+    const { dir, path } = await seedSegment(`${line('a')}\n${line('b')}\n${line('a')}\n`);
+    const replaced = `${line('x')}\n${line('y')}\n${line('z')}\n${line('w')}\n`;
+    beforeOpen = async (opened) => {
+      if (!opened.includes('.tmp-')) return;
+      beforeOpen = undefined;
+      await writeFile(path, replaced, 'utf-8');
+    };
+    expect((await compactTaskArchive(dir, { now: () => NOW })).compactedSegments).toEqual([]);
+    expect(await readFile(path, 'utf-8')).toBe(replaced);
+    expect(await readdir(dir)).toEqual(['202609.jsonl']);
+    expect(await ids(dir)).toEqual(['w', 'x', 'y', 'z']);
+  });
+
+  it('keeps a record appended while the segment is being compacted', async () => {
+    const { dir } = await seedSegment(`${line('a')}\n${line('a')}\n`);
+    beforeOpen = async (opened) => {
+      if (!opened.includes('.tmp-')) return;
+      beforeOpen = undefined;
+      await appendFile(join(dir, '202609.jsonl'), `${line('late')}\n`, 'utf-8');
+    };
+    expect((await compactTaskArchive(dir, { now: () => NOW })).compactedSegments).toEqual([]);
+    expect(await ids(dir)).toEqual(['a', 'late']);
+    expect(await readdir(dir)).toEqual(['202609.jsonl']);
+    expect((await compactTaskArchive(dir, { now: () => NOW })).compactedSegments).toEqual(['202609.jsonl']);
+    expect(await ids(dir)).toEqual(['a', 'late']);
+  });
+
+  it('answers from the new file when a segment is replaced between its index and its records', async () => {
+    const { dir, path } = await seedSegment(`${line('a')}\n`);
+    const replaceOnce = (id: string) => async () => {
+      beforeOpen = undefined;
+      await writeFile(`${path}.new`, `${line(id)}\n${line('b')}\n`, 'utf-8');
+      await rename(`${path}.new`, path);
+    };
+    beforeOpen = replaceOnce('x');
+    expect(await ids(dir)).toEqual(['b', 'x']);
+    beforeOpen = replaceOnce('y');
+    expect((await readArchivedTaskById(dir, 'b'))?.id).toBe('b');
+  });
+
+  it('allows for a server whose time zone changed when deciding a month is too old', async () => {
+    const dir = await makeArchiveDir();
+    await mkdir(dir, { recursive: true });
+    const active = (id: string, ms: number) => line(id, { lastActivityMs: ms });
+    const julyEnds = new Date(2026, 7, 1).getTime(); // server-local, like segment names
+    const HOUR = 3_600_000;
+    await writeFile(join(dir, '202607.jsonl'), `${active('july', julyEnds + 6 * HOUR)}\n`);
+    await writeFile(join(dir, '202609.jsonl'), `${active('s1', julyEnds + 4 * HOUR)}\n${active('s2', julyEnds + 3 * HOUR)}\n`);
+    expect((await readArchivedTasks(dir, { limit: 1 })).records.map((r) => r.task.id)).toEqual(['july']);
+  });
+
+  it('skips only the line of a task that cannot be revived', async () => {
+    const { dir } = await seedSegment(`${line('a')}\n${line('bad', { task: { id: 'bad', sessions: [null] } })}\n${line('b')}\n`);
+    expect(await ids(dir)).toEqual(['a', 'b']);
+    expect((await readArchivedTasks(dir)).skippedLines).toBe(1);
   });
 });

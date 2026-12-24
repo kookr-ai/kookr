@@ -44,11 +44,15 @@ export function parseRecordLine(line: string): ArchivedTaskRecord | undefined {
   ) {
     return undefined;
   }
-  return {
-    archivedAt: r.archivedAt,
-    lastActivityMs: r.lastActivityMs,
-    task: reviveTask(r.task as Task, r.lastActivityMs),
-  };
+  try {
+    return {
+      archivedAt: r.archivedAt,
+      lastActivityMs: r.lastActivityMs,
+      task: reviveTask(r.task as Task, r.lastActivityMs),
+    };
+  } catch {
+    return undefined; // a task too malformed to revive, such as a null session
+  }
 }
 
 /** Coerce a persisted date value to a VALID Date, falling back on garbage/missing input. */
@@ -191,8 +195,8 @@ export function forgetSegmentIndex(path: string): void {
 
 /**
  * The index of a segment, built on first use. Segments are append-only, so when
- * the file has only grown, just the new lines are read; any other change rebuilds
- * the index. Returns null, with a warning, when the segment cannot be read.
+ * the file has grown and its last known record is still in place, just the new
+ * lines are read; any other change rebuilds the index. Returns null, with a warning, when the segment cannot be read.
  */
 export async function segmentIndex(path: string): Promise<ArchiveSegmentIndex | null> {
   // Chained on the previous build, so concurrent callers share one scan.
@@ -200,7 +204,10 @@ export async function segmentIndex(path: string): Promise<ArchiveSegmentIndex | 
   const next = (previous ?? Promise.resolve(null)).catch(() => null).then((known) => refreshIndex(path, known));
   indexes.set(path, next);
   try {
-    return await next;
+    const index = await next;
+    // Finding the old index stale drops the entry this build belongs in.
+    if (!indexes.has(path)) indexes.set(path, next);
+    return index;
   } catch (err) {
     if (indexes.get(path) === next) indexes.delete(path);
     console.warn(`[task-archive] skipping unreadable segment ${path}:`, err);
@@ -213,7 +220,7 @@ async function refreshIndex(path: string, known: ArchiveSegmentIndex | null): Pr
   const sameFile = known !== null && known.ino === ino;
   if (sameFile && known.size === size && known.mtimeMs === mtimeMs) return known;
 
-  const base = sameFile && known.endsWithNewline && size > known.size ? known : null;
+  const base = sameFile && size > known.size && await wasOnlyAppendedTo(known) ? known : null;
   const added: ArchiveIndexEntry[] = [];
   let skippedLines = base?.skippedLines ?? 0;
   const { endsWithNewline } = await scanLines(path, base?.size ?? 0, size, (line, offset, length) => {
@@ -229,8 +236,14 @@ async function refreshIndex(path: string, known: ArchiveSegmentIndex | null): Pr
   return { path, entries: base ? [...base.entries, ...added] : added, skippedLines, ino, mtimeMs, size, endsWithNewline };
 }
 
-/** Thrown when a segment was replaced after its index was read. */
-export class StaleSegmentError extends Error {}
+/** Thrown when a segment no longer holds what its index says. The index is dropped. */
+export class StaleSegmentError extends Error {
+  constructor(path: string, detail: string) {
+    super(`${path}: ${detail}`);
+    this.name = 'StaleSegmentError';
+    forgetSegmentIndex(path);
+  }
+}
 
 /** Open a segment for reads at the offsets of `index`. The caller closes it. */
 export async function openIndexedSegment(index: ArchiveSegmentIndex): Promise<FileHandle> {
@@ -238,17 +251,46 @@ export async function openIndexedSegment(index: ArchiveSegmentIndex): Promise<Fi
   const { ino, size } = await handle.stat();
   if (ino === index.ino && size >= index.size) return handle;
   await handle.close();
-  throw new StaleSegmentError(index.path);
+  throw new StaleSegmentError(index.path, 'the file was replaced');
 }
 
-/** The raw line of one entry, without its newline. */
-export async function readEntryLine(handle: FileHandle, entry: ArchiveIndexEntry): Promise<Buffer> {
+/**
+ * Read one entry: the parsed record and its raw line, without the newline. The
+ * bytes must still hold that record: a file overwritten in place keeps its inode,
+ * so its identity alone does not prove the offsets are right.
+ */
+export async function readIndexedRecord(
+  handle: FileHandle,
+  path: string,
+  entry: ArchiveIndexEntry,
+): Promise<{ record: ArchivedTaskRecord; line: Buffer }> {
   const line = Buffer.alloc(entry.length);
   let filled = 0;
   while (filled < entry.length) {
     const { bytesRead } = await handle.read(line, filled, entry.length - filled, entry.offset + filled);
-    if (bytesRead === 0) throw new StaleSegmentError(`segment ended inside record ${entry.id}`);
+    if (bytesRead === 0) throw new StaleSegmentError(path, `the file ended inside record ${entry.id}`);
     filled += bytesRead;
   }
-  return line;
+  const record = parseRecordLine(line.toString('utf-8'));
+  if (record?.task.id !== entry.id || record.archivedAt !== entry.archivedAt
+    || record.lastActivityMs !== entry.lastActivityMs) {
+    throw new StaleSegmentError(path, `record ${entry.id} is no longer at its offset`);
+  }
+  return { record, line };
+}
+
+/** True when the file still has the indexed content before the bytes it gained. */
+async function wasOnlyAppendedTo(index: ArchiveSegmentIndex): Promise<boolean> {
+  const last = index.entries.at(-1);
+  if (!last || !index.endsWithNewline) return false;
+  const handle = await openIndexedSegment(index);
+  try {
+    await readIndexedRecord(handle, index.path, last);
+    return true;
+  } catch (err) {
+    if (err instanceof StaleSegmentError) return false;
+    throw err;
+  } finally {
+    await handle.close();
+  }
 }

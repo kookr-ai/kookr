@@ -6,8 +6,7 @@ import {
   forEachArchivedRecord,
   forgetSegmentIndex,
   openIndexedSegment,
-  parseRecordLine,
-  readEntryLine,
+  readIndexedRecord,
   segmentIndex,
   StaleSegmentError,
   type ArchivedTaskRecord,
@@ -251,7 +250,7 @@ async function readRecords(entries: readonly LocatedEntry[]): Promise<ArchivedTa
       try {
         for (const [at, entry] of entries.entries()) {
           if (entry.segment !== segment) continue;
-          records[at] = parseRecordLine((await readEntryLine(handle, entry)).toString('utf-8'));
+          records[at] = (await readIndexedRecord(handle, segment.path, entry)).record;
         }
       } finally {
         await handle.close();
@@ -489,7 +488,8 @@ function monthEndMs(segment: string): number {
 /**
  * Atomically replace a segment with the given entries (temp file + rename),
  * copying their lines as they are. Returns false, leaving the segment alone,
- * when records were appended meanwhile; the next sweep compacts it.
+ * when it grew while being copied; the next sweep compacts it. That check does
+ * not lock out writers: records are archived by the same sweep, before this runs.
  */
 async function rewriteSegment(index: ArchiveSegmentIndex, entries: readonly ArchiveIndexEntry[]): Promise<boolean> {
   const tmp = `${index.path}.tmp-${process.pid}-${Date.now()}`;
@@ -498,7 +498,8 @@ async function rewriteSegment(index: ArchiveSegmentIndex, entries: readonly Arch
     const target = await open(tmp, 'w');
     try {
       for (const entry of entries) {
-        await target.appendFile(Buffer.concat([await readEntryLine(source, entry), Buffer.from('\n')]));
+        const { line } = await readIndexedRecord(source, index.path, entry);
+        await target.appendFile(Buffer.concat([line, Buffer.from('\n')]));
       }
     } finally {
       await target.close();
