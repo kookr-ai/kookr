@@ -24,7 +24,7 @@
 import { OpenAiCompatibleLlmClient } from './openai-compatible-client.js';
 import type { LlmClient, LlmCompletionDetail, LlmCompletionRequest } from '../../core/llm-types.js';
 
-const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
+export const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
 /**
  * Top-level request fields sent with every OpenRouter call: disable hidden
  * reasoning so short completions return text. No `provider` field, so the
@@ -33,7 +33,7 @@ const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
 const OPENROUTER_EXTRA_BODY: Record<string, unknown> = {
   reasoning: { enabled: false },
 };
-const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
+export const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
 const DEFAULT_APP_TITLE = 'Kookr';
 /**
  * OpenRouter request timeout floor. The free-tier providers respond in well

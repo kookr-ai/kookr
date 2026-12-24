@@ -1,5 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { earsUrlWarning, lucyLiveStatusOf, resolveLucyLiveConfig } from './config.js';
+import { earsUrlWarning, lucyLiveStatusOf, resolveLucyLiveBrain, resolveLucyLiveConfig } from './config.js';
+
+describe('resolveLucyLiveBrain', () => {
+  const KEYS = { KOOKR_BASETEN_API_KEY: 'b', KOOKR_OPENROUTER_API_KEY: 'o' };
+
+  it('follows the Lucy provider, then the helper provider, then Baseten when both keys are set', () => {
+    expect(resolveLucyLiveBrain({ ...KEYS, KOOKR_LUCY_OPERATOR_PROVIDER: 'openrouter', KOOKR_LLM_PROVIDER: 'baseten' }))
+      .toMatchObject({ provider: 'openrouter', apiKey: 'o', baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-v4.1-flash-1214' });
+    expect(resolveLucyLiveBrain({ ...KEYS, KOOKR_LLM_PROVIDER: 'openrouter', KOOKR_LLM_MODEL: 'm' })).toMatchObject({ apiKey: 'o', model: 'm' });
+    expect(resolveLucyLiveBrain(KEYS)).toMatchObject({ provider: 'baseten', apiKey: 'b' });
+  });
+
+  it('uses OpenRouter when it has the only key, and never swaps a named service that has none', () => {
+    expect(resolveLucyLiveBrain({ OPENROUTER_API_KEY: 'o' })).toMatchObject({ provider: 'openrouter', apiKey: 'o' });
+    expect(resolveLucyLiveBrain({ KOOKR_BASETEN_API_KEY: 'b', KOOKR_LUCY_OPERATOR_PROVIDER: 'openrouter' })).toBeNull();
+    expect(resolveLucyLiveBrain({ OPENROUTER_API_KEY: 'o', KOOKR_LUCY_OPERATOR_PROVIDER: 'baseten' })).toBeNull();
+  });
+});
 
 describe('resolveLucyLiveConfig', () => {
   it('is available when ears, key and tts are all set', () => {

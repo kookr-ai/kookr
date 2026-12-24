@@ -8,8 +8,8 @@ in [features](../features.md#talk-to-lucy-hands-free-optional-off-by-default).
 
 ## Setup
 
-1. Turn on the speech service (`KOOKR_TTS=true`, a GPU makes her voices fast) and a Baseten helper
-   model (`KOOKR_BASETEN_API_KEY`). Both are existing Kookr settings.
+1. Turn on the speech service (`KOOKR_TTS=true`, a GPU makes her voices fast) and a helper
+   model on OpenRouter (`KOOKR_OPENROUTER_API_KEY`) or Baseten (`KOOKR_BASETEN_API_KEY`). Both are existing Kookr settings.
 2. Let Kookr run Lucy's ears, a local speech recogniser that needs an NVIDIA GPU (about 3.2 GB of
    GPU memory). Add `KOOKR_LUCY_EARS=true` to Kookr's `.env` and restart Kookr:
 
@@ -49,7 +49,7 @@ Four models share the work, each doing what it was measured to do well:
 | Hearing when you start and stop | A voice detector in the browser | Reacts in the same instant, so her volume can drop with no network round trip |
 | Confirming that it was speech | Silero VAD v5 in the Kookr server | Tells a voice from a cough or a door in about 1 ms per 32 ms of audio, so only speech stops her |
 | Turning speech into text (her ears) | LFM3-Omni-2B in llama.cpp, local GPU | Final text about 0.2 s after you stop, because it reads the audio while you speak |
-| Deciding what to say (her brain) | Kookr's helper model on Baseten | Answers from the task status without inventing facts |
+| Deciding what to say (her brain) | Kookr's helper model on OpenRouter or Baseten | Answers from the task status without inventing facts |
 | Saying it (her voice) | Kokoro, the voice you chose in Settings | Renders a sentence in a fraction of a second |
 
 While you speak, the browser streams your audio to the Kookr server, which forwards it to the
@@ -179,7 +179,7 @@ model answered all ten test questions without inventing anything.
 
 ## What she answers from, and what leaves the machine
 
-With Talk on and launching off, each answer comes from the helper model on Baseten, a model provider
+With Talk on and launching off, each answer comes from the helper model on OpenRouter or Baseten, a model provider
 outside your machine. With each question Kookr sends it Lucy's instructions, the last few exchanges of
 the conversation, your words (as the recogniser heard them, secrets hidden) and a short task status, at
 most 2,500 characters, built fresh for every turn. In order, the status holds:

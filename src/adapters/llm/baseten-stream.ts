@@ -1,5 +1,6 @@
 /**
- * Streaming chat completion against Baseten's OpenAI-compatible endpoint.
+ * Streaming chat completion against Baseten's OpenAI-compatible endpoint. OpenRouter accepts the
+ * same request, `reasoning_effort: "none"` included, so Lucy live uses this for both.
  *
  * The regular Baseten client (`baseten-client.ts`) waits for the whole reply. Lucy live
  * speaks while the model is still writing, so it needs each piece of text as soon as
@@ -16,6 +17,8 @@ export interface BasetenStreamConfig {
   apiKey: string;
   model: string;
   baseUrl: string;
+  /** Name used in error messages when the endpoint is not Baseten. */
+  serviceName?: string;
 }
 
 /** Same environment lookup as `createBasetenLlmClientFromEnv`; null when no key is set. */
@@ -128,6 +131,7 @@ export async function* streamBasetenChat(
   req: StreamChatRequest,
   fetchImpl: typeof fetch = fetch,
 ): AsyncGenerator<string, void, void> {
+  const service = config.serviceName ?? 'Baseten';
   const controller = new AbortController();
   const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   let timedOut = false;
@@ -140,14 +144,14 @@ export async function* streamBasetenChat(
     }, timeoutMs);
   };
   const onCallerAbort = (): void => controller.abort();
-  if (req.signal?.aborted) throw new BasetenStreamError('aborted', 'Baseten stream aborted by caller');
+  if (req.signal?.aborted) throw new BasetenStreamError('aborted', `${service} stream aborted by caller`);
   req.signal?.addEventListener('abort', onCallerAbort, { once: true });
 
   const failure = (err: unknown): BasetenStreamError => {
-    if (timedOut) return new BasetenStreamError('timeout', `Baseten stream stalled for ${timeoutMs}ms`);
-    if (req.signal?.aborted) return new BasetenStreamError('aborted', 'Baseten stream aborted by caller');
+    if (timedOut) return new BasetenStreamError('timeout', `${service} stream stalled for ${timeoutMs}ms`);
+    if (req.signal?.aborted) return new BasetenStreamError('aborted', `${service} stream aborted by caller`);
     const reason = err instanceof Error ? err.message : String(err);
-    return new BasetenStreamError('network', `Baseten stream failed: ${reason}`);
+    return new BasetenStreamError('network', `${service} stream failed: ${reason}`);
   };
 
   try {
@@ -173,9 +177,9 @@ export async function* streamBasetenChat(
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       // The key is in a header, never the body, so echoing a short body is safe.
-      throw new BasetenStreamError('http', `Baseten returned HTTP ${res.status}: ${body.slice(0, 200)}`, res.status);
+      throw new BasetenStreamError('http', `${service} returned HTTP ${res.status}: ${body.slice(0, 200)}`, res.status);
     }
-    if (!res.body) throw new BasetenStreamError('bad-response', 'Baseten response has no body');
+    if (!res.body) throw new BasetenStreamError('bad-response', `${service} response has no body`);
 
     const parser = new SseDeltaParser();
     const decoder = new TextDecoder();

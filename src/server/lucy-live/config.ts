@@ -2,16 +2,44 @@
  * Decides whether Lucy live can be switched on, from the environment.
  *
  * It needs three things: the speech recogniser (`KOOKR_LUCY_EARS_URL`), the helper model
- * (a Baseten key) and the speech service (`ttsUrl`). When any is missing the dashboard
+ * (an OpenRouter or Baseten key) and the speech service (`ttsUrl`). When any is missing the dashboard
  * is told which one, in words the operator can act on.
  */
 
 import { readBasetenStreamConfig, type BasetenStreamConfig } from '../../adapters/llm/baseten-stream.js';
+import { DEFAULT_BASE_URL as OPENROUTER_BASE_URL, DEFAULT_MODEL as OPENROUTER_MODEL } from '../../adapters/llm/openrouter-client.js';
 import type { LucyLiveStatus } from '../../shared/contracts/lucy-live.js';
+
+export type LucyLiveBrain = BasetenStreamConfig & { provider: 'baseten' | 'openrouter' };
+
+/**
+ * The model that writes Lucy's spoken answers; null when the chosen service has no key.
+ * `KOOKR_LUCY_OPERATOR_PROVIDER` decides, then `KOOKR_LLM_PROVIDER`. When neither names one of
+ * the two services, Baseten is used if it has a key, else OpenRouter.
+ */
+export function resolveLucyLiveBrain(env: Record<string, string | undefined>): LucyLiveBrain | null {
+  const named = [env.KOOKR_LUCY_OPERATOR_PROVIDER, env.KOOKR_LLM_PROVIDER]
+    .map((value) => value?.trim().toLowerCase())
+    .find((value) => value === 'openrouter' || value === 'baseten');
+  if (named !== 'openrouter') {
+    const baseten = readBasetenStreamConfig(env);
+    if (baseten) return { ...baseten, provider: 'baseten' };
+    if (named === 'baseten') return null;
+  }
+  const apiKey = env.KOOKR_OPENROUTER_API_KEY?.trim() || env.OPENROUTER_API_KEY?.trim();
+  if (!apiKey) return null;
+  return {
+    provider: 'openrouter',
+    serviceName: 'OpenRouter',
+    apiKey,
+    model: env.KOOKR_LLM_MODEL?.trim() || OPENROUTER_MODEL,
+    baseUrl: env.KOOKR_LLM_BASE_URL?.trim() || OPENROUTER_BASE_URL,
+  };
+}
 
 export interface LucyLiveConfig {
   earsUrl: string;
-  brain: BasetenStreamConfig;
+  brain: LucyLiveBrain;
   ttsUrl: string;
 }
 
@@ -26,8 +54,8 @@ export function resolveLucyLiveConfig(
   const missing: string[] = [];
   const earsUrl = env.KOOKR_LUCY_EARS_URL?.trim();
   if (!earsUrl) missing.push('the speech recogniser (set KOOKR_LUCY_EARS=true to let Kookr run it, or KOOKR_LUCY_EARS_URL for one you run; see lucy-ears/docker-compose.yml)');
-  const brain = readBasetenStreamConfig(env);
-  if (!brain) missing.push('the helper model (set KOOKR_BASETEN_API_KEY or BASETEN_API_KEY)');
+  const brain = resolveLucyLiveBrain(env);
+  if (!brain) missing.push('the helper model (set KOOKR_OPENROUTER_API_KEY, or KOOKR_BASETEN_API_KEY for Baseten)');
   if (!ttsUrl) missing.push('the speech service (enable KOOKR_TTS or set KOOKR_TTS_URL)');
   if (!earsUrl || !brain || !ttsUrl) return { ok: false, reason: `Lucy live needs ${missing.join('; ')}.` };
   return { ok: true, config: { earsUrl, brain, ttsUrl } };
