@@ -593,6 +593,35 @@ sync_prod_env_symlink() {
   fi
 }
 
+# True when the server this shell descends from took the setting $1 from .env
+# (KOOKR_ENV_FILE_KEYS, src/server/env-file-settings.ts) and .env is there to
+# read it from again, so the value in this shell may be out of date.
+setting_came_from_env_file() {
+  [[ -f "${APP_DIR}/.env" && ",${KOOKR_ENV_FILE_KEYS:-}," == *",$1,"* ]]
+}
+
+# Let the next server read .env afresh. This shell may descend from the running
+# server (its own redeploy, or an agent's shell), which copied its .env values
+# into the environment; the server never overrides a variable that is already
+# set, so an edit to .env would be ignored. Settings exported in a shell Kookr
+# did not start are not on the list and still win. KOOKR_PORT stays: this script
+# already waits on that port. The restart reason describes this restart only.
+#
+# Call it in the subshell that launches the server: the rest of this script
+# still reads its own settings from the environment.
+drop_inherited_env_file_settings() {
+  local name
+  for name in $(compgen -e); do
+    case "$name" in
+      PATH | HOME | KOOKR_PORT | APP_DIR) continue ;;
+    esac
+    # A readonly name (UID) cannot be unset; it must not stop the launch, which
+    # comes after the old server has stopped.
+    if setting_came_from_env_file "$name"; then unset "$name" 2>/dev/null || true; fi
+  done
+  unset KOOKR_ENV_FILE_KEYS KOOKR_RESTART_INTENT_REASON
+}
+
 start_server() {
   sync_prod_env_symlink
   rm -f "$PID_FILE"
@@ -615,11 +644,11 @@ start_server() {
   local launch="export TERM=xterm-256color MALLOC_ARENA_MAX=\"\${MALLOC_ARENA_MAX:-2}\" MALLOC_TRIM_THRESHOLD_=\"\${MALLOC_TRIM_THRESHOLD_:-131072}\"; echo \$\$ > \"$PID_FILE\"; exec node dist/server/start.js > \"$LOG_FILE\" 2>&1 < /dev/null"
   if command -v setsid >/dev/null 2>&1; then
     # Linux: setsid -f gives the server a brand-new session, fully detached.
-    setsid -f sh -c "$launch"
+    (drop_inherited_env_file_settings; setsid -f sh -c "$launch")
   else
     # macOS has no setsid. nohup + background + disown detaches the server
     # from this shell so it survives `pnpm prod:restart` returning.
-    nohup sh -c "$launch" >/dev/null 2>&1 &
+    (drop_inherited_env_file_settings; exec nohup sh -c "$launch") >/dev/null 2>&1 &
     disown 2>/dev/null || true
   fi
 }
@@ -1001,6 +1030,8 @@ run_post_restart_checks() {
       probe_codex_plugin_dir --ignore-exported "$SYSTEMD_ENV_FILE" "${APP_DIR}/.env"
     fi
   else
+    # The server read KOOKR_CODEX_BIN afresh, so the probe must too.
+    if setting_came_from_env_file KOOKR_CODEX_BIN; then unset KOOKR_CODEX_BIN; fi
     probe_codex_plugin_dir "${APP_DIR}/.env"
   fi
   if [[ "$PROBE_RESULT" == "missing-flag" ]]; then
@@ -1243,13 +1274,19 @@ run_post_deploy_smoke() {
   fi
   echo "Running post-deploy smoke suite (scripts/prod-smoke.ts)..."
   status=0
+  # The new server read its API token afresh, so the checks must too.
+  local -a smoke_node=(node)
+  if [[ "$mode" != "systemd" ]] && setting_came_from_env_file KOOKR_API_TOKEN; then
+    unset KOOKR_API_TOKEN
+    smoke_node=(node "--env-file=${APP_DIR}/.env")
+  fi
   KOOKR_SMOKE_HEALTH_URL="$HEALTH_URL" \
   KOOKR_SMOKE_READY_URL="$READY_URL" \
   KOOKR_SMOKE_TASKS_URL="$tasks_url" \
   KOOKR_SMOKE_LOG_FILE="$smoke_log" \
   KOOKR_SMOKE_KOOKR_DIR="$KOOKR_DIR" \
   KOOKR_SMOKE_PREDEPLOY_LOG_MTIME_MS="${PREDEPLOY_LOG_MTIME_MS:-}" \
-    node --import tsx "${script_dir}/prod-smoke.ts" || status=$?
+    "${smoke_node[@]}" --import tsx "${script_dir}/prod-smoke.ts" || status=$?
   [[ -n "$smoke_log_temp" ]] && rm -f "$smoke_log_temp"
   return "$status"
 }

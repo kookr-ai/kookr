@@ -127,6 +127,98 @@ exit 0
     // The unset knob still falls back to its default.
     expect(trim).toBe('131072');
   });
+
+  // A server that redeploys itself hands its environment to the next one, and
+  // process.loadEnvFile never overrides a variable that is already set.
+  describe('settings inherited from the previous server', () => {
+    function valuesSeenByServer(opts: { dotenv: string | null; shell: Record<string, string>; then?: string }): Record<string, string> {
+      const dir = mkdtempSync(join(tmpdir(), 'kookr-prod-dotenv-'));
+      try {
+        const binDir = join(dir, 'bin');
+        mkdirSync(binDir);
+        if (opts.dotenv !== null) writeFileSync(join(dir, '.env'), opts.dotenv);
+        const recordFile = join(dir, 'seen.json');
+        writeFileSync(join(binDir, 'setsid'), '#!/usr/bin/env bash\n[[ "$1" == "-f" ]] && shift\nexec "$@"\n');
+        // The node stub loads .env as the server does when it is started as the
+        // server, and otherwise only the file named by --env-file. Then it records.
+        writeFileSync(join(binDir, 'node'), `#!/usr/bin/env bash
+flags=()
+for arg in "$@"; do [[ "$arg" == --env-file=* ]] && flags+=("$arg"); done
+exec ${JSON.stringify(process.execPath)} "\${flags[@]:+\${flags[@]}}" -e 'if (process.argv[2] === "dist/server/start.js") { try { process.loadEnvFile(); } catch {} } require("node:fs").writeFileSync(process.argv[1], JSON.stringify(process.env))' ${JSON.stringify(recordFile)} "$@"
+`);
+        chmodSync(join(binDir, 'setsid'), 0o755);
+        chmodSync(join(binDir, 'node'), 0o755);
+        const result = spawnSync('bash', ['-c', [
+          `KOOKR_PROD_RESTART_TEST_ONLY=1 source ${JSON.stringify(join(process.cwd(), 'scripts/prod-restart.sh'))}`,
+          `PID_FILE=${JSON.stringify(join(dir, 'server.pid'))}`,
+          `LOG_FILE=${JSON.stringify(join(dir, 'server.log'))}`,
+          `KOOKR_DIR=${JSON.stringify(dir)}`,
+          'start_server',
+          ...(opts.then ? [opts.then] : []),
+        ].join('; ')], {
+          cwd: dir,
+          env: { HOME: dir, PATH: `${binDir}:${process.env.PATH ?? ''}`, ...opts.shell },
+          encoding: 'utf8',
+        });
+        expect(result.status, result.stderr).toBe(0);
+        return JSON.parse(readFileSync(recordFile, 'utf8')) as Record<string, string>;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    it('takes the edited value from .env, and forgets a setting removed from it', () => {
+      const seen = valuesSeenByServer({
+        dotenv: 'EDITED=new\nKOOKR_PORT=4999\n',
+        shell: { EDITED: 'old', REMOVED: 'old', KOOKR_PORT: '4800', KOOKR_ENV_FILE_KEYS: 'EDITED,REMOVED,KOOKR_PORT' },
+      });
+      expect(seen.EDITED).toBe('new');
+      expect('REMOVED' in seen).toBe(false);
+      expect(seen.KOOKR_PORT).toBe('4800');
+      expect('KOOKR_ENV_FILE_KEYS' in seen).toBe(false);
+    });
+
+    it('keeps a value the operator exported, which is not on the list', () => {
+      expect(valuesSeenByServer({ dotenv: 'CHOSEN=file\n', shell: { CHOSEN: 'operator' } }).CHOSEN).toBe('operator');
+    });
+
+    it('keeps the inherited values when there is no .env to read them from', () => {
+      expect(valuesSeenByServer({ dotenv: null, shell: { ONLY_COPY: 'x', KOOKR_ENV_FILE_KEYS: 'ONLY_COPY' } }).ONLY_COPY).toBe('x');
+    });
+
+    it('starts the server when .env sets a name bash cannot unset', () => {
+      const seen = valuesSeenByServer({ dotenv: 'UID=7\nEDITED=new\n', shell: { UID: '7', EDITED: 'old', KOOKR_ENV_FILE_KEYS: 'UID,EDITED' } });
+      expect(seen.EDITED).toBe('new');
+    });
+
+    it('leaves the settings of the restart script itself in place', () => {
+      valuesSeenByServer({
+        dotenv: 'KOOKR_POST_DEPLOY_SMOKE=0\n',
+        shell: { KOOKR_POST_DEPLOY_SMOKE: '0', KOOKR_ENV_FILE_KEYS: 'KOOKR_POST_DEPLOY_SMOKE' },
+        then: '[[ "$KOOKR_POST_DEPLOY_SMOKE" == 0 ]]',
+      });
+    });
+
+    // The node stub records its last run, which here is the smoke suite.
+    it.each([
+      ['edited', 'KOOKR_API_TOKEN=new\n', 'script', 'new'],
+      ['removed', 'OTHER=x\n', 'script', undefined],
+      ['edited, under systemd, whose path is unchanged', 'KOOKR_API_TOKEN=new\n', 'systemd', 'old'],
+    ])('checks the new server with the right API token: %s', (_case, dotenv, mode, expected) => {
+      const seen = valuesSeenByServer({
+        dotenv,
+        shell: { KOOKR_API_TOKEN: 'old', KOOKR_ENV_FILE_KEYS: 'KOOKR_API_TOKEN' },
+        then: `HEALTH_URL=http://x/api/health READY_URL=http://x/api/ready run_post_deploy_smoke ${mode}`,
+      });
+      expect(seen.KOOKR_SMOKE_TASKS_URL).toContain('/api/tasks');
+      expect(seen.KOOKR_API_TOKEN).toBe(expected);
+    });
+
+    it('does not pass on the reason for this restart as the reason for the next one', () => {
+      const seen = valuesSeenByServer({ dotenv: null, shell: { KOOKR_RESTART_INTENT_REASON: 'prod:update' } });
+      expect('KOOKR_RESTART_INTENT_REASON' in seen).toBe(false);
+    });
+  });
 });
 
 describe('prod-restart post-restart checks', () => {
