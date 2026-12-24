@@ -262,10 +262,6 @@ export function answerMatchClient(brain: LucyLiveBrain): LlmClient {
   if (!apiKey.trim()) throw new Error(`no ${brain.provider} key is configured`);
   const common = { apiKey, model, baseUrl, timeoutMs: ANSWER_MATCH_TIMEOUT_MS };
   return brain.provider === 'openrouter'
-    ? new OpenRouterLlmClient({
-      ...common,
-      httpReferer: process.env.KOOKR_LLM_HTTP_REFERER,
-      appTitle: process.env.KOOKR_LLM_APP_TITLE,
-    })
+    ? new OpenRouterLlmClient({ ...common, httpReferer: brain.httpReferer, appTitle: brain.appTitle })
     : new BasetenLlmClient({ ...common, reasoningEffort: 'none' });
 }

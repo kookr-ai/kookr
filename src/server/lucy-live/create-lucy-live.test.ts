@@ -443,18 +443,18 @@ describe('answerMatchClient', () => {
   it('sends spoken words only to the chosen service, with its key', async () => {
     vi.stubEnv('KOOKR_BASETEN_API_KEY', 'env-baseten');
     vi.stubEnv('OPENROUTER_API_KEY', 'env-openrouter');
-    const calls: Array<{ url: string; auth: string | null }> = [];
+    const calls: Array<{ url: string; auth: string | null; title: string | null }> = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      calls.push({ url: String(url), auth: new Headers(init.headers).get('authorization') });
+      calls.push({ url: String(url), auth: new Headers(init.headers).get('authorization'), title: new Headers(init.headers).get('x-title') });
       return new Response(JSON.stringify({ choices: [{ message: { content: '{}' } }] }), { status: 200 });
     }));
-    await answerMatchClient({ provider: 'openrouter', apiKey: 'or-key', model: 'm', baseUrl: 'https://openrouter.ai/api/v1' })
+    await answerMatchClient({ provider: 'openrouter', apiKey: 'or-key', model: 'm', baseUrl: 'https://openrouter.ai/api/v1', appTitle: 'T' })
       .complete({ system: 's', userMessage: 'u', maxTokens: 10, timeoutMs: 1000 });
     await answerMatchClient({ provider: 'baseten', apiKey: 'b-key', model: 'm', baseUrl: 'https://baseten.test/v1' })
       .complete({ system: 's', userMessage: 'u', maxTokens: 10, timeoutMs: 1000 });
     expect(calls).toEqual([
-      { url: 'https://openrouter.ai/api/v1/chat/completions', auth: 'Bearer or-key' },
-      { url: 'https://baseten.test/v1/chat/completions', auth: 'Bearer b-key' },
+      { url: 'https://openrouter.ai/api/v1/chat/completions', auth: 'Bearer or-key', title: 'T' },
+      { url: 'https://baseten.test/v1/chat/completions', auth: 'Bearer b-key', title: null },
     ]);
     expect(() => answerMatchClient({ provider: 'openrouter', apiKey: ' ', model: 'm', baseUrl: 'https://openrouter.ai/api/v1' })).toThrow('no openrouter key');
   });

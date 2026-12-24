@@ -10,7 +10,12 @@ import { readBasetenStreamConfig, type BasetenStreamConfig } from '../../adapter
 import { DEFAULT_BASE_URL as OPENROUTER_BASE_URL, DEFAULT_MODEL as OPENROUTER_MODEL } from '../../adapters/llm/openrouter-client.js';
 import type { LucyLiveStatus } from '../../shared/contracts/lucy-live.js';
 
-export type LucyLiveBrain = BasetenStreamConfig & { provider: 'baseten' | 'openrouter' };
+export type LucyLiveBrain = BasetenStreamConfig & {
+  provider: 'baseten' | 'openrouter';
+  /** Optional app attribution, OpenRouter only. */
+  httpReferer?: string;
+  appTitle?: string;
+};
 
 /** The service named for Lucy's typed and spoken conversations, if any. */
 function namedService(env: Record<string, string | undefined>): 'openrouter' | 'baseten' | undefined {
@@ -45,6 +50,8 @@ export function resolveLucyLiveBrain(env: Record<string, string | undefined>): L
     apiKey,
     model: env.KOOKR_LLM_MODEL?.trim() || OPENROUTER_MODEL,
     baseUrl: env.KOOKR_LLM_BASE_URL?.trim() || OPENROUTER_BASE_URL,
+    httpReferer: env.KOOKR_LLM_HTTP_REFERER?.trim() || undefined,
+    appTitle: env.KOOKR_LLM_APP_TITLE?.trim() || undefined,
   };
 }
 
