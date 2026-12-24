@@ -260,6 +260,10 @@ Screenshot/automation notes that save an hour:
 - **One reviewer per cluster, kept for every round.** Write the requirements to a file, give a
   fresh agent the diff, the requirements and nothing from the implementer, and resume the same
   reviewer for fix checks. Post every round's verdict on the pull request, the blocks too.
+- **Choose the agent in the launch dialog yourself.** The default is the last one used there, or the
+  configured one, and may be the agent with an open problem. Read the latest findings for one first. Run 3 of
+  December 2026 lost its first task to a failure run 1 had already described. And after selecting a project with one
+  waiting task, that task is already open: check `aria-current="true"` instead of clicking its row, which times out.
 - **No `&` inside a background command.** The harness then reports it finished at once and
   never notifies; let the harness do the backgrounding.
 - **The playbook text a task receives comes from the checkout it was launched in.** A
