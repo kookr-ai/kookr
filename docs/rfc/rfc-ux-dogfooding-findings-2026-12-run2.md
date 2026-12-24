@@ -37,13 +37,13 @@ At the time they were closed:
 "Waiting" is what the agent reported when its turn ended; some of those jobs may have been leftovers
 that no longer mattered.
 
-**Root cause.** The rule exists for agents that hang after merging (#1560), so it counts from the merge and never
-asks whether the agent is still active (`classifyDeliveredCompletion`, `src/core/completion/delivered-task-completion.ts:292`).
+**Root cause.** The rule exists for agents that hang after merging (#1560), so it counts from the moment the server
+first sees the merge and never asks whether the agent is still active (`classifyDeliveredCompletion`, `src/core/completion/delivered-task-completion.ts:292`).
 The server already knows whether an agent is waiting on background work (`Watchdog.isBackgroundParked`,
 `src/core/watchdog.ts:458`), and the hung-task reaper respects it, but this rule never asks. It does wait for other
 things: another open pull request, an unsent operator draft, a paused provider, new work requested after the
-merge. None applied in time: the next pull request was opened by a background command 39 seconds before the
-close.
+merge. None applied in time: a background command
+opened the next pull request 39 seconds before the close, and nothing shows the server had seen it by then.
 
 **Fix (built in this run on branch `fix/delivered-close-live-work`; not on `main` at the time of writing).** Count the ten minutes from the agent's last activity, and wait while it is waiting on
 its own background jobs (45 minutes at most, the watchdog's existing limit). Two hours after the last
@@ -73,11 +73,11 @@ invites a second one.
 
 **Evidence.** A task launched from the dialog was still missing from a screenshot taken 16 seconds later; its
 agent needed 26 seconds to start. In the 33 launches with recorded timings, the agent's start took 8.4
-to 41 seconds, always longer than the message. A fix from run 1 (#4573) lets a slow agent take up to 90.
+to 41 seconds, always longer than the message. A fix from run 1 (#4573) lets a slow agent take up to 90 seconds.
 
 **Root cause.** The dashboard's list is built from queued tasks, tasks with a session, and finished tasks. A task
 being started has the status `open` and no session yet, and is skipped (`src/server/use-cases/snapshot-projection.ts:222`).
-The message is an ordinary notice that lasts 8 seconds unless the pointer is on it (`src/frontend/components/Toasts.tsx:7`).
+The message is an ordinary notice that lasts 8 seconds unless it has the pointer or the keyboard focus (`src/frontend/components/Toasts.tsx:7`).
 
 **Suggested fix.** Show a "Starting" card in the list from the moment of the launch. This is a dashboard change,
 so a proposal with mock-ups went to the operator at 02:57. Nothing is built before the answer.
