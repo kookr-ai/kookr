@@ -170,16 +170,17 @@ just-delivered task always gets one full budget window of cleanup.
 An agent that is still working keeps its task. Once the budget has passed, the
 task closes only when the agent has reported nothing for a full budget and is not
 waiting for its own background commands (such as a push or a review). A wait counts
-for up to 45 minutes after the turn that started it. Two hours after the merge the
+for up to 45 minutes after the turn that started it, and is forgotten when the server
+restarts. Two hours after the merge the
 task closes whatever the agent is doing, so an endless check-rerun loop cannot hold
 a slot.
 
-While the
-task holds another confirmed-open delivery PR (`isHoldingOpenPr === true`), the
+While the task
+holds another confirmed-open delivery PR (`isHoldingOpenPr === true`), the
 budget path defers completion (without using one of the per-tick completion
 slots) and resets the budget clock so the later PR gets its own cleanup window
 once it merges; a single-PR task (or an unfetched PR reference, where the hold
-is unknown) still auto-completes on the normal 10-minute budget. A simulated
+is unknown) still auto-completes on the normal 10-minute budget once its agent is idle. A simulated
 post-merge hang self-completes within ~15 minutes (10 min budget + polling
 slack) — well before the hung-task reaper's hours-long threshold, which stays
 the backstop. The sweep drains gently (≤2 completions per batch, ≥60 s between

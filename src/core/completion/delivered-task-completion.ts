@@ -237,6 +237,9 @@ function atOrAfter(at: Date | undefined, notBeforeMs: number): boolean {
  *   the task (`newWorkRequestedAt`: a reopen, or a user prompt after it said
  *   "finished"). That merge is the old delivery, not a reason to close a task
  *   the operator is still using; the budget path does not fire on it.
+ * - `still_working` — past the budget, but the agent was active within the last
+ *   budget or waits on its own background commands; see
+ *   {@link MAX_POST_MERGE_LIVE_WORK_MS} for how long that may last.
  * - `provider_paused` — agent is stalled on billing/quota (issue #1667); a
  *   pause is neither delivery nor a hang, so auto-complete must not fire.
  */
@@ -384,7 +387,11 @@ export function classifyDeliveredCompletion(
   if (elapsedSinceMergeMs < budgetMs) {
     return { autoComplete: false, reason: 'within_budget', elapsedSinceMergeMs };
   }
-  if (elapsedSinceMergeMs < MAX_POST_MERGE_LIVE_WORK_MS && isStillWorking(opts.work, nowMs, budgetMs)) {
+  // The limit counts from the merge itself: the first-observed clock starts
+  // over after a server restart or an abandoned second pull request.
+  const mergedMs = merged.mergedAt?.getTime();
+  const sinceActualMergeMs = mergedMs !== undefined && Number.isFinite(mergedMs) ? nowMs - mergedMs : elapsedSinceMergeMs;
+  if (sinceActualMergeMs < MAX_POST_MERGE_LIVE_WORK_MS && isStillWorking(opts.work, nowMs, budgetMs)) {
     return { autoComplete: false, reason: 'still_working', elapsedSinceMergeMs };
   }
   return { autoComplete: true, reason: 'post_merge_budget_exceeded', elapsedSinceMergeMs };
