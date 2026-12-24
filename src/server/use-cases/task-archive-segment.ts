@@ -122,8 +122,6 @@ export interface ArchiveSegmentIndex {
   mtimeMs: number;
   /** Bytes covered by the entries. */
   size: number;
-  /** False when the file ends in a line without a newline, which an append would extend. */
-  endsWithNewline: boolean;
 }
 
 /**
@@ -135,8 +133,8 @@ async function scanLines(
   start: number,
   end: number,
   onLine: (line: string, offset: number, length: number) => void,
-): Promise<{ endsWithNewline: boolean }> {
-  if (end <= start) return { endsWithNewline: true };
+): Promise<void> {
+  if (end <= start) return;
   let parts: Buffer[] = [];
   let partsLength = 0;
   let lineStart = start;
@@ -161,7 +159,6 @@ async function scanLines(
     }
   }
   if (partsLength > 0) flush();
-  return { endsWithNewline: partsLength === 0 };
 }
 
 /**
@@ -196,7 +193,12 @@ export function forgetSegmentIndex(path: string): void {
 /**
  * The index of a segment, built on first use. Segments are append-only, so when
  * the file has grown and its last known record is still in place, just the new
- * lines are read; any other change rebuilds the index. Returns null, with a warning, when the segment cannot be read.
+ * lines are read; any other change rebuilds the index. Returns null, with a
+ * warning, when the segment cannot be read.
+ *
+ * Good enough for reads, not for replacing the file: an outside edit that
+ * reuses the exact bytes of a superseded duplicate goes unnoticed. Use
+ * `freshSegmentIndex` before a rewrite.
  */
 export async function segmentIndex(path: string): Promise<ArchiveSegmentIndex | null> {
   // Chained on the previous build, so concurrent callers share one scan.
@@ -215,6 +217,12 @@ export async function segmentIndex(path: string): Promise<ArchiveSegmentIndex | 
   }
 }
 
+/** The index of a segment read again from its first byte, trusting nothing remembered. */
+export function freshSegmentIndex(path: string): Promise<ArchiveSegmentIndex | null> {
+  forgetSegmentIndex(path);
+  return segmentIndex(path);
+}
+
 async function refreshIndex(path: string, known: ArchiveSegmentIndex | null): Promise<ArchiveSegmentIndex> {
   const { ino, size, mtimeMs } = await stat(path);
   const sameFile = known !== null && known.ino === ino;
@@ -223,7 +231,7 @@ async function refreshIndex(path: string, known: ArchiveSegmentIndex | null): Pr
   const base = sameFile && size > known.size && await wasOnlyAppendedTo(known) ? known : null;
   const added: ArchiveIndexEntry[] = [];
   let skippedLines = base?.skippedLines ?? 0;
-  const { endsWithNewline } = await scanLines(path, base?.size ?? 0, size, (line, offset, length) => {
+  await scanLines(path, base?.size ?? 0, size, (line, offset, length) => {
     const record = parseRecordLine(line);
     if (!record) {
       skippedLines += 1;
@@ -233,7 +241,7 @@ async function refreshIndex(path: string, known: ArchiveSegmentIndex | null): Pr
       id: record.task.id, archivedAt: record.archivedAt, lastActivityMs: record.lastActivityMs, offset, length,
     });
   });
-  return { path, entries: base ? [...base.entries, ...added] : added, skippedLines, ino, mtimeMs, size, endsWithNewline };
+  return { path, entries: base ? [...base.entries, ...added] : added, skippedLines, ino, mtimeMs, size };
 }
 
 /** Thrown when a segment no longer holds what its index says. The index is dropped. */
@@ -279,18 +287,23 @@ export async function readIndexedRecord(
   return { record, line };
 }
 
-/** True when the file still has the indexed content before the bytes it gained. */
+/**
+ * True when the file's last known record is still in place, right before the
+ * bytes the file gained. A last line that was malformed cannot be checked this
+ * way, so it counts as changed.
+ */
 async function wasOnlyAppendedTo(index: ArchiveSegmentIndex): Promise<boolean> {
   const last = index.entries.at(-1);
-  if (!last || !index.endsWithNewline) return false;
-  const handle = await openIndexedSegment(index);
+  if (!last || last.offset + last.length + 1 !== index.size) return false;
+  let handle: FileHandle | undefined;
   try {
+    handle = await openIndexedSegment(index);
     await readIndexedRecord(handle, index.path, last);
     return true;
   } catch (err) {
     if (err instanceof StaleSegmentError) return false;
     throw err;
   } finally {
-    await handle.close();
+    await handle?.close();
   }
 }

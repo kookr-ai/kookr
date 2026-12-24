@@ -5,6 +5,7 @@ import { taskSnapshotRecencyMs, type Task } from '../../core/tasks.js';
 import {
   forEachArchivedRecord,
   forgetSegmentIndex,
+  freshSegmentIndex,
   openIndexedSegment,
   readIndexedRecord,
   segmentIndex,
@@ -457,7 +458,10 @@ export async function compactTaskArchive(
 
     // Duplicate compaction: rewrite in place only when a segment actually
     // carries more than one line per task id.
-    const index = await segmentIndex(path);
+    const known = await segmentIndex(path);
+    if (!known || newestById(locate(known)).size === known.entries.length) continue;
+    // What is left out of the rewrite is gone for good, so read the file again first.
+    const index = await freshSegmentIndex(path);
     if (!index) continue;
     const newest = newestById(locate(index));
     if (newest.size === index.entries.length) continue;
@@ -488,7 +492,7 @@ function monthEndMs(segment: string): number {
 /**
  * Atomically replace a segment with the given entries (temp file + rename),
  * copying their lines as they are. Returns false, leaving the segment alone,
- * when it grew while being copied; the next sweep compacts it. That check does
+ * when it changed since it was indexed; the next sweep compacts it. That check does
  * not lock out writers: records are archived by the same sweep, before this runs.
  */
 async function rewriteSegment(index: ArchiveSegmentIndex, entries: readonly ArchiveIndexEntry[]): Promise<boolean> {
@@ -504,7 +508,8 @@ async function rewriteSegment(index: ArchiveSegmentIndex, entries: readonly Arch
     } finally {
       await target.close();
     }
-    if ((await stat(index.path)).size !== index.size) {
+    const { ino, size, mtimeMs } = await stat(index.path);
+    if (ino !== index.ino || size !== index.size || mtimeMs !== index.mtimeMs) {
       await unlink(tmp);
       return false;
     }
