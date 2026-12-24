@@ -273,11 +273,15 @@ export function buildOperatorInbox(sources: OperatorInboxSources): OperatorInbox
     // Kookr's own question (issue #4215) has the synthetic task id `system:<component>`: no task
     // exists, so the item names Kookr and has no task id or task link (issue #4295).
     const task = ask.system !== undefined ? undefined : liveById.get(ask.taskId) ?? sources.getTask?.(ask.taskId);
+    // Same rule as `toOperatorAskView` (the dashboard's list): a task that no longer exists has ended.
+    const askerEnded = ask.system === undefined && (task === undefined || isTerminalStatus(task.status));
     items.push({
       kind: 'question',
-      summary: 'asks you a question',
+      summary: askerEnded ? 'asked you a question, then ended' : 'asks you a question',
       since: isoOrEmpty(ask.createdAt),
-      howToAnswer: HOW_TO_ANSWER.question,
+      howToAnswer: askerEnded
+        ? `${HOW_TO_ANSWER.question}; it will be recorded, but not sent to an agent unless you reopen the task first`
+        : HOW_TO_ANSWER.question,
       ...(ask.system !== undefined
         ? { taskName: 'Kookr' }
         : task ? taskFields(task) : { taskId: ask.taskId, link: taskLink(ask.taskId) }),

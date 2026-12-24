@@ -301,7 +301,7 @@ export class AskService {
       sentLastHour++;
       let messageId: number;
       try {
-        ({ messageId } = await notifier.sendAskReminder(ask, reminderText(ask, now)));
+        ({ messageId } = await notifier.sendAskReminder(ask, reminderText(ask, now, this.askerEnded(ask))));
       } catch (err) {
         this.deps.store.update(ask.id, (a) => {
           const entry = a.reminders?.[index];
@@ -837,11 +837,17 @@ export class AskService {
     return !this.deps.sessionContinues(ask.taskId, ask.sessionId);
   }
 
+  /** Whether the task that asked has ended or no longer exists. Kookr's own questions have no task, so never. */
+  private askerEnded(ask: AskRecord): boolean {
+    if (ask.system !== undefined) return false;
+    const status = this.deps.taskStatus(ask.taskId);
+    return status === undefined || isTerminalStatus(status);
+  }
+
   /** Why an answer must not be typed into the asking task now, or undefined when it may be. */
   private notTypedReason(ask: AskRecord): string | undefined {
     if (ask.system !== undefined) return 'Kookr acts on it.';
-    const status = this.deps.taskStatus(ask.taskId);
-    if (status === undefined || isTerminalStatus(status)) return 'The task has ended, so nothing was typed into it.';
+    if (this.askerEnded(ask)) return 'The task has ended, so nothing was typed into it.';
     if (this.replacedByFreshSession(ask)) return 'The task was relaunched in a new session since it asked, so nothing was typed into it.';
     return undefined;
   }
@@ -883,13 +889,17 @@ export function formatWaitDuration(ms: number): string {
   return hours % 24 === 0 ? `${days} d` : `${days} d ${hours % 24} h`;
 }
 
-/** The reminder text: how long the question has waited, when it closes, and how to answer it. */
-export function reminderText(ask: AskRecord, now: number): string {
+/**
+ * The reminder text: how long the question has waited, when it closes, and how to answer it.
+ * `askerEnded`: the task that asked is over, so the text must not say that something waits for the answer.
+ */
+export function reminderText(ask: AskRecord, now: number, askerEnded = false): string {
   // By code point, so an emoji is never cut in half.
   const chars = Array.from(ask.question);
   const short = chars.length > 120 ? `${chars.slice(0, 119).join('')}…` : ask.question;
   return [
-    `⏰ Still waiting for your answer: asked ${formatWaitDuration(now - ask.createdAt)} ago, closes in ${formatWaitDuration(ask.expiresAt - now)}.`,
+    `⏰ ${askerEnded ? 'Question still open' : 'Still waiting for your answer'}: asked ${formatWaitDuration(now - ask.createdAt)} ago, closes in ${formatWaitDuration(ask.expiresAt - now)}.`,
+    ...(askerEnded ? ['The task that asked has ended. Your answer will be recorded, but not sent to an agent unless you reopen the task first.'] : []),
     '',
     `❓ ${short}`,
     '',

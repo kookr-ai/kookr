@@ -163,6 +163,7 @@ describe('buildOperatorInbox', () => {
     expect(item).toMatchObject({ kind: 'question', taskName: 'Kookr', question: expect.stringContaining('interrupted tasks') });
     expect(item).not.toHaveProperty('taskId');
     expect(item).not.toHaveProperty('link');
+    expect(item!.summary).toBe('asks you a question'); // Kookr itself acts on the answer
   });
 
   test('a question whose task is no longer live still names its task through getTask', () => {
@@ -180,6 +181,24 @@ describe('buildOperatorInbox', () => {
       cwd: WEBSITE_CWD,
       link: '/?task=ask',
     });
+  });
+
+  test('a question whose task has ended or is gone says so, and what happens to the answer', () => {
+    const base = fixtureSources();
+    const asker = base.liveTasks.find((task) => task.id === 'ask')!;
+    const question = (getTask: (taskId: string) => typeof asker | undefined) => buildOperatorInbox({
+      ...base,
+      liveTasks: base.liveTasks.filter((task) => task.id !== 'ask'),
+      getTask,
+    }).items.find((item) => item.kind === 'question')!;
+
+    for (const item of [question(() => ({ ...asker, status: 'completed' })), question(() => undefined)]) {
+      expect(item.summary).toBe('asked you a question, then ended');
+      expect(item.howToAnswer).toBe("answer it on Telegram, or in Lucy's panel in the dashboard; it will be recorded, but not sent to an agent unless you reopen the task first");
+    }
+    const running = buildOperatorInbox(base).items.find((item) => item.kind === 'question')!;
+    expect(running.summary).toBe('asks you a question');
+    expect(running.howToAnswer).not.toContain('recorded');
   });
 
   test('a task is labelled with its project id before its directory name', () => {
