@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, appendFileSync, readFileSync, existsSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -146,9 +146,11 @@ describe('HookFileWatcher', () => {
     watcher.stopAll();
     watcher = new HookFileWatcher(tempDir, adapter, { replayCheckpointPath: checkpointPath });
     watcher.watch('kookr-stop-prune', { replayExisting: true, useReplayCheckpoint: true });
-    await new Promise((r) => setTimeout(r, 200));
+    await vi.waitFor(() => {
+      expect(watcher.getReplayCheckpointStats()?.sessionCount).toBe(1);
+      expect(existsSync(checkpointPath)).toBe(true);
+    }, { timeout: 10_000 });
 
-    expect(watcher.getReplayCheckpointStats()?.sessionCount).toBe(1);
     const before = JSON.parse(readFileSync(checkpointPath, 'utf-8')) as {
       sessions: Record<string, unknown>;
     };

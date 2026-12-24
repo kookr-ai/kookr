@@ -462,6 +462,10 @@ describe('ViewerGrantStore', () => {
       await store.create({ label: 'e', scope: { kind: 'all' }, expiresAt: past });
       const { grant: active } = await store.create({ label: 'a', scope: { kind: 'all' } });
       await store.revoke(revoked.id);
+      // The cutoff is exclusive, so let the clock move past the revocation:
+      // both can fall in the same millisecond when writes are fast.
+      const revokedBy = Date.now();
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(revokedBy), { interval: 1 });
 
       // With a generous window nothing is pruned yet (they only just became terminal).
       expect(await store.pruneExpired(365 * DAY_MS)).toBe(0);
