@@ -65,7 +65,7 @@ the first run of this loop) — match its format and depth.
 3. Seed `docs/rfc/rfc-ux-dogfooding-findings-<yyyy-mm>.md` with: status Draft,
    method, empty Findings / Things-that-worked-well / Session-log sections.
 4. **Look for work earlier runs left unpushed** before measuring anything (from the second
-   run of a chain, start with `kookr peek $KOOKR_PARENT_TASK_ID`: the previous iteration may have been closed mid-delivery):
+   run of a chain, start with `kookr peek "$KOOKR_PARENT_TASK_ID"`: the previous iteration may have been closed mid-delivery):
    `git branch --list 'rfc/ux-dogfooding-*'` and the fix branches their RFCs name,
    checked against `git ls-remote --heads origin`. If a previous run built fixes
    that never reached the remote and were never merged (a merged pull request's
@@ -294,7 +294,8 @@ whether to proceed to implementation.
 5. Push each verified branch, open its pull request and merge it once the gates
    pass (the delivery cycle; do not ask). Report the branches, pull requests and
    their final state.
-   Merge only in Phase 5, once every pull request is open: see "Merge last" there.
+   Gates passed is not yet the moment to merge: the merging waits for Phase 5, when every pull
+   request is open (see "Merge last" there).
 
 ## Phase 5 — Close the loop
 

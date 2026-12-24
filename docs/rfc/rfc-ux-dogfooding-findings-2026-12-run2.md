@@ -24,15 +24,18 @@ mid-way, and the next iteration started on top.
 cleanup exceeded the 10m budget". Its last message, 72 seconds earlier, listed the four deliveries
 still running, and its last `Stop` event told Kookr that five background jobs were active.
 
-The audit log holds 708 closes by this rule since July. Event files survive for only 42 of those tasks, so the
-shares below describe that sample, not all 708.
+The audit log holds 711 tasks closed by this rule since 28 July. The count takes the
+`task.deliveredAutoComplete` rows of `audit.jsonl` and `audit.jsonl.1` whose reason is
+`post_merge_budget_exceeded`, and the rows older than 16 November, which have no reason because this was then the
+only rule (#3982). Event files survive for 44 of those tasks, all closed since 26 November, so the shares below
+describe that sample, not all 711.
 At the time they were closed:
 
 | What the agent was doing | Tasks |
 |---|---|
 | Waiting for its own background jobs | 20 |
-| In the middle of a turn, last event under a minute old | 5 |
-| Really finished talking | 17 |
+| In the middle of a turn, last event under a minute old | 6 |
+| Turn over, no background job reported | 18 |
 
 "Waiting" is what the agent reported when its turn ended; some of those jobs may have been leftovers
 that no longer mattered.
@@ -54,12 +57,14 @@ merge, activity and background jobs stop counting, so a hung or looping agent st
 **Evidence.** The same task's terminal receipt says `source: task_self`, `reason: completed_normal`. The
 agent never said it was finished; Kookr raised that signal on its behalf. A task that
 the operator completed with the Complete button also says `task_self`, because its agent had signalled first.
-Separately, the chain counted the cut-off iteration as healthy (`unhealthyStreak: 0`) and launched the next one.
+Separately, the playbook chain
+that launches each run after the previous one counted the cut-off iteration as healthy (`unhealthyStreak: 0`) and launched the next one.
 
 **Root cause.** The sweep sends its own signal through the agents' signal outbox, and
 `terminalContextFromCompletionPath` (`src/core/terminal-receipt.ts:81`) reads anything from that outbox as
-the agent's own. The chain does not look at the source at all: a completed iteration that lasted over two minutes
-is healthy (`classifyIteration`, `src/core/playbook-chain.ts:155`).
+the agent's own. For a completed iteration the chain does not look at the source:
+it only checks that a session started and that the run did not end or stall within two minutes
+(`classifyIteration`, `src/core/playbook-chain.ts:155`).
 
 **Suggested fix.** Give closes by this rule their own source, so statistics can tell them from a finished task, and
 let `classifyIteration` read it. The task page is already right about who closed the task: it shows "Auto-completed
@@ -113,7 +118,7 @@ working directory was not found on this machine". The path exists; it is a file.
 - 02:45 — D2-F1 found and counted. The operator was asked again about the restart that never ran.
 - 02:50 — Run 1's leftovers: queued for push: agents added after start-up were ignored (#4576), and a failed launch
   is shown as "Did not start" (`fix/failed-launch-shown-as-failed`). Sent back for the review that had been cut off:
-  Lucy's spoken answers can use OpenRouter (`fix/lucy-live-openrouter`).
+  spoken answers of Lucy, Kookr's assistant, can use OpenRouter (`fix/lucy-live-openrouter`).
 - 02:51 — Live dashboard, read-only: home page and the closed task's page. Counts cross-checked with the API.
 - 02:54 — One real task launched from the dialog (a read-only README audit in `knowledge-base-mcp-server`), after
   a deliberate wrong folder. D2-F3 and D2-F4 found. The audit reported five mismatches; the first matters for
