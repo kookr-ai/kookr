@@ -9,6 +9,7 @@ import {
   reasonCategoryFromTermination,
   sourceFromTermination,
   terminalContextFromCompletionPath,
+  terminalSourceFromActor,
 } from './terminal-receipt.js';
 
 /**
@@ -177,5 +178,16 @@ describe('terminal-receipt helpers (issue #2847)', () => {
       expect(agg.total).toBe(0);
       expect(agg.byReason).toEqual({});
     });
+  });
+});
+
+describe('terminalSourceFromActor', () => {
+  test.each([
+    ['websocket', 'user'],
+    ['api', undefined],
+    ['system:delivered-auto-complete', undefined],
+    [undefined, undefined],
+  ] as const)('%s → %s', (actor, source) => {
+    expect(terminalSourceFromActor(actor)).toBe(source);
   });
 });

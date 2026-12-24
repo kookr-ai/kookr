@@ -97,6 +97,16 @@ export function terminalContextFromCompletionPath(
   }
 }
 
+/**
+ * Who completed the task, when the actor settles it. The completion path alone
+ * cannot: it describes the pending "finished" signal, so a task the operator
+ * completed after its agent signalled would be credited to the agent. Returns
+ * undefined when the path is the better witness (API callers include agents).
+ */
+export function terminalSourceFromActor(actorSource: string | undefined): TerminalTransitionSource | undefined {
+  return actorSource === 'websocket' ? 'user' : undefined;
+}
+
 /** Per-terminal-status defaults for a receipt when the caller omits fields. */
 function defaultsForStatus(status: TaskStatus): {
   reason: TerminalReasonCategory;
