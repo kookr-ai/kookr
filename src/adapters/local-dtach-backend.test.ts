@@ -2274,6 +2274,12 @@ describe('LocalDtachBackend verifyRecoveredSession', () => {
     });
     expect(findings.some((f) => f.kind === 'stale_agent')).toBe(false);
 
+    // The agent was only quiet: once its terminal delivers output again, the finding is withdrawn.
+    expect(backend.getStats().lastError).toMatchObject({ kind: 'session-recovery-unverified', id });
+    await backend.write(id, new TextEncoder().encode('awake\n'));
+    await expect.poll(() => backend!.getStats().lastError, { timeout: 10_000 }).toBeNull();
+    expect(backend.getStats().lastRecoveredAt).toBeTypeOf('number');
+
     await backend.killSession(id);
     // Generous ceiling: identity gate + capped repairs that may repeat across a
     // transient attach-spawn-failed retry, under load (#3044).
@@ -2713,6 +2719,37 @@ describe('LocalDtachBackend error-bus health recovery (issue #2810)', () => {
     emit(backend, { kind: 'session-attach-failed', id: 's1', retries: 3 });
     stats = backend.getStats();
     expect(stats.attachFailedCount).toBe(2);
+  });
+
+  it('withdraws an unverified-recovery finding when its session ends, and reports the one still open', async () => {
+    backend = new LocalDtachBackend({ socketDir: tmpDir, instanceId: 'r6', dtachBinary: 'dtach' });
+    await backend.whenStartupRecoverySettled();
+    const unverified = (id: string): BackendError =>
+      ({ kind: 'session-recovery-unverified', id, attempts: 2, failureReason: 'no-liveness-after-repair' });
+
+    emit(backend, unverified('s1'));
+    emit(backend, unverified('s2'));
+    // Another session ending changes nothing.
+    await backend.killSession('s3');
+    expect(backend.getStats().lastError).toEqual(unverified('s2'));
+
+    await backend.killSession('s2');
+    expect(backend.getStats().lastError).toEqual(unverified('s1'));
+
+    await backend.killSession('s1');
+    const stats = backend.getStats();
+    expect(stats.lastError).toBeNull();
+    expect(stats.errorCount).toBe(2);
+    expect(stats.lastRecoveredAt).toBeNull(); // ending is not a recovery
+  });
+
+  it('keeps a later, unrelated fault when an unverified session ends', async () => {
+    backend = new LocalDtachBackend({ socketDir: tmpDir, instanceId: 'r7', dtachBinary: 'dtach' });
+    await backend.whenStartupRecoverySettled();
+    emit(backend, { kind: 'session-recovery-unverified', id: 's1', attempts: 2, failureReason: 'no-liveness-after-repair' });
+    emit(backend, { kind: 'dtach-unavailable', binary: 'dtach' });
+    await backend.killSession('s1');
+    expect(backend.getStats().lastError?.kind).toBe('dtach-unavailable');
   });
 
   it('does not let a per-session recovery clear a global/structural fault', async () => {

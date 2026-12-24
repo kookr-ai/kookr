@@ -61,6 +61,8 @@ export interface LocalDtachStreamHost {
    * the host can enforce `KOOKR_RING_FLEET_BUDGET_BYTES` (issue #1779).
    */
   onRingStateChanged(): void;
+  /** Called with a session's id whenever its attach delivers new agent output (not the on-attach redraw). */
+  onLiveOutput(id: SessionId): void;
   /**
    * Try to restore a shrunken ring to full capacity when the fleet has room
    * (issue #1779). Returns true when the buffer grew.
@@ -433,6 +435,7 @@ export class LocalDtachStream {
       if (bytes.length === 0) return;
       const start = sess.sourcePosition;
       if (source === 'live') {
+        this.host.onLiveOutput(sess.id);
         this.copyIntoRing(sess, bytes);
         this.observeRingAppend(sess, bytes, start);
       } else {

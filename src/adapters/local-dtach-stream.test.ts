@@ -29,7 +29,7 @@ function setup(ringObserver?: TerminalRingObserver) {
     manifestStore: new DtachManifestStore(join(dir, 'manifest.json'), 'test'),
     dtachBinary: 'mock-dtach', writeTimeoutMs: 100, reattachCounts: {},
     isClosed: () => false, emitError: vi.fn(), observeWriteQueueDepth: vi.fn(),
-    onRingStateChanged: vi.fn(), tryExpandRing: () => false, ringObserver,
+    onRingStateChanged: vi.fn(), onLiveOutput: vi.fn(), tryExpandRing: () => false, ringObserver,
   };
   const stream = new LocalDtachStream(host);
   const session = stream.createAttachedState('test', join(dir, 'test.sock'), true);
@@ -193,7 +193,7 @@ describe('issue #3565: a session that survives a restart', () => {
       manifestStore: new DtachManifestStore(join(dir, 'manifest.json'), 'test'),
       dtachBinary: 'mock-dtach', writeTimeoutMs: 100, reattachCounts: {},
       isClosed: () => false, emitError: vi.fn(), observeWriteQueueDepth: vi.fn(),
-      onRingStateChanged: vi.fn(), tryExpandRing: () => false,
+      onRingStateChanged: vi.fn(), onLiveOutput: vi.fn(), tryExpandRing: () => false,
     };
     return { host, stream: new LocalDtachStream(host) };
   }
