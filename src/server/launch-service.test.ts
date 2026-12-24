@@ -3026,6 +3026,11 @@ describe('launchTask', () => {
     expect(disposed.disposition?.reason).toBe('launch_error');
     expect(disposed.disposition?.source).toBe('launch-service');
     expect(disposed.disposition?.at).toBeTruthy();
+    // The receipt agrees with the disposition instead of reading `unknown`.
+    expect(disposed.terminalReceipt?.reason).toBe('launch_failure');
+    expect(disposed.terminationDetail).toBe('tmux unsafe permissions');
+    // Schedules and crash recovery key off this value, so it must not change.
+    expect(disposed.terminationReason).toBe('unknown');
     expect(disposed.sessions).toHaveLength(0);
 
     // Retry (no idempotency key) is not blocked by dedup — a terminal task

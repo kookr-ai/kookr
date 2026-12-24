@@ -3040,14 +3040,17 @@ async function launchTaskCore(
     taskStore.setLaunchPhaseTimings(task.id, phaseTimings);
     attachLaunchPhaseTimings(err, phaseTimings);
     const reason: TaskDispositionReason = isLaunchTimeoutError(err) ? 'launch_timeout' : 'launch_error';
+    const detail = err instanceof Error ? err.message : String(err);
     taskStore.setDisposition(task.id, {
       reason,
       at: nowISO(),
       source: 'launch-service',
-      detail: err instanceof Error ? err.message : String(err),
+      detail,
     });
     try {
-      taskStore.terminateTask(task.id);
+      // `terminationReason` stays `unknown`: schedules and crash recovery key
+      // off it. The receipt and the detail say that the launch failed.
+      taskStore.terminateTask(task.id, { reason: 'unknown', detail }, { reason: 'launch_failure' });
     } catch (terminateErr) {
       // Best-effort: the disposition (the queryable evidence) is already
       // written, so a failed terminal transition must not mask the original

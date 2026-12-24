@@ -39,7 +39,7 @@ import { lastAssistantMessage } from './transcript-parser.js';
  * Wire/client SSOT is {@link import('../shared/contracts/agent-state.js').AgentState}
  * (`shared/contracts/agent-state.ts`). This type is the narrow live/internal
  * shape: it intentionally omits projection-only dashboard fields
- * (`childRollup`, `effectiveAttentionSeverity`, `pendingSignal`, `reapOutcome`,
+ * (`childRollup`, `effectiveAttentionSeverity`, `launchFailure`, `pendingSignal`, `reapOutcome`,
  * `stuckReason`, `terminalInputSnapshot`) which snapshot builders attach via
  * {@link import('./monitor-agent-state.js').toClientAgentState}. See issue #1460.
  */

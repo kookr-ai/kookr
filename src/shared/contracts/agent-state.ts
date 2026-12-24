@@ -32,7 +32,7 @@ import type { TaskChainState } from './playbook-chain.js';
  * Live monitor state is the narrower `MonitorAgentState` in `src/core/monitor.ts`
  * (no projection-only fields). Snapshot builders map live → this DTO and attach
  * fields such as `childRollup`, `pendingSignal`, `stuckReason`,
- * `terminalInputSnapshot`, `effectiveAttentionSeverity`, and `reapOutcome`.
+ * `terminalInputSnapshot`, `effectiveAttentionSeverity`, `reapOutcome`, and `launchFailure`.
  *
  * Do not `@link` core modules from this file — the protocol-boundary test
  * treats path-like references as dependency edges (shared must not depend on core).
@@ -165,6 +165,13 @@ export interface AgentState {
    * from a plain `terminated` instead of masking the delivery as failure.
    */
   reapOutcome?: TaskReapOutcome;
+  /**
+   * Why the agent never started, projected from a `launch_error` or
+   * `launch_timeout` disposition. Present only on a `terminated` or `cancelled` entry whose
+   * launch failed, so the dashboard can say "Did not start" instead of listing
+   * it like work that ran.
+   */
+  launchFailure?: string;
   /**
    * Why an `inProgress` task is occupying a capacity slot without visible work
    * (issue #1526 Phase B / FM9) — awaiting the user's completion ack,

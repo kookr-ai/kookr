@@ -566,6 +566,26 @@ describe('snapshot projection', () => {
     expect(plainEntry?.reapOutcome).toBe('terminated');
   });
 
+  it('projects launchFailure only for a task whose launch failed', () => {
+    const taskStore = new TaskStore();
+    const terminateWith = (prompt: string, reason: 'launch_error' | 'launch_timeout' | 'hung_reap') => {
+      const task = createTaskForMutation(taskStore, { prompt, cwd: '/workspace/app' });
+      taskStore.setDisposition(task.id, {
+        reason, at: '2026-12-24T00:08:36.059Z', source: 'test', detail: `${reason} detail`,
+      });
+      taskStore.terminateTask(task.id);
+      return task.id;
+    };
+    const failed = terminateWith('Failed launch', 'launch_error');
+    const slow = terminateWith('Slow launch', 'launch_timeout');
+    const reaped = terminateWith('Reaped later', 'hung_reap');
+
+    const launchFailure = new Map(project(taskStore).map((s) => [s.taskId, s.launchFailure]));
+    expect(launchFailure.get(failed)).toBe('launch_error detail');
+    expect(launchFailure.get(slow)).toBe('launch_timeout detail');
+    expect(launchFailure.get(reaped)).toBeUndefined();
+  });
+
   it('replaces terminal live sessions with clean synthetic terminal entries', () => {
     const taskStore = new TaskStore();
     const task = createTaskForMutation(taskStore, 'Run database migration', '/workspace/app');

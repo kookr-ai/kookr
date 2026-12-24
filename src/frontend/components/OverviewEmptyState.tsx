@@ -19,7 +19,7 @@ import {
   usageKeysOverlap,
 } from '../store/playbook-usage.js';
 import { compareCompletedAgents } from '../agent-buckets.js';
-import { buildRuntimeMix, findingTypeLabel, findingWaitStartedAt, formatAge, formatCost, formatCostRate, formatDuration, formatRelativeTimeAgo, prLinkLabel, projectLabel } from '../presentation.js';
+import { buildRuntimeMix, findingTypeLabel, findingWaitStartedAt, finishedOutcomeLabel, formatAge, formatCost, formatCostRate, formatDuration, formatRelativeTimeAgo, prLinkLabel, projectLabel } from '../presentation.js';
 import { relaunchFromAgent } from '../relaunch-from-agent.js';
 import { pickNextOverviewSchedule, scheduleNextRunLabel } from '../schedule-format.js';
 import { track } from '../telemetry.js';
@@ -65,7 +65,7 @@ export const GETTING_STARTED_GUIDE_URL =
   'https://github.com/kookr-ai/kookr/blob/main/docs/getting-started.md';
 
 /**
- * Compact, neutral evidence markers for one Recently completed row, read from
+ * Compact, neutral evidence markers for one Recently finished row, read from
  * the agent's `completionDigest`. Deliberately presence-based, not outcome-based:
  * these prove a task *recorded* test/verification output or opened a PR — they
  * never assert the tests passed, the criteria were met, or the PR merged. Full
@@ -306,7 +306,7 @@ export function OverviewEmptyState({
           </div>
           <div className="overview-count">
             <span className="overview-count-value">{completedCount}</span>
-            <span className="overview-count-label">completed</span>
+            <span className="overview-count-label">finished</span>
           </div>
         </div>
 
@@ -442,7 +442,7 @@ export function OverviewEmptyState({
 
         {recentCompleted.length > 0 && (
           <div className="overview-completed" data-testid="overview-recent-completed">
-            <h3 className="overview-waiting-title">Recently completed</h3>
+            <h3 className="overview-waiting-title">Recently finished</h3>
             <ul className="overview-completed-list">
               {recentCompleted.map((agent) => {
                 const name = agent.taskName ?? agent.agentId;
@@ -453,6 +453,15 @@ export function OverviewEmptyState({
                 return (
                   <li key={agent.agentId} className="overview-completed-row">
                     <span className="overview-completed-name">{name}</span>
+                    {agent.taskStatus !== undefined && agent.taskStatus !== 'completed' && (
+                      <span
+                        className={`overview-completed-outcome${agent.launchFailure ? ' failed' : ''}`}
+                        data-testid="overview-completed-outcome"
+                        title={agent.launchFailure}
+                      >
+                        {finishedOutcomeLabel(agent)}
+                      </span>
+                    )}
                     {(finishedAgo || cost) && (
                       <span className="overview-completed-meta">
                         {finishedAgo}

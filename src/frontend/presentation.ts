@@ -6,6 +6,7 @@ import { AGENT_TYPES, isAgentType } from '../shared/contracts/agent-types.js';
 import type { ArchivedTaskRecordJson } from './completed-history.js';
 import { toolLabel } from '../shared/contracts/activity-summary.js';
 import { presentTaskName, stripWorktreeGuardrailPrefix } from '../shared/task-name-display.js';
+import { launchFailureText } from '../shared/launch-failure.js';
 
 /**
  * A small palette of muted background/text color pairs for project badges.
@@ -311,6 +312,21 @@ export function turnStateLabel(turnState: TurnState | undefined): string {
 }
 
 /**
+ * How a finished task ended, in the words the rail and the overview share.
+ * A failed launch and a delivered-then-hung reap are both stored as
+ * `terminated`, but mean opposite things to the operator.
+ */
+export function finishedOutcomeLabel(
+  agent: Pick<AgentState, 'taskStatus' | 'reapOutcome' | 'launchFailure'>,
+): string {
+  if (agent.launchFailure) return 'Did not start';
+  if (agent.taskStatus === 'terminated' && agent.reapOutcome === 'delivered_then_hung') return 'Delivered then hung';
+  return agent.taskStatus === 'cancelled' || agent.taskStatus === 'terminated'
+    ? taskStatusLabel(agent.taskStatus)
+    : 'Completed';
+}
+
+/**
  * Human-readable label for a task status. Accepts a loose string (some
  * surfaces carry the status as `string | undefined`) and falls back to the
  * raw value for unknown statuses so new enum members degrade gracefully
@@ -500,7 +516,7 @@ export function formatBranch(branch: string, maxLen = 30): string {
  * Short label for a PR link. Prefers `#<number>` parsed from a GitHub-style
  * `/pull/<n>` (or `/pulls/<n>`) path; falls back to a generic "View PR" when
  * the URL doesn't carry a recognizable number. Shared by the completed-task
- * detail pane and the idle overview's Recently completed rows so both surfaces
+ * detail pane and the idle overview's Recently finished rows so both surfaces
  * derive the visible PR label identically (each may still wrap it in its own
  * accessible name).
  */
@@ -770,6 +786,8 @@ export function archivedTaskToAgentState(record: ArchivedTaskRecordJson): AgentS
   if (task.unattended === true) agent.unattended = true;
   const reapOutcome = asReapOutcome(task.disposition);
   if (reapOutcome) agent.reapOutcome = reapOutcome;
+  const launchFailure = launchFailureText(task.status, task.disposition);
+  if (launchFailure) agent.launchFailure = launchFailure;
   if (hasCompletionDigest(task.completionDigest)) {
     agent.completionDigest = task.completionDigest;
   }
