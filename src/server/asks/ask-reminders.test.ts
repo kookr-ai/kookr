@@ -32,6 +32,7 @@ interface Harness {
   notifier: { sendAsk: ReturnType<typeof vi.fn>; finalizeAsk: ReturnType<typeof vi.fn>; sendAskReminder: ReturnType<typeof vi.fn> };
   clock: { now: number };
   settings: { schedule: AskReminderSchedule; quietHours: QuietHoursWindow[] };
+  statuses: Map<string, TaskStatus>;
 }
 
 let h: Harness;
@@ -55,7 +56,7 @@ async function harness(dir?: string, clock = { now: START }): Promise<Harness> {
     reminderSettings: () => settings,
     now: () => clock.now,
   });
-  return { dir: d, store, service, notifier, clock, settings };
+  return { dir: d, store, service, notifier, clock, settings, statuses };
 }
 
 async function ask(over: Partial<Parameters<AskService['create']>[0]> = {}): Promise<AskRecord> {
@@ -95,6 +96,25 @@ describe('ask reminders', () => {
     expect(texts[0]).toContain('reply to this message with text');
     // Each sent reminder keeps its Telegram message id, so a reply to it can answer the question.
     expect(h.store.get(a.id)?.reminders?.every((r) => typeof r.messageId === 'number')).toBe(true);
+  });
+
+  it('keeps the schedule but stops saying that something waits once the task that asked has ended', async () => {
+    await ask();
+    await runUntil(15 * MIN);
+    h.statuses.set('t1', 'completed');
+    await runUntil(65 * MIN);
+    h.statuses.delete('t1'); // deleted from the store: ended as well
+    await runUntil(5 * HOUR + 5 * MIN);
+    expect(sentAtMinutes()).toEqual([10, 60, 300]);
+    const texts = h.notifier.sendAskReminder.mock.calls.map((c) => c[1] as string);
+    expect(texts[0]).toContain('Still waiting for your answer');
+    expect(texts[0]).not.toContain('has ended');
+    for (const text of texts.slice(1)) {
+      expect(text).not.toContain('Still waiting');
+      expect(text).toContain('Question still open: asked');
+      expect(text).toContain('The task that asked has ended. Your answer will be recorded, but not sent to an agent.');
+      expect(text).toContain('Ship it?');
+    }
   });
 
   it('sends nothing more once the question is answered in the dashboard', async () => {
