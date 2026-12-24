@@ -22,7 +22,7 @@ checklist:
   - (implement=true) Mapped code with parallel Explore agents before writing fixes
   - (implement=true) One fresh worktree per priority cluster, based on origin/main (or on the integration branch of unlanded work it must stack on, said in the RFC)
   - (implement=true) Each cluster has tests added, targeted vitest + typecheck green, conventional commit
-  - Pushed, opened and merged the RFC (and, with implement=true, the fix branches) through the normal delivery cycle, without asking whether to push
+  - Pushed, opened and merged the RFC (and, with implement=true, the fix branches) through the normal delivery cycle, without asking whether to push; UI changes only after the operator approved their proposal
 ---
 
 ## Objective
@@ -52,7 +52,8 @@ the first run of this loop) — match its format and depth.
 - **Deliver like every other task.** Push, open pull requests and merge once the
   gates pass, following the repository's delivery cycle (`CLAUDE.md`, "Complete the
   delivery cycle"). Do not ask whether to push or merge (operator decision, 18 Nov
-  2026, #4156). Two runs that held their push for an answer left the question in their final
+  2026, #4156). The one exception is a UI change, which waits for the operator to approve
+  its proposal (see "Propose every UI change before pushing it"). Two runs that held their push for an answer left the question in their final
   report and pushed nothing, so the operator re-ran the loop on a dashboard that still had every
   finding.
 - Commits end with: `Co-Authored-By: <the assistant's model name> <noreply@anthropic.com>`
@@ -196,6 +197,9 @@ Screenshot/automation notes that save an hour:
 - **Never print `.env`.** A `grep` with a `sed` redaction leaked three API keys into this
   session's transcript when the pattern did not match. List names only
   (`cut -d= -f1 .env`), and read a secret inside the launcher script that needs it.
+- **Never dump the environment either.** The task's shell carries the production secrets. A filter
+  on names containing `TOKEN`, `KEY` or `SECRET` still printed a webhook URL, which is itself a
+  secret. List names only: `env | cut -d= -f1 | grep KOOKR`.
 - **A blocked command runs nothing.** The task hooks reject `git add -A` and `rm -rf` on a
   variable path, and they reject the whole Bash call: an edit earlier in the same command
   did not happen. Stage by path, delete by literal path, and re-run the rest.
@@ -223,6 +227,9 @@ Screenshot/automation notes that save an hour:
 - **This repository has no ESLint.** `pnpm exec eslint` fails with `spawn eslint EACCES`
   because there is nothing to run; conventions are checked by `pnpm typecheck` and the
   design-token tests. Do not record "lint not run" as a gap.
+- **Propose every UI change before pushing it** (operator, 24 Dec 2026). Build an artifact that
+  shows today's view beside the options, link it from a `kookr ask` with a long timeout, and keep
+  the change local until the answer. Changes with no UI follow the normal delivery cycle.
 - **Read a setting's value, not its name.** Run 8 reported "speech failed to start" because
   `KOOKR_TTS` was present in `.env`; its value was `false`. Six designers were briefed with the
   wrong sentence. Check the server's own log line or status route for what it concluded.
@@ -291,7 +298,8 @@ whether to proceed to implementation.
    repo typecheck, commit conventionally, and **not push**.
 4. Review each agent's diff and test results yourself before reporting.
 5. Push each verified branch, open its pull request and merge it once the gates
-   pass (the delivery cycle; do not ask). Report the branches, pull requests and
+   pass (the delivery cycle; do not ask). A UI change waits for its approved
+   proposal first. Report the branches, pull requests and
    their final state.
 
 ## Phase 5 — Close the loop
