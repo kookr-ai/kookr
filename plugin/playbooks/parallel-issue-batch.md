@@ -1,6 +1,6 @@
 ---
 name: Deliver GitHub Issues
-description: The front door for delivering GitHub issues — resolve a selector (numbers, gh filter, or natural language), plan work units, optionally ask for plan approval, then deliver them in parallel child tasks routed for efficiency and supervise until PRs are merged. (Playbook id remains parallel-issue-batch.md; a multi-issue bundle is delivered inline by the supervisor, and only in an approved interactive run on an uncontested repo — see docs/rfc/rfc-unified-issue-delivery.md.)
+description: The front door for delivering GitHub issues — resolve a selector (numbers, gh filter, or natural language), plan work units (preferring multi-issue inline bundles for related issues to share one test run, review, and PR), optionally ask for plan approval, and supervise until PRs are merged. (Playbook id remains parallel-issue-batch.md — see docs/rfc/rfc-unified-issue-delivery.md.)
 repo-tags: [github]
 tags: [workflow, loopable]
 deliveryPreAuthorized: true
@@ -26,11 +26,11 @@ parameters:
     type: textarea
     default: ""
   - name: targetIssueCount
-    description: "How many issues to cover in this batch (child units are one issue each; an inline bundle counts by covered issue)"
+    description: "How many issues to cover in this batch (inline bundles count by covered issue; child units are one issue each)"
     required: true
     default: "4"
   - name: maxConcurrentTasks
-    description: "Maximum child tasks to keep running at once (currently one task per single-issue work unit)"
+    description: "Maximum child tasks to keep running at once (multi-issue inline bundles run in the supervisor session without spending extra child slots)"
     required: true
     default: "4"
   - name: mergeAfterImplementation
@@ -121,22 +121,26 @@ Run a parallel implementation batch for `{{repoFullName}}`: select several issue
 A **work unit** is one of:
 
 - a single issue → one child task → one PR that closes that issue (`execution: "child"`), or
-- an **inline bundle** of 2–3 tightly related issues → delivered by this supervisor itself, in this session → one PR that closes every delivered member (`execution: "inline-bundle"`). It is selectable only when `approvePlan=true`, the run is interactive (`HEADLESS=0`), and the repo passed the contention check (Phase 3.2).
+- an **inline bundle** of 2–6 tightly related issues → delivered by this supervisor itself, in this session → one PR that closes every delivered member (`execution: "inline-bundle"`). **Prefer bundling by default** whenever issues share files/modules, form a follow-up chain, or share a coherent surface so they share one worktree, one test run, one independent review, and one merge.
 
-Default to one issue per work unit. A bundle is **never** handed to a child: the
-issue-claim API still claims one issue atomically per child, so the spawn guard
-(`UNIT_COUNT > 1`) and the child-template contract stay exactly as they were.
-Headless runs and contested repos never bundle; that needs server multi-claim
-(RFC Follow-up B).
+Default to **multi-issue inline bundles** whenever grouping makes sense (saving
+per-issue test, review, and merge overhead). Use single-issue child units when
+issues are unrelated, large/complex (`route: strong`), cross too many modules, or
+cannot safely be combined in one reviewable PR. A bundle is **never** handed to
+a child: the issue-claim API still claims one issue atomically per child, so the
+spawn guard (`UNIT_COUNT > 1`) and the child-template contract stay exactly as
+they were. Always protect every bundle member with the write-ahead assignment
+ledger (`$BUNDLE_FILE`) and primary claim lease (Phase 4b).
 
 `{{mergeAfterImplementation}}` controls the terminal policy:
 
 - `true`: every selected issue must have a merged PR, or an explicitly recorded non-code blocker.
 - `false`: every selected issue must have an open PR with local verification and green or pending CI, or an explicitly recorded blocker.
 
-This playbook is a parent/orchestrator. The parent selects and supervises
-work units. Child tasks implement one issue per PR. The only multi-issue unit is
-the inline bundle (Phase 4b), which this parent delivers itself.
+This playbook is a parent/orchestrator. The parent selects, bundles related
+work when sensible, delivers inline bundles (Phase 4b) itself, and supervises
+any child tasks spawned for standalone single-issue units. Child tasks implement
+one issue per PR.
 
 If you face a design choice the issue does not settle, pick the smallest implementation that satisfies the issue, note the choice and alternatives in the PR description, and continue. Do not stop to ask. When the choice is one the operator should see — a visible UI change, or a reversible decision with real trade-offs — use the opinion request flow (`asking-the-operator` skill, "Unattended tasks"; `ui-mockup-variants` for UI): publish the material, link it on the issue and later on the PR, each with the `needs-operator-opinion` label, send one `kookr ask` without `--wait`, and carry on with the recommended option; from then on, start every comment you post on that item with `<!-- kookr:automation -->`. Only a hard-to-undo choice (data migration, deletion, external side effect) stops there, with the request open.
 
@@ -507,21 +511,23 @@ For each filtered issue:
 
    Record `route` and a one-line `reason` on the matrix row.
 
-### 3.2 Bundle related issues into one inline work unit (when allowed and efficient)
+### 3.2 Bundle related issues into one inline work unit (preferred default when sensible)
 
-Default is **one issue per work unit, delivered by a child**. A bundle is the
-exception: 2–3 small related issues delivered **inline by this supervisor**, in
-one PR. A bundle is never given to a child (the issue-claim API claims one issue
-per child atomically), so the Phase 4 spawn guard stays as written. It is allowed
-only when **all** of these hold (RFC unified-issue-delivery R6a):
+**Prefer grouping related issues into a single multi-issue inline bundle** (one
+PR, one test run, one independent review, one merge) delivered **inline by this
+supervisor**, rather than spawning one Kookr task per issue and paying the full
+test/review/merge overhead on each. A bundle is never given to a child (the
+issue-claim API claims one issue per child atomically), so the Phase 4 spawn
+guard stays as written. Bundle 2–6 cohesive issues whenever **all** of these
+safety conditions hold:
 
-1. **Approval.** `approvePlan` is `true` **and** `HEADLESS=0` (Headless gate). A human approves the exact bundle in Phase 3a. A headless run, or `approvePlan=false`, never bundles.
-2. **Uncontested repo.** No other autonomous launcher draws from this repo's pool. Run the contention check below. Any `contested` result, including a failed lookup, keeps every member a single-issue child unit.
-3. **Size.** 2–3 issues, each small enough that the combined change is one reviewable PR (one coherent surface, a handful of modules).
-4. **No dependencies.** No member depends on another, and none has an open PR.
+1. **Scope & approval.** Bundling is allowed in both interactive (`HEADLESS=0`) and unattended/headless (`HEADLESS=1`, `approvePlan=false`) runs. When `approvePlan=true`, the operator still approves the exact bundle in Phase 3a before delivery begins.
+2. **Contention / disjointness.** Run the contention check below (`bundle_contention_check`). Prefer an `uncontested` repo. When another live task exists on the same repo solely on **disjoint** files/claims (verified via `kookr issue owner`, open PRs, and active claim globs), you may still inline-bundle issues whose write scope is strictly disjoint from all live tasks/claims — recording the disjointness check in `$STATE_FILE`. When another launcher is actively pulling from the *same* unguarded issue pool or lookup fails, keep every member a single-issue child unit (`bundle skipped: contested repo (multi-issue PRs there need server multi-claim, RFC Follow-up B)`).
+3. **Size.** 2–6 small-to-medium issues whose combined diff remains one coherent, reviewable PR (one module, tightly coupled subsystem, or follow-up chain).
+4. **No external conflicts.** No member has an open PR or foreign live claim. Related issues inside the same bundle *may* depend on each other or touch the same file (that is the main speedup — serializing them in one branch beats sequential PRs).
 5. **One trust class.** Every member's author is `$CURRENT_USER` or, with `allowOtherAuthors=true`, all members are trusted by the same rule. Never mix trusted and untrusted issue bodies in one bundle.
-6. **Routing.** Every member routes `direct` (Phase 3.1 step 6). A `strong` member is delivered alone.
-7. **Affinity and efficiency.** At least one strong reason: shared write scope, one is the natural follow-up of another, the same root cause or API surface, or an explicit operator note that they ship together. One agent and one PR must be clearly cheaper than separate children.
+6. **Routing.** Prefer `direct` members (Phase 3.1 step 6). Small `strong` review-followup or contract-pin issues touching the exact same file as the bundle may join when keeping them together avoids a duplicate full test/review cycle.
+7. **Affinity and efficiency.** At least one concrete reason: shared write scope (same file/module), natural follow-up chain, same root cause or API surface, or an explicit operator note that they ship together. One branch, one gate, one review, and one PR must be meaningfully cheaper than separate children.
 8. **Free of other assignees.** Every member is unassigned or already assigned to `$CURRENT_USER`. An issue assigned to someone else is never bundled.
 
 Do **not** bundle large independent features, unrelated drive-bys, or issues whose
@@ -653,8 +659,8 @@ Hard concurrency rules apply between work units:
 - If a repo habitually requires changelog entries, either select only one work unit touching the changelog or add a parent-owned cleanup/serialization plan before spawning.
 - Prefer small, testable issues with clear acceptance criteria over large ambiguous issues.
 - The sum of issue counts across work units must be ≤ `targetIssueCount`.
-- At most one `inline-bundle` unit per run, and its issues never appear in another unit.
-- A bundle's `branch` is `fix-issue-<N1>-issue-<N2>[-issue-<N3>]-<slug>`: members in ascending order, `<slug>` lowercase `[a-z0-9-]`, at most 30 characters. **It must contain every member as `issue-<N>` and must not contain `/`**, because the branch name becomes the worktree directory. Implement-github-issue's duplicate-PR check (`grep -qE "(^|[-_./])issue[-_.]${N}([-_.]|$)"`) then matches each member individually, so no other launcher re-picks one while the bundle PR is open.
+- Each `inline-bundle` unit owns disjoint files from every other work unit (and from any live sibling claim), and its issues never appear in another unit. Multiple inline bundles are allowed sequentially or across disjoint surfaces; deliver one inline bundle at a time in this session.
+- A bundle's `branch` is `fix-issue-<N1>-issue-<N2>[...]-<slug>`: members in ascending order, `<slug>` lowercase `[a-z0-9-]`, at most 30 characters. **It must contain every member as `issue-<N>` and must not contain `/`**, because the branch name becomes the worktree directory. Implement-github-issue's duplicate-PR check (`grep -qE "(^|[-_./])issue[-_.]${N}([-_.]|$)"`) then matches each member individually, so no other launcher re-picks one while the bundle PR is open.
 
 Write the final matrix to `$SELECTION_FILE` (or to `$PROPOSAL_FILE` when `approvePlan=true` — see Phase 3a). If fewer than one work unit is safe — the backlog is drained or every remaining candidate is unsafe/blocked/duplicate — do **not** call `AskUserQuestion` and do **not** strand. Run the **Report-and-exit protocol** (Phase 7): it writes the structured empty-backlog report and the `blocked-empty` outcome record, then terminates the run (headless: `completed`; interactive `ask`: it may still surface the situation via a single `AskUserQuestion`, but only when `HEADLESS=0`).
 
@@ -1171,15 +1177,16 @@ genuinely failed:
 - the task id came back but the task was lost before its session started (never
   appeared in `/api/tasks`, or was pruned before first activity).
 
-The second is an **approved inline bundle** (Phase 4b): the plan was approved by
-the operator in an interactive run (`approvePlan=true`, `HEADLESS=0`), the unit
-is `execution: "inline-bundle"`, and the repo passed the contention check
-immediately before delivery. No spawn is attempted for it, so there is no
-`spawn-failed` step: its trail is `inline-bundle → parent-takeover → delivering →
-delivered → merged`, with the trigger recorded as `note: "inline bundle:
-approved plan, uncontested repo"` on the `inline-bundle` and `parent-takeover`
-entries. Everything below (lease, `delivery` owner, trail, merge sweep,
-accounting) applies to it unchanged. Outside these two triggers the parent never
+The second is an **approved inline bundle** (Phase 4b): the unit is
+`execution: "inline-bundle"`, satisfies Phase 3.2's safety/disjointness rules
+(operator-approved when `approvePlan=true`, or standing operator-authorized
+bundling when `approvePlan=false`), and protects every member with the primary
+claim lease plus the write-ahead `$BUNDLE_FILE` assignment ledger. No spawn is
+attempted for it, so there is no `spawn-failed` step: its trail is
+`inline-bundle → parent-takeover → delivering → delivered → merged`, with the
+trigger recorded as `note: "inline bundle: ..."` on the `inline-bundle` and
+`parent-takeover` entries. Everything below (lease, `delivery` owner, trail,
+merge sweep, accounting) applies to it unchanged. Outside these two triggers the parent never
 delivers a unit itself.
 
 A child that spawned and is merely slow is **not** a trigger — supervise it per
@@ -1239,13 +1246,13 @@ jq accounting assertion above — lives in
 doc-guard `pnpm validate:parent-fallback` fails CI if this contract is dropped
 here.
 
-## Phase 4b: Inline bundle delivery (approved interactive runs on uncontested repos)
+## Phase 4b: Inline bundle delivery (preferred default for related issues)
 
 Skip this phase unless `$SELECTION_FILE` holds a unit with `execution: "inline-bundle"`. This supervisor delivers the bundle **itself**, in this session. It spawns nothing for it, so the `UNIT_COUNT > 1` guard in Phase 4 and the child-template contract are untouched. Entering this path is the **second trigger** of the Parent-implementer fallback, and all of that section's bookkeeping applies.
 
 Let `MEMBERS` be the unit's issues (ascending), `PRIMARY` the lowest, `BRANCH` the unit's `branch` (Phase 3.3), and `BUNDLE_TITLE` its title.
 
-**1. Re-verify, then protect.** Time has passed since approval, so before touching any issue re-check the conditions, in order, and demote the whole unit on the first failure: `HEADLESS=0` and `approvePlan=true`; `bundle_contention_check` (Phase 3.2) prints `uncontested`; no member has gained an assignee other than `$CURRENT_USER`, an open PR, or a live claim by another task (`check_spawn_issue_claim` for every member). **Demote** means: rewrite each member as its own `execution: "child"` unit in `$SELECTION_FILE`, release any assignment already made and release the primary's claim if it was taken (`kookr issue release "$PRIMARY" --repo "$REPO"`), append `bundle demoted: <why>` to `$STATE_FILE`, and continue with Phase 4 for them. Then:
+**1. Re-verify, then protect.** Time may have passed since planning, so before touching any issue re-check the conditions, in order, and demote the whole unit on the first failure: when `approvePlan=true`, verify plan approval matches this exact bundle; run `bundle_contention_check` (Phase 3.2) — if contested solely by a task with verified disjoint claims/files, record that evidence in `$STATE_FILE`, otherwise demote; verify no member has gained an assignee other than `$CURRENT_USER`, an open PR, or a live claim by another task (`check_spawn_issue_claim` for every member). **Demote** means: rewrite each member as its own `execution: "child"` unit in `$SELECTION_FILE`, release any assignment already made and release the primary's claim if it was taken (`kookr issue release "$PRIMARY" --repo "$REPO"`), append `bundle demoted: <why>` to `$STATE_FILE`, and continue with Phase 4 for them. Then:
 
 - Claim the primary: `kookr issue claim "$PRIMARY" --repo "$REPO"` (exit 0 = granted; exit 6 = a live task holds it, so demote).
 - Assign every member to `$CURRENT_USER`. The queue feeder and the goal supervisor skip assigned issues, so this is what protects the secondaries, which the single-issue claim cannot. Write the ledger **before** each edit, so a crash between the two is still recoverable:
@@ -1584,7 +1591,7 @@ Ralph loop mode, ignore this — the loop owns the task lifecycle and the
 - Stopping at a completed prior run when the launch request asks for another batch and open eligible issues remain.
 - Asking the user to find new issues after a terminal prior run instead of carrying completed issues forward as exclusions.
 - Spawning work units first and checking file overlap later.
-- Handing a multi-issue bundle to a child, or bundling in a headless run, with `approvePlan=false`, or on a contested repo (inline bundles need an approved interactive run and a passing contention check).
+- Handing a multi-issue bundle to a child (multi-issue bundles are delivered inline by the supervisor via Phase 4b with primary claim + `$BUNDLE_FILE` ledger, because `--claim-issue` claims one issue per child atomically).
 - Leaving a bundle member assigned to `$CURRENT_USER` after it did not ship, or removing an assignment this run did not add.
 - Bundling large independent features into a mega-PR just to reduce task count.
 - Letting every child touch `CHANGELOG.md`, release notes, README, or lockfiles in a concurrent batch.

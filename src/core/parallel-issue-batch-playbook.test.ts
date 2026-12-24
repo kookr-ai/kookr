@@ -974,10 +974,9 @@ describe('parallel-issue-batch playbook: uncontested interactive bundles (RFC un
     expect(content).toContain('It must contain every member as `issue-<N>` and must not contain `/`');
   });
 
-  test('bundles need approval AND an interactive run, and a contested repo says why in the plan row', () => {
+  test('bundles default to grouping related issues safely (including headless) and never go to a child', () => {
     const rules = content.slice(content.indexOf('### 3.2 Bundle related issues'), content.indexOf('### 3.3 Selection matrix shape'));
-    expect(rules).toContain('`approvePlan` is `true` **and** `HEADLESS=0`');
-    expect(rules).toContain('Any `contested` result, including a failed lookup');
+    expect(rules).toContain('Bundling is allowed in both interactive (`HEADLESS=0`) and unattended/headless (`HEADLESS=1`, `approvePlan=false`) runs');
     expect(rules).toContain('bundle skipped: contested repo (multi-issue PRs there need server multi-claim, RFC Follow-up B)');
     expect(rules).toContain('A bundle is never given to a child');
   });
