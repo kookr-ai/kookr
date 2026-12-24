@@ -441,7 +441,8 @@ describe('answerMatchClient', () => {
   afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
   it('sends spoken words only to the chosen service, with its key', async () => {
-    vi.stubEnv('KOOKR_BASETEN_API_KEY', 'baseten-key');
+    vi.stubEnv('KOOKR_BASETEN_API_KEY', 'env-baseten');
+    vi.stubEnv('OPENROUTER_API_KEY', 'env-openrouter');
     const calls: Array<{ url: string; auth: string | null }> = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
       calls.push({ url: String(url), auth: new Headers(init.headers).get('authorization') });
@@ -449,6 +450,27 @@ describe('answerMatchClient', () => {
     }));
     await answerMatchClient({ provider: 'openrouter', apiKey: 'or-key', model: 'm', baseUrl: 'https://openrouter.ai/api/v1' })
       .complete({ system: 's', userMessage: 'u', maxTokens: 10, timeoutMs: 1000 });
-    expect(calls).toEqual([{ url: 'https://openrouter.ai/api/v1/chat/completions', auth: 'Bearer or-key' }]);
+    await answerMatchClient({ provider: 'baseten', apiKey: 'b-key', model: 'm', baseUrl: 'https://baseten.test/v1' })
+      .complete({ system: 's', userMessage: 'u', maxTokens: 10, timeoutMs: 1000 });
+    expect(calls).toEqual([
+      { url: 'https://openrouter.ai/api/v1/chat/completions', auth: 'Bearer or-key' },
+      { url: 'https://baseten.test/v1/chat/completions', auth: 'Bearer b-key' },
+    ]);
+    expect(() => answerMatchClient({ provider: 'openrouter', apiKey: ' ', model: 'm', baseUrl: 'https://openrouter.ai/api/v1' })).toThrow('no openrouter key');
+  });
+
+  it('gives up on OpenRouter after 6 s, whatever the general timeout setting says', async () => {
+    vi.stubEnv('KOOKR_LLM_TIMEOUT_MS', '60000');
+    const timeout = vi.spyOn(globalThis, 'setTimeout');
+    const abortTimeout = vi.spyOn(AbortSignal, 'timeout');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: '{}' } }] }), { status: 200 })));
+    await answerMatchClient({ provider: 'openrouter', apiKey: 'k', model: 'm', baseUrl: 'https://openrouter.ai/api/v1' })
+      .complete({ system: 's', userMessage: 'u', maxTokens: 10, timeoutMs: 6000 });
+    const waits = [...timeout.mock.calls.map((c) => c[1]), ...abortTimeout.mock.calls.map((c) => c[0])];
+    timeout.mockRestore();
+    abortTimeout.mockRestore();
+    expect(waits).toContain(6000);
+    expect(waits).not.toContain(20_000);
+    expect(waits).not.toContain(60_000);
   });
 });

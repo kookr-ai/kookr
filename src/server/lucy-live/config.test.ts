@@ -20,6 +20,12 @@ describe('resolveLucyLiveBrain', () => {
     expect(resolveLucyLiveBrain(KEYS)).toMatchObject({ provider: 'baseten', apiKey: 'b' });
   });
 
+  it('reads each service\'s own model and address only', () => {
+    const env = { ...KEYS, KOOKR_LLM_MODEL: 'om', KOOKR_LLM_BASE_URL: 'http://o', KOOKR_BASETEN_MODEL: 'bm', KOOKR_BASETEN_BASE_URL: 'http://b' };
+    expect(resolveLucyLiveBrain({ ...env, KOOKR_LUCY_OPERATOR_PROVIDER: 'openrouter' })).toMatchObject({ model: 'om', baseUrl: 'http://o', serviceName: 'OpenRouter' });
+    expect(resolveLucyLiveBrain({ ...env, KOOKR_LUCY_OPERATOR_PROVIDER: 'baseten' })).toMatchObject({ model: 'bm', baseUrl: 'http://b' });
+  });
+
   it('uses OpenRouter when it has the only key, and never swaps a named service that has none', () => {
     expect(resolveLucyLiveBrain({ OPENROUTER_API_KEY: 'o' })).toMatchObject({ provider: 'openrouter', apiKey: 'o' });
     expect(resolveLucyLiveBrain({ KOOKR_BASETEN_API_KEY: 'b', KOOKR_LUCY_OPERATOR_PROVIDER: 'openrouter' })).toBeNull();

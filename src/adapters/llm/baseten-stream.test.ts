@@ -143,6 +143,17 @@ describe('streamBasetenChat', () => {
   });
 });
 
+describe('serviceName', () => {
+  it('names the configured service in errors', async () => {
+    const fetchImpl = (async () => new Response('down', { status: 500 })) as unknown as typeof fetch;
+    const run = async (config: BasetenStreamConfig): Promise<void> => {
+      for await (const _ of streamBasetenChat(config, { messages: [] }, fetchImpl)) void _;
+    };
+    await expect(run({ ...CONFIG, serviceName: 'OpenRouter' })).rejects.toThrow('OpenRouter returned HTTP 500');
+    await expect(run(CONFIG)).rejects.toThrow('Baseten returned HTTP 500');
+  });
+});
+
 describe('readBasetenStreamConfig', () => {
   it('returns null without a key and prefers the Kookr-scoped key', () => {
     expect(readBasetenStreamConfig({})).toBeNull();

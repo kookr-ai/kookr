@@ -257,7 +257,8 @@ function matchWithHelperModel(brain: LucyLiveBrain): (req: { transcript: string;
 export function answerMatchClient(brain: LucyLiveBrain): LlmClient {
   const client = brain.provider === 'openrouter'
     ? createOpenRouterLlmClientFromEnv({
-      ...process.env,
+      KOOKR_LLM_HTTP_REFERER: process.env.KOOKR_LLM_HTTP_REFERER,
+      KOOKR_LLM_APP_TITLE: process.env.KOOKR_LLM_APP_TITLE,
       KOOKR_OPENROUTER_API_KEY: brain.apiKey,
       KOOKR_LLM_MODEL: brain.model,
       KOOKR_LLM_BASE_URL: brain.baseUrl,
