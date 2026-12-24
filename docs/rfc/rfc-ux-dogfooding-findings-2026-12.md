@@ -51,7 +51,7 @@ COMPLETED: UX Dogfood Loop, 8m ago". The page's "COMPLETED" tile read 19, while 
 completed and 7 terminated tasks at 00:12. The task record contradicts itself: `terminationReason`
 is `unknown`, while `disposition.reason` is `launch_error` with the full explanation.
 
-**Root cause.** `src/frontend/components/OverviewEmptyState.tsx:438` lists every finished task under one "completed" heading
+**Root cause.** `src/frontend/components/OverviewEmptyState.tsx:445` lists every finished task under one "completed" heading
 and never reads the task's status; the task rail next to it does, and marks the same row
 "Terminated" in red. On the server, the failed-launch path (`src/server/launch-service.ts:3002`)
 ends the task without passing on the reason it has just recorded.
