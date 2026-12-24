@@ -2275,9 +2275,12 @@ describe('LocalDtachBackend verifyRecoveredSession', () => {
     expect(findings.some((f) => f.kind === 'stale_agent')).toBe(false);
 
     // The agent was only quiet: once its terminal delivers output again, the finding is withdrawn.
+    // The first chunk after a silent attach counts as its redraw, so keep the agent talking.
     expect(backend.getStats().lastError).toMatchObject({ kind: 'session-recovery-unverified', id });
-    await backend.write(id, new TextEncoder().encode('awake\n'));
-    await expect.poll(() => backend!.getStats().lastError, { timeout: 10_000 }).toBeNull();
+    await expect.poll(async () => {
+      await backend!.write(id, new TextEncoder().encode('awake\n'));
+      return backend!.getStats().lastError;
+    }, { timeout: 10_000, interval: 100 }).toBeNull();
     expect(backend.getStats().lastRecoveredAt).toBeTypeOf('number');
 
     await backend.killSession(id);
