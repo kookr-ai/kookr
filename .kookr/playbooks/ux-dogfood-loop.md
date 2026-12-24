@@ -72,7 +72,7 @@ the first run of this loop) — match its format and depth.
    branch is deleted on the remote too, so also check
    `gh pr list --state merged --head <branch>`), the live dashboard still shows
    what that run measured, and landing those fixes is worth more than finding the same things
-   again: push them first and open their pull requests (merge them in Phase 5, as in "Deliver like every other
+   again: push them first and open their pull requests (merge them in Phase 5; do not ask, see "Deliver like every other
    task").
    Before reporting a branch as unpushed, read the latest run's findings document
    (`docs/rfc/rfc-ux-dogfooding-findings-*.md`, the highest run number, on `origin/main`

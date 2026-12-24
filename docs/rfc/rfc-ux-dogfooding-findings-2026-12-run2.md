@@ -43,7 +43,8 @@ that no longer mattered.
 **Root cause.** The rule exists for agents that hang after merging (#1560), so it counts from the moment the server
 first sees the merge and never asks whether the agent is still active (`classifyDeliveredCompletion`, `src/core/completion/delivered-task-completion.ts:292`).
 The server already knows whether an agent is waiting on background work (`Watchdog.isBackgroundParked`,
-`src/core/watchdog.ts:458`), and the hung-task reaper respects it, but this rule never asks. It does wait for other
+`src/core/watchdog.ts:458`), and the check that marks a task as
+probably hung respects it (`isTaskHungSuspect`, `src/core/hung-task-reaper.ts:213`), but this rule never asks. It does wait for other
 things: another open pull request, an unsent operator draft, a paused provider, new work requested after the
 merge. None applied in time: a background command
 opened the next pull request 39 seconds before the close, and nothing shows the server had seen it by then.
