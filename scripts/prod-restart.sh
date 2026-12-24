@@ -593,8 +593,35 @@ sync_prod_env_symlink() {
   fi
 }
 
+# Let the next server read .env afresh. This shell may descend from the running
+# server (its own redeploy, or an agent's shell), which copied its .env values
+# into the environment; the server never overrides a variable that is already
+# set, so an edit to .env would be ignored. The server names those settings in
+# KOOKR_ENV_FILE_KEYS (src/server/env-file-settings.ts). Settings exported in a
+# shell Kookr did not start are not on the list and still win. KOOKR_PORT stays:
+# this script already waits on that port. The restart reason describes this
+# restart only, and has been recorded by now.
+drop_inherited_env_file_settings() {
+  unset KOOKR_RESTART_INTENT_REASON
+  local names="${KOOKR_ENV_FILE_KEYS:-}"
+  unset KOOKR_ENV_FILE_KEYS
+  [[ -n "$names" && -f "${APP_DIR}/.env" ]] || return 0
+  local name
+  local -a listed
+  IFS=',' read -r -a listed <<< "$names"
+  for name in "${listed[@]}"; do
+    [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    case "$name" in
+      PATH | HOME | KOOKR_PORT | APP_DIR | LOG_FILE | PID_FILE | KOOKR_DIR) continue ;;
+    esac
+    unset "$name"
+  done
+  echo "Settings taken from ${APP_DIR}/.env are read afresh by the new server"
+}
+
 start_server() {
   sync_prod_env_symlink
+  drop_inherited_env_file_settings
   rm -f "$PID_FILE"
   mkdir -p "$KOOKR_DIR"
   validate_log_generations

@@ -7,12 +7,14 @@ import {
   resolvePackageAssetPath,
   resolveVendoredDtachCandidates,
 } from './package-paths.js';
+import { publishEnvFileKeys } from './env-file-settings.js';
 
 // Load optional .env file if present (for ANTHROPIC_API_KEY and other config).
 // Must run before reading process.env below. Checks cwd first, then the Kookr
 // package root so globally linked invocations still pick up Kookr's .env, and
-// stays silent when no .env exists.
-loadOptionalEnvFile();
+// stays silent when no .env exists. The names it set are published so a restart
+// that starts from this server's environment reads .env afresh.
+publishEnvFileKeys(loadOptionalEnvFile());
 import { LocalDtachBackend } from '../adapters/local-dtach-backend.js';
 import { installLiveScreenModelsFromEnv } from './terminal-live-screen-models.js';
 import { TerminalHostBackend } from './terminal-host.js';
