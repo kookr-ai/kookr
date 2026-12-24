@@ -23,7 +23,9 @@ describe('resolveLucyLiveBrain', () => {
 
   it('reads each service\'s own model and address only', () => {
     const env = { ...KEYS, KOOKR_LLM_MODEL: 'om', KOOKR_LLM_BASE_URL: 'http://o', KOOKR_LLM_HTTP_REFERER: 'http://r', KOOKR_LLM_APP_TITLE: 'T', KOOKR_BASETEN_MODEL: 'bm', KOOKR_BASETEN_BASE_URL: 'http://b' };
-    expect(resolveLucyLiveBrain({ ...env, KOOKR_LUCY_OPERATOR_PROVIDER: 'openrouter' })).toMatchObject({ model: 'om', baseUrl: 'http://o', serviceName: 'OpenRouter', reasoningField: 'object', httpReferer: 'http://r', appTitle: 'T' });
+    expect(resolveLucyLiveBrain({ ...env, KOOKR_LUCY_OPERATOR_PROVIDER: 'openrouter' })).toMatchObject({ model: 'om', baseUrl: 'http://o', serviceName: 'OpenRouter', reasoningField: 'object', httpReferer: 'http://r', appTitle: 'T', extraHeaders: { 'X-Title': 'T', 'HTTP-Referer': 'http://r' } });
+    expect(resolveLucyLiveBrain({ OPENROUTER_API_KEY: 'o' })?.extraHeaders).toEqual({ 'X-Title': 'Kookr' });
+    expect(resolveLucyLiveBrain({ ...env, KOOKR_LUCY_OPERATOR_PROVIDER: 'baseten' })).not.toHaveProperty('extraHeaders');
     expect(resolveLucyLiveBrain({ ...env, KOOKR_LUCY_OPERATOR_PROVIDER: 'baseten' })).toMatchObject({ model: 'bm', baseUrl: 'http://b' });
   });
 

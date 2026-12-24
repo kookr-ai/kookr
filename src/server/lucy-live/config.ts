@@ -43,6 +43,8 @@ export function resolveLucyLiveBrain(env: Record<string, string | undefined>): L
   }
   const apiKey = env.KOOKR_OPENROUTER_API_KEY?.trim() || env.OPENROUTER_API_KEY?.trim();
   if (!apiKey) return null;
+  const httpReferer = env.KOOKR_LLM_HTTP_REFERER?.trim() || undefined;
+  const appTitle = env.KOOKR_LLM_APP_TITLE?.trim() || undefined;
   return {
     provider: 'openrouter',
     serviceName: 'OpenRouter',
@@ -50,8 +52,9 @@ export function resolveLucyLiveBrain(env: Record<string, string | undefined>): L
     apiKey,
     model: env.KOOKR_LLM_MODEL?.trim() || OPENROUTER_MODEL,
     baseUrl: env.KOOKR_LLM_BASE_URL?.trim() || OPENROUTER_BASE_URL,
-    httpReferer: env.KOOKR_LLM_HTTP_REFERER?.trim() || undefined,
-    appTitle: env.KOOKR_LLM_APP_TITLE?.trim() || undefined,
+    httpReferer,
+    appTitle,
+    extraHeaders: { 'X-Title': appTitle ?? 'Kookr', ...(httpReferer ? { 'HTTP-Referer': httpReferer } : {}) },
   };
 }
 

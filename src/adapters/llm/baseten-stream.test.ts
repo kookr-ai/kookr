@@ -80,6 +80,17 @@ describe('streamBasetenChat', () => {
     expect((seen?.init.headers as Record<string, string>).authorization).toBe('Bearer k');
   });
 
+  it('sends the extra headers of the service, which cannot replace the key', async () => {
+    let headers: Record<string, string> = {};
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      headers = init.headers as Record<string, string>;
+      return streamOf([sse(delta('Hi')), sse('[DONE]')]);
+    }) as unknown as typeof fetch;
+    const config = { ...CONFIG, extraHeaders: { 'X-Title': 'T', authorization: 'other' } };
+    await collect(streamBasetenChat(config, { messages: [] }, fetchImpl));
+    expect(headers).toMatchObject({ 'X-Title': 'T', authorization: 'Bearer k' });
+  });
+
   it('throws an http error without leaking the key', async () => {
     const fetchImpl = (async () => new Response('nope', { status: 401 })) as unknown as typeof fetch;
     const err = await collect(streamBasetenChat(CONFIG, { messages: [] }, fetchImpl)).catch((e: unknown) => e);

@@ -21,6 +21,8 @@ export interface BasetenStreamConfig {
   serviceName?: string;
   /** How the service takes the reasoning setting. Default `effort` (Baseten); OpenRouter uses `object`. */
   reasoningField?: 'effort' | 'object';
+  /** Extra request headers, such as OpenRouter's app attribution. */
+  extraHeaders?: Record<string, string>;
 }
 
 /** Same environment lookup as `createBasetenLlmClientFromEnv`; null when no key is set. */
@@ -195,7 +197,7 @@ export async function* streamBasetenChat(
     try {
       res = await fetchImpl(`${config.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` },
+        headers: { ...config.extraHeaders, 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` },
         body: JSON.stringify({
           model: config.model,
           messages: req.messages,
