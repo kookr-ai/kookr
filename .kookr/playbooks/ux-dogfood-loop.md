@@ -265,6 +265,9 @@ Screenshot/automation notes that save an hour:
   configured one, and may be the agent with an open problem. Read the latest findings for one first. Run 3 of
   December 2026 lost its first task to a failure run 1 had already described. And after selecting a project with one
   waiting task, that task is already open: check `aria-current="true"` instead of clicking its row, which times out.
+- **Do not search all of `~/.kookr/activity`.** A `grep` over the folder ran past two minutes. Look up the session id first
+  (on the question, or on the task) and open that one file, with its older part `<session>.jsonl.1`: without it, a session that
+  was active looks silent.
 - **No `&` inside a background command.** The harness then reports it finished at once and
   never notifies; let the harness do the backgrounding.
 - **Create worktrees one after the other.** Several `git worktree add` at once collide on the lock of `.git/config`: the
@@ -314,6 +317,10 @@ whether to proceed to implementation.
 
 ## Phase 5 — Close the loop
 
+- **Close your own questions before you end.** `kookr ask cancel <id>` works only for the task that asked, so
+  a question left open and out of date keeps reminding the operator, and no later run can withdraw it. An answer
+  that comes after your task has ended reaches no agent: put decisions that can wait on a GitHub issue. In the last
+  iteration of a chain, put them all there, with every finding of the chain that is still open.
 - If the session surfaced lessons about *this playbook's process itself*,
   update this playbook in the same PR as the RFC.
 - **Merge last, all together.** Kookr can close a task about ten minutes after its first merge and
