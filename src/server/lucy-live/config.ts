@@ -8,6 +8,7 @@
 
 import { readBasetenStreamConfig, type BasetenStreamConfig } from '../../adapters/llm/baseten-stream.js';
 import { DEFAULT_BASE_URL as OPENROUTER_BASE_URL, DEFAULT_MODEL as OPENROUTER_MODEL } from '../../adapters/llm/openrouter-client.js';
+import { isKillSwitchValue } from '../../core/default-on-flag.js';
 import type { LucyLiveStatus } from '../../shared/contracts/lucy-live.js';
 
 export type LucyLiveBrain = BasetenStreamConfig & {
@@ -21,6 +22,16 @@ export type LucyLiveBrain = BasetenStreamConfig & {
 function namedService(env: Record<string, string | undefined>): 'openrouter' | 'baseten' | undefined {
   const name = env.KOOKR_LUCY_OPERATOR_PROVIDER?.trim().toLowerCase();
   return name === 'openrouter' || name === 'baseten' ? name : undefined;
+}
+
+/**
+ * The start-up warning for a `KOOKR_LUCY_OPERATOR_PROVIDER` that names no known service. Lucy's typed
+ * conversation reports the same typo itself, so this speaks only when that one is switched off.
+ */
+export function unknownServiceWarning(env: Record<string, string | undefined>): string | undefined {
+  const name = env.KOOKR_LUCY_OPERATOR_PROVIDER?.trim();
+  if (!name || namedService(env) || !isKillSwitchValue(env.KOOKR_LUCY_OPERATOR)) return undefined;
+  return `KOOKR_LUCY_OPERATOR_PROVIDER="${name.slice(0, 40)}" is not one of baseten, openrouter; choosing by which key is configured.`;
 }
 
 const MISSING_KEY_HINT = {

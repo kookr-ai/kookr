@@ -191,13 +191,18 @@ export async function* streamBasetenChat(
     return new BasetenStreamError('network', `${service} stream failed: ${reason}`);
   };
 
+  // Set last, and through Headers: whatever its letter case, an extra header cannot replace the key.
+  const headers = new Headers(config.extraHeaders);
+  headers.set('content-type', 'application/json');
+  headers.set('authorization', `Bearer ${config.apiKey}`);
+
   try {
     arm();
     let res: Response;
     try {
       res = await fetchImpl(`${config.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
         method: 'POST',
-        headers: { ...config.extraHeaders, 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` },
+        headers,
         body: JSON.stringify({
           model: config.model,
           messages: req.messages,

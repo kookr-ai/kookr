@@ -147,4 +147,16 @@ describe('createLucyLiveRuntime', () => {
     await vi.waitFor(() => expect(managed.status().available).toBe(true));
     expect(warn).not.toHaveBeenCalled();
   });
+
+  it('warns about a misspelt service name only when the typed conversation, which reports it too, is off', async () => {
+    const start = async (extra: Record<string, string>) => {
+      const warn = vi.fn();
+      await createLucyLiveRuntime({ env: { ...KEYED, KOOKR_LUCY_EARS_URL: 'ws://127.0.0.1:8095', ...extra }, ttsUrl: 'http://tts', warn, build: build() }).ready;
+      return warn.mock.calls.flat();
+    };
+    expect(await start({ KOOKR_LUCY_OPERATOR: '0', KOOKR_LUCY_OPERATOR_PROVIDER: 'openroutr' })).toEqual([expect.stringContaining('"openroutr"')]);
+    expect(await start({ KOOKR_LUCY_OPERATOR_PROVIDER: 'openroutr' })).toEqual([]);
+    expect(await start({ KOOKR_LUCY_OPERATOR: '0', KOOKR_LUCY_OPERATOR_PROVIDER: ' OpenRouter ' })).toEqual([]);
+    expect(await start({ KOOKR_LUCY_OPERATOR: '0' })).toEqual([]);
+  });
 });

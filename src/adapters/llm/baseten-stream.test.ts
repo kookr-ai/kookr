@@ -77,18 +77,18 @@ describe('streamBasetenChat', () => {
     expect(seen?.url).toBe('https://example.test/v1/chat/completions');
     const body = JSON.parse(String(seen?.init.body));
     expect(body).toMatchObject({ model: 'm', stream: true, max_tokens: 200, temperature: 0.3, reasoning_effort: 'none' });
-    expect((seen?.init.headers as Record<string, string>).authorization).toBe('Bearer k');
+    expect(new Headers(seen?.init.headers).get('authorization')).toBe('Bearer k');
   });
 
   it('sends the extra headers of the service, which cannot replace the key', async () => {
-    let headers: Record<string, string> = {};
+    let headers = new Headers();
     const fetchImpl = (async (_url: string, init: RequestInit) => {
-      headers = init.headers as Record<string, string>;
+      headers = new Headers(init.headers);
       return streamOf([sse(delta('Hi')), sse('[DONE]')]);
     }) as unknown as typeof fetch;
-    const config = { ...CONFIG, extraHeaders: { 'X-Title': 'T', authorization: 'other' } };
+    const config = { ...CONFIG, extraHeaders: { 'X-Title': 'T', Authorization: 'other', 'Content-Type': 'text/plain' } };
     await collect(streamBasetenChat(config, { messages: [] }, fetchImpl));
-    expect(headers).toMatchObject({ 'X-Title': 'T', authorization: 'Bearer k' });
+    expect(Object.fromEntries(headers)).toEqual({ 'x-title': 'T', authorization: 'Bearer k', 'content-type': 'application/json' });
   });
 
   it('throws an http error without leaking the key', async () => {
