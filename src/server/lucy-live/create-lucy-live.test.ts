@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 
 const mocks = vi.hoisted(() => ({
@@ -16,7 +16,7 @@ vi.mock('../../adapters/llm/baseten-stream.js', async (importOriginal) => ({
 }));
 vi.mock('../../adapters/tts-client.js', () => ({ synthesize: mocks.synthesize }));
 
-import { createLucyLive, type LucyLiveDeps } from './create-lucy-live.js';
+import { answerMatchClient, createLucyLive, type LucyLiveDeps } from './create-lucy-live.js';
 import { BasetenStreamError } from '../../adapters/llm/baseten-stream.js';
 import type { LucyLiveConfig } from './config.js';
 import type { LucyInteractionLog, LucyLiveTurnRecordInput } from '../lucy-interaction-log.js';
@@ -30,7 +30,7 @@ const SECRET = 'sk-1234567890abcdefghijklmnop';
 const CONFIG: LucyLiveConfig = {
   earsUrl: 'ws://ears',
   ttsUrl: 'http://tts',
-  brain: { apiKey: 'k', model: 'm', baseUrl: 'http://brain' },
+  brain: { provider: 'baseten', apiKey: 'k', model: 'm', baseUrl: 'http://brain' },
 };
 
 class FakeSocket extends EventEmitter {
@@ -434,5 +434,21 @@ describe('createLucyLive', () => {
       await runTurn(ws);
       expect(mocks.streamBasetenChat).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+describe('answerMatchClient', () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+  it('sends spoken words only to the chosen service, with its key', async () => {
+    vi.stubEnv('KOOKR_BASETEN_API_KEY', 'baseten-key');
+    const calls: Array<{ url: string; auth: string | null }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url: String(url), auth: new Headers(init.headers).get('authorization') });
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{}' } }] }), { status: 200 });
+    }));
+    await answerMatchClient({ provider: 'openrouter', apiKey: 'or-key', model: 'm', baseUrl: 'https://openrouter.ai/api/v1' })
+      .complete({ system: 's', userMessage: 'u', maxTokens: 10, timeoutMs: 1000 });
+    expect(calls).toEqual([{ url: 'https://openrouter.ai/api/v1/chat/completions', auth: 'Bearer or-key' }]);
   });
 });

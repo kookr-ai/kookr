@@ -3328,7 +3328,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   });
 
   // Lucy live (issue #3659): a spoken conversation. Needs the speech recogniser, a
-  // Baseten key and the speech service; otherwise the status route says which is missing.
+  // helper-model key and the speech service; otherwise the status route says which is missing.
   // With KOOKR_LUCY_EARS=true Kookr brings the recogniser up in the background, so the
   // runtime re-evaluates as it goes from starting to ready (no restart needed).
   const lucyLiveRuntime = createLucyLiveRuntime({

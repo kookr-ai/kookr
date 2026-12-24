@@ -12,15 +12,28 @@ import type { LucyLiveStatus } from '../../shared/contracts/lucy-live.js';
 
 export type LucyLiveBrain = BasetenStreamConfig & { provider: 'baseten' | 'openrouter' };
 
+/** The service the settings name for Lucy, if any. */
+function namedService(env: Record<string, string | undefined>): 'openrouter' | 'baseten' | undefined {
+  for (const value of [env.KOOKR_LUCY_OPERATOR_PROVIDER, env.KOOKR_LLM_PROVIDER]) {
+    const name = value?.trim().toLowerCase();
+    if (name === 'openrouter' || name === 'baseten') return name;
+  }
+  return undefined;
+}
+
+const MISSING_KEY_HINT = {
+  openrouter: 'set KOOKR_OPENROUTER_API_KEY or OPENROUTER_API_KEY',
+  baseten: 'set KOOKR_BASETEN_API_KEY or BASETEN_API_KEY',
+  either: 'set KOOKR_OPENROUTER_API_KEY or KOOKR_BASETEN_API_KEY',
+};
+
 /**
  * The model that writes Lucy's spoken answers; null when the chosen service has no key.
  * `KOOKR_LUCY_OPERATOR_PROVIDER` decides, then `KOOKR_LLM_PROVIDER`. When neither names one of
  * the two services, Baseten is used if it has a key, else OpenRouter.
  */
 export function resolveLucyLiveBrain(env: Record<string, string | undefined>): LucyLiveBrain | null {
-  const named = [env.KOOKR_LUCY_OPERATOR_PROVIDER, env.KOOKR_LLM_PROVIDER]
-    .map((value) => value?.trim().toLowerCase())
-    .find((value) => value === 'openrouter' || value === 'baseten');
+  const named = namedService(env);
   if (named !== 'openrouter') {
     const baseten = readBasetenStreamConfig(env);
     if (baseten) return { ...baseten, provider: 'baseten' };
@@ -55,7 +68,7 @@ export function resolveLucyLiveConfig(
   const earsUrl = env.KOOKR_LUCY_EARS_URL?.trim();
   if (!earsUrl) missing.push('the speech recogniser (set KOOKR_LUCY_EARS=true to let Kookr run it, or KOOKR_LUCY_EARS_URL for one you run; see lucy-ears/docker-compose.yml)');
   const brain = resolveLucyLiveBrain(env);
-  if (!brain) missing.push('the helper model (set KOOKR_OPENROUTER_API_KEY, or KOOKR_BASETEN_API_KEY for Baseten)');
+  if (!brain) missing.push(`the helper model (${MISSING_KEY_HINT[namedService(env) ?? 'either']})`);
   if (!ttsUrl) missing.push('the speech service (enable KOOKR_TTS or set KOOKR_TTS_URL)');
   if (!earsUrl || !brain || !ttsUrl) return { ok: false, reason: `Lucy live needs ${missing.join('; ')}.` };
   return { ok: true, config: { earsUrl, brain, ttsUrl } };

@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { earsUrlWarning, lucyLiveStatusOf, resolveLucyLiveBrain, resolveLucyLiveConfig } from './config.js';
 
+describe('missing helper key', () => {
+  it('names the key of the chosen service only', () => {
+    const reason = (env: Record<string, string>) => lucyLiveStatusOf(resolveLucyLiveConfig({ KOOKR_LUCY_EARS_URL: 'ws://x', ...env }, 'http://tts')).reason;
+    expect(reason({ KOOKR_LLM_PROVIDER: 'openrouter', KOOKR_BASETEN_API_KEY: 'b' })).toMatch(/OPENROUTER_API_KEY/);
+    expect(reason({ KOOKR_LLM_PROVIDER: 'openrouter', KOOKR_BASETEN_API_KEY: 'b' })).not.toMatch(/BASETEN/);
+    expect(reason({ KOOKR_LUCY_OPERATOR_PROVIDER: 'baseten', OPENROUTER_API_KEY: 'o' })).not.toMatch(/OPENROUTER/);
+  });
+});
+
 describe('resolveLucyLiveBrain', () => {
   const KEYS = { KOOKR_BASETEN_API_KEY: 'b', KOOKR_OPENROUTER_API_KEY: 'o' };
 

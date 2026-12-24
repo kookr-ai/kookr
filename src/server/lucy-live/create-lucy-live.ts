@@ -1,5 +1,5 @@
 /**
- * Builds the real Lucy live service: wires the speech recogniser, the Baseten stream,
+ * Builds the real Lucy live service: wires the speech recogniser, the helper-model stream,
  * the speech service, the live task list and the interaction log into the ports of
  * {@link LucyLiveSession}, and returns the connection handler the HTTP server calls
  * for each authenticated `/ws/lucy-live` upgrade.
@@ -23,7 +23,8 @@ import { redactSpeechSecrets } from '../../core/task-speech-summary.js';
 import { countSpokenWords, DISABLED_LUCY_INTERACTION_LOG, type LucyInteractionLog } from '../lucy-interaction-log.js';
 import type { LucyUnpromptedLog } from '../lucy-unprompted.js';
 import type { AnswerResult, DashboardAnswerInput, OperatorAskView } from '../../shared/contracts/asks.js';
-import { resolveLucyLiveBrain, type LucyLiveConfig } from './config.js';
+import type { LlmClient } from '../../core/llm-types.js';
+import type { LucyLiveBrain, LucyLiveConfig } from './config.js';
 import { LucyLiveSession, type LucyLivePorts } from './session.js';
 import { bindLucyLiveSocket } from './ws-handler.js';
 
@@ -107,7 +108,7 @@ export function createLucyLive(deps: LucyLiveDeps): LucyLiveService {
           },
           ...(deps.getAsks && deps.answerAsk ? {
             pendingAsks: () => pendingVoiceAsks(deps.getAsks!()),
-            matchAnswer: deps.matchAnswer ?? matchWithHelperModel,
+            matchAnswer: deps.matchAnswer ?? matchWithHelperModel(deps.config.brain),
             answerAsk: (askId: string, optionIndex: number) => deps.answerAsk!({ askId, optionIndex }),
           } : {}),
           ...(deps.getAsks ? {
@@ -236,20 +237,39 @@ async function* streamFromOperator(
 const ANSWER_MATCH_TIMEOUT_MS = 6000;
 
 /** The mapping call: one non-streaming completion, no reasoning, JSON out. A failure is reported to the caller, who then sends nothing. */
-async function matchWithHelperModel(req: { transcript: string; asks: readonly VoiceAskChoice[]; signal: AbortSignal }): Promise<AnswerMatch> {
-  const client = resolveLucyLiveBrain(process.env)?.provider === 'openrouter'
-    // OpenRouter's client raises short timeouts to 20 s unless told otherwise; she cannot wait that long.
-    ? createOpenRouterLlmClientFromEnv({ ...process.env, KOOKR_LLM_TIMEOUT_MS: String(ANSWER_MATCH_TIMEOUT_MS) })
-    : createBasetenLlmClientFromEnv({ ...process.env, KOOKR_BASETEN_REASONING_EFFORT: 'none' });
-  if (!client) throw new Error('no OpenRouter or Baseten key is configured');
-  const { system, user } = buildAnswerMatchPrompt(req.transcript, req.asks);
-  const raw = await client.complete({
-    system,
-    userMessage: user,
-    maxTokens: 60,
-    timeoutMs: ANSWER_MATCH_TIMEOUT_MS,
-    signal: req.signal,
-    responseFormat: { type: 'json_object' },
-  });
-  return parseAnswerMatch(raw, req.asks);
+function matchWithHelperModel(brain: LucyLiveBrain): (req: { transcript: string; asks: readonly VoiceAskChoice[]; signal: AbortSignal }) => Promise<AnswerMatch> {
+  const client = answerMatchClient(brain);
+  return async (req) => {
+    const { system, user } = buildAnswerMatchPrompt(req.transcript, req.asks);
+    const raw = await client.complete({
+      system,
+      userMessage: user,
+      maxTokens: 60,
+      timeoutMs: ANSWER_MATCH_TIMEOUT_MS,
+      signal: req.signal,
+      responseFormat: { type: 'json_object' },
+    });
+    return parseAnswerMatch(raw, req.asks);
+  };
+}
+
+/** Built from the chosen service only, so spoken words never reach the other one. */
+export function answerMatchClient(brain: LucyLiveBrain): LlmClient {
+  const client = brain.provider === 'openrouter'
+    ? createOpenRouterLlmClientFromEnv({
+      ...process.env,
+      KOOKR_OPENROUTER_API_KEY: brain.apiKey,
+      KOOKR_LLM_MODEL: brain.model,
+      KOOKR_LLM_BASE_URL: brain.baseUrl,
+      // The client raises short timeouts to 20 s unless told otherwise; she cannot wait that long.
+      KOOKR_LLM_TIMEOUT_MS: String(ANSWER_MATCH_TIMEOUT_MS),
+    })
+    : createBasetenLlmClientFromEnv({
+      KOOKR_BASETEN_API_KEY: brain.apiKey,
+      KOOKR_BASETEN_MODEL: brain.model,
+      KOOKR_BASETEN_BASE_URL: brain.baseUrl,
+      KOOKR_BASETEN_REASONING_EFFORT: 'none',
+    });
+  if (!client) throw new Error(`no ${brain.provider} key is configured`);
+  return client;
 }
