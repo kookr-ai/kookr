@@ -412,6 +412,8 @@ export class LocalDtachRecovery {
       masterPid: -1,
       agentPid: null as number | null,
       spawnError: undefined as string | undefined,
+      /** The session was stopped while this check ran: nothing is left to report on. */
+      endedMeanwhile: false,
     };
     const finish = (
       classification: RecoveredSessionClassification,
@@ -433,7 +435,7 @@ export class LocalDtachRecovery {
         ...(failureReason ? { failureReason } : {}),
       };
       this.auditRecovery(result, options.expectWorking, acc.spawnError);
-      if (classification === 'recovered-unverified' && failureReason !== 'backend-closed') {
+      if (classification === 'recovered-unverified' && failureReason !== 'backend-closed' && !acc.endedMeanwhile) {
         this.host.emitError({
           kind: 'session-recovery-unverified',
           id,
@@ -501,6 +503,7 @@ export class LocalDtachRecovery {
     }
 
     acc.agentPid = findAgentPidSync(masterPid);
+    acc.endedMeanwhile = (await this.host.manifestStore.getEntry(id)) === null;
     return finish('recovered-unverified', attempts, false, failureReason);
   }
 

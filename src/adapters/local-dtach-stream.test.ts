@@ -67,7 +67,9 @@ describe('ring observer (issue #3564, step 2: live screen models)', () => {
     h.session.attachReplayPending = true;
     h.emit('redraw');
     expect(o.onRingAppend).not.toHaveBeenCalled();
+    expect(h.host.onLiveOutput).not.toHaveBeenCalled(); // nor does it count as a sign of life
     h.emit('live');
+    expect(h.host.onLiveOutput).toHaveBeenCalledExactlyOnceWith('test');
     expect(o.onRingAppend).toHaveBeenCalledTimes(1);
   });
 

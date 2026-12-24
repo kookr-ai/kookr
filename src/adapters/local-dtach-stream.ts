@@ -61,7 +61,7 @@ export interface LocalDtachStreamHost {
    * the host can enforce `KOOKR_RING_FLEET_BUDGET_BYTES` (issue #1779).
    */
   onRingStateChanged(): void;
-  /** Called with a session's id whenever its attach delivers new agent output (not the on-attach redraw). */
+  /** Called with a session's id whenever its attach delivers output that is not an attach replay. */
   onLiveOutput(id: SessionId): void;
   /**
    * Try to restore a shrunken ring to full capacity when the fleet has room

@@ -136,8 +136,8 @@ export function isBackendRecoverySignal(
  * actionable `session-recovery-unverified` finding are deliberately excluded —
  * a per-session recovery must never mask those, so an active or repeated
  * backend failure still reports `degraded`/`error`. The backend withdraws a
- * `session-recovery-unverified` finding on stronger evidence of its own: live
- * output from that session, or the end of the session.
+ * `session-recovery-unverified` finding on evidence of its own: output from
+ * that session's terminal, or the end of the session.
  */
 export function isRecoverableSessionFault(
   err: BackendError,
