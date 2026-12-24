@@ -317,6 +317,17 @@ export interface EffectiveHookSettings {
 export class AdapterRegistry {
   private adapters = new Map<AgentType, AgentAdapter>();
   private defaultType: AgentType | null = null;
+  private registrationHandlers: Array<(adapter: AgentAdapter) => void> = [];
+
+  /**
+   * Calls `handler` for every adapter already registered, then for each one
+   * registered later (again if it is registered again). An agent whose startup check failed is registered while
+   * the server runs, so reading `getAll()` once would miss it.
+   */
+  onRegistered(handler: (adapter: AgentAdapter) => void): void {
+    for (const adapter of this.adapters.values()) handler(adapter);
+    this.registrationHandlers.push(handler);
+  }
 
   /** Register an adapter. The first registered adapter becomes the default. */
   register(adapter: AgentAdapter): void {
@@ -324,6 +335,7 @@ export class AdapterRegistry {
       this.defaultType = adapter.agentType;
     }
     this.adapters.set(adapter.agentType, adapter);
+    for (const handler of this.registrationHandlers) handler(adapter);
   }
 
   /** Get an adapter by agent type. Throws if not found. */
