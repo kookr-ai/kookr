@@ -2,6 +2,8 @@
 // runner and the fixtures. Every test runs the real script, and tests in one
 // file run one after the other, so they are split over several files: as a
 // single file they kept one worker busy for over 8 minutes of a full run.
+// Importing this file registers the afterEach/afterAll that clean up the
+// scratch checkouts it creates.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
