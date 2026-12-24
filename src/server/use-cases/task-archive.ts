@@ -1,8 +1,21 @@
-import { appendFile, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { normalizeAgentType } from '../../core/agent-types.js';
 import { taskSnapshotRecencyMs, type Task } from '../../core/tasks.js';
+import {
+  forEachArchivedRecord,
+  forgetSegmentIndex,
+  openIndexedSegment,
+  parseRecordLine,
+  readEntryLine,
+  segmentIndex,
+  StaleSegmentError,
+  type ArchivedTaskRecord,
+  type ArchiveIndexEntry,
+  type ArchiveSegmentIndex,
+} from './task-archive-segment.js';
+
+export type { ArchivedTaskRecord } from './task-archive-segment.js';
 
 /**
  * Durable, append-only terminal-task archive (issue #2765).
@@ -69,16 +82,6 @@ export const MAX_ARCHIVE_PAGE_LIMIT = 500;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const SEGMENT_RE = /^(\d{6})\.jsonl$/;
 
-/** One archived terminal task plus the metadata paging needs. */
-export interface ArchivedTaskRecord {
-  /** ISO timestamp the record was archived at. */
-  archivedAt: string;
-  /** Epoch-ms of the task's last activity — the stable paging key. */
-  lastActivityMs: number;
-  /** The archived terminal task. */
-  task: Task;
-}
-
 export interface ArchiveTerminalTasksOptions {
   /** Injectable clock (ms since epoch) for deterministic tests. */
   now?: () => number;
@@ -105,7 +108,7 @@ export interface ReadArchivedTasksResult {
   records: ArchivedTaskRecord[];
   /** Opaque cursor for the next (older) page; absent when the page is the last. */
   nextCursor?: string;
-  /** Malformed lines skipped while reading (corruption telemetry). */
+  /** Malformed lines in the segments this page needed (corruption telemetry). */
   skippedLines: number;
 }
 
@@ -164,106 +167,6 @@ export async function archiveTerminalTasks(
   return { archivedCount: tasks.length, segmentPath };
 }
 
-interface ParsedSegment {
-  records: ArchivedTaskRecord[];
-  skippedLines: number;
-}
-
-/** Parse one segment file into archived records, skipping malformed lines. */
-async function parseSegment(path: string): Promise<ParsedSegment> {
-  let raw: string;
-  try {
-    raw = await readFile(path, 'utf-8');
-  } catch (err) {
-    console.warn(`[task-archive] skipping unreadable segment ${path}:`, err);
-    return { records: [], skippedLines: 0 };
-  }
-
-  const records: ArchivedTaskRecord[] = [];
-  let skippedLines = 0;
-  for (const line of raw.split('\n')) {
-    if (line.trim() === '') continue;
-    const record = parseRecordLine(line);
-    if (record) {
-      records.push(record);
-    } else {
-      skippedLines += 1;
-    }
-  }
-  return { records, skippedLines };
-}
-
-/** Parse and validate one JSONL line; returns undefined for malformed input. */
-function parseRecordLine(line: string): ArchivedTaskRecord | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(line);
-  } catch {
-    return undefined;
-  }
-  if (!parsed || typeof parsed !== 'object') return undefined;
-  const r = parsed as Partial<ArchivedTaskRecord>;
-  if (
-    typeof r.archivedAt !== 'string'
-    || typeof r.lastActivityMs !== 'number'
-    || !Number.isFinite(r.lastActivityMs)
-    || !r.task
-    || typeof r.task !== 'object'
-    || typeof (r.task as Task).id !== 'string'
-  ) {
-    return undefined;
-  }
-  return {
-    archivedAt: r.archivedAt,
-    lastActivityMs: r.lastActivityMs,
-    task: reviveTask(r.task as Task, r.lastActivityMs),
-  };
-}
-
-/** Coerce a persisted date value to a VALID Date, falling back on garbage/missing input. */
-function coerceDate(value: unknown, fallbackMs: number): Date {
-  const d = new Date(value as string | number | Date);
-  return Number.isFinite(d.getTime()) ? d : new Date(fallbackMs);
-}
-
-/** Parse an OPTIONAL date; drop it (undefined) when absent or unparseable. */
-function coerceOptionalDate(value: unknown): Date | undefined {
-  if (value === undefined || value === null) return undefined;
-  const d = new Date(value as string | number | Date);
-  return Number.isFinite(d.getTime()) ? d : undefined;
-}
-
-/**
- * Restore Date objects on a parsed task (mirrors `loadTasks` in
- * task-persistence.ts) so archived records satisfy the {@link Task} contract
- * the same way the snapshot union does.
- *
- * Every Date field is coerced to a VALID Date so a schema-drifted / truncated
- * record can never yield an `Invalid Date`. That matters because downstream
- * consumers call `.toISOString()` on task dates (e.g. `projectTerminalReceipt`
- * on `finishedAt ?? terminatedAt ?? updatedAt`), which throws on an invalid
- * Date — one bad record would otherwise 500 the whole archive read page,
- * defeating the module's corruption-tolerance contract. Required dates fall
- * back to the record's `lastActivityMs`; optional dates (finishedAt/
- * terminatedAt) are dropped when absent or unparseable so the receipt's
- * coalesce lands on a valid Date. `sessions` is normalized to an array so the
- * route's `task.sessions.map(...)` never throws either.
- */
-function reviveTask(task: Task, fallbackMs: number): Task {
-  const fallback = Number.isFinite(fallbackMs) ? fallbackMs : 0;
-  task.agentType = normalizeAgentType(task.agentType);
-  task.createdAt = coerceDate(task.createdAt, fallback);
-  task.updatedAt = coerceDate(task.updatedAt, fallback);
-  task.finishedAt = coerceOptionalDate(task.finishedAt);
-  task.terminatedAt = coerceOptionalDate(task.terminatedAt);
-  task.sessions = Array.isArray(task.sessions) ? task.sessions : [];
-  for (const session of task.sessions) {
-    session.agentType = normalizeAgentType(session.agentType);
-    session.createdAt = coerceDate(session.createdAt, fallback);
-  }
-  return task;
-}
-
 /** List segment file names (YYYYMM.jsonl) present in the archive dir. */
 async function listSegments(archiveDir: string): Promise<string[]> {
   let entries: string[];
@@ -275,17 +178,24 @@ async function listSegments(archiveDir: string): Promise<string[]> {
   return entries.filter((e) => SEGMENT_RE.test(e));
 }
 
+/** Segment names carry the server's local month; a day covers a server that changed time zone. */
+const TIME_ZONE_MARGIN_MS = MS_PER_DAY;
+
+async function listSegmentsNewestFirst(archiveDir: string): Promise<string[]> {
+  return (await listSegments(archiveDir)).sort().reverse();
+}
+
 /**
  * Newest-first total order: `lastActivityMs` desc, then task id desc as a
  * stable tiebreak so equal timestamps page deterministically.
  */
-function compareNewestFirst(a: ArchivedTaskRecord, b: ArchivedTaskRecord): number {
+function compareNewestFirst(a: ArchiveIndexEntry, b: ArchiveIndexEntry): number {
   if (a.lastActivityMs !== b.lastActivityMs) return b.lastActivityMs - a.lastActivityMs;
-  return b.task.id < a.task.id ? -1 : b.task.id > a.task.id ? 1 : 0;
+  return b.id < a.id ? -1 : b.id > a.id ? 1 : 0;
 }
 
-function encodeCursor(record: ArchivedTaskRecord): string {
-  return Buffer.from(`${record.lastActivityMs}:${record.task.id}`, 'utf-8').toString('base64url');
+function encodeCursor(record: ArchiveIndexEntry): string {
+  return Buffer.from(`${record.lastActivityMs}:${record.id}`, 'utf-8').toString('base64url');
 }
 
 function decodeCursor(cursor: string): { lastActivityMs: number; taskId: string } | undefined {
@@ -303,19 +213,82 @@ function decodeCursor(cursor: string): { lastActivityMs: number; taskId: string 
 }
 
 /** True when `record` sorts strictly after the cursor position (i.e. is older). */
-function isAfterCursor(record: ArchivedTaskRecord, cursor: { lastActivityMs: number; taskId: string }): boolean {
+function isAfterCursor(record: ArchiveIndexEntry, cursor: { lastActivityMs: number; taskId: string }): boolean {
   if (record.lastActivityMs !== cursor.lastActivityMs) return record.lastActivityMs < cursor.lastActivityMs;
-  return record.task.id < cursor.taskId;
+  return record.id < cursor.taskId;
+}
+
+/** An index entry together with the segment it was found in. */
+interface LocatedEntry extends ArchiveIndexEntry {
+  segment: ArchiveSegmentIndex;
+}
+
+function locate(segment: ArchiveSegmentIndex): LocatedEntry[] {
+  return segment.entries.map((entry) => ({ ...entry, segment }));
+}
+
+/** Newest `archivedAt` copy of each task id; ties fall to the last-read copy (later segment). */
+function newestById(entries: Iterable<LocatedEntry>): Map<string, LocatedEntry> {
+  const latest = new Map<string, LocatedEntry>();
+  for (const entry of entries) {
+    const existing = latest.get(entry.id);
+    if (!existing || entry.archivedAt >= existing.archivedAt) latest.set(entry.id, entry);
+  }
+  return latest;
+}
+
+/** True when a segment was compacted or deleted after its index was read. */
+function wasReplaced(err: unknown): boolean {
+  return err instanceof StaleSegmentError || (err as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
+/** Read the records of `entries`, in order, opening each segment once. */
+async function readRecords(entries: readonly LocatedEntry[]): Promise<ArchivedTaskRecord[]> {
+  const records = new Array<ArchivedTaskRecord | undefined>(entries.length);
+  for (const segment of new Set(entries.map((entry) => entry.segment))) {
+    try {
+      const handle = await openIndexedSegment(segment);
+      try {
+        for (const [at, entry] of entries.entries()) {
+          if (entry.segment !== segment) continue;
+          records[at] = parseRecordLine((await readEntryLine(handle, entry)).toString('utf-8'));
+        }
+      } finally {
+        await handle.close();
+      }
+    } catch (err) {
+      if (wasReplaced(err)) throw err;
+      console.warn(`[task-archive] skipping unreadable segment ${segment.path}:`, err);
+    }
+  }
+  return records.filter((record) => record !== undefined);
+}
+
+const MAX_STALE_RETRIES = 3;
+
+/** Run `read` again when a segment was compacted or deleted between its index and its records. */
+async function retryWhenStale<T>(read: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await read();
+    } catch (err) {
+      if (!wasReplaced(err) || attempt >= MAX_STALE_RETRIES) throw err;
+    }
+  }
 }
 
 /**
  * Page archived terminal records newest-first, by time and/or opaque cursor.
  *
- * Reads every retained segment (bounded by the retention policy to a handful of
- * month files), collapses duplicate task ids keeping the newest `archivedAt`,
- * then applies the `beforeMs` filter and `cursor` continuation over the total
- * order. It never touches the live task store, satisfying the "retrieve without
- * hydrating the active store" requirement.
+ * Collapses duplicate task ids keeping the newest `archivedAt`, then applies the
+ * `beforeMs` filter and `cursor` continuation over the total order. All of that
+ * uses the segment indexes; only the records of the page are read. It never
+ * touches the live task store, satisfying the "retrieve without hydrating the
+ * active store" requirement.
+ *
+ * Segments are visited newest first. A task is archived after its last activity,
+ * so nothing in a month file is more recent than the end of that month, and the
+ * remaining files are not opened once the page is full of more recent tasks.
  */
 export async function readArchivedTasks(
   archiveDir: string,
@@ -324,50 +297,49 @@ export async function readArchivedTasks(
   const limit = clampLimit(query.limit);
   const cursor = query.cursor ? decodeCursor(query.cursor) : undefined;
 
-  const segments = await listSegments(archiveDir);
-  const latestById = new Map<string, ArchivedTaskRecord>();
-  let skippedLines = 0;
-  for (const segment of segments) {
-    const { records, skippedLines: skipped } = await parseSegment(join(archiveDir, segment));
-    skippedLines += skipped;
-    for (const record of records) {
-      const existing = latestById.get(record.task.id);
-      // Newest archivedAt wins; ties fall to the last-read copy (later segment).
-      if (!existing || record.archivedAt >= existing.archivedAt) {
-        latestById.set(record.task.id, record);
-      }
+  return retryWhenStale(async () => {
+    let latest = new Map<string, LocatedEntry>();
+    let matching: LocatedEntry[] = [];
+    let skippedLines = 0;
+    for (const name of await listSegmentsNewestFirst(archiveDir)) {
+      const newestPossibleMs = monthEndMs(name) + TIME_ZONE_MARGIN_MS;
+      if (matching.length > limit && matching[limit].lastActivityMs > newestPossibleMs) break;
+
+      const segment = await segmentIndex(join(archiveDir, name));
+      if (!segment) continue;
+      skippedLines += segment.skippedLines;
+      // Older segment first, so a tie on `archivedAt` falls to the later one.
+      latest = newestById([...locate(segment), ...latest.values()]);
+      matching = [...latest.values()]
+        .filter((r) => query.beforeMs === undefined || r.lastActivityMs < query.beforeMs)
+        .filter((r) => !cursor || isAfterCursor(r, cursor))
+        .sort(compareNewestFirst);
     }
-  }
 
-  let all = Array.from(latestById.values());
-  if (query.beforeMs !== undefined) {
-    all = all.filter((r) => r.lastActivityMs < query.beforeMs!);
-  }
-  if (cursor) {
-    all = all.filter((r) => isAfterCursor(r, cursor));
-  }
-  all.sort(compareNewestFirst);
-
-  const page = all.slice(0, limit);
-  const hasMore = all.length > limit;
-  return {
-    records: page,
-    ...(hasMore && page.length > 0 ? { nextCursor: encodeCursor(page[page.length - 1]) } : {}),
-    skippedLines,
-  };
+    const page = matching.slice(0, limit);
+    const hasMore = matching.length > limit;
+    return {
+      records: await readRecords(page),
+      ...(hasMore && page.length > 0 ? { nextCursor: encodeCursor(page[page.length - 1]) } : {}),
+      skippedLines,
+    };
+  });
 }
 
-/** Newest archived copy of one task id, scanning every segment once; undefined when absent. */
+/**
+ * Newest archived copy of one task id; undefined when absent. Segments are named
+ * after the month of archiving, so the newest one holding the id has the answer.
+ */
 export async function readArchivedTaskById(archiveDir: string, taskId: string): Promise<Task | undefined> {
-  let best: ArchivedTaskRecord | undefined;
-  for (const segment of await listSegments(archiveDir)) {
-    const { records } = await parseSegment(join(archiveDir, segment));
-    for (const record of records) {
-      if (record.task.id !== taskId) continue;
-      if (!best || record.archivedAt >= best.archivedAt) best = record;
+  return retryWhenStale(async () => {
+    for (const name of await listSegmentsNewestFirst(archiveDir)) {
+      const segment = await segmentIndex(join(archiveDir, name));
+      if (!segment) continue;
+      const newest = newestById(locate(segment)).get(taskId);
+      if (newest) return (await readRecords([newest]))[0]?.task;
     }
-  }
-  return best?.task;
+    return undefined;
+  });
 }
 
 export interface ReadArchivedTasksSinceResult<T> {
@@ -394,7 +366,7 @@ export interface ReadArchivedTasksSinceResult<T> {
  * creation time. Each record is projected as it is read, so callers keep only
  * the fields they need instead of whole tasks.
  *
- * Cost: one `readFile` + parse per segment read — about `ceil(days/30) + 2`
+ * Cost: one streamed pass per segment read, holding one task at a time — about `ceil(days/30) + 2`
  * month files for a `days` window, never more than the retained archive.
  */
 export async function readArchivedTasksSince<T>(
@@ -414,9 +386,7 @@ export async function readArchivedTasksSince<T>(
   let oldestArchivedAt: string | null = null;
   let skippedLines = 0;
   for (const segment of toRead) {
-    const { records, skippedLines: skipped } = await parseSegment(join(archiveDir, segment));
-    skippedLines += skipped;
-    for (const record of records) {
+    skippedLines += await forEachArchivedRecord(join(archiveDir, segment), (record) => {
       if (segment === segments[0] && (oldestArchivedAt === null || record.archivedAt < oldestArchivedAt)) {
         oldestArchivedAt = record.archivedAt;
       }
@@ -424,7 +394,7 @@ export async function readArchivedTasksSince<T>(
       if (!existing || record.archivedAt >= existing.archivedAt) {
         latestById.set(record.task.id, { archivedAt: record.archivedAt, entry: project(record.task) });
       }
-    }
+    });
   }
   return {
     entries: Array.from(latestById.values(), (v) => v.entry),
@@ -474,11 +444,12 @@ export async function compactTaskArchive(
     // the end of the segment's month so a segment is only dropped once every
     // record it could hold is guaranteed past the horizon.
     if (segment !== currentSegment && monthEndMs(segment) < horizonMs) {
-      const { records } = await parseSegment(path);
+      const index = await segmentIndex(path);
       try {
         await unlink(path);
+        forgetSegmentIndex(path);
         result.removedSegments.push(segment);
-        result.removedRecords += records.length;
+        result.removedRecords += index?.entries.length ?? 0;
       } catch (err) {
         console.warn(`[task-archive] failed to remove aged segment ${path}:`, err);
       }
@@ -487,14 +458,15 @@ export async function compactTaskArchive(
 
     // Duplicate compaction: rewrite in place only when a segment actually
     // carries more than one line per task id.
-    const { records } = await parseSegment(path);
-    const deduped = dedupeRecords(records);
-    if (deduped.length === records.length) continue;
+    const index = await segmentIndex(path);
+    if (!index) continue;
+    const newest = newestById(locate(index));
+    if (newest.size === index.entries.length) continue;
 
     try {
-      await rewriteSegment(path, deduped);
+      if (!(await rewriteSegment(index, [...newest.values()]))) continue;
       result.compactedSegments.push(segment);
-      result.removedRecords += records.length - deduped.length;
+      result.removedRecords += index.entries.length - newest.size;
     } catch (err) {
       console.warn(`[task-archive] failed to compact segment ${path}:`, err);
     }
@@ -514,32 +486,43 @@ function monthEndMs(segment: string): number {
   return new Date(year, month, 1).getTime();
 }
 
-/** Collapse duplicate task ids keeping the newest `archivedAt`; preserve order. */
-function dedupeRecords(records: ArchivedTaskRecord[]): ArchivedTaskRecord[] {
-  const latestById = new Map<string, ArchivedTaskRecord>();
-  for (const record of records) {
-    const existing = latestById.get(record.task.id);
-    if (!existing || record.archivedAt >= existing.archivedAt) {
-      latestById.set(record.task.id, record);
+/**
+ * Atomically replace a segment with the given entries (temp file + rename),
+ * copying their lines as they are. Returns false, leaving the segment alone,
+ * when records were appended meanwhile; the next sweep compacts it.
+ */
+async function rewriteSegment(index: ArchiveSegmentIndex, entries: readonly ArchiveIndexEntry[]): Promise<boolean> {
+  const tmp = `${index.path}.tmp-${process.pid}-${Date.now()}`;
+  const source = await openIndexedSegment(index);
+  try {
+    const target = await open(tmp, 'w');
+    try {
+      for (const entry of entries) {
+        await target.appendFile(Buffer.concat([await readEntryLine(source, entry), Buffer.from('\n')]));
+      }
+    } finally {
+      await target.close();
     }
+    if ((await stat(index.path)).size !== index.size) {
+      await unlink(tmp);
+      return false;
+    }
+    await rename(tmp, index.path);
+    forgetSegmentIndex(index.path);
+    return true;
+  } catch (err) {
+    await unlink(tmp).catch(() => {});
+    throw err;
+  } finally {
+    await source.close();
   }
-  return Array.from(latestById.values());
-}
-
-/** Atomically replace a segment with the given records (temp file + rename). */
-async function rewriteSegment(path: string, records: ArchivedTaskRecord[]): Promise<void> {
-  const body = records.map((r) => JSON.stringify(r)).join('\n');
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
-  await writeFile(tmp, records.length > 0 ? `${body}\n` : '', 'utf-8');
-  await rename(tmp, path);
 }
 
 /** Best-effort archived-record count across all segments (diagnostics/tests). */
 export async function countArchivedTasks(archiveDir: string): Promise<number> {
   let total = 0;
   for (const segment of await listSegments(archiveDir)) {
-    const { records } = await parseSegment(join(archiveDir, segment));
-    total += records.length;
+    total += (await segmentIndex(join(archiveDir, segment)))?.entries.length ?? 0;
   }
   return total;
 }

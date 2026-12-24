@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -13,6 +13,7 @@ import {
   readArchivedTasks,
   readArchivedTasksSince,
 } from './task-archive.js';
+import * as segments from './task-archive-segment.js';
 
 const NOW = new Date('2026-09-15T12:00:00Z').getTime();
 const DAY = 24 * 60 * 60 * 1000;
@@ -371,5 +372,104 @@ describe('readArchivedTasksSince (issue #4184)', () => {
   it('returns an empty result for a missing archive', async () => {
     const read = await readArchivedTasksSince(await makeArchiveDir(), 0, (t) => t.id);
     expect(read).toEqual({ entries: [], oldestArchivedAt: null, segmentsRead: 0, skippedLines: 0 });
+  });
+});
+
+describe('reading segments through their index', () => {
+  const line = (id: string, over: Record<string, unknown> = {}) => JSON.stringify({
+    archivedAt: new Date(NOW).toISOString(), lastActivityMs: NOW, task: { id, prompt: `prompt ${id}` }, ...over,
+  });
+  async function seedSegment(text: string): Promise<{ dir: string; path: string }> {
+    const dir = await makeArchiveDir();
+    await mkdir(dir, { recursive: true });
+    const path = join(dir, '202609.jsonl');
+    await writeFile(path, text, 'utf-8');
+    return { dir, path };
+  }
+  const ids = async (dir: string) => (await readArchivedTasks(dir)).records.map((r) => r.task.id).sort();
+
+  it('finds records longer than a read chunk, with multi-byte text, CRLF and no final newline', async () => {
+    const long = 'é漢😀'.repeat(40_000);
+    const { dir } = await seedSegment(
+      `${line('a')}\r\n\n${line('b', { task: { id: 'b', prompt: long } })}\nnot json\n${line('c')}`,
+    );
+    expect((await readArchivedTaskById(dir, 'b'))?.prompt).toBe(long);
+    expect(await ids(dir)).toEqual(['a', 'b', 'c']);
+    expect((await readArchivedTasks(dir)).skippedLines).toBe(1);
+  });
+
+  it('sees records appended after an earlier read, reading only the new ones', async () => {
+    const { dir, path } = await seedSegment(`${line('a')}\nbroken\n`);
+    const first = await segments.segmentIndex(path);
+    await appendFile(path, `${line('b')}\nbroken\n`, 'utf-8');
+    const second = await segments.segmentIndex(path);
+    expect(second?.entries[0]).toBe(first?.entries[0]);
+    expect(second?.entries.map((e) => e.id)).toEqual(['a', 'b']);
+    expect(second?.skippedLines).toBe(2);
+    expect((await readArchivedTaskById(dir, 'b'))?.prompt).toBe('prompt b');
+  });
+
+  it('re-reads a segment whose last line was still incomplete', async () => {
+    const whole = line('b');
+    const { dir, path } = await seedSegment(`${line('a')}\n${whole.slice(0, 40)}`);
+    expect(await ids(dir)).toEqual(['a']);
+    await appendFile(path, `${whole.slice(40)}\n`, 'utf-8');
+    expect(await ids(dir)).toEqual(['a', 'b']);
+    expect((await readArchivedTasks(dir)).skippedLines).toBe(0);
+  });
+
+  it('notices a replaced segment', async () => {
+    const { dir, path } = await seedSegment(`${line('a')}\n`);
+    expect(await ids(dir)).toEqual(['a']);
+    await writeFile(`${path}.new`, `${line('x')}\n${line('y')}\n`, 'utf-8');
+    await rename(`${path}.new`, path);
+    expect(await ids(dir)).toEqual(['x', 'y']);
+  });
+
+  it('refuses to read old offsets from a replaced segment', async () => {
+    const { path } = await seedSegment(`${line('a')}\n`);
+    const index = await segments.segmentIndex(path);
+    await writeFile(`${path}.new`, `${line('x')}\n${line('y')}\n`, 'utf-8');
+    await rename(`${path}.new`, path);
+    await expect(segments.openIndexedSegment(index!)).rejects.toBeInstanceOf(segments.StaleSegmentError);
+  });
+
+  it('compacts by copying the kept lines unchanged and stays readable', async () => {
+    const old = line('a', { archivedAt: new Date(NOW - DAY).toISOString() });
+    const { dir, path } = await seedSegment(`${old}\n${line('b')}\nbroken\n${line('a', { extra: 1 })}\n`);
+    expect(await ids(dir)).toEqual(['a', 'b']);
+    const result = await compactTaskArchive(dir, { now: () => NOW });
+    expect(result).toEqual({ removedSegments: [], compactedSegments: ['202609.jsonl'], removedRecords: 1 });
+    expect(await readFile(path, 'utf-8')).toBe(`${line('a', { extra: 1 })}\n${line('b')}\n`);
+    expect(await ids(dir)).toEqual(['a', 'b']);
+    expect(await readdir(dir)).toEqual(['202609.jsonl']);
+  });
+
+  it('gives concurrent readers the same complete answer', async () => {
+    const { dir } = await seedSegment(Array.from({ length: 50 }, (_, i) => line(`t${i}`)).join('\n'));
+    const pages = await Promise.all(Array.from({ length: 5 }, () => ids(dir)));
+    for (const page of pages) expect(page).toHaveLength(50);
+  });
+
+  it('opens older month files only when the page needs them', async () => {
+    const dir = await makeArchiveDir();
+    await mkdir(dir, { recursive: true });
+    const at = (iso: string) => ({ archivedAt: iso, lastActivityMs: Date.parse(iso) });
+    await writeFile(join(dir, '202607.jsonl'), `${line('july', at('2026-07-20T00:00:00Z'))}\nbroken\n`);
+    await writeFile(join(dir, '202609.jsonl'), [
+      line('s1', at('2026-09-10T00:00:00Z')), line('s2', at('2026-09-11T00:00:00Z')),
+      // Archived in September, but last active before July ended: July may hold something newer.
+      line('late', { ...at('2026-09-12T00:00:00Z'), lastActivityMs: Date.parse('2026-07-10T00:00:00Z') }),
+    ].join('\n'));
+
+    const recent = await readArchivedTasks(dir, { limit: 1 });
+    expect(recent.records.map((r) => r.task.id)).toEqual(['s2']);
+    expect(recent.skippedLines).toBe(0); // July, with its broken line, was not opened
+
+    const rest = await readArchivedTasks(dir, { limit: 2, cursor: recent.nextCursor });
+    expect(rest.records.map((r) => r.task.id)).toEqual(['s1', 'july']);
+    const last = await readArchivedTasks(dir, { limit: 2, cursor: rest.nextCursor });
+    expect(last.records.map((r) => r.task.id)).toEqual(['late']);
+    expect(last.nextCursor).toBeUndefined();
   });
 });
