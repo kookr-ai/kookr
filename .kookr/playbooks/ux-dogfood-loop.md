@@ -22,7 +22,7 @@ checklist:
   - (implement=true) Mapped code with parallel Explore agents before writing fixes
   - (implement=true) One fresh worktree per priority cluster, based on origin/main (or on the integration branch of unlanded work it must stack on, said in the RFC)
   - (implement=true) Each cluster has tests added, targeted vitest + typecheck green, conventional commit
-  - Pushed, opened and merged the RFC (and, with implement=true, the fix branches) through the normal delivery cycle, without asking whether to push
+  - Pushed, opened and merged the RFC (and, with implement=true, the fix branches) through the normal delivery cycle, without asking whether to push; UI changes only after the operator approved their proposal
 ---
 
 ## Objective
@@ -52,7 +52,8 @@ the first run of this loop) — match its format and depth.
 - **Deliver like every other task.** Push, open pull requests and merge once the
   gates pass, following the repository's delivery cycle (`CLAUDE.md`, "Complete the
   delivery cycle"). Do not ask whether to push or merge (operator decision, 18 Nov
-  2026, #4156). Two runs that held their push for an answer left the question in their final
+  2026, #4156). The one exception is a UI change, which waits for the operator to approve
+  its proposal (see "Propose every UI change before pushing it"). Two runs that held their push for an answer left the question in their final
   report and pushed nothing, so the operator re-ran the loop on a dashboard that still had every
   finding.
 - Commits end with: `Co-Authored-By: <the assistant's model name> <noreply@anthropic.com>`
@@ -297,7 +298,8 @@ whether to proceed to implementation.
    repo typecheck, commit conventionally, and **not push**.
 4. Review each agent's diff and test results yourself before reporting.
 5. Push each verified branch, open its pull request and merge it once the gates
-   pass (the delivery cycle; do not ask). Report the branches, pull requests and
+   pass (the delivery cycle; do not ask). A UI change waits for its approved
+   proposal first. Report the branches, pull requests and
    their final state.
 
 ## Phase 5 — Close the loop

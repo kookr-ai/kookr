@@ -51,7 +51,7 @@ COMPLETED: UX Dogfood Loop, 8m ago". The page's "COMPLETED" tile read 19, while 
 completed and 7 terminated tasks at 00:12. The task record contradicts itself: `terminationReason`
 is `unknown`, while `disposition.reason` is `launch_error` with the full explanation.
 
-**Root cause.** `OverviewEmptyState.tsx` lists every finished task under one "completed" heading
+**Root cause.** `src/frontend/components/OverviewEmptyState.tsx:438` lists every finished task under one "completed" heading
 and never reads the task's status; the task rail next to it does, and marks the same row
 "Terminated" in red. On the server, the failed-launch path (`src/server/launch-service.ts:3002`)
 ends the task without passing on the reason it has just recorded.
@@ -66,12 +66,14 @@ depend on it.
 **Evidence.** Tasks appear under the first words of their prompt ("Tests are extremely long in this
 repository, you are in charge to find huge spe…"). `GET /api/health` reports
 `taskNamer.failingSince: 2026-12-17T02:55:44Z`, 308 failed attempts and `silent: true`. The server
-log gives `category=auth`: the model provider is refusing the sign-in.
+log gives the reason: Baseten, the model provider, answers HTTP 402, payment required.
 
-**Root cause.** The warning exists, but only as a pill inside the collapsed "System" panel
-(`src/frontend/components/SystemStatusDetails.tsx:541`). Nobody opens that panel without a reason.
+**Root cause.** The warning is easy to miss. The closed "System" button turns amber and its tooltip
+says "task namer failing" (`src/frontend/components/SystemStatusDetails.tsx:122`), but the button
+turns amber for many other reasons. The text is only inside the panel (line 541).
 
-**Suggested fix.** The operator renews the provider's credentials. Kookr shows one line on the home
+**Suggested fix.** On 24 December the operator decided to replace Baseten with OpenRouter. The
+settings are changed and take effect at the next restart. Separately, Kookr shows one line on the home
 page while naming has been failing for longer than its existing six-hour limit.
 
 ### D-F4. A playbook launched from a parked checkout runs an old copy of itself (process) — severity: medium
@@ -79,6 +81,9 @@ page while naming has been failing for longer than its existing six-hour limit.
 **Evidence.** This run's text came from `~/git/kookr`, 995 commits behind `origin/main`. It said to
 ask before every push, a rule the operator removed on 18 November (#4156). The current playbook
 warns about this, but a task holding the old copy cannot see that warning.
+
+**Root cause.** Project playbooks are read from the launch folder's own `.kookr/playbooks`
+(`src/core/playbook-paths.ts:21`), whatever commit that folder is on.
 
 **Suggested fix.** At launch, compare a project playbook with the version on the default branch and
 say when they differ, or offer the newer one. Not built: which copy should win is the operator's
