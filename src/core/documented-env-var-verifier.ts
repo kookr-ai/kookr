@@ -198,6 +198,8 @@ export const DOCUMENTED_ONLY_ENV_VARS: ReadonlySet<string> = new Set([
   // issue #4316 (wisdom-lookup-record.sh, wisdom-store-write-guard.sh)
   'KOOKR_WISDOM_LOOKUP_RECORD_SKIP',
   'KOOKR_WISDOM_STORE_WRITE_GUARD_SKIP',
+  // Read by the Vitest global setup, test/test-run-id.global.ts, outside the scanned app roots.
+  'KOOKR_TEST_TMPFS',
   // Shared speech writer and Compose overlay live under stt/, outside the
   // scanned app roots. Their actual configuration is covered by STT tests.
   'KOOKR_STT_CORPUS',

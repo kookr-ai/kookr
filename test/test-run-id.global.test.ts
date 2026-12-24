@@ -3,7 +3,16 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { endTestRun, setup, startTestRun, sweepDeadRunTmpDirs, teardown } from './test-run-id.global.js';
+import {
+  type StartTestRunOptions,
+  endTestRun,
+  fastTmpBase,
+  isExecutableTmpfs,
+  setup,
+  startTestRun,
+  sweepDeadRunTmpDirs,
+  teardown,
+} from './test-run-id.global.js';
 import {
   TEST_ORPHAN_MIN_AGE_MS,
   TEST_RUN_ID_ENV,
@@ -71,6 +80,64 @@ describe('startTestRun / endTestRun', () => {
     expect(env[TEST_RUN_ID_ENV]).toBe(state.runId);
     endTestRun(env, state);
     expect(env).toEqual({ TMPDIR: '/var/folders/x/T' });
+  });
+
+  describe('memory-backed base', () => {
+    let disk: string;
+    const memory = (minFreeBytes = 0) => ({ dir: base, mounts: `none ${base} tmpfs rw 0 0`, minFreeBytes });
+    /** Directory the run temp dir of a run started with `env` was created in. */
+    const start = (env: NodeJS.ProcessEnv, options: StartTestRunOptions) => {
+      const state = startTestRun(env, { platform: 'linux', ...options });
+      endTestRun({}, state);
+      return dirname(state.runTmpDir!);
+    };
+
+    beforeEach(() => {
+      disk = mkdtempSync(join(tmpdir(), 'run-id-disk-'));
+    });
+
+    afterEach(() => {
+      rmSync(disk, { recursive: true, force: true });
+    });
+
+    it('is used when it has room, over TMPDIR', () => {
+      expect(fastTmpBase(memory())).toBe(base);
+      expect(start({ TMPDIR: disk }, { fast: memory() })).toBe(base);
+    });
+
+    it('is not used when it is short of space, missing or not a tmpfs', () => {
+      expect(start({ TMPDIR: disk }, { fast: memory(Number.MAX_VALUE) })).toBe(disk);
+      expect(fastTmpBase({ ...memory(), mounts: '' })).toBeNull();
+      const gone = join(base, 'gone');
+      expect(fastTmpBase({ dir: gone, mounts: `none ${gone} tmpfs rw 0 0`, minFreeBytes: 0 })).toBeNull();
+    });
+
+    it('is swept of dead runs even when it is short of space', () => {
+      const dead = join(base, `${TEST_RUN_TMPDIR_PREFIX}4242-aaaaaa`);
+      mkdirSync(dead);
+      const later = Date.now() + 2 * TEST_ORPHAN_MIN_AGE_MS;
+      start({ TMPDIR: disk }, { fast: memory(Number.MAX_VALUE), sweep: { now: later, isPidAlive: () => false } });
+      expect(existsSync(dead)).toBe(false);
+    });
+
+    it('is not used with KOOKR_TEST_TMPFS=0', () => {
+      expect(start({ TMPDIR: disk, KOOKR_TEST_TMPFS: '0' }, { fast: memory() })).toBe(disk);
+    });
+
+    it('does not move a nested run away from its parent', () => {
+      const parent = join(disk, `${TEST_RUN_TMPDIR_PREFIX}${process.pid}-aaaaaa`);
+      expect(start({ TMPDIR: parent }, { fast: memory() })).toBe(disk);
+    });
+  });
+
+  it.each([
+    ['tmpfs', 'none /dev/shm tmpfs rw,nosuid,nodev 0 0', true],
+    ['noexec tmpfs', 'none /dev/shm tmpfs rw,noexec 0 0', false],
+    ['a disk', '/dev/sda /dev/shm ext4 rw 0 0', false],
+    ['not mounted', 'none /run/shm tmpfs rw 0 0', false],
+    ['remounted noexec later', 'a /dev/shm tmpfs rw 0 0\nb /dev/shm tmpfs rw,noexec 0 0', false],
+  ])('isExecutableTmpfs: %s', (_name, mounts, expected) => {
+    expect(isExecutableTmpfs(mounts, '/dev/shm')).toBe(expected);
   });
 });
 
@@ -148,22 +215,23 @@ describe('sweepDeadRunTmpDirs (issue #4123)', () => {
 });
 
 describe('setup / teardown across Vitest projects', () => {
-  let saved: { id: string | undefined; tmp: string | undefined };
+  let saved: { id: string | undefined; tmp: string | undefined; tmpfs: string | undefined };
   let base: string;
 
   beforeEach(() => {
-    saved = { id: process.env[TEST_RUN_ID_ENV], tmp: process.env.TMPDIR };
+    saved = { id: process.env[TEST_RUN_ID_ENV], tmp: process.env.TMPDIR, tmpfs: process.env.KOOKR_TEST_TMPFS };
     // setup() creates its run dir beside os.tmpdir() and sweeps that directory;
-    // keep both out of the real temp root.
+    // keep both out of the real temp root and /dev/shm.
     base = mkdtempSync(join(tmpdir(), 'run-id-setup-'));
     process.env.TMPDIR = base;
+    process.env.KOOKR_TEST_TMPFS = '0';
   });
 
   afterEach(() => {
     // A failed assertion can leave the shared run open; close it so its run
     // temp dir is deleted.
     while ((globalThis as Record<symbol, unknown>)[Symbol.for('kookr.test-run-id.global')]) teardown();
-    for (const [key, value] of [[TEST_RUN_ID_ENV, saved.id], ['TMPDIR', saved.tmp]] as const) {
+    for (const [key, value] of [[TEST_RUN_ID_ENV, saved.id], ['TMPDIR', saved.tmp], ['KOOKR_TEST_TMPFS', saved.tmpfs]] as const) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
