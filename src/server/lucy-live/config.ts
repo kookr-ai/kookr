@@ -12,13 +12,10 @@ import type { LucyLiveStatus } from '../../shared/contracts/lucy-live.js';
 
 export type LucyLiveBrain = BasetenStreamConfig & { provider: 'baseten' | 'openrouter' };
 
-/** The service the settings name for Lucy, if any. */
+/** The service named for Lucy's typed and spoken conversations, if any. */
 function namedService(env: Record<string, string | undefined>): 'openrouter' | 'baseten' | undefined {
-  for (const value of [env.KOOKR_LUCY_OPERATOR_PROVIDER, env.KOOKR_LLM_PROVIDER]) {
-    const name = value?.trim().toLowerCase();
-    if (name === 'openrouter' || name === 'baseten') return name;
-  }
-  return undefined;
+  const name = env.KOOKR_LUCY_OPERATOR_PROVIDER?.trim().toLowerCase();
+  return name === 'openrouter' || name === 'baseten' ? name : undefined;
 }
 
 const MISSING_KEY_HINT = {
@@ -29,8 +26,8 @@ const MISSING_KEY_HINT = {
 
 /**
  * The model that writes Lucy's spoken answers; null when the chosen service has no key.
- * `KOOKR_LUCY_OPERATOR_PROVIDER` decides, then `KOOKR_LLM_PROVIDER`. When neither names one of
- * the two services, Baseten is used if it has a key, else OpenRouter.
+ * `KOOKR_LUCY_OPERATOR_PROVIDER` decides. When it names neither service, Baseten is used if it has
+ * a key, else OpenRouter.
  */
 export function resolveLucyLiveBrain(env: Record<string, string | undefined>): LucyLiveBrain | null {
   const named = namedService(env);

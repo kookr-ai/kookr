@@ -4,8 +4,8 @@ import { earsUrlWarning, lucyLiveStatusOf, resolveLucyLiveBrain, resolveLucyLive
 describe('missing helper key', () => {
   it('names the key of the chosen service only', () => {
     const reason = (env: Record<string, string>) => lucyLiveStatusOf(resolveLucyLiveConfig({ KOOKR_LUCY_EARS_URL: 'ws://x', ...env }, 'http://tts')).reason;
-    expect(reason({ KOOKR_LLM_PROVIDER: 'openrouter', KOOKR_BASETEN_API_KEY: 'b' })).toMatch(/OPENROUTER_API_KEY/);
-    expect(reason({ KOOKR_LLM_PROVIDER: 'openrouter', KOOKR_BASETEN_API_KEY: 'b' })).not.toMatch(/BASETEN/);
+    expect(reason({ KOOKR_LUCY_OPERATOR_PROVIDER: 'openrouter', KOOKR_BASETEN_API_KEY: 'b' })).toMatch(/OPENROUTER_API_KEY/);
+    expect(reason({ KOOKR_LUCY_OPERATOR_PROVIDER: 'openrouter', KOOKR_BASETEN_API_KEY: 'b' })).not.toMatch(/BASETEN/);
     expect(reason({ KOOKR_LUCY_OPERATOR_PROVIDER: 'baseten', OPENROUTER_API_KEY: 'o' })).not.toMatch(/OPENROUTER/);
   });
 });
@@ -13,10 +13,11 @@ describe('missing helper key', () => {
 describe('resolveLucyLiveBrain', () => {
   const KEYS = { KOOKR_BASETEN_API_KEY: 'b', KOOKR_OPENROUTER_API_KEY: 'o' };
 
-  it('follows the Lucy provider, then the helper provider, then Baseten when both keys are set', () => {
-    expect(resolveLucyLiveBrain({ ...KEYS, KOOKR_LUCY_OPERATOR_PROVIDER: 'openrouter', KOOKR_LLM_PROVIDER: 'baseten' }))
+  it('follows the Lucy provider setting, then Baseten when both keys are set', () => {
+    expect(resolveLucyLiveBrain({ ...KEYS, KOOKR_LUCY_OPERATOR_PROVIDER: ' OpenRouter ', KOOKR_LLM_PROVIDER: 'baseten' }))
       .toMatchObject({ provider: 'openrouter', apiKey: 'o', baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-v4.1-flash-1214' });
-    expect(resolveLucyLiveBrain({ ...KEYS, KOOKR_LLM_PROVIDER: 'openrouter', KOOKR_LLM_MODEL: 'm' })).toMatchObject({ apiKey: 'o', model: 'm' });
+    // The general helper setting does not move Lucy: her typed conversation ignores it too.
+    expect(resolveLucyLiveBrain({ ...KEYS, KOOKR_LLM_PROVIDER: 'openrouter' })).toMatchObject({ provider: 'baseten', apiKey: 'b' });
     expect(resolveLucyLiveBrain(KEYS)).toMatchObject({ provider: 'baseten', apiKey: 'b' });
   });
 

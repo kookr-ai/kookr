@@ -9,7 +9,7 @@ in [features](../features.md#talk-to-lucy-hands-free-optional-off-by-default).
 ## Setup
 
 1. Turn on the speech service (`KOOKR_TTS=true`, a GPU makes her voices fast) and a helper
-   model on OpenRouter (`KOOKR_OPENROUTER_API_KEY`) or Baseten (`KOOKR_BASETEN_API_KEY`). Both are existing Kookr settings.
+   model on OpenRouter (`KOOKR_OPENROUTER_API_KEY`) or Baseten (`KOOKR_BASETEN_API_KEY`). With both keys, set `KOOKR_LUCY_OPERATOR_PROVIDER` to choose. Both are existing Kookr settings.
 2. Let Kookr run Lucy's ears, a local speech recogniser that needs an NVIDIA GPU (about 3.2 GB of
    GPU memory). Add `KOOKR_LUCY_EARS=true` to Kookr's `.env` and restart Kookr:
 
@@ -508,7 +508,7 @@ written to the interaction log, secret-looking tokens in it are hidden, the same
 
 Lucy live asks the helper model not to reason before answering (`reasoning_effort: "none"`), so she
 can start speaking at once. If the model refuses that setting with HTTP 400, which a custom
-`KOOKR_BASETEN_MODEL` may do, the turn asks again without it. Once a request without it succeeds,
+`KOOKR_BASETEN_MODEL` or `KOOKR_LLM_MODEL` may do, the turn asks again without it. Once a request without it succeeds,
 later turns leave it out and Kookr logs one warning. The model then thinks
 as long as it does by default, so her answers may start later.
 
