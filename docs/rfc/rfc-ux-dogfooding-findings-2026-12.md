@@ -37,6 +37,9 @@ answered (#3295), and all five sessions wrote one. The agents were past the dial
    `src/adapters/agent-launch-context.ts:91`). When it ends, `waitForPasteReady` reads
    "blocked" and throws, and the adapter kills the session.
 
+Real Claude starts on this host, no prompt sent: the input box appeared after 15.9 s at load 48,
+and after 7.5, 5.4 and 7.9 s as the load fell to about 24. That is why the failure comes and goes.
+
 **Suggested fix.** Give Claude the longer start-up wait Antigravity already received for the same
 reason (#4486, 90 seconds). A fast start is not slowed, because the wait ends as soon as the input
 box appears. Keep refusing to type into a dialog that really is still open.
@@ -48,13 +51,68 @@ COMPLETED: UX Dogfood Loop, 8m ago". The page's "COMPLETED" tile read 19, while 
 completed and 7 terminated tasks at 00:12. The task record contradicts itself: `terminationReason`
 is `unknown`, while `disposition.reason` is `launch_error` with the full explanation.
 
+**Root cause.** `OverviewEmptyState.tsx` lists every finished task under one "completed" heading
+and never reads the task's status; the task rail next to it does, and marks the same row
+"Terminated" in red. On the server, the failed-launch path (`src/server/launch-service.ts:3002`)
+ends the task without passing on the reason it has just recorded.
+
+**Suggested fix.** Call the mixed list and its count "finished", as the rail does. Name the outcome
+of any row that did not complete, with "Did not start" for a failed launch. Put `launch_failure` in
+the task's terminal receipt. Leave `terminationReason` alone, because schedules and crash recovery
+depend on it.
+
+### D-F3. AI task naming has been broken since 17 December and the home page does not say so (visibility) — severity: medium
+
+**Evidence.** Tasks appear under the first words of their prompt ("Tests are extremely long in this
+repository, you are in charge to find huge spe…"). `GET /api/health` reports
+`taskNamer.failingSince: 2026-12-17T02:55:44Z`, 308 failed attempts and `silent: true`. The server
+log gives `category=auth`: the model provider is refusing the sign-in.
+
+**Root cause.** The warning exists, but only as a pill inside the collapsed "System" panel
+(`src/frontend/components/SystemStatusDetails.tsx:541`). Nobody opens that panel without a reason.
+
+**Suggested fix.** The operator renews the provider's credentials. Kookr shows one line on the home
+page while naming has been failing for longer than its existing six-hour limit.
+
+### D-F4. A playbook launched from a parked checkout runs an old copy of itself (process) — severity: medium
+
+**Evidence.** This run's text came from `~/git/kookr`, 995 commits behind `origin/main`. It said to
+ask before every push, a rule the operator removed on 18 November (#4156). The current playbook
+warns about this, but a task holding the old copy cannot see that warning.
+
+**Suggested fix.** At launch, compare a project playbook with the version on the default branch and
+say when they differ, or offer the newer one. Not built: which copy should win is the operator's
+decision, because a local copy can also be a deliberate edit.
+
 ## Things that worked well (keep-list)
 
 - Page files are served in under 20 ms each even at load 48.
+- A working directory that does not exist is refused at once with a plain message ("Working
+  directory does not exist: …"), and no task is created (June's F12).
+- The launch dialog says when the folder is Kookr's own runtime checkout, names the agents already
+  working there and offers to open one instead (June's F13).
+- `kookr ask` reached the operator and brought back an answer within seconds.
+
+## Suggested priority order
+
+1. **D-F1**: it loses the operator's launches. Server only.
+2. **D-F2 and D-F3**: the home page should say when something failed. Needs the operator's approval.
+3. **D-F4**: needs a decision on which copy of a playbook wins.
 
 ## Session log
 
 - 00:09 — Setup. Dashboard live, integration train running and idle, nothing on `staging` waiting
   for `main`. Earlier dogfooding branches with unpushed commits hold documents only.
 - 00:12 — API cross-check, first look at the home page; D-F1 and D-F2 found.
+- 00:13 — The operator allowed push, pull request and merge once gates pass. Separately, they asked
+  that every UI change be proposed as an artifact and wait for approval.
 - 00:16 — D-F1 reproduced with a real Claude process and no prompt sent.
+- 00:20 — Launch dialog and missing-folder checks; D-F3 and D-F4 recorded.
+- 00:25 — D-F1 and D-F2 fixed in separate worktrees, each with a test that fails without the fix.
+- 00:34 — Proposal for the D-F2 and D-F3 interface changes sent to the operator. Nothing from
+  either is pushed before the answer.
+
+## Not covered
+
+- No new task was launched only for this run, so the reply and rating steps were not exercised.
+  Seven of ten task slots were in use and the host was at three times its core count.
