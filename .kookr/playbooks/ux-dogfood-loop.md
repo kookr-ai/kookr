@@ -65,14 +65,15 @@ the first run of this loop) — match its format and depth.
    final report): `git worktree add ../kookr-dogfood-<yyyymm> -b rfc/ux-dogfooding-<yyyymm> origin/main`.
 3. Seed `docs/rfc/rfc-ux-dogfooding-findings-<yyyy-mm>.md` with: status Draft,
    method, empty Findings / Things-that-worked-well / Session-log sections.
-4. **Look for work earlier runs left unpushed** before measuring anything:
+4. **Look for work earlier runs left unpushed** before measuring anything (from the second
+   run of a chain, start with `kookr peek "$KOOKR_PARENT_TASK_ID"`: the previous iteration may have been closed mid-delivery):
    `git branch --list 'rfc/ux-dogfooding-*'` and the fix branches their RFCs name,
    checked against `git ls-remote --heads origin`. If a previous run built fixes
    that never reached the remote and were never merged (a merged pull request's
    branch is deleted on the remote too, so also check
    `gh pr list --state merged --head <branch>`), the live dashboard still shows
    what that run measured, and landing those fixes is worth more than finding the same things
-   again: land them first (push, pull request, merge, as in "Deliver like every other
+   again: push them first and open their pull requests (merge them in Phase 5; do not ask, see "Deliver like every other
    task").
    Before reporting a branch as unpushed, read the latest run's findings document
    (`docs/rfc/rfc-ux-dogfooding-findings-*.md`, the highest run number, on `origin/main`
@@ -301,11 +302,18 @@ whether to proceed to implementation.
    pass (the delivery cycle; do not ask). A UI change waits for its approved
    proposal first. Report the branches, pull requests and
    their final state.
+   Gates passed is not yet the moment to merge: the merging waits for Phase 5, when every pull
+   request is open (see "Merge last" there).
 
 ## Phase 5 — Close the loop
 
 - If the session surfaced lessons about *this playbook's process itself*,
   update this playbook in the same PR as the RFC.
+- **Merge last, all together.** Kookr can close a task about ten minutes after its first merge and
+  kill its background jobs, as it did to a run on 24 December 2026 with four branches undelivered. So open every pull
+  request first, finish the closing steps (running log, agent-notebook retrospective, lesson decision), and
+  only then merge them one after the other. The exception is a branch that must merge so that the next
+  one can be rebased on it: then keep the rest of the work short.
 - Merge the RFC's pull request once the gates pass (the delivery cycle; do not
   ask).
 - Signal completion when the deliverables are pushed and their pull requests are
