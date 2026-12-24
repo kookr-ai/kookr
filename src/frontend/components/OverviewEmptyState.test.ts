@@ -184,7 +184,7 @@ describe('OverviewEmptyState', () => {
     expect(counts).toEqual([
       { value: '3', label: 'running' },
       { value: '1', label: 'needs input' },
-      { value: '2', label: 'completed' },
+      { value: '2', label: 'finished' },
     ]);
   });
 
@@ -1015,7 +1015,7 @@ describe('OverviewEmptyState', () => {
     render();
 
     expect(container.querySelector('[data-testid="overview-recent-completed"]')).toBeNull();
-    expect(container.textContent).not.toContain('Recently completed');
+    expect(container.textContent).not.toContain('Recently finished');
     expect(container.querySelector('[data-testid="overview-completed-open"]')).toBeNull();
     expect(container.querySelector('[data-testid="overview-completed-relaunch"]')).toBeNull();
   });
@@ -1032,13 +1032,41 @@ describe('OverviewEmptyState', () => {
 
     const section = container.querySelector('[data-testid="overview-recent-completed"]');
     expect(section).not.toBeNull();
-    expect(container.textContent).toContain('Recently completed');
+    expect(container.textContent).toContain('Recently finished');
     const names = Array.from(section?.querySelectorAll('.overview-completed-name') ?? [])
       .map((el) => el.textContent);
     expect(names).toEqual(['Newest done', 'Middle done', 'Oldest done']);
     expect(names).toHaveLength(OVERVIEW_RECENT_COMPLETED_LIMIT);
     expect(container.textContent).not.toContain('Should stay in the rail');
     expect(container.textContent).toContain('+1 more in Finished');
+  });
+
+  test('a task that did not complete says so, and a completed one stays unmarked', () => {
+    const launchError = 'Agent startup UI is still blocking session kookr-1';
+    render({
+      completed: [
+        makeCompletedAgent('ok', 'Shipped', { finishedAt: '2026-06-20T12:00:00.000Z' }),
+        makeCompletedAgent('failed', 'Never ran', {
+          taskStatus: 'terminated',
+          launchFailure: launchError,
+          finishedAt: '2026-06-20T11:00:00.000Z',
+        }),
+        makeCompletedAgent('stopped', 'Stopped by hand', {
+          taskStatus: 'cancelled',
+          finishedAt: '2026-06-20T10:00:00.000Z',
+        }),
+      ],
+    });
+
+    const rows = Array.from(container.querySelectorAll('.overview-completed-row')).map((row) => {
+      const outcome = row.querySelector('[data-testid="overview-completed-outcome"]');
+      return [outcome?.textContent, outcome?.getAttribute('title')];
+    });
+    expect(rows).toEqual([
+      [undefined, undefined],
+      ['Did not start', launchError],
+      ['Cancelled', null],
+    ]);
   });
 
   describe('completed session costs', () => {

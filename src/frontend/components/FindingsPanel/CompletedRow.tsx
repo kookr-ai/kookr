@@ -3,6 +3,7 @@ import type { AgentState, ClientMessage, TaskCompletionFeedback } from '../../..
 import { track } from '../../telemetry.js';
 import { MY_PROMPT_DOWN_REASON_LABEL } from '../CompleteDialogFooter.js';
 import {
+  finishedOutcomeLabel,
   formatDuration,
   formatTokenUsage,
   formatCompactDateTime,
@@ -276,13 +277,7 @@ export function CompletedRow({ agent, selected, send, pendingDeletion, onQueueDe
   // distinct row class + label of its own.
   const rowVariant = isCancelled ? 'cancelled' : isTerminated ? 'terminated' : 'completed';
   const deliveredThenHungClass = isDeliveredThenHung ? ' delivered-then-hung' : '';
-  const terminalLabel = isCancelled
-    ? 'Cancelled'
-    : isDeliveredThenHung
-      ? 'Delivered then hung'
-      : isTerminated
-        ? 'Terminated'
-        : 'Completed';
+  const terminalLabel = finishedOutcomeLabel(agent);
   const finishedAt = formatCompactDateTime(agent.finishedAt);
   const finishedAgo = formatRelativeTimeAgo(agent.finishedAt);
   const finishedTitle = finishedAt

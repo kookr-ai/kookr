@@ -424,7 +424,15 @@ function buildTerminalTaskEntry(task: Task): AgentState {
     unattended: task.unattended,
     ...(task.operatorNeeded ? { operatorNeeded: task.operatorNeeded } : {}),
     ...(task.disposition?.outcome ? { reapOutcome: task.disposition.outcome } : {}),
+    ...launchFailureOf(task),
   };
+}
+
+function launchFailureOf(task: Task): { launchFailure?: string } {
+  const disposition = task.disposition;
+  if (task.status !== 'terminated' || !disposition) return {};
+  if (disposition.reason !== 'launch_error' && disposition.reason !== 'launch_timeout') return {};
+  return { launchFailure: disposition.detail || 'The launch failed before the agent started.' };
 }
 
 function latestSession(sessions: Task['sessions']): Task['sessions'][number] | undefined {

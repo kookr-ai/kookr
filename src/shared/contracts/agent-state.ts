@@ -166,6 +166,13 @@ export interface AgentState {
    */
   reapOutcome?: TaskReapOutcome;
   /**
+   * Why the agent never started, projected from a `launch_error` or
+   * `launch_timeout` disposition. Present only on a `terminated` entry whose
+   * launch failed, so the dashboard can say "Did not start" instead of listing
+   * it like work that ran.
+   */
+  launchFailure?: string;
+  /**
    * Why an `inProgress` task is occupying a capacity slot without visible work
    * (issue #1526 Phase B / FM9) — awaiting the user's completion ack,
    * watchdog-suspected hung, waiting on input, or permission-blocked. Derived

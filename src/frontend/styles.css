@@ -2547,6 +2547,13 @@ button.overview-waiting-more:focus-visible {
   color: var(--text-muted);
   white-space: nowrap;
 }
+.overview-completed-outcome {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.overview-completed-outcome.failed { color: var(--state-bad); }
 .overview-completed-evidence-prs {
   display: flex;
   align-items: center;
