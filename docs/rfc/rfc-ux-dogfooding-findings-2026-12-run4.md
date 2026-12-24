@@ -26,8 +26,8 @@ files hold further copies of the Discord address: 84 files in `activity`, 99 in 
 **Root cause.** Two gaps:
 
 1. An agent inherits the whole environment of the server, except a short list of names
-   (`NON_INHERITABLE_AGENT_ENV_VARS`, `src/adapters/session-spawn-env.ts`). Grok agents get an allowlist instead and are not affected.
-2. `redactSecrets` (`src/shared/redact-secrets.ts`), which cleans text before it is shown, shared or sent to the helper
+   (`NON_INHERITABLE_AGENT_ENV_VARS`, `src/adapters/session-spawn-env.ts:44`). Grok agents get an allowlist instead and are not affected.
+2. `redactSecrets` (`src/shared/redact-secrets.ts:124`), which cleans text before it is shown, shared or sent to the helper
    model, knows the shape of a Telegram token but not of a Discord webhook address.
 
 **Fix (built in this run).** Do not pass those two settings to agents: only the server reads them. Add the webhook
@@ -63,7 +63,7 @@ the settings where that happens. The first redeploy with the fix still starts fr
 stuck or disconnected". Its last message says what it is waiting for.
 
 **Evidence.** Task `adf194e6` ended its turn at 04:57:58 with one background job running, and Kookr recorded that. The server restarted at
-04:58. At 05:00:36 the task was flagged, and at 05:07 it was the only item in "Needs you".
+04:58. At 05:00:36 the task was flagged, and at 05:07, when the message above was read, it was the only item in "Needs you".
 
 **Root cause.** Kookr rebuilds its state after a restart by replaying the agents' events, but it leaves out "waiting for a
 background job" on purpose (`src/core/watchdog.ts:394`). Replayed events were stamped with the time of the replay, so each restart would have
@@ -95,7 +95,9 @@ Replaying the real event file of `adf194e6` up to the restart gives "stuck" at 0
 - 04:50 — D4-F1 found when this run's own command printed the Discord address. Exposure counted over all transcripts.
 - 04:58 — Kookr redeployed itself. The new server's environment led to D4-F2.
 - 05:05 — Home page read in a real browser, without clicking on live items. D4-F3 found.
-- 05:10 — All three findings fixed on separate branches, server only. Each new test fails without its fix.
+- 05:10 — All three findings fixed on separate branches, server only. For each, a new test fails without the fix.
+- 05:28 — Independent reviews. Two fixes passed at once. The `.env` fix was sent back: a setting bash cannot unset could have stopped a
+  restart after the old server was gone, and the restart script lost settings it reads later. Both corrected.
 
 ## Not covered
 

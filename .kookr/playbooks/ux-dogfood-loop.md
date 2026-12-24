@@ -200,9 +200,8 @@ Screenshot/automation notes that save an hour:
   (`cut -d= -f1 .env`), and read a secret inside the launcher script that needs it.
 - **Never dump the environment either.** The task's shell carries the production secrets. A filter
   on names containing `TOKEN`, `KEY` or `SECRET` still printed a webhook URL, which is itself a
-  secret. List names only: `env | cut -d= -f1 | grep KOOKR`.
-- **Never list the environment with its values either.** A filter that hid names with `token`, `key` or `secret` still
-  printed the operator's Discord webhook address, in all four December runs. Use `env | cut -d= -f1`, and compare two values by hash.
+  secret; all four December runs did this. List names only: `env | cut -d= -f1 | grep KOOKR`, and
+  compare two values by hash.
 - **A blocked command runs nothing.** The task hooks reject `git add -A` and `rm -rf` on a
   variable path, and they reject the whole Bash call: an edit earlier in the same command
   did not happen. Stage by path, delete by literal path, and re-run the rest.
@@ -269,7 +268,7 @@ Screenshot/automation notes that save an hour:
 - **No `&` inside a background command.** The harness then reports it finished at once and
   never notifies; let the harness do the backgrounding.
 - **Create worktrees one after the other.** Several `git worktree add` at once collide on the lock of `.git/config`: the
-  branch is created and the worktree is not. Only the dependency installs can run side by side.
+  branch is created and the worktree is not. The dependency installs can then run side by side.
 - **The playbook text a task receives comes from the checkout it was launched in.** A
   task launched in a parked `~/git/kookr` gets that checkout's older copy of this file.
   Read the current one with `git show origin/main:.kookr/playbooks/ux-dogfood-loop.md`
