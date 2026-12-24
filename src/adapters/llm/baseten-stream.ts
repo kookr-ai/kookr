@@ -73,6 +73,8 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 export class SseDeltaParser {
   private buffer = '';
   done = false;
+  /** Set when the service reports a failure inside a stream it had already accepted. */
+  error: string | undefined;
 
   /** Feed decoded text; returns the deltas completed by it, in order. */
   push(chunk: string): string[] {
@@ -108,9 +110,24 @@ export class SseDeltaParser {
     } catch {
       return;
     }
+    const error = extractError(json);
+    if (error) {
+      this.error = error;
+      this.done = true;
+      return;
+    }
     const content = extractDelta(json);
     if (content) out.push(content);
   }
+}
+
+/** The error code only: the provider's own text may repeat what was sent to it. */
+function extractError(json: unknown): string | undefined {
+  if (typeof json !== 'object' || json === null) return undefined;
+  const error = (json as { error?: unknown }).error;
+  if (error === undefined || error === null) return undefined;
+  const code = typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  return typeof code === 'number' || typeof code === 'string' ? `code ${String(code).slice(0, 40)}` : 'no code given';
 }
 
 function extractDelta(json: unknown): string | undefined {
@@ -182,6 +199,9 @@ export async function* streamBasetenChat(
     if (!res.body) throw new BasetenStreamError('bad-response', `${service} response has no body`);
 
     const parser = new SseDeltaParser();
+    const failOnStreamError = (): void => {
+      if (parser.error) throw new BasetenStreamError('bad-response', `${service} reported an error during the reply (${parser.error})`);
+    };
     const decoder = new TextDecoder();
     const reader = res.body.getReader();
     try {
@@ -195,10 +215,12 @@ export async function* streamBasetenChat(
         arm();
         if (chunk.done) break;
         for (const delta of parser.push(decoder.decode(chunk.value, { stream: true }))) yield delta;
+        failOnStreamError();
         if (parser.done) return;
       }
       for (const delta of parser.push(decoder.decode())) yield delta;
       for (const delta of parser.end()) yield delta;
+      failOnStreamError();
     } finally {
       // Stop reading and drop the connection; ignore errors from an already-closed body.
       reader.cancel().catch(() => {});

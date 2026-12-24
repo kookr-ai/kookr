@@ -154,6 +154,22 @@ describe('serviceName', () => {
   });
 });
 
+describe('an error reported inside the stream', () => {
+  it.each([
+    ['before any text', [], ''],
+    ['after some text', [delta('Two tasks ')], 'Two tasks '],
+  ])('fails the reply %s instead of ending it as complete', async (_when, before, spoken) => {
+    const body = sse(...before, JSON.stringify({ error: { code: 429, message: 'secret prompt text' }, choices: [] }));
+    let text = '';
+    const run = (async () => {
+      const fetchImpl = (async () => streamOf([body])) as unknown as typeof fetch;
+      for await (const d of streamBasetenChat({ ...CONFIG, serviceName: 'OpenRouter' }, { messages: [] }, fetchImpl)) text += d;
+    })();
+    await expect(run).rejects.toMatchObject({ kind: 'bad-response', message: 'OpenRouter reported an error during the reply (code 429)' });
+    expect(text).toBe(spoken);
+  });
+});
+
 describe('readBasetenStreamConfig', () => {
   it('returns null without a key and prefers the Kookr-scoped key', () => {
     expect(readBasetenStreamConfig({})).toBeNull();
