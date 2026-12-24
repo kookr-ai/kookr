@@ -2,7 +2,7 @@ import type { AgentEvent, EventMeta, EventOrigin, InjectHookEventResult } from '
 import type { AgentType } from '../core/agent-types.js';
 import type { LaunchPhase } from '../core/launch-phase-timings.js';
 import type { AgentInteractionPort } from '../core/ports/agent-interaction-port.js';
-import type { InstalledBinaryIdentity, ProbePath } from './probe-agent-binary.js';
+import type { InstalledBinaryIdentity, ProbeFailureCause, ProbePath } from './probe-agent-binary.js';
 import type { ResolvedLoadout } from '../shared/contracts/plugins.js';
 
 /**
@@ -198,7 +198,27 @@ export type PreflightResult =
       /** Full installed-binary identity (digest, size, ownership), when resolved. */
       identity?: InstalledBinaryIdentity;
     }
-  | { kind: 'absent'; reason: string; configuredVia: 'env' | 'default'; envVarName: string };
+  | {
+      kind: 'absent';
+      reason: string;
+      configuredVia: 'env' | 'default';
+      envVarName: string;
+      /**
+       * Why the probe failed, when the adapter knows (spawn errors and
+       * timeouts). Absent for policy refusals such as a version mismatch or a
+       * missing sibling helper.
+       */
+      cause?: ProbeFailureCause;
+    };
+
+/** Options for {@link AgentAdapter.preflight}. */
+export interface PreflightOptions {
+  /**
+   * A re-probe after a failed startup preflight. Adapters drop any memoized
+   * probe result and may use wider timeouts (see `PREFLIGHT_RETRY_TIMEOUT_SCALE`).
+   */
+  retry?: boolean;
+}
 
 export interface AgentAdapter extends AgentInteractionPort {
   /** Unique identifier for this agent type (e.g., 'claude-code', 'codex-cli'). */
@@ -236,7 +256,7 @@ export interface AgentAdapter extends AgentInteractionPort {
    * Optional — adapters that cannot meaningfully probe (routing wrappers,
    * fakes) omit this method. {@link runAdapterPreflights} skips them.
    */
-  preflight?(): Promise<PreflightResult>;
+  preflight?(options?: PreflightOptions): Promise<PreflightResult>;
 
   /** Stop an agent by killing its terminal session. */
   stop(tmuxName: string): Promise<void>;

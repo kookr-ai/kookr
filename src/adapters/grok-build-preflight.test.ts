@@ -106,6 +106,22 @@ describe('resolveGrokInstalledState', () => {
     }
   });
 
+  it('reports a killed (timed-out) `grok version` as a timeout, in the reason and the cause', async () => {
+    const result = await resolveGrokInstalledState({
+      agentBin: 'grok',
+      exec: async () => {
+        throw Object.assign(new Error('Command failed: grok version'), { code: null, killed: true, signal: 'SIGTERM' });
+      },
+      identityFs,
+      host,
+    });
+    expect(result).toEqual({
+      kind: 'absent',
+      reason: 'binary "grok" timed out responding to "version"',
+      cause: 'timeout',
+    });
+  });
+
   it('returns absent when exec throws ENOENT', async () => {
     const result = await resolveGrokInstalledState({
       agentBin: 'grok',

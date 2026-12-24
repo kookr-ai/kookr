@@ -1635,6 +1635,9 @@ function isReconcilableStatus(status) {
  */
 const DEFINITE_REFUSAL_5XX_CODES = new Set([
   'data_directory_disk_critical',
+  // The pinned agent's binary failed its preflight and an on-the-spot
+  // re-check; the server re-probes it in the background.
+  'agent_unavailable',
 ]);
 
 /**

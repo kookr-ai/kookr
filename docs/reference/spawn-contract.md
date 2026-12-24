@@ -41,6 +41,7 @@ A `POST /api/tasks` attempt resolves to exactly one of these classes. The class
 | **Backpressure** | `429` (`pending_queue_full` / `spawn_burst_limit`) | **No** | Definitive rejection — honor `Retry-After`, back off, retry (below). |
 | **Saturation** | `503` (`event_loop_saturated`) | **No** ([backpressure.md INV1](./backpressure.md)) | Transient — honor `Retry-After`, back off, retry. |
 | **Disk-critical refusal** | `503` (`data_directory_disk_critical`) | **No** (rejected before body parse) | Definite refusal — surface the error and reclaim disk space before retrying; do not reconcile or blind-retry. |
+| **Agent unavailable** | `503` (`agent_unavailable`) | **No** | Definite refusal — the pinned agent's binary failed its preflight (not installed, or too slow to answer `--version`). The body's `error` and `availability` give the reason and the next automatic re-check; the server registers the agent by itself once the binary responds. Retry later or pick another agent; do not reconcile. |
 | **Ambiguous** | client timeout, network drop, or `5xx` other than the 503s above | **Unknown** | Reconcile by re-POSTing with the **same idempotency key** (below). |
 
 ## Idempotency keys (#1529 / #1526 Phase B)
@@ -213,7 +214,7 @@ Details:
   CLI repeats confirmation and reconstructs the same replacement key.
 - **Ambiguous-outcome reconciliation.** On a client timeout, a network error, or
   a `5xx` response (other than a definite pre-creation refusal such as `503`
-  `data_directory_disk_critical`, which surfaces directly as a refusal without
+  `data_directory_disk_critical` or `503` `agent_unavailable`, which surfaces directly as a refusal without
   retrying or probing), when a key is available the CLI re-POSTs with the **same
   key** (`postTaskWithReconcile`), honoring any `Retry-After` hint, up to 2
   extra attempts, instead of exiting ambiguous. Without a key it runs the

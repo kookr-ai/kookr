@@ -7,8 +7,11 @@ Kookr can launch, supervise, and resume Google Antigravity CLI (`agy`) coding se
 ### Registration and Preflight
 
 - `createAgentRuntime()` (`src/server/bootstrap/create-agent-runtime.ts`) constructs `AgyCliAdapter` and probes `KOOKR_AGY_BIN` (default: `agy`) via `--version`.
-- If `agy` is missing on `PATH` under default configuration, startup logs a warning and skips registration (keeping `agy-cli` out of the picker and round-robin).
-- If `KOOKR_AGY_BIN` is explicitly set but unreachable, startup fails loud, matching `codex-cli` and `grok-build`.
+- If the probe fails, startup logs a warning and does not register `agy-cli` yet, so it is out of the picker and round-robin. The probe allows 15 s for `--version` and 10 s for `--help`; `agy` is a ~345 MB binary and can exceed that on a loaded host.
+- A failed probe is not final. `AgentAvailabilityService` (`src/server/agent-availability.ts`) re-probes `agy` in the background, with 3× wider timeouts and a backoff of 15 s, 30 s, 1 min, 2 min, 5 min, then every 10 min. When a re-probe passes it registers `agy-cli` and pushes a fresh snapshot, so the agent appears in the dashboard and `kookr spawn` without a restart. If `agy` is not on `PATH` at all, the service checks the filesystem once a minute and never spawns it.
+- `kookr spawn --agent agy-cli` while the agent is unavailable re-checks it on the spot. If the binary still does not respond, the launch gets `503 agent_unavailable` with the reason and the next automatic re-check.
+- While it is unavailable, `GET /api/health.agentAvailability` shows the reason, and the dashboard System indicator shows an "agy-cli unavailable" pill.
+- If `KOOKR_AGY_BIN` is explicitly set but the binary is missing or not executable, startup fails loud, matching `codex-cli` and `grok-build`. A configured binary that only times out or exits with an error is re-probed like the default one instead.
 
 ### Per-Session Isolation (`--add-dir` + `--settings`)
 

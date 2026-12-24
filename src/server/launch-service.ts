@@ -1,3 +1,4 @@
+import type { AgentAvailabilityEntry, AgentAvailabilityService } from './agent-availability.js';
 import {
   HOST_CLAUDE_ACCOUNT,
   assertKnownAccount,
@@ -174,6 +175,12 @@ export interface LaunchTaskServerOptions {
 export interface LaunchServiceDeps {
   taskStore: TaskStore;
   adapterRegistry: AdapterRegistry;
+  /**
+   * Optional agents whose startup preflight failed. A launch pinned to one of
+   * them re-checks it on the spot (and registers it if the binary now
+   * responds) instead of failing with "Unknown agent type".
+   */
+  agentAvailability?: Pick<AgentAvailabilityService, 'ensureAvailable'>;
   lifecycleDeps: AgentLifecycleDeps;
   /**
    * Plugin-loadout store (RFC Layer 2 / slice 2a). Optional: when absent (tests,
@@ -592,6 +599,38 @@ export class AgentNotLaunchableError extends Error {
     this.name = 'AgentNotLaunchableError';
     this.agentType = agentType;
   }
+}
+
+/**
+ * Thrown by {@link launchTask} when a launch pins an optional agent whose
+ * binary failed its preflight (not installed, or too slow / failing to answer
+ * `--version`) and an on-the-spot re-check still fails. The agent is not
+ * registered, so it is also absent from the picker and the round-robin;
+ * Kookr keeps re-probing it in the background. The API maps this to HTTP 503
+ * with the `agent_unavailable` code. No task record is created.
+ */
+export class AgentUnavailableError extends Error {
+  readonly code = 'agent_unavailable';
+  readonly agentType: AgentType;
+  readonly availability: AgentAvailabilityEntry;
+  constructor(agentType: AgentType, availability: AgentAvailabilityEntry) {
+    // A re-check still running when the launch gave up waiting reports no next time.
+    const next = availability.nextCheckAt
+      ? ` Next automatic re-check at ${availability.nextCheckAt}.`
+      : ' A re-check is running now; retry in a moment.';
+    super(
+      `Agent "${agentType}" is unavailable: ${availability.reason ?? 'its binary preflight failed'}.` +
+        ` Kookr registers it automatically once the binary responds; no restart is needed.${next}`,
+    );
+    this.name = 'AgentUnavailableError';
+    this.agentType = agentType;
+    this.availability = availability;
+  }
+}
+
+/** Type guard for {@link AgentUnavailableError}, for callers mapping to 503. */
+export function isAgentUnavailableError(err: unknown): err is AgentUnavailableError {
+  return err instanceof AgentUnavailableError;
 }
 
 /** Type guard for {@link AgentNotLaunchableError}, for callers mapping to 400. */
@@ -1655,6 +1694,15 @@ async function launchTaskCore(
   // so only an explicit pin reaches this.
   if (isIdentityOnlyAgentType(agentType)) {
     throw new AgentNotLaunchableError(agentType);
+  }
+  // An agent whose startup preflight failed is not registered. A pinned
+  // launch re-checks it now: if the binary responds, the re-probe registers
+  // it and the launch proceeds; otherwise refuse with the probe's reason.
+  if (!adapterRegistry.getTypes().includes(agentType) && deps.agentAvailability) {
+    const availability = await deps.agentAvailability.ensureAvailable(agentType);
+    if (availability && !adapterRegistry.getTypes().includes(agentType)) {
+      throw new AgentUnavailableError(agentType, availability);
+    }
   }
   if (opts.modelTier !== undefined && !isModelTier(opts.modelTier)) {
     throw new ModelTierValidationError(

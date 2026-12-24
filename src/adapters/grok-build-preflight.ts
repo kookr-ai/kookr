@@ -16,8 +16,10 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
+  classifyProbeError,
   resolveInstalledBinaryIdentity,
   type IdentityFsDeps,
+  type ProbeFailureCause,
   type InstalledBinaryIdentity,
   type ProbeExecRunner,
 } from './probe-agent-binary.js';
@@ -65,7 +67,7 @@ export type GrokInstalledState =
       identity: InstalledBinaryIdentity;
       qualification: QualificationResult;
     }
-  | { kind: 'absent'; reason: string };
+  | { kind: 'absent'; reason: string; cause?: ProbeFailureCause };
 
 export interface ResolveGrokInstalledStateOptions {
   agentBin: string;
@@ -85,19 +87,22 @@ export interface ResolveGrokInstalledStateOptions {
  * canonical identity + manifest qualification. Returns `{kind:'absent'}` when
  * the binary cannot be found or does not respond to `grok version`.
  */
+/** Budget for the startup `grok version` probe. */
+export const DEFAULT_GROK_VERSION_PROBE_TIMEOUT_MS = 5000;
+
 export async function resolveGrokInstalledState(
   opts: ResolveGrokInstalledStateOptions,
 ): Promise<GrokInstalledState> {
   const env = opts.env ?? process.env;
   const exec = opts.exec ?? defaultExec;
-  const timeoutMs = opts.timeoutMs ?? 5000;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_GROK_VERSION_PROBE_TIMEOUT_MS;
 
   let versionInfo: GrokVersionInfo | null;
   try {
     const { stdout } = await exec(opts.agentBin, ['version'], { timeout: timeoutMs });
     versionInfo = parseGrokVersionOutput(stdout);
   } catch (err) {
-    return { kind: 'absent', reason: describeVersionError(opts.agentBin, err) };
+    return { kind: 'absent', reason: describeVersionError(opts.agentBin, err), cause: classifyProbeError(err) };
   }
   if (!versionInfo) {
     return { kind: 'absent', reason: `"${opts.agentBin} version" output was not recognized as a Grok build` };
@@ -148,6 +153,6 @@ function describeVersionError(bin: string, err: unknown): string {
   const code = (err as NodeJS.ErrnoException)?.code;
   if (code === 'ENOENT') return `binary "${bin}" not found on PATH`;
   if (code === 'EACCES') return `binary "${bin}" not executable (permission denied)`;
-  if (code === 'ETIMEDOUT') return `binary "${bin}" timed out responding to "version"`;
+  if (classifyProbeError(err) === 'timeout') return `binary "${bin}" timed out responding to "version"`;
   return `"${bin} version" failed: ${err instanceof Error ? err.message : String(err)}`;
 }

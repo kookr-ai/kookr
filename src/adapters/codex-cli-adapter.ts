@@ -22,9 +22,13 @@ import type {
   AgentAdapter,
   AdapterLaunchOptions,
   EffectiveHookSettings,
+  PreflightOptions,
   PreflightResult,
 } from './agent-adapter.js';
 import {
+  DEFAULT_PROBE_TIMEOUT_MS,
+  DEFAULT_VERSION_PROBE_TIMEOUT_MS,
+  PREFLIGHT_RETRY_TIMEOUT_SCALE,
   probeAgentBinary,
   probeBinaryFlagSupport,
   type ProbeExecRunner,
@@ -317,7 +321,8 @@ export class CodexCliAdapter implements AgentAdapter {
   private settingsDir: string;
   private writeFile?: (path: string, content: string) => Promise<void>;
   private serverPort?: number;
-  private agentBin: string;
+  /** The binary the adapter probes and launches (command name or path). */
+  readonly agentBin: string;
   private agentBinConfiguredVia: 'env' | 'default';
   private codexConfigPath?: string;
   private trustWorkspace: boolean;
@@ -368,12 +373,21 @@ export class CodexCliAdapter implements AgentAdapter {
     this.resolveDefaultEffort = options?.resolveDefaultEffort;
   }
 
-  async preflight(): Promise<PreflightResult> {
-    const probe = await probeAgentBinary(this.agentBin, { exec: this.probeExec });
+  async preflight(options?: PreflightOptions): Promise<PreflightResult> {
+    const probe = await probeAgentBinary(this.agentBin, {
+      exec: this.probeExec,
+      ...(options?.retry
+        ? {
+            versionTimeoutMs: DEFAULT_VERSION_PROBE_TIMEOUT_MS * PREFLIGHT_RETRY_TIMEOUT_SCALE,
+            timeoutMs: DEFAULT_PROBE_TIMEOUT_MS * PREFLIGHT_RETRY_TIMEOUT_SCALE,
+          }
+        : {}),
+    });
     if (probe.kind !== 'ok') {
       return {
         kind: 'absent',
         reason: probe.reason,
+        cause: probe.cause,
         configuredVia: this.agentBinConfiguredVia,
         envVarName: CODEX_AGENT_BIN_ENV,
       };

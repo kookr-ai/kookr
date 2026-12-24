@@ -60,6 +60,7 @@ flowchart TD
 - The Event Source consumes structured data from hooks and transcript JSONL — no ANSI terminal parsing or pattern recognition needed. PoC validated that Claude Code provides structured JSON via the hooks listed above and transcript JSONL in interactive mode.
 - Codex CLI is supported via a separate adapter (`codex-cli-adapter.ts`) that writes its own settings file and advertises its hook subset through `codexHookCapabilities` on the `session_start` event, so the monitor's hook-missing detection can adapt at runtime.
 - Input delivery is immediate via terminal-backend byte writes — no subprocess spawning, no serialization needed (ADR-007 resolves issue #9).
+- Optional agents (`codex-cli`, `grok-build`, `agy-cli`, `opencode`) enter the `AdapterRegistry` only after a binary preflight passes. A failed startup preflight is not final: `AgentAvailabilityService` (`src/server/agent-availability.ts`) re-probes the binary in the background (filesystem checks only while it is missing from PATH) and on a launch pinned to that agent, and registers the adapter as soon as a probe passes. The registry has no remove path, so a registered agent never disappears while the server runs; operators see unavailable agents on `GET /api/health.agentAvailability` and the dashboard System pill.
 
 ## Evidence
 

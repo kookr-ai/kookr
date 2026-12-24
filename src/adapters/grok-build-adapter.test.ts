@@ -1,4 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
+import { DEFAULT_GROK_VERSION_PROBE_TIMEOUT_MS } from './grok-build-preflight.js';
+import { PREFLIGHT_RETRY_TIMEOUT_SCALE } from './probe-agent-binary.js';
 import { mkdtempSync, mkdirSync, rmSync, existsSync, readdirSync, writeFileSync, copyFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -230,6 +232,27 @@ describe('GrokBuildAdapter', () => {
     await expect(adapter.launch(task.id, 'x', '/workspace')).rejects.toThrow(/Grok authentication expired/);
     expect(backend.sessions).toHaveLength(0);
     expect(readdirSync(sessionHomeRoot)).toHaveLength(0);
+  });
+
+  test('preflight({ retry: true }) re-probes instead of reusing the startup failure, with a wider budget', async () => {
+    const timeouts: number[] = [];
+    const adapter = new GrokBuildAdapter(backend, taskStore, {
+      env: { ...baseEnv },
+      sourceGrokHome,
+      sessionHomeRoot,
+      probeExec: async (_file, _args, options) => {
+        timeouts.push(options.timeout);
+        throw Object.assign(new Error('Command failed: grok version'), { code: null, killed: true, signal: 'SIGTERM' });
+      },
+    });
+    expect(await adapter.preflight()).toMatchObject({ kind: 'absent', cause: 'timeout' });
+    await adapter.preflight(); // memoized: no second spawn
+    expect(timeouts).toEqual([DEFAULT_GROK_VERSION_PROBE_TIMEOUT_MS]);
+    await adapter.preflight({ retry: true });
+    expect(timeouts).toEqual([
+      DEFAULT_GROK_VERSION_PROBE_TIMEOUT_MS,
+      DEFAULT_GROK_VERSION_PROBE_TIMEOUT_MS * PREFLIGHT_RETRY_TIMEOUT_SCALE,
+    ]);
   });
 
   test('fails closed instead of resending an unacknowledged bracketed prompt', async () => {

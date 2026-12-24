@@ -1721,6 +1721,16 @@ describe('formatServerErrorSummary & isDefiniteServerRefusal', () => {
     ).toBe('HTTP 503 redeploying: redeploying soon');
   });
 
+  it('classifies 503 agent_unavailable as a definite refusal (no re-POST, reason shown)', () => {
+    expect(
+      isDefiniteServerRefusal({
+        kind: 'server_error',
+        status: 503,
+        body: { code: 'agent_unavailable', agentType: 'agy-cli' },
+      }),
+    ).toBe(true);
+  });
+
   it('classifies 503 data_directory_disk_critical as a definite refusal, not transient 5xx', () => {
     expect(
       isDefiniteServerRefusal({

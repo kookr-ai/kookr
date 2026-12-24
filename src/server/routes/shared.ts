@@ -897,6 +897,11 @@ export interface RouteDeps {
    */
   lastGoodHealthWriter?: import('../last-good-health.js').LastGoodHealthWriter;
   /**
+   * Availability of the optional agents (startup preflight outcome and
+   * background re-probes). Stamped on `/api/health` as `agentAvailability`.
+   */
+  agentAvailability?: Pick<import('../agent-availability.js').AgentAvailabilityService, 'snapshot'>;
+  /**
    * Shared stale-process /proc summary cache (issues #1723, #2081, #2350).
    * Health reads via SWR `getSummary()`; session reaper + resource watchdog
    * share the same instance for pressure gauges so only one /proc walk runs

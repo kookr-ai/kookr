@@ -28,6 +28,7 @@ export function createSystemStatusSlice(set: StoreSet): SystemStatusSlice {
     lessonYield: null,
     timerHealth: null,
     taskNamer: null,
+    unavailableAgents: null,
 
     handleResourceStatus: (status, receivedAtMs = Date.now()) => {
       set({
@@ -89,6 +90,9 @@ export function createSystemStatusSlice(set: StoreSet): SystemStatusSlice {
       }
       if ('taskNamer' in payload) {
         next.taskNamer = payload.taskNamer ?? null;
+      }
+      if ('unavailableAgents' in payload) {
+        next.unavailableAgents = payload.unavailableAgents ?? null;
       }
       if (Object.keys(next).length > 0) set(next);
     },

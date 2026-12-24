@@ -1320,6 +1320,10 @@ export function registerDiagnosticsRoutes(app: Hono, deps: RouteDeps): void {
       // Stamp current persistence outcomes after assembly so telemetry never
       // enters the mirror or its gauge signature, including on cached responses.
       ...(lastGoodHealthWriter ? { lastGoodHealthWriter: lastGoodHealthWriter.getStatus() } : {}),
+      // Stamped live (not cached): an agent re-probed into availability shows
+      // up on the next poll. Lists every optional agent and, for one that is
+      // unavailable, the reason and the next re-check.
+      ...(deps.agentAvailability ? { agentAvailability: deps.agentAvailability.snapshot() } : {}),
     });
   });
 

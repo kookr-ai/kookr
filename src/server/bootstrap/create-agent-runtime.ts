@@ -10,7 +10,7 @@ import { OpenCodeAdapter } from '../../adapters/opencode-adapter.js';
 import { createOpenCodeContainerRuntime, type OpenCodeContainerRuntime } from '../../adapters/opencode-container-runtime.js';
 import { OpenCodeRoutingAdapter } from '../../adapters/opencode-routing-adapter.js';
 import { isOpenCodeEnabled, OPENCODE_ENABLED_ENV } from '../../adapters/opencode-preflight.js';
-import type { ProbeExecRunner } from '../../adapters/probe-agent-binary.js';
+import { isTransientProbeCause, type ProbeExecRunner } from '../../adapters/probe-agent-binary.js';
 import { RoutingAgentAdapter } from '../../adapters/routing-agent-adapter.js';
 import type { TerminalBackend } from '../../adapters/terminal-backend.js';
 import {
@@ -24,6 +24,7 @@ import {
   type AgentPreflightSnapshot,
   type PreflightLogger,
 } from '../agent-preflight.js';
+import { AgentAvailabilityService } from '../agent-availability.js';
 import { operatorDraftRegistry } from '../operator-draft-registry.js';
 import { runAgentLauncherPreflight } from '../agent-launcher-preflight.js';
 import { resolveClaudeAccountsFile } from '../../core/claude-accounts.js';
@@ -86,6 +87,8 @@ export interface AgentRuntimeDeps {
    * Hermes is a batch loop rather than an interactive agent. Defaults false.
    */
   hermesFleetOptIn?: boolean;
+  /** Test seam: availability tracker (re-probe timing, PATH lookup). */
+  agentAvailability?: AgentAvailabilityService;
 }
 
 export interface AgentRuntime {
@@ -103,6 +106,12 @@ export interface AgentRuntime {
   adapterRegistry: AdapterRegistry;
   adapter: AgentAdapter;
   agentPreflight: Record<string, AgentPreflightSnapshot>;
+  /**
+   * Availability of the optional agents (codex-cli, grok-build, agy-cli,
+   * opencode): which passed the startup preflight, and which are re-probed in
+   * the background after a failed one. Feeds `/api/health.agentAvailability`.
+   */
+  agentAvailability: AgentAvailabilityService;
   /** Resolved Hermes fleet opt-in (jeanibarz/hermes-fleet#15). Identity-only in Tranche 1. */
   hermesFleetOptIn: boolean;
 }
@@ -158,6 +167,67 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
   const preflightLogger = deps.preflightLogger ?? console;
   const preflightCache = new Map<AgentType, PreflightResult>();
   adapterRegistry.register(claudeCodeAdapter);
+  const agentAvailability = deps.agentAvailability ?? new AgentAvailabilityService({ logger: preflightLogger });
+
+  /**
+   * Register an optional agent when its startup preflight passes. When it
+   * fails, an explicitly configured binary (`configuredVia: 'env'`) that is
+   * missing or not executable stays fail-loud; every other failure — a slow
+   * or failing probe, or a default PATH binary that is not installed — is
+   * handed to {@link AgentAvailabilityService}, which re-probes the agent and
+   * registers it as soon as it responds, without a restart.
+   */
+  async function admitOptionalAdapter(
+    adapter: AgentAdapter & { readonly agentBin: string },
+    opts: {
+      /** The startup warning logged when the default binary is unusable. */
+      unavailableWarning: (reason: string) => string;
+      register?: (result: Extract<PreflightResult, { kind: 'ok' }>) => void | Promise<void>;
+      /** opencode never fails the boot, even for a bad `KOOKR_OPENCODE_BIN`. */
+      envMisconfigIsFatal?: boolean;
+    },
+  ): Promise<void> {
+    const agentType = adapter.agentType;
+    const register = async (result: Extract<PreflightResult, { kind: 'ok' }>): Promise<void> => {
+      preflightCache.set(agentType, result);
+      if (opts.register) await opts.register(result);
+      else adapterRegistry.register(adapter);
+    };
+    const result = await adapter.preflight!();
+    if (result.kind === 'ok') {
+      await register(result);
+      agentAvailability.markAvailable(agentType, adapter.agentBin, result);
+      return;
+    }
+    if (
+      opts.envMisconfigIsFatal !== false
+      && result.configuredVia === 'env'
+      && !isTransientProbeCause(result.cause)
+    ) {
+      preflightLogger.error(
+        `[fatal] ${agentType} binary unreachable: ${result.reason}\n` +
+          `  Set ${result.envVarName}=<path> or unset it to fall back to PATH.`,
+      );
+      (deps.preflightOnFatal ?? ((): never => process.exit(1)))({
+        agentType,
+        status: 'absent',
+        reason: result.reason,
+        configuredVia: result.configuredVia,
+        envVarName: result.envVarName,
+      });
+      return;
+    }
+    preflightLogger.warn(opts.unavailableWarning(result.reason));
+    agentAvailability.defer(
+      {
+        agentType,
+        binary: adapter.agentBin,
+        probe: () => adapter.preflight!({ retry: true }),
+        register,
+      },
+      result,
+    );
+  }
 
   // Codex CLI adapter — registered only when its binary preflight passes, the
   // same policy grok-build uses below (issue #1893, #1699 WS1.1). Registration
@@ -168,28 +238,11 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
   // binary therefore degrades to a warn-and-skip; an explicitly configured
   // KOOKR_CODEX_BIN that is unreachable stays fail-loud, matching
   // runAdapterPreflights' env-misconfig policy.
-  const codexPreflight = await codexCliAdapter.preflight();
-  if (codexPreflight.kind === 'ok') {
-    preflightCache.set('codex-cli', codexPreflight);
-    adapterRegistry.register(codexCliAdapter);
-  } else if (codexPreflight.configuredVia === 'env') {
-    preflightLogger.error(
-      `[fatal] codex-cli binary unreachable: ${codexPreflight.reason}\n` +
-        `  Set ${codexPreflight.envVarName}=<path> or unset it to fall back to PATH.`,
-    );
-    (deps.preflightOnFatal ?? ((): never => process.exit(1)))({
-      agentType: 'codex-cli',
-      status: 'absent',
-      reason: codexPreflight.reason,
-      configuredVia: codexPreflight.configuredVia,
-      envVarName: codexPreflight.envVarName,
-    });
-  } else {
-    preflightLogger.warn(
-      `[startup] warning: codex binary not found on PATH (${codexPreflight.reason}); ` +
-        `codex-cli is not registered — it stays out of the agent picker and round-robin.`,
-    );
-  }
+  await admitOptionalAdapter(codexCliAdapter, {
+    unavailableWarning: (reason) =>
+      `[startup] warning: codex binary not found on PATH (${reason}); ` +
+      `codex-cli is not registered — it stays out of the agent picker and round-robin.`,
+  });
 
   // Grok Build adapter (issue #1343, GA). Registered by default like the other
   // agents — but ONLY when its binary is actually present: registration is what
@@ -214,28 +267,11 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
     probeExec: deps.grokProbeExec,
     installedStateOverride: deps.grokInstalledState,
   });
-  const grokPreflight = await grokBuildAdapter.preflight();
-  if (grokPreflight.kind === 'ok') {
-    preflightCache.set('grok-build', grokPreflight);
-    adapterRegistry.register(grokBuildAdapter);
-  } else if (grokPreflight.configuredVia === 'env') {
-    preflightLogger.error(
-      `[fatal] grok-build binary unreachable: ${grokPreflight.reason}\n` +
-        `  Set ${grokPreflight.envVarName}=<path> or unset it to fall back to PATH.`,
-    );
-    (deps.preflightOnFatal ?? ((): never => process.exit(1)))({
-      agentType: 'grok-build',
-      status: 'absent',
-      reason: grokPreflight.reason,
-      configuredVia: grokPreflight.configuredVia,
-      envVarName: grokPreflight.envVarName,
-    });
-  } else {
-    preflightLogger.warn(
-      `[startup] warning: grok binary not found on PATH (${grokPreflight.reason}); ` +
-        `grok-build is not registered — it stays out of the agent picker and round-robin.`,
-    );
-  }
+  await admitOptionalAdapter(grokBuildAdapter, {
+    unavailableWarning: (reason) =>
+      `[startup] warning: grok binary not found on PATH (${reason}); ` +
+      `grok-build is not registered — it stays out of the agent picker and round-robin.`,
+  });
 
   // Antigravity CLI (`agy`) adapter. Registered by default when its binary
   // preflight passes — identical policy to codex-cli and grok-build: missing
@@ -264,28 +300,11 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
     // never overwrites aggregated parent+child totals.
     externalTokenTracking: true,
   });
-  const agyPreflight = await agyCliAdapter.preflight();
-  if (agyPreflight.kind === 'ok') {
-    preflightCache.set('agy-cli', agyPreflight);
-    adapterRegistry.register(agyCliAdapter);
-  } else if (agyPreflight.configuredVia === 'env') {
-    preflightLogger.error(
-      `[fatal] agy-cli binary unreachable: ${agyPreflight.reason}\n` +
-        `  Set ${agyPreflight.envVarName}=<path> or unset it to fall back to PATH.`,
-    );
-    (deps.preflightOnFatal ?? ((): never => process.exit(1)))({
-      agentType: 'agy-cli',
-      status: 'absent',
-      reason: agyPreflight.reason,
-      configuredVia: agyPreflight.configuredVia,
-      envVarName: agyPreflight.envVarName,
-    });
-  } else {
-    preflightLogger.warn(
-      `[startup] warning: agy binary unavailable (${agyPreflight.reason}); ` +
-        `agy-cli is not registered — it stays out of the agent picker and round-robin.`,
-    );
-  }
+  await admitOptionalAdapter(agyCliAdapter, {
+    unavailableWarning: (reason) =>
+      `[startup] warning: agy binary unavailable (${reason}); ` +
+      `agy-cli is not registered — it stays out of the agent picker and round-robin.`,
+  });
 
   // opencode adapter (RFC rfc-opencode-agent-integration). Opt-in: nothing is
   // constructed or probed unless KOOKR_OPENCODE_ENABLED=1, so default Kookr
@@ -307,23 +326,23 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
       // One-time config seed (boot 10-17 s -> ~2 s); KOOKR_OPENCODE_SEED=0 opts out.
       seed: openCodeEnv.KOOKR_OPENCODE_SEED?.trim() !== '0',
     });
-    const openCodePreflight = await openCodeAdapter.preflight();
-    if (openCodePreflight.kind === 'ok') {
-      preflightCache.set('opencode', openCodePreflight);
-      // Container mode (RFC #3541): one routing adapter under `opencode` picks TUI or container per task.
-      openCodeContainers = await createOpenCodeContainerRuntime({
-        taskStore: deps.taskStore, backend: deps.terminalBackend, env: openCodeEnv, hooksDir: deps.hooksDir,
-        warn: (m) => preflightLogger.warn(m),
-      });
-      adapterRegistry.register(
-        openCodeContainers ? new OpenCodeRoutingAdapter(openCodeAdapter, openCodeContainers.adapter, deps.taskStore) : openCodeAdapter,
-      );
-    } else {
-      preflightLogger.warn(
-        `[startup] warning: opencode unavailable (${openCodePreflight.reason}); ` +
-          `opencode is not registered — it stays out of the agent picker and round-robin.`,
-      );
-    }
+    const ocAdapter = openCodeAdapter;
+    await admitOptionalAdapter(ocAdapter, {
+      envMisconfigIsFatal: false,
+      register: async () => {
+        // Container mode (RFC #3541): one routing adapter under `opencode` picks TUI or container per task.
+        openCodeContainers = await createOpenCodeContainerRuntime({
+          taskStore: deps.taskStore, backend: deps.terminalBackend, env: openCodeEnv, hooksDir: deps.hooksDir,
+          warn: (m) => preflightLogger.warn(m),
+        });
+        adapterRegistry.register(
+          openCodeContainers ? new OpenCodeRoutingAdapter(ocAdapter, openCodeContainers.adapter, deps.taskStore) : ocAdapter,
+        );
+      },
+      unavailableWarning: (reason) =>
+        `[startup] warning: opencode unavailable (${reason}); ` +
+        `opencode is not registered — it stays out of the agent picker and round-robin.`,
+    });
   } else {
     console.debug(`[startup] opencode agent disabled (set ${OPENCODE_ENABLED_ENV}=1 to enable)`);
   }
@@ -376,6 +395,7 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
     adapterRegistry,
     adapter,
     agentPreflight,
+    agentAvailability,
     hermesFleetOptIn,
   };
 }

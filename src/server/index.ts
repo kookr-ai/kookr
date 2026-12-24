@@ -473,7 +473,7 @@ export interface KookrConfig {
   /** Test seam for capturing preflight log lines. */
   preflightLogger?: PreflightLogger;
   /** Fake-server fixtures for agent availability. Production probes installed binaries. */
-  agentPreflight?: Pick<AgentRuntimeDeps, 'claudeProbeExec' | 'codexProbeExec' | 'grokInstalledState' | 'agyProbeExec'>;
+  agentPreflight?: Pick<AgentRuntimeDeps, 'claudeProbeExec' | 'codexProbeExec' | 'grokInstalledState' | 'agyProbeExec' | 'agentAvailability'>;
   /** Test-owned rollout scanner so browser tests do not read the operator's sessions. */
   costComparisonScanner?: Pick<CodexRolloutScanner, 'scan' | 'bindTasks'>;
   /** Test seam for OSS source fs.watch wiring. */
@@ -914,7 +914,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     });
   }
 
-  const { adapterRegistry, adapter, agentPreflight, openCodeContainers } = await createAgentRuntime({
+  const { adapterRegistry, adapter, agentAvailability, openCodeContainers } = await createAgentRuntime({
     ...config.agentPreflight,
     terminalBackend,
     terminalInputWriter: terminalInputCoordinator,
@@ -2172,6 +2172,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   const launchServiceDeps: LaunchServiceDeps = {
     taskStore,
     adapterRegistry,
+    agentAvailability,
     lifecycleDeps,
     loadoutStore,
     configEpochStore,
@@ -2528,6 +2529,9 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     getLoadShedActive: () => realtime.isLoadShedActive(),
     onToolCall: (toolName) => fleetVitalsService.noteToolCall(toolName),
   });
+  // An agent whose startup preflight failed and that a later re-probe
+  // registered: push a snapshot so open dashboards list it without a reload.
+  agentAvailability.onAvailable(() => requestSnapshotBroadcast());
 
   // Terminal input deps — used by terminal bridge handlers
   const terminalDeps: TerminalInputDeps = {
@@ -3385,6 +3389,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   );
 
   const app = createRoutes({
+    agentAvailability,
     lifecycleDeps: serverLifecycleDeps,
     claudeAccountQuota,
     ...(wisdomReview ? { wisdomReview } : {}),
@@ -5090,6 +5095,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     }
 
     inventPriorityHealth.stop();
+    agentAvailability.stop();
 
     lessonSpoolService.stop();
     signalOutboxService.stop();

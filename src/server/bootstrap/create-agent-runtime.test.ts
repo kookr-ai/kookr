@@ -6,6 +6,9 @@ import { FakeTerminalBackend } from '../../adapters/fake-terminal-backend.js';
 import type { GrokInstalledState } from '../../adapters/grok-build-preflight.js';
 import { TaskStore } from '../../core/tasks.js';
 import { emptyClaudeAccountRegistry, saveClaudeAccounts, withAccount, withDefaultAccount } from '../../core/claude-accounts.js';
+import { AGY_VERSION_PROBE_TIMEOUT_MS } from '../../adapters/agy-cli-adapter.js';
+import { PREFLIGHT_RETRY_TIMEOUT_SCALE } from '../../adapters/probe-agent-binary.js';
+import { AgentAvailabilityService } from '../agent-availability.js';
 import { createAgentRuntime, resolveAdvisorModel, DEFAULT_ADVISOR_MODEL, type AgentRuntimeDeps } from './create-agent-runtime.js';
 
 /**
@@ -437,6 +440,113 @@ describe('createAgentRuntime — agy-cli registration policy', () => {
       ),
     ).rejects.toThrow('fatal preflight');
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('agy-cli binary unreachable'));
+  });
+
+  // Regression: on a loaded host `agy --version` can exceed its 15 s budget at
+  // boot. The startup probe failing used to keep agy-cli unregistered until a
+  // server restart; it must now be registered as soon as a re-probe passes.
+  describe('recovery after a failed startup probe', () => {
+    const timeoutError = (): Error =>
+      Object.assign(new Error('Command failed: agy --version'), { code: null, killed: true, signal: 'SIGTERM' });
+
+    function fastAvailability(resolveOnPath: (bin: string) => Promise<string | null>): AgentAvailabilityService {
+      return new AgentAvailabilityService({
+        logger,
+        retryDelaysMs: [5],
+        missingBinaryPollMs: 5,
+        resolveOnPath,
+      });
+    }
+
+    test('first probe times out, a later re-probe succeeds: agy-cli gets registered without a restart', async () => {
+      // The binary stays too slow until the test declares the host healthy.
+      let hostBusy = true;
+      const seen: Array<{ args: string; timeout: number }> = [];
+      const agyProbeExec = vi.fn(async (_file: string, args: readonly string[], options: { timeout: number }) => {
+        seen.push({ args: args.join(' '), timeout: options.timeout });
+        if (hostBusy) throw timeoutError();
+        return { stdout: '1.5.23\n', stderr: '' };
+      });
+      const agentAvailability = fastAvailability(async () => '/usr/local/bin/agy');
+      const onAvailable = vi.fn();
+      agentAvailability.onAvailable(onAvailable);
+
+      const runtime = await createAgentRuntime(agyDeps({ agyBin: undefined, agyEnv: {}, agyProbeExec, agentAvailability }));
+      expect(runtime.adapterRegistry.getTypes()).not.toContain('agy-cli');
+      expect(runtime.agentAvailability.snapshot().find((e) => e.agentType === 'agy-cli')).toMatchObject({
+        status: 'unavailable',
+        cause: 'timeout',
+        reason: expect.stringContaining('timed out'),
+      });
+      await vi.waitFor(() => expect(seen.length).toBeGreaterThan(2)); // background re-probes run
+
+      hostBusy = false;
+      await vi.waitFor(() => expect(runtime.adapterRegistry.getTypes()).toContain('agy-cli'));
+      expect(onAvailable).toHaveBeenCalledWith(expect.objectContaining({ agentType: 'agy-cli', status: 'available' }));
+      expect(runtime.agentAvailability.snapshot().find((e) => e.agentType === 'agy-cli')).toMatchObject({
+        status: 'available',
+        version: '1.5.23',
+        reprobeCount: expect.any(Number),
+        recoveredAt: expect.any(String),
+      });
+      // The startup probe keeps its budget; re-probes get a wider one.
+      expect(seen[0]).toEqual({ args: '--version', timeout: AGY_VERSION_PROBE_TIMEOUT_MS });
+      expect(seen[2]).toEqual({ args: '--version', timeout: AGY_VERSION_PROBE_TIMEOUT_MS * PREFLIGHT_RETRY_TIMEOUT_SCALE });
+      // The routing adapter dispatches to the late-registered agent.
+      expect(runtime.adapterRegistry.get('agy-cli')).toBe(runtime.agyCliAdapter);
+      runtime.agentAvailability.stop();
+    });
+
+    test('a binary missing from PATH is watched without spawning it again', async () => {
+      const agyProbeExec = vi.fn(async () => {
+        throw Object.assign(new Error('spawn agy ENOENT'), { code: 'ENOENT' });
+      });
+      const resolveOnPath = vi.fn(async () => null);
+      const agentAvailability = fastAvailability(resolveOnPath);
+      const runtime = await createAgentRuntime(agyDeps({ agyBin: undefined, agyEnv: {}, agyProbeExec, agentAvailability }));
+
+      await vi.waitFor(() => expect(resolveOnPath.mock.calls.filter(([bin]) => bin === 'agy').length).toBeGreaterThanOrEqual(3));
+      expect(agyProbeExec).toHaveBeenCalledTimes(1);
+      expect(runtime.adapterRegistry.getTypes()).not.toContain('agy-cli');
+      expect(runtime.agentAvailability.snapshot().find((e) => e.agentType === 'agy-cli')).toMatchObject({
+        status: 'unavailable',
+        cause: 'not-found',
+        reprobeCount: 0,
+      });
+      runtime.agentAvailability.stop();
+    });
+
+    test('an explicitly configured KOOKR_AGY_BIN that times out is not fatal: it is re-probed instead', async () => {
+      let hostBusy = true;
+      const agyProbeExec = vi.fn(async () => {
+        if (hostBusy) throw timeoutError();
+        return { stdout: '1.5.23\n', stderr: '' };
+      });
+      const agentAvailability = fastAvailability(async (bin) => bin);
+      const runtime = await createAgentRuntime(agyDeps({ agyBin: '/opt/agy/agy', agyProbeExec, agentAvailability }));
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(runtime.adapterRegistry.getTypes()).not.toContain('agy-cli');
+      hostBusy = false;
+      await vi.waitFor(() => expect(runtime.adapterRegistry.getTypes()).toContain('agy-cli'));
+      runtime.agentAvailability.stop();
+    });
+
+    test('stop() cancels pending re-probes', async () => {
+      const agyProbeExec = vi.fn(async () => {
+        throw timeoutError();
+      });
+      const agentAvailability = new AgentAvailabilityService({
+        logger,
+        retryDelaysMs: [20],
+        resolveOnPath: async () => '/usr/local/bin/agy',
+      });
+      const runtime = await createAgentRuntime(agyDeps({ agyBin: undefined, agyEnv: {}, agyProbeExec, agentAvailability }));
+      const callsAtBoot = agyProbeExec.mock.calls.length;
+      runtime.agentAvailability.stop();
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(agyProbeExec).toHaveBeenCalledTimes(callsAtBoot);
+      expect(runtime.agentAvailability.snapshot().find((e) => e.agentType === 'agy-cli')?.nextCheckAt).toBeUndefined();
+    });
   });
 });
 
