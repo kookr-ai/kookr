@@ -1705,19 +1705,35 @@ describe('Watchdog', () => {
       expect(watchdog.isBackgroundParked(agentId, t0 + 60_000)).toBe(false);
     });
 
-    test('replayed events never re-arm a park (but still clear one)', () => {
-      // The replay pipeline stamps events with INGEST time, not historical
-      // time (event-pipeline.ts passes meta.observedAt, which the adapter
-      // mints at Date.now()). Re-arming on replay would therefore grant a
-      // dead park a fresh full grace window on every server restart — so the
-      // park set is gated off for replay, like mcpStartupAt.
+    test('a replayed park resumes from when its Stop was written, with no fresh window', () => {
+      // A restart replays history with INGEST time as `now`. PARK_CONFIG's
+      // grace period is 60 s and its stale threshold is far shorter.
+      const stoppedAt = 1_000_000;
+      const restartAt = stoppedAt + 30_000;
+      watchdog.registerAgent(agentId, stoppedAt, restartAt);
+      watchdog.recordEvents(agentId, [{ ...makeParkedStop('s1'), writtenAtMs: stoppedAt }], restartAt, { updateLastEventAt: false });
+      watchdog.tick(agentId, 'frozen pane', [], restartAt + 10_000);
+      expect(watchdog.tick(agentId, 'frozen pane', [], restartAt + 29_000).status).toBe('background_parked');
+      expect(watchdog.isBackgroundParked(agentId, stoppedAt + 60_000)).toBe(false);
+      expect(watchdog.getState(agentId)?.lastEventAt).toBe(stoppedAt);
+
+      // A second restart must not extend it either.
+      watchdog.recordEvents(agentId, [{ ...makeParkedStop('s1'), writtenAtMs: stoppedAt }], stoppedAt + 50_000, { updateLastEventAt: false });
+      expect(watchdog.isBackgroundParked(agentId, stoppedAt + 60_000)).toBe(false);
+    });
+
+    test('a replayed park without a usable write time is not restored', () => {
+      const t0 = 1_000_000;
+      watchdog.registerAgent(agentId, t0, t0);
+      for (const writtenAtMs of [undefined, 0, t0 + 1]) {
+        watchdog.recordEvents(agentId, [{ ...makeParkedStop('s1'), writtenAtMs }], t0, { updateLastEventAt: false });
+        expect(watchdog.isBackgroundParked(agentId, t0 + 1), String(writtenAtMs)).toBe(false);
+      }
+    });
+
+    test('a replayed turn-advancing event clears a park', () => {
       const t0 = 1000;
       watchdog.registerAgent(agentId, t0, t0);
-      watchdog.recordEvents(agentId, [makeParkedStop('s1')], t0, { updateLastEventAt: false });
-      expect(watchdog.isBackgroundParked(agentId, t0 + 1)).toBe(false);
-
-      // A LIVE park followed by a replayed turn-advancing event: the clear
-      // still applies (replayed history proves the turn moved on).
       watchdog.recordEvents(agentId, [makeParkedStop('s1')], t0 + 5_000);
       expect(watchdog.isBackgroundParked(agentId, t0 + 5_001)).toBe(true);
       watchdog.recordEvents(agentId, [{ type: 'user_prompt', sessionId: 's1', prompt: 'wake' }], t0 + 6_000, { updateLastEventAt: false });

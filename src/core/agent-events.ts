@@ -69,6 +69,12 @@ export type AgentEvent = (
       /** Active Claude Code session crons reported by the Stop hook, when available. */
       activeSessionCronCount?: number;
       /**
+       * Epoch ms at which the hook writer recorded this Stop, when it did. Unlike
+       * the ingestion clock it survives a replay, so a wait on background work can
+       * be restored after a restart with its real start (`watchdog.ts`).
+       */
+      writtenAtMs?: number;
+      /**
        * Grok Build turn-stop reason (`end_turn` | `error` | `cancelled` |
        * `shutdown`), carried verbatim from the Grok `stop` hook's `reason`
        * field. Absent for Claude Code / Codex CLI, whose Stop hooks do not

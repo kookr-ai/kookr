@@ -391,16 +391,15 @@ export class Watchdog {
       // and SubagentStop — do not change turn state, so they leave the park
       // alone (same overlay set as `turn-state.ts#isTrailingStateOverlay`).
       //
-      // Re-arming is gated off for replay (`updateLastEventAt: false`), the
-      // same guard `mcpStartupAt` uses above: the replay pipeline stamps
-      // events with ingest time, not their historical time, so re-arming on
-      // a restart's history replay would grant a dead park a fresh full
-      // grace window on EVERY restart. Not restoring the park merely reverts
-      // a live parked agent to pre-park behavior until its next parked Stop.
-      // Clears stay ungated — replayed turn-advancing events still end a park.
+      // The replay pipeline (`updateLastEventAt: false`) stamps events with
+      // ingest time, so a replayed park starts at the time its Stop was
+      // written instead: a restart restores the wait with what is left of its
+      // grace period, and an abandoned one never gets a fresh window. Without a
+      // usable write time the park is not restored.
       if (event.type === 'stop') {
+        const stoppedAt = options.updateLastEventAt === false ? event.writtenAtMs ?? 0 : now;
         state.backgroundParkedAt =
-          options.updateLastEventAt !== false && isBackgroundParkedStop(event) ? now : 0;
+          isBackgroundParkedStop(event) && stoppedAt > 0 && stoppedAt <= now ? stoppedAt : 0;
         state.backgroundParkQuestion =
           state.backgroundParkedAt > 0 && !isSilentBackgroundPark(event) ? event.lastMessage : null;
       } else if (event.type !== 'notification' && event.type !== 'subagent_stop') {

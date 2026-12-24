@@ -34,6 +34,8 @@ interface RawHookPayload {
   last_assistant_message?: string;
   background_tasks?: unknown;
   session_crons?: unknown;
+  /** Stamped on every payload by bin/kookr-hook-writer.js. */
+  kookr_hook_written_at_ms?: unknown;
   // PermissionRequest fields
   permission_suggestions?: unknown[];
   permission_mode?: string;
@@ -225,6 +227,7 @@ function normalizeHookPayload(parsed: RawHookPayload): AgentEvent | null {
     case 'Stop': {
       const activeBackgroundTaskCount = activeCollectionCount(parsed.background_tasks);
       const activeSessionCronCount = activeCollectionCount(parsed.session_crons);
+      const writtenAtMs = parsed.kookr_hook_written_at_ms;
       return {
         type: 'stop',
         sessionId,
@@ -233,6 +236,7 @@ function normalizeHookPayload(parsed: RawHookPayload): AgentEvent | null {
         ...(parsed.transcript_path ? { transcriptPath: parsed.transcript_path } : {}),
         ...(activeBackgroundTaskCount !== undefined ? { activeBackgroundTaskCount } : {}),
         ...(activeSessionCronCount !== undefined ? { activeSessionCronCount } : {}),
+        ...(Number.isSafeInteger(writtenAtMs) ? { writtenAtMs: writtenAtMs as number } : {}),
       };
     }
 
