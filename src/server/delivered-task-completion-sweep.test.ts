@@ -28,12 +28,15 @@ vi.mock('../core/signal-outbox.js', async (importOriginal) => {
 });
 
 import { TaskStore } from '../core/tasks.js';
+import { Watchdog } from '../core/watchdog.js';
+import type { AgentEvent } from '../core/types.js';
 import type { Task } from '../core/task-read-model.js';
 import { AttentionQueue } from '../core/attention-queue.js';
 import { signalOutboxPendingPath } from '../core/signal-outbox.js';
 import {
   DEFAULT_FINISHED_MERGED_SETTLE_MS,
   DEFAULT_POST_MERGE_CLEANUP_BUDGET_MS,
+  MAX_POST_MERGE_LIVE_WORK_MS,
   type MergedPrAttribution,
 } from '../core/completion/index.js';
 import {
@@ -47,6 +50,7 @@ import {
   autoCompleteDeliveredTasks,
   createDeliveredCompletionTracker,
   createStoreDeliveredPrResolver,
+  readPostMergeWorkEvidence,
   type AutoCompleteDeliveredDeps,
 } from './delivered-task-completion-sweep.js';
 import { GitHubStateStore } from '../core/github-state-store.js';
@@ -1306,5 +1310,119 @@ describe('autoCompleteDeliveredTasks — open-PR hold on the post-merge budget p
     expect((await sweep(plus(pr2MergedAt, BUDGET - 1_000))).completedTaskIds).toEqual([]);
     expect((await sweep(plus(pr2MergedAt, BUDGET))).completedTaskIds).toEqual([id]);
     expect(taskStore.getTask(id)?.completionDigest?.bullets[0]).toContain('PR #102');
+  });
+});
+
+describe('autoCompleteDeliveredTasks — an agent that is still working after its first merge', () => {
+  const BUDGET = DEFAULT_POST_MERGE_CLEANUP_BUDGET_MS;
+  const MINUTE = 60_000;
+  const PARKED: AgentEvent = { type: 'stop', sessionId: 's1', lastMessage: 'Pushing the next branch.', activeBackgroundTaskCount: 5 };
+  const IDLE: AgentEvent = { type: 'stop', sessionId: 's1', lastMessage: 'Merged.', activeBackgroundTaskCount: 0 };
+  const TOOL: AgentEvent = { type: 'tool_use', sessionId: 's1', toolName: 'Bash', toolInput: {} };
+
+  /** A merged task whose agent a real watchdog observes; times are ms after the merge. */
+  function setup(merged: () => MergedPrAttribution = () => MERGED, isHoldingOpenPr?: () => boolean) {
+    const taskStore = new TaskStore();
+    const id = makeRunningTask(taskStore);
+    const watchdog = new Watchdog();
+    watchdog.registerAgent(`kookr-${id}`, T0.getTime(), T0.getTime());
+    const tracker = createDeliveredCompletionTracker();
+    return {
+      id,
+      event: (atMs: number, event: AgentEvent) =>
+        watchdog.recordEvents(`kookr-${id}`, [event], plus(T0, atMs).getTime()),
+      sweep: async (atMs: number) =>
+        (
+          await autoCompleteDeliveredTasks(
+            baseDeps(taskStore, merged, {
+              tracker,
+              isHoldingOpenPr,
+              now: () => plus(T0, atMs),
+              getWorkEvidence: (task, nowMs) => readPostMergeWorkEvidence(task, watchdog, nowMs),
+            }),
+          )
+        ).completedTaskIds,
+    };
+  }
+
+  test('keeps a task that waits for its own background deliveries (24 December: four were killed)', async () => {
+    const { id, event, sweep } = setup();
+    await sweep(0);
+    event(1 * MINUTE, PARKED);
+    // A subagent's late stop does not end the wait.
+    event(1 * MINUTE + 1_000, { type: 'subagent_stop', sessionId: 's1', agentId: 'sub', agentType: 'x', lastMessage: '' });
+
+    expect(await sweep(BUDGET + 5 * MINUTE)).toEqual([]);
+
+    // The background work ends and the agent stops for good: a full budget later it closes.
+    event(20 * MINUTE, IDLE);
+    expect(await sweep(20 * MINUTE + BUDGET - 1_000)).toEqual([]);
+    expect(await sweep(20 * MINUTE + BUDGET)).toEqual([id]);
+  });
+
+  test('keeps a task whose agent used a tool within the last budget', async () => {
+    const { id, event, sweep } = setup();
+    await sweep(0);
+    event(9 * MINUTE, TOOL);
+    expect(await sweep(BUDGET)).toEqual([]);
+    // Silent for a full budget afterwards (a hung tool call): closes (issue #1560).
+    expect(await sweep(9 * MINUTE + BUDGET)).toEqual([id]);
+  });
+
+  test('a background command that never ends does not hold the task past the watchdog grace period', async () => {
+    const { id, event, sweep } = setup();
+    await sweep(0);
+    event(1 * MINUTE, PARKED);
+    expect(await sweep(45 * MINUTE)).toEqual([]);
+    expect(await sweep(46 * MINUTE)).toEqual([id]);
+  });
+
+  test('closes a task that never goes quiet, once the limit on post-merge work is reached', async () => {
+    const { id, event, sweep } = setup();
+    await sweep(0);
+    for (let at = MINUTE; at < MAX_POST_MERGE_LIVE_WORK_MS; at += 5 * MINUTE) {
+      event(at, TOOL);
+      expect(await sweep(at)).toEqual([]);
+    }
+    event(MAX_POST_MERGE_LIVE_WORK_MS - 1_000, TOOL);
+    expect(await sweep(MAX_POST_MERGE_LIVE_WORK_MS - 1_000)).toEqual([]);
+    expect(await sweep(MAX_POST_MERGE_LIVE_WORK_MS)).toEqual([id]);
+  });
+
+  test('counts the limit from the merge, not from when this server first saw it (restart)', async () => {
+    const { id, event, sweep } = setup(() => ({ ...MERGED, mergedAt: T0 }));
+    // First sweep of a restarted server, 1h50 after the merge.
+    expect(await sweep(110 * MINUTE)).toEqual([]);
+    event(119 * MINUTE, TOOL);
+    expect(await sweep(MAX_POST_MERGE_LIVE_WORK_MS - 1_000)).toEqual([]);
+    expect(await sweep(MAX_POST_MERGE_LIVE_WORK_MS)).toEqual([id]);
+  });
+
+  test('a pull request opened by a still-working task gets its own full window once merged', async () => {
+    let holding = false;
+    let merged: MergedPrAttribution = { ...MERGED, mergedAt: T0 };
+    const { id, event, sweep } = setup(() => merged, () => holding);
+    await sweep(0);
+    event(20 * MINUTE, TOOL);
+    holding = true;
+    expect(await sweep(21 * MINUTE)).toEqual([]);
+
+    holding = false;
+    merged = { ...MERGED, prNumber: 1543, mergedAt: plus(T0, 40 * MINUTE) };
+    expect(await sweep(40 * MINUTE)).toEqual([]);
+    expect(await sweep(40 * MINUTE + BUDGET - 1_000)).toEqual([]);
+    expect(await sweep(40 * MINUTE + BUDGET)).toEqual([id]);
+  });
+
+  test('ignores sessions that have ended when reading what the agent is doing', () => {
+    const watchdog = new Watchdog();
+    watchdog.registerAgent('old', T0.getTime(), T0.getTime());
+    watchdog.recordEvents('old', [PARKED], T0.getTime());
+    const session = { tmuxSession: 'old', agentType: 'claude-code' as const, cwd: '/tmp', createdAt: T0 };
+    const read = (lastStatus?: 'completed' | 'aborted') =>
+      readPostMergeWorkEvidence({ sessions: [{ ...session, ...(lastStatus ? { lastStatus } : {}) }] }, watchdog, T0.getTime() + 1);
+    expect(read()).toEqual({ lastActivityAtMs: T0.getTime(), parkedOnBackgroundWork: true });
+    expect(read('completed')).toEqual({});
+    expect(read('aborted')).toEqual({});
   });
 });

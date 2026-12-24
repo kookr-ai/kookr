@@ -66,6 +66,7 @@ import { pruneLoopDeliveryWatchdog, type LoopDeliveryWatchdogRegistry } from '..
 import {
   autoCompleteDeliveredTasks,
   createDeliveredCompletionTracker,
+  readPostMergeWorkEvidence,
   type DeliveredCompletionTracker,
 } from './delivered-task-completion-sweep.js';
 import { autoCompleteTerminalVerdictTasks } from './terminal-verdict-completion-sweep.js';
@@ -2025,6 +2026,7 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
             resolveMergedPr: deps.resolveMergedPr,
             isProviderPaused: isTaskProviderPaused,
             tracker: deliveredCompletionTracker,
+            getWorkEvidence: (task, nowMs) => readPostMergeWorkEvidence(task, deps.watchdog, nowMs),
             // Issue #3930: the settle path completes a task minutes after its
             // post-merge "finished" signal behind the full live-work veto; the
             // post-merge budget path also checks `isHoldingOpenPr` so a

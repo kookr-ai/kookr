@@ -27,6 +27,27 @@ import { isActiveRalphLoop } from './completion-ready-cleanup.js';
 export const DEFAULT_POST_MERGE_CLEANUP_BUDGET_MS = 10 * 60 * 1000;
 
 /**
+ * How long after the merge an agent that is still working may keep its task
+ * open: 2 hours. Within it, the cleanup budget counts from the agent's last
+ * activity, so a task that merged one pull request and goes on to deliver
+ * others is not closed under its feet. Past it, the task closes even if it
+ * looks busy, so an endless check-rerun loop cannot hold a slot (issue #1560).
+ */
+export const MAX_POST_MERGE_LIVE_WORK_MS = 2 * 60 * 60 * 1000;
+
+/** What the agent is doing after its merge, as read by the server's watchdog. */
+export interface PostMergeWorkEvidence {
+  /** When the agent last reported any event (epoch ms). Absent when unknown. */
+  lastActivityAtMs?: number;
+  /**
+   * True while the agent ended its turn only to wait for its own background
+   * commands (a push, a review, a test run) and that wait is still within the
+   * watchdog's grace period.
+   */
+  parkedOnBackgroundWork?: boolean;
+}
+
+/**
  * Default settle time for a task that said "finished" and whose own pull
  * request merged: 2 minutes (issue #3930), counted from the later of the two. The merged pull request is the proof
  * of delivery, so the task does not need the full cleanup budget; the settle
@@ -216,6 +237,9 @@ function atOrAfter(at: Date | undefined, notBeforeMs: number): boolean {
  *   the task (`newWorkRequestedAt`: a reopen, or a user prompt after it said
  *   "finished"). That merge is the old delivery, not a reason to close a task
  *   the operator is still using; the budget path does not fire on it.
+ * - `still_working` — past the budget, but the agent was active within the last
+ *   budget or waits on its own background commands; see
+ *   {@link MAX_POST_MERGE_LIVE_WORK_MS} for how long that may last.
  * - `provider_paused` — agent is stalled on billing/quota (issue #1667); a
  *   pause is neither delivery nor a hang, so auto-complete must not fire.
  */
@@ -230,6 +254,7 @@ export type DeliveredCompletionReason =
   | 'ralph_active'
   | 'already_signaled'
   | 'new_work_after_delivery'
+  | 'still_working'
   | 'provider_paused';
 
 export interface DeliveredCompletionDecision {
@@ -287,7 +312,10 @@ export function finishedSettleStartMs(
  *      time, for example when the merge time is unknown),
  *   8. no new work asked for since the merge (`newWorkRequestedAt`); an
  *      unknown merge time counts as before it,
- *   9. `now - firstObservedMergedAt >= budget`.
+ *   9. `now - firstObservedMergedAt >= budget`,
+ *  10. the agent is not still working: no event within the last budget and no
+ *      wait on its own background commands. Ignored once
+ *      {@link MAX_POST_MERGE_LIVE_WORK_MS} have passed since the merge.
  */
 export function classifyDeliveredCompletion(
   task: Pick<
@@ -307,6 +335,8 @@ export function classifyDeliveredCompletion(
      * elapsed — a billing/quota stall is not post-merge cleanup hang.
      */
     providerPaused?: boolean;
+    /** What the agent is doing now; absent evidence never keeps a task open. */
+    work?: PostMergeWorkEvidence;
   },
 ): DeliveredCompletionDecision {
   if (task.status !== 'inProgress') {
@@ -357,7 +387,19 @@ export function classifyDeliveredCompletion(
   if (elapsedSinceMergeMs < budgetMs) {
     return { autoComplete: false, reason: 'within_budget', elapsedSinceMergeMs };
   }
+  // The limit counts from the merge itself: the first-observed clock starts
+  // over after a server restart or an abandoned second pull request.
+  const mergedMs = merged.mergedAt?.getTime();
+  const sinceActualMergeMs = mergedMs !== undefined && Number.isFinite(mergedMs) ? nowMs - mergedMs : elapsedSinceMergeMs;
+  if (sinceActualMergeMs < MAX_POST_MERGE_LIVE_WORK_MS && isStillWorking(opts.work, nowMs, budgetMs)) {
+    return { autoComplete: false, reason: 'still_working', elapsedSinceMergeMs };
+  }
   return { autoComplete: true, reason: 'post_merge_budget_exceeded', elapsedSinceMergeMs };
+}
+
+function isStillWorking(work: PostMergeWorkEvidence | undefined, nowMs: number, budgetMs: number): boolean {
+  if (work?.parkedOnBackgroundWork === true) return true;
+  return work?.lastActivityAtMs !== undefined && nowMs - work.lastActivityAtMs < budgetMs;
 }
 
 /**

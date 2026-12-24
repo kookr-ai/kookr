@@ -20,8 +20,11 @@
  *
  * The budget clock starts when the sweep FIRST observes the merge (tracked in
  * memory, mirroring the auto-close throttle), so a just-delivered task always
- * gets one full budget window of cleanup before completion. The budget path
- * keeps its age-only policy for a silent/hung agent (no live-turn, pane, or
+ * gets one full budget window of cleanup before completion. An agent that is
+ * still working keeps its task: past the budget, the task closes only once the
+ * agent has been silent for a full budget and is not waiting on its own
+ * background commands, or 2 hours after the merge whatever it does. The budget
+ * path keeps its age-only policy for a silent/hung agent (no live-turn, pane, or
  * viewer veto), but defers while the operator is writing an unsent prompt
  * (#4267) or while the task still holds another confirmed-open delivery PR
  * (resetting the budget clock so that PR gets its own cleanup window once it
@@ -55,11 +58,13 @@ import {
   selectDeliveredMergedPr,
   type DeliveredCompletionPath,
   type MergedPrAttribution,
+  type PostMergeWorkEvidence,
 } from '../core/completion/index.js';
 import type { GitHubStateStore } from '../core/github-state-store.js';
 import { deliveryBranchList, type DeliveryBranches } from './pr-delivery-tracker.js';
 import { operatorDraftRegistry } from './operator-draft-registry.js';
 import type { Task, TaskStore } from '../core/tasks.js';
+import type { Watchdog } from '../core/watchdog.js';
 import type { ServerMessage } from '../shared/contracts/messages.js';
 
 /**
@@ -155,6 +160,27 @@ export function createStoreDeliveredPrResolver(
     );
 }
 
+/**
+ * Production {@link AutoCompleteDeliveredDeps.getWorkEvidence}: the latest event
+ * and any background wait across the task's live sessions, from the watchdog.
+ */
+export function readPostMergeWorkEvidence(
+  task: Pick<Task, 'sessions'>,
+  watchdog: Pick<Watchdog, 'getState' | 'isBackgroundParked'>,
+  nowMs: number,
+): PostMergeWorkEvidence {
+  const evidence: PostMergeWorkEvidence = {};
+  for (const session of task.sessions) {
+    if (session.lastStatus === 'completed' || session.lastStatus === 'aborted') continue;
+    const lastEventAt = watchdog.getState(session.tmuxSession)?.lastEventAt;
+    if (lastEventAt !== undefined) {
+      evidence.lastActivityAtMs = Math.max(evidence.lastActivityAtMs ?? 0, lastEventAt);
+    }
+    if (watchdog.isBackgroundParked(session.tmuxSession, nowMs)) evidence.parkedOnBackgroundWork = true;
+  }
+  return evidence;
+}
+
 export interface AutoCompleteDeliveredDeps {
   taskStore: TaskStore;
   /** Lifecycle context threaded to `completeTask` (session teardown, cleanup, claims). */
@@ -172,6 +198,12 @@ export interface AutoCompleteDeliveredDeps {
    * (+ pane text); tests inject a fake. Optional — omit → never paused.
    */
   isProviderPaused?: (task: Task) => boolean;
+  /**
+   * What the task's agent is doing now. Keeps the budget path from closing a
+   * task whose agent is still working (see {@link readPostMergeWorkEvidence}).
+   * Optional: without it, only the time since the merge counts.
+   */
+  getWorkEvidence?: (task: Task, nowMs: number) => PostMergeWorkEvidence;
   /** Cross-tick budget-clock + throttle state (created once per server). */
   tracker: DeliveredCompletionTracker;
   /**
@@ -399,13 +431,17 @@ export async function autoCompleteDeliveredTasks(
       budgetMs,
       settleMs,
       providerPaused,
+      work: deps.getWorkEvidence?.(task, nowMs),
     });
     if (!decision.autoComplete) {
       // A task that opened another PR during the cleanup window is no longer
       // in post-merge cleanup; reset the budget clock so the next PR gets a
       // full cleanup window once it merges rather than closing immediately on
       // the older PR's elapsed clock.
-      if (decision.reason === 'within_budget' && deps.isHoldingOpenPr?.(task) === true) {
+      if (
+        (decision.reason === 'within_budget' || decision.reason === 'still_working')
+        && deps.isHoldingOpenPr?.(task) === true
+      ) {
         tracker.forget(task.id);
       }
       continue;
