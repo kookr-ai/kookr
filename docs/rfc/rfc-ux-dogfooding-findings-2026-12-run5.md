@@ -80,7 +80,8 @@ status names that one instead.
 
 ## State of the December findings
 
-"Production" means the commit production runs (`136cdadac`) contains the fix.
+"Production" means the commit production runs (`136cdadac`) contains the fix. Everything marked **Open**
+is collected in issue #4589, because no run of this chain follows.
 
 | Finding | State |
 |---|---|
