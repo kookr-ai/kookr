@@ -144,10 +144,11 @@ describe('real HookFileWatcher on a spool ledger', () => {
     ing.attach('task1', 'tok123');
     truncateSync(loc.file, 3 * 1024 * 1024 * 1024);
     const before = process.memoryUsage().arrayBuffers;
-    await new Promise((r) => setTimeout(r, 500));
+    const errors = () => // counted, because lastError is cleared by the next healthy read
+      watcher.getHealthSnapshot().sessions.find((x) => x.tmuxName === 'kookr-oc-task1-tok123')?.errorCount ?? 0;
+    await until(() => errors() > 0);
+    expect(errors()).toBeGreaterThan(0);
     expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(1024 * 1024 * 1024); // 3 GiB file: never allocated whole (garbage from 16 MiB passes may not be collected yet)
-    const h = watcher.getHealthSnapshot().sessions.find((x) => x.tmuxName === 'kookr-oc-task1-tok123');
-    expect(h?.errorCount).toBeGreaterThan(0); // lastError is cleared by the next healthy read
   });
 
   test('adopt replay never reads through a symlinked ledger', async () => {
