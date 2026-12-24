@@ -109,8 +109,10 @@ decision, because a local copy can also be a deliberate edit.
 - 00:16 — D-F1 reproduced with a real Claude process and no prompt sent.
 - 00:20 — Launch dialog and missing-folder checks; D-F3 and D-F4 recorded.
 - 00:25 — D-F1 and D-F2 fixed in separate worktrees, each with a test that fails without the fix.
-- 00:34 — Proposal for the D-F2 and D-F3 interface changes sent to the operator. Nothing from
-  either is pushed before the answer.
+- 00:34 — Proposal for the D-F2 and D-F3 interface changes published for the operator; the
+  question went out at 00:36, after a first attempt failed to send. Nothing from either is pushed
+  before the answer.
+- 00:36 — The independent review of the D-F1 fix passed with no blocking finding.
 
 ## Not covered
 

@@ -196,6 +196,9 @@ Screenshot/automation notes that save an hour:
 - **Never print `.env`.** A `grep` with a `sed` redaction leaked three API keys into this
   session's transcript when the pattern did not match. List names only
   (`cut -d= -f1 .env`), and read a secret inside the launcher script that needs it.
+- **Never dump the environment either.** The task's shell carries the production secrets. A filter
+  on names containing `TOKEN`, `KEY` or `SECRET` still printed a webhook URL, which is itself a
+  secret. List names only: `env | cut -d= -f1 | grep KOOKR`.
 - **A blocked command runs nothing.** The task hooks reject `git add -A` and `rm -rf` on a
   variable path, and they reject the whole Bash call: an edit earlier in the same command
   did not happen. Stage by path, delete by literal path, and re-run the rest.
@@ -223,6 +226,9 @@ Screenshot/automation notes that save an hour:
 - **This repository has no ESLint.** `pnpm exec eslint` fails with `spawn eslint EACCES`
   because there is nothing to run; conventions are checked by `pnpm typecheck` and the
   design-token tests. Do not record "lint not run" as a gap.
+- **Propose every UI change before pushing it** (operator, 24 Dec 2026). Build an artifact that
+  shows today's view beside the options, link it from a `kookr ask` with a long timeout, and keep
+  the change local until the answer. Changes with no UI follow the normal delivery cycle.
 - **Read a setting's value, not its name.** Run 8 reported "speech failed to start" because
   `KOOKR_TTS` was present in `.env`; its value was `false`. Six designers were briefed with the
   wrong sentence. Check the server's own log line or status route for what it concluded.
