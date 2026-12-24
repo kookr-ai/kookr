@@ -73,8 +73,9 @@ says "task namer failing" (`src/frontend/components/SystemStatusDetails.tsx:122`
 turns amber for many other reasons. The text is only inside the panel (line 541).
 
 **Suggested fix.** On 24 December the operator decided to replace Baseten with OpenRouter. The
-settings are changed and take effect at the next restart. Separately, Kookr shows one line on the home
-page while naming has been failing for longer than its existing six-hour limit.
+settings changed, Kookr was restarted, and naming has worked since 01:58 UTC. A line on the home page
+for long naming failures was proposed and approved, then left out: the button already warns, and the
+cause is gone.
 
 ### D-F4. A playbook launched from a parked checkout runs an old copy of itself (process) — severity: medium
 
@@ -89,6 +90,23 @@ warns about this, but a task holding the old copy cannot see that warning.
 say when they differ, or offer the newer one. Not built: which copy should win is the operator's
 decision, because a local copy can also be a deliberate edit.
 
+### D-F5. Kookr stops healthy Antigravity agents three minutes after they start (launch) — severity: high
+
+**What the operator sees.** After a restart on a busy host, every Antigravity task ends as "Terminated"
+three minutes in, although its agent was working.
+
+**Evidence.** On 24 December three such tasks in a row were stopped with "no agent hook for 18x s
+(deadline 180s)". Their event files held 60, 115 and 76 events. Two belonged to one playbook chain,
+which Kookr then ended as "runaway".
+
+**Root cause.** `agy --version` was too slow for the startup check, so Kookr added Antigravity later, as
+it should since #4567. But `RoutingAgentAdapter` (`src/adapters/routing-agent-adapter.ts:34`) subscribed
+to the agents' events only once, at startup. Every event from an agent added later was dropped. Codex,
+Grok and OpenCode are added the same way.
+
+**Fix.** Subscribe to an agent whenever it is added. Until that is deployed, the way out is a restart at a
+quiet moment, when all agents answer the startup check in time.
+
 ## Things that worked well (keep-list)
 
 - Page files are served in under 20 ms each even at load 48.
@@ -100,7 +118,7 @@ decision, because a local copy can also be a deliberate edit.
 
 ## Suggested priority order
 
-1. **D-F1**: it loses the operator's launches. Server only.
+1. **D-F1 and D-F5**: they lose the operator's launches and running work. Server only.
 2. **D-F2 and D-F3**: the home page should say when something failed. Needs the operator's approval.
 3. **D-F4**: needs a decision on which copy of a playbook wins.
 
@@ -118,6 +136,10 @@ decision, because a local copy can also be a deliberate edit.
   question went out at 00:36, after a first attempt failed to send. Nothing from either is pushed
   before the answer.
 - 00:36 — The independent review of the D-F1 fix passed with no blocking finding.
+- 01:54 — Kookr restarted on the operator's request, to switch to OpenRouter. Seven running tasks
+  survived; one that was still launching was lost.
+- 02:08 — The changed home page checked in a real browser. The rows it showed led to D-F5.
+- 02:21 — The D-F1 fix merged to `staging` (#4573).
 
 ## Not covered
 
