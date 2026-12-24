@@ -69,6 +69,29 @@ describe('stripNonInheritableAgentEnv', () => {
   });
 });
 
+describe('credentials for the operator\'s alert channels', () => {
+  test('do not reach an agent, while the keys its project may need do', () => {
+    const env = composeSessionSpawnEnv({
+      processEnv: {
+        PATH: '/usr/bin',
+        TERM: 'xterm-256color',
+        KOOKR_DISCORD_WEBHOOK_URL: 'https://discord.invalid/hook',
+        KOOKR_TELEGRAM_BOT_TOKEN: 'fake-bot-token',
+        KOOKR_OPENROUTER_API_KEY: 'fake-model-key',
+        KOOKR_PORT: '4800',
+      },
+      specEnv: { KOOKR_TASK_ID: 't1' },
+    });
+    expect(env).toEqual({
+      PATH: '/usr/bin',
+      TERM: 'xterm-256color',
+      KOOKR_OPENROUTER_API_KEY: 'fake-model-key',
+      KOOKR_PORT: '4800',
+      KOOKR_TASK_ID: 't1',
+    });
+  });
+});
+
 describe('composeSessionSpawnEnv', () => {
   const processEnv: NodeJS.ProcessEnv = {
     PATH: '/usr/bin',

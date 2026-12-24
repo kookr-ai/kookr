@@ -24,6 +24,8 @@ describe('redactSecrets', () => {
     ['HuggingFace token', secretFixture('hf', '_0123456789abcdefghij')],
     ['npm token', secretFixture('npm', '_0123456789abcdefghij')],
     ['Google OAuth', secretFixture('ya29', '.abcdEFGH_ijklMNOP')],
+    ['Discord webhook address', secretFixture('https://discord', '.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz0123456789')],
+    ['Discord webhook address of the older host, versioned', secretFixture('https://ptb.discordapp', '.com/api/v10/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz0123456789')],
   ])('redacts a %s', (_label, input) => {
     const out = redactSecrets(input);
     expect(out).toContain('[REDACTED]');
@@ -35,6 +37,7 @@ describe('redactSecrets', () => {
 
   it.each([
     ['GitHub path lookalike', 'check github_path_to_file in the tree'],
+    ['documented webhook placeholder', 'set https://discord.com/api/webhooks/xxx/yyy'],
     ['short gho prefix', 'gho_tooshort'],
     ['short AIza prefix', 'AIzaSyShort'],
     ['short xoxp prefix', 'xoxp-short'],
