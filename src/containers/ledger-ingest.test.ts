@@ -90,7 +90,14 @@ describe('real HookFileWatcher on a spool ledger', () => {
     watcher = new HookFileWatcher(hooksDir, injector, { pollIntervalMs: 50 });
   });
   afterEach(() => { watcher.stopAll(); rmSync(dir, { recursive: true, force: true }); rmSync(hooksDir, { recursive: true, force: true }); });
-  const until = async (f: () => boolean) => { for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 30)); };
+  /** Poll until `f` holds. The limit is only for a real failure: a loaded host may need many times the usual delay. */
+  const until = async (f: () => boolean, limitMs = 10_000) => {
+    const deadline = Date.now() + limitMs;
+    while (!f() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 30));
+  };
+  /** Read errors counted for the ledger (unlike `lastError`, a healthy read does not clear the count). */
+  const errorCount = () =>
+    watcher.getHealthSnapshot().sessions.find((x) => x.tmuxName === 'kookr-oc-task1-tok123')?.errorCount ?? 0;
 
   test('events appended to the ledger reach the injector under the taskId+token key (not under hooksDir)', async () => {
     const ing = new ContainerLedgerIngest(dir, watcher);
@@ -117,7 +124,8 @@ describe('real HookFileWatcher on a spool ledger', () => {
     rmSync(loc.file);
     writeFileSync(join(dir, 'hostsecret'), '{"stolen":"host-file-content"}\n');
     symlinkSync(join(dir, 'hostsecret'), loc.file);
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 400)); // time in which a leak would show
+    await until(() => errorCount() > 0);
     expect(seen).toEqual([]);
     const h = watcher.getHealthSnapshot().sessions.find((x) => x.tmuxName === 'kookr-oc-task1-tok123');
     expect(h?.errorCount).toBeGreaterThan(0);
@@ -130,7 +138,8 @@ describe('real HookFileWatcher on a spool ledger', () => {
     ing.attach('task1', 'tok123');
     rmSync(loc.file);
     execFileSync('mkfifo', [loc.file]);
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 400)); // time in which a leak would show
+    await until(() => errorCount() > 0);
     expect(seen).toEqual([]);
     const h = watcher.getHealthSnapshot().sessions.find((x) => x.tmuxName === 'kookr-oc-task1-tok123');
     expect(h?.lastError).toContain('not a regular file');
@@ -144,10 +153,9 @@ describe('real HookFileWatcher on a spool ledger', () => {
     ing.attach('task1', 'tok123');
     truncateSync(loc.file, 3 * 1024 * 1024 * 1024);
     const before = process.memoryUsage().arrayBuffers;
-    await new Promise((r) => setTimeout(r, 500));
+    await until(() => errorCount() > 0);
+    expect(errorCount()).toBeGreaterThan(0);
     expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(1024 * 1024 * 1024); // 3 GiB file: never allocated whole (garbage from 16 MiB passes may not be collected yet)
-    const h = watcher.getHealthSnapshot().sessions.find((x) => x.tmuxName === 'kookr-oc-task1-tok123');
-    expect(h?.errorCount).toBeGreaterThan(0); // lastError is cleared by the next healthy read
   });
 
   test('adopt replay never reads through a symlinked ledger', async () => {
@@ -233,7 +241,7 @@ describe('real HookFileWatcher on a spool ledger', () => {
     const n = 60_000; // ~120 MiB
     for (let i = 0; i < 10; i++) appendFileSync(loc.file, `${line}\n`.repeat(n / 10));
     ing.attach('task1', 'tok123', { adopt: true });
-    await until(() => seen.length >= n);
+    await until(() => seen.length >= n, 50_000);
     expect(seen.length).toBe(n);
   }, 60_000);
 
