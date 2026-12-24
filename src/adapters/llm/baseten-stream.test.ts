@@ -145,6 +145,43 @@ describe('streamBasetenChat', () => {
       .rejects.toMatchObject({ kind: 'aborted' });
   });
 
+  /** Sends `chunk` every 10 ms, `count` times, then ends the stream; stops when the request is aborted. */
+  const ticking = (chunk: string, count: number): typeof fetch => (async (_url: string, init: RequestInit) =>
+    new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        let sent = 0;
+        const timer = setInterval(() => {
+          controller.enqueue(new TextEncoder().encode(chunk));
+          if (++sent === count) { clearInterval(timer); controller.close(); }
+        }, 10);
+        init.signal?.addEventListener('abort', () => { clearInterval(timer); controller.error(new Error('aborted')); });
+      },
+    }))) as unknown as typeof fetch;
+
+  it('times out when only keep-alives arrive', async () => {
+    vi.useFakeTimers();
+    try {
+      const run = expect(collect(streamBasetenChat(CONFIG, { messages: [], timeoutMs: 50 }, ticking(': OPENROUTER PROCESSING\n\n', 20))))
+        .rejects.toMatchObject({ kind: 'timeout' });
+      await vi.advanceTimersByTimeAsync(400);
+      await run;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['reasoning', 'reasoning_content'])('keeps waiting while the model sends %s', async (field) => {
+    vi.useFakeTimers();
+    try {
+      const thinking = `data: ${JSON.stringify({ choices: [{ delta: { [field]: 'hm' } }] })}\n\n`;
+      const run = expect(collect(streamBasetenChat(CONFIG, { messages: [], timeoutMs: 50 }, ticking(thinking, 20)))).resolves.toEqual([]);
+      await vi.advanceTimersByTimeAsync(400);
+      await run;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('times out a stalled stream', async () => {
     const fetchImpl = (async (_u: string, init: RequestInit) => {
       const body = new ReadableStream<Uint8Array>({

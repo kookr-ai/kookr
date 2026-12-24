@@ -49,7 +49,7 @@ export interface StreamChatRequest {
    * field out of the request, for a model that refuses it.
    */
   reasoningEffort?: BasetenReasoningEffort | null;
-  /** Cuts the request when no byte arrives for this long, in ms. Default 15 s. */
+  /** Cuts the request when the model sends no text or reasoning for this long, in ms. Default 15 s. */
   timeoutMs?: number;
 }
 
@@ -83,6 +83,11 @@ export class SseDeltaParser {
   done = false;
   /** Set when the service reports a failure inside a stream it had already accepted. */
   error: string | undefined;
+  /**
+   * Goes up when the model sends text or reasoning. Keep-alives do not count: OpenRouter sends
+   * `: OPENROUTER PROCESSING` for as long as the model behind it has not started.
+   */
+  activity = 0;
 
   /** Feed decoded text; returns the deltas completed by it, in order. */
   push(chunk: string): string[] {
@@ -124,7 +129,8 @@ export class SseDeltaParser {
       this.done = true;
       return;
     }
-    const content = extractDelta(json);
+    const { content, reasoning } = extractDelta(json);
+    if (content || reasoning) this.activity += 1;
     if (content) out.push(content);
   }
 }
@@ -138,12 +144,16 @@ function extractError(json: unknown): string | undefined {
   return typeof code === 'number' || typeof code === 'string' ? `code ${String(code).slice(0, 40)}` : 'no code given';
 }
 
-function extractDelta(json: unknown): string | undefined {
-  if (typeof json !== 'object' || json === null) return undefined;
+/** `reasoning` only says whether the model is thinking; that text is never used. */
+function extractDelta(json: unknown): { content?: string; reasoning?: boolean } {
+  if (typeof json !== 'object' || json === null) return {};
   const choices = (json as { choices?: unknown }).choices;
-  if (!Array.isArray(choices) || choices.length === 0) return undefined;
-  const delta = (choices[0] as { delta?: { content?: unknown } } | null)?.delta;
-  return typeof delta?.content === 'string' ? delta.content : undefined;
+  if (!Array.isArray(choices) || choices.length === 0) return {};
+  const delta = (choices[0] as { delta?: { content?: unknown; reasoning?: unknown; reasoning_content?: unknown } } | null)?.delta;
+  return {
+    content: typeof delta?.content === 'string' ? delta.content : undefined,
+    reasoning: Boolean(delta?.reasoning || delta?.reasoning_content),
+  };
 }
 
 /**
@@ -220,9 +230,11 @@ export async function* streamBasetenChat(
         } catch (err) {
           throw failure(err);
         }
-        arm();
         if (chunk.done) break;
-        for (const delta of parser.push(decoder.decode(chunk.value, { stream: true }))) yield delta;
+        const seen = parser.activity;
+        const deltas = parser.push(decoder.decode(chunk.value, { stream: true }));
+        if (parser.activity > seen) arm();
+        for (const delta of deltas) yield delta;
         failOnStreamError();
         if (parser.done) return;
       }

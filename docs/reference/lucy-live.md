@@ -506,7 +506,8 @@ conversation carries on with the next thing you say. A session-level `error` mes
 A `reason` can quote the error text the helper model's server sent back. Before it is shown or
 written to the interaction log, secret-looking tokens in it are hidden, the same way as in transcripts.
 
-Lucy live asks the helper model not to reason before answering (`reasoning_effort: "none"`), so she
+Lucy live asks the helper model not to reason before answering (`reasoning_effort: "none"` on
+Baseten, `reasoning: { enabled: false }` on OpenRouter), so she
 can start speaking at once. If the model refuses that setting with HTTP 400, which a custom
 `KOOKR_BASETEN_MODEL` or `KOOKR_LLM_MODEL` may do, the turn asks again without it. Once a request without it succeeds,
 later turns leave it out and Kookr logs one warning. The model then thinks
