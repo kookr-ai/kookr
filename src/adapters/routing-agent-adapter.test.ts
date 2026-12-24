@@ -5,7 +5,7 @@ import { RoutingAgentAdapter } from './routing-agent-adapter.js';
 import type { AgentType } from '../core/agent-types.js';
 
 function createMockAdapter(agentType: AgentType): AgentAdapter {
-  const eventHandlers: Array<(tmuxName: string, event: any) => void> = [];
+  const eventHandlers: Array<(tmuxName: string, event: any, meta?: any) => void> = [];
   const refreshHandlers: Array<() => void> = [];
   return {
     agentType,
@@ -20,8 +20,8 @@ function createMockAdapter(agentType: AgentType): AgentAdapter {
     getEffectiveHookSettings: vi.fn(() => undefined),
     getActiveHookSettings: vi.fn(() => undefined),
     // Expose for testing
-    _emitEvent: (tmuxName: string, event: any) => {
-      for (const h of eventHandlers) h(tmuxName, event);
+    _emitEvent: (tmuxName: string, event: any, meta?: any) => {
+      for (const h of eventHandlers) h(tmuxName, event, meta);
     },
     _emitRefresh: () => {
       for (const h of refreshHandlers) h();
@@ -48,7 +48,7 @@ describe('RoutingAgentAdapter', () => {
 
   test('forwards events and refreshes once from an agent registered after the router was built', () => {
     const agyAdapter = createMockAdapter('agy-cli') as ReturnType<typeof createMockAdapter> & {
-      _emitEvent: (t: string, e: any) => void;
+      _emitEvent: (t: string, e: any, meta?: any) => void;
       _emitRefresh: () => void;
     };
     const onEvent = vi.fn();
@@ -58,11 +58,13 @@ describe('RoutingAgentAdapter', () => {
 
     registry.register(agyAdapter);
     registry.register(agyAdapter);
-    agyAdapter._emitEvent('kookr-agy-1', { type: 'session_start' });
+    registry.register(createMockAdapter('agy-cli'));
+    registry.register(agyAdapter);
+    agyAdapter._emitEvent('kookr-agy-1', { type: 'session_start' }, { sequence: 7 });
     agyAdapter._emitRefresh();
 
     expect(onEvent).toHaveBeenCalledTimes(1);
-    expect(onEvent).toHaveBeenCalledWith('kookr-agy-1', { type: 'session_start' }, undefined);
+    expect(onEvent).toHaveBeenCalledWith('kookr-agy-1', { type: 'session_start' }, { sequence: 7 });
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 

@@ -321,7 +321,7 @@ export class AdapterRegistry {
 
   /**
    * Calls `handler` for every adapter already registered, then for each one
-   * registered later. An agent whose startup check failed is registered while
+   * registered later (again if it is registered again). An agent whose startup check failed is registered while
    * the server runs, so reading `getAll()` once would miss it.
    */
   onRegistered(handler: (adapter: AgentAdapter) => void): void {
@@ -334,9 +334,8 @@ export class AdapterRegistry {
     if (this.adapters.size === 0) {
       this.defaultType = adapter.agentType;
     }
-    const isNew = this.adapters.get(adapter.agentType) !== adapter;
     this.adapters.set(adapter.agentType, adapter);
-    if (isNew) for (const handler of this.registrationHandlers) handler(adapter);
+    for (const handler of this.registrationHandlers) handler(adapter);
   }
 
   /** Get an adapter by agent type. Throws if not found. */

@@ -31,7 +31,10 @@ export class RoutingAgentAdapter implements AgentAdapter {
      */
     private onProgrammaticInput?: (tmuxName: string) => void,
   ) {
+    const subscribed = new WeakSet<AgentAdapter>();
     registry.onRegistered((adapter) => {
+      if (subscribed.has(adapter)) return;
+      subscribed.add(adapter);
       adapter.onEvent((tmuxName, event, meta) => {
         for (const handler of this.eventHandlers) {
           handler(tmuxName, event, meta);
