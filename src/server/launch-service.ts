@@ -174,6 +174,8 @@ export interface LaunchTaskServerOptions {
 }
 
 export interface LaunchServiceDeps {
+  /** Test seam; default is {@link getProjectId}. */
+  getProjectId?: (cwd: string) => Promise<string>;
   taskStore: TaskStore;
   adapterRegistry: AdapterRegistry;
   /**
@@ -2372,8 +2374,9 @@ async function launchTaskCore(
   // Not awaited: a slow git must not delay the launch.
   if (!task.projectId) {
     const createdTaskId = task.id;
-    void getProjectId(opts.cwd).then((projectId) => {
-      if (!taskStore.getTask(createdTaskId)?.projectId) taskStore.setProjectId(createdTaskId, projectId);
+    void (deps.getProjectId ?? getProjectId)(opts.cwd).then((projectId) => {
+      const current = taskStore.getTask(createdTaskId);
+      if (current && !current.projectId) taskStore.setProjectId(createdTaskId, projectId);
     }).catch((err) => {
       console.error(`[launch] could not resolve the project of task ${createdTaskId}:`, err);
     });

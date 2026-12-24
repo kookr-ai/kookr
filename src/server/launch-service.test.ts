@@ -3045,6 +3045,55 @@ describe('launchTask', () => {
     expect(result.task.prompt).toBe('do work');
   });
 
+  describe('project of a task whose launch fails', () => {
+    const failLaunch = () =>
+      (deps.adapterRegistry.get('claude-code').launch as ReturnType<typeof vi.fn>)
+        .mockRejectedValueOnce(new Error('adapter exploded'));
+
+    it('does not wait for the project lookup', async () => {
+      failLaunch();
+      let resolveProject!: (projectId: string) => void;
+      const getProjectId = vi.fn(() => new Promise<string>((resolve) => { resolveProject = resolve; }));
+
+      await expect(launchTask({ ...deps, getProjectId }, { prompt: 'do work', cwd: '/tmp' }))
+        .rejects.toThrow('adapter exploded');
+      const [task] = store.listTasks();
+      expect(task.projectId).toBeUndefined();
+
+      resolveProject('github.com/org/repo');
+      await vi.waitFor(() => expect(store.getTask(task.id)?.projectId).toBe('github.com/org/repo'));
+    });
+
+    it('keeps the project the launch named', async () => {
+      failLaunch();
+      const getProjectId = vi.fn().mockResolvedValue('github.com/org/folder-repo');
+
+      await expect(launchTask(
+        { ...deps, getProjectId },
+        { prompt: 'do work', cwd: '/tmp', projectId: 'github.com/org/target' },
+      )).rejects.toThrow('adapter exploded');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(store.listTasks()[0].projectId).toBe('github.com/org/target');
+    });
+
+    it('keeps a project that was set while the lookup ran', async () => {
+      failLaunch();
+      let resolveProject!: (projectId: string) => void;
+      const lookup = new Promise<string>((resolve) => { resolveProject = resolve; });
+
+      await expect(launchTask({ ...deps, getProjectId: () => lookup }, { prompt: 'do work', cwd: '/tmp' }))
+        .rejects.toThrow('adapter exploded');
+      const [task] = store.listTasks();
+      store.setProjectId(task.id, 'github.com/org/from-pr');
+      resolveProject('github.com/org/folder-repo');
+      await lookup;
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(store.getTask(task.id)?.projectId).toBe('github.com/org/from-pr');
+    });
+  });
+
   describe('per-phase launch timings (issue #1589)', () => {
     /** Make the claude adapter report the given phases (in order) then resolve. */
     function reportPhasesThenResolve(phases: Array<'session-create' | 'agent-boot' | 'ack'>) {

@@ -104,7 +104,7 @@ export function terminalContextFromCompletionPath(
  * undefined when the path is the better witness (API callers include agents).
  */
 export function terminalSourceFromActor(actorSource: string | undefined): TerminalTransitionSource | undefined {
-  return actorSource === 'websocket' || actorSource === 'ui' ? 'user' : undefined;
+  return actorSource === 'websocket' ? 'user' : undefined;
 }
 
 /** Per-terminal-status defaults for a receipt when the caller omits fields. */
