@@ -112,7 +112,7 @@ describe('ask reminders', () => {
     for (const text of texts.slice(1)) {
       expect(text).not.toContain('Still waiting');
       expect(text).toContain('Question still open: asked');
-      expect(text).toContain('The task that asked has ended. Your answer will be recorded, but not sent to an agent unless you reopen the task.');
+      expect(text).toContain('The task that asked has ended. Your answer will be recorded, but not sent to an agent unless you reopen the task first.');
       expect(text).toContain('Ship it?');
     }
   });

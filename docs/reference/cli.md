@@ -2116,8 +2116,8 @@ reply to the question's message, so one tap on the quote goes back to its
 buttons; unless the question was asked with `--no-other`, a text reply to the
 reminder answers it too. A reminder says
 how long the question has waited and when it closes. Once the task that asked
-has ended, it says that instead: the answer will be recorded, but not sent to
-an agent unless you reopen the task. By default one comes after
+has ended, it no longer says that something waits, but that the answer will be
+recorded, and not sent to an agent unless you reopen the task first. By default one comes after
 10 minutes, after 1 hour, then every 4 hours, and once 10 minutes before the
 question closes. Hard bounds keep a phone quiet whatever the setting says: at
 most 6 reminders of the schedule per question (plus the one before it closes),
