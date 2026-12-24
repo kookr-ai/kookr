@@ -3,9 +3,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FakeTerminalBackend } from './fake-terminal-backend.js';
-import { ClaudeCodeAdapter, InitialPromptTruncatedError, resolvePluginDir } from './claude-code-adapter.js';
+import { CLAUDE_READY_TIMEOUT_MS, ClaudeCodeAdapter, InitialPromptTruncatedError, resolvePluginDir } from './claude-code-adapter.js';
 import type { ProbeExecRunner } from './probe-agent-binary.js';
-import { DEFAULT_PROMPT_SUBMIT_DELAY_MS } from './agent-launch-context.js';
+import { DEFAULT_PROMPT_READY_SETTLE_MS, DEFAULT_PROMPT_SUBMIT_DELAY_MS, PromptDeliveryBlockedError } from './agent-launch-context.js';
 import { TaskStore } from '../core/tasks.js';
 import type { AgentEvent } from '../core/types.js';
 import type { TerminalInputWriterPort } from '../core/ports/terminal-input-writer-port.js';
@@ -126,6 +126,69 @@ describe('ClaudeCodeAdapter', () => {
     // Prompt body is writeSequence, not writeInput. Assert Down happened and session lived.
     expect(backend.getWrittenText(sessionId)).toContain('Fix bug');
     expect(promptIdx === -1 || downIdx < promptIdx).toBe(true);
+  });
+
+  describe('slow start after the bypass-permissions dialog', () => {
+    const BYPASS_DIALOG =
+      '\x1b[?2004hWARNING: Claude Code running in Bypass Permissions mode\n❯ No, exit\n  Yes, I accept';
+
+    /** Launch with the production wait, stop at agent-boot, and show the dialog. */
+    async function launchOntoDialog(sessionId: string) {
+      const slowAdapter = new ClaudeCodeAdapter(backend, taskStore, {
+        bypassAllPermissions: true,
+        promptBracketedPaste: true,
+      });
+      const task = taskStore.createTask('Fix bug', '/cwd');
+      let onBoot!: () => void;
+      const booting = new Promise<void>((resolve) => { onBoot = resolve; });
+      const launch = slowAdapter.launch(task.id, 'Fix bug', '/cwd', undefined, {
+        tmuxName: sessionId,
+        onPhase: (phase) => {
+          if (phase !== 'agent-boot') return;
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+          onBoot();
+        },
+      });
+      // Observed by each test; this keeps an early rejection from being unhandled.
+      launch.catch(() => {});
+      await booting;
+      backend.emit(sessionId, BYPASS_DIALOG);
+      return { slowAdapter, launch };
+    }
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    test('keeps waiting while Claude loads, then delivers the prompt', async () => {
+      const { slowAdapter, launch } = await launchOntoDialog('kookr-slow-boot');
+
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(backend.getWrittenText('kookr-slow-boot')).not.toContain('Fix bug');
+
+      // Append-only capture: the dialog text stays above the input box.
+      backend.emit('kookr-slow-boot', COMPOSER_READY_PANE);
+      await vi.advanceTimersByTimeAsync(DEFAULT_PROMPT_READY_SETTLE_MS + 200);
+      expect(backend.getWrittenText('kookr-slow-boot')).toContain('Fix bug');
+
+      slowAdapter.injectHookEvent('kookr-slow-boot', JSON.stringify({
+        session_id: '00000000-0000-0000-0000-cccccccccccc',
+        hook_event_name: 'UserPromptSubmit',
+        prompt: 'Fix bug',
+      }));
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(launch).resolves.toBe('kookr-slow-boot');
+    });
+
+    test('still refuses to type the prompt when the dialog never goes away (#3295)', async () => {
+      const { launch } = await launchOntoDialog('kookr-stuck-dialog');
+      const rejected = expect(launch).rejects.toBeInstanceOf(PromptDeliveryBlockedError);
+
+      await vi.advanceTimersByTimeAsync(CLAUDE_READY_TIMEOUT_MS + 5_000);
+      await rejected;
+      const written = backend.sessions.get('kookr-stuck-dialog')?.written ?? [];
+      expect(written.map((chunk) => new TextDecoder().decode(chunk)).join('')).not.toContain('Fix bug');
+    });
   });
 
   test('launch creates a session with correct SessionSpec', async () => {

@@ -61,6 +61,22 @@ import type { ResolvedLoadout } from '../shared/contracts/plugins.js';
 
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
 
+/**
+ * How long to wait for Claude Code's input box before giving up on a launch.
+ *
+ * With permissions bypassed, Claude shows a warning dialog, Kookr accepts it,
+ * and Claude then loads for several seconds before it paints the input box.
+ * The captured terminal is append-only, so the accepted dialog still reads as
+ * blocking until that paint; a wait that ends in between kills a healthy agent.
+ * On a busy 16-core host (load about 48) the input box took 15.9 s, just past
+ * the shared 15 s default, and 5 to 8 s at load about 24.
+ *
+ * The wait ends on the first poll that sees the input box, so a longer limit
+ * does not slow a normal start. 90 s matches Antigravity (`AGY_READY_TIMEOUT_MS`)
+ * and stays inside the default 180 s `launchTimeoutSeconds`.
+ */
+export const CLAUDE_READY_TIMEOUT_MS = 90_000;
+
 export interface HookSettings {
   hooks: Record<string, Array<{ matcher: string; hooks: Array<{ type: string; command: string }> }>>;
   permissions?: {
@@ -157,8 +173,8 @@ export interface ClaudeCodeAdapterOptions {
   promptSubmitRetries?: number;
   /**
    * Test seam for the bracketed-paste readiness wait. Production callers use
-   * the helper defaults; tests may shorten this to exercise timeout fallback
-   * without waiting for the full startup deadline.
+   * {@link CLAUDE_READY_TIMEOUT_MS}; tests may shorten this to exercise timeout
+   * fallback without waiting for the full startup deadline.
    */
   promptReadyTimeoutMs?: number;
   promptReadyPollMs?: number;
@@ -288,7 +304,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   private promptBracketedPaste: boolean;
   private promptSubmitConfirmTimeoutMs?: number;
   private promptSubmitRetries?: number;
-  private promptReadyTimeoutMs?: number;
+  private promptReadyTimeoutMs: number;
   private promptReadyPollMs?: number;
   private promptReadySettleMs?: number;
   private trustWorkspace: boolean;
@@ -317,7 +333,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.promptBracketedPaste = resolveBracketedPasteSubmit(options?.promptBracketedPaste);
     this.promptSubmitConfirmTimeoutMs = options?.promptSubmitConfirmTimeoutMs;
     this.promptSubmitRetries = options?.promptSubmitRetries;
-    this.promptReadyTimeoutMs = options?.promptReadyTimeoutMs;
+    this.promptReadyTimeoutMs = options?.promptReadyTimeoutMs ?? CLAUDE_READY_TIMEOUT_MS;
     this.promptReadyPollMs = options?.promptReadyPollMs;
     this.promptReadySettleMs = options?.promptReadySettleMs;
     this.trustWorkspace = options?.trustWorkspace ?? false;
