@@ -135,7 +135,9 @@ export function isBackendRecoverySignal(
  * (`dtach-unavailable`, `manifest-corrupt`, `startup-recovery-failed`) and the
  * actionable `session-recovery-unverified` finding are deliberately excluded —
  * a per-session recovery must never mask those, so an active or repeated
- * backend failure still reports `degraded`/`error`.
+ * backend failure still reports `degraded`/`error`. The backend withdraws a
+ * `session-recovery-unverified` finding on evidence of its own: output from
+ * that session's terminal, or the end of the session.
  */
 export function isRecoverableSessionFault(
   err: BackendError,

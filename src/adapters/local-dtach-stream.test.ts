@@ -29,7 +29,7 @@ function setup(ringObserver?: TerminalRingObserver) {
     manifestStore: new DtachManifestStore(join(dir, 'manifest.json'), 'test'),
     dtachBinary: 'mock-dtach', writeTimeoutMs: 100, reattachCounts: {},
     isClosed: () => false, emitError: vi.fn(), observeWriteQueueDepth: vi.fn(),
-    onRingStateChanged: vi.fn(), tryExpandRing: () => false, ringObserver,
+    onRingStateChanged: vi.fn(), onLiveOutput: vi.fn(), tryExpandRing: () => false, ringObserver,
   };
   const stream = new LocalDtachStream(host);
   const session = stream.createAttachedState('test', join(dir, 'test.sock'), true);
@@ -67,7 +67,9 @@ describe('ring observer (issue #3564, step 2: live screen models)', () => {
     h.session.attachReplayPending = true;
     h.emit('redraw');
     expect(o.onRingAppend).not.toHaveBeenCalled();
+    expect(h.host.onLiveOutput).not.toHaveBeenCalled(); // nor does it count as a sign of life
     h.emit('live');
+    expect(h.host.onLiveOutput).toHaveBeenCalledExactlyOnceWith('test');
     expect(o.onRingAppend).toHaveBeenCalledTimes(1);
   });
 
@@ -193,7 +195,7 @@ describe('issue #3565: a session that survives a restart', () => {
       manifestStore: new DtachManifestStore(join(dir, 'manifest.json'), 'test'),
       dtachBinary: 'mock-dtach', writeTimeoutMs: 100, reattachCounts: {},
       isClosed: () => false, emitError: vi.fn(), observeWriteQueueDepth: vi.fn(),
-      onRingStateChanged: vi.fn(), tryExpandRing: () => false,
+      onRingStateChanged: vi.fn(), onLiveOutput: vi.fn(), tryExpandRing: () => false,
     };
     return { host, stream: new LocalDtachStream(host) };
   }

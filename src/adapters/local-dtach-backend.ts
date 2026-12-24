@@ -151,7 +151,21 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
   /** Subscribers to structured backend errors. */
   private readonly errorSubscribers = new Set<(err: BackendError) => void>();
 
-  private lastError: BackendError | null = null;
+  /**
+   * The latest fault that is still current, unverified recoveries excepted: those are kept per
+   * session below. Kept apart so that the end of one never hides the other; `currentError` picks
+   * the most recent of both, by `seq` (the value of `errorCount` when it was recorded).
+   */
+  private otherFault: { err: BackendError; seq: number } | null = null;
+  /**
+   * Sessions still reported as `session-recovery-unverified`. The finding says that a session's
+   * terminal connection could not be revived after a restart, so it ends when that connection
+   * delivers output, or when the session itself ends.
+   */
+  private readonly unverifiedRecoveries = new Map<
+    SessionId,
+    { err: Extract<BackendError, { kind: 'session-recovery-unverified' }>; seq: number }
+  >();
   private errorCount = 0;
   /** Epoch ms of the most recent recorded fault, or null (issue #2810). */
   private lastErrorAt: number | null = null;
@@ -236,6 +250,7 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
       emitError: (err) => this.emitError(err),
       observeWriteQueueDepth: () => this.observeWriteQueueDepth(),
       onRingStateChanged: () => this.enforceRingFleetBudget(),
+      onLiveOutput: (id) => this.resolveUnverifiedRecovery(id, 'output'),
       tryExpandRing: (sess) => this.tryExpandRing(sess),
       ringObserver: options.ringObserver,
     });
@@ -510,6 +525,7 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
     // removed the session from `this.attached`, so `flushAllRings` won't see
     // it either.
     this.stream.disposeAttach(id);
+    this.resolveUnverifiedRecovery(id, 'session-ended');
     await this.ringStore.remove(id);
 
     if (!entry) return;
@@ -538,6 +554,8 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
     await this.manifestStore.update((manifest) => {
       manifest.entries = manifest.entries.filter((e) => e.sessionId !== id);
     });
+    // Again: a post-restart check still running for this session may have reported it meanwhile.
+    this.resolveUnverifiedRecovery(id, 'session-ended');
   }
 
   async write(id: SessionId, data: Uint8Array): Promise<void> {
@@ -648,7 +666,7 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
       maxPendingWriters: this.maxPendingWriters,
       writeTimeoutCount: this.writeTimeoutCount,
       attachFailedCount: this.attachFailedCount,
-      lastError: this.lastError,
+      lastError: this.currentError(),
       errorCount: this.errorCount,
       lastErrorAt: this.lastErrorAt,
       lastRecoveredAt: this.lastRecoveredAt,
@@ -871,6 +889,35 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
 
   // ─── Error emission ─────────────────────────────────────────────────────
 
+  /** The most recent fault that is still current, or null. */
+  private currentError(): BackendError | null {
+    let latest = this.otherFault;
+    for (const finding of this.unverifiedRecoveries.values()) {
+      if (!latest || finding.seq > latest.seq) latest = finding;
+    }
+    return latest?.err ?? null;
+  }
+
+  /**
+   * Withdraw a session's `session-recovery-unverified` finding. A healthy agent that is quiet during
+   * the few seconds of the post-restart check (waiting for a background job, or for its model) gets
+   * that finding too, and it used to keep `/api/health` on `degraded` until the next restart, even
+   * after the session had ended. Counters are kept.
+   *
+   * Output proves only that the connection works, so it does not withdraw a finding about anything
+   * else (`identity-unverified`). It counts as a recovery (`lastRecoveredAt`); ending does not.
+   */
+  private resolveUnverifiedRecovery(id: SessionId, cause: 'output' | 'session-ended'): void {
+    const finding = this.unverifiedRecoveries.get(id);
+    if (!finding) return;
+    if (cause === 'output') {
+      const { failureReason } = finding.err;
+      if (failureReason !== 'no-liveness-after-repair' && failureReason !== 'attach-spawn-failed') return;
+      this.lastRecoveredAt = Date.now();
+    }
+    this.unverifiedRecoveries.delete(id);
+  }
+
   private emitError(err: BackendError): void {
     if (isBackendRecoverySignal(err)) {
       // A recovery signal is a proven success, not an incident: it never bumps
@@ -880,18 +927,22 @@ export class LocalDtachBackend implements TerminalBackend, TerminalSessionDiagno
       // (issue #2810). `errorCount`/`lastErrorAt` are retained so a flapping
       // session stays visible for diagnosis.
       if (
-        this.lastError &&
-        isRecoverableSessionFault(this.lastError) &&
-        this.lastError.id === err.id
+        this.otherFault &&
+        isRecoverableSessionFault(this.otherFault.err) &&
+        this.otherFault.err.id === err.id
       ) {
-        this.lastError = null;
+        this.otherFault = null;
         this.lastRecoveredAt = Date.now();
       }
     } else {
       // A fault: record it as the current projection and advance the monotonic
       // incident counter + timestamp.
-      this.lastError = err;
       this.errorCount += 1;
+      if (err.kind === 'session-recovery-unverified') {
+        this.unverifiedRecoveries.set(err.id, { err, seq: this.errorCount });
+      } else {
+        this.otherFault = { err, seq: this.errorCount };
+      }
       this.lastErrorAt = Date.now();
       if (err.kind === 'write-timed-out') this.writeTimeoutCount += 1;
       if (err.kind === 'session-attach-failed') this.attachFailedCount += 1;
