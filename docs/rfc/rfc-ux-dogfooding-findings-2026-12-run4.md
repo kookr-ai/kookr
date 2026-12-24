@@ -54,7 +54,8 @@ changed model provider, and worked around it by building a clean environment by 
 `pnpm prod:restart`, because agents inherit the server's environment too.
 
 **Fix (built in this run).** The server records which settings came from `.env`. The restart script removes those before starting the
-next server, so the file is read afresh. A setting exported by hand with a different value still wins.
+next server, so the file is read afresh. A value exported in a shell that Kookr did not start still wins, and the server now names in its log
+the settings where that happens. The first redeploy with the fix still starts from the old server, so a credential replaced before then needs one restart from a clean shell.
 
 ### D4-F3. After every redeploy, a task waiting for its own background job is called stuck (triage) — severity: high
 
@@ -72,6 +73,7 @@ It costs more than a false alarm since tonight. The fix that stops Kookr from cl
 state, so for a waiting task that protection was lost at every redeploy.
 
 **Fix (built in this run).** Each event file records when the event was written. Restore the wait with that time, so the 45 minutes count from when it began.
+Replaying the real event file of `adf194e6` up to the restart gives "stuck" at 05:00:36 without the fix and "waiting for background work" with it.
 
 ## Things that worked well (keep-list)
 
@@ -93,6 +95,7 @@ state, so for a waiting task that protection was lost at every redeploy.
 - 04:50 — D4-F1 found when this run's own command printed the Discord address. Exposure counted over all transcripts.
 - 04:58 — Kookr redeployed itself. The new server's environment led to D4-F2.
 - 05:05 — Home page read in a real browser, without clicking on live items. D4-F3 found.
+- 05:10 — All three findings fixed on separate branches, server only. Each new test fails without its fix.
 
 ## Not covered
 
