@@ -39,6 +39,7 @@ describe('MonitorAgentState ↔ wire AgentState (issue #1460)', () => {
     expect([...AGENT_STATE_PROJECTION_ONLY_KEYS].sort()).toEqual([
       'childRollup',
       'effectiveAttentionSeverity',
+      'launchFailure',
       'pendingSignal',
       'reapOutcome',
       'stuckReason',

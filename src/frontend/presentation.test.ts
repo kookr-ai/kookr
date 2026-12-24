@@ -1,7 +1,7 @@
 import { describe, test, expect, vi } from 'vitest';
 import { AGENT_TYPES } from '../shared/contracts/agent-types.js';
 import { ANOMALY_TYPES } from '../shared/contracts/anomalies.js';
-import { agentProviderPresentation, anomalyTypeLabel, findingKindClass, archivedTaskToAgentState, cacheHitRatio, deriveTaskNextStepRecommendations, findingTypeLabel, findingWaitStartedAt, formatAge, formatCacheHit, formatCostRate, formatDuration, formatOldestFindingWait, healthyCurrentToolLabel, healthyDotClass, healthyStatusLabel, oldestFindingWaitAgent, oldestFindingWaitStartedAt, projectLabel, projectColor, taskStatusLabel, turnStateLabel, turnStateClass, worktreeHealthLabel, worktreeHealthTitle } from './presentation.js';
+import { agentProviderPresentation, anomalyTypeLabel, findingKindClass, archivedTaskToAgentState, cacheHitRatio, deriveTaskNextStepRecommendations, findingTypeLabel, findingWaitStartedAt, finishedOutcomeLabel, formatAge, formatCacheHit, formatCostRate, formatDuration, formatOldestFindingWait, healthyCurrentToolLabel, healthyDotClass, healthyStatusLabel, oldestFindingWaitAgent, oldestFindingWaitStartedAt, projectLabel, projectColor, taskStatusLabel, turnStateLabel, turnStateClass, worktreeHealthLabel, worktreeHealthTitle } from './presentation.js';
 import type { AgentEvent, AgentState, GitHubPRState, TokenUsage } from '../shared/protocol.js';
 
 function makeCompletedAgent(overrides: Partial<AgentState> = {}): AgentState {
@@ -795,7 +795,30 @@ describe('formatDuration (issue #2737)', () => {
   });
 });
 
+describe('finishedOutcomeLabel', () => {
+  test.each([
+    [{ taskStatus: 'terminated', launchFailure: 'boom' }, 'Did not start'],
+    [{ taskStatus: 'cancelled', launchFailure: 'boom' }, 'Did not start'],
+    [{ taskStatus: 'terminated', reapOutcome: 'delivered_then_hung' }, 'Delivered then hung'],
+    [{ taskStatus: 'terminated' }, 'Terminated'],
+    [{ taskStatus: 'cancelled' }, 'Cancelled'],
+    [{ taskStatus: 'completed' }, 'Completed'],
+  ] as const)('%o reads "%s"', (agent, label) => {
+    expect(finishedOutcomeLabel(agent)).toBe(label);
+  });
+});
+
 describe('archivedTaskToAgentState (issue #2760)', () => {
+  test('an archived task whose launch failed still says why', () => {
+    const agent = archivedTaskToAgentState({
+      archivedAt: '2026-12-24T00:00:00.000Z',
+      lastActivityMs: Date.parse('2026-12-24T00:00:00.000Z'),
+      task: { id: 'task-f', status: 'terminated', cwd: '/tmp/kookr', disposition: { reason: 'launch_error', detail: 'boom' } },
+    });
+    expect(agent.launchFailure).toBe('boom');
+    expect(finishedOutcomeLabel(agent)).toBe('Did not start');
+  });
+
   test('drops prompt openers from a prompt-derived archived name (#3561 slice 3)', () => {
     const record = (task: Record<string, unknown>) => archivedTaskToAgentState({
       archivedAt: '2026-11-01T00:00:00.000Z',

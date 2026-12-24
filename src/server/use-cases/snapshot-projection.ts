@@ -13,6 +13,7 @@ import { normalizeTerminalWorktreeHealth } from '../../core/worktree-health.js';
 import type { AgentState } from '../../shared/contracts/agent-state.js';
 import type { TaskPriority } from '../../shared/contracts/task.js';
 import type { PlaybookSourceIdentity } from '../../shared/contracts/playbook.js';
+import { launchFailureText } from '../../shared/launch-failure.js';
 
 /**
  * Named Claude account a claude-code task is pinned to (absent means the host
@@ -379,6 +380,7 @@ function buildTerminalTaskEntry(task: Task): AgentState {
   const terminalTime = terminalTimestamp(task, lastSession);
   const finishedAt = terminalFinishedAt(task, lastSession);
   const taskCreatedAt = validDateIso(task.createdAt);
+  const launchFailure = launchFailureText(task.status, task.disposition);
   return {
     agentId: lastSession?.tmuxSession ?? `done-${task.id}`,
     events: [],
@@ -424,15 +426,8 @@ function buildTerminalTaskEntry(task: Task): AgentState {
     unattended: task.unattended,
     ...(task.operatorNeeded ? { operatorNeeded: task.operatorNeeded } : {}),
     ...(task.disposition?.outcome ? { reapOutcome: task.disposition.outcome } : {}),
-    ...launchFailureOf(task),
+    ...(launchFailure ? { launchFailure } : {}),
   };
-}
-
-function launchFailureOf(task: Task): { launchFailure?: string } {
-  const disposition = task.disposition;
-  if (task.status !== 'terminated' || !disposition) return {};
-  if (disposition.reason !== 'launch_error' && disposition.reason !== 'launch_timeout') return {};
-  return { launchFailure: disposition.detail || 'The launch failed before the agent started.' };
 }
 
 function latestSession(sessions: Task['sessions']): Task['sessions'][number] | undefined {

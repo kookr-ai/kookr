@@ -6,6 +6,7 @@ import { AGENT_TYPES, isAgentType } from '../shared/contracts/agent-types.js';
 import type { ArchivedTaskRecordJson } from './completed-history.js';
 import { toolLabel } from '../shared/contracts/activity-summary.js';
 import { presentTaskName, stripWorktreeGuardrailPrefix } from '../shared/task-name-display.js';
+import { launchFailureText } from '../shared/launch-failure.js';
 
 /**
  * A small palette of muted background/text color pairs for project badges.
@@ -318,10 +319,8 @@ export function turnStateLabel(turnState: TurnState | undefined): string {
 export function finishedOutcomeLabel(
   agent: Pick<AgentState, 'taskStatus' | 'reapOutcome' | 'launchFailure'>,
 ): string {
-  if (agent.taskStatus === 'terminated') {
-    if (agent.launchFailure) return 'Did not start';
-    if (agent.reapOutcome === 'delivered_then_hung') return 'Delivered then hung';
-  }
+  if (agent.launchFailure) return 'Did not start';
+  if (agent.taskStatus === 'terminated' && agent.reapOutcome === 'delivered_then_hung') return 'Delivered then hung';
   return agent.taskStatus === 'cancelled' || agent.taskStatus === 'terminated'
     ? taskStatusLabel(agent.taskStatus)
     : 'Completed';
@@ -787,7 +786,7 @@ export function archivedTaskToAgentState(record: ArchivedTaskRecordJson): AgentS
   if (task.unattended === true) agent.unattended = true;
   const reapOutcome = asReapOutcome(task.disposition);
   if (reapOutcome) agent.reapOutcome = reapOutcome;
-  const launchFailure = asLaunchFailure(task.status, task.disposition);
+  const launchFailure = launchFailureText(task.status, task.disposition);
   if (launchFailure) agent.launchFailure = launchFailure;
   if (hasCompletionDigest(task.completionDigest)) {
     agent.completionDigest = task.completionDigest;
@@ -895,12 +894,6 @@ function asReapOutcome(value: unknown): AgentState['reapOutcome'] | undefined {
   const outcome = value.outcome;
   if (outcome === 'delivered_then_hung' || outcome === 'terminated') return outcome;
   return undefined;
-}
-
-function asLaunchFailure(status: unknown, disposition: unknown): string | undefined {
-  if (status !== 'terminated' || !isRecord(disposition)) return undefined;
-  if (disposition.reason !== 'launch_error' && disposition.reason !== 'launch_timeout') return undefined;
-  return asNonEmptyString(disposition.detail) ?? 'The launch failed before the agent started.';
 }
 
 function archivePromptTitle(prompt: string, maxLen = 200): string {

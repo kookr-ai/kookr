@@ -32,7 +32,7 @@ import type { TaskChainState } from './playbook-chain.js';
  * Live monitor state is the narrower `MonitorAgentState` in `src/core/monitor.ts`
  * (no projection-only fields). Snapshot builders map live → this DTO and attach
  * fields such as `childRollup`, `pendingSignal`, `stuckReason`,
- * `terminalInputSnapshot`, `effectiveAttentionSeverity`, and `reapOutcome`.
+ * `terminalInputSnapshot`, `effectiveAttentionSeverity`, `reapOutcome`, and `launchFailure`.
  *
  * Do not `@link` core modules from this file — the protocol-boundary test
  * treats path-like references as dependency edges (shared must not depend on core).

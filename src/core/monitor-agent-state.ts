@@ -21,6 +21,7 @@ import type { MonitorAgentState } from './monitor.js';
 export type AgentStateProjectionOnlyKey =
   | 'childRollup'
   | 'effectiveAttentionSeverity'
+  | 'launchFailure'
   | 'pendingSignal'
   | 'reapOutcome'
   | 'stuckReason'
@@ -30,6 +31,7 @@ export type AgentStateProjectionOnlyKey =
 export const AGENT_STATE_PROJECTION_ONLY_KEYS = [
   'childRollup',
   'effectiveAttentionSeverity',
+  'launchFailure',
   'pendingSignal',
   'reapOutcome',
   'stuckReason',
