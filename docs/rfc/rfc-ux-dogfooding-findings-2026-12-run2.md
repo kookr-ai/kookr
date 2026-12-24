@@ -4,7 +4,8 @@
 - **Author**: Claude (Opus 5.6), dogfooding session on the operator's live dashboard
 - **Date**: 2026-12-24 (clock times are UTC)
 - **Base**: `origin/main` @ `6c4eb3319`, the build production was running
-- **Focus**: none given. Run 1 of the same night (`rfc-ux-dogfooding-findings-2026-12.md`) had left
+- **Focus**: none given. Run 1 of the same night (`rfc-ux-dogfooding-findings-2026-12.md`,
+  pull request #4575) had left
   four finished branches undelivered, so this run landed those first and looked for why.
 - **Method**: read the previous run's session, the server log, the audit log and the agents' event
   files; follow the failure to `file:line`; count how often it happens before proposing a fix.
@@ -23,7 +24,8 @@ mid-way, and the next iteration started on top.
 cleanup exceeded the 10m budget". Its last message, 72 seconds earlier, listed the four deliveries
 still running, and its last `Stop` event told Kookr that five background jobs were active.
 
-The audit log holds 708 closes by this rule since July. Event files survive for 42 of those tasks.
+The audit log holds 708 closes by this rule since July. Event files survive for only 42 of those tasks, so the
+shares below describe that sample, not all 708.
 At the time they were closed:
 
 | What the agent was doing | Tasks |
@@ -35,30 +37,33 @@ At the time they were closed:
 "Waiting" is what the agent reported when its turn ended; some of those jobs may have been leftovers
 that no longer mattered.
 
-**Root cause.** The rule exists for agents that hang after merging (#1560), so it looks only at the
-time since the merge (`classifyDeliveredCompletion`, `src/core/completion/delivered-task-completion.ts:292`).
+**Root cause.** The rule exists for agents that hang after merging (#1560), so it counts from the merge and never
+asks whether the agent is still active (`classifyDeliveredCompletion`, `src/core/completion/delivered-task-completion.ts:292`).
 The server already knows whether an agent is waiting on background work (`Watchdog.isBackgroundParked`,
-`src/core/watchdog.ts:458`), and the hung-task reaper respects it, but this rule never asks. Its one
-protection is another open pull request, which did not help: the next one was opened by a background
-command 39 seconds before the close.
+`src/core/watchdog.ts:458`), and the hung-task reaper respects it, but this rule never asks. It does wait for other
+things: another open pull request, an unsent operator draft, a paused provider, new work requested after the
+merge. None applied in time: the next pull request was opened by a background command 39 seconds before the
+close.
 
-**Fix (this run).** Count the ten minutes from the agent's last activity, and wait while it is waiting on
+**Fix (built in this run on branch `fix/delivered-close-live-work`; not on `main` at the time of writing).** Count the ten minutes from the agent's last activity, and wait while it is waiting on
 its own background jobs (45 minutes at most, the watchdog's existing limit). Two hours after the last
-merge the task closes regardless, so a hung or looping agent still cannot keep a slot.
+merge, activity and background jobs stop counting, so a hung or looping agent still cannot keep a slot.
 
 ### D2-F2. A task closed by Kookr is recorded as closed by its own agent (data trust) — severity: medium
 
 **Evidence.** The same task's terminal receipt says `source: task_self`, `reason: completed_normal`. The
-agent never said it was finished; Kookr raised that signal on its behalf. The chain then counted the
-iteration as healthy (`unhealthyStreak: 0`) and launched the next one.
+agent never said it was finished; Kookr raised that signal on its behalf. A task that
+the operator completed with the Complete button also says `task_self`, because its agent had signalled first.
+Separately, the chain counted the cut-off iteration as healthy (`unhealthyStreak: 0`) and launched the next one.
 
 **Root cause.** The sweep sends its own signal through the agents' signal outbox, and
 `terminalContextFromCompletionPath` (`src/core/terminal-receipt.ts:81`) reads anything from that outbox as
-the agent's own.
+the agent's own. The chain does not look at the source at all: a completed iteration that lasted over two minutes
+is healthy (`classifyIteration`, `src/core/playbook-chain.ts:155`).
 
-**Suggested fix.** Give closes by this rule their own source, so statistics and chain health can tell them
-from a finished task. The task page is already right: it shows "Auto-completed on delivery". Not built
-in this run.
+**Suggested fix.** Give closes by this rule their own source, so statistics can tell them from a finished task, and
+let `classifyIteration` read it. The task page is already right about who closed the task: it shows "Auto-completed
+on delivery". Not built in this run.
 
 ### D2-F3. A launched task is invisible while its agent starts (launch) — severity: medium
 
@@ -67,12 +72,12 @@ task is not in the list, and the counts have not changed. It looks as if the lau
 invites a second one.
 
 **Evidence.** A task launched from the dialog was still missing from a screenshot taken 16 seconds later; its
-agent needed 26 seconds to start. In the 33 launches with recorded timings, the agent's start took 8 to 41
-seconds, so the gap occurs on every one of them. The longer start-up wait of D-F1 (run 1) allows up to 90.
+agent needed 26 seconds to start. In the 33 launches with recorded timings, the agent's start took 8.4
+to 41 seconds, always longer than the message. A fix from run 1 (#4573) lets a slow agent take up to 90.
 
 **Root cause.** The dashboard's list is built from queued tasks, tasks with a session, and finished tasks. A task
-being started has the status `open` and no session yet, and is skipped (`src/server/use-cases/snapshot-projection.ts:217`).
-The message is an ordinary notice with a fixed 8-second life (`src/frontend/components/Toasts.tsx:7`).
+being started has the status `open` and no session yet, and is skipped (`src/server/use-cases/snapshot-projection.ts:222`).
+The message is an ordinary notice that lasts 8 seconds unless the pointer is on it (`src/frontend/components/Toasts.tsx:7`).
 
 **Suggested fix.** Show a "Starting" card in the list from the moment of the launch. This is a dashboard change,
 so a proposal with mock-ups went to the operator at 02:57. Nothing is built before the answer.
@@ -106,11 +111,13 @@ working directory was not found on this machine". The path exists; it is a file.
 - 02:35 — Setup. Dashboard live; run 1's task found "Completed" with four branches undelivered.
 - 02:39 — Integration train: halted at 02:21 on a red `main`, then cleared by itself and verifying again.
 - 02:45 — D2-F1 found and counted. The operator was asked again about the restart that never ran.
-- 02:50 — Run 1's leftovers: the Antigravity fix and the failed-launch wording queued for push, the Lucy
-  change sent back for the review that had been cut off.
+- 02:50 — Run 1's leftovers: queued for push: agents added after start-up were ignored (#4576), and a failed launch
+  is shown as "Did not start" (`fix/failed-launch-shown-as-failed`). Sent back for the review that had been cut off:
+  Lucy's spoken answers can use OpenRouter (`fix/lucy-live-openrouter`).
 - 02:51 — Live dashboard, read-only: home page and the closed task's page. Counts cross-checked with the API.
 - 02:54 — One real task launched from the dialog (a read-only README audit in `knowledge-base-mcp-server`), after
   a deliberate wrong folder. D2-F3 and D2-F4 found. The audit reported five mismatches; the first matters for
   privacy: with `KB_LLM_PROVIDER=openrouter`, `kb ask` can send note text to a hosted service, which the README does not say.
 - 02:55 — Reviews: the D2-F1 fix was blocked once (the two-hour limit restarted with the server) and the Lucy change
   once (missing request headers on spoken replies). Both corrected and sent back.
+- 03:03 — The D2-F1 fix passed its second review. The Lucy change was blocked again on two small points; corrected.

@@ -300,10 +300,9 @@ whether to proceed to implementation.
 - If the session surfaced lessons about *this playbook's process itself*,
   update this playbook in the same PR as the RFC.
 - **Merge last, all together.** Kookr can close a task about ten minutes after its first merge and
-  kill its background jobs, as it did to a run on 24 December 2026 with four branches undelivered. The
-  fix from run 2 of that night keeps a working task open for at most two hours after its last merge.
-  So open every pull request first, finish the notebook and lesson steps, and only then merge them
-  one after the other.
+  kill its background jobs, as it did to a run on 24 December 2026 with four branches undelivered. So open every pull
+  request first, finish the closing steps (running log, agent-notebook retrospective, lesson decision), and
+  only then merge them one after the other.
 - Merge the RFC's pull request once the gates pass (the delivery cycle; do not
   ask).
 - Signal completion when the deliverables are pushed and their pull requests are
