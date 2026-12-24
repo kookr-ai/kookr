@@ -167,7 +167,7 @@ export interface AgentState {
   reapOutcome?: TaskReapOutcome;
   /**
    * Why the agent never started, projected from a `launch_error` or
-   * `launch_timeout` disposition. Present only on a `terminated` entry whose
+   * `launch_timeout` disposition. Present only on a `terminated` or `cancelled` entry whose
    * launch failed, so the dashboard can say "Did not start" instead of listing
    * it like work that ran.
    */
