@@ -131,7 +131,7 @@ exit 0
   // A server that redeploys itself hands its environment to the next one, and
   // process.loadEnvFile never overrides a variable that is already set.
   describe('settings inherited from the previous server', () => {
-    function valuesSeenByServer(opts: { dotenv: string | null; shell: Record<string, string> }): Record<string, string> {
+    function valuesSeenByServer(opts: { dotenv: string | null; shell: Record<string, string>; then?: string }): Record<string, string> {
       const dir = mkdtempSync(join(tmpdir(), 'kookr-prod-dotenv-'));
       try {
         const binDir = join(dir, 'bin');
@@ -151,6 +151,7 @@ exec ${JSON.stringify(process.execPath)} -e 'try { process.loadEnvFile(); } catc
           `LOG_FILE=${JSON.stringify(join(dir, 'server.log'))}`,
           `KOOKR_DIR=${JSON.stringify(dir)}`,
           'start_server',
+          ...(opts.then ? [opts.then] : []),
         ].join('; ')], {
           cwd: dir,
           env: { HOME: dir, PATH: `${binDir}:${process.env.PATH ?? ''}`, ...opts.shell },
@@ -180,6 +181,31 @@ exec ${JSON.stringify(process.execPath)} -e 'try { process.loadEnvFile(); } catc
 
     it('keeps the inherited values when there is no .env to read them from', () => {
       expect(valuesSeenByServer({ dotenv: null, shell: { ONLY_COPY: 'x', KOOKR_ENV_FILE_KEYS: 'ONLY_COPY' } }).ONLY_COPY).toBe('x');
+    });
+
+    it('starts the server when .env sets a name bash cannot unset', () => {
+      const seen = valuesSeenByServer({ dotenv: 'UID=7\nEDITED=new\n', shell: { UID: '7', EDITED: 'old', KOOKR_ENV_FILE_KEYS: 'UID,EDITED' } });
+      expect(seen.EDITED).toBe('new');
+    });
+
+    it('leaves the settings of the restart script itself in place', () => {
+      const seen = valuesSeenByServer({
+        dotenv: 'KOOKR_POST_DEPLOY_SMOKE=0\n',
+        shell: { KOOKR_POST_DEPLOY_SMOKE: '0', KOOKR_ENV_FILE_KEYS: 'KOOKR_POST_DEPLOY_SMOKE' },
+        then: '[[ "$KOOKR_POST_DEPLOY_SMOKE" == 0 ]]',
+      });
+      expect(seen.KOOKR_POST_DEPLOY_SMOKE).toBe('0');
+    });
+
+    it('checks the new server with the API token it read from .env', () => {
+      // The node stub records the environment of its last run: the smoke suite.
+      const seen = valuesSeenByServer({
+        dotenv: 'KOOKR_API_TOKEN=new\n',
+        shell: { KOOKR_API_TOKEN: 'old', KOOKR_ENV_FILE_KEYS: 'KOOKR_API_TOKEN' },
+        then: 'HEALTH_URL=http://x/api/health READY_URL=http://x/api/ready run_post_deploy_smoke script',
+      });
+      expect(seen.KOOKR_SMOKE_TASKS_URL).toContain('/api/tasks');
+      expect(seen.KOOKR_API_TOKEN).toBe('new');
     });
 
     it('does not pass on the reason for this restart as the reason for the next one', () => {
