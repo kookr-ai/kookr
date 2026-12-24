@@ -206,7 +206,7 @@ function helperAnswerStream(
     const remember = (): void => {
       if (omitReasoningEffort) return;
       omitReasoningEffort = true;
-      warn(`the helper model (${brain.model}) refused reasoning_effort "none" with HTTP 400; it is now asked without that setting, so her answers may start later.`);
+      warn(`the helper model (${brain.model}) refused to switch reasoning off (HTTP 400); it is now asked without that setting, so her answers may start later.`);
     };
     for await (const delta of streamBasetenChat(brain, { ...req, reasoningEffort: null })) {
       remember();

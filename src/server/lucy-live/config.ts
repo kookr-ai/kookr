@@ -41,6 +41,7 @@ export function resolveLucyLiveBrain(env: Record<string, string | undefined>): L
   return {
     provider: 'openrouter',
     serviceName: 'OpenRouter',
+    reasoningField: 'object',
     apiKey,
     model: env.KOOKR_LLM_MODEL?.trim() || OPENROUTER_MODEL,
     baseUrl: env.KOOKR_LLM_BASE_URL?.trim() || OPENROUTER_BASE_URL,

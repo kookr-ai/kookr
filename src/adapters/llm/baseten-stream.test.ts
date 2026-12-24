@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BasetenStreamError,
   readBasetenStreamConfig,
@@ -87,6 +87,20 @@ describe('streamBasetenChat', () => {
     expect((err as BasetenStreamError).kind).toBe('http');
     expect((err as Error).message).not.toContain('Bearer');
     expect((err as BasetenStreamError).status).toBe(401);
+  });
+
+  it.each([
+    [undefined, { enabled: false }],
+    ['none', { enabled: false }],
+    ['low', { effort: 'low' }],
+    [null, undefined],
+  ] as const)('sends OpenRouter its own reasoning field (%s)', async (reasoningEffort, expected) => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      new Response('data: [DONE]\n\n', { status: 200 }));
+    await collect(streamBasetenChat({ ...CONFIG, reasoningField: 'object' }, { messages: [], reasoningEffort }, fetchImpl));
+    const body = JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
+    expect(body.reasoning).toEqual(expected);
+    expect(body).not.toHaveProperty('reasoning_effort');
   });
 
   it('leaves reasoning_effort out of the request when asked to (null)', async () => {

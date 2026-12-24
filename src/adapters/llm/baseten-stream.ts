@@ -1,6 +1,6 @@
 /**
  * Streaming chat completion against Baseten's OpenAI-compatible endpoint. OpenRouter accepts the
- * same request, `reasoning_effort: "none"` included, so Lucy live uses this for both.
+ * same request except for the reasoning setting (see `reasoningField`), so Lucy live uses this for both.
  *
  * The regular Baseten client (`baseten-client.ts`) waits for the whole reply. Lucy live
  * speaks while the model is still writing, so it needs each piece of text as soon as
@@ -19,6 +19,8 @@ export interface BasetenStreamConfig {
   baseUrl: string;
   /** Name used in error messages when the endpoint is not Baseten. */
   serviceName?: string;
+  /** How the service takes the reasoning setting. Default `effort` (Baseten); OpenRouter uses `object`. */
+  reasoningField?: 'effort' | 'object';
 }
 
 /** Same environment lookup as `createBasetenLlmClientFromEnv`; null when no key is set. */
@@ -64,6 +66,12 @@ export class BasetenStreamError extends Error {
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+
+function reasoningSetting(config: BasetenStreamConfig, effort: BasetenReasoningEffort | null = 'none'): Record<string, unknown> {
+  if (effort === null) return {};
+  if (config.reasoningField !== 'object') return { reasoning_effort: effort };
+  return { reasoning: effort === 'none' ? { enabled: false } : { effort } };
+}
 
 /**
  * Pulls complete lines out of a byte stream that may split them anywhere, and turns
@@ -184,7 +192,7 @@ export async function* streamBasetenChat(
           stream: true,
           max_tokens: req.maxTokens ?? 200,
           temperature: req.temperature ?? 0.3,
-          ...(req.reasoningEffort === null ? {} : { reasoning_effort: req.reasoningEffort ?? 'none' }),
+          ...reasoningSetting(config, req.reasoningEffort),
         }),
         signal: controller.signal,
       });
