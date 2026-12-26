@@ -42,7 +42,7 @@ import { cleanupReconciledTaskWorktrees } from '../adapters/git-worktree.js';
 import type { saveTasksWithSnapshotPolicy } from '../core/task-persistence.js';
 import { resetSourceForTask } from './claude-account-reset-source.js';
 import { createClaudeAccountFailover, type ClaudeAccountFailoverDeps } from './claude-account-failover.js';
-import { cleanupSessionResources, promotePendingTasks, type LifecycleDeps, type AgentLifecycleDeps } from './agent-lifecycle.js';
+import { cleanupSessionResources, flushTaskTokenUsageBestEffort, promotePendingTasks, unregisterTaskTranscripts, type LifecycleDeps, type AgentLifecycleDeps } from './agent-lifecycle.js';
 import { createSnapshotMessage } from './use-cases/get-snapshot.js';
 import type { DetectionStats } from '../core/detection-stats.js';
 import type { UserInputDeliverySnapshot } from '../shared/contracts/user-input-delivery.js';
@@ -2607,9 +2607,21 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
         }
       }
 
-      // Clean up resources for dead sessions via centralized lifecycle
+      // Clean up resources for dead sessions via centralized lifecycle.
+      // Defer transcript removal until terminal tasks below so dead-session
+      // cleanup never drops a parent transcript while child transcripts remain
+      // registered (#4549).
       for (const tmuxName of result.markedCompleted) {
-        await cleanupSessionResources(tmuxName, lifecycleDeps);
+        await cleanupSessionResources(tmuxName, lifecycleDeps, { skipTranscriptUnregister: true });
+      }
+      for (const id of [...result.tasksCompleted, ...result.tasksTerminated]) {
+        await flushTaskTokenUsageBestEffort(id, lifecycleDeps);
+        const task = taskStore.getTask(id);
+        if (task) {
+          unregisterTaskTranscripts(task, lifecycleDeps);
+        } else if (typeof lifecycleDeps.tokenTracker?.unregisterTask === 'function') {
+          lifecycleDeps.tokenTracker.unregisterTask(id);
+        }
       }
 
       // Reap worktrees for reconcile-driven terminal transitions (#1727).

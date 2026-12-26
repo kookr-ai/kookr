@@ -830,7 +830,11 @@ export class TaskLifecycleCommands {
   private async completeActiveRalphIteration(task: Task): Promise<void> {
     for (const session of task.sessions) {
       if (session.lastStatus !== 'completed' && session.lastStatus !== 'aborted') {
-        await cleanupSessionResources(session.tmuxSession, this.deps.getLifecycleDeps());
+        // Non-terminal session handoff: keep the old parent transcript registered
+        // until task termination so periodic scans never drop parent totals (#4549).
+        await cleanupSessionResources(session.tmuxSession, this.deps.getLifecycleDeps(), {
+          skipTranscriptUnregister: true,
+        });
         this.deps.taskStore.updateSession(task.id, session.tmuxSession, { lastStatus: 'completed' });
       }
     }
