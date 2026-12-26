@@ -2176,9 +2176,10 @@ kookr ask cancel <id> [--task-id <uuid>] [--json]
 
 The command calls `POST /api/asks/<id>/cancel` with `{ "callerTaskId": "<task id>" }`,
 the task id coming from `--task-id` or `KOOKR_TASK_ID`. The server lets only the
-task that asked withdraw a task's question, and nobody withdraw a question Kookr
-asks itself; without a task id the call acts as the operator. Telegram and Lucy's
-card then say the question was withdrawn, and a `kookr ask --wait` on it exits `6`.
+task that asked, another run in the same playbook chain, or the operator (no task
+id) withdraw a task's question, and nobody withdraw a question Kookr asks itself.
+Telegram and Lucy's card then say the question was withdrawn, and a
+`kookr ask --wait` on it exits `6`.
 
 | Exit | Meaning |
 | --- | --- |

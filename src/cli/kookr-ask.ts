@@ -83,9 +83,10 @@ Use it when the question no longer matters (you found the answer yourself, or th
 it was about is gone), so the operator is not left answering it. Telegram and Lucy's
 card then say it was withdrawn, and a \`kookr ask --wait\` on it exits 6.
 
-The server lets only the task that asked withdraw a task's question, so this command
-sends your task id ($KOOKR_TASK_ID, or --task-id). Kookr's own questions cannot be
-withdrawn. Without a task id it acts as the operator.
+The server lets only the task that asked, another run in the same playbook chain, or
+the operator withdraw a task's question, so this command sends your task id
+($KOOKR_TASK_ID, or --task-id). Kookr's own questions cannot be withdrawn. Without a
+task id it acts as the operator.
 
 Options:
   --task-id <uuid>      Task withdrawing (default: $KOOKR_TASK_ID).

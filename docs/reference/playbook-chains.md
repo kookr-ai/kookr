@@ -62,8 +62,12 @@ instead of waiting all night.
 
 Each iteration's prompt starts with a short notice: its position, the limits,
 an instruction **not** to spawn a successor itself, and how to end the chain
-early (`kookr chain stop --reason "..."`). The notice is informational: the
-chain continues even if the agent ignores it.
+early (`kookr chain stop --reason "..."`). When earlier iterations asked the
+operator questions via `kookr ask`, the notice also includes a concise
+`Earlier questions in this chain` list showing previous answers and any
+still-open questions (with the `kookr ask cancel <id>` command to withdraw them;
+another run in the same chain is allowed to cancel them). The notice is
+informational: the chain continues even if the agent ignores it.
 
 ## Stopping
 

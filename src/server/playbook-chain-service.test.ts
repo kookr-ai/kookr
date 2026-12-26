@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AskRecord } from '../shared/contracts/asks.js';
 import { TaskStore, type Task } from '../core/tasks.js';
 import type { LaunchOpts } from '../shared/contracts/launch.js';
 import type { AgentEvent, Anomaly } from '../core/types.js';
@@ -32,6 +33,7 @@ function harness(opts: {
   flushTasks?: () => Promise<void>;
   logger?: { info: (msg: string) => void; warn: (msg: string) => void };
   reclaimWorktree?: (task: Task) => Promise<void>;
+  listAsks?: () => readonly AskRecord[];
 } = {}) {
   // One clock for everything: TaskStore stamps createdAt/finishedAt with
   // `new Date()`, the service reads `now()`; both must agree.
@@ -105,6 +107,7 @@ function harness(opts: {
     completeIteration: completeIdleIteration,
     preparePlaybookLaunch: prepare,
     now: () => new Date(nowMs),
+    ...(opts.listAsks ? { listAsks: opts.listAsks } : {}),
     ...(opts.flushTasks ? { flushTasks: opts.flushTasks } : {}),
     ...(opts.logger ? { logger: opts.logger } : {}),
     ...(opts.reclaimWorktree ? { reclaimWorktree: opts.reclaimWorktree } : {}),
@@ -1020,5 +1023,95 @@ describe('worktree reclaim when a chain ends (issue #3908)', () => {
     await h.service.sweep();
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('disk on fire')));
     expect(h.service.findTip(first.chain!.chainId)!.chain!.ended?.reason).toBe('iterations_reached');
+  });
+});
+
+describe('prior chain asks in successor preamble (D5-F2)', () => {
+  it('includes earlier announced asks with overdue pending marked expired, and excludes system/other/unannounced/failed asks', async () => {
+    const asks: AskRecord[] = [];
+    const h = harness({ listAsks: () => asks });
+    const first = await startResearchChain(h, { maxIterations: 3 });
+    expect(h.launches[0].opts.prompt).not.toContain('Earlier questions in this chain');
+
+    const baseNow = h.nowMs();
+    const mkAsk = (over: Partial<AskRecord>): AskRecord => ({
+      id: 'aaaaaaaaaaaa',
+      taskId: first.id,
+      question: 'Default?',
+      options: ['Yes', 'No'],
+      allowText: true,
+      state: 'pending',
+      createdAt: baseNow,
+      expiresAt: baseNow + 10 * HOUR,
+      nonce: 'n',
+      announcedAt: baseNow,
+      ...over,
+    });
+
+    asks.push(
+      mkAsk({
+        id: '222222222222',
+        question: 'Open question?',
+        state: 'pending',
+        createdAt: baseNow + 2_000,
+        expiresAt: baseNow + 10 * HOUR,
+      }),
+      mkAsk({
+        id: '111111111111',
+        question: 'Answered option?',
+        state: 'answered',
+        resolution: 'answered',
+        createdAt: baseNow + 1_000,
+        answer: { kind: 'option', index: 0, label: 'Ship' },
+      }),
+      mkAsk({
+        id: '333333333333',
+        question: 'Overdue open?',
+        state: 'pending',
+        createdAt: baseNow + 3_000,
+        expiresAt: baseNow + 10 * 60_000, // expires before finish(first) advances 30 min
+      }),
+      mkAsk({
+        id: '444444444444',
+        question: 'System ask?',
+        system: 'interrupted-tasks',
+        state: 'pending',
+      }),
+      mkAsk({
+        id: '555555555555',
+        taskId: 'other-chain-task',
+        question: 'Other chain?',
+        state: 'answered',
+        answer: { kind: 'text', text: 'nope' },
+      }),
+      mkAsk({
+        id: '666666666666',
+        question: 'Never announced?',
+        announcedAt: undefined,
+        delivery: undefined,
+        state: 'pending',
+      }),
+      mkAsk({
+        id: '777777777777',
+        question: 'Delivery failed?',
+        state: 'cancelled',
+        resolution: 'delivery_failed',
+      }),
+    );
+
+    h.finish(first);
+    await h.service.sweep();
+    const prompt = h.launches[1].opts.prompt;
+    expect(prompt).toContain('### Earlier questions in this chain');
+    const ansIdx = prompt.indexOf('[iter 1] Q: Answered option? -> A: Ship');
+    const openIdx = prompt.indexOf('[iter 1] [open — withdraw with: kookr ask cancel 222222222222] Q: Open question?');
+    const expIdx = prompt.indexOf('[iter 1] [expired] Q: Overdue open?');
+    expect(ansIdx).toBeGreaterThan(-1);
+    expect(openIdx).toBeGreaterThan(ansIdx);
+    expect(expIdx).toBeGreaterThan(openIdx);
+    expect(prompt).not.toContain('System ask?');
+    expect(prompt).not.toContain('Other chain?');
+    expect(prompt).not.toContain('Never announced?');
+    expect(prompt).not.toContain('Delivery failed?');
   });
 });

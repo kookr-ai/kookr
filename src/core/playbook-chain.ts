@@ -14,6 +14,7 @@
  *     requests, the runaway breaker — to that outcome.
  */
 
+import type { AskResolution, AskState } from '../shared/contracts/asks.js';
 import {
   CHAIN_MAX_DURATION_MINUTES,
   CHAIN_MAX_ITERATIONS_LIMIT,
@@ -23,6 +24,21 @@ import {
   type TaskChainState,
 } from '../shared/contracts/playbook-chain.js';
 import type { TaskStatus } from './types.js';
+
+/** Max characters kept for one question or answer field in the chain preamble. */
+export const CHAIN_ASK_FIELD_MAX_CHARS = 200;
+/** Max resolved (non-pending) prior asks listed in the chain preamble; all pending asks are always kept. */
+export const CHAIN_ASK_MAX_RESOLVED = 10;
+
+/** Compact view of an earlier iteration's operator ask, rendered into the next iteration's prompt. */
+export interface ChainAskSummary {
+  id: string;
+  iteration: number;
+  state: AskState;
+  resolution?: AskResolution;
+  question: string;
+  answer?: string;
+}
 
 /** An iteration that finished faster than this counts as unhealthy. */
 export const CHAIN_MIN_HEALTHY_ITERATION_MS = 2 * 60_000;
@@ -240,12 +256,16 @@ function nextIterationState(chain: TaskChainState, unhealthyStreak: number): Tas
  * continues even if the agent ignores it. Its job is to stop an agent from
  * also spawning a successor out of habit, and to tell it how to end the chain
  * when there is no work left.
+ *
+ * When earlier runs of the same chain asked the operator questions (`priorAsks`),
+ * a concise summary is appended so the new run sees prior answers and knows the
+ * ids of any still-open questions it can withdraw.
  */
-export function renderChainPreamble(chain: TaskChainState): string {
+export function renderChainPreamble(chain: TaskChainState, priorAsks?: readonly ChainAskSummary[]): string {
   const bounds: string[] = [];
   if (chain.maxIterations !== undefined) bounds.push(`of ${chain.maxIterations}`);
   const until = chain.deadlineAt ? ` (runs until ${formatUtc(chain.deadlineAt)})` : '';
-  return [
+  const lines = [
     `## Kookr chain — iteration ${chain.iteration}${bounds.length > 0 ? ` ${bounds.join(' ')}` : ''}${until}`,
     '',
     'This task is one iteration of a Kookr playbook chain. Kookr launches the next',
@@ -254,7 +274,42 @@ export function renderChainPreamble(chain: TaskChainState): string {
     'Do one iteration of the playbook below, then finish the way you normally do.',
     'If there is no work left, or continuing would cause harm, end the chain with:',
     '  kookr chain stop --reason "<why>"',
-  ].join('\n');
+  ];
+  if (priorAsks && priorAsks.length > 0) {
+    lines.push('', '### Earlier questions in this chain');
+    const resolved = priorAsks.filter((a) => a.state !== 'pending');
+    const omittedCount = Math.max(0, resolved.length - CHAIN_ASK_MAX_RESOLVED);
+    const dropped = new Set(resolved.slice(0, omittedCount));
+    if (omittedCount > 0) {
+      lines.push(`(${omittedCount} earlier resolved ${omittedCount === 1 ? 'question' : 'questions'} omitted)`);
+    }
+    const kept = omittedCount > 0 ? priorAsks.filter((a) => !dropped.has(a)) : priorAsks;
+    for (const ask of kept) {
+      lines.push(formatChainAskLine(ask));
+    }
+  }
+  return lines.join('\n');
+}
+
+function formatChainAskLine(ask: ChainAskSummary): string {
+  const question = truncateAskField(ask.question);
+  if (ask.state === 'answered') {
+    const answer = truncateAskField(ask.answer ?? '');
+    return `- [iter ${ask.iteration}] Q: ${question} -> A: ${answer}`;
+  }
+  if (ask.state === 'pending') {
+    return `- [iter ${ask.iteration}] [open — withdraw with: kookr ask cancel ${ask.id}] Q: ${question}`;
+  }
+  if (ask.state === 'cancelled' && ask.resolution === 'dismissed') {
+    return `- [iter ${ask.iteration}] [declined] Q: ${question}`;
+  }
+  return `- [iter ${ask.iteration}] [${ask.state}] Q: ${question}`;
+}
+
+function truncateAskField(text: string): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= CHAIN_ASK_FIELD_MAX_CHARS) return normalized;
+  return `${normalized.slice(0, CHAIN_ASK_FIELD_MAX_CHARS - 1).trimEnd()}…`;
 }
 
 function toMs(value: Date | string | undefined): number | undefined {
