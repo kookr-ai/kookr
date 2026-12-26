@@ -122,7 +122,7 @@ export function spendWords(report: LucySpendReport | null | undefined, label: st
   }
   // Long-running tasks are never left out silently, even when nothing new started (issue #4365).
   if (report.carriedOver.tasks > 0) {
-    words += `. ${report.carriedOver.tasks} older task${report.carriedOver.tasks === 1 ? ' was' : 's were'} also worked on in that time: their spend is not split by day and is not in this figure`;
+    words += `. ${report.carriedOver.tasks} older task${report.carriedOver.tasks === 1 ? ' was' : 's were'} also worked on in that time: ${report.carriedOver.tasks === 1 ? 'its' : 'their'} spend is not split by day and is not in this figure`;
   }
   return words;
 }

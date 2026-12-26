@@ -2185,11 +2185,19 @@ export class TaskStore {
     if (savedLifetimeSpendUsd !== undefined && Number.isFinite(savedLifetimeSpendUsd) && savedLifetimeSpendUsd > 0) {
       this.lifetimeSpendUsd = savedLifetimeSpendUsd;
     } else {
-      // Bootstrap: reconstruct from existing task data
+      // Bootstrap: reconstruct from existing task data, falling back to
+      // metadata.lastAccountedCostUsd when tokenUsage.costUsd is missing or
+      // invalid (mirrors updateTokenUsage).
       this.lifetimeSpendUsd = 0;
       for (const task of tasks) {
-        const cost = task.tokenUsage?.costUsd ?? 0;
-        if (Number.isFinite(cost) && cost > 0) {
+        const priorCost = task.tokenUsage?.costUsd;
+        const accountedPrior = task.metadata?.lastAccountedCostUsd;
+        const cost = typeof priorCost === 'number' && Number.isFinite(priorCost) && priorCost >= 0
+          ? priorCost
+          : typeof accountedPrior === 'number' && Number.isFinite(accountedPrior) && accountedPrior >= 0
+            ? accountedPrior
+            : 0;
+        if (cost > 0) {
           this.lifetimeSpendUsd += cost;
         }
       }

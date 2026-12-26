@@ -155,9 +155,10 @@ export type IterationOutcome =
   /** The operator cancelled or manually terminated it — the chain ends. */
   | { kind: 'operator_stopped' }
   /**
-   * It finished; `healthy` is false for a failed, idle-closed or suspiciously
-   * short run. `neverStarted` marks a task whose launch failed before any
-   * agent session existed.
+   * It finished; `healthy` is false for a failed, `delivered_sweep`-closed
+   * (post-merge close before the agent signalled completion), short, or
+   * early-stalled idle-closed run. `neverStarted` marks a task whose launch
+   * failed before any agent session existed.
    */
   | { kind: 'finished'; healthy: boolean; why?: string; neverStarted?: true };
 

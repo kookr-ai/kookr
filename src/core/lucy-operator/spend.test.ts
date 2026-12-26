@@ -53,7 +53,7 @@ describe('summarizeLucySpend', () => {
     const report = summarizeLucySpend([running, finishedEarlier, spendTask('new', 1, 2)], '24h', NOW);
     expect(report.spentUsd).toBe(2);
     expect(report.carriedOver).toEqual({ tasks: 1, lifetimeUsd: 50, costKnownTasks: 1 });
-    expect(spendWords(report, '24 hours')).toContain('1 older task was also worked on in that time: their spend is not split by day');
+    expect(spendWords(report, '24 hours')).toContain('1 older task was also worked on in that time: its spend is not split by day');
   });
 
   test('uses the live usage of a task over its saved total', () => {
@@ -102,6 +102,33 @@ describe('summarizeLucySpend', () => {
     const report = summarizeLucySpend([spendTask('a', 30, 5), spendTask('b', 200, 10)], '7d', NOW);
     expect(report).toMatchObject({ window: '7d', spentUsd: 5, tasks: 1, priorUsd: 10 });
   });
+
+  test.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'treats non-finite costUsd (%s) as unknown across window, prior, carried-over, and project totals',
+    (badCost) => {
+      const report = summarizeLucySpend(
+        [
+          spendTask('win-bad', 1, badCost, { projectId: 'github.com/o/mix' }),
+          spendTask('win-ok', 2, 4.5, { projectId: 'github.com/o/mix' }),
+          spendTask('prior-bad', 30, badCost),
+          // Started 60h ago so it is carried over without landing in the prior 24h span.
+          spendTask('old-bad', 60, badCost, { status: 'inProgress', updatedAt: new Date(NOW - 60_000) }),
+          spendTask('old-ok', 60, 12, { status: 'inProgress', updatedAt: new Date(NOW - 60_000) }),
+        ],
+        '24h',
+        NOW,
+      );
+      expect(report.spentUsd).toBe(4.5);
+      expect(Number.isFinite(report.spentUsd)).toBe(true);
+      expect(report.tasks).toBe(2);
+      expect(report.costKnownTasks).toBe(1);
+      expect(report.coverage).toBe(0.5);
+      expect(report.priorUsd).toBeNull();
+      expect(report.carriedOver).toEqual({ tasks: 2, lifetimeUsd: 12, costKnownTasks: 1 });
+      expect(report.byProject).toEqual([{ project: 'o/mix', usd: 4.5, tasks: 2, costKnownTasks: 1 }]);
+      expect(report.top).toEqual([{ taskId: 'win-ok', usd: 4.5 }]);
+    },
+  );
 });
 
 describe('spendWords', () => {
@@ -122,7 +149,10 @@ describe('spendWords', () => {
 
   test('no task started still names the older tasks worked on in that time', () => {
     expect(spendWords({ ...base, carriedOver: { tasks: 1, lifetimeUsd: 40, costKnownTasks: 1 } }, '24 hours')).toBe(
-      '$0.00, no task started in the 24 hours. 1 older task was also worked on in that time: their spend is not split by day and is not in this figure',
+      '$0.00, no task started in the 24 hours. 1 older task was also worked on in that time: its spend is not split by day and is not in this figure',
+    );
+    expect(spendWords({ ...base, carriedOver: { tasks: 2, lifetimeUsd: 40, costKnownTasks: 2 } }, '24 hours')).toBe(
+      '$0.00, no task started in the 24 hours. 2 older tasks were also worked on in that time: their spend is not split by day and is not in this figure',
     );
   });
 

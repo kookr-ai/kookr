@@ -113,7 +113,17 @@ describe('buildOutcomeLedger', () => {
     expect(response.tasks.find((row) => row.taskId === 'missing-cost')?.flags).toContain('missing_cost');
     expect(response.tasks.find((row) => row.taskId === 'zero-cost')?.flags).toContain('zero_cost');
     expect(response.findings.some((finding) => finding.message.includes('Unknown is kept separate from zero'))).toBe(false);
-    expect(response.notes.some((note) => note.includes('Unknown is kept separate from zero'))).toBe(true);
+    expect(response.notes).toContain('1 task has unknown cost. Unknown is kept separate from zero.');
+    expect(response.notes).toContain('1 task reports exactly $0 despite having sessions; inspect these as likely high-signal edge cases.');
+
+    const pluralResponse = ledger([
+      ledgerTask({ id: 'missing-1' }),
+      ledgerTask({ id: 'missing-2' }),
+      ledgerTask({ id: 'zero-1', tokenUsage: usage({ costUsd: 0 }) }),
+      ledgerTask({ id: 'zero-2', tokenUsage: usage({ costUsd: 0 }) }),
+    ]);
+    expect(pluralResponse.notes).toContain('2 tasks have unknown cost. Unknown is kept separate from zero.');
+    expect(pluralResponse.notes).toContain('2 tasks report exactly $0 despite having sessions; inspect these as likely high-signal edge cases.');
   });
 
   test('does not flag honest-zero subscription agents (agy-cli, grok-build) as zero_cost (#4512)', () => {

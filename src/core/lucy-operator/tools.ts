@@ -361,12 +361,15 @@ export async function dispatchLucyTool(name: string, rawArguments: string, sourc
         });
         const lines = [`Spend over the last ${label}: ${facts}.`];
         if (report.carriedOver.tasks > 0) {
+          const singleOlder = report.carriedOver.tasks === 1;
           lines.push(
             report.carriedOver.costKnownTasks === 0
-              ? 'Those older tasks have not reported a cost yet, so their lifetime spend cannot be told.'
+              ? (singleOlder
+                ? 'That older task has not reported a cost yet, so its lifetime spend cannot be told.'
+                : 'Those older tasks have not reported a cost yet, so their lifetime spend cannot be told.')
               : report.carriedOver.costKnownTasks < report.carriedOver.tasks
-                ? `Those older tasks have cost $${report.carriedOver.lifetimeUsd.toFixed(2)} in all, since they started (cost known for ${report.carriedOver.costKnownTasks} of ${report.carriedOver.tasks}).`
-                : `Those older tasks have cost $${report.carriedOver.lifetimeUsd.toFixed(2)} in all, since they started.`,
+                ? `${singleOlder ? 'That older task has' : 'Those older tasks have'} cost $${report.carriedOver.lifetimeUsd.toFixed(2)} in all, since ${singleOlder ? 'it' : 'they'} started (cost known for ${report.carriedOver.costKnownTasks} of ${report.carriedOver.tasks}).`
+                : `${singleOlder ? 'That older task has' : 'Those older tasks have'} cost $${report.carriedOver.lifetimeUsd.toFixed(2)} in all, since ${singleOlder ? 'it' : 'they'} started.`,
           );
         }
         const more = report.byProject.length > MAX_SPEND_PROJECTS ? `\n- and ${report.byProject.length - MAX_SPEND_PROJECTS} more projects not listed` : '';

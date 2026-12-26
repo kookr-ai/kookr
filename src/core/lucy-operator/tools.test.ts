@@ -499,6 +499,17 @@ describe('read_spend (issue #4365)', () => {
     expect(outcome.content).toContain('- kookr: $12.00 from 3 tasks (cost known for 2 of 3)');
   });
 
+  test('uses singular phrasing for a single carried-over task', async () => {
+    const known = { ...report, carriedOver: { tasks: 1, lifetimeUsd: 12.5, costKnownTasks: 1 } };
+    const knownOutcome = await dispatchLucyTool('read_spend', '{}', fakeSource({ tasks, spend: { '24h': known } }), NOW);
+    expect(knownOutcome.content).toContain('1 older task was also worked on in that time: its spend is not split by day');
+    expect(knownOutcome.content).toContain('That older task has cost $12.50 in all, since it started.');
+
+    const unknown = { ...report, carriedOver: { tasks: 1, lifetimeUsd: 0, costKnownTasks: 0 } };
+    const unknownOutcome = await dispatchLucyTool('read_spend', '{}', fakeSource({ tasks, spend: { '24h': unknown } }), NOW);
+    expect(unknownOutcome.content).toContain('That older task has not reported a cost yet, so its lifetime spend cannot be told.');
+  });
+
   test('caps the projects it lists and states the cut', async () => {
     const many = Array.from({ length: 14 }, (_, i) => ({ project: `p${i}`, usd: 14 - i, tasks: 1, costKnownTasks: 1 }));
     const outcome = await dispatchLucyTool('read_spend', '{}', fakeSource({ tasks, spend: { '24h': { ...report, byProject: many } } }), NOW);

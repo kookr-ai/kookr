@@ -601,10 +601,10 @@ function buildNotes(
     notes.push('No critical data-quality blockers were found in this window.');
   }
   if (quality.missingCostTasks > 0) {
-    notes.push(`${quality.missingCostTasks} task${quality.missingCostTasks === 1 ? '' : 's'} have unknown cost. Unknown is kept separate from zero.`);
+    notes.push(`${quality.missingCostTasks} task${quality.missingCostTasks === 1 ? ' has' : 's have'} unknown cost. Unknown is kept separate from zero.`);
   }
   if (quality.zeroCostTasks > 0) {
-    notes.push(`${quality.zeroCostTasks} task${quality.zeroCostTasks === 1 ? '' : 's'} report exactly $0 despite having sessions; inspect these as likely high-signal edge cases.`);
+    notes.push(`${quality.zeroCostTasks} task${quality.zeroCostTasks === 1 ? ' reports' : 's report'} exactly $0 despite having sessions; inspect these as likely high-signal edge cases.`);
   }
   const reviewCount = findings.filter((finding) => finding.severity === 'review').length;
   if (reviewCount > 0) {
