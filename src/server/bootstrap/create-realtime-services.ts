@@ -21,6 +21,7 @@ import type { ScheduleStore } from '../../core/schedule.js';
 import { toOssAttemptsSnapshot } from '../oss-attempts-snapshot.js';
 import type { OssAttemptStore } from '../../core/oss-attempt-store.js';
 import { buildCoordinatorDetectorTasks, createSnapshotMessage, getProjectSummaries, getSnapshotAgentsForClient } from '../use-cases/get-snapshot.js';
+import { filterTempLocalProjects } from '../routes/project-routes.js';
 import {
   ViewerConnectionRegistry,
   type GrantLiveness,
@@ -379,7 +380,7 @@ export async function createRealtimeServices(deps: RealtimeServicesDeps): Promis
   });
 
   function broadcastProjectSummaries(): void {
-    const projects = getProjectSummaries({
+    const projects = filterTempLocalProjects(getProjectSummaries({
       monitor: deps.monitor,
       ledgerAnalytics: deps.ledgerAnalytics,
       projectConfigStore: deps.projectConfigStore,
@@ -394,7 +395,7 @@ export async function createRealtimeServices(deps: RealtimeServicesDeps): Promis
             getGithubRefOpenState: projectSummaryGitHubDeps.getGithubRefOpenState,
           }
         : {}),
-    });
+    }));
     if (projectSummaryGitHubDeps) {
       projectSummaryGitHubDeps.setTrackedGithubRepos(
         projects.map((s) => s.project).slice(0, MAX_TRACKED_REPOS),

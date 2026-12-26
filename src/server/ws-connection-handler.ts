@@ -31,6 +31,7 @@ import type { WorkspaceAttemptRepository } from '../core/workspace-attempt-repos
 import type { RepoPolicyResolver } from '../core/repo-policy-resolver.js';
 import type { WorktreeLeaseService } from '../core/worktree-lease-service.js';
 import { createSnapshotMessage, getProjectSummaries } from './use-cases/get-snapshot.js';
+import { filterTempLocalProjects } from './routes/project-routes.js';
 import { stampSnapshotPosition, type StreamPosition } from './snapshot-stream-sequencer.js';
 import type { Actor } from './auth.js';
 import type { Scope } from './viewer-data-policy.js';
@@ -373,7 +374,7 @@ export function handleWsConnection(
 
   // Send initial project summaries
   {
-    const projects = getProjectSummaries({
+    const projects = filterTempLocalProjects(getProjectSummaries({
       monitor,
       ledgerAnalytics,
       projectConfigStore,
@@ -383,7 +384,7 @@ export function handleWsConnection(
       prLessonsHolder: deps.prLessonsState,
       getTaskGithubReferences: (taskId) => githubStateStore.getReferences(taskId),
       getGithubRefOpenState: (ref) => githubStateStore.isRefOpen(ref),
-    });
+    }));
     if (projects.length > 0 && ws.readyState === 1) {
       ws.send(JSON.stringify({ type: 'projectSummaries', projects }));
     }
@@ -482,7 +483,7 @@ function sendViewerInitialBurst(
     snapshotScopeKey(scope),
     deps.snapshotPayloadSizePolicy,
   );
-  const projects = getProjectSummaries({
+  const projects = filterTempLocalProjects(getProjectSummaries({
     monitor: ctx.monitor,
     ledgerAnalytics: ctx.ledgerAnalytics,
     projectConfigStore: ctx.projectConfigStore,
@@ -491,7 +492,7 @@ function sendViewerInitialBurst(
     getRegistryActiveProjects: deps.getRegistryActiveProjects,
     prLessonsHolder: deps.prLessonsState,
     scope,
-  });
+  }));
   if (projects.length > 0 && ws.readyState === 1) {
     ws.send(JSON.stringify({ type: 'projectSummaries', projects }));
   }
