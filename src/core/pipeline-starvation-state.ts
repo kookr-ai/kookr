@@ -213,11 +213,20 @@ export async function listPipelineStarvationHealth(
         const ms = Date.parse(iso);
         return Number.isFinite(ms) && ms >= alertWindowStart;
       });
+      let lastBlockedEmptyAt: string | null = null;
+      let lastBlockedEmptyMs = Number.NEGATIVE_INFINITY;
+      for (const iso of rawBlocked) {
+        const ms = Date.parse(iso);
+        if (Number.isFinite(ms) && ms > lastBlockedEmptyMs) {
+          lastBlockedEmptyMs = ms;
+          lastBlockedEmptyAt = iso;
+        }
+      }
       out[parsed.repo] = {
         repo: parsed.repo,
         consecutiveBlockedEmpty: blocked.length,
         effectiveScoutCooldownMs: effectiveStarvationScoutCooldownMs(blocked.length),
-        lastBlockedEmptyAt: rawBlocked.length > 0 ? rawBlocked[rawBlocked.length - 1]! : null,
+        lastBlockedEmptyAt,
         lastSpawnSkipReason: typeof parsed.lastSpawnSkipReason === 'string'
           ? parsed.lastSpawnSkipReason
           : null,

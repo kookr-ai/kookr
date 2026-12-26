@@ -23,6 +23,7 @@ import { Watchdog } from '../../core/watchdog.js';
 import {
   registerDiagnosticsRoutes,
   HEALTH_BODY_CACHE_MS,
+  HEALTH_BODY_MAX_STALE_MS,
   SCHEDULER_TICK_STALE_INTERVALS,
   PAUSED_SCHEDULES_READY_SAMPLE_LIMIT,
   checkSchedulerTickReadiness,
@@ -5625,6 +5626,104 @@ describe('diagnostics routes', () => {
       // assemble (the deferral, not a dropped refresh).
       deferred!();
       await vi.waitFor(() => expect(viewSpy).toHaveBeenCalledTimes(2));
+    });
+
+    test('awaits a fresh assembly once cached body reaches HEALTH_BODY_MAX_STALE_MS', async () => {
+      let nowMs = 1_700_000_000_000;
+      const taskStore = new TaskStore();
+      const viewSpy = vi.spyOn(taskStore, 'viewTasks');
+      const app = mkApp({
+        taskStore,
+        queue: new AttentionQueue(),
+        buildInfo: {} as never,
+        nowMs: () => nowMs,
+        healthRefreshScheduler: () => {
+          // Intentionally never run deferred background refreshes to prove the
+          // max-stale ceiling awaits assembly directly instead of serving old data.
+        },
+      });
+
+      const first = await (await app.request('/api/health')).json() as { agents: number; healthCacheAgeMs: number };
+      expect(first.agents).toBe(0);
+      expect(first.healthCacheAgeMs).toBe(0);
+      expect(viewSpy).toHaveBeenCalledTimes(1);
+
+      taskStore.createTask('after-max-stale', '/repo');
+
+      // Below max-stale ceiling: still immediate SWR.
+      nowMs += HEALTH_BODY_MAX_STALE_MS - 1;
+      const swr = await (await app.request('/api/health')).json() as { agents: number; healthCacheAgeMs: number };
+      expect(swr.agents).toBe(0);
+      expect(swr.healthCacheAgeMs).toBe(HEALTH_BODY_MAX_STALE_MS - 1);
+      expect(viewSpy).toHaveBeenCalledTimes(1);
+
+      // At max-stale ceiling: awaits fresh assembly and serves updated body.
+      nowMs += 1;
+      const fresh = await (await app.request('/api/health')).json() as { agents: number; healthCacheAgeMs: number };
+      expect(fresh.agents).toBe(1);
+      expect(fresh.healthCacheAgeMs).toBe(0);
+      expect(viewSpy).toHaveBeenCalledTimes(2);
+    });
+
+    test('falls back to stale cached body when past HEALTH_BODY_MAX_STALE_MS and assembly fails', async () => {
+      let nowMs = 1_700_000_000_000;
+      const taskStore = new TaskStore();
+      const viewSpy = vi.spyOn(taskStore, 'viewTasks');
+      const app = mkApp({
+        taskStore,
+        queue: new AttentionQueue(),
+        buildInfo: {} as never,
+        nowMs: () => nowMs,
+      });
+
+      const first = await app.request('/api/health');
+      expect(first.status).toBe(200);
+      expect((await first.json() as { agents: number }).agents).toBe(0);
+
+      viewSpy.mockImplementationOnce(() => {
+        throw new Error('refresh boom');
+      });
+      nowMs += HEALTH_BODY_MAX_STALE_MS;
+      const fallback = await app.request('/api/health');
+      expect(fallback.status).toBe(200);
+      const body = await fallback.json() as { agents: number; healthCacheAgeMs: number };
+      expect(body.agents).toBe(0);
+      expect(body.healthCacheAgeMs).toBe(HEALTH_BODY_MAX_STALE_MS);
+    });
+
+    test('falls back to stale cached body when past HEALTH_BODY_MAX_STALE_MS and assembly times out', async () => {
+      let nowMs = 1_700_000_000_000;
+      let releaseSlow: (() => void) | undefined;
+      let slowCall = false;
+      const spy = vi.spyOn(pipelineStarvationState, 'listPipelineStarvationHealth').mockImplementation(
+        async () => {
+          if (!slowCall) return {};
+          await new Promise<void>((resolve) => { releaseSlow = resolve; });
+          return {};
+        },
+      );
+      const app = mkApp({
+        taskStore: new TaskStore(),
+        queue: new AttentionQueue(),
+        buildInfo: {} as never,
+        nowMs: () => nowMs,
+        healthAssemblyDeadlineMs: 30,
+      });
+
+      try {
+        const first = await app.request('/api/health');
+        expect(first.status).toBe(200);
+
+        slowCall = true;
+        nowMs += HEALTH_BODY_MAX_STALE_MS;
+        const fallback = await app.request('/api/health');
+        expect(fallback.status).toBe(200);
+        const body = await fallback.json() as { healthCacheAgeMs: number };
+        expect(body.healthCacheAgeMs).toBe(HEALTH_BODY_MAX_STALE_MS);
+      } finally {
+        releaseSlow?.();
+        spy.mockRestore();
+      }
     });
 
     test('a failed assembly is not sticky — the next request rebuilds', async () => {

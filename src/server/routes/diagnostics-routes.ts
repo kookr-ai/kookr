@@ -195,6 +195,15 @@ export const SHADOW_REPORT_REQUEST_BUDGET_MS = 8_000;
  */
 export const HEALTH_BODY_CACHE_MS = 1_000;
 /**
+ * Maximum age a stale cached GET /api/health body may be served via SWR
+ * before the request awaits a fresh assembly (bounded by
+ * HEALTH_ASSEMBLY_DEADLINE_MS). Prevents arbitrarily old cached snapshots
+ * (e.g. a minutes-old `terminalBackend.status=degraded`) from being returned
+ * while a background refresh lags behind. Between HEALTH_BODY_CACHE_MS and
+ * this ceiling, immediate-serve SWR behavior still applies.
+ */
+export const HEALTH_BODY_MAX_STALE_MS = 15_000;
+/**
  * Per-component budget for the disk-backed reads inside a health assembly
  * (issue #2798): the retro-verify spool and pipeline-starvation state files. A
  * read slower than this degrades only its own block (recorded in
@@ -1225,11 +1234,30 @@ export function registerDiagnosticsRoutes(app: Hono, deps: RouteDeps): void {
   async function getCachedHealthBody(): Promise<Record<string, unknown>> {
     const now = deps.nowMs?.() ?? Date.now();
     if (healthBodyCache !== undefined) {
+      const staleEntry = healthBodyCache;
       // Stale-while-revalidate (issue #2492): if the TTL has expired but a
-      // previous body exists, serve it immediately and kick off exactly one
-      // background refresh. A wedged loop is out of scope for an in-process
-      // cache — this only spares the stampede-before-wedge case.
-      if (healthBodyCache.expiresAtMs <= now) {
+      // previous body exists and is still within HEALTH_BODY_MAX_STALE_MS,
+      // serve it immediately and kick off exactly one background refresh.
+      // Past HEALTH_BODY_MAX_STALE_MS, await a fresh assembly (bounded by
+      // HEALTH_ASSEMBLY_DEADLINE_MS) so callers never receive arbitrarily old
+      // snapshots; fall back to the stale entry only on failure or timeout.
+      if (staleEntry.expiresAtMs <= now) {
+        if (now - staleEntry.cachedAtMs >= HEALTH_BODY_MAX_STALE_MS) {
+          const deadlineMs = deps.healthAssemblyDeadlineMs ?? HEALTH_ASSEMBLY_DEADLINE_MS;
+          const deadlineController = new AbortController();
+          const deadlineTimer = setTimeout(() => deadlineController.abort(), deadlineMs);
+          (deadlineTimer as { unref?: () => void }).unref?.();
+          let outcome: DeadlineResult<Record<string, unknown>>;
+          try {
+            outcome = await raceWithDeadline(startHealthAssembly(), deadlineController.signal);
+          } finally {
+            clearTimeout(deadlineTimer);
+          }
+          if (outcome.status === 'value' && healthBodyCache !== undefined) {
+            return serveHealthBody(healthBodyCache, deps.nowMs?.() ?? Date.now());
+          }
+          return serveHealthBody(staleEntry, deps.nowMs?.() ?? Date.now());
+        }
         // Defer the refresh to a macrotask. assembleHealthBody has a large
         // *synchronous* prefix (viewTasks + capacity-ledger build) before its
         // first await, so calling startHealthAssembly() inline — even as a
@@ -1246,7 +1274,7 @@ export function registerDiagnosticsRoutes(app: Hono, deps: RouteDeps): void {
           });
         });
       }
-      return serveHealthBody(healthBodyCache, now);
+      return serveHealthBody(staleEntry, now);
     }
     // Cold cache (issue #2798): with no stale body to serve, bound the first
     // assembly so a slow or wedged collector cannot hang the endpoint. On
