@@ -233,8 +233,9 @@ describe('HostFreezeBreakerService', () => {
 });
 
 describe('readHostFreezeBreakerConfigFromEnv', () => {
-  it('defaults to observe on Linux and is off elsewhere', () => {
-    expect(readHostFreezeBreakerConfigFromEnv({}, '/x', 'linux').mode).toBe('observe');
+  it('defaults to enforce on Linux and is off elsewhere', () => {
+    expect(readHostFreezeBreakerConfigFromEnv({}, '/x', 'linux').mode).toBe('enforce');
+    expect(readHostFreezeBreakerConfigFromEnv({ KOOKR_FREEZE_BREAKER: 'observe' }, '/x', 'linux').mode).toBe('observe');
     expect(readHostFreezeBreakerConfigFromEnv({ KOOKR_FREEZE_BREAKER: 'enforce' }, '/x', 'darwin').mode).toBe('off');
   });
 

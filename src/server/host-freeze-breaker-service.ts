@@ -8,7 +8,7 @@
  * within seconds and touch only the offending job, never the agent.
  *
  * Safety rules:
- * - `observe` (the default) records what it would do and kills nothing.
+ * - `enforce` (the default) acts; `observe` records what it would do and kills nothing.
  * - Only processes carrying the `KOOKR_TASK_ID` of a running task can be
  *   killed. Agent CLIs, session roots, the server and its children, terminal
  *   plumbing, audio daemons and MCP servers are never killed. A process that
@@ -79,8 +79,8 @@ export function readHostFreezeBreakerConfigFromEnv(
   platform: NodeJS.Platform = process.platform,
 ): HostFreezeBreakerConfig {
   const rawMode = env.KOOKR_FREEZE_BREAKER?.trim().toLowerCase();
-  let mode: FreezeBreakerMode = 'observe';
-  if (rawMode === 'enforce') mode = 'enforce';
+  let mode: FreezeBreakerMode = 'enforce';
+  if (rawMode === 'observe') mode = 'observe';
   else if (rawMode === 'off' || rawMode === '0' || rawMode === 'false' || rawMode === 'no') mode = 'off';
   if (platform !== 'linux') mode = 'off';
 
@@ -154,7 +154,7 @@ export interface FreezeIncidentRecord {
     rssKb: number;
     usesGpu: boolean;
   } | null;
-  /** Every attributable job holding the GPU, so observe mode shows what the choice was made from. */
+  /** Up to 8 attributable GPU-holding jobs, largest first, so the incident shows what the choice was made from. */
   gpuCandidates: Array<{ taskId: string; rootPid: number; rootCommand: string; rssKb: number; cpuTicksDelta: number }>;
   topConsumers: ReturnType<typeof topCpuConsumers>;
 }
@@ -465,7 +465,7 @@ export class HostFreezeBreakerService {
         : null,
       gpuCandidates: workloads
         .filter((w) => w.usesGpu)
-        .sort((a, b) => b.rssKb - a.rssKb)
+        .sort((a, b) => b.rssKb - a.rssKb || b.cpuTicksDelta - a.cpuTicksDelta)
         .slice(0, 8)
         .map((w) => ({
           taskId: w.taskId,

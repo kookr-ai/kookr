@@ -2375,8 +2375,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   // Host freeze breaker: a 2 s loop that watches for the conditions behind
   // the 2026-12-26 WSL2 host freeze (GPU channel stall, VRAM at the spill line,
   // memory thrash), stops the one task job causing it, and tells that task.
-  // Default `observe` only records incidents; `KOOKR_FREEZE_BREAKER=enforce`
-  // kills, `off` disables.
+  // Default `enforce` stops the job; `KOOKR_FREEZE_BREAKER=observe` only
+  // records incidents, `off` disables.
   const hostFreezeBreakerSender = new GuardedInputSender({
     adapter,
     isAwaitingChoice: (sessionId) => monitor.isAwaitingChoice(sessionId),

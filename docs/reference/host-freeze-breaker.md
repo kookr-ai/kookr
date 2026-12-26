@@ -6,11 +6,11 @@ most likely responsible and tells that task why. It runs inside the Kookr
 server, separate from the 60 s [resource watchdog](environment-variables.md),
 and checks the host every 2 seconds.
 
-It ships in `observe` mode: it records each incident, including which job it
-would have stopped, and kills nothing. After reading a few days of
-`~/.kookr/freeze-breaker-incidents.jsonl` and finding no incident that should
-not have fired, set `KOOKR_FREEZE_BREAKER=enforce` to let it act. All knobs are
-listed in [environment-variables.md](environment-variables.md#kookr_freeze_breaker).
+It ships in `enforce` mode: it stops the job and tells the task. Every
+incident is also written to `~/.kookr/freeze-breaker-incidents.jsonl`. Set
+`KOOKR_FREEZE_BREAKER=observe` to only record incidents, including which job it
+would have stopped, or `off` to disable it. All knobs are listed in
+[environment-variables.md](environment-variables.md#kookr_freeze_breaker).
 
 ## What happened on 2026-12-26
 
@@ -92,8 +92,9 @@ For GPU trips the breaker ranks GPU-holding jobs by resident memory, not by
 CPU. WSL2 gives no per-process VRAM figure, and a model server keeps its
 weights mapped. A model server also sits idle between requests while the
 channel is stalled: both 2026-12-26 stalls fell between requests. Meanwhile a
-GPU-rendering browser keeps using 25-30% CPU. Every GPU-holding candidate is
-written into the incident, so observe mode shows what the choice was made from.
+GPU-rendering browser keeps using 25-30% CPU. Up to 8 GPU-holding candidates,
+largest first, are written into the incident, so it shows what the choice was
+made from.
 
 On a trip the breaker scans processes twice, 1 s apart, to measure who is
 using the CPU right now. A process can be stopped only when it carries the
@@ -137,9 +138,10 @@ Limits worth knowing:
   queued first. What stopping does guarantee is that the next long prefill
   never starts.
 - Stalls of 30-56 s also appear in earlier benchmark runs (15 December), and
-  nobody has checked whether the desktop froze then. So how often the 20 s
-  stall trip fires on a harmless stall is unknown; `observe` mode exists to
-  measure it.
+  nobody has checked whether the desktop froze then. The breaker treats every
+  20 s stall as a hazard and stops the GPU job. If it stops jobs that never
+  threatened the desktop, raise `KOOKR_FREEZE_BREAKER_GPU_STALL_MS` or switch
+  to `observe`.
 - In `observe` mode the owning task is not told anything. Only `enforce` types
   the explanation.
 - If Windows freezes so hard that the WSL VM itself stops being scheduled,
