@@ -64,7 +64,11 @@ export function DecisionCard({
     );
   }
   const kind = findingKindClass(anomaly.type, agent.turnState);
-  const tone = kind === 'error' || kind === 'stuck' ? 'bad' : 'need';
+  const tone = kind === 'error' || kind === 'stuck'
+    ? 'bad'
+    : kind === 'turn-complete'
+      ? 'done'
+      : 'need';
   const detectedAt = typeof anomaly.detectedAt === 'string' ? anomaly.detectedAt : new Date(anomaly.detectedAt).toISOString();
   const waiting = formatDuration(detectedAt);
   const lastMessage = anomaly.transcriptContext?.lastAssistantMessage;

@@ -9,8 +9,9 @@
  * - type: five sizes only (12, 13, 14, 16, 20 px), nothing under 12;
  * - contrast: three text tiers, each at 4.5:1 or better on every surface;
  * - radii: 4 px, 8 px, or a full pill/circle;
- * - state: four roles (amber = waiting on you, red = failed or stuck,
- *   teal = working/selected, neutral otherwise), each with its own shape.
+ * - state: five roles (amber = waiting on you, green = signaled complete,
+ *   red = failed or stuck, teal = working/selected, neutral otherwise), each
+ *   with its own shape.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -305,7 +306,7 @@ describe('text contrast', () => {
 
   // State-coloured text (a red stalled count, an amber or teal pill) sits on
   // the plain surfaces or on a 10% tint of its own colour (issue #3619).
-  for (const role of ['--state-need', '--state-bad', '--state-work']) {
+  for (const role of ['--state-need', '--state-done', '--state-bad', '--state-work']) {
     test(`${role} text reaches 4.5:1 on every surface and on its own 10% tint`, () => {
       const fg = parseColor(styles[role], styles);
       const failures = (['--bg', '--bg-panel', '--bg-card', '--bg-card-hover'] as const)
@@ -339,17 +340,18 @@ describe('text contrast', () => {
  */
 const ROLE_COLOR = {
   need: 'var(--state-need)',
+  done: 'var(--state-done)',
   bad: 'var(--state-bad)',
   work: 'var(--state-work)',
   neutral: 'var(--state-neutral)',
 } as const;
 type Role = keyof typeof ROLE_COLOR;
 
-/** Every finding wants the operator, so findings are "need" or "bad". */
+/** Every finding wants the operator: completed turns are "done" (green), other waits are "need" (amber), failures are "bad" (red). */
 const FINDING_KIND_ROLE: Record<FindingKindClass, Role> = {
   permission: 'need',
   input: 'need',
-  'turn-complete': 'need',
+  'turn-complete': 'done',
   stuck: 'bad',
   error: 'bad',
 };
@@ -370,7 +372,7 @@ const STUCK_REASON_ROLE: Record<TaskStuckReason, Role> = {
   hung_suspect: 'bad',
 };
 
-describe('state colours: four roles, one shape each', () => {
+describe('state colours: five roles, one shape each', () => {
   test('selection is teal everywhere, including the project sidebar', () => {
     for (const file of ['styles.css', 'critical.css']) {
       expect(rules(STYLESHEETS[file]).lookup('.project-icon.selected', 'border-color'), file).toBe('var(--state-work)');
@@ -427,17 +429,46 @@ describe('state colours: four roles, one shape each', () => {
     const matches: Role[] = [];
     const filled = get('background') === 'currentColor';
     if (get('border-radius') === '50%' && filled) matches.push('need'); // dot
+    if (
+      get('background') === 'transparent'
+      && get('border-right') === '2px solid currentColor'
+      && get('border-bottom') === '2px solid currentColor'
+      && get('transform')?.startsWith('rotate(45deg)')
+    ) matches.push('done'); // checkmark
     if (get('transform')?.startsWith('rotate(45deg)') && filled) matches.push('bad'); // diamond
     if (get('background') === 'transparent' && get('border') === '2px solid currentColor') matches.push('work'); // ring
     if (get('height') === '2px' && filled) matches.push('neutral'); // dash
     return matches.length === 1 ? matches[0] : null;
   }
 
-  test('role tokens resolve to amber, red, teal and the neutral text tier', () => {
+  test('role tokens resolve to amber, green, red, teal and the neutral text tier', () => {
     expect(tokens['--state-need']).toBe('var(--amber)');
+    expect(tokens['--state-done']).toBe('var(--green)');
     expect(tokens['--state-bad']).toBe('var(--red)');
     expect(tokens['--state-work']).toBe('var(--teal)');
     expect(tokens['--state-neutral']).toBe('var(--text-secondary)');
+  });
+
+  test('critical.css keeps turn-complete green and input/permission amber', () => {
+    const critical = rules(STYLESHEETS['critical.css']);
+    for (const selector of ['.finding-severity.turn-complete', '.detail-badge.turn-complete']) {
+      expect(critical.lookup(selector, 'color'), selector).toBe(ROLE_COLOR.done);
+      expect(critical.lookup(selector, 'background'), selector).toBe('rgba(52,211,153,0.12)');
+    }
+    for (const selector of ['.finding-severity.input', '.finding-severity.permission', '.detail-badge.input', '.detail-badge.permission']) {
+      expect(critical.lookup(selector, 'color'), selector).toBe(ROLE_COLOR.need);
+      expect(critical.lookup(selector, 'background'), selector).toBe('rgba(251,191,36,0.12)');
+    }
+  });
+
+  test('overview waiting kind, turn-complete chip backgrounds and decision card distinguish turn-complete in green', () => {
+    expect(css.lookup('.finding-severity.turn-complete', 'background')).toBe('rgba(52,211,153,0.12)');
+    expect(css.lookup('.detail-badge.turn-complete', 'background')).toBe('rgba(52,211,153,0.12)');
+    expect(css.lookup('.overview-waiting-kind--done', 'color')).toBe(ROLE_COLOR.done);
+    expect(css.lookup('.decision-card--done', 'border-color')).toBe('color-mix(in srgb, var(--state-done) 35%, transparent)');
+    expect(css.lookup('.decision-card--done', 'background')).toBe('color-mix(in srgb, var(--state-done) 6%, transparent)');
+    expect(css.lookup('.decision-card--done .decision-card-head', 'color')).toBe(ROLE_COLOR.done);
+    expect(shapeOf('.decision-card--done .decision-card-mark')).toBe('done');
   });
 
   test('the kind table covers exactly the anomaly types (no fallback needed)', () => {

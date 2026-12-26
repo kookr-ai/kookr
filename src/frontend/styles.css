@@ -36,10 +36,13 @@
   --red: #f87171;
   --blue: #60a5fa;
   --teal: #2dd4bf;
-  /* Four state roles (#3561): amber = waiting on you, red = failed or stuck,
-     teal = working or selected, neutral otherwise. Each role also has its own
-     marker shape (dot, diamond, ring, dash) so colour is never the only cue. */
+  /* Five state roles (#3561, extended for completed turns): amber = waiting
+     on you, green = signaled complete / ready for review, red = failed or
+     stuck, teal = working or selected, neutral otherwise. Each role also has
+     its own marker shape (dot, checkmark, diamond, ring, dash) so colour is
+     never the only cue. */
   --state-need: var(--amber);
+  --state-done: var(--green);
   --state-bad: var(--red);
   --state-work: var(--teal);
   --state-neutral: var(--text-secondary);
@@ -1080,9 +1083,9 @@ kbd {
 .finding-card.input { border-left-color: var(--state-need); }
 .finding-card.stuck { border-left-color: var(--state-bad); }
 .finding-card.error { border-left-color: var(--state-bad); }
-/* Every finding wants the operator: a finished turn awaits review, so it is
-   "waiting on you" like a permission or question (#3561). */
-.finding-card.turn-complete { border-left-color: var(--state-need); }
+/* A finished turn awaits review rather than a mid-turn answer or permission,
+   so it reads as green "ready for review" instead of sharing amber with Needs Input. */
+.finding-card.turn-complete { border-left-color: var(--state-done); }
 .root-cause-badge {
   display: inline-flex;
   align-items: center;
@@ -1142,7 +1145,7 @@ kbd {
 }
 .finding-group.permission { border-left-color: var(--state-need); }
 .finding-group.input { border-left-color: var(--state-need); }
-.finding-group.turn-complete { border-left-color: var(--state-need); }
+.finding-group.turn-complete { border-left-color: var(--state-done); }
 .finding-group.stuck { border-left-color: var(--state-bad); }
 .finding-group.error { border-left-color: var(--state-bad); }
 /* One line when there is room. In a narrow list the buttons move to a second line, under the count, so the count
@@ -1386,11 +1389,11 @@ kbd {
 .finding-severity.input { background: rgba(251,191,36,0.12); color: var(--state-need); }
 .finding-severity.stuck { background: rgba(248,113,113,0.1); color: var(--state-bad); }
 .finding-severity.error { background: rgba(248,113,113,0.1); color: var(--state-bad); }
-.finding-severity.turn-complete { background: rgba(251,191,36,0.12); color: var(--state-need); }
+.finding-severity.turn-complete { background: rgba(52,211,153,0.12); color: var(--state-done); }
 
 /* State marker shapes (#3561): every state role has its own shape so colour
-   is never the only cue. Dot = waiting on you, diamond = failed or stuck,
-   ring = working, dash = neutral/idle. */
+   is never the only cue. Dot = waiting on you, checkmark = signaled complete,
+   diamond = failed or stuck, ring = working, dash = neutral/idle. */
 .finding-severity::before,
 .finding-turn-state::before,
 .detail-badge.permission::before,
@@ -1408,18 +1411,26 @@ kbd {
 }
 .finding-severity.permission::before,
 .finding-severity.input::before,
-.finding-severity.turn-complete::before,
 .finding-turn-state.turn-state--waiting::before,
 .finding-turn-state.turn-state--blocked::before,
 .detail-badge.permission::before,
 .detail-badge.input::before,
-.detail-badge.turn-complete::before,
 .stuck-reason-badge--awaiting_completion_ack::before,
 .stuck-reason-badge--provider_paused::before,
 .stuck-reason-badge--waiting_on_input::before,
 .stuck-reason-badge--permission_blocked::before {
   border-radius: 50%;
   background: currentColor;
+}
+.finding-severity.turn-complete::before,
+.detail-badge.turn-complete::before {
+  width: 5px;
+  height: 8px;
+  margin: 0 2px 2px 1px;
+  background: transparent;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
 }
 .finding-severity.stuck::before,
 .finding-severity.error::before,
@@ -2450,6 +2461,9 @@ button.overview-runtime-mix-entry:focus-visible {
   font-size: 12px;
   color: var(--state-need);
 }
+.overview-waiting-kind--done {
+  color: var(--state-done);
+}
 .overview-waiting-name {
   color: var(--text-bright);
   overflow: hidden;
@@ -2673,7 +2687,7 @@ a.overview-tour-link:visited:hover {
 .detail-badge.input { background: rgba(251,191,36,0.12); color: var(--state-need); }
 .detail-badge.stuck { background: rgba(248,113,113,0.1); color: var(--state-bad); }
 .detail-badge.error { background: rgba(248,113,113,0.1); color: var(--state-bad); }
-.detail-badge.turn-complete { background: rgba(251,191,36,0.12); color: var(--state-need); }
+.detail-badge.turn-complete { background: rgba(52,211,153,0.12); color: var(--state-done); }
 /* A mode the operator chose, not a failure: neutral, not red (issue #3561 slice 2). */
 .detail-badge.permission-bypassed { background: transparent; border: 1px solid var(--border); color: var(--text-secondary); }
 
@@ -17862,6 +17876,10 @@ button.coordinator-chain-member:focus-visible {
   border-color: color-mix(in srgb, var(--state-bad) 35%, transparent);
   background: color-mix(in srgb, var(--state-bad) 6%, transparent);
 }
+.decision-card--done {
+  border-color: color-mix(in srgb, var(--state-done) 35%, transparent);
+  background: color-mix(in srgb, var(--state-done) 6%, transparent);
+}
 .decision-card-head {
   display: flex;
   align-items: center;
@@ -17871,9 +17889,21 @@ button.coordinator-chain-member:focus-visible {
   color: var(--state-need);
 }
 .decision-card--bad .decision-card-head { color: var(--state-bad); }
-/* Amber circle for "waiting on you", red diamond for "failed or stuck". */
+.decision-card--done .decision-card-head { color: var(--state-done); }
+/* Amber circle for "waiting on you", green checkmark for "signaled complete",
+   red diamond for "failed or stuck". */
 .decision-card-mark { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: var(--state-need); }
 .decision-card--bad .decision-card-mark { background: var(--state-bad); border-radius: 0; transform: rotate(45deg) scale(0.86); }
+.decision-card--done .decision-card-mark {
+  width: 5px;
+  height: 8px;
+  margin: 0 2px 2px 1px;
+  border-radius: 0;
+  background: transparent;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
 .decision-card-wait { font-weight: 400; color: var(--text-secondary); }
 .decision-card-ask { margin: 0; color: var(--text-bright); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .decision-card .detail-transcript-context { margin: 0; border-left-color: var(--border); background: transparent; }

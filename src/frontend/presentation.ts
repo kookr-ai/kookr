@@ -369,9 +369,10 @@ export function anomalyTypeLabel(anomalyType: string): string {
 /**
  * CSS class naming a finding's kind on the card (`.finding-card.<kind>`), its
  * severity label and the detail-header badge. The stylesheet maps each kind to
- * one of the four state roles (#3561): `permission`, `input` and
- * `turn-complete` read as "waiting on you" (amber dot); `error` and `stuck`
- * read as "failed or stuck" (red diamond). The table covers every anomaly type
+ * one of the state roles (#3561, extended for completed turns): `permission`
+ * and `input` read as "waiting on you" (amber dot); `turn-complete` reads as
+ * "signaled complete / ready for review" (green checkmark); `error` and
+ * `stuck` read as "failed or stuck" (red diamond). The table covers every anomaly type
  * (it used to render `undefined` for eight of them); since the frontend is not
  * type-checked, the `ANOMALY_TYPES` loop in design-tokens.test.ts is what
  * enforces that. An unknown (non-canonical) type falls back to `error`.
