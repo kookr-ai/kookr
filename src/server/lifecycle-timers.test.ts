@@ -4069,4 +4069,103 @@ describe('startLifecycleTimers FAA close ownership at the 5-minute mark (issue #
     expect(poll).toHaveBeenCalledTimes(1);
     expect(handles.quotaPollTimeout).toBeNull();
   });
+
+  test('reconcile defers transcript removal for dead sessions on open tasks (#4549)', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask({ prompt: 'Multi-session open task', cwd: '/tmp/repo' });
+    taskStore.startTask(task.id);
+    taskStore.addSession(task.id, {
+      tmuxSession: 'kookr-dead-session',
+      agentType: 'claude-code',
+      cwd: '/tmp/repo',
+      transcriptPath: '/tmp/dead-parent.jsonl',
+      createdAt: new Date(Date.now() - 60_000),
+    });
+    taskStore.addSession(task.id, {
+      tmuxSession: 'kookr-live-session',
+      agentType: 'claude-code',
+      cwd: '/tmp/repo',
+      transcriptPath: '/tmp/live-parent.jsonl',
+      createdAt: new Date(Date.now() - 60_000),
+    });
+
+    const unregister = vi.fn();
+    const unregisterTask = vi.fn();
+    const scanTask = vi.fn(async () => false);
+    const stop = vi.fn(async () => undefined);
+    const handles = startLifecycleTimers(wiringDeps({
+      taskStore,
+      adapter: { captureDisplay: vi.fn(async () => ''), stop } as TimerDeps['adapter'],
+      terminalBackend: { listSessions: vi.fn(async () => ['kookr-live-session']) } as TimerDeps['terminalBackend'],
+      tokenTracker: {
+        scanGrowth: vi.fn(async () => []),
+        scanAll: vi.fn(async () => undefined),
+        scanTask,
+        getTrackedTaskIds: vi.fn(() => [task.id]),
+        getUsage: vi.fn(() => undefined),
+        unregister,
+        unregisterTask,
+      } as TimerDeps['tokenTracker'],
+    }));
+    try {
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledWith('kookr-dead-session'), { timeout: 10_000, interval: 25 });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(taskStore.getTask(task.id)?.status).toBe('inProgress');
+      expect(unregister).not.toHaveBeenCalled();
+      expect(unregisterTask).not.toHaveBeenCalled();
+    } finally {
+      clearAllTimers(handles);
+    }
+  });
+
+  test('reconcile flushes final token usage before calling unregisterTask on terminal tasks (#4549)', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask({ prompt: 'Single-session terminal task', cwd: '/tmp/repo' });
+    taskStore.startTask(task.id);
+    taskStore.addSession(task.id, {
+      tmuxSession: 'kookr-reconcile-term',
+      agentType: 'claude-code',
+      cwd: '/tmp/repo',
+      transcriptPath: '/tmp/term-parent.jsonl',
+      createdAt: new Date(Date.now() - 60_000),
+    });
+
+    const order: string[] = [];
+    const unregister = vi.fn(() => { order.push('unregister'); });
+    const scanTask = vi.fn(async (id: string) => {
+      order.push(`scanTask:${id}`);
+      return true;
+    });
+    const unregisterTask = vi.fn((id: string) => {
+      order.push(`unregisterTask:${id}`);
+    });
+    const finalUsage = {
+      inputTokens: 1200,
+      outputTokens: 300,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      costUsd: 0.05,
+    };
+    const handles = startLifecycleTimers(wiringDeps({
+      taskStore,
+      terminalBackend: { listSessions: vi.fn(async () => []) } as TimerDeps['terminalBackend'],
+      tokenTracker: {
+        scanGrowth: vi.fn(async () => []),
+        scanAll: vi.fn(async () => undefined),
+        scanTask,
+        getTrackedTaskIds: vi.fn(() => [task.id]),
+        getUsage: vi.fn(() => finalUsage),
+        unregister,
+        unregisterTask,
+      } as TimerDeps['tokenTracker'],
+    }));
+    try {
+      await vi.waitFor(() => expect(unregisterTask).toHaveBeenCalledWith(task.id), { timeout: 10_000, interval: 25 });
+      expect(order).toEqual([`scanTask:${task.id}`, `unregisterTask:${task.id}`]);
+      expect(unregister).not.toHaveBeenCalled();
+      expect(taskStore.getTask(task.id)?.tokenUsage).toMatchObject(finalUsage);
+    } finally {
+      clearAllTimers(handles);
+    }
+  });
 });
