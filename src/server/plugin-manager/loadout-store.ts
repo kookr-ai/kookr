@@ -19,7 +19,7 @@
  */
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { atomicWriteFile, quarantineCorruptJsonFile } from '../../core/persistence-utils.js';
 import { nowISO } from '../../core/interaction-log.js';
 import {
@@ -461,6 +461,26 @@ function isEnoentError(err: unknown): boolean {
   return (err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
 }
 
+const loadoutFileLocks = new Map<string, Promise<void>>();
+
+/**
+ * Serialize read-modify-write sequences per resolved file path across all
+ * `LoadoutStore` instances in this process, recovering cleanly after rejections.
+ */
+function withLoadoutFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+  const key = resolve(filePath);
+  const prev = loadoutFileLocks.get(key) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.then(() => undefined, () => undefined);
+  loadoutFileLocks.set(key, tail);
+  void tail.finally(() => {
+    if (loadoutFileLocks.get(key) === tail) {
+      loadoutFileLocks.delete(key);
+    }
+  });
+  return next;
+}
+
 export class LoadoutStore {
   private readonly path: string;
   private readonly fleetPath: string;
@@ -571,46 +591,51 @@ export class LoadoutStore {
    * quarantined before replacement.
    */
   async writeFleet(plugins: Record<string, boolean>): Promise<{ before: Record<string, boolean>; after: Record<string, boolean> }> {
-    const prev = await this.readFleetState();
-    if (prev.status === 'unreadable') throw prev.error;
-    const after = cleanPluginMap(plugins) ?? {};
-    const sorted = Object.fromEntries(Object.entries(after).sort(([a], [b]) => a.localeCompare(b)));
-    if (prev.status === 'malformed') {
-      const quarantinedPath = await quarantineCorruptJsonFile(this.fleetPath);
-      console.warn(
-        `[loadout] corrupt fleet file ${this.fleetPath}; quarantined at ${quarantinedPath} before writing`,
-        prev.error,
-      );
-    }
-    await atomicWriteFile(this.fleetPath, `${JSON.stringify({ version: 1, plugins: sorted }, null, 2)}\n`);
-    console.log(`[loadout] fleet set changed: before=${JSON.stringify(prev.plugins)} after=${JSON.stringify(sorted)}`);
-    return { before: prev.plugins, after: sorted };
+    return withLoadoutFileLock(this.fleetPath, async () => {
+      const prev = await this.readFleetState();
+      if (prev.status === 'unreadable') throw prev.error;
+      const after = cleanPluginMap(plugins) ?? {};
+      const sorted = Object.fromEntries(Object.entries(after).sort(([a], [b]) => a.localeCompare(b)));
+      if (prev.status === 'malformed') {
+        const quarantinedPath = await quarantineCorruptJsonFile(this.fleetPath);
+        console.warn(
+          `[loadout] corrupt fleet file ${this.fleetPath}; quarantined at ${quarantinedPath} before writing`,
+          prev.error,
+        );
+      }
+      await atomicWriteFile(this.fleetPath, `${JSON.stringify({ version: 1, plugins: sorted }, null, 2)}\n`);
+      console.log(`[loadout] fleet set changed: before=${JSON.stringify(prev.plugins)} after=${JSON.stringify(sorted)}`);
+      return { before: prev.plugins, after: sorted };
+    });
   }
 
   /**
    * Overwrite the desired state at one scope key (authoring route). Empty
    * `plugins` removes the entry. Non-`ENOENT` read errors rethrow without
-   * writing; corrupt JSON is quarantined before replacement.
+   * writing; corrupt JSON is quarantined before replacement. Serialized per
+   * file path across instances.
    */
   async setLevelState(level: ScopedLoadoutLevel, key: string, state: LoadoutDesiredState): Promise<LoadoutStoreData> {
     if (isReservedLoadoutKey(key)) throw new ReservedLoadoutKeyError(key);
-    const current = await this.readStoreState();
-    if (current.status === 'unreadable') throw current.error;
-    const clean = cleanPluginMap(state.plugins) ?? {};
-    if (Object.keys(clean).length === 0) {
-      delete current.data.levels[level][key];
-    } else {
-      current.data.levels[level][key] = { plugins: clean };
-    }
-    if (current.status === 'malformed') {
-      const quarantinedPath = await quarantineCorruptJsonFile(this.path);
-      console.warn(
-        `[loadout] corrupt JSON in ${this.path}; quarantined at ${quarantinedPath} before writing`,
-        current.error,
-      );
-    }
-    await atomicWriteFile(this.path, `${JSON.stringify(current.data, null, 2)}\n`);
-    return current.data;
+    return withLoadoutFileLock(this.path, async () => {
+      const current = await this.readStoreState();
+      if (current.status === 'unreadable') throw current.error;
+      const clean = cleanPluginMap(state.plugins) ?? {};
+      if (Object.keys(clean).length === 0) {
+        delete current.data.levels[level][key];
+      } else {
+        current.data.levels[level][key] = { plugins: clean };
+      }
+      if (current.status === 'malformed') {
+        const quarantinedPath = await quarantineCorruptJsonFile(this.path);
+        console.warn(
+          `[loadout] corrupt JSON in ${this.path}; quarantined at ${quarantinedPath} before writing`,
+          current.error,
+        );
+      }
+      await atomicWriteFile(this.path, `${JSON.stringify(current.data, null, 2)}\n`);
+      return current.data;
+    });
   }
 
   /**

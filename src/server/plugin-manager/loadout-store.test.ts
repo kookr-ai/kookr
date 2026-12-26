@@ -206,6 +206,23 @@ describe('LoadoutStore', () => {
       expect(provenance.winningLevel).toBe('none');
     },
   );
+
+  test('concurrent setLevelState calls across instances preserve every update and quarantine corrupt JSON once (#4539)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    writeFileSync(join(dir, LOADOUT_STORE_FILENAME), '{ corrupt json');
+    const storeA = new LoadoutStore(dir);
+    const storeB = new LoadoutStore(dir);
+    await Promise.all([
+      storeA.setLevelState('project', 'alpha', { plugins: { 'a@m': true } }),
+      storeB.setLevelState('project', 'beta', { plugins: { 'b@m': true } }),
+    ]);
+    const saved = await store.read();
+    expect(saved.levels.project.alpha).toEqual({ plugins: { 'a@m': true } });
+    expect(saved.levels.project.beta).toEqual({ plugins: { 'b@m': true } });
+    const quarantined = readdirSync(dir).filter((f) => f.startsWith(`${LOADOUT_STORE_FILENAME}.corrupt-`));
+    expect(quarantined).toHaveLength(1);
+    expect(readFileSync(join(dir, quarantined[0]), 'utf8')).toBe('{ corrupt json');
+  });
 });
 
 describe('LoadoutStore — fleet file (plugin-fleet.json)', () => {
@@ -226,6 +243,22 @@ describe('LoadoutStore — fleet file (plugin-fleet.json)', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(await store.readFleet()).toEqual({ plugins: {}, status: 'missing' });
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  test('concurrent writeFleet calls across instances against corrupt file quarantine once (#4539)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    writeFileSync(join(dir, 'plugin-fleet.json'), '{ bad fleet');
+    const storeA = new LoadoutStore(dir);
+    const storeB = new LoadoutStore(dir);
+    await Promise.all([
+      storeA.writeFleet({ 'a@m': true }),
+      storeB.writeFleet({ 'b@m': true }),
+    ]);
+    const quarantined = readdirSync(dir).filter((f) => f.startsWith('plugin-fleet.json.corrupt-'));
+    expect(quarantined).toHaveLength(1);
+    expect(readFileSync(join(dir, quarantined[0]), 'utf8')).toBe('{ bad fleet');
+    const final = await store.readFleet();
+    expect(final.status).toBe('ok');
   });
 
   test('empty set file reads as empty with status ok', async () => {
