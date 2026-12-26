@@ -55,6 +55,13 @@ const MAX_HUMAN_LINES = 20;
  * would flap on a healthy busy box.
  */
 export const HOOK_INGESTION_P95_WARN_MS = 10_000;
+/**
+ * Health cache age above this warns that `/api/health` is serving a stale SWR
+ * body (well past the 1s TTL) instead of freshly assembled gauges.
+ */
+export const HEALTH_CACHE_AGE_WARN_MS = 5_000;
+const QUOTA_POLLER_BACKOFF_WARN_FAILURES = 3;
+const QUOTA_POLLER_ERROR_MAX_CHARS = 120;
 /** Hourly safety-net loops (maintenance prune, prod smoke, deploy lag, …). */
 const HOURLY_INTERVAL_MS = 3_600_000;
 /**
@@ -189,6 +196,8 @@ export interface OpsDigestSnapshot {
   readyHttpStatus: number;
   failingCritical: string[];
   warnings: OpsDigestWarning[];
+  /** Total warnings collected before the default MAX_WARNINGS cap. */
+  totalWarnings?: number;
   /** Slim projection of the signals we inspected (present-or-null). */
   signals: {
     pressureWhileDisabled: boolean | null;
@@ -201,6 +210,8 @@ export interface OpsDigestSnapshot {
     hookIngestionP95LagMs: number | null;
     schedulesPausedByFailure: number | null;
     timerHealthOverdue: number | null;
+    /** Age of the served `/api/health` cached body in ms, when reported. */
+    healthCacheAgeMs: number | null;
     /**
      * systemd notifier arming (issue #2853): three-way process-local state, or
      * `null` when the server does not project a `systemdNotifier` block.
@@ -322,6 +333,17 @@ function offlineSnapshotNowMs(read: LastGoodHealthRead, nowMs?: number): number 
   return parseIsoMs(read.snapshot.capturedAt) ?? nowMs;
 }
 
+function formatWarningsHeader(
+  shown: number,
+  total: number | undefined,
+  allWarnings?: boolean,
+): string {
+  if (allWarnings || total === undefined || total <= shown) {
+    return `warnings (${shown}):`;
+  }
+  return `warnings (${shown} of ${total}; cap ${MAX_WARNINGS}):`;
+}
+
 function offlineDetails(
   read: LastGoodHealthRead,
   opts: { nowMs: number; allWarnings: boolean },
@@ -337,6 +359,7 @@ function offlineDetails(
     capturedAt: read.snapshot.capturedAt,
     truncated: read.snapshot.truncated,
     warnings: collected.warnings,
+    totalWarnings: collected.totalWarnings,
     signals: collected.signals,
     serverStartedAt: collected.serverStartedAt,
     sha: collected.sha,
@@ -371,7 +394,7 @@ export function formatOpsDigestOffline(
   if (collected.warnings.length === 0) {
     lines.push('warnings: none');
   } else {
-    lines.push(`warnings (${collected.warnings.length}${opts?.allWarnings ? '' : `/${MAX_WARNINGS}`}):`);
+    lines.push(formatWarningsHeader(collected.warnings.length, collected.totalWarnings, opts?.allWarnings));
     for (const w of collected.warnings) {
       lines.push(`  - ${w.path}: ${w.summary}`);
     }
@@ -552,6 +575,7 @@ export function collectOpsDigestWarnings(
   opts?: { nowMs?: number; allWarnings?: boolean },
 ): {
   warnings: OpsDigestWarning[];
+  totalWarnings: number;
   signals: OpsDigestSnapshot['signals'];
   serverStartedAt: string | null;
   sha: string | null;
@@ -897,20 +921,75 @@ export function collectOpsDigestWarnings(
     });
   }
 
+  // Health cache staleness: warn when `/api/health` is serving a cached body
+  // substantially older than its 1s TTL.
+  const healthCacheAgeMsRaw = finiteNumber(h.healthCacheAgeMs);
+  const healthCacheAgeMs =
+    healthCacheAgeMsRaw !== null && healthCacheAgeMsRaw >= 0
+      ? Math.round(healthCacheAgeMsRaw)
+      : null;
+  if (healthCacheAgeMs !== null && healthCacheAgeMs > HEALTH_CACHE_AGE_WARN_MS) {
+    warnings.push({
+      path: 'healthCacheAgeMs',
+      summary: `healthCacheAgeMs=${healthCacheAgeMs}ms (>${HEALTH_CACHE_AGE_WARN_MS}ms stale)`,
+      value: healthCacheAgeMs,
+    });
+  }
+
+  // Quota poller health: warn immediately on disabled/auth_failed (disabled
+  // keeps consecutiveFailures at 0), and on backoff once retries stack up.
+  const quotaPoller = asRecord(h.quotaPoller);
+  if (quotaPoller) {
+    const qpState = typeof quotaPoller.state === 'string' ? quotaPoller.state : null;
+    const qpFailuresRaw = finiteNumber(quotaPoller.consecutiveFailures);
+    const qpFailures = qpFailuresRaw !== null ? Math.floor(qpFailuresRaw) : null;
+    const qpLastError =
+      typeof quotaPoller.lastError === 'string'
+        ? quotaPoller.lastError.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim() || null
+        : null;
+    const shouldWarn =
+      qpState === 'disabled'
+      || qpState === 'auth_failed'
+      || (qpState === 'backoff' && qpFailures !== null && qpFailures >= QUOTA_POLLER_BACKOFF_WARN_FAILURES);
+    if (shouldWarn) {
+      const bits = [`quotaPoller.state=${qpState}`];
+      if (qpFailures !== null && qpFailures > 0) {
+        bits.push(`consecutiveFailures=${qpFailures}`);
+      }
+      if (qpLastError) {
+        const concise =
+          qpLastError.length > QUOTA_POLLER_ERROR_MAX_CHARS
+            ? `${qpLastError.slice(0, QUOTA_POLLER_ERROR_MAX_CHARS - 3)}...`
+            : qpLastError;
+        bits.push(`lastError=${concise}`);
+      }
+      warnings.push({
+        path: 'quotaPoller.state',
+        summary: bits.join(' '),
+        value: {
+          state: qpState,
+          consecutiveFailures: qpFailures,
+          lastError: qpLastError,
+        },
+      });
+    }
+  }
+
   // Fail-closed paused schedules (issue #2637): any count ≥ 1, not only ≥ 3.
   const schedules = asRecord(h.schedules);
   const pausedRaw = schedules?.schedulesPausedByFailure;
-  const pausedSchedules: Array<{ id: string; name: string; consecutiveFailures: number }> = [];
+  const pausedSchedules: Array<{ id: string; name: string; consecutiveFailures: number | null }> = [];
   if (Array.isArray(pausedRaw)) {
     for (const raw of pausedRaw) {
       const rec = asRecord(raw);
       if (!rec) continue;
       const id = typeof rec.id === 'string' ? rec.id : '';
       if (!id) continue;
+      const failuresRaw = finiteNumber(rec.consecutiveFailures);
       pausedSchedules.push({
         id,
         name: typeof rec.name === 'string' && rec.name.length > 0 ? rec.name : id,
-        consecutiveFailures: Math.floor(finiteNumber(rec.consecutiveFailures) ?? 0),
+        consecutiveFailures: failuresRaw !== null ? Math.floor(failuresRaw) : null,
       });
     }
   }
@@ -918,11 +997,14 @@ export function collectOpsDigestWarnings(
     const top = pausedSchedules[0]!;
     const extra =
       pausedSchedules.length > 1 ? ` (+${pausedSchedules.length - 1} more)` : '';
+    const detail = top.consecutiveFailures !== null
+      ? `${top.name} consecutiveFailures=${top.consecutiveFailures}`
+      : top.name;
     warnings.push({
       path: 'schedules.schedulesPausedByFailure',
       summary:
         `schedules.schedulesPausedByFailure=${pausedSchedules.length} ` +
-        `(${top.name} consecutiveFailures=${top.consecutiveFailures})` +
+        `(${detail})` +
         extra,
       value: {
         count: pausedSchedules.length,
@@ -1026,6 +1108,7 @@ export function collectOpsDigestWarnings(
 
   return {
     warnings: opts?.allWarnings ? warnings : warnings.slice(0, MAX_WARNINGS),
+    totalWarnings: warnings.length,
     signals: {
       pressureWhileDisabled,
       pressureWhileDisabledReason,
@@ -1040,6 +1123,7 @@ export function collectOpsDigestWarnings(
         Array.isArray(pausedRaw) ? 0 : null
       ),
       timerHealthOverdue,
+      healthCacheAgeMs,
       systemdNotifierArming,
       terminalBackendStatus,
       bootStatus,
@@ -1062,10 +1146,13 @@ export function formatOpsDigestHuman(
   if (!snap.ready && snap.failingCritical.length > 0) {
     lines.push(`failing critical: ${snap.failingCritical.join(', ')}`);
   }
-  if (snap.serverStartedAt || snap.sha) {
+  if (snap.serverStartedAt || snap.sha || (snap.signals.healthCacheAgeMs !== null && snap.signals.healthCacheAgeMs > HEALTH_CACHE_AGE_WARN_MS)) {
     const parts: string[] = [];
     if (snap.sha) parts.push(`sha=${snap.sha.slice(0, 12)}`);
     if (snap.serverStartedAt) parts.push(`started=${snap.serverStartedAt}`);
+    if (snap.signals.healthCacheAgeMs !== null && snap.signals.healthCacheAgeMs > HEALTH_CACHE_AGE_WARN_MS) {
+      parts.push(`cacheAge=${snap.signals.healthCacheAgeMs}ms`);
+    }
     lines.push(`server: ${parts.join('  ')}`);
   }
 
@@ -1088,7 +1175,7 @@ export function formatOpsDigestHuman(
   if (snap.warnings.length === 0) {
     lines.push('warnings: none');
   } else {
-    lines.push(`warnings (${snap.warnings.length}${opts?.allWarnings ? '' : `/${MAX_WARNINGS}`}):`);
+    lines.push(formatWarningsHeader(snap.warnings.length, snap.totalWarnings, opts?.allWarnings));
     for (const w of snap.warnings) {
       lines.push(`  - ${w.path}: ${w.summary}`);
     }
@@ -1476,6 +1563,7 @@ export async function runOpsDigestCli(
     readyHttpStatus,
     failingCritical: readyParsed.failingCritical,
     warnings: collected.warnings,
+    totalWarnings: collected.totalWarnings,
     signals: collected.signals,
     serverStartedAt: collected.serverStartedAt,
     sha: collected.sha,

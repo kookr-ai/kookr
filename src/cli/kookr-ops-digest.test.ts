@@ -9,6 +9,7 @@ import {
   EXIT_READY_FAIL,
   EXIT_SERVER_ERROR,
   EXIT_USER_ERROR,
+  HEALTH_CACHE_AGE_WARN_MS,
   OPS_TIMERS_TIMEOUT_MS,
   OPS_DIGEST_TIMER_FALLBACK_TIMEOUT_MS,
   collectOpsDigestWarnings,
@@ -1813,7 +1814,127 @@ describe('ops digest --all-warnings', () => {
     expect(lines.length).toBeLessThanOrEqual(20);
     expect(lines.filter(line => line.startsWith('  - ')).map(line => line.slice(4).split(':')[0]))
       .toEqual(ALL_WARNING_PATHS.slice(0, 5));
-    expect(c.logs[0]).toContain('warnings (5/5):');
+    expect(c.logs[0]).toContain('warnings (5 of 16; cap 5):');
+  });
+
+  it('prints non-truncated warning count without /5 suffix', () => {
+    const collected = collectOpsDigestWarnings({
+      capacity: { phantomActive: 2 },
+      dataDirectory: { diskFreePercent: 5 },
+    });
+    expect(collected.totalWarnings).toBe(2);
+    const snap: OpsDigestSnapshot = {
+      baseUrl: 'http://127.0.0.1:4800',
+      ready: true,
+      readyHttpStatus: 200,
+      failingCritical: [],
+      ...collected,
+    };
+    const rendered = formatOpsDigestHuman(snap);
+    expect(rendered).toContain('warnings (2):');
+    expect(rendered).not.toContain('warnings (2/5):');
+  });
+
+  it('warns and displays cacheAge when healthCacheAgeMs exceeds HEALTH_CACHE_AGE_WARN_MS', () => {
+    const quiet = collectOpsDigestWarnings({ healthCacheAgeMs: HEALTH_CACHE_AGE_WARN_MS });
+    expect(quiet.signals.healthCacheAgeMs).toBe(HEALTH_CACHE_AGE_WARN_MS);
+    expect(quiet.warnings.find((w) => w.path === 'healthCacheAgeMs')).toBeUndefined();
+
+    const stale = collectOpsDigestWarnings({ healthCacheAgeMs: HEALTH_CACHE_AGE_WARN_MS + 1_250 });
+    expect(stale.signals.healthCacheAgeMs).toBe(HEALTH_CACHE_AGE_WARN_MS + 1_250);
+    expect(stale.warnings).toContainEqual(
+      expect.objectContaining({
+        path: 'healthCacheAgeMs',
+        value: HEALTH_CACHE_AGE_WARN_MS + 1_250,
+      }),
+    );
+
+    const human = formatOpsDigestHuman({
+      baseUrl: 'http://127.0.0.1:4800',
+      ready: true,
+      readyHttpStatus: 200,
+      failingCritical: [],
+      ...stale,
+    });
+    expect(human).toContain(`cacheAge=${HEALTH_CACHE_AGE_WARN_MS + 1_250}ms`);
+  });
+
+  it('warns on quotaPoller disabled, auth_failed, and sustained backoff', () => {
+    const disabled = collectOpsDigestWarnings({
+      quotaPoller: { state: 'disabled', consecutiveFailures: 0, lastError: 'credentials missing' },
+    });
+    expect(disabled.warnings).toContainEqual(
+      expect.objectContaining({
+        path: 'quotaPoller.state',
+        summary: 'quotaPoller.state=disabled lastError=credentials missing',
+      }),
+    );
+
+    const authFailed = collectOpsDigestWarnings({
+      quotaPoller: { state: 'auth_failed', consecutiveFailures: 1, lastError: '401\n\x1bunauthorized' },
+    });
+    expect(authFailed.warnings).toContainEqual(
+      expect.objectContaining({
+        path: 'quotaPoller.state',
+        summary: 'quotaPoller.state=auth_failed consecutiveFailures=1 lastError=401 unauthorized',
+      }),
+    );
+
+    const longError = 'x'.repeat(200);
+    const backoffWarn = collectOpsDigestWarnings({
+      quotaPoller: { state: 'backoff', consecutiveFailures: 3, lastError: longError },
+    });
+    const qpWarning = backoffWarn.warnings.find((w) => w.path === 'quotaPoller.state');
+    expect(qpWarning).toBeDefined();
+    expect(qpWarning!.summary).toContain('quotaPoller.state=backoff consecutiveFailures=3 lastError=');
+    expect(qpWarning!.summary).toContain('...');
+    expect(qpWarning!.summary.length).toBeLessThan(longError.length);
+
+    const backoffQuiet = collectOpsDigestWarnings({
+      quotaPoller: { state: 'backoff', consecutiveFailures: 2, lastError: '429 rate limited' },
+    });
+    expect(backoffQuiet.warnings.find((w) => w.path === 'quotaPoller.state')).toBeUndefined();
+
+    const idleQuiet = collectOpsDigestWarnings({
+      quotaPoller: { state: 'idle', consecutiveFailures: 0, lastError: null },
+    });
+    expect(idleQuiet.warnings.find((w) => w.path === 'quotaPoller.state')).toBeUndefined();
+  });
+
+  it('omits consecutiveFailures when missing/null/non-finite on paused schedules', () => {
+    const missing = collectOpsDigestWarnings({
+      schedules: {
+        schedulesPausedByFailure: [{ id: 's1', name: 'nightly audit' }],
+      },
+    });
+    expect(missing.warnings).toContainEqual(
+      expect.objectContaining({
+        path: 'schedules.schedulesPausedByFailure',
+        summary: 'schedules.schedulesPausedByFailure=1 (nightly audit)',
+      }),
+    );
+    expect(missing.warnings[0]!.summary).not.toContain('consecutiveFailures=');
+
+    const nullAndNaN = collectOpsDigestWarnings({
+      schedules: {
+        schedulesPausedByFailure: [
+          { id: 's1', name: 'hourly cleanup', consecutiveFailures: null },
+          { id: 's2', name: 'bad', consecutiveFailures: Number.NaN },
+        ],
+      },
+    });
+    expect(nullAndNaN.warnings[0]!.summary).toBe(
+      'schedules.schedulesPausedByFailure=2 (hourly cleanup) (+1 more)',
+    );
+
+    const explicitZero = collectOpsDigestWarnings({
+      schedules: {
+        schedulesPausedByFailure: [{ id: 's1', name: 'explicit zero', consecutiveFailures: 0 }],
+      },
+    });
+    expect(explicitZero.warnings[0]!.summary).toBe(
+      'schedules.schedulesPausedByFailure=1 (explicit zero consecutiveFailures=0)',
+    );
   });
 
   it('labels trimmed offline evidence and does not reconstruct missing warnings', async () => {
