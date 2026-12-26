@@ -162,6 +162,40 @@ describe('computeScheduleRollup (pure recount)', () => {
     expect(rollup.windowStart).toBe('2026-02-01T08:00:00.000Z');
     expect(rollup.windowEnd).toBe('2026-02-01T10:02:00.000Z');
   });
+
+  test('ignores non-finite costUsd and token sums when aggregating ledger entries', () => {
+    const ledger: ScheduleExecutionLedgerEntry[] = [
+      {
+        id: 's1:cron:valid', scheduleId: 's1', trigger: 'cron', decision: 'cron_due',
+        evaluatedAt: '2026-02-01T09:00:00.000Z', completedAt: '2026-02-01T09:01:00.000Z',
+        outcome: 'completed',
+        tokenUsage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.5 },
+      },
+      {
+        id: 's1:cron:nan-cost', scheduleId: 's1', trigger: 'cron', decision: 'cron_due',
+        evaluatedAt: '2026-02-01T10:00:00.000Z', completedAt: '2026-02-01T10:01:00.000Z',
+        outcome: 'completed',
+        tokenUsage: { inputTokens: 500, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: Number.NaN },
+      },
+      {
+        id: 's1:cron:inf-cost', scheduleId: 's1', trigger: 'cron', decision: 'cron_due',
+        evaluatedAt: '2026-02-01T11:00:00.000Z', completedAt: '2026-02-01T11:01:00.000Z',
+        outcome: 'completed',
+        tokenUsage: { inputTokens: 500, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: Number.POSITIVE_INFINITY },
+      },
+      {
+        id: 's1:cron:nan-tokens', scheduleId: 's1', trigger: 'cron', decision: 'cron_due',
+        evaluatedAt: '2026-02-01T12:00:00.000Z', completedAt: '2026-02-01T12:01:00.000Z',
+        outcome: 'completed',
+        tokenUsage: { inputTokens: Number.NaN, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.25 },
+      },
+    ];
+    const rollup = computeScheduleRollup({ id: 's1', executionLedger: ledger }, '2026-02-02T00:00:00.000Z');
+    expect(rollup.fires).toBe(4);
+    expect(rollup.measuredFires).toBe(2);
+    expect(rollup.costUsd).toBeCloseTo(0.75, 10);
+    expect(rollup.tokens).toBe(120);
+  });
 });
 
 describe('ScheduleStore rollup invariants', () => {
@@ -327,6 +361,36 @@ describe('ScheduleStore rollup invariants', () => {
     await reloaded.load();
     expect(stripTimestamp(reloaded.getRollup(schedule.id)!)).toEqual(expected);
     expect(reloaded.getRollup(schedule.id)!.fires).toBe(2);
+  });
+
+  test('I2: reconciles persisted rollups containing non-finite numeric fields (1e309 -> Infinity)', async () => {
+    const schedule = seedSchedule();
+    store.replace({ ...schedule, executionLedger: [makeEntry(schedule.id, 0, true, 1)] });
+    await store.persist();
+    const expected = stripTimestamp(store.getRollup(schedule.id)!);
+
+    // 1e309 is valid JSON that JSON.parse decodes to Infinity; normalizeRollup must reject it.
+    writeFileSync(
+      join(tempDir, 'schedule-rollups.json'),
+      `[{"scheduleId":${JSON.stringify(schedule.id)},"fires":1e309,"outcomes":{"completed":1e309},"measuredFires":1e309,"merged":1e309,"liveVerified":1e309,"costUsd":1e309,"tokens":1e309,"artifacts":1e309,"updatedAt":"2020-01-01T00:00:00.000Z"}]`,
+    );
+
+    const reloaded = new ScheduleStore(tempDir);
+    await reloaded.load();
+    expect(stripTimestamp(reloaded.getRollup(schedule.id)!)).toEqual(expected);
+    expect(Number.isFinite(reloaded.getRollup(schedule.id)!.fires)).toBe(true);
+    expect(Number.isFinite(reloaded.getRollup(schedule.id)!.costUsd)).toBe(true);
+
+    // Non-finite costUsd with finite fires must also trigger reconciliation (not be trusted).
+    writeFileSync(
+      join(tempDir, 'schedule-rollups.json'),
+      `[{"scheduleId":${JSON.stringify(schedule.id)},"fires":1,"outcomes":{"completed":1},"measuredFires":1,"merged":0,"liveVerified":0,"costUsd":1e309,"tokens":1e309,"artifacts":1,"updatedAt":"2020-01-01T00:00:00.000Z"}]`,
+    );
+    const reloaded2 = new ScheduleStore(tempDir);
+    await reloaded2.load();
+    expect(stripTimestamp(reloaded2.getRollup(schedule.id)!)).toEqual(expected);
+    expect(Number.isFinite(reloaded2.getRollup(schedule.id)!.costUsd)).toBe(true);
+    expect(Number.isFinite(reloaded2.getRollup(schedule.id)!.tokens)).toBe(true);
   });
 
   test('deleting a schedule removes its rollup', () => {

@@ -332,15 +332,16 @@ function computeClaudeRow(
     };
   }
 
+  const hasFiniteCost = typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd);
   return {
     row: {
       taskId: task.id, taskName, agent: 'claude-code', model, playbookId: task.playbookId ?? null,
       startedAt: new Date(startedAtMs).toISOString(), status: task.status, isTerminal, durationMs,
       inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
       cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens,
-      estimatedCostUsd: usage.costUsd, thumb, dataQuality: 'complete',
+      estimatedCostUsd: hasFiniteCost ? usage.costUsd : null, thumb, dataQuality: 'complete',
     },
-    contributesToAggregate: true,
+    contributesToAggregate: hasFiniteCost,
   };
 }
 
@@ -463,7 +464,10 @@ function accumulateAggregate(
 
   if (!computed.contributesToAggregate) return;
   m.pricedTaskCount++;
-  m.totalCostUsd += computed.row.estimatedCostUsd ?? 0;
+  const cost = computed.row.estimatedCostUsd;
+  if (typeof cost === 'number' && Number.isFinite(cost)) {
+    m.totalCostUsd += cost;
+  }
   m.inputTokens += computed.row.inputTokens;
   m.outputTokens += computed.row.outputTokens;
   m.cacheReadTokens += computed.row.cacheReadTokens;
@@ -496,7 +500,10 @@ function accumulatePerPlaybook(
   if (computed.row.durationMs != null) m._durations.push(computed.row.durationMs);
   if (!computed.contributesToAggregate) return;
   m.pricedTaskCount++;
-  m.totalCostUsd += computed.row.estimatedCostUsd ?? 0;
+  const cost = computed.row.estimatedCostUsd;
+  if (typeof cost === 'number' && Number.isFinite(cost)) {
+    m.totalCostUsd += cost;
+  }
   m.inputTokens += computed.row.inputTokens;
   m.outputTokens += computed.row.outputTokens;
   m.cacheReadTokens += computed.row.cacheReadTokens;

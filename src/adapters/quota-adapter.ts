@@ -354,7 +354,7 @@ export class QuotaAdapter {
     const obj = raw as Record<string, unknown>;
     const utilization = obj['utilization'];
     const resetsAt = obj['resets_at'];
-    if (typeof utilization !== 'number' || typeof resetsAt !== 'string') return null;
+    if (typeof utilization !== 'number' || !Number.isFinite(utilization) || typeof resetsAt !== 'string') return null;
     return { utilization, resetsAt };
   }
 
@@ -385,8 +385,8 @@ export class QuotaAdapter {
   private async readAccessToken(knownMtimeMs?: number): Promise<string | null> {
     const mtimeMs = knownMtimeMs ?? (await stat(this.credentialsPath)).mtimeMs;
     const content = await readFile(this.credentialsPath, 'utf-8');
-    this.credentialsMtimeMs = mtimeMs;
     const creds = JSON.parse(content) as CredentialsFile;
+    this.credentialsMtimeMs = mtimeMs;
     return creds.claudeAiOauth?.accessToken ?? null;
   }
 }

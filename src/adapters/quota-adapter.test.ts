@@ -171,6 +171,51 @@ describe('QuotaAdapter', () => {
     expect(quota!.updatedAt).toBeGreaterThan(0);
   });
 
+  test.each([NaN, Infinity, -Infinity])('poll drops quota windows with non-finite utilization (%s)', async (badUtil) => {
+    mockReadFile.mockResolvedValue(JSON.stringify({
+      claudeAiOauth: { accessToken: 'test-token' },
+    }));
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        five_hour: { utilization: badUtil, resets_at: '2026-03-30T22:59:59+00:00' },
+        seven_day: { utilization: 18, resets_at: '2026-04-06T19:00:00+00:00' },
+      }),
+    }));
+
+    expect(await adapter.poll()).toBe(true);
+    expect(adapter.getLatest()?.fiveHour).toBeNull();
+    expect(adapter.getLatest()?.sevenDay).toEqual({ utilization: 18, resetsAt: '2026-04-06T19:00:00+00:00' });
+  });
+
+  test('mid-write JSON parse error does not pin credentialsMtimeMs so next poll at same mtime recovers', async () => {
+    mockStat.mockResolvedValue({ mtimeMs: 12345 } as Awaited<ReturnType<typeof stat>>);
+    mockReadFile
+      .mockResolvedValueOnce('{"claudeAiOauth":') // truncated mid-write JSON
+      .mockResolvedValueOnce(JSON.stringify({ claudeAiOauth: { accessToken: 'recovered-token' } }));
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        five_hour: { utilization: 33, resets_at: '2026-07-19T18:00:00Z' },
+      }),
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    // First poll hits SyntaxError while parsing truncated credentials file.
+    expect(await adapter.poll()).toBe(false);
+    expect(adapter.getState()).toBe('disabled');
+
+    // Next poll sees the exact same mtimeMs — must still re-read and recover.
+    expect(await adapter.poll()).toBe(true);
+    expect(adapter.getState()).toBe('healthy');
+    expect(adapter.getLatest()?.fiveHour?.utilization).toBe(33);
+    expect(mockReadFile).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   test('poll respects retry-after header on 429', async () => {
     mockReadFile.mockResolvedValue(JSON.stringify({
       claudeAiOauth: { accessToken: 'test-token' },

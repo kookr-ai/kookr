@@ -713,14 +713,14 @@ export class TokenTracker {
       }
 
       // Legacy format: top-level cost_usd
-      if (entry.cost_usd != null) {
+      if (typeof entry.cost_usd === 'number' && Number.isFinite(entry.cost_usd)) {
         state.explicitCostUsd += entry.cost_usd;
       }
     }
 
     // Result entry (legacy format): authoritative session total
     if (entryType === 'result') {
-      if (entry.total_cost_usd != null) {
+      if (typeof entry.total_cost_usd === 'number' && Number.isFinite(entry.total_cost_usd)) {
         state.totalCostUsd = entry.total_cost_usd;
       }
       // A result entry marks an authoritative boundary. Drop per-msg

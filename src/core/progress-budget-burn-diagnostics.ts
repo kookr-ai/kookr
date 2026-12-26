@@ -97,8 +97,8 @@ export class ProgressBudgetBurnDiagnostics {
    * caller must not route records into the attention queue.
    */
   sample(input: ProgressBudgetBurnDiagnosticInput): ProgressBudgetBurnDiagnosticRecord | null {
-    const current = sampleState(input.task, input.usage, input.events);
     const previous = this.previous.get(input.task.id);
+    const current = sampleState(input.task, input.usage, input.events, previous?.costUsd);
     this.previous.set(input.task.id, current);
 
     if (!previous) return null;
@@ -165,7 +165,7 @@ export function evaluateProgressBudgetBurn(
   previous: PreviousSample,
   config: ProgressBudgetBurnDiagnosticConfig = DEFAULT_PROGRESS_BUDGET_BURN_DIAGNOSTIC_CONFIG,
 ): ProgressBudgetBurnDiagnosticRecord | null {
-  const current = sampleState(input.task, input.usage, input.events);
+  const current = sampleState(input.task, input.usage, input.events, previous.costUsd);
   const costDeltaUsd = current.costUsd - previous.costUsd;
   const tokenDelta = current.tokens - previous.tokens;
   const eventCountDelta = Math.max(0, current.eventCount - previous.eventCount);
@@ -209,10 +209,17 @@ export function evaluateProgressBudgetBurn(
   };
 }
 
-function sampleState(task: Task, usage: TokenUsage, events: AgentEvent[]): PreviousSample {
+function sampleState(
+  task: Task,
+  usage: TokenUsage,
+  events: AgentEvent[],
+  fallbackCostUsd = 0,
+): PreviousSample {
   return {
     taskStatus: task.status,
-    costUsd: usage.costUsd,
+    costUsd: typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd)
+      ? usage.costUsd
+      : (typeof fallbackCostUsd === 'number' && Number.isFinite(fallbackCostUsd) ? fallbackCostUsd : 0),
     tokens: usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens,
     eventCount: eventCount(events),
   };
