@@ -19,7 +19,7 @@ import {
   usageKeysOverlap,
 } from '../store/playbook-usage.js';
 import { compareCompletedAgents } from '../agent-buckets.js';
-import { buildRuntimeMix, findingTypeLabel, findingWaitStartedAt, finishedOutcomeLabel, formatAge, formatCost, formatCostRate, formatDuration, formatRelativeTimeAgo, prLinkLabel, projectLabel } from '../presentation.js';
+import { buildRuntimeMix, findingKindClass, findingTypeLabel, findingWaitStartedAt, finishedOutcomeLabel, formatAge, formatCost, formatCostRate, formatDuration, formatRelativeTimeAgo, prLinkLabel, projectLabel } from '../presentation.js';
 import { relaunchFromAgent } from '../relaunch-from-agent.js';
 import { pickNextOverviewSchedule, scheduleNextRunLabel } from '../schedule-format.js';
 import { track } from '../telemetry.js';
@@ -361,6 +361,9 @@ export function OverviewEmptyState({
               ))}
               {waiting.slice(0, Math.max(0, MAX_WAITING_ROWS - waitingOnLucy.length)).map((agent) => {
                 const age = formatAge(findingWaitStartedAt(agent));
+                const isTurnComplete = agent.anomaly
+                  ? findingKindClass(agent.anomaly.type, agent.turnState) === 'turn-complete'
+                  : false;
                 return (
                   <li key={agent.agentId}>
                     <button
@@ -368,7 +371,9 @@ export function OverviewEmptyState({
                       className="overview-waiting-row"
                       onClick={() => selectAgent(agent.agentId)}
                     >
-                      <span className="overview-waiting-kind">{findingTypeLabel(agent)}</span>
+                      <span className={`overview-waiting-kind${isTurnComplete ? ' overview-waiting-kind--done' : ''}`}>
+                        {findingTypeLabel(agent)}
+                      </span>
                       <span className="overview-waiting-name">{agent.taskName ?? agent.agentId}</span>
                       <span className="overview-waiting-meta">
                         {agent.projectDisplayLabel ?? projectLabel(agent.cwd)}

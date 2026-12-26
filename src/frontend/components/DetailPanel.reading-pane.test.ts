@@ -514,4 +514,20 @@ describe('DetailPanel reading pane header and facts (#3561 slice 4b)', () => {
     act(() => q('finding-snooze')!.click());
     expect(document.querySelector('.snooze-dialog')).not.toBeNull();
   });
+
+  test('a completed_turn needs_input finding uses the green done decision card tone, while waiting_for_input stays need', () => {
+    render(makeAgent({
+      anomaly: { type: 'needs_input', severity: 'info', explanation: 'done', detectedAt: '2026-05-09T00:00:00.000Z' },
+      turnState: 'completed_turn',
+    } as unknown as Partial<AgentState>));
+    expect(q('decision-card')?.className).toContain('decision-card--done');
+    expect(q('decision-card')?.className).not.toContain('decision-card--need');
+    act(() => root!.unmount());
+    render(makeAgent({
+      anomaly: { type: 'needs_input', severity: 'warning', explanation: 'question?', detectedAt: '2026-05-09T00:00:00.000Z' },
+      turnState: 'waiting_for_input',
+    } as unknown as Partial<AgentState>));
+    expect(q('decision-card')?.className).toContain('decision-card--need');
+    expect(q('decision-card')?.className).not.toContain('decision-card--done');
+  });
 });

@@ -1812,4 +1812,22 @@ describe('OverviewEmptyState', () => {
       expect(launchButton()?.disabled).toBe(false);
     });
   });
+
+  describe('waiting kind tone', () => {
+    test('marks Signaled Complete rows with overview-waiting-kind--done and leaves Needs Input amber', () => {
+      render({
+        waiting: [
+          makeWaitingAgent('done-turn', 'Finished task', { turnState: 'completed_turn' }),
+          makeWaitingAgent('ask-user', 'Question task', { turnState: 'waiting_for_input' }),
+        ],
+      });
+
+      const kinds = [...container.querySelectorAll('.overview-waiting-kind')];
+      expect(kinds).toHaveLength(2);
+      expect(kinds[0].textContent).toBe('Signaled Complete');
+      expect(kinds[0].classList.contains('overview-waiting-kind--done')).toBe(true);
+      expect(kinds[1].textContent).toBe('Needs Input');
+      expect(kinds[1].classList.contains('overview-waiting-kind--done')).toBe(false);
+    });
+  });
 });
