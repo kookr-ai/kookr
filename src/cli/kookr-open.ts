@@ -1,3 +1,4 @@
+import { cliAuthHeaders } from './auth-headers.js';
 /**
  * `kookr open [taskId]` — open the running dashboard in the operator's browser
  * on demand (issue #3102).
@@ -156,12 +157,9 @@ export function buildOpenUrl(baseUrl: string, taskId: string | undefined): strin
  * discovery: forward the supervisor token when set, else the API token, else
  * nothing (the loopback-open default).
  */
+// Delegated to shared cliAuthHeaders (#4520).
 function authHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
-  const supervisor = env.KOOKR_SUPERVISOR_TOKEN?.trim();
-  if (supervisor) return { Authorization: `Bearer ${supervisor}` };
-  const apiToken = env.KOOKR_API_TOKEN?.trim();
-  if (apiToken) return { Authorization: `Bearer ${apiToken}` };
-  return {};
+  return cliAuthHeaders(env);
 }
 
 /**

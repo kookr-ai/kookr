@@ -1,3 +1,4 @@
+import { cliAuthHeaders } from './auth-headers.js';
 /**
  * `kookr supervision status [id] [--json]` — read-only view of attached task
  * supervisions (RFC attachable-task-supervisor, P2a). Reads
@@ -92,9 +93,9 @@ interface StatusRow {
   };
 }
 
+// Delegated to shared cliAuthHeaders (#4520).
 function authHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
-  const token = env.KOOKR_SUPERVISOR_TOKEN?.trim() || env.KOOKR_API_TOKEN?.trim();
-  return token ? { Authorization: `Bearer ${token}` } : {};
+  return cliAuthHeaders(env);
 }
 
 function relative(iso: string, now: Date): string {

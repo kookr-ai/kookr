@@ -551,4 +551,22 @@ describe('resolveUpgradeIdentity / isAuthorizedUpgrade', () => {
       expect(isAuthorizedUpgrade(cfg, req)).toBe(resolveUpgradeIdentity(cfg, req) !== null);
     }
   });
+
+  test('falls back to X-Kookr-Api-Token when Authorization carries a different bearer (e.g. supervisor token, #4520)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(resolveActor(cfg, {
+      host: '10.0.0.5',
+      authorization: 'Bearer supervisor-secret',
+      apiTokenHeader: 'secret',
+    })).toEqual({ kind: 'owner' });
+    expect(warn).not.toHaveBeenCalled();
+
+    // Two invalid credentials still reject once with bad_token.
+    expect(resolveActor(cfg, {
+      host: '10.0.0.5',
+      authorization: 'Bearer wrong-1',
+      apiTokenHeader: 'wrong-2',
+    })).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
 });

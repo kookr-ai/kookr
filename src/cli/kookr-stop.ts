@@ -1,3 +1,4 @@
+import { cliAuthHeaders } from './auth-headers.js';
 /**
  * `kookr stop` (alias `kookr abort`) — terminate running task(s) from the
  * terminal (issue #3069).
@@ -133,12 +134,9 @@ interface ResolvedIo {
  * supervisor token when set, else fall back to the API token, else nothing
  * (loopback-open default).
  */
+// Delegated to shared cliAuthHeaders (#4520).
 function authHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
-  const supervisor = env.KOOKR_SUPERVISOR_TOKEN?.trim();
-  if (supervisor) return { Authorization: `Bearer ${supervisor}` };
-  const apiToken = env.KOOKR_API_TOKEN?.trim();
-  if (apiToken) return { Authorization: `Bearer ${apiToken}` };
-  return {};
+  return cliAuthHeaders(env);
 }
 
 export type ResolvedBase =

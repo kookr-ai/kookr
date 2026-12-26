@@ -1,3 +1,4 @@
+import { cliAuthHeaders } from './auth-headers.js';
 /**
  * `kookr sentinel start|status|stop`: the supervisor sentinel (RFC supervisor-sentinel, issue #4239, P0).
  * A thin client over `POST /api/sentinels`, `GET /api/sentinels[/:id]` and `DELETE /api/sentinels/:id`.
@@ -130,9 +131,9 @@ interface SentinelRow {
   wouldHaveDone: number;
 }
 
+// Delegated to shared cliAuthHeaders (#4520).
 function authHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
-  const token = env.KOOKR_SUPERVISOR_TOKEN?.trim() || env.KOOKR_API_TOKEN?.trim();
-  return token ? { Authorization: `Bearer ${token}` } : {};
+  return cliAuthHeaders(env);
 }
 
 function span(ms: number): string {

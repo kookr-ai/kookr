@@ -1,3 +1,4 @@
+import { cliAuthHeaders } from './auth-headers.js';
 /**
  * `kookr reply <taskId|name> "<text>"` — deliver a terminal reply to a task's
  * live agent from the command line (issue #3103).
@@ -155,12 +156,9 @@ function isMessageDeliveryResult(body: unknown): body is MessageDeliveryResult {
  * Authorization mirroring `kookr stop` / `kookr open`: forward the supervisor
  * token when set, else the API token, else nothing (loopback-open default).
  */
+// Delegated to shared cliAuthHeaders (#4520).
 function authHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
-  const supervisor = env.KOOKR_SUPERVISOR_TOKEN?.trim();
-  if (supervisor) return { Authorization: `Bearer ${supervisor}` };
-  const apiToken = env.KOOKR_API_TOKEN?.trim();
-  if (apiToken) return { Authorization: `Bearer ${apiToken}` };
-  return {};
+  return cliAuthHeaders(env);
 }
 
 /** Minimal shape of stdin we read: an async byte/text source that may be a TTY. */
