@@ -49,5 +49,11 @@ git switch --detach origin/main
 pnpm install --frozen-lockfile 2>/dev/null || pnpm install
 pnpm build
 # Tag the restart marker so the CLI reports "prod:update" (issue #2410).
+# Run the deployed prod checkout's restart script so newer post-restart
+# supervision steps run even when prod:update is invoked from a stale dev checkout.
+RESTART_SCRIPT="${PROD_DIR}/scripts/prod-restart.sh"
+if [[ ! -f "${RESTART_SCRIPT}" ]]; then
+  RESTART_SCRIPT="${ROOT_DIR}/scripts/prod-restart.sh"
+fi
 KOOKR_RESTART_INTENT_REASON="${KOOKR_RESTART_INTENT_REASON:-prod:update}" \
-  bash "${ROOT_DIR}/scripts/prod-restart.sh"
+  bash "${RESTART_SCRIPT}"

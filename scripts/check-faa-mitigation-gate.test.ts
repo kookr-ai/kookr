@@ -1,9 +1,14 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import {
   FAA_MITIGATION_KEYWORDS,
   FAA_MITIGATION_PATH_FRAGMENTS,
   citesClassifiedCause,
   evaluateFaaMitigationGate,
+  resolveRange,
 } from './check-faa-mitigation-gate.js';
 
 describe('citesClassifiedCause', () => {
@@ -163,5 +168,78 @@ describe('evaluateFaaMitigationGate', () => {
       citationText: 'fix: speed up sweep\n\nThis targets the dominant auto_close_disabled cause from /api/health.',
     });
     expect(result).toEqual({ inScope: true, satisfied: true, reason: 'cause_cited' });
+  });
+});
+
+describe('resolveRange (#4533)', () => {
+  function initRepoWithRefs(refs: string[], integrationBranch?: string): string {
+    const dir = mkdtempSync(join(tmpdir(), 'faa-gate-range-'));
+    const git = (args: string[]) => execFileSync('git', ['-C', dir, ...args], {
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      },
+      stdio: 'pipe',
+    });
+    git(['init', '-b', 'main']);
+    writeFileSync(join(dir, 'README.md'), 'init\n');
+    git(['add', 'README.md']);
+    git(['commit', '-m', 'init']);
+    for (const ref of refs) {
+      git(['update-ref', `refs/remotes/${ref}`, 'HEAD']);
+    }
+    if (integrationBranch !== undefined) {
+      mkdirSync(join(dir, '.kookr'), { recursive: true });
+      writeFileSync(
+        join(dir, '.kookr', 'delivery-gate.json'),
+        JSON.stringify({ integrationBranch }),
+      );
+    }
+    return dir;
+  }
+
+  test('honors explicit FAA_GATE_RANGE', () => {
+    const dir = initRepoWithRefs(['origin/main', 'origin/staging'], 'staging');
+    try {
+      expect(resolveRange({ cwd: dir, env: { FAA_GATE_RANGE: 'custom/base...HEAD' } })).toBe('custom/base...HEAD');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('uses origin/<integrationBranch>...HEAD when configured and present', () => {
+    const dir = initRepoWithRefs(['origin/main', 'origin/staging'], 'staging');
+    try {
+      expect(resolveRange({ cwd: dir, env: {} })).toBe('origin/staging...HEAD');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('falls back to origin/main...HEAD when configured branch ref is missing or unsafe', () => {
+    const missing = initRepoWithRefs(['origin/main'], 'staging');
+    const unsafe = initRepoWithRefs(['origin/main', 'origin/staging'], 'staging..main');
+    const none = initRepoWithRefs(['origin/main']);
+    try {
+      expect(resolveRange({ cwd: missing, env: {} })).toBe('origin/main...HEAD');
+      expect(resolveRange({ cwd: unsafe, env: {} })).toBe('origin/main...HEAD');
+      expect(resolveRange({ cwd: none, env: {} })).toBe('origin/main...HEAD');
+    } finally {
+      rmSync(missing, { recursive: true, force: true });
+      rmSync(unsafe, { recursive: true, force: true });
+      rmSync(none, { recursive: true, force: true });
+    }
+  });
+
+  test('falls back to HEAD when neither configured ref nor origin/main exists', () => {
+    const dir = initRepoWithRefs([]);
+    try {
+      expect(resolveRange({ cwd: dir, env: {} })).toBe('HEAD');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

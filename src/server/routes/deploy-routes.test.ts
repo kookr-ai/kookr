@@ -568,6 +568,81 @@ describe('deploy-routes', () => {
       expect(pkg.scripts['prod:setup']).toContain('ln -sfn "$(pwd)/.env" ../kookr-prod/.env');
     });
 
+    it('prod:restart prefers the deployed prod checkout restart script with fallback to caller (#4556)', () => {
+      const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf-8')) as {
+        scripts: Record<string, string>;
+      };
+      expect(pkg.scripts['prod:restart']).toContain('if [ -f scripts/prod-restart.sh ]; then bash scripts/prod-restart.sh; else bash "$ROOT_DIR/scripts/prod-restart.sh"; fi');
+    });
+
+    it('prod-update executes prod-restart.sh from the deployed prod checkout when present (#4556)', async () => {
+      const prod = join(root, 'kookr-prod-prefer');
+      const caller = join(root, 'kookr-caller-prefer');
+      const bin = join(root, 'bin-prefer');
+      const marker = join(root, 'restart-source.txt');
+      await mkdir(join(prod, 'scripts'), { recursive: true });
+      await mkdir(join(caller, 'scripts'), { recursive: true });
+      await mkdir(bin, { recursive: true });
+      await writeFile(
+        join(caller, 'scripts', 'prod-update.sh'),
+        readFileSync(join(process.cwd(), 'scripts', 'prod-update.sh'), 'utf-8'),
+        'utf8',
+      );
+      await writeFile(join(caller, 'scripts', 'prod-restart.sh'), `#!/usr/bin/env bash\necho caller > "${marker}"\n`, 'utf8');
+      await writeFile(join(prod, 'scripts', 'prod-restart.sh'), `#!/usr/bin/env bash\necho prod > "${marker}"\n`, 'utf8');
+      await writeFile(join(bin, 'git'), '#!/usr/bin/env bash\nexit 0\n', 'utf8');
+      await writeFile(join(bin, 'pnpm'), '#!/usr/bin/env bash\nexit 0\n', 'utf8');
+      await chmod(join(caller, 'scripts', 'prod-update.sh'), 0o755);
+      await chmod(join(caller, 'scripts', 'prod-restart.sh'), 0o755);
+      await chmod(join(prod, 'scripts', 'prod-restart.sh'), 0o755);
+      await chmod(join(bin, 'git'), 0o755);
+      await chmod(join(bin, 'pnpm'), 0o755);
+
+      execFileSync('bash', [join(caller, 'scripts', 'prod-update.sh')], {
+        cwd: caller,
+        env: {
+          ...cleanEnv,
+          KOOKR_PROD_DIR: prod,
+          PATH: `${bin}:${process.env.PATH ?? ''}`,
+        },
+      });
+
+      expect(readFileSync(marker, 'utf8').trim()).toBe('prod');
+    });
+
+    it('prod-update falls back to caller prod-restart.sh when absent in prod checkout (#4556)', async () => {
+      const prod = join(root, 'kookr-prod-fallback');
+      const caller = join(root, 'kookr-caller-fallback');
+      const bin = join(root, 'bin-fallback');
+      const marker = join(root, 'restart-fallback.txt');
+      await mkdir(prod, { recursive: true });
+      await mkdir(join(caller, 'scripts'), { recursive: true });
+      await mkdir(bin, { recursive: true });
+      await writeFile(
+        join(caller, 'scripts', 'prod-update.sh'),
+        readFileSync(join(process.cwd(), 'scripts', 'prod-update.sh'), 'utf-8'),
+        'utf8',
+      );
+      await writeFile(join(caller, 'scripts', 'prod-restart.sh'), `#!/usr/bin/env bash\necho caller > "${marker}"\n`, 'utf8');
+      await writeFile(join(bin, 'git'), '#!/usr/bin/env bash\nexit 0\n', 'utf8');
+      await writeFile(join(bin, 'pnpm'), '#!/usr/bin/env bash\nexit 0\n', 'utf8');
+      await chmod(join(caller, 'scripts', 'prod-update.sh'), 0o755);
+      await chmod(join(caller, 'scripts', 'prod-restart.sh'), 0o755);
+      await chmod(join(bin, 'git'), 0o755);
+      await chmod(join(bin, 'pnpm'), 0o755);
+
+      execFileSync('bash', [join(caller, 'scripts', 'prod-update.sh')], {
+        cwd: caller,
+        env: {
+          ...cleanEnv,
+          KOOKR_PROD_DIR: prod,
+          PATH: `${bin}:${process.env.PATH ?? ''}`,
+        },
+      });
+
+      expect(readFileSync(marker, 'utf8').trim()).toBe('caller');
+    });
+
     it('install-hooks publishes pre-pr-review from the toolkit plugin tree', () => {
       const output = execFileSync('bash', ['scripts/install-hooks.sh', '--print-global-assets'], {
         cwd: process.cwd(),
