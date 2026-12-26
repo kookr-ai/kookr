@@ -9,7 +9,7 @@ import type { SnoozeSuppressionTracker } from '../../core/snooze-suppression.js'
 import type { ActivityLedger } from '../../core/activity-ledger.js';
 import type { HookIngestion } from '../hook-ingestion.js';
 import { deleteTaskTranscripts } from './transcript-store.js';
-import { cleanupSessionResources } from '../agent-lifecycle.js';
+import { cleanupSessionResources, unregisterTaskTranscripts } from '../agent-lifecycle.js';
 
 export interface DeleteTaskDeps {
   taskStore: TaskStore;
@@ -37,6 +37,10 @@ export interface DeleteTaskDeps {
     import('../../core/github-state-store.js').GitHubStateStore,
     'removeTask'
   >;
+  tokenTracker?: {
+    unregister(transcriptPath: string): void;
+    unregisterTask?(taskId: string): void;
+  };
   /** Durable transcripts root; when set, an explicit delete removes the task's transcripts (prune never does). */
   transcriptsDir?: string;
 }
@@ -53,7 +57,7 @@ export async function deleteTask(deps: DeleteTaskDeps, taskId: string): Promise<
 
   for (const session of task.sessions) {
     if (session.lastStatus !== 'completed' && session.lastStatus !== 'aborted') {
-      await cleanupSessionResources(session.tmuxSession, deps);
+      await cleanupSessionResources(session.tmuxSession, deps, { skipTranscriptUnregister: true });
     } else {
       // A session can become terminal before its hook JSONL file is created.
       // In that race, the hook watcher may still hold a poll-until-exists
@@ -78,6 +82,9 @@ export async function deleteTask(deps: DeleteTaskDeps, taskId: string): Promise<
       }
     }
   }
+
+  // Drop every registered transcript (parent and child) for the deleted task.
+  unregisterTaskTranscripts(task, deps);
 
   // Snoozes are keyed by taskId — clear the task's snooze before the task
   // record disappears (otherwise the next save logs an orphan-snooze warning).

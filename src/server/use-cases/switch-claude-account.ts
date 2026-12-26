@@ -185,7 +185,9 @@ async function switchInner(
   try {
     for (const session of current.sessions) {
       if (session.lastStatus === 'completed' || session.lastStatus === 'aborted') continue;
-      await cleanupSessionResources(session.tmuxSession, lifecycleDeps);
+      // Non-terminal session handoff: keep the old parent transcript registered
+      // until task termination so periodic scans never drop parent totals (#4549).
+      await cleanupSessionResources(session.tmuxSession, lifecycleDeps, { skipTranscriptUnregister: true });
       taskStore.updateSession(taskId, session.tmuxSession, { lastStatus: 'aborted' });
     }
   } finally {

@@ -263,4 +263,33 @@ describe('deleteTask use case', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('unregisters task transcripts via tokenTracker.unregisterTask on delete (#4549)', async () => {
+    const taskStore = {
+      getTask: vi.fn().mockReturnValue({
+        id: 'task-1',
+        sessions: [
+          { tmuxSession: 'live-1', lastStatus: null, transcriptPath: '/tmp/parent.jsonl' },
+        ],
+      }),
+      deleteTask: vi.fn(),
+    } as any;
+    const tokenTracker = {
+      unregister: vi.fn(),
+      unregisterTask: vi.fn(),
+    };
+
+    const ok = await deleteTask({
+      taskStore,
+      adapter: { stop: vi.fn().mockResolvedValue(undefined) },
+      monitor: { unregisterAgent: vi.fn() } as any,
+      tokenTracker,
+    } as any, 'task-1');
+
+    expect(ok).toBe(true);
+    expect(tokenTracker.unregisterTask).toHaveBeenCalledTimes(1);
+    expect(tokenTracker.unregisterTask).toHaveBeenCalledWith('task-1');
+    // Must not prematurely unregister only the parent transcript inside cleanupSessionResources.
+    expect(tokenTracker.unregister).not.toHaveBeenCalled();
+  });
 });

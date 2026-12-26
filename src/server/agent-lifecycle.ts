@@ -486,7 +486,7 @@ function sameTokenUsage(a: TokenUsage | undefined, b: TokenUsage): boolean {
  *
  * Best-effort: scan or persistence errors are logged and never block teardown.
  */
-async function flushTaskTokenUsageBestEffort(taskId: string, deps: LifecycleDeps): Promise<void> {
+export async function flushTaskTokenUsageBestEffort(taskId: string, deps: LifecycleDeps): Promise<void> {
   const tracker = deps.tokenTracker;
   if (!tracker?.scanTask || !tracker.getUsage) return;
   if (typeof deps.taskStore.updateTokenUsage !== 'function') return;
@@ -512,7 +512,7 @@ async function flushTaskTokenUsageBestEffort(taskId: string, deps: LifecycleDeps
  * Remove every transcript belonging to a task in one synchronous step so the
  * periodic token scanner never observes child-only or parent-only totals.
  */
-function unregisterTaskTranscripts(task: Task, deps: LifecycleDeps): void {
+export function unregisterTaskTranscripts(task: Task, deps: LifecycleDeps): void {
   const tracker = deps.tokenTracker;
   if (!tracker) return;
   if (typeof tracker.unregisterTask === 'function') {
