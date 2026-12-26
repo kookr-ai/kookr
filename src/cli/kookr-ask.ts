@@ -1,3 +1,4 @@
+import { cliAuthHeaders } from './auth-headers.js';
 /**
  * `kookr ask` — ask the operator a multiple-choice question over Telegram and
  * (optionally) wait for the answer. Client for `POST/GET /api/asks`; design in
@@ -201,12 +202,9 @@ export interface AskCliIo {
   now?: () => number;
 }
 
+// Delegated to shared cliAuthHeaders (#4520).
 function authHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
-  const supervisor = env.KOOKR_SUPERVISOR_TOKEN?.trim();
-  if (supervisor) return { Authorization: `Bearer ${supervisor}` };
-  const apiToken = env.KOOKR_API_TOKEN?.trim();
-  if (apiToken) return { Authorization: `Bearer ${apiToken}` };
-  return {};
+  return cliAuthHeaders(env);
 }
 
 interface AskView {

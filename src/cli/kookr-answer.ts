@@ -1,3 +1,4 @@
+import { cliAuthHeaders } from './auth-headers.js';
 /**
  * `kookr answer <taskId|name> --option <n> | --text "<text>" [--prompt <id>]` —
  * answer a worker's multiple-choice question (RFC attachable-task-supervisor, P3a).
@@ -133,12 +134,9 @@ function isSnapshotAgentArray(body: unknown): body is SnapshotAgent[] {
   return Array.isArray(body) && body.every((a) => !!a && typeof a === 'object' && typeof (a as SnapshotAgent).agentId === 'string');
 }
 
+// Delegated to shared cliAuthHeaders (#4520).
 function authHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
-  const supervisor = env.KOOKR_SUPERVISOR_TOKEN?.trim();
-  if (supervisor) return { Authorization: `Bearer ${supervisor}` };
-  const apiToken = env.KOOKR_API_TOKEN?.trim();
-  if (apiToken) return { Authorization: `Bearer ${apiToken}` };
-  return {};
+  return cliAuthHeaders(env);
 }
 
 export async function runAnswerCli(argv: string[], io: AnswerCliIo = {}): Promise<number> {

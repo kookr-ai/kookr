@@ -458,13 +458,13 @@ export function resolveActor(config: ApiAuthConfig, ctx: ActorResolutionContext)
   const source = ctx.remoteAddr;
   const lockedOut = throttle?.isLockedOut(source) ?? false;
 
-  const presented =
-    extractBearerToken(ctx.authorization)
-    ?? ctx.apiTokenHeader
-    ?? ctx.cookies?.[SESSION_COOKIE_NAME]
-    ?? undefined;
+  const candidates = [
+    extractBearerToken(ctx.authorization),
+    ctx.apiTokenHeader,
+    ctx.cookies?.[SESSION_COOKIE_NAME],
+  ].filter((t): t is string => Boolean(t));
 
-  if (!presented) {
+  if (candidates.length === 0) {
     // Distinguish "a cookie was sent but not ours" from "nothing presented at
     // all" only coarsely: a browser request carrying some cookie but no
     // credential is the common #804 failure mode worth its own reason.
@@ -476,16 +476,28 @@ export function resolveActor(config: ApiAuthConfig, ctx: ActorResolutionContext)
     return null;
   }
 
-  const classified = classifyCredential(config, presented);
-  if (classified.actor) {
-    if (lockedOut) {
-      throttle?.recordThrottledAttempt(source);
-      logAuthRejected('throttled', ctx.remoteAddr);
-      return null;
+  // Try each presented credential in order (bearer → X-Kookr-Api-Token →
+  // session cookie) so a dual-token client sending Authorization: Bearer
+  // <supervisor> alongside a valid X-Kookr-Api-Token can satisfy both gates
+  // (#4520). Only a single failure is recorded if none succeed.
+  let firstFailure: Exclude<ReturnType<typeof classifyCredential>, { actor: Actor }> | null = null;
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    const classified = classifyCredential(config, candidate);
+    if (classified.actor) {
+      if (lockedOut) {
+        throttle?.recordThrottledAttempt(source);
+        logAuthRejected('throttled', ctx.remoteAddr);
+        return null;
+      }
+      if (classified.actor.kind === 'owner') throttle?.reset(source);
+      return classified.actor;
     }
-    if (classified.actor.kind === 'owner') throttle?.reset(source);
-    return classified.actor;
+    firstFailure ??= classified;
   }
+  const classified = firstFailure!;
   if (lockedOut) {
     throttle?.recordThrottledAttempt(source, classified.reason as AuthThrottleRejectReason);
     logAuthRejected('throttled', ctx.remoteAddr);

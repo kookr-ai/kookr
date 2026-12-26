@@ -1,3 +1,4 @@
+import { cliAuthHeaders } from './auth-headers.js';
 /**
  * `kookr supervise <taskRef...> [--goal <text>]... [--until <+Nh|HH:MM>]
  * [--print-brief] [--json]` — attach a supervisor task to running tasks
@@ -253,12 +254,9 @@ export function renderBrief(input: {
   ].join('\n');
 }
 
+// Delegated to shared cliAuthHeaders (#4520).
 function authHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
-  const supervisor = env.KOOKR_SUPERVISOR_TOKEN?.trim();
-  if (supervisor) return { Authorization: `Bearer ${supervisor}` };
-  const apiToken = env.KOOKR_API_TOKEN?.trim();
-  if (apiToken) return { Authorization: `Bearer ${apiToken}` };
-  return {};
+  return cliAuthHeaders(env);
 }
 
 export interface SuperviseCliIo {

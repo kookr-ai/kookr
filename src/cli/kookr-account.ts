@@ -1,3 +1,4 @@
+import { cliAuthHeaders } from './auth-headers.js';
 /**
  * `kookr account` — manage named Claude Code accounts and move tasks between
  * them (account switching; docs/reference/claude-accounts.md).
@@ -199,12 +200,9 @@ function defaultReadSecret(): Promise<string> {
   return readAllStdin();
 }
 
+// Delegated to shared cliAuthHeaders (#4520).
 function authHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
-  const supervisor = env.KOOKR_SUPERVISOR_TOKEN?.trim();
-  if (supervisor) return { Authorization: `Bearer ${supervisor}` };
-  const apiToken = env.KOOKR_API_TOKEN?.trim();
-  if (apiToken) return { Authorization: `Bearer ${apiToken}` };
-  return {};
+  return cliAuthHeaders(env);
 }
 
 export async function runAccountCli(argv: string[], io: AccountCliIo = {}): Promise<number> {
