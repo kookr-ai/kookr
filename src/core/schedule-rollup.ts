@@ -108,13 +108,14 @@ export function computeScheduleRollup(
       if (liveVerifiedCommits.has(entry.mergeCommit)) liveVerified += 1;
     }
 
-    if (entry.tokenUsage) {
+    if (entry.tokenUsage && Number.isFinite(entry.tokenUsage.costUsd)) {
       measuredFires += 1;
       costUsd += entry.tokenUsage.costUsd;
-      tokens += entry.tokenUsage.inputTokens
+      const entryTokens = entry.tokenUsage.inputTokens
         + entry.tokenUsage.outputTokens
         + entry.tokenUsage.cacheReadTokens
         + entry.tokenUsage.cacheWriteTokens;
+      if (Number.isFinite(entryTokens)) tokens += entryTokens;
     }
     if (entry.artifacts) artifacts += entry.artifacts.length;
 
@@ -434,15 +435,19 @@ interface PersistedRollups {
   lastVerifiedSha?: string;
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
 /** Defensive normalization of a persisted rollup row (corrupt rows dropped). */
 function normalizeRollup(raw: unknown): ScheduleRollup | null {
   if (!raw || typeof raw !== 'object') return null;
   const candidate = raw as Partial<ScheduleRollup>;
-  if (typeof candidate.scheduleId !== 'string' || typeof candidate.fires !== 'number') return null;
+  if (typeof candidate.scheduleId !== 'string' || !isFiniteNumber(candidate.fires)) return null;
   const outcomes: Partial<Record<ScheduleExecutionOutcome, number>> = {};
   if (candidate.outcomes && typeof candidate.outcomes === 'object') {
     for (const [key, value] of Object.entries(candidate.outcomes)) {
-      if (typeof value === 'number' && Number.isFinite(value)) {
+      if (isFiniteNumber(value)) {
         outcomes[key as ScheduleExecutionOutcome] = value;
       }
     }
@@ -451,12 +456,12 @@ function normalizeRollup(raw: unknown): ScheduleRollup | null {
     scheduleId: candidate.scheduleId,
     fires: candidate.fires,
     outcomes,
-    measuredFires: typeof candidate.measuredFires === 'number' ? candidate.measuredFires : 0,
-    merged: typeof candidate.merged === 'number' ? candidate.merged : 0,
-    liveVerified: typeof candidate.liveVerified === 'number' ? candidate.liveVerified : 0,
-    costUsd: typeof candidate.costUsd === 'number' ? candidate.costUsd : 0,
-    tokens: typeof candidate.tokens === 'number' ? candidate.tokens : 0,
-    artifacts: typeof candidate.artifacts === 'number' ? candidate.artifacts : 0,
+    measuredFires: isFiniteNumber(candidate.measuredFires) ? candidate.measuredFires : 0,
+    merged: isFiniteNumber(candidate.merged) ? candidate.merged : 0,
+    liveVerified: isFiniteNumber(candidate.liveVerified) ? candidate.liveVerified : 0,
+    costUsd: isFiniteNumber(candidate.costUsd) ? candidate.costUsd : 0,
+    tokens: isFiniteNumber(candidate.tokens) ? candidate.tokens : 0,
+    artifacts: isFiniteNumber(candidate.artifacts) ? candidate.artifacts : 0,
     ...(typeof candidate.windowStart === 'string' ? { windowStart: candidate.windowStart } : {}),
     ...(typeof candidate.windowEnd === 'string' ? { windowEnd: candidate.windowEnd } : {}),
     updatedAt: typeof candidate.updatedAt === 'string' ? candidate.updatedAt : new Date().toISOString(),

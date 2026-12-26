@@ -434,6 +434,31 @@ describe('TokenTracker', () => {
       expect(tracker.getUsage('task-1')!.costUsd).toBeCloseTo(16.975, 6);
       expect(tracker.getModel('task-1')).toBe('claude-opus-4-8');
     });
+
+    test('ignores non-finite or non-numeric legacy cost_usd and total_cost_usd', async () => {
+      const path = join(dir, 'transcript.jsonl');
+      // JSON.parse decodes 1e309 to Infinity and -1e309 to -Infinity.
+      writeFileSync(
+        path,
+        [
+          '{"type":"assistant","cost_usd":0.12}',
+          '{"type":"assistant","cost_usd":1e309}',
+          '{"type":"assistant","cost_usd":-1e309}',
+          '{"type":"assistant","cost_usd":"0.5"}',
+          '{"type":"assistant","cost_usd":true}',
+          '{"type":"result","total_cost_usd":1e309}',
+          '{"type":"result","total_cost_usd":"9.99"}',
+        ].join('\n') + '\n',
+        'utf-8',
+      );
+
+      tracker.register(path, 'task-1');
+      await tracker.scanAll();
+
+      const usage = tracker.getUsage('task-1')!;
+      expect(Number.isFinite(usage.costUsd)).toBe(true);
+      expect(usage.costUsd).toBeCloseTo(0.12, 6);
+    });
   });
 
   describe('incremental scanning', () => {

@@ -229,6 +229,32 @@ describe('aggregate — dataQuality propagation', () => {
     expect(r.aggregate['claude-code']?.inputTokens).toBe(0);
   });
 
+  test.each([NaN, Infinity, -Infinity])('Claude task with non-finite costUsd (%s) emits null and does not poison aggregates', (badCost) => {
+    const r = aggregate(baseInput({
+      tasks: [
+        task({ id: 'bad', agentType: 'claude-code', playbookId: 'pb-1' }),
+        task({ id: 'good', agentType: 'claude-code', playbookId: 'pb-1' }),
+      ],
+      claudeUsage: new Map([
+        ['bad', tokenUsage({ inputTokens: 100, outputTokens: 50, costUsd: badCost })],
+        ['good', tokenUsage({ inputTokens: 200, outputTokens: 100, costUsd: 1.5 })],
+      ]),
+      playbooksById: new Map([['pb-1', { id: 'pb-1', name: 'Playbook 1' } as Playbook]]),
+    }));
+    const badRow = r.perTask.find(row => row.taskId === 'bad')!;
+    expect(badRow.dataQuality).toBe('complete');
+    expect(badRow.estimatedCostUsd).toBeNull();
+    expect(r.aggregate['claude-code']?.taskCount).toBe(2);
+    expect(r.aggregate['claude-code']?.pricedTaskCount).toBe(1);
+    expect(r.aggregate['claude-code']?.totalCostUsd).toBe(1.5);
+    expect(r.aggregate['claude-code']?.inputTokens).toBe(200);
+    const pbMetrics = r.perPlaybook[0].perAgent['claude-code']!;
+    expect(pbMetrics.taskCount).toBe(2);
+    expect(pbMetrics.pricedTaskCount).toBe(1);
+    expect(pbMetrics.totalCostUsd).toBe(1.5);
+    expect(pbMetrics.inputTokens).toBe(200);
+  });
+
   test('codex-rollout-not-found row is included with cost null, but does NOT contribute to aggregate cost', () => {
     const t = task({ id: 'nf', agentType: 'codex-cli' });
     const r = aggregate(baseInput({

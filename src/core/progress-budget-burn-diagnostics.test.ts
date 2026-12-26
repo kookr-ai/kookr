@@ -172,6 +172,48 @@ describe('ProgressBudgetBurnDiagnostics', () => {
     expect(append.mock.calls[0][0]).toBe(record);
   });
 
+  test.each([NaN, Infinity, -Infinity])('non-finite costUsd (%s) does not poison previous state or suppress future burn detection', (badCost) => {
+    const append = vi.fn<(record: ProgressBudgetBurnDiagnosticRecord) => void>();
+    const diagnostics = new ProgressBudgetBurnDiagnostics({}, { append });
+    const task = aTask();
+
+    expect(diagnostics.sample(input(task, usage({ costUsd: 0.10 })))).toBeNull();
+    // Non-finite cost sample with no token delta must preserve 0.10 and not emit.
+    expect(diagnostics.sample(input(task, usage({ costUsd: badCost })))).toBeNull();
+    // Subsequent finite sample crossing minCostDeltaUsd (0.05) relative to 0.10 must still fire.
+    const record = diagnostics.sample(input(task, usage({ costUsd: 0.20 })));
+
+    expect(record?.verdict).toBe('candidate');
+    expect(record?.deltas.costUsd).toBeCloseTo(0.10, 6);
+    expect(record?.totals.costUsd).toBeCloseTo(0.20, 6);
+    expect(append).toHaveBeenCalledTimes(1);
+  });
+
+  test('non-finite costUsd on first sample defaults baseline to 0 so future burn is detected', () => {
+    const diagnostics = new ProgressBudgetBurnDiagnostics();
+    const task = aTask();
+
+    expect(diagnostics.sample(input(task, usage({ costUsd: Number.NaN })))).toBeNull();
+    const record = diagnostics.sample(input(task, usage({ costUsd: 0.10 })));
+
+    expect(record?.verdict).toBe('candidate');
+    expect(record?.deltas.costUsd).toBeCloseTo(0.10, 6);
+  });
+
+  test('non-finite costUsd alongside positive token delta preserves previous finite cost', () => {
+    const record = evaluateProgressBudgetBurn(
+      input(aTask(), usage({ costUsd: Number.NaN, inputTokens: 25_000 })),
+      { taskStatus: 'inProgress', costUsd: 0.10, tokens: 0, eventCount: 0 },
+      DEFAULT_PROGRESS_BUDGET_BURN_DIAGNOSTIC_CONFIG,
+    );
+
+    expect(record?.verdict).toBe('candidate');
+    expect(record?.totals.costUsd).toBe(0.10);
+    expect(record?.deltas.costUsd).toBe(0);
+    expect(record?.deltas.tokens).toBe(25_000);
+    expect(record?.evidenceLabels).toContain('token_delta_positive');
+  });
+
 });
 
 describe('JsonlProgressBudgetBurnDiagnosticSink', () => {
