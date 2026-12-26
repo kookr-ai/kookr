@@ -197,8 +197,12 @@ export function forgetSegmentIndex(path: string): void {
  * warning, when the segment cannot be read.
  *
  * Good enough for reads, not for replacing the file: an outside edit that
- * reuses the exact bytes of a superseded duplicate goes unnoticed. Use
- * `freshSegmentIndex` before a rewrite.
+ * reuses the exact bytes of a superseded duplicate goes unnoticed. Likewise,
+ * if a line before the last one is rewritten in place at the exact same byte
+ * length (for example, repairing a malformed line) and the file then grows,
+ * the remembered index is extended and the new record stays hidden until the
+ * index is rebuilt (for example, on restart). Use `freshSegmentIndex` before a
+ * rewrite.
  */
 export async function segmentIndex(path: string): Promise<ArchiveSegmentIndex | null> {
   // Chained on the previous build, so concurrent callers share one scan.
