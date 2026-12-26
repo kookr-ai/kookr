@@ -914,7 +914,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     });
   }
 
-  const { adapterRegistry, adapter, agentAvailability, openCodeContainers } = await createAgentRuntime({
+  const agentRuntime = await createAgentRuntime({
     ...config.agentPreflight,
     terminalBackend,
     terminalInputWriter: terminalInputCoordinator,
@@ -932,6 +932,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     getAgentEffort,
     hermesFleetOptIn: readHermesFleetOptInFromEnv(),
   });
+  const { adapterRegistry, adapter, agentAvailability } = agentRuntime;
   const userInputDeliveries = new UserInputDeliveryService({
     adapter,
     interactionLog,
@@ -1792,6 +1793,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   realtime.setCoordinatorAuditTailProvider(hookIngestion);
   // opencode worker containers (RFC #3541 S2d): hand over the watcher, re-attach running containers' ledgers (adopt
   // after a restart), start the reconciler. No-op unless KOOKR_OPENCODE_CONTAINERS is configured.
+  const openCodeContainers = agentRuntime.openCodeContainers;
   if (openCodeContainers) {
     const adopted = await openCodeContainers.bindWatcher(hookWatcher);
     if (adopted.length > 0) console.log(`[containers] adopted ${adopted.length} opencode worker container(s): ${adopted.join(', ')}`);
@@ -4841,7 +4843,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       watchdog,
       terminalBackend,
       hookWatcher,
-      hookWatchOverride: openCodeContainers ? (name) => openCodeContainers.adapter.ledgerFor(name) : undefined,
+      hookWatchOverride: (name) => agentRuntime.openCodeContainers?.adapter.ledgerFor(name),
       suppressionTracker,
       interactionLog,
       adapterRegistry,

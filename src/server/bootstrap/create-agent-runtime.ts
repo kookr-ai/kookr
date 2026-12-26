@@ -391,7 +391,11 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
     grokBuildAdapter,
     agyCliAdapter,
     openCodeAdapter,
-    openCodeContainers,
+    // Getter so late-registered opencode container runtimes created by a
+    // subsequent preflight re-probe are visible to callers (issue #4568).
+    get openCodeContainers() {
+      return openCodeContainers;
+    },
     adapterRegistry,
     adapter,
     agentPreflight,
