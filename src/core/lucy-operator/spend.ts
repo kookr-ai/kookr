@@ -32,16 +32,16 @@ export interface LucySpendReport {
   /** The same figure for the equal span just before; null when no task of it reported a cost. */
   priorUsd: number | null;
   /** Tasks that started before the window but were worked on in it, and what they have cost in all. */
-  carriedOver: { tasks: number; lifetimeUsd: number };
+  carriedOver: { tasks: number; lifetimeUsd: number; costKnownTasks: number };
   /** Spend by project, largest first. `project` is Kookr's display name, or "no project". */
-  byProject: Array<{ project: string; usd: number; tasks: number }>;
+  byProject: Array<{ project: string; usd: number; tasks: number; costKnownTasks: number }>;
   /** The costliest tasks of the window, largest first. */
   top: Array<{ taskId: string; usd: number }>;
 }
 
-function costOf(task: Task, liveUsage?: ReadonlyMap<string, TokenUsage>): number {
+function costOf(task: Task, liveUsage?: ReadonlyMap<string, TokenUsage>): number | null {
   const usd = (liveUsage?.get(task.id) ?? task.tokenUsage)?.costUsd;
-  return typeof usd === 'number' && Number.isFinite(usd) ? usd : 0;
+  return typeof usd === 'number' && Number.isFinite(usd) ? usd : null;
 }
 
 export function summarizeLucySpend(tasks: Task[], window: LucySpendWindow, nowMs: number, liveUsage?: Map<string, TokenUsage>): LucySpendReport {
@@ -53,11 +53,14 @@ export function summarizeLucySpend(tasks: Task[], window: LucySpendWindow, nowMs
   // Ends one millisecond before the current window starts: the ledger's bounds are inclusive.
   const prior = ledger(startMs - 1);
 
-  const projects = new Map<string, { usd: number; tasks: number }>();
+  const projects = new Map<string, { usd: number; tasks: number; costKnownTasks: number }>();
   for (const row of current.tasks) {
     const name = row.projectId ? projectDisplayName(row.projectId) : 'no project';
-    const entry = projects.get(name) ?? { usd: 0, tasks: 0 };
-    entry.usd += row.knownCostUsd ?? 0;
+    const entry = projects.get(name) ?? { usd: 0, tasks: 0, costKnownTasks: 0 };
+    if (row.knownCostUsd != null && Number.isFinite(row.knownCostUsd)) {
+      entry.usd += row.knownCostUsd;
+      entry.costKnownTasks += 1;
+    }
     entry.tasks += 1;
     projects.set(name, entry);
   }
@@ -67,6 +70,15 @@ export function summarizeLucySpend(tasks: Task[], window: LucySpendWindow, nowMs
     const touched = new Date(task.finishedAt ?? task.terminatedAt ?? task.updatedAt).getTime();
     return !isTerminalStatus(task.status) || touched >= startMs;
   });
+  let carriedLifetimeUsd = 0;
+  let carriedCostKnownTasks = 0;
+  for (const task of carried) {
+    const usd = costOf(task, liveUsage);
+    if (usd !== null) {
+      carriedLifetimeUsd += usd;
+      carriedCostKnownTasks += 1;
+    }
+  }
 
   return {
     window,
@@ -76,7 +88,7 @@ export function summarizeLucySpend(tasks: Task[], window: LucySpendWindow, nowMs
     coverage: current.quality.costCoverage,
     // With no cost reported by any task of the span before, there is nothing to compare with (not a zero).
     priorUsd: prior.quality.costKnownTasks > 0 ? prior.summary.totalKnownCostUsd : null,
-    carriedOver: { tasks: carried.length, lifetimeUsd: carried.reduce((sum, task) => sum + costOf(task, liveUsage), 0) },
+    carriedOver: { tasks: carried.length, lifetimeUsd: carriedLifetimeUsd, costKnownTasks: carriedCostKnownTasks },
     byProject: [...projects].map(([project, v]) => ({ project, ...v })).sort((a, b) => b.usd - a.usd),
     top: current.tasks
       .filter((row) => (row.knownCostUsd ?? 0) > 0)

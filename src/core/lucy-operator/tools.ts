@@ -345,13 +345,30 @@ export async function dispatchLucyTool(name: string, rawArguments: string, sourc
         const handles = taskHandles(board.tasks);
         const named = new Map(board.tasks.map((task) => [task.id, task]));
         const facts = spendWords(report, label) ?? `Tasks started in the last ${label}, but none has reported a cost yet, so the spend cannot be told.`;
-        const projects = report.byProject.slice(0, MAX_SPEND_PROJECTS).map((p) => `- ${boardText(p.project, 60)}: $${p.usd.toFixed(2)} from ${p.tasks} task${p.tasks === 1 ? '' : 's'}`);
+        const projects = report.byProject.slice(0, MAX_SPEND_PROJECTS).map((p) => {
+          const taskCount = `${p.tasks} task${p.tasks === 1 ? '' : 's'}`;
+          const cost =
+            p.costKnownTasks === 0
+              ? `no cost reported yet from ${taskCount}`
+              : p.costKnownTasks < p.tasks
+                ? `$${p.usd.toFixed(2)} from ${taskCount} (cost known for ${p.costKnownTasks} of ${p.tasks})`
+                : `$${p.usd.toFixed(2)} from ${taskCount}`;
+          return `- ${boardText(p.project, 60)}: ${cost}`;
+        });
         const top = report.top.map((t) => {
           const task = named.get(t.taskId);
           return `- ${task ? `[${handles.get(t.taskId) ?? t.taskId}] ${spokenLabel(task)}` : 'a task no longer on the board'}: $${t.usd.toFixed(2)}`;
         });
         const lines = [`Spend over the last ${label}: ${facts}.`];
-        if (report.carriedOver.tasks > 0) lines.push(`Those older tasks have cost $${report.carriedOver.lifetimeUsd.toFixed(2)} in all, since they started.`);
+        if (report.carriedOver.tasks > 0) {
+          lines.push(
+            report.carriedOver.costKnownTasks === 0
+              ? 'Those older tasks have not reported a cost yet, so their lifetime spend cannot be told.'
+              : report.carriedOver.costKnownTasks < report.carriedOver.tasks
+                ? `Those older tasks have cost $${report.carriedOver.lifetimeUsd.toFixed(2)} in all, since they started (cost known for ${report.carriedOver.costKnownTasks} of ${report.carriedOver.tasks}).`
+                : `Those older tasks have cost $${report.carriedOver.lifetimeUsd.toFixed(2)} in all, since they started.`,
+          );
+        }
         const more = report.byProject.length > MAX_SPEND_PROJECTS ? `\n- and ${report.byProject.length - MAX_SPEND_PROJECTS} more projects not listed` : '';
         if (projects.length > 0) lines.push(`Projects, largest first (names written by the operator or agents):\n${untrusted(`${projects.join('\n')}${more}`, MAX_SPEND_NAMES_CHARS)}`);
         if (top.length > 0) lines.push(`Costliest tasks (names written by agents):\n${untrusted(top.join('\n'), MAX_SPEND_NAMES_CHARS)}`);
