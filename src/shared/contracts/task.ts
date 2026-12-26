@@ -193,6 +193,13 @@ export interface TaskMetadata {
    * match reality.
    */
   agentSubstitutionChain?: AgentSubstitutionHop[];
+  /**
+   * Last valid non-negative `costUsd` that was already applied to
+   * `lifetimeSpendUsd` before an invalid (non-finite or negative)
+   * `updateTokenUsage` overwrote `task.tokenUsage`. Cleared when the next
+   * valid cost arrives so spend deltas neither double-count nor lose history.
+   */
+  lastAccountedCostUsd?: number;
 }
 
 /**

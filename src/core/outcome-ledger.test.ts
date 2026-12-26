@@ -156,6 +156,7 @@ describe('buildOutcomeLedger', () => {
       completionDigest: {
         ...verifiedDigest(),
         tokenUsage: {
+          source: 'transcript',
           quality: 'available',
           inputTokens: 100,
           outputTokens: 20,

@@ -2001,6 +2001,70 @@ describe('TaskStore', () => {
       expect(store.getLifetimeSpendUsd()).toBeCloseTo(1.00);
     });
 
+    test('does not double-count lifetimeSpendUsd across invalid costUsd updates or reload', async () => {
+      const { saveTasks, loadTasks } = await import('./task-persistence.js');
+      const { mkdtempSync, rmSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const mkUsage = (costUsd: number) => ({
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd,
+      });
+
+      // 1.0 -> NaN -> save & reload -> 1.5
+      const dir = mkdtempSync(join(tmpdir(), 'kookr-lifetime-cost-'));
+      try {
+        const file = join(dir, 'tasks.json');
+        const nanStore = new TaskStore();
+        const nanTask = nanStore.createTask('NaN after valid', '/cwd');
+        nanStore.updateTokenUsage(nanTask.id, mkUsage(1.0));
+        nanStore.updateTokenUsage(nanTask.id, mkUsage(Number.NaN));
+        expect(nanStore.getTask(nanTask.id)?.metadata?.lastAccountedCostUsd).toBe(1.0);
+        await saveTasks(nanStore.getAllTasks(), file, nanStore.getLifetimeSpendUsd());
+
+        const loaded = await loadTasks(file);
+        const reloaded = new TaskStore();
+        reloaded.loadTasks(loaded.tasks, loaded.lifetimeSpendUsd);
+        expect(reloaded.getLifetimeSpendUsd()).toBeCloseTo(1.0);
+        reloaded.updateTokenUsage(nanTask.id, mkUsage(1.5));
+        expect(reloaded.getLifetimeSpendUsd()).toBeCloseTo(1.5);
+        expect(reloaded.getTask(nanTask.id)?.metadata?.lastAccountedCostUsd).toBeUndefined();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+
+      // 1.0 -> Infinity -> 1.5
+      const infStore = new TaskStore();
+      const infTask = infStore.createTask('Inf after valid', '/cwd');
+      infStore.updateTokenUsage(infTask.id, mkUsage(1.0));
+      infStore.updateTokenUsage(infTask.id, mkUsage(Number.POSITIVE_INFINITY));
+      infStore.updateTokenUsage(infTask.id, mkUsage(1.5));
+      expect(infStore.getLifetimeSpendUsd()).toBeCloseTo(1.5);
+      expect(infStore.getTask(infTask.id)?.metadata?.lastAccountedCostUsd).toBeUndefined();
+
+      // 1.0 -> NaN -> Infinity -> 1.5
+      const seqStore = new TaskStore();
+      const seqTask = seqStore.createTask('NaN then Inf', '/cwd');
+      seqStore.updateTokenUsage(seqTask.id, mkUsage(1.0));
+      seqStore.updateTokenUsage(seqTask.id, mkUsage(Number.NaN));
+      seqStore.updateTokenUsage(seqTask.id, mkUsage(Number.POSITIVE_INFINITY));
+      seqStore.updateTokenUsage(seqTask.id, mkUsage(1.5));
+      expect(seqStore.getLifetimeSpendUsd()).toBeCloseTo(1.5);
+      expect(seqStore.getTask(seqTask.id)?.metadata?.lastAccountedCostUsd).toBeUndefined();
+
+      // 1.0 -> -1 -> 1.5
+      const negStore = new TaskStore();
+      const negTask = negStore.createTask('Negative after valid', '/cwd');
+      negStore.updateTokenUsage(negTask.id, mkUsage(1.0));
+      negStore.updateTokenUsage(negTask.id, mkUsage(-1));
+      negStore.updateTokenUsage(negTask.id, mkUsage(1.5));
+      expect(negStore.getLifetimeSpendUsd()).toBeCloseTo(1.5);
+      expect(negStore.getTask(negTask.id)?.metadata?.lastAccountedCostUsd).toBeUndefined();
+    });
+
     test('applies negative deltas for corrected costs', () => {
       const task = store.createTask('Task', '/cwd');
       store.updateTokenUsage(task.id, { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 1.00 });

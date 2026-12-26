@@ -1802,11 +1802,34 @@ export class TaskStore {
     }
     // Apply the current task's spending delta, including downward corrections
     // when a later transcript scan replaces fallback pricing with exact data.
-    const previousCost = Number.isFinite(task.tokenUsage?.costUsd) ? task.tokenUsage!.costUsd : 0;
-    const delta = usage.costUsd - previousCost;
-    if (Number.isFinite(delta) && Number.isFinite(usage.costUsd) && usage.costUsd >= 0) {
-      this.lifetimeSpendUsd += delta;
-      this.markMetaDirty();
+    // If a prior update wrote an invalid (non-finite or negative) costUsd,
+    // recover the last cost already applied to lifetimeSpendUsd from metadata
+    // so subsequent valid updates do not double-count earlier spend.
+    const priorCost = task.tokenUsage?.costUsd;
+    const accountedPrior = task.metadata?.lastAccountedCostUsd;
+    const previousCost = typeof priorCost === 'number' && Number.isFinite(priorCost) && priorCost >= 0
+      ? priorCost
+      : typeof accountedPrior === 'number' && Number.isFinite(accountedPrior) && accountedPrior >= 0
+        ? accountedPrior
+        : 0;
+    const nextValid = Number.isFinite(usage.costUsd) && usage.costUsd >= 0;
+    if (nextValid) {
+      const delta = usage.costUsd - previousCost;
+      if (Number.isFinite(delta)) {
+        this.lifetimeSpendUsd += delta;
+        this.markMetaDirty();
+      }
+      if (task.metadata && 'lastAccountedCostUsd' in task.metadata) {
+        const rest = { ...task.metadata };
+        delete rest.lastAccountedCostUsd;
+        if (Object.keys(rest).length > 0) {
+          task.metadata = rest;
+        } else {
+          delete task.metadata;
+        }
+      }
+    } else if (previousCost > 0 || accountedPrior !== undefined) {
+      task.metadata = { ...(task.metadata ?? {}), lastAccountedCostUsd: previousCost };
     }
     task.tokenUsage = structuredClone(usage) as TokenUsage;
     task.updatedAt = new Date();
