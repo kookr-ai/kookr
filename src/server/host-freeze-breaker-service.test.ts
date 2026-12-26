@@ -140,6 +140,38 @@ describe('HostFreezeBreakerService', () => {
     expect(text).toContain('not a Kookr task'); // tsc is reported as competition
   });
 
+  it('never signals a protected, untagged or other-task descendant of the job it stops', async () => {
+    const rows = [
+      ...table(),
+      p(105, 102, 'node', { command: 'node /x/node_modules/.bin/chrome-devtools-mcp' }),
+      p(106, 103, 'python', { taskId: null }),
+      p(107, 103, 'python', { taskId: 'task-b' }),
+      p(108, 103, 'pipewire'),
+      p(109, 103, 'codex'),
+    ];
+    const h = harness('enforce', { rows });
+    h.stall(34_000);
+    await h.service.tick();
+    const touched = new Set(h.signals.map(([pid]) => pid));
+    expect([...touched].sort()).toEqual([102, 103, 104]);
+    expect(h.incidents[0]!.offender!.pidCount).toBe(3);
+  });
+
+  it('skips a descendant whose pid was reused, still stopping the rest of the job', async () => {
+    const h = harness('enforce', { readStartTicks: (pid) => (pid === 103 ? 999_999 : pid * 10) });
+    h.stall(34_000);
+    await h.service.tick();
+    expect([...new Set(h.signals.map(([pid]) => pid))].sort()).toEqual([102, 104]);
+  });
+
+  it('says SIGTERM alone when the job exited within the grace period', async () => {
+    const h = harness('enforce', { diesOnTerm: true });
+    h.stall(34_000);
+    await h.service.tick();
+    expect(h.sent[0]![1]).toContain('SIGTERM)');
+    expect(h.sent[0]![1]).not.toContain('SIGKILL');
+  });
+
   it('skips SIGKILL for processes that exited on SIGTERM', async () => {
     const h = harness('enforce', { diesOnTerm: true });
     h.stall(34_000);

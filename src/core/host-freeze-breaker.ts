@@ -451,7 +451,7 @@ export interface FreezeFeedbackInput {
   incidentId: string;
   trips: readonly FreezeTripReason[];
   measurements: readonly FreezeMeasurement[];
-  killed: { rootPid: number; rootCommand: string; pidCount: number };
+  killed: { rootPid: number; rootCommand: string; pidCount: number; escalatedToSigkill: boolean };
   host: {
     load1: number | null;
     cpuCount: number;
@@ -477,7 +477,7 @@ const TRIP_ADVICE: Record<FreezeTripReason, string> = {
 
 /** Make text safe to type as one line into an agent: no control characters, bounded length. */
 export function toSingleLine(text: string, maxChars: number): string {
-  const flat = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const flat = text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s+/g, ' ').trim();
   return flat.length > maxChars ? `${flat.slice(0, maxChars - 1)}…` : flat;
 }
 
@@ -510,7 +510,7 @@ export function formatFreezeFeedback(input: FreezeFeedbackInput): string {
   const text =
     `[Kookr freeze breaker] Host freeze risk (${input.trips.join(', ')}): ${why}. `
     + `I stopped your job pid ${input.killed.rootPid} \`${input.killed.rootCommand}\``
-    + ` (${input.killed.pidCount} process${input.killed.pidCount === 1 ? '' : 'es'}, SIGTERM then SIGKILL). `
+    + ` (${input.killed.pidCount} process${input.killed.pidCount === 1 ? '' : 'es'}, ${input.killed.escalatedToSigkill ? 'SIGTERM, then SIGKILL for those still running' : 'SIGTERM'}). `
     + `Host at the time: ${host}.${competitors} `
     + `Before retrying: ${advice}. Do not retry right away in a loop. `
     + `Incident ${input.incidentId} is in ${input.incidentLogPath}.`;

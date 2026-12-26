@@ -142,14 +142,17 @@ export class GpuLatencyProbe {
     }
     this.absentSinceMs = null;
     this.lastLatencyMs = latency;
+    // A VRAM reading is only as fresh as the last successful call: a stall or
+    // a failure drops it, so one old spike cannot hold a sustained window open.
     if (result.timedOut || latency >= this.deps.timeoutMs) {
       this.stallRunStartMs ??= startedAt;
       this.stalledProbes += 1;
+      this.vram = null;
       return;
     }
     // Answered in time: the channel is responsive, even if the call failed.
     this.resetStall();
-    if (result.ok) this.vram = parseVramQuery(result.stdout);
+    this.vram = result.ok ? parseVramQuery(result.stdout) : null;
   }
 
   private resetStall(): void {
@@ -162,6 +165,7 @@ export class GpuLatencyProbe {
     if (this.absentSinceMs !== null) return null;
     const now = this.nowMs();
     const stuck = this.inFlightStartedAtMs !== null && now - this.inFlightStartedAtMs >= this.deps.timeoutMs;
+    if (stuck) this.vram = null;
     const runStart = this.stallRunStartMs ?? (stuck ? this.inFlightStartedAtMs : null);
     if (this.lastLatencyMs === null && runStart === null) return null;
     const stalled = runStart !== null;

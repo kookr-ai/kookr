@@ -275,7 +275,7 @@ describe('formatFreezeFeedback', () => {
     incidentId: 'inc-1',
     trips: ['gpu_channel_stall'] as const,
     measurements: [{ signal: 'nvidia-smi unresponsive for', observed: 34, limit: 20, unit: 's' }],
-    killed: { rootPid: 102, rootCommand: 'bash -c python tools/run_pareto_3ctx.py\n--label x', pidCount: 3 },
+    killed: { rootPid: 102, rootCommand: 'bash -c python tools/run_pareto_3ctx.py\n--label x', pidCount: 3, escalatedToSigkill: true },
     host: { load1: 29.74, cpuCount: 24, cpuSomePct: 57, memAvailableMib: 33_000, swapUsedMib: 9_700, vramUsedMib: 20_749, vramTotalMib: 24_576 },
     competitors: ['python (90% cpu)', 'tsc (345% cpu, not a Kookr task)'],
     incidentLogPath: '/home/u/.kookr/freeze-breaker-incidents.jsonl',
@@ -290,6 +290,12 @@ describe('formatFreezeFeedback', () => {
     expect(text).toContain('tsc (345% cpu, not a Kookr task)');
     expect(text).toContain('Before retrying:');
     expect(text).toContain('inc-1');
+    expect(text).toContain('SIGTERM, then SIGKILL for those still running');
+  });
+
+  it('strips C1 control characters as well as newlines', () => {
+    const text = formatFreezeFeedback({ ...base, killed: { ...base.killed, rootCommand: 'a\u009bb\u0085c' } });
+    expect(text).not.toMatch(/[\u0080-\u009f]/);
   });
 
   it('stays within the length bound', () => {

@@ -74,6 +74,43 @@ describe('GpuLatencyProbe', () => {
     expect(probe.state()).toMatchObject({ stalled: false, stalledForMs: 0, stalledProbes: 0, lastLatencyMs: 200 });
   });
 
+  it('drops the VRAM reading on a timeout, a failed call, or a call still stuck', async () => {
+    let now = 0;
+    const r = controllableRunner();
+    const probe = new GpuLatencyProbe({ run: r.run, nowMs: () => now, timeoutMs: 5_000, intervalMs: 5_000 });
+    const hot = async (i: number) => {
+      const p = probe.maybeStart()!;
+      now += 100;
+      r.calls[i]!(ok('24200, 24576\n'));
+      await p;
+      expect(probe.state()!.vramUsedMib).toBe(24_200);
+    };
+
+    await hot(0);
+    now = 5_000;
+    let p = probe.maybeStart()!;
+    now = 17_000; // an isolated 12 s timeout, below the stall trip window
+    r.calls[1]!(killedAtTimeout);
+    await p;
+    expect(probe.state()).toMatchObject({ vramUsedMib: null, vramTotalMib: null });
+
+    now = 22_000;
+    await hot(2);
+    now = 27_000;
+    p = probe.maybeStart()!;
+    now = 27_100;
+    r.calls[3]!({ notInstalled: false, ok: false, timedOut: false, stdout: '' });
+    await p;
+    expect(probe.state()).toMatchObject({ stalled: false, vramUsedMib: null });
+
+    now = 32_000;
+    await hot(4);
+    now = 37_000;
+    probe.maybeStart();
+    now = 43_000; // in flight past its timeout
+    expect(probe.state()).toMatchObject({ stalled: true, vramUsedMib: null });
+  });
+
   it('goes quiet on a host without nvidia-smi and retries only after the absent delay', async () => {
     let now = 0;
     const r = controllableRunner();

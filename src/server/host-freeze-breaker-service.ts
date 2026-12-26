@@ -325,10 +325,10 @@ export class HostFreezeBreakerService {
     const offender = selectOffender(workloads, evaluation.trips);
 
     let action: FreezeIncidentRecord['action'] = offender ? 'would_kill' : 'no_offender';
-    let killedPids: number[] = [];
+    let kill: { signalled: number[]; escalated: boolean } = { signalled: [], escalated: false };
     if (offender && config.mode === 'enforce') {
-      killedPids = await this.killWorkload(offender, table, protectedPids, config.killGraceMs);
-      action = killedPids.length > 0 ? 'killed' : 'skipped_pid_reused';
+      kill = await this.killWorkload(offender, table, config.killGraceMs);
+      action = kill.signalled.length > 0 ? 'killed' : 'skipped_pid_reused';
     }
 
     const record = this.buildRecord(config, sample, evaluation, action, offender, table);
@@ -351,7 +351,8 @@ export class HostFreezeBreakerService {
         killed: {
           rootPid: offender.rootPid,
           rootCommand: toSingleLine(offender.rootCommand, 160),
-          pidCount: killedPids.length,
+          pidCount: kill.signalled.length,
+          escalatedToSigkill: kill.escalated,
         },
         host: record.host,
         competitors: record.topConsumers
@@ -370,25 +371,26 @@ export class HostFreezeBreakerService {
   }
 
   /**
-   * SIGTERM every process of the workload still alive as the same process,
-   * wait up to `graceMs`, then SIGKILL the survivors. Returns the pids that
-   * were signalled, empty when the root itself was gone or reused.
+   * SIGTERM the workload's own processes (exactly `workload.pids`, which
+   * `groupWorkloads` already filtered: a protected, untagged or other-task
+   * descendant is never in it) that are still the same process, wait up to
+   * `graceMs`, then SIGKILL the survivors. `signalled` is empty when the root
+   * itself was gone or reused.
    */
   private async killWorkload(
     workload: FreezeWorkload,
     table: readonly FreezeProcess[],
-    protectedPids: ReadonlySet<number>,
     graceMs: number,
-  ): Promise<number[]> {
+  ): Promise<{ signalled: number[]; escalated: boolean }> {
     const ticksByPid = new Map(table.map((p) => [p.pid, p.startTicks]));
     const sameProcess = (pid: number): boolean => {
       const expected = ticksByPid.get(pid);
       return expected !== undefined && this.deps.readStartTicks(pid) === expected;
     };
-    if (!sameProcess(workload.rootPid)) return [];
-    const pids = subtreePids(workload.rootPid, table).filter((pid) => pid > 1 && !protectedPids.has(pid));
+    if (!sameProcess(workload.rootPid)) return { signalled: [], escalated: false };
     const signalled: number[] = [];
-    for (const pid of pids) {
+    for (const pid of workload.pids) {
+      if (pid <= 1) continue;
       if (!sameProcess(pid)) continue;
       try {
         this.deps.signal(pid, 'SIGTERM');
@@ -402,15 +404,17 @@ export class HostFreezeBreakerService {
     while (this.now() < deadline && signalled.some(sameProcess)) {
       await sleep(250);
     }
+    let escalated = false;
     for (const pid of signalled) {
       if (!sameProcess(pid)) continue;
       try {
         this.deps.signal(pid, 'SIGKILL');
+        escalated = true;
       } catch {
         // Exited between the check and the signal.
       }
     }
-    return signalled;
+    return { signalled, escalated };
   }
 
   private buildRecord(
