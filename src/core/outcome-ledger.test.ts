@@ -116,6 +116,37 @@ describe('buildOutcomeLedger', () => {
     expect(response.notes.some((note) => note.includes('Unknown is kept separate from zero'))).toBe(true);
   });
 
+  test('does not flag honest-zero subscription agents (agy-cli, grok-build) as zero_cost (#4512)', () => {
+    const agyZero = ledgerTask({
+      id: 'agy-zero',
+      agentType: 'agy-cli',
+      tokenUsage: usage({ inputTokens: 3_280_000, outputTokens: 389_000, costUsd: 0 }),
+    });
+    const grokZero = ledgerTask({
+      id: 'grok-zero',
+      agentType: 'grok-build',
+      tokenUsage: usage({ inputTokens: 100_000, outputTokens: 10_000, costUsd: 0 }),
+    });
+    const claudeZero = ledgerTask({
+      id: 'claude-zero',
+      agentType: 'claude-code',
+      tokenUsage: usage({ costUsd: 0 }),
+    });
+    const agyMissing = ledgerTask({
+      id: 'agy-missing',
+      agentType: 'agy-cli',
+    });
+    const response = ledger([agyZero, grokZero, claudeZero, agyMissing]);
+
+    expect(response.quality.zeroCostTasks).toBe(1);
+    expect(response.quality.missingCostTasks).toBe(1);
+    expect(response.tasks.find((row) => row.taskId === 'agy-zero')?.flags).not.toContain('zero_cost');
+    expect(response.tasks.find((row) => row.taskId === 'grok-zero')?.flags).not.toContain('zero_cost');
+    expect(response.tasks.find((row) => row.taskId === 'claude-zero')?.flags).toContain('zero_cost');
+    expect(response.tasks.find((row) => row.taskId === 'agy-missing')?.flags).toContain('missing_cost');
+    expect(response.findings.filter((f) => f.metric === 'cost' && f.value === 0).map((f) => f.taskId)).toEqual(['claude-zero']);
+  });
+
   test('blocks conclusions when terminal task timestamps are invalid', () => {
     const invalid = ledgerTask({
       id: 'invalid',

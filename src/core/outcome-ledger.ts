@@ -49,6 +49,15 @@ interface NumericCandidate {
 
 const MAX_FINDINGS = 12;
 
+// Subscription / unpriced agents that intentionally record costUsd: 0 instead
+// of fabricated per-token prices (matching agy-transcript-scanner.ts and Grok
+// Build's honest-zero convention, #4512). Keep totalKnownCostUsd honest and
+// missing_cost separate from zero_cost.
+const HONEST_ZERO_BILLING_AGENTS: ReadonlySet<AgentType> = new Set<AgentType>([
+  'agy-cli',
+  'grok-build',
+]);
+
 export function buildOutcomeLedger(input: OutcomeLedgerInput): OutcomeLedgerResponse {
   const generatedAt = new Date(input.windowEndMs).toISOString();
   const windowStart = input.window === 'all' ? null : new Date(input.windowStartMs).toISOString();
@@ -200,7 +209,13 @@ function projectTask(task: Task, input: OutcomeLedgerInput): OutcomeLedgerTaskRo
     flags.push('invalid_timestamps');
   }
   if (usage.costUsd == null) flags.push('missing_cost');
-  else if (usage.costUsd === 0 && task.sessions.length > 0) flags.push('zero_cost');
+  else if (
+    usage.costUsd === 0
+    && task.sessions.length > 0
+    && !HONEST_ZERO_BILLING_AGENTS.has(task.agentType)
+  ) {
+    flags.push('zero_cost');
+  }
   if (task.status === 'completed' && !digest) flags.push('missing_completion_digest');
   if (task.status === 'completed' && !hasVerificationEvidence) flags.push('missing_verification');
   if (task.sessions.length === 0) flags.push('no_session');
