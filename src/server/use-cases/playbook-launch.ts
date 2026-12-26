@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, posix, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { parsePlaybook, interpolateParameters } from '../../core/playbook-parser.js';
 import { readEvolutionConfig } from '../../core/evolution-config.js';
@@ -14,6 +14,7 @@ import type { LaunchOpts } from '../launch-service.js';
 import type { DeliveryPolicy } from '../worktree-guardrails.js';
 import { normalizePromptFileReferences } from '../prompt-file-paths.js';
 import { expandConfiguredCwd } from '../cwd-paths.js';
+import { inspectPlaybookDefaultBranchDrift } from '../checkout-auto-sync.js';
 
 export interface PreparePlaybookLaunchInput {
   /**
@@ -162,7 +163,14 @@ export async function preparePlaybookLaunchWithMetadata(input: PreparePlaybookLa
     filePath,
     content,
   );
-  const prompt = `${playbookContextHeader(playbook, filePath, otherTierCopies)}\n\n${body}`;
+  const defaultBranchDrift = scope === 'project'
+    ? await inspectPlaybookDefaultBranchDrift(
+        normalized.playbookSourceCwd,
+        posix.join('.kookr', 'playbooks', input.playbookPath),
+        content,
+      )
+    : null;
+  const prompt = `${playbookContextHeader(playbook, filePath, otherTierCopies, defaultBranchDrift?.note)}\n\n${body}`;
 
   // Derive project ID from the first parameter with source: tracked-projects.
   // Project-drawer launches can also send an explicit projectId. Accept it
@@ -258,16 +266,20 @@ function playbookContextHeader(
   playbook: Pick<Playbook, 'name' | 'scope'>,
   filePath: string,
   otherTierCopies: readonly OtherTierCopy[] = [],
+  defaultBranchDriftNote?: string,
 ): string {
   // The name is author-controlled and lands inside markdown emphasis next to a
   // code span. A backtick or newline in it would close the span early and let
   // the playbook forge the rest of the header — including the definition path
   // the agent is told to edit.
   const name = playbook.name.replace(/[`\r\n]/g, '');
+  const driftSuffix = defaultBranchDriftNote
+    ? ` ${defaultBranchDriftNote.replace(/[\r\n]/g, ' ')}`
+    : '';
   return (
     `> _Kookr playbook context — you are executing the **${name}** playbook `
     + `(scope: ${playbook.scope}). Its definition file is at \`${filePath}\`. `
-    + `If asked to modify this playbook, edit that file.${otherTierCopiesNote(otherTierCopies)}_`
+    + `If asked to modify this playbook, edit that file.${otherTierCopiesNote(otherTierCopies)}${driftSuffix}_`
   );
 }
 

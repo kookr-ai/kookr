@@ -15,7 +15,7 @@ vi.mock('../core/git-helpers.js', () => ({
   gitIn: mockGitIn,
 }));
 
-import { findPlaybooksMissingFromCheckout } from './checkout-auto-sync.js';
+import { findPlaybooksMissingFromCheckout, inspectPlaybookDefaultBranchDrift } from './checkout-auto-sync.js';
 
 describe('findPlaybooksMissingFromCheckout deadline (issue #3764)', () => {
   beforeEach(() => {
@@ -51,5 +51,18 @@ describe('findPlaybooksMissingFromCheckout deadline (issue #3764)', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(settled).toBeNull();
     expect(mockGitIn).toHaveBeenCalled();
+  });
+
+  it('resolves null after 10 s when inspectPlaybookDefaultBranchDrift hangs', async () => {
+    let settled: unknown = 'pending';
+    void inspectPlaybookDefaultBranchDrift('/work/hung', '.kookr/playbooks/a.md', '# a\n')
+      .then((value) => { settled = value; });
+
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(settled).toBe('pending');
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBeNull();
+    expect(mockRunGitIn).toHaveBeenCalled();
   });
 });
