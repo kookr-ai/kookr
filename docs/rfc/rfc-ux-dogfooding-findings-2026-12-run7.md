@@ -9,7 +9,7 @@
 
 ## Summary
 
-All 7 PRs from iteration 2 (`#4601`–`#4607`) are on `origin/staging` @ `1425861b6`, and the integration train is running and idle (`halted: null`, `alerting: false`). This mature rerun reconciled all December findings and audited latent `?? 0` / non-finite coercions in `src/core/`, `src/server/`, and `src/cli/`, surfacing **7 concrete code-rooted bugs** (6 non-UI fixes implemented in isolated worktrees below, plus 1 contract/UI item tied to `#4589`) and **3 live operational observations** for the operator.
+All 7 PRs from iteration 2 (`#4601`–`#4607`) were on `origin/staging` @ `1425861b6` at session start (and promoted to `main` at `20:36:30 UTC`), and the integration train is running and idle (`halted: null`, `alerting: false`). This mature rerun reconciled all December findings and audited latent `?? 0` / non-finite coercions in `src/core/`, `src/server/`, and `src/cli/`, surfacing **8 concrete code-rooted bugs** (7 non-UI fixes implemented in `#4608`–`#4611`, plus 1 contract/UI item `R7-F8` tied to `#4589`) and **7 operational observations and minor notes** grouped under `R7-F9` (3 live health/digest warnings plus 4 code/retention follow-ups).
 
 ## Prior-run Reconciliation (`origin/staging` @ `1425861b6`)
 
@@ -104,7 +104,7 @@ By contrast, `deriveTrackedGithubRepos` (`src/core/project-summary.ts:206-209`) 
 
 **What happens.** Immediately after saying `"none has reported a cost yet, so the spend cannot be told."`, `read_spend` appends `"Those older tasks have cost $0.00 in all, since they started."` and `"- org/repo: $0.00 from 3 tasks"`. When one project is priced and another is entirely unpriced, the unpriced project still reads `$0.00 from N tasks` with no qualifier.
 
-**Root cause.** `src/core/lucy-operator/spend.ts:42-45,58-63,79` drops missing cost to `0` without tracking `costKnownTasks` per project or for `carriedOver`. `src/core/lucy-operator/tools.ts:346-352` unconditionally prints `$${p.usd.toFixed(2)}` and `$${report.carriedOver.lifetimeUsd.toFixed(2)}`.
+**Root cause.** `src/core/lucy-operator/spend.ts:42-45,58-63,79` drops missing cost to `0` without tracking `costKnownTasks` per project or for `carriedOver`. `src/core/lucy-operator/tools.ts:348,354` unconditionally prints `$${p.usd.toFixed(2)}` and `$${report.carriedOver.lifetimeUsd.toFixed(2)}`.
 
 **Suggested fix.** Add `costKnownTasks` to `byProject` entries and `carriedOver` (keeping existing `usd` / `lifetimeUsd` numbers intact for callers), and in `tools.ts` say `"no cost reported yet"` when `costKnownTasks === 0` or `"(partial: K of N tasks reported cost)"` when `0 < costKnownTasks < tasks`.
 
@@ -123,7 +123,7 @@ Observed live on `http://127.0.0.1:4800` at 20:15–20:16 UTC:
 - **`lessonYield.yieldRate` naming**: live response reported `wroteLesson: 4, explicitSkip: 16, noKbActivity: 2`, `decided: 20`, `yieldRate: 0.909`. The metric measures *decision rate* (explicit skips count as numerator), not lessons written. Intentional per `src/core/lesson-decision.ts:1120`, noted for cold-reader clarity.
 - **Residual note from `#4605` review**: `src/core/pipeline-starvation-state.ts:212-220` computes `effectiveScoutCooldownMs` using the alert-window-filtered `blocked.length`, and `lastBlockedEmptyAt` assumes `rawBlocked` is sorted. Low-priority follow-up.
 - **Open asks hygiene**: `/api/asks` shows 17 asks; 16 reference tasks no longer in live `/api/tasks`, and 1 (`bc8de1bd97bb`) is already `answered` with `taskEnded: true`. (Expected 7-day retention per Run 5.)
-- **Minor low-priority `?? 0` sites observed (not implemented)**: `src/core/cost-comparison-aggregator.ts:511` (`medianDurationMs/p95DurationMs/maxDurationMs: 0`), `src/core/value-density-governor.ts:636` (`sharePct ?? 0`), `src/server/prometheus-exposition.ts:1196-1201` (`kookr_task_save_last_*`), `src/cli/kookr-ops-digest.ts:913` (`consecutiveFailures ?? 0`), `src/core/timer-health.ts:155` (`EMPTY_TIMER_HEALTH_SUMMARY` when unwired).
+- **Minor low-priority `?? 0` sites observed (not implemented)**: `src/core/cost-comparison-aggregator.ts:511` (`medianDurationMs/p95DurationMs/maxDurationMs: 0`), `src/core/value-density-governor.ts:636` (`sharePct ?? 0`), `src/server/prometheus-exposition.ts:1196-1201` (`kookr_task_save_last_*`), `src/cli/kookr-ops-digest.ts:913` (`consecutiveFailures ?? 0`), `src/server/routes/diagnostics-routes.ts:2493` (`EMPTY_TIMER_HEALTH_SUMMARY` when unwired).
 
 ## Things that worked well
 
@@ -151,5 +151,5 @@ Observed live on `http://127.0.0.1:4800` at 20:15–20:16 UTC:
 - 20:16 UTC — Noted stale playbook copy injected from parked `/home/jean/git/kookr` (`feat-issue-2765-task-archive`); switched to `origin/main:.kookr/playbooks/ux-dogfood-loop.md`.
 - 20:17 UTC — Created RFC worktree `../kookr-dogfood-202612-run7` (`rfc/ux-dogfooding-202612-run7`) from `origin/staging` @ `1425861b6`. Scope choice: mature same-month rerun (read-only API/ops + prior-run reconciliation + latent `?? 0` / fallback mining; no new task launches).
 - 20:18 UTC — Both research subagents returned: reconciled all December runs 1–6 (confirmed `#4601`–`#4607` on `staging`), surfaced **R7-F1** through **R7-F8**, plus live ops observations (**R7-F9**). Moving to Phase 4 implementation fan-out for Clusters 1–4 (pure non-UI bug fixes, based on `origin/staging` @ `1425861b6`).
-- 20:20–20:36 UTC — Phase 4 complete: all 4 clusters implemented in parallel worktrees (`../kookr-r7-*`), independently reviewed (round-1 Claude caught real double-counting bug in R7-F4, fixed in `91ef7d6cc`), passed full pre-push fast gates + smoke tests + FAA gates, pushed, and opened as **#4608**, **#4609**, **#4610**, and **#4611** targeting `staging`. Note: parallel `pnpm install` collided on `.git/config.lock` during `prepare` in 2 worktrees; running `pnpm build:dtach` resolved the missing binary cleanly.
-- 20:36 UTC — Phase 5 closing: updating RFC with PR links and review follow-ups, opening RFC PR, completing notebook + KB lesson decisions, then merging all 5 PRs together via `kookr merge`.
+- 20:20–20:36 UTC — Phase 4 complete: all 4 clusters implemented in parallel worktrees (`../kookr-r7-*`), independently reviewed (round-1 Claude caught real double-counting bug in R7-F4, fixed in `91ef7d6cc`), passed full pre-push fast gates + smoke tests + FAA (FAA-mitigation safety check) gates, pushed, and opened as **#4608**, **#4609**, **#4610**, and **#4611** targeting `staging`. Note: parallel `pnpm install` collided on `.git/config.lock` during `prepare` in 2 worktrees; running `pnpm build:dtach` resolved the missing binary cleanly.
+- 20:36–20:39 UTC — Phase 5 closing: `#4601`–`#4607` promoted to `main` (`1425861b6`) by the integration train at `20:36:30 UTC`. Opened RFC PR **#4612**; round-1 review caught 3 doc citation/count nits (fixed in follow-up commit). Proceeding to round-2 check and merging all 5 PRs (`#4608`–`#4612`) together via `kookr merge`.
