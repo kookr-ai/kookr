@@ -40,7 +40,7 @@ export function recordLucyOperatorTurn(done: LucyTurnDoneEvent): void {
   counters.modelCalls += done.steps;
   counters.inputTokens += done.inputTokens;
   counters.outputTokens += done.outputTokens;
-  if (done.costUsd !== null) {
+  if (done.costUsd !== null && Number.isFinite(done.costUsd)) {
     counters.costUsd += done.costUsd;
     counters.turnsWithCost += 1;
   }

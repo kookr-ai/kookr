@@ -244,6 +244,10 @@ function projectTask(task: Task, input: OutcomeLedgerInput): OutcomeLedgerTaskRo
   };
 }
 
+function finiteOrNull(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
 function resolveUsage(task: Task, liveUsage?: Map<string, TokenUsage>): {
   inputTokens: number | null;
   outputTokens: number | null;
@@ -254,14 +258,14 @@ function resolveUsage(task: Task, liveUsage?: Map<string, TokenUsage>): {
     return {
       inputTokens: live.inputTokens,
       outputTokens: live.outputTokens,
-      costUsd: live.costUsd,
+      costUsd: finiteOrNull(live.costUsd),
     };
   }
   if (task.tokenUsage) {
     return {
       inputTokens: task.tokenUsage.inputTokens,
       outputTokens: task.tokenUsage.outputTokens,
-      costUsd: task.tokenUsage.costUsd,
+      costUsd: finiteOrNull(task.tokenUsage.costUsd),
     };
   }
   const digestUsage = task.completionDigest?.tokenUsage;
@@ -269,7 +273,7 @@ function resolveUsage(task: Task, liveUsage?: Map<string, TokenUsage>): {
     return {
       inputTokens: digestUsage.inputTokens,
       outputTokens: digestUsage.outputTokens,
-      costUsd: digestUsage.costUsd,
+      costUsd: finiteOrNull(digestUsage.costUsd),
     };
   }
   return { inputTokens: null, outputTokens: null, costUsd: null };
