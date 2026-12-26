@@ -5707,12 +5707,14 @@ describe('diagnostics routes', () => {
         queue: new AttentionQueue(),
         buildInfo: {} as never,
         nowMs: () => nowMs,
-        healthAssemblyDeadlineMs: 30,
+        healthAssemblyDeadlineMs: 500,
       });
 
       try {
         const first = await app.request('/api/health');
         expect(first.status).toBe(200);
+        const firstBody = await first.json() as { healthCacheAgeMs?: number };
+        expect(firstBody.healthCacheAgeMs).toBe(0);
 
         slowCall = true;
         nowMs += HEALTH_BODY_MAX_STALE_MS;
