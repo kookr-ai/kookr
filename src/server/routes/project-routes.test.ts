@@ -9,7 +9,7 @@ import { ProjectConfigStore } from '../../core/project-config-store.js';
 import { TaskStore } from '../../core/tasks.js';
 import { AttentionQueue } from '../../core/attention-queue.js';
 import { Monitor } from '../../core/monitor.js';
-import { registerProjectRoutes, filterDeadLocalProjects, isUnderDir } from './project-routes.js';
+import { registerProjectRoutes, filterDeadLocalProjects, filterTempLocalProjects, isUnderDir } from './project-routes.js';
 import type { ProjectSummary } from '../../core/project-summary.js';
 import type { RouteDeps } from './shared.js';
 
@@ -363,6 +363,26 @@ describe('filterDeadLocalProjects junk pruning', () => {
       mk('github.com/a/b', null),
       mk('local/live', process.cwd()),
     ])).toEqual(['github.com/a/b', 'local/live']);
+  });
+});
+
+describe('filterTempLocalProjects sync pruning (R6-F2)', () => {
+  const mk = (project: string, localPath: string | null | undefined, active = false) => ({
+    project,
+    localPath,
+    recentTasks: active ? [{ taskId: 't', name: 'n', status: 'inProgress' }] : [],
+  }) as unknown as ProjectSummary;
+
+  test('drops inactive local projects under /tmp or without a path while keeping active and real ones', () => {
+    const out = filterTempLocalProjects([
+      mk('local/tmp', '/tmp'),
+      mk('local/claude-1000', '/tmp/claude-1000'),
+      mk('local/blank', undefined),
+      mk('local/active-tmp', '/tmp/active', true),
+      mk('github.com/a/b', null),
+      mk('local/live', process.cwd()),
+    ]).map((s) => s.project);
+    expect(out).toEqual(['local/active-tmp', 'github.com/a/b', 'local/live']);
   });
 });
 

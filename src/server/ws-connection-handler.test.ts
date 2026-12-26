@@ -437,6 +437,23 @@ describe('handleWsConnection initial burst (#809 actor-aware)', () => {
     expect(sent.some((m) => m.type === 'snapshot' || m.type === 'projectSummaries')).toBe(false);
   });
 
+  it('drops inactive /tmp local projects from the owner initial projectSummaries burst (R6-F2)', () => {
+    getProjectSummaries.mockReturnValueOnce([
+      { project: 'local/tmp', localPath: '/tmp', recentTasks: [] },
+      { project: 'local/claude-1000', localPath: '/tmp/claude-1000', recentTasks: [] },
+      { project: 'local/active-tmp', localPath: '/tmp/active', recentTasks: [{ taskId: 't1', name: 'n', status: 'inProgress' }] },
+      { project: 'github.com/acme/alpha', localPath: null, recentTasks: [] },
+    ]);
+    const ws = makeFakeWs();
+    handleWsConnection(ws as unknown as WebSocket, registrar, makeDeps(), OWNER);
+    const sent = ws.send.mock.calls.map((c) => JSON.parse(c[0] as string));
+    const msg = sent.find((m) => m.type === 'projectSummaries');
+    expect(msg?.projects.map((p: { project: string }) => p.project)).toEqual([
+      'local/active-tmp',
+      'github.com/acme/alpha',
+    ]);
+  });
+
   it('owner initial snapshot is observed and warned below the hard payload cap', () => {
     const ws = makeFakeWs();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

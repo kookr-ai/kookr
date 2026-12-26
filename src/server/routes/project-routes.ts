@@ -254,17 +254,29 @@ function isTempPath(path: string): boolean {
   return isUnderDir(path, tmpdir()) || isUnderDir(path, '/tmp');
 }
 
+/**
+ * Synchronously drop `local/*` entries that cannot be real projects (blank path
+ * or under `os.tmpdir()` / `/tmp`) unless they currently have an `inProgress`
+ * task. Shared between `GET /api/projects` and the WebSocket `projectSummaries`
+ * emitters so the sidebar and REST API agree on project membership (R6-F2).
+ */
+export function filterTempLocalProjects(summaries: ProjectSummary[]): ProjectSummary[] {
+  return summaries.filter((summary) => {
+    if (!summary.project.startsWith('local/') || hasActiveTask(summary)) {
+      return true;
+    }
+    return Boolean(summary.localPath?.trim()) && !isTempPath(summary.localPath!);
+  });
+}
+
 export async function filterDeadLocalProjects(summaries: ProjectSummary[]): Promise<ProjectSummary[]> {
-  const checks = await Promise.all(summaries.map(async (summary) => {
+  const candidates = filterTempLocalProjects(summaries);
+  const checks = await Promise.all(candidates.map(async (summary) => {
     if (!summary.project.startsWith('local/') || hasActiveTask(summary)) {
       return { summary, keep: true };
     }
-    // No path to verify, or a path in the temp dir: junk, not a project.
-    if (!summary.localPath?.trim() || isTempPath(summary.localPath)) {
-      return { summary, keep: false };
-    }
     try {
-      await access(summary.localPath);
+      await access(summary.localPath!);
       return { summary, keep: true };
     } catch {
       return { summary, keep: false };
