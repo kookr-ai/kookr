@@ -273,3 +273,77 @@ describe('readIntegrationBranch matches src/core/delivery-gate-config.ts (#3797)
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   });
 });
+
+describe('delivery-step-stop main() end-to-end requiredLane wiring (#4473)', () => {
+  it('blocks a Claude-authored PR carrying only an agy/claude mismatching verdict', async () => {
+    const { spawn } = await import('node:child_process');
+    const { chmodSync } = await import('node:fs');
+    const http = await import('node:http');
+
+    const root = mkdtempSync(path.join(tmpdir(), 'stop-hook-main-'));
+    const binDir = path.join(root, 'bin');
+    mkdirSync(binDir, { recursive: true });
+    // Minimal mock git and gh stubs on PATH.
+    writeFileSync(path.join(binDir, 'git'), `#!/bin/sh
+case "$*" in
+  *"rev-parse --abbrev-ref HEAD"*) echo "fix/example" ;;
+  *"rev-parse --show-toplevel"*) echo "${root}" ;;
+  *) exit 1 ;;
+esac
+`);
+    const commentPayload = JSON.stringify({
+      comments: [{
+        body: '<!-- kookr-independent-review -->\nkookr-review-verdict: pass\nreview-lane: claude\nreview-head-sha: abc1234',
+        authorAssociation: 'OWNER',
+      }],
+    });
+    writeFileSync(path.join(root, 'pr-view.json'), commentPayload);
+    writeFileSync(path.join(binDir, 'gh'), `#!/bin/sh
+if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
+  cat <<'JSON'
+[{"number":42,"headRefOid":"abc1234"}]
+JSON
+elif [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  cat "${root}/pr-view.json"
+fi
+`);
+    chmodSync(path.join(binDir, 'git'), 0o755);
+    chmodSync(path.join(binDir, 'gh'), 0o755);
+
+    const server = http.createServer((req, res) => {
+      if (req.url === '/api/tasks/task-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: 'task-1', agentType: 'claude-code', mergeRequired: true }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    try {
+      const env = {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        KOOKR_TASK_ID: 'task-1',
+        KOOKR_AGENT_TYPE: 'claude-code',
+        KOOKR_API_BASE_URL: `http://127.0.0.1:${addr.port}`,
+      };
+      delete env.KOOKR_DELIVERY_STOP_SKIP;
+      delete env.KOOKR_MERGE_REQUIRED_REVIEW_LANE;
+      const res = await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [path.join(process.cwd(), 'plugin/hooks/delivery-step-stop.mjs')], { env });
+        let stderr = '';
+        child.stderr.on('data', (chunk) => { stderr += chunk; });
+        child.on('error', reject);
+        child.on('close', (status) => resolve({ status, stderr }));
+        child.stdin.end(JSON.stringify({ cwd: root, stop_hook_active: false }));
+      });
+      expect(res.status).toBe(2);
+      expect(res.stderr).toContain("requires review-lane 'agy'");
+    } finally {
+      server.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
