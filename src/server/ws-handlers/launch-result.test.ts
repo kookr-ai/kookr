@@ -31,6 +31,24 @@ describe('handleLaunchResult', () => {
     expect(alert.details).toContain('preserved as a draft');
   });
 
+  it('distinguishes a non-directory path from a missing cwd (D2-F4)', () => {
+    const { send, sent } = collect();
+    const err = new CwdValidationError('Working directory is not a directory: /home/jean/git/kookr/README.md');
+
+    const { duplicate } = handleLaunchResult(send, 'fix the bug', undefined, err);
+
+    expect(duplicate).toBe(false);
+    expect(sent).toHaveLength(1);
+    const alert = sent[0] as Extract<ServerMessage, { type: 'alert' }>;
+    expect(alert.severity).toBe('critical');
+    expect(alert.summary).toBe(
+      'Error starting "fix the bug": Working directory is not a directory: /home/jean/git/kookr/README.md',
+    );
+    expect(alert.details).toMatch(/^That path exists, but it is not a directory/);
+    expect(alert.details).not.toContain('was not found');
+    expect(alert.details).toContain('preserved as a draft');
+  });
+
   it('keeps the generic recovery details for non-cwd launch failures', () => {
     const { send, sent } = collect();
 
