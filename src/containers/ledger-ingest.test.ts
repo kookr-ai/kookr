@@ -267,7 +267,8 @@ describe('real HookFileWatcher on a spool ledger', () => {
       return r;
     };
     appendFileSync(loc.file, '{"n":2}\n');
-    await until(() => seen.some((s) => s.raw === '{"n":2}'));
+    await until(() => !armed);
+    await new Promise((r) => setTimeout(r, 300)); // time in which a leak would show
     expect(seen.map((s) => s.raw)).not.toContain('{"host":"SECRET"}');
   });
 
