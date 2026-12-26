@@ -437,8 +437,8 @@ describe('untrusted', () => {
 describe('read_spend (issue #4365)', () => {
   const report = {
     window: '24h' as const, spentUsd: 14.8, tasks: 3, costKnownTasks: 3, coverage: 1, priorUsd: 18,
-    carriedOver: { tasks: 2, lifetimeUsd: 60 },
-    byProject: [{ project: 'kookr', usd: 12, tasks: 2 }, { project: `leak ${SECRET}`, usd: 2.8, tasks: 1 }],
+    carriedOver: { tasks: 2, lifetimeUsd: 60, costKnownTasks: 2 },
+    byProject: [{ project: 'kookr', usd: 12, tasks: 2, costKnownTasks: 2 }, { project: `leak ${SECRET}`, usd: 2.8, tasks: 1, costKnownTasks: 1 }],
     top: [{ taskId: 'aaaa1111', usd: 9 }, { taskId: 'gone0000', usd: 3 }],
   };
 
@@ -466,8 +466,41 @@ describe('read_spend (issue #4365)', () => {
     expect(none.content).toContain('none has reported a cost');
   });
 
+  test('does not print $0.00 for unpriced projects or carried-over tasks', async () => {
+    const unpriced = {
+      ...report,
+      spentUsd: 0,
+      costKnownTasks: 0,
+      coverage: 0,
+      carriedOver: { tasks: 2, lifetimeUsd: 0, costKnownTasks: 0 },
+      byProject: [{ project: 'kookr', usd: 0, tasks: 2, costKnownTasks: 0 }, { project: 'solo', usd: 0, tasks: 1, costKnownTasks: 0 }],
+      top: [],
+    };
+    const outcome = await dispatchLucyTool('read_spend', '{}', fakeSource({ tasks, spend: { '24h': unpriced } }), NOW);
+    expect(outcome.content).toContain('none has reported a cost');
+    expect(outcome.content).toContain('Those older tasks have not reported a cost yet, so their lifetime spend cannot be told.');
+    expect(outcome.content).toContain('- kookr: no cost reported yet from 2 tasks');
+    expect(outcome.content).toContain('- solo: no cost reported yet from 1 task');
+    expect(outcome.content).not.toContain('$0.00');
+  });
+
+  test('qualifies partial cost coverage on mixed projects and carried-over tasks', async () => {
+    const mixed = {
+      ...report,
+      spentUsd: 12,
+      tasks: 3,
+      costKnownTasks: 2,
+      coverage: 2 / 3,
+      carriedOver: { tasks: 3, lifetimeUsd: 40, costKnownTasks: 1 },
+      byProject: [{ project: 'kookr', usd: 12, tasks: 3, costKnownTasks: 2 }],
+    };
+    const outcome = await dispatchLucyTool('read_spend', '{}', fakeSource({ tasks, spend: { '24h': mixed } }), NOW);
+    expect(outcome.content).toContain('Those older tasks have cost $40.00 in all, since they started (cost known for 1 of 3).');
+    expect(outcome.content).toContain('- kookr: $12.00 from 3 tasks (cost known for 2 of 3)');
+  });
+
   test('caps the projects it lists and states the cut', async () => {
-    const many = Array.from({ length: 14 }, (_, i) => ({ project: `p${i}`, usd: 14 - i, tasks: 1 }));
+    const many = Array.from({ length: 14 }, (_, i) => ({ project: `p${i}`, usd: 14 - i, tasks: 1, costKnownTasks: 1 }));
     const outcome = await dispatchLucyTool('read_spend', '{}', fakeSource({ tasks, spend: { '24h': { ...report, byProject: many } } }), NOW);
     expect(outcome.content).toContain('- p9:');
     expect(outcome.content).not.toContain('- p10:');

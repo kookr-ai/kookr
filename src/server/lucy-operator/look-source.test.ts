@@ -35,7 +35,7 @@ describe('createLucyLookSource', () => {
   });
 
   test('board and spend(): carry the spend a deps function computes, and survive its failure (issue #4365)', () => {
-    const report = { window: '24h' as const, spentUsd: 3, tasks: 1, costKnownTasks: 1, coverage: 1, priorUsd: null, carriedOver: { tasks: 0, lifetimeUsd: 0 }, byProject: [], top: [] };
+    const report = { window: '24h' as const, spentUsd: 3, tasks: 1, costKnownTasks: 1, coverage: 1, priorUsd: null, carriedOver: { tasks: 0, lifetimeUsd: 0, costKnownTasks: 0 }, byProject: [], top: [] };
     const asked: string[] = [];
     const ok = source({ tasks: [], getSpend: (window) => { asked.push(window); return report; } });
     expect(ok.board().spend24h).toEqual(report);

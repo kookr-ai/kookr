@@ -514,7 +514,7 @@ describe('buildLucyOperatorPrompt', () => {
 });
 
 describe('the spend line of the last 24 hours (issue #4365)', () => {
-  const report = { window: '24h' as const, spentUsd: 14.8, tasks: 12, costKnownTasks: 11, coverage: 11 / 12, priorUsd: 18, carriedOver: { tasks: 0, lifetimeUsd: 0 }, byProject: [], top: [] };
+  const report = { window: '24h' as const, spentUsd: 14.8, tasks: 12, costKnownTasks: 11, coverage: 11 / 12, priorUsd: 18, carriedOver: { tasks: 0, lifetimeUsd: 0, costKnownTasks: 0 }, byProject: [], top: [] };
 
   test('shows the rolling figure, its change and its coverage when the server provides it', () => {
     const board = buildLucyBoard({ tasks: [], lifetimeSpendUsd: 1, quota: null, spend24h: report }, NOW);
