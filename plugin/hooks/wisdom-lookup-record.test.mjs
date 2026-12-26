@@ -229,7 +229,8 @@ describe('wisdom-lookup-record: no command text reaches the query or the log', (
       // Kookr's extra prefixes
       ['env TOKEN=SECRET22 git commit -m ok', 'commit'],
       ['timeout 30 gh pr create --body SECRET23', 'pr-create'],
-      ['git -C /tmp -c user.signingkey=SECRET24 commit -m ok', 'commit'],
+      // #4320: git -C now resolves to the target repo, so point it at repo (still testing secret stripping).
+      [`git -C ${repo} -c user.signingkey=SECRET24 commit -m ok`, 'commit'],
     ];
     const expected = { commit: queryFor('commit', repo), 'pr-create': queryFor('pr-create', repo) };
     const before = logLines().length;
@@ -337,5 +338,31 @@ describe('wisdom-lookup-record: the query (git state only)', () => {
     git(['commit', '-q', '-m', 'init'], detached);
     git(['checkout', '-q', '--detach'], detached);
     expect(queryFor('pr-create', detached)).toBe('open pull request');
+  });
+
+  it('resolves cd / pushd / git -C target directories without leaking the directory path into the query (#4320)', () => {
+    const wt = mkdtempSync(join(tmp, 'secret-wt-name-'));
+    git(['init', '-q', '-b', 'fix/worktree-branch'], wt);
+    writeFileSync(join(wt, 'README.md'), 'init');
+    git(['add', 'README.md'], wt);
+    git(['commit', '-q', '-m', 'init'], wt);
+    mkdirSync(join(wt, 'change'));
+    writeFileSync(join(wt, 'change', 'one-module.ts'), 'x');
+    git(['add', 'change/one-module.ts'], wt);
+
+    const rCd = runHook(bash(`cd "${wt}" && git commit -m "wip"`, plain));
+    expect(rCd.added).toHaveLength(1);
+    expect(rCd.added[0].query).toBe('commit change one module ts');
+    expect(rCd.added[0].query).not.toContain('secret-wt-name');
+
+    const rGitC = runHook(bash(`git -C "${wt}" commit -m "wip"`, plain));
+    expect(rGitC.added).toHaveLength(1);
+    expect(rGitC.added[0].query).toBe('commit change one module ts');
+    expect(rGitC.added[0].query).not.toContain('secret-wt-name');
+
+    const rPr = runHook(bash(`pushd "${wt}" && gh pr create --title "t"`, plain));
+    expect(rPr.added).toHaveLength(1);
+    expect(rPr.added[0].query).toBe('open pull request fix worktree branch');
+    expect(rPr.added[0].query).not.toContain('secret-wt-name');
   });
 });

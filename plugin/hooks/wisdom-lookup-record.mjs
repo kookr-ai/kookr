@@ -45,7 +45,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripPrefixes } from './merge-retarget-guard.mjs';
-import { gitInvocation } from './lib/git-command.mjs';
+import { gitInvocation, trackDir } from './lib/git-command.mjs';
 
 const MAX_QUERY = 200;
 const MAX_PATHS = 20;
@@ -140,11 +140,37 @@ function tokenize(command) {
   return tokens;
 }
 
-/** The decision point of one command segment (a word list), or null. */
-function decisionOf(seg) {
-  if (gitInvocation(seg, '/')?.sub === 'commit') return 'commit';
-  const w = stripPrefixes(seg);
-  if (w.length >= 3 && w[0].split('/').pop() === 'gh' && w[1] === 'pr' && w[2] === 'create') return 'pr-create';
+// Privacy rule note: decisionTargetFor resolves only the local git cwd
+// from `cd` / `pushd` / `git -C` (approved in #4320); never logged or queried.
+
+/**
+ * The decision point and local target directory a shell command runs in, or
+ * null. Approved under #4320: only the local git cwd is resolved from `cd` /
+ * `pushd` / `git -C` so staged paths and branch names come from the right
+ * worktree; the directory path itself never enters the query or logs.
+ */
+export function decisionTargetFor(command, fallbackCwd = process.cwd()) {
+  const tokens = tokenize(command);
+  if (!tokens) return null;
+  const dirState = { dir: fallbackCwd };
+  const seg = [];
+  for (const t of [...tokens, SEP]) {
+    if (t !== SEP) { seg.push(t); continue; }
+    if (seg.length > 0) {
+      const cmdDir = trackDir(seg, dirState);
+      if (cmdDir !== null) {
+        const w = stripPrefixes(seg);
+        const gitInv = gitInvocation(seg, cmdDir);
+        if (gitInv?.sub === 'commit') {
+          return { point: 'commit', cwd: gitInv.dir };
+        }
+        if (w.length >= 3 && w[0].split('/').pop() === 'gh' && w[1] === 'pr' && w[2] === 'create') {
+          return { point: 'pr-create', cwd: cmdDir };
+        }
+      }
+    }
+    seg.length = 0;
+  }
   return null;
 }
 
@@ -155,16 +181,7 @@ function decisionOf(seg) {
  * decision points.
  */
 export function pointFor(command) {
-  const tokens = tokenize(command);
-  if (!tokens) return null;
-  const seg = [];
-  for (const t of [...tokens, SEP]) {
-    if (t !== SEP) { seg.push(t); continue; }
-    const point = seg.length > 0 ? decisionOf(seg) : null;
-    seg.length = 0;
-    if (point) return point;
-  }
-  return null;
+  return decisionTargetFor(command)?.point ?? null;
 }
 
 /** Run git without a shell; returns raw stdout, or '' on any failure. */
@@ -210,9 +227,10 @@ export function queryFor(point, cwd = process.cwd(), env = process.env) {
 export function record(event, env = process.env) {
   const command = event?.tool_input?.command;
   if ((event?.tool_name ?? 'Bash') !== 'Bash' || typeof command !== 'string') return null;
-  const point = pointFor(command);
-  if (!point) return null;
-  const cwd = typeof event.cwd === 'string' && event.cwd ? event.cwd : process.cwd();
+  const baseCwd = typeof event.cwd === 'string' && event.cwd ? event.cwd : process.cwd();
+  const target = decisionTargetFor(command, baseCwd);
+  if (!target) return null;
+  const { point, cwd } = target;
   const r = spawnSync('wisdom', ['lookup', queryFor(point, cwd, env), '--point', point, '--role', 'hook'], {
     env, stdio: 'ignore', timeout: LOOKUP_TIMEOUT_MS,
   });
