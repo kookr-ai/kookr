@@ -41,6 +41,8 @@ export interface AskRouteDeps {
   /** Task title and status, so a listed ask can say which task asked and whether it has ended. Absent: those fields are left out. */
   taskName?: TaskNameLookup;
   taskStatus?: TaskStatusLookup;
+  /** Task's playbook chain id, so another run of the same chain may withdraw an earlier question. */
+  taskChainId?: (taskId: string) => string | undefined;
 }
 
 const ASK_STATES: readonly AskState[] = ['pending', 'answered', 'expired', 'cancelled'];
@@ -173,11 +175,16 @@ export function registerAskRoutes(app: Hono, deps: AskRouteDeps): void {
   });
 
   // Withdraw a pending question (issue #4295). Body: `{ callerTaskId? }`. The asking task (its own
-  // `KOOKR_TASK_ID`) or the operator (no `callerTaskId`) may withdraw a task's question; any other task
-  // gets 403. Kookr's own questions (`ask.system`) are never withdrawn over HTTP: Kookr closes them
-  // itself once they are settled, so whatever id a caller sends, or omits, it gets 403. The server has
-  // no per-task credential, so the caller id is taken on trust (like keep-alive, #4241): this stops a
-  // task from withdrawing another task's question by mistake, not one that lies about who it is.
+  // `KOOKR_TASK_ID`), another run in the same playbook chain, or the operator (no `callerTaskId`) may
+  // withdraw a task's question; any other task gets 403. Kookr's own questions (`ask.system`) are
+  // never withdrawn over HTTP: Kookr closes them itself once they are settled, so whatever id a caller
+  // sends, or omits, it gets 403. The server has no per-task credential, so the caller id is taken on
+  // trust (like keep-alive, #4241): this stops a task from withdrawing another task's question by
+  // mistake, not one that lies about who it is.
+  const sameChain = (a: string, b: string): boolean => {
+    const ca = deps.taskChainId?.(a);
+    return ca !== undefined && ca === deps.taskChainId?.(b);
+  };
   app.post('/api/asks/:id/cancel', async (c) => {
     if (!service) return c.json({ error: 'ask not found', code: 'not_found' }, 404);
     const raw = await c.req.text().catch(() => '');
@@ -198,10 +205,17 @@ export function registerAskRoutes(app: Hono, deps: AskRouteDeps): void {
     if (existing.system !== undefined) {
       return c.json({ error: 'this question was asked by Kookr itself; answer it instead of withdrawing it', code: 'system_ask' }, 403);
     }
-    if (callerTaskId !== undefined && callerTaskId !== existing.taskId) {
-      return c.json({ error: `only the task that asked (${existing.taskId}) or the operator can withdraw this question`, code: 'not_asker' }, 403);
+    const callerIsAsker = callerTaskId === undefined || callerTaskId === existing.taskId;
+    const callerInSameChain = callerTaskId !== undefined
+      && callerTaskId !== existing.taskId
+      && sameChain(callerTaskId, existing.taskId);
+    if (!callerIsAsker && !callerInSameChain) {
+      return c.json({ error: `only the task that asked (${existing.taskId}), another run in its chain, or the operator can withdraw this question`, code: 'not_asker' }, 403);
     }
-    const result = await service.cancel(existing.id);
+    const result = await service.cancel(
+      existing.id,
+      callerInSameChain ? '🚫 Cancelled by a later run of the same chain.' : undefined,
+    );
     if (!result.ok) {
       return result.reason === 'not_found'
         ? c.json({ error: 'ask not found', code: 'not_found' }, 404)

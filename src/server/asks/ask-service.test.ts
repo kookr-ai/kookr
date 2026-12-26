@@ -960,6 +960,62 @@ describe('ask routes', () => {
       expect((await cancel(app, one.id, { callerTaskId: 7 })).status).toBe(400);
       expect(h.store.get(one.id)?.state).toBe('pending');
     });
+
+    it('lets another run of the same chain withdraw a question, with a chain note, and blocks cross-chain/non-chain/missing callers (D5-F2)', async () => {
+      const chains: Record<string, string | undefined> = {
+        t1: 'chain-a',
+        t2: 'chain-a',
+        t3: 'chain-b',
+        t4: undefined,
+        t5: undefined,
+      };
+      h.statuses.set('t3', 'running' as TaskStatus);
+      h.statuses.set('t4', 'running' as TaskStatus);
+      h.statuses.set('t5', 'running' as TaskStatus);
+      const app = new Hono();
+      registerAskRoutes(app, { service: h.service, taskChainId: (id) => chains[id] });
+
+      // Same chain: allowed with chain note.
+      const sameChainAsk = await createOk({ taskId: 't1', question: 'Same chain?' });
+      const sameRes = await cancel(app, sameChainAsk.id, { callerTaskId: 't2' });
+      expect(sameRes.status).toBe(200);
+      expect(h.store.get(sameChainAsk.id)?.state).toBe('cancelled');
+      expect(h.notifier.finalizeAsk).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: sameChainAsk.id }),
+        expect.stringContaining('Cancelled by a later run of the same chain.'),
+      );
+
+      // Cross-chain: 403 not_asker with updated error message.
+      const crossAsk = await createOk({ taskId: 't1', question: 'Cross chain?' });
+      const crossRes = await cancel(app, crossAsk.id, { callerTaskId: 't3' });
+      expect(crossRes.status).toBe(403);
+      const crossBody = await crossRes.json();
+      expect(crossBody.code).toBe('not_asker');
+      expect(crossBody.error).toContain('another run in its chain');
+      expect(h.store.get(crossAsk.id)?.state).toBe('pending');
+
+      // Missing task lookup (caller unknown, asker unknown): 403 not_asker.
+      const missingRes = await cancel(app, crossAsk.id, { callerTaskId: 'does-not-exist' });
+      expect(missingRes.status).toBe(403);
+      expect((await missingRes.json()).code).toBe('not_asker');
+
+      // Two non-chain tasks (undefined === undefined must never match): 403 not_asker.
+      const nonChainAsk = await createOk({ taskId: 't4', question: 'Non chain?' });
+      const nonChainRes = await cancel(app, nonChainAsk.id, { callerTaskId: 't5' });
+      expect(nonChainRes.status).toBe(403);
+      expect((await nonChainRes.json()).code).toBe('not_asker');
+      expect(h.store.get(nonChainAsk.id)?.state).toBe('pending');
+
+      // System ask: still 403 system_ask even if taskChainId claims a shared chain.
+      const sysApp = new Hono();
+      registerAskRoutes(sysApp, { service: h.service, taskChainId: () => 'chain-a' });
+      const sys = await h.service.createSystem({ system: 'interrupted-tasks', question: 'Resume?', options: ['Resume', 'Leave'] });
+      if (!sys.ok) throw new Error(JSON.stringify(sys.error));
+      const sysRes = await cancel(sysApp, sys.ask.id, { callerTaskId: 't2' });
+      expect(sysRes.status).toBe(403);
+      expect((await sysRes.json()).code).toBe('system_ask');
+      expect(h.store.get(sys.ask.id)?.state).toBe('pending');
+    });
   });
 
   it('adds the task name and whether the task has ended to each listed or read ask, in the same order', async () => {

@@ -2430,6 +2430,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     launchTask: (opts, serverOpts) => launchTask(launchServiceDeps, opts, serverOpts),
     resolveAutomationProjectId: (cwd) => getProjectId(cwd),
     monitor,
+    listAsks: () => askService?.all() ?? [],
     // Same provider-pause check the completion sweeps use (issue #1667).
     isProviderPaused: (task) => {
       const agentId = task.sessions[task.sessions.length - 1]?.tmuxSession;
@@ -3461,6 +3462,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       },
       taskName: (taskId) => taskStore.getTask(taskId)?.name,
       taskStatus: (taskId) => taskStore.getTask(taskId)?.status,
+      taskChainId: (taskId) => taskStore.getTask(taskId)?.chain?.chainId,
     },
     ...(issueClaimServices ? {
       issueClaims: {

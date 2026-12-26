@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CHAIN_ASK_FIELD_MAX_CHARS,
+  CHAIN_ASK_MAX_RESOLVED,
   CHAIN_MAX_LAUNCH_FAILURES,
   CHAIN_MIN_HEALTHY_ITERATION_MS,
   CHAIN_RUNAWAY_STREAK,
@@ -8,6 +10,7 @@ import {
   initialChainState,
   renderChainPreamble,
   validateChainSpec,
+  type ChainAskSummary,
   type ChainTipView,
 } from './playbook-chain.js';
 import { CHAIN_TIME_ONLY_SAFETY_CAP, type TaskChainState } from '../shared/contracts/playbook-chain.js';
@@ -237,5 +240,67 @@ describe('renderChainPreamble', () => {
   it('omits the count for a time-only chain', () => {
     const text = renderChainPreamble(chain({ iteration: 2, maxIterations: undefined, deadlineAt: '2026-11-15T06:00:00.000Z' }));
     expect(text.split('\n')[0]).toBe('## Kookr chain — iteration 2 (runs until 2026-11-15 06:00 UTC)');
+  });
+
+  it('keeps the preamble byte-for-byte identical when priorAsks is omitted or empty', () => {
+    const c = chain({ iteration: 2, maxIterations: 5 });
+    const without = renderChainPreamble(c);
+    expect(renderChainPreamble(c, undefined)).toBe(without);
+    expect(renderChainPreamble(c, [])).toBe(without);
+    expect(without).not.toContain('Earlier questions in this chain');
+  });
+
+  it('renders answered, pending, declined, expired, and cancelled asks concisely', () => {
+    const prior: ChainAskSummary[] = [
+      { id: 'a1', iteration: 1, state: 'answered', resolution: 'answered', question: 'Ship it?', answer: 'Yes' },
+      { id: 'p1', iteration: 1, state: 'pending', question: 'Rotate key?' },
+      { id: 'd1', iteration: 2, state: 'cancelled', resolution: 'dismissed', question: 'Rename folder?' },
+      { id: 'e1', iteration: 2, state: 'expired', resolution: 'expired', question: 'Delete backup?' },
+      { id: 'c1', iteration: 2, state: 'cancelled', resolution: 'cancelled', question: 'Bump dep?' },
+    ];
+    const text = renderChainPreamble(chain({ iteration: 3, maxIterations: 5 }), prior);
+    expect(text).toContain('### Earlier questions in this chain');
+    expect(text).toContain('[iter 1] Q: Ship it? -> A: Yes');
+    expect(text).toContain('[iter 1] [open — withdraw with: kookr ask cancel p1] Q: Rotate key?');
+    expect(text).toContain('[iter 2] [declined] Q: Rename folder?');
+    expect(text).toContain('[iter 2] [expired] Q: Delete backup?');
+    expect(text).toContain('[iter 2] [cancelled] Q: Bump dep?');
+  });
+
+  it('normalizes whitespace to single-line and truncates long question and answer fields', () => {
+    const longQ = `first line\n  second   line ${'q'.repeat(CHAIN_ASK_FIELD_MAX_CHARS + 50)}`;
+    const longA = `ans\nline\t${'a'.repeat(CHAIN_ASK_FIELD_MAX_CHARS + 50)}`;
+    const text = renderChainPreamble(chain({ iteration: 2 }), [
+      { id: 'x1', iteration: 1, state: 'answered', question: longQ, answer: longA },
+    ]);
+    const section = text.split('### Earlier questions in this chain\n')[1]!;
+    expect(section.split('\n')).toHaveLength(1);
+    expect(section).toContain('Q: first line second line ');
+    expect(section).toContain('-> A: ans line ');
+    expect(section).toContain('…');
+    expect(section.length).toBeLessThan(CHAIN_ASK_FIELD_MAX_CHARS * 2 + 40);
+  });
+
+  it('keeps all pending asks when truncating resolved asks past the cap', () => {
+    const prior: ChainAskSummary[] = [
+      { id: 'pend-old', iteration: 1, state: 'pending', question: 'Still open from iter 1?' },
+      ...Array.from({ length: CHAIN_ASK_MAX_RESOLVED + 3 }, (_, i) => ({
+        id: `ans-${i}`,
+        iteration: 1,
+        state: 'answered' as const,
+        question: `Resolved Q${i}?`,
+        answer: `A${i}`,
+      })),
+      { id: 'pend-new', iteration: 2, state: 'pending', question: 'Still open from iter 2?' },
+    ];
+    const text = renderChainPreamble(chain({ iteration: 3 }), prior);
+    expect(text).toContain('(3 earlier resolved questions omitted)');
+    expect(text).toContain('kookr ask cancel pend-old');
+    expect(text).toContain('kookr ask cancel pend-new');
+    expect(text).not.toContain('Resolved Q0?');
+    expect(text).not.toContain('Resolved Q1?');
+    expect(text).not.toContain('Resolved Q2?');
+    expect(text).toContain('Resolved Q3?');
+    expect(text).toContain(`Resolved Q${CHAIN_ASK_MAX_RESOLVED + 2}?`);
   });
 });

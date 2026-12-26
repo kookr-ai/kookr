@@ -24,6 +24,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { askWasAnnounced, type AskRecord } from '../shared/contracts/asks.js';
 import type { LaunchOpts } from '../shared/contracts/launch.js';
 import type { TaskLaunchSource } from '../shared/contracts/task.js';
 import { isChainSettled, type ChainEndReason, type ChainSpec, type TaskChainState } from '../shared/contracts/playbook-chain.js';
@@ -38,6 +39,7 @@ import {
   earliestSessionStart,
   initialChainState,
   renderChainPreamble,
+  type ChainAskSummary,
 } from '../core/playbook-chain.js';
 import {
   AutomationKillSwitchError,
@@ -90,6 +92,8 @@ export interface PlaybookChainServiceDeps {
     getAgentEvents(agentId: string): AgentEvent[];
     getOutstandingSubagentCount(agentId: string): number;
   };
+  /** Stored operator asks, read without sweeping expiry, so a successor sees earlier runs' Q&A. */
+  listAsks?: () => readonly AskRecord[];
   /** True while the task's provider is paused (billing/quota); never idle-close those. */
   isProviderPaused?: (task: Task) => boolean;
   /**
@@ -488,14 +492,59 @@ export class PlaybookChainService {
       ...(intent?.modelTier === undefined && intent?.model ? { model: intent.model } : {}),
     });
     const automationProjectId = await this.deps.resolveAutomationProjectId(prepared.launchOpts.cwd);
+    const priorAsks = this.collectChainAsks(next.chainId);
     return this.deps.launchTask(
       {
-        ...chainLaunchOpts(prepared, next, 'chain'),
+        ...chainLaunchOpts(prepared, next, 'chain', priorAsks),
         parentTaskId: tip.id,
         ...(intent?.modelTier !== undefined ? { modelTier: intent.modelTier } : {}),
       },
       { deliveryPolicy: prepared.deliveryPolicy, automationProjectId, chain: next },
     );
+  }
+
+  /**
+   * Collect announced, non-system asks from earlier iterations of the chain so
+   * the successor sees prior answers and still-open questions. Because
+   * `listAsks` does not run `sweepExpired()`, overdue pending asks are
+   * reported as `expired` here.
+   */
+  private collectChainAsks(chainId: string): ChainAskSummary[] {
+    const allAsks = this.deps.listAsks?.() ?? [];
+    if (allAsks.length === 0) return [];
+    const iterationsByTask = new Map<string, number>();
+    for (const task of this.listChain(chainId)) {
+      if (task.chain) iterationsByTask.set(task.id, task.chain.iteration);
+    }
+    const nowMs = this.now().getTime();
+    return allAsks
+      .filter((ask) => {
+        if (ask.system !== undefined) return false;
+        if (!iterationsByTask.has(ask.taskId)) return false;
+        if (ask.resolution === 'delivery_failed') return false;
+        if (!askWasAnnounced(ask)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const iterDiff = iterationsByTask.get(a.taskId)! - iterationsByTask.get(b.taskId)!;
+        return iterDiff !== 0 ? iterDiff : a.createdAt - b.createdAt;
+      })
+      .map((ask): ChainAskSummary => {
+        const overdue = ask.state === 'pending' && ask.expiresAt <= nowMs;
+        const state = overdue ? 'expired' : ask.state;
+        const resolution = overdue ? 'expired' : ask.resolution;
+        const answer = ask.answer
+          ? (ask.answer.kind === 'text' ? ask.answer.text : ask.answer.label)
+          : undefined;
+        return {
+          id: ask.id,
+          iteration: iterationsByTask.get(ask.taskId)!,
+          state,
+          ...(resolution !== undefined ? { resolution } : {}),
+          question: ask.question,
+          ...(answer !== undefined ? { answer } : {}),
+        };
+      });
   }
 
   /**
@@ -569,10 +618,15 @@ export class PlaybookChainService {
 }
 
 /** Launch options shared by the first iteration and every successor. */
-function chainLaunchOpts(prepared: PreparedPlaybookLaunch, chain: TaskChainState, launchSource: TaskLaunchSource): LaunchOpts {
+function chainLaunchOpts(
+  prepared: PreparedPlaybookLaunch,
+  chain: TaskChainState,
+  launchSource: TaskLaunchSource,
+  priorAsks?: readonly ChainAskSummary[],
+): LaunchOpts {
   return {
     ...prepared.launchOpts,
-    prompt: `${renderChainPreamble(chain)}\n\n${prepared.launchOpts.prompt}`,
+    prompt: `${renderChainPreamble(chain, priorAsks)}\n\n${prepared.launchOpts.prompt}`,
     // Each iteration completes as soon as its agent raises completion-ready,
     // so the chain does not wait out the one-hour review grace between
     // iterations.
