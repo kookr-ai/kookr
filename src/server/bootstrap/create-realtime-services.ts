@@ -10,6 +10,7 @@ import type { AgentState, Monitor } from '../../core/monitor.js';
 import type { PrLessonsStateHolder } from '../../core/pr-lessons-discovery.js';
 import type { ProjectConfigStore } from '../../core/project-config-store.js';
 import type { ProjectSidebarStore } from '../../core/project-sidebar-store.js';
+import { isSafeGithubProjectId } from '../../core/project-identity.js';
 import { MAX_TRACKED_REPOS, type ProjectRepoHealth } from '../../core/project-summary.js';
 import type { SkillDiscoveryStateHolder } from '../../core/skill-tracked-repo-discovery.js';
 import type { TaskStore } from '../../core/tasks.js';
@@ -398,7 +399,7 @@ export async function createRealtimeServices(deps: RealtimeServicesDeps): Promis
     }));
     if (projectSummaryGitHubDeps) {
       projectSummaryGitHubDeps.setTrackedGithubRepos(
-        projects.map((s) => s.project).slice(0, MAX_TRACKED_REPOS),
+        projects.map((s) => s.project).filter(isSafeGithubProjectId).slice(0, MAX_TRACKED_REPOS),
       );
     }
     broadcastToAll({ type: 'projectSummaries', projects });

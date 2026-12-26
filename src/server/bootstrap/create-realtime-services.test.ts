@@ -11,6 +11,7 @@ import { Monitor } from '../../core/monitor.js';
 import { OssAttemptStore } from '../../core/oss-attempt-store.js';
 import { PrLessonsDiscovery, PrLessonsStateHolder } from '../../core/pr-lessons-discovery.js';
 import { ProjectConfigStore } from '../../core/project-config-store.js';
+import { MAX_TRACKED_REPOS } from '../../core/project-summary.js';
 import { ProjectSidebarStore } from '../../core/project-sidebar-store.js';
 import { SkillDiscoveryStateHolder, SkillTrackedRepoDiscovery } from '../../core/skill-tracked-repo-discovery.js';
 import { TaskStore } from '../../core/tasks.js';
@@ -50,6 +51,7 @@ async function createTestRealtimeServices(
     monitor?: Monitor;
     adapterRegistry?: AdapterRegistry;
     ossAttemptStore?: OssAttemptStore;
+    projectConfigStore?: ProjectConfigStore;
     serverEpoch?: string;
     enableWsDelta?: boolean;
     getObservedActivitySnapshot?: RealtimeServicesDeps['getObservedActivitySnapshot'];
@@ -70,7 +72,7 @@ async function createTestRealtimeServices(
     adapterRegistry,
     serverCwd: '/repo',
     ledgerAnalytics: new LedgerAnalytics(ossAttemptStore),
-    projectConfigStore: new ProjectConfigStore(tempDir),
+    projectConfigStore: overrides.projectConfigStore ?? new ProjectConfigStore(tempDir),
     projectSidebarStore: new ProjectSidebarStore(tempDir),
     skillDiscoveryState: new SkillDiscoveryStateHolder(new SkillTrackedRepoDiscovery(join(tempDir, 'claude'))),
     prLessonsState: new PrLessonsStateHolder(new PrLessonsDiscovery(join(tempDir, 'claude'))),
@@ -580,6 +582,48 @@ describe('createRealtimeServices', () => {
 
       expect(ownerSent.filter((m) => m.type === 'observed.snapshot')).toHaveLength(1);
       expect(viewerSent.filter((m) => m.type === 'observed.snapshot')).toHaveLength(0);
+    });
+  });
+
+  describe('broadcastProjectSummaries', () => {
+    test('filters to safe GitHub project ids before applying MAX_TRACKED_REPOS', async () => {
+      tempDir = mkdtempSync(join(tmpdir(), 'kookr-realtime-'));
+      const projectConfigStore = new ProjectConfigStore(tempDir);
+
+      // Seed MAX_TRACKED_REPOS local/* projects that survive filterTempLocalProjects
+      // and sort ahead of github.com/zzz/* so an unfiltered slice would drop every
+      // GitHub repo from the scanner's tracked set.
+      for (let i = 0; i < MAX_TRACKED_REPOS; i += 1) {
+        const suffix = String(i).padStart(3, '0');
+        projectConfigStore.setConfig(`local/aaa-${suffix}`, {
+          tracked: true,
+          localPath: `/repos/aaa-${suffix}`,
+        });
+      }
+      for (let i = 0; i < MAX_TRACKED_REPOS + 1; i += 1) {
+        const suffix = String(i).padStart(3, '0');
+        projectConfigStore.setConfig(`github.com/zzz/repo-${suffix}`, {
+          tracked: true,
+        });
+      }
+
+      const realtime = await createTestRealtimeServices(tempDir, { projectConfigStore });
+      const setTrackedGithubRepos = vi.fn<(repos: string[]) => void>();
+      realtime.setProjectSummaryGitHubDeps({
+        getRepoHealthSnapshot: () => new Map(),
+        getTaskGithubReferences: () => [],
+        getGithubRefOpenState: () => undefined,
+        setTrackedGithubRepos,
+      });
+
+      realtime.broadcastProjectSummaries();
+
+      expect(setTrackedGithubRepos).toHaveBeenCalledOnce();
+      const tracked = setTrackedGithubRepos.mock.calls[0]![0];
+      expect(tracked).toHaveLength(MAX_TRACKED_REPOS);
+      expect(tracked.every((id) => id.startsWith('github.com/zzz/'))).toBe(true);
+      expect(tracked).toContain('github.com/zzz/repo-000');
+      expect(tracked).not.toContain(`github.com/zzz/repo-${String(MAX_TRACKED_REPOS).padStart(3, '0')}`);
     });
   });
 });
