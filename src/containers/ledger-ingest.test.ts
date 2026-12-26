@@ -165,7 +165,7 @@ describe('real HookFileWatcher on a spool ledger', () => {
     writeFileSync(join(dir, 'hostsecret'), '{"stolen":1}\n');
     symlinkSync(join(dir, 'hostsecret'), loc.file);
     ing.attach('task1', 'tok123', { adopt: true });
-    await new Promise((r) => setTimeout(r, 300));
+    await until(() => errorCount() > 0);
     expect(seen).toEqual([]);
   });
 
@@ -227,7 +227,7 @@ describe('real HookFileWatcher on a spool ledger', () => {
     const loc = await ing.prepare('task1', 'tok123');
     ing.attach('task1', 'tok123');
     appendFileSync(loc.file, 'y'.repeat(17 * 1024 * 1024));
-    await new Promise((r) => setTimeout(r, 1500));
+    await until(() => errorCount() > 0);
     truncateSync(loc.file, 0);
     appendFileSync(loc.file, '{"n":"first"}\n{"n":"second"}\n');
     await until(() => seen.length >= 2);
@@ -267,7 +267,7 @@ describe('real HookFileWatcher on a spool ledger', () => {
       return r;
     };
     appendFileSync(loc.file, '{"n":2}\n');
-    await new Promise((r) => setTimeout(r, 600));
+    await until(() => seen.some((s) => s.raw === '{"n":2}'));
     expect(seen.map((s) => s.raw)).not.toContain('{"host":"SECRET"}');
   });
 
@@ -317,7 +317,7 @@ describe('real HookFileWatcher on a spool ledger', () => {
     renameSync(loc.file, `${loc.file}.1`);
     writeFileSync(loc.file, '{"n":"fresh"}\n', { mode: 0o600 });
     ing.detach('task1', 'tok123'); // detached before/while the tick recovers the tail
-    await new Promise((r) => setTimeout(r, 400));
+    await until(() => !watcher.isWatching(loc.sessionKey));
     expect(watcher.isWatching(loc.sessionKey)).toBe(false);
     const countAfterDetach = seen.length;
     appendFileSync(loc.file, '{"n":"post-detach"}\n');
