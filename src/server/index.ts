@@ -48,7 +48,10 @@ import { ClaudeAccountQuotaStore } from './claude-account-quota-store.js';
 import { resetSourceForTask } from './claude-account-reset-source.js';
 import { FinishedAwaitingAckTtlReclaimMetrics } from './finished-awaiting-ack-ttl-sweep.js';
 import { HungSuspectTtlReclaimMetrics } from './hung-suspect-ttl-sweep.js';
-import { createSessionJobSnapshotter } from './session-job-snapshot.js';
+import { createSessionJobSnapshotter, liveSessionIdOf } from './session-job-snapshot.js';
+import { GuardedInputSender } from './guarded-input-sender.js';
+import { HostFreezeBreakerService, readHostFreezeBreakerConfigFromEnv } from './host-freeze-breaker-service.js';
+import { FreezeHostSampler, GpuLatencyProbe, readStartTicks, scanFreezeProcesses } from './host-freeze-sampler.js';
 import { readGpuComputePids, readProcessTable } from '../adapters/process-tree.js';
 import { guardChoiceDialog } from '../core/choice-dialog-guard.js';
 import { FirstHookMissMetrics } from './first-hook-deadline-sweep.js';
@@ -2369,6 +2372,41 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     },
   });
 
+  // Host freeze breaker: a 2 s loop that watches for the conditions behind
+  // the 2026-12-26 WSL2 host freeze (GPU channel stall, VRAM at the spill line,
+  // memory thrash), stops the one task job causing it, and tells that task.
+  // Default `enforce` stops the job; `KOOKR_FREEZE_BREAKER=observe` only
+  // records incidents, `off` disables.
+  const hostFreezeBreakerSender = new GuardedInputSender({
+    adapter,
+    isAwaitingChoice: (sessionId) => monitor.isAwaitingChoice(sessionId),
+  });
+  // Under Vitest the breaker stays off unless a test sets KOOKR_FREEZE_BREAKER:
+  // server harnesses must not time the host's real nvidia-smi.
+  const hostFreezeBreakerConfig = readHostFreezeBreakerConfigFromEnv(
+    process.env.VITEST && process.env.KOOKR_FREEZE_BREAKER == null
+      ? { ...process.env, KOOKR_FREEZE_BREAKER: 'off' }
+      : process.env,
+    join(kookrDir, 'freeze-breaker-incidents.jsonl'),
+  );
+  const hostFreezeBreakerService = new HostFreezeBreakerService({
+    getConfig: () => hostFreezeBreakerConfig,
+    sampler: new FreezeHostSampler({
+      gpu: new GpuLatencyProbe({
+        timeoutMs: hostFreezeBreakerConfig.thresholds.gpuProbeTimeoutMs,
+        intervalMs: 5_000,
+      }),
+    }),
+    scanProcesses: (windowMs) => scanFreezeProcesses(windowMs),
+    listActiveTasks: () => taskStore.viewTasks()
+      .filter((task) => task.status === 'inProgress')
+      .map((task) => ({ taskId: task.id, sessionId: liveSessionIdOf(task) ?? null })),
+    getSessionRootPid: async (sessionId) => (await terminalBackend.getSessionRootPid?.(sessionId)) ?? null,
+    sendLine: async (sessionId, text) => (await hostFreezeBreakerSender.send(sessionId, text)).outcome,
+    readStartTicks: (pid) => readStartTicks(pid),
+    signal: (pid, sig) => process.kill(pid, sig),
+  });
+
   let remoteLaunchBroker: import('../remote/launch-broker.js').RemoteLaunchBroker | undefined;
   if (process.env.KOOKR_RELAY_URL?.trim()) {
     const { createRemoteLaunchBrokerFromEnv, remoteLaunchFeatureEnabled } = await import('../remote/launch-broker.js');
@@ -4508,6 +4546,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     postRecoveryService,
     resourceStatusService,
     resourceWatchdogService,
+    hostFreezeBreakerService,
     findingEvidenceReviewSampler,
     scheduledWorktreeReclaimRunner,
     umbrellaChainAdvancer,

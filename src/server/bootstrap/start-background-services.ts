@@ -11,6 +11,7 @@ import type { PostRecoveryService } from '../post-recovery-service.js';
 import type { ServerMessage } from '../../shared/contracts/messages.js';
 import type { ResourceStatusService } from '../resource-status-service.js';
 import type { ResourceWatchdogService } from '../resource-watchdog-service.js';
+import type { HostFreezeBreakerService } from '../host-freeze-breaker-service.js';
 import type { FindingEvidenceReviewSampler } from '../finding-evidence-review-sampler.js';
 import type { ScheduledWorktreeReclaimRunner } from '../scheduled-worktree-reclaim-runner.js';
 import type { UmbrellaChainAdvancer } from '../use-cases/umbrella-chain-advancer.js';
@@ -43,6 +44,7 @@ export interface BackgroundServicesDeps {
   resourceStatusService?: ResourceStatusService;
   /** Host-pressure actuator (issue #1724). No-op when disabled via env. */
   resourceWatchdogService?: Pick<ResourceWatchdogService, 'start' | 'stop'>;
+  hostFreezeBreakerService?: Pick<HostFreezeBreakerService, 'start' | 'stop'>;
   findingEvidenceReviewSampler?: Pick<FindingEvidenceReviewSampler, 'start' | 'stop'>;
   /** Unattended worktree-reclaim scheduler (issue #1578). No-op unless configured. */
   scheduledWorktreeReclaimRunner?: Pick<ScheduledWorktreeReclaimRunner, 'start' | 'stop'>;
@@ -76,6 +78,7 @@ export function startBackgroundServices(deps: BackgroundServicesDeps): Backgroun
 
   deps.resourceStatusService?.start();
   deps.resourceWatchdogService?.start();
+  deps.hostFreezeBreakerService?.start();
 
   return {
     timerHandles,
@@ -97,6 +100,7 @@ export function startBackgroundServices(deps: BackgroundServicesDeps): Backgroun
       deps.githubScanner.stop();
       deps.resourceStatusService?.stop();
       deps.resourceWatchdogService?.stop();
+      deps.hostFreezeBreakerService?.stop();
       deps.findingEvidenceReviewSampler?.stop();
       await deps.scheduledWorktreeReclaimRunner?.stop();
       await deps.umbrellaChainAdvancer?.stop();
