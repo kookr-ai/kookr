@@ -24,6 +24,7 @@ import {
   runOpsDigestCli,
   type OpsDigestSnapshot,
 } from './kookr-ops-digest.js';
+import { STARVATION_ALERT_WINDOW_MS } from '../core/pipeline-starvation.js';
 import { LastGoodHealthWriter, LAST_GOOD_HEALTH_SIZE_CAP_BYTES, type LastGoodHealthRead } from '../server/last-good-health.js';
 
 function captureConsole() {
@@ -884,6 +885,169 @@ describe('collectOpsDigestWarnings', () => {
     for (const path of paths) {
       expect(text).toContain(path);
     }
+  });
+
+  describe('pipelineStarvation filtering (R6-F8)', () => {
+    const NOW = Date.parse('2026-09-15T12:00:00.000Z');
+    const STALE_ISO = new Date(NOW - STARVATION_ALERT_WINDOW_MS - 1).toISOString();
+    const BOUNDARY_ISO = new Date(NOW - STARVATION_ALERT_WINDOW_MS).toISOString();
+    const FRESH_ISO = new Date(NOW - 30 * 60 * 1000).toISOString();
+
+    it('suppresses stale lastBlockedEmptyAt (>12h) while fresh and boundary entries warn', () => {
+      const { warnings, signals } = collectOpsDigestWarnings({
+        pipelineStarvation: {
+          repos: {
+            'owner/stale': {
+              repo: 'owner/stale',
+              consecutiveBlockedEmpty: 4,
+              lastBlockedEmptyAt: STALE_ISO,
+            },
+            'owner/boundary': {
+              repo: 'owner/boundary',
+              consecutiveBlockedEmpty: 2,
+              lastBlockedEmptyAt: BOUNDARY_ISO,
+            },
+            'owner/fresh': {
+              repo: 'owner/fresh',
+              consecutiveBlockedEmpty: 3,
+              lastBlockedEmptyAt: FRESH_ISO,
+            },
+          },
+        },
+      }, { nowMs: NOW });
+
+      expect(signals.pipelineStarvationElevated).toBe(2);
+      const starvationWarning = warnings.find((w) => w.path.startsWith('pipelineStarvation.repos.'));
+      expect(starvationWarning?.path).toBe('pipelineStarvation.repos.owner/boundary.consecutiveBlockedEmpty');
+      expect(starvationWarning?.summary).toContain('(+1 more repo(s))');
+      expect(starvationWarning?.value).toEqual({
+        elevated: 2,
+        top: { repo: 'owner/boundary', consecutiveBlockedEmpty: 2 },
+      });
+    });
+
+    it('keeps warning when lastBlockedEmptyAt is missing or unparseable', () => {
+      const { warnings, signals } = collectOpsDigestWarnings({
+        pipelineStarvation: {
+          repos: {
+            'owner/missing': { repo: 'owner/missing', consecutiveBlockedEmpty: 2 },
+            'owner/invalid': {
+              repo: 'owner/invalid',
+              consecutiveBlockedEmpty: 1,
+              lastBlockedEmptyAt: 'not-an-iso-date',
+            },
+          },
+        },
+      }, { nowMs: NOW });
+
+      expect(signals.pipelineStarvationElevated).toBe(2);
+      const starvationWarning = warnings.find((w) => w.path.startsWith('pipelineStarvation.repos.'));
+      // Sorted alphabetically: owner/invalid is top, owner/missing is counted in +1 more.
+      expect(starvationWarning?.path).toBe('pipelineStarvation.repos.owner/invalid.consecutiveBlockedEmpty');
+      expect(starvationWarning?.summary).toContain('(+1 more repo(s))');
+    });
+
+    it('suppresses paused projects while preserving the pausedProjectIds warning and unpaused repos', () => {
+      const { warnings, signals } = collectOpsDigestWarnings({
+        projectAutomation: {
+          pausedProjectIds: ['github.com/JeanIbarz/Paused-Repo'],
+        },
+        pipelineStarvation: {
+          repos: {
+            'jeanibarz/paused-repo': {
+              repo: 'jeanibarz/paused-repo',
+              consecutiveBlockedEmpty: 5,
+              lastBlockedEmptyAt: FRESH_ISO,
+            },
+            'kookr-ai/active-repo': {
+              repo: 'kookr-ai/active-repo',
+              consecutiveBlockedEmpty: 2,
+              lastBlockedEmptyAt: FRESH_ISO,
+            },
+          },
+        },
+      }, { nowMs: NOW });
+
+      expect(warnings.some((w) => w.path === 'projectAutomation.pausedProjectIds')).toBe(true);
+      expect(signals.pipelineStarvationElevated).toBe(1);
+      const starvationWarning = warnings.find((w) => w.path.startsWith('pipelineStarvation.repos.'));
+      expect(starvationWarning?.path).toBe('pipelineStarvation.repos.kookr-ai/active-repo.consecutiveBlockedEmpty');
+    });
+
+    it('sets signals.pipelineStarvationElevated to null when all rows are filtered out', () => {
+      const { warnings, signals } = collectOpsDigestWarnings({
+        projectAutomation: {
+          pausedProjectIds: ['github.com/owner/paused'],
+        },
+        pipelineStarvation: {
+          repos: {
+            'owner/paused': {
+              repo: 'owner/paused',
+              consecutiveBlockedEmpty: 3,
+              lastBlockedEmptyAt: FRESH_ISO,
+            },
+            'owner/stale': {
+              repo: 'owner/stale',
+              consecutiveBlockedEmpty: 7,
+              lastBlockedEmptyAt: STALE_ISO,
+            },
+          },
+        },
+      }, { nowMs: NOW });
+
+      expect(signals.pipelineStarvationElevated).toBeNull();
+      expect(warnings.some((w) => w.path.startsWith('pipelineStarvation.repos.'))).toBe(false);
+      expect(warnings.some((w) => w.path === 'projectAutomation.pausedProjectIds')).toBe(true);
+    });
+
+    it('uses offline snapshot capturedAt clock for staleness instead of wall clock', async () => {
+      const capturedAt = new Date(NOW).toISOString();
+      const wayLaterNowMs = NOW + 2 * STARVATION_ALERT_WINDOW_MS;
+      const read: LastGoodHealthRead = {
+        path: '/tmp/kookr-test/.kookr/last-good-health.json',
+        mtimeMs: NOW,
+        ageMs: wayLaterNowMs - NOW,
+        snapshot: {
+          schemaVersion: 'last-good-health.v1',
+          capturedAt,
+          truncated: false,
+          health: {
+            pipelineStarvation: {
+              repos: {
+                'owner/fresh-at-capture': {
+                  repo: 'owner/fresh-at-capture',
+                  consecutiveBlockedEmpty: 3,
+                  lastBlockedEmptyAt: FRESH_ISO,
+                },
+                'owner/stale-at-capture': {
+                  repo: 'owner/stale-at-capture',
+                  consecutiveBlockedEmpty: 4,
+                  lastBlockedEmptyAt: STALE_ISO,
+                },
+              },
+            },
+          },
+        },
+      };
+
+      const human = formatOpsDigestOffline(read, { nowMs: wayLaterNowMs });
+      expect(human).toContain('pipelineStarvation.repos.owner/fresh-at-capture.consecutiveBlockedEmpty');
+      expect(human).not.toContain('owner/stale-at-capture');
+
+      const c = captureConsole();
+      const code = await runOpsDigestCli(['digest', '--offline', '--json'], {
+        ...c,
+        env: {},
+        nowMs: () => wayLaterNowMs,
+        offlineLoader: () => read,
+      });
+      expect(code).toBe(EXIT_OK);
+      const offline = JSON.parse(c.logs[0]!).details.offline;
+      expect(offline.signals.pipelineStarvationElevated).toBe(1);
+      expect(offline.warnings.map((w: { path: string }) => w.path)).toEqual([
+        'pipelineStarvation.repos.owner/fresh-at-capture.consecutiveBlockedEmpty',
+      ]);
+    });
   });
 });
 
