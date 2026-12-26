@@ -16,6 +16,7 @@ import {
   emptyPipelineStarvationState,
   PIPELINE_STARVATION_STATE_SCHEMA,
   pipelineStarvationStatePath,
+  STARVATION_ALERT_WINDOW_MS,
   type PipelineStarvationRepoState,
 } from './pipeline-starvation.js';
 import {
@@ -204,14 +205,19 @@ export async function listPipelineStarvationHealth(
       if (parsed.schemaVersion !== PIPELINE_STARVATION_STATE_SCHEMA || typeof parsed.repo !== 'string') {
         continue;
       }
-      const blocked = Array.isArray(parsed.blockedEmptyAt)
+      const alertWindowStart = nowMs - STARVATION_ALERT_WINDOW_MS;
+      const rawBlocked = Array.isArray(parsed.blockedEmptyAt)
         ? parsed.blockedEmptyAt.filter((x): x is string => typeof x === 'string')
         : [];
+      const blocked = rawBlocked.filter((iso) => {
+        const ms = Date.parse(iso);
+        return Number.isFinite(ms) && ms >= alertWindowStart;
+      });
       out[parsed.repo] = {
         repo: parsed.repo,
         consecutiveBlockedEmpty: blocked.length,
         effectiveScoutCooldownMs: effectiveStarvationScoutCooldownMs(blocked.length),
-        lastBlockedEmptyAt: blocked.length > 0 ? blocked[blocked.length - 1]! : null,
+        lastBlockedEmptyAt: rawBlocked.length > 0 ? rawBlocked[rawBlocked.length - 1]! : null,
         lastSpawnSkipReason: typeof parsed.lastSpawnSkipReason === 'string'
           ? parsed.lastSpawnSkipReason
           : null,

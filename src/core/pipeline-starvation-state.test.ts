@@ -12,6 +12,7 @@ import {
 import {
   effectiveStarvationScoutCooldownMs,
   PIPELINE_STARVATION_STATE_SCHEMA,
+  STARVATION_ALERT_WINDOW_MS,
   STARVATION_SCOUT_COOLDOWN_FLOOR_MS,
   STARVATION_SCOUT_DEDUP_MS,
   type PipelineStarvationRepoState,
@@ -63,6 +64,40 @@ describe('listPipelineStarvationHealth (#2171 effectiveScoutCooldownMs)', () => 
     // Projection stays consistent with the pure evaluator's cooldown.
     expect(health['jeanibarz/lucy']?.effectiveScoutCooldownMs)
       .toBe(effectiveStarvationScoutCooldownMs(6));
+  });
+
+  test('excludes blocked-empty timestamps older than STARVATION_ALERT_WINDOW_MS from consecutiveBlockedEmpty', async () => {
+    const staleOld = new Date(NOW - STARVATION_ALERT_WINDOW_MS - 60_000).toISOString();
+    const staleBoundary = new Date(NOW - STARVATION_ALERT_WINDOW_MS - 1).toISOString();
+    const exactBoundary = new Date(NOW - STARVATION_ALERT_WINDOW_MS).toISOString();
+    const fresh = new Date(NOW - 30 * 60 * 1000).toISOString();
+
+    await savePipelineStarvationState({
+      schemaVersion: PIPELINE_STARVATION_STATE_SCHEMA,
+      repo: 'owner/stale-only',
+      blockedEmptyAt: [staleOld, staleBoundary],
+      handledRunKeys: ['s1', 's2'],
+      updatedAt: staleBoundary,
+    }, { stateDir });
+    await savePipelineStarvationState({
+      schemaVersion: PIPELINE_STARVATION_STATE_SCHEMA,
+      repo: 'owner/mixed',
+      blockedEmptyAt: [staleOld, 'not-a-timestamp', exactBoundary, fresh],
+      handledRunKeys: ['m1', 'm2', 'm3', 'm4'],
+      updatedAt: fresh,
+    }, { stateDir });
+
+    const health = await listPipelineStarvationHealth({ stateDir, nowMs: NOW });
+
+    expect(health['owner/stale-only']?.consecutiveBlockedEmpty).toBe(0);
+    expect(health['owner/stale-only']?.effectiveScoutCooldownMs).toBe(STARVATION_SCOUT_DEDUP_MS);
+    // Keep latest raw entry for diagnostic visibility even after the window closes.
+    expect(health['owner/stale-only']?.lastBlockedEmptyAt).toBe(staleBoundary);
+
+    expect(health['owner/mixed']?.consecutiveBlockedEmpty).toBe(2);
+    expect(health['owner/mixed']?.effectiveScoutCooldownMs)
+      .toBe(effectiveStarvationScoutCooldownMs(2));
+    expect(health['owner/mixed']?.lastBlockedEmptyAt).toBe(fresh);
   });
 
   test('empty state dir projects nothing', async () => {

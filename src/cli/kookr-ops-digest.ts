@@ -30,6 +30,8 @@
 
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { STARVATION_ALERT_WINDOW_MS } from '../core/pipeline-starvation.js';
+import { projectIdFromRepoSpecifier } from '../core/project-identity.js';
 import { readLastGoodHealth, type LastGoodHealthRead } from '../server/last-good-health.js';
 import type { SystemdNotifierArming } from '../server/systemd-notify.js';
 
@@ -540,8 +542,10 @@ function parseReadyBody(body: unknown): {
  * paused schedules → starvation → systemd → ineffective emergency prune → disk).
  * Returns at most MAX_WARNINGS unless `opts.allWarnings` is true.
  *
- * `opts.nowMs` is only used when `timerHealth.generatedAt` is missing, to
- * decide whether a never-fired hourly loop is older than its interval.
+ * `opts.nowMs` ages `pipelineStarvation.repos.*.lastBlockedEmptyAt` against
+ * `STARVATION_ALERT_WINDOW_MS` (defaulting to `Date.now()`), and is also used
+ * when `timerHealth.generatedAt` is missing to decide whether a never-fired
+ * hourly loop is older than its interval.
  */
 export function collectOpsDigestWarnings(
   health: unknown,
@@ -597,6 +601,14 @@ export function collectOpsDigestWarnings(
     }
   }
 
+  const projectAutomation = asRecord(h.projectAutomation);
+  const pausedIdsRaw = projectAutomation?.pausedProjectIds;
+  const pausedProjectIds = Array.isArray(pausedIdsRaw)
+    ? pausedIdsRaw.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : [];
+  const pausedProjectSet = new Set(pausedProjectIds.map((id) => id.toLowerCase()));
+
+  const referenceNowMs = opts?.nowMs ?? Date.now();
   let pipelineStarvationElevated: number | null = null;
   const starvationRows: Array<{ repo: string; consecutiveBlockedEmpty: number }> = [];
   if (pipelineRepos) {
@@ -606,6 +618,13 @@ export function collectOpsDigestWarnings(
       const consecutive = finiteNumber(row.consecutiveBlockedEmpty);
       if (consecutive === null || consecutive <= 0) continue;
       const repo = typeof row.repo === 'string' && row.repo.length > 0 ? row.repo : key;
+      const projectId = projectIdFromRepoSpecifier(repo);
+      if (projectId && pausedProjectSet.has(projectId)) continue;
+      const lastEmptyMs =
+        typeof row.lastBlockedEmptyAt === 'string' ? parseIsoMs(row.lastBlockedEmptyAt) : null;
+      if (lastEmptyMs !== null && referenceNowMs - lastEmptyMs > STARVATION_ALERT_WINDOW_MS) {
+        continue;
+      }
       starvationRows.push({ repo, consecutiveBlockedEmpty: Math.floor(consecutive) });
     }
     if (starvationRows.length > 0) pipelineStarvationElevated = starvationRows.length;
@@ -624,17 +643,12 @@ export function collectOpsDigestWarnings(
     });
   }
 
-  const projectAutomation = asRecord(h.projectAutomation);
-  const pausedIdsRaw = projectAutomation?.pausedProjectIds;
-  if (Array.isArray(pausedIdsRaw) && pausedIdsRaw.length > 0) {
-    const ids = pausedIdsRaw.filter((id): id is string => typeof id === 'string' && id.length > 0);
-    if (ids.length > 0) {
-      warnings.push({
-        path: 'projectAutomation.pausedProjectIds',
-        summary: `project automation paused: ${ids.join(', ')}`,
-        value: { pausedProjectIds: ids },
-      });
-    }
+  if (pausedProjectIds.length > 0) {
+    warnings.push({
+      path: 'projectAutomation.pausedProjectIds',
+      summary: `project automation paused: ${pausedProjectIds.join(', ')}`,
+      value: { pausedProjectIds },
+    });
   }
 
   if (pressureWhileDisabled === true) {
