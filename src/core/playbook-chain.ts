@@ -182,6 +182,13 @@ export function classifyIteration(tip: ChainTipView): IterationOutcome {
     const reason = tip.terminalReceipt?.reason;
     return { kind: 'finished', healthy: false, why: `iteration ${tip.status}${reason ? ` (${reason})` : ''}` };
   }
+  if (tip.terminalReceipt?.source === 'delivered_sweep') {
+    return {
+      kind: 'finished',
+      healthy: false,
+      why: 'Kookr closed the iteration after its merge before the agent signalled completion',
+    };
+  }
   if (tip.chain.idleClosedAfterActiveMs !== undefined) {
     return tip.chain.idleClosedAfterActiveMs < CHAIN_MIN_HEALTHY_ITERATION_MS
       ? { kind: 'finished', healthy: false, why: 'the agent stalled within 2 minutes and never closed its task' }
