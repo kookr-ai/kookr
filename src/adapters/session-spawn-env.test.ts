@@ -77,6 +77,8 @@ describe('credentials for the operator\'s alert channels', () => {
         TERM: 'xterm-256color',
         KOOKR_DISCORD_WEBHOOK_URL: 'https://discord.invalid/hook',
         KOOKR_TELEGRAM_BOT_TOKEN: 'fake-bot-token',
+        KOOKR_RELAY_ADMIN_TOKEN: 'fake-relay-admin-token',
+        KOOKR_HERMES_OBSERVER_TOKEN: 'fake-hermes-observer-token',
         KOOKR_OPENROUTER_API_KEY: 'fake-model-key',
         KOOKR_PORT: '4800',
       },
