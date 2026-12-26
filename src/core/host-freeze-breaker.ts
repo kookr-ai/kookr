@@ -406,8 +406,12 @@ export function groupWorkloads(
  * Choose the one workload to stop for a trip.
  *
  * - GPU trips (`gpu_channel_stall`, `vram_near_spill`): only workloads that hold
- *   the GPU, the busiest CPU user first (a GPU job feeding a long prefill burns
- *   a core too), then the largest.
+ *   the GPU, the largest resident set first, then the busiest CPU user.
+ *   WSL2 gives no per-process VRAM figure, and resident memory is the best
+ *   proxy for who holds the big allocations: a model server keeps its weights
+ *   mapped. CPU would mislead, because a model server sits idle between
+ *   requests while the channel is stalled (both 2026-12-26 stalls fell
+ *   between requests) and a GPU browser keeps burning 25-30% CPU.
  * - `memory_thrash`: the largest resident set.
  *
  * Returns `null` when no attributable workload fits: the breaker then reports
@@ -421,7 +425,7 @@ export function selectOffender(
   if (gpuTrip) {
     const holders = workloads.filter((w) => w.usesGpu);
     if (holders.length > 0) {
-      return [...holders].sort((a, b) => b.cpuTicksDelta - a.cpuTicksDelta || b.rssKb - a.rssKb)[0]!;
+      return [...holders].sort((a, b) => b.rssKb - a.rssKb || b.cpuTicksDelta - a.cpuTicksDelta)[0]!;
     }
   }
   if (trips.includes('memory_thrash') && workloads.length > 0) {

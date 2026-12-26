@@ -43,7 +43,9 @@ function table(): FreezeProcess[] {
     p(101, 100, 'agy', { cpuTicksDelta: 10 }),
     p(102, 101, 'bash', { command: 'bash -c python tools/run_pareto_3ctx.py' }),
     p(103, 102, 'python', { command: 'python tools/run_pareto_3ctx.py --label c2s1' }),
-    p(104, 103, 'llama-server', { command: 'llama-server -t 12', usesGpu: true, cpuTicksDelta: 100, rssKb: 3_000_000 }),
+    p(104, 103, 'llama-server', { command: 'llama-server -t 12', usesGpu: true, cpuTicksDelta: 0, rssKb: 3_000_000 }),
+    p(110, 101, 'bash', { command: 'bash -c node shoot.mjs' }),
+    p(111, 110, 'chrome', { command: 'chrome --type=gpu-process', usesGpu: true, cpuTicksDelta: 32, rssKb: 660_000 }),
     p(300, 1, 'tsc', { taskId: null, cpuTicksDelta: 345 }),
   ];
 }
@@ -120,6 +122,7 @@ describe('HostFreezeBreakerService', () => {
       trips: ['gpu_channel_stall'],
       offender: { taskId: 'task-a', rootPid: 102, pidCount: 3, usesGpu: true },
     });
+    expect(h.incidents[0]!.gpuCandidates.map((c) => c.rootPid)).toEqual([102, 110]);
   });
 
   it('in enforce mode stops only the job (never the agent, session root, server or its nvidia-smi) and tells the task', async () => {
@@ -189,7 +192,7 @@ describe('HostFreezeBreakerService', () => {
   });
 
   it('kills nothing when no running task owns a GPU job', async () => {
-    const rows = table().map((r) => (r.pid >= 102 && r.pid <= 104 ? { ...r, taskId: null } : r));
+    const rows = table().map((r) => (r.pid >= 102 && r.pid <= 111 ? { ...r, taskId: null } : r));
     const h = harness('enforce', { rows });
     h.stall(34_000);
     await h.service.tick();
@@ -257,6 +260,6 @@ describe('readHostFreezeBreakerConfigFromEnv', () => {
 
 describe('subtreePids', () => {
   it('collects a root and all its descendants', () => {
-    expect(subtreePids(101, table()).sort()).toEqual([101, 102, 103, 104]);
+    expect(subtreePids(102, table()).sort()).toEqual([102, 103, 104]);
   });
 });

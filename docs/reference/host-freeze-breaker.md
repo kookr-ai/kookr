@@ -15,10 +15,18 @@ listed in [environment-variables.md](environment-variables.md#kookr_freeze_break
 ## What happened on 2026-12-26
 
 Between 21:09 and 21:16 CET the Windows desktop stopped responding for several
-minutes. At the time a Kookr task (`kookr-640fc39e`, an agy worker) was running
-a `llama-server` benchmark with a 204,800-token context. The same host was
-also running eight CPU evaluation workers, `tsc` and vitest builds, and
-headless Chrome.
+minutes. At the time a Kookr task (`8f1c6fec`, session `kookr-640fc39e`, an
+agy worker) was running a `llama-server` benchmark with a 204,800-token
+context. The same host was also running eight CPU evaluation workers, headless
+Chrome, and the build, type-check and test gates of a UX Dogfood Loop
+iteration (task `19a8885a`). That iteration's work ran as follows:
+
+- three `git push` pre-push gates at once, from 21:01:44 until 21:05-21:08:56;
+- a fourth push gate, from 21:05:31 to 21:11:04;
+- `kookr merge` until 21:13:12.
+
+So its load overlapped the first GPU stalls, but not the longest one
+(21:13:47-21:16:09).
 
 Evidence, read after the fact:
 
@@ -73,12 +81,19 @@ It trips on any of three conditions:
 
 | Trip | Condition (defaults) | Job it stops |
 |---|---|---|
-| `gpu_channel_stall` | `nvidia-smi` unresponsive for 20 s with no timely answer in between | the busiest task job that has the GPU open (`/dev/dxg` or `/dev/nvidia*`) |
+| `gpu_channel_stall` | `nvidia-smi` unresponsive for 20 s with no timely answer in between | the task job with the GPU open (`/dev/dxg` or `/dev/nvidia*`) that has the most resident memory |
 | `vram_near_spill` | free VRAM ≤ 512 MiB for 10 s | same |
 | `memory_thrash` | memory PSI `full avg10` ≥ 25% for 10 s | the task job with the largest resident memory |
 
 CPU pressure ≥ 90%, IO pressure, swap-in storms, and event-loop delay ≥ 2 s are
 recorded as context in each incident, but never trip.
+
+For GPU trips the breaker ranks GPU-holding jobs by resident memory, not by
+CPU. WSL2 gives no per-process VRAM figure, and a model server keeps its
+weights mapped. A model server also sits idle between requests while the
+channel is stalled: both 2026-12-26 stalls fell between requests. Meanwhile a
+GPU-rendering browser keeps using 25-30% CPU. Every GPU-holding candidate is
+written into the incident, so observe mode shows what the choice was made from.
 
 On a trip the breaker scans processes twice, 1 s apart, to measure who is
 using the CPU right now. A process can be stopped only when it carries the
@@ -117,8 +132,16 @@ incident the breaker waits 2 minutes before judging again.
 
 Limits worth knowing:
 
-- Stopping the GPU job ends the pressure, but the Windows GPU stack may take
-  a while to drain work already queued.
+- Nothing measured so far shows that stopping the GPU job shortens a stall
+  already under way. The Windows GPU stack may have to drain work already
+  queued first. What stopping does guarantee is that the next long prefill
+  never starts.
+- Stalls of 30-56 s also appear in earlier benchmark runs (15 December), and
+  nobody has checked whether the desktop froze then. So how often the 20 s
+  stall trip fires on a harmless stall is unknown; `observe` mode exists to
+  measure it.
+- In `observe` mode the owning task is not told anything. Only `enforce` types
+  the explanation.
 - If Windows freezes so hard that the WSL VM itself stops being scheduled,
   nothing inside WSL can act. On 2026-12-26 that did not happen.
 
@@ -136,12 +159,14 @@ The breaker cannot apply these. Each needs a `wsl --shutdown` to take effect.
 3. **Keep `KOOKR_AGENT_CPU_LIST` within the new vCPU count.** For example,
    with `processors=20`, use `0-15` (or `0-13`) so the Kookr server and the
    terminal keep spare guest vCPUs.
-4. **Fix GPU benchmark hygiene in the benchmark repository:**
+4. **Run heavy gates one at a time in the UX Dogfood Loop playbook.** Its
+   pushes, type-checks and merges ran three at once.
+5. **Fix GPU benchmark hygiene in the benchmark repository:**
    - admit a GPU run only after a sustained quiet period, not a single
      `load1` sample;
    - poll `nvidia-smi` at most every 5 s instead of every 0.25 s;
    - treat `-1` VRAM samples as "unknown", not as below the peak.
-5. **Stop an orphaned GPU poller** if one is present. An
+6. **Stop an orphaned GPU poller** if one is present. An
    `nvidia-smi ... -lms 500` left over from a finished task was found querying
    the GPU twice a second for 2.6 days.
 

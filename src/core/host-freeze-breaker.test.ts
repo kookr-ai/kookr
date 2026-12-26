@@ -176,9 +176,13 @@ function fleet(): FreezeProcess[] {
     proc({ pid: 101, ppid: 100, comm: 'claude', command: 'claude --dangerously-skip-permissions', cpuTicksDelta: 30 }),
     proc({ pid: 102, ppid: 101, comm: 'bash', command: 'bash -c python tools/run_pareto_3ctx.py' }),
     proc({ pid: 103, ppid: 102, comm: 'python', command: 'python tools/run_pareto_3ctx.py --label c2s1', cpuTicksDelta: 5 }),
-    proc({ pid: 104, ppid: 103, comm: 'llama-server', command: 'llama-server -t 12 -c 204800', cpuTicksDelta: 100, rssKb: 3_000_000, usesGpu: true }),
+    // Idle between requests, as during both real stalls, but holding the model.
+    proc({ pid: 104, ppid: 103, comm: 'llama-server', command: 'llama-server -t 12 -c 204800', cpuTicksDelta: 0, rssKb: 3_000_000, usesGpu: true }),
     proc({ pid: 110, ppid: 101, comm: 'npm exec chrome', command: 'npm exec chrome-devtools-mcp@latest', taskId: 'task-a' }),
-    proc({ pid: 111, ppid: 110, comm: 'chrome', command: '/opt/google/chrome/chrome --type=gpu-process', cpuTicksDelta: 30, usesGpu: true }),
+    proc({ pid: 111, ppid: 110, comm: 'chrome', command: '/opt/google/chrome/chrome --type=gpu-process', cpuTicksDelta: 30, rssKb: 600_000, usesGpu: true }),
+    // A busy headless GPU Chrome started by a shell command of task-a.
+    proc({ pid: 120, ppid: 101, comm: 'bash', command: 'bash -c node shoot.mjs' }),
+    proc({ pid: 121, ppid: 120, comm: 'chrome', command: '/opt/google/chrome/chrome --type=gpu-process --use-angle=gl-egl', cpuTicksDelta: 32, rssKb: 660_000, usesGpu: true }),
     proc({ pid: 200, ppid: 1, comm: 'python', command: 'python -m src.eval_v2 --device cpu', taskId: 'task-b' }),
     ...[201, 202, 203, 204, 205, 206, 207, 208].map((pid) =>
       proc({ pid, ppid: 200, comm: 'python', command: 'python -m src.eval_v2 worker', taskId: 'task-b', cpuTicksDelta: 90, rssKb: 1_000_000 })),
@@ -255,8 +259,15 @@ describe('selectOffender', () => {
     isAgentService: isMcp,
   });
 
-  it('for a GPU trip picks a GPU holder, even when a CPU-only storm is bigger', () => {
+  it('for a GPU trip picks the GPU holder with the most memory: an idle model server over a busy GPU browser', () => {
     expect(selectOffender(workloads, ['gpu_channel_stall'])!.rootPid).toBe(102);
+    expect(selectOffender(workloads, ['vram_near_spill'])!.rootPid).toBe(102);
+  });
+
+  it('never picks a CPU-only job for a GPU trip, however busy', () => {
+    const offender = selectOffender(workloads, ['gpu_channel_stall'])!;
+    expect(offender.usesGpu).toBe(true);
+    expect(offender.rootPid).not.toBe(200);
   });
 
   it('for memory thrash picks the largest resident set', () => {

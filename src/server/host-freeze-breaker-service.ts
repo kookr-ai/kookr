@@ -154,6 +154,8 @@ export interface FreezeIncidentRecord {
     rssKb: number;
     usesGpu: boolean;
   } | null;
+  /** Every attributable job holding the GPU, so observe mode shows what the choice was made from. */
+  gpuCandidates: Array<{ taskId: string; rootPid: number; rootCommand: string; rssKb: number; cpuTicksDelta: number }>;
   topConsumers: ReturnType<typeof topCpuConsumers>;
 }
 
@@ -331,7 +333,7 @@ export class HostFreezeBreakerService {
       action = kill.signalled.length > 0 ? 'killed' : 'skipped_pid_reused';
     }
 
-    const record = this.buildRecord(config, sample, evaluation, action, offender, table);
+    const record = this.buildRecord(config, sample, evaluation, action, offender, table, workloads);
     try {
       (this.deps.appendIncident ?? defaultAppendIncident)(config.incidentLogPath, record);
     } catch (err) {
@@ -424,6 +426,7 @@ export class HostFreezeBreakerService {
     action: FreezeIncidentRecord['action'],
     offender: FreezeWorkload | null,
     table: readonly FreezeProcess[],
+    workloads: readonly FreezeWorkload[],
   ): FreezeIncidentRecord {
     const swapUsedKb = sample.swapTotalKb !== null && sample.swapFreeKb !== null ? sample.swapTotalKb - sample.swapFreeKb : null;
     return {
@@ -460,6 +463,17 @@ export class HostFreezeBreakerService {
           usesGpu: offender.usesGpu,
         }
         : null,
+      gpuCandidates: workloads
+        .filter((w) => w.usesGpu)
+        .sort((a, b) => b.rssKb - a.rssKb)
+        .slice(0, 8)
+        .map((w) => ({
+          taskId: w.taskId,
+          rootPid: w.rootPid,
+          rootCommand: toSingleLine(w.rootCommand, 160),
+          rssKb: w.rssKb,
+          cpuTicksDelta: w.cpuTicksDelta,
+        })),
       topConsumers: topCpuConsumers(table, 8),
     };
   }
