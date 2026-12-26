@@ -64,7 +64,7 @@ Keep `costUsd: 0` for subscription agents per `#4512`, and surface metered-vs-un
   - `src/server/ws-connection-handler.ts:376`
   - `src/server/ws-connection-handler.ts:485`
 
-**Suggested fix.** Share the temp-path filter (`isTempPath` / `isUnderDir`) from a server/core module and apply it consistently to the WebSocket `projectSummaries` emission paths so REST and WebSocket agree (keeping `hasActiveTask` protection so an active `/tmp` task is never hidden). Separately, consider excluding `~/.kookr/playbook-state/**` from project discovery (deferred as a policy/identity choice).
+**Fix (implemented in this run, unpushed).** Branch `fix/filter-temp-projects-ws` (`2c5f6ae2e`) extracts synchronous `filterTempLocalProjects` in `src/server/routes/project-routes.ts` and applies it to all three WebSocket `projectSummaries` emission sites (`create-realtime-services.ts`, `ws-connection-handler.ts`), keeping `hasActiveTask` protection (67/67 tests + `pnpm typecheck` green). Separately, consider excluding `~/.kookr/playbook-state/**` from project discovery (deferred as a policy/identity choice).
 
 ### R6-F3. `KOOKR_RELAY_ADMIN_TOKEN` and `KOOKR_HERMES_OBSERVER_TOKEN` still leak into spawned agent environments (security, D4-F1 remainder — approved on #4589) — severity: medium
 
@@ -80,7 +80,7 @@ Keep `costUsd: 0` for subscription agents per `#4512`, and surface metered-vs-un
 
 **Root cause.** `src/adapters/session-spawn-env.ts:67-70` (`SERVER_ONLY_CREDENTIAL_ENV_VARS`) lists only `KOOKR_DISCORD_WEBHOOK_URL` and `KOOKR_TELEGRAM_BOT_TOKEN`.
 
-**Fix (implemented in this run, unpushed).** Branch `fix/strip-relay-observer-tokens` adds `KOOKR_RELAY_ADMIN_TOKEN` and `KOOKR_HERMES_OBSERVER_TOKEN` to `SERVER_ONLY_CREDENTIAL_ENV_VARS` with regression tests in `src/adapters/session-spawn-env.test.ts`.
+**Fix (implemented in this run, unpushed).** Branch `fix/strip-relay-observer-tokens` (`9ade7a89a`) adds `KOOKR_RELAY_ADMIN_TOKEN` and `KOOKR_HERMES_OBSERVER_TOKEN` to `SERVER_ONLY_CREDENTIAL_ENV_VARS` with regression tests in `src/adapters/session-spawn-env.test.ts` (19/19 tests + `pnpm typecheck` green).
 
 ### R6-F4. This run itself executed a stale playbook copy from a parked checkout (D-F4 — approved on #4589) — severity: medium
 
@@ -121,7 +121,7 @@ Keep `costUsd: 0` for subscription agents per `#4512`, and surface metered-vs-un
 
 **Root cause.** `src/server/ws-handlers/launch-result.ts:27, 117` returns the single hardcoded `CWD_LAUNCH_RECOVERY_DETAILS` (`"The working directory was not found on this machine — nothing was launched."`) for every `CwdValidationError`, ignoring `src/server/launch-service.ts:1150` (`"Working directory is not a directory: ${cwd}"`).
 
-**Fix (implemented in this run, unpushed).** Branch `fix/launch-cwd-not-directory` selects a dedicated not-a-directory recovery message when the `CwdValidationError` is for a non-directory path, with regression tests in `src/server/ws-handlers/launch-result.test.ts`.
+**Fix (implemented in this run, unpushed).** Branch `fix/launch-cwd-not-directory` (`7e8058cad`) selects a dedicated not-a-directory recovery message when the `CwdValidationError` is for a non-directory path, with regression tests in `src/server/ws-handlers/launch-result.test.ts` (11/11 tests + `pnpm typecheck` green).
 
 ### R6-F7. Minor UI wording & formatting friction on home page — severity: low
 
@@ -167,9 +167,9 @@ Keep `costUsd: 0` for subscription agents per `#4512`, and surface metered-vs-un
 ## Suggested priority order
 
 1. **Immediate (implemented locally on unpushed branches in this run):**
-   - **R6-F3** (`fix/strip-relay-observer-tokens`) — strip `KOOKR_RELAY_ADMIN_TOKEN` and `KOOKR_HERMES_OBSERVER_TOKEN` (operator-approved on #4589).
-   - **R6-F6 / D2-F4** (`fix/launch-cwd-not-directory`) — accurate recovery copy when Launch receives a file as `cwd`.
-   - **R6-F2** (`fix/filter-temp-projects-ws`) — align WebSocket `projectSummaries` with REST `GET /api/projects` temp-path filtering.
+   - **R6-F3** (`fix/strip-relay-observer-tokens` @ `9ade7a89a`) — strip `KOOKR_RELAY_ADMIN_TOKEN` and `KOOKR_HERMES_OBSERVER_TOKEN` (operator-approved on #4589).
+   - **R6-F6 / D2-F4** (`fix/launch-cwd-not-directory` @ `7e8058cad`) — accurate recovery copy when Launch receives a file as `cwd`.
+   - **R6-F2** (`fix/filter-temp-projects-ws` @ `2c5f6ae2e`) — align WebSocket `projectSummaries` with REST `GET /api/projects` temp-path filtering.
 2. **Next batch (UI proposals needing operator sign-off per playbook):**
    - **R6-F1** — honestly distinguish metered vs subscription/unpriced spend in `OverviewEmptyState` and honor `costPartial` in `ProjectDetailDrawer`.
    - **R6-F5 / D3-F4** — stack `project-drawer-setting-hint` / `error` underneath the input using `.project-drawer-setting-block` (already approved to batch on #4589).
@@ -187,6 +187,7 @@ Keep `costUsd: 0` for subscription agents per `#4512`, and surface metered-vs-un
 - 19:49 UTC — Phase 2 UI inspection: drove headless Chrome against `http://localhost:4800` (1440×900). Captured full DOM for home page, `jeanibarz/tactiswarm-jepa` drawer, and Launch dialog (CDP screenshots timed out at 12s on WSL compositor; DOM text and bounding boxes captured cleanly). Confirmed R6-F1 live (`$18.02 live spend`, `Spend $3.06`), R6-F2 live (`All 69 projects` vs API `68` — 3 `/tmp` projects leaked over WS), R6-F5 live (`68px × 162px` hint box), and R6-F7 (`$64017.50`, `· done ·` under `WORKING`).
 - 19:51 UTC — Phase 2 unhappy-path probe: verified `POST /api/tasks` returns HTTP 400 `invalid_cwd` cleanly for both nonexistent dir and file-as-cwd, and confirmed `launch-result.ts:27` contradicts file-as-cwd (R6-F6 / D2-F4).
 - 19:52 UTC — Phase 3/4: committed RFC running log; moving to implement R6-F3, R6-F6, and R6-F2 in isolated worktrees (unpushed, pending user push/PR go-ahead).
+- 19:55 UTC — Phase 4 complete: committed `fix/strip-relay-observer-tokens` (`9ade7a89a`, 19/19 + typecheck), `fix/launch-cwd-not-directory` (`7e8058cad`, 11/11 + typecheck), and `fix/filter-temp-projects-ws` (`2c5f6ae2e`, 67/67 + typecheck). None pushed; awaiting operator push/PR decision (UI items R6-F1, R6-F5, R6-F7 held as proposals).
 
 ## Not covered
 
