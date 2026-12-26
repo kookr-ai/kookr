@@ -120,6 +120,34 @@ describe('classifyIteration', () => {
     expect(classifyIteration(tip({ createdAt: minutes(-60), firstSessionAt: T0, finishedAt: minutes(30) })))
       .toEqual({ kind: 'finished', healthy: true });
   });
+
+  it('flags a completed task closed by delivered_sweep as unhealthy even after a long run', () => {
+    expect(classifyIteration(tip({
+      ranMinutes: 30,
+      terminalReceipt: { source: 'delivered_sweep' },
+    }))).toEqual({
+      kind: 'finished',
+      healthy: false,
+      why: 'Kookr closed the iteration after its merge before the agent signalled completion',
+    });
+    expect(classifyIteration(tip({
+      ranMinutes: 30,
+      terminalReceipt: { source: 'delivered_sweep' },
+      chain: chain({ idleClosedAfterActiveMs: 40 * 60_000 }),
+    }))).toEqual({
+      kind: 'finished',
+      healthy: false,
+      why: 'Kookr closed the iteration after its merge before the agent signalled completion',
+    });
+    expect(classifyIteration(tip({
+      ranMinutes: 30,
+      terminalReceipt: { source: 'task_self', reason: 'completed_normal' },
+    }))).toEqual({ kind: 'finished', healthy: true });
+    expect(classifyIteration(tip({
+      ranMinutes: 30,
+      terminalReceipt: { source: 'user', reason: 'completed_normal' },
+    }))).toEqual({ kind: 'finished', healthy: true });
+  });
 });
 
 describe('classifyIteration — idle-closed and never-started iterations', () => {
@@ -214,6 +242,28 @@ describe('decideChainStep', () => {
     const spinning = chain({ maxIterations: undefined, deadlineAt: minutes(10_000).toISOString(), iteration: 3, unhealthyStreak: CHAIN_RUNAWAY_STREAK - 1 });
     expect(decideChainStep(tip({ chain: spinning, ranMinutes: 0.5 }), minutes(40)))
       .toMatchObject({ kind: 'end', reason: 'runaway' });
+  });
+
+  it(`increments unhealthyStreak and triggers runaway after ${CHAIN_RUNAWAY_STREAK} consecutive delivered_sweep closes`, () => {
+    const base = chain({ maxIterations: undefined, deadlineAt: minutes(10_000).toISOString(), iteration: 1, unhealthyStreak: 0 });
+    const first = decideChainStep(tip({ chain: base, ranMinutes: 30, terminalReceipt: { source: 'delivered_sweep' } }), minutes(40));
+    expect(first).toMatchObject({ kind: 'launch', next: { iteration: 2, unhealthyStreak: 1 } });
+
+    const second = decideChainStep(
+      tip({ chain: first.kind === 'launch' ? first.next : base, ranMinutes: 30, terminalReceipt: { source: 'delivered_sweep' } }),
+      minutes(80),
+    );
+    expect(second).toMatchObject({ kind: 'launch', next: { iteration: 3, unhealthyStreak: 2 } });
+
+    const third = decideChainStep(
+      tip({ chain: second.kind === 'launch' ? second.next : base, ranMinutes: 30, terminalReceipt: { source: 'delivered_sweep' } }),
+      minutes(120),
+    );
+    expect(third).toMatchObject({
+      kind: 'end',
+      reason: 'runaway',
+      detail: `${CHAIN_RUNAWAY_STREAK} unhealthy iterations in a row; last: Kookr closed the iteration after its merge before the agent signalled completion`,
+    });
   });
 
   it('reports launch_failed, not runaway, when the third unhealthy iteration never started', () => {
