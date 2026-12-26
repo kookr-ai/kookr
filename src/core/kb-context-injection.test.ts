@@ -87,6 +87,18 @@ describe('stripPlaybookContextHeader', () => {
     const headerOnly = `${HEADER}\n\n`;
     expect(stripPlaybookContextHeader(headerOnly)).toBe(headerOnly);
   });
+
+  it('drops a single-line playbook context header that includes a default-branch drift warning', () => {
+    const headerWithDrift =
+      '> _Kookr playbook context — you are executing the **Deploy** playbook '
+      + '(scope: project). Its definition file is at `/path/to/.kookr/playbooks/deploy.md`. '
+      + 'If asked to modify this playbook, edit that file. '
+      + "Warning: this checkout's copy differs from origin/main (checkout is on `feat-old`), 2 commits behind; "
+      + 'compare with `git show origin/main:./.kookr/playbooks/deploy.md` before following it._';
+    expect(stripPlaybookContextHeader(`${headerWithDrift}\n\nShip the release now.`)).toBe(
+      'Ship the release now.',
+    );
+  });
 });
 
 describe('stripKookrPromptEnvelope', () => {

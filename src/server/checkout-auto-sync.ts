@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gitIn, runGitIn } from '../core/git-helpers.js';
@@ -262,16 +263,140 @@ const PROJECT_PLAYBOOK_DIR = '.kookr/playbooks';
  * the deadline is enforced here). Never throws.
  */
 export async function findPlaybooksMissingFromCheckout(cwd: string): Promise<CheckoutMissingPlaybooks | null> {
+  return withSyncDeadline(inspectMissingPlaybooks(cwd));
+}
+
+/**
+ * Fetch-free comparison of a project-tier playbook's working-tree contents
+ * against the repository's remote default branch (e.g. `origin/main`).
+ * Returned only when the working-tree blob differs from the default branch.
+ */
+export interface PlaybookDefaultBranchDrift {
+  /** Remote default branch ref, e.g. `origin/main`. */
+  defaultBranchRef: string;
+  /** Current branch name when HEAD is not detached. */
+  currentBranch?: string;
+  /** Number of commits HEAD is behind `defaultBranchRef`, when readable. */
+  commitsBehind?: number;
+  /** Single-line warning note safe to embed inside `playbookContextHeader`. */
+  note: string;
+}
+
+export interface InspectPlaybookDefaultBranchDriftOptions {
+  /**
+   * Directory where the agent will actually run. When it differs (after
+   * canonicalization) from `cwd`, the warning's `git show` command includes
+   * `-C <cwd>` so the command targets the playbook's checkout, not the agent's.
+   */
+  targetCwd?: string;
+}
+
+/**
+ * Compare a project-tier playbook's working-tree content against the same path
+ * on the remote default branch (`origin/HEAD`, else `origin/main` or
+ * `origin/master`), without fetching or touching `@{u}`.
+ *
+ * Hashing `workingTreeContent` directly in Node avoids trimming stdout via
+ * `runGitIn`, so trailing-newline-only and dirty working-tree edits are both
+ * detected accurately. Fails open: returns `null` when blobs match, the file
+ * is absent on the default branch, `cwd` is not a git worktree, there is no
+ * remote default branch, any git call fails, or the check exceeds
+ * {@link SYNC_GIT_TIMEOUT_MS}. Never throws.
+ */
+export async function inspectPlaybookDefaultBranchDrift(
+  cwd: string,
+  playbookGitPath: string,
+  workingTreeContent: string,
+  options?: InspectPlaybookDefaultBranchDriftOptions,
+): Promise<PlaybookDefaultBranchDrift | null> {
+  return withSyncDeadline(
+    checkPlaybookDefaultBranchDrift(cwd, playbookGitPath, workingTreeContent, options),
+  );
+}
+
+async function checkPlaybookDefaultBranchDrift(
+  cwd: string,
+  playbookGitPath: string,
+  workingTreeContent: string,
+  options?: InspectPlaybookDefaultBranchDriftOptions,
+): Promise<PlaybookDefaultBranchDrift | null> {
+  try {
+    const inside = await driftGit(cwd, ['rev-parse', '--is-inside-work-tree']);
+    if (inside !== 'true') return null;
+
+    const defaultBranchRef = await resolveDefaultBranch(cwd, { allowLocalFallback: false });
+    if (!defaultBranchRef) return null;
+
+    // Anchor to `cwd` with `./` (just like `inspectMissingPlaybooks`'s
+    // `ls-tree`) so a playbook inside a repository subdirectory is looked up
+    // relative to `cwd` instead of the repository root.
+    const normalizedRelPath = playbookGitPath.replace(/^(?:\.\/)+/, '');
+    const defaultBlobSha = await driftGit(cwd, ['rev-parse', `${defaultBranchRef}:./${normalizedRelPath}`]);
+    if (!defaultBlobSha || !/^[0-9a-f]{40}$/.test(defaultBlobSha)) return null;
+
+    const buf = Buffer.from(workingTreeContent, 'utf-8');
+    const workingBlobSha = createHash('sha1')
+      .update(`blob ${buf.byteLength}\0`)
+      .update(buf)
+      .digest('hex');
+    if (workingBlobSha === defaultBlobSha) return null;
+
+    const [branchRaw, behindRaw] = await Promise.all([
+      driftGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']),
+      driftGit(cwd, ['rev-list', '--count', `HEAD..${defaultBranchRef}`]),
+    ]);
+    const currentBranch = branchRaw && branchRaw !== 'HEAD' ? branchRaw : undefined;
+    const commitsBehind = behindRaw !== null && /^\d+$/.test(behindRaw)
+      ? Number(behindRaw)
+      : undefined;
+
+    const safeRef = sanitizeHeaderSegment(defaultBranchRef);
+    const safeBranch = currentBranch ? sanitizeHeaderSegment(currentBranch) : undefined;
+    const safePath = sanitizeHeaderSegment(normalizedRelPath);
+    const branchSuffix = safeBranch ? ` (checkout is on \`${safeBranch}\`)` : '';
+    const behindSuffix = commitsBehind !== undefined && commitsBehind > 0
+      ? `, ${commitsBehind === 1 ? '1 commit' : `${commitsBehind} commits`} behind`
+      : '';
+    const needsExplicitCwd = options?.targetCwd !== undefined
+      && canonicalizeCwd(cwd) !== canonicalizeCwd(options.targetCwd);
+    const gitCommand = needsExplicitCwd
+      ? `git -C ${shellQuote(sanitizeHeaderSegment(cwd))} show ${safeRef}:./${safePath}`
+      : `git show ${safeRef}:./${safePath}`;
+    const note =
+      `Warning: this checkout's copy differs from ${safeRef}${branchSuffix}${behindSuffix}; `
+      + `compare with \`${gitCommand}\` before following it.`;
+
+    return {
+      defaultBranchRef,
+      ...(currentBranch !== undefined ? { currentBranch } : {}),
+      ...(commitsBehind !== undefined ? { commitsBehind } : {}),
+      note,
+    };
+  } catch (err) {
+    console.warn('[checkout-auto-sync] default-branch playbook drift check failed', { cwd, playbookGitPath, err });
+    return null;
+  }
+}
+
+async function withSyncDeadline<T>(work: Promise<T>): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<null>((resolve) => {
     timer = setTimeout(() => resolve(null), SYNC_GIT_TIMEOUT_MS);
     timer.unref?.();
   });
   try {
-    return await Promise.race([inspectMissingPlaybooks(cwd), deadline]);
+    return await Promise.race([work, deadline]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+function sanitizeHeaderSegment(value: string): string {
+  return value.replace(/[`\r\n]/g, '');
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 async function inspectMissingPlaybooks(cwd: string): Promise<CheckoutMissingPlaybooks | null> {
