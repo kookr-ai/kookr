@@ -191,7 +191,7 @@ interface OutcomeTally {
   verified: number;
   thumbsUp: number;
   thumbsDown: number;
-  totalKnownCostUsd: number;
+  totalKnownCostUsd: number | null;
 }
 
 interface OutcomeLedgerLike {
@@ -203,6 +203,10 @@ interface OutcomeLedgerLike {
 
 function num(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function finiteOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 function projectTally(ledger: OutcomeLedgerLike): OutcomeTally {
@@ -220,13 +224,13 @@ function projectTally(ledger: OutcomeLedgerLike): OutcomeTally {
     verified: num(s.verifiedTaskCount),
     thumbsUp: num(s.thumbsUp),
     thumbsDown: num(s.thumbsDown),
-    totalKnownCostUsd: num(s.totalKnownCostUsd),
+    totalKnownCostUsd: finiteOrNull(s.totalKnownCostUsd),
   };
 }
 
 function formatTally(window: string, readiness: string | null, t: OutcomeTally): string {
   const pct = t.completionRate == null ? 'n/a' : `${Math.round(t.completionRate * 100)}%`;
-  const cost = `$${t.totalKnownCostUsd.toFixed(2)}`;
+  const cost = t.totalKnownCostUsd == null ? 'n/a' : `$${t.totalKnownCostUsd.toFixed(2)}`;
   const head = `Outcomes — window ${window}${readiness ? ` · readiness ${readiness}` : ''}`;
   const lines = [
     head,

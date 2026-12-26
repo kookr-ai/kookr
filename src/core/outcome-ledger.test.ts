@@ -147,6 +147,44 @@ describe('buildOutcomeLedger', () => {
     expect(response.findings.filter((f) => f.metric === 'cost' && f.value === 0).map((f) => f.taskId)).toEqual(['claude-zero']);
   });
 
+  test('normalizes non-finite costUsd values to null across usage sources', () => {
+    const valid = ledgerTask({ id: 'valid', tokenUsage: usage({ costUsd: 0.25 }) });
+    const nanStored = ledgerTask({ id: 'nan-stored', tokenUsage: usage({ costUsd: Number.NaN }) });
+    const infLive = ledgerTask({ id: 'inf-live' });
+    const negInfDigest = ledgerTask({
+      id: 'neg-inf-digest',
+      completionDigest: {
+        ...verifiedDigest(),
+        tokenUsage: {
+          quality: 'available',
+          inputTokens: 100,
+          outputTokens: 20,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: Number.NEGATIVE_INFINITY,
+        },
+      },
+    });
+    const liveUsage = new Map<string, TokenUsage>([
+      ['inf-live', usage({ costUsd: Number.POSITIVE_INFINITY })],
+    ]);
+
+    const response = ledger([valid, nanStored, infLive, negInfDigest], liveUsage);
+
+    expect(response.summary.totalKnownCostUsd).toBeCloseTo(0.25, 10);
+    expect(Number.isFinite(response.summary.totalKnownCostUsd)).toBe(true);
+    expect(response.quality.costKnownTasks).toBe(1);
+    expect(response.quality.missingCostTasks).toBe(3);
+    expect(response.quality.costCoverage).toBeCloseTo(0.25, 10);
+    for (const id of ['nan-stored', 'inf-live', 'neg-inf-digest']) {
+      const row = response.tasks.find((r) => r.taskId === id);
+      expect(row?.knownCostUsd).toBeNull();
+      expect(row?.flags).toContain('missing_cost');
+    }
+    expect(response.byAgent[0]?.totalKnownCostUsd).toBeCloseTo(0.25, 10);
+    expect(response.byAgent[0]?.costCoverage).toBeCloseTo(0.25, 10);
+  });
+
   test('blocks conclusions when terminal task timestamps are invalid', () => {
     const invalid = ledgerTask({
       id: 'invalid',

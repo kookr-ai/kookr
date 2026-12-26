@@ -1802,7 +1802,7 @@ export class TaskStore {
     }
     // Apply the current task's spending delta, including downward corrections
     // when a later transcript scan replaces fallback pricing with exact data.
-    const previousCost = task.tokenUsage?.costUsd ?? 0;
+    const previousCost = Number.isFinite(task.tokenUsage?.costUsd) ? task.tokenUsage!.costUsd : 0;
     const delta = usage.costUsd - previousCost;
     if (Number.isFinite(delta) && Number.isFinite(usage.costUsd) && usage.costUsd >= 0) {
       this.lifetimeSpendUsd += delta;
@@ -1827,7 +1827,7 @@ export class TaskStore {
    * orchestrating Codex children) reports neither, because a single blended
    * cost cannot be attributed to one price.
    * `pricingQuality` is carried only when every contributing record has the
-   * field; when present, `fallback` wins over `exact`.
+   * field and a finite `costUsd`; when present, `fallback` wins over `exact`.
    */
   getAggregateTokenUsage(taskId: string): TokenUsage | undefined {
     if (!this.tasks.has(taskId)) return undefined;
@@ -1857,7 +1857,7 @@ export class TaskStore {
           if (usage.provider !== provider) providerUniform = false;
           if (usage.model !== model) modelUniform = false;
         }
-        if (usage.pricingQuality == null) {
+        if (usage.pricingQuality == null || !Number.isFinite(usage.costUsd)) {
           pricingQualityComplete = false;
         } else if (usage.pricingQuality === 'fallback') {
           pricingQuality = 'fallback';

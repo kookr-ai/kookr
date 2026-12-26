@@ -1989,6 +1989,18 @@ describe('TaskStore', () => {
       expect(store.getLifetimeSpendUsd()).toBeCloseTo(1.00);
     });
 
+    test('recovers lifetime spend delta after a prior non-finite costUsd', () => {
+      const nanTask = store.createTask('NaN Task', '/cwd');
+      store.updateTokenUsage(nanTask.id, { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: Number.NaN });
+      store.updateTokenUsage(nanTask.id, { inputTokens: 2000, outputTokens: 400, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.75 });
+      expect(store.getLifetimeSpendUsd()).toBeCloseTo(0.75);
+
+      const infTask = store.createTask('Inf Task', '/cwd');
+      store.updateTokenUsage(infTask.id, { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: Number.POSITIVE_INFINITY });
+      store.updateTokenUsage(infTask.id, { inputTokens: 2000, outputTokens: 400, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.25 });
+      expect(store.getLifetimeSpendUsd()).toBeCloseTo(1.00);
+    });
+
     test('applies negative deltas for corrected costs', () => {
       const task = store.createTask('Task', '/cwd');
       store.updateTokenUsage(task.id, { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 1.00 });
@@ -2220,6 +2232,20 @@ describe('TaskStore', () => {
       const agg = store.getAggregateTokenUsage(parent.id);
       expect(agg!.costUsd).toBeCloseTo(0.50);
       expect(Number.isFinite(agg!.costUsd)).toBe(true);
+    });
+
+    test('omits pricingQuality when a child with non-finite costUsd claims exact quality', () => {
+      for (const badCost of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        const parent = store.createTask('batch', '/cwd');
+        const goodChild = store.createTask({ prompt: 'good', cwd: '/cwd', parentTaskId: parent.id });
+        const badChild = store.createTask({ prompt: 'bad', cwd: '/cwd', parentTaskId: parent.id });
+        store.updateTokenUsage(goodChild.id, usage(0.50, { pricingQuality: 'exact' }));
+        store.updateTokenUsage(badChild.id, usage(badCost, { pricingQuality: 'exact' }));
+
+        const agg = store.getAggregateTokenUsage(parent.id)!;
+        expect(agg.costUsd).toBeCloseTo(0.50);
+        expect(agg.pricingQuality).toBeUndefined();
+      }
     });
   });
 

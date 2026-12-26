@@ -259,7 +259,54 @@ describe('kookr reflect outcomes', () => {
     });
     expect(code).toBe(0);
     const payload = JSON.parse(io.logs[0]!);
-    expect(payload.tally).toMatchObject({ ran: 5, completed: 0, completionRate: null });
+    expect(payload.tally).toMatchObject({
+      ran: 5,
+      completed: 0,
+      completionRate: null,
+      totalKnownCostUsd: null,
+    });
+  });
+
+  test.each([
+    ['missing', {}],
+    ['null', { totalKnownCostUsd: null }],
+    ['NaN', { totalKnownCostUsd: Number.NaN }],
+    ['Infinity', { totalKnownCostUsd: Number.POSITIVE_INFINITY }],
+    ['-Infinity', { totalKnownCostUsd: Number.NEGATIVE_INFINITY }],
+  ])('reports null and formats n/a when totalKnownCostUsd is %s', async (_label, costField) => {
+    const makeFetch = () =>
+      (async (url: string | URL) => {
+        const u = String(url);
+        if (u.includes('/api/health')) return new Response('{}', { status: 200 });
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          json: async () => ({ summary: { taskCount: 3, ...costField } }),
+        } as Response;
+      }) as unknown as typeof fetch;
+
+    const jsonIo = captureIo();
+    expect(
+      await runReflectCli(['outcomes', '--json'], {
+        ...jsonIo,
+        env: { KOOKR_API_BASE_URL: 'http://127.0.0.1:4800' },
+        fetchImpl: makeFetch(),
+        now: NOW,
+      }),
+    ).toBe(0);
+    expect(JSON.parse(jsonIo.logs[0]!).tally.totalKnownCostUsd).toBeNull();
+
+    const textIo = captureIo();
+    expect(
+      await runReflectCli(['outcomes'], {
+        ...textIo,
+        env: { KOOKR_API_BASE_URL: 'http://127.0.0.1:4800' },
+        fetchImpl: makeFetch(),
+        now: NOW,
+      }),
+    ).toBe(0);
+    expect(textIo.logs.join('\n')).toContain('cost        n/a');
   });
 
   test('reports no-server when nothing responds', async () => {
