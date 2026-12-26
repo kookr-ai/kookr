@@ -19,6 +19,8 @@
  * decision logic is unit-testable without a real repo.
  */
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { FAA_ROOT_CAUSES } from '../src/core/faa-root-cause.js';
@@ -143,16 +145,52 @@ export function evaluateFaaMitigationGate(input: FaaMitigationGateInput): FaaMit
 // CLI: gather the git range + PR body, then evaluate.
 // ---------------------------------------------------------------------------
 
-function git(args: string[]): string {
-  return execFileSync('git', args, { encoding: 'utf8' }).trim();
+function git(args: string[], cwd?: string): string {
+  return execFileSync('git', args, { encoding: 'utf8', ...(cwd ? { cwd } : {}) }).trim();
 }
 
-/** Resolve the diff range, mirroring the pre-push hook's origin/main...HEAD form. */
-function resolveRange(): string {
-  const explicit = process.env.FAA_GATE_RANGE?.trim();
-  if (explicit) return explicit;
+function readConfiguredIntegrationBranch(cwd?: string): string | null {
+  let repoRoot: string;
   try {
-    git(['rev-parse', '--verify', '--quiet', 'origin/main']);
+    repoRoot = git(['rev-parse', '--show-toplevel'], cwd);
+  } catch {
+    return null;
+  }
+  try {
+    const raw = readFileSync(join(repoRoot, '.kookr', 'delivery-gate.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { integrationBranch?: unknown };
+    const branch = typeof parsed.integrationBranch === 'string' ? parsed.integrationBranch.trim() : '';
+    // Keep only safe git branch characters so a malformed config cannot inject range syntax.
+    if (!branch || !/^[A-Za-z0-9._/-]+$/.test(branch) || branch.includes('..')) {
+      return null;
+    }
+    return branch;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve the diff range against the configured integration branch (from
+ * `.kookr/delivery-gate.json`), falling back to `origin/main...HEAD`.
+ */
+export function resolveRange(options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): string {
+  const env = options.env ?? process.env;
+  const cwd = options.cwd;
+  const explicit = env.FAA_GATE_RANGE?.trim();
+  if (explicit) return explicit;
+  const integrationBranch = readConfiguredIntegrationBranch(cwd);
+  if (integrationBranch) {
+    const ref = `origin/${integrationBranch}`;
+    try {
+      git(['rev-parse', '--verify', '--quiet', ref], cwd);
+      return `${ref}...HEAD`;
+    } catch {
+      // Configured integration branch not present locally; fall back to origin/main.
+    }
+  }
+  try {
+    git(['rev-parse', '--verify', '--quiet', 'origin/main'], cwd);
     return 'origin/main...HEAD';
   } catch {
     return 'HEAD';
