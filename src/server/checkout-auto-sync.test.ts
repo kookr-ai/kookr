@@ -539,7 +539,7 @@ describe('inspectPlaybookDefaultBranchDrift (D-F4)', () => {
         commitsBehind: 1,
         note:
           "Warning: this checkout's copy differs from origin/main (checkout is on `feat-parked`), 1 commit behind; "
-          + 'read the current copy with `git show origin/main:.kookr/playbooks/workflow.md` before following it.',
+          + 'compare with `git show origin/main:./.kookr/playbooks/workflow.md` before following it.',
       });
       expect(result?.note).not.toContain('\n');
     } finally {
@@ -568,7 +568,7 @@ describe('inspectPlaybookDefaultBranchDrift (D-F4)', () => {
         commitsBehind: 0,
         note:
           "Warning: this checkout's copy differs from origin/main (checkout is on `main`); "
-          + 'read the current copy with `git show origin/main:.kookr/playbooks/workflow.md` before following it.',
+          + 'compare with `git show origin/main:./.kookr/playbooks/workflow.md` before following it.',
       });
     } finally {
       await rm(remoteDir, { recursive: true, force: true });
@@ -627,12 +627,93 @@ describe('inspectPlaybookDefaultBranchDrift (D-F4)', () => {
         commitsBehind: 2,
         note:
           "Warning: this checkout's copy differs from origin/main, 2 commits behind; "
-          + 'read the current copy with `git show origin/main:.kookr/playbooks/workflow.md` before following it.',
+          + 'compare with `git show origin/main:./.kookr/playbooks/workflow.md` before following it.',
       });
       expect(Date.now() - started).toBeLessThan(10_000);
     } finally {
       await rm(remoteDir, { recursive: true, force: true });
       await rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves playbook paths relative to a subdirectory cwd, not the repo root', async () => {
+    const remoteDir = await mkdtemp(join(tmpdir(), 'df4-origin-'));
+    const workDir = await mkdtemp(join(tmpdir(), 'df4-'));
+    try {
+      await initGitRepo(remoteDir);
+      // Root playbook stays unchanged at v1; subdirectory playbook diverges to v2.
+      await writePlaybook(remoteDir, '# root playbook\n');
+      const subDirRel = 'packages/app';
+      await mkdir(join(remoteDir, subDirRel, '.kookr', 'playbooks'), { recursive: true });
+      await writeFile(join(remoteDir, subDirRel, playbookRel), '# sub playbook v1\n', 'utf-8');
+      git(remoteDir, 'add', '.');
+      git(remoteDir, 'commit', '-m', 'add root and sub playbooks');
+      const cloneDir = await cloneAndTrack(remoteDir, workDir);
+      const subCwd = join(cloneDir, subDirRel);
+
+      await writeFile(join(remoteDir, subDirRel, playbookRel), '# sub playbook v2\n', 'utf-8');
+      git(remoteDir, 'add', '.');
+      git(remoteDir, 'commit', '-m', 'update sub playbook');
+      git(cloneDir, 'fetch', 'origin');
+
+      // Drifted subdirectory copy is detected and emits a `./`-anchored command
+      // (and strips a redundant leading `./` passed by callers).
+      const drifted = await inspectPlaybookDefaultBranchDrift(subCwd, `./${playbookRel}`, '# sub playbook v1\n');
+      expect(drifted).toEqual({
+        defaultBranchRef: 'origin/main',
+        currentBranch: 'main',
+        commitsBehind: 1,
+        note:
+          "Warning: this checkout's copy differs from origin/main (checkout is on `main`), 1 commit behind; "
+          + 'compare with `git show origin/main:./.kookr/playbooks/workflow.md` before following it.',
+      });
+
+      // Subdirectory content matching root's copy does NOT falsely match root
+      // when origin/main's subdirectory copy has moved on.
+      const matchingRootText = await inspectPlaybookDefaultBranchDrift(subCwd, playbookRel, '# root playbook\n');
+      expect(matchingRootText).not.toBeNull();
+
+      // Subdirectory content matching origin/main's subdirectory copy returns null,
+      // even though it differs from the root playbook of the same name.
+      const matchingSubText = await inspectPlaybookDefaultBranchDrift(subCwd, playbookRel, '# sub playbook v2\n');
+      expect(matchingSubText).toBeNull();
+    } finally {
+      await rm(remoteDir, { recursive: true, force: true });
+      await rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('includes shell-quoted git -C when targetCwd differs from cwd', async () => {
+    const remoteDir = await mkdtemp(join(tmpdir(), 'df4-origin-'));
+    const workDir = await mkdtemp(join(tmpdir(), 'df4-'));
+    const targetDir = await mkdtemp(join(tmpdir(), 'df4-target-'));
+    try {
+      await initGitRepo(remoteDir);
+      await writePlaybook(remoteDir, '# playbook v1\n');
+      git(remoteDir, 'add', playbookRel);
+      git(remoteDir, 'commit', '-m', 'add playbook');
+      const cloneDir = join(workDir, "it's a repo");
+      git(workDir, 'clone', remoteDir, cloneDir);
+      git(cloneDir, 'branch', '-M', 'main');
+      git(cloneDir, 'branch', '--set-upstream-to=origin/main', 'main');
+
+      const dirty = '# playbook v1 (edited)\n';
+      const result = await inspectPlaybookDefaultBranchDrift(
+        cloneDir,
+        playbookRel,
+        dirty,
+        { targetCwd: targetDir },
+      );
+
+      const escapedCwd = cloneDir.replace(/'/g, "'\\''");
+      expect(result?.note).toBe(
+        "Warning: this checkout's copy differs from origin/main (checkout is on `main`); "
+        + `compare with \`git -C '${escapedCwd}' show origin/main:./.kookr/playbooks/workflow.md\` before following it.`,
+      );
+    } finally {
+      await rm(remoteDir, { recursive: true, force: true });
+      await rm(workDir, { recursive: true, force: true });
+      await rm(targetDir, { recursive: true, force: true });
     }
   });
 });

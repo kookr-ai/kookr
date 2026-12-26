@@ -1157,7 +1157,7 @@ description: Nothing to do
           + `(scope: project). Its definition file is at \`${filePath}\`. `
           + 'If asked to modify this playbook, edit that file. '
           + "Warning: this checkout's copy differs from origin/main (checkout is on `feat-old`), 1 commit behind; "
-          + 'read the current copy with `git show origin/main:.kookr/playbooks/deploy.md` before following it._'
+          + 'compare with `git show origin/main:./.kookr/playbooks/deploy.md` before following it._'
           + '\n\nOld instructions.',
         );
         const [headerLine] = launch.prompt.split('\n\n');
@@ -1188,6 +1188,43 @@ description: Nothing to do
       } finally {
         await rm(remoteDir, { recursive: true, force: true });
         await rm(workDir, { recursive: true, force: true });
+      }
+    });
+
+    it('emits git -C targeting the playbook source checkout when launching into a different target repo', async () => {
+      const v1 = '---\nname: Deploy\n---\n\nOld instructions.\n';
+      const v2 = '---\nname: Deploy\n---\n\nNew instructions.\n';
+      const { remoteDir, workDir, cloneDir } = await setupRepoPair(v1);
+      const targetDir = await mkdtemp(join(tmpdir(), 'pb-df4-target-'));
+      try {
+        git(cloneDir, 'switch', '-c', 'feat-old');
+        await writeFile(join(remoteDir, '.kookr', 'playbooks', 'deploy.md'), v2, 'utf-8');
+        git(remoteDir, 'add', '.kookr/playbooks/deploy.md');
+        git(remoteDir, 'commit', '-m', 'update playbook');
+        git(cloneDir, 'fetch', 'origin');
+
+        const launch = await preparePlaybookLaunch({
+          playbookSourceCwd: cloneDir,
+          taskTargetCwd: targetDir,
+          playbookPath: 'deploy.md',
+          parameterValues: {},
+        });
+
+        const filePath = join(cloneDir, '.kookr', 'playbooks', 'deploy.md');
+        expect(launch.prompt).toBe(
+          '> _Kookr playbook context — you are executing the **Deploy** playbook '
+          + `(scope: project). Its definition file is at \`${filePath}\`. `
+          + 'If asked to modify this playbook, edit that file. '
+          + "Warning: this checkout's copy differs from origin/main (checkout is on `feat-old`), 1 commit behind; "
+          + `compare with \`git -C '${cloneDir}' show origin/main:./.kookr/playbooks/deploy.md\` before following it._`
+          + '\n\nOld instructions.',
+        );
+        const [headerLine] = launch.prompt.split('\n\n');
+        expect(headerLine).not.toContain('\n');
+      } finally {
+        await rm(remoteDir, { recursive: true, force: true });
+        await rm(workDir, { recursive: true, force: true });
+        await rm(targetDir, { recursive: true, force: true });
       }
     });
   });

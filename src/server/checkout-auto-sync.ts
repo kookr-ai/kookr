@@ -282,6 +282,15 @@ export interface PlaybookDefaultBranchDrift {
   note: string;
 }
 
+export interface InspectPlaybookDefaultBranchDriftOptions {
+  /**
+   * Directory where the agent will actually run. When it differs (after
+   * canonicalization) from `cwd`, the warning's `git show` command includes
+   * `-C <cwd>` so the command targets the playbook's checkout, not the agent's.
+   */
+  targetCwd?: string;
+}
+
 /**
  * Compare a project-tier playbook's working-tree content against the same path
  * on the remote default branch (`origin/HEAD`, else `origin/main` or
@@ -298,9 +307,10 @@ export async function inspectPlaybookDefaultBranchDrift(
   cwd: string,
   playbookGitPath: string,
   workingTreeContent: string,
+  options?: InspectPlaybookDefaultBranchDriftOptions,
 ): Promise<PlaybookDefaultBranchDrift | null> {
   return withSyncDeadline(
-    checkPlaybookDefaultBranchDrift(cwd, playbookGitPath, workingTreeContent),
+    checkPlaybookDefaultBranchDrift(cwd, playbookGitPath, workingTreeContent, options),
   );
 }
 
@@ -308,6 +318,7 @@ async function checkPlaybookDefaultBranchDrift(
   cwd: string,
   playbookGitPath: string,
   workingTreeContent: string,
+  options?: InspectPlaybookDefaultBranchDriftOptions,
 ): Promise<PlaybookDefaultBranchDrift | null> {
   try {
     const inside = await driftGit(cwd, ['rev-parse', '--is-inside-work-tree']);
@@ -316,7 +327,11 @@ async function checkPlaybookDefaultBranchDrift(
     const defaultBranchRef = await resolveDefaultBranch(cwd, { allowLocalFallback: false });
     if (!defaultBranchRef) return null;
 
-    const defaultBlobSha = await driftGit(cwd, ['rev-parse', `${defaultBranchRef}:${playbookGitPath}`]);
+    // Anchor to `cwd` with `./` (just like `inspectMissingPlaybooks`'s
+    // `ls-tree`) so a playbook inside a repository subdirectory is looked up
+    // relative to `cwd` instead of the repository root.
+    const normalizedRelPath = playbookGitPath.replace(/^(?:\.\/)+/, '');
+    const defaultBlobSha = await driftGit(cwd, ['rev-parse', `${defaultBranchRef}:./${normalizedRelPath}`]);
     if (!defaultBlobSha || !/^[0-9a-f]{40}$/.test(defaultBlobSha)) return null;
 
     const buf = Buffer.from(workingTreeContent, 'utf-8');
@@ -337,14 +352,19 @@ async function checkPlaybookDefaultBranchDrift(
 
     const safeRef = sanitizeHeaderSegment(defaultBranchRef);
     const safeBranch = currentBranch ? sanitizeHeaderSegment(currentBranch) : undefined;
-    const safePath = sanitizeHeaderSegment(playbookGitPath);
+    const safePath = sanitizeHeaderSegment(normalizedRelPath);
     const branchSuffix = safeBranch ? ` (checkout is on \`${safeBranch}\`)` : '';
     const behindSuffix = commitsBehind !== undefined && commitsBehind > 0
       ? `, ${commitsBehind === 1 ? '1 commit' : `${commitsBehind} commits`} behind`
       : '';
+    const needsExplicitCwd = options?.targetCwd !== undefined
+      && canonicalizeCwd(cwd) !== canonicalizeCwd(options.targetCwd);
+    const gitCommand = needsExplicitCwd
+      ? `git -C ${shellQuote(sanitizeHeaderSegment(cwd))} show ${safeRef}:./${safePath}`
+      : `git show ${safeRef}:./${safePath}`;
     const note =
       `Warning: this checkout's copy differs from ${safeRef}${branchSuffix}${behindSuffix}; `
-      + `read the current copy with \`git show ${safeRef}:${safePath}\` before following it.`;
+      + `compare with \`${gitCommand}\` before following it.`;
 
     return {
       defaultBranchRef,
@@ -373,6 +393,10 @@ async function withSyncDeadline<T>(work: Promise<T>): Promise<T | null> {
 
 function sanitizeHeaderSegment(value: string): string {
   return value.replace(/[`\r\n]/g, '');
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 async function inspectMissingPlaybooks(cwd: string): Promise<CheckoutMissingPlaybooks | null> {

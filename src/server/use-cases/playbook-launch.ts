@@ -168,6 +168,7 @@ export async function preparePlaybookLaunchWithMetadata(input: PreparePlaybookLa
         normalized.playbookSourceCwd,
         posix.join('.kookr', 'playbooks', input.playbookPath),
         content,
+        { targetCwd: effectiveCwd },
       )
     : null;
   const prompt = `${playbookContextHeader(playbook, filePath, otherTierCopies, defaultBranchDrift?.note)}\n\n${body}`;
