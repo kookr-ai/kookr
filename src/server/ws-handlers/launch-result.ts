@@ -29,6 +29,20 @@ const CWD_LAUNCH_RECOVERY_DETAILS = [
   '- If you typed the prompt in the Launch dialog, it is preserved as a draft and restored when the dialog reopens.',
 ].join('\n');
 
+// D2-F4: launching into an existing file fails CwdValidationError with
+// "is not a directory" rather than "does not exist"; tell the user the truth.
+const CWD_NOT_DIRECTORY_RECOVERY_DETAILS = [
+  'That path exists, but it is not a directory — nothing was launched.',
+  '- Reopen the Launch dialog and choose the containing folder instead of a file.',
+  '- If you typed the prompt in the Launch dialog, it is preserved as a draft and restored when the dialog reopens.',
+].join('\n');
+
+function cwdLaunchRecoveryDetails(message: string): string {
+  return message.includes('is not a directory')
+    ? CWD_NOT_DIRECTORY_RECOVERY_DETAILS
+    : CWD_LAUNCH_RECOVERY_DETAILS;
+}
+
 const GROK_AUTH_LAUNCH_RECOVERY_DETAILS = [
   'Grok authentication preflight failed before a terminal session was created.',
   '- Run `grok login --device-code` (or `grok login --oauth`) and retry.',
@@ -116,7 +130,7 @@ export function handleLaunchResult(
       || isHostLoadAdmissionError(err) || isQuotaHeadroomAdmissionError(err)
       ? describeBackpressure(err)
       : isCwdValidationError(err)
-      ? CWD_LAUNCH_RECOVERY_DETAILS
+      ? cwdLaunchRecoveryDetails(message)
       : isGrokAuthPreflightError(err)
       ? GROK_AUTH_LAUNCH_RECOVERY_DETAILS
       : err instanceof LaunchPreflightError
