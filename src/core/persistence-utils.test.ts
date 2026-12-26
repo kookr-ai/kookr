@@ -292,4 +292,12 @@ describe('readJsonFile', () => {
     expect(warn).not.toHaveBeenCalled();
     expect(readdirSync(tempDir)).toEqual(['settings.json']);
   });
+
+  test('propagates non-ENOENT read errors instead of returning fallback (#4545)', async () => {
+    const dirPath = join(tempDir, 'is-a-directory.json');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(dirPath);
+
+    await expect(readJsonFile(dirPath, { ok: false })).rejects.toMatchObject({ code: 'EISDIR' });
+  });
 });

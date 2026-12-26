@@ -1,4 +1,4 @@
-import { access, open, readFile, rename, unlink } from 'node:fs/promises';
+import { open, readFile, rename, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -189,12 +189,15 @@ export async function readJsonFile<T>(
   fallback: T,
   options: ReadJsonFileOptions = {},
 ): Promise<T> {
+  let raw: string;
   try {
-    await access(filePath);
-  } catch {
-    return fallback;
+    raw = await readFile(filePath, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return fallback;
+    }
+    throw err;
   }
-  const raw = await readFile(filePath, 'utf-8');
   try {
     return JSON.parse(raw) as T;
   } catch (err) {
