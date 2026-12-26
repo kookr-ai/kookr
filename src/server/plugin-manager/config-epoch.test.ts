@@ -1,5 +1,5 @@
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -25,9 +25,52 @@ describe('ConfigEpochStore', () => {
     expect(await store.current()).toBe(0);
   });
 
-  test('malformed file reads as epoch 0 (never throws)', async () => {
-    writeFileSync(join(dir, CONFIG_EPOCH_FILENAME), '{ not json');
+  test('malformed file reads as epoch 0 without mutating disk (never throws)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const path = join(dir, CONFIG_EPOCH_FILENAME);
+    writeFileSync(path, '{ not json');
     expect(await store.current()).toBe(0);
+    expect(readFileSync(path, 'utf8')).toBe('{ not json');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('[config-epoch] corrupt JSON'), expect.anything());
+    warn.mockRestore();
+  });
+
+  test('unreadable file (EISDIR) reads as epoch 0 with warning without mutating disk (#4540)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mkdirSync(join(dir, CONFIG_EPOCH_FILENAME));
+    expect(await store.current()).toBe(0);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('[config-epoch] failed to read'), expect.anything());
+    warn.mockRestore();
+  });
+
+  test('bump rejects on EISDIR without writing (#4540)', async () => {
+    mkdirSync(join(dir, CONFIG_EPOCH_FILENAME));
+    await expect(store.bump()).rejects.toMatchObject({ code: 'EISDIR' });
+  });
+
+  test('bump quarantines corrupt JSON once before writing (#4540)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    writeFileSync(join(dir, CONFIG_EPOCH_FILENAME), '{ corrupt');
+    const results = await Promise.all([store.bump(), store.bump(), store.bump()]);
+    expect(results).toEqual([1, 2, 3]);
+    expect(await store.current()).toBe(3);
+    const quarantined = readdirSync(dir).filter((f) => f.startsWith(`${CONFIG_EPOCH_FILENAME}.corrupt-`));
+    expect(quarantined).toHaveLength(1);
+    expect(readFileSync(join(dir, quarantined[0]), 'utf8')).toBe('{ corrupt');
+    warn.mockRestore();
+  });
+
+  test('concurrent bump calls across instances preserve every increment (#4540)', async () => {
+    const other = new ConfigEpochStore(dir);
+    const results = await Promise.all([
+      store.bump(),
+      other.bump(),
+      store.bump(),
+      other.bump(),
+      store.bump(),
+    ]);
+    expect(results.sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
+    expect(await store.current()).toBe(5);
   });
 
   test('a non-integer/negative epoch coerces to 0', async () => {

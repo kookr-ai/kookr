@@ -1,4 +1,4 @@
-import { access, open, readFile, rename, unlink } from 'node:fs/promises';
+import { open, readFile, rename, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -177,24 +177,28 @@ export async function quarantineCorruptJsonFile(filePath: string): Promise<strin
 }
 
 /**
- * Read a JSON file and parse it. Returns `fallback` when the file is missing
- * or contains invalid JSON.
+ * Read a JSON file and parse it. Returns `fallback` only when the file is
+ * missing (`ENOENT`) or contains invalid JSON; other filesystem errors
+ * (such as `EACCES`, `ENOTDIR`, or `EISDIR`) propagate.
  *
- * Intentionally lossy — callers that need to distinguish "missing" from
- * "corrupt" (e.g. `task-persistence.ts`'s `CorruptTaskFileError`) should
- * read and parse the file themselves rather than use this helper.
+ * Callers that need to distinguish "missing" from "corrupt" (e.g.
+ * `task-persistence.ts`'s `CorruptTaskFileError`) should read and parse the
+ * file themselves rather than use this helper.
  */
 export async function readJsonFile<T>(
   filePath: string,
   fallback: T,
   options: ReadJsonFileOptions = {},
 ): Promise<T> {
+  let raw: string;
   try {
-    await access(filePath);
-  } catch {
-    return fallback;
+    raw = await readFile(filePath, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return fallback;
+    }
+    throw err;
   }
-  const raw = await readFile(filePath, 'utf-8');
   try {
     return JSON.parse(raw) as T;
   } catch (err) {

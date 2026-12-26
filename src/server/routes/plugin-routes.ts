@@ -133,14 +133,23 @@ function ownSessionErrorResponse(
   return c.json<OwnSessionActionError>({ error: errorMessage(err) }, 500);
 }
 
+const loadoutStoresByDir = new Map<string, LoadoutStore>();
+
 /**
  * The loadout store for authoring/dry-run routes (RFC Layer 2 / slice 2a).
  * Points at the SAME `<kookrDir>/plugin-loadouts.json` the launcher reads, so an
  * authored loadout is visible to the next spawn. Falls back to `serverCwd` when
- * `kookrDir` is absent (matching the other route-side stores).
+ * `kookrDir` is absent (matching the other route-side stores). Reuses one store
+ * instance per data dir rather than allocating a fresh one per request.
  */
 function loadoutStoreFor(deps: DeployRouteDeps): LoadoutStore {
-  return new LoadoutStore(deps.kookrDir ?? deps.serverCwd);
+  const dir = deps.kookrDir ?? deps.serverCwd;
+  let store = loadoutStoresByDir.get(dir);
+  if (!store) {
+    store = new LoadoutStore(dir);
+    loadoutStoresByDir.set(dir, store);
+  }
+  return store;
 }
 
 function isLoadoutLevel(value: string): value is ScopedLoadoutLevel {

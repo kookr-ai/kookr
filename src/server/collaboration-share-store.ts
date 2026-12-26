@@ -321,6 +321,13 @@ export class CollaborationShareStore {
   private invites = new Map<string, CollaborationContactShareInvite>();
   private grants = new Map<string, CollaborationGrantRecord>();
   private tombstones = new Map<string, CollaborationGrantRevocationTombstone>();
+  private writeLock: Promise<void> = Promise.resolve();
+
+  private withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.writeLock.then(fn, fn);
+    this.writeLock = next.then(() => undefined, () => undefined);
+    return next;
+  }
 
   constructor(opts: {
     kookrDir?: string;
@@ -346,16 +353,18 @@ export class CollaborationShareStore {
 
   async load(): Promise<void> {
     if (!this.filePath) return;
-    // Keep a copy of an unparseable file before the next save overwrites it:
-    // it holds grants, revocation tombstones and the policy version.
-    const loaded = normalizeStoreFile(await readJsonFile<unknown>(this.filePath, null, {
-      quarantineCorrupt: true,
-      warningPrefix: 'collaboration-share-store',
-    }));
-    this.policyVersion = loaded.policyVersion;
-    this.invites = new Map(loaded.invites.map((invite) => [invite.inviteId, cloneInvite(invite)]));
-    this.grants = new Map(loaded.grants.map((grant) => [grant.grantId, cloneGrant(grant)]));
-    this.tombstones = new Map(loaded.tombstones.map((tombstone) => [tombstone.tombstoneId, cloneTombstone(tombstone)]));
+    await this.withWriteLock(async () => {
+      // Keep a copy of an unparseable file before the next save overwrites it:
+      // it holds grants, revocation tombstones and the policy version.
+      const loaded = normalizeStoreFile(await readJsonFile<unknown>(this.filePath!, null, {
+        quarantineCorrupt: true,
+        warningPrefix: 'collaboration-share-store',
+      }));
+      this.policyVersion = loaded.policyVersion;
+      this.invites = new Map(loaded.invites.map((invite) => [invite.inviteId, cloneInvite(invite)]));
+      this.grants = new Map(loaded.grants.map((grant) => [grant.grantId, cloneGrant(grant)]));
+      this.tombstones = new Map(loaded.tombstones.map((tombstone) => [tombstone.tombstoneId, cloneTombstone(tombstone)]));
+    });
   }
 
   async receiveInvite(
@@ -403,8 +412,16 @@ export class CollaborationShareStore {
       updatedAt: timestamp,
       ...(request.expiresAt ? { expiresAt: request.expiresAt } : {}),
     };
-    this.invites.set(invite.inviteId, cloneInvite(invite));
-    await this.save();
+    await this.withWriteLock(async () => {
+      const prev = this.snapshotState();
+      this.invites.set(invite.inviteId, cloneInvite(invite));
+      try {
+        await this.save();
+      } catch (err) {
+        this.restoreState(prev);
+        throw err;
+      }
+    });
     await this.appendAudit('share.sent', {
       inviteId: invite.inviteId,
       contactId: verified.contactId,
@@ -424,25 +441,33 @@ export class CollaborationShareStore {
   }> {
     const request = parseDecisionRequest(raw);
     if (!request) throw new CollaborationShareError('invalid-contact-share-decision', 400);
-    const invite = this.invites.get(request.inviteId);
-    if (!invite) throw new CollaborationShareError('contact-share-invite-not-found', 404);
-    const principal: CollaborationPrincipal = { kind: 'contact-device', contactId: verified.contactId, deviceId: verified.deviceId };
-    if (!samePrincipal(invite.principal, principal)) {
-      throw new CollaborationShareError('contact-share-principal-mismatch', 403);
-    }
-    if (this.expireInviteIfNeeded(invite)) {
-      await this.save();
-      throw new CollaborationShareError('contact-share-invite-expired', 410);
-    }
+    return this.withWriteLock(async () => {
+      const invite = this.invites.get(request.inviteId);
+      if (!invite) throw new CollaborationShareError('contact-share-invite-not-found', 404);
+      const principal: CollaborationPrincipal = { kind: 'contact-device', contactId: verified.contactId, deviceId: verified.deviceId };
+      if (!samePrincipal(invite.principal, principal)) {
+        throw new CollaborationShareError('contact-share-principal-mismatch', 403);
+      }
+      const prev = this.snapshotState();
+      if (this.expireInviteIfNeeded(invite)) {
+        try {
+          await this.save();
+        } catch (err) {
+          this.restoreState(prev);
+          throw err;
+        }
+        throw new CollaborationShareError('contact-share-invite-expired', 410);
+      }
 
-    switch (request.decision) {
-      case 'accept':
-        return this.acceptInvite(invite);
-      case 'decline':
-        return this.declineInvite(invite);
-      case 'revoke':
-        return this.revokeInvite(invite);
-    }
+      switch (request.decision) {
+        case 'accept':
+          return this.acceptInvite(invite, prev);
+        case 'decline':
+          return this.declineInvite(invite, prev);
+        case 'revoke':
+          return this.revokeInvite(invite, prev);
+      }
+    });
   }
 
   getGrant(grantId: string): CollaborationGrantRecord | undefined {
@@ -531,7 +556,10 @@ export class CollaborationShareStore {
     };
   }
 
-  private async acceptInvite(invite: CollaborationContactShareInvite): Promise<{ invite: CollaborationContactShareInvite; grant: CollaborationGrantRecord }> {
+  private async acceptInvite(
+    invite: CollaborationContactShareInvite,
+    prev: ReturnType<CollaborationShareStore['snapshotState']>,
+  ): Promise<{ invite: CollaborationContactShareInvite; grant: CollaborationGrantRecord }> {
     if (this.isInviteTombstoned(invite) || invite.status === 'revoked') {
       throw new CollaborationShareError('contact-share-revoked', 410);
     }
@@ -561,12 +589,20 @@ export class CollaborationShareStore {
     invite.updatedAt = now;
     invite.grantId = grant.grantId;
     this.grants.set(grant.grantId, cloneGrant(grant));
-    await this.save();
+    try {
+      await this.save();
+    } catch (err) {
+      this.restoreState(prev);
+      throw err;
+    }
     await this.appendAudit('share.accepted', this.auditDetail(invite, grant.grantId, grant.policyVersion));
     return { invite: cloneInvite(invite), grant: cloneGrant(grant) };
   }
 
-  private async declineInvite(invite: CollaborationContactShareInvite): Promise<{ invite: CollaborationContactShareInvite }> {
+  private async declineInvite(
+    invite: CollaborationContactShareInvite,
+    prev: ReturnType<CollaborationShareStore['snapshotState']>,
+  ): Promise<{ invite: CollaborationContactShareInvite }> {
     if (invite.status === 'accepted') throw new CollaborationShareError('contact-share-already-accepted', 409);
     if (invite.status === 'revoked' || this.isInviteTombstoned(invite)) {
       throw new CollaborationShareError('contact-share-revoked', 410);
@@ -575,12 +611,20 @@ export class CollaborationShareStore {
     const now = this.now().toISOString();
     invite.status = 'declined';
     invite.updatedAt = now;
-    await this.save();
+    try {
+      await this.save();
+    } catch (err) {
+      this.restoreState(prev);
+      throw err;
+    }
     await this.appendAudit('share.declined', this.auditDetail(invite));
     return { invite: cloneInvite(invite) };
   }
 
-  private async revokeInvite(invite: CollaborationContactShareInvite): Promise<{
+  private async revokeInvite(
+    invite: CollaborationContactShareInvite,
+    prev: ReturnType<CollaborationShareStore['snapshotState']>,
+  ): Promise<{
     invite: CollaborationContactShareInvite;
     tombstone: CollaborationGrantRevocationTombstone;
   }> {
@@ -607,7 +651,12 @@ export class CollaborationShareStore {
       ...(invite.grantId ? { grantId: invite.grantId } : {}),
     };
     this.tombstones.set(tombstone.tombstoneId, cloneTombstone(tombstone));
-    await this.save();
+    try {
+      await this.save();
+    } catch (err) {
+      this.restoreState(prev);
+      throw err;
+    }
     await this.appendAudit('share.revoked', this.auditDetail(invite, invite.grantId, policyVersion));
     return { invite: cloneInvite(invite), tombstone: cloneTombstone(tombstone) };
   }
@@ -642,6 +691,27 @@ export class CollaborationShareStore {
     return [...this.tombstones.values()].some((tombstone) => (
       tombstone.grantId === grant.grantId
     ));
+  }
+
+  private snapshotState(): {
+    policyVersion: number;
+    invites: Map<string, CollaborationContactShareInvite>;
+    grants: Map<string, CollaborationGrantRecord>;
+    tombstones: Map<string, CollaborationGrantRevocationTombstone>;
+  } {
+    return {
+      policyVersion: this.policyVersion,
+      invites: new Map([...this.invites.entries()].map(([k, v]) => [k, cloneInvite(v)])),
+      grants: new Map([...this.grants.entries()].map(([k, v]) => [k, cloneGrant(v)])),
+      tombstones: new Map([...this.tombstones.entries()].map(([k, v]) => [k, cloneTombstone(v)])),
+    };
+  }
+
+  private restoreState(snapshot: ReturnType<CollaborationShareStore['snapshotState']>): void {
+    this.policyVersion = snapshot.policyVersion;
+    this.invites = snapshot.invites;
+    this.grants = snapshot.grants;
+    this.tombstones = snapshot.tombstones;
   }
 
   private nextPolicyVersion(): number {

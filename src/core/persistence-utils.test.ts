@@ -292,4 +292,17 @@ describe('readJsonFile', () => {
     expect(warn).not.toHaveBeenCalled();
     expect(readdirSync(tempDir)).toEqual(['settings.json']);
   });
+
+  test('propagates non-ENOENT read errors instead of returning fallback (#4545)', async () => {
+    const { mkdirSync } = await import('node:fs');
+    const dirPath = join(tempDir, 'is-a-directory.json');
+    mkdirSync(dirPath);
+    await expect(readJsonFile(dirPath, { ok: false })).rejects.toMatchObject({ code: 'EISDIR' });
+
+    // Unlike EISDIR (where access() succeeds), ENOTDIR fails access() itself and
+    // used to silently return fallback before the access() pre-check was dropped.
+    const regularFile = join(tempDir, 'not-a-dir');
+    writeFileSync(regularFile, 'x');
+    await expect(readJsonFile(join(regularFile, 'child.json'), { ok: false })).rejects.toMatchObject({ code: 'ENOTDIR' });
+  });
 });
