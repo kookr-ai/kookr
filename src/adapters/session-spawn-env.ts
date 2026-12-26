@@ -54,11 +54,12 @@ export const NON_INHERITABLE_AGENT_ENV_VARS: readonly string[] = [
 ];
 
 /**
- * Credentials for the operator's own alert channels. Only the server reads them:
+ * Server-only credentials and admin tokens. Only the server reads them:
  * agents alert the operator through the Kookr API (`kookr ask`, `kookr signal`).
  * An agent that lists its environment writes every value into its transcript
  * and sends it to the model provider; 45 transcripts of one month held one of
- * these two that way (rfc-ux-dogfooding-findings-2026-12-run4.md, D4-F1).
+ * the alert secrets that way (rfc-ux-dogfooding-findings-2026-12-run4.md, D4-F1),
+ * and the operator approved stripping the relay/observer tokens too (#4589).
  *
  * This prevents accidents and is not a security boundary: an agent runs as the
  * same user and can read `.env`. Add a name only when nothing an agent runs
@@ -67,6 +68,8 @@ export const NON_INHERITABLE_AGENT_ENV_VARS: readonly string[] = [
 export const SERVER_ONLY_CREDENTIAL_ENV_VARS: readonly string[] = [
   'KOOKR_DISCORD_WEBHOOK_URL',
   'KOOKR_TELEGRAM_BOT_TOKEN',
+  'KOOKR_RELAY_ADMIN_TOKEN',
+  'KOOKR_HERMES_OBSERVER_TOKEN',
 ];
 
 /**
