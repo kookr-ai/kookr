@@ -66,6 +66,11 @@ export function assertKookrDiff(before: FileSnapshot, after: FileSnapshot): void
       // store (asks/ask-store.ts) writes its button secret and the question here.
       || entry === 'asks/secret'
       || entry === 'asks/asks.json'
+      // Permanent cross-process SQLite mutex sidecars (src/server/cross-process-lock.ts) created
+      // by umbrella-chain-claim-store.ts and use-cases/umbrella-chain-advancer.ts when a
+      // repo-backed project is configured (issue #4531).
+      || entry === 'umbrella-chain-claims.json.lock.sqlite'
+      || entry === 'umbrella-chain-advancer.sweep.lock.sqlite'
       || /^tasks\.json\.pre-sqlite-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/.test(entry)
     )) return true;
     return entry === 'tasks.json'

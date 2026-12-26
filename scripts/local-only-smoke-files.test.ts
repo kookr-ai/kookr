@@ -17,6 +17,8 @@ const startupFiles = [
   'tasks.json.pre-sqlite-2026-09-14T02-20-45-356Z',
   'tasks.sqlite',
   'timer-health.state.json',
+  'umbrella-chain-advancer.sweep.lock.sqlite',
+  'umbrella-chain-claims.json.lock.sqlite',
 ];
 
 function snapshot(paths: string[], type: 'file' | 'dir' | 'other' = 'file', size = 1, mtimeMs = 1): FileSnapshot {
