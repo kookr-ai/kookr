@@ -204,12 +204,34 @@ describe('HostFreezeBreakerService', () => {
     const h = harness('observe');
     h.stall(34_000);
     await h.service.tick();
+    h.stall(0);
     h.advance(60_000);
+    await h.service.tick();
+    h.stall(34_000);
     await h.service.tick();
     expect(h.scans).toBe(1);
     h.advance(61_000);
     await h.service.tick();
     expect(h.scans).toBe(2);
+  });
+
+  it('stops one job per stall: a stall outlasting the cooldown does not claim a second job', async () => {
+    const h = harness('enforce');
+    h.stall(34_000);
+    await h.service.tick();
+    expect(h.incidents).toHaveLength(1);
+    const signalled = h.signals.length;
+    h.advance(130_000);
+    h.stall(164_000);
+    await h.service.tick();
+    expect(h.incidents).toHaveLength(1);
+    expect(h.signals).toHaveLength(signalled);
+    // The GPU answers again, then stalls anew: that is a new incident.
+    h.stall(0);
+    await h.service.tick();
+    h.stall(25_000);
+    await h.service.tick();
+    expect(h.incidents).toHaveLength(2);
   });
 
   it('retries feedback the agent refused (dialog open) and drops an ambiguous failure', async () => {

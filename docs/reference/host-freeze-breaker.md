@@ -129,7 +129,10 @@ one line into the owning task with:
   running fewer workers.
 
 If the agent is on a dialog, the line is retried for 15 minutes. After any
-incident the breaker waits 2 minutes before judging again.
+incident the breaker waits 2 minutes before judging again. One GPU stall
+gets one job stopped: if the same stall outlasts those 2 minutes, the breaker
+does not stop another GPU job. It treats a new stall as a new incident only
+after `nvidia-smi` has answered in time again.
 
 Limits worth knowing:
 

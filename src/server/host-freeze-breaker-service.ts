@@ -218,6 +218,12 @@ export class HostFreezeBreakerService {
   private busy = false;
   private sustain: FreezeSustainState = initialSustainState();
   private cooldownUntilMs = 0;
+  /**
+   * Set once a GPU-stall incident was handled, cleared when the GPU next
+   * answers in time. One stall gets one job stopped: a stall that outlasts the
+   * cooldown is the Windows side still draining, not a new culprit to find.
+   */
+  private gpuStallHandled = false;
   private readonly pending = new Map<string, PendingFeedback>();
   private lastIncident: FreezeIncidentRecord | null = null;
 
@@ -277,8 +283,11 @@ export class HostFreezeBreakerService {
       const sample = this.deps.sampler.sample();
       const { evaluation, state } = evaluateFreezeSample(sample, this.sustain, config.thresholds, config.intervalMs * 3);
       this.sustain = state;
-      if (evaluation.trips.length > 0 && this.now() >= this.cooldownUntilMs) {
-        await this.handleIncident(config, sample, evaluation);
+      if (!sample.gpu?.stalled) this.gpuStallHandled = false;
+      const trips = this.gpuStallHandled ? evaluation.trips.filter((t) => t !== 'gpu_channel_stall') : evaluation.trips;
+      if (trips.length > 0 && this.now() >= this.cooldownUntilMs) {
+        if (trips.includes('gpu_channel_stall')) this.gpuStallHandled = true;
+        await this.handleIncident(config, sample, { ...evaluation, trips });
       }
       await this.flushFeedback();
     } catch (err) {
