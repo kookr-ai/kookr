@@ -49,8 +49,8 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
       agent-notebook:
-        specifier: 0.12.0
-        version: 0.12.0
+        specifier: 0.13.0
+        version: 0.13.0
       agent-wisdom:
         specifier: 0.3.0
         version: 0.3.0
@@ -788,8 +788,8 @@ packages:
     resolution: {integrity: sha512-TQf59BsZnytt8GdJKLPfUZ54g/iaUL2OWDSFCCvMOhsHduDQxO8xC4PNeyIkVcA5KwL2phPSv0douC0fgWzmnA==}
     engines: {node: '>= 20'}
 
-  agent-notebook@0.12.0:
-    resolution: {integrity: sha512-z6RFWEI8TTQNa7AYblkTXhbU7vpkkE583KIG5ljHlcaZHx6xRqBzqBXT3qHLTDkLbX4bzIh2wQVbA7Y4WD+Pzw==}
+  agent-notebook@0.13.0:
+    resolution: {integrity: sha512-Cf+RI4f2Ty5Wsw8SlG9AA19Kc+i6w1yYzFqk++OtqFxUP3qxdis5+7yJ+KZxc58eK9BeJMBB+KNpYpiDUglUKw==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -2003,7 +2003,7 @@ snapshots:
 
   agent-base@9.0.0: {}
 
-  agent-notebook@0.12.0: {}
+  agent-notebook@0.13.0: {}
 
   agent-wisdom@0.3.0:
     dependencies:
