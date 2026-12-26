@@ -177,12 +177,13 @@ export async function quarantineCorruptJsonFile(filePath: string): Promise<strin
 }
 
 /**
- * Read a JSON file and parse it. Returns `fallback` when the file is missing
- * or contains invalid JSON.
+ * Read a JSON file and parse it. Returns `fallback` only when the file is
+ * missing (`ENOENT`) or contains invalid JSON; other filesystem errors
+ * (such as `EACCES`, `ENOTDIR`, or `EISDIR`) propagate.
  *
- * Intentionally lossy — callers that need to distinguish "missing" from
- * "corrupt" (e.g. `task-persistence.ts`'s `CorruptTaskFileError`) should
- * read and parse the file themselves rather than use this helper.
+ * Callers that need to distinguish "missing" from "corrupt" (e.g.
+ * `task-persistence.ts`'s `CorruptTaskFileError`) should read and parse the
+ * file themselves rather than use this helper.
  */
 export async function readJsonFile<T>(
   filePath: string,
