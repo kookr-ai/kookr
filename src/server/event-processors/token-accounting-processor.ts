@@ -5,6 +5,7 @@ import { deriveSubagentTranscriptPath } from '../../core/subagent-transcript-pat
 
 type TokenOwnerSession = {
   agentType?: Task['agentType'];
+  transcriptPath?: Task['sessions'][number]['transcriptPath'];
   childSessionIds?: Task['sessions'][number]['childSessionIds'];
 };
 
@@ -78,9 +79,10 @@ export function createTokenAccountingProcessor({
     transcriptRegistry.register(transcriptPath, task.id);
   };
 
-  // On task reopen, persisted agy-cli child transcripts are not announced by a
-  // new child hook until a subagent speaks again. Re-register them alongside
-  // the parent session_start so live scans match boot-time registration.
+  // On task reopen, prior agy-cli parent and child transcripts are not
+  // announced by new hooks until spoken to again. Re-register them alongside
+  // the incoming session_start so live scans match boot-time registration
+  // (collectBootTranscriptRegistrations) and never undercount prior parent tokens.
   const registerPersistedAgyChildren = (
     task: TokenOwnerTask,
     excludePaths?: ReadonlySet<string>,
@@ -89,7 +91,12 @@ export function createTokenAccountingProcessor({
     const seen = new Set<string>(excludePaths);
     for (const session of task.sessions) {
       const effectiveAgentType = session.agentType ?? task.agentType;
-      if (effectiveAgentType !== 'agy-cli' || !session.childSessionIds) continue;
+      if (effectiveAgentType !== 'agy-cli') continue;
+      if (session.transcriptPath && !seen.has(session.transcriptPath)) {
+        seen.add(session.transcriptPath);
+        registerTranscript(task, session.transcriptPath);
+      }
+      if (!session.childSessionIds) continue;
       for (const child of Object.values(session.childSessionIds)) {
         const transcriptPath = child?.transcriptPath;
         if (!transcriptPath || seen.has(transcriptPath)) continue;
