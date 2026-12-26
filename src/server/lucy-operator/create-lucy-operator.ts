@@ -28,6 +28,8 @@ import { buildLucyActionController, type LucyActionWiring } from './action-wirin
 import type { LucyActionController } from './action-controller.js';
 import type { LucyLaunchController } from './launch-controller.js';
 
+const LUCY_SPEND_CACHE_TTL_MS = 60_000;
+
 /** Connect her look-ups to the server's stores. Exported so the connections can be tested one by one. */
 export function buildLucyLookSource(deps: RouteDeps, options: { launching?: boolean; allowedCwds?: readonly string[] } = {}): LucyLookSource {
   // A scoped source (a remote chat, issue #4393) shows only the tasks inside the allowed folders, and only
@@ -35,6 +37,7 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
   const scope = options.allowedCwds ? [...options.allowedCwds] : undefined;
   const getTasks = () => (scope ? deps.taskStore.viewTasks().filter((task) => isWithinAllowedProject(task.cwd, scope)) : deps.taskStore.viewTasks());
   const inScope = (taskId: string): boolean => !scope || getTasks().some((task) => task.id === taskId);
+  const spendCache = new Map<string, { atMs: number; value: ReturnType<typeof summarizeLucySpend> }>();
   return createLucyLookSource({
     getTasks,
     // `inspectActive` only reads; `getAll` would also bring expired snoozes back as a side effect.
@@ -49,13 +52,20 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
     // The dashboard's own 24h/7d figure (the outcome ledger window) over the live task list, so it needs no disk read.
     // A scoped source sums only the tasks it can see: another project's cost or name never reaches a remote chat.
     getSpend: (window) => {
+      const nowMs = Date.now();
+      const cached = spendCache.get(window);
+      if (cached && nowMs - cached.atMs < LUCY_SPEND_CACHE_TTL_MS) {
+        return cached.value;
+      }
       const tasks = [...getTasks()];
       const liveUsage = new Map<string, TokenUsage>();
       for (const task of tasks) {
         const usage = deps.tokenTracker?.getUsage(task.id);
         if (usage) liveUsage.set(task.id, usage);
       }
-      return summarizeLucySpend(tasks, window, Date.now(), liveUsage);
+      const value = summarizeLucySpend(tasks, window, nowMs, liveUsage);
+      spendCache.set(window, { atMs: nowMs, value });
+      return value;
     },
     // The same list the panel and the spoken briefing use, so she and the card agree on what is waiting.
     getAsks: () => (deps.asks?.service

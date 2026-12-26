@@ -63,6 +63,36 @@ describe('buildLucyLookSource', () => {
     expect(source.spend?.('7d')).toMatchObject({ window: '7d', spentUsd: 12 });
   });
 
+  test('caches getSpend per window for 60s (#4469)', () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date('2026-11-12T12:00:00Z');
+      vi.setSystemTime(start);
+      const started = new Date(start.getTime() - 60 * 60_000);
+      const task = { id: 't1', name: 't1', status: 'completed', cwd: '/srv/work/kookr', agentType: 'claude-code', createdAt: started, updatedAt: started, finishedAt: started, sessions: [{ tmuxSession: 's-1', lastStatus: 'completed' }], tokenUsage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 5 } };
+      const viewTasks = vi.fn(() => [task]);
+      const source = buildLucyLookSource(routeDeps({
+        taskStore: { viewTasks, getLifetimeSpendUsd: () => 0 },
+      }).deps);
+
+      expect(source.spend?.('24h')).toMatchObject({ spentUsd: 5, tasks: 1 });
+      const callsAfterFirst = viewTasks.mock.calls.length;
+      // Within 60s, cached snapshot is returned without re-scanning tasks.
+      vi.setSystemTime(new Date(start.getTime() + 30_000));
+      expect(source.spend?.('24h')).toMatchObject({ spentUsd: 5, tasks: 1 });
+      expect(viewTasks.mock.calls.length).toBe(callsAfterFirst);
+      // Different window has its own cache entry.
+      expect(source.spend?.('7d')).toMatchObject({ window: '7d', spentUsd: 5, tasks: 1 });
+      expect(viewTasks.mock.calls.length).toBe(callsAfterFirst + 1);
+      // After 60s, the 24h snapshot recomputes.
+      vi.setSystemTime(new Date(start.getTime() + 60_001));
+      expect(source.spend?.('24h')).toMatchObject({ spentUsd: 5, tasks: 1 });
+      expect(viewTasks.mock.calls.length).toBe(callsAfterFirst + 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('the board lists the questions tasks asked the operator, read from the ask service', () => {
     const record = { id: 'a1', taskId: 't1', question: 'Which database?', options: ['Postgres', 'SQLite'], allowText: false, state: 'pending', createdAt: NOW.getTime() - 60_000, expiresAt: NOW.getTime() + 600_000, nonce: 'n', delivery: { chatId: 1, messageId: 2 } };
     const { deps } = routeDeps({ asks: { service: { all: () => [record] } }, taskStore: { viewTasks: () => [], getTask: () => ({ name: 'Bake-off report' }), getLifetimeSpendUsd: () => 0 } });
