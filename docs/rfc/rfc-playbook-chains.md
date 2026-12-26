@@ -184,6 +184,7 @@ Policy is split in two pure functions in `src/core/playbook-chain.ts`:
 | cancelled or terminated, receipt `source: 'user'` | `operator_stopped` |
 | terminal, never had a session (launch failed after the task was created) | `finished`, unhealthy, never started |
 | cancelled or terminated, any other source (watchdog, recovery, supervisor, pending-TTL…) | `finished`, unhealthy |
+| completed with receipt `source: 'delivered_sweep'` (post-merge budget sweep, agent never signalled completion) | `finished`, unhealthy |
 | completed by the idle backstop | `finished`; unhealthy only if the agent was active < 2 min |
 | completed, ran < 2 min (measured from its first session, not from queueing) | `finished`, unhealthy |
 | completed otherwise | `finished`, healthy |

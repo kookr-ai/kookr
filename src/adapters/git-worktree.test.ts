@@ -1982,6 +1982,28 @@ describe('a chain tip whose own completion is being decided (issue #4019)', () =
     expect(isTaskWorktreeReservedForChain(taskStore, tip.id)).toBe(true);
   });
 
+  test('a reopened mid-chain tip with a stale delivered_sweep receipt still keeps its worktree on completion prediction', async () => {
+    const taskStore = new TaskStore();
+    const tip = runningTip(taskStore, 1, 5);
+    const startedLongAgo = new Date(Date.now() - 10 * 60_000);
+    taskStore.completeTask(tip.id, { source: 'delivered_sweep' });
+    taskStore.updateChain(tip.id, (chain) => ({ ...chain, unhealthyStreak: CHAIN_RUNAWAY_STREAK - 1 }));
+    taskStore.reopenTask(tip.id);
+    taskStore.startTask(tip.id);
+    // Keep session start > 2 min ago so the predicted completion is healthy
+    // once the stale `delivered_sweep` receipt is omitted.
+    const mutable = taskStore.getTaskForMutation(tip.id)!;
+    mutable.createdAt = startedLongAgo;
+    mutable.sessions[0].createdAt = startedLongAgo;
+    setupCleanWorktree();
+
+    expect(taskStore.getTask(tip.id)?.terminalReceipt?.source).toBe('delivered_sweep');
+    const [verdict] = await inspectTaskWorktrees(taskStore, tip.id);
+
+    expect(verdict.blocker).toBe('reserved-for-chain');
+    expect(isTaskWorktreeReservedForChain(taskStore, tip.id)).toBe(true);
+  });
+
   test('the prediction applies only to the task being completed, not to another task in the worktree', () => {
     // A queued final iteration (no session yet) still needs the worktree it
     // will run in, whoever else is asking.

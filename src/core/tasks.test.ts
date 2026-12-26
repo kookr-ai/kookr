@@ -2090,6 +2090,22 @@ describe('TaskStore', () => {
       store.loadTasks(tasks);
       expect(store.getLifetimeSpendUsd()).toBeCloseTo(3.50);
     });
+
+    test('loadTasks bootstrap falls back to metadata.lastAccountedCostUsd when costUsd is missing or invalid', () => {
+      const base = { prompt: 'p', cwd: '/c', status: 'open' as const, sessions: [], createdAt: new Date(), updatedAt: new Date() };
+      const usage = (costUsd: number) => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd });
+      store.loadTasks([
+        { ...base, id: 'missing-usage', metadata: { lastAccountedCostUsd: 1.25 } },
+        { ...base, id: 'nan-cost', tokenUsage: usage(Number.NaN), metadata: { lastAccountedCostUsd: 2.00 } },
+        { ...base, id: 'inf-cost', tokenUsage: usage(Number.POSITIVE_INFINITY), metadata: { lastAccountedCostUsd: 0.75 } },
+        { ...base, id: 'neg-cost', tokenUsage: usage(-1), metadata: { lastAccountedCostUsd: 0.50 } },
+        // Valid zero cost wins over stale fallback metadata, matching updateTokenUsage.
+        { ...base, id: 'valid-zero', tokenUsage: usage(0), metadata: { lastAccountedCostUsd: 10.00 } },
+        // Invalid fallback metadata is ignored.
+        { ...base, id: 'bad-fallback', tokenUsage: usage(Number.NaN), metadata: { lastAccountedCostUsd: Number.POSITIVE_INFINITY } },
+      ]);
+      expect(store.getLifetimeSpendUsd()).toBeCloseTo(4.50);
+    });
   });
 
   describe('setDisposition (issue #1588 — never silently prune a persisted task)', () => {

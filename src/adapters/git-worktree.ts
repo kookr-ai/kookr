@@ -489,9 +489,15 @@ function chainNeedsCwd(task: Task, allTasks: readonly Task[], beingCompleted: bo
   if (!task.chain || !isLiveChainTip(task, allTasks)) return false;
   const now = new Date();
   const view = chainTipView({ ...task, chain: task.chain });
-  const predicted = beingCompleted && classifyIteration(view).kind === 'running'
-    ? { ...view, status: 'completed' as const, finishedAt: now }
-    : view;
+  let predicted = view;
+  if (beingCompleted && classifyIteration(view).kind === 'running') {
+    // A reopened task keeps its prior terminalReceipt as history (for recovery
+    // correlation and API gating); omit it when predicting a new completion so
+    // a stale `delivered_sweep` receipt does not trigger `runaway` and release
+    // the worktree early.
+    const { terminalReceipt: _staleReceipt, ...activeView } = view;
+    predicted = { ...activeView, status: 'completed' as const, finishedAt: now };
+  }
   return decideChainStep(predicted, now).kind !== 'end';
 }
 
