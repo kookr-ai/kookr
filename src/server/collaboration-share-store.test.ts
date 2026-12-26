@@ -243,4 +243,46 @@ describe('CollaborationShareStore persistence', () => {
     expect(secondLoad.listTombstones()).toEqual([tombstone()]);
     expect(secondLoad.getGrant('grant-1')).toBeUndefined();
   });
+
+  test('serializes concurrent mutations and rolls back in-memory state on write failure (#4544)', async () => {
+    let seq = 0;
+    const shareStore = new CollaborationShareStore({
+      filePath,
+      auditLog: null,
+      now: () => new Date(NOW),
+      idGenerator: () => `id-${++seq}`,
+    });
+    await shareStore.load();
+
+    // Concurrent invite creations must all survive reload from disk.
+    const invites = await Promise.all([
+      shareStore.createOutboundInvite(PRINCIPAL, { taskId: 'task-1' }),
+      shareStore.createOutboundInvite(PRINCIPAL, { taskId: 'task-2' }),
+      shareStore.createOutboundInvite(PRINCIPAL, { taskId: 'task-3' }),
+    ]);
+    await Promise.all(invites.map((inv) => shareStore.decide(PRINCIPAL, { inviteId: inv.inviteId, decision: 'accept' })));
+
+    const reloaded = store(filePath);
+    await reloaded.load();
+    const active = reloaded.listActiveTaskSharesForPrincipal(PRINCIPAL);
+    expect(active.map((s) => s.invite.subject.taskId).sort()).toEqual(['task-1', 'task-2', 'task-3']);
+    expect(reloaded.diagnostics().activeGrants).toBe(3);
+
+    // A simulated write failure (pointing at a directory path) must leave prior in-memory state intact
+    // and must not wedge subsequent mutations.
+    const dirFile = join(dir, 'dir-as-file.json');
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(dirFile);
+    const failingStore = new CollaborationShareStore({
+      filePath: dirFile,
+      auditLog: null,
+      now: () => new Date(NOW),
+      idGenerator: () => `fail-${++seq}`,
+    });
+    await expect(failingStore.createOutboundInvite(PRINCIPAL, { taskId: 'task-bad' })).rejects.toThrow();
+    expect(failingStore.diagnostics().pendingInvites).toBe(0);
+    // Subsequent call still runs cleanly rather than hanging on a rejected lock.
+    await expect(failingStore.createOutboundInvite(PRINCIPAL, { taskId: 'task-bad-2' })).rejects.toThrow();
+    expect(failingStore.diagnostics().pendingInvites).toBe(0);
+  });
 });
