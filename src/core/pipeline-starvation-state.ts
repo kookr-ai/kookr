@@ -179,6 +179,14 @@ export async function loadInventPriorityClassHealth(
   };
 }
 
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function parseStrictIsoTimestamp(iso: string): number | null {
+  if (!ISO_TIMESTAMP_RE.test(iso)) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 /**
  * Load all durable pipeline-starvation state files for health projection.
  * Soft-fails empty/missing dirs; skips unreadable rows.
@@ -209,15 +217,14 @@ export async function listPipelineStarvationHealth(
       const rawBlocked = Array.isArray(parsed.blockedEmptyAt)
         ? parsed.blockedEmptyAt.filter((x): x is string => typeof x === 'string')
         : [];
-      const blocked = rawBlocked.filter((iso) => {
-        const ms = Date.parse(iso);
-        return Number.isFinite(ms) && ms >= alertWindowStart;
-      });
+      const blocked: string[] = [];
       let lastBlockedEmptyAt: string | null = null;
       let lastBlockedEmptyMs = Number.NEGATIVE_INFINITY;
       for (const iso of rawBlocked) {
-        const ms = Date.parse(iso);
-        if (Number.isFinite(ms) && ms > lastBlockedEmptyMs) {
+        const ms = parseStrictIsoTimestamp(iso);
+        if (ms === null) continue;
+        if (ms >= alertWindowStart) blocked.push(iso);
+        if (ms > lastBlockedEmptyMs) {
           lastBlockedEmptyMs = ms;
           lastBlockedEmptyAt = iso;
         }

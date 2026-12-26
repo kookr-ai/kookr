@@ -100,7 +100,7 @@ describe('listPipelineStarvationHealth (#2171 effectiveScoutCooldownMs)', () => 
     expect(health['owner/mixed']?.lastBlockedEmptyAt).toBe(fresh);
   });
 
-  test('picks max valid timestamp for lastBlockedEmptyAt regardless of order or trailing junk', async () => {
+  test('picks max valid ISO timestamp for lastBlockedEmptyAt and ignores V8 non-ISO junk', async () => {
     const older = new Date(NOW - 30 * 60 * 1000).toISOString();
     const newest = new Date(NOW - 5 * 60 * 1000).toISOString();
     const middle = new Date(NOW - 15 * 60 * 1000).toISOString();
@@ -108,22 +108,23 @@ describe('listPipelineStarvationHealth (#2171 effectiveScoutCooldownMs)', () => 
     await savePipelineStarvationState({
       schemaVersion: PIPELINE_STARVATION_STATE_SCHEMA,
       repo: 'owner/unsorted',
-      blockedEmptyAt: [older, newest, middle, 'not-a-date'],
-      handledRunKeys: ['u1', 'u2', 'u3', 'u4'],
+      blockedEmptyAt: [older, newest, middle, 'bad-2', 'bad-2099', 'error 12'],
+      handledRunKeys: ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'],
       updatedAt: newest,
     }, { stateDir });
     await savePipelineStarvationState({
       schemaVersion: PIPELINE_STARVATION_STATE_SCHEMA,
       repo: 'owner/invalid-only',
-      // Avoid strings like "bad-2" that V8's permissive Date.parse treats as valid dates.
-      blockedEmptyAt: ['not-a-timestamp', 'definitely-invalid'],
-      handledRunKeys: ['i1', 'i2'],
+      blockedEmptyAt: ['bad-2', 'bad-2099', 'error 12'],
+      handledRunKeys: ['i1', 'i2', 'i3'],
       updatedAt: middle,
     }, { stateDir });
 
     const health = await listPipelineStarvationHealth({ stateDir, nowMs: NOW });
 
+    expect(health['owner/unsorted']?.consecutiveBlockedEmpty).toBe(3);
     expect(health['owner/unsorted']?.lastBlockedEmptyAt).toBe(newest);
+    expect(health['owner/invalid-only']?.consecutiveBlockedEmpty).toBe(0);
     expect(health['owner/invalid-only']?.lastBlockedEmptyAt).toBeNull();
   });
 

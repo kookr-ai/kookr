@@ -1871,7 +1871,7 @@ describe('ops digest --all-warnings', () => {
     );
 
     const authFailed = collectOpsDigestWarnings({
-      quotaPoller: { state: 'auth_failed', consecutiveFailures: 1, lastError: '401 unauthorized' },
+      quotaPoller: { state: 'auth_failed', consecutiveFailures: 1, lastError: '401\n\x1bunauthorized' },
     });
     expect(authFailed.warnings).toContainEqual(
       expect.objectContaining({

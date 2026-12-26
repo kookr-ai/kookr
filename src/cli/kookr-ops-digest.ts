@@ -944,8 +944,8 @@ export function collectOpsDigestWarnings(
     const qpFailuresRaw = finiteNumber(quotaPoller.consecutiveFailures);
     const qpFailures = qpFailuresRaw !== null ? Math.floor(qpFailuresRaw) : null;
     const qpLastError =
-      typeof quotaPoller.lastError === 'string' && quotaPoller.lastError.trim().length > 0
-        ? quotaPoller.lastError.trim()
+      typeof quotaPoller.lastError === 'string'
+        ? quotaPoller.lastError.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim() || null
         : null;
     const shouldWarn =
       qpState === 'disabled'
