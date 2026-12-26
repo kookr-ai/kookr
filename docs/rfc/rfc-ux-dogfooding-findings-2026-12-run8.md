@@ -9,15 +9,15 @@
 
 ## Summary
 
-All Run 6 fixes (`#4601`–`#4607`) were verified live on `origin/main` @ `1425861b6`, and Run 7 fixes (`#4608`–`#4612`) promoted to `origin/main` @ `6c1055c3f` during this session while the integration train stayed healthy (`running: true`, `halted: null`, `alerting: false`). This final iteration (4 of 4) investigated a live `kookr ops digest` contradiction (minutes-old `terminalBackend.status=degraded` from unbounded `/api/health` SWR) and stale `.daily`-snapshot rows inflating `/api/outcome-ledger`'s `activeTaskCount` (`38` vs `5` live), verified Run 7's non-blocking follow-ups, and audited remaining latent `NaN`/`Infinity` and `?? 0` hazards — producing **14 findings**: **11 non-UI fixes** shipped across **3 PRs (`#4613`, `#4614`, `#4616`)** plus **3 contract/UI decisions** (`R8-F6` `activeTaskCount` semantics, `R8-F13`, `R8-F14`) deferred cleanly to the final chain-end rollup on `#4589`.
+All Run 6 fixes (`#4601`–`#4607`) were verified live on `origin/main` @ `1425861b6`, and Run 7 fixes (`#4608`–`#4612`) promoted to `origin/main` @ `6c1055c3f` during this session while the integration train stayed healthy (`running: true`, `halted: null`, `alerting: false`). This final iteration (4 of 4) investigated a live `kookr ops digest` contradiction (minutes-old `terminalBackend.status=degraded` from unbounded `/api/health` stale-while-revalidate, or SWR) and stale `.daily`-snapshot rows inflating `/api/outcome-ledger`'s `activeTaskCount` (`38` vs `5` live), verified Run 7's non-blocking follow-ups, and audited remaining latent `NaN`/`Infinity` and `?? 0` hazards — producing **14 findings**: **11 wholly fixed** (`R8-F1`–`F5`, `R8-F7`–`F12`), **1 split** (`R8-F6`: grammar fixed in `#4614`, `activeTaskCount` semantics deferred to `#4589`), and **2 wholly deferred** (`R8-F13`, `R8-F14`), shipped across **3 PRs (`#4613`, `#4614`, `#4616`)** with open UI/contract items consolidated on `#4589`.
 
 ## Chain-wide Status (Iterations 2–4: Runs 6–8)
 
 | Iteration / Run | Landed PRs | Base / Target | Summary |
 |---|---|---|---|
 | Iter 2 / Run 6 | `#4601`–`#4607` | `origin/main` @ `1425861b6` | Run 6 RFC, strip relay/observer tokens, WS `/tmp` filter, non-dir cwd recovery copy, stale/paused `pipelineStarvation` suppression, same-chain ask cancel + Q&A context, playbook drift warning. All verified live. |
-| Iter 3 / Run 7 | `#4608`–`#4612` | `origin/main` @ `6c1055c3f` | Run 7 RFC, `delivered_sweep` unhealthy classification, GitHub tracked-repos filter-before-cap, Lucy unpriced spend labels, finite-cost guards (`outcome-ledger`, `tasks`, `diagnostics`, `kookr reflect`). Promoted to `origin/main` during Run 8. |
-| Iter 4 / Run 8 | `#4613`, `#4614`, `#4616` + this RFC | `staging` (`6c1055c3f`) | Bounded `/api/health` SWR + `kookr ops digest` `healthCacheAgeMs`/`quotaPoller`/nullable `consecutiveFailures`/`warnings` header + strict ISO-8601 `lastBlockedEmptyAt`; finite guards across 5 modules + `quota-adapter` mtime pinning; `chainNeedsCwd` stale `terminalReceipt` omission + `delivered_sweep` docs + `loadTasks` `lastAccountedCostUsd` fallback + singular/plural prose + non-finite `spend.test.ts`. |
+| Iter 3 / Run 7 | `#4608`–`#4612` | `origin/main` @ `6c1055c3f` | Run 7 RFC, `delivered_sweep` (post-merge completion sweep) unhealthy classification, GitHub tracked-repos filter-before-cap, Lucy unpriced spend labels, finite-cost guards (`outcome-ledger`, `tasks`, `diagnostics`, `kookr reflect`). Promoted to `origin/main` during Run 8. |
+| Iter 4 / Run 8 | `#4613`, `#4614`, `#4616` + this RFC | `staging` (`6c1055c3f`) | Bounded `/api/health` SWR + `kookr ops digest` `healthCacheAgeMs`/`quotaPoller`/nullable `consecutiveFailures`/`warnings` header + strict ISO-8601 `lastBlockedEmptyAt`; finite guards across 5 modules + `quota-adapter` mtime pinning; `chainNeedsCwd` (worktree-retention guard) stale `terminalReceipt` omission + `delivered_sweep` docs + `loadTasks` `lastAccountedCostUsd` fallback + singular/plural prose + non-finite `spend.test.ts`. |
 
 ## Findings
 
@@ -28,9 +28,9 @@ All Run 6 fixes (`#4601`–`#4607`) were verified live on `origin/main` @ `14258
 **Root cause.**
 - `src/server/routes/diagnostics-routes.ts:196` sets `HEALTH_BODY_CACHE_MS = 1_000`.
 - `src/server/routes/diagnostics-routes.ts:1225-1250` (`getCachedHealthBody`) had **no `maxStaleMs` ceiling** and no background refresh timer. When `healthBodyCache.expiresAtMs <= now`, the caller that triggered expiry still received the stale body verbatim while `startHealthAssembly()` ran in `setImmediate`.
-- When `KOOKR_API_BASE_URL` or `KOOKR_PORT` is set, `resolveOpsDigestBaseUrl` (`src/cli/kookr-ops-digest.ts:392-403`) skips its port-probe GET to `/api/health`, so the digest GET hits the cold-expired cache directly and prints the stale snapshot.
+- When `KOOKR_API_BASE_URL` or `KOOKR_PORT` is set, `resolveOpsDigestBaseUrl` (`src/cli/kookr-ops-digest.ts:389-408`) skips its port-probe GET to `/api/health`, so the digest GET hits the cold-expired cache directly and prints the stale snapshot.
 - `src/cli/kookr-ops-digest.ts` never read, displayed, or warned on `healthCacheAgeMs`.
-- Separate minor phrasing nit: `warnings (${snap.warnings.length}/${MAX_WARNINGS}):` (`src/cli/kookr-ops-digest.ts:374, 1091`) printed `warnings (4/5):`, which read like "4 of 5 total" rather than "4 warnings (cap 5)" and silently sliced beyond `MAX_WARNINGS = 5` (`:1179`).
+- Separate minor phrasing nit: `warnings (${collected.warnings.length}/${MAX_WARNINGS}):` / `warnings (${snap.warnings.length}/${MAX_WARNINGS}):` (`src/cli/kookr-ops-digest.ts:374, 1091`) printed `warnings (4/5):`, which read like "4 of 5 total" rather than "4 warnings (cap 5)" and silently sliced beyond `MAX_WARNINGS = 5` (`:50`, `.slice(0, MAX_WARNINGS)` at `:1028`) when `opts?.allWarnings` was unset.
 
 **Fix (`#4616`).** Added `HEALTH_BODY_MAX_STALE_MS = 15_000` in `diagnostics-routes.ts` (preserving SWR between 1s and 15s, awaiting bounded single-flight assembly past 15s with stale fallback only on error/timeout); exported `HEALTH_CACHE_AGE_WARN_MS = 5_000` and surfaced `cacheAge=<ms>ms` + warning in `kookr ops digest`; clarified `warnings (N):` / `warnings (N of total; cap 5):` headers.
 
@@ -40,7 +40,7 @@ All Run 6 fixes (`#4601`–`#4607`) were verified live on `origin/main` @ `14258
 
 **Related stale docs/comment.** `src/core/playbook-chain.ts:154-160` (`IterationOutcome` comment), `docs/reference/playbook-chains.md:55, 111`, and `docs/rfc/rfc-playbook-chains.md:179-189` omitted `delivered_sweep`.
 
-**Fix (`#4614`).** Kept `task.terminalReceipt` intact on reopen because startup recovery and receipt projection (`recordRecoveryDisposition`, `correlateRecoveryReceipts`, `recordInterruptedDecisionDispositions`, `projectTerminalReceipt`) rely on durable prior-terminal history, and omitted the stale `terminalReceipt` from `chainNeedsCwd`'s `predicted` view instead. Updated `delivered_sweep` descriptions in the comment and both docs. (Non-blocking follow-up noted in review: `task.chain.idleClosedAfterActiveMs` is similarly retained on reopen; `docs/reference/playbook-chains.md:58` uses hyphenated `completion-ready`.)
+**Fix (`#4614`).** Kept `task.terminalReceipt` intact on reopen because startup recovery and receipt projection (`recordRecoveryDisposition`, `correlateRecoveryReceipts`, `recordInterruptedDecisionDispositions`, `projectTerminalReceipt`) rely on durable prior-terminal history, and omitted the stale `terminalReceipt` from `chainNeedsCwd`'s `predicted` view instead. Updated `delivered_sweep` descriptions in the comment and both docs. (Non-blocking follow-up noted in review: `task.chain.idleClosedAfterActiveMs` is similarly retained on reopen; `docs/reference/playbook-chains.md:41` uses hyphenated `completion-ready`.)
 
 ### R8-F3. `TaskStore.loadTasks` bootstrap fallback ignores `metadata.lastAccountedCostUsd` — severity: low (**fixed in `#4614`**)
 
@@ -109,17 +109,17 @@ All Run 6 fixes (`#4601`–`#4607`) were verified live on `origin/main` @ `14258
 
 ### R8-F12. `quota-adapter.ts` accepts non-finite `utilization` and pins `credentialsMtimeMs` before `JSON.parse` — severity: low-medium (**fixed in `#4613`**)
 
-**What happens.** `src/adapters/quota-adapter.ts:357` checked `typeof utilization !== 'number'` without `Number.isFinite(utilization)`. Lines `:379-380` assigned `this.credentialsMtimeMs = mtimeMs` *before* `JSON.parse(content)`, so a mid-write parse failure pinned `state: 'disabled'` until `mtimeMs` changed again.
+**What happens.** `src/adapters/quota-adapter.ts:357` checked `typeof utilization !== 'number'` without `Number.isFinite(utilization)`. In `readAccessToken`, line `:388` assigned `this.credentialsMtimeMs = mtimeMs` *before* `JSON.parse(content)` at `:389`, so a mid-write parse failure pinned `state: 'disabled'` until `mtimeMs` changed again.
 
 **Fix (`#4613`).** Rejected non-finite `utilization` in `parseWindow` and moved `this.credentialsMtimeMs = mtimeMs` after `JSON.parse(content)` succeeds.
 
 ### R8-F13. `cost-comparison-aggregator.ts` reports `0` ms durations when all tasks lack `durationMs` — severity: low (contract/UI decision, deferred to `#4589`)
 
-**What happens.** `src/core/cost-comparison-aggregator.ts:511` emits `medianDurationMs: 0, p95DurationMs: 0, maxDurationMs: 0` when `_durations` is empty even if `taskCount > 0`, right next to `thumbsUpRate: null` (`:512`). Contract `src/shared/contracts/cost-comparison.ts:48-50` types them as `number` and `CostComparisonPanel.tsx:395-401` formats them with `formatDur(...)`. Deferred to `#4589`.
+**What happens.** `src/core/cost-comparison-aggregator.ts:511` emits `medianDurationMs: 0, p95DurationMs: 0, maxDurationMs: 0` when `_durations` is empty even if `taskCount > 0`, right next to `thumbsUpRate: null` (`:512`). Contract `src/shared/contracts/cost-comparison.ts:47-49` types them as `number` and `CostComparisonPanel.tsx:395-401` formats them with `formatDur(...)`. Deferred to `#4589`.
 
 ### R8-F14. `value-density-governor.ts` collapses `null` bucket share to `0` when `total === 0` — severity: low (contract decision, deferred to `#4589`)
 
-**What happens.** `src/core/value-density-governor.ts:636` runs `sharePct(count, total) ?? 0`, turning `null` into `0` when `items` is empty — contradicting `refactorSharePct` (`:649`) and `valueAdvancingSharePct` (`:652`), which preserve `null`. Deferred to `#4589`.
+**What happens.** `src/core/value-density-governor.ts:636` runs `sharePct(count, total) ?? 0`, turning `null` into `0` when `items` is empty — contradicting `refactorSharePct` (`:651`) and `valueAdvancingSharePct` (`:654`), which preserve `null`. Deferred to `#4589`.
 
 ## Things that worked well
 
@@ -133,12 +133,12 @@ All Run 6 fixes (`#4601`–`#4607`) were verified live on `origin/main` @ `14258
 - **Clean live parity across `/api/tasks`, `/api/snapshot`, `/api/health`, and `/api/projects`**: `30 / 30 / 30` tasks, `0` missing from snapshot, `0` status mismatches (`completed` vs `working`), `0` `projectId` `activeAgents`-vs-`inProgress` mismatches, `GET /api/tasks/:id` returns `200`.
 - **Healthy core subsystems**: `taskNamer.silent: false`, `signalDelivery.consecutiveFailures: 0`, `timerHealth.overdue: 0`, `ciBlindDebt.blindMergeCount: 0`, `resourceWatchdog.pressureWhileDisabled: false`, `terminalBackend.status: "ok"` (after recovery at `20:40:05.929Z`).
 - **Run 7's `#4609` verified on `6c1055c3f`**: `broadcastProjectSummaries` filters `isSafeGithubProjectId` before `.slice(0, MAX_TRACKED_REPOS)`.
-- **Prometheus `kookr_task_save_last_*` (`prometheus-exposition.ts:1193-1201`)**: harmless Prometheus convention (no `null` scalar); `slice`-before-filter scan found no remaining bugs on `6c1055c3f`.
+- **Prometheus `kookr_task_save_last_*` (`src/server/prometheus-exposition.ts:1193-1201`)**: harmless Prometheus convention (no `null` scalar); `slice`-before-filter scan found no remaining bugs on `6c1055c3f`.
 
 ## Suggested priority order
 
 1. **Implemented and opened in this run (targeting `staging`, awaiting coordinated merge):**
-   - **Cluster 1 — `#4616` `fix/health-swr-ops-digest` (`f450a2b90`, `9698e5721`, `2877268b5`, R8-F1, R8-F11, R8-F4)**: 423/423 round-1 targeted + 152/152 round-2 + fast gate green; round-1 review **BLOCK** caught bare `Date.parse("bad-2099")`, round-2 & round-3 **PASS** (`review-lane-fallback`).
+   - **Cluster 1 — `#4616` `fix/health-swr-ops-digest` (`f450a2b90`, `9698e5721`, `2877268b5`, R8-F1, R8-F11, R8-F4)**: 423/423 round-1 targeted + 152/152 round-2 subset + round-3 timeout test (`607ms`) + fast gate green; round-1 review **BLOCK** caught bare `Date.parse("bad-2099")`, round-2 & round-3 **PASS** (`review-lane-fallback`).
    - **Cluster 2 — `#4613` `fix/finite-cost-guards-r8` (`97399b73c`, R8-F7..F10, R8-F12)**: 201/201 targeted + fast gate green; independent review **PASS** (`review-lane-fallback`).
    - **Cluster 3 — `#4614` `fix/reopen-receipt-and-prose-r8` (`530790c46`, R8-F2, R8-F3, R8-F5, R8-F6 grammar)**: 474/474 targeted + fast gate green; independent review **PASS** (`review-lane-fallback`).
 2. **Deferred to `#4589` chain-end rollup (no unapproved UI/contract changes):**
