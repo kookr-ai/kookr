@@ -6733,6 +6733,156 @@ label.task-share-row {
   border-radius: 4px;
 }
 
+/* Open Artifacts install nudge — sits below PluginInstallBanner so both stay readable. */
+.open-artifacts-install-banner {
+  position: fixed;
+  top: 152px;
+  left: calc(50% - var(--lucy-column-width, 0px) / 2);
+  transform: translateX(-50%);
+  z-index: var(--z-banner);
+  max-width: min(680px, calc(100vw - 32px));
+}
+.open-artifacts-dialog-overlay {
+  z-index: var(--z-banner-dialog);
+}
+.open-artifacts-wizard-dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-height: min(86vh, 820px);
+  overflow-y: auto;
+}
+.open-artifacts-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.open-artifacts-intro {
+  margin-top: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.open-artifacts-intro a,
+.open-artifacts-step-meta a {
+  color: var(--teal);
+}
+.open-artifacts-state {
+  margin-top: 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.open-artifacts-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+.open-artifacts-step {
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(255,255,255,0.12));
+  background: rgba(255,255,255,0.03);
+}
+.open-artifacts-step-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.open-artifacts-step-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.open-artifacts-step-meta {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  word-break: break-word;
+}
+.open-artifacts-step-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.open-artifacts-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.open-artifacts-badge--ok {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+}
+.open-artifacts-badge--warn {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+.open-artifacts-warning,
+.open-artifacts-feedback {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.open-artifacts-warning,
+.open-artifacts-feedback--blocked {
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--text);
+}
+.open-artifacts-feedback--ok {
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.1);
+  color: var(--text);
+}
+.open-artifacts-feedback--error {
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.1);
+  color: var(--text);
+}
+.open-artifacts-manual {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.3);
+  font-size: 12px;
+  overflow-x: auto;
+}
+.open-artifacts-harness-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.open-artifacts-harness-row {
+  padding-top: 8px;
+  border-top: 1px solid var(--border, rgba(255,255,255,0.08));
+}
+.open-artifacts-harness-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.open-artifacts-harness-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+.open-artifacts-harness-source {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
 /* Install toolkit — inline action button inside the banner toast */
 .btn-install {
   display: inline-flex;

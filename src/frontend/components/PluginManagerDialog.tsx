@@ -37,6 +37,8 @@ interface PluginManagerDialogProps {
    * panel lists stale sessions without a restart button.
    */
   onRestartSession?: (taskId: string) => void;
+  /** Open the Open Artifacts detection and setup wizard. */
+  onOpenOpenArtifacts?: () => void;
 }
 
 const ENABLEMENT_LABEL: Record<PluginEnablement, string> = {
@@ -91,7 +93,7 @@ interface PendingAction {
  * `/reload-plugins` disclosure, plus the config-epoch reload-drift surface. No
  * per-skill toggles ship (R3a): the skills panel stays read-only elsewhere.
  */
-export function PluginManagerDialog({ isOpen, onClose, onRestartSession }: PluginManagerDialogProps) {
+export function PluginManagerDialog({ isOpen, onClose, onRestartSession, onOpenOpenArtifacts }: PluginManagerDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   useEscapeToClose(onClose);
@@ -358,6 +360,19 @@ export function PluginManagerDialog({ isOpen, onClose, onRestartSession }: Plugi
         <p style={{ marginTop: 8, color: 'var(--text-secondary)', fontSize: 13 }}>
           Every Claude Code plugin installed on this machine. Changes here affect your own sessions.
         </p>
+
+        {onOpenOpenArtifacts && (
+          <div style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={onOpenOpenArtifacts}
+              data-testid="open-artifacts-wizard-trigger"
+            >
+              Open Artifacts setup wizard
+            </button>
+          </div>
+        )}
 
         {/* Reload-drift surface (RFC "Surfacing reload drift"). */}
         {drift && drift.staleCount > 0 && (

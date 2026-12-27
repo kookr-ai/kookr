@@ -28,7 +28,8 @@ export type ActiveModal =
   | 'bugReport'
   | 'shareViewer'
   | 'sweepConfirm'
-  | 'pluginManager';
+  | 'pluginManager'
+  | 'openArtifactsWizard';
 
 export type ModalAction =
   | { type: 'open'; modal: ActiveModal }

@@ -42,6 +42,8 @@ import { UsageSummary, useCost24h } from './components/UsageSummary.js';
 import { ReflectionPrompt } from './components/ReflectionPrompt.js';
 import { Toasts } from './components/Toasts.js';
 import { PluginInstallBanner } from './components/PluginInstallBanner.js';
+import { OpenArtifactsInstallBanner } from './components/OpenArtifactsInstallBanner.js';
+import { OpenArtifactsWizardDialog } from './components/OpenArtifactsWizardDialog.js';
 import { PluginManagerDialog } from './components/PluginManagerDialog.js';
 import { relaunchFromAgent } from './relaunch-from-agent.js';
 import { DrainModeBanner } from './components/DrainModeBanner.js';
@@ -1786,6 +1788,7 @@ export function App() {
       : []),
     { id: 'cost', label: 'Cost comparison', section: 'tools', keywords: ['claude', 'codex', 'price', 'spend'], run: () => openModal('costComparison') },
     { id: 'plugins', label: 'Manage plugins & skills', section: 'tools', keywords: ['plugin', 'skill', 'toolkit', 'marketplace', 'update'], run: () => openModal('pluginManager') },
+    { id: 'open-artifacts', label: 'Open Artifacts setup wizard', section: 'tools', keywords: ['open artifacts', 'artifact', 'slides', 'design', 'whiteboard', 'docs', 'install', 'wizard'], run: () => openModal('openArtifactsWizard') },
     {
       id: 'dnd',
       // Label reflects what the toggle will do (it flips the manual layer), so
@@ -2068,6 +2071,7 @@ export function App() {
         </AvatarErrorBoundary>
       )}
       <PluginInstallBanner />
+      <OpenArtifactsInstallBanner onOpenWizard={() => openModal('openArtifactsWizard')} />
       <WisdomReviewPanel send={send} />
       <AchievementToasts />
       <SentOverlay />
@@ -2224,6 +2228,7 @@ export function App() {
         <PluginManagerDialog
           isOpen
           onClose={closeModal}
+          onOpenOpenArtifacts={() => openModal('openArtifactsWizard')}
           onRestartSession={(taskId) => {
             const agent = agents.find((a) => a.taskId === taskId);
             if (agent) {
@@ -2232,6 +2237,9 @@ export function App() {
             }
           }}
         />
+      )}
+      {activeModal === 'openArtifactsWizard' && (
+        <OpenArtifactsWizardDialog isOpen onClose={closeModal} />
       )}
       {activeModal === 'settings' && (
         <Suspense fallback={null}>

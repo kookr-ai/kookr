@@ -14,6 +14,7 @@ import { registerMaintenanceRoutes } from './routes/maintenance-routes.js';
 import { registerProjectRoutes } from './routes/project-routes.js';
 import { registerDeployRoutes } from './routes/deploy-routes.js';
 import { registerPluginRoutes } from './routes/plugin-routes.js';
+import { registerOpenArtifactsRoutes } from './routes/open-artifacts-routes.js';
 import { registerPluginDriftRoutes } from './routes/plugin-drift-routes.js';
 import { registerPluginAutoUpdateRoutes } from './routes/plugin-auto-update-routes.js';
 import { PluginMutationService } from './plugin-manager/mutation-service.js';
@@ -274,6 +275,7 @@ export function createRoutes(deps: RouteDeps): Hono {
   registerScheduleRoutes(app, sharedDeps);
   registerDeployRoutes(app, sharedDeps);
   registerPluginRoutes(app, sharedDeps);
+  registerOpenArtifactsRoutes(app);
   registerPluginDriftRoutes(app, sharedDeps);
   registerPluginAutoUpdateRoutes(app, sharedDeps);
   registerContactShareRoutes(app, sharedDeps);
