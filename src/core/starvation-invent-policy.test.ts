@@ -17,10 +17,31 @@ describe('classifyInventPriority', () => {
     expect(classifyInventPriority('control room density', ['product-surface-ux'])).toBe(
       'product',
     );
-    expect(classifyInventPriority('Umbrella: acquisition redundancy & failover')).toBe(
-      'product',
-    );
+    expect(
+      classifyInventPriority('Umbrella: acquisition redundancy & failover', [], {
+        repo: 'jeanibarz/lucy',
+      }),
+    ).toBe('product');
     expect(classifyInventPriority('control-room UX density residual')).toBe('product');
+  });
+
+  it('scopes Lucy title patterns to jeanibarz/lucy', () => {
+    expect(
+      classifyInventPriority('Umbrella: acquisition redundancy & failover', [], {
+        repo: 'kookr-ai/kookr',
+      }),
+    ).toBe('other');
+    expect(
+      classifyInventPriority('SEC-anchor EDGAR acquisition probe', [], {
+        repo: 'other/repo',
+      }),
+    ).toBe('other');
+    expect(classifyInventPriority('SEC-anchor EDGAR acquisition probe')).toBe('other');
+    expect(
+      classifyInventPriority('SEC-anchor EDGAR acquisition probe', [], {
+        repo: 'github.com/JeanIbarz/Lucy',
+      }),
+    ).toBe('product');
   });
 
   it('classifies micro-hardening / detection-rollup ops polish as micro', () => {

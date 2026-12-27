@@ -438,7 +438,7 @@ export function selectReadyIssues(
       return;
     }
     const labels = (issue.labels ?? []).map((l) => String(l));
-    const inventClass = classifyInventPriority(issue.title, labels);
+    const inventClass = classifyInventPriority(issue.title, labels, { repo: issue.repo });
     if (suppressMicro && inventClass === 'micro') {
       skipped.push({
         ref: readyIssueRef(issue),
@@ -704,11 +704,11 @@ export interface QueueFeederInput {
 
 /** Dominant invent class for a set of ready issues (product if any product). */
 function dominantInventClass(
-  items: readonly { title: string; labels?: readonly string[] }[],
+  items: readonly { title: string; labels?: readonly string[]; repo?: string | null }[],
 ): InventPriorityClass {
   let sawOther = false;
   for (const item of items) {
-    const klass = classifyInventPriority(item.title, item.labels);
+    const klass = classifyInventPriority(item.title, item.labels, { repo: item.repo });
     if (klass === 'product') return 'product';
     if (klass === 'other') sawOther = true;
   }
@@ -789,7 +789,7 @@ export function evaluateQueueFeeder(input: QueueFeederInput): QueueFeederDecisio
   const productReadyCount = (input.readyIssues ?? []).filter(
     (issue) =>
       readyIssueSkipReason(issue) === null
-      && classifyInventPriority(issue.title, issue.labels) === 'product',
+      && classifyInventPriority(issue.title, issue.labels, { repo: issue.repo }) === 'product',
   ).length;
   const productRunway = hasProductInventRunway({
     productUmbrellaEligible,

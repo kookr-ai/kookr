@@ -146,7 +146,14 @@ describe('runEmissionCli', () => {
       },
     );
     expect(code).toBe(0);
-    expect(seenArgs[0]).toEqual(['api', '--paginate', 'repos/kookr-ai/kookr/issues?state=open&per_page=100']);
+    expect(seenArgs[0]).toEqual([
+      'api',
+      '--paginate',
+      '--slurp',
+      '--jq',
+      '[.[][] | select(.pull_request|not) | {number,title,state,html_url}]',
+      'repos/kookr-ai/kookr/issues?state=open&per_page=100',
+    ]);
     expect(io.errs[0]).toMatch(/^dedupe-check: DUPLICATE/);
     const payload = JSON.parse(io.logs[0]!);
     expect(payload.isDuplicate).toBe(true);
@@ -156,19 +163,25 @@ describe('runEmissionCli', () => {
     expect(JSON.parse(io.auditLines[0]!.line).outcome).toBe('duplicate');
   });
 
-  it('paginates dedupe open issues and ignores pull_request items', async () => {
+  it('flattens slurped multi-page responses (>100 issues), filters PRs, and preserves [a][b] titles', async () => {
     const io = mkIo();
-    const page1 = JSON.stringify([
+    const page1 = [
       { number: 1, title: 'fix(core): boundary leak', state: 'open', html_url: 'https://x/pr/1', pull_request: {} },
-    ]);
-    const page2 = JSON.stringify([
-      { number: 205, title: 'arch: boundary leak', state: 'open', html_url: 'https://x/issues/205' },
-    ]);
+      ...Array.from({ length: 100 }, (_, i) => ({
+        number: i + 2,
+        title: `Issue ${i + 2}`,
+        state: 'open',
+        html_url: `https://x/issues/${i + 2}`,
+      })),
+    ];
+    const page2 = [
+      { number: 205, title: 'arch: fix [a][b] bracket title', state: 'open', html_url: 'https://x/issues/205' },
+    ];
     const code = await runEmissionCli(
-      ['dedupe', '--repo', 'kookr-ai/kookr', '--title', 'fix(core): boundary leak', '--json'],
+      ['dedupe', '--repo', 'kookr-ai/kookr', '--title', 'fix(core): fix [a][b] bracket title', '--json'],
       {
         ...io,
-        runGh: () => `${page1}\n${page2}`,
+        runGh: () => JSON.stringify([page1, page2]),
       },
     );
     expect(code).toBe(0);
@@ -176,8 +189,29 @@ describe('runEmissionCli', () => {
     expect(payload.isDuplicate).toBe(true);
     expect(payload.match).toEqual({
       number: 205,
-      title: 'arch: boundary leak',
+      title: 'arch: fix [a][b] bracket title',
       url: 'https://x/issues/205',
+    });
+  });
+
+  it.each([
+    ['non-array error object', '{"message":"Not Found"}'],
+    ['corrupt non-JSON output', 'not json'],
+    ['trailing garbage after valid JSON', '[{"number":1,"title":"a"}]\nCORRUPT'],
+  ])('fails closed on dedupe when gh returns %s', async (_label, badRaw) => {
+    const io = mkIo();
+    const code = await runEmissionCli(
+      ['dedupe', '--repo', 'kookr-ai/kookr', '--title', 'Candidate', '--json'],
+      {
+        ...io,
+        runGh: () => badRaw,
+      },
+    );
+    expect(code).toBe(4);
+    expect(JSON.parse(io.auditLines[0]!.line)).toMatchObject({
+      event: 'filing_attempt',
+      outcome: 'refused',
+      refusalCode: 'dedupe_query_failed',
     });
   });
 

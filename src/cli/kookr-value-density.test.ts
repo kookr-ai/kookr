@@ -277,6 +277,12 @@ describe('runValueDensityCli composition + decline', () => {
                 createdAt: '2026-08-01T14:00:00Z',
                 body: 'unrelated',
               },
+              {
+                title: 'fix(cli): ahc marker only',
+                labels: [{ name: 'bug' }],
+                createdAt: '2026-08-01T15:00:00Z',
+                body: '<!-- kookr-ahc-finding -->',
+              },
             ]);
           }
           throw new Error(`unexpected gh call: ${args.join(' ')}`);
@@ -288,11 +294,41 @@ describe('runValueDensityCli composition + decline', () => {
     const payload = JSON.parse(c.lines[0]!);
     expect(payload.report.total).toBe(1);
     expect(payload.report.refactorCount).toBe(1);
-    expect(payload.openIssuesInWindow).toBe(3);
+    expect(payload.openIssuesInWindow).toBe(4);
     expect(payload.seedCounts).toEqual({
       refactorCount: 2, // 1 merged refactor + 1 open refactor
-      ahcWindowCount: 3, // 1 merged refactor + 2 open AHC issues (bug w/ AHC body + architecture label)
+      ahcWindowCount: 4, // 1 merged refactor + 3 open AHC issues (body, architecture label, marker)
     });
+  });
+
+  it('resolves default state dir via KOOKR_PORT when --kookr-dir is omitted', async () => {
+    for (const rawPort of ['4801', ' 4801 ']) {
+      const c = capture();
+      const appended: Array<{ path: string; line: string }> = [];
+      const code = await runValueDensityCli(
+        [
+          'decline',
+          '--repo',
+          'kookr-ai/kookr',
+          '--title',
+          'arch: share helper fn',
+          '--source',
+          'architecture-health-check',
+          '--json',
+        ],
+        {
+          env: { HOME: '/tmp/vd-home', KOOKR_PORT: rawPort },
+          out: c.out,
+          err: c.err,
+          now: () => new Date('2026-08-01T17:00:00Z'),
+          appendLine: (path, line) => appended.push({ path, line }),
+        },
+      );
+      expect(code).toBe(0);
+      expect(appended[0]!.path).toBe(
+        '/tmp/vd-home/.kookr-4801/playbook-state/value-density/declined/kookr-ai-kookr.jsonl',
+      );
+    }
   });
 
   it('calls runGh only once when --include-open-issues is omitted', async () => {

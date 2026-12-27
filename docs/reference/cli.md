@@ -555,30 +555,41 @@ window of high PR count is not mostly vanity refactors while product-metric
 work starves, and surfaces a composition metric the reflection can trend.
 
 ```bash
-kookr value-density classify     --title "..." [--labels a,b] [--json]
+kookr value-density classify     --title "..." [--labels a,b] [--repo owner/repo] [--json]
 kookr value-density admit        --title "..." --refactor-count N \
+                                 [--repo owner/repo] [--source <playbook>] \
                                  [--drift-score-delta N] [--max-refactor N] \
                                  [--min-drift-delta N] [--json]
 kookr value-density composition  --repo owner/repo [--window-hours N] \
-                                 [--value-target N] [--no-persist] [--json]
+                                 [--include-open-issues] [--value-target N] \
+                                 [--no-persist] [--json]
 kookr value-density decline      --repo owner/repo --title "..." \
                                  --source <playbook> --reason "..." \
                                  [--reason-code cosmetic_subthreshold] [--json]
 ```
 
 - **classify** — map a title/labels to `workClass` + `cosmetic` +
-  `productMetricBlocking` + `valueAdvancing`.
+  `productMetricBlocking` + `valueAdvancing`. Pass `--repo` to apply
+  repo-specific metric title profiles.
 - **admit** — decide admit/decline for one candidate given the window's
   refactor-class admit count. Cosmetic consolidations without a
   `drift-score-delta` ≥ `--min-drift-delta` (default `1.0`) are declined;
   refactor-class admits are hard-capped at `--max-refactor` (default `4`) per
-  window. Product-metric-blocking issues always admit.
+  window. When `--source architecture-health-check` is passed, non-product-metric
+  `fix:` candidates share the same per-window cap; other sources remain uncapped.
+  Product-metric-blocking issues always admit.
 - **composition** — classify merged PRs over the window via `gh`; print
-  refactor share + value-advancing count. Persists one JSONL row per call under
-  `~/.kookr/playbook-state/value-density/composition/` for trendability.
+  refactor share + value-advancing count. Pass `--include-open-issues` to also
+  return `openIssuesInWindow` and `seedCounts` (`refactorCount`, `ahcWindowCount`).
+  Persists one JSONL row per call under
+  `~/.kookr/playbook-state/value-density/composition/<owner-repo>.jsonl`
+  (single-hyphen canonical slug; `~/.kookr-<port>` on non-4800 `KOOKR_PORT`).
+  Existing legacy double-hyphen files continue to be appended if no canonical
+  file exists yet.
 - **decline** — append a declined candidate to
-  `~/.kookr/playbook-state/value-density/declined/<repo>.jsonl` so the next
-  reflection can observe sub-threshold consolidations.
+  `~/.kookr/playbook-state/value-density/declined/<owner-repo>.jsonl`
+  (single-hyphen canonical slug; preserves legacy `--` files when present) so
+  the next reflection can observe sub-threshold consolidations.
 
 Architecture-health-check and orchestrators call `admit` before filing/spawning
 refactor-class work, and `composition` from the daily workflow-reflection /

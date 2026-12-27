@@ -18,6 +18,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { homedir } from 'node:os';
+import { resolveKookrDataDir } from './kookr-maintenance.js';
 import {
   DEFAULT_MAX_REFACTOR_PER_WINDOW,
   DEFAULT_MIN_DRIFT_SCORE_DELTA,
@@ -115,6 +116,7 @@ interface ParsedArgs {
   reasonCode: string | null;
   workClass: string | null;
   kookrDir: string;
+  kookrDirExplicit: boolean;
   includeOpenIssues: boolean;
   persist: boolean;
   json: boolean;
@@ -141,6 +143,7 @@ export function parseValueDensityArgs(argv: string[]): ParsedArgs {
     reasonCode: null,
     workClass: null,
     kookrDir: `${homedir()}/.kookr`,
+    kookrDirExplicit: false,
     includeOpenIssues: false,
     persist: true,
     json: false,
@@ -235,6 +238,7 @@ export function parseValueDensityArgs(argv: string[]): ParsedArgs {
       out.workClass = tok.includes('=') ? tok.slice('--work-class='.length) : eat();
     } else if (tok === '--kookr-dir' || tok.startsWith('--kookr-dir=')) {
       out.kookrDir = tok.includes('=') ? tok.slice('--kookr-dir='.length) : eat();
+      out.kookrDirExplicit = true;
     } else if (tok.startsWith('-')) {
       throw new ValueDensityUsageError(`unknown option: ${tok}`);
     } else if (out.verb === null) {
@@ -381,7 +385,8 @@ function isAhcOpenIssue(issue: WorkItemInput): boolean {
   if ((issue.labels ?? []).some((l) => l.trim().toLowerCase() === 'architecture')) return true;
   const body = issue.body ?? '';
   return (
-    body.includes('architecture-health-check')
+    body.includes('<!-- kookr-ahc-finding -->')
+    || body.includes('architecture-health-check')
     || body.includes('arch-health-report')
     || body.includes('findingKey')
   );
@@ -415,6 +420,12 @@ export async function runValueDensityCli(
   if (args.help || args.verb === null) {
     out.log(USAGE);
     return 0;
+  }
+
+  // Keep the implicit state root aligned with the server's per-port namespace.
+  // An explicit --kookr-dir remains authoritative.
+  if (!args.kookrDirExplicit) {
+    args.kookrDir = resolveKookrDataDir(env);
   }
 
   try {

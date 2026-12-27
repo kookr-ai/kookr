@@ -73,7 +73,6 @@ import {
   readPendingRetroVerify,
 } from '../core/retro-verify-queue.js';
 import { EnvironmentBlockerRegistry } from '../core/environment-blocker-registry.js';
-import { parsePaginatedJsonArray } from '../core/effort-split-gh.js';
 import { resolveKookrDataDir } from './kookr-maintenance.js';
 import {
   PROJECT_ISSUE_EMISSION_LIMIT_ENV,
@@ -659,21 +658,56 @@ interface GhRestIssue {
   pull_request?: unknown;
 }
 
+function parseStrictOpenIssues(raw: string): IssueRef[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e) {
+    throw new Error(
+      `gh api open issues returned invalid JSON: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('gh api open issues returned non-array JSON');
+  }
+  // Flatten one level when `gh api --paginate --slurp` returns page arrays (`[[...], [...]]`).
+  const rows: unknown[] = parsed.every((entry) => Array.isArray(entry))
+    ? (parsed as unknown[][]).flat()
+    : parsed;
+  const out: IssueRef[] = [];
+  for (const entry of rows) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error('gh api open issues returned non-object entry');
+    }
+    const item = entry as GhRestIssue;
+    if (item.pull_request) continue;
+    if (
+      typeof item.number !== 'number'
+      || !Number.isFinite(item.number)
+      || typeof item.title !== 'string'
+    ) {
+      throw new Error('gh api open issues entry missing valid number/title');
+    }
+    out.push({
+      number: item.number,
+      title: item.title,
+      ...(item.state !== undefined ? { state: String(item.state) } : {}),
+      ...(item.html_url ?? item.url ? { url: String(item.html_url ?? item.url) } : {}),
+    });
+  }
+  return out;
+}
+
 function listOpenIssues(runGh: (args: string[]) => string, repo: string): IssueRef[] {
   const raw = runGh([
     'api',
     '--paginate',
+    '--slurp',
+    '--jq',
+    '[.[][] | select(.pull_request|not) | {number,title,state,html_url}]',
     `repos/${repo}/issues?state=open&per_page=100`,
   ]);
-  const parsed = parsePaginatedJsonArray<GhRestIssue>(raw);
-  return parsed
-    .filter((item) => item && !item.pull_request)
-    .map((item) => ({
-      number: Number(item.number ?? 0),
-      title: String(item.title ?? ''),
-      ...(item.state !== undefined ? { state: String(item.state) } : {}),
-      ...(item.html_url ?? item.url ? { url: String(item.html_url ?? item.url) } : {}),
-    }));
+  return parseStrictOpenIssues(raw);
 }
 
 function printPlanHuman(out: { log: (...a: unknown[]) => void }, plan: EmissionBudgetPlan): void {

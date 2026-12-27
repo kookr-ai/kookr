@@ -145,21 +145,19 @@ Otherwise, resolve the drain-coupled emission budget first (issue #1607), then f
 REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner) \
   || { echo "architecture-health-check: cannot resolve repo; skipping issue creation"; exit 0; }
 REPO_SLUG=$(printf '%s' "$REPO" | tr '/.' '-')
-# Match resolveKookrDataDir(env): ~/.kookr on default/unset/non-numeric port, ~/.kookr-<port> otherwise.
-if [ -n "${KOOKR_PORT:-}" ] && [ "$KOOKR_PORT" != "4800" ]; then
-  case "$KOOKR_PORT" in
-    *[!0-9]*) KOOKR_DIR="$HOME/.kookr" ;;
-    *)
-      if [ "$KOOKR_PORT" -ge 1 ] && [ "$KOOKR_PORT" -le 65535 ]; then
-        KOOKR_DIR="$HOME/.kookr-${KOOKR_PORT}"
-      else
-        KOOKR_DIR="$HOME/.kookr"
-      fi
-      ;;
-  esac
-else
-  KOOKR_DIR="$HOME/.kookr"
-fi
+# Match resolveKookrDataDir(env): trim whitespace, parse decimal port in 1..65535,
+# use ~/.kookr on default (4800)/unset/invalid port, ~/.kookr-<port> otherwise.
+KOOKR_DIR="$HOME/.kookr"
+KOOKR_PORT_TRIMMED=$(printf '%s' "${KOOKR_PORT:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+case "$KOOKR_PORT_TRIMMED" in
+  ''|*[!0-9]*) ;;
+  *)
+    KOOKR_PORT_NUM=$((10#$KOOKR_PORT_TRIMMED))
+    if [ "$KOOKR_PORT_NUM" -ge 1 ] && [ "$KOOKR_PORT_NUM" -le 65535 ] && [ "$KOOKR_PORT_NUM" -ne 4800 ]; then
+      KOOKR_DIR="$HOME/.kookr-${KOOKR_PORT_NUM}"
+    fi
+    ;;
+esac
 EMISSION_PLAN=$(kookr emission plan --repo "$REPO" --requested "{{maxIssues}}" --json) \
   || { echo "architecture-health-check: emission plan failed; refusing to file issues"; exit 0; }
 ALLOWED=$(printf '%s' "$EMISSION_PLAN" | jq -r '.plan.allowedBudget // empty')
@@ -176,7 +174,7 @@ kookr emission metrics --repo "$REPO" --json \
 # count for the next reflection. Best-effort; never blocks filing. Also seeds
 # the window's refactor-class admit counter so two same-day runs share one cap.
 mkdir -p "$KOOKR_DIR/playbook-state/value-density/composition"
-COMPOSITION_JSON=$(kookr value-density composition --repo "$REPO" --include-open-issues --json \
+COMPOSITION_JSON=$(kookr value-density composition --repo "$REPO" --include-open-issues --kookr-dir "$KOOKR_DIR" --json \
   | tee "$KOOKR_DIR/playbook-state/value-density/composition/${REPO_SLUG}-latest.json") \
   || COMPOSITION_JSON=""
 FILED=0
@@ -191,7 +189,11 @@ case "$MAX_REFACTOR" in ''|*[!0-9]*) MAX_REFACTOR=4 ;; esac
 
 For the top actionable findings — **at most `min({{maxIssues}}, $ALLOWED)`** — create GitHub issues in the current repo (never file `changeShape: reductive` findings as plain issues; keep them in the report watch-list as proposals requiring human approval):
 - Title: `fix(<scope>): [brief description]` for `changeShape: corrective` findings; `arch: [brief description of the smell/violation]` for `structural` or `additive` findings
-- Body: evidence, impact, suggested approach
+- Body: evidence, impact, suggested approach, and the required provenance footer on every filed issue (both `fix(<scope>):` and `arch:`):
+  ```markdown
+  Source: architecture-health-check (findingKey: <findingKey>)
+  <!-- kookr-ahc-finding -->
+  ```
 - Label (`ISSUE_LABELS`): `bug` for `changeShape: corrective` findings; `{{issueLabel}}` for `structural` or `additive` findings so every filed issue carries a label matching its shape (create the label if it doesn't exist)
 - Assignee: `{{issueAssignee}}` (skip assignment if this is empty)
 
@@ -200,11 +202,12 @@ Before each `gh issue create`, run the emission budget gate, the mandatory logge
 ```bash
 if [ "$FILED" -ge "$ALLOWED" ]; then
   kookr emission defer --repo "$REPO" --title "$ISSUE_TITLE" \
-    --source architecture-health-check --reason "over emission budget (allowed=$ALLOWED)"
+    --source architecture-health-check --kookr-dir "$KOOKR_DIR" \
+    --reason "over emission budget (allowed=$ALLOWED)"
   continue  # keep in report watch-list; do not file
 fi
 
-DEDUPE_JSON=$(kookr emission dedupe --repo "$REPO" --title "$ISSUE_TITLE" --json 2>/tmp/kookr-dedupe-$$.log) \
+DEDUPE_JSON=$(kookr emission dedupe --repo "$REPO" --title "$ISSUE_TITLE" --kookr-dir "$KOOKR_DIR" --json 2>/tmp/kookr-dedupe-$$.log) \
   || { echo "dedupe failed; skipping $ISSUE_TITLE"; continue; }
 cat /tmp/kookr-dedupe-$$.log 2>/dev/null || true
 IS_DUP=$(printf '%s' "$DEDUPE_JSON" | jq -r '.isDuplicate')
@@ -237,17 +240,20 @@ ADMIT_ACTION=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.action // empty')
 ADMIT_REASON=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.reason // empty')
 ADMIT_CODE=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.reasonCode // empty')
 ADMIT_REFACTOR=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.classification.refactorClass // false')
+ADMIT_CLASS=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.classification.workClass // empty')
 ADMIT_PM=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.classification.productMetricBlocking // false')
 if [ "$ADMIT_ACTION" = "decline" ]; then
   echo "value-density decline: $ISSUE_TITLE ($ADMIT_CODE) — $ADMIT_REASON"
   kookr value-density decline --repo "$REPO" --title "$ISSUE_TITLE" \
     --labels "$ISSUE_LABELS" \
     --source architecture-health-check \
+    --kookr-dir "$KOOKR_DIR" \
     --reason-code "$ADMIT_CODE" \
     --reason "$ADMIT_REASON" \
     --json >/dev/null || true
   kookr emission defer --repo "$REPO" --title "$ISSUE_TITLE" \
     --source architecture-health-check \
+    --kookr-dir "$KOOKR_DIR" \
     --reason "value-density: $ADMIT_CODE — $ADMIT_REASON"
   continue  # keep in report watch-list; do not file
 fi
@@ -285,10 +291,7 @@ if [ "${FINDING_ROUTE:-plain-issue}" = "rfc-first" ]; then
   # Record rfcTaskId beside this finding in {{reportPath}} (or its structured
   # sidecar) before advancing FILED. A retry reuses the exact idempotency key.
   FILED=$((FILED + 1))
-  if [ "$ADMIT_REFACTOR" = "true" ]; then
-    REFACTOR_FILED=$((REFACTOR_FILED + 1))
-  fi
-  if [ "$ADMIT_REFACTOR" != "true" ] && [ "$ADMIT_PM" != "true" ]; then
+  if [ "$ADMIT_PM" != "true" ] && { [ "$ADMIT_REFACTOR" = "true" ] || [ "$ADMIT_CLASS" = "fix" ]; }; then
     REFACTOR_FILED=$((REFACTOR_FILED + 1))
   fi
   continue
@@ -299,10 +302,7 @@ fi
 
 # ... gh issue create ...
 FILED=$((FILED + 1))
-if [ "$ADMIT_REFACTOR" = "true" ]; then
-  REFACTOR_FILED=$((REFACTOR_FILED + 1))
-fi
-if [ "$ADMIT_REFACTOR" != "true" ] && [ "$ADMIT_PM" != "true" ]; then
+if [ "$ADMIT_PM" != "true" ] && { [ "$ADMIT_REFACTOR" = "true" ] || [ "$ADMIT_CLASS" = "fix" ]; }; then
   REFACTOR_FILED=$((REFACTOR_FILED + 1))
 fi
 ```
