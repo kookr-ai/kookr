@@ -75,30 +75,37 @@ Write atomically via a sibling temp file + `rename(2)`. Schema:
   "lastAuditedCommit": "<40-char git SHA>",
   "lastRunAt": "2026-12-27T20:00:00Z",
   "noChangeStreak": 0,
-  "driftScore": 0.0
+  "reconsideredKeys": {}
 }
 ```
 
-**Explicitly excluded: per-root SHA/mtime maps, `recentlyFiledPaths`, and `findings`.** File mtimes and worktree-local hashes churn constantly across detached git worktrees and rebases, generating false cache misses. Embedding `recentlyFiledPaths` or `findings` duplicates GitHub / `emission-audit.jsonl` state and grows unboundedly with no consumer.
+**Explicitly excluded: per-root SHA/mtime maps, `recentlyFiledPaths`, `findings`, and `driftScore`.** File mtimes and worktree-local hashes churn constantly across detached git worktrees and rebases, generating false cache misses. Embedding `recentlyFiledPaths` or `findings` duplicates GitHub / `emission-audit.jsonl` state and grows unboundedly. `driftScore` has no Phase 2 consumer and stays in the Phase 4 report instead of `state.json` v1.
 
-**Short-circuit rule (with `--force` override).** Add optional parameters `wipCap` (default `5`) and `minChangedFiles` (default `3`). Before running Phases 1–3, skip the audit when `!force` AND either:
+**Field ownership.**
+- `noChangeStreak`: incremented by `1` whenever a run short-circuits on unchanged code; reset to `0` on every full audit. Consumed by the chain-stop guard (`noChangeStreak >= maxNoChangeStreak`, default `2`).
+- `reconsideredKeys`: bounded map of `{ "<findingKey_or_normTitle>": "<ISO checkedAt>" }` for `deferred-ideas/` rows already re-evaluated, pruned past the 14-day TTL so checked rows are not re-evaluated on every run.
 
-1. `openAhcIssues >= wipCap` — where `openAhcIssues` counts open issues originated by AHC via an explicit AHC provenance marker (or both `{{issueLabel}}` and `#4620` `bug`-labeled corrective AHC findings, never `label:architecture` alone), **or**
-2. `sorted(currentRoots) === sorted(state.roots)` AND `git status --porcelain` is empty AND `git merge-base --is-ancestor <lastAuditedCommit> HEAD` succeeds AND the count of changed files in `git diff --name-only <lastAuditedCommit>..HEAD -- <srcRoots>` is `< minChangedFiles`.
+**Short-circuit rule (with `--force` override).** Add optional parameters `wipCap` (default `5`), `minChangedFiles` (default `3`), `minChangedLines` (default `100`), and `maxNoChangeStreak` (default `2`). Before running Phases 1–3, skip when `!force` AND either:
+
+1. `openAhcIssues >= wipCap` — where Phase 3 stamps `<!-- kookr-ahc-finding -->` into every filed AHC issue body and `openAhcIssues` counts **only** open issues carrying that marker (never fall back to `label:bug` + `label:architecture`). **Fail-open** to running the full scan if the GitHub query fails.
+2. `sorted(currentRoots) === sorted(state.roots)` AND `git status --porcelain` is empty AND `git merge-base --is-ancestor <lastAuditedCommit> HEAD` succeeds AND changed non-test files in `git diff --name-only <lastAuditedCommit>..HEAD -- <srcRoots>` is `< minChangedFiles` **AND** total added+deleted non-test lines in `git diff --numstat <lastAuditedCommit>..HEAD -- <srcRoots>` is `< minChangedLines` (prevents skipping a god module growing inside 1–2 files).
 
 **Fail-open on uncertain git history.** On shallow clones, force-pushes, rebases, root-set changes, or a missing `lastAuditedCommit` ancestor, emit a warning and run the full scan rather than silently skipping.
 
 **Commit checkpoint.** Update `lastAuditedCommit` **only after** Phase 2 correlation and Phase 3 finish cleanly. Never advance on: partial `gh` failure, `dedupe` failure, unrecorded `ALLOWED == 0` deferral, zero discovered source files, or `maxIssues: 0` report-only runs (so a later filing run still audits unfiled commits).
 
-**Chain safety (`src/core/playbook-chain.ts:44,46,198-202,232-234`).** Today `CHAIN_MIN_HEALTHY_ITERATION_MS = 2 * 60_000` classifies any iteration ending in under 2 minutes as `healthy: false`, burning through `CHAIN_RUNAWAY_STREAK = 3` and terminating the chain as `runaway`. Because `stopRequest` is evaluated **before** `unhealthyStreak` (`src/core/playbook-chain.ts:232-234`), when AHC short-circuits inside an active chain it should call:
+**Chain safety (`src/core/playbook-chain.ts:44,46,198-202,227-229,239-240`).** Today `CHAIN_MIN_HEALTHY_ITERATION_MS = 2 * 60_000` classifies any iteration ending in under 2 minutes as `healthy: false`, burning through `CHAIN_RUNAWAY_STREAK = 3` and terminating the chain as `runaway`. Because `stopRequest` (`:227-229`) is evaluated **before** `unhealthyStreak` (`:239-240`), calling `kookr chain stop` closes the chain **permanently** (`chain.ended.reason === 'stopped'`, `src/shared/contracts/playbook-chain.ts:48-59`) — it will **not** auto-resume after a backlog drains.
 
-```bash
-if [ -n "${KOOKR_TASK_ID:-}" ]; then
-  kookr chain stop --reason "<short-circuit reason>" || true
-fi
-```
+- **Sustained zero-change (`noChangeStreak >= maxNoChangeStreak`):** call guarded `kookr chain stop`:
 
-guarding against unset `$KOOKR_TASK_ID` (exit 2 at `src/cli/kookr-chain.ts:221-225`) and non-chain or already-ended HTTP 409 responses (exit 4 at `src/server/playbook-chain-service.ts:249-254`). Only call it inside an active chain preamble (or tolerate exit 2/4 cleanly) so standalone runs never fail while chained runs close with `chain.ended.reason === 'stopped'` (`src/shared/contracts/playbook-chain.ts:48-59`).
+  ```bash
+  if [ -n "${KOOKR_TASK_ID:-}" ]; then
+    kookr chain stop --reason "<short-circuit reason>" || true
+  fi
+  ```
+
+  guarding against unset `$KOOKR_TASK_ID` (exit 2 at `src/cli/kookr-chain.ts:221-225`) and non-chain or already-ended HTTP 409 responses (exit 4 at `src/server/playbook-chain-service.ts:249-254`).
+- **Transient WIP cap (`openAhcIssues >= wipCap`):** skip heavy audit/filing for this run **without** calling `kookr chain stop`, so a live chain is not killed before the open AHC backlog drains (unless `noChangeStreak >= maxNoChangeStreak` is also reached).
 
 **Deferred-ideas loop closure & richer `defer` metadata.**
 
@@ -107,19 +114,25 @@ guarding against unset `$KOOKR_TASK_ID` (exit 2 at `src/cli/kookr-chain.ts:221-2
   - `--allowed-budget <N>`
   - `--reason-code deferred_budget|declined_value_density|deferred_depth_cap` (new optional `reasonCode` field)
   - `--finding-key <key>` (new optional `findingKey` field for stable re-identification, avoiding reliance on the 500-char truncated `bodyPreview` at `src/core/emission-budget.ts:708`)
-- In Phase 3, when `ALLOWED > 0`, read rows from `deferred-ideas/` newer than a 14-day TTL, exclude any candidate matching an existing open **or** closed issue via `kookr emission dedupe` / `gh issue list --state all` (or matching `findingKey`), and surface eligible rows ahead of fresh low-value discoveries.
+- In Phase 3, when `ALLOWED > 0`, read rows from `deferred-ideas/` that match **all** of:
+  - `source === "architecture-health-check"` (since `deferredIdeasPath` is shared with `independent-merge-review`, `repository-idea-scout`, etc.),
+  - `reasonCode !== "deferred_depth_cap"`,
+  - newer than a 14-day TTL, and
+  - absent from `state.reconsideredKeys` and not matching an existing open **or** closed issue via `kookr emission dedupe` / `gh issue list --state all` (or matching `findingKey`).
+- If `kookr emission dedupe` fails for a row, skip resurfacing that row (never file blind). Record re-evaluated rows in `state.reconsideredKeys` so they are not retried on every run for 14 days. Surface eligible rows ahead of fresh low-value discoveries.
 
 ### Phase 3 — Multi-root coverage, dated reports & same-run batching
 
 **Multi-root & exclusions.**
 
 - Add string-only, comma-separated `srcRoots` and `excludeGlobs` playbook parameters (matching `interpolateParameters` in `src/core/playbook-parser.ts:138-155`, which accepts `Record<string, string>` only).
-- Precedence: `srcRoots` > `srcRoot` > auto-detect across `src/`, `lib/`, `app/`, `sim/`, `viewer/`, `tools/`, and `packages/` (keeping only directories that exist).
+- **Deliberate default change:** change `srcRoot` default from `"src"` (`plugin/playbooks/architecture-health-check.md:5-8`) to `""` (empty = auto-detect). Without this change, `interpolateParameters` always populates `srcRoot: "src"` and the `auto-detect` branch is unreachable.
+- Precedence: `srcRoots` > non-empty `srcRoot` > auto-detect across `src/`, `lib/`, `app/`, `sim/`, `viewer/`, `tools/`, and `packages/` (keeping only directories that exist).
 - Default `excludeGlobs` skips generated/vendor/test trees (e.g., `node_modules/**`, `dist/**`, `build/**`, `*.test.*`, `__fixtures__/**`).
 - Validate every root via `realpath` containment inside the resolved repo root (rejecting `..` traversal and symlinks escaping the repo).
 - **Zero-root / zero-file guard:** if resolved roots contain zero scannable source files, emit a clear error/warning, skip FP001 ratio math (avoid division by zero), and do **not** advance `lastAuditedCommit`.
 
-**Dated reports.** Stop clobbering `/tmp/arch-health-report.md`. Default `reportPath` to a dated filename (e.g., `/tmp/arch-health-report-<repo-slug>-<YYYYMMDD-HHMM>.md` or under `${KOOKR_DIR}/playbook-state/architecture-health-check/<repo-slug>/reports/`) while still honoring an explicit caller `reportPath`. Timestamp archiving in `plugin/playbooks/architecture-health-check.md:298` applies only when an explicit caller `reportPath` already exists (dated defaults never collide).
+**Dated reports.** Stop clobbering `/tmp/arch-health-report.md`. Default `reportPath` to `${KOOKR_DIR}/playbook-state/architecture-health-check/<repo-slug>/runs/<YYYYMMDD-HHMM>.md` and prune older generated reports keeping the **last 10** runs (so neither `/tmp` nor state dirs grow unboundedly), while still honoring an explicit caller `reportPath`. Timestamp archiving in `plugin/playbooks/architecture-health-check.md:299` applies only when an explicit caller `reportPath` already exists (dated defaults never collide).
 
 **Same-run finding batching (distinct from child-task bundling and cross-issue file dedupe).**
 
@@ -138,7 +151,7 @@ Keep exactly **4** AHC subagents (`architecture-smell-scanner`, `dependency-grap
 **Agent hygiene.**
 
 - Rewrite rubrics to be pure and language-agnostic (remove TypeScript-only assumptions such as `dependency-graph-analyzer.md`'s "TypeScript import graph" description).
-- Replace hardcoded provider model names with capability-tier `model:` hints (separate from `#4623`, which only added `--effort` routing in `parallel-issue-batch.md` and did not modify `plugin/agents/*.md`).
+- Document cross-harness capability-tier mapping for the existing `sonnet` / `opus` `model:` aliases in `plugin/agents/*.md` (separate from `#4623`, which only added `--effort` routing in `parallel-issue-batch.md` and did not modify `plugin/agents/*.md`).
 - Reference skills by logical name (`architecture-drift-signals`), not hardcoded `.claude/skills/architecture-drift-signals/SKILL.md` paths.
 
 **Single stack appendix table.** Add **one** 25–40 line stack appendix table to `plugin/skills/architecture-drift-signals/SKILL.md` covering TS/JS, Python, C/CUDA, and Go/Rust with three columns: import extraction, cycle check, and lint/typecheck command. Drop the mandatory network-fetching `npx --yes madge --circular` command in favor of local/offline checks when available (reporting `unavailable` rather than downloading packages at audit time).
@@ -168,16 +181,16 @@ Reductive findings that remove features, alter defaults, or narrow support remai
   Root PRs start at `depth = 0` (missing marker defaults to `0`). A first-generation follow-up issue gets `depth = 1`, and a follow-up spawned while reviewing a PR for a `depth = 1` issue gets `depth = 2`.
 - **Multi-issue bundles (`#4621`/`#4623`):** compute `depth = max(allLinkedIssueDepths) + 1`, carrying the `root` of the deepest linked issue (earliest root on tie).
 - **Same-PR round-2 updates (`plugin/skills/independent-merge-review/SKILL.md:652-655`):** when appending findings to an already-filed follow-up issue via `gh issue edit --body-file`, preserve the existing HTML marker verbatim and **do not** increment `depth`.
-- Enforce `maxFollowupDepth = 2`:
+- Enforce `maxFollowupDepth = 2` (max 2 follow-up generations: root PR = `0`, first follow-up = `1`, second follow-up = `2`, auto-filing blocked when `newIssueDepth > 2`, i.e., `>= 3`):
   - **P0/P1 or regression introduced by the current PR:** **still BLOCKS in-PR.** Depth never suppresses a real blocker.
-  - **Non-blocking or pre-existing defect at `depth > 2`:** do not spawn another auto-dispatched child issue. Record it in the PR verdict comment and log it via `kookr emission defer --reason-code deferred_depth_cap` (`needs-triage` does not exist in `plugin/skills/github-labels/SKILL.md` today; registering that label would be a separate prerequisite before routing to an umbrella issue).
-- Preserve all pinned contract strings asserted by `src/core/independent-merge-review-skill.test.ts:280-299` (single `gh issue create --repo`, quoted `<<'BODY'` heredoc, `review-followup` label creation, `Files:` prefix, `kookr emission defer`, and the `Follow-ups (defects, not filed: issue budget)` heading).
+  - **Non-blocking or pre-existing defect when `newIssueDepth > 2`:** do not spawn another auto-dispatched child issue. Record it in the PR verdict comment and log it via `kookr emission defer --reason-code deferred_depth_cap` (`needs-triage` does not exist in `plugin/skills/github-labels/SKILL.md` today; registering that label would be a separate prerequisite before routing to an umbrella issue).
+- Preserve all pinned contract strings asserted by `src/core/independent-merge-review-skill.test.ts:278-299` (single `gh issue create --repo`, quoted `<<'BODY'` heredoc, `review-followup` label creation, `Files:` prefix, `kookr emission defer`, and the `Follow-ups (defects, not filed: issue budget)` heading).
 
 ### Phase 6 (optional, tracked separately) — `agy-cli` equivalent-cost telemetry
 
 Keep the `#4512` honest-zero invariant untouched: `HONEST_ZERO_BILLING_AGENTS` (`src/core/outcome-ledger.ts:56-59`, currently `'agy-cli'` and `'grok-build'`) and `totalKnownCostUsd` stay strictly separate so metered bills are never mixed with estimates.
 
-**Correction on `agy-cli` billing.** `mapAgyUsageToTokenUsage()` (`src/adapters/agy-transcript-scanner.ts:148-167`) **does** populate `costUsd` when a model matches published pricing (e.g., Anthropic models routed via Antigravity), and records `costUsd: 0` otherwise. Derive `costBasis` **per-row** (`'metered' | 'api_equivalent' | 'honest_zero'`) rather than tagging all `agy-cli` rows as `'honest_zero'`.
+**Correction on `agy-cli` billing.** `mapAgyUsageToTokenUsage()` (`src/adapters/agy-transcript-scanner.ts:148-167`) **does** populate `costUsd` when a model matches published pricing (e.g., Anthropic models routed via Antigravity), and records `costUsd: 0` otherwise — and currently omits `provider`. Because `agy-cli` is subscription-billed, **any** pricing-table match on `agy-cli` is a list-price estimate, **not** a metered bill: tag matched `agy-cli` rows as `costBasis: 'api_equivalent'` (never `'metered'`, preserving `#4512`) and unpriced rows as `costBasis: 'honest_zero'`. Update `mapAgyUsageToTokenUsage()` to populate `provider` alongside `costBasis`.
 
 Add purely additive optional fields across `TokenUsage`, `OutcomeLedgerTaskRow`, `OutcomeLedgerByAgentRow`, and `OutcomeLedgerSummary` (keeping `totalKnownCostUsd` untouched):
 
@@ -196,7 +209,7 @@ Add purely additive optional fields across `TokenUsage`, `OutcomeLedgerTaskRow`,
 |---|---|---|
 | Per-root SHA/mtime maps in `state.json` | Rejected | Noisy across git worktrees and rebases; causes false invalidations without helping accuracy |
 | Cross-issue file-path hard-dedupe | Rejected | Suppresses legitimate distinct bugs inside monoliths; use same-run batching instead |
-| Silent early exit when short-circuiting in a chain | Rejected | Triggers `< 2 min` unhealthy classification (`playbook-chain.ts:44,198-202`) and burns `CHAIN_RUNAWAY_STREAK = 3`; must call guarded `kookr chain stop` (`stopRequest` precedes `unhealthyStreak` at `:232-234`) |
+| Silent early exit when short-circuiting in a chain | Rejected | Triggers `< 2 min` unhealthy classification (`playbook-chain.ts:44,198-202`) and burns `CHAIN_RUNAWAY_STREAK = 3`; call guarded `kookr chain stop` (`stopRequest` at `:227-229` precedes `unhealthyStreak` at `:239-240`) on sustained `noChangeStreak >= maxNoChangeStreak` |
 | 5th and 6th dedicated AHC subagents | Rejected | Multiplies context/token overhead across every run; fold reductive checks into the existing 4 agents |
 | `project-configs.json` regex DSL | Rejected | Over-engineered policy surface; a single 25–40 line appendix table covers TS/JS, Python, C/CUDA, Go/Rust |
 | Populating `costUsd` directly for unpriced `agy-cli` models | Rejected | Violates `#4512` honest-zero contract and corrupts `totalKnownCostUsd` |
@@ -234,7 +247,7 @@ Add purely additive optional fields across `TokenUsage`, `OutcomeLedgerTaskRow`,
 - **Same-run consolidation:** `0` duplicate same-module/same-label issues filed within one run; overlapping modified files across consecutive waves drop from `36` to `≤ 12`.
 - **Subagent execution:** Phases 1A–1D all record execution on both Claude and Antigravity harnesses (up from `0 / 42` named plugin subagents used).
 - **Structural trend:** net monolith LOC delta `≤ 0` (down from `+4,706`) and god-module count `≤ 5` (halting `3 → 5` growth).
-- **Cost visibility (if Phase 6 ships):** unpriced `agy-cli` rows remain `costUsd: 0` / `costBasis: 'honest_zero'`, priced `agy-cli` rows report `costBasis: 'metered'`, and `100%` of models present in `EQUIVALENT_API_PRICING` expose `estimatedEquivalentCostUsd`.
+- **Cost visibility (if Phase 6 ships):** unpriced `agy-cli` rows remain `costUsd: 0` / `costBasis: 'honest_zero'`, pricing-matched `agy-cli` rows report `costBasis: 'api_equivalent'` (never `'metered'`), and `100%` of models present in `EQUIVALENT_API_PRICING` expose `estimatedEquivalentCostUsd`.
 
 ## Critic feedback incorporated
 
@@ -242,9 +255,18 @@ Add purely additive optional fields across `TokenUsage`, `OutcomeLedgerTaskRow`,
 
 1. **`KOOKR_DATA_DIR` does not exist** — Replaced with `KOOKR_PORT`-derived `KOOKR_DIR` matching `resolveKookrDataDir(env)` (`src/cli/kookr-maintenance.ts:39-48`, `src/server/start.ts:149`, `docs/reference/data-directory.md:8-9`) in both Phase 1 summary and Phase 2.
 2. **Phase 2 `state.json` & watermark safety** — Added `sorted(currentRoots) === sorted(state.roots)` requirement, default `wipCap = 5` / `minChangedFiles = 3`, `#4620`-aware `openAhcIssues` matching, explicit non-advance conditions (including `maxIssues: 0`), and dropped dead/unbounded `recentlyFiledPaths` and `findings` fields.
-3. **`kookr chain stop` guards & field name** — Guarded unset `$KOOKR_TASK_ID` (exit 2, `src/cli/kookr-chain.ts:221-225`) and HTTP 409 (exit 4, `src/server/playbook-chain-service.ts:249-254`), cited `playbook-chain.ts:198-202,232-234`, and corrected `chain.endReason` → `chain.ended.reason` (`src/shared/contracts/playbook-chain.ts:48-59`).
+3. **`kookr chain stop` guards & field name** — Guarded unset `$KOOKR_TASK_ID` (exit 2, `src/cli/kookr-chain.ts:221-225`) and HTTP 409 (exit 4, `src/server/playbook-chain-service.ts:249-254`), cited `playbook-chain.ts:198-202,227-229,239-240`, and corrected `chain.endReason` → `chain.ended.reason` (`src/shared/contracts/playbook-chain.ts:48-59`).
 4. **`deferred-ideas/` schema & line cite** — Fixed `kookr-emission.ts:1191-1223`; noted existing `DeferredIdeaRecord.openBacklogCount` / `allowedBudget` (`emission-budget.ts:233-242`) and 500-char `bodyPreview` truncation (`:708`); added optional `reasonCode` / `findingKey`, 14-day TTL, and `--state all` / `dedupe` exclusion.
-5. **`review-followup` depth rules** — Defined `depth = 0` root / `1` first follow-up / `2` cap, `max(allLinkedIssueDepths) + 1` for bundles, preserve-without-increment on round-2 `gh issue edit --body-file` (`SKILL.md:652-655`), dropped nonexistent `needs-triage` assumption, and cited pinned tests (`independent-merge-review-skill.test.ts:280-299`).
+5. **`review-followup` depth rules** — Defined `depth = 0` root / `1` first follow-up / `2` cap, `max(allLinkedIssueDepths) + 1` for bundles, preserve-without-increment on round-2 `gh issue edit --body-file` (`SKILL.md:652-655`), dropped nonexistent `needs-triage` assumption, and cited pinned tests (`independent-merge-review-skill.test.ts:278-299`).
 6. **Phase 6 touchpoints & `agy-cli` pricing** — Fixed `outcome-ledger.ts:56-59`, added `src/shared/contracts/usage.ts:14`, `src/core/schedule.ts:1823`, and `opencode-usage-scanner.ts:194`, corrected `mapAgyUsageToTokenUsage()` (`agy-transcript-scanner.ts:148-167`) to derive `costBasis` per-row, and named all four target ledger structs.
 7. **Policy & recent-PR alignment** — Renamed "CI static-gate gaps" to local static-gate gaps (never re-enable disabled GitHub Actions); cited `.hooks/pre-push:398-416` staging-train `plugin.json` bumping; separated AHC same-run finding batching from `#4621`/`#4623` child-task bundling while preserving `#4620` label homogeneity; corrected `#4623` scope (`--effort` only, not `plugin/agents/*.md`).
-8. **Minor hardening & precision** — Added `realpath` containment, zero-file/zero-root guard, string-only comma-separated params (`playbook-parser.ts:138-155`) with precedence and default excludes, numeric windowed success criteria, contract tests in Rollout, explicit-only archiving note (`architecture-health-check.md:298`), and repo-external attribution for `tactiswarm-jepa` audit figures.
+8. **Minor hardening & precision** — Added `realpath` containment, zero-file/zero-root guard, string-only comma-separated params (`playbook-parser.ts:138-155`) with precedence and default excludes, numeric windowed success criteria, contract tests in Rollout, explicit-only archiving note (`architecture-health-check.md:299`), and repo-external attribution for `tactiswarm-jepa` audit figures.
+
+**Round 2** (`claude-review-lane.mjs` `BLOCK` on `99a363e0d`; 6 design fixes + 4 citation nits, all resolved):
+
+1. **WIP cap provenance & chain stop scope** — Stamped `<!-- kookr-ahc-finding -->` in Phase 3 issue bodies, counted only marker-bearing open issues (dropped `label:bug` + `label:architecture` fallback), failed open on `gh` errors, and scoped permanent `kookr chain stop` strictly to `noChangeStreak >= maxNoChangeStreak` (default `2`) rather than transient WIP caps.
+2. **Scoped `deferred-ideas/` resurfacing** — Filtered strictly to `source === "architecture-health-check"` and `reasonCode !== "deferred_depth_cap"`, skipped rows on `dedupe` failure, and added bounded `reconsideredKeys` (pruned past 14-day TTL) so checked rows are not re-evaluated every run.
+3. **Reachable `srcRoots` auto-detect** — Explicitly changed `srcRoot` default from `"src"` (`architecture-health-check.md:5-8`) to `""` so `auto-detect` is reachable under `interpolateParameters`.
+4. **Phase 6 `'api_equivalent'` & `provider` wiring** — Tagged pricing-matched subscription `agy-cli` rows as `costBasis: 'api_equivalent'` (never `'metered'`, preserving `#4512`) and specified populating `provider` in `mapAgyUsageToTokenUsage()`.
+5. **Monolith-blind short-circuit & lean `state.json`** — Added `git diff --numstat` line threshold (`minChangedLines = 100` AND `minChangedFiles = 3`), defined `noChangeStreak` producer/consumer, and dropped unused `driftScore` from `state.json` v1.
+6. **Depth clarity, report retention & citation nits** — Clarified `newIssueDepth > 2` (blocks generation 3), set dated report default under `${KOOKR_DIR}/playbook-state/architecture-health-check/<repo-slug>/runs/` keeping the last `10` reports, documented cross-harness alias mapping instead of "replace hardcoded provider model names", and fixed citations (`playbook-chain.ts:227-229,239-240`, `architecture-health-check.md:299`, `independent-merge-review-skill.test.ts:278-299`).
