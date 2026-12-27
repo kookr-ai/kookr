@@ -863,7 +863,8 @@ While delivering one issue you often find a real problem you must not fix in thi
 - nits and style;
 - ideas or "could be nicer" with no defect behind them;
 - anything this PR fixes;
-- review defects already in the PR's `review-followup` issue (§4a rule 4). Do not file them twice.
+- review defects already in the PR's `review-followup` issue (§4a rule 4). Do not file them twice;
+- review defects deferred at the `independent-merge-review` §4a depth cap (`Follow-ups (depth cap reached — human triage)`) — never re-file them as markerless issues.
 
 **One issue per independent problem.** §4a bundles review defects into one checklist issue per PR. Those defects are small items in or next to this PR's files. A follow-up here is different: it is a separate unit of work in other code, and a later task claims and delivers it alone. Put two findings in one issue only when one fix closes both.
 

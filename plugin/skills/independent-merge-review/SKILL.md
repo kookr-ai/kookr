@@ -651,8 +651,10 @@ backlog and sends defects through the issue budget. The rules:
      in a recorded blocker.
    - **An earlier round of this PR already filed the issue:** add the new
      items to it (`gh issue edit --body-file`, and `--title` when the files
-     change) instead of opening a second. This opens nothing, so it needs no
-     budget.
+     change) instead of opening a second. **Preserve** the existing
+     `<!-- kookr-review-followup: ... -->` lineage marker verbatim and **never
+     increment** `depth` when updating the same PR's follow-up issue. This opens
+     nothing, so it needs no budget.
    - **Otherwise the filing goes through the issue budget and the logged
      dedupe** of `github-issue-workflow` §1 (`kookr emission plan`, then
      `kookr emission dedupe`). When a matching open issue exists, the
@@ -668,36 +670,84 @@ backlog and sends defects through the issue budget. The rules:
      dedupe honest: a generic "Follow-ups from the review of #N" title matched
      another PR's follow-up issue at 0.94 similarity, while file-led titles
      for different files stayed near 0.2.
+   - **Lineage marker and recursion-depth cap (`maxFollowupDepth = 2`, #4624).**
+     Every newly created `review-followup` issue body includes
+     `<!-- kookr-review-followup: depth=<N> root=<PR_or_issue> -->`. Root
+     feature/non-followup PRs are `depth 0`, a first follow-up issue is
+     `depth 1`, and a follow-up from that issue is `depth 2`; auto-filing is
+     blocked when `newIssueDepth > 2` (i.e., `>= 3`). Always ensure the
+     `review-followup` label is created and applied (`gh label create
+     review-followup --repo "$REPO"` + `--label review-followup`).
+     - **Single-issue PR:** read the marker from the **linked issue body
+       only** (`gh issue view <N> --json body`), never comments (dedupe-match
+       comments can carry a different marker). A missing marker — or a PR with
+       no linked issues — defaults to `depth 0`.
+     - **Multi-issue child bundle PR (`#4621`/`#4623`):** compute
+       **`max(allLinkedIssueDepths) + 1`** across each linked issue's body
+       only — never reset to `1` just because one bundled issue lacked a
+       marker. Carry `root` from the deepest linked issue (on ties, pick the
+       lowest issue number's `root`; when starting from `depth 0`, use `#<PR>`).
+     - **When `newIssueDepth > 2` (cap reached):** Critical / P0 / P1 /
+       regression introduced by this PR still **BLOCK** the PR (fix in-PR —
+       never silently drop). For non-blocking / pre-existing defects, do not
+       call `gh issue create`: record them in the PR verdict comment under
+       `Follow-ups (depth cap reached — human triage)` and defer with
+       `kookr emission defer` and reason `"review-followup depth cap
+       (depth=$NEW_DEPTH > 2)"` (append `--reason-code deferred_depth_cap`
+       only when the installed `kookr` CLI supports it; `origin/main` rejects
+       unknown flags).
 
    ```bash
    FILES="<file>, <file>"   # the files the defect items touch
    TITLE="Review follow-ups: $FILES (#$PR)"
+   NEW_DEPTH="<max(allLinkedIssueDepths) + 1>"   # body only; missing/none => 0; cap is 2
+   ROOT="<root PR or issue>"                     # deepest linked root (lowest # on ties), or "#$PR"
    # Quoted heredoc: findings quote code in backticks, which an unquoted one would run.
    { printf 'Files: %s\n\nDefects from the independent review of #%s that were not fixed in it. Nits stay in the verdict comment.\n\n' "$FILES" "$PR"
+     printf '<!-- kookr-review-followup: depth=%s root=%s -->\n\n' "$NEW_DEPTH" "$ROOT"
      cat <<'BODY'
    - [ ] <file>:<line> <what is wrong> (round <n>)
    BODY
    } > /tmp/kookr-followups-$PR.md
-   # Budget and logged dedupe first (github-issue-workflow §1). A failed check opens nothing.
-   PLAN=$(kookr emission plan --repo "$REPO" --requested 1 --json) || PLAN=""
-   ALLOWED=$(printf '%s' "$PLAN" | jq -r '.plan.allowedBudget // 0' 2>/dev/null)
-   DEDUPE=$(kookr emission dedupe --repo "$REPO" --title "$TITLE" --json 2>/tmp/kookr-dedupe-$PR.log) || DEDUPE=""
-   cat /tmp/kookr-dedupe-$PR.log 2>/dev/null || true
-   MATCH=$(printf '%s' "$DEDUPE" | jq -r 'select(.isDuplicate == true) | .match.number' 2>/dev/null)
-   if [ -n "$MATCH" ]; then
-     gh issue comment "$MATCH" --repo "$REPO" --body-file /tmp/kookr-followups-$PR.md
-     FOLLOWUP="#$MATCH"
-   elif [ -n "$DEDUPE" ] && [ "${ALLOWED:-0}" -ge 1 ] 2>/dev/null; then
-     gh label create review-followup --repo "$REPO" --color c5def5 \
-       --description "Defects left by an independent review; one issue per PR" 2>/dev/null || true
-     URL=$(gh issue create --repo "$REPO" --title "$TITLE" --label review-followup \
-       --body-file /tmp/kookr-followups-$PR.md)
-     FOLLOWUP="#${URL##*/}"
-   else
-     kookr emission defer --repo "$REPO" --title "$TITLE" \
-       --source independent-merge-review --reason "issue budget refused or a check failed"
-     FOLLOWUP="not filed: issue budget"
-   fi
+   case "${NEW_DEPTH:-}" in
+     ''|*[!0-9]*)
+       # Fail closed on missing or non-decimal NEW_DEPTH: defer instead of filing.
+       kookr emission defer --repo "$REPO" --title "$TITLE" \
+         --source independent-merge-review \
+         --reason "review-followup invalid NEW_DEPTH=${NEW_DEPTH:-unset}"
+       FOLLOWUP="not filed: invalid depth"
+       ;;
+     *)
+       if [ "$NEW_DEPTH" -gt 2 ]; then
+         # Depth cap reached (maxFollowupDepth = 2): defer non-blocking defects instead of filing.
+         kookr emission defer --repo "$REPO" --title "$TITLE" \
+           --source independent-merge-review \
+           --reason "review-followup depth cap (depth=$NEW_DEPTH > 2)"
+         FOLLOWUP="not filed: depth cap reached"
+       else
+         # Budget and logged dedupe first (github-issue-workflow §1). A failed check opens nothing.
+         PLAN=$(kookr emission plan --repo "$REPO" --requested 1 --json) || PLAN=""
+         ALLOWED=$(printf '%s' "$PLAN" | jq -r '.plan.allowedBudget // 0' 2>/dev/null)
+         DEDUPE=$(kookr emission dedupe --repo "$REPO" --title "$TITLE" --json 2>/tmp/kookr-dedupe-$PR.log) || DEDUPE=""
+         cat /tmp/kookr-dedupe-$PR.log 2>/dev/null || true
+         MATCH=$(printf '%s' "$DEDUPE" | jq -r 'select(.isDuplicate == true) | .match.number' 2>/dev/null)
+         if [ -n "$MATCH" ]; then
+           gh issue comment "$MATCH" --repo "$REPO" --body-file /tmp/kookr-followups-$PR.md
+           FOLLOWUP="#$MATCH"
+         elif [ -n "$DEDUPE" ] && [ "${ALLOWED:-0}" -ge 1 ] 2>/dev/null; then
+           gh label create review-followup --repo "$REPO" --color c5def5 \
+             --description "Defects left by an independent review; one issue per PR" 2>/dev/null || true
+           URL=$(gh issue create --repo "$REPO" --title "$TITLE" --label review-followup \
+             --body-file /tmp/kookr-followups-$PR.md)
+           FOLLOWUP="#${URL##*/}"
+         else
+           kookr emission defer --repo "$REPO" --title "$TITLE" \
+             --source independent-merge-review --reason "issue budget refused or a check failed"
+           FOLLOWUP="not filed: issue budget"
+         fi
+       fi
+       ;;
+   esac
    ```
 
 5. **The capped pass needs a new head.** The merge wrapper keeps a BLOCK sticky
