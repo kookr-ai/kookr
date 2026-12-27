@@ -322,3 +322,56 @@ describe('independent-merge-review follow-up classes and budget (issue #3903)', 
     expect(text).toMatch(/only larger defects go into at most one issue per PR, with a checklist, filed through `kookr emission plan` and the logged dedupe/);
   });
 });
+
+/**
+ * RFC Phase 5 (#4624): bound review-followup recursion depth with a lineage
+ * marker, max aggregation across bundled issues, preserve-without-increment on
+ * same-PR edits, and emission defer when newIssueDepth > 2.
+ */
+describe('independent-merge-review followup depth cap (RFC Phase 5, #4624)', () => {
+  const skillPath = join(
+    import.meta.dirname,
+    '..',
+    '..',
+    'plugin',
+    'skills',
+    'independent-merge-review',
+    'SKILL.md',
+  );
+  const skill = readFileSync(skillPath, 'utf-8');
+  const from = skill.indexOf('### 4a. Round rules');
+  const to = skill.indexOf('### 5. Latency budget', from);
+  const roundRules = skill.slice(from, to);
+
+  test('writes a lineage marker on every newly created review-followup issue', () => {
+    expect(roundRules).toContain('<!-- kookr-review-followup: depth=<N> root=<PR_or_issue> -->');
+    expect(roundRules).toContain("printf '<!-- kookr-review-followup: depth=%s root=%s -->\\n\\n' \"$NEW_DEPTH\" \"$ROOT\"");
+    expect(roundRules).toContain('maxFollowupDepth = 2');
+    expect(roundRules).toMatch(/depth 0.*depth 1.*depth 2/s);
+    expect(roundRules).toContain('newIssueDepth > 2');
+  });
+
+  test('computes max(allLinkedIssueDepths) + 1 for bundles and preserves depth on same-PR edits', () => {
+    expect(roundRules).toContain('missing marker defaults to `depth 0`');
+    expect(roundRules).toContain('max(allLinkedIssueDepths) + 1');
+    expect(roundRules).toMatch(/never reset to `1`.*lacked a marker/s);
+    expect(roundRules).toMatch(/\*\*Preserve\*\* the existing\s+`<!-- kookr-review-followup: \.\.\. -->` lineage marker verbatim/);
+    expect(roundRules).toMatch(/\*\*never\s+increment\*\* `depth` when updating the same PR's follow-up issue/);
+  });
+
+  test('keeps P0/P1 blocking and routes non-blocking defects at depth cap to emission defer', () => {
+    expect(roundRules).toMatch(/Critical \/ P0 \/ P1 \/\s+regression introduced by this PR still \*\*BLOCK\*\*/);
+    expect(roundRules).toContain('Follow-ups (depth cap reached — human triage)');
+    expect(roundRules).toContain('if [ "${NEW_DEPTH:-1}" -gt 2 ] 2>/dev/null; then');
+    expect(roundRules).toContain('--reason "review-followup depth cap (depth=$NEW_DEPTH > 2)"');
+    expect(roundRules).toContain('deferred_depth_cap');
+    // Guarded depth-cap defer branch must precede the create branch and not pass
+    // an unsupported --reason-code flag directly in the shell snippet.
+    const capIf = roundRules.indexOf('if [ "${NEW_DEPTH:-1}" -gt 2 ] 2>/dev/null; then');
+    const create = roundRules.indexOf('gh issue create --repo');
+    expect(capIf).toBeGreaterThan(0);
+    expect(create).toBeGreaterThan(capIf);
+    const snippet = roundRules.slice(roundRules.indexOf('```bash'), roundRules.indexOf('```\n\n5.'));
+    expect(snippet).not.toContain('--reason-code');
+  });
+});
