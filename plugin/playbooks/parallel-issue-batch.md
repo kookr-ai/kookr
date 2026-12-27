@@ -121,14 +121,17 @@ Run a parallel implementation batch for `{{repoFullName}}`: select several issue
 A **work unit** is one of:
 
 - a single issue → one child task → one PR that closes that issue (`execution: "child"`),
-- a **child bundle** of 2–6 tightly related small issues (same module/area, disjoint across units) → one child task spawned with repeatable `--claim-issue` flags backed by atomic server multi-claim (RFC Follow-up B) → one PR that closes every delivered member (`execution: "child"`), or
+- a **child bundle** of 2–8 tightly related small issues (same module/area, disjoint across units; prefer 4–8 for small fixes sharing a file or test surface, 2–3 for medium fixes) → one child task spawned with repeatable `--claim-issue` flags backed by atomic server multi-claim (RFC Follow-up B) → one PR that closes every delivered member (`execution: "child"`), or
 - an **inline bundle** of 2–3 tightly related issues → delivered by this supervisor itself, in this session → one PR that closes every delivered member (`execution: "inline-bundle"`). It is selectable only when `approvePlan=true`, the run is interactive (`HEADLESS=0`), and the repo passed the contention check (Phase 3.2).
 
-Default to one issue per work unit, or group coherent small issues in the same
-module/area into a child bundle when the server supports atomic multi-claim
-(Phase 4 probes multi-claim support and fails closed on older servers, keeping
-the `UNIT_COUNT > 1` guard as the capability gate). Inline bundles remain the
-supervisor-delivered option for approved interactive runs on uncontested repos.
+Prefer coherent **child bundles** (4–8 small issues, or 2–3 medium issues, in
+the same module/area) when the server supports atomic multi-claim (Phase 4
+probes multi-claim support and fails closed on older servers, keeping the
+`UNIT_COUNT > 1` guard as the capability gate), because batching small issues
+amortizes test runs, cross-harness review, and merge cycles across one PR per
+unit. Use one issue per work unit when an issue is large, standalone, or the
+server lacks multi-claim. Inline bundles remain the supervisor-delivered option
+for approved interactive runs on uncontested repos.
 
 `{{mergeAfterImplementation}}` controls the terminal policy:
 
@@ -345,8 +348,8 @@ Persist the ledger in the new run's state:
 Validate parameters before assigning them to shell variables:
 
 - `repoFullName` must match `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`.
-- `targetIssueCount` must be an integer from 1 through 10.
-- `maxConcurrentTasks` must be an integer from 1 through `targetIssueCount`.
+- `targetIssueCount` must be an integer from 1 through 30.
+- `maxConcurrentTasks` must be an integer from 1 through `min(targetIssueCount, 10)`.
 - `mergeAfterImplementation` must be `true` or `false`.
 - `allowOtherAuthors` must be `true` or `false`.
 - `childAgent` must be `default` or an agent type ID matching `^[a-z0-9]+(-[a-z0-9]+)*$` (for example `claude-code`). Do not check it against a list of agent names: the launch form offers every agent type this server can launch, and `kookr-spawn` refuses an ID the server does not know.
@@ -456,14 +459,15 @@ Write the filtered list to `$CANDIDATES_FILE`.
 ## Phase 3: Prove Concurrent Implementability
 
 Select up to `targetIssueCount` issues, as work units that can safely run at the
-same time. Units are single-issue child units or coherent 2–6 issue child bundle
+same time. Units are single-issue child units or coherent 2–8 issue child bundle
 units (Phase 3.2, backed by atomic server multi-claim), plus at most one inline
 bundle when its conditions hold. Do not spawn children until this
 write-scope matrix is written.
 
 `targetIssueCount` counts covered issues: a single-issue child unit covers one
-issue, a child bundle covers 2–6, and an inline bundle covers 2–3. The number of
-child tasks spawned equals the number of `execution: "child"` units.
+issue, a child bundle covers 2–8 (prefer 4–8 for small same-module issues), and
+an inline bundle covers 2–3. The number of child tasks spawned equals the
+number of `execution: "child"` units.
 
 ### 3.0 Apply the backlog drain order (issue #1568)
 
@@ -504,23 +508,26 @@ For each filtered issue:
 
    | Observable feature | `route` |
    |---|---|
-   | one module, acceptance criterion present in the issue | `direct` — the child implements |
-   | touches more than one module, OR failed before (prior-run blocker / burned target), OR no clear spec | `strong` — one child delivers it alone on a strong setting (Phase 4 adds `--effort high` when `childAgent` is `claude-code` or `codex-cli`; not for `default` or any other agent type, which may reject it) |
+   | one module, acceptance criterion present in the issue | `direct` — the child implements (Phase 4 passes `--effort high` for `agy-cli` so small fixes do not default to `xhigh`) |
+   | touches more than one module, OR failed before (prior-run blocker / burned target), OR no clear spec | `strong` — one child delivers it alone on a strong setting (Phase 4 adds `--effort high` when `childAgent` is `claude-code` or `codex-cli`, and `--effort xhigh` when `childAgent` is `agy-cli`; not for `default` or any other agent type, which may reject it) |
    | expected write scope above 8 files | do not select — record `excluded_reason: "needs RFC/umbrella (route rule)"` |
 
    Record `route` and a one-line `reason` on the matrix row.
 
 ### 3.2 Bundle related issues into one work unit (when allowed and efficient)
 
-Default is **one issue per work unit, delivered by a child**. Two bundling modes
-exist:
+Prefer coherent **child bundles** when multiple eligible small issues share a
+module or area and atomic server multi-claim is available; otherwise use one
+issue per work unit. Two bundling modes exist:
 
-- **Child bundle (`execution: "child"`, RFC Follow-up B):** 2–6 tightly related
-  small issues in the same module/area (disjoint across units), spawned as a
-  single child task using repeatable `--claim-issue` flags. Requires atomic
-  server multi-claim support (Phase 4 probes the server and fails closed when
-  absent). Works in headless runs and on contested repos because every member is
-  atomically claimed by the server before the task is created. Branch naming is
+- **Child bundle (`execution: "child"`, RFC Follow-up B):** 2–8 tightly related
+  small issues in the same module/area (disjoint across units; prefer **4–8**
+  for small localized fixes sharing a file or test surface, and **2–3** for
+  medium fixes; keep combined `expected_files` reviewable, ideally ≤ 10–12
+  files), spawned as a single child task using repeatable `--claim-issue` flags.
+  Requires atomic server multi-claim support (Phase 4 probes the server and fails
+  closed when absent). Works in headless runs and on contested repos because every member is atomically claimed by the server
+  before the task is created. Branch naming is
   `fix-issue-<N1>-issue-<N2>-...-<slug>` (ascending, no `/`), with one commit
   per issue, `Closes #N` for each member (or `Refs #N` for incidents), and one
   gate/review/PR per bundle.
@@ -621,7 +628,7 @@ When bundling, record `reason_bundled` so a human can audit the grouping decisio
 
 ### 3.3 Selection matrix shape
 
-Each matrix entry is one **work unit** (one PR). `execution` is `"child"` (one issue, or a coherent 2–6 issue child bundle delivered by a spawned child with repeatable `--claim-issue`) or `"inline-bundle"` (2–3 issues, delivered by this supervisor, Phase 4b). For an inline bundle, it appears only when every Phase 3.2 inline condition held, and carries the `branch` it will be delivered on.
+Each matrix entry is one **work unit** (one PR). `execution` is `"child"` (one issue, or a coherent 2–8 issue child bundle delivered by a spawned child with repeatable `--claim-issue`) or `"inline-bundle"` (2–3 issues, delivered by this supervisor, Phase 4b). For an inline bundle, it appears only when every Phase 3.2 inline condition held, and carries the `branch` it will be delivered on.
 
 ```json
 [
@@ -668,7 +675,7 @@ Hard concurrency rules apply between work units:
 - Prefer small, testable issues with clear acceptance criteria over large ambiguous issues.
 - The sum of issue counts across work units must be ≤ `targetIssueCount`.
 - At most one `inline-bundle` unit per run, and its issues never appear in another unit.
-- A bundle's `branch` is `fix-issue-<N1>-issue-<N2>[-issue-<N3>]-<slug>`: members in ascending order, `<slug>` lowercase `[a-z0-9-]`, at most 30 characters. **It must contain every member as `issue-<N>` and must not contain `/`**, because the branch name becomes the worktree directory. Implement-github-issue's duplicate-PR check (`grep -qE "(^|[-_./])issue[-_.]${N}([-_.]|$)"`) then matches each member individually, so no other launcher re-picks one while the bundle PR is open.
+- A bundle's `branch` is `fix-issue-<N1>-issue-<N2>[-issue-<N3>...]-<slug>`: members in ascending order (repeating `-issue-<Nk>` for every member), `<slug>` lowercase `[a-z0-9-]`, at most 30 characters. **It must contain every member as `issue-<N>` and must not contain `/`**, because the branch name becomes the worktree directory. Implement-github-issue's duplicate-PR check (`grep -qE "(^|[-_./])issue[-_.]${N}([-_.]|$)"`) then matches each member individually, so no other launcher re-picks one while the bundle PR is open.
 
 Write the final matrix to `$SELECTION_FILE` (or to `$PROPOSAL_FILE` when `approvePlan=true` — see Phase 3a). If fewer than one work unit is safe — the backlog is drained or every remaining candidate is unsafe/blocked/duplicate — do **not** call `AskUserQuestion` and do **not** strand. Run the **Report-and-exit protocol** (Phase 7): it writes the structured empty-backlog report and the `blocked-empty` outcome record, then terminates the run (headless: `completed`; interactive `ask`: it may still surface the situation via a single `AskUserQuestion`, but only when `HEADLESS=0`).
 
@@ -900,7 +907,7 @@ Efficiency (follow these; they are how this batch stays fast and cheap):
 - No drive-by edits outside the expected files.
 
 Concurrent-task note:
-Other child tasks are working in the same repo on different work units. Do not revert their branches, do not edit their expected files, and avoid broad formatting.
+Other child tasks are working in the same repo on different work units. Do not revert their branches, do not edit their expected files, and avoid broad formatting. Do not run repo-wide publish or mirror-sync scripts while sibling units may still be merging — leave those for the parent to run once after the batch settles.
 
 Supervisor note:
 If you are blocked by conflicts, unclear requirements, missing credentials, or a required shared-file edit, stop and report the blocker rather than widening scope. A claim the playbook's unit entry cannot confirm is also a blocker: report it and stop, never proceed without the claim.
@@ -956,13 +963,22 @@ If you are blocked by conflicts, unclear requirements, missing credentials, or a
    ```bash
    AGENT_FLAG=""
    if [ "$CHILD_AGENT" != "default" ]; then AGENT_FLAG="--agent $CHILD_AGENT"; fi
-   # Route `strong` (Phase 3.1 step 6): raise reasoning effort for this unit's
-   # child — only for an explicitly chosen agent that accepts --effort. With
-   # childAgent=default the server may resolve to grok-build/opencode, which
-   # reject --effort, so do not add it there (the unit still runs, unboosted).
+   # Route-aware reasoning effort (Phase 3.1 step 6) — only for explicitly
+   # chosen agents that accept --effort. With childAgent=default the server may
+   # resolve to grok-build/opencode, which reject --effort, so omit it there.
+   # For agy-cli, pass --effort high on `direct` units (overriding any
+   # server-configured agentEffort['agy-cli'] default so small fixes avoid
+   # defaulting to gemini-helium-xhigh unless KOOKR_AGY_MODEL pins a specific
+   # suffixed model) and --effort xhigh on `strong`.
    case "$CHILD_AGENT" in
      claude-code|codex-cli)
        [ "<unit route>" = "strong" ] && AGENT_FLAG="$AGENT_FLAG --effort high" ;;
+     agy-cli|agy|antigravity)
+       if [ "<unit route>" = "strong" ]; then
+         AGENT_FLAG="$AGENT_FLAG --effort xhigh"
+       else
+         AGENT_FLAG="$AGENT_FLAG --effort high"
+       fi ;;
    esac
    # ISSUES_LABEL e.g. "#123" or "#200+#201"
    # UNIT_ISSUES is the whitespace-separated issue-number list for this unit;
@@ -1454,7 +1470,7 @@ gh issue list -R "$REPO" --state open --limit 100 --json number,title,url
 gh pr list -R "$REPO" --state open --limit 100 --json number,title,url,headRefName
 ```
 
-Confirm there are no accidental duplicate PRs for selected issues. When reconciling historical/future multi-issue records, also check for partial overlaps where one PR closed only a subset. Record how many open issues were excluded because prior batch state already completed or blocked them, so the next run can continue from the remaining issue pool without re-discovery.
+Confirm there are no accidental duplicate PRs for selected issues. When reconciling historical/future multi-issue records, also check for partial overlaps where one PR closed only a subset. Record how many open issues were excluded because prior batch state already completed or blocked them, so the next run can continue from the remaining issue pool without re-discovery. If at least one PR merged and the repository's own agent instructions declare a post-merge mirror or publish sync, ensure `$LOCAL` is clean, fast-forward it (`git -C "$LOCAL" fetch origin && git -C "$LOCAL" merge --ff-only "origin/$DEFAULT_BRANCH"`), run that sync once here instead of letting sibling children race it, and record the outcome in `$STATE_FILE`.
 
 **Open-PR completion gate (hard rule).** When `mergeAfterImplementation=true`, the parent MUST NOT write `DONE`, signal `completion-ready`, or otherwise end its run while ANY **selected-issue** PR is open-unmerged without a recorded blocker. The check is the open-PR listing above **intersected with this batch's selection**: a PR counts only if its head branch or `Closes #N` references match a selected issue/unit in `children.json` — other batches' PRs are NOT yours to gate on or touch (concurrent coordinators are the normal case; the 2026-08-01 incident itself had two). "A child opened it, so it's the child's problem" is not an exit condition. If a child DIED with its PR open, follow Phase 5's delivery-ownership rule — including its stale-owner reclaim path — to take over and finish the merge steps from the child template (independent merge review → check classification → local-verified path → rebase on conflict → merge → delete head branch); if the child is alive but slow, instruct it and wait, per the same rule. Otherwise record a concrete blocker on the PR and in `state.md`. Coordinator death is the residual risk this gate cannot cover — that is what the `pr-merge-rebase-watchdog` schedule is for; the gate covers every case where the parent is alive to enforce it.
 
