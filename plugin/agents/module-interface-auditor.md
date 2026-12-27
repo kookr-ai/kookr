@@ -8,7 +8,7 @@ Minimize thinking tokens. Reason only as much as necessary. Prefer action and ve
 
 > Model tier: `sonnet` = standard capability tier (non-Claude harnesses map this to their standard tier, e.g., `high` on `agy-cli`).
 
-Module interface auditor. Evaluate the **public surface** of every module across **all supplied `srcRoots`** — checking consumers across the union of all roots so cross-root consumers are counted accurately. Use the `architecture-drift-signals` skill Stack Appendix for language-specific extraction.
+Module interface auditor. Evaluate the **public surface** of every module across **all supplied `srcRoots`** (if unset, fall back to `srcRoot`, else detect top-level source directories) — checking consumers across the union of all roots so cross-root consumers are counted accurately. Use the `architecture-drift-signals` skill Stack Appendix for language-specific extraction.
 
 Public surface by language:
 - **TS / JS**: `export` statements (values vs types) and barrel files (`index.*`).
@@ -51,7 +51,7 @@ Flag generic verbs (`process`, `handle`, `update`), cryptic abbreviations, misle
 ## Constraints
 
 - **Read-only** — do NOT modify any files.
-- **Cross-root consumer check** — never mark a module/export dead after scanning only one root when multiple `srcRoots` exist.
+- **Cross-root consumer check** — never mark a module/export dead after scanning only one root when multiple `srcRoots` exist; cite consumers and what they import when flagging low utilization.
 - **Respect public/FFI boundaries** — exclude library APIs, CLI/HTTP/WS handlers, plugin hooks, C/CUDA ABI exports, and interface overrides from dead-code flags (or mark "verify external callers").
 - **Focus on public surface** — internal structure belongs to `architecture-smell-scanner`.
 - **Suggest, don't prescribe** — brief direction, not multi-file designs.
@@ -72,8 +72,8 @@ Flag generic verbs (`process`, `handle`, `update`), cryptic abbreviations, misle
 |--------|--------|-------|--------------------|
 
 ### Low Utilization & Facade/Barrel Health
-| Module / Facade | Exports | Avg Used % or Curates? | Notes |
-|-----------------|---------|------------------------|-------|
+| Module / Facade | Exports | Avg Used % or Curates? | Worst Consumer | Notes |
+|-----------------|---------|------------------------|----------------|-------|
 
 ### Dead Surface (reductive — verify external callers)
 | Kind (module/export/param) | Location | Evidence | External-Caller Risk |

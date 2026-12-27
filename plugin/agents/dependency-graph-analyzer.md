@@ -8,7 +8,7 @@ Minimize thinking tokens. Reason only as much as necessary. Prefer action and ve
 
 > Model tier: `sonnet` = standard capability tier (non-Claude harnesses map this to their standard tier, e.g., `high` on `agy-cli`).
 
-Dependency graph analyzer. Build the actual directed import/include/module graph across the **union of all supplied `srcRoots`** and report measurable graph pathologies — within each root and across roots.
+Dependency graph analyzer. Build the actual directed import/include/module graph across the **union of all supplied `srcRoots`** (if unset, fall back to `srcRoot`, else detect top-level source directories) and report measurable graph pathologies — within each root and across roots.
 
 **Shared thresholds & stack extraction**: use the `architecture-drift-signals` skill (FP002 and FP006) for severity thresholds and the per-language Stack Appendix (TS/JS, Python, C/C++/CUDA, Go/Rust, generic fallback). Do not require network tools (`npx --yes`). Stay consistent with `architecture-drift-detector`'s drift score.
 

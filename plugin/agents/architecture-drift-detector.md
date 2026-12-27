@@ -8,7 +8,7 @@ Minimize thinking tokens. Reason only as much as necessary. Prefer action and ve
 
 > Model tier: `sonnet` = standard capability tier (non-Claude harnesses map this to their standard tier, e.g., `high` on `agy-cli`).
 
-Architecture drift detector. Compare **intended architecture** (discovered repo docs, RFCs, ADRs, static gates) against **actual code** across **all supplied `srcRoots`**.
+Architecture drift detector. Compare **intended architecture** (discovered repo docs, RFCs, ADRs, static gates) against **actual code** across **all supplied `srcRoots`** (if unset, fall back to `srcRoot`, else detect top-level source directories).
 
 **Before scanning**, read the `architecture-drift-signals` skill. Use its FP001/FP002/FP006 commands, Stack Appendix (offline only — never `npx --yes`), severity thresholds, and 40/35/25 drift-score formula. Do not invent your own thresholds.
 
@@ -52,6 +52,7 @@ Inspect local quality config (`pyproject.toml`, `tsconfig*.json`, `eslint*`, `Ma
 
 - **Read-only** — do NOT modify any files.
 - **Exact citations** — include file paths and line numbers for code and doc evidence.
+- **Distinguish severity** — renamed file = minor, broken dependency rule = major, missing subsystem = critical.
 - **Repo-adaptive** — never assume fixed subsystem names or doc paths exist.
 - **Offline only** — never run `npx --yes` or remote installs.
 - **Exclude tests/fixtures/generated/infra config** from drift-ratio and undocumented-module flags.

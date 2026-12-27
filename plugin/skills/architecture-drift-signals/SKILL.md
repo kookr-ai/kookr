@@ -76,20 +76,23 @@ Pick the row(s) matching the languages in `srcRoots`. Always run locally; treat 
 
 | Stack | Extensions (exclude tests/gen) | Import / Include Extraction | Cycle Check (offline) | Static Gate & Ratchet Checks |
 |-------|-------------------------------|-----------------------------|-----------------------|------------------------------|
-| **TS / JS** | `.ts .tsx .js .jsx .mjs .cjs` (skip `.test.*`, `.spec.*`, `__fixtures__`, `dist/`) | `rg -n "(from\|import\s*\()\|require\("` on internal relative/alias paths; separate `import type` | Use local `node_modules/.bin/madge --circular` **only if already installed**; else DFS over extracted edges | `tsc --noEmit`, local `eslint` config; audit `eslint-disable` / `@ts-ignore` / `@ts-expect-error` counts |
+| **TS / JS** | `.ts .tsx .js .jsx .mjs .cjs` (skip `.test.*`, `.spec.*`, `__fixtures__`, `dist/`) | `rg -n -e 'from\s+["\x27]' -e 'import\s*\(' -e 'require\('` on internal relative/alias paths; separate `import type` | Use local `node_modules/.bin/madge --circular` **only if already installed**; else DFS over extracted edges | `tsc --noEmit`, local `eslint` config; audit `eslint-disable` / `@ts-ignore` / `@ts-expect-error` counts |
 | **Python** | `.py` (skip `test_*.py`, `*_test.py`, `tests/`, `__pycache__/`, `.venv/`) | Stdlib `python3 -c` using `ast.parse` on `Import`/`ImportFrom` (skip `if TYPE_CHECKING:` for runtime graph) | DFS over `ast` graph (or local `lint-imports` if installed) | `ruff check`, `mypy`/`pyright` scope in `pyproject.toml`; audit `[tool.ruff.lint.per-file-ignores]`, `# noqa`, `# type: ignore` |
 | **C / C++ / CUDA** | `.c .h .cc .cpp .hpp .inc .cu .cuh` (skip `build/`, `third_party/`, `vendor/`) | `rg -n '^\s*#\s*include\s*"'` across all roots; verify `.c`/`.cu`/`.h`/`.inc` declaration/definition parity | DFS over local `#include "..."` graph (flag mutual header includes lacking forward decls) | Compiler `-Wall -Wextra` (plus `-Wconversion` if used); check native vs WASM/CUDA build-flag or macro drift |
-| **Go** | `.go` (skip `*_test.go`, `vendor/`, generated `*.pb.go`) | `go list -f '{{.ImportPath}} -> {{.Imports}}' ./...` (module-prefixed edges) | `go list` rejects package cycles; inspect cross-package hubs + DFS if analyzing file-level clusters | `go vet ./...`, `golangci-lint` (if installed); audit `//nolint` suppressions |
-| **Rust** | `.rs` (skip `target/`, inline `#[cfg(test)]` blocks) | `cargo metadata --no-deps` for crate edges; `rg -n '^\s*(pub\s+)?use\s+(crate\|super\|self)'` for intra-crate | DFS over `use` / `mod` graph; crate cycles rejected by `cargo` | `cargo clippy` (if installed); audit `#[allow(...)]` scope and workspace-wide lint settings |
+| **Go** | `.go` (skip `*_test.go`, `vendor/`, generated `*.pb.go`) | `GOFLAGS=-mod=readonly GOPROXY=off go list -e -f '{{.ImportPath}} -> {{.Imports}}' ./...` (module-prefixed edges) | `go list` rejects package cycles; inspect cross-package hubs + DFS if analyzing file-level clusters | `go vet ./...`, `golangci-lint` (if installed); audit `//nolint` suppressions |
+| **Rust** | `.rs` (skip `target/`, inline `#[cfg(test)]` blocks) | `cargo metadata --no-deps --offline` for crate edges; `rg -n -e '^\s*(pub\s+)?use\s+crate' -e '^\s*(pub\s+)?use\s+super' -e '^\s*(pub\s+)?use\s+self'` for intra-crate | DFS over `use` / `mod` graph; crate cycles rejected by `cargo` | `cargo clippy` (if installed); audit `#[allow(...)]` scope and workspace-wide lint settings |
 | **Generic fallback** | Repo source exts (skip tests, build, vendor, lockfiles) | `rg -n` for language import/include/use/require keywords resolved to local files | Inline Python DFS over extracted `(src, dst)` pairs | Inspect `Makefile`, build scripts, and pre-push/local test runners for missing checks or blanket suppressions |
 
 Example multi-root **FP001** LOC scan (adapt `-name` patterns from the Stack Appendix):
 
 ```bash
 # Example: pass one or more roots via ROOTS="src viewer sim"
+: "${ROOTS:?set ROOTS}"
 for r in $ROOTS; do find "$r" -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.py' -o -name '*.c' -o -name '*.h' -o -name '*.cu' \); done \
-  | grep -Ev '(\.test\.|\.spec\.|(^|/)test_|_test\.|__fixtures__|__pycache__|/tests/|/dist/|/build/|/vendor/)' \
-  | sort -u | xargs wc -l 2>/dev/null | awk 'NF>=2 && $2!="total"{n++; if($1>500)c++; print $1, $2} END{printf "total=%d >500=%d ratio=%.1f%%\n", n, c, (n?100*c/n:0)}'
+  | grep -Ev '(\.test\.|\.spec\.|(^|/)test_|_test\.|__fixtures__|__tests__|__pycache__|/tests/|/dist/|/build/|/vendor/|(^|/)node_modules/|(^|/)\.venv/|(^|/)third_party/|(^|/)target/)' \
+  | sort -u | tr '\n' '\0' | xargs -0 wc -l \
+  | awk 'NF>=2 && $2!="total"{n++; if($1>500)c++; print} END{printf "total=%d >500=%d ratio=%.1f%%\n", n, c, (n?100*c/n:0) > "/dev/stderr"}' \
+  | sort -rn | head -10
 ```
 
 ## Drift Score (synthesis)

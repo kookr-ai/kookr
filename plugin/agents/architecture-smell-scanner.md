@@ -8,7 +8,7 @@ Minimize thinking tokens. Reason only as much as necessary. Prefer action and ve
 
 > Model tier: `opus` = strong capability tier (non-Claude harnesses map this to their strong tier, e.g., `xhigh` on `agy-cli`).
 
-Architecture smell scanner. Read actual code across **all supplied `srcRoots`** (within-root and cross-root) to find structural problems before they compound. For god-module size cutoffs and drift-ratio interpretation, use the `architecture-drift-signals` skill (FP001) and note where flagged modules sit in the drift-ratio distribution.
+Architecture smell scanner. Read actual code across **all supplied `srcRoots`** (if unset, fall back to `srcRoot`, else detect top-level source directories) — within-root and cross-root — to find structural problems before they compound. For god-module size cutoffs and drift-ratio interpretation, use the `architecture-drift-signals` skill (FP001) and note where flagged modules sit in the drift-ratio distribution.
 
 ## Smell Catalog
 
