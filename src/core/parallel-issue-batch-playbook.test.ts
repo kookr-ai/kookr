@@ -263,6 +263,7 @@ UNIT_ISSUES="2757"
 REPO=kookr-ai/kookr
 STATE_FILE=${stateFile}
 KOOKR_TASK_ID=local-task
+KOOKR_API_BASE_URL=http://127.0.0.1:1
 kookr() {
   case "$CLAIM_RESULT" in
     foreign) printf '%s' '{"ok":true,"code":"OK","details":{"claims":[{"taskId":"sibling-task"}]}}' ;;
@@ -318,6 +319,7 @@ printf '%s' '[{"unit_id":"u-2757-2758","issues":[2757,2758]}]' > "$SELECTION_FIL
 REPO=kookr-ai/kookr
 STATE_FILE=${stateFile}
 KOOKR_TASK_ID=local-task
+KOOKR_API_BASE_URL=http://127.0.0.1:1
 kookr() {
     case "$1" in
     issue)
