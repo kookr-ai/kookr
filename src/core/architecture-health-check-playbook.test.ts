@@ -122,4 +122,12 @@ describe('architecture-health-check playbook', () => {
     expect(reportOnlyGuard).toBeGreaterThan(-1);
     expect(rfcSpawn).toBeGreaterThan(reportOnlyGuard);
   });
+
+  test('uses canonical changeShape labels (bug for corrective, issueLabel otherwise) and excludes reductive', () => {
+    expect(pb.body).toMatch(/`changeShape` \(`additive` \| `corrective` \| `structural` \| `reductive`/);
+    expect(phase3).toContain('`bug` for `changeShape: corrective` findings');
+    expect(phase3).toContain('`{{issueLabel}}` for `structural` or `additive` findings');
+    expect(phase3).toMatch(/never file `changeShape: reductive` findings as plain issues/i);
+    expect(phase3).toMatch(/Skip creating plain issues for:\s+- `changeShape: reductive` findings/);
+  });
 });

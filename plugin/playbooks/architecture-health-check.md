@@ -16,7 +16,7 @@ parameters:
     required: false
     default: /tmp/arch-health-report.md
   - name: issueLabel
-    description: GitHub label to apply to created issues (will be created if missing)
+    description: GitHub label to apply to created structural/architecture issues (will be created if missing). Corrective bug findings (`changeShape: corrective`) use `bug` instead so labels match issue type.
     required: false
     default: architecture
   - name: issueAssignee
@@ -102,7 +102,7 @@ Cross-reference findings across all three analyses. Look for reinforcing signals
 Produce a **unified findings report** at `{{reportPath}}` with:
 1. Executive summary (3-5 sentences)
 2. Top findings ranked by impact × fixability
-3. Per-finding detail: what's wrong, evidence from which analysis, refactoring direction, `changeShape`, `size`, `implementationReadiness`, a stable `findingKey`, and an `orderedPhases` list when phased delivery is warranted
+3. Per-finding detail: what's wrong, evidence from which analysis, refactoring direction, `changeShape` (`additive` | `corrective` | `structural` | `reductive`, matching `repository-idea-scout.md`), `size`, `implementationReadiness`, a stable `findingKey`, and an `orderedPhases` list when phased delivery is warranted
 4. Positive findings: what's well-structured and should be preserved
 
 ## Large-Refactor Threshold
@@ -174,10 +174,10 @@ MIN_DRIFT='{{minDriftScoreDelta}}'
 case "$MAX_REFACTOR" in ''|*[!0-9]*) MAX_REFACTOR=4 ;; esac
 ```
 
-For the top actionable findings — **at most `min({{maxIssues}}, $ALLOWED)`** — create GitHub issues in the current repo:
-- Title: `arch: [brief description of the smell/violation]`
+For the top actionable findings — **at most `min({{maxIssues}}, $ALLOWED)`** — create GitHub issues in the current repo (never file `changeShape: reductive` findings as plain issues; keep them in the report watch-list as proposals requiring human approval):
+- Title: `fix(<scope>): [brief description]` for `changeShape: corrective` findings; `arch: [brief description of the smell/violation]` for `structural` or `additive` findings
 - Body: evidence, impact, suggested approach
-- Label: `{{issueLabel}}` (create if it doesn't exist)
+- Label: `bug` for `changeShape: corrective` findings; `{{issueLabel}}` for `structural` or `additive` findings so every filed issue carries a label matching its shape (create the label if it doesn't exist)
 - Assignee: `{{issueAssignee}}` (skip assignment if this is empty)
 
 Before each `gh issue create`, run the emission budget gate, the **value-density governor** (#1846), and the mandatory logged dedupe check:
@@ -285,6 +285,7 @@ When a finding is selected but over the emission budget **or** declined by the v
 `{{maxIssues}}` is a ceiling, not a quota. The emission budget is a second, drain-coupled ceiling. The value-density governor is a third ceiling specifically for refactor-class / cosmetic consolidations. Create fewer if fewer findings clear the bar — never split, pad, or promote a minor/watch-list finding just to reach the number. Any findings above either cap stay in the report's watch-list section (and, when over budget or declined, in the deferred-ideas / value-density decline logs).
 
 Skip creating plain issues for:
+- `changeShape: reductive` findings (feature removal, changed defaults, narrowed support) — keep them in the report watch-list as proposals requiring human approval, matching `repository-idea-scout.md`
 - Minor findings (cosmetic naming, low-severity smells)
 - Sub-threshold cosmetic consolidations declined by `kookr value-density admit` (#1846)
 - Findings that are intentional V1 trade-offs (documented in ADRs)
@@ -294,7 +295,7 @@ Skip creating plain issues for:
 
 ## Idempotency
 
-- Before creating issues, run `kookr emission dedupe` (logged) and search existing open issues for the `arch:` prefix to avoid duplicates
+- Before creating issues, run `kookr emission dedupe` (logged) and search existing open issues for both `arch:` and `fix(` prefixes (and the `bug` / `{{issueLabel}}` labels) to avoid duplicates
 - If a previous report exists at `{{reportPath}}`, archive it with a timestamp suffix before writing the new one
 - If duplicate issues exist, update them with new evidence instead of creating new ones
 - Never file past the drain-coupled emission budget; defer over-budget candidates

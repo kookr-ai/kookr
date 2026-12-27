@@ -503,7 +503,7 @@ For each filtered issue:
    |---|---|
    | one module, acceptance criterion present in the issue | `direct` — the child implements |
    | touches more than one module, OR failed before (prior-run blocker / burned target), OR no clear spec | `strong` — one child delivers it alone on a strong setting (Phase 4 adds `--effort high` when `childAgent` is `claude-code` or `codex-cli`; not for `default` or any other agent type, which may reject it) |
-   | expected write scope above 8 files, OR labelled `architecture` | do not select — record `excluded_reason: "needs RFC/umbrella (route rule)"` |
+   | expected write scope above 8 files | do not select — record `excluded_reason: "needs RFC/umbrella (route rule)"` |
 
    Record `route` and a one-line `reason` on the matrix row.
 

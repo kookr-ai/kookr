@@ -144,16 +144,16 @@ The `extraInstruction` parameter restates this invariant to every child task.
 
 Before enabling, confirm that the batch will only surface eligible issues. This
 reproduces the two eligibility filters `parallel-issue-batch.md` applies (its
-skip-label list and route table). The standalone `implement-github-issue.md`
-blank selector is looser: it picks `architecture` issues and triages
-`duplicate`/`blocked` ones (Step 0d and Phase 2.7).
+skip-label list and route table). Both `parallel-issue-batch.md` and `implement-github-issue.md` allow
+`architecture`-labelled issues (`parallel-issue-batch.md` excludes only >8-file
+scopes via its route table; `implement-github-issue.md` sets aside design
+documents in Phase 2.6 and triages `duplicate`/`blocked` ones in Step 0d and
+Phase 2.7).
 
 1. **Author trust** — `allowOtherAuthors=false` keeps only issues opened by the
    operator, because issue bodies are untrusted prompt input.
 2. **Blocked-label skip** — skip issues labelled `automation-blocked`,
-   `architecture`, `blocked`, `duplicate`, `invalid`, `wontfix`, `not planned`,
-   or `question`. (On this route, `architecture` means "needs an RFC or
-   umbrella".)
+   `blocked`, `duplicate`, `invalid`, `wontfix`, `not planned`, or `question`.
 
 `scripts/simulate-batch-selection.sh` runs the check read-only (it never claims
 or modifies an issue):
@@ -162,9 +162,10 @@ or modifies an issue):
 scripts/simulate-batch-selection.sh kookr-ai/kookr
 ```
 
-Snapshot from `2026-07-28` against `kookr-ai/kookr` (60 author-trusted open
-issues → 34 eligible, 26 skipped by label — every skipped issue carries a
-skip-label, and no eligible issue does):
+Historical snapshot from `2026-07-28` against `kookr-ai/kookr` (taken **before**
+`architecture` was removed from the skip list — `60` author-trusted open issues
+→ `34` eligible, `26` skipped by label; under the updated filter, `[architecture]`
+rows such as `#1460`–`#1464` appear under `ELIGIBLE` instead):
 
 ```
 ELIGIBLE (34) — surface to batch:
