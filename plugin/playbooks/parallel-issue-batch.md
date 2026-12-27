@@ -458,8 +458,8 @@ Write the filtered list to `$CANDIDATES_FILE`.
 Select up to `targetIssueCount` issues, as work units that can safely run at the
 same time. Units are single-issue child units or coherent 2–6 issue child bundle
 units (Phase 3.2, backed by atomic server multi-claim), plus at most one inline
-bundle when its conditions hold. Do not spawn children until this write-scope
-matrix is written.
+bundle when its conditions hold. Do not spawn children until this
+write-scope matrix is written.
 
 `targetIssueCount` counts covered issues: a single-issue child unit covers one
 issue, a child bundle covers 2–6, and an inline bundle covers 2–3. The number of
