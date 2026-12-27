@@ -351,27 +351,42 @@ describe('independent-merge-review followup depth cap (RFC Phase 5, #4624)', () 
     expect(roundRules).toContain('newIssueDepth > 2');
   });
 
-  test('computes max(allLinkedIssueDepths) + 1 for bundles and preserves depth on same-PR edits', () => {
-    expect(roundRules).toContain('missing marker defaults to `depth 0`');
+  test('computes max(allLinkedIssueDepths) + 1 from bodies only and preserves depth on same-PR edits', () => {
+    expect(roundRules).toMatch(/linked issue body\s+only.*gh issue view <N> --json body.*never comments/s);
+    expect(roundRules).toMatch(/no linked issues.*defaults to `depth 0`/s);
     expect(roundRules).toContain('max(allLinkedIssueDepths) + 1');
-    expect(roundRules).toMatch(/never reset to `1`.*lacked a marker/s);
+    expect(roundRules).toMatch(/never reset to `1`.*lacked a\s+marker/s);
+    expect(roundRules).toMatch(/on ties, pick the\s+lowest issue number's `root`/);
     expect(roundRules).toMatch(/\*\*Preserve\*\* the existing\s+`<!-- kookr-review-followup: \.\.\. -->` lineage marker verbatim/);
     expect(roundRules).toMatch(/\*\*never\s+increment\*\* `depth` when updating the same PR's follow-up issue/);
   });
 
-  test('keeps P0/P1 blocking and routes non-blocking defects at depth cap to emission defer', () => {
+  test('keeps P0/P1 blocking, fails closed on invalid NEW_DEPTH, and excludes cap-deferred defects from Phase 8.4', () => {
     expect(roundRules).toMatch(/Critical \/ P0 \/ P1 \/\s+regression introduced by this PR still \*\*BLOCK\*\*/);
     expect(roundRules).toContain('Follow-ups (depth cap reached — human triage)');
-    expect(roundRules).toContain('if [ "${NEW_DEPTH:-1}" -gt 2 ] 2>/dev/null; then');
+    expect(roundRules).toContain('case "${NEW_DEPTH:-}" in');
+    expect(roundRules).toContain("''|*[!0-9]*)");
+    expect(roundRules).toContain('if [ "$NEW_DEPTH" -gt 2 ]; then');
+    expect(roundRules).not.toContain('if [ "${NEW_DEPTH:-1}" -gt 2 ] 2>/dev/null; then');
     expect(roundRules).toContain('--reason "review-followup depth cap (depth=$NEW_DEPTH > 2)"');
     expect(roundRules).toContain('deferred_depth_cap');
-    // Guarded depth-cap defer branch must precede the create branch and not pass
-    // an unsupported --reason-code flag directly in the shell snippet.
-    const capIf = roundRules.indexOf('if [ "${NEW_DEPTH:-1}" -gt 2 ] 2>/dev/null; then');
+    // Guarded invalid-depth and depth-cap defer branches must precede the create branch
+    // and not pass an unsupported --reason-code flag directly in the shell snippet.
+    const invalidCase = roundRules.indexOf('case "${NEW_DEPTH:-}" in');
+    const capIf = roundRules.indexOf('if [ "$NEW_DEPTH" -gt 2 ]; then');
     const create = roundRules.indexOf('gh issue create --repo');
-    expect(capIf).toBeGreaterThan(0);
+    expect(invalidCase).toBeGreaterThan(0);
+    expect(capIf).toBeGreaterThan(invalidCase);
     expect(create).toBeGreaterThan(capIf);
     const snippet = roundRules.slice(roundRules.indexOf('```bash'), roundRules.indexOf('```\n\n5.'));
     expect(snippet).not.toContain('--reason-code');
+    expect(snippet).not.toContain('exit 1');
+    // Phase 8.4 must never re-file depth-cap-deferred defects as markerless issues.
+    const playbook = readFileSync(
+      join(import.meta.dirname, '..', '..', 'plugin', 'playbooks', 'implement-github-issue.md'),
+      'utf-8',
+    );
+    expect(playbook).toContain('Follow-ups (depth cap reached — human triage)');
+    expect(playbook).toContain('never re-file them as markerless issues');
   });
 });
