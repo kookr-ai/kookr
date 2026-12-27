@@ -167,7 +167,13 @@ excludes = [p.strip() for p in raw_excludes.split(',') if p.strip()]
 auto_candidates = ['src', 'lib', 'app', 'sim', 'viewer', 'tools', 'packages']
 
 def split_csv(val):
-    return [p.strip().strip('/') for p in val.split(',') if p.strip()]
+    out = []
+    for p in val.split(','):
+        raw = p.strip()
+        if not raw:
+            continue
+        out.append(raw.rstrip('/') or '/')
+    return out
 
 if split_csv(raw_roots_multi):
     candidates = split_csv(raw_roots_multi)
@@ -236,7 +242,11 @@ print(json.dumps({
 PY
 )
 echo "resolved-roots: $ROOTS_JSON"
+mkdir -p "$STATE_DIR"
+ROOTS_TMP="$STATE_DIR/.current-roots.$$.tmp"
+printf '%s\n' "$ROOTS_JSON" > "$ROOTS_TMP" && mv "$ROOTS_TMP" "$STATE_DIR/.current-roots.json"
 TOTAL_FILES=$(printf '%s' "$ROOTS_JSON" | jq -r '.totalFiles // 0')
+case "$TOTAL_FILES" in ''|*[!0-9]*) TOTAL_FILES=0 ;; esac
 RESOLVED_ROOTS=$(printf '%s' "$ROOTS_JSON" | jq -r '.roots[]?')
 ROOTS=()
 while IFS= read -r _r; do
@@ -260,6 +270,9 @@ for old in files[:-keep]:
 PY
   fi
   echo "architecture-health-check: 0 matched roots or 0 non-excluded files; exiting cleanly without advancing lastAuditedCommit"
+  if [ -n "${KOOKR_TASK_ID:-}" ]; then
+    kookr chain stop --reason "No scannable source files found under resolved roots" || true
+  fi
   exit 0
 fi
 ```
@@ -329,7 +342,7 @@ Evaluate in this exact order before Phase 1:
 if [ "$FORCE" != "true" ]; then
   DIRTY_WT=$(git status --porcelain 2>/dev/null || echo "dirty")
   STATE_META=$(python3 - "$STATE_FILE" "$ROOTS_JSON" <<'PY'
-import json, os, sys
+import json, os, re, sys
 state_path, roots_json = sys.argv[1], json.loads(sys.argv[2])
 cur_roots = sorted(roots_json['roots'])
 if not os.path.isfile(state_path):
@@ -341,16 +354,17 @@ try:
 except Exception as exc:
     print(json.dumps({'usable': False, 'reason': f'unreadable state.json: {exc}'}))
     raise SystemExit(0)
-if st.get('version') != 1:
+last_sha = st.get('lastAuditedCommit')
+if not isinstance(st, dict) or st.get('version') != 1:
     print(json.dumps({'usable': False, 'reason': 'unsupported state version'}))
 elif sorted(st.get('roots') or []) != cur_roots:
     print(json.dumps({'usable': False, 'reason': 'root set changed'}))
-elif not st.get('lastAuditedCommit'):
-    print(json.dumps({'usable': False, 'reason': 'missing lastAuditedCommit'}))
+elif not isinstance(last_sha, str) or not re.fullmatch(r'[0-9a-fA-F]{40}', last_sha):
+    print(json.dumps({'usable': False, 'reason': 'missing or invalid lastAuditedCommit'}))
 else:
     print(json.dumps({
         'usable': True,
-        'lastSha': st['lastAuditedCommit'],
+        'lastSha': last_sha,
         'noChangeStreak': int(st.get('noChangeStreak') or 0),
     }))
 PY
@@ -358,10 +372,11 @@ PY
   STATE_USABLE=$(printf '%s' "$STATE_META" | jq -r '.usable // false')
   LAST_SHA=$(printf '%s' "$STATE_META" | jq -r '.lastSha // empty')
   PREV_STREAK=$(printf '%s' "$STATE_META" | jq -r '.noChangeStreak // 0')
+  case "$PREV_STREAK" in ''|*[!0-9]*) PREV_STREAK=0 ;; esac
 
   if [ -z "$DIRTY_WT" ] && [ "$STATE_USABLE" = "true" ] && [ -n "$LAST_SHA" ]; then
     if git merge-base --is-ancestor "$LAST_SHA" HEAD 2>/dev/null; then
-      DIFF_STATS=$(python3 - '{{excludeGlobs}}' "$LAST_SHA" "${ROOTS[@]}" <<'PY'
+      if DIFF_STATS=$(python3 - '{{excludeGlobs}}' "$LAST_SHA" "${ROOTS[@]}" <<'PY'
 import fnmatch, json, re, subprocess, sys
 excludes = [p.strip().rstrip('/') for p in sys.argv[1].split(',') if p.strip()]
 last_sha, roots = sys.argv[2], sys.argv[3:]
@@ -381,8 +396,19 @@ def skip(path):
             return True
     return False
 
-name_out = subprocess.check_output(['git', 'diff', '--name-only', f'{last_sha}..HEAD', '--', *roots], text=True)
-num_out = subprocess.check_output(['git', 'diff', '--numstat', f'{last_sha}..HEAD', '--', *roots], text=True)
+try:
+    name_out = subprocess.check_output(
+        ['git', '-c', 'core.quotepath=false', 'diff', '--no-renames', '--name-only', f'{last_sha}..HEAD', '--', *roots],
+        text=True,
+    )
+    num_out = subprocess.check_output(
+        ['git', '-c', 'core.quotepath=false', 'diff', '--no-renames', '--numstat', f'{last_sha}..HEAD', '--', *roots],
+        text=True,
+    )
+except Exception as exc:
+    sys.stderr.write(f'architecture-health-check: git diff failed: {exc}\n')
+    raise SystemExit(1)
+
 files = [ln.strip() for ln in name_out.splitlines() if ln.strip() and not skip(ln.strip())]
 lines = 0
 for ln in num_out.splitlines():
@@ -395,20 +421,47 @@ for ln in num_out.splitlines():
     lines += int(a) + int(d)
 print(json.dumps({'changedFiles': len(files), 'changedLines': lines}))
 PY
-)
-      CHANGED_FILES=$(printf '%s' "$DIFF_STATS" | jq -r '.changedFiles // 0')
-      CHANGED_LINES=$(printf '%s' "$DIFF_STATS" | jq -r '.changedLines // 0')
-      if [ "$CHANGED_FILES" -lt "$MIN_CHANGED_FILES" ] && [ "$CHANGED_LINES" -lt "$MIN_CHANGED_LINES" ]; then
-        NEW_STREAK=$((PREV_STREAK + 1))
-        python3 - "$STATE_FILE" "$NEW_STREAK" <<'PY'
+); then
+        CHANGED_FILES=$(printf '%s' "$DIFF_STATS" | jq -r '.changedFiles // empty')
+        CHANGED_LINES=$(printf '%s' "$DIFF_STATS" | jq -r '.changedLines // empty')
+      else
+        echo "architecture-health-check: warning — diff calculation failed; failing open and proceeding to WIP check"
+        CHANGED_FILES=""
+        CHANGED_LINES=""
+      fi
+      case "$CHANGED_FILES:$CHANGED_LINES" in
+        ''|:*|*:*[!0-9]*|*[!0-9]*:*)
+          if [ -n "$CHANGED_FILES" ] || [ -n "$CHANGED_LINES" ]; then
+            echo "architecture-health-check: warning — invalid diff stats; failing open and proceeding to WIP check"
+          fi
+          ;;
+        *)
+          if [ "$CHANGED_FILES" -lt "$MIN_CHANGED_FILES" ] && [ "$CHANGED_LINES" -lt "$MIN_CHANGED_LINES" ]; then
+            NEW_STREAK=$((PREV_STREAK + 1))
+            python3 - "$STATE_FILE" "$NEW_STREAK" <<'PY'
 import datetime, json, os, sys, tempfile
 state_path, new_streak = sys.argv[1], int(sys.argv[2])
 state_dir = os.path.dirname(state_path)
 os.makedirs(state_dir, exist_ok=True)
+now = datetime.datetime.now(datetime.timezone.utc)
+cutoff = now - datetime.timedelta(days=14)
 with open(state_path, encoding='utf-8') as f:
     st = json.load(f)
+pruned = {}
+for k, v in (st.get('reconsideredKeys') or {}).items():
+    if not isinstance(v, str):
+        continue
+    try:
+        dt = datetime.datetime.fromisoformat(v.replace('Z', '+00:00'))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        if dt >= cutoff:
+            pruned[k] = v
+    except ValueError:
+        pass
+st['reconsideredKeys'] = pruned
 st['noChangeStreak'] = new_streak
-st['lastRunAt'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+st['lastRunAt'] = now.strftime('%Y-%m-%dT%H:%M:%SZ')
 fd, tmp = tempfile.mkstemp(prefix='.state.', suffix='.tmp', dir=state_dir)
 try:
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
@@ -422,11 +475,11 @@ except Exception:
     except OSError: pass
     raise
 PY
-        mkdir -p "$(dirname "$REPORT_PATH")"
-        printf '# Architecture Health Check — Skipped (Unchanged Code)\n\nSince `%s`: %s changed non-test file(s) (min %s), %s changed line(s) (min %s).\n`noChangeStreak`: %s / %s. `lastAuditedCommit` preserved.\n' \
-          "$LAST_SHA" "$CHANGED_FILES" "$MIN_CHANGED_FILES" "$CHANGED_LINES" "$MIN_CHANGED_LINES" "$NEW_STREAK" "$MAX_NO_CHANGE_STREAK" > "$REPORT_PATH"
-        if [ "$REPORT_PATH_IS_DATED" -eq 1 ]; then
-          python3 - "$RUNS_DIR" 10 <<'PY'
+            mkdir -p "$(dirname "$REPORT_PATH")"
+            printf '# Architecture Health Check — Skipped (Unchanged Code)\n\nSince `%s`: %s changed non-test file(s) (min %s), %s changed line(s) (min %s).\n`noChangeStreak`: %s / %s. `lastAuditedCommit` preserved.\n' \
+              "$LAST_SHA" "$CHANGED_FILES" "$MIN_CHANGED_FILES" "$CHANGED_LINES" "$MIN_CHANGED_LINES" "$NEW_STREAK" "$MAX_NO_CHANGE_STREAK" > "$REPORT_PATH"
+            if [ "$REPORT_PATH_IS_DATED" -eq 1 ]; then
+              python3 - "$RUNS_DIR" 10 <<'PY'
 import os, sys
 runs_dir, keep = sys.argv[1], int(sys.argv[2])
 files = sorted(f for f in os.listdir(runs_dir) if f.endswith('.md'))
@@ -434,19 +487,21 @@ for old in files[:-keep]:
     try: os.unlink(os.path.join(runs_dir, old))
     except OSError: pass
 PY
-        fi
-        if [ "$NEW_STREAK" -ge "$MAX_NO_CHANGE_STREAK" ] && [ -n "${KOOKR_TASK_ID:-}" ]; then
-          kookr chain stop --reason "No qualifying code changes for ${NEW_STREAK} consecutive runs" || true
-        fi
-        exit 0
-      fi
+            fi
+            if [ "$NEW_STREAK" -ge "$MAX_NO_CHANGE_STREAK" ] && [ -n "${KOOKR_TASK_ID:-}" ]; then
+              kookr chain stop --reason "No qualifying code changes for ${NEW_STREAK} consecutive runs" || true
+            fi
+            exit 0
+          fi
+          ;;
+      esac
     else
-      echo "architecture-health-check: warning — lastAuditedCommit=$LAST_SHA is not an ancestor of HEAD (shallow clone/rebase/force-push); failing open to full scan"
+      echo "architecture-health-check: warning — lastAuditedCommit=$LAST_SHA is not an ancestor of HEAD (shallow clone/rebase/force-push); failing open and proceeding to WIP check"
     fi
   elif [ "$STATE_USABLE" != "true" ]; then
-    echo "architecture-health-check: state check skipped ($(printf '%s' "$STATE_META" | jq -r '.reason')); running full scan"
+    echo "architecture-health-check: state check skipped ($(printf '%s' "$STATE_META" | jq -r '.reason')); proceeding to WIP check"
   else
-    echo "architecture-health-check: worktree is dirty; running full scan"
+    echo "architecture-health-check: worktree is dirty; proceeding to WIP check"
   fi
 
   if [ -n "$REPO" ]; then
@@ -602,6 +657,7 @@ esac
 STATE_DIR="$KOOKR_DIR/playbook-state/architecture-health-check/$REPO_SLUG"
 STATE_FILE="$STATE_DIR/state.json"
 STATE_CLEAN=1
+RECONSIDERED_TMP=$(mktemp "${TMPDIR:-/tmp}/kookr-ahc-reconsidered.XXXXXX")
 EMISSION_PLAN=$(kookr emission plan --repo "$REPO" --requested "{{maxIssues}}" --json) \
   || { echo "architecture-health-check: emission plan failed; refusing to file issues"; exit 0; }
 ALLOWED=$(printf '%s' "$EMISSION_PLAN" | jq -r '.plan.allowedBudget // empty')
@@ -648,7 +704,7 @@ Before resurfacing a row, verify it does not match any existing open **or** clos
 DEFERRED_LOG="$KOOKR_DIR/playbook-state/deferred-ideas/${REPO_SLUG}.jsonl"
 RESURFACE_JSON="[]"
 if [ "$ALLOWED" -gt 0 ] && [ -f "$DEFERRED_LOG" ]; then
-  RESURFACE_JSON=$(python3 - "$DEFERRED_LOG" "$STATE_FILE" <<'PY'
+  if ! RESURFACE_JSON=$(python3 - "$DEFERRED_LOG" "$STATE_FILE" <<'PY'
 import datetime, json, os, re, sys
 log_path, state_path = sys.argv[1], sys.argv[2]
 now = datetime.datetime.now(datetime.timezone.utc)
@@ -660,7 +716,7 @@ def norm_title(s):
     return re.sub(r'\s+', ' ', re.sub(r'[^a-z0-9\s]+', ' ', s)).strip()
 
 def parse_ts(s):
-    if not s:
+    if not isinstance(s, str) or not s:
         return None
     try:
         dt = datetime.datetime.fromisoformat(s.replace('Z', '+00:00'))
@@ -673,10 +729,11 @@ if os.path.isfile(state_path):
     try:
         with open(state_path, encoding='utf-8') as f:
             st = json.load(f)
-        for k, v in (st.get('reconsideredKeys') or {}).items():
-            dt = parse_ts(v)
-            if dt and dt >= cutoff:
-                reconsidered[k] = v
+        if isinstance(st, dict):
+            for k, v in (st.get('reconsideredKeys') or {}).items():
+                dt = parse_ts(v)
+                if dt and dt >= cutoff:
+                    reconsidered[k] = v
     except Exception:
         pass
 
@@ -690,26 +747,39 @@ with open(log_path, encoding='utf-8') as f:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if row.get('source') != 'architecture-health-check':
+        if not isinstance(row, dict):
             continue
-        if row.get('reasonCode') == 'deferred_depth_cap':
+        source = row.get('source')
+        if not isinstance(source, str) or source != 'architecture-health-check':
             continue
-        dt = parse_ts(row.get('deferredAt', ''))
+        reason_code = row.get('reasonCode')
+        if isinstance(reason_code, str) and reason_code == 'deferred_depth_cap':
+            continue
+        dt = parse_ts(row.get('deferredAt'))
         if not dt or dt < cutoff:
             continue
-        title = (row.get('title') or '').strip()
-        key = (row.get('findingKey') or '').strip() or norm_title(title)
+        raw_title = row.get('title')
+        raw_fkey = row.get('findingKey')
+        if not isinstance(raw_title, str):
+            continue
+        title = raw_title.strip()
+        fkey = raw_fkey.strip() if isinstance(raw_fkey, str) else ''
+        key = fkey or norm_title(title)
         if not key or not title or key in reconsidered:
             continue
-        eligible[key] = {'key': key, 'title': title, 'findingKey': (row.get('findingKey') or '').strip()}
+        eligible[key] = {'key': key, 'title': title, 'findingKey': fkey}
 
 print(json.dumps(list(eligible.values())))
 PY
-)
+); then
+    echo "architecture-health-check: warning — deferred-ideas resurfacing parser failed; skipping resurfacing"
+    RESURFACE_JSON="[]"
+    STATE_CLEAN=0
+  fi
 fi
 ```
 
-Check each entry in `RESURFACE_JSON` against `gh issue list --repo "$REPO" --state all --limit 1000 --json number,title,body` (prefer `gh api --paginate` when the repo may exceed 1000 issues) and `kookr emission dedupe`; mark every evaluated key in `reconsideredKeys` (pruned past 14 days). On any query failure, skip the row and set `STATE_CLEAN=0`.
+Check each entry in `RESURFACE_JSON` against `gh issue list --repo "$REPO" --state all --limit 1000 --json number,title,body` (prefer `gh api --paginate` when the repo may exceed 1000 issues) and `kookr emission dedupe`. For every resurfaced row evaluated (whether re-filed, skipped as a duplicate, or re-declined), append its `key` to `"$RECONSIDERED_TMP"` (`printf '%s\n' "$ROW_KEY" >> "$RECONSIDERED_TMP"`) so `reconsideredKeys` suppresses re-evaluation for 14 days even when a re-decline logs a fresh `declined_value_density` row (avoid refreshing `deferredAt` on re-decline). On any query failure, skip the row and set `STATE_CLEAN=0`.
 
 For the top actionable findings (eligible resurfaced rows first, then fresh batched findings) — **at most `min({{maxIssues}}, $ALLOWED)`** — create GitHub issues in the current repo (never file `changeShape: reductive` findings as plain issues; keep them in the report watch-list as proposals requiring human approval):
 - Title: `fix(<scope>): [brief description]` for `changeShape: corrective` findings; `arch: [brief description of the smell/violation]` for `structural` or `additive` findings
@@ -744,7 +814,7 @@ if [ "$FILED" -ge "$ALLOWED" ]; then
 fi
 
 DEDUPE_JSON=$(kookr emission dedupe --repo "$REPO" --title "$ISSUE_TITLE" --kookr-dir "$KOOKR_DIR" --json 2>/tmp/kookr-dedupe-$$.log) \
-  || { echo "dedupe failed; skipping $ISSUE_TITLE"; STATE_CLEAN=0; continue; }
+  || { rm -f "/tmp/kookr-dedupe-$$.log"; echo "dedupe failed; skipping $ISSUE_TITLE"; STATE_CLEAN=0; continue; }
 cat /tmp/kookr-dedupe-$$.log 2>/dev/null || true
 rm -f "/tmp/kookr-dedupe-$$.log"
 IS_DUP=$(printf '%s' "$DEDUPE_JSON" | jq -r '.isDuplicate')
@@ -807,10 +877,12 @@ fi
 if [ "${FINDING_ROUTE:-plain-issue}" = "rfc-first" ]; then
   if ! printf '%s' "$FINDING_KEY" | grep -Eq '^[a-z0-9][a-z0-9-]{2,80}$'; then
     echo "architecture-health-check: invalid RFC-first finding key for $ISSUE_TITLE"
+    STATE_CLEAN=0
     continue
   fi
   if [ ! -s "$RFC_HANDOFF_FILE" ]; then
     echo "architecture-health-check: missing RFC-first handoff for $ISSUE_TITLE"
+    STATE_CLEAN=0
     continue
   fi
   RFC_SPAWN_JSON=$(kookr spawn -C "$(pwd)" \
@@ -843,6 +915,14 @@ fi
 # path and continue to the same gh issue create operation as before.
 
 # ... gh issue create ...
+ASSIGNEE_ARGS=()
+if [ -n '{{issueAssignee}}' ]; then
+  ASSIGNEE_ARGS=(--assignee '{{issueAssignee}}')
+fi
+gh issue create --repo "$REPO" --title "$ISSUE_TITLE" --body-file "$ISSUE_BODY_FILE" \
+  --label "$ISSUE_LABELS" \
+  ${ASSIGNEE_ARGS[@]+"${ASSIGNEE_ARGS[@]}"} \
+  || { echo "architecture-health-check: gh issue create failed for $ISSUE_TITLE"; STATE_CLEAN=0; continue; }
 FILED=$((FILED + 1))
 if [ "$ADMIT_PM" != "true" ] && { [ "$ADMIT_REFACTOR" = "true" ] || [ "$ADMIT_CLASS" = "fix" ]; }; then
   REFACTOR_FILED=$((REFACTOR_FILED + 1))
@@ -853,15 +933,23 @@ When a finding is selected but over the emission budget **or** declined by the v
 
 ### Commit Checkpoint (`state.json`)
 
-Advance `lastAuditedCommit` and reset `noChangeStreak = 0` **only** when `STATE_CLEAN=1` (Phase 2 and Phase 3 finished cleanly with zero `gh`, `dedupe`, or unrecorded `ALLOWED == 0` failures, and `maxIssues != 0`). Write atomically via a sibling temp file + `os.replace`, pruning `reconsideredKeys` entries older than 14 days and merging any keys newly evaluated this run (`RECONSIDERED_NEW_JSON`):
+Advance `lastAuditedCommit` and reset `noChangeStreak = 0` **only** when `STATE_CLEAN=1` (Phase 2 and Phase 3 finished cleanly with zero `gh`, `dedupe`, or unrecorded `ALLOWED == 0` failures) **and** `maxIssues != 0`. Always prune and merge newly evaluated `reconsideredKeys` from `$RECONSIDERED_TMP` even when `STATE_CLEAN=0` (preserving prior `lastAuditedCommit`, `roots`, and `noChangeStreak`). Write atomically via a sibling temp file + `os.replace`:
 
 ```bash
-if [ "$STATE_CLEAN" -eq 1 ]; then
-  HEAD_SHA=$(git rev-parse HEAD)
-  python3 - "$STATE_FILE" "$REPO" "$ROOTS_JSON" "$HEAD_SHA" "${RECONSIDERED_NEW_JSON:-[]}" <<'PY'
+STATE_CLEAN="${STATE_CLEAN:-0}"
+HEAD_SHA=$(git rev-parse HEAD)
+ROOTS_SOURCE="${ROOTS_JSON:-}"
+if [ -z "$ROOTS_SOURCE" ] && [ -f "$STATE_DIR/.current-roots.json" ]; then
+  ROOTS_SOURCE=$(cat "$STATE_DIR/.current-roots.json")
+fi
+if [ '{{maxIssues}}' != '0' ] && [ "$STATE_CLEAN" -eq 1 ] && [ -z "$ROOTS_SOURCE" ]; then
+  echo "architecture-health-check: missing resolved roots metadata; preserving prior lastAuditedCommit"
+  STATE_CLEAN=0
+fi
+python3 - "$STATE_FILE" "$REPO" "$ROOTS_SOURCE" "$HEAD_SHA" "$STATE_CLEAN" '{{maxIssues}}' "${RECONSIDERED_TMP:-}" <<'PY'
 import datetime, json, os, sys, tempfile
-state_path, repo, roots_json, head_sha, new_keys_json = (
-    sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[4], json.loads(sys.argv[5])
+state_path, repo, roots_raw, head_sha, state_clean, max_issues, recons_path = (
+    sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == '1', sys.argv[6], sys.argv[7]
 )
 now = datetime.datetime.now(datetime.timezone.utc)
 now_iso = now.strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -869,35 +957,61 @@ cutoff = now - datetime.timedelta(days=14)
 state_dir = os.path.dirname(state_path)
 os.makedirs(state_dir, exist_ok=True)
 
-reconsidered = {}
+prev = {}
 if os.path.isfile(state_path):
     try:
         with open(state_path, encoding='utf-8') as f:
-            prev = json.load(f)
-        for k, v in (prev.get('reconsideredKeys') or {}).items():
-            try:
-                dt = datetime.datetime.fromisoformat(v.replace('Z', '+00:00'))
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=datetime.timezone.utc)
-                if dt >= cutoff:
-                    reconsidered[k] = v
-            except Exception:
-                pass
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            prev = loaded
     except Exception:
-        pass
-for k in new_keys_json:
-    if k:
-        reconsidered[k] = now_iso
+        prev = {}
 
-state = {
-    'version': 1,
-    'repo': repo,
-    'roots': sorted(roots_json['roots']),
-    'lastAuditedCommit': head_sha,
-    'lastRunAt': now_iso,
-    'noChangeStreak': 0,
-    'reconsideredKeys': reconsidered,
-}
+reconsidered = {}
+for k, v in (prev.get('reconsideredKeys') or {}).items():
+    if not isinstance(v, str):
+        continue
+    try:
+        dt = datetime.datetime.fromisoformat(v.replace('Z', '+00:00'))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        if dt >= cutoff:
+            reconsidered[k] = v
+    except ValueError:
+        pass
+
+new_keys = []
+if recons_path and os.path.isfile(recons_path):
+    with open(recons_path, encoding='utf-8') as f:
+        new_keys = [ln.strip() for ln in f if ln.strip()]
+for k in new_keys:
+    reconsidered[k] = now_iso
+
+advance = state_clean and max_issues != '0'
+if advance:
+    roots_data = json.loads(roots_raw)
+    state = {
+        'version': 1,
+        'repo': repo,
+        'roots': sorted(roots_data['roots']),
+        'lastAuditedCommit': head_sha,
+        'lastRunAt': now_iso,
+        'noChangeStreak': 0,
+        'reconsideredKeys': reconsidered,
+    }
+elif new_keys or prev:
+    state = {
+        'version': 1,
+        'repo': prev.get('repo') or repo,
+        'roots': prev.get('roots') or [],
+        'lastAuditedCommit': prev.get('lastAuditedCommit') or '',
+        'lastRunAt': prev.get('lastRunAt') or now_iso,
+        'noChangeStreak': int(prev.get('noChangeStreak') or 0),
+        'reconsideredKeys': reconsidered,
+    }
+else:
+    raise SystemExit(0)
+
 fd, tmp = tempfile.mkstemp(prefix='.state.', suffix='.tmp', dir=state_dir)
 try:
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
@@ -911,8 +1025,9 @@ except Exception:
     except OSError: pass
     raise
 PY
-else
-  echo "architecture-health-check: partial failure detected; preserving prior lastAuditedCommit"
+rm -f "${RECONSIDERED_TMP:-}"
+if [ "$STATE_CLEAN" -ne 1 ] || [ '{{maxIssues}}' = '0' ]; then
+  echo "architecture-health-check: preserving prior lastAuditedCommit (STATE_CLEAN=$STATE_CLEAN, maxIssues={{maxIssues}})"
 fi
 ```
 
