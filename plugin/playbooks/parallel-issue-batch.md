@@ -456,13 +456,14 @@ Write the filtered list to `$CANDIDATES_FILE`.
 ## Phase 3: Prove Concurrent Implementability
 
 Select up to `targetIssueCount` issues, as work units that can safely run at the
-same time. Units are single-issue child units, plus at most one inline bundle
-(Phase 3.2) when its conditions hold. Do not spawn children until this
-write-scope matrix is written.
+same time. Units are single-issue child units or coherent 2–6 issue child bundle
+units (Phase 3.2, backed by atomic server multi-claim), plus at most one inline
+bundle when its conditions hold. Do not spawn children until this write-scope
+matrix is written.
 
-`targetIssueCount` counts covered issues: a child unit covers one issue, an inline
-bundle covers 2–3. The number of child tasks spawned equals the number of
-`execution: "child"` units.
+`targetIssueCount` counts covered issues: a single-issue child unit covers one
+issue, a child bundle covers 2–6, and an inline bundle covers 2–3. The number of
+child tasks spawned equals the number of `execution: "child"` units.
 
 ### 3.0 Apply the backlog drain order (issue #1568)
 
@@ -709,7 +710,8 @@ Spawn at most `maxConcurrentTasks` children at a time. For each selected
    #     "repoFullName": "<owner/repo>"
    #   }
    # Note: kookr-context-pack currently packs a single issueNumber/body only.
-   # Extra multi-issue keys are future/legacy compatibility and are ignored.
+   # For multi-issue child bundles, pass the primary issue here; the child reads
+   # the remaining member issue bodies directly.
    # Prefer the `kookr context-pack` verb (works from an npm/npx install); fall
    # back to the by-path binary for source checkouts where $KOOKR_REPO is set.
    if command -v kookr >/dev/null 2>&1; then
@@ -723,7 +725,7 @@ Spawn at most `maxConcurrentTasks` children at a time. For each selected
    fi
    ```
 
-   The pack bundles the issue title/body, acceptance criteria, candidate file paths (as **non-exhaustive hints**), the base branch/commit, and pre-digested excerpts of the static skills a child needs (commit discipline, pre-PR review checklist, PR workflow). Future/legacy multi-issue units would be a partial warm-start because non-primary issue bodies are not packed. Skill digests are cached and reused across children and runs, and re-generated automatically when a skill file changes. The pack is a **floor, not a ceiling**: the candidate-file list is a starting shortlist, never an authoritative set, and the child must stay free to explore beyond it.
+   The pack bundles the issue title/body, acceptance criteria, candidate file paths (as **non-exhaustive hints**), the base branch/commit, and pre-digested excerpts of the static skills a child needs (commit discipline, pre-PR review checklist, PR workflow). For multi-issue child bundles, the pack is a partial warm-start because non-primary issue bodies are not packed. Skill digests are cached and reused across children and runs, and re-generated automatically when a skill file changes. The pack is a **floor, not a ceiling**: the candidate-file list is a starting shortlist, never an authoritative set, and the child must stay free to explore beyond it.
 
 2. Create a prompt file under `$PROMPTS_DIR/<unit-slug>.md` using a file-writing tool, not a shell heredoc when running under hook-scanned shells. **Prepend the generated `<unit-slug>.pack.md`** to the child prompt content below (pack first, then the instructions), so the child opens with the warm-start context. If pack generation failed, fall back to the bare prompt — the pack is an optimization, never a gate.
 2b. **Resolve the delivery playbook the child will run** (its unit entry), once per run, and write the absolute path into every child prompt's `IGI-PLAYBOOK:` line. Fail closed: a child without it would invent its own delivery procedure.
@@ -1415,7 +1417,7 @@ For each child:
      --json number,title,state,headRefName,url,mergeable,statusCheckRollup,body
    ```
 
-   Match current PRs by `Closes #N` for the child's single `issue` (or one-element `issues` array), issue number in title/body, or branch name. Historical/future multi-issue records require one PR covering all listed issues.
+   Match current PRs by `Closes #N` for every issue in the child's `issues` array (or its single legacy `issue`), issue number in title/body, or branch name. Multi-issue records require one PR covering all listed issues.
 
 4. If `mergeAfterImplementation=true`, a child is complete only when the PR is merged and covers every issue in its work unit. **Before the parent takes over delivery of a unit itself** — pushing, opening, or fast-tracking a PR/merge instead of letting the child do it — it MUST first claim single-writer `delivery` ownership (`owner: "parent"`) durably in `children.json` per **Durable State → Delivery Ownership**, then re-read to confirm ownership (read-before-push) before any `git push` / `gh pr create`. If a child already owns `delivery` for the unit, the parent does **not** re-deliver — it lets the owner finish or records a blocker — with exactly ONE exception: **stale-owner reclaim**. When the owning child task is verifiably DEAD (its task status via `GET /api/tasks/<child-id>` is `terminated`/`cancelled`/`failed`, or `completed` with the unit's PR still open-unmerged — never merely idle or slow), the lease holder can never finish, so the parent may reclaim: re-claim the now-auto-released issue-claim lease (`kookr issue claim <primary-N> --repo "$REPO"`; exit 0 = granted, exit 6 = still held by a live task → the child is not actually dead, so stand down and record a blocker), record `"delivery": { "owner": "parent", "reclaimedFrom": "<child-id>", "reason": "owner terminal", "at": "<ISO ts>" }` in `children.json`, append the same fact to `state.md`, and re-read to confirm — then deliver. A child that is alive in ANY state is never reclaimed from; when in doubt, treat it as alive and record a blocker instead. If CI is green but the child is idle, send a concise instruction to merge **with head-branch deletion** (`kookr merge <PR> --repo "$REPO"`, which deletes it through the API; where `kookr` is not on `PATH`, `gh pr merge <PR> --squash` then `git push origin --delete <head>`). Confirm the branch is gone (`gh api repos/<r>/branches/<head>` returns 404) before treating the child as complete — a surviving branch produces net-no-op duplicate PRs (issue #1572).
 5. If `mergeAfterImplementation=false`, a child is complete when the PR is open, covers every issue in its work unit, local verification is reported, and `kookr check-verification` classifies CI as green, legitimately pending, or never-executed for budget/billing reasons (non-blocking per the CI policy — local verification is the authoritative gate).

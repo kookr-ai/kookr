@@ -2447,22 +2447,47 @@ async function launchTaskCore(
     }
   }
 
-  if (resolvedClaimKeys.length > 0 && deps.relaunchArbiter) {
-    // Re-evaluate every key synchronously (no awaits below) so a conflict on a
-    // later key never acquires — or puts into backoff — earlier keys in the bundle.
-    for (const key of resolvedClaimKeys) {
-      const decision = deps.relaunchArbiter.evaluate(key);
-      if (!decision.admit) {
-        deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
-        taskStore.deleteTask(task.id);
-        if (decision.reason === 'backoff') {
-          throw new RelaunchDeniedError('backoff', key, {
-            retryAfterMs: decision.retryAfterMs,
-          });
+  if (resolvedClaimKeys.length > 0 && (deps.relaunchArbiter || deps.issueClaimRegistry)) {
+    // Re-evaluate every key synchronously (no awaits below) across BOTH the
+    // relaunch arbiter and the issue-claim registry so a conflict on a later
+    // key (including one claimed via POST /api/issue-claims during an earlier
+    // await) never acquires — or puts into backoff — earlier keys in the bundle.
+    if (deps.relaunchArbiter) {
+      for (const key of resolvedClaimKeys) {
+        const decision = deps.relaunchArbiter.evaluate(key);
+        if (!decision.admit) {
+          deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
+          taskStore.deleteTask(task.id);
+          if (decision.reason === 'backoff') {
+            throw new RelaunchDeniedError('backoff', key, {
+              retryAfterMs: decision.retryAfterMs,
+            });
+          }
+          throw new RelaunchDeniedError('held', key, { lease: decision.lease });
         }
-        throw new RelaunchDeniedError('held', key, { lease: decision.lease });
       }
     }
+    if (deps.issueClaimRegistry) {
+      for (const key of resolvedClaimKeys) {
+        const holder = deps.issueClaimRegistry.ownerRecord(key);
+        if (holder && holder.taskId !== task.id) {
+          deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
+          taskStore.deleteTask(task.id);
+          throw new IssueClaimHeldError({
+            ...key,
+            taskId: holder.taskId,
+            ownerStatus: holder.ownerStatus,
+            claimedAt: holder.claimedAt,
+            ...(holder.ownerName !== undefined ? { ownerName: holder.ownerName } : {}),
+            ...(holder.worktreePath !== undefined ? { worktreePath: holder.worktreePath } : {}),
+            ...(holder.sessionId !== undefined ? { sessionId: holder.sessionId } : {}),
+          });
+        }
+      }
+    }
+  }
+
+  if (resolvedClaimKeys.length > 0 && deps.relaunchArbiter) {
     const acquiredArbiterKeys: Array<{ repo: string; number: number }> = [];
     for (const key of resolvedClaimKeys) {
       const acquire = deps.relaunchArbiter.tryAcquire(key, task.id);

@@ -6734,6 +6734,37 @@ describe('launchTask relaunch arbiter + hard lease gate (issue #1711)', () => {
       launchTask(deps, { prompt: 'unsupported', cwd: '/tmp', claimIssues: [{ number: 5 }, { number: 6 }] }),
     ).rejects.toMatchObject({ resolveCode: 'multi_claim_unsupported' });
   });
+
+  it('claimIssues re-checks issueClaimRegistry before tryAcquire so a mid-await claim never triggers false backoff on sibling keys', async () => {
+    const racer = store.createTask('racer', '/tmp');
+    deps.flushTasks = vi.fn(async () => {
+      // Simulate POST /api/issue-claims claiming #51 while the launch awaited flushTasks.
+      deps.issueClaimRegistry!.claim({ repo: 'github.com/kookr-ai/kookr', number: 51 }, { taskId: racer.id });
+    });
+
+    await expect(
+      launchTask(
+        deps,
+        {
+          prompt: 'bundle 50+51',
+          cwd: '/tmp',
+          claimIssues: [{ number: 50 }, { number: 51 }],
+        },
+        {
+          chain: {
+            chainId: 'chain-test',
+            iteration: 1,
+            startedAt: new Date(now).toISOString(),
+            unhealthyStreak: 0,
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(IssueClaimHeldError);
+
+    expect(store.listTasks().map((t) => t.id)).toEqual([racer.id]);
+    expect(arbiter.evaluate({ repo: 'github.com/kookr-ai/kookr', number: 50 })).toEqual({ admit: true });
+    expect(deps.issueClaimRegistry?.ownerRecord({ repo: 'github.com/kookr-ai/kookr', number: 50 })).toBeNull();
+  });
 });
 
 describe('launchFreshTaskSession timeout and cancellation (issue #2766)', () => {
