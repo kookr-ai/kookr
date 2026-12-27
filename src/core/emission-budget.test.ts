@@ -128,9 +128,21 @@ describe('partitionByBudget', () => {
 });
 
 describe('titleSimilarity / normalizeIssueTitle', () => {
-  it('strips Repository idea: and arch: prefixes', () => {
+  it('strips Repository idea: and conventional-commit prefixes', () => {
     expect(normalizeIssueTitle('Repository idea: Add dark mode')).toBe('add dark mode');
     expect(normalizeIssueTitle('arch: god module in store')).toBe('god module in store');
+    expect(normalizeIssueTitle('fix(core): race condition in queue')).toBe('race condition in queue');
+    expect(normalizeIssueTitle('refactor(cli)!: simplify args')).toBe('simplify args');
+    expect(normalizeIssueTitle('Repository idea: feat(ui): Add banner')).toBe('add banner');
+  });
+
+  it('dedupes identical titles across different conventional prefixes', () => {
+    const result = checkDedupe('fix(core): boundary leak in adapter', [
+      { number: 99, title: 'arch: boundary leak in adapter' },
+    ]);
+    expect(result.isDuplicate).toBe(true);
+    expect(result.match?.number).toBe(99);
+    expect(result.similarity).toBe(1);
   });
 
   it('scores identical titles as 1', () => {
@@ -237,6 +249,9 @@ describe('deferred idea helpers', () => {
   it('slugs the deferred-ideas path', () => {
     expect(deferredIdeasPath('kookr-ai/kookr', '/tmp/.kookr')).toBe(
       '/tmp/.kookr/playbook-state/deferred-ideas/kookr-ai-kookr.jsonl',
+    );
+    expect(deferredIdeasPath('owner/foo.bar', '/tmp/.kookr')).toBe(
+      '/tmp/.kookr/playbook-state/deferred-ideas/owner-foo-bar.jsonl',
     );
   });
 

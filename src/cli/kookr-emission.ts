@@ -649,22 +649,61 @@ function searchTotalCount(runGh: (args: string[]) => string, query: string): num
   return Math.max(0, Math.floor(n));
 }
 
+interface GhRestIssue {
+  number?: number;
+  title?: string;
+  state?: string;
+  html_url?: string;
+  url?: string;
+  pull_request?: unknown;
+}
+
+function parseStrictOpenIssues(raw: string): IssueRef[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const out: IssueRef[] = [];
+  for (const rawLine of trimmed.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch (e) {
+      throw new Error(
+        `gh api open issues returned invalid NDJSON line: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('gh api open issues returned non-object NDJSON entry');
+    }
+    const item = parsed as GhRestIssue;
+    if (item.pull_request) continue;
+    if (
+      typeof item.number !== 'number'
+      || !Number.isFinite(item.number)
+      || typeof item.title !== 'string'
+    ) {
+      throw new Error('gh api open issues entry missing valid number/title');
+    }
+    out.push({
+      number: item.number,
+      title: item.title,
+      ...(item.state !== undefined ? { state: String(item.state) } : {}),
+      ...(item.html_url ?? item.url ? { url: String(item.html_url ?? item.url) } : {}),
+    });
+  }
+  return out;
+}
+
 function listOpenIssues(runGh: (args: string[]) => string, repo: string): IssueRef[] {
   const raw = runGh([
-    'issue',
-    'list',
-    '-R',
-    repo,
-    '--state',
-    'open',
-    '--limit',
-    '200',
-    '--json',
-    'number,title,url,state',
+    'api',
+    '--paginate',
+    '--jq',
+    '.[] | select(.pull_request|not) | {number,title,state,html_url}',
+    `repos/${repo}/issues?state=open&per_page=100`,
   ]);
-  const parsed = JSON.parse(raw || '[]') as IssueRef[];
-  if (!Array.isArray(parsed)) throw new Error('gh issue list returned non-array JSON');
-  return parsed;
+  return parseStrictOpenIssues(raw);
 }
 
 function printPlanHuman(out: { log: (...a: unknown[]) => void }, plan: EmissionBudgetPlan): void {

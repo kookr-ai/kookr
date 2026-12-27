@@ -12,6 +12,7 @@
 import {
   DEFAULT_PRODUCT_METRIC_LABELS,
   isProductMetricBlocking,
+  productMetricTitlePatternsForRepo,
 } from './value-density-governor.js';
 
 /** Priority class for invent / secondary-emit decisions. */
@@ -83,6 +84,7 @@ export function classifyInventPriority(
   opts?: {
     productLabels?: readonly string[];
     microLabels?: readonly string[];
+    repo?: string | null;
   },
 ): InventPriorityClass {
   const productLabels = opts?.productLabels ?? DEFAULT_PRODUCT_INVENT_LABELS;
@@ -90,7 +92,12 @@ export function classifyInventPriority(
   const t = title ?? '';
 
   if (
-    isProductMetricBlocking(t, labels, productLabels)
+    isProductMetricBlocking(
+      t,
+      labels,
+      productLabels,
+      productMetricTitlePatternsForRepo(opts?.repo),
+    )
     || hasAnyLabel(labels, productLabels)
     || PRODUCT_SURFACE_TITLE_PATTERNS.some((re) => re.test(t))
   ) {

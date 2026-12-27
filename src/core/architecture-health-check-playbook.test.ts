@@ -110,8 +110,8 @@ describe('architecture-health-check playbook', () => {
     expect(taskRead).toContain('exit 0');
 
     const counters = rfcBranch.slice(rfcBranch.indexOf('FILED=$((FILED + 1))'));
-    expect(counters).toContain('if [ "$ADMIT_REFACTOR" = "true" ]; then');
-    expect(counters).toMatch(/if \[ "\$ADMIT_REFACTOR" = "true" \]; then\s+REFACTOR_FILED=\$\(\(REFACTOR_FILED \+ 1\)\)\s+fi/);
+    expect(counters).toContain('if [ "$ADMIT_PM" != "true" ] && { [ "$ADMIT_REFACTOR" = "true" ] || [ "$ADMIT_CLASS" = "fix" ]; }; then');
+    expect(counters).toContain('REFACTOR_FILED=$((REFACTOR_FILED + 1))');
   });
 
   test('preserves plain issue creation below the large-refactor threshold', () => {
@@ -129,5 +129,28 @@ describe('architecture-health-check playbook', () => {
     expect(phase3).toContain('`{{issueLabel}}` for `structural` or `additive` findings');
     expect(phase3).toMatch(/never file `changeShape: reductive` findings as plain issues/i);
     expect(phase3).toMatch(/Skip creating plain issues for:\s+- `changeShape: reductive` findings/);
+  });
+
+  test('runs dedupe before admit, uses canonical slug + KOOKR_PORT dir, and caps non-PM AHC fixes', () => {
+    const dedupeIdx = phase3.indexOf('kookr emission dedupe');
+    const admitIdx = phase3.indexOf('kookr value-density admit');
+    expect(dedupeIdx).toBeGreaterThan(-1);
+    expect(admitIdx).toBeGreaterThan(dedupeIdx);
+
+    expect(phase3).not.toContain('KOOKR_DATA_DIR');
+    expect(phase3).toContain('KOOKR_PORT');
+    expect(phase3).toContain('KOOKR_PORT_NUM=$((10#$KOOKR_PORT_TRIMMED))');
+    expect(phase3).toContain('KOOKR_DIR="$HOME/.kookr-${KOOKR_PORT_NUM}"');
+    expect(phase3).toContain('<!-- kookr-ahc-finding -->');
+    expect(phase3).toContain('Source: architecture-health-check (findingKey: <findingKey>)');
+    expect(phase3).toContain("REPO_SLUG=$(printf '%s' \"$REPO\" | tr '/.' '-')");
+    expect(phase3).not.toContain("tr '/.' '--'");
+    expect(phase3).toContain('--include-open-issues --kookr-dir "$KOOKR_DIR"');
+    expect(phase3).toContain('.seedCounts.ahcWindowCount // .seedCounts.refactorCount // .report.refactorCount // 0');
+    expect(phase3).toContain('--repo "$REPO"');
+    expect(phase3).toContain('--labels "$ISSUE_LABELS"');
+    expect(phase3).toContain('--source architecture-health-check');
+    expect(phase3).toContain('--kookr-dir "$KOOKR_DIR"');
+    expect(phase3).toContain('if [ "$ADMIT_PM" != "true" ] && { [ "$ADMIT_REFACTOR" = "true" ] || [ "$ADMIT_CLASS" = "fix" ]; }; then');
   });
 });

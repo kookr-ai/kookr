@@ -21,6 +21,8 @@
  * vanity-inflated flat PR-count target measurable against real mix.
  */
 
+import { existsSync } from 'node:fs';
+
 export const VALUE_DENSITY_SCHEMA = 'value-density.v1' as const;
 
 /** Sliding window for refactor-class caps and composition (hours). */
@@ -105,6 +107,7 @@ export interface ValueDensityConfig {
   windowHours: number;
   valueAdvancingTargetPerDay: number;
   productMetricLabels: readonly string[];
+  productMetricTitlePatterns?: readonly RegExp[];
 }
 
 export const DEFAULT_VALUE_DENSITY_CONFIG: Readonly<ValueDensityConfig> = Object.freeze({
@@ -126,6 +129,10 @@ export interface WorkItemInput {
    * cosmetic-title heuristics apply.
    */
   driftScoreDelta?: number | null;
+  /** Optional `owner/repo` (or `github.com/owner/repo`) for repo-specific metric profiles. */
+  repo?: string | null;
+  /** Optional emitting playbook/source id (e.g. `architecture-health-check`). */
+  source?: string | null;
 }
 
 export interface WindowState {
@@ -256,35 +263,52 @@ const COSMETIC_TITLE_PATTERNS: readonly RegExp[] = Object.freeze([
   // match the one-helper-per-PR shapes that dominated the 2026-08-01 window.
   /\b(one|shared|tiny)\s+helper\b/i,
   /\bhelper\s+(fn|function|util|module)\b/i,
-  /\bclip\s*\(/i,
-  /\bisoNow\b/i,
-  /\bthrowIfAborted\b/i,
-  /\bhostOf\b/i,
-  /\bsha256Hex\b/i,
-  /\bcleanHtmlText\b/i,
-  /\bwrapUntrustedFence\b/i,
-  /\bparseTickerArgs\b/i,
 ]);
 
 const PRODUCT_METRIC_TITLE_PATTERNS: readonly RegExp[] = Object.freeze([
   /\bproduct[- ]metric\b/i,
   /\bmetric[- ]blocking\b/i,
-  /\bsec[- ]?anchor\b/i,
-  /\bsec[- ]acceptance\b/i,
-  /\bedgar\b/i,
-  /\bearnings[- ]detection\b/i,
   // Singular or plural — lucy#1590 titles use "headline metrics"
   /\bheadline[- ]metrics?\b/i,
-  /\bdetection[- ]lead\b/i,
-  // Product-facing acquisition / failover (queue-feeder ranking for lucy#1587+)
-  /\bacquisition\b/i,
-  /\bfailover\b/i,
-  /\bnewswire\b/i,
-  // Control-room UX dual co-priority (lucy#2713 / invent preference #2358)
-  /\bproduct[- ]surface\b/i,
-  /\bcontrol[- ]room\b/i,
-  /\bux\s+density\b/i,
 ]);
+
+/**
+ * Repo-specific product-metric title terms kept out of generic core patterns.
+ * Keys are lowercase `owner/repo` with optional `github.com/` prefix stripped.
+ */
+const REPO_METRIC_PROFILES: Readonly<Record<string, readonly RegExp[]>> = Object.freeze({
+  'jeanibarz/lucy': Object.freeze([
+    /\bsec[- ]?anchor\b/i,
+    /\bsec[- ]acceptance\b/i,
+    /\bedgar\b/i,
+    /\bearnings[- ]detection\b/i,
+    /\bdetection[- ]lead\b/i,
+    // Product-facing acquisition / failover (queue-feeder ranking for lucy#1587+)
+    /\bacquisition\b/i,
+    /\bfailover\b/i,
+    /\bnewswire\b/i,
+    // Control-room UX dual co-priority (lucy#2713 / invent preference #2358)
+    /\bproduct[- ]surface\b/i,
+    /\bcontrol[- ]room\b/i,
+    /\bux\s+density\b/i,
+  ]),
+});
+
+function normalizeRepoKey(repo: string | null | undefined): string | null {
+  if (!repo) return null;
+  const key = repo.trim().toLowerCase().replace(/^github\.com\//, '');
+  return key || null;
+}
+
+/** Return generic core product-metric title patterns plus any repo-specific profile. */
+export function productMetricTitlePatternsForRepo(
+  repo?: string | null,
+): readonly RegExp[] {
+  const key = normalizeRepoKey(repo);
+  const extra = key ? REPO_METRIC_PROFILES[key] : undefined;
+  if (!extra || extra.length === 0) return PRODUCT_METRIC_TITLE_PATTERNS;
+  return Object.freeze([...PRODUCT_METRIC_TITLE_PATTERNS, ...extra]);
+}
 function emptyByClass(): Record<WorkClass, CompositionBucket> {
   const out = {} as Record<WorkClass, CompositionBucket>;
   for (const c of WORK_CLASSES) {
@@ -360,10 +384,11 @@ export function isProductMetricBlocking(
   title: string,
   labels?: readonly string[],
   productMetricLabels: readonly string[] = DEFAULT_PRODUCT_METRIC_LABELS,
+  productMetricTitlePatterns: readonly RegExp[] = PRODUCT_METRIC_TITLE_PATTERNS,
 ): boolean {
   if (hasAnyLabel(labels, productMetricLabels)) return true;
   const t = title ?? '';
-  return PRODUCT_METRIC_TITLE_PATTERNS.some((re) => re.test(t));
+  return productMetricTitlePatterns.some((re) => re.test(t));
 }
 
 export function mergeConfig(
@@ -374,6 +399,9 @@ export function mergeConfig(
     ...overrides,
     productMetricLabels:
       overrides?.productMetricLabels ?? DEFAULT_VALUE_DENSITY_CONFIG.productMetricLabels,
+    ...(overrides?.productMetricTitlePatterns !== undefined
+      ? { productMetricTitlePatterns: overrides.productMetricTitlePatterns }
+      : {}),
   };
 }
 
@@ -385,10 +413,14 @@ export function classifyWorkItem(
   const cfg = mergeConfig(config);
   const workClass = classifyWorkClass(item.title, item.labels);
   const cosmetic = isCosmeticRefactor(item.title, item.body);
+  const titlePatterns =
+    cfg.productMetricTitlePatterns ??
+    (item.repo ? productMetricTitlePatternsForRepo(item.repo) : PRODUCT_METRIC_TITLE_PATTERNS);
   const productMetricBlocking = isProductMetricBlocking(
     item.title,
     item.labels,
     cfg.productMetricLabels,
+    titlePatterns,
   );
   const refactorClass = REFACTOR_CLASSES.includes(workClass);
   const valueAdvancing =
@@ -400,6 +432,10 @@ export function classifyWorkItem(
     refactorClass,
     valueAdvancing,
   };
+}
+
+function isAhcCappedFix(item: WorkItemInput, classification: Classification): boolean {
+  return item.source === 'architecture-health-check' && classification.workClass === 'fix';
 }
 
 /**
@@ -442,7 +478,8 @@ export function evaluateAdmission(
     };
   }
 
-  if (!classification.refactorClass) {
+  const ahcFix = isAhcCappedFix(item, classification);
+  if (!classification.refactorClass && !ahcFix) {
     return {
       ...base,
       action: 'admit',
@@ -461,7 +498,7 @@ export function evaluateAdmission(
       ? null
       : Number(item.driftScoreDelta);
 
-  if (classification.cosmetic) {
+  if (classification.refactorClass && classification.cosmetic) {
     if (delta == null || delta < cfg.minDriftScoreDelta) {
       return {
         ...base,
@@ -480,7 +517,9 @@ export function evaluateAdmission(
       ...base,
       action: 'decline',
       reasonCode: 'refactor_cap_reached',
-      reason: `refactor-class cap reached (${window.refactorAdmitted}/${cfg.maxRefactorPerWindow} in window)`,
+      reason: ahcFix
+        ? `architecture-health-check source cap reached (${window.refactorAdmitted}/${cfg.maxRefactorPerWindow} in window)`
+        : `refactor-class cap reached (${window.refactorAdmitted}/${cfg.maxRefactorPerWindow} in window)`,
     };
   }
 
@@ -495,8 +534,9 @@ export function evaluateAdmission(
       refactorAdmitted: window.refactorAdmitted + 1,
       remainingRefactorBudget: remainingAfter,
     },
-    reason:
-      delta != null
+    reason: ahcFix
+      ? `architecture-health-check fix admitted (budget ${remainingAfter} remaining after)`
+      : delta != null
         ? `refactor admitted (budget ${remainingAfter} remaining after; drift-score-delta ${delta})`
         : `refactor admitted (budget ${remainingAfter} remaining after)`,
   };
@@ -556,7 +596,10 @@ export function selectCandidates(
     if (verdict.action === 'admit') {
       seen.add(c.id);
       admitted.push({ ...c, classification, reason: verdict.reason });
-      if (classification.refactorClass && !classification.productMetricBlocking) {
+      if (
+        (classification.refactorClass || isAhcCappedFix(c, classification))
+        && !classification.productMetricBlocking
+      ) {
         refactorAdmitted += 1;
       }
     } else {
@@ -570,8 +613,10 @@ export function selectCandidates(
     }
   }
 
-  // Surplus: for each declined refactor, offer one product-metric candidate.
-  const surplusSlots = declined.filter((d) => d.classification.refactorClass).length;
+  // Surplus: for each declined refactor (or AHC-capped fix), offer one product-metric candidate.
+  const surplusSlots = declined.filter(
+    (d) => d.classification.refactorClass || isAhcCappedFix(d, d.classification),
+  ).length;
   let filled = 0;
   for (const c of pendingProduct) {
     if (seen.has(c.id)) continue;
@@ -711,14 +756,40 @@ export function buildDeclineRecord(input: {
   };
 }
 
+/** Canonical single-hyphen repo slug (matches `tr '/.' '-'` and `deferredIdeasPath`). */
+export function canonicalRepoSlug(repo: string): string {
+  return repo.replace(/[/.]/g, '-');
+}
+
+/** Legacy double-hyphen slug previously used by value-density ledgers. */
+export function legacyValueDensitySlug(repo: string): string {
+  return repo.replace(/[^A-Za-z0-9_.-]+/g, '--');
+}
+
+/**
+ * Avoid splitting history when migrating from legacy `--` ledger paths to
+ * canonical single-hyphen paths: keep writing to `legacyPath` while it exists
+ * and `canonicalPath` does not.
+ */
+export function resolveValueDensityWritePath(
+  canonicalPath: string,
+  legacyPath: string,
+  exists: (path: string) => boolean = existsSync,
+): string {
+  if (canonicalPath !== legacyPath && exists(legacyPath) && !exists(canonicalPath)) {
+    return legacyPath;
+  }
+  return canonicalPath;
+}
+
 /** Path for the append-only declined-ideas ledger (observable by reflection). */
 export function declinedIdeasPath(repo: string, kookrDir: string): string {
-  const safe = repo.replace(/[^A-Za-z0-9_.-]+/g, '--');
+  const safe = canonicalRepoSlug(repo);
   return `${kookrDir.replace(/\/+$/, '')}/playbook-state/value-density/declined/${safe}.jsonl`;
 }
 
 /** Path for the per-day composition snapshot (trendable). */
 export function compositionSnapshotPath(repo: string, kookrDir: string): string {
-  const safe = repo.replace(/[^A-Za-z0-9_.-]+/g, '--');
+  const safe = canonicalRepoSlug(repo);
   return `${kookrDir.replace(/\/+$/, '')}/playbook-state/value-density/composition/${safe}.jsonl`;
 }

@@ -18,6 +18,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { homedir } from 'node:os';
+import { resolveKookrDataDir } from './kookr-maintenance.js';
 import {
   DEFAULT_MAX_REFACTOR_PER_WINDOW,
   DEFAULT_MIN_DRIFT_SCORE_DELTA,
@@ -31,6 +32,9 @@ import {
   declinedIdeasPath,
   evaluateAdmission,
   formatCompositionLine,
+  legacyValueDensitySlug,
+  productMetricTitlePatternsForRepo,
+  resolveValueDensityWritePath,
   type DeclineReasonCode,
   type WorkClass,
   type WorkItemInput,
@@ -61,10 +65,13 @@ Options:
   --refactor-count <N>        Refactor-class admits already in the window (admit).
   --max-refactor <N>          Cap per window (default ${DEFAULT_MAX_REFACTOR_PER_WINDOW}).
   --min-drift-delta <N>       Cosmetic floor (default ${DEFAULT_MIN_DRIFT_SCORE_DELTA}).
-  --repo <owner/repo>         Target GitHub repository (composition, decline).
+  --repo <owner/repo>         Target GitHub repository (composition, decline;
+                              optional repo metric profile on classify/admit).
+  --include-open-issues       Also fetch open issues in window and emit
+                              openIssuesInWindow + seedCounts (composition).
   --window-hours <N>          Lookback window (composition; default ${DEFAULT_WINDOW_HOURS}).
   --value-target <N>          Value-advancing PRs/day target (default ${DEFAULT_VALUE_ADVANCING_TARGET_PER_DAY}).
-  --source <name>             Emitting playbook id (decline).
+  --source <name>             Emitting playbook id (admit, decline).
   --reason <text>             Decline reason (decline; default from reason-code).
   --reason-code <code>        cosmetic_subthreshold | refactor_cap_reached |
                               drift_score_below_min | not_applicable.
@@ -109,6 +116,8 @@ interface ParsedArgs {
   reasonCode: string | null;
   workClass: string | null;
   kookrDir: string;
+  kookrDirExplicit: boolean;
+  includeOpenIssues: boolean;
   persist: boolean;
   json: boolean;
   help: boolean;
@@ -134,6 +143,8 @@ export function parseValueDensityArgs(argv: string[]): ParsedArgs {
     reasonCode: null,
     workClass: null,
     kookrDir: `${homedir()}/.kookr`,
+    kookrDirExplicit: false,
+    includeOpenIssues: false,
     persist: true,
     json: false,
     help: false,
@@ -161,6 +172,8 @@ export function parseValueDensityArgs(argv: string[]): ParsedArgs {
       out.json = true;
     } else if (tok === '--no-persist') {
       out.persist = false;
+    } else if (tok === '--include-open-issues') {
+      out.includeOpenIssues = true;
     } else if (tok === '--title' || tok.startsWith('--title=')) {
       out.title = tok.includes('=') ? tok.slice('--title='.length) : eat();
     } else if (tok === '--labels' || tok.startsWith('--labels=')) {
@@ -225,6 +238,7 @@ export function parseValueDensityArgs(argv: string[]): ParsedArgs {
       out.workClass = tok.includes('=') ? tok.slice('--work-class='.length) : eat();
     } else if (tok === '--kookr-dir' || tok.startsWith('--kookr-dir=')) {
       out.kookrDir = tok.includes('=') ? tok.slice('--kookr-dir='.length) : eat();
+      out.kookrDirExplicit = true;
     } else if (tok.startsWith('-')) {
       throw new ValueDensityUsageError(`unknown option: ${tok}`);
     } else if (out.verb === null) {
@@ -269,6 +283,8 @@ function itemFromArgs(args: ParsedArgs): WorkItemInput {
     labels: args.labels,
     body: args.body,
     driftScoreDelta: args.driftScoreDelta,
+    repo: args.repo,
+    source: args.source,
   };
 }
 
@@ -285,11 +301,23 @@ function emit(
   }
 }
 
+function normalizeLabels(labels?: Array<{ name?: string } | string>): string[] {
+  return (labels ?? []).map((l) => (typeof l === 'string' ? l : String(l?.name ?? '')));
+}
+
+function isAtOrAfterCutoff(timestamp: string | undefined, cutoffMs: number | undefined): boolean {
+  if (cutoffMs === undefined || !Number.isFinite(cutoffMs) || !timestamp) return true;
+  const parsedMs = Date.parse(timestamp);
+  if (!Number.isFinite(parsedMs)) return true;
+  return parsedMs >= cutoffMs;
+}
+
 /** Fetch merged PR titles (+ labels) in the window via `gh pr list --search`. */
 export function listMergedPrsInWindow(
   runGh: (args: string[]) => string,
   repo: string,
   sinceIsoDay: string,
+  cutoffMs?: number,
 ): WorkItemInput[] {
   const raw = runGh([
     'pr',
@@ -301,21 +329,67 @@ export function listMergedPrsInWindow(
     '--search',
     `merged:>=${sinceIsoDay}`,
     '--limit',
-    '200',
+    '500',
     '--json',
-    'title,labels',
+    'title,labels,mergedAt',
   ]);
   const parsed = JSON.parse(raw || '[]') as Array<{
     title?: string;
     labels?: Array<{ name?: string } | string>;
+    mergedAt?: string;
   }>;
   if (!Array.isArray(parsed)) return [];
-  return parsed.map((pr) => {
-    const labels = (pr.labels ?? []).map((l) =>
-      typeof l === 'string' ? l : String(l?.name ?? ''),
-    );
-    return { title: String(pr.title ?? ''), labels };
-  });
+  return parsed
+    .filter((pr) => isAtOrAfterCutoff(pr.mergedAt, cutoffMs))
+    .map((pr) => ({ title: String(pr.title ?? ''), labels: normalizeLabels(pr.labels) }));
+}
+
+/** Fetch open issues created in the window via `gh issue list --search`. */
+export function listOpenIssuesInWindow(
+  runGh: (args: string[]) => string,
+  repo: string,
+  sinceIsoDay: string,
+  cutoffMs?: number,
+): WorkItemInput[] {
+  const raw = runGh([
+    'issue',
+    'list',
+    '-R',
+    repo,
+    '--state',
+    'open',
+    '--search',
+    `created:>=${sinceIsoDay}`,
+    '--limit',
+    '200',
+    '--json',
+    'title,labels,createdAt,body',
+  ]);
+  const parsed = JSON.parse(raw || '[]') as Array<{
+    title?: string;
+    labels?: Array<{ name?: string } | string>;
+    createdAt?: string;
+    body?: string | null;
+  }>;
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((issue) => isAtOrAfterCutoff(issue.createdAt, cutoffMs))
+    .map((issue) => ({
+      title: String(issue.title ?? ''),
+      labels: normalizeLabels(issue.labels),
+      body: issue.body ?? null,
+    }));
+}
+
+function isAhcOpenIssue(issue: WorkItemInput): boolean {
+  if ((issue.labels ?? []).some((l) => l.trim().toLowerCase() === 'architecture')) return true;
+  const body = issue.body ?? '';
+  return (
+    body.includes('<!-- kookr-ahc-finding -->')
+    || body.includes('architecture-health-check')
+    || body.includes('arch-health-report')
+    || body.includes('findingKey')
+  );
 }
 
 export async function runValueDensityCli(
@@ -348,12 +422,19 @@ export async function runValueDensityCli(
     return 0;
   }
 
+  // Keep the implicit state root aligned with the server's per-port namespace.
+  // An explicit --kookr-dir remains authoritative.
+  if (!args.kookrDirExplicit) {
+    args.kookrDir = resolveKookrDataDir(env);
+  }
+
   try {
     if (args.verb === 'classify') {
       const item = itemFromArgs(args);
       const classification = classifyWorkItem(item, {
         minDriftScoreDelta: args.minDriftDelta,
         maxRefactorPerWindow: args.maxRefactor,
+        productMetricTitlePatterns: productMetricTitlePatternsForRepo(args.repo),
       });
       emit(
         args,
@@ -381,6 +462,7 @@ export async function runValueDensityCli(
         {
           maxRefactorPerWindow: args.maxRefactor,
           minDriftScoreDelta: args.minDriftDelta,
+          productMetricTitlePatterns: productMetricTitlePatternsForRepo(args.repo),
         },
       );
       emit(
@@ -401,12 +483,16 @@ export async function runValueDensityCli(
 
     if (args.verb === 'composition') {
       const repo = requireRepo(args.repo);
-      const since = new Date(now().getTime() - args.windowHours * 3_600_000)
-        .toISOString()
-        .slice(0, 10);
+      const cutoffMs = now().getTime() - args.windowHours * 3_600_000;
+      const since = new Date(cutoffMs).toISOString().slice(0, 10);
+      const metricPatterns = productMetricTitlePatternsForRepo(repo);
       let items: WorkItemInput[];
+      let openIssues: WorkItemInput[] | undefined;
       try {
-        items = listMergedPrsInWindow(runGh, repo, since);
+        items = listMergedPrsInWindow(runGh, repo, since, cutoffMs);
+        if (args.includeOpenIssues) {
+          openIssues = listOpenIssuesInWindow(runGh, repo, since, cutoffMs);
+        }
       } catch (e) {
         err.error(
           `[kookr value-density] GitHub query failed: ${e instanceof Error ? e.message : String(e)}`,
@@ -419,13 +505,46 @@ export async function runValueDensityCli(
         config: {
           maxRefactorPerWindow: args.maxRefactor,
           minDriftScoreDelta: args.minDriftDelta,
+          productMetricTitlePatterns: metricPatterns,
         },
       });
+      let openExtras:
+        | {
+            openIssuesInWindow: number;
+            seedCounts: { refactorCount: number; ahcWindowCount: number };
+          }
+        | undefined;
+      if (openIssues !== undefined) {
+        let openRefactorCount = 0;
+        let ahcOpenCount = 0;
+        for (const issue of openIssues) {
+          const c = classifyWorkItem(
+            { ...issue, repo },
+            {
+              maxRefactorPerWindow: args.maxRefactor,
+              minDriftScoreDelta: args.minDriftDelta,
+              productMetricTitlePatterns: metricPatterns,
+            },
+          );
+          if (c.refactorClass) openRefactorCount += 1;
+          if (isAhcOpenIssue(issue)) ahcOpenCount += 1;
+        }
+        openExtras = {
+          openIssuesInWindow: openIssues.length,
+          seedCounts: {
+            refactorCount: report.refactorCount + openRefactorCount,
+            ahcWindowCount: report.refactorCount + ahcOpenCount,
+          },
+        };
+      }
       const line = formatCompositionLine(report, repo);
       if (args.persist) {
-        const path = compositionSnapshotPath(repo, args.kookrDir);
+        const canonical = compositionSnapshotPath(repo, args.kookrDir);
+        const legacy = `${args.kookrDir.replace(/\/+$/, '')}/playbook-state/value-density/composition/${legacyValueDensitySlug(repo)}.jsonl`;
+        const path = resolveValueDensityWritePath(canonical, legacy);
         const row = {
           ...report,
+          ...(openExtras ?? {}),
           repo,
           ts: now().toISOString(),
           date: now().toISOString().slice(0, 10),
@@ -433,7 +552,7 @@ export async function runValueDensityCli(
         };
         appendLine(path, JSON.stringify(row));
       }
-      emit(args, out, { report, repo, line }, line);
+      emit(args, out, { report, ...(openExtras ?? {}), repo, line }, line);
       return 0;
     }
 
@@ -443,12 +562,19 @@ export async function runValueDensityCli(
       if (!args.source || !args.source.trim()) {
         throw new ValueDensityUsageError('--source is required for decline');
       }
-      const classification = classifyWorkItem({
-        title,
-        labels: args.labels,
-        body: args.body,
-        driftScoreDelta: args.driftScoreDelta,
-      });
+      const classification = classifyWorkItem(
+        {
+          title,
+          labels: args.labels,
+          body: args.body,
+          driftScoreDelta: args.driftScoreDelta,
+          repo,
+          source: args.source,
+        },
+        {
+          productMetricTitlePatterns: productMetricTitlePatternsForRepo(repo),
+        },
+      );
       const reasonCode = (args.reasonCode ??
         'cosmetic_subthreshold') as DeclineReasonCode | string;
       const reason = args.reason ?? `declined: ${reasonCode}`;
@@ -466,7 +592,9 @@ export async function runValueDensityCli(
         bodyPreview: args.body,
         now: now(),
       });
-      const path = declinedIdeasPath(repo, args.kookrDir);
+      const canonical = declinedIdeasPath(repo, args.kookrDir);
+      const legacy = `${args.kookrDir.replace(/\/+$/, '')}/playbook-state/value-density/declined/${legacyValueDensitySlug(repo)}.jsonl`;
+      const path = resolveValueDensityWritePath(canonical, legacy);
       appendLine(path, JSON.stringify(record));
       emit(
         args,
