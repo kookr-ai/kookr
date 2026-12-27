@@ -121,17 +121,19 @@ Run a parallel implementation batch for `{{repoFullName}}`: select several issue
 A **work unit** is one of:
 
 - a single issue → one child task → one PR that closes that issue (`execution: "child"`),
-- a **child bundle** of 2–8 tightly related small issues (same module/area, disjoint across units; prefer 4–8 for small fixes sharing a file or test surface, 2–3 for medium fixes) → one child task spawned with repeatable `--claim-issue` flags backed by atomic server multi-claim (RFC Follow-up B) → one PR that closes every delivered member (`execution: "child"`), or
+- a **child bundle** of 2–8 tightly related small issues (same module/subsystem, disjoint across units; pack densely toward **5–8** for small fixes sharing a subsystem or test surface, **2–4** for medium fixes) → one child task spawned with repeatable `--claim-issue` flags backed by atomic server multi-claim (RFC Follow-up B) → one PR that closes every delivered member (`execution: "child"`), or
 - an **inline bundle** of 2–3 tightly related issues → delivered by this supervisor itself, in this session → one PR that closes every delivered member (`execution: "inline-bundle"`). It is selectable only when `approvePlan=true`, the run is interactive (`HEADLESS=0`), and the repo passed the contention check (Phase 3.2).
 
-Prefer coherent **child bundles** (4–8 small issues, or 2–3 medium issues, in
-the same module/area) when the server supports atomic multi-claim (Phase 4
-probes multi-claim support and fails closed on older servers, keeping the
-`UNIT_COUNT > 1` guard as the capability gate), because batching small issues
-amortizes test runs, cross-harness review, and merge cycles across one PR per
-unit. Use one issue per work unit when an issue is large, standalone, or the
-server lacks multi-claim. Inline bundles remain the supervisor-delivered option
-for approved interactive runs on uncontested repos.
+Prefer coherent, **densely packed child bundles** (target **5–8** small issues,
+or **2–4** medium issues, per task) when the server supports atomic multi-claim
+(Phase 4 probes multi-claim support and fails closed on older servers, keeping
+the `UNIT_COUNT > 1` guard as the capability gate), because packing issues
+minimizes child task count and amortizes test runs, cross-harness review, and
+merge cycles across one PR per unit. `maxConcurrentTasks` is a ceiling, not a
+quota — do not spread issues thinly across every concurrency slot. Use one
+issue per work unit when an issue is large, standalone, or the server lacks
+multi-claim. Inline bundles remain the supervisor-delivered option for approved
+interactive runs on uncontested repos.
 
 `{{mergeAfterImplementation}}` controls the terminal policy:
 
@@ -465,9 +467,13 @@ bundle when its conditions hold. Do not spawn children until this
 write-scope matrix is written.
 
 `targetIssueCount` counts covered issues: a single-issue child unit covers one
-issue, a child bundle covers 2–8 (prefer 4–8 for small same-module issues), and
-an inline bundle covers 2–3. The number of child tasks spawned equals the
-number of `execution: "child"` units.
+issue, a child bundle covers 2–8 (pack densely toward **5–8** for small
+subsystem-coherent issues rather than spreading them across
+`maxConcurrentTasks` slots — `maxConcurrentTasks` is a ceiling, not a target),
+and an inline bundle covers 2–3. The number of child tasks spawned equals the
+number of `execution: "child"` units; prefer fewer, denser tasks (e.g. two
+6–8 issue bundles instead of four 2–4 issue bundles) whenever units stay
+reviewable and file-disjoint across both source and test files.
 
 ### 3.0 Apply the backlog drain order (issue #1568)
 
@@ -521,10 +527,21 @@ module or area and atomic server multi-claim is available; otherwise use one
 issue per work unit. Two bundling modes exist:
 
 - **Child bundle (`execution: "child"`, RFC Follow-up B):** 2–8 tightly related
-  small issues in the same module/area (disjoint across units; prefer **4–8**
-  for small localized fixes sharing a file or test surface, and **2–3** for
-  medium fixes; keep combined `expected_files` reviewable, ideally ≤ 10–12
-  files), spawned as a single child task using repeatable `--claim-issue` flags.
+  small issues in the same module, package, or subsystem (disjoint across units
+  for **both** source and test files; pack densely — target **5–8** for small
+  localized fixes sharing a subsystem or test surface, and **2–4** for medium
+  fixes; keep combined **source** files reviewable, ideally ≤ 10–12 source
+  files excluding accompanying test files), spawned as a single child task using
+  repeatable `--claim-issue` flags.
+  - **Pack-first rule:** minimize the number of child tasks spawned instead of
+    filling every `maxConcurrentTasks` slot with 2-issue micro-PRs (e.g., pack
+    12–18 small bugs into 2–3 bundles of 6 rather than 4–6 bundles of 2–3).
+    Group adjacent modules inside the same subsystem/layer into one
+    single-writer bundle when they share files or test surfaces (and fold a
+    small 1–2 issue remainder into a compatible bundle with room under the
+    8-issue cap rather than spawning an extra task and review/merge cycle).
+  - For large bundled PR diffs (> ~1,000 lines), remind the child that
+    `KOOKR_AGY_REVIEW_TIMEOUT=900` prevents review-lane timeouts.
   Requires atomic server multi-claim support (Phase 4 probes the server and fails
   closed when absent). Works in headless runs and on contested repos because every member is atomically claimed by the server
   before the task is created. Branch naming is
