@@ -235,9 +235,17 @@ export interface Task {
    * Durable projection of this task's issue-ownership claim (RFC:
    * rfc-issue-ownership-lock). The live authority is IssueClaimRegistry's
    * in-memory map; this field is written ONLY via TaskStore.setIssueClaim /
-   * clearIssueClaim, and only by the registry (RFC R3).
+   * setIssueClaims / clearIssueClaim, and only by the registry (RFC R3).
+   * When a task owns multiple issues via `claimMany`, this holds the primary
+   * (first) claim for backwards compatibility with single-claim readers.
    */
   issueClaim?: IssueClaim;
+  /**
+   * Full durable list of issue-ownership claims when granted via `claimMany`
+   * (RFC unified-issue-delivery Follow-up B). Written ONLY via
+   * TaskStore.setIssueClaims / clearIssueClaim by IssueClaimRegistry (RFC R3).
+   */
+  issueClaims?: IssueClaim[];
   /**
    * What this task's own commands showed it authored, kept so delivery
    * attribution survives a server restart (issues #3678, #4077): the

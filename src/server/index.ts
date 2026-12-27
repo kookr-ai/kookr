@@ -1719,7 +1719,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     const unprotected: string[] = [];
     for (const task of taskStore.getAllTasks()) {
       if (isTerminalStatus(task.status)) continue;
-      if (task.issueClaim) continue;
+      if (task.issueClaim || (task.issueClaims && task.issueClaims.length > 0)) continue;
       const issueRefs = githubStateStore
         .getReferences(task.id)
         .filter((r) => r.type === 'issue');
@@ -4648,6 +4648,9 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
             ...(task.metadata?.claudeAccount ? { claudeAccount: task.metadata.claudeAccount } : {}),
             ...(task.metadata?.claudeChrome ? { claudeChrome: true } : {}),
             issueClaim: { repo: claim.repo, number: claim.number },
+            ...(task.issueClaims && task.issueClaims.length > 1
+              ? { issueClaims: task.issueClaims.map((c) => ({ repo: c.repo, number: c.number })) }
+              : {}),
             provenance: task.provenance,
             launchIntent: intent.intent,
           }),

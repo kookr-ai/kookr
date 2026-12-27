@@ -54,9 +54,35 @@ export function registerIssueClaimRoutes(app: Hono, deps: IssueClaimRouteDeps): 
     const body = (await parseJsonObject(c)) as (Record<string, unknown>) | null;
     if (!body) return c.json({ error: 'invalid JSON body' }, 400);
 
-    const number = body.number;
-    if (typeof number !== 'number' || !Number.isInteger(number) || number <= 0) {
-      return c.json({ error: 'number must be a positive integer' }, 400);
+    const hasSingle = body.number !== undefined;
+    const hasMany = body.numbers !== undefined;
+    if (hasSingle && hasMany) {
+      return c.json({ error: 'number and numbers are mutually exclusive' }, 400);
+    }
+
+    let numbers: number[] | undefined;
+    let number: number | undefined;
+    if (hasMany) {
+      if (!Array.isArray(body.numbers) || body.numbers.length === 0) {
+        return c.json({ error: 'numbers must be a non-empty array of positive integers' }, 400);
+      }
+      const seen = new Set<number>();
+      numbers = [];
+      for (const n of body.numbers) {
+        if (typeof n !== 'number' || !Number.isInteger(n) || n <= 0) {
+          return c.json({ error: 'numbers must be a non-empty array of positive integers' }, 400);
+        }
+        if (seen.has(n)) {
+          return c.json({ error: `duplicate issue number in numbers: ${n}` }, 400);
+        }
+        seen.add(n);
+        numbers.push(n);
+      }
+    } else {
+      number = body.number as number;
+      if (typeof number !== 'number' || !Number.isInteger(number) || number <= 0) {
+        return c.json({ error: 'number must be a positive integer' }, 400);
+      }
     }
 
     const taskId = body.taskId;
@@ -110,8 +136,27 @@ export function registerIssueClaimRoutes(app: Hono, deps: IssueClaimRouteDeps): 
       return c.json({ error: `taskId ${taskId} is no longer claimable`, code: 'terminal_task' }, 400);
     }
 
+    if (numbers !== undefined) {
+      const result = deps.registry.claimMany(
+        numbers.map((n) => ({ repo, number: n })),
+        { taskId, ...(sessionId !== undefined ? { sessionId } : {}) },
+        { force },
+      );
+      if (!result.ok) {
+        return c.json({ owned: false, key: result.key, owner: deps.decorate(result.owner) }, 409);
+      }
+      await deps.flushTasks();
+      return c.json({
+        owned: true,
+        reentrant: result.reentrant,
+        repo,
+        numbers,
+        ...(result.tookOver ? { tookOver: result.tookOver.map((r) => deps.decorate(r)) } : {}),
+      });
+    }
+
     const result = deps.registry.claim(
-      { repo, number },
+      { repo, number: number! },
       { taskId, ...(sessionId !== undefined ? { sessionId } : {}) },
       { force },
     );

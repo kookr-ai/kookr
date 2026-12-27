@@ -572,5 +572,23 @@ describe('ProviderResetScheduler', () => {
       expect(opts.claimIssue).toEqual({ number: 7, repo: REPO });
       expect(opts.disableDedup).toBe(true);
     });
+
+    it('preserves claimIssues when resuming a multi-issue bundle task', () => {
+      const opts = buildProviderResumeLaunch({
+        id: 'paused-bundle',
+        prompt: 'p',
+        cwd: '/repo',
+        issueClaim: { repo: REPO, number: 10 },
+        issueClaims: [
+          { repo: REPO, number: 10 },
+          { repo: REPO, number: 11 },
+        ],
+      });
+      expect(opts.claimIssue).toBeUndefined();
+      expect(opts.claimIssues).toEqual([
+        { number: 10, repo: REPO },
+        { number: 11, repo: REPO },
+      ]);
+    });
   });
 });

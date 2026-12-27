@@ -692,10 +692,10 @@ Body.
     expect(parsed.body).not.toMatch(/must be `default`, `claude-code`/);
     expect(parsed.body).not.toContain('other than `default` / `claude-code`');
 
-    // Multi-issue work units: an inline bundle (never a child) may cover several tightly related issues.
+    // Multi-issue work units: a child bundle (with atomic multi-claim) or inline bundle may cover several tightly related issues.
     expect(parsed.body).toContain('work unit');
     expect(parsed.body).toContain('reason_bundled');
-    expect(parsed.body).toContain('Bundle related issues into one inline work unit');
+    expect(parsed.body).toContain('Bundle related issues into one work unit');
   });
 
   test('shipped Repository Idea Scout playbook grounds ideas in the knowledge base', async () => {

@@ -144,6 +144,8 @@ export interface ProviderResumeSource {
   claudeChrome?: boolean;
   /** The issue claim the resume dedups on — required (no claim ⇒ no resume). */
   issueClaim: { repo: string; number: number };
+  /** Full claim list when the paused task owned a multi-issue bundle (Follow-up B). */
+  issueClaims?: Array<{ repo: string; number: number }>;
   provenance?: { kind: string; sourceId?: string };
   /** Immutable launch shape retained for provider-reset admission replay. */
   launchIntent?: TaskLaunchIntent;
@@ -197,7 +199,9 @@ export function buildProviderResumeLaunch(task: ProviderResumeSource): LaunchOpt
     ...(intent?.profile !== undefined ? { profile: intent.profile } : {}),
     ...(intent?.issue !== undefined ? { issue: intent.issue } : {}),
     ...(intent?.dependencies ? { dependencies: [...intent.dependencies] } : {}),
-    claimIssue: { number: task.issueClaim.number, repo: task.issueClaim.repo },
+    ...(task.issueClaims && task.issueClaims.length > 1
+      ? { claimIssues: task.issueClaims.map((c) => ({ number: c.number, repo: c.repo })) }
+      : { claimIssue: { number: task.issueClaim.number, repo: task.issueClaim.repo } }),
     disableDedup: true,
     launchSource: 'schedule',
     ...(scheduleId ? { scheduleId } : {}),

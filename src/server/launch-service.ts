@@ -452,6 +452,13 @@ export interface LaunchServiceDeps {
       claimant: { taskId: string; sessionId?: string },
       opts?: { force?: boolean },
     ): { ok: true; reentrant: boolean } | { ok: false; owner: { taskId: string; ownerName?: string; ownerStatus: string; worktreePath?: string; claimedAt: string; sessionId?: string; repo: string; number: number } };
+    claimMany?(
+      keys: Array<{ repo: string; number: number }>,
+      claimant: { taskId: string; sessionId?: string },
+      opts?: { force?: boolean },
+    ):
+      | { ok: true; reentrant: boolean }
+      | { ok: false; key: { repo: string; number: number }; owner: { taskId: string; ownerName?: string; ownerStatus: string; worktreePath?: string; claimedAt: string; sessionId?: string; repo: string; number: number } };
     safeReleaseAllFor(taskId: string, reason?: 'released' | 'dead_reclaim' | 'orphan_reclaim'): unknown[];
   };
   /**
@@ -1971,33 +1978,75 @@ async function launchTaskCore(
     deps.launchDependencyAdmission.observe(opts.dependencies, dependencyFindings);
   }
 
-  // --- Issue-claim key resolution (RFC PR 1b, R4 phase a; #1711 arbiter) ---
+  // --- Issue-claim key resolution (RFC PR 1b, R4 phase a; #1711 arbiter; Follow-up B) ---
   // Async, so it runs BEFORE the no-await critical section below. Flag-off or
-  // missing claimIssue → strict early no-op (R7): no resolve, no throw — unless
-  // the relaunch arbiter is wired, in which case claimIssue is a hard lease
-  // path (issue #1711).
-  let resolvedClaimKey: { repo: string; number: number } | undefined;
+  // missing claimIssue/claimIssues → strict early no-op (R7): no resolve, no throw
+  // — unless the relaunch arbiter is wired, in which case claim paths are hard
+  // lease gates (issue #1711).
+  if (opts.claimIssue !== undefined && opts.claimIssues !== undefined) {
+    throw new IssueClaimRepoError(
+      'claimIssue and claimIssues are mutually exclusive',
+      'conflicting_claim_opts',
+    );
+  }
+  const resolvedClaimKeys: Array<{ repo: string; number: number }> = [];
+  const rawClaims = opts.claimIssues !== undefined
+    ? opts.claimIssues
+    : opts.claimIssue !== undefined
+      ? [opts.claimIssue]
+      : [];
   const claimPathActive = Boolean(
-    opts.claimIssue &&
-      deps.resolveClaimRepo &&
+    opts.claimIssues !== undefined || opts.claimIssue !== undefined,
+  ) && Boolean(
+    deps.resolveClaimRepo &&
       (deps.issueClaimRegistry || deps.relaunchArbiter),
   );
-  if (claimPathActive && opts.claimIssue && deps.resolveClaimRepo) {
-    const number = opts.claimIssue.number;
-    if (!Number.isInteger(number) || number <= 0) {
+  if (claimPathActive && deps.resolveClaimRepo) {
+    if (rawClaims.length === 0) {
       throw new IssueClaimRepoError(
-        `claimIssue.number must be a positive integer (got: ${String(number)})`,
-        'invalid_number',
+        'claimIssues must be a non-empty array',
+        'invalid_claim_issues',
       );
     }
-    const resolution = await deps.resolveClaimRepo({
-      cwd: opts.cwd,
-      ...(opts.claimIssue.repo !== undefined ? { repoFlag: opts.claimIssue.repo } : {}),
-    });
-    if (!resolution.ok) {
-      throw new IssueClaimRepoError(resolution.message, resolution.code);
+    if (rawClaims.length > 1 && deps.issueClaimRegistry && !deps.issueClaimRegistry.claimMany) {
+      throw new IssueClaimRepoError(
+        'multi-issue claims require claimMany registry support',
+        'multi_claim_unsupported',
+      );
     }
-    resolvedClaimKey = { repo: resolution.repo, number };
+    const repoCache = new Map<string, string>();
+    const seenKeys = new Set<string>();
+    for (const rawClaim of rawClaims) {
+      const number = rawClaim.number;
+      if (!Number.isInteger(number) || number <= 0) {
+        throw new IssueClaimRepoError(
+          `claimIssue.number must be a positive integer (got: ${String(number)})`,
+          'invalid_number',
+        );
+      }
+      const cacheKey = rawClaim.repo !== undefined ? `repo:${rawClaim.repo}` : 'cwd';
+      let repo = repoCache.get(cacheKey);
+      if (repo === undefined) {
+        const resolution = await deps.resolveClaimRepo({
+          cwd: opts.cwd,
+          ...(rawClaim.repo !== undefined ? { repoFlag: rawClaim.repo } : {}),
+        });
+        if (!resolution.ok) {
+          throw new IssueClaimRepoError(resolution.message, resolution.code);
+        }
+        repo = resolution.repo;
+        repoCache.set(cacheKey, repo);
+      }
+      const keyStr = `${repo}\t${number}`;
+      if (seenKeys.has(keyStr)) {
+        throw new IssueClaimRepoError(
+          `duplicate claim key: ${repo}#${number}`,
+          'duplicate_key',
+        );
+      }
+      seenKeys.add(keyStr);
+      resolvedClaimKeys.push({ repo, number });
+    }
   }
 
   // --- Server-side backpressure (issue #1526 Phase C / C3, #1630, #1894, #1936) ---
@@ -2232,29 +2281,33 @@ async function launchTaskCore(
   // --- Issue-claim / relaunch-lease CAS (RFC PR 1b, R4 phase b; #1711) ---
   // Fully synchronous: check maps → createTask → acquire/claim. No await
   // between check and set. Denied → throw with NO task created.
-  if (resolvedClaimKey && deps.relaunchArbiter) {
-    const decision = deps.relaunchArbiter.evaluate(resolvedClaimKey);
-    if (!decision.admit) {
-      if (decision.reason === 'backoff') {
-        throw new RelaunchDeniedError('backoff', resolvedClaimKey, {
-          retryAfterMs: decision.retryAfterMs,
-        });
+  if (resolvedClaimKeys.length > 0 && deps.relaunchArbiter) {
+    for (const key of resolvedClaimKeys) {
+      const decision = deps.relaunchArbiter.evaluate(key);
+      if (!decision.admit) {
+        if (decision.reason === 'backoff') {
+          throw new RelaunchDeniedError('backoff', key, {
+            retryAfterMs: decision.retryAfterMs,
+          });
+        }
+        throw new RelaunchDeniedError('held', key, { lease: decision.lease });
       }
-      throw new RelaunchDeniedError('held', resolvedClaimKey, { lease: decision.lease });
     }
   }
-  if (resolvedClaimKey && deps.issueClaimRegistry) {
-    const holder = deps.issueClaimRegistry.ownerRecord(resolvedClaimKey);
-    if (holder) {
-      throw new IssueClaimHeldError({
-        ...resolvedClaimKey,
-        taskId: holder.taskId,
-        ownerStatus: holder.ownerStatus,
-        claimedAt: holder.claimedAt,
-        ...(holder.ownerName !== undefined ? { ownerName: holder.ownerName } : {}),
-        ...(holder.worktreePath !== undefined ? { worktreePath: holder.worktreePath } : {}),
-        ...(holder.sessionId !== undefined ? { sessionId: holder.sessionId } : {}),
-      });
+  if (resolvedClaimKeys.length > 0 && deps.issueClaimRegistry) {
+    for (const key of resolvedClaimKeys) {
+      const holder = deps.issueClaimRegistry.ownerRecord(key);
+      if (holder) {
+        throw new IssueClaimHeldError({
+          ...key,
+          taskId: holder.taskId,
+          ownerStatus: holder.ownerStatus,
+          claimedAt: holder.claimedAt,
+          ...(holder.ownerName !== undefined ? { ownerName: holder.ownerName } : {}),
+          ...(holder.worktreePath !== undefined ? { worktreePath: holder.worktreePath } : {}),
+          ...(holder.sessionId !== undefined ? { sessionId: holder.sessionId } : {}),
+        });
+      }
     }
   }
 
@@ -2394,50 +2447,106 @@ async function launchTaskCore(
     }
   }
 
-  if (resolvedClaimKey && deps.relaunchArbiter) {
-    const acquire = deps.relaunchArbiter.tryAcquire(resolvedClaimKey, task.id);
-    if (!acquire.ok) {
-      deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
-      taskStore.deleteTask(task.id);
-      if (acquire.reason === 'backoff') {
-        throw new RelaunchDeniedError('backoff', resolvedClaimKey, {
-          retryAfterMs: acquire.retryAfterMs,
-        });
+  if (resolvedClaimKeys.length > 0 && (deps.relaunchArbiter || deps.issueClaimRegistry)) {
+    // Re-evaluate every key synchronously (no awaits below) across BOTH the
+    // relaunch arbiter and the issue-claim registry so a conflict on a later
+    // key (including one claimed via POST /api/issue-claims during an earlier
+    // await) never acquires — or puts into backoff — earlier keys in the bundle.
+    if (deps.relaunchArbiter) {
+      for (const key of resolvedClaimKeys) {
+        const decision = deps.relaunchArbiter.evaluate(key);
+        if (!decision.admit) {
+          deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
+          taskStore.deleteTask(task.id);
+          if (decision.reason === 'backoff') {
+            throw new RelaunchDeniedError('backoff', key, {
+              retryAfterMs: decision.retryAfterMs,
+            });
+          }
+          throw new RelaunchDeniedError('held', key, { lease: decision.lease });
+        }
       }
-      throw new RelaunchDeniedError('held', resolvedClaimKey, { lease: acquire.lease });
+    }
+    if (deps.issueClaimRegistry) {
+      for (const key of resolvedClaimKeys) {
+        const holder = deps.issueClaimRegistry.ownerRecord(key);
+        if (holder && holder.taskId !== task.id) {
+          deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
+          taskStore.deleteTask(task.id);
+          throw new IssueClaimHeldError({
+            ...key,
+            taskId: holder.taskId,
+            ownerStatus: holder.ownerStatus,
+            claimedAt: holder.claimedAt,
+            ...(holder.ownerName !== undefined ? { ownerName: holder.ownerName } : {}),
+            ...(holder.worktreePath !== undefined ? { worktreePath: holder.worktreePath } : {}),
+            ...(holder.sessionId !== undefined ? { sessionId: holder.sessionId } : {}),
+          });
+        }
+      }
     }
   }
 
-  if (resolvedClaimKey && deps.issueClaimRegistry) {
-    const claimResult = deps.issueClaimRegistry.claim(resolvedClaimKey, { taskId: task.id });
+  if (resolvedClaimKeys.length > 0 && deps.relaunchArbiter) {
+    const acquiredArbiterKeys: Array<{ repo: string; number: number }> = [];
+    for (const key of resolvedClaimKeys) {
+      const acquire = deps.relaunchArbiter.tryAcquire(key, task.id);
+      if (!acquire.ok) {
+        for (const held of acquiredArbiterKeys) {
+          deps.relaunchArbiter.release(held, task.id);
+        }
+        deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
+        taskStore.deleteTask(task.id);
+        if (acquire.reason === 'backoff') {
+          throw new RelaunchDeniedError('backoff', key, {
+            retryAfterMs: acquire.retryAfterMs,
+          });
+        }
+        throw new RelaunchDeniedError('held', key, { lease: acquire.lease });
+      }
+      acquiredArbiterKeys.push(key);
+    }
+  }
+
+  if (resolvedClaimKeys.length > 0 && deps.issueClaimRegistry) {
+    const claimResult = resolvedClaimKeys.length === 1
+      ? deps.issueClaimRegistry.claim(resolvedClaimKeys[0]!, { taskId: task.id })
+      : deps.issueClaimRegistry.claimMany!(resolvedClaimKeys, { taskId: task.id });
     if (!claimResult.ok) {
       deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
       // Single-threaded so this should be unreachable after the pre-check;
       // keep it as a self-healing backstop: no orphaned task without a claim.
-      deps.relaunchArbiter?.release(resolvedClaimKey, task.id);
+      for (const key of resolvedClaimKeys) {
+        deps.relaunchArbiter?.release(key, task.id);
+      }
       taskStore.deleteTask(task.id);
       throw new IssueClaimHeldError(claimResult.owner);
     }
   }
 
-  // Hard admission gate (issue #1711): a claimIssue launch must hold a lease.
+  // Hard admission gate (issue #1711): every requested claim must hold a lease.
   // When the arbiter is wired the relaunch lease is required; when the issue-
-  // claim registry is wired the durable claim is required. If either is
+  // claim registry is wired the durable claim is required. If any key is
   // missing after the CAS above, dispose the task and refuse — no launch
-  // without a held lease.
-  if (resolvedClaimKey && (deps.relaunchArbiter || deps.issueClaimRegistry)) {
-    const arbiterHeld =
-      !deps.relaunchArbiter ||
-      deps.relaunchArbiter.getLease(resolvedClaimKey)?.holderId === task.id;
-    const claimHeld =
-      !deps.issueClaimRegistry ||
-      deps.issueClaimRegistry.ownerRecord(resolvedClaimKey)?.taskId === task.id;
-    if (!arbiterHeld || !claimHeld) {
+  // without every held lease.
+  if (resolvedClaimKeys.length > 0 && (deps.relaunchArbiter || deps.issueClaimRegistry)) {
+    const missingKey = resolvedClaimKeys.find((key) => {
+      const arbiterHeld =
+        !deps.relaunchArbiter ||
+        deps.relaunchArbiter.getLease(key)?.holderId === task.id;
+      const claimHeld =
+        !deps.issueClaimRegistry ||
+        deps.issueClaimRegistry.ownerRecord(key)?.taskId === task.id;
+      return !arbiterHeld || !claimHeld;
+    });
+    if (missingKey) {
       deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
-      deps.relaunchArbiter?.release(resolvedClaimKey, task.id);
+      for (const key of resolvedClaimKeys) {
+        deps.relaunchArbiter?.release(key, task.id);
+      }
       deps.issueClaimRegistry?.safeReleaseAllFor(task.id, 'released');
       taskStore.deleteTask(task.id);
-      throw new IssueClaimLeaseRequiredError(resolvedClaimKey);
+      throw new IssueClaimLeaseRequiredError(missingKey);
     }
   }
 
@@ -2453,7 +2562,7 @@ async function launchTaskCore(
     const denialReservationToken = taskStore.beginLaunchPersistenceWithToken(task.id);
     if (!denialReservationToken) {
       const err = new Error(`Task ${task.id} could not reserve its dependency-denied launch`);
-      disposeUnacknowledgedTaskAfterPersistenceFailure(deps, task.id, err, resolvedClaimKey);
+      disposeUnacknowledgedTaskAfterPersistenceFailure(deps, task.id, err, resolvedClaimKeys);
       throw err;
     }
     const deniedAdmissionWrittenByOwner = task.launchAdmission;
@@ -2474,7 +2583,7 @@ async function launchTaskCore(
           deps,
           task.id,
           err,
-          resolvedClaimKey,
+          resolvedClaimKeys,
         );
       }
       throw err;
@@ -2513,14 +2622,14 @@ async function launchTaskCore(
     const probeWaitAdmission = dependencyAdmissionDecision?.admit
       ? taskAdmissionForProbeCapacityWait(dependencyAdmissionDecision, nowISO())
       : undefined;
-    const requiresCapacityWaitBarrier = probeWaitAdmission !== undefined || resolvedClaimKey !== undefined;
+    const requiresCapacityWaitBarrier = probeWaitAdmission !== undefined || resolvedClaimKeys.length > 0;
     const capacityWaitReservationToken = requiresCapacityWaitBarrier
       ? taskStore.beginLaunchPersistenceWithToken(task.id)
       : undefined;
     if (requiresCapacityWaitBarrier && !capacityWaitReservationToken) {
       deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
       const err = new Error(`Task ${task.id} could not reserve its capacity-wait launch`);
-      disposeUnacknowledgedTaskAfterPersistenceFailure(deps, task.id, err, resolvedClaimKey);
+      disposeUnacknowledgedTaskAfterPersistenceFailure(deps, task.id, err, resolvedClaimKeys);
       throw err;
     }
     let queuedTask = taskStore.pendTask(task.id);
@@ -2550,7 +2659,7 @@ async function launchTaskCore(
             deps,
             task.id,
             err,
-            resolvedClaimKey,
+            resolvedClaimKeys,
           );
         }
         throw err;
@@ -2880,7 +2989,7 @@ async function launchTaskCore(
             deps,
             task.id,
             err,
-            resolvedClaimKey,
+            resolvedClaimKeys,
           );
         }
         throw err;
@@ -2994,7 +3103,7 @@ async function launchTaskCore(
       deps.recordLaunchBootLatency?.(agentType, phaseTimings);
       attachResolvedAgentType(err, agentType);
       if (isRoundRobin) deps.roundRobinCursor?.advance();
-      if (resolvedClaimKey) {
+      if (resolvedClaimKeys.length > 0) {
         await deps.flushTasks().catch((flushErr) => {
           console.error(
             `[issue-claims] flush after failed dependency probe failed for task ${task.id}: `
@@ -3041,8 +3150,8 @@ async function launchTaskCore(
     // safeRelease never throws; lifecycle wrappers would also release on
     // terminate, but terminateTask below bypasses those wrappers. Arbiter
     // release starts the post-failure backoff window (#1711).
-    if (resolvedClaimKey) {
-      deps.relaunchArbiter?.release(resolvedClaimKey, task.id);
+    for (const key of resolvedClaimKeys) {
+      deps.relaunchArbiter?.release(key, task.id);
     }
     deps.issueClaimRegistry?.safeReleaseAllFor(task.id, 'released');
     // Instrumentation (issue #1589): the launch was abandoned mid-phase. abort()
@@ -3147,7 +3256,7 @@ async function launchTaskCore(
   if (isRoundRobin) deps.roundRobinCursor?.advance();
   // R5: force-flush after grant so the claim survives a crash before the
   // next coalesced save.
-  if (resolvedClaimKey) {
+  if (resolvedClaimKeys.length > 0) {
     try {
       await deps.flushTasks();
     } catch (err) {
@@ -3375,9 +3484,11 @@ function disposeUnacknowledgedTaskAfterPersistenceFailure(
   deps: LaunchServiceDeps,
   taskId: string,
   err: unknown,
-  claimKey: { repo: string; number: number } | undefined,
+  claimKeys: readonly { repo: string; number: number }[],
 ): void {
-  if (claimKey) deps.relaunchArbiter?.release(claimKey, taskId);
+  for (const key of claimKeys) {
+    deps.relaunchArbiter?.release(key, taskId);
+  }
   deps.issueClaimRegistry?.safeReleaseAllFor(taskId, 'released');
   const task = deps.taskStore.getTask(taskId);
   if (task && !isTerminalStatus(task.status)) {

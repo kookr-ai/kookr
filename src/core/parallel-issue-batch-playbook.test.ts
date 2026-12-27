@@ -211,7 +211,7 @@ describe('parallel-issue-batch playbook: merge follow-through hardening (2026-08
     expect(igi).toContain("grep -qiE 'independent review is advisory'");
     expect(igi).toContain('else hard');
     // The child no longer carries its own copy; it names the skill and defers to Phase 8.
-    const child = content.slice(content.indexOf('Implement the following GitHub issue in <owner/repo>'));
+    const child = content.slice(content.indexOf('Implement the following GitHub issue(s) in <owner/repo>'));
     expect(child).toContain('independent-merge-review');
     expect(child).toContain('hard gate on `kookr-ai/kookr`, advisory elsewhere, as Phase 8 says');
     expect(child).not.toContain('Repo-policy split (issue #3027)');
@@ -237,7 +237,9 @@ describe('parallel-issue-batch playbook: queue-feeder claim recheck (#2757)', ()
     expect(content).toContain('selection contains duplicate issue');
     expect(content).toContain('multi-issue unit requires atomic claims for every issue before spawn');
     expect(content).toContain('selection matrix issue list was not authoritative');
-    expect(content).toContain('--claim-issue $PRIMARY_N --claim-repo $REPO');
+    expect(content).toContain('CLAIM_FLAGS="$CLAIM_FLAGS --claim-issue $issue_number"');
+    expect(content).toContain('CLAIM_FLAGS="$CLAIM_FLAGS --claim-repo $REPO"');
+    expect(content).toContain('numbers must be a non-empty array');
   });
 
   test('fails closed for non-authoritative lookups and foreign live owners', () => {
@@ -359,6 +361,43 @@ run_case unowned
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  test('builds repeatable --claim-issue flags and allows a bundled child when multi-claim probe succeeds', () => {
+    const claimFlagsBlock = content.match(/   CLAIM_FLAGS=""[\s\S]*?\n   fi\n(?=\s*# --claim-issue)/)?.[0];
+    expect(claimFlagsBlock).toBeDefined();
+    const script = `
+set -u
+UNIT_ID=u-2757-2758
+UNIT_ISSUES="2757 2758"
+UNIT_COUNT=2
+REPO=kookr-ai/kookr
+STATE_FILE="$(mktemp)"
+trap 'rm -f "$STATE_FILE"' EXIT
+KOOKR_API_BASE_URL=http://127.0.0.1:4800
+curl() {
+  if [ "$PROBE_MODE" = supported ]; then
+    printf '%s' '{"error":"numbers must be a non-empty array of positive integers"}'
+  else
+    printf '%s' '{"error":"number must be a positive integer"}'
+  fi
+}
+run_case() {
+  PROBE_MODE="$1"
+  : > "$STATE_FILE"
+  allowed=0
+  for _ in 1; do
+    ${claimFlagsBlock}
+    allowed=1
+  done
+  printf '%s|%s|%s|%s\n' "$PROBE_MODE" "$allowed" "$CLAIM_FLAGS" "$(cat "$STATE_FILE")"
+}
+run_case supported
+run_case unsupported
+`;
+    const output = execFileSync('bash', ['-c', script], { encoding: 'utf8' });
+    expect(output).toContain('supported|1|--claim-issue 2757 --claim-issue 2758 --claim-repo kookr-ai/kookr|');
+    expect(output).toContain('unsupported|0|--claim-issue 2757 --claim-issue 2758 --claim-repo kookr-ai/kookr|BLOCKER unit u-2757-2758: multi-issue unit requires atomic claims for every issue before spawn');
   });
 
   test('fails closed for malformed or duplicate selection issue sets', () => {
@@ -499,7 +538,7 @@ describe('parallel-issue-batch playbook: unified issue delivery front door (RFC 
   });
 
   test('child prompt carries the efficiency rules and forbids nested task spawns', () => {
-    const template = pb.body.slice(pb.body.indexOf('Implement the following GitHub issue in <owner/repo>'));
+    const template = pb.body.slice(pb.body.indexOf('Implement the following GitHub issue(s) in <owner/repo>'));
     expect(template).toContain('Efficiency (follow these');
     expect(template).toContain('**never spawn Kookr tasks**');
     // The efficiency block must not contain check_child_prompt's merge-grep
@@ -532,7 +571,7 @@ describe('parallel-issue-batch playbook: Idea Scout provenance labels (#3638)', 
     '/',
   );
   const implement = readFileSync(join(playbooksDir, 'implement-github-issue.md'), 'utf-8');
-  const template = batch.body.slice(batch.body.indexOf('Implement the following GitHub issue in <owner/repo>'));
+  const template = batch.body.slice(batch.body.indexOf('Implement the following GitHub issue(s) in <owner/repo>'));
   const selector = '--jq \'[.labels[].name | select(. == "idea-scout" or startswith("idea:"))] | join(",")\'';
 
   test('the child contract defers the label copy to the delivery playbook', () => {
@@ -974,12 +1013,13 @@ describe('parallel-issue-batch playbook: uncontested interactive bundles (RFC un
     expect(content).toContain('It must contain every member as `issue-<N>` and must not contain `/`');
   });
 
-  test('bundles need approval AND an interactive run, and a contested repo says why in the plan row', () => {
+  test('inline bundles need approval AND an interactive run, and child bundles use atomic multi-claim', () => {
     const rules = content.slice(content.indexOf('### 3.2 Bundle related issues'), content.indexOf('### 3.3 Selection matrix shape'));
+    expect(rules).toContain('**Child bundle (`execution: "child"`, RFC Follow-up B):**');
+    expect(rules).toContain('repeatable `--claim-issue` flags');
     expect(rules).toContain('`approvePlan` is `true` **and** `HEADLESS=0`');
     expect(rules).toContain('Any `contested` result, including a failed lookup');
-    expect(rules).toContain('bundle skipped: contested repo (multi-issue PRs there need server multi-claim, RFC Follow-up B)');
-    expect(rules).toContain('A bundle is never given to a child');
+    expect(rules).toContain('inline bundle skipped: contested repo (use child bundle with server multi-claim, RFC Follow-up B)');
   });
 
   test('the unit-count spawn guard and the child template are unchanged, and Phase 4 skips inline bundles', () => {
@@ -1026,7 +1066,7 @@ describe('one delivery procedure: the IGI unit entry used by Deliver GitHub Issu
   const pib = readFileSync(join(dir, 'parallel-issue-batch.md'), 'utf-8');
   const igi = readFileSync(join(dir, 'implement-github-issue.md'), 'utf-8');
   const unit = igi.slice(igi.indexOf('## Unit entry'), igi.indexOf('## Phase 0: Pick the next target'));
-  const fenceStart = pib.indexOf('```markdown\nImplement the following GitHub issue in <owner/repo>');
+  const fenceStart = pib.indexOf('```markdown\nImplement the following GitHub issue(s) in <owner/repo>');
   const template = pib.slice(fenceStart + '```markdown\n'.length, pib.indexOf('\n```\n\n3b.', fenceStart));
   const between = (text: string, name: string): string => {
     const start = text.indexOf(`# ${name}:begin`);
@@ -1105,6 +1145,32 @@ describe('one delivery procedure: the IGI unit entry used by Deliver GitHub Issu
         expect(run({ exit: 3 })).toBe(1);
         expect(run({ out: JSON.stringify({ ok: false, code: 'NOPE', details: {} }) })).toBe(1);
         expect(run({ out: 'not json' })).toBe(1);
+      });
+
+      test('checks every issue in UNIT_ISSUES for multi-issue child bundles', () => {
+        const tmp = mkdtempSync(join(tmpdir(), 'kookr-unit-multi-claim-'));
+        try {
+          execFileSync('sh', ['-c', `cat > "${tmp}/kookr"`], {
+            input: `#!/bin/sh\nif [ "$3" = "42" ]; then printf '%s' '${claims(['me'])}'; else printf '%s' "$SECOND_OWNER"; fi\n`,
+          });
+          execFileSync('chmod', ['+x', `${tmp}/kookr`]);
+          expect(execFileSync('bash', ['-c', block()], {
+            stdio: 'pipe',
+            env: { PATH: `${tmp}:${process.env.PATH}`, TARGET: '42', UNIT_ISSUES: '42 43', REPO: 'owner/repo', KOOKR_TASK_ID: 'me', SECOND_OWNER: claims(['me']) },
+          })).toBeDefined();
+          let status = 0;
+          try {
+            execFileSync('bash', ['-c', block()], {
+              stdio: 'pipe',
+              env: { PATH: `${tmp}:${process.env.PATH}`, TARGET: '42', UNIT_ISSUES: '42 43', REPO: 'owner/repo', KOOKR_TASK_ID: 'me', SECOND_OWNER: claims(['other']) },
+            });
+          } catch (err) {
+            status = (err as { status: number }).status;
+          }
+          expect(status).toBe(1);
+        } finally {
+          rmSync(tmp, { recursive: true, force: true });
+        }
       });
     });
   });

@@ -195,6 +195,16 @@ export interface LaunchOpts {
     repo?: string;
   };
   /**
+   * Hot-path atomic multi-issue claim (RFC unified-issue-delivery Follow-up B).
+   * Mutually exclusive with `claimIssue`. Resolves every key and atomically
+   * acquires all claims (and relaunch leases) before launch; if any key is
+   * held or in backoff, no task record is created and zero partial claims remain.
+   */
+  claimIssues?: Array<{
+    number: number;
+    repo?: string;
+  }>;
+  /**
    * Prior agent substitution hops already applied before this launch
    * (issue #2001). Schedule WS1.3 stamps a `schedule_sub` hop when it
    * substitutes an unavailable pin; launch-service appends a `quota_rotate`

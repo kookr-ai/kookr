@@ -121,6 +121,7 @@ export function writeLostLaunchAlert(input: {
   prompt: string | null;
   cwd: string;
   claimIssue: number | null;
+  claimIssues?: number[];
   claimRepo: string | null;
   restartWait: RestartWaitSummary;
   now?: number;

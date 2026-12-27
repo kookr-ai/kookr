@@ -1959,6 +1959,26 @@ export class TaskStore {
     const task = this.tasks.get(taskId);
     if (!task) return;
     task.issueClaim = structuredClone(claim);
+    delete task.issueClaims;
+    task.updatedAt = new Date();
+    this.markTaskDirty(taskId);
+  }
+
+  /**
+   * Set multiple issue-ownership claim projections on a task (RFC
+   * unified-issue-delivery Follow-up B). Keeps `task.issueClaim` as the
+   * primary (first) claim for backwards compatibility with single-claim
+   * readers. Sole legitimate caller is IssueClaimRegistry — see setIssueClaim.
+   */
+  setIssueClaims(taskId: string, claims: IssueClaim[]): void {
+    const task = this.tasks.get(taskId);
+    if (!task) return;
+    if (claims.length === 0) {
+      this.clearIssueClaim(taskId);
+      return;
+    }
+    task.issueClaim = structuredClone(claims[0]!);
+    task.issueClaims = structuredClone(claims);
     task.updatedAt = new Date();
     this.markTaskDirty(taskId);
   }
@@ -1969,8 +1989,9 @@ export class TaskStore {
    */
   clearIssueClaim(taskId: string): void {
     const task = this.tasks.get(taskId);
-    if (!task?.issueClaim) return;
+    if (!task || (!task.issueClaim && !task.issueClaims)) return;
     delete task.issueClaim;
+    delete task.issueClaims;
     task.updatedAt = new Date();
     this.markTaskDirty(taskId);
   }

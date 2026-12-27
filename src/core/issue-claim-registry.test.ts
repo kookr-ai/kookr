@@ -32,12 +32,28 @@ class FakePort implements ClaimTaskPort {
 
   setIssueClaim(taskId: string, claim: IssueClaim): void {
     const t = this.tasks.get(taskId);
-    if (t) t.issueClaim = claim;
+    if (!t) return;
+    t.issueClaim = claim;
+    delete t.issueClaims;
+  }
+
+  setIssueClaims(taskId: string, claims: IssueClaim[]): void {
+    const t = this.tasks.get(taskId);
+    if (!t) return;
+    if (claims.length === 0) {
+      delete t.issueClaim;
+      delete t.issueClaims;
+      return;
+    }
+    t.issueClaim = claims[0];
+    t.issueClaims = claims;
   }
 
   clearIssueClaim(taskId: string): void {
     const t = this.tasks.get(taskId);
-    if (t) delete t.issueClaim;
+    if (!t) return;
+    delete t.issueClaim;
+    delete t.issueClaims;
   }
 }
 
@@ -93,7 +109,7 @@ describe('IssueClaimRegistry', () => {
     // Scan claim() AND the private helpers it delegates to — asynchrony in
     // grant()/releaseAllFor() would reopen the check-then-act gap without
     // 'await' appearing in claim's own body.
-    for (const name of ['claim', 'releaseAllFor'] as const) {
+    for (const name of ['claim', 'claimMany', 'releaseAllFor'] as const) {
       const fn = IssueClaimRegistry.prototype[name] as unknown as { constructor: { name: string } };
       expect(fn.constructor.name).not.toBe('AsyncFunction');
       expect(String(fn)).not.toContain('await');
@@ -200,10 +216,163 @@ describe('IssueClaimRegistry', () => {
     expect(registry.listRecords({ repo: KEY.repo })).toHaveLength(1);
     expect(registry.listRecords({ repo: KEY.repo, number: 780 })).toHaveLength(0);
   });
+
+  describe('claimMany (RFC unified-issue-delivery Follow-up B)', () => {
+    const KEY_3 = { repo: 'github.com/kookr-ai/kookr', number: 781 };
+
+    it('validates non-empty and deduplicated keys', () => {
+      port.addTask('a');
+      expect(() => registry.claimMany([], { taskId: 'a' })).toThrow(/at least one/);
+      expect(() => registry.claimMany([KEY, KEY], { taskId: 'a' })).toThrow(/duplicate/);
+      expect(() => registry.claimMany([{ repo: KEY.repo, number: 0 }], { taskId: 'a' })).toThrow(/invalid/);
+    });
+
+    it('grants multiple keys atomically and projects both issueClaim and issueClaims', () => {
+      port.addTask('a', 'inProgress');
+      const result = registry.claimMany([KEY, OTHER_KEY], { taskId: 'a', sessionId: 's-1' });
+      expect(result).toEqual({ ok: true, reentrant: false });
+      expect(port.tasks.get('a')?.issueClaim).toMatchObject({ repo: KEY.repo, number: 779, sessionId: 's-1' });
+      expect(port.tasks.get('a')?.issueClaims).toHaveLength(2);
+      expect(port.tasks.get('a')?.issueClaims?.map((c) => c.number)).toEqual([779, 780]);
+      expect(registry.ownerRecord(KEY)).toMatchObject({ taskId: 'a', number: 779 });
+      expect(registry.ownerRecord(OTHER_KEY)).toMatchObject({ taskId: 'a', number: 780 });
+      expect(registry.listRecords()).toHaveLength(2);
+      expect(registry.listRecords({ repo: KEY.repo, number: 780 })).toEqual([
+        expect.objectContaining({ taskId: 'a', number: 780 }),
+      ]);
+      expect(events.map((e) => e.decision)).toEqual(['granted', 'granted']);
+    });
+
+    it('denies all-or-nothing when any key is held: zero partial leases, zero orphan reclaims, zero caller releases', () => {
+      port.addTask('a', 'inProgress');
+      port.addTask('b', 'inProgress', { name: 'owner-b' });
+      port.addTask('dead', 'completed');
+      registry.claim(KEY_3, { taskId: 'a' });
+      registry.claim(OTHER_KEY, { taskId: 'b' });
+      // Seed a stale map entry for KEY by putting a terminal owner in it directly
+      registry.claim(KEY, { taskId: 'dead' });
+      port.setStatus('dead', 'completed');
+
+      events.length = 0;
+      const res = registry.claimMany([KEY, OTHER_KEY], { taskId: 'a' });
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.key).toEqual(OTHER_KEY);
+        expect(res.owner).toMatchObject({ taskId: 'b', ownerName: 'owner-b', number: 780 });
+      }
+      // KEY_3 (caller's prior claim) stays intact; dead orphan was NOT touched; KEY NOT granted.
+      expect(registry.ownerRecord(KEY_3)?.taskId).toBe('a');
+      expect(registry.ownerRecord(OTHER_KEY)?.taskId).toBe('b');
+      expect(registry.ownerRecord(KEY)).toBeNull();
+      expect(port.tasks.get('dead')?.issueClaim).toBeDefined();
+      expect(events.map((e) => e.decision)).toEqual(['denied']);
+    });
+
+    it('is re-entrant when the task already owns the exact key set and refreshes sessionId', () => {
+      port.addTask('a', 'inProgress');
+      registry.claimMany([KEY, OTHER_KEY], { taskId: 'a', sessionId: 's-1' });
+      events.length = 0;
+      const again = registry.claimMany([KEY, OTHER_KEY], { taskId: 'a', sessionId: 's-2' });
+      expect(again).toEqual({ ok: true, reentrant: true });
+      expect(port.tasks.get('a')?.issueClaims?.map((c) => c.sessionId)).toEqual(['s-2', 's-2']);
+      expect(events.map((e) => e.decision)).toEqual(['reentrant', 'reentrant']);
+    });
+
+    it('handles partial overlap by preserving retained claims, releasing dropped ones, and granting new ones', () => {
+      port.addTask('a', 'inProgress');
+      registry.claimMany([KEY, OTHER_KEY], { taskId: 'a', sessionId: 's-1' });
+      const prevClaimedAt = port.tasks.get('a')!.issueClaims![1]!.claimedAt;
+      events.length = 0;
+      const result = registry.claimMany([OTHER_KEY, KEY_3], { taskId: 'a', sessionId: 's-2' });
+      expect(result).toEqual({ ok: true, reentrant: false });
+      expect(registry.ownerRecord(KEY)).toBeNull();
+      expect(registry.ownerRecord(OTHER_KEY)).toMatchObject({ taskId: 'a', number: 780, claimedAt: prevClaimedAt, sessionId: 's-2' });
+      expect(registry.ownerRecord(KEY_3)).toMatchObject({ taskId: 'a', number: 781, sessionId: 's-2' });
+      expect(port.tasks.get('a')?.issueClaim?.number).toBe(780);
+      expect(port.tasks.get('a')?.issueClaims?.map((c) => c.number)).toEqual([780, 781]);
+      expect(events.map((e) => e.decision)).toEqual(['released', 'reentrant', 'granted']);
+    });
+
+    it('reclaims orphan/dead holders and force-displaces live holders without wiping unrelated keys', () => {
+      port.addTask('a', 'inProgress');
+      port.addTask('b', 'inProgress');
+      port.addTask('dead', 'open');
+      registry.claimMany([KEY, OTHER_KEY], { taskId: 'b' });
+      registry.claim(KEY_3, { taskId: 'dead' });
+      port.setStatus('dead', 'completed');
+      events.length = 0;
+
+      const res = registry.claimMany([OTHER_KEY, KEY_3], { taskId: 'a' }, { force: true });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.tookOver).toEqual([expect.objectContaining({ taskId: 'b', number: 780 })]);
+      }
+      // b still owns KEY (primary updated cleanly)
+      expect(registry.ownerRecord(KEY)?.taskId).toBe('b');
+      expect(port.tasks.get('b')?.issueClaim?.number).toBe(779);
+      expect(port.tasks.get('b')?.issueClaims).toBeUndefined();
+      // dead lost KEY_3
+      expect(port.tasks.get('dead')?.issueClaim).toBeUndefined();
+      // a owns OTHER_KEY (with takeoverOf: 'b') and KEY_3
+      expect(registry.ownerRecord(OTHER_KEY)).toMatchObject({ taskId: 'a', number: 780, takeoverOf: 'b' });
+      expect(registry.ownerRecord(KEY_3)).toMatchObject({ taskId: 'a', number: 781 });
+      expect(events.map((e) => e.decision)).toEqual(['force', 'orphan_reclaim', 'granted']);
+    });
+
+    it('releaseAllFor clears every key and both projection fields', () => {
+      port.addTask('a', 'inProgress');
+      registry.claimMany([KEY, OTHER_KEY], { taskId: 'a' });
+      const released = registry.releaseAllFor('a', 'dead_reclaim');
+      expect(released).toEqual([KEY, OTHER_KEY]);
+      expect(registry.ownerRecord(KEY)).toBeNull();
+      expect(registry.ownerRecord(OTHER_KEY)).toBeNull();
+      expect(port.tasks.get('a')?.issueClaim).toBeUndefined();
+      expect(port.tasks.get('a')?.issueClaims).toBeUndefined();
+    });
+
+    it('rebuildFromTasks indexes every claim in issueClaims and ignores terminal multi-claims', () => {
+      const now = new Date().toISOString();
+      port.addTask('live', 'inProgress', {
+        issueClaim: { repo: KEY.repo, number: 779, claimedAt: now },
+        issueClaims: [
+          { repo: KEY.repo, number: 779, claimedAt: now },
+          { repo: KEY.repo, number: 780, claimedAt: now },
+        ],
+      });
+      port.addTask('done', 'completed', {
+        issueClaim: { repo: KEY.repo, number: 781, claimedAt: now },
+        issueClaims: [
+          { repo: KEY.repo, number: 781, claimedAt: now },
+          { repo: KEY.repo, number: 782, claimedAt: now },
+        ],
+      });
+      const summary = registry.rebuildFromTasks();
+      expect(summary).toMatchObject({ owners: 2, ignoredTerminalFields: 2 });
+      expect(registry.ownerRecord(KEY)).toMatchObject({ taskId: 'live', number: 779 });
+      expect(registry.ownerRecord(OTHER_KEY)).toMatchObject({ taskId: 'live', number: 780 });
+      expect(registry.ownerRecord(KEY_3)).toBeNull();
+    });
+
+    it('falls back cleanly when a legacy ClaimTaskPort omits setIssueClaims', () => {
+      const legacyPort: ClaimTaskPort = {
+        activeTaskViews: () => port.activeTaskViews(),
+        getTaskView: (id) => port.getTaskView(id),
+        setIssueClaim: (id, claim) => port.setIssueClaim(id, claim),
+        clearIssueClaim: (id) => port.clearIssueClaim(id),
+      };
+      const legacyRegistry = new IssueClaimRegistry(legacyPort, (e) => events.push(e));
+      port.addTask('a', 'inProgress');
+      const result = legacyRegistry.claimMany([KEY, OTHER_KEY], { taskId: 'a' });
+      expect(result).toEqual({ ok: true, reentrant: false });
+      expect(port.tasks.get('a')?.issueClaim?.number).toBe(779);
+      expect(legacyRegistry.ownerRecord(OTHER_KEY)).toMatchObject({ taskId: 'a', number: 780 });
+      expect(legacyRegistry.listRecords()).toHaveLength(2);
+    });
+  });
 });
 
 describe('issueClaim single-writer guard (RFC R3)', () => {
-  it('setIssueClaim/clearIssueClaim are called only from the registry and TaskStore', () => {
+  it('setIssueClaim/setIssueClaims/clearIssueClaim are called only from the registry and TaskStore', () => {
     // Structural enforcement: grep the src tree for call sites. Allowed:
     // the registry (via the port) and tasks.ts (the definitions). Any other
     // caller is a drift regression — see rfc-issue-ownership-lock R3.
@@ -213,7 +382,7 @@ describe('issueClaim single-writer guard (RFC R3)', () => {
     try {
       out = execFileSync(
         'grep',
-        ['-rn', '--include=*.ts', '-E', '\\.(setIssueClaim|clearIssueClaim)\\(', srcRoot],
+        ['-rn', '--include=*.ts', '-E', '\\.(setIssueClaim|setIssueClaims|clearIssueClaim)\\(', srcRoot],
         { encoding: 'utf8' },
       );
     } catch {

@@ -1214,6 +1214,41 @@ describe('POST /api/tasks error paths', () => {
     });
   });
 
+  test('validates and forwards claimIssues on POST /api/tasks (RFC Follow-up B)', async () => {
+    const taskStore = new TaskStore();
+    mockRouteLaunchTask(taskStore);
+    const app = mkApp(mkLoopDeps(taskStore));
+
+    const ok = await app.request('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'bundle',
+        cwd: '/cwd',
+        claimIssues: [{ number: 12, repo: 'o/r' }, { number: 13 }],
+      }),
+    });
+    expect(ok.status).toBe(201);
+    expect(launchTask).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      claimIssues: [{ number: 12, repo: 'o/r' }, { number: 13 }],
+    }));
+
+    for (const badBody of [
+      { prompt: 'both', cwd: '/cwd', claimIssue: { number: 1 }, claimIssues: [{ number: 2 }] },
+      { prompt: 'empty', cwd: '/cwd', claimIssues: [] },
+      { prompt: 'bad-num', cwd: '/cwd', claimIssues: [{ number: 0 }] },
+      { prompt: 'bad-repo', cwd: '/cwd', claimIssues: [{ number: 1, repo: 123 }] },
+      { prompt: 'bad-elem', cwd: '/cwd', claimIssues: ['1'] },
+    ]) {
+      const res = await app.request('/api/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(badBody),
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+
   test('derives self-advancing delivery only from a parsed prompt-wrapper playbook', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'task-route-playbook-'));
     const pluginDir = mkdtempSync(join(tmpdir(), 'task-route-plugin-'));
