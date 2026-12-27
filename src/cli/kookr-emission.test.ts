@@ -91,10 +91,10 @@ describe('runEmissionCli', () => {
       {
         ...io,
         runGh: (args) => {
-          // plan: search total_count first, then issue list for sample/dedupe surface
+          // plan: search total_count first, then REST paginated issues list
+          if (args[0] === 'api' && args[1] === '--paginate') return JSON.stringify(open);
           if (args[0] === 'api') return '65\n';
-          expect(args[0]).toBe('issue');
-          return JSON.stringify(open);
+          throw new Error(`unexpected gh args: ${args.join(' ')}`);
         },
       },
     );
@@ -132,23 +132,53 @@ describe('runEmissionCli', () => {
 
   it('with --json, emits one JSON on stdout and audit line on stderr', async () => {
     const io = mkIo();
+    const seenArgs: string[][] = [];
     const code = await runEmissionCli(
       ['dedupe', '--repo', 'kookr-ai/kookr', '--title', 'Add dark mode toggle', '--json'],
       {
         ...io,
-        runGh: () =>
-          JSON.stringify([
-            { number: 42, title: 'Add dark mode toggle', state: 'OPEN', url: 'https://x/42' },
-          ]),
+        runGh: (args) => {
+          seenArgs.push(args);
+          return JSON.stringify([
+            { number: 42, title: 'Add dark mode toggle', state: 'open', html_url: 'https://x/42' },
+          ]);
+        },
       },
     );
     expect(code).toBe(0);
+    expect(seenArgs[0]).toEqual(['api', '--paginate', 'repos/kookr-ai/kookr/issues?state=open&per_page=100']);
     expect(io.errs[0]).toMatch(/^dedupe-check: DUPLICATE/);
     const payload = JSON.parse(io.logs[0]!);
     expect(payload.isDuplicate).toBe(true);
     expect(payload.match.number).toBe(42);
+    expect(payload.match.url).toBe('https://x/42');
     expect(payload.logLine).toMatch(/DUPLICATE/);
     expect(JSON.parse(io.auditLines[0]!.line).outcome).toBe('duplicate');
+  });
+
+  it('paginates dedupe open issues and ignores pull_request items', async () => {
+    const io = mkIo();
+    const page1 = JSON.stringify([
+      { number: 1, title: 'fix(core): boundary leak', state: 'open', html_url: 'https://x/pr/1', pull_request: {} },
+    ]);
+    const page2 = JSON.stringify([
+      { number: 205, title: 'arch: boundary leak', state: 'open', html_url: 'https://x/issues/205' },
+    ]);
+    const code = await runEmissionCli(
+      ['dedupe', '--repo', 'kookr-ai/kookr', '--title', 'fix(core): boundary leak', '--json'],
+      {
+        ...io,
+        runGh: () => `${page1}\n${page2}`,
+      },
+    );
+    expect(code).toBe(0);
+    const payload = JSON.parse(io.logs[0]!);
+    expect(payload.isDuplicate).toBe(true);
+    expect(payload.match).toEqual({
+      number: 205,
+      title: 'arch: boundary leak',
+      url: 'https://x/issues/205',
+    });
   });
 
   it('returns 4 when gh fails', async () => {
@@ -275,13 +305,13 @@ describe('TS-EMISSION-006: audited single-use operator override (issue #2804)', 
 
   function zeroDrainGh(openIssues: unknown[] = []) {
     return (args: string[]): string => {
+      if (args[0] === 'api' && args[1] === '--paginate') return JSON.stringify(openIssues);
       if (args[0] === 'api') {
         const q = args.find((a) => a.startsWith('q=')) ?? '';
         if (q.includes('is:closed')) return '0\n';
         if (q.includes('is:open')) return '4\n';
         return '0\n';
       }
-      if (args[0] === 'issue') return JSON.stringify(openIssues);
       throw new Error(`unexpected gh args: ${args.join(' ')}`);
     };
   }
@@ -769,6 +799,7 @@ describe('runEmissionCli drain coupling (issue #1657)', () => {
     expectRepo?: string,
   ) {
     return (args: string[]): string => {
+      if (args[0] === 'api' && args[1] === '--paginate') return JSON.stringify(open);
       if (args[0] === 'api') {
         // The query is passed as an `-f q=<query>` token.
         const q = args.find((a) => a.startsWith('q=')) ?? '';
@@ -779,7 +810,6 @@ describe('runEmissionCli drain coupling (issue #1657)', () => {
         if (q.includes('is:open')) return `${openCount}\n`;
         return '0\n';
       }
-      if (args[0] === 'issue') return JSON.stringify(open);
       throw new Error(`unexpected gh args: ${args.join(' ')}`);
     };
   }
@@ -1041,13 +1071,13 @@ describe('runEmissionCli drain coupling (issue #1657)', () => {
     // The open-backlog query succeeds but the is:closed drain query throws; the
     // plan must fail closed rather than fall back to an uncoupled budget.
     const runGh = (args: string[]): string => {
+      if (args[0] === 'api' && args[1] === '--paginate') return '[]';
       if (args[0] === 'api') {
         const q = args.find((a) => a.startsWith('q=')) ?? '';
         if (q.includes('is:closed')) throw new Error('search API 503');
         if (q.includes('is:open')) return '40\n';
         return '0\n';
       }
-      if (args[0] === 'issue') return '[]';
       throw new Error(`unexpected gh args: ${args.join(' ')}`);
     };
     const code = await runEmissionCli(
@@ -1062,13 +1092,13 @@ describe('runEmissionCli drain coupling (issue #1657)', () => {
 describe('runEmissionCli retro-verify / ci_blind_debt (issue #1703)', () => {
   function planGh(openCount: number, closedCount: number) {
     return (args: string[]) => {
+      if (args[0] === 'api' && args[1] === '--paginate') return '[]';
       if (args[0] === 'api') {
         const q = args.find((a) => a.startsWith('q=')) ?? '';
         if (q.includes('is:closed')) return `${closedCount}\n`;
         if (q.includes('is:open')) return `${openCount}\n`;
         return '0\n';
       }
-      if (args[0] === 'issue') return '[]';
       throw new Error(`unexpected gh args: ${args.join(' ')}`);
     };
   }
@@ -1227,13 +1257,13 @@ describe('runEmissionCli tolerance-machinery cap (issue #1702)', () => {
   const planGh =
     (open: number, closed: number) =>
     (args: string[]): string => {
+      if (args[0] === 'api' && args[1] === '--paginate') return '[]';
       if (args[0] === 'api') {
         const q = args.find((a) => a.startsWith('q=')) ?? '';
         if (q.includes('is:closed')) return `${closed}\n`;
         if (q.includes('is:open')) return `${open}\n`;
         return '0\n';
       }
-      if (args[0] === 'issue') return '[]';
       throw new Error(`unexpected gh args: ${args.join(' ')}`);
     };
 

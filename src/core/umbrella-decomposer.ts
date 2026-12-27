@@ -51,6 +51,7 @@
 import {
   DEFAULT_PRODUCT_METRIC_LABELS,
   isProductMetricBlocking,
+  productMetricTitlePatternsForRepo,
 } from './value-density-governor.js';
 import {
   classifyInventPriority,
@@ -514,7 +515,12 @@ export function classifyUmbrella(
   const cfg = mergeQueueFeederConfig(config);
   const productMetricBlocking =
     candidate.productMetricBlocking ??
-    isProductMetricBlocking(candidate.title, candidate.labels, cfg.productMetricLabels);
+    isProductMetricBlocking(
+      candidate.title,
+      candidate.labels,
+      cfg.productMetricLabels,
+      productMetricTitlePatternsForRepo(candidate.repo),
+    );
   // A product-metric-blocking umbrella is never treated as harness even if its
   // title/labels also match harness tokens — the product signal dominates.
   const harness = productMetricBlocking ? false : isHarnessUmbrella(candidate, cfg);

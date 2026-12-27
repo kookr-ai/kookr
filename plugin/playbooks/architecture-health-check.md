@@ -144,7 +144,22 @@ Otherwise, resolve the drain-coupled emission budget first (issue #1607), then f
 ```bash
 REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner) \
   || { echo "architecture-health-check: cannot resolve repo; skipping issue creation"; exit 0; }
-REPO_SLUG=$(printf '%s' "$REPO" | tr '/.' '--')
+REPO_SLUG=$(printf '%s' "$REPO" | tr '/.' '-')
+# Match resolveKookrDataDir(env): ~/.kookr on default/unset/non-numeric port, ~/.kookr-<port> otherwise.
+if [ -n "${KOOKR_PORT:-}" ] && [ "$KOOKR_PORT" != "4800" ]; then
+  case "$KOOKR_PORT" in
+    *[!0-9]*) KOOKR_DIR="$HOME/.kookr" ;;
+    *)
+      if [ "$KOOKR_PORT" -ge 1 ] && [ "$KOOKR_PORT" -le 65535 ]; then
+        KOOKR_DIR="$HOME/.kookr-${KOOKR_PORT}"
+      else
+        KOOKR_DIR="$HOME/.kookr"
+      fi
+      ;;
+  esac
+else
+  KOOKR_DIR="$HOME/.kookr"
+fi
 EMISSION_PLAN=$(kookr emission plan --repo "$REPO" --requested "{{maxIssues}}" --json) \
   || { echo "architecture-health-check: emission plan failed; refusing to file issues"; exit 0; }
 ALLOWED=$(printf '%s' "$EMISSION_PLAN" | jq -r '.plan.allowedBudget // empty')
@@ -153,21 +168,21 @@ case "$ALLOWED" in
 esac
 echo "emission-budget: $EMISSION_PLAN"
 # Persist netBacklogDelta7d for the daily reflection signal set (stable path).
-mkdir -p "$HOME/.kookr/playbook-state/emission-metrics"
+mkdir -p "$KOOKR_DIR/playbook-state/emission-metrics"
 kookr emission metrics --repo "$REPO" --json \
-  | tee "$HOME/.kookr/playbook-state/emission-metrics/$(printf '%s' "$REPO" | tr '/.' '--').json" \
+  | tee "$KOOKR_DIR/playbook-state/emission-metrics/${REPO_SLUG}.json" \
   || true
 # Value-density composition snapshot (#1846) — refactor share + value-advancing
 # count for the next reflection. Best-effort; never blocks filing. Also seeds
 # the window's refactor-class admit counter so two same-day runs share one cap.
-mkdir -p "$HOME/.kookr/playbook-state/value-density/composition"
-COMPOSITION_JSON=$(kookr value-density composition --repo "$REPO" --json \
-  | tee "$HOME/.kookr/playbook-state/value-density/composition/$(printf '%s' "$REPO" | tr '/.' '--')-latest.json") \
+mkdir -p "$KOOKR_DIR/playbook-state/value-density/composition"
+COMPOSITION_JSON=$(kookr value-density composition --repo "$REPO" --include-open-issues --json \
+  | tee "$KOOKR_DIR/playbook-state/value-density/composition/${REPO_SLUG}-latest.json") \
   || COMPOSITION_JSON=""
 FILED=0
-# Seed from merged-PR refactor count in the window (composition), not 0, so the
-# per-window cap is real across multiple architecture-health-check fires.
-REFACTOR_FILED=$(printf '%s' "$COMPOSITION_JSON" | jq -r '.report.refactorCount // 0' 2>/dev/null || echo 0)
+# Seed from merged-PR + open AHC issues in the window (composition), not 0, so
+# the per-window cap is real across multiple architecture-health-check fires.
+REFACTOR_FILED=$(printf '%s' "$COMPOSITION_JSON" | jq -r '.seedCounts.ahcWindowCount // .seedCounts.refactorCount // .report.refactorCount // 0' 2>/dev/null || echo 0)
 case "$REFACTOR_FILED" in ''|*[!0-9]*) REFACTOR_FILED=0 ;; esac
 MAX_REFACTOR='{{maxRefactorPerWindow}}'
 MIN_DRIFT='{{minDriftScoreDelta}}'
@@ -177,47 +192,15 @@ case "$MAX_REFACTOR" in ''|*[!0-9]*) MAX_REFACTOR=4 ;; esac
 For the top actionable findings — **at most `min({{maxIssues}}, $ALLOWED)`** — create GitHub issues in the current repo (never file `changeShape: reductive` findings as plain issues; keep them in the report watch-list as proposals requiring human approval):
 - Title: `fix(<scope>): [brief description]` for `changeShape: corrective` findings; `arch: [brief description of the smell/violation]` for `structural` or `additive` findings
 - Body: evidence, impact, suggested approach
-- Label: `bug` for `changeShape: corrective` findings; `{{issueLabel}}` for `structural` or `additive` findings so every filed issue carries a label matching its shape (create the label if it doesn't exist)
+- Label (`ISSUE_LABELS`): `bug` for `changeShape: corrective` findings; `{{issueLabel}}` for `structural` or `additive` findings so every filed issue carries a label matching its shape (create the label if it doesn't exist)
 - Assignee: `{{issueAssignee}}` (skip assignment if this is empty)
 
-Before each `gh issue create`, run the emission budget gate, the **value-density governor** (#1846), and the mandatory logged dedupe check:
+Before each `gh issue create`, run the emission budget gate, the mandatory logged dedupe check (before value-density admit so open duplicates never pollute decline telemetry), and the **value-density governor** (#1846):
 
 ```bash
 if [ "$FILED" -ge "$ALLOWED" ]; then
   kookr emission defer --repo "$REPO" --title "$ISSUE_TITLE" \
     --source architecture-health-check --reason "over emission budget (allowed=$ALLOWED)"
-  continue  # keep in report watch-list; do not file
-fi
-
-# Value-density governor (#1846): cap cosmetic-refactor emission; require a
-# drift-score-delta for one-helper consolidations; log declines for reflection.
-# Optional: set DRIFT_SCORE_DELTA from the finding when the detector reports one.
-DRIFT_ARGS=()
-if [ -n "${DRIFT_SCORE_DELTA:-}" ]; then
-  DRIFT_ARGS=(--drift-score-delta "$DRIFT_SCORE_DELTA")
-fi
-ADMIT_JSON=$(kookr value-density admit \
-  --title "$ISSUE_TITLE" \
-  --refactor-count "$REFACTOR_FILED" \
-  --max-refactor "$MAX_REFACTOR" \
-  --min-drift-delta "$MIN_DRIFT" \
-  "${DRIFT_ARGS[@]}" \
-  --json) \
-  || { echo "value-density admit failed; skipping $ISSUE_TITLE"; continue; }
-ADMIT_ACTION=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.action // empty')
-ADMIT_REASON=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.reason // empty')
-ADMIT_CODE=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.reasonCode // empty')
-ADMIT_REFACTOR=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.classification.refactorClass // false')
-if [ "$ADMIT_ACTION" = "decline" ]; then
-  echo "value-density decline: $ISSUE_TITLE ($ADMIT_CODE) — $ADMIT_REASON"
-  kookr value-density decline --repo "$REPO" --title "$ISSUE_TITLE" \
-    --source architecture-health-check \
-    --reason-code "$ADMIT_CODE" \
-    --reason "$ADMIT_REASON" \
-    --json >/dev/null || true
-  kookr emission defer --repo "$REPO" --title "$ISSUE_TITLE" \
-    --source architecture-health-check \
-    --reason "value-density: $ADMIT_CODE — $ADMIT_REASON"
   continue  # keep in report watch-list; do not file
 fi
 
@@ -229,6 +212,44 @@ if [ "$IS_DUP" = "true" ]; then
   echo "dedupe hit for $ISSUE_TITLE — update existing issue instead of creating"
   # Prefer updating/commenting on .match.url; never create a twin.
   continue
+fi
+
+# Value-density governor (#1846): cap cosmetic-refactor emission and AHC
+# non-product-metric findings; require a drift-score-delta for one-helper
+# consolidations; log declines for reflection.
+# Optional: set DRIFT_SCORE_DELTA from the finding when the detector reports one.
+DRIFT_ARGS=()
+if [ -n "${DRIFT_SCORE_DELTA:-}" ]; then
+  DRIFT_ARGS=(--drift-score-delta "$DRIFT_SCORE_DELTA")
+fi
+ADMIT_JSON=$(kookr value-density admit \
+  --repo "$REPO" \
+  --title "$ISSUE_TITLE" \
+  --labels "$ISSUE_LABELS" \
+  --source architecture-health-check \
+  --refactor-count "$REFACTOR_FILED" \
+  --max-refactor "$MAX_REFACTOR" \
+  --min-drift-delta "$MIN_DRIFT" \
+  "${DRIFT_ARGS[@]}" \
+  --json) \
+  || { echo "value-density admit failed; skipping $ISSUE_TITLE"; continue; }
+ADMIT_ACTION=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.action // empty')
+ADMIT_REASON=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.reason // empty')
+ADMIT_CODE=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.reasonCode // empty')
+ADMIT_REFACTOR=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.classification.refactorClass // false')
+ADMIT_PM=$(printf '%s' "$ADMIT_JSON" | jq -r '.verdict.classification.productMetricBlocking // false')
+if [ "$ADMIT_ACTION" = "decline" ]; then
+  echo "value-density decline: $ISSUE_TITLE ($ADMIT_CODE) — $ADMIT_REASON"
+  kookr value-density decline --repo "$REPO" --title "$ISSUE_TITLE" \
+    --labels "$ISSUE_LABELS" \
+    --source architecture-health-check \
+    --reason-code "$ADMIT_CODE" \
+    --reason "$ADMIT_REASON" \
+    --json >/dev/null || true
+  kookr emission defer --repo "$REPO" --title "$ISSUE_TITLE" \
+    --source architecture-health-check \
+    --reason "value-density: $ADMIT_CODE — $ADMIT_REASON"
+  continue  # keep in report watch-list; do not file
 fi
 
 # RFC-first routing gate. Phase 2 writes FINDING_ROUTE, FINDING_KEY, and an
@@ -267,6 +288,9 @@ if [ "${FINDING_ROUTE:-plain-issue}" = "rfc-first" ]; then
   if [ "$ADMIT_REFACTOR" = "true" ]; then
     REFACTOR_FILED=$((REFACTOR_FILED + 1))
   fi
+  if [ "$ADMIT_REFACTOR" != "true" ] && [ "$ADMIT_PM" != "true" ]; then
+    REFACTOR_FILED=$((REFACTOR_FILED + 1))
+  fi
   continue
 fi
 
@@ -278,9 +302,12 @@ FILED=$((FILED + 1))
 if [ "$ADMIT_REFACTOR" = "true" ]; then
   REFACTOR_FILED=$((REFACTOR_FILED + 1))
 fi
+if [ "$ADMIT_REFACTOR" != "true" ] && [ "$ADMIT_PM" != "true" ]; then
+  REFACTOR_FILED=$((REFACTOR_FILED + 1))
+fi
 ```
 
-When a finding is selected but over the emission budget **or** declined by the value-density governor, defer it instead of filing (see the branches above). Declined cosmetic consolidations land in `~/.kookr/playbook-state/value-density/declined/` so the next reflection can observe them.
+When a finding is selected but over the emission budget **or** declined by the value-density governor, defer it instead of filing (see the branches above). Declined cosmetic consolidations land in `$KOOKR_DIR/playbook-state/value-density/declined/` (`~/.kookr` on default port 4800 / unset, `~/.kookr-<port>` otherwise) so the next reflection can observe them.
 
 `{{maxIssues}}` is a ceiling, not a quota. The emission budget is a second, drain-coupled ceiling. The value-density governor is a third ceiling specifically for refactor-class / cosmetic consolidations. Create fewer if fewer findings clear the bar — never split, pad, or promote a minor/watch-list finding just to reach the number. Any findings above either cap stay in the report's watch-list section (and, when over budget or declined, in the deferred-ideas / value-density decline logs).
 

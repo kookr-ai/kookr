@@ -59,6 +59,8 @@ const PRODUCT_SURFACE_TITLE_PATTERNS: readonly RegExp[] = Object.freeze([
   /\bcontrol[- ]room\b/i,
   /\bux\s+density\b/i,
   /\bexperiment\s+presentation\b/i,
+  /\bacquisition\b/i,
+  /\bfailover\b/i,
 ]);
 
 function normalizeLabel(label: string): string {

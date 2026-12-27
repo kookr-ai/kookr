@@ -12,6 +12,7 @@
  */
 
 import { UNLIMITED_ZERO_DRAIN_ISSUE_LIMIT } from '../shared/contracts/project-config.js';
+import { canonicalRepoSlug } from './value-density-governor.js';
 
 /** Open-issue count at/above which new-issue budget is constrained. */
 export const DEFAULT_OPEN_BACKLOG_THRESHOLD = 60;
@@ -548,12 +549,15 @@ export function partitionByBudget<T>(items: readonly T[], budget: number): {
   };
 }
 
+const CONVENTIONAL_PREFIX_RE =
+  /^(?:feat|fix|refactor|docs|test|chore|perf|ops|arch|ci|build|style|revert)(?:\([^)]+\))?!?:\s*/i;
+
 /** Normalize titles for fuzzy dedupe (lowercase, strip punctuation, collapse space). */
 export function normalizeIssueTitle(title: string): string {
   return title
     .toLowerCase()
     .replace(/^repository idea:\s*/i, '')
-    .replace(/^arch:\s*/i, '')
+    .replace(CONVENTIONAL_PREFIX_RE, '')
     .replace(/[^a-z0-9\s]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -721,7 +725,7 @@ export function buildDeferredIdeaRecord(input: {
  * `homedir()`); the pure core does not read process.env.
  */
 export function deferredIdeasPath(repo: string, kookrDir: string): string {
-  const slug = repo.replace(/[/.]/g, '-');
+  const slug = canonicalRepoSlug(repo);
   return `${kookrDir.replace(/\/$/, '')}/playbook-state/deferred-ideas/${slug}.jsonl`;
 }
 

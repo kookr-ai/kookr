@@ -4,6 +4,7 @@ import {
   DEFAULT_MIN_DRIFT_SCORE_DELTA,
   VALUE_DENSITY_SCHEMA,
   buildDeclineRecord,
+  canonicalRepoSlug,
   classifyWorkClass,
   classifyWorkItem,
   compositionSnapshotPath,
@@ -13,6 +14,9 @@ import {
   formatCompositionLine,
   isCosmeticRefactor,
   isProductMetricBlocking,
+  legacyValueDensitySlug,
+  productMetricTitlePatternsForRepo,
+  resolveValueDensityWritePath,
   selectCandidates,
   type RankedCandidate,
 } from './value-density-governor.js';
@@ -60,13 +64,54 @@ describe('isCosmeticRefactor', () => {
 });
 
 describe('isProductMetricBlocking', () => {
-  it('matches labels and title keywords', () => {
+  it('matches generic labels and core title keywords for any repo', () => {
     expect(isProductMetricBlocking('anything', ['product-metric'])).toBe(true);
     expect(isProductMetricBlocking('anything', ['sec-anchor'])).toBe(true);
     expect(isProductMetricBlocking('anything', ['acquisition'])).toBe(true);
-    expect(isProductMetricBlocking('Umbrella: SEC-anchor acceptance truth')).toBe(true);
-    expect(isProductMetricBlocking('Umbrella: acquisition redundancy & failover')).toBe(true);
+    expect(isProductMetricBlocking('feat: move headline metrics')).toBe(true);
+    expect(isProductMetricBlocking('feat: metric-blocking regression')).toBe(true);
     expect(isProductMetricBlocking('chore: tidy logs')).toBe(false);
+  });
+
+  it('scopes Lucy domain terms to jeanibarz/lucy (stripping optional github.com/ prefix)', () => {
+    expect(isProductMetricBlocking('Umbrella: SEC-anchor acceptance truth')).toBe(false);
+    expect(isProductMetricBlocking('Umbrella: acquisition redundancy & failover')).toBe(false);
+    expect(
+      isProductMetricBlocking(
+        'Umbrella: SEC-anchor acceptance truth',
+        [],
+        undefined,
+        productMetricTitlePatternsForRepo('other/repo'),
+      ),
+    ).toBe(false);
+    expect(
+      isProductMetricBlocking(
+        'Umbrella: SEC-anchor acceptance truth',
+        [],
+        undefined,
+        productMetricTitlePatternsForRepo('jeanibarz/lucy'),
+      ),
+    ).toBe(true);
+    expect(
+      isProductMetricBlocking(
+        'Umbrella: acquisition redundancy & failover',
+        [],
+        undefined,
+        productMetricTitlePatternsForRepo('github.com/JeanIbarz/Lucy'),
+      ),
+    ).toBe(true);
+    expect(
+      classifyWorkItem({
+        title: 'feat: EDGAR acceptance check',
+        repo: 'github.com/jeanibarz/lucy',
+      }).productMetricBlocking,
+    ).toBe(true);
+    expect(
+      classifyWorkItem({
+        title: 'feat: EDGAR acceptance check',
+        repo: 'kookr-ai/kookr',
+      }).productMetricBlocking,
+    ).toBe(false);
   });
 });
 
@@ -140,6 +185,59 @@ describe('evaluateAdmission', () => {
     expect(v.action).toBe('admit');
     expect(v.classification.cosmetic).toBe(false);
   });
+
+  it('caps fix: findings strictly for source=architecture-health-check', () => {
+    const nonAhc = evaluateAdmission(
+      { title: 'fix(core): race condition in queue' },
+      { refactorAdmitted: 99 },
+    );
+    expect(nonAhc.action).toBe('admit');
+    expect(nonAhc.classification.valueAdvancing).toBe(true);
+
+    const otherSource = evaluateAdmission(
+      { title: 'fix(core): race condition in queue', source: 'idea-scout' },
+      { refactorAdmitted: 99 },
+    );
+    expect(otherSource.action).toBe('admit');
+    expect(otherSource.classification.valueAdvancing).toBe(true);
+
+    const ahcUnder = evaluateAdmission(
+      {
+        title: 'fix(core): boundary leak in adapter',
+        source: 'architecture-health-check',
+      },
+      { refactorAdmitted: 1 },
+      { maxRefactorPerWindow: 3 },
+    );
+    expect(ahcUnder.action).toBe('admit');
+    expect(ahcUnder.window.refactorAdmitted).toBe(2);
+    expect(ahcUnder.window.remainingRefactorBudget).toBe(1);
+    expect(ahcUnder.classification.valueAdvancing).toBe(true);
+
+    const ahcAtCap = evaluateAdmission(
+      {
+        title: 'fix(core): boundary leak in adapter',
+        source: 'architecture-health-check',
+      },
+      { refactorAdmitted: 3 },
+      { maxRefactorPerWindow: 3 },
+    );
+    expect(ahcAtCap.action).toBe('decline');
+    expect(ahcAtCap.reasonCode).toBe('refactor_cap_reached');
+    expect(ahcAtCap.reason).toMatch(/architecture-health-check source cap reached \(3\/3/i);
+
+    const ahcPm = evaluateAdmission(
+      {
+        title: 'fix(core): product-metric drift',
+        labels: ['product-metric'],
+        source: 'architecture-health-check',
+      },
+      { refactorAdmitted: 99 },
+      { maxRefactorPerWindow: 3 },
+    );
+    expect(ahcPm.action).toBe('admit');
+    expect(ahcPm.classification.productMetricBlocking).toBe(true);
+  });
 });
 
 describe('selectCandidates', () => {
@@ -197,6 +295,27 @@ describe('selectCandidates', () => {
       true,
     );
     expect(result.finalRefactorAdmitted).toBe(3);
+  });
+
+  it('counts admitted AHC fix: candidates toward finalRefactorAdmitted and surplus on cap', () => {
+    const candidates: RankedCandidate[] = [
+      { id: 'f1', title: 'fix(a): boundary leak', source: 'architecture-health-check' },
+      { id: 'f2', title: 'fix(b): boundary leak', source: 'architecture-health-check' },
+      { id: 'f3', title: 'fix(c): boundary leak', source: 'architecture-health-check' },
+      {
+        id: 'p1',
+        title: 'feat: move headline metrics',
+        labels: ['product-metric'],
+      },
+    ];
+    const result = selectCandidates(candidates, { refactorAdmitted: 0 }, {
+      maxRefactorPerWindow: 2,
+    });
+    expect(result.admitted.map((a) => a.id)).toEqual(['f1', 'f2']);
+    expect(result.declined.map((d) => d.id)).toEqual(['f3']);
+    expect(result.declined[0]!.reasonCode).toBe('refactor_cap_reached');
+    expect(result.redirected.map((r) => r.id)).toEqual(['p1']);
+    expect(result.finalRefactorAdmitted).toBe(2);
   });
 });
 
@@ -264,11 +383,21 @@ describe('decline ledger helpers', () => {
     expect(rec.source).toBe('architecture-health-check');
     expect(rec.reasonCode).toBe('cosmetic_subthreshold');
     expect(rec.reason).toBe('cosmetic refactor declined');
+    expect(canonicalRepoSlug('jeanibarz/lucy.v2')).toBe('jeanibarz-lucy-v2');
+    expect(legacyValueDensitySlug('jeanibarz/lucy.v2')).toBe('jeanibarz--lucy.v2');
     expect(declinedIdeasPath('jeanibarz/lucy', '/tmp/kookr')).toBe(
-      '/tmp/kookr/playbook-state/value-density/declined/jeanibarz--lucy.jsonl',
+      '/tmp/kookr/playbook-state/value-density/declined/jeanibarz-lucy.jsonl',
     );
     expect(compositionSnapshotPath('kookr-ai/kookr', '/tmp/kookr')).toBe(
-      '/tmp/kookr/playbook-state/value-density/composition/kookr-ai--kookr.jsonl',
+      '/tmp/kookr/playbook-state/value-density/composition/kookr-ai-kookr.jsonl',
     );
+  });
+
+  it('prefers legacy path only when legacy exists and canonical does not', () => {
+    const canonical = '/tmp/kookr/playbook-state/value-density/declined/jeanibarz-lucy.jsonl';
+    const legacy = '/tmp/kookr/playbook-state/value-density/declined/jeanibarz--lucy.jsonl';
+    expect(resolveValueDensityWritePath(canonical, legacy, (p) => p === legacy)).toBe(legacy);
+    expect(resolveValueDensityWritePath(canonical, legacy, () => true)).toBe(canonical);
+    expect(resolveValueDensityWritePath(canonical, legacy, () => false)).toBe(canonical);
   });
 });

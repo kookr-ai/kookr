@@ -73,6 +73,7 @@ import {
   readPendingRetroVerify,
 } from '../core/retro-verify-queue.js';
 import { EnvironmentBlockerRegistry } from '../core/environment-blocker-registry.js';
+import { parsePaginatedJsonArray } from '../core/effort-split-gh.js';
 import { resolveKookrDataDir } from './kookr-maintenance.js';
 import {
   PROJECT_ISSUE_EMISSION_LIMIT_ENV,
@@ -649,22 +650,30 @@ function searchTotalCount(runGh: (args: string[]) => string, query: string): num
   return Math.max(0, Math.floor(n));
 }
 
+interface GhRestIssue {
+  number?: number;
+  title?: string;
+  state?: string;
+  html_url?: string;
+  url?: string;
+  pull_request?: unknown;
+}
+
 function listOpenIssues(runGh: (args: string[]) => string, repo: string): IssueRef[] {
   const raw = runGh([
-    'issue',
-    'list',
-    '-R',
-    repo,
-    '--state',
-    'open',
-    '--limit',
-    '200',
-    '--json',
-    'number,title,url,state',
+    'api',
+    '--paginate',
+    `repos/${repo}/issues?state=open&per_page=100`,
   ]);
-  const parsed = JSON.parse(raw || '[]') as IssueRef[];
-  if (!Array.isArray(parsed)) throw new Error('gh issue list returned non-array JSON');
-  return parsed;
+  const parsed = parsePaginatedJsonArray<GhRestIssue>(raw);
+  return parsed
+    .filter((item) => item && !item.pull_request)
+    .map((item) => ({
+      number: Number(item.number ?? 0),
+      title: String(item.title ?? ''),
+      ...(item.state !== undefined ? { state: String(item.state) } : {}),
+      ...(item.html_url ?? item.url ? { url: String(item.html_url ?? item.url) } : {}),
+    }));
 }
 
 function printPlanHuman(out: { log: (...a: unknown[]) => void }, plan: EmissionBudgetPlan): void {
