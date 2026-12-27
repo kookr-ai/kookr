@@ -153,4 +153,103 @@ describe('architecture-health-check playbook', () => {
     expect(phase3).toContain('--kookr-dir "$KOOKR_DIR"');
     expect(phase3).toContain('if [ "$ADMIT_PM" != "true" ] && { [ "$ADMIT_REFACTOR" = "true" ] || [ "$ADMIT_CLASS" = "fix" ]; }; then');
   });
+
+  test('supports multi-root auto-detect, excludeGlobs, dated reports, and short-circuit parameters', () => {
+    const byName = new Map(pb.parameters.map((p) => [p.name, p]));
+    expect(byName.get('srcRoot')?.default).toBe('');
+    expect(byName.get('srcRoots')?.default).toBe('');
+    expect(byName.get('excludeGlobs')?.default).toContain('node_modules');
+    expect(byName.get('reportPath')?.default).toBe('');
+    expect(byName.get('force')?.default).toBe('false');
+    expect(byName.get('wipCap')?.default).toBe('5');
+    expect(byName.get('minChangedFiles')?.default).toBe('3');
+    expect(byName.get('minChangedLines')?.default).toBe('100');
+    expect(byName.get('maxNoChangeStreak')?.default).toBe('2');
+
+    const phase0 = pb.body.slice(
+      pb.body.indexOf('## Phase 0 —'),
+      pb.body.indexOf('## Phase 1 —'),
+    );
+    expect(phase0).toContain('os.path.realpath');
+    expect(phase0).toContain('os.path.commonpath');
+    expect(phase0).toContain('auto_candidates');
+    expect(phase0).toContain('division-by-zero guard');
+    expect(phase0).toContain('RUNS_DIR="$STATE_DIR/runs"');
+    expect(phase0).toContain('REPORT_PATH="$RUNS_DIR/$(date -u +%Y%m%d-%H%M).md"');
+    expect(phase0).toContain('state.json');
+    expect(phase0).toContain('"noChangeStreak"');
+    expect(phase0).toContain('"reconsideredKeys"');
+    expect(phase0).not.toContain('"driftScore"');
+    expect(phase0).not.toContain('"recentlyFiledPaths"');
+    expect(phase0).not.toContain('"findings"');
+    expect(phase0).toContain('git status --porcelain');
+    expect(phase0).toContain('git merge-base --is-ancestor');
+    expect(phase0).toContain('--numstat');
+    expect(phase0).toContain('<!-- kookr-ahc-finding -->');
+    expect(phase0).toContain('kookr chain stop --reason');
+    expect(phase0).toContain('WIP cap reached');
+    expect(phase0).toContain('No qualifying code changes');
+    expect(phase0.indexOf('Unchanged-code check (first)')).toBeLessThan(
+      phase0.indexOf('WIP-cap check (second)'),
+    );
+  });
+
+  test('activates Phase 1D, cross-root checks, harness fallback, and same-run batching', () => {
+    const phase1 = pb.body.slice(
+      pb.body.indexOf('## Phase 1 —'),
+      pb.body.indexOf('## Phase 2 —'),
+    );
+    expect(phase1).toContain('Cross-harness fallback');
+    expect(phase1).toContain('plugin/agents/*.md');
+    expect(phase1).toContain('architecture-drift-signals');
+    expect(phase1).toContain('### 1D. Architecture Drift & Reductive Health (`architecture-drift-detector`)');
+    expect(phase1).toContain('docs/system-models/');
+    expect(phase1).toContain('docs/rfc-*.md');
+    expect(phase1).toContain('never propose re-enabling disabled GitHub Actions');
+    expect(phase1).toContain('per-root FP001');
+    expect(phase1).toContain('cross-root FP002 / FP006');
+    expect(phase1).toContain('cross-root cycles');
+
+    const phase2 = pb.body.slice(
+      pb.body.indexOf('## Phase 2 —'),
+      pb.body.indexOf('## Large-Refactor Threshold'),
+    );
+    expect(phase2).toContain('### Same-Run Finding Batching');
+    expect(phase2).toContain('label homogeneity');
+    expect(phase2).toContain('#4621');
+    expect(phase2).toContain('#4623');
+    expect(phase2).toContain('cross-issue file-path hard-dedupe');
+  });
+
+  test('wires anti-churn contract, scoped deferred-ideas resurfacing, defer flags, and clean state checkpoint', () => {
+    expect(phase3).toContain('**Implementation contract:**');
+    expect(phase3).toContain('deferred-ideas/${REPO_SLUG}.jsonl');
+    expect(phase3).toContain("row.get('source') != 'architecture-health-check'");
+    expect(phase3).toContain("row.get('reasonCode') == 'deferred_depth_cap'");
+    expect(phase3).toContain('timedelta(days=14)');
+    expect(phase3).toContain('reconsideredKeys');
+    expect(phase3).toContain('--state all');
+    expect(phase3).toContain('--reason-code deferred_budget');
+    expect(phase3).toContain('--reason-code declined_value_density');
+    expect(phase3).toContain('--allowed-budget "$ALLOWED"');
+    expect(phase3).toContain('--open-backlog "$OPEN_BACKLOG"');
+    expect(phase3).toContain('--finding-key "$FINDING_KEY"');
+    expect(phase3).toContain('STATE_CLEAN=0');
+    expect(phase3).toContain('### Commit Checkpoint (`state.json`)');
+    expect(phase3).toContain('os.replace(tmp, state_path)');
+    expect(phase3).toContain("'noChangeStreak': 0");
+  });
+
+  test('avoids GNU-only and bash-4-only shell idioms in embedded scripts', () => {
+    const bashBlocks = Array.from(
+      pb.body.matchAll(/```bash\n([\s\S]*?)```/g),
+      (m) => m[1] ?? '',
+    ).join('\n');
+    expect(bashBlocks.length).toBeGreaterThan(0);
+    expect(bashBlocks).not.toMatch(/\breadlink\s+-f\b/);
+    expect(bashBlocks).not.toMatch(/\bmapfile\b|\breadarray\b/);
+    expect(bashBlocks).not.toMatch(/\bdeclare\s+-A\b/);
+    expect(bashBlocks).not.toMatch(/\bsed\s+-i\b/);
+    expect(bashBlocks).not.toMatch(/\$\{[A-Za-z_][A-Za-z0-9_]*,,\}/);
+  });
 });

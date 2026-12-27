@@ -469,7 +469,11 @@ kookr emission version [--repo-dir PATH] [OPTIONS]
 | `--retro-verify-threshold <N>` | plan, override | Queue depth at/above which emission is withheld (default `0` = any pending debt). |
 | `--no-retro-verify-coupling` | plan, override | Disable the `ci_blind_debt` gate (do not read the queue). |
 | `--tolerance-blocker <type:scope>` | plan, override | Refuse emission when that external blocker already has a tolerance regime (#1702). |
-| `--body-preview <text>` | defer | Optional body snippet stored on defer. |
+| `--body-preview <text>` | defer | Optional body snippet stored on defer (truncated to 500 chars). |
+| `--open-backlog <N>` | defer | Optional open-issue backlog count stored on defer (non-negative integer). |
+| `--allowed-budget <N>` | defer | Optional allowed budget stored on defer (non-negative integer). |
+| `--reason-code <code>` | defer | Optional machine reason code (e.g. `deferred_budget`, `declined_value_density`, `deferred_depth_cap`). Stored on the deferred-ideas record and used as `refusalCode` in `emission-audit.jsonl` (defaults to `deferred`). |
+| `--finding-key <key>` | defer | Optional stable finding key (1–200 non-whitespace characters) stored on the deferred-ideas record and audit entry for later resurfacing. |
 | `--kookr-dir <PATH>` | plan, override, dedupe, defer | State root for project configuration, override audit, and deferred ideas (default `~/.kookr`). |
 | `--retro-verify-dir <PATH>` | plan, metrics | Override retro-verify queue dir (default `~/.kookr/playbook-state/retro-verify-queue` or `KOOKR_RETRO_VERIFY_QUEUE_DIR`). |
 | `--repo-dir <PATH>` | version | Local checkout to compare against `origin/main`. |

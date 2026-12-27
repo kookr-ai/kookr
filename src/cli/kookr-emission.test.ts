@@ -299,8 +299,105 @@ describe('runEmissionCli', () => {
     expect(JSON.parse(io.auditLines[0]!.line)).toMatchObject({
       event: 'filing_attempt',
       outcome: 'refused',
+      refusalCode: 'deferred',
       candidateTitle: 'Repository idea: deferred thing',
     });
+  });
+
+  it('passes openBacklog, allowedBudget, reasonCode, and findingKey through defer to both logs', async () => {
+    const io = mkIo();
+    const lines: Array<{ path: string; line: string }> = [];
+    const code = await runEmissionCli(
+      [
+        'defer',
+        '--repo',
+        'kookr-ai/kookr',
+        '--title',
+        'arch: split hub module',
+        '--source',
+        'architecture-health-check',
+        '--open-backlog',
+        '17',
+        '--allowed-budget',
+        '0',
+        '--reason-code',
+        'deferred_budget',
+        '--finding-key',
+        'split-hub-module-0123456789ab',
+        '--reason',
+        'over emission budget (allowed=0)',
+        '--json',
+        '--kookr-dir',
+        '/tmp/kookr-emission-test',
+      ],
+      {
+        ...io,
+        now: () => new Date('2026-12-27T00:00:00.000Z'),
+        appendLine: (path, line) => lines.push({ path, line }),
+      },
+    );
+    expect(code).toBe(0);
+    expect(lines).toHaveLength(1);
+    const rec = JSON.parse(lines[0]!.line);
+    expect(rec).toMatchObject({
+      deferredAt: '2026-12-27T00:00:00.000Z',
+      repo: 'kookr-ai/kookr',
+      title: 'arch: split hub module',
+      source: 'architecture-health-check',
+      openBacklogCount: 17,
+      allowedBudget: 0,
+      reasonCode: 'deferred_budget',
+      findingKey: 'split-hub-module-0123456789ab',
+      reason: 'over emission budget (allowed=0)',
+    });
+    expect(JSON.parse(io.auditLines[0]!.line)).toMatchObject({
+      event: 'filing_attempt',
+      outcome: 'refused',
+      refusalCode: 'deferred_budget',
+      candidateTitle: 'arch: split hub module',
+      source: 'architecture-health-check',
+      openBacklogCount: 17,
+      allowedBudget: 0,
+      findingKey: 'split-hub-module-0123456789ab',
+    });
+  });
+
+  it.each([
+    ['negative open-backlog', ['--open-backlog', '-1']],
+    ['float open-backlog', ['--open-backlog', '2.5']],
+    ['non-numeric open-backlog', ['--open-backlog', 'abc']],
+    ['empty open-backlog', ['--open-backlog', '']],
+    ['negative allowed-budget', ['--allowed-budget', '-2']],
+    ['float allowed-budget', ['--allowed-budget', '1.1']],
+    ['scientific allowed-budget', ['--allowed-budget', '1e2']],
+    ['empty reason-code', ['--reason-code', '   ']],
+    ['invalid reason-code', ['--reason-code', 'bad code!']],
+    ['empty finding-key', ['--finding-key', '  ']],
+    ['whitespace finding-key', ['--finding-key', 'key with space']],
+  ])('rejects %s on defer with exit code 2', async (_label, badFlags) => {
+    const io = mkIo();
+    const lines: Array<{ path: string; line: string }> = [];
+    const code = await runEmissionCli(
+      [
+        'defer',
+        '--repo',
+        'kookr-ai/kookr',
+        '--title',
+        'arch: bad flag test',
+        '--source',
+        'architecture-health-check',
+        ...badFlags,
+        '--kookr-dir',
+        '/tmp/kookr-emission-test',
+      ],
+      {
+        ...io,
+        appendLine: (path, line) => lines.push({ path, line }),
+      },
+    );
+    expect(code).toBe(2);
+    expect(lines).toHaveLength(0);
+    expect(io.auditLines).toHaveLength(0);
   });
 
   it('returns 2 on missing required flags', async () => {

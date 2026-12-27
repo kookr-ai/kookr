@@ -126,6 +126,12 @@ Options:
                           already has a tolerance regime in the env-blocker
                           registry, emission is refused (#1702).
   --body-preview <text>   Optional body snippet stored on defer.
+  --open-backlog <N>      Optional open backlog count stored on defer (non-negative int).
+  --allowed-budget <N>    Optional allowed budget stored on defer (non-negative int).
+  --reason-code <code>    Optional machine reason code on defer (e.g. deferred_budget,
+                          declined_value_density, deferred_depth_cap). Also used as
+                          refusalCode in emission-audit.jsonl (default: deferred).
+  --finding-key <key>     Optional stable finding key stored on defer for resurfacing.
   --kookr-dir <PATH>      State root for audit, override and deferred state (default: ~/.kookr).
   --retro-verify-dir <PATH>
                           Retro-verify queue dir (default: ~/.kookr/playbook-state/retro-verify-queue
@@ -186,6 +192,10 @@ interface ParsedArgs {
   source: string | null;
   reason: string | null;
   bodyPreview: string | null;
+  openBacklog: number | null;
+  allowedBudget: number | null;
+  reasonCode: string | null;
+  findingKey: string | null;
   threshold: number;
   constrained: number;
   drainWindow: number;
@@ -228,6 +238,10 @@ export function parseEmissionArgs(argv: string[]): ParsedArgs {
     source: null,
     reason: null,
     bodyPreview: null,
+    openBacklog: null,
+    allowedBudget: null,
+    reasonCode: null,
+    findingKey: null,
     threshold: DEFAULT_OPEN_BACKLOG_THRESHOLD,
     constrained: DEFAULT_CONSTRAINED_BUDGET,
     drainWindow: NET_BACKLOG_DELTA_WINDOW_DAYS,
@@ -256,6 +270,30 @@ export function parseEmissionArgs(argv: string[]): ParsedArgs {
       const n = Number(raw);
       if (!Number.isFinite(n)) throw new EmissionUsageError(`${label} must be a number (got ${raw})`);
       return n;
+    };
+    const parseNonNegInt = (label: string, raw: string): number => {
+      if (!/^\d+$/.test(raw)) {
+        throw new EmissionUsageError(`${label} must be a non-negative integer (got ${raw})`);
+      }
+      const n = Number(raw);
+      if (!Number.isSafeInteger(n)) {
+        throw new EmissionUsageError(`${label} must be a safe non-negative integer (got ${raw})`);
+      }
+      return n;
+    };
+    const parseReasonCode = (raw: string): string => {
+      const trimmed = raw.trim();
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/.test(trimmed)) {
+        throw new EmissionUsageError(`--reason-code must be a non-empty identifier (got ${raw})`);
+      }
+      return trimmed;
+    };
+    const parseFindingKey = (raw: string): string => {
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > 200 || /\s/.test(trimmed)) {
+        throw new EmissionUsageError(`--finding-key must be 1-200 non-whitespace characters (got ${raw})`);
+      }
+      return trimmed;
     };
 
     if (tok === '-h' || tok === '--help' || tok === 'help') {
@@ -286,6 +324,18 @@ export function parseEmissionArgs(argv: string[]): ParsedArgs {
       out.reason = tok.includes('=') ? tok.slice('--reason='.length) : eat();
     } else if (tok === '--body-preview' || tok.startsWith('--body-preview=')) {
       out.bodyPreview = tok.includes('=') ? tok.slice('--body-preview='.length) : eat();
+    } else if (tok === '--open-backlog' || tok.startsWith('--open-backlog=')) {
+      const raw = tok.includes('=') ? tok.slice('--open-backlog='.length) : eat();
+      out.openBacklog = parseNonNegInt('--open-backlog', raw);
+    } else if (tok === '--allowed-budget' || tok.startsWith('--allowed-budget=')) {
+      const raw = tok.includes('=') ? tok.slice('--allowed-budget='.length) : eat();
+      out.allowedBudget = parseNonNegInt('--allowed-budget', raw);
+    } else if (tok === '--reason-code' || tok.startsWith('--reason-code=')) {
+      const raw = tok.includes('=') ? tok.slice('--reason-code='.length) : eat();
+      out.reasonCode = parseReasonCode(raw);
+    } else if (tok === '--finding-key' || tok.startsWith('--finding-key=')) {
+      const raw = tok.includes('=') ? tok.slice('--finding-key='.length) : eat();
+      out.findingKey = parseFindingKey(raw);
     } else if (tok === '--threshold' || tok.startsWith('--threshold=')) {
       out.threshold = tok.includes('=')
         ? Number(tok.slice('--threshold='.length))
@@ -1230,6 +1280,7 @@ export async function runEmissionCli(
       const repo = requireRepo(args.repo);
       if (!args.title) throw new EmissionUsageError('--title is required for defer');
       if (!args.source) throw new EmissionUsageError('--source is required for defer');
+      const refusalCode = (args.reasonCode ?? 'deferred').slice(0, 100);
       appendAudit(
         emissionAuditPath(args.kookrDir),
         JSON.stringify(auditRecord(now(), {
@@ -1240,7 +1291,10 @@ export async function runEmissionCli(
           candidateTitle: args.title.slice(0, 500),
           source: args.source.slice(0, 200),
           reason: (args.reason ?? 'over emission budget').slice(0, 500),
-          refusalCode: 'deferred',
+          refusalCode,
+          ...(args.findingKey ? { findingKey: args.findingKey } : {}),
+          ...(args.openBacklog !== null ? { openBacklogCount: args.openBacklog } : {}),
+          ...(args.allowedBudget !== null ? { allowedBudget: args.allowedBudget } : {}),
         })),
       );
       const path = deferredIdeasPath(repo, args.kookrDir);
@@ -1250,6 +1304,10 @@ export async function runEmissionCli(
         reason: args.reason ?? 'over emission budget',
         source: args.source,
         bodyPreview: args.bodyPreview ?? undefined,
+        ...(args.openBacklog !== null ? { openBacklogCount: args.openBacklog } : {}),
+        ...(args.allowedBudget !== null ? { allowedBudget: args.allowedBudget } : {}),
+        ...(args.reasonCode ? { reasonCode: args.reasonCode } : {}),
+        ...(args.findingKey ? { findingKey: args.findingKey } : {}),
         now: now(),
       });
       appendLine(path, JSON.stringify(record));
