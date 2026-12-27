@@ -1,140 +1,100 @@
 ---
 name: architecture-drift-signals
 group: design-analysis
-description: Detect AI-induced architecture drift by measuring file-size distribution, layer-boundary violations, and dependency-graph corruption. Use to score structural health, spot drift hotspots, and produce a drift report.
-keywords: architecture drift, AI-generated code, layer boundary, circular dependency, god module, file size distribution, drift ratio, structural entropy, dependency graph, AI chaos index, local optimization, fan-in, fan-out, oversized file, LOC threshold
+description: Language-agnostic, multi-root signals for detecting AI-induced architecture drift — file-size distribution (FP001), layer-boundary violations (FP002), circular dependencies (FP006), drift-score formula, and compact per-stack offline commands.
+keywords: architecture drift, AI-generated code, layer boundary, circular dependency, god module, file size distribution, drift ratio, structural entropy, dependency graph, AI chaos index, fan-in, fan-out, oversized file, LOC threshold, multi-root, polyglot
 related: monorepo-architecture, safe-refactoring, dependency-injection-patterns, domain-driven-design
 ---
 
 # Architecture Drift Signals
 
-How AI-generated codebases degrade — and how to measure it. Architecture drift is a **cumulative** failure pattern: no single commit is the culprit, but after 200 prompt sessions the layer boundaries have dissolved. Every individual change looked locally reasonable at review time.
+How AI-generated codebases degrade — and how to measure it across any language and one or more source roots (`srcRoots`). Drift is **cumulative**: no single commit breaks the design, but over hundreds of sessions boundaries dissolve because every local change took the shortest path.
 
-This skill gives you the **quantitative signals**, **thresholds**, and **detection commands** to measure drift before it becomes unrecoverable.
-
-## The Mechanism (why AI codebases drift)
-
-Three reinforcing root causes:
+## Why Drift Compounds
 
 | Code | Root cause | Mechanism |
 |------|-----------|-----------|
-| RC01 | **Local optimization** | Each prompt session solves the immediate problem in the most convenient location. The AI has no cross-session memory of which layer a concept belongs in, so business logic lands in UI components, DB queries in route handlers, etc. |
-| RC02 | **Dependency-graph corruption** | Drift manifests as cycles, cross-layer imports, and hub modules. Once cycles exist, every subsequent prompt has unpredictable blast radius — which accelerates further corruption. |
-| RC03 | **Structural entropy** | Entropy only increases. The more drift has accumulated, the higher the cost of "doing it the right way", so under pressure the most convenient location wins — again. |
-
-**Implication**: drift is self-reinforcing. The earlier you measure, the cheaper remediation is.
+| RC01 | **Local optimization** | Each session puts logic in the most convenient file, leaking domain rules into UI/routes and I/O into core. |
+| RC02 | **Dependency-graph corruption** | Cycles, cross-layer imports, and hub modules widen blast radius and accelerate further corruption. |
+| RC03 | **Structural entropy** | Rising remediation cost nudges future changes back toward the convenient hotspot. |
 
 ## The Three Detection Signals
 
-### FP001 — File-size distribution (the drift fingerprint)
+Measure over the **union of all supplied `srcRoots`**, excluding tests, fixtures, generated code, build outputs, and vendor trees.
 
-Oversized files are the clearest aggregate signal: each prompt session added logic to the most convenient file, and over time those files inflate past any coherent responsibility.
+### FP001 — File-size distribution (drift fingerprint)
 
-```bash
-# Distribution of file sizes (TypeScript src/ tree)
-find src -name "*.ts" -o -name "*.tsx" 2>/dev/null | \
-  grep -v -E '\.test\.ts|\.spec\.ts|__fixtures__' | \
-  xargs wc -l 2>/dev/null | grep -v total | \
-  awk '{
-    if ($1 < 100) small++
-    else if ($1 < 300) medium++
-    else if ($1 < 500) large++
-    else critical++
-    total++
-  }
-  END {
-    print "< 100 LOC (healthy):", small, "files"
-    print "100-300 LOC (acceptable):", medium, "files"
-    print "300-500 LOC (warning):", large, "files"
-    print "> 500 LOC (drift signal):", critical, "files"
-    printf "Drift ratio: %.1f%%\n", (critical/total)*100
-  }'
+Oversized files reveal where sessions repeatedly appended logic instead of placing it behind clean boundaries.
 
-# Top 10 drift hotspots
-find src -name "*.ts" -o -name "*.tsx" | \
-  grep -v -E '\.test\.ts|\.spec\.ts|__fixtures__' | \
-  xargs wc -l 2>/dev/null | sort -rn | head -11 | tail -10
-```
+- Bucket every production source file across all `srcRoots`: `<100` (healthy), `100–300` (acceptable), `300–500` (warning), `>500` LOC (drift signal).
+- `drift_ratio_pct = 100 * (files_over_500_loc / total_files)`.
+- Pull the **top-10 largest files** across all roots as drift hotspots and read them first.
 
-**Severity thresholds**:
+| Drift ratio (% files > 500 LOC) | Severity | Interpretation |
+|---------------------------------|----------|----------------|
+| 0–5% | Healthy | Boundaries intact |
+| 5–15% | Watch | Early drift; a few hotspots forming |
+| 15–30% | **Significant** | Boundaries eroding; folders no longer reflect logic |
+| > 30% | **Critical** | Architecture dissolved; folder names mislead |
 
-| Drift ratio (% of files > 500 LOC) | Severity | Interpretation |
-|-----------------------------------|----------|----------------|
-| 0-5% | Healthy | Boundaries intact |
-| 5-15% | Watch | Early drift; a few hotspots forming |
-| 15-30% | **Significant** | Boundaries eroding; folder structure no longer reflects logic distribution |
-| > 30% | **Critical** | Architecture has dissolved; folder names are misleading |
+### FP002 — Layer-boundary violations
 
-The **top-10 largest files** are the drift hotspots — where the most architectural violations have compounded. Read them first.
-
-### FP002 — Layer-boundary violations (logic in the wrong layer)
-
-**Example layer order** (substitute your own — every project's layer naming differs). The pattern is "outer depends on inner only", with a thin shared protocol-types tier:
+Every repo orders dependencies **outer → inner** (with a thin shared contract/types tier). Substitute the repo's own names, or infer them from directory layout when `layeringRules` is empty:
 
 ```
-frontend → server → adapters → core
-                                ↓
-                        (shared: protocol types only)
+UI / CLI / entry points  →  server / orchestration  →  adapters / I/O  →  core / domain
+                                                                               ↓
+                                                                   (shared: types/contracts)
 ```
 
-Violations to detect:
-
-```bash
-# Core importing outward (most severe — breaks isolation)
-grep -rn "from ['\"]\.\./\(server\|adapters\|frontend\)" src/core/ 2>/dev/null
-
-# Adapters importing server/frontend
-grep -rn "from ['\"]\.\./\(server\|frontend\)" src/adapters/ 2>/dev/null
-
-# Server importing frontend
-grep -rn "from ['\"]\.\./frontend" src/server/ 2>/dev/null
-
-# Business logic in UI components (React/TSX)
-grep -rn "fetch\|axios\|prisma\.\|db\." --include="*.tsx" src/frontend/ 2>/dev/null | \
-  grep -v -E "import|//|\.test\.|\.stories\."
-
-# DB queries / transport concerns in core (layer leak downward into domain)
-grep -rn "fetch\|WebSocket\|http\.\|express\|hono" --include="*.ts" src/core/ 2>/dev/null | \
-  grep -v -E "import type|//|\.test\."
-```
-
-**Severity thresholds**:
+Check both **within-root** and **cross-root** internal edges. Classify findings as:
 
 | Finding | Severity |
 |---------|----------|
-| Any `core → outer` runtime import | Critical (isolation broken) |
-| Any `adapters → server/frontend` runtime import | Critical |
-| Any direct DB/transport call inside `core/` | Critical |
-| Business logic (pricing, auth, validation rules) in UI components | Critical (testability destroyed) |
-| `import type` crossing layers | Minor (no runtime coupling) |
-| `server → frontend` imports | Major |
+| Any inner → outer runtime/link-time import (e.g., `core → server/UI`) | Critical (isolation broken) |
+| Any adapter/I/O → UI/entry-point runtime import | Critical |
+| Direct DB, network, HTTP, or transport calls inside core/domain | Critical |
+| Domain/business logic embedded in UI components or view templates | Critical (testability broken) |
+| Outer-adjacent inversion (e.g., `server → UI`) | Major |
+| Type-only cross-layer edge (`import type`, `if TYPE_CHECKING:`) | Minor (no runtime coupling) |
 
-### FP006 — Circular dependencies (graph-corruption signal)
+### FP006 — Circular dependencies & hubs
 
-```bash
-# Install-free circular-dep check (uses npx)
-npx --yes madge --circular --extensions ts,tsx src/ 2>/dev/null
-
-# Files with broad import surface (potential hub/god modules)
-find src -name "*.ts" -o -name "*.tsx" | grep -v -E '\.test\.' | while read f; do
-  count=$(grep -c "^import" "$f" 2>/dev/null || echo 0)
-  echo "$count $f"
-done | sort -rn | head -10
-```
-
-**Severity thresholds**:
+Build one directed graph over all `srcRoots` using the offline extraction commands in the Stack Appendix below (never run network installs such as `npx --yes`).
 
 | Count | Severity | Interpretation |
 |-------|----------|----------------|
 | 0 cycles | Healthy | DAG intact |
-| 1-2 cycles | Major | Isolation compromised in those clusters |
-| ≥ 3 cycles | **Critical** | Blast radius of any change is unpredictable |
-| File with > 15 imports | Watch | Potential hub coupling many domains |
-| File with fan-in > 10 | Watch | God module; change-magnet |
+| 1–2 cycles | Major | Isolation compromised in those clusters |
+| ≥ 3 cycles | **Critical** | Blast radius is unpredictable |
+| File with > 15 imports/includes | Watch | Potential hub coupling many domains |
+| File with fan-in > 10 | Watch | God module; change magnet |
+
+## Stack Appendix (offline-only commands)
+
+Pick the row(s) matching the languages in `srcRoots`. Always run locally; treat optional third-party tools as **only if already installed** (never `npx --yes` or `pip install`).
+
+| Stack | Extensions (exclude tests/gen) | Import / Include Extraction | Cycle Check (offline) | Static Gate & Ratchet Checks |
+|-------|-------------------------------|-----------------------------|-----------------------|------------------------------|
+| **TS / JS** | `.ts .tsx .js .jsx .mjs .cjs` (skip `.test.*`, `.spec.*`, `__fixtures__`, `dist/`) | `rg -n "(from\|import\s*\()\|require\("` on internal relative/alias paths; separate `import type` | Use local `node_modules/.bin/madge --circular` **only if already installed**; else DFS over extracted edges | `tsc --noEmit`, local `eslint` config; audit `eslint-disable` / `@ts-ignore` / `@ts-expect-error` counts |
+| **Python** | `.py` (skip `test_*.py`, `*_test.py`, `tests/`, `__pycache__/`, `.venv/`) | Stdlib `python3 -c` using `ast.parse` on `Import`/`ImportFrom` (skip `if TYPE_CHECKING:` for runtime graph) | DFS over `ast` graph (or local `lint-imports` if installed) | `ruff check`, `mypy`/`pyright` scope in `pyproject.toml`; audit `[tool.ruff.lint.per-file-ignores]`, `# noqa`, `# type: ignore` |
+| **C / C++ / CUDA** | `.c .h .cc .cpp .hpp .inc .cu .cuh` (skip `build/`, `third_party/`, `vendor/`) | `rg -n '^\s*#\s*include\s*"'` across all roots; verify `.c`/`.cu`/`.h`/`.inc` declaration/definition parity | DFS over local `#include "..."` graph (flag mutual header includes lacking forward decls) | Compiler `-Wall -Wextra` (plus `-Wconversion` if used); check native vs WASM/CUDA build-flag or macro drift |
+| **Go** | `.go` (skip `*_test.go`, `vendor/`, generated `*.pb.go`) | `go list -f '{{.ImportPath}} -> {{.Imports}}' ./...` (module-prefixed edges) | `go list` rejects package cycles; inspect cross-package hubs + DFS if analyzing file-level clusters | `go vet ./...`, `golangci-lint` (if installed); audit `//nolint` suppressions |
+| **Rust** | `.rs` (skip `target/`, inline `#[cfg(test)]` blocks) | `cargo metadata --no-deps` for crate edges; `rg -n '^\s*(pub\s+)?use\s+(crate\|super\|self)'` for intra-crate | DFS over `use` / `mod` graph; crate cycles rejected by `cargo` | `cargo clippy` (if installed); audit `#[allow(...)]` scope and workspace-wide lint settings |
+| **Generic fallback** | Repo source exts (skip tests, build, vendor, lockfiles) | `rg -n` for language import/include/use/require keywords resolved to local files | Inline Python DFS over extracted `(src, dst)` pairs | Inspect `Makefile`, build scripts, and pre-push/local test runners for missing checks or blanket suppressions |
+
+Example multi-root **FP001** LOC scan (adapt `-name` patterns from the Stack Appendix):
+
+```bash
+# Example: pass one or more roots via ROOTS="src viewer sim"
+for r in $ROOTS; do find "$r" -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.py' -o -name '*.c' -o -name '*.h' -o -name '*.cu' \); done \
+  | grep -Ev '(\.test\.|\.spec\.|(^|/)test_|_test\.|__fixtures__|__pycache__|/tests/|/dist/|/build/|/vendor/)' \
+  | sort -u | xargs wc -l 2>/dev/null | awk 'NF>=2 && $2!="total"{n++; if($1>500)c++; print $1, $2} END{printf "total=%d >500=%d ratio=%.1f%%\n", n, c, (n?100*c/n:0)}'
+```
 
 ## Drift Score (synthesis)
 
-Combine the three signals into a single score (0-100, higher = worse):
+Preserve these exact weights so scores stay comparable across runs and repos:
 
 ```
 drift_score = 40 * min(drift_ratio_pct / 30, 1.0)      # FP001 weight: 40
@@ -148,47 +108,28 @@ where:
 
 | Score | Band | Recommendation |
 |-------|------|----------------|
-| 0-15 | Healthy | Monitor; no action |
-| 16-40 | Watch | Address top-3 hotspots within the next few PRs |
-| 41-70 | **Stabilize** | Stop adding features to the drift hotspots; break cycles; enforce boundaries via lint |
-| 71-100 | **Cap & Grow** | Freeze legacy zone; new features in isolated modules with enforced boundaries |
+| 0–15 | Healthy | Monitor; no action |
+| 16–40 | Watch | Address top-3 hotspots within the next few PRs |
+| 41–70 | **Stabilize** | Stop adding features to hotspots; break cycles; enforce local boundary gates |
+| 71–100 | **Cap & Grow** | Freeze legacy zone; build new features in isolated modules with enforced boundaries |
 
-These weights match the emphasis in the source guide (architecture drift weighted ~25% of the AI Chaos Index, file-size distribution called the "drift fingerprint").
-
-## Drift Trajectory (diagnostic timeline)
-
-Use this to estimate how far drift has progressed and place findings on a curve:
+## Drift Trajectory
 
 ```
-Week 1-4  Launch           Folder structure reflects intent. Drift ratio ~0%.
-Month 2   First violations A pricing calc lands in a UI component. Drift ratio ~5%.
-Month 3   Velocity drops   Largest file ~400 LOC. First cycle forms — undetected.
-Month 4   Naming divergence Same concept named 3 ways. Onboarding cost rises.
-Month 5   Folder lies      Folder structure no longer matches actual logic distribution.
-Month 6   Structural debt  Drift ratio >15%, several cycles, business logic in >20 UI files.
+Early    Folder layout matches intent. Drift ratio ~0%.
+Watch    First cross-layer leaks appear. Drift ratio ~5%.
+Mid      Hotspots reach ~400 LOC. First cycles form unnoticed.
+Late     Naming diverges; folder layout lies about ownership.
+Debt     Drift ratio >15%, multiple cycles, logic scattered across UI/routes.
 ```
-
-**Critical insight**: the cost of remediation grows **non-linearly** — not because individual violations get harder to fix, but because they become interdependent.
-
-## Why drift is the root of other pains
-
-| Observable pain | Drift mechanism that enables it |
-|-----------------|---------------------------------|
-| Fragile systems, unpredictable blast radius | Eroded boundaries (FP002) + cycles (FP006) |
-| Regression fear | No layer isolation → changes leak across modules without tests catching it |
-| Hidden technical debt | Structural entropy accumulates invisibly between commits |
-| "Afraid to regenerate" | Custom logic intermixed with generated code because layer separation is gone |
-
-Fixing drift is therefore a **precondition** for solving these other pains — not an optional cleanup.
 
 ## Remediation Sequence
 
-1. **Measure** — run the three scans above, produce the drift score, list hotspots.
-2. **Stabilize** — fix the top layer violations, break the critical cycles, establish a dependency-cruiser or ESLint boundary rule so violations can't merge silently.
-3. **Cap & Grow** — freeze legacy hotspots (don't rewrite), build new features in isolated modules with enforced boundaries. The legacy code doesn't need to be perfect; it needs to be *stable*.
+1. **Measure** — run FP001/FP002/FP006 over all `srcRoots`, compute the score, list hotspots.
+2. **Stabilize** — fix top layer violations, break critical cycles, add local lint/typecheck/import-boundary gates (do **not** propose re-enabling intentionally disabled remote CI).
+3. **Cap & Grow** — freeze legacy hotspots; add new capabilities in isolated modules with enforced boundaries.
 
 ## How to use this skill
 
-- **Agents**: `architecture-drift-detector`, `architecture-smell-scanner`, and `dependency-graph-analyzer` should reference this skill for thresholds and detection commands so their findings stay consistent.
-- **Pre-push / pre-PR**: spot-check the drift ratio on changed files. A PR that pushes a file past 500 LOC or introduces a new cycle is a drift event.
-- **Periodic**: run the full scan monthly, track the drift score over time. A rising score is the earliest warning; by the time velocity complaints arrive, months of drift have already accumulated.
+- **Agents**: `architecture-drift-detector`, `architecture-smell-scanner`, `dependency-graph-analyzer`, and `module-interface-auditor` share this rubric and Stack Appendix so findings and scores stay consistent.
+- **Pre-PR / Periodic**: flag any PR pushing a file past 500 LOC or adding a cycle; track the drift score over time.
