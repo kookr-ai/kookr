@@ -246,6 +246,43 @@ describe('deferred idea helpers', () => {
     });
   });
 
+  it('includes optional reasonCode and findingKey when provided and omits empty values', () => {
+    const withMeta = buildDeferredIdeaRecord({
+      repo: 'kookr-ai/kookr',
+      title: 'arch: split god module',
+      reason: 'over emission budget',
+      source: 'architecture-health-check',
+      openBacklogCount: 42,
+      allowedBudget: 0,
+      reasonCode: 'deferred_budget',
+      findingKey: 'split-god-module-deadbeef1234',
+      now: new Date('2026-12-27T00:00:00.000Z'),
+    });
+    expect(withMeta).toEqual({
+      deferredAt: '2026-12-27T00:00:00.000Z',
+      repo: 'kookr-ai/kookr',
+      title: 'arch: split god module',
+      reason: 'over emission budget',
+      source: 'architecture-health-check',
+      openBacklogCount: 42,
+      allowedBudget: 0,
+      reasonCode: 'deferred_budget',
+      findingKey: 'split-god-module-deadbeef1234',
+    });
+
+    const withEmpty = buildDeferredIdeaRecord({
+      repo: 'kookr-ai/kookr',
+      title: 'arch: skip empties',
+      reason: 'over emission budget',
+      source: 'architecture-health-check',
+      reasonCode: '',
+      findingKey: '',
+      now: new Date('2026-12-27T00:00:00.000Z'),
+    });
+    expect(withEmpty).not.toHaveProperty('reasonCode');
+    expect(withEmpty).not.toHaveProperty('findingKey');
+  });
+
   it('slugs the deferred-ideas path', () => {
     expect(deferredIdeasPath('kookr-ai/kookr', '/tmp/.kookr')).toBe(
       '/tmp/.kookr/playbook-state/deferred-ideas/kookr-ai-kookr.jsonl',

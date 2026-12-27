@@ -240,6 +240,8 @@ export interface DeferredIdeaRecord {
   bodyPreview?: string;
   openBacklogCount?: number;
   allowedBudget?: number;
+  reasonCode?: string;
+  findingKey?: string;
 }
 
 export type OperatorOverrideStateStatus = 'claimed' | 'granted' | 'refused';
@@ -276,6 +278,9 @@ export interface EmissionAuditRecord {
   refusalCode?: string;
   candidateTitle?: string;
   source?: string;
+  findingKey?: string;
+  openBacklogCount?: number;
+  allowedBudget?: number;
   matchNumber?: number;
   similarity?: number;
 }
@@ -701,6 +706,8 @@ export function buildDeferredIdeaRecord(input: {
   bodyPreview?: string;
   openBacklogCount?: number;
   allowedBudget?: number;
+  reasonCode?: string;
+  findingKey?: string;
   now?: Date;
 }): DeferredIdeaRecord {
   return {
@@ -716,6 +723,8 @@ export function buildDeferredIdeaRecord(input: {
     ...(input.allowedBudget !== undefined
       ? { allowedBudget: clampNonNegInt(input.allowedBudget) }
       : {}),
+    ...(input.reasonCode ? { reasonCode: input.reasonCode } : {}),
+    ...(input.findingKey ? { findingKey: input.findingKey } : {}),
   };
 }
 
