@@ -659,27 +659,24 @@ interface GhRestIssue {
 }
 
 function parseStrictOpenIssues(raw: string): IssueRef[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (e) {
-    throw new Error(
-      `gh api open issues returned invalid JSON: ${e instanceof Error ? e.message : String(e)}`,
-    );
-  }
-  if (!Array.isArray(parsed)) {
-    throw new Error('gh api open issues returned non-array JSON');
-  }
-  // Flatten one level when `gh api --paginate --slurp` returns page arrays (`[[...], [...]]`).
-  const rows: unknown[] = parsed.every((entry) => Array.isArray(entry))
-    ? (parsed as unknown[][]).flat()
-    : parsed;
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
   const out: IssueRef[] = [];
-  for (const entry of rows) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      throw new Error('gh api open issues returned non-object entry');
+  for (const rawLine of trimmed.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch (e) {
+      throw new Error(
+        `gh api open issues returned invalid NDJSON line: ${e instanceof Error ? e.message : String(e)}`,
+      );
     }
-    const item = entry as GhRestIssue;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('gh api open issues returned non-object NDJSON entry');
+    }
+    const item = parsed as GhRestIssue;
     if (item.pull_request) continue;
     if (
       typeof item.number !== 'number'
@@ -702,9 +699,8 @@ function listOpenIssues(runGh: (args: string[]) => string, repo: string): IssueR
   const raw = runGh([
     'api',
     '--paginate',
-    '--slurp',
     '--jq',
-    '[.[][] | select(.pull_request|not) | {number,title,state,html_url}]',
+    '.[] | select(.pull_request|not) | {number,title,state,html_url}',
     `repos/${repo}/issues?state=open&per_page=100`,
   ]);
   return parseStrictOpenIssues(raw);

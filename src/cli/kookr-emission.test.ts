@@ -70,6 +70,10 @@ describe('parseEmissionArgs', () => {
   });
 });
 
+function toNdjson(items: unknown[]): string {
+  return items.map((item) => JSON.stringify(item)).join('\n');
+}
+
 describe('runEmissionCli', () => {
   it('prints help', async () => {
     const io = mkIo();
@@ -91,8 +95,8 @@ describe('runEmissionCli', () => {
       {
         ...io,
         runGh: (args) => {
-          // plan: search total_count first, then REST paginated issues list
-          if (args[0] === 'api' && args[1] === '--paginate') return JSON.stringify(open);
+          // plan: search total_count first, then REST paginated NDJSON issues list
+          if (args[0] === 'api' && args[1] === '--paginate') return toNdjson(open);
           if (args[0] === 'api') return '65\n';
           throw new Error(`unexpected gh args: ${args.join(' ')}`);
         },
@@ -114,7 +118,7 @@ describe('runEmissionCli', () => {
       {
         ...io,
         runGh: () =>
-          JSON.stringify([
+          toNdjson([
             { number: 42, title: 'Add dark mode toggle', state: 'OPEN', url: 'https://x/42' },
           ]),
       },
@@ -139,7 +143,7 @@ describe('runEmissionCli', () => {
         ...io,
         runGh: (args) => {
           seenArgs.push(args);
-          return JSON.stringify([
+          return toNdjson([
             { number: 42, title: 'Add dark mode toggle', state: 'open', html_url: 'https://x/42' },
           ]);
         },
@@ -149,9 +153,8 @@ describe('runEmissionCli', () => {
     expect(seenArgs[0]).toEqual([
       'api',
       '--paginate',
-      '--slurp',
       '--jq',
-      '[.[][] | select(.pull_request|not) | {number,title,state,html_url}]',
+      '.[] | select(.pull_request|not) | {number,title,state,html_url}',
       'repos/kookr-ai/kookr/issues?state=open&per_page=100',
     ]);
     expect(io.errs[0]).toMatch(/^dedupe-check: DUPLICATE/);
@@ -163,9 +166,9 @@ describe('runEmissionCli', () => {
     expect(JSON.parse(io.auditLines[0]!.line).outcome).toBe('duplicate');
   });
 
-  it('flattens slurped multi-page responses (>100 issues), filters PRs, and preserves [a][b] titles', async () => {
+  it('parses multi-page NDJSON (>100 issues), filters PRs, and preserves [a][b] titles', async () => {
     const io = mkIo();
-    const page1 = [
+    const items = [
       { number: 1, title: 'fix(core): boundary leak', state: 'open', html_url: 'https://x/pr/1', pull_request: {} },
       ...Array.from({ length: 100 }, (_, i) => ({
         number: i + 2,
@@ -173,15 +176,13 @@ describe('runEmissionCli', () => {
         state: 'open',
         html_url: `https://x/issues/${i + 2}`,
       })),
-    ];
-    const page2 = [
       { number: 205, title: 'arch: fix [a][b] bracket title', state: 'open', html_url: 'https://x/issues/205' },
     ];
     const code = await runEmissionCli(
       ['dedupe', '--repo', 'kookr-ai/kookr', '--title', 'fix(core): fix [a][b] bracket title', '--json'],
       {
         ...io,
-        runGh: () => JSON.stringify([page1, page2]),
+        runGh: () => toNdjson(items),
       },
     );
     expect(code).toBe(0);
@@ -195,9 +196,10 @@ describe('runEmissionCli', () => {
   });
 
   it.each([
-    ['non-array error object', '{"message":"Not Found"}'],
+    ['non-issue error object', '{"message":"Not Found"}'],
+    ['JSON array instead of NDJSON', '[{"number":1,"title":"a"}]'],
     ['corrupt non-JSON output', 'not json'],
-    ['trailing garbage after valid JSON', '[{"number":1,"title":"a"}]\nCORRUPT'],
+    ['trailing corrupt line after valid NDJSON', '{"number":1,"title":"a"}\nCORRUPT'],
   ])('fails closed on dedupe when gh returns %s', async (_label, badRaw) => {
     const io = mkIo();
     const code = await runEmissionCli(
@@ -339,7 +341,7 @@ describe('TS-EMISSION-006: audited single-use operator override (issue #2804)', 
 
   function zeroDrainGh(openIssues: unknown[] = []) {
     return (args: string[]): string => {
-      if (args[0] === 'api' && args[1] === '--paginate') return JSON.stringify(openIssues);
+      if (args[0] === 'api' && args[1] === '--paginate') return toNdjson(openIssues);
       if (args[0] === 'api') {
         const q = args.find((a) => a.startsWith('q=')) ?? '';
         if (q.includes('is:closed')) return '0\n';
@@ -833,7 +835,7 @@ describe('runEmissionCli drain coupling (issue #1657)', () => {
     expectRepo?: string,
   ) {
     return (args: string[]): string => {
-      if (args[0] === 'api' && args[1] === '--paginate') return JSON.stringify(open);
+      if (args[0] === 'api' && args[1] === '--paginate') return toNdjson(open);
       if (args[0] === 'api') {
         // The query is passed as an `-f q=<query>` token.
         const q = args.find((a) => a.startsWith('q=')) ?? '';
@@ -1105,7 +1107,7 @@ describe('runEmissionCli drain coupling (issue #1657)', () => {
     // The open-backlog query succeeds but the is:closed drain query throws; the
     // plan must fail closed rather than fall back to an uncoupled budget.
     const runGh = (args: string[]): string => {
-      if (args[0] === 'api' && args[1] === '--paginate') return '[]';
+      if (args[0] === 'api' && args[1] === '--paginate') return '';
       if (args[0] === 'api') {
         const q = args.find((a) => a.startsWith('q=')) ?? '';
         if (q.includes('is:closed')) throw new Error('search API 503');
@@ -1126,7 +1128,7 @@ describe('runEmissionCli drain coupling (issue #1657)', () => {
 describe('runEmissionCli retro-verify / ci_blind_debt (issue #1703)', () => {
   function planGh(openCount: number, closedCount: number) {
     return (args: string[]) => {
-      if (args[0] === 'api' && args[1] === '--paginate') return '[]';
+      if (args[0] === 'api' && args[1] === '--paginate') return '';
       if (args[0] === 'api') {
         const q = args.find((a) => a.startsWith('q=')) ?? '';
         if (q.includes('is:closed')) return `${closedCount}\n`;
@@ -1291,7 +1293,7 @@ describe('runEmissionCli tolerance-machinery cap (issue #1702)', () => {
   const planGh =
     (open: number, closed: number) =>
     (args: string[]): string => {
-      if (args[0] === 'api' && args[1] === '--paginate') return '[]';
+      if (args[0] === 'api' && args[1] === '--paginate') return '';
       if (args[0] === 'api') {
         const q = args.find((a) => a.startsWith('q=')) ?? '';
         if (q.includes('is:closed')) return `${closed}\n`;

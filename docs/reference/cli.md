@@ -557,15 +557,16 @@ work starves, and surfaces a composition metric the reflection can trend.
 ```bash
 kookr value-density classify     --title "..." [--labels a,b] [--repo owner/repo] [--json]
 kookr value-density admit        --title "..." --refactor-count N \
-                                 [--repo owner/repo] [--source <playbook>] \
+                                 [--labels a,b] [--repo owner/repo] [--source <playbook>] \
                                  [--drift-score-delta N] [--max-refactor N] \
                                  [--min-drift-delta N] [--json]
 kookr value-density composition  --repo owner/repo [--window-hours N] \
                                  [--include-open-issues] [--value-target N] \
-                                 [--no-persist] [--json]
+                                 [--kookr-dir <PATH>] [--no-persist] [--json]
 kookr value-density decline      --repo owner/repo --title "..." \
-                                 --source <playbook> --reason "..." \
-                                 [--reason-code cosmetic_subthreshold] [--json]
+                                 [--labels a,b] --source <playbook> --reason "..." \
+                                 [--reason-code cosmetic_subthreshold] \
+                                 [--kookr-dir <PATH>] [--json]
 ```
 
 - **classify** — map a title/labels to `workClass` + `cosmetic` +
