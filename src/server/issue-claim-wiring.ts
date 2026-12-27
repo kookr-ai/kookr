@@ -32,6 +32,7 @@ function toClaimTaskView(task: Task): ClaimTaskView {
     status: task.status,
     ...(task.name !== undefined ? { name: task.name } : {}),
     ...(task.issueClaim !== undefined ? { issueClaim: task.issueClaim } : {}),
+    ...(task.issueClaims !== undefined ? { issueClaims: task.issueClaims } : {}),
     ...(lastSessionCwd !== undefined ? { worktreePath: lastSessionCwd } : {}),
   };
 }
@@ -55,6 +56,7 @@ export function createIssueClaimServices(opts: {
       return task ? toClaimTaskView(task) : undefined;
     },
     setIssueClaim: (taskId, claim) => opts.taskStore.setIssueClaim(taskId, claim),
+    setIssueClaims: (taskId, claims) => opts.taskStore.setIssueClaims(taskId, claims),
     clearIssueClaim: (taskId) => opts.taskStore.clearIssueClaim(taskId),
   };
   const registry = new IssueClaimRegistry(port, bindAuditSink(auditLog));

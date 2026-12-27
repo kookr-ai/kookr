@@ -3,10 +3,12 @@ import type { TaskStatus } from './task-status.js';
 /**
  * Issue-ownership claim types (RFC: rfc-issue-ownership-lock).
  *
- * A claim records that one task owns one GitHub issue. The live authority is
- * the in-memory map inside {@link IssueClaimRegistry}; `Task.issueClaim` is
- * its durable projection, written only via `TaskStore.setIssueClaim` /
- * `clearIssueClaim` (RFC R2/R3).
+ * A claim records that one task owns one GitHub issue (or, via `claimMany`,
+ * atomically owns a bundle of GitHub issues). The live authority is the
+ * in-memory map inside {@link IssueClaimRegistry}; `Task.issueClaim` (primary
+ * / first claim) and `Task.issueClaims` (full list when multi-claim is used)
+ * are its durable projection, written only via `TaskStore.setIssueClaim` /
+ * `setIssueClaims` / `clearIssueClaim` (RFC R2/R3).
  */
 
 /** Durable projection stored on the owning Task. */
@@ -85,6 +87,10 @@ export type ClaimResult =
   | { ok: true; reentrant: boolean; tookOver?: ClaimOwnerRecord }
   | { ok: false; owner: ClaimOwnerRecord };
 
+export type ClaimManyResult =
+  | { ok: true; reentrant: boolean; tookOver?: ClaimOwnerRecord[] }
+  | { ok: false; key: ClaimKey; owner: ClaimOwnerRecord };
+
 /**
  * Narrow projection of Task the registry reads — deliberately not the full
  * Task shape (RFC §3: narrow port, no `Monitor`/`TerminalBackend`/server
@@ -95,19 +101,23 @@ export interface ClaimTaskView {
   status: TaskStatus;
   name?: string;
   issueClaim?: IssueClaim;
+  issueClaims?: IssueClaim[];
   /** cwd of the most recent session, when available (owner block display). */
   worktreePath?: string;
 }
 
 /**
- * Port the registry depends on. `setIssueClaim` is a synchronous in-memory
- * field write (like `TaskStore.setProjectId`); durability flushing is the
- * caller's concern (server wiring awaits the save scheduler after a grant,
- * RFC R5) so the registry's critical section stays yield-free (R4).
+ * Port the registry depends on. `setIssueClaim` / `setIssueClaims` are
+ * synchronous in-memory field writes (like `TaskStore.setProjectId`);
+ * durability flushing is the caller's concern (server wiring awaits the save
+ * scheduler after a grant, RFC R5) so the registry's critical section stays
+ * yield-free (R4). `setIssueClaims` is optional so older test doubles
+ * implementing only the single-claim methods continue to work.
  */
 export interface ClaimTaskPort {
   activeTaskViews(): ClaimTaskView[];
   getTaskView(taskId: string): ClaimTaskView | undefined;
   setIssueClaim(taskId: string, claim: IssueClaim): void;
+  setIssueClaims?(taskId: string, claims: IssueClaim[]): void;
   clearIssueClaim(taskId: string): void;
 }

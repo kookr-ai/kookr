@@ -6224,6 +6224,7 @@ describe('launchTask claimIssue (RFC PR 1b / #1230)', () => {
         status: t.status,
         ...(t.name !== undefined ? { name: t.name } : {}),
         ...(t.issueClaim !== undefined ? { issueClaim: t.issueClaim } : {}),
+        ...(t.issueClaims !== undefined ? { issueClaims: t.issueClaims } : {}),
       })),
       getTaskView: (taskId) => {
         const t = taskStore.getTask(taskId);
@@ -6233,9 +6234,11 @@ describe('launchTask claimIssue (RFC PR 1b / #1230)', () => {
           status: t.status,
           ...(t.name !== undefined ? { name: t.name } : {}),
           ...(t.issueClaim !== undefined ? { issueClaim: t.issueClaim } : {}),
+          ...(t.issueClaims !== undefined ? { issueClaims: t.issueClaims } : {}),
         };
       },
       setIssueClaim: (taskId, claim) => taskStore.setIssueClaim(taskId, claim),
+      setIssueClaims: (taskId, claims) => taskStore.setIssueClaims(taskId, claims),
       clearIssueClaim: (taskId) => taskStore.clearIssueClaim(taskId),
     };
   }
@@ -6458,6 +6461,7 @@ describe('launchTask relaunch arbiter + hard lease gate (issue #1711)', () => {
         status: t.status,
         ...(t.name !== undefined ? { name: t.name } : {}),
         ...(t.issueClaim !== undefined ? { issueClaim: t.issueClaim } : {}),
+        ...(t.issueClaims !== undefined ? { issueClaims: t.issueClaims } : {}),
       })),
       getTaskView: (taskId) => {
         const t = taskStore.getTask(taskId);
@@ -6467,9 +6471,11 @@ describe('launchTask relaunch arbiter + hard lease gate (issue #1711)', () => {
           status: t.status,
           ...(t.name !== undefined ? { name: t.name } : {}),
           ...(t.issueClaim !== undefined ? { issueClaim: t.issueClaim } : {}),
+          ...(t.issueClaims !== undefined ? { issueClaims: t.issueClaims } : {}),
         };
       },
       setIssueClaim: (taskId, claim) => taskStore.setIssueClaim(taskId, claim),
+      setIssueClaims: (taskId, claims) => taskStore.setIssueClaims(taskId, claims),
       clearIssueClaim: (taskId) => taskStore.clearIssueClaim(taskId),
     };
   }
@@ -6624,6 +6630,109 @@ describe('launchTask relaunch arbiter + hard lease gate (issue #1711)', () => {
     expect(isIssueClaimLeaseRequiredError(denied)).toBe(false);
     expect(denied.code).toBe('relaunch_denied');
     expect(lease.code).toBe('issue_claim_lease_required');
+  });
+
+  it('claimIssues atomically acquires all issue claims and relaunch leases', async () => {
+    const res = await launchTask(deps, {
+      prompt: 'bundle 10+11',
+      cwd: '/tmp',
+      claimIssues: [{ number: 10 }, { number: 11 }],
+    });
+    expect(res.task.issueClaim?.number).toBe(10);
+    expect(res.task.issueClaims?.map((c) => c.number)).toEqual([10, 11]);
+    expect(arbiter.getLease({ repo: 'github.com/kookr-ai/kookr', number: 10 })?.holderId).toBe(res.task.id);
+    expect(arbiter.getLease({ repo: 'github.com/kookr-ai/kookr', number: 11 })?.holderId).toBe(res.task.id);
+    expect(deps.issueClaimRegistry?.ownerRecord({ repo: 'github.com/kookr-ai/kookr', number: 11 })?.taskId).toBe(res.task.id);
+  });
+
+  it('claimIssues denies all-or-nothing when a secondary issue is held (no task, no partial lease)', async () => {
+    const existing = store.createTask('holder', '/tmp');
+    deps.issueClaimRegistry!.claim({ repo: 'github.com/kookr-ai/kookr', number: 21 }, { taskId: existing.id });
+
+    await expect(
+      launchTask(deps, {
+        prompt: 'bundle 20+21',
+        cwd: '/tmp',
+        claimIssues: [{ number: 20 }, { number: 21 }],
+      }),
+    ).rejects.toBeInstanceOf(IssueClaimHeldError);
+
+    expect(store.listTasks()).toHaveLength(1);
+    expect(arbiter.isHeld({ repo: 'github.com/kookr-ai/kookr', number: 20 })).toBe(false);
+    expect(deps.issueClaimRegistry?.ownerRecord({ repo: 'github.com/kookr-ai/kookr', number: 20 })).toBeNull();
+  });
+
+  it('claimIssues denies all-or-nothing when a secondary key is in relaunch backoff (no task, no lease on primary)', async () => {
+    arbiter.tryAcquire({ repo: 'github.com/kookr-ai/kookr', number: 31 }, 'old');
+    arbiter.release({ repo: 'github.com/kookr-ai/kookr', number: 31 }, 'old');
+
+    await expect(
+      launchTask(deps, {
+        prompt: 'bundle 30+31',
+        cwd: '/tmp',
+        claimIssues: [{ number: 30 }, { number: 31 }],
+      }),
+    ).rejects.toMatchObject({ code: 'relaunch_denied', reason: 'backoff' });
+
+    expect(store.listTasks()).toHaveLength(0);
+    expect(arbiter.isHeld({ repo: 'github.com/kookr-ai/kookr', number: 30 })).toBe(false);
+  });
+
+  it('claimIssues enforces hard admission gate across every requested issue', async () => {
+    let checks = 0;
+    const partialRegistry: NonNullable<LaunchServiceDeps['issueClaimRegistry']> = {
+      ownerRecord: (key) => {
+        checks++;
+        if (checks <= 2) return null;
+        return key.number === 40
+          ? { taskId: store.listTasks()[0]?.id ?? 'none', ownerStatus: 'open', claimedAt: '' }
+          : null;
+      },
+      claim: () => ({ ok: true, reentrant: false }),
+      claimMany: () => ({ ok: true, reentrant: false }),
+      safeReleaseAllFor: () => [],
+    };
+    deps.issueClaimRegistry = partialRegistry;
+
+    await expect(
+      launchTask(deps, {
+        prompt: 'bundle 40+41',
+        cwd: '/tmp',
+        claimIssues: [{ number: 40 }, { number: 41 }],
+      }),
+    ).rejects.toBeInstanceOf(IssueClaimLeaseRequiredError);
+
+    expect(store.listTasks()).toHaveLength(0);
+    expect(arbiter.isHeld({ repo: 'github.com/kookr-ai/kookr', number: 40 })).toBe(false);
+    expect(arbiter.isHeld({ repo: 'github.com/kookr-ai/kookr', number: 41 })).toBe(false);
+  });
+
+  it('claimIssues rejects conflicting, empty, duplicate, and unsupported multi-claim inputs', async () => {
+    await expect(
+      launchTask(deps, {
+        prompt: 'both',
+        cwd: '/tmp',
+        claimIssue: { number: 1 },
+        claimIssues: [{ number: 2 }],
+      }),
+    ).rejects.toMatchObject({ resolveCode: 'conflicting_claim_opts' });
+
+    await expect(
+      launchTask(deps, { prompt: 'empty', cwd: '/tmp', claimIssues: [] }),
+    ).rejects.toMatchObject({ resolveCode: 'invalid_claim_issues' });
+
+    await expect(
+      launchTask(deps, { prompt: 'dup', cwd: '/tmp', claimIssues: [{ number: 5 }, { number: 5 }] }),
+    ).rejects.toMatchObject({ resolveCode: 'duplicate_key' });
+
+    deps.issueClaimRegistry = {
+      ownerRecord: () => null,
+      claim: () => ({ ok: true, reentrant: false }),
+      safeReleaseAllFor: () => [],
+    };
+    await expect(
+      launchTask(deps, { prompt: 'unsupported', cwd: '/tmp', claimIssues: [{ number: 5 }, { number: 6 }] }),
+    ).rejects.toMatchObject({ resolveCode: 'multi_claim_unsupported' });
   });
 });
 

@@ -5397,3 +5397,42 @@ describe('main --queue (#3933)', () => {
     }
   });
 });
+
+describe('repeatable --claim-issue (RFC unified-issue-delivery Follow-up B)', () => {
+  it('sends single claimIssue for one or duplicate --claim-issue flags', () => {
+    const single = parseArgs(['--claim-issue', '42', '--claim-repo', 'o/r', 'work']);
+    expect(single.claimIssue).toBe(42);
+    expect(single.claimIssues).toEqual([42]);
+    expect(buildTaskPostBody({ prompt: 'work', cwd: '/r', claimIssue: single.claimIssue, claimIssues: single.claimIssues, claimRepo: single.claimRepo })).toMatchObject({
+      claimIssue: { number: 42, repo: 'o/r' },
+    });
+    expect('claimIssues' in buildTaskPostBody({ prompt: 'work', cwd: '/r', claimIssue: single.claimIssue, claimIssues: single.claimIssues, claimRepo: single.claimRepo })).toBe(false);
+
+    const dup = parseArgs(['--claim-issue', '42', '--claim-issue=42', 'work']);
+    expect(dup.claimIssue).toBe(42);
+    expect(dup.claimIssues).toEqual([42]);
+  });
+
+  it('sends claimIssues when multiple distinct --claim-issue flags are passed', () => {
+    const parsed = parseArgs(['--claim-issue', '42', '--claim-issue=43', '--claim-issue', '42', '--claim-repo', 'o/r', 'bundle']);
+    expect(parsed.claimIssue).toBe(42);
+    expect(parsed.claimIssues).toEqual([42, 43]);
+    const body = buildTaskPostBody({
+      prompt: 'bundle',
+      cwd: '/r',
+      claimIssue: parsed.claimIssue,
+      claimIssues: parsed.claimIssues,
+      claimRepo: parsed.claimRepo,
+    });
+    expect('claimIssue' in body).toBe(false);
+    expect(body.claimIssues).toEqual([
+      { number: 42, repo: 'o/r' },
+      { number: 43, repo: 'o/r' },
+    ]);
+  });
+
+  it('rejects invalid --claim-issue values and --claim-repo without --claim-issue', () => {
+    expect(() => parseArgs(['--claim-issue', '42', '--claim-issue', '0', 'bad'])).toThrow(/positive integer/);
+    expect(() => parseArgs(['--claim-repo', 'o/r', 'missing'])).toThrow(/requires --claim-issue/);
+  });
+});

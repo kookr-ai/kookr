@@ -365,10 +365,12 @@ Options:
                            parameter. Requires --playbook.
   -f, --prompt-file <path> Read prompt from a file (hook-safe).
       --claim-issue <n>    Atomically claim GitHub issue <n> as part of task
-                           creation (RFC issue-ownership-lock PR 1b). When the
-                           issue is already owned by another live task the
-                           spawn fails with exit 6 and no task is created.
-                           No-op when the server has KOOKR_ISSUE_CLAIMS off.
+                           creation (RFC issue-ownership-lock PR 1b). Repeat
+                           to atomically claim a bundle of issues for one task
+                           (RFC Follow-up B). When any issue is already owned
+                           by another live task the spawn fails with exit 6
+                           and no task is created. No-op when the server has
+                           KOOKR_ISSUE_CLAIMS off.
       --claim-repo <r>     Home repo for --claim-issue (owner/repo). Optional;
                            the server resolves from cwd when omitted. Pass
                            explicitly from forks / playbooks.
@@ -457,6 +459,7 @@ function parseArgs(argv) {
     // #3644: ordered `--param key=value` pairs, folded into an object below.
     playbookParams: [],
     claimIssue: null,
+    claimIssues: [],
     claimRepo: null,
     dryRun: false,
     json: false,
@@ -565,9 +568,9 @@ function parseArgs(argv) {
     } else if (tok === '-f' || tok === '--prompt-file') {
       out.promptFile = eat();
     } else if (tok === '--claim-issue') {
-      out.claimIssue = eat();
+      out.claimIssues.push(eat());
     } else if (tok.startsWith('--claim-issue=')) {
-      out.claimIssue = tok.slice('--claim-issue='.length);
+      out.claimIssues.push(tok.slice('--claim-issue='.length));
     } else if (tok === '--claim-repo') {
       out.claimRepo = eat();
     } else if (tok.startsWith('--claim-repo=')) {
@@ -675,19 +678,27 @@ function parseArgs(argv) {
     }
     out.parentTaskId = trimmed;
   }
-  if (out.claimIssue !== null) {
-    const n = Number(out.claimIssue);
-    if (!Number.isInteger(n) || n <= 0) {
-      throw new UsageError(`--claim-issue must be a positive integer (got: ${out.claimIssue})`);
+  if (out.claimIssues.length > 0) {
+    const parsedIssues = [];
+    const seenIssues = new Set();
+    for (const raw of out.claimIssues) {
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n <= 0) {
+        throw new UsageError(`--claim-issue must be a positive integer (got: ${raw})`);
+      }
+      if (seenIssues.has(n)) continue;
+      seenIssues.add(n);
+      parsedIssues.push(n);
     }
-    out.claimIssue = n;
+    out.claimIssues = parsedIssues;
+    out.claimIssue = parsedIssues[0];
   }
   if (out.claimRepo !== null) {
     const trimmed = String(out.claimRepo).trim();
     if (trimmed === '') {
       throw new UsageError('--claim-repo requires a non-empty value');
     }
-    if (out.claimIssue === null) {
+    if (out.claimIssues.length === 0) {
       throw new UsageError('--claim-repo requires --claim-issue');
     }
     out.claimRepo = trimmed;
@@ -1468,19 +1479,30 @@ function promptFirstLine(prompt) {
  *
  * @returns {{ path: string, written: boolean } | { error: string }}
  */
-function writeLostLaunchAlert({ env, prompt, cwd, claimIssue, claimRepo, restartWait, now = Date.now() }) {
+function writeLostLaunchAlert({ env, prompt, cwd, claimIssue, claimIssues = [], claimRepo, restartWait, now = Date.now() }) {
   try {
+    const issues = Array.isArray(claimIssues) && claimIssues.length > 0
+      ? claimIssues
+      : (claimIssue !== null && claimIssue !== undefined ? [claimIssue] : []);
+    const identityIssues = issues.length > 1 ? issues.join(',') : (issues[0] ?? '');
     const identity = createHash('sha256')
-      .update(`${prompt}\0${cwd}\0${claimRepo ?? ''}\0${claimIssue ?? ''}`)
+      .update(`${prompt}\0${cwd}\0${claimRepo ?? ''}\0${identityIssues}`)
       .digest('hex')
       .slice(0, 16);
     const key = `spawn-launch-lost:${identity}:${restartWait.startedAt ?? 'unknown'}`;
     const dir = operatorSignalDir(env);
     const path = join(dir, operatorSignalFileName(key));
     if (existsSync(path)) return { path, written: false };
-    const issue = claimIssue !== null && claimIssue !== undefined
-      ? ` (issue #${claimIssue}${claimRepo ? ` in ${claimRepo}` : ''})`
-      : '';
+    const issueLabel = issues.length === 1
+      ? ` (issue #${issues[0]}${claimRepo ? ` in ${claimRepo}` : ''})`
+      : issues.length > 1
+        ? ` (issues ${issues.map((n) => `#${n}`).join(', ')}${claimRepo ? ` in ${claimRepo}` : ''})`
+        : '';
+    const detailIssueLine = issues.length === 1
+      ? `Claimed issue: #${issues[0]}${claimRepo ? ` (${claimRepo})` : ''}`
+      : issues.length > 1
+        ? `Claimed issues: ${issues.map((n) => `#${n}`).join(', ')}${claimRepo ? ` (${claimRepo})` : ''}`
+        : null;
     const why = restartWait.outcome === 'stale'
       ? `the restart (${restartWait.reason}) started ${formatAge(restartWait.ageMs)} ago and never came back — the deploy looks failed`
       : `Kookr was still restarting (${restartWait.reason}) when spawn's wait limit passed after ${formatAge(restartWait.waitedMs)}`;
@@ -1489,11 +1511,11 @@ function writeLostLaunchAlert({ env, prompt, cwd, claimIssue, claimRepo, restart
       key,
       kind: 'alert',
       source: 'kookr-spawn',
-      title: `Launch lost during a Kookr restart${issue}: ${promptFirstLine(prompt) || '(empty prompt)'}`,
+      title: `Launch lost during a Kookr restart${issueLabel}: ${promptFirstLine(prompt) || '(empty prompt)'}`,
       detail: [
         `kookr spawn could not launch this task: ${why}.`,
         `Working directory: ${cwd}`,
-        ...(issue ? [`Claimed issue: #${claimIssue}${claimRepo ? ` (${claimRepo})` : ''}`] : []),
+        ...(detailIssueLine ? [detailIssueLine] : []),
         'No task was created. Re-run the spawn once Kookr is back.',
       ].join('\n'),
       createdAt: new Date(now).toISOString(),
@@ -1735,6 +1757,7 @@ function buildTaskPostBody({
   unattended = false,
   idempotencyKey = null,
   claimIssue = null,
+  claimIssues = null,
   claimRepo = null,
   playbook = null,
   playbookScope = null,
@@ -1764,11 +1787,26 @@ function buildTaskPostBody({
   if (autoCloseOnSignal !== null) body.autoCloseOnSignal = autoCloseOnSignal;
   if (unattended) body.unattended = true;
   if (idempotencyKey) body.idempotencyKey = idempotencyKey;
-  if (claimIssue !== null) {
+  const rawClaims = Array.isArray(claimIssues) && claimIssues.length > 0
+    ? claimIssues
+    : (claimIssue !== null ? [claimIssue] : []);
+  const uniqueClaims = [];
+  const seenClaims = new Set();
+  for (const n of rawClaims) {
+    if (seenClaims.has(n)) continue;
+    seenClaims.add(n);
+    uniqueClaims.push(n);
+  }
+  if (uniqueClaims.length === 1) {
     body.claimIssue = {
-      number: claimIssue,
+      number: uniqueClaims[0],
       ...(claimRepo ? { repo: claimRepo } : {}),
     };
+  } else if (uniqueClaims.length > 1) {
+    body.claimIssues = uniqueClaims.map((number) => ({
+      number,
+      ...(claimRepo ? { repo: claimRepo } : {}),
+    }));
   }
   return body;
 }
@@ -1957,7 +1995,7 @@ function formatDryRunPreview({ baseUrl, cwdAbs, promptSource, body, matchingTask
   return lines.join('\n');
 }
 
-async function postTask({ baseUrl, prompt, cwd, agent, effort = null, model = null, modelTier = null, profile = null, claudeAccount = null, chrome = false, criteria, disableDedup = false, metadataIntent = null, parentTaskId = null, autoCloseOnSignal = null, unattended = false, idempotencyKey = null, claimIssue = null, claimRepo = null, playbook = null, playbookScope = null, playbookParams = null }) {
+async function postTask({ baseUrl, prompt, cwd, agent, effort = null, model = null, modelTier = null, profile = null, claudeAccount = null, chrome = false, criteria, disableDedup = false, metadataIntent = null, parentTaskId = null, autoCloseOnSignal = null, unattended = false, idempotencyKey = null, claimIssue = null, claimIssues = null, claimRepo = null, playbook = null, playbookScope = null, playbookParams = null }) {
   const body = buildTaskPostBody({
     prompt,
     cwd,
@@ -1976,6 +2014,7 @@ async function postTask({ baseUrl, prompt, cwd, agent, effort = null, model = nu
     unattended,
     idempotencyKey,
     claimIssue,
+    claimIssues,
     claimRepo,
     playbook,
     playbookScope,
@@ -3140,6 +3179,7 @@ async function main({
       metadataIntent: args.dedupe === 'skip' ? 'keep_as_duplicate' : null,
       parentTaskId,
       claimIssue: args.claimIssue,
+      claimIssues: args.claimIssues,
       claimRepo: args.claimRepo,
       autoCloseOnSignal: args.autoCloseOnSignal,
       unattended: args.unattended,
@@ -3180,6 +3220,7 @@ async function main({
       metadataIntent: args.dedupe === 'skip' ? 'keep_as_duplicate' : null,
       parentTaskId,
       claimIssue: args.claimIssue,
+      claimIssues: args.claimIssues,
       claimRepo: args.claimRepo,
       autoCloseOnSignal: args.autoCloseOnSignal,
       unattended: args.unattended,
@@ -3210,6 +3251,7 @@ async function main({
         metadataIntent: args.dedupe === 'skip' ? 'keep_as_duplicate' : null,
         parentTaskId,
         claimIssue: args.claimIssue,
+        claimIssues: args.claimIssues,
         claimRepo: args.claimRepo,
         autoCloseOnSignal: args.autoCloseOnSignal,
         unattended: args.unattended,
@@ -3428,6 +3470,7 @@ async function main({
           metadataIntent: 'keep_as_duplicate',
           parentTaskId,
           claimIssue: args.claimIssue,
+          claimIssues: args.claimIssues,
           claimRepo: args.claimRepo,
           autoCloseOnSignal: args.autoCloseOnSignal,
           unattended: args.unattended,
@@ -3494,6 +3537,7 @@ function reportLostToRestart({ args, resolved, prompt, cwdAbs, env, out, err, ex
         prompt,
         cwd: cwdAbs,
         claimIssue: args.claimIssue,
+        claimIssues: args.claimIssues,
         claimRepo: args.claimRepo,
         restartWait: rw,
         ...(now ? { now: now() } : {}),

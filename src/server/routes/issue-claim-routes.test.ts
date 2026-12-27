@@ -33,12 +33,28 @@ class FakePort implements ClaimTaskPort {
 
   setIssueClaim(taskId: string, claim: IssueClaim): void {
     const t = this.tasks.get(taskId);
-    if (t) t.issueClaim = claim;
+    if (!t) return;
+    t.issueClaim = claim;
+    delete t.issueClaims;
+  }
+
+  setIssueClaims(taskId: string, claims: IssueClaim[]): void {
+    const t = this.tasks.get(taskId);
+    if (!t) return;
+    if (claims.length === 0) {
+      delete t.issueClaim;
+      delete t.issueClaims;
+      return;
+    }
+    t.issueClaim = claims[0];
+    t.issueClaims = claims;
   }
 
   clearIssueClaim(taskId: string): void {
     const t = this.tasks.get(taskId);
-    if (t) delete t.issueClaim;
+    if (!t) return;
+    delete t.issueClaim;
+    delete t.issueClaims;
   }
 }
 
@@ -257,6 +273,57 @@ describe('issue-claim routes', () => {
       expect(await res.json()).toMatchObject({ code: 'mismatch' });
       expect(resolveRepo).toHaveBeenCalledWith({ cwd: '/work/lucy', repoFlag: 'other/thing' });
       expect(registry.ownerRecord({ repo: 'github.com/other/thing', number: KEY.number })).toBeNull();
+    });
+  });
+
+  describe('POST /api/issue-claims numbers (RFC Follow-up B)', () => {
+    test('atomically claims multiple issues and returns numbers', async () => {
+      port.addTask('a', 'inProgress');
+      const res = await mkApp(deps).request(
+        '/api/issue-claims',
+        jsonRequest('POST', { repo: KEY.repo, numbers: [779, 780], taskId: 'a', sessionId: 'kookr-aaa' }),
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        owned: true,
+        reentrant: false,
+        repo: KEY.repo,
+        numbers: [779, 780],
+      });
+      expect(registry.ownerRecord({ repo: KEY.repo, number: 779 })?.taskId).toBe('a');
+      expect(registry.ownerRecord({ repo: KEY.repo, number: 780 })?.taskId).toBe('a');
+      expect(flushTasks).toHaveBeenCalledTimes(1);
+    });
+
+    test('returns 409 with offending key and leaves zero partial claims on conflict', async () => {
+      port.addTask('a', 'inProgress');
+      port.addTask('b', 'inProgress');
+      registry.claim({ repo: KEY.repo, number: 780 }, { taskId: 'b' });
+      const res = await mkApp(deps).request(
+        '/api/issue-claims',
+        jsonRequest('POST', { repo: KEY.repo, numbers: [779, 780], taskId: 'a' }),
+      );
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        owned: false,
+        key: { repo: KEY.repo, number: 780 },
+        owner: { taskId: 'b', number: 780 },
+      });
+      expect(registry.ownerRecord({ repo: KEY.repo, number: 779 })).toBeNull();
+    });
+
+    test('rejects mutually exclusive, empty, invalid, and duplicate numbers with 400', async () => {
+      port.addTask('a');
+      const app = mkApp(deps);
+      for (const payload of [
+        { repo: KEY.repo, number: 1, numbers: [1, 2], taskId: 'a' },
+        { repo: KEY.repo, numbers: [], taskId: 'a' },
+        { repo: KEY.repo, numbers: [1, 1], taskId: 'a' },
+        { repo: KEY.repo, numbers: [1, -2], taskId: 'a' },
+      ]) {
+        const res = await app.request('/api/issue-claims', jsonRequest('POST', payload));
+        expect(res.status).toBe(400);
+      }
     });
   });
 

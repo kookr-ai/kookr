@@ -785,6 +785,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
         unattended?: unknown;
         idempotencyKey?: unknown;
         claimIssue?: unknown;
+        claimIssues?: unknown;
         playbook?: unknown;
       };
 
@@ -888,8 +889,12 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
           return c.json({ error: `idempotencyKey must be at most ${MAX_IDEMPOTENCY_KEY_LENGTH} characters` }, 400);
         }
       }
-      // RFC PR 1b: optional hot-path claim. Shape only here; CAS lives in
-      // launchTask. Flag-off is a no-op server-side (R7).
+      // RFC PR 1b + unified-issue-delivery Follow-up B: optional hot-path
+      // single or multi-issue claim. Mutually exclusive. Shape only here; CAS
+      // lives in launchTask. Flag-off is a no-op server-side (R7).
+      if (body.claimIssue !== undefined && body.claimIssues !== undefined) {
+        return c.json({ error: 'claimIssue and claimIssues are mutually exclusive' }, 400);
+      }
       let claimIssue: { number: number; repo?: string } | undefined;
       if (body.claimIssue !== undefined) {
         if (typeof body.claimIssue !== 'object' || body.claimIssue === null || Array.isArray(body.claimIssue)) {
@@ -906,6 +911,29 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
           number: rawClaim.number,
           ...(typeof rawClaim.repo === 'string' ? { repo: rawClaim.repo } : {}),
         };
+      }
+      let claimIssues: Array<{ number: number; repo?: string }> | undefined;
+      if (body.claimIssues !== undefined) {
+        if (!Array.isArray(body.claimIssues) || body.claimIssues.length === 0) {
+          return c.json({ error: 'claimIssues must be a non-empty array of { number, repo? }' }, 400);
+        }
+        claimIssues = [];
+        for (const item of body.claimIssues) {
+          if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+            return c.json({ error: 'each claimIssues entry must be an object with number' }, 400);
+          }
+          const rawClaim = item as { number?: unknown; repo?: unknown };
+          if (typeof rawClaim.number !== 'number' || !Number.isInteger(rawClaim.number) || rawClaim.number <= 0) {
+            return c.json({ error: 'claimIssues[].number must be a positive integer' }, 400);
+          }
+          if (rawClaim.repo !== undefined && typeof rawClaim.repo !== 'string') {
+            return c.json({ error: 'claimIssues[].repo must be a string when provided' }, 400);
+          }
+          claimIssues.push({
+            number: rawClaim.number,
+            ...(typeof rawClaim.repo === 'string' ? { repo: rawClaim.repo } : {}),
+          });
+        }
       }
 
       const rawSource = c.req.header('X-Kookr-Launch-Source');
@@ -1006,6 +1034,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
         unattended: typeof body.unattended === 'boolean' ? body.unattended : undefined,
         idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
         ...(claimIssue ? { claimIssue } : {}),
+        ...(claimIssues ? { claimIssues } : {}),
       };
       const launchResult = preparedPlaybook
         ? await launchTask(
@@ -1997,6 +2026,7 @@ type CompactApiTask = Pick<
   | 'tokenUsage'
   | 'pendingSignal'
   | 'issueClaim'
+  | 'issueClaims'
   | 'ralphLoop'
   | 'createdAt'
   | 'updatedAt'
@@ -2055,6 +2085,7 @@ function toCompactApiTask(task: Task, store: TaskStore): CompactApiTask {
     aggregateTokenUsage,
     pendingSignal: task.pendingSignal,
     issueClaim: task.issueClaim,
+    issueClaims: task.issueClaims,
     ralphLoop: task.ralphLoop,
     launchIntent: task.launchIntent
       ? {
