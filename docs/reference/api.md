@@ -1892,6 +1892,27 @@ unresolved spans that must not be counted as active.
 The same operations are available from the CLI: `kookr orchestration pause`,
 `kookr orchestration resume`, and `kookr orchestration status`.
 
+## Open Artifacts
+
+Owner-only routes backing the Open Artifacts detection and setup wizard (denied to read-only viewers by `createApiAuthMiddleware`).
+
+### `GET /api/open-artifacts/status`
+
+Detects the local Open Artifacts installation state (`OpenArtifactsStatus`): Node.js version compatibility (`>= 22.18.0`), CLI binary/version/path, shared skill status, configured `serverPort` from `~/.agents/open-artifacts/settings.json`, daemon status (including `portConflictWithKookr` against reserved ports `4800`/`4801`), per-harness plugin status (`antigravity`, `claude-code`, `codex`, `grok`, `hermes`), summary counts/readiness, manual fallback commands, and `checkedAt`.
+
+### `POST /api/open-artifacts/action`
+
+Runs one setup action (`OpenArtifactsActionRequest`):
+
+- `{ "action": "install-cli" }`
+- `{ "action": "install-harness", "harness": "antigravity" | "claude-code" | "codex" | "grok" | "hermes" }`
+- `{ "action": "install-shared-skill" }`
+- `{ "action": "configure-port", "port"?: number }`
+- `{ "action": "start-daemon" }`
+- `{ "action": "restart-daemon" }`
+
+Returns `200` with `OpenArtifactsActionResult` (`status: "ok" | "blocked"`, `action`, `message`, optional `manualCommands`, and refreshed `openArtifacts` status), `400` on invalid JSON or validation error, `409` when another setup action is already running (`OpenArtifactsBusyError`), or `500` with `OpenArtifactsActionError` (including `manualCommands` and best-effort refreshed `openArtifacts` status on command failure).
+
 ## Dictation corpus
 
 The dashboard reviews the archive owned by its configured speech service. These
