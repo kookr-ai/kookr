@@ -1265,6 +1265,9 @@ describe('one delivery procedure: the IGI unit entry used by Deliver GitHub Issu
 
       const phase5 = pib.slice(pib.indexOf('## Phase 5:'), pib.indexOf('## Phase 6:'));
       expect(phase5).toContain('implement-github-issue.md` Phase 8 steps 2.4 and 3.5');
+      expect(phase5).toContain('Do not re-run step 3.5 on PRs a child already merged');
+      expect(phase5).toContain('<!-- kookr-contributor-thanks -->');
+      expect(phase5).toMatch(/never using `KOOKR_MERGE_REQUIRE_REVIEW=0`/);
       expect(phase5).toMatch(/thank each human contributor once `mergedAt` is confirmed/i);
     });
   });
