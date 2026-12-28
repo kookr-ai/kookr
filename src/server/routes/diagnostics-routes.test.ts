@@ -37,6 +37,8 @@ import { RequestDurationMetrics } from '../request-duration-metrics.js';
 import { ControlPlaneLatencyMetrics } from '../control-plane-latency-metrics.js';
 import { HealthBodyCacheStats } from '../health-body-cache-stats.js';
 import { HotPathSampler } from '../../core/hot-path-sampler.js';
+import { attachLucySpendLedger, resetLucyOperatorDiagnosticsForTest } from '../../core/lucy-operator/diagnostics.js';
+import { createLucySpendLedger } from '../../core/lucy-operator/spend-ledger.js';
 import { TerminalInputRttMetrics } from '../terminal-input-rtt-metrics.js';
 import { AuthThrottle } from '../auth-throttle.js';
 import { ViewerGrantStore } from '../../core/viewer-grants.js';
@@ -1485,10 +1487,20 @@ describe('diagnostics routes', () => {
   // GET /api/health — lucyOperator block (R8-F10)
   // ---------------------------------------------------------------------------
   describe('GET /api/health lucyOperator block (R8-F10)', () => {
+    const emptySpend = {
+      spent24hUsd: 0,
+      spent30dUsd: 0,
+      monthlyBudgetUsd: 20,
+      dailyBurstBudgetUsd: 2,
+      budgetState: 'ok',
+      costBasis: 'none',
+      proactivePaused: false,
+    };
+
     test('says she is not configured, with empty history, when nothing is wired', async () => {
       const res = await mkApp({ taskStore: new TaskStore(), queue: new AttentionQueue(), buildInfo: {} as never }).request('/api/health');
       expect(((await res.json()) as { lucyOperator?: unknown }).lucyOperator).toEqual({
-        configured: false, provider: null, model: null, lastSuccessAt: null, lastFailureAt: null, lastFailure: null, breakerOpen: false,
+        configured: false, provider: null, model: null, lastSuccessAt: null, lastFailureAt: null, lastFailure: null, breakerOpen: false, ...emptySpend,
       });
     });
 
@@ -1507,7 +1519,7 @@ describe('diagnostics routes', () => {
         lucyModelHealth: { guard: (port) => port, recordFailure: () => {}, snapshot: () => snapshot },
       }).request('/api/health');
       const body = (await res.json()) as { lucyOperator?: unknown };
-      expect(body.lucyOperator).toEqual({ configured: true, provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash-1214', ...snapshot });
+      expect(body.lucyOperator).toEqual({ configured: true, provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash-1214', ...snapshot, ...emptySpend });
       expect(JSON.stringify(body)).not.toContain('sk-or-secret');
     });
 
@@ -1531,6 +1543,28 @@ describe('diagnostics routes', () => {
         lucyOperatorConfig: { enabled: true, ok: false, reason: 'needs a key', warnings: [] },
       }).request('/api/health');
       expect(((await res.json()) as { lucyOperator: { configured: boolean; model: unknown } }).lucyOperator).toMatchObject({ configured: false, provider: null, model: null });
+    });
+
+    test('surfaces rolling 24h/30d spend, budget state, and cost basis from the spend ledger (#4390)', async () => {
+      const ledger = createLucySpendLedger({ monthlyBudgetUsd: 20, dailyBurstBudgetUsd: 2 });
+      ledger.record({ kind: 'turn', model: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast', inputTokens: 1_000_000, outputTokens: 0, costUsd: null });
+      ledger.record({ kind: 'turn', model: 'deepseek/deepseek-v4.1-flash-1214', inputTokens: 1000, outputTokens: 100, costUsd: 16 });
+      attachLucySpendLedger(ledger);
+      try {
+        const res = await mkApp({ taskStore: new TaskStore(), queue: new AttentionQueue(), buildInfo: {} as never }).request('/api/health');
+        const body = (await res.json()) as { lucyOperator: unknown };
+        expect(body.lucyOperator).toMatchObject({
+          spent24hUsd: 16.6,
+          spent30dUsd: 16.6,
+          monthlyBudgetUsd: 20,
+          dailyBurstBudgetUsd: 2,
+          budgetState: 'soft_cap',
+          costBasis: 'mixed',
+          proactivePaused: true,
+        });
+      } finally {
+        resetLucyOperatorDiagnosticsForTest();
+      }
     });
   });
 

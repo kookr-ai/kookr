@@ -56,6 +56,26 @@ describe('buildBasetenChatBody', () => {
     expect(body).not.toHaveProperty('tools');
     expect(body).not.toHaveProperty('tool_choice');
   });
+
+  test('reasoningCap clamps medium/high down to low without raising none or overriding null', () => {
+    expect(buildBasetenChatBody({ ...CONFIG, reasoningEffort: 'high' }, { ...REQUEST, reasoningCap: 'low' }).reasoning_effort).toBe('low');
+    expect(buildBasetenChatBody({ ...CONFIG, reasoningEffort: 'none' }, { ...REQUEST, reasoningCap: 'low' }).reasoning_effort).toBe('none');
+    expect(buildBasetenChatBody({ ...CONFIG, reasoningEffort: null }, { ...REQUEST, reasoningCap: 'low' })).not.toHaveProperty('reasoning_effort');
+  });
+
+  test('captures cached input tokens from prompt_tokens_details or prompt_cache_hit_tokens', async () => {
+    const events1 = await run([
+      data({ choices: [], usage: { prompt_tokens: 50, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 30 } } }),
+      'data: [DONE]\n\n',
+    ]);
+    expect(events1.at(-1)).toMatchObject({ type: 'finish', usage: { inputTokens: 50, cachedInputTokens: 30, outputTokens: 5, costUsd: null } });
+
+    const events2 = await run([
+      data({ choices: [], usage: { prompt_tokens: 40, completion_tokens: 4, prompt_cache_hit_tokens: 15 } }),
+      'data: [DONE]\n\n',
+    ]);
+    expect(events2.at(-1)).toMatchObject({ type: 'finish', usage: { inputTokens: 40, cachedInputTokens: 15, outputTokens: 4, costUsd: null } });
+  });
 });
 
 describe('createBasetenChatStream', () => {

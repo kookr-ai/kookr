@@ -39,6 +39,19 @@ function finiteNumber(value: unknown): number | null {
 }
 
 /**
+ * Clamp a configured reasoning effort down to a per-call budget cap without
+ * raising `'none'` or turning an omitted setting (`null`) back on.
+ */
+export function clampReasoningEffort<T extends 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'>(
+  configured: T | null,
+  cap?: 'none' | 'low',
+): T | 'none' | 'low' | null {
+  if (configured === null || !cap) return configured;
+  if (cap === 'none') return 'none';
+  return configured === 'none' || configured === 'minimal' ? configured : 'low';
+}
+
+/**
  * Turns the chunks of one streamed reply into text pieces, completed tool calls and
  * the final usage. Lines that are not `data:` and payloads that are not JSON are
  * ignored, because a proxy may inject keep-alive comments.
@@ -106,7 +119,13 @@ export class LucyChatStreamParser {
     const chunk = json as {
       error?: { message?: unknown; code?: unknown; metadata?: unknown };
       provider?: unknown;
-      usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; cost?: unknown };
+      usage?: {
+        prompt_tokens?: unknown;
+        completion_tokens?: unknown;
+        prompt_tokens_details?: { cached_tokens?: unknown };
+        prompt_cache_hit_tokens?: unknown;
+        cost?: unknown;
+      };
       choices?: Array<{
         finish_reason?: unknown;
         delta?: {
@@ -131,8 +150,14 @@ export class LucyChatStreamParser {
       throw new LucyModelError('provider', line, errorDetail.status, errorDetail);
     }
     if (chunk.usage) {
+      const cached = finiteNumber(chunk.usage.prompt_tokens_details?.cached_tokens)
+        ?? finiteNumber(chunk.usage.prompt_cache_hit_tokens);
+      const cachedInputTokens = cached !== null && cached >= 0
+        ? cached
+        : this.usage.cachedInputTokens;
       this.usage = {
         inputTokens: finiteNumber(chunk.usage.prompt_tokens) ?? this.usage.inputTokens,
+        ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
         outputTokens: finiteNumber(chunk.usage.completion_tokens) ?? this.usage.outputTokens,
         costUsd: finiteNumber(chunk.usage.cost) ?? this.usage.costUsd,
       };

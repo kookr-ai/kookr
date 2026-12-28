@@ -153,6 +153,17 @@ export interface KookrSettings {
    */
   lucyInteractionLog: boolean;
   /**
+   * Rolling 30-day USD spend ceiling for Lucy before turns fall back to offline
+   * board mode (issue #4390). Undefined uses `KOOKR_LUCY_MONTHLY_BUDGET_USD` or
+   * $20.00. Read live.
+   */
+  lucyMonthlyBudgetUsd?: number;
+  /**
+   * Current-UTC-day burst USD ceiling that puts Lucy into eco mode (issue #4390).
+   * Undefined uses `KOOKR_LUCY_DAILY_BURST_BUDGET_USD` or $2.00. Read live.
+   */
+  lucyDailyBurstBudgetUsd?: number;
+  /**
    * Per-agent-type reasoning-effort default (#681). Maps an agent type to the
    * effort level its spawned sessions launch at (claude-code → `--effort`;
    * codex-cli → `-c model_reasoning_effort`). Sparse by design: a missing
@@ -1145,6 +1156,28 @@ export function validateSettingsWithWarnings(raw: Record<string, unknown>): { se
     ? raw.lucyInteractionLog
     : DEFAULT_SETTINGS.lucyInteractionLog;
 
+  let lucyMonthlyBudgetUsd: number | undefined;
+  if (raw.lucyMonthlyBudgetUsd !== undefined && raw.lucyMonthlyBudgetUsd !== null) {
+    if (typeof raw.lucyMonthlyBudgetUsd === 'number' && Number.isFinite(raw.lucyMonthlyBudgetUsd) && raw.lucyMonthlyBudgetUsd > 0) {
+      lucyMonthlyBudgetUsd = raw.lucyMonthlyBudgetUsd;
+    } else {
+      verbosityWarnings.push(
+        `Invalid lucyMonthlyBudgetUsd ${JSON.stringify(raw.lucyMonthlyBudgetUsd)} (positive USD number); dropped`,
+      );
+    }
+  }
+
+  let lucyDailyBurstBudgetUsd: number | undefined;
+  if (raw.lucyDailyBurstBudgetUsd !== undefined && raw.lucyDailyBurstBudgetUsd !== null) {
+    if (typeof raw.lucyDailyBurstBudgetUsd === 'number' && Number.isFinite(raw.lucyDailyBurstBudgetUsd) && raw.lucyDailyBurstBudgetUsd > 0) {
+      lucyDailyBurstBudgetUsd = raw.lucyDailyBurstBudgetUsd;
+    } else {
+      verbosityWarnings.push(
+        `Invalid lucyDailyBurstBudgetUsd ${JSON.stringify(raw.lucyDailyBurstBudgetUsd)} (positive USD number); dropped`,
+      );
+    }
+  }
+
   // Missing or empty agentEffort means "no configured defaults" — each agent
   // uses its own CLI/model default effort. Explicit keys are validated and
   // kept; unknown agents / invalid levels are dropped with warnings.
@@ -1188,6 +1221,8 @@ export function validateSettingsWithWarnings(raw: Record<string, unknown>): { se
       ...(lucySaysMutedKinds !== undefined ? { lucySaysMutedKinds } : {}),
       ...(claudeAccountFailoverOrder !== undefined ? { claudeAccountFailoverOrder } : {}),
       lucyInteractionLog,
+      ...(lucyMonthlyBudgetUsd !== undefined ? { lucyMonthlyBudgetUsd } : {}),
+      ...(lucyDailyBurstBudgetUsd !== undefined ? { lucyDailyBurstBudgetUsd } : {}),
       agentEffort,
       quietHours: quietHoursValidation.windows,
       askReminders: askRemindersValidation.schedule,

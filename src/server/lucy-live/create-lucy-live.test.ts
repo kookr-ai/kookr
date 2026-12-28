@@ -25,6 +25,7 @@ import type { LucyOperatorService } from '../lucy-operator/service.js';
 import type { LucyTurnEvent, LucyTurnRequest } from '../../shared/contracts/lucy-turn.js';
 import type { OperatorAskView } from '../../shared/contracts/asks.js';
 import type { LucyUnpromptedEntry } from '../lucy-unprompted.js';
+import { getLucyOperatorDiagnosticsSnapshot, recordLucyLiveCall, resetLucyOperatorDiagnosticsForTest } from '../../core/lucy-operator/diagnostics.js';
 
 const SECRET = 'sk-1234567890abcdefghijklmnop';
 const CONFIG: LucyLiveConfig = {
@@ -477,6 +478,44 @@ describe('answerMatchClient', () => {
       await done;
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('Lucy live spend ledger and budget guardrail (issue #4390)', () => {
+  it('records helper stream usage via onUsage and short-circuits when monthly budget is reached', async () => {
+    resetLucyOperatorDiagnosticsForTest({ monthlyBudgetUsd: 1, dailyBurstBudgetUsd: 0.5 });
+    try {
+      const { ws } = setup({
+        extraDeps: {
+          config: { ...CONFIG, brain: { provider: 'baseten', apiKey: 'k', model: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast', baseUrl: 'http://brain' } },
+        },
+      });
+      mocks.streamBasetenChat.mockImplementationOnce(async function* (_c: unknown, req: { onUsage?: (u: unknown) => void }) {
+        yield 'Hello.';
+        req.onUsage?.({ inputTokens: 1000, cachedInputTokens: 200, outputTokens: 100, costUsd: 0.2 });
+      });
+
+      await runTurn(ws, 't1');
+      expect(getLucyOperatorDiagnosticsSnapshot(1000)).toMatchObject({
+        liveCalls30d: 1,
+        inputTokens30d: 1000,
+        cachedInputTokens30d: 200,
+        outputTokens30d: 100,
+        reportedCostUsd: 0.2,
+        costBasis: 'reported',
+      });
+
+      // Cross hard cap -> streamBasetenChat must not be called again.
+      recordLucyLiveCall({ model: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast', inputTokens: 0, outputTokens: 0, costUsd: 0.8, at: 1000 });
+      mocks.streamBasetenChat.mockClear();
+      mocks.synthesize.mockClear();
+      await runTurn(ws, 't2');
+      expect(mocks.streamBasetenChat).not.toHaveBeenCalled();
+      const spoken = mocks.synthesize.mock.calls.map((c) => c[0]?.text ?? '').join(' ');
+      expect(spoken).toContain('Monthly Lucy budget reached');
+    } finally {
+      resetLucyOperatorDiagnosticsForTest();
     }
   });
 });
