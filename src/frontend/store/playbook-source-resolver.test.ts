@@ -145,6 +145,31 @@ describe('resolveSourcedParameterOptions', () => {
     expect(resolved.repo.map((o) => o.value)).toEqual(['grafana/grafana', 'denoland/deno']);
   });
 
+  test('an agent-types parameter drops static agent options the server does not advertise', async () => {
+    const resolved = await resolveSourcedParameterOptions(
+      [param({
+        name: 'childAgent',
+        type: 'select',
+        source: 'agent-types',
+        options: [
+          serverDefault,
+          { label: 'Claude (custom)', value: 'claude-code' },
+          { label: 'Grok Build', value: 'grok-build' },
+          { label: 'opencode', value: 'opencode' },
+          { label: 'Hermes', value: 'hermes-fleet' },
+        ],
+      })],
+      context([], advertised),
+    );
+    expect(resolved).toEqual({
+      childAgent: [
+        serverDefault,
+        { label: 'Claude (custom)', value: 'claude-code' },
+        { label: 'Antigravity CLI', value: 'agy-cli' },
+      ],
+    });
+  });
+
   test('parameters with no source are left out', async () => {
     const resolved = await resolveSourcedParameterOptions(
       [param({ name: 'mode', type: 'select', options: [{ label: 'A', value: 'a' }] })],

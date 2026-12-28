@@ -126,4 +126,98 @@ describe('PlaybookBrowser agent-types parameter source', () => {
 
     expect(childAgentChoices(container)).toEqual(['default', 'claude-code', 'agy-cli']);
   });
+
+  test('resets a remembered blacklisted agent to the parameter default instead of submitting it', async () => {
+    const sent: ClientMessage[] = [];
+    document.body.innerHTML = '';
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.clear();
+    localStorage.setItem(
+      'kookr:playbookParamHistory',
+      JSON.stringify({ '/repo::agent-picker.md': { childAgent: 'grok-build' } }),
+    );
+    syncGlobalStore();
+    useKookrStore.setState({
+      playbooks: [agentPicker],
+      playbooksLoading: false,
+      availableAgentTypes: [
+        { type: 'claude-code', label: 'Claude Code' },
+        { type: 'agy-cli', label: 'Antigravity CLI' },
+      ],
+      defaultAgentType: 'claude-code',
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root.render(
+        React.createElement(PlaybookBrowser, {
+          cwd: '/repo',
+          send: (msg: ClientMessage) => { sent.push(msg); return true; },
+          onClose: () => {},
+        }),
+      );
+    });
+    await flush();
+    container.querySelector<HTMLElement>('.playbook-card')!.click();
+    await flush();
+
+    expect(container.querySelector<HTMLSelectElement>('.playbook-param-row select')!.value).toBe('default');
+    act(() => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(sent).toEqual([expect.objectContaining({
+      type: 'launchPlaybook',
+      parameterValues: { childAgent: 'default' },
+    })]);
+  });
+
+  test('preserves a remembered agent when the server still advertises it', async () => {
+    const sent: ClientMessage[] = [];
+    document.body.innerHTML = '';
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.clear();
+    localStorage.setItem(
+      'kookr:playbookParamHistory',
+      JSON.stringify({ '/repo::agent-picker.md': { childAgent: 'grok-build' } }),
+    );
+    syncGlobalStore();
+    useKookrStore.setState({
+      playbooks: [agentPicker],
+      playbooksLoading: false,
+      availableAgentTypes: [
+        { type: 'claude-code', label: 'Claude Code' },
+        { type: 'grok-build', label: 'Grok Build' },
+      ],
+      defaultAgentType: 'claude-code',
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root.render(
+        React.createElement(PlaybookBrowser, {
+          cwd: '/repo',
+          send: (msg: ClientMessage) => { sent.push(msg); return true; },
+          onClose: () => {},
+        }),
+      );
+    });
+    await flush();
+    container.querySelector<HTMLElement>('.playbook-card')!.click();
+    await flush();
+
+    expect(container.querySelector<HTMLSelectElement>('.playbook-param-row select')!.value).toBe('grok-build');
+    act(() => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(sent).toEqual([expect.objectContaining({
+      type: 'launchPlaybook',
+      parameterValues: { childAgent: 'grok-build' },
+    })]);
+  });
 });

@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'vitest';
 import type { PlaybookParameter } from '../../shared/contracts/playbook.js';
-import { mergeParamDefaults } from './playbook-params.js';
+import { mergeParamDefaults, pruneInvalidSourcedParamValues } from './playbook-params.js';
 
 describe('mergeParamDefaults', () => {
   const textParam = (name: string, defaultVal?: string): PlaybookParameter => ({
@@ -194,5 +194,84 @@ describe('mergeParamDefaults', () => {
     expect(mergeParamDefaults(params, snapshot)).toEqual({
       repo: 'microsoft/vscode',
     });
+  });
+
+  test('select with source resets unavailable stored value to valid default or empty string', () => {
+    const params: PlaybookParameter[] = [
+      {
+        name: 'childAgent',
+        description: 'Agent',
+        required: true,
+        type: 'select',
+        source: 'agent-types',
+        default: 'default',
+        options: [{ label: 'Server default', value: 'default' }],
+      },
+      {
+        name: 'repo',
+        description: 'Repo',
+        required: true,
+        type: 'select',
+        source: 'tracked-projects',
+        default: 'removed/default',
+      },
+    ];
+    const resolvedOptions = {
+      childAgent: [
+        { label: 'Server default', value: 'default' },
+        { label: 'Claude Code', value: 'claude-code' },
+      ],
+      repo: [
+        { label: 'owner/active', value: 'owner/active' },
+      ],
+    };
+    const snapshot = { childAgent: 'grok-build', repo: 'owner/archived' };
+    expect(mergeParamDefaults(params, snapshot, { resolvedOptions })).toEqual({
+      childAgent: 'default',
+      repo: '',
+    });
+    expect(mergeParamDefaults(params, { childAgent: 'claude-code', repo: 'owner/active' }, { resolvedOptions })).toEqual({
+      childAgent: 'claude-code',
+      repo: 'owner/active',
+    });
+  });
+
+  test('pruneInvalidSourcedParamValues resets unavailable values and keeps reference when valid', () => {
+    const params: PlaybookParameter[] = [
+      {
+        name: 'childAgent',
+        description: 'Agent',
+        required: true,
+        type: 'select',
+        source: 'agent-types',
+        default: 'default',
+      },
+      {
+        name: 'repo',
+        description: 'Repo',
+        required: true,
+        type: 'select',
+        source: 'tracked-projects',
+      },
+    ];
+    const resolved = {
+      childAgent: [
+        { label: 'Server default', value: 'default' },
+        { label: 'Claude Code', value: 'claude-code' },
+      ],
+      repo: [{ label: 'owner/active', value: 'owner/active' }],
+    };
+
+    const valid = { childAgent: 'claude-code', repo: 'owner/active' };
+    expect(pruneInvalidSourcedParamValues(params, valid, resolved)).toBe(valid);
+
+    const stale = { childAgent: 'grok-build', repo: 'owner/removed' };
+    expect(pruneInvalidSourcedParamValues(params, stale, resolved)).toEqual({
+      childAgent: 'default',
+      repo: '',
+    });
+
+    // Empty resolved list (not loaded yet) leaves stored values untouched.
+    expect(pruneInvalidSourcedParamValues(params, stale, { repo: [] })).toBe(stale);
   });
 });
