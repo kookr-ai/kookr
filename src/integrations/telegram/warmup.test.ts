@@ -55,7 +55,7 @@ async function startFakeWhisper(): Promise<FakeWhisper> {
   };
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 500): Promise<void> {
+async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
@@ -214,7 +214,7 @@ describe('Telegram voice warmup', () => {
         // Wait for the request to be in-flight on the stalling server before
         // aborting. The 0ms setTimeout inside startVoiceWarmup defers the
         // fetch one tick, and Node's HTTP client needs time to send headers.
-        await waitFor(() => sockets.length > 0, 1000);
+        await waitFor(() => sockets.length > 0);
 
         // Mimic SIGTERM ordering from start.ts: lifecycleAc.abort() runs
         // BEFORE sttManager.stop() — i.e. while the fetch is still pending.

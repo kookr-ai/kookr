@@ -191,12 +191,26 @@ async function waitFor(assertion: () => void, timeoutMs = WAIT_DEADLINE_MS): Pro
   throw lastError;
 }
 
+function readStateOffset(dataDir: string): number {
+  try {
+    const raw = readFileSync(join(dataDir, 'telegram', 'state.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { offset?: number };
+    return typeof parsed.offset === 'number' ? parsed.offset : 0;
+  } catch {
+    return 0;
+  }
+}
+
 async function waitForAudit(
   dataDir: string,
   assertion: (events: Array<Record<string, unknown>>) => void,
   timeoutMs = WAIT_DEADLINE_MS,
 ): Promise<void> {
   await waitFor(() => assertion(readAuditEvents(dataDir)), timeoutMs);
+}
+
+async function waitForOffset(dataDir: string, minOffset: number, timeoutMs = WAIT_DEADLINE_MS): Promise<void> {
+  await waitFor(() => expect(readStateOffset(dataDir)).toBeGreaterThanOrEqual(minOffset), timeoutMs);
 }
 
 describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
@@ -244,8 +258,8 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
 
   it('bounds empty long-poll requests instead of busy-spinning', async () => {
     handle = await startTelegramTrigger(makeDeps());
+    await waitFor(() => expect(fake.outbound.getUpdates).toBeGreaterThan(0));
     await sleep(150);
-    expect(fake.outbound.getUpdates).toBeGreaterThan(0);
     expect(fake.outbound.getUpdates).toBeLessThan(10);
   });
 
@@ -294,21 +308,27 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
   it('drops messages from non-allowlisted senders silently', async () => {
     fake.queueUpdates([makeMessage({ update_id: 1, userId: 999, text: 'fix it' })]);
     handle = await startTelegramTrigger(makeDeps());
-    await sleep(150);
+    await waitForAudit(tmp, (events) => {
+      expect(events.some((e) => e.kind === 'dropped_unauthorized')).toBe(true);
+    });
     expect(fake.outbound.sendMessage).toHaveLength(0);
   });
 
   it('drops group-chat messages', async () => {
     fake.queueUpdates([makeMessage({ update_id: 1, userId: ALLOWED_USER_ID, text: 'fix it', chatType: 'group' })]);
     handle = await startTelegramTrigger(makeDeps());
-    await sleep(150);
+    await waitForAudit(tmp, (events) => {
+      expect(events.some((e) => e.kind === 'dropped_non_private')).toBe(true);
+    });
     expect(fake.outbound.sendMessage).toHaveLength(0);
   });
 
   it('drops forwarded messages', async () => {
     fake.queueUpdates([makeMessage({ update_id: 1, userId: ALLOWED_USER_ID, text: 'fix it', forward: true })]);
     handle = await startTelegramTrigger(makeDeps());
-    await sleep(150);
+    await waitForAudit(tmp, (events) => {
+      expect(events.some((e) => e.kind === 'dropped_forwarded')).toBe(true);
+    });
     expect(fake.outbound.sendMessage).toHaveLength(0);
   });
 
@@ -357,7 +377,9 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     handle = await startTelegramTrigger(makeDeps({ allowedUserIds: new Set([ALLOWED_USER_ID]) }));
     fake.queueUpdates([makeCallback({ update_id: 2, userId: REVOKED, data: cbData, messageId: 1 })]);
     await waitFor(() => expect(fake.outbound.answerCallbackQuery.length).toBeGreaterThan(0));
-    await sleep(100);
+    await waitForAudit(tmp, (events) => {
+      expect(events.some((e) => e.kind === 'dropped_unauthorized')).toBe(true);
+    });
     expect(launchTaskMock).not.toHaveBeenCalled();
     await handle.stop();
 
@@ -389,16 +411,16 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       data: 'a'.repeat(32) + ':y',
       messageId: 1,
     })]);
-    await sleep(150);
+    await waitFor(() => {
+      expect(fake.outbound.answerCallbackQuery.some((a) => /expired/.test(a.text ?? ''))).toBe(true);
+    });
     expect(launchTaskMock).not.toHaveBeenCalled();
-    const answers = fake.outbound.answerCallbackQuery;
-    expect(answers.some((a) => /expired/.test(a.text ?? ''))).toBe(true);
   });
 
   it('/task bypass works with no LLM client configured', async () => {
     fake.queueUpdates([makeMessage({ update_id: 1, userId: ALLOWED_USER_ID, text: '/task fix the sweep button' })]);
     handle = await startTelegramTrigger(makeDeps({ llmClient: null }));
-    await sleep(150);
+    await waitFor(() => expect(fake.outbound.sendMessage.length).toBeGreaterThan(0));
     const sent = fake.outbound.sendMessage[fake.outbound.sendMessage.length - 1] as any;
     expect(sent?.text).toMatch(/Spawn this task/);
     expect(sent?.text).toMatch(/agent: Claude Code/);
@@ -426,18 +448,16 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
   it('rejects explicit Codex selection when remote Codex is disabled', async () => {
     fake.queueUpdates([makeMessage({ update_id: 1, userId: ALLOWED_USER_ID, text: '/task --agent codex fix the sweep button' })]);
     handle = await startTelegramTrigger(makeDeps({ llmClient: null }));
-    await sleep(150);
+    await waitFor(() => expect(fake.outbound.sendMessage.some((m) => /Codex remote launch is disabled/.test(m.text))).toBe(true));
 
     expect(launchTaskMock).not.toHaveBeenCalled();
-    expect(fake.outbound.sendMessage.some((m) => /Codex remote launch is disabled/.test(m.text))).toBe(true);
   });
 
   it('/agent status reports the current default agent', async () => {
     fake.queueUpdates([makeMessage({ update_id: 1, userId: ALLOWED_USER_ID, text: '/agent status' })]);
     handle = await startTelegramTrigger(makeDeps());
-    await sleep(150);
+    await waitFor(() => expect(fake.outbound.sendMessage).toHaveLength(1));
 
-    expect(fake.outbound.sendMessage).toHaveLength(1);
     expect(fake.outbound.sendMessage[0].text).toMatch(/Default agent: Claude Code/);
   });
 
@@ -493,7 +513,9 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     fake.queueUpdates([makeMessage({ update_id: 1, userId: 999, text: '/brief' })]);
     const getOperatorInbox = vi.fn(() => fixtureInbox());
     handle = await startTelegramTrigger(makeDeps({ getOperatorInbox }));
-    await sleep(150);
+    await waitForAudit(tmp, (events) => {
+      expect(events.some((e) => e.kind === 'dropped_unauthorized')).toBe(true);
+    });
     expect(getOperatorInbox).not.toHaveBeenCalled();
     expect(fake.outbound.sendMessage.some((m) => m.text.includes('waiting'))).toBe(false);
   });
@@ -524,7 +546,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       fake.queueUpdates([makeMessage({ update_id: 1, userId: ALLOWED_USER_ID, text: '/brief' })]);
       handle = await startTelegramTrigger(makeDeps({ llmClient, getOperatorInbox, dashboardBaseUrl: 'https://kookr.example.test' }));
       await waitFor(() => expect(fake.outbound.sendMessage.length).toBeGreaterThan(0));
-      await sleep(200);
+      await waitForOffset(tmp, 2);
       expect(getOperatorInbox).toHaveBeenCalledTimes(1);
       expect(fake.outbound.sendMessage).toHaveLength(1);
       const sent = fake.outbound.sendMessage[0];
@@ -549,7 +571,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       const getOperatorInbox = vi.fn(() => scopedInbox());
       fake.queueUpdates([makeMessage({ update_id: 1, userId: ALLOWED_USER_ID, text: '/briefing' })]);
       handle = await startTelegramTrigger(makeDeps({ getOperatorInbox }));
-      await sleep(200);
+      await waitForOffset(tmp, 2);
       expect(getOperatorInbox).not.toHaveBeenCalled();
       expect(fake.outbound.sendMessage.some((m) => /waiting/.test(m.text))).toBe(false);
     });
@@ -559,7 +581,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       fake.queueUpdates([makeMessage({ update_id: 1, userId: ALLOWED_USER_ID, text: '/brief' })]);
       handle = await startTelegramTrigger(makeDeps({ llmClient }));
       await waitFor(() => expect(fake.outbound.sendMessage.length).toBeGreaterThan(0));
-      await sleep(200);
+      await waitForOffset(tmp, 2);
       expect(fake.outbound.sendMessage).toHaveLength(1);
       expect(fake.outbound.sendMessage[0].text).toBe('/brief is not available on this server.');
       expect(llmClient.complete).not.toHaveBeenCalled();
@@ -630,9 +652,8 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
   it('/agent codex is blocked when remote Codex is disabled', async () => {
     fake.queueUpdates([makeMessage({ update_id: 1, userId: ALLOWED_USER_ID, text: '/agent codex' })]);
     handle = await startTelegramTrigger(makeDeps());
-    await sleep(150);
+    await waitFor(() => expect(fake.outbound.sendMessage).toHaveLength(1));
 
-    expect(fake.outbound.sendMessage).toHaveLength(1);
     expect(fake.outbound.sendMessage[0].text).toMatch(/Codex remote launch is disabled/);
   });
 
@@ -691,13 +712,14 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     // The launch was real (not dry-run); the integration should have recorded
     // the (taskId → chatId) mapping. Now fire a permission-blocked event.
     handle!.onPermissionBlocked('t-test-123', 'Bash(git push origin feat-x)');
-    await sleep(50);
-    const alertMessages = fake.outbound.sendMessage.filter((m) => /blocked/.test(m.text));
-    expect(alertMessages.length).toBeGreaterThan(0);
-    expect(alertMessages[0].text).toMatch(/Bash/);
-    // Round-3 reviewer follow-up: explicitly assert routing went to the originating
-    // chat. A mis-keyed origin map would otherwise pass this test silently.
-    expect(alertMessages[0].chat_id).toBe(ALLOWED_USER_ID);
+    await waitFor(() => {
+      const alertMessages = fake.outbound.sendMessage.filter((m) => /blocked/.test(m.text));
+      expect(alertMessages.length).toBeGreaterThan(0);
+      expect(alertMessages[0].text).toMatch(/Bash/);
+      // Round-3 reviewer follow-up: explicitly assert routing went to the originating
+      // chat. A mis-keyed origin map would otherwise pass this test silently.
+      expect(alertMessages[0].chat_id).toBe(ALLOWED_USER_ID);
+    });
   });
 
   it('block-alert (R16) redacts credential-shaped prompts before sending', async () => {
@@ -711,11 +733,12 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     await waitFor(() => expect(launchTaskMock).toHaveBeenCalled());
     // Credential-shaped prompt — the integration must replace the body with the redaction sentinel.
     handle!.onPermissionBlocked('t-test-123', 'Bash(curl "https://example.invalid/?api_key=fake-test-value")');
-    await sleep(50);
-    const alertMessages = fake.outbound.sendMessage.filter((m) => /blocked/.test(m.text));
-    expect(alertMessages.length).toBeGreaterThan(0);
-    expect(alertMessages[0].text).toMatch(/redacted/);
-    expect(alertMessages[0].text).not.toMatch(/fake-test-value/);
+    await waitFor(() => {
+      const alertMessages = fake.outbound.sendMessage.filter((m) => /blocked/.test(m.text));
+      expect(alertMessages.length).toBeGreaterThan(0);
+      expect(alertMessages[0].text).toMatch(/redacted/);
+      expect(alertMessages[0].text).not.toMatch(/fake-test-value/);
+    });
   });
 
   it('block-alert (R16) silently skips for non-remote tasks', async () => {
@@ -734,8 +757,10 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
     await waitFor(() => expect(fake.outbound.editMessageText.some((m) => /Spawned: t-test-123/.test(m.text))).toBe(true));
-    // Allow origin persistence + callback settle before firing the outcome (flakes under load).
-    await sleep(200);
+    // Wait until origin persistence + callback audit settle before firing the outcome.
+    await waitForAudit(tmp, (events) => {
+      expect(events.some((e) => e.kind === 'spawned' && e.taskId === 't-test-123')).toBe(true);
+    });
 
     await handle!.onTaskOutcome('t-test-123', { kind: 'completed' });
     await waitFor(() => {
@@ -758,7 +783,9 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
     await waitFor(() => expect(fake.outbound.editMessageText.some((m) => /Spawned: t-failed-123/.test(m.text))).toBe(true));
-    await sleep(200);
+    await waitForAudit(tmp, (events) => {
+      expect(events.some((e) => e.kind === 'spawned' && e.taskId === 't-failed-123')).toBe(true);
+    });
 
     await handle!.onTaskOutcome('t-failed-123', { kind: 'failed' });
     await waitFor(() => {
@@ -778,7 +805,9 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     const cbData = sent.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data as string;
     fake.queueUpdates([makeCallback({ update_id: 2, userId: ALLOWED_USER_ID, data: cbData, messageId: 1 })]);
     await waitFor(() => expect(fake.outbound.editMessageText.some((m) => /Spawned: t-cancelled-123/.test(m.text))).toBe(true));
-    await sleep(200);
+    await waitForAudit(tmp, (events) => {
+      expect(events.some((e) => e.kind === 'spawned' && e.taskId === 't-cancelled-123')).toBe(true);
+    });
 
     await handle!.onTaskOutcome('t-cancelled-123', { kind: 'cancelled' });
     await waitFor(() => {
@@ -808,14 +837,14 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     });
 
     await handle!.onTaskOutcome('t-test-123', { kind: 'completed' });
-    await sleep(50);
+    // onTaskOutcome is awaited; origin was already deleted on the first call, so
+    // the second call returned synchronously without queuing a send.
     expect(fake.outbound.sendMessage.filter((m) => /completed/.test(m.text))).toHaveLength(0);
   });
 
   it('task outcome silently skips for non-remote tasks', async () => {
     handle = await startTelegramTrigger(makeDeps());
     await handle.onTaskOutcome('t-not-remote', { kind: 'completed' });
-    await sleep(50);
     expect(fake.outbound.sendMessage).toHaveLength(0);
   });
 
@@ -995,13 +1024,11 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       whisperUrl: 'http://127.0.0.1:65535',
       transcribeVoice: transcribeSpy,
     }));
-    await sleep(150);
-
-    expect(transcribeSpy).not.toHaveBeenCalled();
-    expect(fake.outbound.getFile).toHaveLength(0);
     await waitForAudit(tmp, (events) => {
       expect(events.some((e) => e.kind === 'dropped_non_text')).toBe(true);
     });
+    expect(transcribeSpy).not.toHaveBeenCalled();
+    expect(fake.outbound.getFile).toHaveLength(0);
   });
 
   it('voice too long: emits dropped_audio_too_long and a polite reply, no transcription', async () => {
@@ -1017,13 +1044,11 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       whisperUrl: 'http://127.0.0.1:65535',
       transcribeVoice: transcribeSpy,
     }));
-    await sleep(150);
-
-    expect(transcribeSpy).not.toHaveBeenCalled();
     await waitForAudit(tmp, (events) => {
       expect(events.some((e) => e.kind === 'dropped_audio_too_long' && e.source === 'voice')).toBe(true);
     });
-    expect(fake.outbound.sendMessage.some((m) => /too long/i.test(m.text))).toBe(true);
+    expect(transcribeSpy).not.toHaveBeenCalled();
+    await waitFor(() => expect(fake.outbound.sendMessage.some((m) => /too long/i.test(m.text))).toBe(true));
   });
 
   it('audio upload too long: emits dropped_audio_too_long before getFile', async () => {
@@ -1038,13 +1063,11 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       whisperUrl: 'http://127.0.0.1:65535',
       transcribeVoice: transcribeSpy,
     }));
-    await sleep(150);
-
-    expect(transcribeSpy).not.toHaveBeenCalled();
-    expect(fake.outbound.getFile).toHaveLength(0);
     await waitForAudit(tmp, (events) => {
       expect(events.some((e) => e.kind === 'dropped_audio_too_long' && e.source === 'audio' && e.durationSec === 999)).toBe(true);
     });
+    expect(transcribeSpy).not.toHaveBeenCalled();
+    expect(fake.outbound.getFile).toHaveLength(0);
   });
 
   it('audio document too large: emits dropped_audio_too_large before getFile', async () => {
@@ -1064,13 +1087,11 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       whisperUrl: 'http://127.0.0.1:65535',
       transcribeVoice: transcribeSpy,
     }));
-    await sleep(150);
-
-    expect(transcribeSpy).not.toHaveBeenCalled();
-    expect(fake.outbound.getFile).toHaveLength(0);
     await waitForAudit(tmp, (events) => {
       expect(events.some((e) => e.kind === 'dropped_audio_too_large' && e.source === 'document')).toBe(true);
     });
+    expect(transcribeSpy).not.toHaveBeenCalled();
+    expect(fake.outbound.getFile).toHaveLength(0);
   });
 
   it('audio document with no duration uses a size heuristic for likely-too-long files before getFile', async () => {
@@ -1090,10 +1111,6 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       whisperUrl: 'http://127.0.0.1:65535',
       transcribeVoice: transcribeSpy,
     }));
-    await sleep(150);
-
-    expect(transcribeSpy).not.toHaveBeenCalled();
-    expect(fake.outbound.getFile).toHaveLength(0);
     await waitForAudit(tmp, (events) => {
       expect(events.some((e) =>
         e.kind === 'dropped_audio_too_long' &&
@@ -1101,6 +1118,8 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
         e.estimatedFromBytes === true,
       )).toBe(true);
     });
+    expect(transcribeSpy).not.toHaveBeenCalled();
+    expect(fake.outbound.getFile).toHaveLength(0);
   });
 
   it('getFile file_size is checked before download when message metadata omits size', async () => {
@@ -1116,14 +1135,12 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       whisperUrl: 'http://127.0.0.1:65535',
       transcribeVoice: transcribeSpy,
     }));
-    await sleep(150);
-
-    expect(transcribeSpy).not.toHaveBeenCalled();
-    expect(fake.outbound.getFile).toContainEqual({ file_id: 'audio-fid-getfile-large' });
-    expect(fake.outbound.downloadFile).toHaveLength(0);
     await waitForAudit(tmp, (events) => {
       expect(events.some((e) => e.kind === 'dropped_audio_too_large' && e.source === 'audio')).toBe(true);
     });
+    expect(transcribeSpy).not.toHaveBeenCalled();
+    expect(fake.outbound.getFile).toContainEqual({ file_id: 'audio-fid-getfile-large' });
+    expect(fake.outbound.downloadFile).toHaveLength(0);
   });
 
   it('downloaded payload size guard drops before transcribe when size metadata is absent', async () => {
@@ -1162,15 +1179,13 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       whisperUrl: 'http://127.0.0.1:65535',
       transcribeVoice: transcribeSpy,
     }));
-    await sleep(200);
-
-    expect(transcribeSpy).not.toHaveBeenCalled();
     await waitForAudit(tmp, (events) => {
       // Critical: audio_received must NOT appear because the download never happened.
       expect(events.some((e) => e.kind === 'audio_received')).toBe(false);
       expect(events.some((e) => e.kind === 'transcription_failed')).toBe(true);
     });
-    expect(fake.outbound.sendMessage.some((m) => /Transcription failed/i.test(m.text))).toBe(true);
+    expect(transcribeSpy).not.toHaveBeenCalled();
+    await waitFor(() => expect(fake.outbound.sendMessage.some((m) => /Transcription failed/i.test(m.text))).toBe(true));
   });
 
   it('whisper rejection: emits transcription_failed and a polite reply', async () => {
@@ -1187,13 +1202,11 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       whisperUrl: 'http://127.0.0.1:65535',
       transcribeVoice: transcribeSpy,
     }));
-    await sleep(200);
-
-    expect(transcribeSpy).toHaveBeenCalledTimes(1);
     await waitForAudit(tmp, (events) => {
       expect(events.some((e) => e.kind === 'transcription_failed')).toBe(true);
     });
-    expect(fake.outbound.sendMessage.some((m) => /Transcription failed/i.test(m.text))).toBe(true);
+    expect(transcribeSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(fake.outbound.sendMessage.some((m) => /Transcription failed/i.test(m.text))).toBe(true));
   });
 
   // Issue #577: classify the underlying error so the user knows whether to
@@ -1257,9 +1270,6 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
           whisperUrl: 'http://127.0.0.1:65535',
           transcribeVoice: transcribeSpy,
         }));
-        await sleep(200);
-
-        expect(transcribeSpy).toHaveBeenCalledTimes(1);
         await waitForAudit(tmp, (events) => {
           // Audit taxonomy stays unchanged regardless of branch (#577 acceptance criterion).
           const failures = events.filter((e) => e.kind === 'transcription_failed');
@@ -1268,8 +1278,9 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
           expect(typeof failures[0].err).toBe('string');
           expect((failures[0].err as string).length).toBeGreaterThan(0);
         });
+        expect(transcribeSpy).toHaveBeenCalledTimes(1);
         // User-facing reply matches the branch under test.
-        expect(fake.outbound.sendMessage.some((m) => b.replyMatches.test(m.text))).toBe(true);
+        await waitFor(() => expect(fake.outbound.sendMessage.some((m) => b.replyMatches.test(m.text))).toBe(true));
       });
     }
   });
@@ -1287,15 +1298,13 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
       // no whisperUrl
       transcribeVoice: transcribeSpy,
     }));
-    await sleep(150);
-
-    expect(transcribeSpy).not.toHaveBeenCalled();
-    expect(fake.outbound.getFile).toHaveLength(0);
     await waitForAudit(tmp, (events) => {
       expect(events.some((e) => e.kind === 'dropped_audio_disabled' && e.source === 'voice')).toBe(true);
       expect(events.some((e) => e.kind === 'dropped_non_text')).toBe(false);
     });
-    expect(fake.outbound.sendMessage.some((m) => /not supported/i.test(m.text))).toBe(true);
+    expect(transcribeSpy).not.toHaveBeenCalled();
+    expect(fake.outbound.getFile).toHaveLength(0);
+    await waitFor(() => expect(fake.outbound.sendMessage.some((m) => /not supported/i.test(m.text))).toBe(true));
   });
 
   // -------------------------------------------------------------------------
@@ -1311,7 +1320,7 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
         handle = await startTelegramTrigger(makeDeps({
           llmClient: fakeLlm('not-json-at-all'),
         }));
-        await sleep(150);
+        await waitFor(() => expect(fake.outbound.sendMessage).toHaveLength(1));
 
         expect(launchTaskMock).not.toHaveBeenCalled();
         const sent = fake.outbound.sendMessage;
@@ -1339,14 +1348,12 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
     it('unauthorized sender sending /start is dropped — no help leak', async () => {
       fake.queueUpdates([makeMessage({ update_id: 1, userId: 999, text: '/start' })]);
       handle = await startTelegramTrigger(makeDeps());
-      await sleep(150);
-
-      expect(fake.outbound.sendMessage).toHaveLength(0);
       await waitForAudit(tmp, (events) => {
         const kinds = events.map((e) => e.kind);
         expect(kinds).toContain('dropped_unauthorized');
         expect(kinds).not.toContain('help_replied');
       });
+      expect(fake.outbound.sendMessage).toHaveLength(0);
     });
 
     for (const variant of ['/helpme please', '/startup']) {
@@ -1358,7 +1365,6 @@ describe('startTelegramTrigger — end-to-end with fake Telegram', () => {
         handle = await startTelegramTrigger(makeDeps({
           llmClient: fakeLlm('not-json-at-all'),
         }));
-        await sleep(150);
 
         await waitForAudit(tmp, (events) => {
           const kinds = events.map((e) => e.kind);
@@ -1450,7 +1456,9 @@ describe('startTelegramTrigger — answer-a-task reply loop (buttons + reply rou
     const approveTaskPermission = vi.fn(async () => ({ ok: true }));
     fake.queueUpdates([{ update_id: 1, callback_query: { id: 'cb-x', from: { id: 999 }, data: 'approve:task-xyz', message: { message_id: 50, chat: { id: 999, type: 'private' } } } } as any]);
     handle = await startTelegramTrigger(deps({ approveTaskPermission }));
-    await sleep(250);
+    await waitForAudit(tmp, (events) => {
+      expect(events.some((e) => e.kind === 'dropped_unauthorized')).toBe(true);
+    });
     expect(approveTaskPermission).not.toHaveBeenCalled();
   });
 
@@ -1490,7 +1498,7 @@ describe('startTelegramTrigger — answer-a-task reply loop (buttons + reply rou
       message: { message_id: 200, from: { id: USER }, chat: { id: USER, type: 'private' }, text: 'hello', reply_to_message: { message_id: 100, chat: { id: USER, type: 'private' } } },
     } as any]);
     handle = await startTelegramTrigger(deps({ replyToTask }));
-    await sleep(250);
+    await waitForOffset(tmp, 2);
     expect(replyToTask).not.toHaveBeenCalled();
   });
 

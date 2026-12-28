@@ -50,6 +50,16 @@ function audit(): Array<Record<string, unknown>> {
   } catch { return []; }
 }
 
+function readStateOffset(): number {
+  try {
+    const raw = readFileSync(join(tmp, 'telegram', 'state.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { offset?: number };
+    return typeof parsed.offset === 'number' ? parsed.offset : 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** Boot the integration with (default) or without the ask service wired in. */
 async function boot(opts: { withAsks?: boolean; dashboardUrl?: string } = {}): Promise<void> {
   store = await AskStore.open(tmp);
@@ -188,10 +198,9 @@ describe('kookr ask over Telegram', () => {
     await boot();
     const a = await ask();
     tap(keyboard()[0].callback_data, { from: OTHER, chatId: OTHER, messageId: store.get(a.id)!.delivery!.messageId });
-    await sleep(300);
+    await waitFor(() => expect(audit().some((e) => e.kind === 'dropped_unauthorized')).toBe(true));
     expect(store.get(a.id)?.state).toBe('pending');
     expect(deliver).not.toHaveBeenCalled();
-    await waitFor(() => expect(audit().some((e) => e.kind === 'dropped_unauthorized')).toBe(true));
   });
 
   it('rejects a forged MAC and a MAC borrowed from another option', async () => {
@@ -321,7 +330,8 @@ describe('kookr ask over Telegram', () => {
     await boot();
     const a = await ask();
     reply('/tasks', store.get(a.id)!.delivery!.messageId);
-    await sleep(300);
+    // Wait until the poll loop finishes handleUpdate and persists the offset.
+    await waitFor(() => expect(readStateOffset()).toBeGreaterThanOrEqual(updateId + 1));
     expect(store.get(a.id)?.state).toBe('pending');
   });
 

@@ -170,8 +170,8 @@ describe('wisdom review over Telegram', { timeout: 60_000 }, () => {
     tap(`wr:${item.token}:w`, 1);
     await waitFor(() => expect(toasts()).toContain('This button belongs to another message.'));
     expect(record().items[0]!.rating).toBeUndefined();
+    await waitFor(() => expect(audit()).toContain('dropped_unauthorized'));
     expect(audit()).not.toContain(item.token);
-    expect(audit()).toContain('dropped_unauthorized');
   });
 
   it('Finish under the closing message submits a partial review', async () => {
