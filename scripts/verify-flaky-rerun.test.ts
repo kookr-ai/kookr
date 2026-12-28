@@ -46,7 +46,7 @@ function setup(failedFiles: string[]) {
     `  [ -n "\${VITEST_RERUN_SUMMARY_FILE:-}" ] && cp "${join(root, 'summary.json')}" "$VITEST_RERUN_SUMMARY_FILE"`,
     '  exit 1',
     'fi',
-    'if [ "$1" = exec ]; then exit "${RERUN_EXIT:-0}"; fi',
+    'if [ "$1" = exec ] && [ "${2:-}" = vitest ]; then exit "${RERUN_EXIT:-0}"; fi',
     'exit 0',
     '',
   ].join('\n'));
@@ -105,6 +105,6 @@ describe('verify.sh flaky re-run (KOOKR_VERIFY_FLAKY_RERUN)', () => {
     const r = s.run({});
     expect(r.status).not.toBe(0);
     expect(r.calls.at(-1)).toBe('test | summary=');
-    expect(r.calls.some((c) => c.startsWith('exec '))).toBe(false);
+    expect(r.calls.some((c) => c.startsWith('exec vitest run'))).toBe(false);
   });
 });

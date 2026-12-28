@@ -78,12 +78,12 @@ export function checkCoreLlmProviderBoundary(file: string): Violation[] {
 }
 
 /**
- * Core must not import outward into server/adapters/frontend/cli/remote/integrations.
+ * Core must not import outward into server/adapters/frontend/cli/remote/integrations/pr-checklist/containers/observability/test-utils/plugin.
  * Relative import specs like `../server/...` or deep `../../server/...` are violations.
  * Type-only imports count — compile-time layer leaks still couple core to outer packages.
  */
 const CORE_OUTWARD_IMPORT_RE =
-  /(?:from\s+|import\s*\(\s*)['"]((?:\.\.\/)+)(server|adapters|frontend|cli|remote|integrations|pr-checklist)(?:\/[^'"]*)?['"]/g;
+  /(?:from\s+|import\s*\(\s*)['"]((?:\.\.\/)+)(server|adapters|frontend|cli|remote|integrations|pr-checklist|containers|observability|test-utils|plugin)(?:\/[^'"]*)?['"]/g;
 
 export function checkCoreLayerBoundary(file: string): Violation[] {
   const source = readFileSync(file, 'utf8');

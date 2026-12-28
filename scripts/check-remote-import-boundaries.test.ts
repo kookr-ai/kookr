@@ -83,9 +83,49 @@ describe('remote import boundaries', () => {
       const messages = result.violations.map((v) => `${relative(result.root, v.file)} ${v.message}`).sort();
 
       expect(messages).toEqual([
-        'src/adapters/dynamic.ts dynamic import from ../remote/session outside src/server/index.ts',
+        'src/adapters/dynamic.ts dynamic import from ../remote/session outside src/server/index.ts, src/server/remote-relay-runtime.ts',
         'src/core/reexport.ts runtime export from ../remote/session',
       ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('scans all non-remote src directories including cli, containers, observability, shared, and new siblings', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'kookr-import-boundary-all-dirs-'));
+    try {
+      mkdirSync(join(root, 'src/remote'), { recursive: true });
+      writeFileSync(join(root, 'src/remote/session.ts'), 'export const value = 1;\n', 'utf8');
+
+      const dirs = ['cli', 'integrations', 'observability', 'containers', 'pr-checklist', 'test-utils', 'shared', 'plugin', 'future-layer'];
+      for (const dir of dirs) {
+        mkdirSync(join(root, 'src', dir), { recursive: true });
+        writeFileSync(
+          join(root, 'src', dir, 'bad.ts'),
+          "import { value } from '../remote/session';\nexport const leaked = value;\n",
+          'utf8',
+        );
+      }
+      mkdirSync(join(root, 'src/__fixtures__'), { recursive: true });
+      writeFileSync(
+        join(root, 'src/__fixtures__/ignored.ts'),
+        "import { value } from '../remote/session';\nexport const leaked = value;\n",
+        'utf8',
+      );
+      mkdirSync(join(root, 'src/__tests__'), { recursive: true });
+      writeFileSync(
+        join(root, 'src/__tests__/ignored.ts'),
+        "import { value } from '../remote/session';\nexport const leaked = value;\n",
+        'utf8',
+      );
+
+      const result = await checkRemoteImportBoundaries(root);
+      expect(result.fileCount).toBe(dirs.length);
+      expect(
+        result.violations.map((v) => `${relative(result.root, v.file)}:${v.line} ${v.message}`).sort(),
+      ).toEqual(
+        dirs.map((dir) => `src/${dir}/bad.ts:1 runtime import from ../remote/session`).sort(),
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

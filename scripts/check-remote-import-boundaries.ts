@@ -9,7 +9,8 @@ import { pathToFileURL } from 'node:url';
 import * as ts from 'typescript/unstable/ast';
 import { API, type Snapshot } from 'typescript/unstable/sync';
 
-const SOURCE_ROOTS = ['src/server', 'src/core', 'src/adapters', 'src/frontend'];
+const EXCLUDED_SRC_ROOT_DIRS = new Set(['remote', 'node_modules', 'dist', '__fixtures__', '__tests__']);
+const EXCLUDED_SUBDIRS = new Set(['node_modules', 'dist']);
 const ALLOWED_DYNAMIC_IMPORT_FILES = [
   'src/server/index.ts',
   'src/server/remote-relay-runtime.ts',
@@ -27,7 +28,7 @@ export interface RemoteImportBoundaryResult {
   violations: RemoteImportBoundaryViolation[];
 }
 
-async function listTypeScriptFiles(dir: string): Promise<string[]> {
+async function listTypeScriptFiles(dir: string, excludedDirs = EXCLUDED_SUBDIRS): Promise<string[]> {
   const entries = await readdir(dir, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
     if (err.code === 'ENOENT') return [];
     throw err;
@@ -35,7 +36,7 @@ async function listTypeScriptFiles(dir: string): Promise<string[]> {
 
   const files: string[] = [];
   for (const entry of entries) {
-    if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+    if (excludedDirs.has(entry.name)) continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
       files.push(...await listTypeScriptFiles(path));
@@ -91,7 +92,8 @@ function checkFile(
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const specifier = node.moduleSpecifier.text;
-      const isTypeOnly = node.importClause?.isTypeOnly === true;
+      // TypeScript 7's ImportClause AST type exposes phaseModifier rather than isTypeOnly.
+      const isTypeOnly = node.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword;
       if (!isTypeOnly && isRemoteImport(specifier, file, root)) {
         violations.push({
           file,
@@ -124,7 +126,7 @@ function checkFile(
       violations.push({
         file,
         line: lineOf(source, node.getStart(source)),
-        message: `dynamic import from ${node.arguments[0].text} outside src/server/index.ts`,
+        message: `dynamic import from ${node.arguments[0].text} outside ${ALLOWED_DYNAMIC_IMPORT_FILES.join(', ')}`,
       });
     }
 
@@ -142,9 +144,10 @@ export async function checkRemoteImportBoundaries(root = process.cwd()): Promise
   );
   // Always hand absolute paths to the TypeScript 7 API — relative DocumentIdentifiers
   // can fail to map onto a project under isolated fixture roots (CI temp dirs).
-  const files = (await Promise.all(
-    SOURCE_ROOTS.map((sourceRoot) => listTypeScriptFiles(join(resolvedRoot, sourceRoot))),
-  )).flat().map((file) => resolve(file));
+  // Scan all of src/ except src/remote so new top-level src/ directories are gated automatically.
+  const files = (await listTypeScriptFiles(join(resolvedRoot, 'src'), EXCLUDED_SRC_ROOT_DIRS))
+    .map((file) => resolve(file))
+    .sort();
 
   if (files.length === 0) {
     return { root: resolvedRoot, fileCount: 0, violations: [] };

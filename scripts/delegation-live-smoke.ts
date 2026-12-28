@@ -107,6 +107,8 @@ async function main(): Promise<void> {
     containerSnapshotsPath: args.containerPath,
     maxDelegations: 4,
     allowedHosts: [],
+    acceptingNewDelegations: true,
+    weakTokenHashes: [],
     projects: { [args.projectId]: { repoDir: args.repoDir, githubRepo: args.githubRepo } },
     workers: args.workers.map((w) => ({
       name: w.name,

@@ -96,6 +96,22 @@ fi
 
 printf 'PASS: verify.sh runs every pre-push lane, in order\n'
 
+# `pnpm exec` lanes are skipped by the script-name parser above, so pin the
+# relay and scripts no-emit type-checks explicitly in both files (#4643).
+for exec_lane in \
+  'exec tsc -p tsconfig.relay.json --noEmit --incremental false' \
+  'exec tsc -p tsconfig.scripts.json --noEmit'; do
+  if ! grep -Fxq "$exec_lane" "$TMPDIR/pnpm.log"; then
+    printf 'FAIL: verify.sh did not run pnpm %s\n' "$exec_lane" >&2
+    exit 1
+  fi
+  if ! grep -Fq "pnpm $exec_lane" "$PREPUSH"; then
+    printf 'FAIL: %s does not run pnpm %s\n' "$PREPUSH" "$exec_lane" >&2
+    exit 1
+  fi
+done
+printf 'PASS: verify.sh and pre-push both run relay and scripts no-emit type-checks\n'
+
 # A required gate failure must stop verification and preserve its exit status.
 status=0
 PNPM_LOG="$TMPDIR/failure.log" PNPM_FAIL_LANE=check:faa-gate PATH="$TMPDIR/bin:$PATH" \

@@ -1,7 +1,12 @@
 import { open, readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { CommandJournal, type CommandAuditRow, type CommandOutcome, type CommandResult, type RemoteCommandAction } from '../remote/command-journal.js';
+import type { CommandAuditRow, CommandOutcome, CommandResult, RemoteCommandAction } from '../remote/command-journal.js';
+
+// Keep filenames local so the CLI never imports src/remote/ runtime code;
+// src/cli/__tests__/kookr-command-outcome.test.ts verifies parity with CommandJournal.
+const COMMAND_AUDIT_FILE = 'audit.jsonl';
+const COMMAND_AUDIT_SNAPSHOT_FILE = 'audit.snapshot.json';
 
 /**
  * Per-file byte cap when scanning local interaction logs for
@@ -135,7 +140,7 @@ function isCommandResult(value: unknown): value is CommandResult {
 async function readSnapshotProjection(kookrDir: string, activeAuditSize: number): Promise<CommandJournalSnapshotProjection | null> {
   let raw = '';
   try {
-    raw = await readFile(CommandJournal.snapshotPathFor(kookrDir), 'utf8');
+    raw = await readFile(join(kookrDir, COMMAND_AUDIT_SNAPSHOT_FILE), 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;
@@ -153,7 +158,7 @@ async function readSnapshotProjection(kookrDir: string, activeAuditSize: number)
 }
 
 async function collectRemoteOutcomes(kookrDir: string, commandId?: string): Promise<AggregatedCommandOutcome[]> {
-  const auditPath = CommandJournal.auditPathFor(kookrDir);
+  const auditPath = join(kookrDir, COMMAND_AUDIT_FILE);
   const activeAuditSize = await fileSize(auditPath);
   const snapshot = await readSnapshotProjection(kookrDir, activeAuditSize);
   const outcomes = new Map<string, AggregatedCommandOutcome>();
