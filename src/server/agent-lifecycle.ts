@@ -454,7 +454,7 @@ async function persistSessionTailBestEffort(
   }
 }
 
-function isAllZeroTokenUsage(usage: TokenUsage): boolean {
+export function isAllZeroTokenUsage(usage: TokenUsage): boolean {
   return usage.inputTokens === 0
     && usage.outputTokens === 0
     && usage.cacheReadTokens === 0
@@ -462,7 +462,7 @@ function isAllZeroTokenUsage(usage: TokenUsage): boolean {
     && usage.costUsd === 0;
 }
 
-function sameTokenUsage(a: TokenUsage | undefined, b: TokenUsage): boolean {
+export function sameTokenUsage(a: TokenUsage | undefined, b: TokenUsage): boolean {
   return a !== undefined
     && a.costUsd === b.costUsd
     && a.inputTokens === b.inputTokens
@@ -471,6 +471,14 @@ function sameTokenUsage(a: TokenUsage | undefined, b: TokenUsage): boolean {
     && a.cacheWriteTokens === b.cacheWriteTokens
     && a.model === b.model
     && a.pricingQuality === b.pricingQuality;
+}
+
+export function shouldPersistTokenUsage(
+  changed: boolean,
+  storedUsage: TokenUsage | undefined,
+  usage: TokenUsage,
+): boolean {
+  return changed || (!isAllZeroTokenUsage(usage) && !sameTokenUsage(storedUsage, usage));
 }
 
 /**
@@ -497,7 +505,7 @@ export async function flushTaskTokenUsageBestEffort(taskId: string, deps: Lifecy
     const storedUsage = typeof deps.taskStore.getTask === 'function'
       ? deps.taskStore.getTask(taskId)?.tokenUsage
       : undefined;
-    if (changed || (!isAllZeroTokenUsage(usage) && !sameTokenUsage(storedUsage, usage))) {
+    if (shouldPersistTokenUsage(changed, storedUsage, usage)) {
       deps.taskStore.updateTokenUsage(taskId, usage);
     }
   } catch (err) {

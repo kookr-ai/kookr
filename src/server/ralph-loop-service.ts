@@ -40,8 +40,9 @@ import {
   type TaskStore,
 } from '../core/tasks.js';
 import type { TokenTracker } from '../core/token-tracker.js';
-import type { AgentEvent, TokenUsage } from '../core/types.js';
+import type { AgentEvent } from '../core/types.js';
 import type { ServerMessage } from '../shared/contracts/messages.js';
+import { shouldPersistTokenUsage } from './agent-lifecycle.js';
 import { createSnapshotMessage } from './use-cases/get-snapshot.js';
 import { resolveAutonomousReviewIterationCap } from '../core/autonomous-review-policy.js';
 
@@ -210,17 +211,6 @@ export async function probeStartupLiveness(
     if (alive) return session;
   }
   return null;
-}
-
-function sameTokenUsage(a: TokenUsage | undefined, b: TokenUsage): boolean {
-  return (
-    a !== undefined &&
-    a.inputTokens === b.inputTokens &&
-    a.outputTokens === b.outputTokens &&
-    a.cacheReadTokens === b.cacheReadTokens &&
-    a.cacheWriteTokens === b.cacheWriteTokens &&
-    a.costUsd === b.costUsd
-  );
 }
 
 export function validateRalphLoopRequest(body: {
@@ -1048,11 +1038,15 @@ export class RalphLoopService {
       const changed = await this.deps.tokenTracker.scanTask(task.id);
       const usage = this.deps.tokenTracker.getUsage(task.id);
       const storedUsage = this.deps.taskStore.getTask(task.id)?.tokenUsage;
-      if (usage && (changed || !sameTokenUsage(storedUsage, usage))) {
+      if (usage && shouldPersistTokenUsage(changed, storedUsage, usage)) {
         this.deps.taskStore.updateTokenUsage(task.id, usage);
       }
       return this.deps.taskStore.getTask(task.id)?.tokenUsage?.costUsd ?? usage?.costUsd ?? null;
-    } catch {
+    } catch (err) {
+      console.warn(
+        `[ralph-loop-service] catch-up token scan failed for task ${task.id}:`,
+        err instanceof Error ? err.message : err,
+      );
       return this.deps.taskStore.getTask(task.id)?.tokenUsage?.costUsd ?? null;
     }
   }
