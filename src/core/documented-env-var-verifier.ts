@@ -222,6 +222,13 @@ export const DOCUMENTED_ONLY_ENV_VARS: ReadonlySet<string> = new Set([
   // Consumed by the merge wrapper scripts/kookr-merge.sh (`pnpm merge` / `kookr merge`).
   'KOOKR_MERGE_CHECK_INTERVAL_SECONDS',
   'KOOKR_MERGE_CHECK_TIMEOUT_SECONDS',
+  // Consumed by scripts/heavy-job-lease.sh (unscanned shell script, issue #4617).
+  'KOOKR_HEAVY_JOB_SLOTS',
+  'KOOKR_HEAVY_JOB_LEASE_DIR',
+  'KOOKR_HEAVY_JOB_LEASE_POLL_SECONDS',
+  'KOOKR_HEAVY_JOB_LEASE_TIMEOUT_SECONDS',
+  'KOOKR_HEAVY_JOB_LEASE_LABEL',
+  'KOOKR_HEAVY_JOB_LEASE_HELD',
   // Read by vitest.config.mts (outside the scanned roots); the integration train sets it.
   'KOOKR_VITEST_MAX_WORKERS',
   // Read by scripts/verify.sh (unscanned); the integration train sets it.

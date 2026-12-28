@@ -32,6 +32,11 @@ import { execFileSync } from 'node:child_process';
 // verb that is missing here, so keep it a single `new Set([...])` literal.
 const MUTATING = new Set(['add', 'vote', 'merge', 'rm', 'split', 'move', 'describe']);
 
+// Default usage ring capacity when NB_USAGE_RING is unset or blank (issue #4633).
+// Well inside agent-notebook's 100..100000 range; keeps 30-day windows covered
+// at fleet volume (~800–1400 rows/day) instead of rolling blind at 5000 (~6 days).
+const DEFAULT_NB_USAGE_RING = '30000';
+
 // The shelf that holds host-wide lessons. Written only by the curator/promotion run.
 const GLOBAL_SHELF = 'fleet-global';
 
@@ -356,6 +361,11 @@ async function main() {
   // package and the auto-commit below must act on the same directory, and since
   // 0.8.0 the package expands a leading `~` that a raw NB_DIR would still carry.
   process.env.NB_DIR = notebooksDir();
+  // Raise the default usage ring above the package's 5000-row default when the
+  // caller did not specify NB_USAGE_RING (issue #4633). Explicit overrides stay intact.
+  if (process.env.NB_USAGE_RING === undefined || process.env.NB_USAGE_RING.trim() === '') {
+    process.env.NB_USAGE_RING = DEFAULT_NB_USAGE_RING;
+  }
 
   // No command interception: the shim is a thin wrapper that only pins NB_DIR
   // and git-backs mutating writes. Discovery (`nb list` and its `ls`/`roles`

@@ -84,6 +84,9 @@ const TERMINAL_TASK_STATUSES = new Set(['completed', 'cancelled', 'terminated'])
 // runs server-side for agent-specific validation. Keep in sync with
 // ALL_EFFORT_LEVELS in
 // src/shared/contracts/agent-types.ts.
+// Keep in sync with AVAILABLE_AGENT_TYPES in src/shared/contracts/agent-types.ts
+// (parity-tested in src/cli/kookr-spawn-agents.test.ts).
+const ACCEPTED_AGENTS = new Set(['claude-code', 'codex-cli', 'grok-build', 'agy-cli', 'opencode']);
 const EFFORT_LEVELS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 const GPT_6_ASTRA_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 // #1518: known model base ids for CLI fast-fail. Keep in sync with
@@ -585,7 +588,6 @@ function parseArgs(argv) {
       out.positional.push(tok);
     }
   }
-  const ACCEPTED_AGENTS = new Set(['claude-code', 'codex-cli', 'grok-build', 'agy-cli', 'opencode']);
   // Accept short aliases like `--agent agy` or `--agent antigravity`.
   if (out.agent === 'agy' || out.agent === 'antigravity' || out.agent === 'antigravity-cli') {
     out.agent = 'agy-cli';
@@ -3591,6 +3593,7 @@ if (isInvokedDirectly()) {
 }
 
 export {
+  ACCEPTED_AGENTS,
   CLI_VERSION,
   apiAuthHeaders,
   EXIT_DUPLICATE_BLOCKED,

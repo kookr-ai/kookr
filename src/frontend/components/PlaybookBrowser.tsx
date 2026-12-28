@@ -28,7 +28,7 @@ import {
   playbookSearchWords,
   type PlaybookMatchTier,
 } from '../playbook-search.js';
-import { mergeParamDefaults } from '../store/playbook-params.js';
+import { mergeParamDefaults, pruneInvalidSourcedParamValues } from '../store/playbook-params.js';
 import { resolveSourcedParameterOptions } from '../store/playbook-source-resolver.js';
 import { RecentPaths } from '../store/recent-paths.js';
 import { AgentTypeSelector } from './AgentTypeSelector.js';
@@ -497,7 +497,10 @@ export function PlaybookBrowser({
     let cancelled = false;
     resolveSourcedParameterOptions(selected.parameters, { projectSummaries, availableAgentTypes })
       .then((resolved) => {
-        if (!cancelled) setResolvedOptions(resolved);
+        if (!cancelled) {
+          setResolvedOptions(resolved);
+          setParamValues((prev) => pruneInvalidSourcedParamValues(selected.parameters, prev, resolved));
+        }
       })
       .catch(() => {
         if (!cancelled) setResolvedOptions({});

@@ -94,6 +94,26 @@ describe('bin/nb.js — dogfooded package', () => {
     const show = nb(['show', 'patcher']);
     expect(show.out).toContain('prefer execFileSync, array args');
   });
+
+  test('defaults NB_USAGE_RING to 30000 when unset or blank and preserves explicit overrides (#4633)', () => {
+    const readCap = (extraEnv: Record<string, string | undefined>) => {
+      const env = { ...cleanGitEnv(), NB_DIR: dir };
+      delete env.NB_USAGE_RING;
+      for (const [k, v] of Object.entries(extraEnv)) {
+        if (v === undefined) delete env[k];
+        else env[k] = v;
+      }
+      const out = execFileSync('node', [BIN, 'stats', '--since', '30d', '--json'], {
+        env,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      return JSON.parse(out).usageRing.cap;
+    };
+    expect(readCap({})).toBe(30000);
+    expect(readCap({ NB_USAGE_RING: '   ' })).toBe(30000);
+    expect(readCap({ NB_USAGE_RING: '1234' })).toBe(1234);
+  });
 });
 
 describe('bin/nb.js — per-change git auto-commit (Objective C)', () => {

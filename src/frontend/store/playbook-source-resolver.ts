@@ -1,4 +1,8 @@
-import { defaultAdvertisedAgentTypes, type AvailableAgentType } from '../../shared/contracts/agent-types.js';
+import {
+  AGENT_TYPES,
+  defaultAdvertisedAgentTypes,
+  type AvailableAgentType,
+} from '../../shared/contracts/agent-types.js';
 import type { PlaybookParameter, PlaybookParameterOption } from '../../shared/contracts/playbook.js';
 import type { ProjectSummary } from '../../shared/protocol.js';
 
@@ -100,6 +104,26 @@ export function mergeSourceAndStaticOptions(
   return [...seen.values()];
 }
 
+const KNOWN_AGENT_TYPE_IDS: ReadonlySet<string> = new Set(AGENT_TYPES);
+
+/**
+ * Drop static options on an `agent-types` parameter that name a concrete agent
+ * type the server did not advertise (blacklisted, unregistered, or identity-only).
+ * Non-agent static choices such as `default` ("Server default") are preserved.
+ * The validator already rejects hardcoded agents in bundled playbooks; this
+ * closes the same gap at merge time for project and user playbooks.
+ */
+function filterUnadvertisedStaticAgents(
+  staticOptions: PlaybookParameterOption[] | undefined,
+  sourceOptions: readonly PlaybookParameterOption[],
+): PlaybookParameterOption[] | undefined {
+  if (!staticOptions || staticOptions.length === 0) return staticOptions;
+  const advertisedValues = new Set(sourceOptions.map((opt) => opt.value));
+  return staticOptions.filter(
+    (opt) => !KNOWN_AGENT_TYPE_IDS.has(opt.value) || advertisedValues.has(opt.value),
+  );
+}
+
 /**
  * Resolve the options of every parameter that names a dynamic `source`,
  * merged with its static options. Keyed by parameter name; parameters with no
@@ -114,9 +138,12 @@ export async function resolveSourcedParameterOptions(
     parameters.map(async (param) => {
       if (!param.source) return;
       const sourceOptions = await resolveParameterSource(param.source, context);
+      const staticOptions = param.source === 'agent-types'
+        ? filterUnadvertisedStaticAgents(param.options, sourceOptions)
+        : param.options;
       resolved[param.name] = mergeSourceAndStaticOptions(
         sourceOptions,
-        param.options,
+        staticOptions,
         STATIC_OPTIONS_FIRST_SOURCES.has(param.source),
       );
     }),

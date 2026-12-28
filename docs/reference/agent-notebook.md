@@ -302,7 +302,11 @@ only through `nb`, never by editing a shelf file.
   base as `<trigger> (only in <slug>)`, so a new base needs one trigger, not one
   per repo. It never creates a shelf, never overwrites a human description,
   and skips legacy-slug shelves (the migration empties them, and `nb` keeps an
-  emptied *described* shelf as a 0-lesson row forever) and 0-byte files.
+  emptied *described* shelf as a 0-lesson row forever) and 0-byte files. Run it
+  out-of-band (never from `bin/nb.js` or the read-only `nb-janitor.md` sweep),
+  for example after updating `plugin/notebooks/shelves.json` or from a separate
+  operator maintenance cron (`node scripts/apply-shelf-descriptions.mjs --dry-run`,
+  then without `--dry-run`).
 - **`scripts/migrate-notebook-slugs.mjs`** folds legacy-slug shelves into the
   canonical ones; **`scripts/promote-notebook-lessons.mjs`** finds lessons that
   several repos' project shelves share. Both are **dry-run by default**; `--apply`
@@ -446,7 +450,7 @@ All optional; defaults match the RFC.
 | `NB_RETRO_TTL_DAYS` | `7` | age in days after which `nb-retro.mjs` prunes a `.retro-*` sentinel; keep it above your longest session. `Infinity` never prunes; `0`, a negative or a non-numeric value means 7 |
 | `NB_MAX_LINES` | `50` | max entries per notebook (ceiling 5000); a full notebook evicts to admit a newcomer |
 | `NB_MAX_CHARS` | `200` | hard cap per lesson (over-long adds are rejected, not truncated). Agents are *instructed* to aim for about 150 characters — a style target under this ceiling. A folder's own `.nb.json` (`{ "maxChars": N }`, agent-notebook 0.12.0+) wins over it for every `nb` command run on that folder; the idea store uses this for its 400-character lines ([idea-store](idea-store.md)). The lesson store has no `.nb.json`. |
-| `NB_USAGE_RING` | `5000` | max lines in the usage log ring |
+| `NB_USAGE_RING` | `30000` (package default: `5000`) | max lines in the usage log ring; `bin/nb.js` defaults unset or blank values to `30000` (within `100`–`100000`) so 30-day windows stay covered at fleet volume while preserving explicit overrides |
 | `NB_LOOP_N` / `NB_LOOP_WINDOW_S` | `10` / `120` | loop anomaly: N calls within S seconds |
 | `NB_SILENT_H` | `48` | went-silent anomaly: hours since last use |
 | `NB_ERR_MIN` / `NB_ERR_RATE` | `5` / `0.3` | high-error-rate anomaly: min calls, rate |

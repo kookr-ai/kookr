@@ -193,6 +193,7 @@ describe('kookr merge dispatches the wrapper from any cwd (#3641)', () => {
       env: {
         ...process.env,
         PATH: `${stubDir}:${process.env.PATH ?? ''}`,
+        KOOKR_HEAVY_JOB_LEASE_DIR: join(stubDir, 'lease'),
         KOOKR_MERGE_REQUIRE_REVIEW: '1',
         KOOKR_MERGE_CHECK_INTERVAL_SECONDS: '1',
         KOOKR_MERGE_CHECK_TIMEOUT_SECONDS: '30',

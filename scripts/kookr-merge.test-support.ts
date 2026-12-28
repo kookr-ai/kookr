@@ -348,12 +348,15 @@ export function runMerge(
   delete baseEnv.KOOKR_TASK_ID;
   delete baseEnv.KOOKR_AGENT_TYPE;
   delete baseEnv.KOOKR_MERGE_REQUIRED_REVIEW_LANE;
+  const leaseDir = mkdtempSync(join(tmpdir(), 'kookr-merge-lease-'));
+  scratchDirs.push(leaseDir);
   const result = spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf8',
     timeout: 30_000,
     cwd: runCwd,
     env: {
       ...baseEnv,
+      KOOKR_HEAVY_JOB_LEASE_DIR: leaseDir,
       ...env,
     },
   });
