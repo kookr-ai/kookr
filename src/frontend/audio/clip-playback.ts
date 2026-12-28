@@ -163,10 +163,16 @@ function reportReplayUnheard(clipId: string, reason: ClipUnheardReason): void {
   if (current && !current.heard) reportClipUnheard(clipId, reason);
 }
 
+/** Best-effort close that ignores already-closed contexts and rejected close() promises. */
+export function closeAudioContextQuietly(ctx: AudioContext | null | undefined): void {
+  if (!ctx || ctx.state === 'closed') return;
+  void ctx.close().catch(() => {});
+}
+
 function release(replay: ActiveReplay): void {
   try { replay.source.stop(); } catch {}
   try { replay.source.disconnect(); } catch {}
-  if (replay.ctx.state !== 'closed') void replay.ctx.close();
+  closeAudioContextQuietly(replay.ctx);
 }
 
 function finishReplay(replay: ActiveReplay, endedBy: ClipEndedBy): void {
@@ -241,7 +247,7 @@ export async function replayClip(clipId: string, trigger: Extract<ClipTrigger, '
     ]).finally(() => clearTimeout(unlockTimer));
     // A live clip started, or the panel closed, while this was preparing: do not play over it.
     if (generation !== startGeneration) {
-      if (ctx.state !== 'closed') void ctx.close();
+      closeAudioContextQuietly(ctx);
       return 'cancelled';
     }
 
@@ -279,7 +285,7 @@ export async function replayClip(clipId: string, trigger: Extract<ClipTrigger, '
     });
     return 'started';
   } catch {
-    if (ctx && ctx.state !== 'closed') void ctx.close();
+    closeAudioContextQuietly(ctx);
     // Cancelled by a newer clip or by closing the panel: that is not a failure to report.
     if (generation !== startGeneration) return 'cancelled';
     reportReplayUnheard(clip.clipId, 'error');

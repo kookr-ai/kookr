@@ -917,4 +917,90 @@ describe('useSpeakAgent request shape', () => {
 
     expect(probeHandle!.state).toEqual({ status: 'idle' });
   });
+
+  test('swallows rejected AudioContext.close() on stop and aborted decode/unlock branches (#4642)', async () => {
+    const rejections: unknown[] = [];
+    const handler = (reason: unknown) => { rejections.push(reason); };
+    process.on('unhandledRejection', handler);
+    try {
+      class RejectingCloseAudioContext extends FakeAudioContext {
+        close = vi.fn(async () => {
+          throw new Error('InvalidStateError: already closing');
+        });
+      }
+      vi.stubGlobal('AudioContext', RejectingCloseAudioContext);
+      const okPayload = {
+        text: 'hi',
+        audioBase64: 'AA==',
+        mimeType: 'audio/wav',
+        durationMs: 1,
+        usedFallback: false,
+        fallbackReason: null,
+        llmMs: 0,
+        ttsMs: 0,
+        cached: false,
+        resolvedMode: 'activity',
+        requestId: 'req-close-reject',
+        cacheKey: 'k',
+      };
+
+      // 1. cleanup() via stop() while playing
+      const fetchMock = vi.fn(async () => ({ ok: true, json: async () => okPayload }) as unknown as Response);
+      const mounted = mountProbe(fetchMock as unknown as typeof fetch);
+      root = mounted.root;
+      container = mounted.container;
+      await speakAndSettle();
+      act(() => { probeHandle!.stop(); });
+      expect(FakeAudioContext.instances[0]!.close).toHaveBeenCalledTimes(1);
+
+      // 2. aborted while decodeAudioData rejects
+      let rejectDecode!: (err: unknown) => void;
+      act(() => { probeHandle!.speak(); });
+      const ctx2 = FakeAudioContext.instances[1]!;
+      ctx2.decodeAudioData.mockImplementationOnce(() => new Promise<AudioBuffer>((_res, rej) => { rejectDecode = rej; }));
+      await vi.waitFor(() => expect(ctx2.decodeAudioData).toHaveBeenCalledTimes(1));
+      act(() => { probeHandle!.stop(); });
+      await act(async () => {
+        rejectDecode(new Error('decode aborted'));
+        await Promise.resolve();
+      });
+      expect(ctx2.close).toHaveBeenCalled();
+
+      // 3. aborted while decodeAudioData resolves
+      let resolveDecode!: (buf: AudioBuffer) => void;
+      act(() => { probeHandle!.speak(); });
+      const ctx3 = FakeAudioContext.instances[2]!;
+      ctx3.decodeAudioData.mockImplementationOnce(() => new Promise<AudioBuffer>((res) => { resolveDecode = res; }));
+      await vi.waitFor(() => expect(ctx3.decodeAudioData).toHaveBeenCalledTimes(1));
+      act(() => { probeHandle!.stop(); });
+      await act(async () => {
+        resolveDecode({} as AudioBuffer);
+        await Promise.resolve();
+      });
+      expect(ctx3.close).toHaveBeenCalled();
+
+      // 4. aborted while suspended resume() settles
+      let resolveResume!: () => void;
+      class SuspendedRejectingAudioContext extends RejectingCloseAudioContext {
+        state: AudioContextState = 'suspended';
+        resume = vi.fn(() => new Promise<void>((res) => { resolveResume = res; }));
+      }
+      vi.stubGlobal('AudioContext', SuspendedRejectingAudioContext);
+      act(() => { probeHandle!.speak(); });
+      const ctx4 = FakeAudioContext.instances[3]!;
+      await vi.waitFor(() => expect(ctx4.decodeAudioData).toHaveBeenCalledTimes(1));
+      act(() => { probeHandle!.stop(); });
+      await act(async () => {
+        resolveResume();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(ctx4.close).toHaveBeenCalled();
+
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', handler);
+    }
+  });
 });

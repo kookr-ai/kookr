@@ -13,7 +13,7 @@ import { getSoundPreferenceState } from '../audio/sound-preference.js';
 import { getDndState } from './useDnd.js';
 import { emitSpeechGenerating, emitSpeechIdle, emitSpeechPlaying } from '../audio/speech-bus.js';
 import { captureLastClip, discardLastClip } from '../audio/last-clip.js';
-import { beginClipPlayback, reportClipUnheard, stopReplay, type ClipEndedBy, type ClipPlayback } from '../audio/clip-playback.js';
+import { beginClipPlayback, closeAudioContextQuietly, reportClipUnheard, stopReplay, type ClipEndedBy, type ClipPlayback } from '../audio/clip-playback.js';
 import { clipStarted, rampClipVolume } from '../audio/playing-clips.js';
 import type {
   SpeakAgentErrorResponse,
@@ -190,8 +190,8 @@ export function useSpeakAgent(
       sourceRef.current.disconnect();
       sourceRef.current = null;
     }
-    if (ctxRef.current && ctxRef.current.state !== 'closed') {
-      void ctxRef.current.close();
+    if (ctxRef.current) {
+      closeAudioContextQuietly(ctxRef.current);
       ctxRef.current = null;
     }
     if (abortRef.current) {
@@ -420,7 +420,7 @@ export function useSpeakAgent(
         // Stopped or superseded while decoding (decodeAudioData rejects once its context is closed):
         // cleanup() here would tear down the newer request's playback.
         if (ac.signal.aborted) {
-          try { void ctx.close(); } catch {}
+          closeAudioContextQuietly(ctx);
           return;
         }
         const reason = err instanceof Error ? err.message : String(err);
@@ -441,7 +441,7 @@ export function useSpeakAgent(
       // a stale agentId means this audio belongs to a previous agent and
       // playing it now would mismatch the visible detail panel.
       if (ac.signal.aborted) {
-        try { void ctx.close(); } catch {}
+        closeAudioContextQuietly(ctx);
         return;
       }
 
@@ -449,7 +449,7 @@ export function useSpeakAgent(
         await unlockPromise;
       }
       if (ac.signal.aborted) {
-        try { void ctx.close(); } catch {}
+        closeAudioContextQuietly(ctx);
         return;
       }
       if (resumeError) {
