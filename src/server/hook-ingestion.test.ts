@@ -868,6 +868,155 @@ describe('HookIngestion.hydrateFromLedger (restart-replay edge case)', () => {
     }
   });
 
+  it('does not append a duplicate coordinator audit-tail row when replayDeferred re-dispatches a hydrated entry (#4637)', async () => {
+    const dir = makeDir();
+    try {
+      const ledger = new ActivityLedger(dir);
+      const raw = JSON.stringify({ session_id: 'parent-1', hook_event_name: 'PostToolUse' });
+      const { createHash } = await import('node:crypto');
+      const contentHash = createHash('sha256').update(raw.trim()).digest('hex');
+      const originalObservedAt = '2026-05-21T11:45:00.000Z';
+      await ledger.append({
+        ...envelopeRow({
+          taskId: 'task-1',
+          kookrSessionId: 'kookr-1',
+          rawHookEventName: 'PostToolUse',
+          observedAt: originalObservedAt,
+          sequence: 4,
+          contentHash,
+          rawSessionId: 'parent-1',
+        }),
+        rawJson: raw,
+      });
+      await ledger.flush();
+
+      let registered = false;
+      let replayHandler: ((tmux: string, rawJson: string, seq: number | undefined, opts?: { origin?: EventOrigin }) => void) | undefined;
+      const adapter: HookEventInjector = {
+        setDeferredHookReplayHandler(handler) {
+          replayHandler = handler;
+        },
+        injectHookEvent(_tmux, _rawJson, sequence) {
+          if (!registered) {
+            return {
+              parseStatus: 'dropped',
+              agentType: 'agy-cli',
+              error: 'deferred_agent_unregistered',
+              sequence,
+            };
+          }
+          return {
+            parseStatus: 'ok',
+            agentType: 'agy-cli',
+            parentage: 'parent',
+            rawSessionId: 'parent-1',
+            rawHookEventName: 'PostToolUse',
+            sequence: sequence ?? 0,
+          };
+        },
+      };
+
+      const taskStore = { findTaskIdBySession: () => 'task-1' };
+      const ingestion = new HookIngestion({
+        adapter,
+        activityLedger: ledger,
+        taskStore,
+        now: () => Date.parse('2026-05-21T12:30:00.000Z'),
+      });
+
+      const hydrated = await ingestion.hydrateFromLedger('kookr-1', ledger, { replayLiveState: true });
+      expect(hydrated.liveStateReplayed).toBe(false);
+      expect(ingestion.getCoordinatorAuditTail()).toHaveLength(1);
+      expect(ingestion.getCoordinatorAuditTail()[0]?.observedAt).toBe(originalObservedAt);
+
+      // Late agent registration triggers replayDeferred for the hydrated entry.
+      registered = true;
+      replayHandler?.('kookr-1', raw, 4, { origin: 'replay' });
+
+      expect(ingestion.getCoordinatorAuditTail()).toEqual([{
+        taskId: 'task-1',
+        observedAt: originalObservedAt,
+        rawHookEventName: 'PostToolUse',
+        envelope: {
+          taskId: 'task-1',
+          kookrSessionId: 'kookr-1',
+          observedAt: originalObservedAt,
+          rawHookEventName: 'PostToolUse',
+        },
+      }]);
+
+      // A brand-new (non-hydrated) deferred entry still appends to the audit tail on late registration.
+      const freshRaw = JSON.stringify({ session_id: 'parent-1', hook_event_name: 'Stop' });
+      registered = false;
+      expect(ingestion.ingestFromHttp('kookr-1', freshRaw).reason).toBe('deferred');
+      expect(ingestion.getCoordinatorAuditTail()).toHaveLength(1);
+      registered = true;
+      replayHandler?.('kookr-1', freshRaw, 5, { origin: 'live' });
+      expect(ingestion.getCoordinatorAuditTail()).toHaveLength(2);
+      expect(ingestion.getCoordinatorAuditTail()[1]?.observedAt).toBe('2026-05-21T12:30:00.000Z');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not append a coordinator audit-tail row when a hydrated deferred replay throws (#4637)', async () => {
+    const dir = makeDir();
+    try {
+      const ledger = new ActivityLedger(dir);
+      const raw = JSON.stringify({ session_id: 'parent-1', hook_event_name: 'Stop' });
+      const { createHash } = await import('node:crypto');
+      const contentHash = createHash('sha256').update(raw.trim()).digest('hex');
+      const originalObservedAt = '2026-05-21T11:45:00.000Z';
+      await ledger.append({
+        ...envelopeRow({
+          taskId: 'task-1',
+          kookrSessionId: 'kookr-1',
+          rawHookEventName: 'Stop',
+          observedAt: originalObservedAt,
+          sequence: 2,
+          contentHash,
+          rawSessionId: 'parent-1',
+        }),
+        rawJson: raw,
+      });
+      await ledger.flush();
+
+      let phase: 'defer' | 'throw' = 'defer';
+      let replayHandler: ((tmux: string, rawJson: string, seq: number | undefined, opts?: { origin?: EventOrigin }) => void) | undefined;
+      const adapter: HookEventInjector = {
+        setDeferredHookReplayHandler(handler) {
+          replayHandler = handler;
+        },
+        injectHookEvent(_tmux, _rawJson, sequence) {
+          if (phase === 'defer') {
+            return {
+              parseStatus: 'dropped',
+              agentType: 'agy-cli',
+              error: 'deferred_agent_unregistered',
+              sequence,
+            };
+          }
+          throw new Error('replay boom');
+        },
+      };
+
+      const ingestion = new HookIngestion({
+        adapter,
+        activityLedger: ledger,
+        now: () => Date.parse('2026-05-21T12:30:00.000Z'),
+      });
+      await ingestion.hydrateFromLedger('kookr-1', ledger, { replayLiveState: true });
+      expect(ingestion.getCoordinatorAuditTail()).toHaveLength(1);
+
+      phase = 'throw';
+      expect(() => replayHandler?.('kookr-1', raw, 2, { origin: 'replay' })).toThrow('replay boom');
+      expect(ingestion.getCoordinatorAuditTail()).toHaveLength(1);
+      expect(ingestion.getCoordinatorAuditTail()[0]?.observedAt).toBe(originalObservedAt);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('advances the per-session sequence counter to the hydrated max so post-restart sequences continue', async () => {
     const dir = makeDir();
     try {

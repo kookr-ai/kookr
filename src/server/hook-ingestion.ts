@@ -557,6 +557,7 @@ export class HookIngestion implements HookEventInjector {
         result: malformed,
         lagSample: null,
         projectionOverride: isHydrated ? 'diagnostic_only' : undefined,
+        skipAuditTail: isHydrated,
       });
       throw err;
     }
@@ -578,6 +579,7 @@ export class HookIngestion implements HookEventInjector {
       result,
       lagSample: null,
       projectionOverride: isHydrated ? 'diagnostic_only' : undefined,
+      skipAuditTail: isHydrated,
     });
   }
 
@@ -618,10 +620,11 @@ export class HookIngestion implements HookEventInjector {
     result: InjectHookEventResult;
     lagSample?: { lagMs: number; writeTimestampSource: HookWriteTimestampSource } | null;
     projectionOverride?: ActivityLedgerRow['projection'];
+    skipAuditTail?: boolean;
   }): void {
     const {
       kookrSessionId, contentHash, key, source, normalized, sequence, eventId,
-      origin, startupReplay, now, result, lagSample, projectionOverride,
+      origin, startupReplay, now, result, lagSample, projectionOverride, skipAuditTail,
     } = args;
     if (result.parseStatus === 'ok') {
       this.cache.set(key, { ts: now, result, firstSource: source });
@@ -650,19 +653,24 @@ export class HookIngestion implements HookEventInjector {
       result,
       projection: projectionOverride ?? ledgerProjection(result),
     });
-    const observedAt = new Date(now).toISOString();
-    const taskId = this.taskStore?.findTaskIdBySession(kookrSessionId);
-    this.appendCoordinatorAuditTail({
-      ...(taskId ? { taskId } : {}),
-      observedAt,
-      ...(result.rawHookEventName ? { rawHookEventName: result.rawHookEventName } : {}),
-      envelope: {
+    // Hydrated rows already entered the coordinator audit tail during
+    // hydrateFromLedger; re-appending on late registration would duplicate them
+    // with observedAt set to registration time.
+    if (!skipAuditTail) {
+      const observedAt = new Date(now).toISOString();
+      const taskId = this.taskStore?.findTaskIdBySession(kookrSessionId);
+      this.appendCoordinatorAuditTail({
         ...(taskId ? { taskId } : {}),
-        kookrSessionId,
         observedAt,
         ...(result.rawHookEventName ? { rawHookEventName: result.rawHookEventName } : {}),
-      },
-    });
+        envelope: {
+          ...(taskId ? { taskId } : {}),
+          kookrSessionId,
+          observedAt,
+          ...(result.rawHookEventName ? { rawHookEventName: result.rawHookEventName } : {}),
+        },
+      });
+    }
     // Structured lineage log (#705): opt-in via Node's built-in
     // NODE_DEBUG=hook-ingestion because logging every hook event churns server.log.
     hookIngestionDebug('event ingested %j', {
