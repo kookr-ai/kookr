@@ -479,13 +479,17 @@ reasoning, so the reviewer stays blind. The round number decides which brief
 the reviewer gets (§4a):
 
 - **Round 1 (no BLOCK on the PR yet): the full review.** Put this in the
-  brief: "Time budget: about 8 minutes. Review the whole PR diff. Run mutation
-  checks (change a line, see whether a test fails) only on runtime lines this PR
-  changes. Tag each finding critical, small `defect`, larger `defect` or
-  `nit` (the finding classes in this brief). BLOCK on critical findings and
-  small defects, listing every small defect so all of them are fixed in one
-  commit. List larger defects and nits under `Follow-ups`; they do not
-  block."
+  brief: "Time budget: about 8 minutes. Review the whole PR diff. Run any
+  matching trigger-gated check in `correctness-specialist.md` (sibling-caller
+  parity table, boundary-case matrix, compact plain-text interleaving trace,
+  and scope-claim check against concrete claims in the PR title/commit message
+  when present) and emit a compact `Triggered checks` section (or
+  `skipped — no trigger matched`). Run mutation checks (change a line, see
+  whether a test fails) only on runtime lines this PR changes. Tag each finding
+  critical, small `defect`, larger `defect` or `nit` (the finding classes in
+  this brief). BLOCK on critical findings and small defects, listing every
+  small defect so all of them are fixed in one commit. List larger defects and
+  nits under `Follow-ups`; they do not block."
 - **Round 2 and later (the PR carries a BLOCK): the fix check.** It is short,
   not a second full review. Give the reviewer, on top of the inputs above, the
   latest BLOCK comment and the **fix diff**: the change from the head that
