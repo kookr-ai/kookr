@@ -102,7 +102,7 @@ export const MODEL_PRICING: Record<string, ModelPricing> = {
   'o3-mini':           { vendor: 'openai',    lastVerified: '2026-05-08', inputPerMTok: 1.10, outputPerMTok: 4.40, cacheWritePerMTok: 0, cacheReadPerMTok: 0.11  },
 
   // DeepSeek Flash (used by Lucy operator, Lucy live, and helper models)
-  // Verified 2026-12-28 against openrouter.ai and baseten.co.
+  // Verified 2026-12-28 against published OpenRouter and Baseten pricing.
   // - OpenRouter reports exact `usage.cost` directly; these rows are fallback
   //   estimates when a response omits `costUsd`.
   // - Baseten omits `usage.cost`, so Lucy estimates spend from these rates.
