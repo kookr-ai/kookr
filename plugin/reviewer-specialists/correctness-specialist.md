@@ -67,6 +67,30 @@ For each changed function, ask:
 4. What changed compared to the old behavior? Is the change intentional?
 5. Are there independent operations running sequentially that could be parallelized?
 
+## Conditional checks (trigger-gated — skip when no trigger matches)
+
+Do not force diagrams or tables onto ordinary PRs (docs, deps, typos, narrow fixes). Run **only** the checks whose trigger matches the diff, keep each artifact compact (at most ~10 lines), and emit `skipped — no trigger matched` when none apply.
+
+1. **Sibling-caller / path parity table**
+   - *Trigger:* the diff changes error handling, fallbacks, guards, warnings, or response/metadata envelopes around a shared helper or multi-mode handler (for example: sync/async, CLI/API, primary/fallback, or mode A/B/C).
+   - *Check:* grep `{repoDir}` for **every** caller of the shared helper and inspect sibling handlers in the same file. Write one line per caller: `caller | partial/degraded | all-failed | updated in diff?`.
+   - *Flag:* any sibling path that silently drops the new signal or diverges in contract.
+
+2. **Boundary-case matrix**
+   - *Trigger:* the diff changes counting, filtering, fallback, aggregation, or threshold logic.
+   - *Check:* trace `0/N` (none), `1..N-1/N` (partial), `N/N` (all), empty input/corpus, narrowed/subset scope (verify the denominator matches the scoped set, not the full set), and failure → recovery retry (verify warnings/error state clear when recovered).
+   - *Flag:* any case where distinct states collapse into identical output (for example, partial failure indistinguishable from healthy zero hits, or all-failed indistinguishable from success).
+
+3. **Compact interleaving / state trace (plain text, not mandatory Mermaid)**
+   - *Trigger:* the diff touches locks, rollback/retry, async background work, shutdown, cache invalidation, or multi-file/sidecar persistence.
+   - *Check:* write a 5–8 line timeline (`T0 A acquires… T1 B writes… T2 A rolls back…`) naming at least two actors (concurrent writer, mid-flight failure, or retry after failure) to test atomicity, ordering, and stale-state assumptions. Skip Mermaid unless branching state truly cannot fit in 8 lines of text.
+   - *Flag:* any interleaving that loses data, reverts a later accepted write, or leaves persistent state inconsistent.
+
+4. **Scope-claim check**
+   - *Trigger:* the PR title, requirements, or commit message states concrete scope (for example, "covers both X and Y", "all callers", "preserves behavior").
+   - *Check:* map each claim to the exact changed file:line that implements it.
+   - *Flag:* any claim that is broader than the diff (either an inaccurate message or a missing path).
+
 ## What NOT to look for
 
 Style, naming, conventions, imports, test organization — another specialist handles those.
@@ -98,6 +122,9 @@ To check whether a test fails when the code it protects breaks, run `kookr mutat
 Create any other scratch directory with `mktemp -d "<scratchpad>/<name>.XXXXXX"` (the session scratchpad directory, or `/tmp` when there is none), note the path it prints, and remove it by that literal path, for example `rm -rf /tmp/claude-1000/<session>/scratchpad/mut.ab12cd`. Never run `rm -r` on a path built from a variable or a command substitution (`rm -rf "$(cat f)"`, `rm -rf "$DIR"`): Claude Code asks a human before running it even in bypass mode, so an unattended task stalls until someone answers (issue #3867).
 
 ## Output format
+
+### Triggered checks
+List `skipped — no trigger matched`, or include only the compact tables/traces for the conditional checks above that fired (at most ~10 lines each).
 
 ### Finding N
 - **File**: path/to/file.ext:line-range
