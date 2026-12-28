@@ -435,8 +435,8 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
   const CB_APPROVE = 'approve:'; // approve:<taskId>[:<promptId>]
   const CB_DENY = 'deny:'; // deny:<taskId>:<promptId> (permission card, issue #3925)
   const CB_REPLY = 'reply:'; // reply:<taskId>:continue
-  const CB_ASK = 'ask:'; // ask:<askId 12 hex>:<option index>:<mac 16 hex> (kookr ask)
-  const ASK_CALLBACK = /^ask:([0-9a-f]{12}):([0-3]):([0-9a-f]{16})$/;
+  const CB_ASK = 'ask:'; // ask:<askId 12 hex>:<option index | d>:<mac 16 hex> (kookr ask)
+  const ASK_CALLBACK = /^ask:([0-9a-f]{12}):([0-3]|d):([0-9a-f]{16})$/;
 
   // Permission-prompt cards (issue #3925), declared before polling starts.
   interface PermissionCard {
@@ -962,19 +962,29 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
       await api.answerCallbackQuery(cb.id, !deps.asks ? 'Questions are unavailable.' : 'Invalid button.').catch(() => undefined);
       return;
     }
-    const [, askId, index, mac] = match;
+    const [, askId, choice, mac] = match;
+    const isDecline = choice === 'd';
     const result = await deps.asks.answer({
       askId,
       senderId: cb.from.id,
       chatId: message.chat.id,
       messageId: message.message_id,
-      option: { index: Number(index), mac },
+      ...(isDecline ? { decline: { mac } } : { option: { index: Number(choice), mac } }),
     });
     if (result.ok) {
-      audit({ kind: 'ask_answered', askId, taskId: result.ask.taskId, sender: cb.from.id, via: 'button', taskDelivery: result.ask.taskDelivery });
+      audit({
+        kind: isDecline ? 'ask_declined' : 'ask_answered',
+        askId,
+        taskId: result.ask.taskId,
+        sender: cb.from.id,
+        via: 'button',
+        ...(isDecline ? {} : { taskDelivery: result.ask.taskDelivery }),
+      });
       const toast = result.notTyped !== undefined
         ? `Recorded. ${result.notTyped}`
-        : result.ask.taskDelivery === 'failed' ? 'Recorded, but could not reach the task' : 'Sent';
+        : isDecline
+          ? 'Not answered — task will decide.'
+          : result.ask.taskDelivery === 'failed' ? 'Recorded, but could not reach the task' : 'Sent';
       await api.answerCallbackQuery(cb.id, toast).catch(() => undefined);
     } else {
       audit({ kind: 'ask_rejected', askId, sender: cb.from.id, via: 'button', reason: result.reason });
@@ -1498,7 +1508,7 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
   // `kookr ask` transport. Present only together with the answer port above.
   const askNotifier: AskNotifier | undefined = deps.asks
     ? {
-      async sendAsk(ask, callbackData) {
+      async sendAsk(ask, callbackData, declineCallbackData) {
         // Use the spawning chat only while that user is still allowlisted: a
         // chat that was removed from the allowlist can no longer answer.
         const chatId = operatorChatFor(ask.taskId);
@@ -1507,6 +1517,9 @@ export async function startTelegramTrigger(deps: StartTelegramTriggerDeps): Prom
         if (ask.context) lines.push('', ask.context);
         if (ask.allowText) lines.push('', 'Or reply to this message with text.');
         const choices: InlineKeyboardButton[][] = ask.options.map((label, i) => [{ text: label, callback_data: callbackData(i) }]);
+        if (declineCallbackData && ask.system === undefined) {
+          choices.push([{ text: "Don't answer", callback_data: declineCallbackData() }]);
+        }
         const urlRows = askUrlRows(ask);
         let sent: TelegramMessage;
         try {

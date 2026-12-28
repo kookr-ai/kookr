@@ -64,6 +64,7 @@ export type AuditEvent =
   | { kind: 'ask_sent'; askId: string; taskId: string; chatId: number }
   | { kind: 'ask_url_buttons_refused'; askId: string; taskId: string; chatId: number; reason: string }
   | { kind: 'ask_answered'; askId: string; taskId: string; sender: number; via: 'button' | 'text'; taskDelivery?: string }
+  | { kind: 'ask_declined'; askId: string; taskId: string; sender: number; via: 'button' }
   | { kind: 'ask_rejected'; askId?: string; sender: number; via: 'button' | 'text'; reason: string }
   | { kind: 'ask_finalized'; askId: string; taskId: string; state: string; resolution?: string; answeredVia?: string }
   | { kind: 'ask_reminder_sent'; askId: string; taskId: string; chatId: number }

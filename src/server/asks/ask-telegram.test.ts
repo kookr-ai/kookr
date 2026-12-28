@@ -152,9 +152,9 @@ describe('kookr ask over Telegram', () => {
     expect(msg.text).toContain('Ship it?');
     expect(msg.text).toContain('CI is green');
     expect(msg.text).toContain('reply to this message');
-    expect(keyboard().map((b) => b.text)).toEqual(['Yes', 'No']);
+    expect(keyboard().map((b) => b.text)).toEqual(['Yes', 'No', "Don't answer"]);
     for (const b of keyboard()) {
-      expect(b.callback_data).toMatch(/^ask:[0-9a-f]{12}:[0-3]:[0-9a-f]{16}$/);
+      expect(b.callback_data).toMatch(/^ask:[0-9a-f]{12}:(?:[0-3]|d):[0-9a-f]{16}$/);
       expect(Buffer.byteLength(b.callback_data)).toBeLessThanOrEqual(64);
     }
     expect(store.get(a.id)?.delivery).toMatchObject({ chatId: USER });
@@ -405,6 +405,7 @@ describe('kookr ask over Telegram', () => {
       expect(rows()).toEqual([
         [expect.objectContaining({ text: 'Yes', callback_data: expect.any(String) })],
         [expect.objectContaining({ text: 'No', callback_data: expect.any(String) })],
+        [expect.objectContaining({ text: "Don't answer", callback_data: expect.any(String) })],
         [{ text: 'Open mockups', url: MOCKUPS }],
         [{ text: 'Open link', url: 'https://github.com/kookr-ai/kookr/pull/1' }],
       ]);
@@ -437,7 +438,7 @@ describe('kookr ask over Telegram', () => {
       expect(store.get(a.id)?.state).toBe('pending');
       expect(fake.outbound.sendMessage).toHaveLength(1);
       expect(fake.outbound.sendMessage[0].text).toContain(`🔗 Open mockups: ${MOCKUPS}`);
-      expect(rows().flat().map((b) => b.text)).toEqual(['Yes', 'No']);
+      expect(rows().flat().map((b) => b.text)).toEqual(['Yes', 'No', "Don't answer"]);
       await waitFor(() => expect(audit().some((e) => e.kind === 'ask_url_buttons_refused' && e.askId === a.id)).toBe(true));
       // Closing it falls back the same way, so the message still loses its choices and keeps its links as text.
       await service!.cancel(a.id);
@@ -454,7 +455,7 @@ describe('kookr ask over Telegram', () => {
       const a = await ask();
       expect(fake.outbound.sendMessage).toHaveLength(1);
       expect(fake.outbound.sendMessage[0].text).toContain('🔗 Open task: https://kookr.example.com/?task=t1');
-      expect(rows().flat().map((b) => b.text)).toEqual(['Yes', 'No']);
+      expect(rows().flat().map((b) => b.text)).toEqual(['Yes', 'No', "Don't answer"]);
       await service!.cancel(a.id);
       const closed = fake.outbound.editMessageText.at(-1)!;
       expect(closed.text).toContain('Cancelled');
@@ -502,6 +503,44 @@ describe('kookr ask over Telegram', () => {
       expect(store.get(a.id)?.answer).toEqual({ kind: 'text', text: 'Ship it on Monday' });
       await waitFor(() => expect(fake.outbound.editMessageText.some((e) => e.message_id === questionId)).toBe(true));
       await waitFor(() => expect(fake.outbound.deleteMessage).toEqual([{ chat_id: USER, message_id: reminderId }]));
+    });
+  });
+
+  describe('Don\'t answer button (#4491)', () => {
+    it('closes the ask as dismissed, tells the task to decide, and never logs the decline MAC', async () => {
+      await boot();
+      const a = await ask();
+      const messageId = store.get(a.id)!.delivery!.messageId;
+      const decline = keyboard().find((b) => b.text === "Don't answer")!;
+      expect(decline.callback_data).toMatch(/^ask:[0-9a-f]{12}:d:[0-9a-f]{16}$/);
+      tap(decline.callback_data, { messageId });
+      await waitFor(() => expect(store.get(a.id)?.state).toBe('cancelled'));
+      expect(store.get(a.id)).toMatchObject({ resolution: 'dismissed' });
+      expect(deliver).toHaveBeenCalledWith('t1', `Operator chose not to answer ask ${a.id}. Do not wait for an answer: decide by yourself and carry on.`);
+      await waitFor(() => expect(fake.outbound.editMessageText.some((e) => e.message_id === messageId && e.text.startsWith('🙅 Not answered: you chose not to answer.'))).toBe(true));
+      await waitFor(() => expect(toasts()).toContain('Not answered — task will decide.'));
+      await waitFor(() => expect(audit().some((e) => e.kind === 'ask_declined' && e.askId === a.id && e.sender === USER)).toBe(true));
+      const raw = readFileSync(join(tmp, 'telegram', 'audit.jsonl'), 'utf8');
+      expect(raw).not.toContain(decline.callback_data.split(':')[3]);
+    });
+
+    it('rejects a forged decline MAC and a MAC borrowed from an answer option', async () => {
+      await boot();
+      const a = await ask();
+      const messageId = store.get(a.id)!.delivery!.messageId;
+      tap(`ask:${a.id}:d:${'f'.repeat(16)}`, { messageId });
+      const borrowed = keyboard()[0].callback_data.split(':')[3];
+      tap(`ask:${a.id}:d:${borrowed}`, { messageId });
+      await waitFor(() => expect(toasts().filter((t) => t === 'Invalid button.')).toHaveLength(2));
+      expect(store.get(a.id)?.state).toBe('pending');
+      expect(deliver).not.toHaveBeenCalled();
+    });
+
+    it('omits "Don\'t answer" on system asks', async () => {
+      await boot();
+      const r = await service!.createSystem({ system: 'interrupted-tasks', question: 'Resume?', options: ['Yes', 'No'], defaultOption: 'Yes' });
+      if (!r.ok) throw new Error(JSON.stringify(r.error));
+      expect(keyboard().map((b) => b.text)).toEqual(['Yes', 'No']);
     });
   });
 });
