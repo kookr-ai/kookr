@@ -88,7 +88,7 @@ or local sync, including:
 4. Update the `name:` field in the SKILL.md frontmatter to match the new
    directory name.
 5. Update any `related:` references in OTHER skills' frontmatter that pointed at the old name.
-6. Bump `plugin/.claude-plugin/plugin.json` version (patch bump for additive promotion).
+6. Ensure `plugin/.claude-plugin/plugin.json` version advances before reaching `main`: while `.kookr/delivery-gate.json` configures an integration branch (currently `staging`), leave it alone in the PR so the integration train bumps it once per promotion (issue #3793); otherwise bump it in the PR (patch bump for additive promotion).
 7. Open a PR titled `feat: promote <skill> to plugin`.
 
 ## Demotion workflow (published → kookr-internal)
@@ -99,7 +99,7 @@ the Kookr repository rather than using Kookr from another repo.
 1. `git mv plugin/skills/<slug> .claude/skills/kookr-<slug>`.
 2. Add the `kookr-` prefix to the `name:` field.
 3. Update `related:` cross-references.
-4. Bump plugin version (patch bump).
+4. Follow the same version-bump rule as promotion above (leave it to the integration train when an integration branch is configured; otherwise patch-bump in the PR).
 5. Open a PR titled `chore: demote <skill> to kookr-internal — <reason>`.
 
 ## When in doubt
@@ -116,6 +116,6 @@ Default to asking whether the agent needs this while its cwd is outside
   prefix; the plugin namespace identifies its origin.
 - **A distributed skill that assumes the Kookr source checkout as cwd** — either
   move it back to `.claude/skills/kookr-*` or rewrite it to operate from any cwd.
-- **Renaming a published skill without bumping the plugin version** — breaks every project that referenced the old name.
+- **Renaming a published skill without advancing the plugin version on `main`** — breaks every project that referenced the old name (while an integration branch is configured, the integration train commits the bump on promotion).
 - **Unqualified `subagent_type` references inside a skill body** — calling `Agent` with a bare agent name does NOT resolve for plugin-namespaced agents. The qualified `kookr-toolkit:<name>` form is required. The placement gate rejects bare names on push.
 - **Project-scope agents without the `kookr-` prefix** — bypass-mode strips `--setting-sources` and these would silently disappear. The gate enforces the prefix; kookr-prefixed agents are permitted because they're only useful inside the kookr repo anyway.
