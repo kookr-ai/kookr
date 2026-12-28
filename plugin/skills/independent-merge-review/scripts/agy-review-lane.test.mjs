@@ -1,19 +1,25 @@
 import { spawn } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import {
+  ARTIFACT_LANE,
+  ARTIFACT_PRODUCER,
+  ARTIFACT_SCHEMA,
   EXIT_AGY_UNUSABLE,
   EXIT_OK,
   EXIT_USAGE,
+  EXIT_VERIFY_FAILED,
   MAX_PROMPT_BYTES,
   agyArgs,
+  createSignedLaneArtifact,
   parseArgs,
   readSettings,
   runLane,
   sanitizeReviewerEnv,
+  verifyLaneArtifact,
 } from './agy-review-lane.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./agy-review-lane.mjs', import.meta.url));
@@ -240,12 +246,95 @@ describe('agy-review-lane CLI', () => {
     expect(r.code).toBe(EXIT_USAGE);
     expect(calls()).toHaveLength(0);
   });
+
+  test('writes a 0600 HMAC-signed provenance artifact with --artifact-out while keeping stdout verbatim', async () => {
+    const fakeHome = join(dir, 'home');
+    const artifactPath = join(dir, 'artifacts', 'agy.json');
+    const outputFile = join(dir, 'out.md');
+    const headSha = '0123456789abcdef0123456789abcdef01234567';
+    const r = await runCli({
+      mode: 'answer',
+      env: { HOME: fakeHome, KOOKR_AGY_REVIEW_MODEL: 'gemini-4-neon-high' },
+      args: ['--prompt-file', promptFile, '--artifact-out', artifactPath, '--head-sha', headSha],
+    });
+    expect(r.code).toBe(EXIT_OK);
+    expect(r.stdout).toBe('VERDICT: PASS\nno confirmed findings\n');
+    expect(r.stderr).toMatch(/wrote signed artifact/);
+    const artifact = JSON.parse(readFileSync(artifactPath, 'utf8'));
+    expect(artifact).toMatchObject({
+      schema: ARTIFACT_SCHEMA,
+      lane: ARTIFACT_LANE,
+      producer: ARTIFACT_PRODUCER,
+      model: 'gemini-4-neon-high',
+      headSha,
+    });
+    expect(artifact.hmac).toMatch(/^[0-9a-f]{64}$/);
+    expect(statSync(artifactPath).mode & 0o777).toBe(0o600);
+    expect(statSync(join(fakeHome, '.kookr', 'review-lane-secret')).mode & 0o777).toBe(0o600);
+
+    writeFileSync(outputFile, r.stdout);
+    const verifyOk = await runCli({
+      mode: 'answer',
+      env: { HOME: fakeHome },
+      args: ['--verify-artifact', artifactPath, '--expected-head', headSha, '--expected-output-file', outputFile],
+    });
+    expect(verifyOk.code).toBe(EXIT_OK);
+    expect(verifyOk.stderr).toMatch(/artifact verified/);
+
+    // Tampered lane fails verification.
+    const tamperedPath = join(dir, 'artifacts', 'tampered.json');
+    writeFileSync(tamperedPath, JSON.stringify({ ...artifact, lane: 'claude' }));
+    const verifyTampered = await runCli({
+      mode: 'answer',
+      env: { HOME: fakeHome },
+      args: ['--verify-artifact', tamperedPath],
+    });
+    expect(verifyTampered.code).toBe(EXIT_VERIFY_FAILED);
+    expect(verifyTampered.stderr).toMatch(/expected lane 'agy'/);
+
+    // Wrong expected head fails verification.
+    const verifyHead = await runCli({
+      mode: 'answer',
+      env: { HOME: fakeHome },
+      args: ['--verify-artifact', artifactPath, '--expected-head', 'deadbeefdeadbeef'],
+    });
+    expect(verifyHead.code).toBe(EXIT_VERIFY_FAILED);
+    expect(verifyHead.stderr).toMatch(/headSha mismatch/);
+
+    // Modified reviewer output fails verification.
+    writeFileSync(outputFile, 'VERDICT: PASS\nmodified\n');
+    const verifyOut = await runCli({
+      mode: 'answer',
+      env: { HOME: fakeHome },
+      args: ['--verify-artifact', artifactPath, '--expected-output-file', outputFile],
+    });
+    expect(verifyOut.code).toBe(EXIT_VERIFY_FAILED);
+    expect(verifyOut.stderr).toMatch(/outputSha256 mismatch/);
+  });
+
+  test('verifyLaneArtifact rejects tampered fields, wrong secret, and malformed objects', () => {
+    const secretPath = join(dir, 'secret');
+    const artifact = createSignedLaneArtifact({
+      prompt: 'prompt text',
+      stdout: 'VERDICT: PASS\n',
+      model: 'gemini-4-neon-high',
+      headSha: 'abc1234',
+      secretPath,
+    });
+    expect(verifyLaneArtifact(artifact, { secretPath, expectedHead: 'abc1234', expectedOutput: 'VERDICT: PASS\n' })).toEqual({ ok: true });
+    expect(verifyLaneArtifact({ ...artifact, headSha: 'def5678' }, { secretPath }).ok).toBe(false);
+    expect(verifyLaneArtifact({ ...artifact, model: 'other' }, { secretPath }).ok).toBe(false);
+    expect(verifyLaneArtifact(artifact, { secretPath: join(dir, 'missing-secret') }).ok).toBe(false);
+    expect(verifyLaneArtifact(null, { secretPath }).ok).toBe(false);
+  });
 });
 
 describe('agy-review-lane helpers', () => {
   test('parseArgs requires --prompt-file and rejects unknown flags', () => {
     expect(() => parseArgs([])).toThrow(/--prompt-file is required/);
     expect(() => parseArgs(['--prompt-file', 'p', '--model', 'x'])).toThrow(/unknown argument: --model/);
+    expect(() => parseArgs(['--prompt-file'])).toThrow(/--prompt-file requires a value/);
+    expect(() => parseArgs(['--verify-artifact', 'a.json', '--prompt-file', 'p.md'])).toThrow(/cannot be combined/);
   });
 
   test('readSettings defaults and an unset model leaves --model off', () => {

@@ -74,6 +74,7 @@ describe('kookr-merge.sh review-gate literals stay in sync with independent-revi
 /** Build the view JSON the gate expects: comments/labels/commits (not headRefOid). */
 function gateView(opts: {
   headOid: string;
+  body?: string;
   labels?: Array<{ name: string }>;
   comments?: Array<{
     body: string;
@@ -87,6 +88,7 @@ function gateView(opts: {
 }): object {
   return {
     commits: [{ oid: opts.headOid }],
+    body: opts.body ?? '',
     labels: opts.labels ?? [],
     comments: opts.comments ?? [],
   };
@@ -468,6 +470,68 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     const res = run({ KOOKR_TASK_ID: 'task-codex-1', KOOKR_AGENT_TYPE: 'codex-cli' });
     expect(res.status).toBe(0);
     expect(res.stdout).toContain('FAKE-GH-MERGED');
+  });
+
+  test('keys required review lane on PR body kookr-implementer-agent over merging session KOOKR_AGENT_TYPE (#4473)', () => {
+    // Claude watchdog/parent-takeover merging a codex-cli PR must not block a non-agy lane.
+    setView(gateView({
+      headOid: 'abc123',
+      body: 'Summary\n\nkookr-implementer-agent: codex-cli\n',
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }],
+    }));
+    const codexViaClaude = run({ KOOKR_TASK_ID: 'watchdog-1', KOOKR_AGENT_TYPE: 'claude-code' });
+    expect(codexViaClaude.status).toBe(0);
+    expect(codexViaClaude.stdout).toContain('FAKE-GH-MERGED');
+
+    // Non-Claude session (or manual shell) cannot merge a Claude PR without agy lane or fallback.
+    setView(gateView({
+      headOid: 'abc123',
+      body: 'Summary\n\nkookr-implementer-agent: claude-code\n',
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }],
+    }));
+    const claudeViaCodex = run({ KOOKR_TASK_ID: 'task-codex-1', KOOKR_AGENT_TYPE: 'codex-cli' });
+    expect(claudeViaCodex.status).toBe(4);
+    expect(claudeViaCodex.stderr).toMatch(/wrong-lane/);
+    expect(run({}).status).toBe(4);
+
+    // Same Claude PR merges cleanly via non-Claude session once agy verdict is posted.
+    setView(gateView({
+      headOid: 'abc123',
+      body: 'Summary\n\nkookr-implementer-agent: claude-code\n',
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'agy') }],
+    }));
+    expect(run({ KOOKR_TASK_ID: 'task-codex-1', KOOKR_AGENT_TYPE: 'codex-cli' }).status).toBe(0);
+
+    // Claude watchdog merging an agy-cli PR requires claude lane, not agy.
+    setView(gateView({
+      headOid: 'abc123',
+      body: 'Summary\n\nkookr-implementer-agent: agy-cli\n',
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'agy') }],
+    }));
+    expect(run({ KOOKR_TASK_ID: 'watchdog-1', KOOKR_AGENT_TYPE: 'claude-code' }).status).toBe(4);
+
+    setView(gateView({
+      headOid: 'abc123',
+      body: 'Summary\n\nkookr-implementer-agent: agy-cli\n',
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }],
+    }));
+    expect(run({ KOOKR_TASK_ID: 'watchdog-1', KOOKR_AGENT_TYPE: 'claude-code' }).status).toBe(0);
+
+    // Explicit KOOKR_MERGE_REQUIRED_REVIEW_LANE still overrides kookr-implementer-agent.
+    setView(gateView({
+      headOid: 'abc123',
+      body: 'Summary\n\nkookr-implementer-agent: claude-code\n',
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }],
+    }));
+    expect(run({ KOOKR_MERGE_REQUIRED_REVIEW_LANE: 'none' }).status).toBe(0);
+
+    // Trailing empty kookr-implementer-agent line keeps the last non-empty value.
+    setView(gateView({
+      headOid: 'abc123',
+      body: 'kookr-implementer-agent: claude-code\nkookr-implementer-agent:   \n',
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }],
+    }));
+    expect(run({ KOOKR_TASK_ID: 'task-codex-1', KOOKR_AGENT_TYPE: 'codex-cli' }).status).toBe(4);
   });
 
   test('KOOKR_MERGE_REQUIRED_REVIEW_LANE=none overrides the cross-harness lane pin', () => {

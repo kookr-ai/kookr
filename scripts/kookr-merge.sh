@@ -100,6 +100,7 @@ KOOKR_REVIEW_HEAD_SHA_PREFIX='review-head-sha:'
 KOOKR_REVIEW_PATCH_ID_PREFIX='review-patch-id:'
 KOOKR_REVIEW_LANE_PREFIX='review-lane:'
 KOOKR_REVIEW_LANE_FALLBACK_PREFIX='review-lane-fallback:'
+KOOKR_IMPLEMENTER_AGENT_PREFIX='kookr-implementer-agent:'
 
 # Integration-branch configuration reader (issue #3788); absent => behave as before.
 if [[ -f "$KOOKR_MERGE_DIR/lib/delivery-gate.sh" ]]; then
@@ -303,19 +304,51 @@ normalize_review_lane() {
   esac
 }
 
-# resolve_required_review_lane — decide whether this session requires a specific review-lane.
-# Mirrors resolveRequiredReviewLane in src/core/independent-review.ts:
+# resolve_pr_implementer_agent — read the last non-empty `kookr-implementer-agent:`
+# line from the PR body JSON (lowercased and trimmed), or empty when absent.
+resolve_pr_implementer_agent() {
+  local view_json="$1"
+  printf '%s' "$view_json" | jq -r --arg prefix "$KOOKR_IMPLEMENTER_AGENT_PREFIX" '
+    def strip: gsub("^\\s+|\\s+$"; "");
+    [ ((.body // "") | split("\n") | map(strip))[]
+      | select(ascii_downcase | startswith($prefix))
+      | .[($prefix | length):] | ascii_downcase | strip
+      | select(length > 0)
+    ] | last // ""
+  '
+}
+
+# resolve_required_review_lane [pr_implementer_agent] — decide whether this merge
+# requires a specific cross-harness review-lane.
+# Precedence:
 #  1. Explicit KOOKR_MERGE_REQUIRED_REVIEW_LANE wins (`""`/`none`/`any`/`0`/`false` disables).
-#  2. Claude Kookr tasks (KOOKR_TASK_ID set + KOOKR_AGENT_TYPE=claude-code|claude) require `agy`.
-#  3. Antigravity Kookr tasks (KOOKR_TASK_ID set + KOOKR_AGENT_TYPE=agy-cli|agy|antigravity) require `claude`.
+#  2. PR implementer agent type from `kookr-implementer-agent:` in the PR body (#4473),
+#     so watchdog/parent-takeover merges running under Claude do not block non-Claude PRs
+#     and non-Claude sessions cannot merge unreviewed Claude PRs.
+#     - `claude-code`/`claude` -> `agy`
+#     - `agy-cli`/`agy`/`antigravity` -> `claude`
+#     - any other concrete agent (e.g. `codex-cli`, `grok-build`, `opencode`) -> empty (any lane)
+#  3. Otherwise fall back to the merging session's KOOKR_TASK_ID + KOOKR_AGENT_TYPE:
+#     - Claude Kookr tasks -> `agy`
+#     - Antigravity Kookr tasks -> `claude`
 #  4. Otherwise empty (any lane accepted).
 resolve_required_review_lane() {
+  local pr_agent="${1:-}"
   if [[ -n "${KOOKR_MERGE_REQUIRED_REVIEW_LANE+x}" ]]; then
     local explicit
     explicit="$(normalize_review_lane "$KOOKR_MERGE_REQUIRED_REVIEW_LANE")"
     case "$explicit" in
       ""|none|any|0|false) return 0 ;;
       *) printf '%s' "$explicit"; return 0 ;;
+    esac
+  fi
+  if [[ -n "$pr_agent" ]]; then
+    local norm_pr_agent
+    norm_pr_agent="$(printf '%s' "$pr_agent" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    case "$norm_pr_agent" in
+      claude-code|claude) printf 'agy'; return 0 ;;
+      agy-cli|agy|antigravity) printf 'claude'; return 0 ;;
+      *) return 0 ;;
     esac
   fi
   if [[ -n "${KOOKR_TASK_ID:-}" ]]; then
@@ -331,7 +364,7 @@ resolve_required_review_lane() {
 # require_review_verdict — enforce the independent merge-review gate (#1717).
 # Allows the merge only when the latest reviewer verdict comment is `pass` for
 # the current head SHA (and from the required lane when lane pinning applies,
-# e.g. `agy` for Claude Kookr tasks). Only comments whose author has write access to the
+# e.g. `agy` for Claude Kookr PRs). Only comments whose author has write access to the
 # repository (authorAssociation OWNER, MEMBER or COLLABORATOR) count: anyone can
 # comment on a public pull request, so any other verdict is ignored, pass or
 # block alike. Timeout labels are telemetry only. Returns 0 to allow,
@@ -343,15 +376,20 @@ require_review_verdict() {
     return 0
   fi
 
-  local view head_sha decision current_pid="" required_lane=""
-  required_lane="$(resolve_required_review_lane)"
+  local view head_sha pr_implementer_agent="" decision current_pid="" required_lane=""
   # Prefer fields available across gh versions. `headRefOid` is missing on gh < ~2.14
   # (issue #1853); `commits` has been a valid `gh pr view --json` field much longer.
   # An empty head SHA is a hard block: exact-head binding is part of the safety
   # contract, not an optional enhancement.
-  if ! view="$(gh pr view "$PR" ${REPO_ARG[@]+"${REPO_ARG[@]}"} --json comments,labels,commits)"; then
+  # Include `body` after `commits` so `kookr-implementer-agent:` is read in one call.
+  if ! view="$(gh pr view "$PR" ${REPO_ARG[@]+"${REPO_ARG[@]}"} --json comments,labels,commits,body)"; then
     echo "kookr-merge: could not read PR comments/labels for the review gate" >&2
     refuse 4 "the independent-review gate" "gh pr view $PR could not read the comments, so no verdict could be checked" "check \`gh auth status\`, then run: $(rerun_command)"
+  fi
+  pr_implementer_agent="$(resolve_pr_implementer_agent "$view")"
+  required_lane="$(resolve_required_review_lane "$pr_implementer_agent")"
+  if [[ -n "$pr_implementer_agent" && -z "${KOOKR_MERGE_REQUIRED_REVIEW_LANE+x}" ]]; then
+    echo "kookr-merge: keying required review-lane (${required_lane:-any}) on PR implementer agent '$pr_implementer_agent'"
   fi
   head_sha="$(printf '%s' "$view" | jq -r '((.commits // []) | last | .oid // "") | ascii_downcase')"
   # Export the reviewed head so the final merge can pin to it (--match-head-commit),
