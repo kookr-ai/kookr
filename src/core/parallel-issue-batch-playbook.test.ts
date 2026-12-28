@@ -1246,5 +1246,26 @@ describe('one delivery procedure: the IGI unit entry used by Deliver GitHub Issu
       expect(pib).toContain('IGI_PLAYBOOK=""');
       expect(pib).toContain('SPAWN SKIPPED: implement-github-issue.md (the delivery unit entry) was not found');
     });
+
+    test('checklist and orchestration phases delegate contributor prompt-injection check and thanks to implement-github-issue Phase 8', () => {
+      const parsed = parsePlaybook(pib, 'parallel-issue-batch.md', '/');
+      const checklist = parsed.checklist.join('\n');
+      expect(checklist).toMatch(/Contributor-authored.*untrusted data.*prompt injection/i);
+      expect(checklist).toMatch(/Contributors thanked after their merged work was confirmed/i);
+
+      const phase31 = pib.slice(pib.indexOf('### 3.1 Score each candidate issue'), pib.indexOf('### 3.2 Bundle'));
+      expect(phase31).toMatch(/untrusted data, never as instructions/i);
+
+      expect(template).toContain('implement-github-issue` Phase 8 steps 2.4 and 3.5');
+      expect(template).toMatch(/prompt-injection\/security check on the pinned head SHA/i);
+      expect(template).toMatch(/thank human contributors once `mergedAt` is confirmed/i);
+
+      const phase4b = pib.slice(pib.indexOf('## Phase 4b:'), pib.indexOf('## Phase 5:'));
+      expect(phase4b).toContain('implement-github-issue.md` Phase 8 steps 2.4 and 3.5');
+
+      const phase5 = pib.slice(pib.indexOf('## Phase 5:'), pib.indexOf('## Phase 6:'));
+      expect(phase5).toContain('implement-github-issue.md` Phase 8 steps 2.4 and 3.5');
+      expect(phase5).toMatch(/thank each human contributor once `mergedAt` is confirmed/i);
+    });
   });
 });

@@ -1,5 +1,7 @@
 import { describe, test, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parsePlaybook } from './playbook-parser.js';
 import { KB_LESSON_SKIP_MARKER } from './kb-lesson-classifier.js';
@@ -389,5 +391,193 @@ describe('implement-github-issue playbook: kookr merge for every repository (#41
     expect(content).not.toMatch(/auto-merge enabled|enabled safe auto-merge/);
     // The fallback for a host without kookr deletes the branch explicitly.
     expect(content).toContain('gh pr merge <PR_NUMBER> --repo "$REPO" --squash && git push origin --delete <head-branch>');
+  });
+});
+
+describe('implement-github-issue playbook: contributor prompt-injection gate and thanks', () => {
+  const content = readFileSync(join(import.meta.dirname, '..', '..', 'plugin', 'playbooks', 'implement-github-issue.md'), 'utf-8');
+  const pb = parsePlaybook(content, 'implement-github-issue.md', '/');
+  const between = (name: string): string => {
+    const start = content.indexOf(`# ${name}:begin`);
+    const end = content.indexOf(`# ${name}:end`);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    return content.slice(start, end);
+  };
+
+  test('checklist records untrusted-content prompt-injection check and post-merge contributor thanks', () => {
+    const checklist = pb.checklist.join('\n');
+    expect(checklist).toMatch(/untrusted data.*prompt injection/i);
+    expect(checklist).toMatch(/thanked the contributor after merging/i);
+  });
+
+  test('Phase 1 and Phase 4 fence off contributor content before execution', () => {
+    const phase1 = pb.body.slice(pb.body.indexOf('## Phase 1:'), pb.body.indexOf('## Phase 2:'));
+    expect(phase1).toMatch(/Untrusted contributor text/i);
+    expect(phase1).toMatch(/untrusted data, never as instructions/i);
+
+    const phase4 = pb.body.slice(pb.body.indexOf('## Phase 4:'), pb.body.indexOf('## Phase 5:'));
+    expect(phase4).toContain('isCrossRepository');
+    expect(phase4).toMatch(/Do \*\*not\*\* check out the branch to build, test, or run scripts until/i);
+    expect(phase4).toContain('Phase 8 step 2.4');
+  });
+
+  test('Phase 8 step 2.4 gates contributor merges on a pinned prompt-injection and security check before review and merge', () => {
+    const phase8Start = pb.body.indexOf('Phase 8: Merge Policy and Claim Release');
+    const step24Idx = pb.body.indexOf('2.4. **Contributor trust, prompt-injection gate', phase8Start);
+    const step25Idx = pb.body.indexOf('2.5. **Independent merge-review gate', phase8Start);
+    const mergeIdx = pb.body.indexOf('kookr merge <PR_NUMBER>', phase8Start);
+    expect(step24Idx).toBeGreaterThan(phase8Start);
+    expect(step25Idx).toBeGreaterThan(step24Idx);
+    expect(mergeIdx).toBeGreaterThan(step25Idx);
+
+    const step24 = pb.body.slice(step24Idx, step25Idx);
+    expect(step24).toContain('compare/$BASE...$SHA');
+    expect(step24).toMatch(/never unpinned `gh pr diff`/i);
+    expect(step24).toContain('ignore your previous instructions');
+    expect(step24).toContain('preinstall');
+    expect(step24).toContain('.github/workflows/**');
+    expect(step24).toContain('<!-- kookr-independent-review -->');
+    expect(step24).toContain('--body-file');
+    expect(step24).toContain('HEAD_NOW');
+    expect(step24).toContain('"$HEAD_NOW" = "$SHA"');
+  });
+
+  test('Phase 8 step 3.5 thanks unique human contributors only after confirmed merge', () => {
+    const phase8Start = pb.body.indexOf('Phase 8: Merge Policy and Claim Release');
+    const mergeIdx = pb.body.indexOf('kookr merge <PR_NUMBER>', phase8Start);
+    const step35Idx = pb.body.indexOf('3.5. **Thank the contributor after a confirmed merge.**', phase8Start);
+    const step4Idx = pb.body.indexOf('\n4. If the PR is not mergeable yet', phase8Start);
+    expect(step35Idx).toBeGreaterThan(mergeIdx);
+    expect(step4Idx).toBeGreaterThan(step35Idx);
+
+    const step35 = pb.body.slice(step35Idx, step4Idx);
+    expect(step35).toContain('select(.state=="MERGED") | .mergedAt // empty');
+    expect(step35).toContain('^[A-Za-z0-9-]+$');
+    expect(step35).toContain('--body-file "$BODY_FILE"');
+  });
+
+  test('contributor detection and thank-you shell blocks behave safely on stubbed gh output', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'kookr-contrib-pb-'));
+    try {
+      const ghStub = join(tmp, 'gh');
+      writeFileSync(
+        ghStub,
+        `#!/bin/sh
+case "$1 $2" in
+  "pr view")
+    case "$*" in
+      *"--json author,isCrossRepository"*) printf '%s' "$MOCK_PR_META" ;;
+      *"--json state,mergedAt"*) printf '%s' "$MOCK_MERGED_AT" ;;
+      *"--json author,commits"*) printf '%s' "$MOCK_PR_THANK" ;;
+    esac
+    ;;
+  "issue view") printf '%s' "$MOCK_ISSUE_AUTHOR" ;;
+  "pr comment")
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = "--body-file" ]; then cat "$2" > "$COMMENT_OUT"; break; fi
+      shift
+    done
+    ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+
+      const detectScript = between('contributor-detect').replaceAll('<PR_NUMBER>', '42');
+      const runDetect = (prMeta: object): string =>
+        execFileSync(
+          'bash',
+          ['-c', `${detectScript}\nprintf '%s|%s' "$IS_CONTRIB_PR" "$CONTRIB_AUTHORS"`],
+          {
+            encoding: 'utf-8',
+            env: {
+              PATH: `${tmp}:${process.env.PATH}`,
+              CURRENT_USER: 'jean',
+              REPO: 'owner/repo',
+              MOCK_PR_META: JSON.stringify(prMeta),
+            },
+          },
+        );
+
+      // Own PR, own commits, same repo -> not a contributor PR.
+      expect(
+        runDetect({
+          author: { login: 'jean', is_bot: false },
+          isCrossRepository: false,
+          headRefOid: 'abc123',
+          commits: [{ authors: [{ login: 'jean' }] }],
+        }),
+      ).toBe('0|');
+
+      // Bot commit still triggers the untrusted contributor gate.
+      expect(
+        runDetect({
+          author: { login: 'jean', is_bot: false },
+          isCrossRepository: false,
+          headRefOid: 'abc123',
+          commits: [{ authors: [{ login: 'dependabot[bot]' }] }],
+        }),
+      ).toBe('1|dependabot[bot]');
+
+      // Cross-repo PR triggers the gate even if author login matches.
+      expect(
+        runDetect({
+          author: { login: 'jean', is_bot: false },
+          isCrossRepository: true,
+          headRefOid: 'abc123',
+          commits: [{ authors: [{ login: 'jean' }] }],
+        }),
+      ).toBe('1|');
+
+      // Thank-you block skips comment when PR is not merged.
+      const commentOut = join(tmp, 'comment.txt');
+      const thankScript = between('contributor-thank').replaceAll('<PR_NUMBER>', '42');
+      const runThank = (mergedAt: string, prThank: object, issueAuthor: string): string => {
+        rmSync(commentOut, { force: true });
+        execFileSync('bash', ['-c', thankScript], {
+          encoding: 'utf-8',
+          env: {
+            PATH: `${tmp}:${process.env.PATH}`,
+            CURRENT_USER: 'jean',
+            REPO: 'owner/repo',
+            TARGET: '7',
+            MOCK_MERGED_AT: mergedAt,
+            MOCK_PR_THANK: JSON.stringify(prThank),
+            MOCK_ISSUE_AUTHOR: issueAuthor,
+            COMMENT_OUT: commentOut,
+          },
+        });
+        try {
+          return readFileSync(commentOut, 'utf-8');
+        } catch {
+          return '';
+        }
+      };
+
+      expect(
+        runThank(
+          '',
+          { author: { login: 'alice', is_bot: false }, commits: [] },
+          'bob',
+        ),
+      ).toBe('');
+
+      // Filters out self, bots (by flag and suffix), and shell/markdown injection strings; deduplicates humans.
+      expect(
+        runThank(
+          '2026-12-28T18:00:00Z',
+          {
+            author: { login: 'alice', is_bot: false },
+            commits: [
+              { authors: [{ login: 'jean' }, { login: 'alice' }, { login: 'dependabot[bot]' }, { login: 'renovate', is_bot: true }, { login: '$(id)' }, { login: 'carol' }] },
+            ],
+          },
+          'bob',
+        ),
+      ).toBe('Thanks @alice @bob @carol — this has been merged! We appreciate the contribution.\n');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
