@@ -90,6 +90,16 @@ describe('Anomaly Detector', () => {
       expect(anomaly!.subType).toBe('stop');
       expect(anomaly!.explanation).toContain('PR opened');
     });
+
+    test('empty or whitespace-only Stop lastMessage does not emit empty quotes (#4513)', () => {
+      for (const msg of ['', '   \n\t  ']) {
+        const anomaly = detectAnomalies([makeStop('s1', msg)], agentId);
+        expect(anomaly).not.toBeNull();
+        expect(anomaly!.type).toBe('needs_input');
+        expect(anomaly!.explanation).toBe('Agent is waiting for input (last message unavailable).');
+        expect(anomaly!.explanation).not.toContain('""');
+      }
+    });
   });
 
   describe('permission_blocked detection (F2.4)', () => {
@@ -725,6 +735,7 @@ describe('Anomaly Detector', () => {
       ];
       const anomaly = detectAnomalies(events, agentId);
       expect(anomaly!.severity).toBe('critical');
+      expect(anomaly!.explanation).toBe('API error: authentication_failed.');
     });
 
     test('server_error produces warning api_error anomaly', () => {
