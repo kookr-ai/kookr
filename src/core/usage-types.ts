@@ -12,7 +12,7 @@ export interface TokenUsage {
    * of the dashboard is Anthropic-billed (issue #1307). Absent on legacy rows
    * and on aggregates that mix vendors.
    */
-  provider?: 'openai' | 'anthropic' | 'deepseek';
+  provider?: 'openai' | 'anthropic';
   /** Model name the `costUsd` estimate was priced against (e.g. `gpt-5.3-codex`). */
   model?: string;
   /**

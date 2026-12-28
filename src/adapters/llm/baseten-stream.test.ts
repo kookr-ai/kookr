@@ -76,30 +76,8 @@ describe('streamBasetenChat', () => {
     expect(out).toEqual(['Hi ', 'there']);
     expect(seen?.url).toBe('https://example.test/v1/chat/completions');
     const body = JSON.parse(String(seen?.init.body));
-    expect(body).toMatchObject({
-      model: 'm',
-      stream: true,
-      stream_options: { include_usage: true },
-      max_tokens: 200,
-      temperature: 0.3,
-      reasoning_effort: 'none',
-    });
+    expect(body).toMatchObject({ model: 'm', stream: true, max_tokens: 200, temperature: 0.3, reasoning_effort: 'none' });
     expect(new Headers(seen?.init.headers).get('authorization')).toBe('Bearer k');
-  });
-
-  it('captures token usage, cached tokens, and cost via onUsage', async () => {
-    const usages: unknown[] = [];
-    const fetchImpl = (async () => streamOf([
-      sse(delta('Hi')),
-      sse(JSON.stringify({
-        choices: [],
-        usage: { prompt_tokens: 120, completion_tokens: 18, prompt_tokens_details: { cached_tokens: 40 }, cost: 0.00025 },
-      })),
-      sse('[DONE]'),
-    ])) as unknown as typeof fetch;
-    const out = await collect(streamBasetenChat(CONFIG, { messages: [], onUsage: (u) => usages.push(u) }, fetchImpl));
-    expect(out).toEqual(['Hi']);
-    expect(usages).toEqual([{ inputTokens: 120, cachedInputTokens: 40, outputTokens: 18, costUsd: 0.00025 }]);
   });
 
   it('sends the extra headers of the service, which cannot replace the key', async () => {

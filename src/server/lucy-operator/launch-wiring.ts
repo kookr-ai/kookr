@@ -7,7 +7,6 @@
 import { join } from 'node:path';
 import { appendAuditRow } from '../../core/audit-log.js';
 import { nowISO } from '../../core/interaction-log.js';
-import { recordLucyWriterCall, type LucyAuxCallUsageInput } from '../../core/lucy-operator/diagnostics.js';
 import type { LucyModelPort } from '../../core/lucy-operator/model-port.js';
 import { getProjectId } from '../../core/project-identity.js';
 import type { ProjectSummary } from '../../core/project-summary.js';
@@ -124,13 +123,6 @@ export async function lucyLaunchableProjects(deps: RouteDeps, resolveOwn: (cwd: 
   return selectLaunchableProjects(summaries, ownProjectId).map((entry) => entry.project);
 }
 
-export interface LucyWriterCallOptions {
-  /** Model id used to estimate USD cost when the provider omits `costUsd` (e.g. Baseten). */
-  modelName?: string;
-  /** Override for usage recording (defaults to `recordLucyWriterCall`). */
-  onUsage?: (usage: LucyAuxCallUsageInput) => void;
-}
-
 /**
  * The one model call that writes what will be launched or sent: no tools, and the only messages it is
  * given are the instructions and the operator's own sentences. Shared by the launch and action
@@ -139,9 +131,7 @@ export interface LucyWriterCallOptions {
 export function lucyWriterCall(
   model: LucyModelPort,
   maxOutputTokens: number,
-  options: LucyWriterCallOptions = {},
 ): (request: { system: string; operatorWords: readonly string[]; signal?: AbortSignal }) => Promise<string> {
-  const onUsage = options.onUsage ?? recordLucyWriterCall;
   return async ({ system, operatorWords, signal }) => {
     let text = '';
     for await (const event of model({
@@ -150,17 +140,7 @@ export function lucyWriterCall(
       maxOutputTokens,
       signal,
     })) {
-      if (event.type === 'text') {
-        text += event.delta;
-      } else if (event.type === 'finish') {
-        onUsage({
-          model: options.modelName,
-          inputTokens: event.usage.inputTokens,
-          ...(event.usage.cachedInputTokens !== undefined ? { cachedInputTokens: event.usage.cachedInputTokens } : {}),
-          outputTokens: event.usage.outputTokens,
-          costUsd: event.usage.costUsd,
-        });
-      }
+      if (event.type === 'text') text += event.delta;
     }
     return text;
   };
@@ -170,7 +150,7 @@ export function buildLucyLaunchController(
   deps: RouteDeps,
   model: LucyModelPort,
   log: LucyInteractionLog | undefined,
-  options: { onHeld?: () => void; modelName?: string } = {},
+  options: { onHeld?: () => void } = {},
 ): LucyLaunchController {
   return createLucyLaunchController({
     ...(deps.lucyStateStore ? { store: deps.lucyStateStore } : {}),
@@ -178,7 +158,7 @@ export function buildLucyLaunchController(
     // Read here, at launch time, from the server's settings. No request can set it.
     getAutonomy: () => deps.settings?.get().lucyAutonomy ?? DEFAULT_LUCY_AUTONOMY,
     getProjects: () => lucyLaunchableProjects(deps),
-    writeSpec: lucyWriterCall(model, 900, { modelName: options.modelName }),
+    writeSpec: lucyWriterCall(model, 900),
     checkRoom: lucyLaunchRoomCheck(deps),
     launch: (opts, server) => launchTask(deps.launchServiceDeps, opts, server),
     // The durable trail: who asked (lucy-operator), for which task, under which level, how it was confirmed.

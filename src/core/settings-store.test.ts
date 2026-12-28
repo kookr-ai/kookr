@@ -1295,19 +1295,3 @@ describe('isWithinQuietHours', () => {
     expect(isWithinQuietHours(weekdayLunch, at(4, 12, 30))).toBe(false); // Sunday
   });
 });
-
-describe('lucy budget settings (issue #4390)', () => {
-  it('accepts positive USD budgets and drops invalid values with warnings', () => {
-    expect(validateSettings({})).not.toHaveProperty('lucyMonthlyBudgetUsd');
-    expect(validateSettings({})).not.toHaveProperty('lucyDailyBurstBudgetUsd');
-    const ok = validateSettingsWithWarnings({ lucyMonthlyBudgetUsd: 15.5, lucyDailyBurstBudgetUsd: 1.25 });
-    expect(ok.settings.lucyMonthlyBudgetUsd).toBe(15.5);
-    expect(ok.settings.lucyDailyBurstBudgetUsd).toBe(1.25);
-    expect(ok.warnings).toEqual([]);
-
-    const bad = validateSettingsWithWarnings({ lucyMonthlyBudgetUsd: 0, lucyDailyBurstBudgetUsd: -2 });
-    expect(bad.settings).not.toHaveProperty('lucyMonthlyBudgetUsd');
-    expect(bad.settings).not.toHaveProperty('lucyDailyBurstBudgetUsd');
-    expect(bad.warnings).toHaveLength(2);
-  });
-});

@@ -41,14 +41,6 @@ export interface StreamChatMessage {
   content: string;
 }
 
-export interface StreamChatUsage {
-  inputTokens: number;
-  cachedInputTokens?: number;
-  outputTokens: number;
-  /** Provider-reported cost in USD when present (e.g. OpenRouter); null otherwise (e.g. Baseten). */
-  costUsd: number | null;
-}
-
 export interface StreamChatRequest {
   messages: readonly StreamChatMessage[];
   signal?: AbortSignal;
@@ -61,8 +53,6 @@ export interface StreamChatRequest {
   reasoningEffort?: BasetenReasoningEffort | null;
   /** Cuts the request when the model sends no text or reasoning for this long, in ms. Default 15 s. */
   timeoutMs?: number;
-  /** Called once when the stream ends if the provider sent token usage. */
-  onUsage?: (usage: StreamChatUsage) => void;
 }
 
 export class BasetenStreamError extends Error {
@@ -95,8 +85,6 @@ export class SseDeltaParser {
   done = false;
   /** Set when the service reports a failure inside a stream it had already accepted. */
   error: string | undefined;
-  /** Latest token/cost usage reported by the stream, if any. */
-  usage: StreamChatUsage | null = null;
   /**
    * Goes up when the model sends text or reasoning. Keep-alives do not count: OpenRouter sends
    * `: OPENROUTER PROCESSING` for as long as the model behind it has not started.
@@ -143,8 +131,6 @@ export class SseDeltaParser {
       this.done = true;
       return;
     }
-    const usage = extractUsage(json, this.usage);
-    if (usage) this.usage = usage;
     const { content, reasoning } = extractDelta(json);
     if (content || reasoning) this.activity += 1;
     if (content) out.push(content);
@@ -158,35 +144,6 @@ function extractError(json: unknown): string | undefined {
   if (error === undefined || error === null) return undefined;
   const code = typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
   return typeof code === 'number' || typeof code === 'string' ? `code ${String(code).slice(0, 40)}` : 'no code given';
-}
-
-function finiteUsageNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function extractUsage(json: unknown, previous: StreamChatUsage | null): StreamChatUsage | null {
-  if (typeof json !== 'object' || json === null) return null;
-  const raw = (json as { usage?: unknown }).usage;
-  if (typeof raw !== 'object' || raw === null) return null;
-  const u = raw as {
-    prompt_tokens?: unknown;
-    completion_tokens?: unknown;
-    prompt_tokens_details?: { cached_tokens?: unknown };
-    prompt_cache_hit_tokens?: unknown;
-    cost?: unknown;
-  };
-  const cached = finiteUsageNumber(u.prompt_tokens_details?.cached_tokens)
-    ?? finiteUsageNumber(u.prompt_cache_hit_tokens);
-  const cachedInputTokens = cached !== null && cached >= 0
-    ? cached
-    : previous?.cachedInputTokens;
-  const cost = finiteUsageNumber(u.cost);
-  return {
-    inputTokens: finiteUsageNumber(u.prompt_tokens) ?? previous?.inputTokens ?? 0,
-    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-    outputTokens: finiteUsageNumber(u.completion_tokens) ?? previous?.outputTokens ?? 0,
-    costUsd: cost !== null && cost >= 0 ? cost : (previous?.costUsd ?? null),
-  };
 }
 
 /** `reasoning` only says whether the model is thinking; that text is never used. */
@@ -250,7 +207,6 @@ export async function* streamBasetenChat(
           model: config.model,
           messages: req.messages,
           stream: true,
-          stream_options: { include_usage: true },
           max_tokens: req.maxTokens ?? 200,
           temperature: req.temperature ?? 0.3,
           ...reasoningSetting(config, req.reasoningEffort),
@@ -293,13 +249,6 @@ export async function* streamBasetenChat(
       for (const delta of parser.end()) yield delta;
       failOnStreamError();
     } finally {
-      if (parser.usage && req.onUsage) {
-        try {
-          req.onUsage(parser.usage);
-        } catch {
-          // Spend accounting must never interrupt a live voice reply.
-        }
-      }
       // Stop reading and drop the connection; ignore errors from an already-closed body.
       reader.cancel().catch(() => {});
     }

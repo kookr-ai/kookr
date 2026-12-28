@@ -9,10 +9,9 @@ import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import type { SileroVad } from '../../adapters/lucy-live/silero-vad.js';
 import { openEarsTurn, transcribeOnce } from '../../adapters/lucy-live/ears-client.js';
-import { BasetenStreamError, streamBasetenChat, type BasetenStreamConfig, type StreamChatRequest, type StreamChatUsage } from '../../adapters/llm/baseten-stream.js';
+import { BasetenStreamError, streamBasetenChat, type BasetenStreamConfig, type StreamChatRequest } from '../../adapters/llm/baseten-stream.js';
 import { synthesize } from '../../adapters/tts-client.js';
 import { randomUUID } from 'node:crypto';
-import { getLucyBudgetSnapshot, recordLucyLiveCall } from '../../core/lucy-operator/diagnostics.js';
 import type { LucyOperatorService } from '../lucy-operator/service.js';
 import { buildLucyLiveBriefing, type BriefingNeed, type BriefingTask, type BriefingTrainHealth } from '../../core/lucy-live/briefing.js';
 import { BasetenLlmClient } from '../../adapters/llm/baseten-client.js';
@@ -76,7 +75,7 @@ export function createLucyLive(deps: LucyLiveDeps): LucyLiveService {
   const now = deps.now ?? Date.now;
   const { earsUrl, brain, ttsUrl } = deps.config;
   // One per service, so every connection learns from the first refusal.
-  const streamHelperAnswer = helperAnswerStream(brain, warn, now);
+  const streamHelperAnswer = helperAnswerStream(brain, warn);
 
   return {
     handleConnection(ws) {
@@ -187,32 +186,16 @@ export function createLucyLive(deps: LucyLiveDeps): LucyLiveService {
 function helperAnswerStream(
   brain: BasetenStreamConfig,
   warn: (message: string) => void,
-  now: () => number,
 ): (req: Omit<StreamChatRequest, 'reasoningEffort'>) => AsyncGenerator<string, void, void> {
   let omitReasoningEffort = false;
-  const onUsage = (usage: StreamChatUsage): void => {
-    recordLucyLiveCall({
-      model: brain.model,
-      inputTokens: usage.inputTokens,
-      ...(usage.cachedInputTokens !== undefined ? { cachedInputTokens: usage.cachedInputTokens } : {}),
-      outputTokens: usage.outputTokens,
-      costUsd: usage.costUsd,
-      at: now(),
-    });
-  };
   return async function* stream(req) {
-    const budget = getLucyBudgetSnapshot(now());
-    if (budget.state === 'hard_cap') {
-      yield `Monthly Lucy budget reached ($${budget.spent30dUsd.toFixed(2)} / $${budget.monthlyBudgetUsd.toFixed(2)}). Check the dashboard board until the next 30-day window frees up budget.`;
-      return;
-    }
     if (omitReasoningEffort) {
-      yield* streamBasetenChat(brain, { ...req, reasoningEffort: null, onUsage });
+      yield* streamBasetenChat(brain, { ...req, reasoningEffort: null });
       return;
     }
     let spoke = false;
     try {
-      for await (const delta of streamBasetenChat(brain, { ...req, reasoningEffort: 'none', onUsage })) {
+      for await (const delta of streamBasetenChat(brain, { ...req, reasoningEffort: 'none' })) {
         spoke = true;
         yield delta;
       }
@@ -225,7 +208,7 @@ function helperAnswerStream(
       omitReasoningEffort = true;
       warn(`the helper model (${brain.model}) refused to switch reasoning off (HTTP 400); it is now asked without that setting, so her answers may start later.`);
     };
-    for await (const delta of streamBasetenChat(brain, { ...req, reasoningEffort: null, onUsage })) {
+    for await (const delta of streamBasetenChat(brain, { ...req, reasoningEffort: null })) {
       remember();
       yield delta;
     }

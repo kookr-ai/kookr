@@ -128,7 +128,6 @@ import {
 } from '../stale-dtach-pressure.js';
 import { SCHEDULE_TICK_INTERVAL_MS } from '../schedule-runner.js';
 import { getHelperLlmHealthSnapshot } from '../../core/llm-factory.js';
-import { getLucySpendSnapshot } from '../../core/lucy-operator/diagnostics.js';
 import { lucyOperatorProviderOf } from '../lucy-operator/config.js';
 import type { LucyOperatorHealth } from '../../shared/contracts/diagnostic.js';
 
@@ -2791,19 +2790,6 @@ function lucyOperatorHealthBlock(deps: RouteDeps): LucyOperatorHealth {
   const config = deps.lucyOperatorConfig;
   const configured = Boolean(config && config.enabled && config.ok);
   const state = deps.lucyModelHealth?.snapshot() ?? { lastSuccessAt: null, lastFailureAt: null, lastFailure: null, breakerOpen: false };
-  const spend = getLucySpendSnapshot();
   const usable = config && config.enabled && config.ok ? config : null;
-  return {
-    configured,
-    provider: usable ? lucyOperatorProviderOf(usable) : null,
-    model: usable ? usable.model.model : null,
-    ...state,
-    spent24hUsd: spend.spent24hUsd,
-    spent30dUsd: spend.spent30dUsd,
-    monthlyBudgetUsd: spend.monthlyBudgetUsd,
-    dailyBurstBudgetUsd: spend.dailyBurstBudgetUsd,
-    budgetState: spend.budgetState,
-    costBasis: spend.costBasis,
-    proactivePaused: spend.proactivePaused,
-  };
+  return { configured, provider: usable ? lucyOperatorProviderOf(usable) : null, model: usable ? usable.model.model : null, ...state };
 }

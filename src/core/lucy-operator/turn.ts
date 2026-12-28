@@ -27,9 +27,7 @@
  * same against OpenRouter and against a script in tests.
  */
 
-import type { LucyBudgetState } from '../../shared/contracts/diagnostic.js';
 import type { LucyTurnContext, LucyTurnDoneEvent, LucyTurnEnd, LucyTurnEvent } from '../../shared/contracts/lucy-turn.js';
-import { estimateModelCost } from '../pricing-tables.js';
 import { redactSpeechSecrets } from '../task-speech-summary.js';
 import { boardText, buildLucyBoard, MAX_BOARD_CHARS } from './board.js';
 import { buildUnpromptedNote, type LucyUnpromptedSaid } from './unprompted.js';
@@ -38,7 +36,6 @@ import { LucyModelError, type LucyChatMessage, type LucyModelEvent, type LucyMod
 import { plainFailureReason } from './model-failure.js';
 import { buildOperatorBriefing, type OperatorBriefingInput } from './operator-briefing.js';
 import { buildLucyOperatorPrompt, LUCY_CAP_SENTENCES } from './prompt.js';
-import { ECO_LUCY_TURN_LIMITS } from './spend-ledger.js';
 import { dispatchLucyTool, displayToolArgs, LUCY_LOOK_TOOLS, type LucyLookSource, type LucyToolOutcome } from './tools.js';
 import { LUCY_PROPOSE_LAUNCH, type LucyLaunchPort } from './launch-tool.js';
 import { isLucyActionTool, LUCY_ACTION_TOOLS, resolveActionCall, type LucyActionPort } from './action-tool.js';
@@ -102,27 +99,8 @@ export function operatorWordsOf(history: readonly LucyHistoryMessage[], text: st
   return [...history.filter((m) => m.role === 'user' && m.note !== true).map((m) => m.content), text];
 }
 
-export interface LucyBudgetGuardrail {
-  state: LucyBudgetState;
-  spent24hUsd: number;
-  spent30dUsd: number;
-  monthlyBudgetUsd: number;
-  dailyBurstBudgetUsd: number;
-}
-
-export interface LucyTurnCostMeta {
-  model?: string;
-  cachedInputTokens: number;
-  reportedCostUsd: number;
-  estimatedCostUsd: number;
-  /** True when the turn short-circuited to `boardReply` because the monthly USD budget was reached. */
-  budgetFallback?: boolean;
-}
-
 export interface LucyTurnDeps {
   model: LucyModelPort;
-  /** Model id used to estimate cost from `pricing-tables.ts` when a provider omits `costUsd`. */
-  modelName?: string;
   source: LucyLookSource;
   /** Present when launching is switched on: she then has `propose_launch`, and her instructions say so. */
   launch?: LucyLaunchPort;
@@ -131,12 +109,6 @@ export interface LucyTurnDeps {
   /** Present when she may offer to remember a standing order (typed turns only; issue #4394). */
   standingOrder?: LucyStandingOrderPort;
   limits?: Partial<LucyTurnLimits>;
-  /**
-   * Optional rolling spend guardrail (issue #4390).
-   * - `soft_cap`: clamps reasoning to at most `'low'`, `maxSteps` to 2, `maxTokens` to 12,000.
-   * - `hard_cap`: short-circuits before any provider call and returns `boardReply` (`source: 'board'`).
-   */
-  budget?: () => LucyBudgetGuardrail;
   /**
    * The same facts the opening briefing is built from. When present, a turn whose first model call fails
    * is answered from them, without the model. When absent, such a turn ends with `error`.
@@ -197,8 +169,6 @@ export interface LucyTurnSummary {
   /** Names of the look-ups that were attempted, in order. */
   tools: string[];
   done: LucyTurnDoneEvent;
-  /** Internal cost split and budget-fallback flag for diagnostics/spend ledger (not sent on the wire). */
-  cost?: LucyTurnCostMeta;
 }
 
 /** What she cannot do while her model is away. Said only when the operator's words look like a request to act. */
@@ -231,88 +201,9 @@ function boardReply(reason: string, asked: string, briefing: () => OperatorBrief
  * or look-up failure: those end the turn with `error`.
  */
 export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): AsyncGenerator<LucyTurnEvent, LucyTurnSummary, void> {
-  const budget = deps.budget?.();
-  const baseLimits: LucyTurnLimits = { ...DEFAULT_LUCY_TURN_LIMITS, ...deps.limits };
-  const ecoMode = budget?.state === 'soft_cap';
-  const limits: LucyTurnLimits = ecoMode
-    ? {
-        ...baseLimits,
-        maxSteps: Math.min(baseLimits.maxSteps, ECO_LUCY_TURN_LIMITS.maxSteps),
-        maxTokens: Math.min(baseLimits.maxTokens, ECO_LUCY_TURN_LIMITS.maxTokens),
-      }
-    : baseLimits;
-  const reasoningCap = ecoMode ? ECO_LUCY_TURN_LIMITS.reasoningCap : undefined;
+  const limits: LucyTurnLimits = { ...DEFAULT_LUCY_TURN_LIMITS, ...deps.limits };
   const now = deps.now ?? Date.now;
   const startedAt = now();
-
-  let answer = '';
-  let firstTextMs: number | null = null;
-  let steps = 0;
-  let inputTokens = 0;
-  let cachedInputTokens = 0;
-  let outputTokens = 0;
-  let reportedCostUsd = 0;
-  let estimatedCostUsd = 0;
-  let hasReportedCost = false;
-  let hasEstimatedCost = false;
-  let provider: string | undefined;
-  const tools: string[] = [];
-
-  const textEvent = (delta: string): LucyTurnEvent => {
-    if (firstTextMs === null) firstTextMs = Math.max(0, now() - startedAt);
-    answer += delta;
-    return { type: 'text', delta };
-  };
-  /** A new stretch of text (a later model call, or a cap sentence) must not run into the previous one. */
-  const joined = (delta: string): string => (answer && !/\s$/.test(answer) ? ` ${delta}` : delta);
-  const summary = (end: LucyTurnEnd, reason?: string, source?: 'board', budgetFallback?: boolean): LucyTurnSummary => {
-    const costUsd = hasReportedCost || hasEstimatedCost
-      ? Math.round((reportedCostUsd + estimatedCostUsd) * 1e8) / 1e8
-      : null;
-    return {
-      answer,
-      tools,
-      done: {
-        type: 'done',
-        end,
-        ...(reason ? { reason } : {}),
-        ...(source ? { source } : {}),
-        firstTextMs,
-        totalMs: Math.max(0, now() - startedAt),
-        steps,
-        inputTokens,
-        outputTokens,
-        costUsd,
-        ...(provider ? { provider } : {}),
-      },
-      cost: {
-        ...(deps.modelName ? { model: deps.modelName } : {}),
-        cachedInputTokens,
-        reportedCostUsd: Math.round(reportedCostUsd * 1e8) / 1e8,
-        estimatedCostUsd: Math.round(estimatedCostUsd * 1e8) / 1e8,
-        ...(budgetFallback ? { budgetFallback: true } : {}),
-      },
-    };
-  };
-
-  /** The summary the turn ended with; unset while it runs, and when the caller stops reading early. */
-  let settled: LucyTurnSummary | undefined;
-  const end = (kind: LucyTurnEnd, reason?: string, source?: 'board', budgetFallback?: boolean): LucyTurnSummary => (settled = summary(kind, reason, source, budgetFallback));
-
-  // Hard cap: short-circuit before building prompts or touching any provider.
-  if (budget?.state === 'hard_cap') {
-    const reason = `Monthly Lucy budget reached ($${budget.spent30dUsd.toFixed(2)} / $${budget.monthlyBudgetUsd.toFixed(2)}). Answering from the board without calling the model.`;
-    const fromBoard = deps.briefing ? boardReply(reason, input.text, deps.briefing, now()) : null;
-    yield textEvent(fromBoard ?? `${reason}${ACTION_REQUEST_RE.test(input.text) ? ` ${CANNOT_ACT_SENTENCE}` : ''}`);
-    const result = end('answered', reason, 'board', true);
-    try {
-      deps.onSettled?.(result);
-    } catch {
-      // A record keeper that throws must not turn a finished turn into a failure.
-    }
-    yield result.done;
-    return result;
-  }
 
   // One abort signal for the model: the caller going away, or the time limit.
   const controller = new AbortController();
@@ -324,6 +215,45 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
     timedOut = true;
     controller.abort();
   }, limits.maxMs);
+
+  let answer = '';
+  let firstTextMs: number | null = null;
+  let steps = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let costUsd: number | null = null;
+  let provider: string | undefined;
+  const tools: string[] = [];
+
+  const textEvent = (delta: string): LucyTurnEvent => {
+    if (firstTextMs === null) firstTextMs = Math.max(0, now() - startedAt);
+    answer += delta;
+    return { type: 'text', delta };
+  };
+  /** A new stretch of text (a later model call, or a cap sentence) must not run into the previous one. */
+  const joined = (delta: string): string => (answer && !/\s$/.test(answer) ? ` ${delta}` : delta);
+  const summary = (end: LucyTurnEnd, reason?: string, source?: 'board'): LucyTurnSummary => ({
+    answer,
+    tools,
+    done: {
+      type: 'done',
+      end,
+      ...(reason ? { reason } : {}),
+      ...(source ? { source } : {}),
+      firstTextMs,
+      totalMs: Math.max(0, now() - startedAt),
+      steps,
+      inputTokens,
+      outputTokens,
+      // Summing prices of a fraction of a cent leaves float noise; a hundred-millionth of a dollar is plenty.
+      costUsd: costUsd === null ? null : Math.round(costUsd * 1e8) / 1e8,
+      ...(provider ? { provider } : {}),
+    },
+  });
+
+  /** The summary the turn ended with; unset while it runs, and when the caller stops reading early. */
+  let settled: LucyTurnSummary | undefined;
+  const end = (kind: LucyTurnEnd, reason?: string, source?: 'board'): LucyTurnSummary => (settled = summary(kind, reason, source));
   /** Resolves when the turn is cancelled (the caller left, or the time limit passed), so a slow look-up cannot hold it. */
   const cancelled = new Promise<null>((resolve) => {
     if (controller.signal.aborted) resolve(null);
@@ -378,7 +308,6 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
       if (timedOut || now() - startedAt >= limits.maxMs) cap = 'time_cap';
       else if (steps >= limits.maxSteps) cap = 'step_cap';
       else if (steps > 0 && inputTokens + outputTokens >= limits.maxTokens) cap = 'token_cap';
-      else if (steps > 0 && deps.budget?.().state === 'hard_cap') cap = 'token_cap';
       if (cap) {
         yield textEvent(joined(LUCY_CAP_SENTENCES[cap]));
         const result = end(cap);
@@ -412,7 +341,6 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
           messages,
           tools: offered,
           maxOutputTokens: limits.maxOutputTokensPerStep,
-          ...(reasoningCap ? { reasoningCap } : {}),
           signal: stepController.signal,
         })[Symbol.asyncIterator]();
         for (;;) {
@@ -434,21 +362,8 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
             calls.push(event.call);
           } else {
             inputTokens += event.usage.inputTokens;
-            const cached = event.usage.cachedInputTokens;
-            if (cached !== undefined && Number.isFinite(cached) && cached > 0) {
-              cachedInputTokens += Math.min(event.usage.inputTokens, cached);
-            }
             outputTokens += event.usage.outputTokens;
-            if (event.usage.costUsd !== null && Number.isFinite(event.usage.costUsd) && event.usage.costUsd >= 0) {
-              reportedCostUsd += event.usage.costUsd;
-              hasReportedCost = true;
-            } else {
-              const est = estimateModelCost(deps.modelName, event.usage.inputTokens, event.usage.outputTokens, cached ?? 0);
-              if (est !== null) {
-                estimatedCostUsd += est;
-                hasEstimatedCost = true;
-              }
-            }
+            if (event.usage.costUsd !== null) costUsd = (costUsd ?? 0) + event.usage.costUsd;
             if (event.provider) provider = event.provider;
           }
         }

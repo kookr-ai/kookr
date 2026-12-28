@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, afterEach } from 'vitest';
-import { MODEL_PRICING, lookupPricing, getPricing, resolvePricing, estimateCost, estimateModelCost } from './pricing-tables.js';
+import { MODEL_PRICING, lookupPricing, getPricing, resolvePricing, estimateCost } from './pricing-tables.js';
 import { CLAUDE_CODE_MODEL_IDS } from '../shared/contracts/agent-types.js';
 
 afterEach(() => {
@@ -290,32 +290,5 @@ describe('estimateCost — arithmetic spot-check', () => {
     const p = lookupPricing('gpt-5.3-codex')!;
     // 1M input × 1.75 + 0 output + 1M cacheWrite × 0 + 0 cacheRead = 1.75
     expect(estimateCost(1_000_000, 0, 1_000_000, 0, p)).toBeCloseTo(1.75);
-  });
-});
-
-describe('DeepSeek Flash pricing and estimateModelCost (issue #4390)', () => {
-  test('registers exact-match DeepSeek Flash rows for OpenRouter and Baseten', () => {
-    expect(lookupPricing('deepseek/deepseek-v4.1-flash-1214')).toMatchObject({
-      vendor: 'deepseek', inputPerMTok: 0.02, outputPerMTok: 0.10, cacheWritePerMTok: 0, cacheReadPerMTok: 0.002,
-    });
-    expect(lookupPricing('deepseek/deepseek-v4.1-flash-1017')).toMatchObject({
-      vendor: 'deepseek', inputPerMTok: 0.04, outputPerMTok: 0.30, cacheWritePerMTok: 0, cacheReadPerMTok: 0.004,
-    });
-    expect(lookupPricing('deepseek-ai/DeepSeek-V4.1-Flash-Fast')).toMatchObject({
-      vendor: 'deepseek', inputPerMTok: 0.60, outputPerMTok: 2.40, cacheWritePerMTok: 0, cacheReadPerMTok: 0.012,
-    });
-    // Strict exact-match preserved — no prefix matching.
-    expect(lookupPricing('deepseek/deepseek-v4.1-flash-1214-extra')).toBeNull();
-    expect(lookupPricing('deepseek-ai/DeepSeek-V4.1-Flash-Fast-v2')).toBeNull();
-  });
-
-  test('subtracts cached input tokens from gross prompt tokens and returns null for unknown models', () => {
-    // 1M gross input (400k cached, 600k uncached) + 100k output on Baseten DeepSeek-V4.1-Flash-Fast:
-    // 0.6 * 0.60 + 0.4 * 0.012 + 0.1 * 2.40 = 0.36 + 0.0048 + 0.24 = 0.6048
-    expect(estimateModelCost('deepseek-ai/DeepSeek-V4.1-Flash-Fast', 1_000_000, 100_000, 400_000)).toBeCloseTo(0.6048, 6);
-    // Cached count exceeding gross input is clamped safely.
-    expect(estimateModelCost('deepseek-ai/DeepSeek-V4.1-Flash-Fast', 1_000_000, 0, 2_000_000)).toBeCloseTo(0.012, 6);
-    expect(estimateModelCost('unknown-deepseek-variant', 1000, 1000)).toBeNull();
-    expect(estimateModelCost(undefined, 1000, 1000)).toBeNull();
   });
 });

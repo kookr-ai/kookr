@@ -66,11 +66,6 @@ describe('buildOpenRouterChatBody', () => {
     expect(body).not.toHaveProperty('tools');
     expect(body).not.toHaveProperty('tool_choice');
   });
-
-  test('reasoningCap clamps medium/high down to low without raising none', () => {
-    expect(buildOpenRouterChatBody({ ...CONFIG, reasoning: 'high' }, { ...REQUEST, reasoningCap: 'low' }).reasoning).toEqual({ effort: 'low' });
-    expect(buildOpenRouterChatBody({ ...CONFIG, reasoning: 'none' }, { ...REQUEST, reasoningCap: 'low' }).reasoning).toEqual({ effort: 'none' });
-  });
 });
 
 describe('OpenRouterChatStreamParser', () => {

@@ -18,7 +18,7 @@
  */
 
 import type { LucyModelPort, LucyModelRequest } from '../../core/lucy-operator/model-port.js';
-import { clampReasoningEffort, LucyChatStreamParser, streamLucyChat } from './lucy-chat-stream-core.js';
+import { LucyChatStreamParser, streamLucyChat } from './lucy-chat-stream-core.js';
 
 export const LUCY_OPERATOR_REASONING_LEVELS = ['none', 'low', 'medium', 'high'] as const;
 export type LucyOperatorReasoning = (typeof LUCY_OPERATOR_REASONING_LEVELS)[number];
@@ -55,7 +55,7 @@ export function buildOpenRouterChatBody(config: OpenRouterChatStreamConfig, requ
     max_tokens: request.maxOutputTokens,
     temperature: 0,
     usage: { include: true },
-    reasoning: { effort: clampReasoningEffort(config.reasoning, request.reasoningCap) ?? config.reasoning },
+    reasoning: { effort: config.reasoning },
   };
   if (request.tools.length > 0) {
     body.tools = request.tools;

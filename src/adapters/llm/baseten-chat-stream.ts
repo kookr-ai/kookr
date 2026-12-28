@@ -14,7 +14,7 @@
 
 import { LucyModelError, type LucyModelEvent, type LucyModelPort, type LucyModelRequest } from '../../core/lucy-operator/model-port.js';
 import { DEFAULT_BASE_URL, DEFAULT_MODEL, type BasetenReasoningEffort } from './baseten-client.js';
-import { clampReasoningEffort, streamLucyChat } from './lucy-chat-stream-core.js';
+import { streamLucyChat } from './lucy-chat-stream-core.js';
 
 export { DEFAULT_BASE_URL as DEFAULT_BASETEN_BASE_URL, DEFAULT_MODEL as DEFAULT_BASETEN_MODEL };
 
@@ -39,8 +39,7 @@ export function buildBasetenChatBody(config: BasetenChatStreamConfig, request: L
     max_tokens: request.maxOutputTokens,
     temperature: 0,
   };
-  const effectiveReasoning = clampReasoningEffort(config.reasoningEffort, request.reasoningCap);
-  if (effectiveReasoning) body.reasoning_effort = effectiveReasoning;
+  if (config.reasoningEffort) body.reasoning_effort = config.reasoningEffort;
   if (request.tools.length > 0) {
     body.tools = request.tools;
     body.tool_choice = 'auto';
