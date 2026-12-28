@@ -133,10 +133,12 @@ After the user says to proceed:
    rules before editing.
 3. Keep the first implementation narrow and testable.
 4. If editing bundled plugin content under `plugin/**` except
-   `plugin/.claude-plugin/plugin.json` itself, bump
-   `plugin/.claude-plugin/plugin.json#version`. Some repositories enforce this
-   for skills, agents, hooks, playbooks, reviewer specialists, README files, and
-   other distributed plugin content.
+   `plugin/.claude-plugin/plugin.json` itself, check how the repository bumps
+   `plugin/.claude-plugin/plugin.json#version`: while an integration branch owns
+   bumping (for example `.kookr/delivery-gate.json`), leave it alone in the PR
+   so the integration train bumps it once per promotion; otherwise bump it in the
+   same PR. Some repositories enforce this for skills, agents, hooks, playbooks,
+   reviewer specialists, README files, and other distributed plugin content.
 5. Run the focused validation for the changed surface.
 6. Commit and follow the repository's push/PR workflow.
 

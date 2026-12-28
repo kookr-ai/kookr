@@ -96,7 +96,7 @@ Behavioral rules never go in memory. Use the placement picker for rules, procedu
 When your edit targets a Kookr plugin artifact (a skill, playbook, agent, or command under `plugin/`), deliver it correctly:
 
 - **Edit the source repo, not a runtime mirror.** The source of truth is `kookr-ai/kookr` — make the change in a fresh worktree of that repo. Never edit `kookr-prod` (the production runtime mirror), which syncs from `main`.
-- **Bump the plugin version before the first push.** Any change under `plugin/` requires bumping `version` in `plugin/.claude-plugin/plugin.json` — the pre-push hook rejects the push otherwise, and installed-plugin users only receive the update when the version string changes. Anticipate this up front rather than after a rejected push, since an amend re-runs the full pre-push suite.
+- **Check who bumps the plugin version before pushing.** Installed-plugin users only receive updates when `version` in `plugin/.claude-plugin/plugin.json` changes. While `.kookr/delivery-gate.json` on `origin/main` configures an integration branch (for example `staging`), leave it alone in the PR — the integration train commits one bump per promotion (issue #3793). Only when no integration branch is configured should you bump it before the first push (the pre-push hook rejects the push otherwise).
 
 ## Step 5 - Human Gate Before Shipping
 
