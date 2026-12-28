@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { describe, test, expect, beforeEach, vi } from 'vitest';
 import { TaskStore } from '../core/tasks.js';
+import { HookIngestion } from '../server/hook-ingestion.js';
 import { AdapterRegistry, type AgentAdapter } from './agent-adapter.js';
 import { RoutingAgentAdapter } from './routing-agent-adapter.js';
 import type { AgentType } from '../core/agent-types.js';
@@ -258,6 +260,211 @@ describe('RoutingAgentAdapter', () => {
       await router.launch('task-1', 'test prompt', '/cwd', undefined, opts);
 
       expect(claudeAdapter.launch).toHaveBeenCalledWith('task-1', 'test prompt', '/cwd', undefined, opts);
+    });
+  });
+
+  describe('deferred hooks for late-registered agents (#4568)', () => {
+    test('buffers hook events for a known unregistered agent and replays them in order on registration', () => {
+      const task = taskStore.createTask({ prompt: 'test', cwd: '/cwd', agentType: 'agy-cli' });
+      taskStore.addSession(task.id, {
+        tmuxSession: 'kookr-agy-late',
+        agentType: 'agy-cli',
+        cwd: '/cwd',
+        createdAt: new Date(),
+      });
+
+      const first = router.injectHookEvent('kookr-agy-late', '{"n":1}', 10, { origin: 'replay' });
+      // Duplicate from dual-delivery (HTTP + file) should not be replayed twice.
+      router.injectHookEvent('kookr-agy-late', '{"n":1}', 11, { origin: 'live' });
+      const second = router.injectHookEvent('kookr-agy-late', '{"n":2}', 12, { origin: 'live' });
+
+      expect(first).toEqual({
+        parseStatus: 'dropped',
+        agentType: 'agy-cli',
+        error: 'deferred_agent_unregistered',
+        origin: 'replay',
+      });
+      expect(second.parseStatus).toBe('dropped');
+      expect(claudeAdapter.injectHookEvent).not.toHaveBeenCalled();
+
+      const agyAdapter = createMockAdapter('agy-cli') as ReturnType<typeof createMockAdapter> & {
+        _emitEvent: (t: string, e: any, meta?: any) => void;
+      };
+      const received: Array<{ sessionId: string; event: any }> = [];
+      router.onEvent((sessionId, event) => { received.push({ sessionId, event }); });
+      (agyAdapter.injectHookEvent as ReturnType<typeof vi.fn>).mockImplementation((tmux: string, raw: string) => {
+        agyAdapter._emitEvent(tmux, JSON.parse(raw));
+        return { parseStatus: 'ok', agentType: 'agy-cli' };
+      });
+
+      registry.register(agyAdapter);
+
+      expect(agyAdapter.injectHookEvent).toHaveBeenCalledTimes(2);
+      expect(agyAdapter.injectHookEvent).toHaveBeenNthCalledWith(1, 'kookr-agy-late', '{"n":1}', 10, { origin: 'replay' });
+      expect(agyAdapter.injectHookEvent).toHaveBeenNthCalledWith(2, 'kookr-agy-late', '{"n":2}', 12, { origin: 'live' });
+      expect(received).toEqual([
+        { sessionId: 'kookr-agy-late', event: { n: 1 } },
+        { sessionId: 'kookr-agy-late', event: { n: 2 } },
+      ]);
+    });
+
+    test('caps deferred events per session so a missing agent cannot grow unbounded', () => {
+      const task = taskStore.createTask({ prompt: 'test', cwd: '/cwd', agentType: 'grok-build' });
+      taskStore.addSession(task.id, {
+        tmuxSession: 'kookr-grok-cap',
+        agentType: 'grok-build',
+        cwd: '/cwd',
+        createdAt: new Date(),
+      });
+
+      for (let i = 0; i < 205; i += 1) {
+        router.injectHookEvent('kookr-grok-cap', JSON.stringify({ i }), i);
+      }
+
+      const grokAdapter = createMockAdapter('grok-build');
+      registry.register(grokAdapter);
+
+      expect(grokAdapter.injectHookEvent).toHaveBeenCalledTimes(200);
+      expect(grokAdapter.injectHookEvent).toHaveBeenNthCalledWith(1, 'kookr-grok-cap', JSON.stringify({ i: 5 }), 5);
+      expect(grokAdapter.injectHookEvent).toHaveBeenNthCalledWith(200, 'kookr-grok-cap', JSON.stringify({ i: 204 }), 204);
+    });
+
+    test('still throws for non-launchable identity-only agent types', () => {
+      const task = taskStore.createTask({ prompt: 'test', cwd: '/cwd', agentType: 'hermes-fleet' });
+      taskStore.addSession(task.id, {
+        tmuxSession: 'kookr-hermes-1',
+        agentType: 'hermes-fleet',
+        cwd: '/cwd',
+        createdAt: new Date(),
+      });
+
+      expect(() => router.injectHookEvent('kookr-hermes-1', '{"n":1}')).toThrow('Unknown agent type: hermes-fleet');
+    });
+
+    test('replays deferred events through HookIngestion so dedup cache and activityMeta stay accurate', () => {
+      const task = taskStore.createTask({ prompt: 'test', cwd: '/cwd', agentType: 'agy-cli' });
+      taskStore.addSession(task.id, {
+        tmuxSession: 'kookr-agy-ingest',
+        agentType: 'agy-cli',
+        cwd: '/cwd',
+        createdAt: new Date(),
+      });
+
+      const activityLedger = { append: vi.fn().mockResolvedValue(undefined) };
+      const ingestion = new HookIngestion({ adapter: router, activityLedger: activityLedger as never });
+      const raw = '{"n":1}';
+      const first = ingestion.ingestFromHttp('kookr-agy-ingest', raw);
+      expect(first.dispatched).toBe(false);
+      expect(first.reason).toBe('deferred');
+      // Not recorded as a permanent drop while waiting for registration.
+      expect(ingestion.getActivityMeta('kookr-agy-ingest')).toBeUndefined();
+      expect(activityLedger.append).not.toHaveBeenCalled();
+
+      const agyAdapter = createMockAdapter('agy-cli');
+      (agyAdapter.injectHookEvent as ReturnType<typeof vi.fn>).mockImplementation((_t: string, _r: string, sequence?: number) => ({
+        parseStatus: 'ok',
+        agentType: 'agy-cli',
+        parentage: 'parent',
+        sequence,
+      }));
+      registry.register(agyAdapter);
+
+      expect(agyAdapter.injectHookEvent).toHaveBeenCalledTimes(1);
+      expect(ingestion.getActivityMeta('kookr-agy-ingest')).toMatchObject({
+        totalEventsSeen: 1,
+        parentEventCount: 1,
+        droppedRecordCount: 0,
+      });
+      expect(activityLedger.append).toHaveBeenCalledTimes(1);
+      expect(activityLedger.append).toHaveBeenCalledWith(expect.objectContaining({
+        envelope: expect.objectContaining({
+          parseStatus: 'ok',
+          provider: 'agy-cli',
+          source: 'http',
+          sequence: 1,
+        }),
+        projection: 'parent_activity',
+      }));
+
+      // A second copy arriving right after registration hits the dedup cache.
+      const dup = ingestion.injectHookEvent('kookr-agy-ingest', raw);
+      expect(dup.parseStatus).toBe('ok');
+      expect(agyAdapter.injectHookEvent).toHaveBeenCalledTimes(1);
+    });
+
+    test('preserves hydrated entries on restart replay and writes diagnostic_only on late registration', async () => {
+      const task = taskStore.createTask({ prompt: 'test', cwd: '/cwd', agentType: 'agy-cli' });
+      taskStore.addSession(task.id, {
+        tmuxSession: 'kookr-agy-restart',
+        agentType: 'agy-cli',
+        cwd: '/cwd',
+        createdAt: new Date(),
+      });
+
+      const raw = '{"n":42}';
+      const contentHash = createHash('sha256').update(raw).digest('hex');
+      const ledgerRow = {
+        envelope: {
+          schemaVersion: 'hook-envelope.v1' as const,
+          kookrSessionId: 'kookr-agy-restart',
+          sequence: 7,
+          source: 'http' as const,
+          provider: 'agy-cli' as const,
+          parentage: 'parent' as const,
+          parseStatus: 'ok' as const,
+          contentHash,
+          rawBytes: raw.length,
+          observedAt: '2026-12-28T12:00:00.000Z',
+        },
+        projection: 'parent_activity' as const,
+        rawJson: raw,
+      };
+      const activityLedger = {
+        readAll: vi.fn().mockResolvedValue([ledgerRow]),
+        append: vi.fn().mockResolvedValue(undefined),
+      };
+      const ingestion = new HookIngestion({ adapter: router, activityLedger: activityLedger as never });
+
+      // Hydrate without yet registering agy-cli: replayLiveState defers without
+      // overwriting the pinned hydrated cache entry or recording a drop.
+      const hydration = await ingestion.hydrateFromLedger('kookr-agy-restart', activityLedger as never, { replayLiveState: true });
+      expect(hydration.liveStateReplayed).toBe(false);
+      expect(ingestion.getActivityMeta('kookr-agy-restart')).toBeUndefined();
+      expect(activityLedger.append).not.toHaveBeenCalled();
+
+      // A file-watcher replay while still unregistered also leaves the hydrated entry intact.
+      const replayed = ingestion.injectHookEvent('kookr-agy-restart', raw, undefined, { startupReplay: true });
+      expect(replayed.parseStatus).toBe('dropped');
+      expect(replayed.error).toBe('deferred_agent_unregistered');
+      expect(ingestion.getActivityMeta('kookr-agy-restart')).toBeUndefined();
+      expect(activityLedger.append).not.toHaveBeenCalled();
+
+      // Once agy-cli registers, replayDeferred re-dispatches with sequence 7 and diagnostic_only.
+      const agyAdapter = createMockAdapter('agy-cli');
+      (agyAdapter.injectHookEvent as ReturnType<typeof vi.fn>).mockImplementation((_t: string, _r: string, sequence?: number) => ({
+        parseStatus: 'ok',
+        agentType: 'agy-cli',
+        parentage: 'parent',
+        sequence,
+      }));
+      registry.register(agyAdapter);
+
+      expect(agyAdapter.injectHookEvent).toHaveBeenCalledTimes(1);
+      expect(agyAdapter.injectHookEvent).toHaveBeenCalledWith('kookr-agy-restart', raw, 7, { origin: 'replay' });
+      expect(ingestion.getActivityMeta('kookr-agy-restart')).toMatchObject({
+        totalEventsSeen: 1,
+        parentEventCount: 1,
+        droppedRecordCount: 0,
+      });
+      expect(activityLedger.append).toHaveBeenCalledTimes(1);
+      expect(activityLedger.append).toHaveBeenCalledWith(expect.objectContaining({
+        envelope: expect.objectContaining({
+          parseStatus: 'ok',
+          sequence: 7,
+          provider: 'agy-cli',
+        }),
+        projection: 'diagnostic_only',
+      }));
     });
   });
 });

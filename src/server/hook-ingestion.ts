@@ -44,6 +44,15 @@ export interface HookEventInjector {
     sequence?: number,
     options?: { origin?: EventOrigin; startupReplay?: boolean; fileMtimeMs?: number },
   ): InjectHookEventResult;
+  /** Optional hook so late-registered-agent replays pass back through HookIngestion bookkeeping (#4568). */
+  setDeferredHookReplayHandler?(
+    handler: (
+      tmuxName: string,
+      rawJson: string,
+      sequence: number | undefined,
+      options?: { origin?: EventOrigin },
+    ) => void,
+  ): void;
 }
 
 export interface HookParseDegradationEvent {
@@ -92,7 +101,7 @@ export interface IngestInput {
 
 export interface IngestResult {
   dispatched: boolean;
-  reason?: 'duplicate' | 'empty';
+  reason?: 'duplicate' | 'empty' | 'deferred';
   contentHash: string;
   /**
    * End-to-end correlation id for this hook event (#705). Minted here at
@@ -236,6 +245,15 @@ export class HookIngestion implements HookEventInjector {
   private onParseDegradation?: (event: HookParseDegradationEvent) => void;
   private lagWarningThresholdMs: number;
   private diagnosticsBySession = new Map<string, MutableHookIngestionSessionDiagnostics>();
+  /** Pending metadata for hook records buffered while a known agent waits for registration (#4568). */
+  private deferredMeta = new Map<string, {
+    source: 'file' | 'http';
+    startupReplay: boolean;
+    eventId: string;
+    sequence: number;
+    origin: EventOrigin;
+    hydrated?: boolean;
+  }>();
 
   constructor(deps: HookIngestionDeps) {
     this.adapter = deps.adapter;
@@ -246,6 +264,9 @@ export class HookIngestion implements HookEventInjector {
     this.now = deps.now ?? Date.now;
     this.onParseDegradation = deps.onParseDegradation;
     this.lagWarningThresholdMs = deps.lagWarningThresholdMs ?? DEFAULT_LAG_WARNING_THRESHOLD_MS;
+    this.adapter.setDeferredHookReplayHandler?.((tmuxName, rawJson, sequence, options) => {
+      this.replayDeferred(tmuxName, rawJson, sequence, options);
+    });
   }
 
   /**
@@ -261,6 +282,7 @@ export class HookIngestion implements HookEventInjector {
       coordinatorAuditTail: this.coordinatorAuditTail.length,
       coordinatorPostToolUseRows: this.latestCoordinatorPostToolUseRows.size,
       diagnosticsSessions: this.diagnosticsBySession.size,
+      deferredMeta: this.deferredMeta.size,
     };
   }
 
@@ -334,6 +356,8 @@ export class HookIngestion implements HookEventInjector {
         // restart. Re-dispatch into live state using the original Kookr
         // sequence while suppressing duplicate ledger writes and sequence
         // allocation.
+        const origSeq = existing.result.sequence ?? 0;
+        const eventId = mintEventId(kookrSessionId, origSeq);
         const result = this.adapter.injectHookEvent(
           kookrSessionId,
           normalized,
@@ -341,13 +365,26 @@ export class HookIngestion implements HookEventInjector {
           { origin },
         );
         result.origin = origin;
+        if (isDeferredUnregistered(result)) {
+          // Leave the pinned hydrated entry, meta, and ledger untouched until
+          // the late-registered agent triggers replayDeferred (#4568).
+          this.recordDeferredMeta(key, {
+            source,
+            startupReplay,
+            eventId,
+            sequence: origSeq,
+            origin,
+            hydrated: true,
+          });
+          return { dispatched: false, reason: 'deferred', contentHash, eventId, origin, injectResult: result };
+        }
         this.cache.set(key, { ts: now, result, firstSource: existing.firstSource });
         this.bumpMeta(kookrSessionId, { duplicate: false, result });
         this.writeLedger({
           kookrSessionId,
           contentHash,
           source,
-          sequence: result.sequence ?? existing.result.sequence ?? 0,
+          sequence: result.sequence ?? origSeq,
           rawBytes: normalized.length,
           rawJson: normalized,
           result,
@@ -355,7 +392,6 @@ export class HookIngestion implements HookEventInjector {
         });
         // Replay re-dispatch: recompute the correlation id from the ORIGINAL
         // sequence so the id is identical to the pre-restart dispatch.
-        const eventId = mintEventId(kookrSessionId, result.sequence ?? existing.result.sequence ?? 0);
         this.markDiagnosticsArrival(kookrSessionId, { duplicate: false, dispatched: result.parseStatus === 'ok' });
         return { dispatched: result.parseStatus === 'ok', contentHash, eventId, origin, injectResult: result };
       }
@@ -440,6 +476,153 @@ export class HookIngestion implements HookEventInjector {
       throw err;
     }
 
+    if (isDeferredUnregistered(result)) {
+      // Do not record a permanent `dropped` row or counter yet: the event is
+      // buffered by RoutingAgentAdapter and will replay through replayDeferred
+      // with full dedup/ledger/diagnostics bookkeeping once registered (#4568).
+      this.recordDeferredMeta(key, { source, startupReplay, eventId, sequence, origin });
+      return { dispatched: false, reason: 'deferred', contentHash, eventId, origin, injectResult: result };
+    }
+
+    this.recordDispatchedOutcome({
+      kookrSessionId,
+      contentHash,
+      key,
+      source,
+      normalized,
+      sequence,
+      eventId,
+      origin,
+      startupReplay,
+      now,
+      result,
+      lagSample,
+    });
+    return { dispatched: result.parseStatus === 'ok', contentHash, eventId, origin, injectResult: result };
+  }
+
+  /**
+   * Replay a hook event previously buffered while its known agent type was
+   * unregistered (#4568), running the same cache, ledger, meta, and diagnostics
+   * bookkeeping as normal ingestion so dual delivery stays deduplicated and
+   * restart hydration sees the real `ok` row.
+   */
+  private replayDeferred(
+    kookrSessionId: string,
+    raw: string,
+    sequence: number | undefined,
+    options?: { origin?: EventOrigin },
+  ): void {
+    const normalized = raw.trim();
+    if (!normalized) return;
+    const contentHash = createHash('sha256').update(normalized).digest('hex');
+    const key = `${kookrSessionId}::${contentHash}`;
+    const pending = this.deferredMeta.get(key);
+    this.deferredMeta.delete(key);
+    const now = this.now();
+    const existing = this.cache.get(key);
+    const isHydrated = existing?.hydrated === true || pending?.hydrated === true;
+    if (existing && !existing.hydrated && existing.ts >= now - this.dedupTtlMs) return;
+
+    const effectiveSequence = existing?.hydrated
+      ? (existing.result.sequence ?? pending?.sequence ?? sequence ?? this.nextSequence(kookrSessionId))
+      : (pending?.sequence ?? sequence ?? this.nextSequence(kookrSessionId));
+    const eventId = pending?.eventId ?? mintEventId(kookrSessionId, effectiveSequence);
+    const origin = pending?.origin ?? options?.origin ?? deriveEventOrigin(kookrSessionId);
+    const source = pending?.source ?? 'file';
+    const startupReplay = pending?.startupReplay ?? (options?.origin === 'replay');
+
+    let result: InjectHookEventResult;
+    try {
+      result = this.adapter.injectHookEvent(kookrSessionId, normalized, effectiveSequence, { origin });
+      result.origin = origin;
+    } catch (err) {
+      const malformed: InjectHookEventResult = {
+        parseStatus: 'malformed',
+        agentType: 'claude-code',
+        error: err instanceof Error ? err.message : String(err),
+        origin,
+      };
+      this.recordDispatchedOutcome({
+        kookrSessionId,
+        contentHash,
+        key,
+        source,
+        normalized,
+        sequence: effectiveSequence,
+        eventId,
+        origin,
+        startupReplay,
+        now,
+        result: malformed,
+        lagSample: null,
+        projectionOverride: isHydrated ? 'diagnostic_only' : undefined,
+      });
+      throw err;
+    }
+
+    if (isDeferredUnregistered(result)) {
+      return;
+    }
+    this.recordDispatchedOutcome({
+      kookrSessionId,
+      contentHash,
+      key,
+      source,
+      normalized,
+      sequence: effectiveSequence,
+      eventId,
+      origin,
+      startupReplay,
+      now,
+      result,
+      lagSample: null,
+      projectionOverride: isHydrated ? 'diagnostic_only' : undefined,
+    });
+  }
+
+  private recordDeferredMeta(
+    key: string,
+    meta: {
+      source: 'file' | 'http';
+      startupReplay: boolean;
+      eventId: string;
+      sequence: number;
+      origin: EventOrigin;
+      hydrated?: boolean;
+    },
+  ): void {
+    const existing = this.deferredMeta.get(key);
+    if (existing) {
+      if (meta.hydrated && !existing.hydrated) existing.hydrated = true;
+      return;
+    }
+    if (this.deferredMeta.size >= 1000) {
+      const oldestKey = this.deferredMeta.keys().next().value;
+      if (oldestKey !== undefined) this.deferredMeta.delete(oldestKey);
+    }
+    this.deferredMeta.set(key, meta);
+  }
+
+  private recordDispatchedOutcome(args: {
+    kookrSessionId: string;
+    contentHash: string;
+    key: string;
+    source: 'file' | 'http';
+    normalized: string;
+    sequence: number;
+    eventId: string;
+    origin: EventOrigin;
+    startupReplay: boolean;
+    now: number;
+    result: InjectHookEventResult;
+    lagSample?: { lagMs: number; writeTimestampSource: HookWriteTimestampSource } | null;
+    projectionOverride?: ActivityLedgerRow['projection'];
+  }): void {
+    const {
+      kookrSessionId, contentHash, key, source, normalized, sequence, eventId,
+      origin, startupReplay, now, result, lagSample, projectionOverride,
+    } = args;
     if (result.parseStatus === 'ok') {
       this.cache.set(key, { ts: now, result, firstSource: source });
     }
@@ -465,7 +648,7 @@ export class HookIngestion implements HookEventInjector {
       rawBytes: normalized.length,
       rawJson: normalized,
       result,
-      projection: ledgerProjection(result),
+      projection: projectionOverride ?? ledgerProjection(result),
     });
     const observedAt = new Date(now).toISOString();
     const taskId = this.taskStore?.findTaskIdBySession(kookrSessionId);
@@ -495,7 +678,6 @@ export class HookIngestion implements HookEventInjector {
       parseStatus: result.parseStatus,
       ...(result.rawHookEventName ? { rawHookEventName: result.rawHookEventName } : {}),
     });
-    return { dispatched: result.parseStatus === 'ok', contentHash, eventId, origin, injectResult: result };
   }
 
   /**
@@ -654,6 +836,18 @@ export class HookIngestion implements HookEventInjector {
           { origin },
         );
         result.origin = origin;
+        if (isDeferredUnregistered(result)) {
+          replayedAllRows = false;
+          this.recordDeferredMeta(`${kookrSessionId}::${row.envelope.contentHash}`, {
+            source: row.envelope.source,
+            startupReplay: true,
+            eventId: mintEventId(kookrSessionId, row.envelope.sequence),
+            sequence: row.envelope.sequence,
+            origin,
+            hydrated: true,
+          });
+          continue;
+        }
         if (result.parseStatus !== 'ok') {
           replayedAllRows = false;
         }
@@ -683,9 +877,12 @@ export class HookIngestion implements HookEventInjector {
       }
     }
     this.invalidateCoordinatorAuditTailProjectionCache();
-    // Drop dedup entries for this session.
+    // Drop dedup and deferred-meta entries for this session.
     for (const key of [...this.cache.keys()]) {
       if (key.startsWith(`${kookrSessionId}::`)) this.cache.delete(key);
+    }
+    for (const key of [...this.deferredMeta.keys()]) {
+      if (key.startsWith(`${kookrSessionId}::`)) this.deferredMeta.delete(key);
     }
   }
 
@@ -888,6 +1085,10 @@ export class HookIngestion implements HookEventInjector {
       if (entry.ts < threshold) this.cache.delete(key);
     }
   }
+}
+
+function isDeferredUnregistered(result: InjectHookEventResult): boolean {
+  return result.parseStatus === 'dropped' && result.error === 'deferred_agent_unregistered';
 }
 
 function ledgerProjection(result: InjectHookEventResult): ActivityLedgerRow['projection'] {
