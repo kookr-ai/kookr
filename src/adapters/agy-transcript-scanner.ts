@@ -30,6 +30,7 @@ import { estimateCost, lookupPricingWithEffortFallback } from '../core/pricing-t
 
 const PLANNER_RESPONSE_MARKER = '"PLANNER_RESPONSE"';
 const DEFAULT_LAST_MESSAGE_MAX_BYTES = 256 * 1024;
+const DEFAULT_REPLAY_LAST_MESSAGE_MAX_BYTES = 4 * 1024 * 1024;
 const DEFAULT_LAST_MESSAGE_MAX_CHARS = 2_000;
 const DEFAULT_STEP_LOOKUP_MAX_BYTES = 1024 * 1024;
 
@@ -49,6 +50,7 @@ export interface AgyTranscriptUsage {
 interface RawAgyTranscriptStep {
   step_index?: unknown;
   type?: unknown;
+  created_at?: unknown;
   model?: unknown;
   input_tokens?: unknown;
   output_tokens?: unknown;
@@ -182,30 +184,49 @@ function findInTranscriptTail<T>(
     const stat = fstatSync(fd);
     if (stat.size === 0) return null;
 
-    const readStart = Math.max(0, stat.size - maxBytes);
-    const byteLength = stat.size - readStart;
-    const buffer = Buffer.allocUnsafe(byteLength);
-    const bytesRead = readSync(fd, buffer, 0, byteLength, readStart);
-    const chunk = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
+    // Walk backward in bounded chunks so recent lookups stay small while
+    // historical timestamp-bounded replay lookups can reach earlier turns.
+    const chunkSize = Math.min(DEFAULT_LAST_MESSAGE_MAX_BYTES, maxBytes);
+    let chunkEnd = stat.size;
+    let scannedBytes = 0;
+    let carry: Buffer = Buffer.alloc(0);
 
-    let lineEnd = chunk.length;
-    for (let i = chunk.length - 1; i >= -1; i--) {
-      if (i >= 0 && chunk[i] !== 0x0a) continue;
-      const lineStart = i + 1;
-      const rawEnd = lineEnd;
-      lineEnd = i;
-      if (rawEnd <= lineStart) continue;
-      // Skip a potentially truncated leading line when the window starts mid-file.
-      if (readStart > 0 && lineStart === 0) continue;
+    while (chunkEnd > 0 && scannedBytes < maxBytes) {
+      const stepSize = Math.min(chunkEnd, chunkSize, maxBytes - scannedBytes);
+      const readStart = chunkEnd - stepSize;
+      const buffer = Buffer.allocUnsafe(stepSize);
+      const bytesRead = readSync(fd, buffer, 0, stepSize, readStart);
+      if (bytesRead <= 0) break;
 
-      const lineBuf =
-        chunk[rawEnd - 1] === 0x0d
-          ? chunk.subarray(lineStart, rawEnd - 1)
-          : chunk.subarray(lineStart, rawEnd);
-      const text = lineBuf.toString('utf8').trim();
-      if (!text) continue;
-      const result = visit(text);
-      if (result !== undefined) return result;
+      const slice = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
+      const chunk = carry.length > 0 ? Buffer.concat([slice, carry]) : slice;
+      scannedBytes += bytesRead;
+      chunkEnd = readStart;
+      carry = Buffer.alloc(0);
+
+      let lineEnd = chunk.length;
+      for (let i = chunk.length - 1; i >= -1; i--) {
+        if (i >= 0 && chunk[i] !== 0x0a) continue;
+        const lineStart = i + 1;
+        const rawEnd = lineEnd;
+        lineEnd = i;
+        if (rawEnd <= lineStart) continue;
+        // Carry the leading segment into the previous chunk when more file
+        // remains so lines crossing a chunk boundary are reconstructed intact.
+        if (chunkEnd > 0 && lineStart === 0) {
+          carry = Buffer.from(chunk.subarray(0, rawEnd));
+          continue;
+        }
+
+        const lineBuf =
+          chunk[rawEnd - 1] === 0x0d
+            ? chunk.subarray(lineStart, rawEnd - 1)
+            : chunk.subarray(lineStart, rawEnd);
+        const text = lineBuf.toString('utf8').trim();
+        if (!text) continue;
+        const result = visit(text);
+        if (result !== undefined) return result;
+      }
     }
   } catch {
     return null;
@@ -223,14 +244,23 @@ function findInTranscriptTail<T>(
 
 /**
  * Read the tail of an Antigravity transcript JSONL file and extract the last
- * non-empty `PLANNER_RESPONSE` assistant `content` string. Tail-only so large
- * transcripts never block the Stop-hook path.
+ * non-empty `PLANNER_RESPONSE` assistant `content` string. When
+ * `maxCreatedAtMs` is set (restart replay), skips steps without a valid
+ * `created_at` timestamp or emitted after that cutoff so newer turns never leak
+ * into older replayed stops.
  */
 export function readLastAgyAssistantMessage(
   transcriptPath: string,
-  options: { maxBytes?: number; maxChars?: number } = {},
+  options: { maxBytes?: number; maxChars?: number; maxCreatedAtMs?: number } = {},
 ): string | null {
-  const maxBytes = Math.max(1, options.maxBytes ?? DEFAULT_LAST_MESSAGE_MAX_BYTES);
+  const hasCutoff = options.maxCreatedAtMs !== undefined;
+  if (hasCutoff && !Number.isFinite(options.maxCreatedAtMs)) return null;
+  const maxCreatedAtMs = hasCutoff ? options.maxCreatedAtMs : undefined;
+  const maxBytes = Math.max(
+    1,
+    options.maxBytes ??
+      (maxCreatedAtMs !== undefined ? DEFAULT_REPLAY_LAST_MESSAGE_MAX_BYTES : DEFAULT_LAST_MESSAGE_MAX_BYTES),
+  );
   const maxChars = Math.max(1, options.maxChars ?? DEFAULT_LAST_MESSAGE_MAX_CHARS);
 
   return findInTranscriptTail(transcriptPath, maxBytes, (text) => {
@@ -242,6 +272,10 @@ export function readLastAgyAssistantMessage(
       return undefined;
     }
     if (parsed.type !== 'PLANNER_RESPONSE') return undefined;
+    if (maxCreatedAtMs !== undefined) {
+      const createdAtMs = typeof parsed.created_at === 'string' ? Date.parse(parsed.created_at) : Number.NaN;
+      if (!Number.isFinite(createdAtMs) || createdAtMs > maxCreatedAtMs) return undefined;
+    }
     if (typeof parsed.content !== 'string') return undefined;
     const cleaned = parsed.content.replace(/\r\n/g, '\n').trim();
     if (!cleaned) return undefined;

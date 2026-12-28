@@ -1226,4 +1226,149 @@ describe('AgyCliAdapter', () => {
       });
     }
   });
+
+  test('replayed Stop and StopFailure enrich lastMessage with timestamp-bounded transcript lookup without pulling newer turns (#4639)', async () => {
+    const transcriptFile = join(sessionRoot, 'replay-transcript.jsonl');
+    const tBefore = '2026-12-27T20:45:33Z';
+    const stopWrittenMs = Date.parse('2026-12-27T20:45:37.128Z');
+    const tAfter = '2026-12-27T20:45:38Z';
+    writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: tBefore,
+          content: 'Matching answer before stop.',
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          created_at: tAfter,
+          content: 'Newer turn answer after stop.',
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          content: 'Unstamped turn answer must not leak.',
+        }),
+      ].join('\n') + '\n',
+    );
+
+    const adapter = new AgyCliAdapter(backend, taskStore, {
+      sessionRoot,
+      pluginDir: '',
+      promptBracketedPaste: false,
+      promptReadyTimeoutMs: 0,
+    });
+    const events: AgentEvent[] = [];
+    adapter.onEvent((_tmux, event) => events.push(event));
+
+    // Seed lastDisplays to ensure replay never falls back to live pane tail.
+    await backend.createSession({
+      id: 'kookr-agy-replay-stop',
+      command: 'agy',
+      args: [],
+      env: {},
+      cwd: '/workspace/repo',
+      size: { cols: 80, rows: 24 },
+    });
+    backend.emit('kookr-agy-replay-stop', 'LIVE PANE OUTPUT SHOULD NOT BE USED');
+    await adapter.captureDisplay('kookr-agy-replay-stop');
+
+    const resStop = adapter.injectHookEvent(
+      'kookr-agy-replay-stop',
+      JSON.stringify({
+        conversationId: 'conv-replay-1',
+        rootConversationId: 'conv-replay-1',
+        hookEventName: 'Stop',
+        cwd: '/workspace/repo',
+        terminationReason: 'NO_TOOL_CALL',
+        transcriptPath: transcriptFile,
+        kookr_hook_written_at_ms: stopWrittenMs,
+      }),
+      1,
+      { origin: 'replay' },
+    );
+    expect(resStop.parseStatus).toBe('ok');
+    expect(events[0]).toMatchObject({ type: 'stop', lastMessage: 'Matching answer before stop.' });
+
+    // Antigravity encodes StopFailure as hookEventName='Stop' with terminationReason='ERROR'.
+    const resStopError = adapter.injectHookEvent(
+      'kookr-agy-replay-stop',
+      JSON.stringify({
+        conversationId: 'conv-replay-1',
+        rootConversationId: 'conv-replay-1',
+        hookEventName: 'Stop',
+        cwd: '/workspace/repo',
+        terminationReason: 'ERROR',
+        error: 'rate_limit',
+        transcriptPath: transcriptFile,
+        kookr_hook_written_at_ms: stopWrittenMs,
+      }),
+      2,
+      { origin: 'replay' },
+    );
+    expect(resStopError.parseStatus).toBe('ok');
+    expect(events[1]).toMatchObject({ type: 'stop_failure', lastMessage: 'Matching answer before stop.' });
+
+    // Missing kookr_hook_written_at_ms leaves lastMessage empty (no newer turn or pane leak).
+    const resNoTs = adapter.injectHookEvent(
+      'kookr-agy-replay-stop',
+      JSON.stringify({
+        conversationId: 'conv-replay-1',
+        rootConversationId: 'conv-replay-1',
+        hookEventName: 'Stop',
+        cwd: '/workspace/repo',
+        terminationReason: 'NO_TOOL_CALL',
+        transcriptPath: transcriptFile,
+      }),
+      3,
+      { origin: 'replay' },
+    );
+    expect(resNoTs.parseStatus).toBe('ok');
+    expect(events[2]).toMatchObject({ type: 'stop', lastMessage: '' });
+
+    // Historical step more than 256 KB before EOF (crossing a reverse-scan chunk boundary) is still recovered.
+    const bigTranscript = join(sessionRoot, 'replay-big-transcript.jsonl');
+    writeFileSync(
+      bigTranscript,
+      [
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: tBefore,
+          content: 'Early turn beyond 256KB tail.',
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'GENERIC',
+          created_at: tAfter,
+          content: 'x'.repeat(300_000),
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          created_at: tAfter,
+          content: 'Later turn near EOF.',
+        }),
+      ].join('\n') + '\n',
+    );
+    const resBig = adapter.injectHookEvent(
+      'kookr-agy-replay-stop',
+      JSON.stringify({
+        conversationId: 'conv-replay-1',
+        rootConversationId: 'conv-replay-1',
+        hookEventName: 'Stop',
+        cwd: '/workspace/repo',
+        terminationReason: 'NO_TOOL_CALL',
+        transcriptPath: bigTranscript,
+        kookr_hook_written_at_ms: stopWrittenMs,
+      }),
+      4,
+      { origin: 'replay' },
+    );
+    expect(resBig.parseStatus).toBe('ok');
+    expect(events[3]).toMatchObject({ type: 'stop', lastMessage: 'Early turn beyond 256KB tail.' });
+  });
 });

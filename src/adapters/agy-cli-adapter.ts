@@ -831,12 +831,22 @@ export class AgyCliAdapter implements AgentAdapter {
       };
     }
 
-    // Enrich Stop / StopFailure lastMessage from Antigravity's transcript tail
-    // (or bounded pane tail fallback) on live events.
-    if (!isReplay && (event.type === 'stop' || event.type === 'stop_failure') && !event.lastMessage) {
+    // Enrich Stop / StopFailure lastMessage from Antigravity's transcript.
+    // Live events read the latest response (or bounded pane tail fallback).
+    // Replayed events require the hook write timestamp so they recover only
+    // assistant text emitted at or before that stop, never a newer turn or the
+    // current pane.
+    if ((event.type === 'stop' || event.type === 'stop_failure') && !event.lastMessage) {
       const transcriptPath = event.transcriptPath ?? this.transcriptPaths.get(tmuxName);
-      const fromTranscript = transcriptPath ? readLastAgyAssistantMessage(transcriptPath) : null;
-      const resolvedMsg = fromTranscript ?? this.paneTailLastMessage(tmuxName);
+      const resolvedMsg = isReplay
+        ? (() => {
+            const writtenAtMs = extractHookWrittenAtMs(rawJson);
+            return transcriptPath && writtenAtMs !== undefined
+              ? readLastAgyAssistantMessage(transcriptPath, { maxCreatedAtMs: writtenAtMs })
+              : null;
+          })()
+        : (transcriptPath ? readLastAgyAssistantMessage(transcriptPath) : null)
+            ?? this.paneTailLastMessage(tmuxName);
       if (resolvedMsg) {
         event = { ...event, lastMessage: resolvedMsg };
       }
@@ -1099,6 +1109,18 @@ export class AgyCliAdapter implements AgentAdapter {
     const next = (this.sequenceCounters.get(tmuxName) ?? 0) + 1;
     this.sequenceCounters.set(tmuxName, next);
     return next;
+  }
+}
+
+function extractHookWrittenAtMs(rawJson: string): number | undefined {
+  try {
+    const parsed = JSON.parse(rawJson) as { kookr_hook_written_at_ms?: unknown };
+    return typeof parsed.kookr_hook_written_at_ms === 'number' &&
+      Number.isFinite(parsed.kookr_hook_written_at_ms)
+      ? parsed.kookr_hook_written_at_ms
+      : undefined;
+  } catch {
+    return undefined;
   }
 }
 
