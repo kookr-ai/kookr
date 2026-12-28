@@ -123,6 +123,35 @@ const RECEIPT_BODY =
 const NON_SUCCESS_MARKERS =
   /\b(?:fail(?:s|ed|ing|ure|ures)?|error(?:s)?|pending|incomplete|unfinished|unresolved|remaining|todo|to-do|rollback|roll\s?back|revert(?:s|ed|ing)?|block(?:s|ed|ing)?|blocker(?:s)?|stuck|abort(?:s|ed|ing)?|diverg\w*|caveat(?:s)?|unable|unsafe|retry|retries|await(?:s|ing|ed)?|however|manual\s+review|needs?\s+(?:review|input|attention)|cannot|not|(?:did|does|do|was|were|is|are|has|have|had|could|would|should|ca|wo|sha)n['’]t)\b/i;
 
+/** Extra disqualifiers for PR-merge completion confirmations (#4513). */
+const PR_MERGE_DISQUALIFIERS =
+  /\b(?:still\s+open|unmerged|draft|conflicts?|conflicting|without\s+merging|before\s+merging)\b/i;
+
+/**
+ * Strict whole-line grammar for unambiguous merged-PR confirmations (#4513).
+ * No free prose is allowed anywhere on the line — mirrors {@link RECEIPT_BODY}
+ * so appended failure clauses (`; smoke tests exited 1`), future/conditional
+ * wording (`will be merged into`), or unrelated PRs cannot ride through into
+ * auto-completion.
+ */
+const PR_MERGE_CONFIRMATION =
+  /^(?:yes\s*[-–—,:]\s*)?(?:\*{1,2})?(?:done|completed?)(?:\*{1,2})?(?:\s*[-–—:,]\s+|[.!]\s+|\s+)(?:pr|pull\s+request)\s+#\d+\s+(?:is\s+(?:independently\s+reviewed\s+\(verdict:\s*pass\),\s*)?)?(?:squash[- ]?)?merged\s+(?:into|to)\s+`?(?:origin\/)?(?:main|staging)`?(?:\s+(?:as|at)\s+`?[0-9a-f]{7,40}`?|\s*\(`?[0-9a-f]{7,40}`?\))[.!\s]*$/i;
+
+/**
+ * Match a single-line plain completion confirmation for a merged PR (#4513),
+ * e.g. `Yes — **done**. PR #427 is independently reviewed (VERDICT: PASS),
+ * squash-merged into \`main\` as \`1234abcd\`.`
+ *
+ * Still bound by all caller guards (bounded length, no `?`, no
+ * {@link NON_SUCCESS_MARKERS}, single non-empty line) and anchored across the
+ * whole line with required commit-SHA evidence.
+ */
+function matchPrMergeConfirmation(decorated: string): TerminalSuccessVerdict | null {
+  if (PR_MERGE_DISQUALIFIERS.test(decorated)) return null;
+  if (!PR_MERGE_CONFIRMATION.test(decorated)) return null;
+  return 'completed';
+}
+
 /**
  * Match a single candidate line. A line qualifies ONLY when it begins with a
  * verdict token AND its tail is one of:
@@ -190,6 +219,9 @@ export function classifyTerminalSuccessVerdict(
     const afterLabel = matchVerdictLine(labelled);
     if (afterLabel) return { verdict: afterLabel, line };
   }
+
+  const prMerged = matchPrMergeConfirmation(decorated);
+  if (prMerged) return { verdict: prMerged, line };
 
   return null;
 }

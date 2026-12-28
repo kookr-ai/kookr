@@ -4,8 +4,8 @@
  * Lucy. Which item it shows, and when, is decided by `bubble-decision.ts`; this file draws it and takes the
  * presses.
  *
- * A question is the compact variant of `AskCard.tsx` (same request, same refusals and "already answered"
- * handling as the full card). A prompt shows the task, the tool and the whole command in a box that scrolls
+ * A question is the compact variant of `AskCard.tsx` (same request, same refusals, "Don't answer" for non-system
+ * questions with the same arming guard, and "already answered" handling as the full card). A prompt shows the task, the tool and the whole command in a box that scrolls
  * after about six lines, then Approve once and Deny. Under the item: "Open Lucy" (opens her column with the
  * waiting strip unfolded) and "Later" (puts the card away; the badge stays), and when more wait, "+N more
  * waiting", which opens the column too.

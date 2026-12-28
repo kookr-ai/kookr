@@ -164,11 +164,14 @@ function detectApiError(
   agentId: string,
 ): Anomaly | null {
   const severity = CRITICAL_API_ERRORS.has(event.error) ? 'critical' : 'warning';
+  const trimmed = event.lastMessage.trim();
   return {
     agentId,
     type: 'api_error',
     severity,
-    explanation: `API error: ${event.error}. Last message: "${event.lastMessage.slice(0, 100)}"`,
+    explanation: trimmed
+      ? `API error: ${event.error}. Last message: "${trimmed.slice(0, 100)}"`
+      : `API error: ${event.error}.`,
     detectedAt: new Date(),
   };
 }
@@ -379,15 +382,21 @@ function detectNeedsInput(events: AgentEvent[], agentId: string): Anomaly | null
   // a human, so it still flags (issue #3569).
   if (isSilentBackgroundPark(last)) return null;
 
+  const trimmed = last.lastMessage.trim();
   return {
     agentId,
     type: 'needs_input',
     subType: 'stop' as const,
     severity: 'info',
     // A question-park's question is at the END of its message — show the tail.
+    // Avoid emitting `Last message: ""` when a hook payload or replay omitted text (#4513).
     explanation: isBackgroundParked(last)
-      ? `Agent asked a question while parked on background work: "${messageTail(last.lastMessage)}"`
-      : `Agent is waiting for input. Last message: "${last.lastMessage.slice(0, 100)}"`,
+      ? trimmed
+        ? `Agent asked a question while parked on background work: "${messageTail(trimmed)}"`
+        : 'Agent asked a question while parked on background work (last message unavailable).'
+      : trimmed
+        ? `Agent is waiting for input. Last message: "${trimmed.slice(0, 100)}"`
+        : 'Agent is waiting for input (last message unavailable).',
     detectedAt: new Date(),
   };
 }

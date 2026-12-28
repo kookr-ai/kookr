@@ -154,4 +154,33 @@ describe('classifyTerminalSuccessVerdict', () => {
   test('vocabulary is the documented terminal-success set', () => {
     expect([...TERMINAL_SUCCESS_VERDICTS]).toEqual(['converged', 'completed', 'complete']);
   });
+
+  test('matches single-line PR-merge completion confirmations with commit SHA evidence (#4513)', () => {
+    expect(
+      classifyTerminalSuccessVerdict(
+        'Yes — **done**. PR #427 is independently reviewed (VERDICT: PASS), squash-merged into `main` as `1234abcd`.',
+      )?.verdict,
+    ).toBe('completed');
+    expect(
+      classifyTerminalSuccessVerdict('Done. PR #1433 merged into origin/staging (abcdef12).')?.verdict,
+    ).toBe('completed');
+    expect(
+      classifyTerminalSuccessVerdict('Completed — pull request #99 squash-merged to main as 1234abcd.')?.verdict,
+    ).toBe('completed');
+  });
+
+  test('rejects caveated, unmerged, multi-line, prose-trailing, or evidence-free PR-merge messages (#4513)', () => {
+    expect(classifyTerminalSuccessVerdict('Done. PR #427 squash-merged into main.')).toBeNull();
+    expect(classifyTerminalSuccessVerdict('Done. PR #427 is ready to merge into main as 1234abcd.')).toBeNull();
+    expect(classifyTerminalSuccessVerdict('Done. PR #427 squash-merged into main as 1234abcd, still open.')).toBeNull();
+    expect(classifyTerminalSuccessVerdict('Done. PR #427 draft squash-merged into main as 1234abcd.')).toBeNull();
+    expect(classifyTerminalSuccessVerdict('Done. PR #427 squash-merged into main as 1234abcd — follow-up blocked.')).toBeNull();
+    expect(classifyTerminalSuccessVerdict('Yes — **done**. PR #427 squash-merged into main as 1234abcd.\nShould I deploy?')).toBeNull();
+    // Counterexamples from independent review: free prose must never qualify.
+    expect(classifyTerminalSuccessVerdict('Done. PR #427 squash-merged into main as 1234abcd; smoke tests exited 1.')).toBeNull();
+    expect(classifyTerminalSuccessVerdict('Done. PR #427 will be merged into main after you approve it (head 1234abcd).')).toBeNull();
+    expect(classifyTerminalSuccessVerdict('Done. PR #427 is ready to be merged into main (VERDICT: PASS).')).toBeNull();
+    expect(classifyTerminalSuccessVerdict('Done. Rebased on PR #400, which merged into main as abc1234; my PR #431 is open for review.')).toBeNull();
+    expect(classifyTerminalSuccessVerdict('Completed — pull request #99 squash-merged to main (VERDICT: PASS).')).toBeNull();
+  });
 });

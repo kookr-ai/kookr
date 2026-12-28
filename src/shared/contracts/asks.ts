@@ -372,9 +372,10 @@ export interface AnswerInput {
   senderId: number;
   chatId: number;
   messageId: number;
-  /** Exactly one of the two: a button tap (with its MAC) or a free-text reply. */
+  /** Exactly one of the three: a button tap (with its MAC), a free-text reply, or a decline tap (with its MAC). */
   option?: { index: number; mac: string };
   text?: string;
+  decline?: { mac: string };
 }
 
 /**
@@ -462,8 +463,12 @@ export interface AskAnswerPort {
  * Telegram types so the service never imports from `src/integrations`.
  */
 export interface AskNotifier {
-  /** Post the question with buttons; resolves with the message coordinates. */
-  sendAsk(ask: AskRecord, callbackData: (optionIndex: number) => string): Promise<{ chatId: number; messageId: number }>;
+  /** Post the question with buttons; resolves with the message coordinates. `declineCallbackData` adds "Don't answer" for non-system asks. */
+  sendAsk(
+    ask: AskRecord,
+    callbackData: (optionIndex: number) => string,
+    declineCallbackData?: () => string,
+  ): Promise<{ chatId: number; messageId: number }>;
   /** Edit the original message to its final state (keyboard removed), and delete its reminders. */
   finalizeAsk(ask: AskRecord, text: string): Promise<void>;
   /** Send `text` as a reply to the question's message; resolves with the reminder's message id. */

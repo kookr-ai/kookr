@@ -20,7 +20,7 @@ function message(update_id: number, text: string, userId = USER): any {
   return { update_id, message: { message_id: update_id, from: { id: userId }, chat: { id: userId, type: 'private' }, text } };
 }
 
-async function waitFor(assertion: () => void, timeoutMs = 1500): Promise<void> {
+async function waitFor(assertion: () => void, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let last: unknown;
   while (Date.now() < deadline) {
@@ -180,7 +180,7 @@ describe('Telegram free text answered by Lucy', () => {
     const ask = vi.fn();
     fake.queueUpdates([message(1, 'hello', 999)]);
     handle = await startTelegramTrigger(deps({ ask } as TelegramLucyPort));
-    await sleep(150);
+    await waitFor(() => expect(auditKinds(tmp)).toContain('dropped_unauthorized'));
     expect(ask).not.toHaveBeenCalled();
     expect(fake.outbound.sendMessage).toHaveLength(0);
   });

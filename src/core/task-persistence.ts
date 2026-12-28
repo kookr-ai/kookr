@@ -19,6 +19,8 @@ import {
   type TaskRelation,
 } from '../shared/contracts/task-relations.js';
 import {
+  compactTaskForPersistence,
+  hydrateTaskPromptFields,
   renameTasksJsonBackup,
   resolveTaskSqlitePath,
   resolveTaskStoreMode,
@@ -93,7 +95,7 @@ export async function saveTasks(
   const envelope: TaskFileEnvelope = {
     version: 2,
     lifetimeSpendUsd: lifetimeSpendUsd ?? 0,
-    tasks,
+    tasks: tasks.map(compactTaskForPersistence),
   };
   if (snoozes && snoozes.length > 0) {
     envelope.snoozes = snoozes;
@@ -698,8 +700,9 @@ export async function loadTasks(filePath: string): Promise<LoadTasksResult> {
     } else {
       throw new Error('Unexpected task file format');
     }
-    // Restore Date objects from JSON strings
+    // Restore Date objects and deduplicated prompt fields from JSON strings
     for (const task of tasks) {
+      hydrateTaskPromptFields(task);
       task.agentType = normalizeAgentType(task.agentType);
       // Legacy tasks persisted before launch provenance (issue #1583) read back
       // with an explicit `unknown` marker rather than a silently absent field.

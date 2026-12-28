@@ -73,6 +73,88 @@ export function resolveTaskStoreMode(env: NodeJS.ProcessEnv = process.env): 'sql
   return 'sqlite';
 }
 
+/** Persisted-only marker replacing a duplicate `launchIntent.prompt` or `userPrompt` (issue #4511). */
+type LaunchIntentPromptRef = 'prompt' | 'userPrompt';
+type PersistedTaskRecord = Task & {
+  userPromptRef?: 'prompt';
+  launchIntent?: NonNullable<Task['launchIntent']> & { promptRef?: LaunchIntentPromptRef };
+};
+
+/**
+ * Return a persistence-ready representation of `task` without mutating it,
+ * omitting duplicate prompt strings that can be reconstructed on read (#4511).
+ *
+ * - Replaces `userPrompt` with `userPromptRef: 'prompt'` when it is identical
+ *   to `prompt` (so tasks created with `userPrompt: undefined` stay
+ *   `undefined` on reload).
+ * - Replaces `launchIntent.prompt` with `promptRef: 'prompt' | 'userPrompt'`
+ *   when it matches `prompt` or `userPrompt` verbatim. Keeping a marker (rather
+ *   than simply omitting `prompt`) preserves the distinction between a
+ *   deduplicated prompt and a legacy intent that never carried one.
+ *
+ * Returns `task` itself when nothing can be deduplicated, avoiding extra
+ * allocations on the write hot path.
+ */
+export function compactTaskForPersistence(task: Task): Task {
+  const dropUserPrompt = task.userPrompt !== undefined && task.userPrompt === task.prompt;
+  let compactLaunchIntent: PersistedTaskRecord['launchIntent'];
+
+  const intent = task.launchIntent;
+  if (intent && typeof intent === 'object' && !Array.isArray(intent) && intent.prompt !== undefined) {
+    let promptRef: LaunchIntentPromptRef | undefined;
+    if (intent.prompt === task.prompt) {
+      promptRef = 'prompt';
+    } else if (task.userPrompt !== undefined && intent.prompt === task.userPrompt) {
+      promptRef = 'userPrompt';
+    }
+    if (promptRef !== undefined) {
+      const rest = { ...intent };
+      delete rest.prompt;
+      compactLaunchIntent = { ...rest, promptRef };
+    }
+  }
+
+  if (!dropUserPrompt && compactLaunchIntent === undefined) return task;
+  const compacted: PersistedTaskRecord = { ...task };
+  if (dropUserPrompt) {
+    delete compacted.userPrompt;
+    compacted.userPromptRef = 'prompt';
+  }
+  if (compactLaunchIntent !== undefined) compacted.launchIntent = compactLaunchIntent;
+  return compacted;
+}
+
+/**
+ * Restore deduplicated prompt fields after `JSON.parse` of a persisted task
+ * (issue #4511). Reuses existing string references so deduplicated fields
+ * share one string allocation on the heap. Legacy records carrying all three
+ * strings verbatim, or carrying no `promptRef` / `userPromptRef`, pass through
+ * unchanged.
+ */
+export function hydrateTaskPromptFields(task: Task): void {
+  const record = task as PersistedTaskRecord;
+  const userRef = record.userPromptRef;
+  if (userRef !== undefined) {
+    delete record.userPromptRef;
+    if (userRef === 'prompt' && record.userPrompt === undefined && typeof record.prompt === 'string') {
+      record.userPrompt = record.prompt;
+    }
+  }
+  const intent = record.launchIntent as (NonNullable<Task['launchIntent']> & { promptRef?: unknown }) | undefined;
+  if (!intent || typeof intent !== 'object' || Array.isArray(intent)) return;
+  const ref = intent.promptRef;
+  if (ref === undefined) return;
+  delete intent.promptRef;
+  if (intent.prompt === undefined) {
+    if (ref === 'prompt' && typeof record.prompt === 'string') {
+      intent.prompt = record.prompt;
+    } else if (ref === 'userPrompt') {
+      const source = record.userPrompt ?? record.prompt;
+      if (typeof source === 'string') intent.prompt = source;
+    }
+  }
+}
+
 /** Coerce Date fields after JSON.parse of a Task blob (mirrors loadTasks). */
 export function hydrateTaskFromPersistedJson(raw: unknown): Task {
   if (!raw || typeof raw !== 'object') {
@@ -82,6 +164,7 @@ export function hydrateTaskFromPersistedJson(raw: unknown): Task {
   if (typeof task.id !== 'string' || !task.id) {
     throw new Error('task data missing id');
   }
+  hydrateTaskPromptFields(task);
   task.agentType = normalizeAgentType(task.agentType);
   if (!task.provenance) task.provenance = { ...UNKNOWN_PROVENANCE };
   task.createdAt = new Date(task.createdAt);
@@ -542,7 +625,7 @@ export class TaskSqliteStore {
 
   /** Upsert one task row. Returns UTF-8 byte length of the serialized task blob. */
   private upsertTaskRow(task: Task): number {
-    const data = JSON.stringify(task);
+    const data = JSON.stringify(compactTaskForPersistence(task));
     this.upsertTaskStmt.run({
       id: task.id,
       status: task.status,

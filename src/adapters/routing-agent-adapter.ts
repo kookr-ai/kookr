@@ -2,6 +2,7 @@ import type { SendInputOptions } from '../core/ports/agent-interaction-port.js';
 import type { EventOrigin, InjectHookEventResult } from '../core/types.js';
 import type { TaskStore } from '../core/tasks.js';
 import { normalizeAgentType } from '../core/agent-types.js';
+import { isAgentType, isIdentityOnlyAgentType, type AgentType } from '../shared/contracts/agent-types.js';
 import type {
   AdapterEventHandler,
   AdapterLaunchOptions,
@@ -10,6 +11,18 @@ import type {
   ResumeContext,
 } from './agent-adapter.js';
 import { AdapterRegistry } from './agent-adapter.js';
+
+interface DeferredHookEvent {
+  tmuxName: string;
+  rawJson: string;
+  sequence?: number;
+  options?: { origin?: EventOrigin };
+}
+
+/** Upper bound on buffered hook events per unregistered agent type (issue #4568). */
+const MAX_DEFERRED_HOOKS_PER_AGENT = 500;
+/** Per-session cap so one active session cannot evict another during the re-probe window. */
+const MAX_DEFERRED_HOOKS_PER_SESSION = 200;
 
 /**
  * Session-scoped router that fans in events from all registered adapters and
@@ -20,6 +33,30 @@ export class RoutingAgentAdapter implements AgentAdapter {
 
   private eventHandlers: Array<AdapterEventHandler> = [];
   private refreshHandlers: Array<() => void> = [];
+  private deferredHooks = new Map<AgentType, DeferredHookEvent[]>();
+  private deferredLogged = new Set<AgentType>();
+  private deferredReplayHandler?: (
+    tmuxName: string,
+    rawJson: string,
+    sequence: number | undefined,
+    options?: { origin?: EventOrigin },
+  ) => void;
+
+  /**
+   * Register the ingestion-layer replay callback so flushed deferred hooks go
+   * through `HookIngestion`'s dedup cache, activity ledger, and diagnostics
+   * rather than bypassing straight into the adapter (issue #4568).
+   */
+  setDeferredHookReplayHandler(
+    handler: (
+      tmuxName: string,
+      rawJson: string,
+      sequence: number | undefined,
+      options?: { origin?: EventOrigin },
+    ) => void,
+  ): void {
+    this.deferredReplayHandler = handler;
+  }
 
   constructor(
     private taskStore: TaskStore,
@@ -45,6 +82,7 @@ export class RoutingAgentAdapter implements AgentAdapter {
           handler();
         }
       });
+      this.flushDeferredHooks(adapter);
     });
   }
 
@@ -90,10 +128,96 @@ export class RoutingAgentAdapter implements AgentAdapter {
     sequence?: number,
     options?: { origin?: EventOrigin },
   ): InjectHookEventResult {
+    const task = this.taskStore.findTaskBySession(tmuxName);
+    const session = task?.sessions.find((item) => item.tmuxSession === tmuxName);
+    if (
+      session
+      && isAgentType(session.agentType)
+      && !isIdentityOnlyAgentType(session.agentType)
+      && !this.registry.getTypes().includes(session.agentType)
+    ) {
+      // Optional agents whose startup preflight failed are re-probed in the
+      // background (~15 s initial window). Buffer hook events for a known
+      // launchable agent type instead of throwing `Unknown agent type` and
+      // advancing the watcher past them; flush on late registration (#4568).
+      this.enqueueDeferredHook(session.agentType, { tmuxName, rawJson, sequence, options });
+      return {
+        parseStatus: 'dropped',
+        agentType: session.agentType,
+        error: 'deferred_agent_unregistered',
+        origin: options?.origin,
+      };
+    }
     const adapter = this.resolve(tmuxName);
     return options
       ? adapter.injectHookEvent(tmuxName, rawJson, sequence, options)
       : adapter.injectHookEvent(tmuxName, rawJson, sequence);
+  }
+
+  private enqueueDeferredHook(agentType: AgentType, entry: DeferredHookEvent): void {
+    let queue = this.deferredHooks.get(agentType);
+    if (!queue) {
+      queue = [];
+      this.deferredHooks.set(agentType, queue);
+    }
+    if (!this.deferredLogged.has(agentType)) {
+      this.deferredLogged.add(agentType);
+      console.warn(
+        `[routing-adapter] deferring hook events for unregistered agent "${agentType}" until registration (session ${entry.tmuxName})`,
+      );
+    }
+    // Dual-delivery (HTTP + file) can resend the same record while HookIngestion
+    // does not cache `dropped` rows; avoid buffering exact duplicates.
+    if (queue.some((existing) => existing.tmuxName === entry.tmuxName && existing.rawJson === entry.rawJson)) {
+      return;
+    }
+    // Enforce per-session cap first so one chatty session cannot evict another.
+    let sessionCount = 0;
+    let oldestSessionIndex = -1;
+    for (let i = 0; i < queue.length; i += 1) {
+      if (queue[i]!.tmuxName !== entry.tmuxName) continue;
+      if (oldestSessionIndex === -1) oldestSessionIndex = i;
+      sessionCount += 1;
+    }
+    if (sessionCount >= MAX_DEFERRED_HOOKS_PER_SESSION && oldestSessionIndex !== -1) {
+      const [evicted] = queue.splice(oldestSessionIndex, 1);
+      console.warn(
+        `[routing-adapter] deferred hook buffer reached per-session cap (${MAX_DEFERRED_HOOKS_PER_SESSION}) for "${agentType}"/${evicted?.tmuxName}; dropped oldest event`,
+      );
+    }
+    if (queue.length >= MAX_DEFERRED_HOOKS_PER_AGENT) {
+      const evicted = queue.shift();
+      console.warn(
+        `[routing-adapter] deferred hook buffer reached per-agent cap (${MAX_DEFERRED_HOOKS_PER_AGENT}) for "${agentType}"; dropped oldest event for ${evicted?.tmuxName}`,
+      );
+    }
+    queue.push(entry);
+  }
+
+  private flushDeferredHooks(adapter: AgentAdapter): void {
+    const queue = this.deferredHooks.get(adapter.agentType);
+    this.deferredHooks.delete(adapter.agentType);
+    this.deferredLogged.delete(adapter.agentType);
+    if (!queue || queue.length === 0) return;
+    console.info(
+      `[routing-adapter] replaying ${queue.length} deferred hook event(s) for late-registered agent "${adapter.agentType}"`,
+    );
+    for (const entry of queue) {
+      try {
+        if (this.deferredReplayHandler) {
+          this.deferredReplayHandler(entry.tmuxName, entry.rawJson, entry.sequence, entry.options);
+        } else if (entry.options) {
+          adapter.injectHookEvent(entry.tmuxName, entry.rawJson, entry.sequence, entry.options);
+        } else {
+          adapter.injectHookEvent(entry.tmuxName, entry.rawJson, entry.sequence);
+        }
+      } catch (err) {
+        console.error(
+          `[routing-adapter] failed to replay deferred hook event for ${entry.tmuxName} (${adapter.agentType}):`,
+          err,
+        );
+      }
+    }
   }
 
   getEffectiveHookSettings(tmuxName: string): EffectiveHookSettings | undefined {

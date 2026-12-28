@@ -318,9 +318,10 @@ export function AskCard({ ask, submit, nowMs, onAnswer, onDismiss, onOpenTask, o
         </form>
       )}
       </div>
-      {!compact && !ask.system && (
+      {!ask.system && (
         // The operator will not answer: the question closes everywhere and the task is told to decide by itself.
         // Kookr's own questions have no such button: each applies its default when it closes.
+        // Also offered in the compact bubble card, where `locked` applies the card's arming guard (issue #4491).
         <button
           type="button"
           className="avatar-launch-link avatar-ask-decline"

@@ -482,7 +482,11 @@ export class AskService {
     }
 
     try {
-      const delivery = await notifier.sendAsk(ask, (idx) => this.callbackData(ask, idx));
+      const delivery = await notifier.sendAsk(
+        ask,
+        (idx) => this.callbackData(ask, idx),
+        ask.system === undefined ? () => this.declineCallbackData(ask) : undefined,
+      );
       this.deps.store.update(ask.id, (a) => { a.delivery = delivery; a.announcedAt = this.now(); });
       // The ask may have been cancelled/expired while the send was in flight;
       // its message was not finalizable then (no delivery yet), so close it now.
@@ -589,9 +593,14 @@ export class AskService {
     return `ask:${ask.id}:${optionIndex}:${this.mac(ask, optionIndex)}`;
   }
 
-  private mac(ask: AskRecord, optionIndex: number): string {
+  /** Signed callback data for the Telegram "Don't answer" button (issue #4491). */
+  declineCallbackData(ask: AskRecord): string {
+    return `ask:${ask.id}:d:${this.mac(ask, 'd')}`;
+  }
+
+  private mac(ask: AskRecord, target: number | 'd'): string {
     return createHmac('sha256', this.deps.store.secret)
-      .update(`${ask.id}|${optionIndex}|${ask.nonce}`)
+      .update(`${ask.id}|${target}|${ask.nonce}`)
       .digest('hex')
       .slice(0, MAC_HEX_CHARS);
   }
@@ -605,18 +614,33 @@ export class AskService {
     const ask = this.deps.store.get(input.askId);
     if (!ask) return { ok: false, reason: 'not_found' };
 
+    const given = [input.option !== undefined, input.text !== undefined, input.decline !== undefined].filter(Boolean).length;
+    if (given !== 1) return { ok: false, reason: 'bad_option', ask };
+
     if (input.option) {
       if (typeof input.option.mac !== 'string' || !Number.isInteger(input.option.index)) {
         return { ok: false, reason: 'forged' };
       }
       const expected = Buffer.from(this.mac(ask, input.option.index));
-      const given = Buffer.from(input.option.mac);
-      if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
+      const givenMac = Buffer.from(input.option.mac);
+      if (expected.length !== givenMac.length || !timingSafeEqual(expected, givenMac)) {
+        return { ok: false, reason: 'forged' };
+      }
+    } else if (input.decline) {
+      if (typeof input.decline.mac !== 'string') {
+        return { ok: false, reason: 'forged' };
+      }
+      const expected = Buffer.from(this.mac(ask, 'd'));
+      const givenMac = Buffer.from(input.decline.mac);
+      if (expected.length !== givenMac.length || !timingSafeEqual(expected, givenMac)) {
         return { ok: false, reason: 'forged' };
       }
     }
     if (!ask.delivery || ask.delivery.chatId !== input.chatId || !isAskMessage(ask, input.messageId)) {
       return { ok: false, reason: 'wrong_chat', ask };
+    }
+    if (input.decline) {
+      return this.decline(ask.id, { via: 'telegram', senderId: input.senderId });
     }
     return this.settle(
       ask.id,
@@ -638,7 +662,7 @@ export class AskService {
     if (!asked || !askWasAnnounced(asked)) return { ok: false, reason: 'not_found' };
     const given = [input.optionIndex !== undefined, input.text !== undefined, input.decline === true].filter(Boolean).length;
     if (given !== 1) return { ok: false, reason: 'bad_option', ask: this.deps.store.get(input.askId) };
-    if (input.decline === true) return this.decline(input.askId);
+    if (input.decline === true) return this.decline(input.askId, { via: 'dashboard' });
     const hasOption = input.optionIndex !== undefined;
     return this.settle(
       input.askId,
@@ -648,13 +672,14 @@ export class AskService {
   }
 
   /**
-   * The operator chose not to answer, from the dashboard ("Don't answer"). The question closes as
-   * `cancelled/dismissed`, the Telegram message says so (which also removes its reminders), and the
-   * task is told to decide by itself: typed into its session, like the expiry notice, and also printed by
-   * an attached `kookr ask --wait`, which reads the resolution (typed as well, so a waiter that died is covered). Kookr's own questions are refused: each has a default
-   * it applies when the question closes, and the operator can pick that option instead.
+   * The operator chose not to answer, from the dashboard or Telegram ("Don't answer"). The question
+   * closes as `cancelled/dismissed`, the Telegram message says so (which also removes its reminders),
+   * and the task is told to decide by itself: typed into its session, like the expiry notice, and also
+   * printed by an attached `kookr ask --wait`, which reads the resolution (typed as well, so a waiter
+   * that died is covered). Kookr's own questions are refused: each has a default it applies when the
+   * question closes, and the operator can pick that option instead.
    */
-  private async decline(askId: string): Promise<AnswerResult> {
+  private async decline(askId: string, source: { via: AskChannel; senderId?: number }): Promise<AnswerResult> {
     let ask = this.deps.store.get(askId);
     if (!ask) return { ok: false, reason: 'not_found' };
     if (ask.state === 'pending' && ask.expiresAt <= this.now()) await this.expire(ask.id);
@@ -669,7 +694,10 @@ export class AskService {
       return { ok: false, reason: 'already_answered', ask: this.deps.store.get(ask.id) };
     }
     const done = this.deps.store.get(ask.id) as AskRecord;
-    await this.finalize(done, '🙅 Not answered: you chose not to answer this in Kookr.\nNothing more is needed here.');
+    const headline = source.via === 'telegram'
+      ? '🙅 Not answered: you chose not to answer.'
+      : '🙅 Not answered: you chose not to answer this in Kookr.\nNothing more is needed here.';
+    await this.finalize(done, headline);
     if (skipReason === undefined) {
       await this.deliver(done, declinedAskTaskText(done.id)).catch(() => undefined);
     }

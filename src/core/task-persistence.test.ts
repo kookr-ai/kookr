@@ -230,6 +230,116 @@ describe('Task Persistence', () => {
     });
   });
 
+  test('deduplicates identical prompt copies on write and restores them losslessly on read (#4511)', async () => {
+    const bigPrompt = 'Implement the feature.\n' + 'x'.repeat(2_000);
+    const bigUserPrompt = 'User authored.\n' + 'y'.repeat(2_000);
+    const store = new TaskStore();
+    const sameAll = store.createTask({
+      prompt: bigPrompt,
+      userPrompt: bigPrompt,
+      cwd: '/repo',
+      launchIntent: {
+        schemaVersion: 'task-launch-intent.v1',
+        prompt: bigPrompt,
+        cwd: '/repo',
+        agentType: 'claude-code',
+      },
+    });
+    const intentMatchesUser = store.createTask({
+      prompt: `GUARDRAILS\n${bigUserPrompt}`,
+      userPrompt: bigUserPrompt,
+      cwd: '/repo',
+      launchIntent: {
+        schemaVersion: 'task-launch-intent.v1',
+        prompt: bigUserPrompt,
+        cwd: '/repo',
+        agentType: 'claude-code',
+      },
+    });
+    const noIntentPrompt = store.createTask({
+      prompt: 'Short task',
+      userPrompt: 'Short user',
+      cwd: '/repo',
+      launchIntent: {
+        schemaVersion: 'task-launch-intent.v1',
+        cwd: '/repo',
+        agentType: 'claude-code',
+      },
+    });
+
+    const live = store.getAllTasks();
+    await saveTasks(live, filePath);
+
+    // Live in-memory objects must not be mutated.
+    expect(sameAll.userPrompt).toBe(bigPrompt);
+    expect(sameAll.launchIntent?.prompt).toBe(bigPrompt);
+    expect(intentMatchesUser.launchIntent?.prompt).toBe(bigUserPrompt);
+
+    // On disk, duplicate prompt copies are omitted rather than stored 2-3x.
+    const rawJson = readFileSync(filePath, 'utf-8');
+    const escapedBigPrompt = JSON.stringify(bigPrompt).slice(1, -1);
+    const escapedBigUserPrompt = JSON.stringify(bigUserPrompt).slice(1, -1);
+    expect(rawJson.split(escapedBigPrompt).length - 1).toBe(1);
+    expect(rawJson.split(escapedBigUserPrompt).length - 1).toBe(2); // once in prompt, once in userPrompt (not 3x)
+    const parsed = JSON.parse(rawJson) as { tasks: Array<Record<string, any>> };
+    const rawSameAll = parsed.tasks.find((t) => t.id === sameAll.id)!;
+    const rawUserMatch = parsed.tasks.find((t) => t.id === intentMatchesUser.id)!;
+    expect('userPrompt' in rawSameAll).toBe(false);
+    expect(rawSameAll.userPromptRef).toBe('prompt');
+    expect(rawSameAll.launchIntent.prompt).toBeUndefined();
+    expect(rawSameAll.launchIntent.promptRef).toBe('prompt');
+    expect(rawUserMatch.launchIntent.prompt).toBeUndefined();
+    expect(rawUserMatch.launchIntent.promptRef).toBe('userPrompt');
+
+    // On read, all fields match the original objects and persisted-only refs are stripped.
+    const { tasks } = await loadTasks(filePath);
+    const loadedSame = tasks.find((t) => t.id === sameAll.id)!;
+    const loadedUserMatch = tasks.find((t) => t.id === intentMatchesUser.id)!;
+    const loadedNoIntent = tasks.find((t) => t.id === noIntentPrompt.id)!;
+    expect(loadedSame.prompt).toBe(bigPrompt);
+    expect(loadedSame.userPrompt).toBe(bigPrompt);
+    expect('userPromptRef' in loadedSame).toBe(false);
+    expect(loadedSame.launchIntent?.prompt).toBe(bigPrompt);
+    expect('promptRef' in (loadedSame.launchIntent ?? {})).toBe(false);
+    expect(loadedUserMatch.prompt).toBe(`GUARDRAILS\n${bigUserPrompt}`);
+    expect(loadedUserMatch.userPrompt).toBe(bigUserPrompt);
+    expect(loadedUserMatch.launchIntent?.prompt).toBe(bigUserPrompt);
+    expect('promptRef' in (loadedUserMatch.launchIntent ?? {})).toBe(false);
+    expect(loadedNoIntent.launchIntent?.prompt).toBeUndefined();
+
+    // Tasks persisted without userPrompt must stay undefined on read (no synthetic field).
+    const absentUser = store.createTask({ prompt: 'Only prompt', cwd: '/repo' });
+    await saveTasks([absentUser], filePath);
+    const reloaded = (await loadTasks(filePath)).tasks[0]!;
+    expect(reloaded.userPrompt).toBeUndefined();
+    expect('userPromptRef' in reloaded).toBe(false);
+  });
+
+  test('loads legacy tasks.json containing all three prompt copies verbatim (#4511)', async () => {
+    const legacy = {
+      id: 'legacy-dup-1',
+      prompt: 'Exact same prompt',
+      userPrompt: 'Exact same prompt',
+      cwd: '/repo',
+      agentType: 'claude-code',
+      launchIntent: {
+        schemaVersion: 'task-launch-intent.v1',
+        prompt: 'Exact same prompt',
+        cwd: '/repo',
+        agentType: 'claude-code',
+      },
+      status: 'open',
+      sessions: [],
+      createdAt: '2026-07-01T00:00:00.000Z',
+      updatedAt: '2026-07-01T00:00:00.000Z',
+    };
+    writeFileSync(filePath, JSON.stringify({ version: 2, lifetimeSpendUsd: 0, tasks: [legacy] }));
+    const { tasks } = await loadTasks(filePath);
+    expect(tasks[0]?.prompt).toBe('Exact same prompt');
+    expect(tasks[0]?.userPrompt).toBe('Exact same prompt');
+    expect(tasks[0]?.launchIntent?.prompt).toBe('Exact same prompt');
+  });
+
   test('legacy tasks without provenance read back with explicit unknown provenance (issue #1583)', async () => {
     // A tasks.json written before the provenance field existed: a v1 plain
     // array plus a v2 envelope, neither carrying `provenance`.

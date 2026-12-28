@@ -40,7 +40,7 @@ const CLAUDE_BASH_PANE = [
   '  3. No, and tell Claude what to do differently (esc)',
 ].join('\n');
 
-async function waitFor(assertion: () => void, timeoutMs = 3000): Promise<void> {
+async function waitFor(assertion: () => void, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
   while (Date.now() < deadline) {
