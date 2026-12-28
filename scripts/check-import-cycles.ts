@@ -31,8 +31,11 @@ import { API } from 'typescript/unstable/sync';
 //   * Type-only imports/exports (`import type`, `export type`) — erased by the
 //     compiler, so they can never form a runtime cycle. This matches the
 //     baseline the architecture audit measured (madge + Tarjan both reported
-//     zero): two files today form a type-only back-edge (monitor ↔
-//     monitor-agent-state, schedule ↔ schedule-rollup) that is intentional.
+//     zero): three pairs today form type-only 2-cycles
+//     (`src/cli/doctor-pipeline-starvation-state.ts` ↔ `src/cli/kookr-doctor.ts`,
+//     `src/core/schedule-rollup.ts` ↔ `src/core/schedule.ts`, and
+//     `src/server/routes/issue-claim-routes.ts` ↔ `src/server/routes/shared.ts`
+//     via a type-position `import()`).
 //
 //   * Dynamic `import()` and `require()` — these load lazily/deferred, so a
 //     static a→b plus a dynamic b→a is NOT a load-order cycle. Dynamic import
@@ -43,7 +46,7 @@ import { API } from 'typescript/unstable/sync';
 //     (`x: import('./y.js').T`) and JSDoc `{@link import('./y.js')}` are
 //     type-only but syntactically identical to a runtime `import()`.
 
-const DEFAULT_ROOTS = ['src'];
+const DEFAULT_ROOTS = ['src', 'relay'];
 
 // Directories/files that are leaves of the production graph, excluded so the
 // gate stays focused on shippable runtime code: test/spec files, their

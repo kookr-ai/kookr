@@ -126,10 +126,17 @@ export function narrowScope(reports: ReadonlyArray<VerifyReport | undefined>, he
       }
       runSteps.add(f.command);
     }
-    const prevSteps: Set<string> | null = steps;
-    const prevFiles: Set<string> | null = files;
-    steps = prevSteps === null ? runSteps : new Set(Array.from(prevSteps).filter((c) => runSteps.has(c)));
-    files = prevFiles === null ? runFiles : new Set(Array.from(prevFiles).filter((t) => runFiles.has(t)));
+    if (steps === null || files === null) {
+      steps = runSteps;
+      files = runFiles;
+    } else {
+      const nextSteps = new Set<string>();
+      for (const c of steps) if (runSteps.has(c)) nextSteps.add(c);
+      const nextFiles = new Set<string>();
+      for (const t of files) if (runFiles.has(t)) nextFiles.add(t);
+      steps = nextSteps;
+      files = nextFiles;
+    }
   }
   if (steps === null || files === null || steps.size === 0) return null;
   if (steps.has(UNIT_STEP) && files.size === 0) return null;

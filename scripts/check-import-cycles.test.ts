@@ -23,7 +23,7 @@ async function withFixture(files: Record<string, string>, run: (root: string) =>
 }
 
 describe('import cycle gate', () => {
-  it('reports zero cycles for the real src/ graph', async () => {
+  it('reports zero cycles for the real src/ and relay/ graph', async () => {
     const result = await checkImportCycles(repoRoot);
     expect(result.fileCount).toBeGreaterThan(0);
     // Guard against a vacuous pass: broken extraction (zero edges) would also
@@ -31,6 +31,24 @@ describe('import cycle gate', () => {
     expect(result.edgeCount).toBeGreaterThan(0);
     expect(result.cycles.map((c) => c.files.join(' -> '))).toEqual([]);
   }, 30_000);
+
+  it('detects cycles inside relay/ and across src/ and relay/ by default', async () => {
+    await withFixture(
+      {
+        'relay/a.ts': "import { b } from './b.js';\nexport const a = b;\n",
+        'relay/b.ts': "import { a } from './a.js';\nexport const b = a;\n",
+        'src/shared/x.ts': "import { y } from '../../relay/y.js';\nexport const x = y;\n",
+        'relay/y.ts': "import { x } from '../src/shared/x.js';\nexport const y = x;\n",
+      },
+      async (root) => {
+        const result = await checkImportCycles(root);
+        expect(result.fileCount).toBe(4);
+        const cycleSets = result.cycles.map((c) => [...new Set(c.files)].sort());
+        expect(cycleSets).toContainEqual(['relay/a.ts', 'relay/b.ts']);
+        expect(cycleSets).toContainEqual(['relay/y.ts', 'src/shared/x.ts']);
+      },
+    );
+  });
 
   it('detects a direct two-file cycle', async () => {
     await withFixture(

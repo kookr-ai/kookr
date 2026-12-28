@@ -8,7 +8,7 @@ import {
 } from '../../scripts/check-architecture-boundaries.js';
 
 describe('core layer boundary', () => {
-  test('src/core has no imports into server/adapters/frontend/cli/remote/integrations', async () => {
+  test('src/core has no imports into outer layers', async () => {
     const root = process.cwd();
     const files = await listTypeScriptFiles(join(root, 'src/core'));
     const offenders = files
@@ -27,6 +27,10 @@ describe('core layer boundary', () => {
         "import type { ViewerTokenResolution } from '../server/auth.js';",
         "import { something } from '../../adapters/terminal-backend.js';",
         "const lazy = () => import('../frontend/App.js');",
+        "import { probe } from '../containers/probe.js';",
+        "import { deliver } from '../observability/signal-delivery/index.js';",
+        "import { reap } from '../test-utils/reap-dtach.js';",
+        "import { helper } from '../../plugin/hooks/lib/notebook-layers.mjs';",
       ].join('\n'));
 
       const violations = checkCoreLayerBoundary(file);
@@ -36,8 +40,12 @@ describe('core layer boundary', () => {
         expect.stringContaining('server'),
         expect.stringContaining('adapters'),
         expect.stringContaining('frontend'),
+        expect.stringContaining('containers'),
+        expect.stringContaining('observability'),
+        expect.stringContaining('test-utils'),
+        expect.stringContaining('plugin'),
       ]));
-      expect(reasons.length).toBeGreaterThanOrEqual(3);
+      expect(reasons.length).toBeGreaterThanOrEqual(7);
 
       // Each violation carries a real 1-based line pointing at the exact
       // offending import in the synthetic file (not just any positive number).
@@ -46,6 +54,10 @@ describe('core layer boundary', () => {
       expect(lineFor('server')).toBe(1); // first `../server/...` import, line 1
       expect(lineFor('adapters')).toBe(3); // `../../adapters/...`, line 3
       expect(lineFor('frontend')).toBe(4); // dynamic `import('../frontend/...')`, line 4
+      expect(lineFor('containers')).toBe(5);
+      expect(lineFor('observability')).toBe(6);
+      expect(lineFor('test-utils')).toBe(7);
+      expect(lineFor('plugin')).toBe(8);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
