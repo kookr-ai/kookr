@@ -668,8 +668,8 @@ Use `KOOKR_LUCY_OPERATOR_PROVIDER=openrouter` only if you want OpenRouter when b
 
 The 3-column Desk, bubble decision cards, opening briefings, task-event notices, permission cards,
 and `read_pr` make zero LLM calls (`$0/month`). At the measured `$0.00003–$0.00024` per interactive
-turn above, typical usage is roughly **`$0.20–$3/month`** — well under a `$20/month` budget even with
-hundreds of turns per day. Check real spend in the `lucyOperator` block of `GET /api/diagnostic` or
+turn above, usage from light check-ins (~20–50/day) to heavy chatting (~1,000/day) runs roughly
+**`$0.07–$3.60/month`** — well under a `$20/month` budget. Check real spend in the `lucyOperator` block of `GET /api/diagnostic` or
 in `operator_turn` lines of `~/.kookr/lucy-interactions.jsonl`. See
 [Lucy and DeepSeek Flash](../configuration.md#lucy-and-deepseek-flash) for the full table.
 
