@@ -168,6 +168,48 @@ describe('task-sqlite-store', () => {
     }
   });
 
+  test('deduplicates identical prompt fields in SQLite blob and restores losslessly (#4511)', () => {
+    const body = 'Shared task prompt ' + 'z'.repeat(2_000);
+    const store = new TaskStore();
+    const created = store.createTask({
+      prompt: body,
+      userPrompt: body,
+      cwd: '/repo',
+      launchIntent: {
+        schemaVersion: 'task-launch-intent.v1',
+        prompt: body,
+        cwd: '/repo',
+        agentType: 'claude-code',
+      },
+    });
+    const dbPath = join(tempDir, 'dedup.sqlite');
+    const db = new TaskSqliteStore(dbPath);
+    try {
+      db.importSnapshot({ tasks: [store.getTask(created.id)!], lifetimeSpendUsd: 0, relations: [] });
+      const loaded = db.loadAll().tasks[0]!;
+      expect(loaded.prompt).toBe(body);
+      expect(loaded.userPrompt).toBe(body);
+      expect('userPromptRef' in loaded).toBe(false);
+      expect(loaded.launchIntent?.prompt).toBe(body);
+      expect('promptRef' in (loaded.launchIntent ?? {})).toBe(false);
+    } finally {
+      db.close();
+    }
+
+    const rawDb = new Database(dbPath, { readonly: true });
+    try {
+      const row = rawDb.prepare('SELECT data FROM tasks WHERE id = ?').get(created.id) as { data: string };
+      expect(row.data.split(body).length - 1).toBe(1);
+      const parsed = JSON.parse(row.data) as { userPrompt?: unknown; userPromptRef?: string; launchIntent: { prompt?: unknown; promptRef?: string } };
+      expect('userPrompt' in parsed).toBe(false);
+      expect(parsed.userPromptRef).toBe('prompt');
+      expect(parsed.launchIntent.prompt).toBeUndefined();
+      expect(parsed.launchIntent.promptRef).toBe('prompt');
+    } finally {
+      rawDb.close();
+    }
+  });
+
   test('dirty flush upserts only changed tasks', async () => {
     const mem = new TaskStore();
     const a = mem.createTask('A', '/repo');
