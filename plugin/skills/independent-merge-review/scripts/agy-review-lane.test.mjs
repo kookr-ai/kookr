@@ -312,6 +312,19 @@ describe('agy-review-lane CLI', () => {
     expect(verifyOut.stderr).toMatch(/outputSha256 mismatch/);
   });
 
+  test('still prints reviewer output and exits 0 when artifact signing or write fails', async () => {
+    const blockedParent = join(dir, 'not-a-dir');
+    writeFileSync(blockedParent, 'file');
+    const r = await runCli({
+      mode: 'answer',
+      env: { HOME: join(dir, 'home-empty-secret') },
+      args: ['--prompt-file', promptFile, '--artifact-out', join(blockedParent, 'agy.json')],
+    });
+    expect(r.code).toBe(EXIT_OK);
+    expect(r.stdout).toBe('VERDICT: PASS\nno confirmed findings\n');
+    expect(r.stderr).toMatch(/warning: failed to write signed artifact/);
+  });
+
   test('verifyLaneArtifact rejects tampered fields, wrong secret, and malformed objects', () => {
     const secretPath = join(dir, 'secret');
     const artifact = createSignedLaneArtifact({

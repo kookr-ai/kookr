@@ -433,22 +433,28 @@ function main() {
   }
   const r = runLane({ prompt, repoDir: args.repoDir });
   if (r.code === EXIT_OK) {
-    if (args.artifactOut) {
-      const settings = readSettings(process.env);
-      const headSha = args.headSha ?? resolveGitHead(args.repoDir);
-      const artifact = createSignedLaneArtifact({
-        prompt,
-        stdout: r.stdout,
-        model: settings.model,
-        headSha,
-        secretPath: defaultLaneSecretPath(process.env),
-      });
-      writeSignedLaneArtifact(args.artifactOut, artifact);
-      process.stderr.write(
-        `agy-review-lane: wrote signed artifact ${args.artifactOut} (head=${artifact.headSha ?? 'none'}, outputSha256=${artifact.outputSha256.slice(0, 12)})\n`,
-      );
-    }
+    // Emit the finished review text first so a signing or disk error never
+    // discards a completed review or exits outside the 0/2/3 run contract.
     process.stdout.write(r.stdout);
+    if (args.artifactOut) {
+      try {
+        const settings = readSettings(process.env);
+        const headSha = args.headSha ?? resolveGitHead(args.repoDir);
+        const artifact = createSignedLaneArtifact({
+          prompt,
+          stdout: r.stdout,
+          model: settings.model,
+          headSha,
+          secretPath: defaultLaneSecretPath(process.env),
+        });
+        writeSignedLaneArtifact(args.artifactOut, artifact);
+        process.stderr.write(
+          `agy-review-lane: wrote signed artifact ${args.artifactOut} (head=${artifact.headSha ?? 'none'}, outputSha256=${artifact.outputSha256.slice(0, 12)})\n`,
+        );
+      } catch (e) {
+        process.stderr.write(`agy-review-lane: warning: failed to write signed artifact ${args.artifactOut}: ${e.message}\n`);
+      }
+    }
   } else {
     process.stderr.write(`agy-review-lane: Antigravity lane unusable: ${r.reason}\n`);
   }
