@@ -109,8 +109,8 @@ if [[ -f "$KOOKR_MERGE_DIR/lib/delivery-gate.sh" ]]; then
 fi
 
 # Host-wide heavy-job lease helper (issue #4617); absent => behave as before.
-# Held only around local git/patch-id work and the final merge step, never
-# during the long network poll in watch_checks.
+# Held only around local git/patch-id work, never during the long network poll
+# in watch_checks or the remote merge API call.
 if [[ -f "$KOOKR_MERGE_DIR/heavy-job-lease.sh" ]]; then
   # shellcheck source=heavy-job-lease.sh
   source "$KOOKR_MERGE_DIR/heavy-job-lease.sh"
@@ -1537,9 +1537,6 @@ fi
 # Both leave the squash commit message to GitHub's server-side default, so the
 # resulting history is identical whichever path runs. Neither passes
 # --delete-branch: the branch is deleted through the API below (issue #3641).
-if declare -F heavy_job_lease_acquire >/dev/null; then
-  heavy_job_lease_acquire "kookr-merge:#$PR" || true
-fi
 cli_merge=1
 merge_refused_next="run gh pr view $PR${REPO_SLUG:+ --repo $REPO_SLUG} --json state,mergeStateStatus,commits; if the head moved, get a new review verdict for it; then run: $(rerun_command)"
 if [[ -z "${REVIEW_HEAD_SHA:-}" ]]; then
@@ -1554,9 +1551,6 @@ else
   merge_pinned_via_api "$REVIEW_HEAD_SHA" \
     || refuse 1 "the merge call (REST, pinned to ${REVIEW_HEAD_SHA:0:12})" "GitHub refused the merge (error above); the head may have moved since the review" "$merge_refused_next"
   cli_merge=0
-fi
-if declare -F heavy_job_lease_release >/dev/null; then
-  heavy_job_lease_release || true
 fi
 
 if [[ "$cli_merge" -eq 1 ]]; then
