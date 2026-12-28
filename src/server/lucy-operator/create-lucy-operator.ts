@@ -138,7 +138,10 @@ export function createLucyTaskChangesReader(
   function ownPullRequest(task: LookTask): PullRequestRef | null {
     const tracked = deps.githubStateStore.getTaskState(task.id).prs;
     const branch = task.sessions[task.sessions.length - 1]?.gitBranch;
-    const own = splitOwnPullRequests(tracked, { branch, createdAt: task.createdAt }).own
+    const createdAt = typeof task.createdAt === 'number'
+      ? (Number.isFinite(task.createdAt) ? new Date(task.createdAt) : null)
+      : task.createdAt;
+    const own = splitOwnPullRequests(tracked, { branch, createdAt }).own
       .filter((pr) => pr.status !== 'closed');
     const openedMs = (pr: (typeof own)[number]) => (pr.createdAt === undefined ? 0 : new Date(pr.createdAt).getTime() || 0);
     const newest = own.reduce<(typeof own)[number] | null>((best, pr) => (!best || openedMs(pr) > openedMs(best) ? pr : best), null);
