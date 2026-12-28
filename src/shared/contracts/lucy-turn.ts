@@ -66,10 +66,11 @@ export interface LucyTurnRequest {
  * The look-only tools Lucy may call in this step. Nothing here changes a task.
  * `read_task_output` reads the task's terminal as a rendered screen (issue #3683);
  * `read_task_changes` reads what files a task changed and targeted diff hunks (issue #4366);
+ * `read_pr` reads checks, mergeability, review threads, and train status for a task's own PRs (issue #4367);
  * `read_questions` lists every question tasks asked the operator, which the board only samples;
  * `read_spend` breaks the spend of the last 24 hours or 7 days down by project and by task (issue #4365).
  */
-export const LUCY_LOOK_TOOL_NAMES = ['read_board', 'read_task', 'read_task_output', 'read_task_changes', 'read_questions', 'show_task', 'list_projects', 'read_spend'] as const;
+export const LUCY_LOOK_TOOL_NAMES = ['read_board', 'read_task', 'read_task_output', 'read_task_changes', 'read_pr', 'read_questions', 'show_task', 'list_projects', 'read_spend'] as const;
 export type LucyLookToolName = (typeof LUCY_LOOK_TOOL_NAMES)[number];
 
 /** The one tool that leads to a change. It only makes a proposal; the operator's confirmation launches it. */

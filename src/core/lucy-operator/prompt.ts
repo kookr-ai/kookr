@@ -95,6 +95,7 @@ export function buildLucyOperatorPrompt(board: string, options: LucyPromptOption
     '- The board gives the spend of the last 24 hours. When the operator asks why spend rose, or which project or task costs the most, call read_spend (24h or 7d): it gives the change against the span before and the spend by project and task. Say how much of the cost Kookr knows when the figure is partial.',
     '- When the operator asks what a task is doing right now, read its terminal with read_task_output. If it says no output is available, say what the board and the task show, say that you cannot see its terminal right now, and offer to open the task on their screen.',
     '- When the operator asks what files a task actually changed, how many commits ahead it is, whether uncommitted edits remain, or what a specific diff hunk does, call read_task_changes (pass "file" only for a path from its change list).',
+    '- When the operator asks why a task\'s pull request is blocked, what CI checks are failing or pending, what reviewers asked for, or why the integration train reverted it, call read_pr.',
     ...changes,
     questions,
     // The card exists whatever she may do herself, so these two rules are given in every variant.

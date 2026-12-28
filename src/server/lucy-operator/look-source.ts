@@ -20,7 +20,7 @@ import type { LucyBoardInput, LucyBoardPermission, LucyBoardTask, LucyTaskPullRe
 import type { LucyPermissionCardView } from '../../shared/contracts/lucy-permission.js';
 import { TASK_OUTPUT_LINES } from '../../core/lucy-operator/tools.js';
 import type { LucySpendReport, LucySpendWindow } from '../../core/lucy-operator/spend.js';
-import type { LucyLookSource, LucyProjectLine, LucyTaskChangesResult, LucyTaskDetail, LucyTaskOutput } from '../../core/lucy-operator/tools.js';
+import type { LucyLookSource, LucyProjectLine, LucyTaskChangesResult, LucyTaskDetail, LucyTaskOutput, LucyTaskPullRequestDetail } from '../../core/lucy-operator/tools.js';
 
 /** The task fields this file reads; Kookr's full task record satisfies it. */
 export interface LookTask {
@@ -68,6 +68,8 @@ export interface LucyLookSourceDeps {
    * the task's request merely cites: those are not the task's delivery.
    */
   getPullRequests?: (taskId: string) => readonly LucyTaskPullRequest[];
+  /** Detailed cached GitHub state for a task's own pull requests (excluding prompt-cited PRs). */
+  getPullRequestDetails?: (taskId: string) => readonly LucyTaskPullRequestDetail[];
   /**
    * The raw terminal stream of a task: the live session's, or the tail saved when it ended.
    * Null when there is none. Never sent to the model as is: `taskOutput` renders it first.
@@ -262,6 +264,12 @@ export function createLucyLookSource(deps: LucyLookSourceDeps): LucyLookSource {
       const task = findTask(taskId);
       if (!task || !deps.getTaskChanges) return null;
       return deps.getTaskChanges(task, filePath);
+    },
+
+    taskPullRequests(taskId): readonly LucyTaskPullRequestDetail[] {
+      const task = findTask(taskId);
+      if (!task || !deps.getPullRequestDetails) return [];
+      return deps.getPullRequestDetails(task.id);
     },
 
     async projects(): Promise<readonly LucyProjectLine[]> {

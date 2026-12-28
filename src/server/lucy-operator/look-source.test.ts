@@ -206,6 +206,28 @@ describe('createLucyLookSource', () => {
     });
   });
 
+  describe('taskPullRequests (issue #4367)', () => {
+    test('returns detailed PRs only for known tasks and falls back to empty when unwired', () => {
+      const detail = {
+        number: 12,
+        status: 'open' as const,
+        title: 'PR title',
+        mergeable: 'CONFLICTING' as const,
+        reviewDecision: 'changes_requested' as const,
+        failingChecks: ['ci'],
+        pendingChecks: [],
+        unresolvedThreads: [],
+      };
+      const src = source({
+        tasks: [task({ id: 't1' })],
+        getPullRequestDetails: (id) => (id === 't1' ? [detail] : []),
+      });
+      expect(src.taskPullRequests?.('t1')).toEqual([detail]);
+      expect(src.taskPullRequests?.('nope')).toEqual([]);
+      expect(source({ tasks: [task({ id: 't1' })] }).taskPullRequests?.('t1')).toEqual([]);
+    });
+  });
+
   describe('taskOutput (issue #3683)', () => {
     const rendered = (text: string): LucyLookSourceDeps['renderScreenText'] =>
       async () => ({ kind: 'text', text, lines: text.split('\n').length, elapsedMs: 1 });

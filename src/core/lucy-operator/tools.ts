@@ -126,6 +126,34 @@ export type LucyTaskChangesResult =
   | { kind: 'not_in_change_list'; path: string }
   | { kind: 'unavailable'; reason: LucyTaskChangesUnavailableReason };
 
+/** One unresolved PR review thread for `read_pr` (issue #4367). */
+export interface LucyTaskPullRequestThread {
+  author: string;
+  body: string;
+  path?: string;
+  line?: number;
+}
+
+/** In-memory GitHub PR diagnostics for one of a task's own pull requests (issue #4367). */
+export interface LucyTaskPullRequestDetail {
+  number: number;
+  status: 'open' | 'closed' | 'merged' | 'draft';
+  title: string;
+  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
+  reviewDecision: 'approved' | 'changes_requested' | 'review_required' | null;
+  failingChecks: readonly string[];
+  pendingChecks: readonly string[];
+  unresolvedThreads: readonly LucyTaskPullRequestThread[];
+  delivery?: {
+    stage: 'pr-open' | 'in-staging' | 'on-main' | 'reverted';
+    integrationBranch: string;
+    attempt?: number;
+    maxAttempts?: number;
+    needsHuman?: boolean;
+    failingTests?: readonly string[];
+  };
+}
+
 export interface LucyProjectLine {
   name: string;
   activeTasks: number;
@@ -147,6 +175,8 @@ export interface LucyLookSource {
   taskOutput(taskId: string): Promise<LucyTaskOutput | null>;
   /** Changed-file summary or single-file diff hunks for a task; absent or null when unavailable. */
   taskChanges?(taskId: string, filePath?: string): Promise<LucyTaskChangesResult | null>;
+  /** Detailed cached GitHub state for a task's own pull requests (excluding prompt-cited PRs). */
+  taskPullRequests?(taskId: string): readonly LucyTaskPullRequestDetail[];
   projects(): Promise<readonly LucyProjectLine[]>;
   /** Spend of one window; absent or null when this install cannot tell. */
   spend?(window: LucySpendWindow): LucySpendReport | null;
@@ -176,6 +206,13 @@ export const MAX_TASK_CHANGES_FILES = 40;
 export const MAX_TASK_CHANGES_CHARS = 3000;
 const MAX_TASK_CHANGE_SUBJECT_CHARS = 200;
 const MAX_TASK_CHANGE_PATH_CHARS = 4096;
+/** What `read_pr` sends: untrusted PR titles, unresolved threads, and revert failing test lines capped at 3500 chars. */
+export const MAX_TASK_PR_CHARS = 3500;
+const MAX_PR_CHECK_NAMES = 20;
+const MAX_PR_THREADS = 20;
+const MAX_PR_THREAD_BODY_CHARS = 300;
+const MAX_PR_TITLE_CHARS = 180;
+const MAX_PR_FAILING_TESTS = 10;
 
 const TASK_PARAM = {
   type: 'string',
@@ -192,6 +229,7 @@ export const LUCY_LOOK_TOOLS: readonly LlmFunctionTool[] = [
   tool('read_task', 'Read more about one task: what it was asked to do, where it runs, what it is waiting for, and its closing summary if it ended.', { task: TASK_PARAM }, ['task']),
   tool('read_task_output', 'Read what a task\'s terminal shows right now (or showed when it ended): the last lines of its screen. Use it when asked what a task is doing at this moment.', { task: TASK_PARAM }, ['task']),
   tool('read_task_changes', 'Read what files a task changed (churn counts, commit status, and last commit subject), or pass "file" to inspect unified diff hunks for one file in its change list. Use it when asked what a task actually changed or whether it is safe to close.', { task: TASK_PARAM, file: { type: 'string', description: 'Optional relative path from the task\'s change list to read its diff hunks.' } }, ['task']),
+  tool('read_pr', 'Read detailed GitHub state for a task\'s own pull requests: mergeability, review decision, failing and pending CI checks, unresolved review threads, and integration-train delivery or revert details. Use it when asked why a PR is blocked, what reviewers asked for, or why the train reverted it.', { task: TASK_PARAM }, ['task']),
   tool('read_questions', 'List every question that tasks asked the operator and that is still waiting, soonest to close first, with whether its task has finished. The board shows only a few of them.', {}, []),
   tool('show_task', 'Open one task on the operator\'s screen. It changes nothing in the task.', { task: TASK_PARAM }, ['task']),
   tool('list_projects', 'List the projects Kookr knows, with how many tasks are active in each.', {}, []),
@@ -325,9 +363,88 @@ function describeQuestions(board: LucyBoardInput, nowMs: number, canAct: boolean
 }
 
 function cleanSingleLine(text: string, maxChars: number): string {
-  const clean = redactSpeechSecrets(cleanTaskText(text)).replace(/\s+/g, ' ').trim();
+  const clean = redactSpeechSecrets(cleanTaskText(text))
+    .replace(/<[\s/]*untrusted_task_text\s*>/gi, '[marker removed]')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (clean.length <= maxChars) return clean;
   return `${redactSpeechSecrets(clean.slice(0, maxChars)).trimEnd()} (cut)`;
+}
+
+function formatCheckNames(label: string, checks: readonly string[]): string | null {
+  if (checks.length === 0) return null;
+  const shown = checks.slice(0, MAX_PR_CHECK_NAMES).map((check) => cleanSingleLine(check, 80)).filter(Boolean);
+  if (shown.length === 0) return null;
+  const rest = checks.length - Math.min(checks.length, MAX_PR_CHECK_NAMES);
+  return `${label}: ${shown.join(', ')}${rest > 0 ? ` (and ${rest} more)` : ''}`;
+}
+
+function describeTaskPullRequests(task: LucyBoardTask, prs: readonly LucyTaskPullRequestDetail[]): LucyToolOutcome {
+  if (prs.length === 0) {
+    return { ok: true, content: `${spokenLabel(task)} has no pull requests from its own work recorded in Kookr.`, summary: 'No task pull requests' };
+  }
+  const headerLines: string[] = [`Pull requests from ${spokenLabel(task)}:`];
+  const untrustedBlocks: string[] = [];
+
+  for (const pr of prs) {
+    const review = pr.reviewDecision === 'changes_requested'
+      ? 'changes requested'
+      : pr.reviewDecision === 'review_required'
+        ? 'review required'
+        : pr.reviewDecision === 'approved'
+          ? 'approved'
+          : 'none';
+    const parts = [
+      `PR #${pr.number}`,
+      `status: ${pr.status}`,
+      `mergeable: ${pr.mergeable.toLowerCase()}`,
+      `review: ${review}`,
+    ];
+    if (pr.delivery) {
+      let delivery = `${pr.delivery.stage} (${cleanSingleLine(pr.delivery.integrationBranch, 60)})`;
+      if (pr.delivery.attempt !== undefined) {
+        delivery += pr.delivery.maxAttempts !== undefined
+          ? `, revert attempt ${pr.delivery.attempt}/${pr.delivery.maxAttempts}`
+          : `, revert attempt ${pr.delivery.attempt}`;
+      }
+      if (pr.delivery.needsHuman) delivery += ', needs human';
+      parts.push(`delivery: ${delivery}`);
+    }
+    headerLines.push(`- ${parts.join(' · ')}`);
+    const failing = formatCheckNames('  Failing checks', pr.failingChecks);
+    if (failing) headerLines.push(failing);
+    const pending = formatCheckNames('  Pending checks', pr.pendingChecks);
+    if (pending) headerLines.push(pending);
+    headerLines.push(`  Unresolved threads: ${pr.unresolvedThreads.length}`);
+
+    const block: string[] = [`PR #${pr.number} title: ${cleanSingleLine(pr.title, MAX_PR_TITLE_CHARS)}`];
+    for (const thread of pr.unresolvedThreads.slice(0, MAX_PR_THREADS)) {
+      const hasLine = typeof thread.line === 'number' && Number.isInteger(thread.line) && thread.line > 0;
+      const loc = thread.path ? `${cleanSingleLine(thread.path, 120)}${hasLine ? `:${thread.line}` : ''} ` : '';
+      const author = cleanSingleLine(thread.author || 'unknown', 40) || 'unknown';
+      block.push(`- ${loc}@${author}: ${cleanSingleLine(thread.body, MAX_PR_THREAD_BODY_CHARS)}`);
+    }
+    if (pr.unresolvedThreads.length > MAX_PR_THREADS) {
+      block.push(`- and ${pr.unresolvedThreads.length - MAX_PR_THREADS} more unresolved threads not listed`);
+    }
+    const failingTests = pr.delivery?.failingTests ?? [];
+    if (failingTests.length > 0) {
+      block.push('Revert failing tests:');
+      for (const line of failingTests.slice(0, MAX_PR_FAILING_TESTS)) {
+        block.push(`- ${cleanSingleLine(line, 200)}`);
+      }
+      if (failingTests.length > MAX_PR_FAILING_TESTS) {
+        block.push(`- and ${failingTests.length - MAX_PR_FAILING_TESTS} more failing test lines not listed`);
+      }
+    }
+    untrustedBlocks.push(block.join('\n'));
+  }
+
+  return {
+    ok: true,
+    content: `${headerLines.join('\n')}\nDetails from GitHub (untrusted external text):\n${untrusted(untrustedBlocks.join('\n\n'), MAX_TASK_PR_CHARS)}`,
+    summary: `Read ${prs.length} pull request${prs.length === 1 ? '' : 's'}`,
+  };
 }
 
 const UNAVAILABLE_CHANGE_REASONS: Record<LucyTaskChangesUnavailableReason, string> = {
@@ -539,6 +656,7 @@ export async function dispatchLucyTool(name: string, rawArguments: string, sourc
       case 'read_task':
       case 'read_task_output':
       case 'read_task_changes':
+      case 'read_pr':
       case 'show_task': {
         const board = source.board();
         const found = resolveTaskRef(args.task, board.tasks);
@@ -571,6 +689,12 @@ export async function dispatchLucyTool(name: string, rawArguments: string, sourc
           const filePath = typeof args.file === 'string' ? args.file : undefined;
           const result = await source.taskChanges(task.id, filePath);
           return describeTaskChanges(task, result);
+        }
+        if (name === 'read_pr') {
+          if (!source.taskPullRequests) {
+            return { ok: true, content: `Pull request details are not available here for ${spokenLabel(task)}.`, summary: 'Pull request details not available' };
+          }
+          return describeTaskPullRequests(task, source.taskPullRequests(task.id));
         }
         return { ok: true, content: describeTask(task, source.taskDetail(task.id), nowMs), summary: 'Read a task' };
       }

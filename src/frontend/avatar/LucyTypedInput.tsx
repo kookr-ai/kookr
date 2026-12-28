@@ -168,6 +168,7 @@ const TOOL_PHRASE: Record<string, string> = {
   read_task: 'Reading a task…',
   read_task_output: 'Reading a task’s terminal…',
   read_task_changes: 'Reading a task’s changes…',
+  read_pr: 'Reading a pull request…',
   read_questions: 'Reading the questions…',
   show_task: 'Opening a task…',
   list_projects: 'Looking at the projects…',

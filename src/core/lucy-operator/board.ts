@@ -67,10 +67,19 @@ export interface LucyBoardPermission {
   };
 }
 
-/** A pull request seen in a task's own work (never one merely cited in its request), with its state on GitHub. */
+/**
+ * A pull request seen in a task's own work (never one merely cited in its request), with its state on GitHub.
+ * Only compact enums and counts belong here — never PR titles, check names, or comment bodies (issue #4367).
+ */
 export interface LucyTaskPullRequest {
   number: number;
   status: 'open' | 'closed' | 'merged' | 'draft';
+  mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
+  reviewDecision?: 'approved' | 'changes_requested' | 'review_required' | null;
+  failingCheckCount?: number;
+  pendingCheckCount?: number;
+  unresolvedThreadCount?: number;
+  deliveryStage?: 'pr-open' | 'in-staging' | 'on-main' | 'reverted';
 }
 
 export interface LucyQuotaWindow {
@@ -218,10 +227,37 @@ export function askCodes(asks: readonly { id: string }[]): Map<string, string> {
   return codes;
 }
 
-/** "PR #12 merged, PR #15 open": Kookr's own facts about a task's pull requests, never text a task wrote. */
+function positiveInt(value: number | undefined): number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0;
+}
+
+function pullRequestTags(pr: LucyTaskPullRequest): string[] {
+  const tags: string[] = [];
+  if (pr.status === 'open' || pr.status === 'draft') {
+    const failing = positiveInt(pr.failingCheckCount);
+    const pending = positiveInt(pr.pendingCheckCount);
+    const threads = positiveInt(pr.unresolvedThreadCount);
+    if (failing > 0) tags.push(`${failing} ${failing === 1 ? 'check' : 'checks'} failing`);
+    if (pending > 0) tags.push(`${pending} ${pending === 1 ? 'check' : 'checks'} pending`);
+    if (pr.mergeable === 'CONFLICTING') tags.push('conflicting');
+    if (pr.reviewDecision === 'changes_requested') tags.push('changes requested');
+    else if (pr.reviewDecision === 'review_required') tags.push('review required');
+    else if (pr.reviewDecision === 'approved') tags.push('approved');
+    if (threads > 0) tags.push(`${threads} ${threads === 1 ? 'thread' : 'threads'}`);
+  }
+  if (pr.deliveryStage === 'reverted') tags.push('reverted on train');
+  else if (pr.deliveryStage === 'in-staging') tags.push('in staging');
+  else if (pr.deliveryStage === 'on-main' && pr.status === 'merged') tags.push('on main');
+  return tags;
+}
+
+/** "PR #12 open (2 checks failing, conflicting, 3 threads)": Kookr's own enum/count facts, never text a task wrote. */
 export function pullRequestWords(pullRequests: readonly LucyTaskPullRequest[] | undefined, max = MAX_LISTED_PULL_REQUESTS): string {
   const valid = (pullRequests ?? []).filter((pr) => Number.isInteger(pr.number) && pr.number > 0 && ['open', 'closed', 'merged', 'draft'].includes(pr.status));
-  const listed = valid.slice(0, max).map((pr) => `PR #${pr.number} ${pr.status}`);
+  const listed = valid.slice(0, max).map((pr) => {
+    const tags = pullRequestTags(pr);
+    return tags.length > 0 ? `PR #${pr.number} ${pr.status} (${tags.join(', ')})` : `PR #${pr.number} ${pr.status}`;
+  });
   if (valid.length > max) listed.push(`and ${valid.length - max} more`);
   return listed.join(', ');
 }

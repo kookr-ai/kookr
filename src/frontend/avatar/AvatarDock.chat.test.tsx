@@ -302,6 +302,7 @@ describe('Lucy\'s column as a chat', () => {
         'Reading a task…',
         'Reading a task’s terminal…',
         'Reading a task’s changes…',
+        'Reading a pull request…',
         'Reading the questions…',
         'Opening a task…',
         'Looking at the projects…',

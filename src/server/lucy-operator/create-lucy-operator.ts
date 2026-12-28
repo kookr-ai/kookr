@@ -15,7 +15,10 @@ import { listOperatorAsks } from '../../core/operator-asks.js';
 import { listProjectSummaries } from '../routes/project-routes.js';
 import type { LucyOperatorRouteDeps } from '../routes/lucy-operator-routes.js';
 import type { RouteDeps } from '../routes/shared.js';
-import type { LucyLookSource, LucyTaskChangesResult } from '../../core/lucy-operator/tools.js';
+import { evaluatePRMergeReadiness } from '../../adapters/github-fetcher.js';
+import type { GitHubPRState } from '../../core/github-types.js';
+import type { LucyTaskPullRequest } from '../../core/lucy-operator/board.js';
+import type { LucyLookSource, LucyTaskChangesResult, LucyTaskPullRequestDetail } from '../../core/lucy-operator/tools.js';
 import { splitOwnPullRequests } from '../../shared/task-own-pull-requests.js';
 import { defaultGitRunner, listTaskChanges, readTaskChangeFile, type GitRunner } from '../task-changes.js';
 import { PullRequestChanges, type PullRequestRef } from '../task-changes-pr.js';
@@ -33,6 +36,67 @@ import type { LucyLaunchController } from './launch-controller.js';
 
 const LUCY_SPEND_CACHE_TTL_MS = 60_000;
 const SAFE_BASE_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+
+function toLucyPullRequest(pr: GitHubPRState): LucyTaskPullRequest {
+  const checks = Array.isArray(pr.checks) ? pr.checks : [];
+  const readiness = evaluatePRMergeReadiness({ ...pr, checks });
+  const failingCheckCount = readiness.failingChecks.length;
+  const pendingCheckCount = readiness.pendingChecks.length;
+  const unresolvedThreadCount = Array.isArray(pr.unresolvedThreads)
+    ? pr.unresolvedThreads.filter((thread) => !thread.isResolved).length
+    : 0;
+  return {
+    number: pr.ref.number,
+    status: pr.status,
+    ...(pr.mergeable ? { mergeable: pr.mergeable } : {}),
+    ...(pr.reviewDecision !== undefined ? { reviewDecision: pr.reviewDecision } : {}),
+    ...(failingCheckCount > 0 ? { failingCheckCount } : {}),
+    ...(pendingCheckCount > 0 ? { pendingCheckCount } : {}),
+    ...(unresolvedThreadCount > 0 ? { unresolvedThreadCount } : {}),
+    ...(pr.delivery?.stage ? { deliveryStage: pr.delivery.stage } : {}),
+  };
+}
+
+function toLucyPullRequestDetail(pr: GitHubPRState): LucyTaskPullRequestDetail {
+  const checks = Array.isArray(pr.checks) ? pr.checks : [];
+  const readiness = evaluatePRMergeReadiness({ ...pr, checks });
+  const unresolvedThreads = Array.isArray(pr.unresolvedThreads)
+    ? pr.unresolvedThreads
+      .filter((thread) => !thread.isResolved)
+      .map((thread) => ({
+        author: thread.author,
+        body: thread.body,
+        ...(thread.path !== undefined ? { path: thread.path } : {}),
+        ...(thread.line !== undefined ? { line: thread.line } : {}),
+      }))
+    : [];
+  return {
+    number: pr.ref.number,
+    status: pr.status,
+    title: pr.title ?? '',
+    mergeable: pr.mergeable ?? 'UNKNOWN',
+    reviewDecision: pr.reviewDecision ?? null,
+    failingChecks: readiness.failingChecks,
+    pendingChecks: readiness.pendingChecks,
+    unresolvedThreads,
+    ...(pr.delivery
+      ? {
+        delivery: {
+          stage: pr.delivery.stage,
+          integrationBranch: pr.delivery.integrationBranch,
+          ...(pr.delivery.revert
+            ? {
+              ...(pr.delivery.revert.attempt !== undefined ? { attempt: pr.delivery.revert.attempt } : {}),
+              ...(pr.delivery.revert.maxAttempts !== undefined ? { maxAttempts: pr.delivery.revert.maxAttempts } : {}),
+              needsHuman: pr.delivery.revert.needsHuman,
+              failingTests: pr.delivery.revert.failingTests,
+            }
+            : {}),
+        },
+      }
+      : {}),
+  };
+}
 
 async function readWorktreeStatus(
   repoRoot: string,
@@ -189,7 +253,10 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
     // only cited in the task's request (`detectedFrom === 'prompt'`) is not the task's delivery and is left out.
     getPullRequests: (taskId) => deps.githubStateStore.getTaskState(taskId).prs
       .filter((pr) => pr.ref.detectedFrom !== 'prompt')
-      .map((pr) => ({ number: pr.ref.number, status: pr.status })),
+      .map(toLucyPullRequest),
+    getPullRequestDetails: (taskId) => deps.githubStateStore.getTaskState(taskId).prs
+      .filter((pr) => pr.ref.detectedFrom !== 'prompt')
+      .map(toLucyPullRequestDetail),
     readTerminalStream: async (task) => {
       const session = [...task.sessions].reverse().find((s) => s.lastStatus !== 'completed' && s.lastStatus !== 'aborted');
       if (session && typeof deps.adapter.captureDisplay === 'function') {

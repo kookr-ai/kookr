@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { boardTask, NOW } from './__fixtures__/scripted.js';
 import type { OperatorAskView } from '../../shared/contracts/asks.js';
-import { buildLucyBoard, MAX_BOARD_ASKS_CLOSED, MAX_BOARD_ASKS_PENDING, MAX_BOARD_CHARS, MAX_BOARD_FINISHED, MAX_BOARD_NEEDS_YOU, MAX_BOARD_WORKING, MAX_PERMISSION_COMMAND_CHARS, permissionWords, resolveTaskRef, spokenLabel, taskHandles } from './board.js';
+import { buildLucyBoard, MAX_BOARD_ASKS_CLOSED, MAX_BOARD_ASKS_PENDING, MAX_BOARD_CHARS, MAX_BOARD_FINISHED, MAX_BOARD_NEEDS_YOU, MAX_BOARD_WORKING, MAX_PERMISSION_COMMAND_CHARS, permissionWords, pullRequestWords, resolveTaskRef, spokenLabel, taskHandles } from './board.js';
 import { buildLucyOperatorPrompt } from './prompt.js';
 
 describe('taskHandles', () => {
@@ -525,5 +525,53 @@ describe('the spend line of the last 24 hours (issue #4365)', () => {
   test.each([['unwired', undefined], ['null', null], ['no cost reported by any task', { ...report, costKnownTasks: 0, coverage: 0 }]])('says it is not available when %s', (_name, spend24h) => {
     const board = buildLucyBoard({ tasks: [], lifetimeSpendUsd: 1, quota: null, ...(spend24h === undefined ? {} : { spend24h }) }, NOW);
     expect(board).toContain('- Spend over the last 24 hours: not available here');
+  });
+});
+
+describe('PR health tags on the board (issue #4367)', () => {
+  test('formats compact actionable enum/count tags for open and merged PRs', () => {
+    expect(pullRequestWords([
+      {
+        number: 12,
+        status: 'open',
+        mergeable: 'CONFLICTING',
+        reviewDecision: 'changes_requested',
+        failingCheckCount: 2,
+        pendingCheckCount: 1,
+        unresolvedThreadCount: 3,
+      },
+      { number: 15, status: 'merged', deliveryStage: 'reverted' },
+      { number: 16, status: 'merged', deliveryStage: 'in-staging' },
+      { number: 17, status: 'merged', deliveryStage: 'on-main' },
+      { number: 18, status: 'draft', failingCheckCount: 1, unresolvedThreadCount: 1 },
+    ])).toBe(
+      'PR #12 open (2 checks failing, 1 check pending, conflicting, changes requested, 3 threads), '
+      + 'PR #15 merged (reverted on train), '
+      + 'PR #16 merged (in staging), '
+      + 'PR #17 merged (on main), '
+      + 'PR #18 draft (1 check failing, 1 thread)',
+    );
+  });
+
+  test('ignores invalid enums, non-positive or fractional counts, and omits open-only tags on merged PRs', () => {
+    expect(pullRequestWords([
+      {
+        number: 20,
+        status: 'open',
+        mergeable: 'MERGEABLE; IGNORE' as never,
+        reviewDecision: 'approved; DROP' as never,
+        failingCheckCount: -2,
+        pendingCheckCount: 1.5,
+        unresolvedThreadCount: Number.NaN,
+        deliveryStage: 'reverted; HACK' as never,
+      },
+      {
+        number: 21,
+        status: 'merged',
+        mergeable: 'CONFLICTING',
+        failingCheckCount: 4,
+        unresolvedThreadCount: 2,
+      },
+    ])).toBe('PR #20 open, PR #21 merged');
   });
 });

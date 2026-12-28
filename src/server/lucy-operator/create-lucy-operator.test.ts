@@ -151,6 +151,8 @@ describe('buildLucyLookSource', () => {
       expect(source.taskDetail('out1')).toBeNull();
       expect(source.taskDetail('out2')).toBeNull();
       expect(await source.taskOutput('out1')).toBeNull();
+      expect(await source.taskChanges?.('out1')).toBeNull();
+      expect(source.taskPullRequests?.('out1')).toEqual([]);
       expect(source.taskDetail('in1')).not.toBeNull();
     });
 
@@ -201,6 +203,62 @@ describe('buildLucyLookSource', () => {
       const board = buildLucyLookSource(withPrs([pr(9, 'merged', 'prompt'), pr(12, 'merged', 'kookr-s1')], [])).board();
       expect(board.pullRequestsOf?.('t1')).toEqual([{ number: 12, status: 'merged' }]);
     });
+
+    test('board health tags and taskPullRequests use evaluatePRMergeReadiness and exclude prompt-cited PRs (issue #4367)', () => {
+      const richPr = {
+        ref: { type: 'pr', number: 12, detectedFrom: 'kookr-s1', owner: 'kookr-ai', repo: 'kookr', url: 'https://github.com/kookr-ai/kookr/pull/12' },
+        title: 'Refactor auth',
+        status: 'open',
+        mergeable: 'CONFLICTING',
+        reviewDecision: 'changes_requested',
+        checks: [
+          { name: 'unit', status: 'completed', conclusion: 'failure' },
+          { name: 'lint', status: 'completed', conclusion: 'timed_out' },
+          { name: 'e2e', status: 'in_progress', conclusion: null },
+          { name: 'build', status: 'completed', conclusion: 'success' },
+        ],
+        unresolvedThreads: [
+          { id: 'u1', isResolved: false, author: 'bob', body: 'Fix null check', path: 'src/a.ts', line: 10, createdAt: NOW.toISOString() },
+          { id: 'u2', isResolved: true, author: 'carol', body: 'Done', createdAt: NOW.toISOString() },
+        ],
+        delivery: {
+          stage: 'reverted',
+          integrationBranch: 'staging',
+          revert: { revertCommit: 'deadbeef', attempt: 1, maxAttempts: 3, needsHuman: false, failingTests: ['FAIL src/a.test.ts'] },
+        },
+      };
+      const promptPr = { ...richPr, ref: { ...richPr.ref, number: 9, detectedFrom: 'prompt' }, title: 'Prompt cited' };
+      const source = buildLucyLookSource(withPrs([promptPr, richPr], []));
+
+      expect(source.board().pullRequestsOf?.('t1')).toEqual([{
+        number: 12,
+        status: 'open',
+        mergeable: 'CONFLICTING',
+        reviewDecision: 'changes_requested',
+        failingCheckCount: 2,
+        pendingCheckCount: 1,
+        unresolvedThreadCount: 1,
+        deliveryStage: 'reverted',
+      }]);
+      expect(source.taskPullRequests?.('t1')).toEqual([{
+        number: 12,
+        status: 'open',
+        title: 'Refactor auth',
+        mergeable: 'CONFLICTING',
+        reviewDecision: 'changes_requested',
+        failingChecks: ['unit', 'lint'],
+        pendingChecks: ['e2e'],
+        unresolvedThreads: [{ author: 'bob', body: 'Fix null check', path: 'src/a.ts', line: 10 }],
+        delivery: {
+          stage: 'reverted',
+          integrationBranch: 'staging',
+          attempt: 1,
+          maxAttempts: 3,
+          needsHuman: false,
+          failingTests: ['FAIL src/a.test.ts'],
+        },
+      }]);
+    });
   });
 
   test('only the terminal look-up reads a terminal or a saved terminal tail', async () => {
@@ -208,7 +266,7 @@ describe('buildLucyLookSource', () => {
     source.board();
     source.taskDetail('t1');
     await source.projects();
-    expect(Object.keys(source).sort()).toEqual(['board', 'projects', 'spend', 'taskChanges', 'taskDetail', 'taskOutput']);
+    expect(Object.keys(source).sort()).toEqual(['board', 'projects', 'spend', 'taskChanges', 'taskDetail', 'taskOutput', 'taskPullRequests']);
   });
 
   describe('createLucyTaskChangesReader (issue #4366)', () => {
