@@ -14,7 +14,15 @@ import { WisdomReviewService } from './review-service.js';
 import { WisdomStoreReader, type WisdomCliRunner } from './wisdom-reader.js';
 import { PROVERB_CONTROLS } from '../../core/wisdom-review/controls.js';
 import { WISDOM_REVIEW_RESPONSE_WINDOW_MS, type WisdomReviewRecord } from '../../core/wisdom-review/record.js';
-import { ensurePauseFlag, writeReviewRecord } from '../../core/wisdom-review/store.js';
+import { ensurePauseFlag, readReviewRecords, writeReviewRecord } from '../../core/wisdom-review/store.js';
+
+vi.mock('../../core/wisdom-review/store.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../core/wisdom-review/store.js')>();
+  return {
+    ...actual,
+    readReviewRecords: vi.fn(actual.readReviewRecords),
+  };
+});
 import {
   WISDOM_REVIEW_CALLBACK_PATTERN,
   type WisdomReviewButton,
@@ -703,5 +711,78 @@ describe('closing while a send is in flight', () => {
     await svc.idle();
     expect(record().state).toBe('skipped');
     expect(tg.edits.some((e) => e.delivery.messageId === r.telegram.closing!.messageId && e.text.includes('counts as skipped'))).toBe(true);
+  });
+});
+
+describe('directory scan efficiency (#4638)', () => {
+  test('delivering a 15-message review and tapping open ratings calls readReviewRecords O(1) times', async () => {
+    seedStore(14);
+    const tg = fakeTelegram();
+    const { svc } = service({ notifier: tg.notifier });
+    const readSpy = vi.mocked(readReviewRecords);
+    readSpy.mockClear();
+
+    await svc.start();
+    await svc.idle();
+
+    expect(tg.sent).toHaveLength(15);
+    // start() scans once in refreshLocked(); delivery and open-state saves reuse the in-memory cache.
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    const r = record();
+    readSpy.mockClear();
+    // Rating the first item while the review stays open hits the cache without rescanning reviews/.
+    expect((await svc.rate({ token: r.items[0]!.token, rating: 'helpful', ...r.items[0]!.delivery! })).ok).toBe(true);
+    expect(readSpy).toHaveBeenCalledTimes(0);
+
+    // Concurrent dashboard rating still lands and edits Telegram without rescanning.
+    expect((await svc.rateFromDashboard(r.items[1]!.token, 'neutral')).ok).toBe(true);
+    expect(readSpy).toHaveBeenCalledTimes(0);
+    await svc.idle();
+    expect(tg.edits.some((e) => e.delivery.messageId === r.items[1]!.delivery!.messageId && e.text.includes('Rated: 😐 Neutral'))).toBe(true);
+
+    // Closing the review scans once to recompute pause.json across all months.
+    expect((await svc.submitFromDashboard('done')).ok).toBe(true);
+    await svc.idle();
+    expect(readSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(readSpy.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(record().state).toBe('submitted');
+  });
+
+  test('concurrent dashboard rating during delivery removes buttons on send and uses cached record', async () => {
+    seedStore(2);
+    const readSpy = vi.mocked(readReviewRecords);
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    let calls = 0;
+    const sent: Sent[] = [];
+    const edits: Array<{ delivery: WisdomReviewDelivery; text: string }> = [];
+    const notifier: WisdomReviewNotifier = {
+      chat: () => ({ chatId: 42 }),
+      async send(chatId, text, buttons) {
+        calls += 1;
+        if (calls === 3) await secondGate;
+        const messageId = 200 + sent.length;
+        sent.push({ chatId, text, ...(buttons ? { buttons } : {}), messageId });
+        return { chatId, messageId };
+      },
+      async edit(delivery, text) {
+        edits.push({ delivery, text });
+      },
+    };
+    const { svc } = service({ notifier });
+    readSpy.mockClear();
+
+    await svc.start();
+    await vi.waitFor(() => expect(calls).toBe(3));
+    // Rate item 2 on the dashboard while its Telegram message is in flight.
+    const secondItem = record().items[1]!;
+    expect((await svc.rateFromDashboard(secondItem.token, 'helpful')).ok).toBe(true);
+    releaseSecond();
+    await svc.idle();
+
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    const finalItem = record().items[1]!;
+    expect(edits.some((e) => e.delivery.messageId === finalItem.delivery!.messageId && e.text.includes('Rated: 👍 Helpful'))).toBe(true);
   });
 });
