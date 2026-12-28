@@ -144,6 +144,7 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
    */
   private finalizing = new Map<string, { rerun: boolean }>();
   private view: WisdomReviewView | null = null;
+  private cachedRecords: Map<string, WisdomReviewRecord> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly deps: WisdomReviewServiceDeps) {
@@ -223,10 +224,10 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
 
   private async startLocked(dryRun: boolean): Promise<WisdomReviewStartResult> {
     {
-      if (!dryRun) await this.refreshLocked();
+      const existing = dryRun ? (await readReviewRecords(this.deps.reportsDir)).records : await this.refreshLocked();
       const now = this.now();
       const month = reviewMonth(now);
-      const records = (await readReviewRecords(this.deps.reportsDir)).records.map((r) => expireIfDue(r, now));
+      const records = existing.map((r) => expireIfDue(r, now));
       const same = records.find((r) => r.month === month);
       if (same) return { status: 'already_exists', month, state: same.state };
       const open = records.find((r) => !isClosed(r.state));
@@ -263,6 +264,7 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
       ], this.random);
       const record = newReviewRecord({ month, now, finishToken: this.token(), items });
       await writeReviewRecord(this.deps.reportsDir, record);
+      this.cachedRecords?.set(record.month, record);
       this.setView(record);
       this.log(`[wisdom-review] review ${month} created: ${picked.entries.length} entries, ${controls.length} controls`);
       this.deliverInBackground(month);
@@ -350,9 +352,10 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
       const beforeClosing = await this.load(month);
       if (beforeClosing && !isClosed(beforeClosing.state) && !record.telegram.closing) {
         const closing = await send(this.closingText(record), [[{ text: '✅ Finish', callbackData: `${WISDOM_REVIEW_CALLBACK_PREFIX}${record.finishToken}:f` }]]);
-        record = await this.mutate(month, (r) => ({ ...r, telegram: { ...r.telegram, closing } })) ?? record;
+        record = await this.mutate(month, (r) => markDelivered(r, this.now(), { ...r.telegram, closing, status: 'sent' })) ?? record;
+      } else {
+        await this.mutate(month, (r) => markDelivered(r, this.now(), { ...r.telegram, status: 'sent' }));
       }
-      await this.mutate(month, (r) => markDelivered(r, this.now(), { ...r.telegram, status: 'sent' }));
       this.log(`[wisdom-review] review ${month} sent to Telegram`);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
@@ -432,7 +435,7 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
     bound: (r: WisdomReviewRecord) => boolean = () => true,
   ): Promise<WisdomReviewActionResult> {
     const outcome = await this.serial(async (): Promise<RecordOutcome> => {
-      const { records } = await readReviewRecords(this.deps.reportsDir);
+      const records = await this.readAllAndCache();
       const record = records.filter(match).sort((a, b) => (a.month < b.month ? 1 : -1))[0];
       if (!record) return { ok: false, reason: 'no_review' };
       if (!bound(record)) return { ok: false, reason: 'wrong_chat' };
@@ -460,7 +463,7 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
   comment(input: { chatId: number; replyToMessageId: number; text: string }): Promise<'recorded' | 'closed' | 'not_review'> {
     const target = { chatId: input.chatId, messageId: input.replyToMessageId };
     return this.serial(async () => {
-      const { records } = await readReviewRecords(this.deps.reportsDir);
+      const records = await this.readAllAndCache();
       const record = records.find((r) => {
         const t = r.telegram;
         return [t.intro, t.closing, t.result, ...r.items.map((i) => i.delivery)].some((d) => sameMessage(d, target));
@@ -476,7 +479,7 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
   /** A comment typed in the dashboard. */
   commentFromDashboard(text: string): Promise<WisdomReviewActionResult> {
     return this.serial(async (): Promise<WisdomReviewActionResult> => {
-      const { records } = await readReviewRecords(this.deps.reportsDir);
+      const records = await this.readAllAndCache();
       const record = records.filter((r) => r.state === 'open' || r.state === 'sending' || r.state === 'submitted')
         .sort((a, b) => (a.month < b.month ? 1 : -1))[0];
       if (!record) return { ok: false, reason: 'no_review' };
@@ -524,14 +527,15 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
     });
   }
 
-  private async refreshLocked(): Promise<void> {
-    const { records } = await readReviewRecords(this.deps.reportsDir);
+  private async refreshLocked(): Promise<WisdomReviewRecord[]> {
+    const records = await this.readAllAndCache();
     const now = this.now();
     const after: WisdomReviewRecord[] = [];
     for (const r of records) {
       const next = expireIfDue(r, now);
       if (next !== r) {
         await writeReviewRecord(this.deps.reportsDir, next);
+        this.cachedRecords?.set(next.month, next);
         this.log(`[wisdom-review] review ${r.month} closed after its window: ${next.state}`);
         this.track(this.finalizeTelegram(next));
       }
@@ -543,6 +547,7 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
     }
     this.view = this.pickView(after, now);
     this.deps.onChange?.(this.view);
+    return after;
   }
 
   private async applyPause(records: WisdomReviewRecord[]): Promise<void> {
@@ -700,13 +705,25 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
     this.background.add(tracked);
   }
 
+  private async readAllAndCache(): Promise<WisdomReviewRecord[]> {
+    const { records } = await readReviewRecords(this.deps.reportsDir);
+    this.cachedRecords = new Map(records.map((r) => [r.month, r]));
+    return records;
+  }
+
   private async load(month: string): Promise<WisdomReviewRecord | undefined> {
+    if (this.cachedRecords) return this.cachedRecords.get(month);
     const { records } = await readReviewRecords(this.deps.reportsDir);
     return records.find((r) => r.month === month);
   }
 
   private async findByToken(token: string): Promise<WisdomReviewRecord | undefined> {
-    const { records } = await readReviewRecords(this.deps.reportsDir);
+    if (this.cachedRecords) {
+      for (const r of this.cachedRecords.values()) {
+        if (r.items.some((i) => i.token === token)) return r;
+      }
+    }
+    const records = await this.readAllAndCache();
     return records.find((r) => r.items.some((i) => i.token === token));
   }
 
@@ -721,10 +738,21 @@ export class WisdomReviewService implements WisdomReviewAnswerPort {
     });
   }
 
-  /** Write a record (inside the queue), then refresh the pause flag and the dashboard view. */
+  /**
+   * Write a record (inside the queue), then refresh the pause flag and the
+   * dashboard view. While the record stays open, update the in-memory cache
+   * instead of re-scanning `reviews/` on every message send or rating tap.
+   */
   private async saveLocked(record: WisdomReviewRecord): Promise<void> {
     await writeReviewRecord(this.deps.reportsDir, record);
-    const { records } = await readReviewRecords(this.deps.reportsDir);
+    const prev = this.cachedRecords?.get(record.month);
+    if (this.cachedRecords && (!isClosed(record.state) || (prev !== undefined && isClosed(prev.state)))) {
+      this.cachedRecords.set(record.month, record);
+      this.view = this.pickView([...this.cachedRecords.values()], this.now());
+      this.deps.onChange?.(this.view);
+      return;
+    }
+    const records = await this.readAllAndCache();
     if (isClosed(record.state)) await this.applyPause(records);
     this.view = this.pickView(records, this.now());
     this.deps.onChange?.(this.view);

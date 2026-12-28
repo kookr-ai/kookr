@@ -624,4 +624,49 @@ describe('replayLastClip', () => {
       expect(ofType('lucy_clip_unheard')).toHaveLength(1);
     });
   });
+
+  describe('rejected AudioContext.close() handling (#4642)', () => {
+    async function withUnhandledRejectionCheck(fn: () => Promise<void>): Promise<void> {
+      const rejections: unknown[] = [];
+      const handler = (reason: unknown) => { rejections.push(reason); };
+      process.on('unhandledRejection', handler);
+      try {
+        await fn();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      } finally {
+        process.off('unhandledRejection', handler);
+      }
+      expect(rejections).toEqual([]);
+    }
+
+    test('swallows rejected close() on release, cancellation, and decode error', async () => {
+      class RejectingCloseAudioContext extends FakeAudioContext {
+        close = vi.fn(async () => {
+          throw new Error('InvalidStateError: already closing');
+        });
+      }
+      vi.stubGlobal('AudioContext', RejectingCloseAudioContext);
+
+      await withUnhandledRejectionCheck(async () => {
+        capture();
+        expect(await replayLastClip()).toBe('started');
+        stopReplay('user_stop');
+        expect(FakeAudioContext.instances[0].close).toHaveBeenCalledTimes(1);
+
+        let release!: () => void;
+        FakeAudioContext.decodeGate = new Promise<void>((resolve) => { release = resolve; });
+        const pending = replayLastClip();
+        await Promise.resolve();
+        stopReplay('superseded');
+        release();
+        expect(await pending).toBe('cancelled');
+        expect(FakeAudioContext.instances[1].close).toHaveBeenCalledTimes(1);
+
+        FakeAudioContext.decodeGate = null;
+        FakeAudioContext.decodeFails = true;
+        expect(await replayLastClip()).toBe('error');
+        expect(FakeAudioContext.instances[2].close).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
 });

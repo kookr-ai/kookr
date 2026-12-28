@@ -44,6 +44,7 @@ function mkService(deps: {
   loopDeliveryWatchdog?: ConstructorParameters<typeof RalphLoopService>[0]['loopDeliveryWatchdog'];
   resolveDeliverySnapshot?: ConstructorParameters<typeof RalphLoopService>[0]['resolveDeliverySnapshot'];
   relaunchArbiter?: ConstructorParameters<typeof RalphLoopService>[0]['relaunchArbiter'];
+  tokenTracker?: ConstructorParameters<typeof RalphLoopService>[0]['tokenTracker'];
   terminalRelaunchEnabled?: boolean;
   terminalRelaunchMax?: number;
   now?: () => number;
@@ -61,7 +62,7 @@ function mkService(deps: {
     monitor,
     serverCwd: '/repo',
     terminalBackend,
-    tokenTracker: new TokenTracker(),
+    tokenTracker: deps.tokenTracker ?? new TokenTracker(),
     ralphCycler: deps.ralphCycler as never,
     launchFreshTaskSession: deps.launchFreshTaskSession ?? vi.fn(async () => 'unused-session'),
     completeTask: deps.completeTask ?? vi.fn(async () => undefined),
@@ -1222,6 +1223,135 @@ describe('Terminal-loop relaunch policy (issue #1901 / WS2.3)', () => {
 
     expect(launchFreshTaskSession).not.toHaveBeenCalled();
     expect(store.getTask(task.id)!.ralphLoop!.status).toBe('completed');
+  });
+});
+
+describe('Ralph catch-up token usage guards (#4641)', () => {
+  function setupCatchUp(tokenTracker: Pick<TokenTracker, 'scanTask' | 'getUsage'>) {
+    const handleStop = vi.fn().mockResolvedValue({ kind: 'noop', events: [] });
+    const built = mkService({
+      ralphCycler: { handleStop },
+      tokenTracker: tokenTracker as unknown as TokenTracker,
+    });
+    const task = built.store.createTask('catch-up usage', '/repo');
+    built.store.addSession(task.id, {
+      tmuxSession: 'agent-1',
+      agentType: 'claude-code',
+      cwd: '/repo',
+      createdAt: new Date('2026-08-02T00:00:00Z'),
+      lastStatus: 'running',
+      claudeSessionId: 'runtime-1',
+      transcriptPath: '/root.jsonl',
+    });
+    setStoredLoop(built.store, task.id, baseLoop({ ownerSessionId: 'agent-1' }));
+    const stopEvent: AgentEvent = {
+      type: 'stop',
+      sessionId: 'runtime-1',
+      transcriptPath: '/root.jsonl',
+      turnId: 'turn-catch-up',
+      lastMessage: 'done',
+    };
+    built.monitor.processEvents('agent-1', [stopEvent]);
+    return { ...built, task, stopEvent, handleStop };
+  }
+
+  test('does not overwrite nonzero stored spend with all-zero usage when changed is false', async () => {
+    const tokenTracker = {
+      scanTask: vi.fn(async () => false),
+      getUsage: vi.fn(() => ({
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+      })),
+    };
+    const { store, service, task, stopEvent, handleStop } = setupCatchUp(tokenTracker);
+    const stored = {
+      inputTokens: 1000,
+      outputTokens: 200,
+      cacheReadTokens: 500,
+      cacheWriteTokens: 0,
+      costUsd: 1.25,
+      model: 'claude-sonnet-4-6',
+      pricingQuality: 'exact' as const,
+    };
+    store.updateTokenUsage(task.id, stored);
+    const updateSpy = vi.spyOn(store, 'updateTokenUsage');
+
+    await service.handleStopEvent(task, 'agent-1', stopEvent);
+
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(store.getTask(task.id)?.tokenUsage).toEqual(stored);
+    expect(handleStop).toHaveBeenCalledWith(store, expect.objectContaining({ cumulativeCostUsd: 1.25 }));
+  });
+
+  test('persists usage when only model or pricingQuality changes', async () => {
+    const baseUsage = {
+      inputTokens: 1000,
+      outputTokens: 200,
+      cacheReadTokens: 500,
+      cacheWriteTokens: 0,
+      costUsd: 1.25,
+      model: 'claude-sonnet-4-6',
+      pricingQuality: 'estimated' as const,
+    };
+    let nextUsage: typeof baseUsage & { model: string; pricingQuality: 'estimated' | 'exact' } = {
+      ...baseUsage,
+      model: 'claude-opus-4-6',
+      pricingQuality: 'estimated',
+    };
+    const tokenTracker = {
+      scanTask: vi.fn(async () => false),
+      getUsage: vi.fn(() => nextUsage),
+    };
+    const { store, service, task, stopEvent } = setupCatchUp(tokenTracker);
+    store.updateTokenUsage(task.id, baseUsage);
+
+    await service.handleStopEvent(task, 'agent-1', stopEvent);
+    expect(store.getTask(task.id)?.tokenUsage?.model).toBe('claude-opus-4-6');
+
+    nextUsage = { ...nextUsage, pricingQuality: 'exact' };
+    const secondStop: AgentEvent = {
+      type: 'stop',
+      sessionId: 'runtime-1',
+      transcriptPath: '/root.jsonl',
+      turnId: 'turn-catch-up-2',
+      lastMessage: 'done',
+    };
+    await service.handleStopEvent(task, 'agent-1', secondStop);
+    expect(store.getTask(task.id)?.tokenUsage?.pricingQuality).toBe('exact');
+  });
+
+  test('logs a warning and preserves stored spend when scanTask throws', async () => {
+    const tokenTracker = {
+      scanTask: vi.fn(async () => {
+        throw new Error('transcript unreadable');
+      }),
+      getUsage: vi.fn(() => undefined),
+    };
+    const { store, service, task, stopEvent, handleStop } = setupCatchUp(tokenTracker);
+    const stored = {
+      inputTokens: 800,
+      outputTokens: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.75,
+    };
+    store.updateTokenUsage(task.id, stored);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      await service.handleStopEvent(task, 'agent-1', stopEvent);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`[ralph-loop-service] catch-up token scan failed for task ${task.id}:`),
+        'transcript unreadable',
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+    expect(store.getTask(task.id)?.tokenUsage).toEqual(stored);
+    expect(handleStop).toHaveBeenCalledWith(store, expect.objectContaining({ cumulativeCostUsd: 0.75 }));
   });
 });
 
