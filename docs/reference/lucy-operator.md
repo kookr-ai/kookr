@@ -12,6 +12,9 @@ machine, the measurements taken when it was built, and its limits.
 
 The avatar panel's hands-free talk ([Lucy live](lucy-live.md)) answers through the helper model, and
 switches to this conversation whenever launching is on (the default; `KOOKR_LUCY_LAUNCH=0` turns it off).
+For the day-to-day UI (the side column, minimised bubble decision cards, and the 3-column Desk via
+`Alt+Shift+L` or `/?lucy=room`), see [Using Lucy](../user-guide.md#using-lucy). For a quick provider
+and cost summary, see [Lucy and DeepSeek Flash](../configuration.md#lucy-and-deepseek-flash).
 
 ## Setup
 
@@ -101,6 +104,8 @@ operator to a snooze control that does not exist.
 | `read_board` | The board again, freshly built |
 | `read_task` | One task: what it was asked to do, where it runs, what it waits for, its closing summary. When Kookr knows the state of the pull requests from the task's own work, it says so on a line of its own facts, outside the marked block of task text: `Pull requests from its work: PR #12 merged, PR #15 open`. A pull request that the task's request only cites is not listed there (it is not the task's delivery); it stays a plain link with no state. The board says the same, more briefly, on the task lines it shows |
 | `read_task_output` | What a task's terminal shows: the last 40 lines of the rendered screen (a running task), or of the tail saved when it ended |
+| `read_task_changes` | What files a task changed (churn counts, commits ahead, uncommitted status, last commit subject, up to 40 files sorted by churn), or pass `file` to inspect bounded unified diff hunks for one path in the task's change list. Falls back to the task's own pull request files when its worktree is gone |
+| `read_pr` | Cached in-memory GitHub state for a task's own pull requests (excluding prompt-cited PRs): mergeability, review decision, failing and pending CI check names, unresolved review threads, and integration-train delivery or revert details. Zero extra GitHub API calls |
 | `read_questions` | Every `kookr ask` question still waiting for the operator, not only the few the board shows: those whose task is still waiting first, then the one that closes soonest. Each line says who asked, how long ago, when it closes, whether its task has finished (then nothing is blocked on it, it only asks for an opinion), and the question and choices, which are task text and arrive marked as untrusted. At most 40 questions and about 8,000 characters; a cut is stated ("and N more questions not listed"). The board lists its few questions in the same order and ends with a line that points here. When she may act, each question also carries a short code (`qf00d`, from the question's id), its choices are numbered, and its line says whether it takes only a listed choice or also the operator's own words: that is what `propose_answer` points at |
 | `read_spend` | `window` (`24h` or `7d`, default `24h`). What the agents cost in that span: the total from tasks that started in it, the change against the span before, the share of those tasks with a known cost, how many older tasks were also worked on (their spend is not split), the spend by project (ten largest) and the five costliest tasks. Project and task names are marked untrusted |
 | `show_task` | A short confirmation; it asks the dashboard to open the task (a `screen` event in the stream) |
@@ -652,6 +657,21 @@ nothing to call that changes a task.
 
 Two earlier runs of the same seven questions on earlier builds the same day gave the same behaviour,
 with whole turns between 0.6 and 3.1 s.
+
+## DeepSeek Flash setup and monthly cost guide
+
+Set `KOOKR_BASETEN_API_KEY` (default, `deepseek-ai/DeepSeek-V4.1-Flash-Fast`) or
+`KOOKR_OPENROUTER_API_KEY` (`deepseek/deepseek-v4.1-flash-1214`) and restart Kookr. Tune thinking
+depth with `KOOKR_LUCY_OPERATOR_REASONING` (`none`, `low`, `medium`, or `high`; default `medium`).
+Use `KOOKR_LUCY_OPERATOR_PROVIDER=openrouter` only if you want OpenRouter when both keys are set;
+`KOOKR_LUCY_OPERATOR_PROVIDERS` is OpenRouter-only.
+
+The 3-column Desk, bubble decision cards, opening briefings, task-event notices, permission cards,
+and `read_pr` make zero LLM calls (`$0/month`). At the measured `$0.00003–$0.00024` per interactive
+turn above, typical usage is roughly **`$0.20–$3/month`** — well under a `$20/month` budget even with
+hundreds of turns per day. Check real spend in the `lucyOperator` block of `GET /api/diagnostic` or
+in `operator_turn` lines of `~/.kookr/lucy-interactions.jsonl`. See
+[Lucy and DeepSeek Flash](../configuration.md#lucy-and-deepseek-flash) for the full table.
 
 ## Limits
 

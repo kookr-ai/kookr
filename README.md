@@ -28,6 +28,7 @@ You run several Claude Code, Codex CLI, or Grok Build agents in parallel. One lo
 - **Detects common blockers** such as permission prompts, repeated errors, idle/stopped agents, and stuck work.
 - **Routes your attention** to the agent that most needs a human response.
 - **Lets you reply from one dashboard** without switching terminals.
+- **Includes Lucy, a built-in supervision assistant** with a side column, bubble decision cards when minimised, and a 3-column Desk (`Alt+Shift+L`).
 - **Runs locally** on your machine, with optional integrations for AI suggestions, speech, Telegram, GitHub state, schedules, and playbooks.
 
 ## Quick Start
@@ -104,7 +105,8 @@ See [CLI Reference](docs/reference/cli.md) for `kookr spawn`, `kookr status`, an
 | --- | --- |
 | Install Kookr and run the first agent | [Getting Started](docs/getting-started.md) |
 | Use the dashboard day to day | [User Guide](docs/user-guide.md) |
-| Configure optional features | [Configuration](docs/configuration.md) |
+| Supervise tasks with Lucy and her 3-column Desk | [Using Lucy](docs/user-guide.md#using-lucy) · [Lucy Operator](docs/reference/lucy-operator.md) |
+| Configure optional features and DeepSeek Flash cost | [Configuration](docs/configuration.md#lucy-and-deepseek-flash) |
 | Fix setup or runtime issues | [Troubleshooting](docs/troubleshooting.md) |
 | Develop Kookr itself | [Development](docs/development.md) |
 | Understand test suites and coverage reports | [Testing](docs/testing.md) |

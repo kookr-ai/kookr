@@ -136,6 +136,7 @@ For Kookr development, keep the production-style instance open for real supervis
 Optional features are off by default:
 
 - AI task names and response suggestions
+- Lucy operator conversation and 3-column Desk (`Alt+Shift+L` or `/?lucy=room`), enabled automatically when a Baseten or OpenRouter key is configured — see [Using Lucy](user-guide.md#using-lucy), [Lucy and DeepSeek Flash](configuration.md#lucy-and-deepseek-flash), and [Lucy Operator](reference/lucy-operator.md)
 - Speech-to-text and text-to-speech
 - Telegram remote chat
 - Permission bypass for supervised agents
