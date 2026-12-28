@@ -133,6 +133,8 @@ import { handleWsConnection, type WsConnectionDeps } from './ws-connection-handl
 import { createStandingOrdersStore, defaultStandingOrdersPath } from './lucy-operator/standing-orders-store.js';
 import { createLucyStateStore, defaultLucyStatePath } from './lucy-operator/lucy-state-store.js';
 import { CONVERSATION_TTL_MS } from './lucy-operator/service.js';
+import { attachLucySpendLedger } from '../core/lucy-operator/diagnostics.js';
+import { createLucySpendLedger, defaultLucySpendLedgerPath, resolveLucyBudgetConfig } from '../core/lucy-operator/spend-ledger.js';
 import { createLucyInteractionLog, defaultLucyInteractionLogPath } from './lucy-interaction-log.js';
 import { resolveLucyOperatorConfig, type LucyOperatorConfigResult } from './lucy-operator/config.js';
 import { QuotaAdapter } from '../adapters/quota-adapter.js';
@@ -3367,6 +3369,13 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   // What the operator told her to always do (issue #4394): read into her instructions each turn.
   const lucyStandingOrders = createStandingOrdersStore({ filePath: defaultStandingOrdersPath(kookrDir) });
   const lucyStateStore = createLucyStateStore({ filePath: defaultLucyStatePath(kookrDir), retentionMs: CONVERSATION_TTL_MS });
+  // Durable 30-day DeepSeek Flash spend ledger (issue #4390). Independent of `lucyInteractionLog`;
+  // stays in memory under Vitest so tests never leave files behind.
+  const lucySpendLedger = createLucySpendLedger({
+    ...(process.env.VITEST ? {} : { filePath: defaultLucySpendLedgerPath(kookrDir) }),
+    getBudget: () => resolveLucyBudgetConfig(process.env, currentSettings),
+  });
+  attachLucySpendLedger(lucySpendLedger);
   const lucyInteractionLog = createLucyInteractionLog({
     filePath: lucyInteractionLogPath,
     isEnabled: () => currentSettings.lucyInteractionLog,
@@ -5155,6 +5164,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       console.error('Error flushing pending task-state save on shutdown:', err);
     }
     await lucyStateStore.flush();
+    await lucySpendLedger.flush();
     stopWebhookObserver?.();
     stopDeliveryTraceObserver();
     stopLucyNeedsInputObserver();

@@ -434,4 +434,72 @@ describe('Self-Diagnostic', () => {
       ['ws-broadcast-rate', 'websocket (system-wide)', 'critical'],
     ]);
   });
+
+  // --- lucy-monthly-budget ---
+
+  const lucyBase = {
+    schemaVersion: 'lucy-operator-diagnostics.v1' as const,
+    generatedAt: 1000,
+    turns: 0,
+    byEnd: {},
+    boardReplies: 0,
+    modelCalls: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsd: 0,
+    turnsWithCost: 0,
+    averageTurnMs: 0,
+    maxTurnMs: 0,
+    averageFirstTextMs: null,
+    monthlyBudgetUsd: 20,
+    dailyBurstBudgetUsd: 2,
+    costBasis: 'estimated' as const,
+  };
+
+  test('lucy-monthly-budget: emits no finding below 80% monthly and below daily burst', () => {
+    const report = runDiagnostic(makeInput({
+      lucyOperator: { ...lucyBase, spent24hUsd: 1.5, spent30dUsd: 15.99, budgetState: 'ok' },
+    }));
+    expect(report.findings.filter((f) => f.checkId === 'lucy-monthly-budget')).toEqual([]);
+  });
+
+  test('lucy-monthly-budget: emits warning at >= 80% monthly (even at low uptime)', () => {
+    const report = runDiagnostic(makeInput({
+      uptimeMs: 10_000,
+      lucyOperator: { ...lucyBase, spent24hUsd: 0.5, spent30dUsd: 16, budgetState: 'soft_cap' },
+    }));
+    expect(expectSingleFinding(report, 'lucy-monthly-budget')).toMatchObject({
+      severity: 'warning',
+      observed: 16,
+      threshold: 16,
+      scope: 'lucy-operator',
+    });
+  });
+
+  test('lucy-monthly-budget: emits warning when daily burst cap triggers eco mode under 80% monthly', () => {
+    const report = runDiagnostic(makeInput({
+      lucyOperator: { ...lucyBase, spent24hUsd: 2.25, spent30dUsd: 2.25, budgetState: 'soft_cap' },
+    }));
+    expect(expectSingleFinding(report, 'lucy-monthly-budget')).toMatchObject({
+      severity: 'warning',
+      observed: 2.25,
+      threshold: 2,
+      scope: 'lucy-operator',
+    });
+  });
+
+  test('lucy-monthly-budget: emits critical at >= 100% monthly', () => {
+    const report = runDiagnostic(makeInput({
+      uptimeMs: 10_000,
+      lucyOperator: { ...lucyBase, spent24hUsd: 1, spent30dUsd: 20, budgetState: 'hard_cap' },
+    }));
+    const finding = expectSingleFinding(report, 'lucy-monthly-budget');
+    expect(finding).toMatchObject({
+      severity: 'critical',
+      observed: 20,
+      threshold: 20,
+      scope: 'lucy-operator',
+    });
+    expect(finding.description).toContain('estimated');
+  });
 });

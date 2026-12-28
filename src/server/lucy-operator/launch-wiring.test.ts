@@ -24,7 +24,9 @@ vi.mock('../../core/project-identity.js', async (importOriginal) => ({
   },
 }));
 
-import { buildLucyLaunchController, kookrOwnProjectId, lucyLaunchableProjects, lucyLaunchRoomCheck, selectLaunchableProjects } from './launch-wiring.js';
+import { buildLucyLaunchController, kookrOwnProjectId, lucyLaunchableProjects, lucyLaunchRoomCheck, lucyWriterCall, selectLaunchableProjects } from './launch-wiring.js';
+import { getLucyOperatorDiagnosticsSnapshot, resetLucyOperatorDiagnosticsForTest } from '../../core/lucy-operator/diagnostics.js';
+import type { LucyModelPort } from '../../core/lucy-operator/model-port.js';
 
 const activeTask = (id: string) => ({ id, status: 'inProgress', sessions: [{ tmuxSession: `s-${id}`, lastStatus: 'running' }], createdAt: new Date(), updatedAt: new Date() });
 
@@ -283,5 +285,31 @@ describe('buildLucyLaunchController', () => {
     expect(sent.map((m) => Object.keys(m as object).filter((k) => ['proposal', 'outcome'].includes(k)))).toEqual([['proposal'], ['outcome']]);
     // Never through the broadcast that read-only viewers also receive.
     expect(everyone).toEqual([]);
+  });
+});
+
+describe('lucyWriterCall usage accounting (issue #4390)', () => {
+  test('captures finish usage and estimates cost into diagnostics when provider omits costUsd', async () => {
+    resetLucyOperatorDiagnosticsForTest();
+    const model: LucyModelPort = () => (async function* () {
+      yield { type: 'text', delta: '{"ok":true}' };
+      yield {
+        type: 'finish',
+        finishReason: 'stop',
+        usage: { inputTokens: 1_000_000, cachedInputTokens: 200_000, outputTokens: 100_000, costUsd: null },
+      };
+    })();
+    const write = lucyWriterCall(model, 600, { modelName: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast' });
+    const text = await write({ system: 's', operatorWords: ['launch it'] });
+    expect(text).toBe('{"ok":true}');
+
+    const snap = getLucyOperatorDiagnosticsSnapshot();
+    // 0.8M * 0.60 + 0.2M * 0.012 + 0.1M * 2.40 = 0.48 + 0.0024 + 0.24 = 0.7224
+    expect(snap.writerCalls30d).toBe(1);
+    expect(snap.inputTokens30d).toBe(1_000_000);
+    expect(snap.cachedInputTokens30d).toBe(200_000);
+    expect(snap.outputTokens30d).toBe(100_000);
+    expect(snap.estimatedCostUsd).toBeCloseTo(0.7224, 6);
+    expect(snap.costBasis).toBe('estimated');
   });
 });

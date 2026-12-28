@@ -33,6 +33,8 @@ export interface LucyActionWiring {
   lifecycleCommands?: Pick<TaskLifecycleCommands, 'completeTask'>;
   /** A new action card is about to be held: the launch controller drops its own. */
   onHeld?: () => void;
+  /** Model id used for fallback cost estimation when the provider omits `costUsd`. */
+  modelName?: string;
 }
 
 /**
@@ -96,7 +98,7 @@ export function buildLucyActionController(
     getAsks: () => (deps.asks?.service
       ? listOperatorAsks(deps.asks.service.all(), Date.now(), (taskId) => deps.taskStore.getTask(taskId)?.name, (taskId) => deps.taskStore.getTask(taskId)?.status)
       : []),
-    writeText: lucyWriterCall(model, 600),
+    writeText: lucyWriterCall(model, 600, { modelName: wiring.modelName }),
     ...(answerAsk ? { answerAsk: (input) => answerAsk(input, { actor: LUCY_OPERATOR_ACTOR_ID }) } : {}),
     sendReply: async (sessionId, text) => {
       if (ports?.submitReply) {
