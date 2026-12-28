@@ -154,3 +154,18 @@ error â€” missing clone, no network, crash, non-zero exit, upstream file move â€
 swallowed and reported as "unavailable" in the completion summary, so a scheduled
 fire can never break anything. This mirrors agent-notebook's DP-6 (the notebook
 core stays offline; all the janitor's intelligence runs out-of-band).
+
+## Companion out-of-band step: shelf descriptions
+
+Because the janitor sweep is strictly read-only, seeding missing `# desc:`
+headers from `plugin/notebooks/shelves.json` runs separately and out-of-band
+(never inside `bin/nb.js` and never inside `nb-janitor.md`):
+
+```bash
+node scripts/apply-shelf-descriptions.mjs --dry-run
+node scripts/apply-shelf-descriptions.mjs
+```
+
+Run it after updating `plugin/notebooks/shelves.json` (or from a separate
+operator maintenance cron). It is idempotent, never creates a missing shelf,
+never overwrites a human description, and skips legacy-slug and 0-byte shelves.

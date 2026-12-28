@@ -302,7 +302,11 @@ only through `nb`, never by editing a shelf file.
   base as `<trigger> (only in <slug>)`, so a new base needs one trigger, not one
   per repo. It never creates a shelf, never overwrites a human description,
   and skips legacy-slug shelves (the migration empties them, and `nb` keeps an
-  emptied *described* shelf as a 0-lesson row forever) and 0-byte files.
+  emptied *described* shelf as a 0-lesson row forever) and 0-byte files. Run it
+  out-of-band (never from `bin/nb.js` or the read-only `nb-janitor.md` sweep),
+  for example after updating `plugin/notebooks/shelves.json` or from a separate
+  operator maintenance cron (`node scripts/apply-shelf-descriptions.mjs --dry-run`,
+  then without `--dry-run`).
 - **`scripts/migrate-notebook-slugs.mjs`** folds legacy-slug shelves into the
   canonical ones; **`scripts/promote-notebook-lessons.mjs`** finds lessons that
   several repos' project shelves share. Both are **dry-run by default**; `--apply`
