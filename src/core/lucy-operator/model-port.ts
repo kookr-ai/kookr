@@ -28,6 +28,8 @@ export type LucyChatMessage =
 
 export interface LucyModelUsage {
   inputTokens: number;
+  /** Subset of `inputTokens` served from prompt cache when reported by the provider. */
+  cachedInputTokens?: number;
   outputTokens: number;
   /** What the provider charged for this call, in US dollars; null when it did not say. */
   costUsd: number | null;
@@ -52,6 +54,12 @@ export interface LucyModelRequest {
   tools: readonly LlmFunctionTool[];
   /** Upper bound on the tokens the model may write in this call. */
   maxOutputTokens: number;
+  /**
+   * Optional per-call ceiling on reasoning effort (set by Lucy's soft budget
+   * guardrail). Adapters clamp higher configured efforts down to this level
+   * without raising `'none'` or overriding a disabled field.
+   */
+  reasoningCap?: 'none' | 'low';
   signal?: AbortSignal;
 }
 

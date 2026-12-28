@@ -106,6 +106,12 @@ export interface TaskNamerHealthSnapshot {
  * `lastFailure` is one sentence built from checked fields only (never the provider's own text).
  * Times are ISO-8601, since the server started; `breakerOpen` means calls are being refused for a minute.
  */
+/** Whether Lucy's rolling 30-day spend is under cap, in eco mode, or blocking model calls. */
+export type LucyBudgetState = 'ok' | 'soft_cap' | 'hard_cap';
+
+/** Whether recorded Lucy USD spend came from provider billing, local rate estimates, both, or neither yet. */
+export type LucyCostBasis = 'reported' | 'estimated' | 'mixed' | 'none';
+
 export interface LucyOperatorHealth {
   configured: boolean;
   /** The service her model is called on; null when she is not configured. */
@@ -115,6 +121,18 @@ export interface LucyOperatorHealth {
   lastFailureAt: string | null;
   lastFailure: string | null;
   breakerOpen: boolean;
+  /** Spend recorded in the current UTC day bucket (resets at 00:00 UTC). */
+  spent24hUsd: number;
+  /** Spend recorded across the rolling 30-day ledger window (survives restarts). */
+  spent30dUsd: number;
+  /** Configured 30-day USD ceiling before Lucy falls back to offline board mode. */
+  monthlyBudgetUsd: number;
+  /** Configured daily burst USD ceiling that triggers eco mode. */
+  dailyBurstBudgetUsd: number;
+  budgetState: LucyBudgetState;
+  costBasis: LucyCostBasis;
+  /** True when eco mode (soft cap or hard cap) pauses background/proactive LLM calls. */
+  proactivePaused: boolean;
 }
 
 /** Slim helper-LLM pause / storm view published on GET `/api/health`. */
@@ -165,16 +183,37 @@ export interface LucyOperatorDiagnosticsSnapshot {
   byEnd: Partial<Record<LucyTurnEnd, number>>;
   /**
    * Turns the model could not answer, so the reply was written from the board (`source: 'board'`).
-   * They are also counted under `answered`; this is the number that shows a failing model.
+   * Model-failure board fallbacks are still counted under `answered` (issue #4279); budget-triggered
+   * board fallbacks are counted under `budgetBoardReplies` instead.
    */
   boardReplies: number;
+  /** Turns short-circuited to `boardReply` because Lucy reached her monthly USD budget (excluded from `byEnd.answered`). */
+  budgetBoardReplies?: number;
   /** Model calls over all turns (a turn makes one to four). */
   modelCalls: number;
   inputTokens: number;
+  cachedInputTokens?: number;
   outputTokens: number;
-  /** What the provider charged over all turns, in US dollars. Counts only turns where it reported a price. */
+  /** What the provider charged over all turns since startup, in US dollars. Counts only turns where a cost was known. */
   costUsd: number;
   turnsWithCost: number;
+  /** Rolling UTC-day spend from the durable spend ledger. */
+  spent24hUsd?: number;
+  /** Rolling 30-day spend from the durable spend ledger (reported + estimated). */
+  spent30dUsd?: number;
+  reportedCostUsd?: number;
+  estimatedCostUsd?: number;
+  monthlyBudgetUsd?: number;
+  dailyBurstBudgetUsd?: number;
+  budgetState?: LucyBudgetState;
+  costBasis?: LucyCostBasis;
+  proactivePaused?: boolean;
+  turns30d?: number;
+  writerCalls30d?: number;
+  liveCalls30d?: number;
+  inputTokens30d?: number;
+  cachedInputTokens30d?: number;
+  outputTokens30d?: number;
   averageTurnMs: number;
   maxTurnMs: number;
   /** Average time to the first piece of her reply; null when no turn produced text. */

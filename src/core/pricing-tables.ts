@@ -15,7 +15,7 @@
  * The dual API is documented in §Pricing-tables of the RFC.
  */
 export interface ModelPricing {
-  vendor: 'anthropic' | 'openai';
+  vendor: 'anthropic' | 'openai' | 'deepseek';
   /** ISO date the rate was verified against the vendor's published pricing. */
   lastVerified: string;
   inputPerMTok: number;
@@ -100,6 +100,18 @@ export const MODEL_PRICING: Record<string, ModelPricing> = {
   'gpt-5-mini':        { vendor: 'openai',    lastVerified: '2026-05-08', inputPerMTok: 0.25, outputPerMTok: 2,    cacheWritePerMTok: 0, cacheReadPerMTok: 0.025 },
   'o3':                { vendor: 'openai',    lastVerified: '2026-05-08', inputPerMTok: 2,    outputPerMTok: 8,    cacheWritePerMTok: 0, cacheReadPerMTok: 0.20  },
   'o3-mini':           { vendor: 'openai',    lastVerified: '2026-05-08', inputPerMTok: 1.10, outputPerMTok: 4.40, cacheWritePerMTok: 0, cacheReadPerMTok: 0.11  },
+
+  // DeepSeek Flash (used by Lucy operator, Lucy live, and helper models)
+  // Verified 2026-12-28 against openrouter.ai and baseten.co.
+  // - OpenRouter reports exact `usage.cost` directly; these rows are fallback
+  //   estimates when a response omits `costUsd`.
+  // - Baseten omits `usage.cost`, so Lucy estimates spend from these rates.
+  //   Baseten lists DeepSeek-V4.1-Flash-Fast at $0.60/$2.40 per MTok (the
+  //   1214 Fast variant is $0.50/$2.00); we use the conservative $0.60/$2.40
+  //   rate so the monthly guardrail does not underestimate Baseten spend.
+  'deepseek/deepseek-v4.1-flash-1214':     { vendor: 'deepseek', lastVerified: '2026-12-28', inputPerMTok: 0.02, outputPerMTok: 0.10, cacheWritePerMTok: 0, cacheReadPerMTok: 0.002 },
+  'deepseek/deepseek-v4.1-flash-1017':     { vendor: 'deepseek', lastVerified: '2026-12-28', inputPerMTok: 0.04, outputPerMTok: 0.30, cacheWritePerMTok: 0, cacheReadPerMTok: 0.004 },
+  'deepseek-ai/DeepSeek-V4.1-Flash-Fast':  { vendor: 'deepseek', lastVerified: '2026-12-28', inputPerMTok: 0.60, outputPerMTok: 2.40, cacheWritePerMTok: 0, cacheReadPerMTok: 0.012 },
 };
 
 /**
@@ -215,4 +227,31 @@ export function estimateCost(
     + (cacheWriteTokens / 1_000_000) * pricing.cacheWritePerMTok
     + (cacheReadTokens / 1_000_000) * pricing.cacheReadPerMTok
   );
+}
+
+/**
+ * Estimate USD cost for a model whose provider omitted `costUsd` (e.g. Baseten),
+ * using strict exact-match {@link lookupPricing} so unknown models return `null`
+ * instead of falling back to Sonnet pricing.
+ *
+ * `inputTokens` is gross prompt tokens (including any `cachedInputTokens`), matching
+ * OpenAI/OpenRouter/Baseten chat-completion usage payloads; cached tokens are
+ * subtracted before charging the uncached input rate.
+ */
+export function estimateModelCost(
+  model: string | undefined,
+  inputTokens: number,
+  outputTokens: number,
+  cachedInputTokens = 0,
+): number | null {
+  if (!model) return null;
+  const pricing = lookupPricing(model);
+  if (!pricing) return null;
+  const safeInput = Number.isFinite(inputTokens) && inputTokens > 0 ? inputTokens : 0;
+  const safeOutput = Number.isFinite(outputTokens) && outputTokens > 0 ? outputTokens : 0;
+  const safeCached = Number.isFinite(cachedInputTokens) && cachedInputTokens > 0
+    ? Math.min(safeInput, cachedInputTokens)
+    : 0;
+  const cost = estimateCost(safeInput - safeCached, safeOutput, 0, safeCached, pricing);
+  return Number.isFinite(cost) && cost >= 0 ? cost : null;
 }
