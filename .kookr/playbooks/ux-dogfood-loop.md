@@ -308,10 +308,12 @@ whether to proceed to implementation.
    add regression tests, run targeted `pnpm exec vitest run <files>` plus the
    repo typecheck, commit conventionally, and **not push**.
 4. Review each agent's diff and test results yourself before reporting.
-5. Push each verified branch, open its pull request and merge it once the gates
-   pass (the delivery cycle; do not ask). A UI change waits for its approved
-   proposal first. Report the branches, pull requests and
-   their final state.
+5. Push each verified branch, open its pull request and merge it **one at a time**
+   once the gates pass (the delivery cycle; do not ask) — do not run parallel
+   `git push` gates across worktrees. `scripts/heavy-job-lease.sh` also
+   serializes pre-push gates and GPU jobs launched through it host-wide
+   (`KOOKR_HEAVY_JOB_SLOTS`, default 1). A UI change waits for its approved
+   proposal first. Report the branches, pull requests and their final state.
    Gates passed is not yet the moment to merge: the merging waits for Phase 5, when every pull
    request is open (see "Merge last" there).
 

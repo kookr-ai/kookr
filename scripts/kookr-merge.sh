@@ -108,6 +108,14 @@ if [[ -f "$KOOKR_MERGE_DIR/lib/delivery-gate.sh" ]]; then
   source "$KOOKR_MERGE_DIR/lib/delivery-gate.sh"
 fi
 
+# Host-wide heavy-job lease helper (issue #4617); absent => behave as before.
+# Held only around local git/patch-id work and the final merge step, never
+# during the long network poll in watch_checks.
+if [[ -f "$KOOKR_MERGE_DIR/heavy-job-lease.sh" ]]; then
+  # shellcheck source=heavy-job-lease.sh
+  source "$KOOKR_MERGE_DIR/heavy-job-lease.sh"
+fi
+
 # --- local-gate literals (never-executed CI waiver, issue #3396) ---
 # A never-executed (billing/quota) block is waived only by the local-verified
 # label plus a comment with this marker AND a `local-gate-head-sha:` line equal
@@ -236,6 +244,9 @@ summary_merged() {
 # installed only after the arguments are parsed, so usage errors print none.
 summary_on_exit() {
   local rc=$?
+  if declare -F heavy_job_lease_release >/dev/null; then
+    heavy_job_lease_release || true
+  fi
   if (( rc != 0 )) && [[ "$SUMMARY_PRINTED" == "0" ]]; then
     {
       echo "kookr-merge: summary: PR #$PR was NOT merged"
@@ -547,10 +558,20 @@ require_review_verdict() {
   if [[ "$(run_gate_program need-pid)" == "true" ]]; then
     if [[ -n "$REPO_SLUG" ]] && ! checkout_matches_repo; then
       echo "kookr-merge: this checkout is not $REPO_SLUG; cannot compute the PR patch id, using the head-SHA rule alone" >&2
-    elif [[ -x "$KOOKR_MERGE_DIR/review-patch-id.sh" ]] \
-        && current_pid="$("$KOOKR_MERGE_DIR/review-patch-id.sh" --pr "$PR" --expect-head "$head_sha" ${REPO_ARG[@]+"${REPO_ARG[@]}"} | tr '[:upper:]' '[:lower:]')" \
-        && [[ -n "$current_pid" ]]; then
-      :
+    elif [[ -x "$KOOKR_MERGE_DIR/review-patch-id.sh" ]]; then
+      if declare -F heavy_job_lease_acquire >/dev/null; then
+        heavy_job_lease_acquire "kookr-merge-patch-id:#$PR" || true
+      fi
+      if current_pid="$("$KOOKR_MERGE_DIR/review-patch-id.sh" --pr "$PR" --expect-head "$head_sha" ${REPO_ARG[@]+"${REPO_ARG[@]}"} | tr '[:upper:]' '[:lower:]')" \
+          && [[ -n "$current_pid" ]]; then
+        :
+      else
+        current_pid=""
+        echo "kookr-merge: could not compute the PR patch id; using the head-SHA rule alone" >&2
+      fi
+      if declare -F heavy_job_lease_release >/dev/null; then
+        heavy_job_lease_release || true
+      fi
     else
       current_pid=""
       echo "kookr-merge: could not compute the PR patch id; using the head-SHA rule alone" >&2
@@ -1516,6 +1537,9 @@ fi
 # Both leave the squash commit message to GitHub's server-side default, so the
 # resulting history is identical whichever path runs. Neither passes
 # --delete-branch: the branch is deleted through the API below (issue #3641).
+if declare -F heavy_job_lease_acquire >/dev/null; then
+  heavy_job_lease_acquire "kookr-merge:#$PR" || true
+fi
 cli_merge=1
 merge_refused_next="run gh pr view $PR${REPO_SLUG:+ --repo $REPO_SLUG} --json state,mergeStateStatus,commits; if the head moved, get a new review verdict for it; then run: $(rerun_command)"
 if [[ -z "${REVIEW_HEAD_SHA:-}" ]]; then
@@ -1530,6 +1554,9 @@ else
   merge_pinned_via_api "$REVIEW_HEAD_SHA" \
     || refuse 1 "the merge call (REST, pinned to ${REVIEW_HEAD_SHA:0:12})" "GitHub refused the merge (error above); the head may have moved since the review" "$merge_refused_next"
   cli_merge=0
+fi
+if declare -F heavy_job_lease_release >/dev/null; then
+  heavy_job_lease_release || true
 fi
 
 if [[ "$cli_merge" -eq 1 ]]; then

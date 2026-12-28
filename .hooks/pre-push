@@ -486,6 +486,32 @@ else
     trap - EXIT
   fi
 
+  # Acquire host-wide heavy-job lease (#4617) after fast-fail checks and after
+  # clearing the portability temp-file trap above, so concurrent pushes across
+  # worktrees run their type-check/test gates one at a time (or up to
+  # KOOKR_HEAVY_JOB_SLOTS) and log while waiting.
+  _LEASE_HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd -P) || _LEASE_HOOK_DIR=""
+  _HEAVY_LEASE_HELPER=""
+  for _lease_root in "$_LEASE_HOOK_DIR/.." "$REPO_ROOT"; do
+    if [ -f "$_lease_root/scripts/heavy-job-lease.sh" ]; then
+      _HEAVY_LEASE_HELPER="$_lease_root/scripts/heavy-job-lease.sh"
+      break
+    fi
+  done
+  if [ -n "$_HEAVY_LEASE_HELPER" ]; then
+    # shellcheck disable=SC1090
+    . "$_HEAVY_LEASE_HELPER"
+    _LEASE_LABEL="pre-push:$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    if ! heavy_job_lease_acquire "$_LEASE_LABEL"; then
+      echo ""
+      echo "Push rejected: could not acquire heavy-job lease."
+      exit 1
+    fi
+    trap 'heavy_job_lease_release' EXIT
+    trap 'heavy_job_lease_release; exit 130' INT
+    trap 'heavy_job_lease_release; exit 143' TERM
+  fi
+
   echo "Type-checking server..."
   if ! pnpm build:server; then
     echo ""

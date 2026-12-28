@@ -137,7 +137,11 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
 `;
 
   function run(extraEnv: Record<string, string | undefined> = {}): { status: number; stdout: string; stderr: string } {
-    const cleanEnv: NodeJS.ProcessEnv = { ...process.env, PATH: `${binDir}:${process.env.PATH}` };
+    const cleanEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${binDir}:${process.env.PATH}`,
+      KOOKR_HEAVY_JOB_LEASE_DIR: join(binDir, 'lease'),
+    };
     // Strip ambient task/agent-type env so tests run hermetically even when
     // vitest itself is invoked from a Claude Kookr task.
     delete cleanEnv.KOOKR_TASK_ID;
@@ -344,7 +348,12 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     setView(gateView({ headOid: 'abc123', comments: [] }));
     try {
       const stdout = execFileSync('bash', [mergeScript, '123', '--repo', 'owner/repo'], {
-        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, [REQUIRE_REVIEW_ENV]: '0' },
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          KOOKR_HEAVY_JOB_LEASE_DIR: join(binDir, 'lease'),
+          [REQUIRE_REVIEW_ENV]: '0',
+        },
         encoding: 'utf-8',
       });
       expect(stdout).toContain('FAKE-GH-MERGED');
@@ -797,7 +806,11 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
       opts.withRepoFlag === false ? ['123'] : ['123', '--repo', opts.repo ?? 'owner/repo'];
     try {
       const out = execFileSync('bash', ['-c', `"$0" "$@" 2>&1`, mergeScript, ...args], {
-        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          KOOKR_HEAVY_JOB_LEASE_DIR: join(binDir, 'lease'),
+        },
         encoding: 'utf-8',
       });
       return { status: 0, out };
@@ -1021,6 +1034,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
         env: {
           ...process.env,
           PATH: `${binDir}:${process.env.PATH}`,
+          KOOKR_HEAVY_JOB_LEASE_DIR: join(binDir, 'lease'),
           // Bound the poll loop so a regression fails fast instead of hanging.
           KOOKR_MERGE_CHECK_TIMEOUT_SECONDS: '3',
           KOOKR_MERGE_CHECK_INTERVAL_SECONDS: '1',
@@ -1126,7 +1140,11 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
   function run(): { status: number; stdout: string; stderr: string } {
     try {
       const stdout = execFileSync('bash', [mergeScript, '123', '--repo', 'owner/repo'], {
-        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          KOOKR_HEAVY_JOB_LEASE_DIR: join(binDir, 'lease'),
+        },
         encoding: 'utf-8',
         timeout: 15_000,
       });
