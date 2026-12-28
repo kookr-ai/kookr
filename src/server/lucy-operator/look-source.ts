@@ -20,7 +20,7 @@ import type { LucyBoardInput, LucyBoardPermission, LucyBoardTask, LucyTaskPullRe
 import type { LucyPermissionCardView } from '../../shared/contracts/lucy-permission.js';
 import { TASK_OUTPUT_LINES } from '../../core/lucy-operator/tools.js';
 import type { LucySpendReport, LucySpendWindow } from '../../core/lucy-operator/spend.js';
-import type { LucyLookSource, LucyProjectLine, LucyTaskDetail, LucyTaskOutput } from '../../core/lucy-operator/tools.js';
+import type { LucyLookSource, LucyProjectLine, LucyTaskChangesResult, LucyTaskDetail, LucyTaskOutput, LucyTaskPullRequestDetail } from '../../core/lucy-operator/tools.js';
 
 /** The task fields this file reads; Kookr's full task record satisfies it. */
 export interface LookTask {
@@ -40,7 +40,7 @@ export interface LookTask {
   tokenUsage?: { costUsd?: number };
   /** The playbook chain this task belongs to; `ended` is set on the chain's last task once it stopped launching. */
   chain?: { ended?: { at: string } };
-  sessions: ReadonlyArray<{ tmuxSession: string; lastStatus?: string }>;
+  sessions: ReadonlyArray<{ tmuxSession: string; lastStatus?: string; cwd?: string; gitBranch?: string }>;
   pendingSignal?: { kind: string; note?: string; raisedAt?: string };
   completionDigest?: { bullets?: readonly string[]; testSummary?: string };
 }
@@ -68,6 +68,8 @@ export interface LucyLookSourceDeps {
    * the task's request merely cites: those are not the task's delivery.
    */
   getPullRequests?: (taskId: string) => readonly LucyTaskPullRequest[];
+  /** Detailed cached GitHub state for a task's own pull requests (excluding prompt-cited PRs). */
+  getPullRequestDetails?: (taskId: string) => readonly LucyTaskPullRequestDetail[];
   /**
    * The raw terminal stream of a task: the live session's, or the tail saved when it ended.
    * Null when there is none. Never sent to the model as is: `taskOutput` renders it first.
@@ -75,6 +77,8 @@ export interface LucyLookSourceDeps {
   readTerminalStream?: (task: LookTask) => Promise<{ text: string; live: boolean } | null>;
   /** Replays a raw stream through a terminal emulator off the main thread; the server wires the worker. */
   renderScreenText?: (bytes: Uint8Array, options: TerminalScreenTextOptions) => Promise<TerminalScreenTextResult>;
+  /** Changed-file summary or single-file patch for one task; absent when unwired. */
+  getTaskChanges?: (task: LookTask, filePath?: string) => Promise<LucyTaskChangesResult | null>;
   listProjects?: () => Promise<ReadonlyArray<{ displayName: string; activeAgents: number; findingCount: number; launchable?: boolean; costUsd?: number; costPartial?: boolean }>>;
 }
 
@@ -254,6 +258,18 @@ export function createLucyLookSource(deps: LucyLookSourceDeps): LucyLookSource {
       // A stream that could not be rendered in time gives nothing, never the raw stream.
       if (rendered.kind !== 'text') return null;
       return { text: rendered.text, live: stream.live };
+    },
+
+    async taskChanges(taskId, filePath): Promise<LucyTaskChangesResult | null> {
+      const task = findTask(taskId);
+      if (!task || !deps.getTaskChanges) return null;
+      return deps.getTaskChanges(task, filePath);
+    },
+
+    taskPullRequests(taskId): readonly LucyTaskPullRequestDetail[] {
+      const task = findTask(taskId);
+      if (!task || !deps.getPullRequestDetails) return [];
+      return deps.getPullRequestDetails(task.id);
     },
 
     async projects(): Promise<readonly LucyProjectLine[]> {

@@ -186,6 +186,48 @@ describe('createLucyLookSource', () => {
     expect(projects).toEqual([{ name: 'alpha', activeTasks: 1, findings: 0 }, { name: 'beta', activeTasks: 1, findings: 1 }]);
   });
 
+  describe('taskChanges (issue #4366)', () => {
+    test('forwards summary and patch requests for known tasks and returns null when missing or unwired', async () => {
+      const seen: Array<{ id: string; file?: string }> = [];
+      const src = source({
+        tasks: [task({ id: 't1' })],
+        getTaskChanges: async (t, filePath) => {
+          seen.push({ id: t.id, ...(filePath !== undefined ? { file: filePath } : {}) });
+          return filePath
+            ? { kind: 'not_in_change_list', path: filePath }
+            : { kind: 'summary', source: 'worktree', baseRef: 'origin/staging', branch: 'feat', truncated: false, files: [] };
+        },
+      });
+      expect(await src.taskChanges?.('t1')).toMatchObject({ kind: 'summary', source: 'worktree' });
+      expect(await src.taskChanges?.('t1', '../../etc/passwd')).toEqual({ kind: 'not_in_change_list', path: '../../etc/passwd' });
+      expect(await src.taskChanges?.('nope')).toBeNull();
+      expect(await source({ tasks: [task({ id: 't1' })] }).taskChanges?.('t1')).toBeNull();
+      expect(seen).toEqual([{ id: 't1' }, { id: 't1', file: '../../etc/passwd' }]);
+    });
+  });
+
+  describe('taskPullRequests (issue #4367)', () => {
+    test('returns detailed PRs only for known tasks and falls back to empty when unwired', () => {
+      const detail = {
+        number: 12,
+        status: 'open' as const,
+        title: 'PR title',
+        mergeable: 'CONFLICTING' as const,
+        reviewDecision: 'changes_requested' as const,
+        failingChecks: ['ci'],
+        pendingChecks: [],
+        unresolvedThreads: [],
+      };
+      const src = source({
+        tasks: [task({ id: 't1' })],
+        getPullRequestDetails: (id) => (id === 't1' ? [detail] : []),
+      });
+      expect(src.taskPullRequests?.('t1')).toEqual([detail]);
+      expect(src.taskPullRequests?.('nope')).toEqual([]);
+      expect(source({ tasks: [task({ id: 't1' })] }).taskPullRequests?.('t1')).toEqual([]);
+    });
+  });
+
   describe('taskOutput (issue #3683)', () => {
     const rendered = (text: string): LucyLookSourceDeps['renderScreenText'] =>
       async () => ({ kind: 'text', text, lines: text.split('\n').length, elapsedMs: 1 });

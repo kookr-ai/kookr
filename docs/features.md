@@ -627,7 +627,7 @@ The **Talk** button beside the panel's text box starts a spoken conversation (wh
 reads "Talk is not set up", and its tooltip says why): you speak, she answers out
 loud about a second after you stop, and you can talk over her to stop her. She answers from
 the current task status (what is running, stopped or recently finished) and says so when she does not
-know something. She cannot act on tasks yet.
+know something. On its own, Talk only looks; with launching enabled (the default), spoken turns route through the operator conversation and can propose launching, answering, replying, or closing tasks for you to confirm.
 
 - **From the keyboard or the bubble.** **Alt+Shift+M** (**Cmd+Ctrl+Shift+M** on macOS) switches Talk on
   or off from anywhere, also while a text box has focus (**Alt+M** stays dictation into that box), and
@@ -712,7 +712,7 @@ says so, and the sentence is a message of hers in the conversation with an **Ope
   "cancel"). She cannot change this setting, and only your own words start anything: text written by
   agents never does.
 - **What leaves the machine.** Hands-free talk is then answered by the operator conversation, so each
-  spoken request goes to OpenRouter, and a second call writes the task from your words, the project
+  spoken request goes to Baseten (the default when its key is set) or OpenRouter, and a second call writes the task from your words, the project
   names and which of them is Kookr itself, and nothing else. Details: [Lucy operator](reference/lucy-operator.md#launching-a-task-by-voice-or-text).
 
 #### Ask Lucy to answer, reply to or close a task (on by default)

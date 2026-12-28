@@ -125,6 +125,78 @@ names and omits AI suggestions.
 > (`KOOKR_STT*`, `KOOKR_TTS*`, `WHISPER_*`) and are not affected by
 > `KOOKR_LLM_PROVIDER`.
 
+## Lucy and DeepSeek Flash
+
+Lucy's operator conversation (`POST /api/lucy/turn`, typed chat, Telegram chat,
+and Talk when launching is on) runs on DeepSeek Flash through either **Baseten**
+or **OpenRouter**. Set either API key in `.env` and restart Kookr — the
+conversation enables itself automatically (`KOOKR_LUCY_OPERATOR=0` disables it):
+
+```bash
+# Default when both keys are set: Baseten (recommended)
+KOOKR_BASETEN_API_KEY=...              # or BASETEN_API_KEY
+# Optional overrides:
+# KOOKR_BASETEN_MODEL=deepseek-ai/DeepSeek-V4.1-Flash-Fast
+# KOOKR_BASETEN_BASE_URL=https://inference.baseten.co/v1
+
+# Alternative: OpenRouter
+# KOOKR_OPENROUTER_API_KEY=sk-or-...   # or OPENROUTER_API_KEY
+# KOOKR_LUCY_OPERATOR_PROVIDER=openrouter
+# KOOKR_LUCY_OPERATOR_MODEL=deepseek/deepseek-v4.1-flash-1214
+# KOOKR_LUCY_OPERATOR_PROVIDERS=any
+```
+
+**Baseten vs OpenRouter.** Baseten is the default when `KOOKR_BASETEN_API_KEY`
+(or `BASETEN_API_KEY`) is set because an OpenRouter account guardrail can block
+a model or upstream provider in a way Kookr cannot override. OpenRouter stays a
+valid fallback when only its key is set, or when you explicitly pick
+`KOOKR_LUCY_OPERATOR_PROVIDER=openrouter` (with `KOOKR_LUCY_OPERATOR_PROVIDERS`
+available as an opt-in upstream allow-list on OpenRouter only).
+
+**Tuning reasoning.** `KOOKR_LUCY_OPERATOR_REASONING` defaults to `medium` and
+accepts `none`, `low`, `medium`, or `high` (sent as `reasoning_effort` on
+Baseten and `reasoning.effort` on OpenRouter). Lower it to `none` or `low` for
+faster, cheaper answers to simple status questions; raise it to `high` when you
+want extra checking before tool calls.
+
+**Related switches.** `KOOKR_LUCY_LAUNCH=0` turns off task launch and action
+proposals (keeping Lucy look-only). `KOOKR_TELEGRAM_LUCY=0` sends free-text
+Telegram messages back to the rephrase-to-spawn flow instead of Lucy.
+
+### Monthly Cost Guide
+
+Most of Lucy's day-to-day supervision surface calls **no** language model at all
+(`$0/month`): the 3-column Desk UI, bubble decision cards, opening briefings,
+task-event notices, permission cards, and `read_pr` (reads cached in-memory
+GitHub state).
+
+Only interactive turns call DeepSeek Flash. Measured turns in
+[Lucy operator](reference/lucy-operator.md#measured-when-it-was-built) ranged
+from **`$0.00003` to `$0.00024` per turn** (roughly `$0.00012` average), so
+even active daily use stays well under `$20/month`:
+
+| Usage pattern | Turns / day | Estimated monthly spend |
+| --- | --- | --- |
+| Light check-ins | ~20–50 | `~$0.07–$0.36` |
+| Regular daily supervision | ~100–300 | `~$0.36–$2.16` |
+| Heavy multi-hour chatting | ~1,000 | `~$3.60` (well under `$20/month`) |
+
+On-demand look-ups (`read_task_changes`, `read_spend`, `read_questions`,
+`read_task_output`) are bounded in character count and invoked only when Lucy
+needs them. Exact figures vary with conversation length, reasoning level, and
+provider pricing.
+
+To inspect your actual spend and latency:
+
+- **`GET /api/diagnostic`** — check the `lucyOperator` block for cumulative
+  turns, endings, model calls, tokens, cost, and average timings since startup.
+- **`~/.kookr/lucy-interactions.jsonl`** — inspect per-turn `operator_turn`
+  entries (model, provider, tokens, `costUsd`, and timings; rotated at 10 MB).
+
+See [Using Lucy](user-guide.md#using-lucy) for day-to-day workflows and
+[Lucy operator](reference/lucy-operator.md) for full tool, trust, and
+measurement details.
+
 ## Agent Binaries
 
 Override agent binaries when they are not on `PATH`:

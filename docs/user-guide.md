@@ -370,6 +370,34 @@ Kookr keeps GitHub state in memory. After a restart, it reloads the PRs of tasks
 
 The chip keeps its plain form (`#N · merged`) when the repository has no integration branch, when the PR was closed without merging, or while the server cannot tell yet (for example, the merge commit has not been fetched locally). The same state is in the API: each PR in `GET /api/github/<taskId>` has a `delivery` field, and each agent in `GET /api/snapshot` has `prDelivery` (one entry per PR that has a state).
 
+## Using Lucy
+
+Lucy is Kookr's built-in supervision assistant. She can watch what needs your attention, inspect tasks, changes, and pull requests on demand, and propose launches, answers, replies, or closes for you to confirm. She adapts across three layouts:
+
+- **Side column.** Docked beside the dashboard with her 3D avatar, waiting strip, conversation thread, and composer (`Enter` sends, `Shift+Enter` adds a newline). Minimise it to a 58 px bubble when you want the full dashboard back.
+- **Bubble decision cards.** While Lucy is minimised, the bubble grows into one compact decision card when something is waiting for you — live permission prompts first, then the `kookr ask` question closing soonest. Opinion requests for finished tasks never pop the bubble. Each item pops once per browser tab, waits while you are typing (2 s quiet), hidden, or in Do Not Disturb, and holds answer buttons inactive for 600 ms after appearing or changing so an accidental click cannot answer it. Use **Open Lucy** to expand the column or **Later** (`Escape`) to dismiss the card while keeping the badge.
+- **3-column Desk (`Alt+Shift+L` or `/?lucy=room`).** Gives Lucy the full window, arranged into **Decisions**, **Fleet**, and **Conversation** columns at 1500 px and wider (two columns from 1100 px; one column below 1100 px without Fleet). Clicking a Fleet row or **Inspect** on a finding opens a task slide-over inspector inside the Desk (Activity, Changes, Pull request) without mounting a terminal; **Open in dashboard** jumps back out to the full terminal view. Press `Alt+Shift+L` again to return to your previous dashboard or bubble view.
+
+### Desk Keyboard Triage
+
+In the two- and three-column Desk (1100 px and wider, outside text inputs, dialogs, and the command palette):
+
+| Keys | Action |
+| --- | --- |
+| `J` / `K` or `↓` / `↑` | Move the cursor through Decisions, then Fleet |
+| `Alt+1`, `Alt+2` | Jump to the first Decision or first Fleet row |
+| `Alt+3` or `/` | Focus the composer to ask Lucy |
+| `1`–`9` | Answer the focused question with its Nth option |
+| `R` | Focus that question's free-text reply box |
+| `Y` / `N` | Approve once / deny the focused permission prompt |
+| `Enter` | Open the selected item's task |
+
+### Proactive Workflows and Setup
+
+When Lucy's conversation is enabled, she writes short opening briefings and task-event notices (failures, stalls, lost contact, budget warnings, review waits) into her thread without calling a language model (`$0/month`). She also surfaces permission cards with **Approve once**, **Deny**, and **Open task** buttons (live for five minutes).
+
+For setup, DeepSeek Flash provider choices, reasoning-level tuning, and the monthly cost guide (`~$0.07–$3.60/month` from light to heavy use, well under `$20/month`), see [Lucy and DeepSeek Flash](configuration.md#lucy-and-deepseek-flash), [Lucy operator](reference/lucy-operator.md), and [Lucy live](reference/lucy-live.md).
+
 ## Voice And Remote Chat
 
 Speech and Telegram integrations are optional. They are disabled unless configured in `.env`.

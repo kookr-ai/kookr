@@ -5,7 +5,12 @@ vi.mock('../routes/project-routes.js', () => ({ listProjectSummaries: async () =
 
 import { closeSharedTerminalSnapshotWorker } from '../terminal-snapshot-worker.js';
 import type { RouteDeps } from '../routes/shared.js';
-import { buildLucyLookSource, buildLucyOperator } from './create-lucy-operator.js';
+import { buildLucyLookSource, buildLucyOperator, createLucyTaskChangesReader } from './create-lucy-operator.js';
+import { PullRequestChanges } from '../task-changes-pr.js';
+import type { GitRunner } from '../task-changes.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const NOW = new Date('2026-11-12T12:00:00Z');
 
@@ -146,6 +151,8 @@ describe('buildLucyLookSource', () => {
       expect(source.taskDetail('out1')).toBeNull();
       expect(source.taskDetail('out2')).toBeNull();
       expect(await source.taskOutput('out1')).toBeNull();
+      expect(await source.taskChanges?.('out1')).toBeNull();
+      expect(source.taskPullRequests?.('out1')).toEqual([]);
       expect(source.taskDetail('in1')).not.toBeNull();
     });
 
@@ -196,6 +203,62 @@ describe('buildLucyLookSource', () => {
       const board = buildLucyLookSource(withPrs([pr(9, 'merged', 'prompt'), pr(12, 'merged', 'kookr-s1')], [])).board();
       expect(board.pullRequestsOf?.('t1')).toEqual([{ number: 12, status: 'merged' }]);
     });
+
+    test('board health tags and taskPullRequests use evaluatePRMergeReadiness and exclude prompt-cited PRs (issue #4367)', () => {
+      const richPr = {
+        ref: { type: 'pr', number: 12, detectedFrom: 'kookr-s1', owner: 'kookr-ai', repo: 'kookr', url: 'https://github.com/kookr-ai/kookr/pull/12' },
+        title: 'Refactor auth',
+        status: 'open',
+        mergeable: 'CONFLICTING',
+        reviewDecision: 'changes_requested',
+        checks: [
+          { name: 'unit', status: 'completed', conclusion: 'failure' },
+          { name: 'lint', status: 'completed', conclusion: 'timed_out' },
+          { name: 'e2e', status: 'in_progress', conclusion: null },
+          { name: 'build', status: 'completed', conclusion: 'success' },
+        ],
+        unresolvedThreads: [
+          { id: 'u1', isResolved: false, author: 'bob', body: 'Fix null check', path: 'src/a.ts', line: 10, createdAt: NOW.toISOString() },
+          { id: 'u2', isResolved: true, author: 'carol', body: 'Done', createdAt: NOW.toISOString() },
+        ],
+        delivery: {
+          stage: 'reverted',
+          integrationBranch: 'staging',
+          revert: { revertCommit: 'deadbeef', attempt: 1, maxAttempts: 3, needsHuman: false, failingTests: ['FAIL src/a.test.ts'] },
+        },
+      };
+      const promptPr = { ...richPr, ref: { ...richPr.ref, number: 9, detectedFrom: 'prompt' }, title: 'Prompt cited' };
+      const source = buildLucyLookSource(withPrs([promptPr, richPr], []));
+
+      expect(source.board().pullRequestsOf?.('t1')).toEqual([{
+        number: 12,
+        status: 'open',
+        mergeable: 'CONFLICTING',
+        reviewDecision: 'changes_requested',
+        failingCheckCount: 2,
+        pendingCheckCount: 1,
+        unresolvedThreadCount: 1,
+        deliveryStage: 'reverted',
+      }]);
+      expect(source.taskPullRequests?.('t1')).toEqual([{
+        number: 12,
+        status: 'open',
+        title: 'Refactor auth',
+        mergeable: 'CONFLICTING',
+        reviewDecision: 'changes_requested',
+        failingChecks: ['unit', 'lint'],
+        pendingChecks: ['e2e'],
+        unresolvedThreads: [{ author: 'bob', body: 'Fix null check', path: 'src/a.ts', line: 10 }],
+        delivery: {
+          stage: 'reverted',
+          integrationBranch: 'staging',
+          attempt: 1,
+          maxAttempts: 3,
+          needsHuman: false,
+          failingTests: ['FAIL src/a.test.ts'],
+        },
+      }]);
+    });
   });
 
   test('only the terminal look-up reads a terminal or a saved terminal tail', async () => {
@@ -203,7 +266,106 @@ describe('buildLucyLookSource', () => {
     source.board();
     source.taskDetail('t1');
     await source.projects();
-    expect(Object.keys(source).sort()).toEqual(['board', 'projects', 'spend', 'taskDetail', 'taskOutput']);
+    expect(Object.keys(source).sort()).toEqual(['board', 'projects', 'spend', 'taskChanges', 'taskDetail', 'taskOutput', 'taskPullRequests']);
+  });
+
+  describe('createLucyTaskChangesReader (issue #4366)', () => {
+    const baseTask = (cwd: string, createdAt = NOW) => ({
+      id: 't1',
+      name: 'Feature work',
+      status: 'inProgress' as const,
+      cwd,
+      createdAt,
+      updatedAt: NOW,
+      sessions: [{ tmuxSession: 's1', lastStatus: 'running', gitBranch: 'feat-branch' }],
+    });
+
+    test('computes worktree summary, commits ahead, uncommitted status, last commit subject, and enforces allow-list on patch mode', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'kookr-lucy-changes-'));
+      try {
+        const runGit: GitRunner = async (args) => {
+          if (args[0] === 'rev-parse') return { ok: true, stdout: `${dir}\n` };
+          if (args[0] === 'branch') return { ok: true, stdout: 'feat-branch\n' };
+          if (args[0] === 'merge-base') return args[1] === 'origin/staging' ? { ok: true, stdout: 'abc123\n' } : { ok: false, exitCode: 1, stdout: '', tooLarge: false };
+          if (args[0] === 'rev-list') return { ok: true, stdout: '2\n' };
+          if (args[0] === 'diff' && args.includes('--numstat')) return { ok: true, stdout: '5\t1\tsrc/a.ts\0' };
+          if (args[0] === 'diff' && args.includes('--name-status')) return { ok: true, stdout: 'M\0src/a.ts\0' };
+          if (args[0] === 'ls-files') return { ok: true, stdout: '' };
+          if (args[0] === 'status') return { ok: true, stdout: ' M src/a.ts\0' };
+          if (args[0] === 'log') return { ok: true, stdout: 'feat: add a\n' };
+          if (args[0] === 'diff' && args.includes('--no-color')) {
+            return { ok: true, stdout: 'diff --git a/src/a.ts b/src/a.ts\n@@ -1,1 +1,2 @@\n-old\n+new\n' };
+          }
+          return { ok: false, exitCode: 1, stdout: '', tooLarge: false };
+        };
+        const reader = createLucyTaskChangesReader(routeDeps().deps, runGit);
+        const summary = await reader(baseTask(dir));
+        expect(summary).toEqual({
+          kind: 'summary',
+          source: 'worktree',
+          baseRef: 'origin/staging',
+          branch: 'feat-branch',
+          commitsAhead: 2,
+          hasUncommitted: true,
+          lastCommitSubject: 'feat: add a',
+          truncated: false,
+          files: [{ path: 'src/a.ts', status: 'modified', added: 5, removed: 1 }],
+        });
+        expect(await reader(baseTask(dir), 'src/a.ts')).toMatchObject({
+          kind: 'patch',
+          source: 'worktree',
+          path: 'src/a.ts',
+        });
+        expect(await reader(baseTask(dir), 'not-changed.ts')).toEqual({
+          kind: 'not_in_change_list',
+          path: 'not-changed.ts',
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test('falls back to PullRequestChanges for own PRs when worktree is gone, ignoring prompt-cited PRs', async () => {
+      const missingDir = join(tmpdir(), 'kookr-lucy-missing-wt-' + Date.now());
+      const ownPr = {
+        ref: { type: 'pr' as const, owner: 'kookr-ai', repo: 'kookr', number: 42, url: 'https://github.com/kookr-ai/kookr/pull/42', detectedFrom: 's1' },
+        status: 'merged' as const,
+        branch: 'feat-branch',
+        baseBranch: 'staging',
+        createdAt: NOW,
+      };
+      const promptPr = {
+        ref: { type: 'pr' as const, owner: 'kookr-ai', repo: 'kookr', number: 9, url: 'https://github.com/kookr-ai/kookr/pull/9', detectedFrom: 'prompt' },
+        status: 'open' as const,
+        branch: 'other-branch',
+        baseBranch: 'staging',
+        createdAt: new Date(NOW.getTime() + 60_000),
+      };
+      const prChanges = new PullRequestChanges(async (pr) => {
+        expect(pr.number).toBe(42);
+        return [{ filename: 'src/a.ts', status: 'modified', additions: 3, deletions: 1, patch: '@@ -1,1 +1,2 @@\n-old\n+new' }];
+      });
+      const { deps } = routeDeps({
+        githubStateStore: { getReferences: () => [], getTaskState: () => ({ prs: [promptPr, ownPr] }) },
+      });
+      const reader = createLucyTaskChangesReader(deps, undefined, prChanges);
+      expect(await reader(baseTask(missingDir))).toMatchObject({
+        kind: 'summary',
+        source: 'pull_request',
+        pullRequestNumber: 42,
+        files: [{ path: 'src/a.ts', status: 'modified', added: 3, removed: 1 }],
+      });
+      expect(await reader(baseTask(missingDir), 'src/a.ts')).toMatchObject({ kind: 'patch', source: 'pull_request', path: 'src/a.ts' });
+      expect(await reader(baseTask(missingDir), 'secret.env')).toEqual({ kind: 'not_in_change_list', path: 'secret.env' });
+
+      const noOwnPr = routeDeps({
+        githubStateStore: { getReferences: () => [], getTaskState: () => ({ prs: [promptPr] }) },
+      }).deps;
+      expect(await createLucyTaskChangesReader(noOwnPr, undefined, prChanges)(baseTask(missingDir))).toEqual({
+        kind: 'unavailable',
+        reason: 'worktree_gone',
+      });
+    });
   });
 
   describe('taskOutput (issue #3683)', () => {

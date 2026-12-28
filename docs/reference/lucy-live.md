@@ -400,10 +400,10 @@ a bare "yes" with two questions waiting, a status question, "yes delete them" fo
 not waiting, "thank you", "the second one"): 16 of 16 as expected in each of three runs, and none of the
 nine mapped to a choice. The model only proposes; the read-back and the yes are what stop a wrong mapping from being sent.
 
-(With launching on, the default, spoken turns are answered by the operator conversation, whose
-board does not list `kookr ask` questions yet: she cannot tell you about a waiting question by voice, but the
-panel still shows and reads it aloud as before, and an answer you say is still handled by the flow above.
-Tracked in #3685.)
+(With launching on, the default, spoken turns are answered by the operator conversation. Its board
+and `read_questions` tool now list waiting `kookr ask` questions, soonest to close first, and she can
+propose answering one with `propose_answer` for you to confirm. The panel still shows and reads new
+questions aloud as before.)
 
 **What it needs.** Telegram remote chat configured (without it `kookr ask` is unavailable altogether),
 and the speech service (`KOOKR_TTS`) for her voice; without the speech service, or when it fails, the
