@@ -23,6 +23,7 @@ import { splitOwnPullRequests } from '../../shared/task-own-pull-requests.js';
 import { defaultGitRunner, listTaskChanges, readTaskChangeFile, type GitRunner } from '../task-changes.js';
 import { PullRequestChanges, type PullRequestRef } from '../task-changes-pr.js';
 import { renderTerminalScreenTextIsolated } from '../terminal-snapshot-worker.js';
+import { getLucyBudgetSnapshot } from '../../core/lucy-operator/diagnostics.js';
 import { createLucyModelHealth } from '../../core/lucy-operator/model-health.js';
 import { isWithinAllowedProject } from '../../integrations/telegram/tasks-command.js';
 import { createLucyLookSource, type LookTask } from './look-source.js';
@@ -303,14 +304,15 @@ export function buildLucyOperator(deps: RouteDeps, wiring: LucyActionWiring = {}
   let launch: LucyLaunchController | undefined;
   let actions: LucyActionController | undefined;
   if (config.launch) {
-    launch = buildLucyLaunchController(deps, model, deps.lucyInteractionLog, { onHeld: () => actions?.dropPending() });
-    actions = buildLucyActionController(deps, model, deps.lucyInteractionLog, { ...wiring, onHeld: () => launch?.dropPending() });
+    launch = buildLucyLaunchController(deps, model, deps.lucyInteractionLog, { onHeld: () => actions?.dropPending(), modelName: config.model.model });
+    actions = buildLucyActionController(deps, model, deps.lucyInteractionLog, { ...wiring, onHeld: () => launch?.dropPending(), modelName: config.model.model });
   }
   const service = createLucyOperator({
     model,
     modelName: config.model.model,
     source: buildLucyLookSource(deps, { launching: Boolean(config.launch) }),
     scopeSource: (allowedCwds) => buildLucyLookSource(deps, { allowedCwds }),
+    budget: () => getLucyBudgetSnapshot(),
     // The facts of the opening briefing (the same ones its route reads): her answer when the model is not.
     briefing: () => operatorBriefingInput(
       deps.taskStore.viewTasks(),

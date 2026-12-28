@@ -13,11 +13,11 @@
  */
 
 import type { LucyThreadResponse, LucyTurnDoneEvent, LucyTurnEvent, LucyTurnRequest } from '../../shared/contracts/lucy-turn.js';
-import { recordLucyOperatorTurn } from '../../core/lucy-operator/diagnostics.js';
+import { recordLucyOperatorTurn, type LucyTurnDiagnosticsMeta } from '../../core/lucy-operator/diagnostics.js';
 import type { LucyModelError, LucyModelPort } from '../../core/lucy-operator/model-port.js';
 import type { OperatorBriefingInput } from '../../core/lucy-operator/operator-briefing.js';
 import type { LucyLookSource } from '../../core/lucy-operator/tools.js';
-import { runLucyTurn, type LucyHistoryMessage, type LucyTurnLimits, type LucyTurnSummary } from '../../core/lucy-operator/turn.js';
+import { runLucyTurn, type LucyBudgetGuardrail, type LucyHistoryMessage, type LucyTurnLimits, type LucyTurnSummary } from '../../core/lucy-operator/turn.js';
 import type { LucyUnpromptedSaid } from '../../core/lucy-operator/unprompted.js';
 import { redactSpeechSecrets } from '../../core/task-speech-summary.js';
 import type { LucyActionController } from './action-controller.js';
@@ -72,6 +72,8 @@ export interface LucyOperatorDeps {
    */
   scopeSource?: (allowedCwds: readonly string[]) => LucyLookSource;
   limits?: Partial<LucyTurnLimits>;
+  /** Rolling spend guardrail (issue #4390). */
+  budget?: () => LucyBudgetGuardrail;
   /** Present when she may offer to remember a standing order from a typed turn (issue #4394). */
   standingOrderProposals?: LucyStandingOrderProposals;
   /** The operator's standing orders, read on every turn (issue #4394). */
@@ -220,8 +222,8 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
     }
   };
 
-  const record = (request: LucyTurnRequest, answer: string, tools: string[], done: LucyTurnDoneEvent): void => {
-    recordLucyOperatorTurn(done);
+  const record = (request: LucyTurnRequest, answer: string, tools: string[], done: LucyTurnDoneEvent, cost?: LucyTurnDiagnosticsMeta): void => {
+    recordLucyOperatorTurn(done, { model: deps.modelName, at: now(), ...cost });
     const asked = redactSpeechSecrets(request.text);
     const said = redactSpeechSecrets(answer);
     log.recordOperatorTurn?.({
@@ -331,7 +333,7 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
       // Filled by the loop when the turn is over, including when this generator is abandoned mid-way.
       let settled: LucyTurnSummary | undefined;
       const inner = runLucyTurn(
-        { model: deps.model, source: scopedSource ?? deps.source, launch, actions, standingOrder: scopedSource ? undefined : deps.standingOrderProposals, limits: deps.limits, ...(scopedSource ? {} : { briefing: deps.briefing }), standingOrders: deps.standingOrders, onModelFailure: deps.onModelFailure, now, warn, onSettled: (summary) => { settled = summary; } },
+        { model: deps.model, modelName: deps.modelName, source: scopedSource ?? deps.source, launch, actions, standingOrder: scopedSource ? undefined : deps.standingOrderProposals, limits: deps.limits, ...(deps.budget ? { budget: deps.budget } : {}), ...(scopedSource ? {} : { briefing: deps.briefing }), standingOrders: deps.standingOrders, onModelFailure: deps.onModelFailure, now, warn, onSettled: (summary) => { settled = summary; } },
         { text: request.text, conversationId: request.conversationId, spoken: request.input === 'voice', ...(context?.scope ? { remoteChat: true } : {}), history: historyOf(request.conversationId, startedAt), unprompted: scopedSource ? [] : unpromptedFor(request.conversationId, startedAt), ...(request.context ? { context: request.context } : {}), signal },
       );
       try {
@@ -351,7 +353,7 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
           // said: a reply written from the board without her model is not hers, and later turns must not
           // read it as her own reasoning.
           if (summary.answer.trim() && summary.done.source !== 'board') remember(request.conversationId, request.text, summary.answer, now());
-          record(request, summary.answer, summary.tools, summary.done);
+          record(request, summary.answer, summary.tools, summary.done, summary.cost);
         } catch (err) {
           warn(`could not record a turn: ${err instanceof Error ? err.message : String(err)}`);
         }

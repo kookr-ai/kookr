@@ -926,3 +926,142 @@ describe('propose_standing_order (#4394)', () => {
     expect(toolNames(t.model)).not.toContain('propose_standing_order');
   });
 });
+
+describe('spend guardrail and cost estimation (issue #4390)', () => {
+  const briefing = (): OperatorBriefingInput => ({
+    tasks: [{ id: 'aaaa1111-0000', name: 'Bake-off report', status: 'inProgress', attention: 'wants_review' }],
+    asks: [],
+  });
+
+  test('hard cap short-circuits before any provider or board call and returns boardReply', async () => {
+    const t = setup([{ text: 'should never run' }]);
+    const source = { ...t.deps.source, board: vi.fn(() => { throw new Error('source.board should not run'); }) };
+    const settled: LucyTurnSummary[] = [];
+    const { events, summary } = await run(
+      {
+        ...t.deps,
+        source,
+        briefing,
+        budget: () => ({ state: 'hard_cap', spent24hUsd: 2, spent30dUsd: 20.5, monthlyBudgetUsd: 20, dailyBurstBudgetUsd: 2 }),
+        onSettled: (s) => settled.push(s),
+      },
+      { text: 'close the finished ones', conversationId: 'c1' },
+    );
+    expect(t.model.requests).toHaveLength(0);
+    expect(source.board).not.toHaveBeenCalled();
+    expect(summary.done).toMatchObject({ end: 'answered', source: 'board', steps: 0, inputTokens: 0, outputTokens: 0, costUsd: null });
+    expect(summary.done.reason).toContain('$20.50 / $20.00');
+    expect(summary.cost?.budgetFallback).toBe(true);
+    expect(settled).toHaveLength(1);
+    expect(settled[0]!.cost?.budgetFallback).toBe(true);
+    expect(said(events)).toContain('Monthly Lucy budget reached');
+    expect(said(events)).toContain('From the board:');
+    expect(said(events)).toContain('cannot launch, answer, reply or close');
+  });
+
+  test('hard cap without briefing (scoped turn) still short-circuits with zero provider calls', async () => {
+    const t = setup([{ text: 'should never run' }]);
+    const { events, summary } = await run(
+      {
+        ...t.deps,
+        budget: () => ({ state: 'hard_cap', spent24hUsd: 0, spent30dUsd: 20, monthlyBudgetUsd: 20, dailyBurstBudgetUsd: 2 }),
+      },
+      { text: 'status?', conversationId: 'tg-1' },
+    );
+    expect(t.model.requests).toHaveLength(0);
+    expect(summary.done).toMatchObject({ end: 'answered', source: 'board', steps: 0 });
+    expect(summary.cost?.budgetFallback).toBe(true);
+    expect(said(events)).toContain('Monthly Lucy budget reached');
+    expect(said(events)).not.toContain('From the board:');
+  });
+
+  test('soft cap clamps reasoningCap to low, maxSteps to 2, and maxTokens to 12,000', async () => {
+    const t = setup([
+      { calls: [{ id: 'c1', name: 'read_board' }] },
+      { calls: [{ id: 'c2', name: 'read_board' }] },
+      { text: 'step 3 should not run' },
+    ]);
+    const { summary } = await run(
+      {
+        ...t.deps,
+        limits: { maxSteps: 4, maxTokens: 40_000 },
+        budget: () => ({ state: 'soft_cap', spent24hUsd: 0.5, spent30dUsd: 16.2, monthlyBudgetUsd: 20, dailyBurstBudgetUsd: 2 }),
+      },
+      { text: 'check', conversationId: 'c1' },
+    );
+    expect(t.model.requests).toHaveLength(2);
+    expect(t.model.requests[0]!.reasoningCap).toBe('low');
+    expect(t.model.requests[1]!.reasoningCap).toBe('low');
+    expect(summary.done.end).toBe('step_cap');
+  });
+
+  test('soft cap enforces the 12,000 token cap after step 1', async () => {
+    const port: LucyTurnDeps['model'] = () => (async function* () {
+      yield { type: 'tool_call', call: { id: 'c1', name: 'read_board', arguments: '{}' } };
+      yield { type: 'finish', finishReason: 'tool_calls', usage: { inputTokens: 11_000, outputTokens: 1_500, costUsd: null } };
+    })();
+    const { summary } = await run(
+      {
+        model: port,
+        modelName: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast',
+        source: fakeSource(),
+        budget: () => ({ state: 'soft_cap', spent24hUsd: 2.1, spent30dUsd: 2.1, monthlyBudgetUsd: 20, dailyBurstBudgetUsd: 2 }),
+      },
+      { text: 'check', conversationId: 'c1' },
+    );
+    expect(summary.done.end).toBe('token_cap');
+    expect(summary.done.steps).toBe(1);
+    expect(summary.cost?.estimatedCostUsd).toBeCloseTo(0.0102, 6);
+  });
+
+  test('splits reported and estimated cost accurately across steps in one turn', async () => {
+    let call = 0;
+    const port: LucyTurnDeps['model'] = () => (async function* () {
+      call += 1;
+      if (call === 1) {
+        yield { type: 'tool_call', call: { id: 'c1', name: 'read_board', arguments: '{}' } };
+        yield { type: 'finish', finishReason: 'tool_calls', usage: { inputTokens: 1_000_000, cachedInputTokens: 500_000, outputTokens: 0, costUsd: null } };
+      } else {
+        yield { type: 'text', delta: 'Done.' };
+        yield { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1000, outputTokens: 100, costUsd: 0.02 } };
+      }
+    })();
+    const { summary } = await run(
+      { model: port, modelName: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast', source: fakeSource(), limits: { maxTokens: 2_000_000 } },
+      { text: 'check', conversationId: 'c1' },
+    );
+    // Step 1 estimated: 0.5M * 0.60 + 0.5M * 0.012 = 0.306; Step 2 reported: 0.02
+    expect(summary.cost).toMatchObject({
+      model: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast',
+      cachedInputTokens: 500_000,
+      reportedCostUsd: 0.02,
+      estimatedCostUsd: 0.306,
+    });
+    expect(summary.done.costUsd).toBeCloseTo(0.326, 6);
+  });
+
+  test('mid-turn crossing to hard_cap stops before the next model call', async () => {
+    let spent = 19.99;
+    const port: LucyTurnDeps['model'] = () => (async function* () {
+      spent = 20.01;
+      yield { type: 'tool_call', call: { id: 'c1', name: 'read_board', arguments: '{}' } };
+      yield { type: 'finish', finishReason: 'tool_calls', usage: { inputTokens: 100, outputTokens: 50, costUsd: 0.02 } };
+    })();
+    const { summary } = await run(
+      {
+        model: port,
+        source: fakeSource(),
+        budget: () => ({
+          state: spent >= 20 ? 'hard_cap' : 'ok',
+          spent24hUsd: spent,
+          spent30dUsd: spent,
+          monthlyBudgetUsd: 20,
+          dailyBurstBudgetUsd: 2,
+        }),
+      },
+      { text: 'check', conversationId: 'c1' },
+    );
+    expect(summary.done.end).toBe('token_cap');
+    expect(summary.done.steps).toBe(1);
+  });
+});

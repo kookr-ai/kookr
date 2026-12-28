@@ -1,10 +1,15 @@
 import { beforeEach, describe, expect, test } from 'vitest';
 import type { LucyTurnDoneEvent } from '../../shared/contracts/lucy-turn.js';
 import {
+  attachLucySpendLedger,
   getLucyOperatorDiagnosticsSnapshot,
+  isLucyProactiveLlmPaused,
+  recordLucyLiveCall,
   recordLucyOperatorTurn,
+  recordLucyWriterCall,
   resetLucyOperatorDiagnosticsForTest,
 } from './diagnostics.js';
+import { createLucySpendLedger } from './spend-ledger.js';
 
 function doneEvent(overrides: Partial<LucyTurnDoneEvent> = {}): LucyTurnDoneEvent {
   return {
@@ -59,5 +64,38 @@ describe('lucy-operator diagnostics', () => {
     expect(snap.turnsWithCost).toBe(2);
     expect(snap.costUsd).toBe(0.035);
     expect(Number.isFinite(snap.costUsd)).toBe(true);
+  });
+
+  test('tracks budget-triggered board fallbacks separately from model answered turns', () => {
+    recordLucyOperatorTurn(doneEvent({ end: 'answered', source: 'board', steps: 0, inputTokens: 0, outputTokens: 0, costUsd: null }), { budgetFallback: true });
+    recordLucyOperatorTurn(doneEvent({ end: 'answered', steps: 1, costUsd: 0.05 }));
+
+    const snap = getLucyOperatorDiagnosticsSnapshot(1234);
+    expect(snap.turns).toBe(2);
+    expect(snap.boardReplies).toBe(1);
+    expect(snap.budgetBoardReplies).toBe(1);
+    expect(snap.byEnd).toEqual({ answered: 1 });
+  });
+
+  test('hydrates from attached spend ledger and records writer and live calls', () => {
+    const nowMs = Date.parse('2026-12-28T12:00:00.000Z');
+    const ledger = createLucySpendLedger({ monthlyBudgetUsd: 20, dailyBurstBudgetUsd: 2, now: () => nowMs });
+    ledger.record({ kind: 'turn', inputTokens: 1000, outputTokens: 500, costUsd: 1.5, at: nowMs });
+    attachLucySpendLedger(ledger);
+
+    recordLucyWriterCall({ model: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast', inputTokens: 1_000_000, outputTokens: 0, costUsd: null, at: nowMs });
+    recordLucyLiveCall({ model: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast', inputTokens: 0, outputTokens: 100_000, costUsd: null, at: nowMs });
+
+    const snap = getLucyOperatorDiagnosticsSnapshot(nowMs);
+    expect(snap.spent30dUsd).toBeCloseTo(2.34, 6);
+    expect(snap.reportedCostUsd).toBeCloseTo(1.5, 6);
+    expect(snap.estimatedCostUsd).toBeCloseTo(0.84, 6);
+    expect(snap.costBasis).toBe('mixed');
+    expect(snap.budgetState).toBe('soft_cap');
+    expect(snap.proactivePaused).toBe(true);
+    expect(snap.turns30d).toBe(1);
+    expect(snap.writerCalls30d).toBe(1);
+    expect(snap.liveCalls30d).toBe(1);
+    expect(isLucyProactiveLlmPaused(nowMs)).toBe(true);
   });
 });

@@ -273,11 +273,28 @@ describe('createLucyOperator', () => {
       turns: 2,
       byEnd: { answered: 1, error: 1 },
       boardReplies: 0,
+      budgetBoardReplies: 0,
       modelCalls: 2,
       inputTokens: 100,
+      cachedInputTokens: 0,
       outputTokens: 10,
       costUsd: 0.0002,
       turnsWithCost: 1,
+      spent24hUsd: 0.0002,
+      spent30dUsd: 0.0002,
+      reportedCostUsd: 0.0002,
+      estimatedCostUsd: 0,
+      monthlyBudgetUsd: 20,
+      dailyBurstBudgetUsd: 2,
+      budgetState: 'ok',
+      costBasis: 'reported',
+      proactivePaused: false,
+      turns30d: 2,
+      writerCalls30d: 0,
+      liveCalls30d: 0,
+      inputTokens30d: 100,
+      cachedInputTokens30d: 0,
+      outputTokens30d: 10,
       averageTurnMs: 600,
       maxTurnMs: 900,
       // Only the turn that said something counts toward the first-text average.
@@ -558,5 +575,42 @@ describe('a scoped turn (issue #4393)', () => {
     const prompt = String(model.requests[0]!.messages[0]!.content);
     expect(prompt).toContain('Secret project');
     expect(prompt).not.toMatch(/Telegram chat/);
+  });
+});
+
+describe('monthly budget hard cap (issue #4390)', () => {
+  test('short-circuits turns to boardReply without calling the model while deterministic confirmations keep working', async () => {
+    const model = scriptedModel([{ text: 'should never run' }]);
+    const launch = {
+      handleReply: vi.fn(async (_cid: string, text: string) => (
+        text === 'go'
+          ? { handled: true as const, say: 'Launched.', outcome: { outcome: 'launched' as const, taskId: 't1' } }
+          : { handled: false as const }
+      )),
+    } as never;
+    const service = createLucyOperator({
+      model: model.port,
+      modelName: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast',
+      source: fakeSource({ tasks: [boardTask({ id: 'aaaa1111', name: 'Report' })] }),
+      briefing: () => ({ tasks: [{ id: 'aaaa1111', name: 'Report', status: 'inProgress', attention: 'wants_review' }], asks: [] }),
+      launch,
+      budget: () => ({ state: 'hard_cap', spent24hUsd: 2, spent30dUsd: 20, monthlyBudgetUsd: 20, dailyBurstBudgetUsd: 2 }),
+      warn: () => {},
+    });
+
+    const boardEvents = await drain(service.runTurn({ text: 'what is running?', conversationId: 'c1' }));
+    expect(model.requests).toHaveLength(0);
+    expect(boardEvents.at(-1)).toMatchObject({ type: 'done', end: 'answered', source: 'board', steps: 0 });
+    expect(boardEvents.map((e) => (e.type === 'text' ? e.delta : '')).join('')).toContain('Monthly Lucy budget reached');
+
+    // Deterministic confirmation runs before runLucyTurn and still works under hard_cap.
+    const confirmEvents = await drain(service.runTurn({ text: 'go', conversationId: 'c1' }));
+    expect(model.requests).toHaveLength(0);
+    expect(confirmEvents.some((e) => e.type === 'text' && e.delta === 'Launched.')).toBe(true);
+
+    const snap = getLucyOperatorDiagnosticsSnapshot(1000);
+    expect(snap.boardReplies).toBe(1);
+    expect(snap.budgetBoardReplies).toBe(1);
+    expect(snap.byEnd).toEqual({ answered: 1 });
   });
 });
