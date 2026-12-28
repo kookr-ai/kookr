@@ -112,6 +112,12 @@ describe('remote import boundaries', () => {
         "import { value } from '../remote/session';\nexport const leaked = value;\n",
         'utf8',
       );
+      mkdirSync(join(root, 'src/__tests__'), { recursive: true });
+      writeFileSync(
+        join(root, 'src/__tests__/ignored.ts'),
+        "import { value } from '../remote/session';\nexport const leaked = value;\n",
+        'utf8',
+      );
 
       const result = await checkRemoteImportBoundaries(root);
       expect(result.fileCount).toBe(dirs.length);
