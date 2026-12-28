@@ -74,6 +74,58 @@ export interface LucyTaskOutput {
   live: boolean;
 }
 
+/** Where a task's change summary or patch came from: its local worktree or GitHub pull request fallback. */
+export type LucyTaskChangesSource = 'worktree' | 'pull_request';
+
+export interface LucyTaskChangedFile {
+  path: string;
+  oldPath?: string;
+  status: 'added' | 'modified' | 'deleted' | 'renamed';
+  added: number | null;
+  removed: number | null;
+}
+
+export interface LucyTaskChangeHunk {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: readonly string[];
+}
+
+export type LucyTaskChangesUnavailableReason =
+  | 'no_cwd'
+  | 'worktree_gone'
+  | 'not_git'
+  | 'no_base'
+  | 'pull_request_unreachable';
+
+/** Summary or single-file patch for `read_task_changes` (issue #4366). */
+export type LucyTaskChangesResult =
+  | {
+      kind: 'summary';
+      source: LucyTaskChangesSource;
+      baseRef: string;
+      branch: string | null;
+      pullRequestNumber?: number;
+      commitsAhead?: number;
+      hasUncommitted?: boolean;
+      lastCommitSubject?: string;
+      truncated: boolean;
+      files: readonly LucyTaskChangedFile[];
+    }
+  | {
+      kind: 'patch';
+      source: LucyTaskChangesSource;
+      path: string;
+      hunks: readonly LucyTaskChangeHunk[];
+    }
+  | { kind: 'binary'; path: string; source: LucyTaskChangesSource }
+  | { kind: 'too_large'; path: string; source: LucyTaskChangesSource }
+  | { kind: 'no_patch'; path: string; source: LucyTaskChangesSource }
+  | { kind: 'not_in_change_list'; path: string }
+  | { kind: 'unavailable'; reason: LucyTaskChangesUnavailableReason };
+
 export interface LucyProjectLine {
   name: string;
   activeTasks: number;
@@ -93,6 +145,8 @@ export interface LucyLookSource {
   taskDetail(taskId: string): LucyTaskDetail | null;
   /** The rendered terminal of a task, or null when there is none or it could not be rendered in time. */
   taskOutput(taskId: string): Promise<LucyTaskOutput | null>;
+  /** Changed-file summary or single-file diff hunks for a task; absent or null when unavailable. */
+  taskChanges?(taskId: string, filePath?: string): Promise<LucyTaskChangesResult | null>;
   projects(): Promise<readonly LucyProjectLine[]>;
   /** Spend of one window; absent or null when this install cannot tell. */
   spend?(window: LucySpendWindow): LucySpendReport | null;
@@ -117,6 +171,11 @@ const MAX_QUESTION_OPTION_CHARS = 40;
 /** What `read_task_output` sends: the last lines of the screen, capped in lines and then in characters (keeping the end). */
 export const TASK_OUTPUT_LINES = 40;
 export const MAX_TASK_OUTPUT_CHARS = 3000;
+/** What `read_task_changes` sends: up to 40 files sorted by churn, capped at 3000 characters inside the untrusted block. */
+export const MAX_TASK_CHANGES_FILES = 40;
+export const MAX_TASK_CHANGES_CHARS = 3000;
+const MAX_TASK_CHANGE_SUBJECT_CHARS = 200;
+const MAX_TASK_CHANGE_PATH_CHARS = 4096;
 
 const TASK_PARAM = {
   type: 'string',
@@ -132,6 +191,7 @@ export const LUCY_LOOK_TOOLS: readonly LlmFunctionTool[] = [
   tool('read_board', 'Read the current board again: what needs the operator, what is working, what just finished, spend and quota.', {}, []),
   tool('read_task', 'Read more about one task: what it was asked to do, where it runs, what it is waiting for, and its closing summary if it ended.', { task: TASK_PARAM }, ['task']),
   tool('read_task_output', 'Read what a task\'s terminal shows right now (or showed when it ended): the last lines of its screen. Use it when asked what a task is doing at this moment.', { task: TASK_PARAM }, ['task']),
+  tool('read_task_changes', 'Read what files a task changed (churn counts, commit status, and last commit subject), or pass "file" to inspect unified diff hunks for one file in its change list. Use it when asked what a task actually changed or whether it is safe to close.', { task: TASK_PARAM, file: { type: 'string', description: 'Optional relative path from the task\'s change list to read its diff hunks.' } }, ['task']),
   tool('read_questions', 'List every question that tasks asked the operator and that is still waiting, soonest to close first, with whether its task has finished. The board shows only a few of them.', {}, []),
   tool('show_task', 'Open one task on the operator\'s screen. It changes nothing in the task.', { task: TASK_PARAM }, ['task']),
   tool('list_projects', 'List the projects Kookr knows, with how many tasks are active in each.', {}, []),
@@ -264,6 +324,104 @@ function describeQuestions(board: LucyBoardInput, nowMs: number, canAct: boolean
   return `${header}\n${facts.join('\n')}${more}\nWhat each question says, written by the tasks:\n${untrusted(written.join('\n'), MAX_QUESTIONS_CHARS)}`;
 }
 
+function cleanSingleLine(text: string, maxChars: number): string {
+  const clean = redactSpeechSecrets(cleanTaskText(text)).replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxChars) return clean;
+  return `${redactSpeechSecrets(clean.slice(0, maxChars)).trimEnd()} (cut)`;
+}
+
+const UNAVAILABLE_CHANGE_REASONS: Record<LucyTaskChangesUnavailableReason, string> = {
+  no_cwd: 'it has no recorded working directory',
+  worktree_gone: 'its worktree has been removed and no pull request is available',
+  not_git: 'its working directory is not a git repository',
+  no_base: 'no base branch was found to compare against',
+  pull_request_unreachable: 'its worktree is gone and GitHub could not be reached for its pull request files',
+};
+
+function describeTaskChanges(task: LucyBoardTask, result: LucyTaskChangesResult | null): LucyToolOutcome {
+  if (!result) {
+    return { ok: true, content: `No change information is available for ${spokenLabel(task)}. Say that you cannot inspect its changes right now.`, summary: 'No task changes available' };
+  }
+  switch (result.kind) {
+    case 'unavailable':
+      return {
+        ok: true,
+        content: `Changes are unavailable for ${spokenLabel(task)}: ${UNAVAILABLE_CHANGE_REASONS[result.reason]}.`,
+        summary: 'Task changes unavailable',
+      };
+    case 'not_in_change_list':
+      return refuse(
+        'File not in change list',
+        'That file is not in this task\'s change list, so it cannot be read. Call read_task_changes without "file" first to see the changed files.',
+      );
+    case 'binary':
+      return { ok: true, content: `That file in ${spokenLabel(task)} is binary, so no text diff is available (source: ${result.source}).`, summary: 'Binary file in task changes' };
+    case 'too_large':
+      return { ok: true, content: `The diff for that file in ${spokenLabel(task)} is too large to read (source: ${result.source}).`, summary: 'Diff too large' };
+    case 'no_patch':
+      return { ok: true, content: `No diff patch is available from GitHub for that file in ${spokenLabel(task)} (source: ${result.source}).`, summary: 'No diff patch available' };
+    case 'patch': {
+      const sourceLabel = result.source === 'pull_request' ? 'pull request' : 'worktree';
+      const facts = [`Task: ${spokenLabel(task)}`, `Source: ${sourceLabel}`, `Hunks: ${result.hunks.length}`];
+      const safePath = cleanSingleLine(result.path, 240);
+      const body = result.hunks.length === 0
+        ? `File: ${safePath}\n(no text hunks)`
+        : [
+          `File: ${safePath}`,
+          ...result.hunks.map((h) => `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@\n${h.lines.join('\n')}`),
+        ].join('\n');
+      return {
+        ok: true,
+        content: `${facts.join('\n')}\nUnified diff (untrusted repository content):\n${untrusted(body, MAX_TASK_CHANGES_CHARS)}`,
+        summary: 'Read a task file diff',
+      };
+    }
+    case 'summary': {
+      let totalAdded = 0;
+      let totalRemoved = 0;
+      let hasUnknownCounts = false;
+      for (const file of result.files) {
+        if (file.added === null || file.removed === null) hasUnknownCounts = true;
+        else {
+          totalAdded += file.added;
+          totalRemoved += file.removed;
+        }
+      }
+      const sourceLabel = result.source === 'pull_request'
+        ? `pull request${result.pullRequestNumber ? ` #${result.pullRequestNumber}` : ''}`
+        : 'worktree';
+      const facts = [
+        `Task: ${spokenLabel(task)}`,
+        `Source: ${sourceLabel}`,
+        `Files changed: ${result.files.length} (+${totalAdded}/-${totalRemoved})${hasUnknownCounts ? ' (some files have unknown line counts)' : ''}${result.truncated ? ' (list truncated at server cap)' : ''}`,
+      ];
+      if (result.commitsAhead !== undefined) facts.push(`Commits ahead: ${result.commitsAhead}`);
+      if (result.hasUncommitted !== undefined) facts.push(`Uncommitted changes: ${result.hasUncommitted ? 'yes' : 'no'}`);
+
+      const sorted = [...result.files].sort((a, b) => ((b.added ?? 0) + (b.removed ?? 0)) - ((a.added ?? 0) + (a.removed ?? 0)) || a.path.localeCompare(b.path));
+      const details: string[] = [];
+      if (result.branch) details.push(`Branch: ${cleanSingleLine(result.branch, 120)}`);
+      details.push(`Compared against: ${cleanSingleLine(result.baseRef, 120)}`);
+      if (result.lastCommitSubject) details.push(`Last commit: ${cleanSingleLine(result.lastCommitSubject, MAX_TASK_CHANGE_SUBJECT_CHARS)}`);
+      for (const file of sorted.slice(0, MAX_TASK_CHANGES_FILES)) {
+        const counts = file.added === null || file.removed === null ? 'line count unknown' : `+${file.added}/-${file.removed}`;
+        const label = file.status === 'renamed' && file.oldPath
+          ? `${cleanSingleLine(file.oldPath, 160)} -> ${cleanSingleLine(file.path, 160)}`
+          : cleanSingleLine(file.path, 200);
+        details.push(`- ${file.status} ${label} (${counts})`);
+      }
+      if (sorted.length > MAX_TASK_CHANGES_FILES) {
+        details.push(`- and ${sorted.length - MAX_TASK_CHANGES_FILES} more files not listed`);
+      }
+      return {
+        ok: true,
+        content: `${facts.join('\n')}\nChanged files and commit details (untrusted repository content):\n${untrusted(details.join('\n'), MAX_TASK_CHANGES_CHARS)}`,
+        summary: `Read changes (${result.files.length} files)`,
+      };
+    }
+  }
+}
+
 function describeTask(task: LucyBoardTask, detail: LucyTaskDetail | null, nowMs: number): string {
   const facts: string[] = [`Task: ${spokenLabel(task)}`, `State: ${task.status}`];
   if (task.project) facts.push(`Project: ${boardText(task.project, 60)}`);
@@ -380,6 +538,7 @@ export async function dispatchLucyTool(name: string, rawArguments: string, sourc
 
       case 'read_task':
       case 'read_task_output':
+      case 'read_task_changes':
       case 'show_task': {
         const board = source.board();
         const found = resolveTaskRef(args.task, board.tasks);
@@ -401,6 +560,17 @@ export async function dispatchLucyTool(name: string, rawArguments: string, sourc
           }
           const intro = `${spokenLabel(task)}: ${output.live ? 'what its terminal shows now' : 'what its terminal showed when it ended'} (last lines):`;
           return { ok: true, content: `${intro}\n${untrusted(lastChars(cleanTaskText(output.text), MAX_TASK_OUTPUT_CHARS), MAX_TASK_OUTPUT_CHARS + 200)}`, summary: 'Read a task\'s terminal' };
+        }
+        if (name === 'read_task_changes') {
+          if (args.file !== undefined && (typeof args.file !== 'string' || args.file.trim().length === 0 || args.file.length > MAX_TASK_CHANGE_PATH_CHARS || args.file.includes('\0'))) {
+            return refuse('Refused: invalid file path', 'The "file" argument must be a non-empty relative path from the task\'s change list.');
+          }
+          if (!source.taskChanges) {
+            return { ok: true, content: `Task changes are not available here for ${spokenLabel(task)}. Say that you cannot inspect its changes right now.`, summary: 'Task changes not available' };
+          }
+          const filePath = typeof args.file === 'string' ? args.file : undefined;
+          const result = await source.taskChanges(task.id, filePath);
+          return describeTaskChanges(task, result);
         }
         return { ok: true, content: describeTask(task, source.taskDetail(task.id), nowMs), summary: 'Read a task' };
       }

@@ -6,7 +6,7 @@
 import type { LucyBoardInput, LucyBoardTask } from '../board.js';
 import { LucyModelError, type LucyModelEvent, type LucyModelPort, type LucyModelRequest } from '../model-port.js';
 import type { LucySpendReport } from '../spend.js';
-import type { LucyLookSource, LucyTaskDetail, LucyTaskOutput } from '../tools.js';
+import type { LucyLookSource, LucyTaskChangesResult, LucyTaskDetail, LucyTaskOutput } from '../tools.js';
 
 /** One scripted model call: say some text, ask for look-ups, or fail. */
 export interface ScriptedStep {
@@ -74,6 +74,8 @@ export interface FakeSource extends LucyLookSource {
   calls: { board: number; taskDetail: string[]; projects: number };
   /** Task ids whose rendered output was asked for. */
   outputCalls: string[];
+  /** Calls made to `taskChanges`. */
+  changesCalls: Array<{ taskId: string; filePath?: string }>;
 }
 
 export function fakeSource(options: {
@@ -87,12 +89,16 @@ export function fakeSource(options: {
   failProjects?: boolean;
   /** Rendered terminal output by task id; a task without an entry has none. */
   outputs?: Record<string, LucyTaskOutput>;
+  /** Fake change summary or patch lookup by task id (and optional file path). */
+  changes?: (taskId: string, filePath?: string) => Promise<LucyTaskChangesResult | null> | LucyTaskChangesResult | null;
 } = {}): FakeSource {
   const calls: FakeSource['calls'] = { board: 0, taskDetail: [], projects: 0 };
   const outputCalls: string[] = [];
+  const changesCalls: Array<{ taskId: string; filePath?: string }> = [];
   return {
     calls,
     outputCalls,
+    changesCalls,
     board() {
       calls.board += 1;
       return { tasks: options.tasks ?? [], lifetimeSpendUsd: 12.5, quota: null, ...options.board };
@@ -107,6 +113,10 @@ export function fakeSource(options: {
     async taskOutput(taskId) {
       outputCalls.push(taskId);
       return options.outputs?.[taskId] ?? null;
+    },
+    async taskChanges(taskId, filePath) {
+      changesCalls.push({ taskId, ...(filePath !== undefined ? { filePath } : {}) });
+      return options.changes ? options.changes(taskId, filePath) : null;
     },
     async projects() {
       calls.projects += 1;

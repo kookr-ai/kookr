@@ -15,11 +15,14 @@ import { listOperatorAsks } from '../../core/operator-asks.js';
 import { listProjectSummaries } from '../routes/project-routes.js';
 import type { LucyOperatorRouteDeps } from '../routes/lucy-operator-routes.js';
 import type { RouteDeps } from '../routes/shared.js';
-import type { LucyLookSource } from '../../core/lucy-operator/tools.js';
+import type { LucyLookSource, LucyTaskChangesResult } from '../../core/lucy-operator/tools.js';
+import { splitOwnPullRequests } from '../../shared/task-own-pull-requests.js';
+import { defaultGitRunner, listTaskChanges, readTaskChangeFile, type GitRunner } from '../task-changes.js';
+import { PullRequestChanges, type PullRequestRef } from '../task-changes-pr.js';
 import { renderTerminalScreenTextIsolated } from '../terminal-snapshot-worker.js';
 import { createLucyModelHealth } from '../../core/lucy-operator/model-health.js';
 import { isWithinAllowedProject } from '../../integrations/telegram/tasks-command.js';
-import { createLucyLookSource } from './look-source.js';
+import { createLucyLookSource, type LookTask } from './look-source.js';
 import { operatorBriefingInput } from './briefing-source.js';
 import { createStandingOrderProposals } from './standing-order-proposals.js';
 import { createLucyOperator } from './service.js';
@@ -29,6 +32,112 @@ import type { LucyActionController } from './action-controller.js';
 import type { LucyLaunchController } from './launch-controller.js';
 
 const LUCY_SPEND_CACHE_TTL_MS = 60_000;
+const SAFE_BASE_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+
+async function readWorktreeStatus(
+  repoRoot: string,
+  baseRef: string,
+  runGit: GitRunner,
+): Promise<{ commitsAhead?: number; hasUncommitted?: boolean; lastCommitSubject?: string }> {
+  const [countRes, statusRes] = await Promise.all([
+    SAFE_BASE_REF.test(baseRef) && !baseRef.includes('..')
+      ? runGit(['rev-list', '--count', `${baseRef}..HEAD`], repoRoot)
+      : Promise.resolve(null),
+    runGit(['status', '--porcelain', '-z'], repoRoot),
+  ]);
+  const parsedCount = countRes?.ok ? Number.parseInt(countRes.stdout.trim(), 10) : Number.NaN;
+  const commitsAhead = Number.isFinite(parsedCount) && parsedCount >= 0 ? parsedCount : undefined;
+  const hasUncommitted = statusRes.ok ? statusRes.stdout.length > 0 : undefined;
+  let lastCommitSubject: string | undefined;
+  if (commitsAhead !== undefined && commitsAhead > 0) {
+    const logRes = await runGit(['log', '-1', '--pretty=%s'], repoRoot);
+    const subject = logRes.ok ? logRes.stdout.trim() : '';
+    if (subject) lastCommitSubject = subject;
+  }
+  return {
+    ...(commitsAhead !== undefined ? { commitsAhead } : {}),
+    ...(hasUncommitted !== undefined ? { hasUncommitted } : {}),
+    ...(lastCommitSubject !== undefined ? { lastCommitSubject } : {}),
+  };
+}
+
+/**
+ * Reads a task's change summary or single-file patch for `read_task_changes` (#4366),
+ * reusing the Changes tab helpers (`listTaskChanges`, `readTaskChangeFile` allow-list,
+ * and `PullRequestChanges` fallback when the worktree is gone).
+ */
+export function createLucyTaskChangesReader(
+  deps: Pick<RouteDeps, 'githubStateStore'>,
+  runGit: GitRunner = defaultGitRunner,
+  pullRequests: PullRequestChanges = new PullRequestChanges(),
+): (task: LookTask, filePath?: string) => Promise<LucyTaskChangesResult | null> {
+  function ownPullRequest(task: LookTask): PullRequestRef | null {
+    const tracked = deps.githubStateStore.getTaskState(task.id).prs;
+    const branch = task.sessions[task.sessions.length - 1]?.gitBranch;
+    const own = splitOwnPullRequests(tracked, { branch, createdAt: task.createdAt }).own
+      .filter((pr) => pr.status !== 'closed');
+    const openedMs = (pr: (typeof own)[number]) => (pr.createdAt === undefined ? 0 : new Date(pr.createdAt).getTime() || 0);
+    const newest = own.reduce<(typeof own)[number] | null>((best, pr) => (!best || openedMs(pr) > openedMs(best) ? pr : best), null);
+    if (!newest) return null;
+    return {
+      owner: newest.ref.owner,
+      repo: newest.ref.repo,
+      number: newest.ref.number,
+      url: newest.ref.url,
+      branch: newest.branch,
+      baseBranch: newest.baseBranch,
+    };
+  }
+
+  return async (task, filePath) => {
+    const cwd = task.sessions[task.sessions.length - 1]?.cwd ?? task.cwd;
+    const prs = deps.githubStateStore.getTaskState(task.id).prs
+      .filter((pr) => pr.status !== 'closed')
+      .map((pr) => ({ branch: pr.branch, baseBranch: pr.baseBranch }));
+
+    if (filePath !== undefined) {
+      const res = await readTaskChangeFile(cwd, prs, filePath, runGit);
+      if (res === null) return { kind: 'not_in_change_list', path: filePath };
+      if (res.kind === 'unavailable' && (res.reason === 'worktree_gone' || res.reason === 'no_cwd')) {
+        const pr = ownPullRequest(task);
+        if (!pr) return res;
+        const fromPr = await pullRequests.file(pr, filePath);
+        if (fromPr === null) return { kind: 'not_in_change_list', path: filePath };
+        if (fromPr === undefined) return { kind: 'unavailable', reason: 'pull_request_unreachable' };
+        return fromPr.kind === 'unavailable' ? fromPr : { ...fromPr, source: 'pull_request' };
+      }
+      return res.kind === 'unavailable' ? res : { ...res, source: 'worktree' };
+    }
+
+    const res = await listTaskChanges(cwd, prs, runGit);
+    if (res.kind === 'unavailable' && (res.reason === 'worktree_gone' || res.reason === 'no_cwd')) {
+      const pr = ownPullRequest(task);
+      if (!pr) return res;
+      const fromPr = await pullRequests.list(pr);
+      if (!fromPr || fromPr.kind !== 'ok') return { kind: 'unavailable', reason: 'pull_request_unreachable' };
+      return {
+        kind: 'summary',
+        source: 'pull_request',
+        baseRef: fromPr.baseRef,
+        branch: fromPr.branch,
+        ...(fromPr.pullRequest ? { pullRequestNumber: fromPr.pullRequest.number } : {}),
+        truncated: fromPr.truncated,
+        files: fromPr.files,
+      };
+    }
+    if (res.kind !== 'ok') return res;
+    const status = res.repoRoot ? await readWorktreeStatus(res.repoRoot, res.baseRef, runGit) : {};
+    return {
+      kind: 'summary',
+      source: 'worktree',
+      baseRef: res.baseRef,
+      branch: res.branch,
+      ...status,
+      truncated: res.truncated,
+      files: res.files,
+    };
+  };
+}
 
 /** Connect her look-ups to the server's stores. Exported so the connections can be tested one by one. */
 export function buildLucyLookSource(deps: RouteDeps, options: { launching?: boolean; allowedCwds?: readonly string[] } = {}): LucyLookSource {
@@ -38,6 +147,7 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
   const getTasks = () => (scope ? deps.taskStore.viewTasks().filter((task) => isWithinAllowedProject(task.cwd, scope)) : deps.taskStore.viewTasks());
   const inScope = (taskId: string): boolean => !scope || getTasks().some((task) => task.id === taskId);
   const spendCache = new Map<string, { atMs: number; value: ReturnType<typeof summarizeLucySpend> }>();
+  const getTaskChanges = createLucyTaskChangesReader(deps);
   return createLucyLookSource({
     getTasks,
     // `inspectActive` only reads; `getAll` would also bring expired snoozes back as a side effect.
@@ -94,6 +204,7 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
       return stored ? { text: stored.text, live: false } : null;
     },
     renderScreenText: renderTerminalScreenTextIsolated,
+    getTaskChanges,
     // A scoped source lists the projects of the tasks it can see (the look source's own fallback).
     listProjects: !scope && deps.ledgerAnalytics && deps.projectConfigStore
       ? async () => {
