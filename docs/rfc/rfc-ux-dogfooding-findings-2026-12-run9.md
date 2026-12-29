@@ -50,15 +50,15 @@ list" about 4 hours later. The asking task had ended, so the answer was recorded
 "no answer yet" was right; runs 7 and 8 still listed D2-F3 as undecided, and the final rollup on
 #4589 asked the operator to decide it again.
 
-The squeezed help text (D3-F4) had the same fate: the operator's comment of 26 December on #4589
-accepted the fix for "the next batch". Run 6 noted the approval but still held the change back, and
-runs 7 and 8 listed it as waiting for approval.
+The squeezed help text (D3-F4) is less clear. A comment of 26 December on #4589 says the operator
+accepted the fix, but it is marked as written by an agent (see R9-F7). Asked again on
+29 December, the operator approved it within minutes (question `ea44379fe4f2`).
 
 **Root cause.** Four of the ten answered questions in the store were skipped this way.
 #4606 shows earlier answers only to later tasks of the same chain. The playbook tells a run to
 look for unpushed branches, but not for answers.
 
-**Fix (built).** Both approved changes. While an agent boots, its task is now a card under Working:
+**Fix (built).** Both changes. While an agent boots, its task is now a card under Working:
 "Starting Claude Code · 4 s". The state lives in memory only, so a launch whose starter died cannot
 leave a card behind. The help text now sits under its input. The playbook gains a setup step: read
 the answers to earlier runs' questions before listing anything as undecided.
@@ -104,6 +104,18 @@ Found by reading the code of features shipped since run 8, and fixed together:
 | "Installed Open Artifacts plugin", after pressing **Update** (`open-artifacts-service.ts`) | For Claude Code, Kookr ran an install, which leaves an old plugin at its old version. Read in the code, not tried on a real old plugin | medium |
 | "Not answered — task will decide", on Telegram (`src/integrations/telegram/index.ts:986`) | Also shown when telling the task failed, because `decline()` ignores a failed delivery (`src/server/asks/ask-service.ts:702`). When the task has already ended, the notice does say so | low |
 | "Answering from the board", by Lucy on Telegram at her budget cap (`turn.ts`) | No board text follows there. She now names the setting to raise | low |
+
+### R9-F7. An agent's comment overrode the operator's own answer — severity: high (process)
+
+**What happened.** On 24 December the operator answered "Leave them" to the question whether agents
+should stop receiving two access tokens (`115e2ef246ca`). The answer was recorded with
+`taskDelivery: "skipped"`. On 26 December a comment on #4589, marked `kookr:automation`, said the
+operator had accepted "all recommended defaults", this change included. Run 6 relied on it and
+merged #4602. Agents post under the operator's GitHub account, so the comment looks like the
+operator's own. Whether the operator said this elsewhere could not be established.
+
+**Fix.** The operator was asked directly (question `a4044fc93dc7`). The playbook now says that a
+comment marked as automation is not an approval, and that a recorded answer wins over it.
 
 ## What was delivered
 
