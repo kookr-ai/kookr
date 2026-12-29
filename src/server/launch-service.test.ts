@@ -7099,3 +7099,35 @@ describe('launch pinned to an agent whose startup preflight failed', () => {
     expect(ensureAvailable).not.toHaveBeenCalled();
   });
 });
+
+describe('launchTask: the dashboard sees the launch as soon as it begins', () => {
+  let cwd: string;
+  beforeEach(async () => {
+    cwd = await mkdtemp(join(tmpdir(), 'kookr-starting-'));
+  });
+  afterEach(async () => {
+    await rm(cwd, { recursive: true, force: true });
+  });
+
+  it('broadcasts while the agent is still booting, and again when it fails', async () => {
+    const store = new TaskStore();
+    const deps = makeDeps(store);
+    const startingAtBroadcast: number[] = [];
+    deps.lifecycleDeps.requestSnapshotBroadcast = () => {
+      startingAtBroadcast.push(store.viewStartingLaunches().size);
+    };
+    let fail!: (err: Error) => void;
+    const booting = new Promise<string>((_resolve, reject) => { fail = reject; });
+    const launch = vi.mocked(deps.adapterRegistry.get('claude-code').launch);
+    launch.mockReturnValue(booting);
+
+    const launched = launchTask(deps, { prompt: 'fix it', cwd, agentType: 'claude-code' });
+    const rejected = expect(launched).rejects.toThrow('boot failed');
+    await vi.waitFor(() => expect(launch).toHaveBeenCalled());
+    expect(startingAtBroadcast).toEqual([1]);
+
+    fail(new Error('boot failed'));
+    await rejected;
+    expect(startingAtBroadcast).toEqual([1, 0]);
+  });
+});

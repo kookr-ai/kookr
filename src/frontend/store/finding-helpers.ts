@@ -5,4 +5,4 @@
  * (empty-Enter advancement) agree on exactly which tasks are routable. This
  * module is kept as a stable import surface for existing frontend callers.
  */
-export { isActiveFinding, isHealthyRunning } from '../../shared/task-routing.js';
+export { isActiveFinding, isHealthyRunning, isStartingAgent } from '../../shared/task-routing.js';

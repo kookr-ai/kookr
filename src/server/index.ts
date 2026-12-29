@@ -2577,6 +2577,9 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     getLoadShedActive: () => realtime.isLoadShedActive(),
     onToolCall: (toolName) => fleetVitalsService.noteToolCall(toolName),
   });
+  // Launches and promotions show the task as soon as they begin (they run only
+  // after this point in startup).
+  lifecycleDeps.requestSnapshotBroadcast = requestSnapshotBroadcast;
   // An agent whose startup preflight failed and that a later re-probe
   // registered: push a snapshot so open dashboards list it without a reload.
   agentAvailability.onAvailable(() => requestSnapshotBroadcast());

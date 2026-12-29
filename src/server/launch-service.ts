@@ -1516,10 +1516,35 @@ async function launchTaskIdempotent(
   }
 }
 
+/**
+ * Runs {@link runLaunchPipeline} and closes the "starting" state it opened,
+ * whether the agent was registered, queued or failed.
+ */
 async function launchTaskCore(
   deps: LaunchServiceDeps,
   opts: LaunchOpts,
   serverOpts: LaunchTaskServerOptions = {},
+): Promise<LaunchResult> {
+  let startingTaskId: string | undefined;
+  try {
+    return await runLaunchPipeline(deps, opts, serverOpts, (taskId) => {
+      startingTaskId = taskId;
+      deps.taskStore.beginStartingLaunch(taskId);
+      deps.lifecycleDeps.requestSnapshotBroadcast?.();
+    });
+  } finally {
+    if (startingTaskId !== undefined) {
+      deps.taskStore.endStartingLaunch(startingTaskId);
+      deps.lifecycleDeps.requestSnapshotBroadcast?.();
+    }
+  }
+}
+
+async function runLaunchPipeline(
+  deps: LaunchServiceDeps,
+  opts: LaunchOpts,
+  serverOpts: LaunchTaskServerOptions,
+  markStarting: (taskId: string) => void,
 ): Promise<LaunchResult> {
   const { taskStore, adapterRegistry, lifecycleDeps } = deps;
   // Per-phase launch instrumentation (issue #1589). Timing starts at the top of
@@ -2727,6 +2752,9 @@ async function launchTaskCore(
     };
   }
 
+  // Queued and parked launches returned above; this one is about to start.
+  markStarting(task.id);
+
   // PR4: ralph-loop launches need verdict env injected so iteration 0 can
   // write a verdict. Subsequent iterations get this via `launchFreshRuntime`;
   // this fills the gap on the first launch.
@@ -2847,6 +2875,7 @@ async function launchTaskCore(
     signal: launchAbort.signal,
     ...(serverOpts.bypassPermissions !== undefined ? { bypassPermissions: serverOpts.bypassPermissions } : {}),
     onSessionCreated: (sessionId) => {
+      taskStore.noteStartingLaunchSession(task.id, sessionId);
       abandon.sessionId = sessionId;
       // Late creation: the launch was already abandoned when the master came up
       // ("session socket appears shortly after abandon"). Link + reap it now.
