@@ -13,6 +13,7 @@
 
 import { useState, useRef, useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
 
+import { closeAudioContextQuietly } from '../audio/clip-playback.js';
 import { createScriptProcessorFallback, tryCreateWorkletNode } from '../audio/pcm-capture.js';
 import type { DictationDelivery, DictationField } from '../store/dictation-corpus.js';
 import type { STTLanguage } from '../store/stt-language.js';
@@ -208,7 +209,7 @@ export function useSTT(sttUrl: string, language: STTLanguage, onTranscript: (tex
       audioNodeRef.current = null;
     }
     if (contextRef.current) {
-      void contextRef.current.close();
+      closeAudioContextQuietly(contextRef.current);
       contextRef.current = null;
     }
     if (streamRef.current) {

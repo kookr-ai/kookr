@@ -150,7 +150,7 @@ describe('maybePlayChime — audio-path smoke', () => {
       currentTime: 0,
       state: 'running',
       destination: {},
-      close: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
       createOscillator: () => {
         const oscillator = {
           connect: vi.fn(),
@@ -298,7 +298,7 @@ describe('maybePlayChime — audio-path smoke', () => {
           return state;
         },
         destination: {},
-        close: vi.fn(),
+        close: vi.fn().mockResolvedValue(undefined),
         resume: vi.fn().mockRejectedValue(new Error('autoplay')),
         createOscillator: () => ({
           connect: vi.fn(),
@@ -356,5 +356,46 @@ describe('maybePlayChime — audio-path smoke', () => {
     expect(payload).not.toContain('task-secret-123');
     expect(payload).toContain('permission_blocked');
     debugSpy.mockRestore();
+  });
+
+  test('swallows AudioContext close rejection when the scheduled chime finishes', async () => {
+    vi.useFakeTimers();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    const close = vi.fn().mockRejectedValue(new Error('close failed'));
+    audioContextCtor.mockImplementation(function () {
+      return {
+        currentTime: 0,
+        state: 'running',
+        destination: {},
+        close,
+        createOscillator: () => ({
+          connect: vi.fn(),
+          frequency: { value: 0 },
+          type: '',
+          start: vi.fn(),
+          stop: vi.fn(),
+        }),
+        createGain: () => ({
+          connect: vi.fn(),
+          gain: {
+            setValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+        }),
+      };
+    });
+    try {
+      maybePlayChime({ source: 'manual_test', reason: 'operator_test' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      vi.useRealTimers();
+    }
   });
 });
