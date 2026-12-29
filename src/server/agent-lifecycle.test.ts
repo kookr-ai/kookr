@@ -1618,8 +1618,7 @@ function makePromotionDeps(overrides: Partial<PromotionDeps> = {}): PromotionDep
       beginLaunchWithToken: vi.fn().mockReturnValue('test-launch-reservation'),
       takeResumeOnNextLaunch: vi.fn().mockReturnValue(false),
       ownsLaunchReservation: vi.fn().mockReturnValue(true),
-      beginStartingLaunch: vi.fn(),
-      noteStartingLaunchSession: vi.fn(),
+      beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
       endStartingLaunch: vi.fn(),
       endLaunch: vi.fn(),
       listRelations: vi.fn().mockReturnValue([]),
@@ -1688,8 +1687,7 @@ describe('promotePendingTasks', () => {
       beginLaunchWithToken: vi.fn().mockReturnValue('test-launch-reservation'),
       takeResumeOnNextLaunch: vi.fn().mockReturnValue(false),
       ownsLaunchReservation: vi.fn().mockReturnValue(true),
-      beginStartingLaunch: vi.fn(),
-      noteStartingLaunchSession: vi.fn(),
+      beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
       endStartingLaunch: vi.fn(),
       endLaunch: vi.fn(),
       listRelations: vi.fn().mockReturnValue([]),
@@ -1738,8 +1736,7 @@ describe('promotePendingTasks', () => {
       beginLaunchWithToken: vi.fn().mockReturnValue('test-launch-reservation'),
       takeResumeOnNextLaunch: vi.fn().mockReturnValue(false),
       ownsLaunchReservation: vi.fn().mockReturnValue(true),
-      beginStartingLaunch: vi.fn(),
-      noteStartingLaunchSession: vi.fn(),
+      beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
       endStartingLaunch: vi.fn(),
       endLaunch: vi.fn(),
       listRelations: vi.fn().mockReturnValue([]),
@@ -1791,8 +1788,7 @@ describe('promotePendingTasks', () => {
       takeResumeOnNextLaunch: vi.fn().mockReturnValue(true),
       takeReopenNoteOnNextResume: vi.fn().mockReturnValue(false),
       ownsLaunchReservation: vi.fn().mockReturnValue(true),
-      beginStartingLaunch: vi.fn(),
-      noteStartingLaunchSession: vi.fn(),
+      beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
       endStartingLaunch: vi.fn(),
       endLaunch: vi.fn(),
       listRelations: vi.fn().mockReturnValue([]),
@@ -1830,8 +1826,7 @@ describe('promotePendingTasks', () => {
         takeResumeOnNextLaunch: vi.fn().mockReturnValue(resume),
         takeReopenNoteOnNextResume: vi.fn().mockReturnValue(noteOnResume),
         ownsLaunchReservation: vi.fn().mockReturnValue(true),
-        beginStartingLaunch: vi.fn(),
-        noteStartingLaunchSession: vi.fn(),
+        beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
         endStartingLaunch: vi.fn(),
         endLaunch: vi.fn(),
         listRelations: vi.fn().mockReturnValue([]),
@@ -1974,8 +1969,7 @@ describe('promotePendingTasks', () => {
       beginLaunchWithToken: vi.fn().mockReturnValue('test-launch-reservation'),
       takeResumeOnNextLaunch: vi.fn().mockReturnValue(false),
       ownsLaunchReservation: vi.fn().mockReturnValue(true),
-      beginStartingLaunch: vi.fn(),
-      noteStartingLaunchSession: vi.fn(),
+      beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
       endStartingLaunch: vi.fn(),
       endLaunch: vi.fn(),
       listRelations: vi.fn().mockReturnValue([]),
@@ -2016,8 +2010,7 @@ describe('promotePendingTasks', () => {
       beginLaunchWithToken: vi.fn().mockReturnValue('test-launch-reservation'),
       takeResumeOnNextLaunch: vi.fn().mockReturnValue(false),
       ownsLaunchReservation: vi.fn().mockReturnValue(true),
-      beginStartingLaunch: vi.fn(),
-      noteStartingLaunchSession: vi.fn(),
+      beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
       endStartingLaunch: vi.fn(),
       endLaunch: vi.fn(),
       listRelations: vi.fn().mockReturnValue([]),
@@ -4893,5 +4886,29 @@ describe('promotePendingTasks: a promoted task is shown as starting', () => {
 
     expect(seenAtBoot).toEqual([1]);
     expect(startingAtBroadcast).toEqual([1, 0]);
+  });
+
+  test('knows its session before the task does, and stops being shown when the launch fails', async () => {
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask({ prompt: 'fix it', cwd: '/workspace/project' });
+    taskStore.pendTask(task.id);
+    const adapter = createMockAdapter(taskStore);
+    const deps = createPromotionDeps(taskStore, adapter);
+    const startingAtBroadcast: number[] = [];
+    deps.lifecycleDeps.requestSnapshotBroadcast = () => {
+      startingAtBroadcast.push(taskStore.viewStartingLaunches().size);
+    };
+    let sessionWhileBooting: string | undefined;
+    vi.mocked(adapter.launch).mockImplementation(async (taskId, _prompt, _cwd, _resume, options) => {
+      options?.onSessionCreated?.('kookr-early');
+      sessionWhileBooting = taskStore.viewStartingLaunches().get(taskId)?.sessionId;
+      throw new Error('boot failed');
+    });
+
+    await promotePendingTasks(deps);
+
+    expect(sessionWhileBooting).toBe('kookr-early');
+    expect(startingAtBroadcast[0]).toBe(1);
+    expect(startingAtBroadcast.at(-1)).toBe(0);
   });
 });

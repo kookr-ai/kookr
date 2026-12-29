@@ -485,6 +485,20 @@ describe('computeProjectSummaries', () => {
       expect(summaries.map((s) => s.project)).toEqual(['local/tmp']);
     });
 
+    test('keeps a local project whose localPath is missing while its task is starting', () => {
+      configStore.setConfig('local/tmp', { tracked: true, localPath: '/tmp/gone/tmp' });
+      const summaries = computeProjectSummaries({
+        agents: [makeAgent({
+          agentId: 'pending-t-1', projectId: 'local/tmp', taskId: 't-1', taskStatus: 'open',
+          launchStartedAt: '2026-12-29T11:00:00.000Z',
+        })],
+        ledgerAnalytics,
+        configStore,
+        localPathChecker: missingChecker,
+      });
+      expect(summaries.map((s) => s.project)).toEqual(['local/tmp']);
+    });
+
     test('keeps a local project whose localPath still exists', () => {
       configStore.setConfig('local/alive', { tracked: true, localPath: '/srv/checkouts/alive' });
       const summaries = computeProjectSummaries({

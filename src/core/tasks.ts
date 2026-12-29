@@ -1445,19 +1445,21 @@ export class TaskStore {
     this.launchReservations.delete(taskId);
   }
 
-  /** Record that an agent launch for this task has begun. Pair with {@link endStartingLaunch}. */
-  beginStartingLaunch(taskId: string): void {
-    this.startingLaunches.set(taskId, { startedAtMs: Date.now() });
+  /**
+   * Record that an agent launch for this task has begun. The caller owns the
+   * returned record: it sets `sessionId` on it once the terminal session exists
+   * (so early hook events are not shown as a second card), and passes it to
+   * {@link endStartingLaunch}.
+   */
+  beginStartingLaunch(taskId: string): StartingLaunch {
+    const launch: StartingLaunch = { startedAtMs: Date.now() };
+    this.startingLaunches.set(taskId, launch);
+    return launch;
   }
 
-  /** Remember the terminal session of an in-flight launch, so its early hook events are not shown as a second card. */
-  noteStartingLaunchSession(taskId: string, sessionId: string): void {
-    const launch = this.startingLaunches.get(taskId);
-    if (launch) launch.sessionId = sessionId;
-  }
-
-  endStartingLaunch(taskId: string): void {
-    this.startingLaunches.delete(taskId);
+  /** Close the caller's own attempt. One that a newer attempt has replaced leaves the newer one alone. */
+  endStartingLaunch(taskId: string, launch: StartingLaunch): void {
+    if (this.startingLaunches.get(taskId) === launch) this.startingLaunches.delete(taskId);
   }
 
   /** In-flight launches by task id. An entry older than the longest allowed launch is dropped. */

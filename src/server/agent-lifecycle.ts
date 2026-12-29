@@ -1356,7 +1356,7 @@ export async function promotePendingTasks(deps: PromotionDeps): Promise<number> 
     }
     seen.add(pending.id);
 
-    taskStore.beginStartingLaunch(pending.id);
+    const starting = taskStore.beginStartingLaunch(pending.id);
     lifecycleDeps.requestSnapshotBroadcast?.();
 
     let adapterLaunchSettled = false;
@@ -1426,7 +1426,7 @@ export async function promotePendingTasks(deps: PromotionDeps): Promise<number> 
         ...permissionOption,
         signal: launchAbort.signal,
         onSessionCreated: (sessionId: string) => {
-          taskStore.noteStartingLaunchSession(pending.id, sessionId);
+          starting.sessionId = sessionId;
           const lateCleanup = noteLaunchSession(
             launchReapGuard,
             adapter,
@@ -1881,7 +1881,7 @@ export async function promotePendingTasks(deps: PromotionDeps): Promise<number> 
       taskStore.endLaunch(pending.id, launchReservationToken);
       // After registration, so the normal card replaces the starting one; on a
       // failure this removes the starting card.
-      taskStore.endStartingLaunch(pending.id);
+      taskStore.endStartingLaunch(pending.id, starting);
       lifecycleDeps.requestSnapshotBroadcast?.();
     }
   }

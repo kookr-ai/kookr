@@ -25,6 +25,13 @@ test('a starting task shows its progress instead of a terminal or a reply box', 
   expect(container.querySelector('[data-testid="terminal-starting"]')?.textContent).toContain('Starting Claude Code');
   expect(container.querySelector('[data-testid="terminal-panel"]')).toBeNull();
   expect(container.querySelector('.response-area')).toBeNull();
-  expect(container.textContent).not.toContain('Complete');
+  for (const id of ['action-complete', 'action-cancel', 'detail-more-actions']) {
+    expect(container.querySelector(`[data-testid="${id}"]`)).toBeNull();
+  }
+
+  const details = [...container.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Details');
+  await act(async () => { details!.click(); });
+  expect(container.querySelector('.detail-agent-type-group')).not.toBeNull();
+  expect(container.querySelector('.detail-hook-settings-btn')).toBeNull();
   act(() => root.unmount());
 });

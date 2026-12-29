@@ -10,7 +10,7 @@ import { pickAccountForDefaultLaunch } from './claude-account-launch.js';
 import { isOpenCodeProfileError, resolveOpenCodeProfile } from '../adapters/opencode-profiles.js';
 import { stat } from 'node:fs/promises';
 import { expandConfiguredCwd } from './cwd-paths.js';
-import type { Task, TaskLaunchHealthSummary, TaskStore } from '../core/tasks.js';
+import type { StartingLaunch, Task, TaskLaunchHealthSummary, TaskStore } from '../core/tasks.js';
 import { getProjectId } from '../core/project-identity.js';
 import { launchPermissionOverrideOption, relaunchPermissionOverride } from './launch-permission-override.js';
 import type { LaunchOpts, LaunchResult as SharedLaunchResult } from '../shared/contracts/launch.js';
@@ -1525,16 +1525,17 @@ async function launchTaskCore(
   opts: LaunchOpts,
   serverOpts: LaunchTaskServerOptions = {},
 ): Promise<LaunchResult> {
-  let startingTaskId: string | undefined;
+  let started: { taskId: string; launch: StartingLaunch } | undefined;
   try {
     return await runLaunchPipeline(deps, opts, serverOpts, (taskId) => {
-      startingTaskId = taskId;
-      deps.taskStore.beginStartingLaunch(taskId);
+      const launch = deps.taskStore.beginStartingLaunch(taskId);
+      started = { taskId, launch };
       deps.lifecycleDeps.requestSnapshotBroadcast?.();
+      return launch;
     });
   } finally {
-    if (startingTaskId !== undefined) {
-      deps.taskStore.endStartingLaunch(startingTaskId);
+    if (started) {
+      deps.taskStore.endStartingLaunch(started.taskId, started.launch);
       deps.lifecycleDeps.requestSnapshotBroadcast?.();
     }
   }
@@ -1544,7 +1545,7 @@ async function runLaunchPipeline(
   deps: LaunchServiceDeps,
   opts: LaunchOpts,
   serverOpts: LaunchTaskServerOptions,
-  markStarting: (taskId: string) => void,
+  markStarting: (taskId: string) => StartingLaunch,
 ): Promise<LaunchResult> {
   const { taskStore, adapterRegistry, lifecycleDeps } = deps;
   // Per-phase launch instrumentation (issue #1589). Timing starts at the top of
@@ -2757,7 +2758,7 @@ async function runLaunchPipeline(
   }
 
   // Queued and parked launches returned above; this one is about to start.
-  markStarting(task.id);
+  const starting = markStarting(task.id);
 
   // PR4: ralph-loop launches need verdict env injected so iteration 0 can
   // write a verdict. Subsequent iterations get this via `launchFreshRuntime`;
@@ -2879,7 +2880,7 @@ async function runLaunchPipeline(
     signal: launchAbort.signal,
     ...(serverOpts.bypassPermissions !== undefined ? { bypassPermissions: serverOpts.bypassPermissions } : {}),
     onSessionCreated: (sessionId) => {
-      taskStore.noteStartingLaunchSession(task.id, sessionId);
+      starting.sessionId = sessionId;
       abandon.sessionId = sessionId;
       // Late creation: the launch was already abandoned when the master came up
       // ("session socket appears shortly after abandon"). Link + reap it now.

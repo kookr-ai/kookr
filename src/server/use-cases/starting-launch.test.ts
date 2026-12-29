@@ -43,6 +43,18 @@ describe('a task whose agent is booting', () => {
     })]);
   });
 
+  test('an attempt that was replaced cannot remove the card of the newer one', () => {
+    const { store, task, project } = setup();
+    const stale = store.beginStartingLaunch(task.id);
+    const current = store.beginStartingLaunch(task.id);
+
+    store.endStartingLaunch(task.id, stale);
+    expect(project()).toHaveLength(1);
+
+    store.endStartingLaunch(task.id, current);
+    expect(project()).toHaveLength(0);
+  });
+
   test('replaces the queued entry while a queued or reopened task is promoted', () => {
     const { store, task, project } = setup();
     store.pendTask(task.id);
@@ -66,16 +78,14 @@ describe('a task whose agent is booting', () => {
 
   test('shows one entry when hook events arrive before the session is attached', () => {
     const { store, task, project } = setup();
-    store.beginStartingLaunch(task.id);
-    store.noteStartingLaunchSession(task.id, 'kookr-new');
+    store.beginStartingLaunch(task.id).sessionId = 'kookr-new';
 
     expect(project([monitorState('kookr-new')]).map((a) => a.agentId)).toEqual([`pending-${task.id}`]);
   });
 
   test('stays between session attach and monitor registration, then gives way to the normal entry', () => {
     const { store, task, project } = setup();
-    store.beginStartingLaunch(task.id);
-    store.noteStartingLaunchSession(task.id, 'kookr-new');
+    store.beginStartingLaunch(task.id).sessionId = 'kookr-new';
     store.addSession(task.id, session('kookr-new'));
 
     expect(project().map((a) => a.agentId)).toEqual([`pending-${task.id}`]);

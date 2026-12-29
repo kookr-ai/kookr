@@ -613,4 +613,16 @@ describe('deriveRunState for a booting task', () => {
     expect(verdict.state).toBe('working');
     expect(verdict.headline).toContain('STARTING');
   });
+
+  it('is what kookr peek prints for it', async () => {
+    const { impl } = fakeFetch({
+      agents: [{
+        agentId: 'pending-t1', taskId: 't1', taskName: 'fix', taskStatus: 'open', anomaly: null,
+        launchStartedAt: '2026-12-29T11:00:00.000Z',
+      }],
+    });
+    const io = captureIo();
+    expect(await runPeekCli(['t1'], { env: BASE_ENV, out: io.out, err: io.err, fetchImpl: impl })).toBe(0);
+    expect(io.logs.join('\n')).toContain('STARTING');
+  });
 });

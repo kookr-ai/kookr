@@ -1144,7 +1144,7 @@ export function App() {
       if (matchesShortcutAction(e, shortcutBindings, 'snooze_dialog')) {
         e.preventDefault();
         const state = useKookrStore.getState();
-        if (state.selectedAgentId) {
+        if (state.selectedAgentId && !(selectedAgent && isStartingAgent(selectedAgent))) {
           track({ type: 'shortcut_used', key: formatShortcutBinding(shortcutBindings.snooze_dialog), action: 'snooze_dialog', context: 'global' });
           openModal('snooze');
         }
