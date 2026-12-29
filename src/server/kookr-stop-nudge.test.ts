@@ -99,6 +99,11 @@ describe('kookr-stop-nudge behavior (subprocess, hard fail-open)', () => {
     home = mkdtempSync(join(tmpdir(), 'kookr-nudge-home-'));
     task = { id: 't-1', status: 'inProgress', createdAt: OLD_CREATED_AT };
     server = createServer((req, res) => {
+      if (req.url === '/api/tasks/t-1') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(task));
+        return;
+      }
       if (req.url === '/api/tasks') {
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify([task]));

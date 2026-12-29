@@ -147,7 +147,7 @@ describe('DetailPanel completion signal presentation', () => {
     expect(sent).toEqual([]);
   });
 
-  test('keeps pending-signal-only dismiss behavior', () => {
+  test('sends markTaskIncomplete for pending-signal-only completion_ready', () => {
     const sent: ClientMessage[] = [];
     const agent = completionSignalAgent({
       turnState: undefined,
@@ -162,11 +162,11 @@ describe('DetailPanel completion signal presentation', () => {
       return true;
     }, agent);
 
-    const dismiss = container.querySelector<HTMLButtonElement>('[data-testid="agent-signal-dismiss"]');
-    expect(dismiss).toBeInstanceOf(HTMLButtonElement);
-    act(() => dismiss!.click());
+    const notComplete = container.querySelector<HTMLButtonElement>('[data-testid="agent-signal-not-complete"]');
+    expect(notComplete).toBeInstanceOf(HTMLButtonElement);
+    act(() => notComplete!.click());
 
-    expect(sent).toContainEqual({ type: 'dismissAgentSignal', taskId: 'task-1' });
+    expect(sent).toContainEqual({ type: 'markTaskIncomplete', taskId: 'task-1' });
   });
 
   test('renders post-merge next actions and sends snapshot reflection requests', () => {
