@@ -141,8 +141,8 @@ export interface SessionHealthSnapshot {
   progress: SessionHealthProgress;
   evidence: string[];
   /**
-   * Set when every progress signal is quiet for a known, harmless reason: the
-   * agent paused until work it started itself (a background command, a
+   * Set when the agent's own signals (hooks and transcript) are quiet for a
+   * known, harmless reason: the agent paused until work it started itself (a background command, a
    * scheduled wake-up or a subagent) finishes. The classification is then
    * `healthy-working`. Absent when the session is making visible progress.
    */

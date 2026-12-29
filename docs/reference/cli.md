@@ -2525,8 +2525,14 @@ never mislabeled as hung.
 An agent that paused until its own background work finishes (a test run, a scheduled
 wake-up, a subagent) writes nothing in the meantime. It is reported as `working`, with
 the headline "waiting on background work it started itself". That explanation has a time
-limit: a background command that stays silent for more than 45 minutes, with no other sign
-of life, is reported as `possibly-hung` again.
+limit, after which the same silence is reported as `possibly-hung`:
+
+- 45 minutes after the agent paused, when no process or subagent of its own is found;
+- 30 minutes without news from a subagent, and 90 minutes for a subagent in total;
+- 2 hours of silence while a process of its own still runs, or 12 hours when that process
+  uses the GPU or Kookr cannot tell whether it does.
+
+An agent that paused with a question to the operator is never reported this way.
 
 **Task resolution.** The reference is matched by exact `taskId` **or** `taskName`
 against `GET /api/snapshot`; a live match is preferred when a name is shared with

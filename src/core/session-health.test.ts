@@ -73,16 +73,22 @@ describe('session health classification', () => {
     expect(health).not.toHaveProperty('waitingOn');
   });
 
-  test('a lost session, a blocked turn or a stalled terminal is reported even while background work runs', () => {
-    const base = input({ ...silent, waitingOnOwnWork: true });
-    const lost = classifySessionHealth({ ...base, backend: { ...base.backend, socketPresent: false } });
-    const blocked = classifySessionHealth({ ...base, turnState: 'blocked' });
-    const attachStalled = classifySessionHealth({ ...base, hooks: { lastEventAt: 95_000 } });
+  test.each<[string, Partial<SessionHealthInput>, string]>([
+    ['a lost session', { backend: { ...input().backend, socketPresent: false } }, 'session-lost'],
+    ['a terminal being recovered', { backend: { ...input().backend, recoveryInProgress: true } }, 'recovery-in-progress'],
+    ['a dead terminal connection', { backend: { ...input().backend, attachChildAlive: false } }, 'terminal-attach-stalled'],
+    ['a silent terminal with active hooks', { hooks: { lastEventAt: 95_000 } }, 'terminal-attach-stalled'],
+    ['a blocked turn', { turnState: 'blocked' }, 'provider-or-agent-stalled'],
+    ['a question to the operator', { turnState: 'waiting_for_input' }, 'healthy-idle'],
+    ['a frozen browser terminal', {
+      pty: { ringHead: 42, lastByteAt: 95_000 },
+      browser: { bridgeOpen: true, lastOpenAt: 50_000, lastReplayAt: 50_000, lastLiveByteAt: 50_000 },
+    }, 'browser-bridge-stalled'],
+  ])('%s is reported even while background work runs', (_label, overrides, expected) => {
+    const health = classifySessionHealth(input({ ...silent, waitingOnOwnWork: true, ...overrides }));
 
-    expect(lost.classification).toBe('session-lost');
-    expect(attachStalled.classification).toBe('terminal-attach-stalled');
-    expect(blocked.classification).toBe('provider-or-agent-stalled');
-    expect(lost).not.toHaveProperty('waitingOn');
+    expect(health.classification).toBe(expected);
+    expect(health).not.toHaveProperty('waitingOn');
   });
 
   test('visible progress is not labelled as waiting', () => {
