@@ -695,7 +695,9 @@ describe('reclaimAgedProviderPausedTasks (issue #2079)', () => {
     const taskStore = makeMockTaskStore([task]);
     const lifecycleDeps = makeLifecycleDeps(taskStore);
     const tracker = new ProviderPausedStartTracker();
-    tracker.observe(task, true, NOW.getTime() - (TTL_MS + 60_000));
+    const softTtlMs = DEFAULT_PROVIDER_PAUSED_SOFT_TTL_MS;
+    // Soft-to-hard TTL window: without the hold filter, recordProviderPause would be called.
+    tracker.observe(task, true, NOW.getTime() - (softTtlMs + 60_000));
     const recordProviderPause = vi.fn(() => ({ holdForResume: true }));
 
     const result = await reclaimAgedProviderPausedTasks(
@@ -707,7 +709,7 @@ describe('reclaimAgedProviderPausedTasks (issue #2079)', () => {
         recordProviderPause,
         isHoldingOpenPr: () => false,
       },
-      { now: NOW, ttlMs: TTL_MS },
+      { now: NOW, ttlMs: TTL_MS, softTtlMs, capacityAllowsEarlyReclaim: true },
     );
 
     expect(result.reclaimedTaskIds).toEqual([]);

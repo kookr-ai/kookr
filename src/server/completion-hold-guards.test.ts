@@ -171,27 +171,38 @@ describe('completion-hold cross-system integration', () => {
 
   test('completion-ready sweep skips a held task before dirty-worktree inspection or closing', async () => {
     const store = new TaskStore();
-    const t = makeRunning(store, 's-cr', { autoCloseOnSignal: true });
     const now = new Date();
+    const t = store.createTask({ prompt: 'work', cwd: '/tmp/repo', agentType: 'claude-code', autoCloseOnSignal: true });
+    store.addSession(t.id, {
+      tmuxSession: 's-cr',
+      agentType: 'claude-code',
+      cwd: '/tmp/repo',
+      createdAt: new Date(now.getTime() - 3 * H),
+    });
     const raisedAt = new Date(now.getTime() - 2 * H).toISOString();
     store.setPendingSignal(t.id, { kind: 'completion_ready', raisedAt });
     // Keep pendingSignal populated so the sweep enters the per-task loop and hits the hold guard at line 171.
     store.setCompletionHold(t.id, { hold: { markedAt: now.toISOString() } });
     const dirtySpy = vi.spyOn(dirtyWorktreeFinding, 'surfaceDirtyWorktreeOnHeadlessCompletion').mockResolvedValue(false);
     const stopSpy = vi.fn(async () => {});
+    const sweepDeps = {
+      taskStore: store,
+      isHoldingOpenPr: () => false,
+      lifecycleDeps: { adapter: { stop: stopSpy }, monitor: { unregisterAgent: () => {} }, taskStore: store },
+    };
     try {
-      const res = await autoCloseStaleCompletionReadyTasks(
-        {
-          taskStore: store,
-          isHoldingOpenPr: () => false,
-          lifecycleDeps: { adapter: { stop: stopSpy }, monitor: { unregisterAgent: () => {} }, taskStore: store },
-        },
-        { now, thresholdMs: 60_000 },
-      );
-      expect(res.closedTaskIds).toEqual([]);
+      const heldRes = await autoCloseStaleCompletionReadyTasks(sweepDeps, { now, thresholdMs: 60_000 });
+      expect(heldRes.closedTaskIds).toEqual([]);
       expect(dirtySpy).not.toHaveBeenCalled();
       expect(stopSpy).not.toHaveBeenCalled();
       expect(store.getTask(t.id)?.status).toBe('inProgress');
+
+      // Positive control: once the hold is cleared, the exact same fixture enters the loop and closes.
+      store.clearCompletionHold(t.id);
+      const unheldRes = await autoCloseStaleCompletionReadyTasks(sweepDeps, { now, thresholdMs: 60_000 });
+      expect(unheldRes.closedTaskIds).toEqual([t.id]);
+      expect(dirtySpy).toHaveBeenCalledTimes(1);
+      expect(store.getTask(t.id)?.status).toBe('completed');
     } finally {
       dirtySpy.mockRestore();
     }
