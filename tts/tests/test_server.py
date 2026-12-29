@@ -267,6 +267,126 @@ def test_docker_compose_binds_tts_to_localhost_by_default():
     assert '"${KOOKR_TTS_BIND_HOST:-127.0.0.1}:${KOOKR_TTS_PORT:-8004}:8000"' in compose
 
 
+def test_pocket_requests_serialize_cuda_cpu_voice_loading_and_generation(server):
+    import threading
+    import time
+
+    started_load = threading.Event()
+
+    class CudaCheckedModel:
+        sample_rate = 24_000
+
+        def __init__(self):
+            self.device = torch.device("cuda:0")
+            self.moves = []
+            self.in_flight = 0
+            self.max_in_flight = 0
+            self._state_lock = threading.Lock()
+
+        def cpu(self):
+            with self._state_lock:
+                self.moves.append("cpu")
+                self.device = torch.device("cpu")
+            return self
+
+        def to(self, device):
+            with self._state_lock:
+                self.moves.append(f"to({device})")
+                self.device = torch.device(device)
+            return self
+
+        def get_state_for_audio_prompt(self, voice):
+            with self._state_lock:
+                self.in_flight += 1
+                self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            try:
+                if self.device.type != "cpu":
+                    raise RuntimeError(f"Expected cpu during voice load, got {self.device}")
+                started_load.set()
+                time.sleep(0.05)
+                return {"voice": voice}
+            finally:
+                with self._state_lock:
+                    self.in_flight -= 1
+
+        def generate_audio(self, voice_state, text, *, frames_after_eos):
+            with self._state_lock:
+                self.in_flight += 1
+                self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            try:
+                if self.device != torch.device("cuda:0"):
+                    raise RuntimeError(f"Expected model on cuda:0, got {self.device}")
+                time.sleep(0.02)
+                return torch.zeros(24, dtype=torch.float32)
+            finally:
+                with self._state_lock:
+                    self.in_flight -= 1
+
+    fake_model = CudaCheckedModel()
+    server.model = fake_model
+    server.voice_states["marius"] = {"voice": "marius"}
+    client = TestClient(server.app)
+    results = {}
+
+    def run_req(name, voice):
+        results[name] = client.post("/synthesize", json={"text": f"Hello from {name}.", "voice": voice})
+
+    thread_a = threading.Thread(target=run_req, args=("uncached", "alba"))
+    thread_b = threading.Thread(target=run_req, args=("cached", "marius"))
+    thread_a.start()
+    assert started_load.wait(timeout=2.0)
+    thread_b.start()
+    thread_a.join(timeout=5.0)
+    thread_b.join(timeout=5.0)
+
+    assert not thread_a.is_alive() and not thread_b.is_alive()
+    assert results["uncached"].status_code == 200, results["uncached"].text
+    assert results["cached"].status_code == 200, results["cached"].text
+    assert fake_model.moves == ["cpu", "to(cuda:0)"]
+    assert fake_model.device == torch.device("cuda:0")
+    assert fake_model.max_in_flight == 1
+
+
+def test_pocket_restores_cuda_device_when_voice_load_fails(server):
+    class FailingCudaModel:
+        sample_rate = 24_000
+
+        def __init__(self):
+            self.device = torch.device("cuda:0")
+            self.moves = []
+
+        def cpu(self):
+            self.moves.append("cpu")
+            self.device = torch.device("cpu")
+            return self
+
+        def to(self, device):
+            self.moves.append(f"to({device})")
+            self.device = torch.device(device)
+            return self
+
+        def get_state_for_audio_prompt(self, voice):
+            raise RuntimeError("decode failed")
+
+        def generate_audio(self, voice_state, text, *, frames_after_eos):
+            if self.device != torch.device("cuda:0"):
+                raise RuntimeError(f"Expected model on cuda:0, got {self.device}")
+            return torch.zeros(24, dtype=torch.float32)
+
+    fake_model = FailingCudaModel()
+    server.model = fake_model
+    server.voice_states["marius"] = {"voice": "marius"}
+    client = TestClient(server.app)
+
+    failed = client.post("/synthesize", json={"text": "Hello.", "voice": "alba"})
+    assert failed.status_code == 400
+    assert fake_model.moves == ["cpu", "to(cuda:0)"]
+    assert fake_model.device == torch.device("cuda:0")
+
+    ok = client.post("/synthesize", json={"text": "Still works.", "voice": "marius"})
+    assert ok.status_code == 200
+
+
 @pytest.mark.parametrize(
     "text,expected",
     [

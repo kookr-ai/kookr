@@ -70,6 +70,7 @@ voice_states = {}
 # One load lock per engine: a slow first load of one engine must not hold up requests
 # for the other, which is already loaded.
 _pocket_load_lock = threading.Lock()
+_pocket_generate_lock = threading.Lock()
 _kokoro_load_lock = threading.Lock()
 _kokoro_generate_lock = threading.Lock()
 
@@ -216,31 +217,32 @@ def resolve_pocket_voice(voice_name_or_path: str) -> tuple[str, Path | str]:
 
 def synthesize_pocket(text: str, voice: str, frames_after_eos):
     """Returns (audio tensor on CPU, sample rate)."""
-    resolve_pocket_voice(voice)
+    cache_key, loader_arg = resolve_pocket_voice(voice)
     pocket = ensure_pocket_model()
-    voice_state = get_voice_state(voice)
-    # Move voice state to model device recursively
-    voice_state = move_to_device(voice_state, pocket.device)
-    audio_tensor = pocket.generate_audio(
-        voice_state,
-        text,
-        frames_after_eos=frames_after_eos
-    )
-    return audio_tensor.cpu(), pocket.sample_rate
+    # Serialize voice loading, temporary CPU/CUDA moves, and generation so concurrent
+    # requests never observe the shared model mid-move or on the wrong device.
+    with _pocket_generate_lock:
+        voice_state = _get_voice_state_locked(pocket, cache_key, loader_arg)
+        # Move voice state to model device recursively
+        voice_state = move_to_device(voice_state, pocket.device)
+        audio_tensor = pocket.generate_audio(
+            voice_state,
+            text,
+            frames_after_eos=frames_after_eos
+        )
+        return audio_tensor.cpu(), pocket.sample_rate
 
 
-def get_voice_state(voice_name_or_path: str):
-    cache_key, loader_arg = resolve_pocket_voice(voice_name_or_path)
+def _get_voice_state_locked(pocket, cache_key: str, loader_arg: Path | str):
     if cache_key in voice_states:
         return voice_states[cache_key]
 
     logger.info(f"Loading voice state: {cache_key}")
 
     # Workaround for potential device mismatch in pocket-tts during encoding
-    original_device = model.device
+    original_device = pocket.device
 
     # Determine if cuda
-    is_cuda = False
     if isinstance(original_device, torch.device):
         is_cuda = original_device.type == 'cuda'
     else:
@@ -251,23 +253,27 @@ def get_voice_state(voice_name_or_path: str):
     try:
         if is_cuda:
             logger.info("Moving model to CPU for voice loading")
-            model.cpu()
+            pocket.cpu()
             moved_temp = True
 
-        state = model.get_state_for_audio_prompt(loader_arg)
-
-        if moved_temp:
-            logger.info("Moving model back to CUDA")
-            model.to(original_device)
-
+        state = pocket.get_state_for_audio_prompt(loader_arg)
         voice_states[cache_key] = state
         return state
     except Exception as e:
-        # Ensure model is moved back in case of error
-        if moved_temp:
-            model.to(original_device)
         logger.error(f"Failed to load voice {cache_key}: {e}")
         raise HTTPException(status_code=400, detail=f"Voice load failed: {str(e)}")
+    finally:
+        # Always restore the model's device before releasing _pocket_generate_lock.
+        if moved_temp:
+            logger.info("Moving model back to CUDA")
+            pocket.to(original_device)
+
+
+def get_voice_state(voice_name_or_path: str):
+    cache_key, loader_arg = resolve_pocket_voice(voice_name_or_path)
+    pocket = ensure_pocket_model()
+    with _pocket_generate_lock:
+        return _get_voice_state_locked(pocket, cache_key, loader_arg)
 
 @app.get("/health")
 def health_check():
