@@ -51,6 +51,18 @@ export type EventParentage = 'parent' | 'child' | 'foreign' | 'unknown';
 export type EventOrigin = 'live' | 'replay';
 
 /**
+ * Parse the hook writer's `kookr_hook_written_at_ms` field into a strictly
+ * positive safe integer epoch-millisecond timestamp, or `undefined` when
+ * absent or malformed. Pure and clock-free: callers enforce `<= now` so
+ * future-skewed timestamps are rejected without clamping forward.
+ */
+export function parseHookWrittenAtMs(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+    ? value
+    : undefined;
+}
+
+/**
  * Outer metadata attached to every parsed hook event as it travels through
  * the ingestion pipeline.
  */
@@ -64,6 +76,8 @@ export interface EventMeta {
   sequence: number;
   /** ms since epoch when Kookr observed the record. */
   observedAt: number;
+  /** Hook writer's epoch ms timestamp (`kookr_hook_written_at_ms`), when valid. */
+  writtenAtMs?: number;
 }
 
 /**

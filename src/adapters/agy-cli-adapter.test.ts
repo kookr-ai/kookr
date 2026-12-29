@@ -1464,4 +1464,63 @@ describe('AgyCliAdapter', () => {
     expect(resBig.parseStatus).toBe('ok');
     expect(events[3]).toMatchObject({ type: 'stop', lastMessage: 'Early turn beyond 256KB tail.' });
   });
+
+  test('propagates validated kookr_hook_written_at_ms onto EventMeta.writtenAtMs and omits invalid values', async () => {
+    const adapter = new AgyCliAdapter(backend, taskStore, {
+      sessionRoot,
+      pluginDir: '',
+      promptBracketedPaste: false,
+      promptReadyTimeoutMs: 0,
+    });
+    const observed: Array<{ event: AgentEvent; meta: EventMeta }> = [];
+    adapter.onEvent((_tmux, event, meta) => observed.push({ event, meta }));
+
+    const ts = 1_798_088_278_555;
+    adapter.injectHookEvent(
+      'kookr-agy-meta-ts',
+      JSON.stringify({
+        conversationId: 'conv-meta-1',
+        rootConversationId: 'conv-meta-1',
+        hookEventName: 'Stop',
+        cwd: '/workspace/repo',
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: false,
+        kookr_hook_written_at_ms: ts,
+      }),
+      1,
+      { origin: 'replay' },
+    );
+    adapter.injectHookEvent(
+      'kookr-agy-meta-ts',
+      JSON.stringify({
+        conversationId: 'conv-meta-1',
+        rootConversationId: 'conv-meta-1',
+        hookEventName: 'Stop',
+        cwd: '/workspace/repo',
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: false,
+        kookr_hook_written_at_ms: 0,
+      }),
+      2,
+      { origin: 'replay' },
+    );
+    adapter.injectHookEvent(
+      'kookr-agy-meta-ts',
+      JSON.stringify({
+        conversationId: 'conv-meta-1',
+        rootConversationId: 'conv-meta-1',
+        hookEventName: 'PreToolUse',
+        cwd: '/workspace/repo',
+        toolCall: { id: 'tc1', name: 'run_command', args: { CommandLine: 'echo hi' } },
+        kookr_hook_written_at_ms: ts + 500,
+      }),
+      3,
+    );
+
+    expect(observed[0]?.event).toMatchObject({ type: 'stop', activeBackgroundTaskCount: 1, writtenAtMs: ts });
+    expect(observed[0]?.meta.writtenAtMs).toBe(ts);
+    expect(observed[1]?.event).not.toHaveProperty('writtenAtMs');
+    expect(observed[1]?.meta).not.toHaveProperty('writtenAtMs');
+    expect(observed[2]?.meta.writtenAtMs).toBe(ts + 500);
+  });
 });

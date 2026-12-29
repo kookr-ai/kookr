@@ -845,12 +845,9 @@ export class AgyCliAdapter implements AgentAdapter {
     ) {
       const transcriptPath = event.transcriptPath ?? this.transcriptPaths.get(tmuxName);
       const resolvedMsg = isReplay
-        ? (() => {
-            const writtenAtMs = extractHookWrittenAtMs(rawJson);
-            return transcriptPath && writtenAtMs !== undefined
-              ? readLastAgyAssistantMessage(transcriptPath, { maxCreatedAtMs: writtenAtMs })
-              : null;
-          })()
+        ? (transcriptPath && header.rawWrittenAtMs !== undefined
+            ? readLastAgyAssistantMessage(transcriptPath, { maxCreatedAtMs: header.rawWrittenAtMs })
+            : null)
         : (transcriptPath ? readLastAgyAssistantMessage(transcriptPath) : null)
             ?? this.paneTailLastMessage(tmuxName);
       if (resolvedMsg) {
@@ -865,6 +862,7 @@ export class AgyCliAdapter implements AgentAdapter {
       sequence,
       ...(options?.origin ? { origin: options.origin } : {}),
       ...(event.sessionId ? { rawSessionId: event.sessionId } : {}),
+      ...(header.rawWrittenAtMs !== undefined ? { writtenAtMs: header.rawWrittenAtMs } : {}),
     };
 
     // Refresh git info after git branch/checkout commands finish.
@@ -1115,18 +1113,6 @@ export class AgyCliAdapter implements AgentAdapter {
     const next = (this.sequenceCounters.get(tmuxName) ?? 0) + 1;
     this.sequenceCounters.set(tmuxName, next);
     return next;
-  }
-}
-
-function extractHookWrittenAtMs(rawJson: string): number | undefined {
-  try {
-    const parsed = JSON.parse(rawJson) as { kookr_hook_written_at_ms?: unknown };
-    return typeof parsed.kookr_hook_written_at_ms === 'number' &&
-      Number.isFinite(parsed.kookr_hook_written_at_ms)
-      ? parsed.kookr_hook_written_at_ms
-      : undefined;
-  } catch {
-    return undefined;
   }
 }
 

@@ -12,6 +12,7 @@ import {
 } from './hook-ingestion.js';
 import type { EventOrigin } from '../core/types.js';
 import { ActivityLedger, type HookEnvelopeV1 } from '../core/activity-ledger.js';
+import { getDetectionStats, resetDetectionStats } from '../core/detection-stats.js';
 
 function envelopeRow(overrides: Partial<HookEnvelopeV1>): { envelope: HookEnvelopeV1; projection: 'parent_activity' | 'child_activity' | 'diagnostic_only' } {
   return {
@@ -1168,6 +1169,234 @@ describe('HookIngestion.hydrateFromLedger (restart-replay edge case)', () => {
       await ingestion2.hydrateFromLedger('kookr-1', ledger);
       ingestion2.injectHookEvent('kookr-1', JSON.stringify({ session_id: 'parent-1', n: 'new' }));
       expect(adapterWithSeq.lastSeq).toBe(10);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps ok rows replayed from ledger pinned past dedupTtlMs without re-dispatch or diagnostic_only writes', async () => {
+    resetDetectionStats();
+    const dir = makeDir();
+    try {
+      const ledger = new ActivityLedger(dir);
+      const rawOk = JSON.stringify({ session_id: 'parent-1', hook_event_name: 'Stop' });
+      const { createHash } = await import('node:crypto');
+      const okHash = createHash('sha256').update(rawOk.trim()).digest('hex');
+      await ledger.append({
+        ...envelopeRow({ sequence: 5, contentHash: okHash, rawSessionId: 'parent-1', rawHookEventName: 'Stop' }),
+        rawJson: rawOk,
+      });
+      await ledger.flush();
+
+      let clock = 1_000;
+      const adapter = makeStubAdapter();
+      const ingestion = new HookIngestion({
+        adapter,
+        activityLedger: ledger,
+        dedupTtlMs: 100,
+        now: () => clock,
+      });
+      const hydrated = await ingestion.hydrateFromLedger('kookr-1', ledger, { replayLiveState: true });
+      expect(hydrated.liveStateReplayed).toBe(true);
+      expect(adapter.calls).toHaveLength(1);
+      const rowsAfterHydrate = (await ledger.readAll('kookr-1')).length;
+
+      // Advance well past dedupTtlMs (simulates offset-0 watcher replay seconds later).
+      clock = 1_000_000;
+      const dup = ingestion.injectHookEvent('kookr-1', rawOk, undefined, { startupReplay: true });
+      expect(dup.parseStatus).toBe('ok');
+      // Never re-dispatched, no new diagnostic_only ledger row, no duplicateRecordCount inflation.
+      expect(adapter.calls).toHaveLength(1);
+      expect((await ledger.readAll('kookr-1')).length).toBe(rowsAfterHydrate);
+      expect(ingestion.getActivityMeta('kookr-1')?.duplicateRecordCount).toBe(0);
+      expect(getDetectionStats().replayDedupPinnedSkips).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('unpins hydrated rows that fail to parse during replayLiveState instead of pinning non-ok results', async () => {
+    resetDetectionStats();
+    const dir = makeDir();
+    try {
+      const ledger = new ActivityLedger(dir);
+      const raw = JSON.stringify({ session_id: 'parent-1', hook_event_name: 'SessionStart' });
+      const { createHash } = await import('node:crypto');
+      const contentHash = createHash('sha256').update(raw.trim()).digest('hex');
+      await ledger.append({
+        ...envelopeRow({ sequence: 3, contentHash, rawSessionId: 'parent-1' }),
+        rawJson: raw,
+      });
+      await ledger.flush();
+
+      let callCount = 0;
+      const adapter: HookEventInjector = {
+        injectHookEvent(_tmux, _raw, seq) {
+          callCount += 1;
+          return callCount === 1
+            ? { parseStatus: 'dropped', agentType: 'claude-code', sequence: seq, error: 'wakeup_filtered' }
+            : { parseStatus: 'ok', agentType: 'claude-code', parentage: 'parent', sequence: seq };
+        },
+      };
+      let clock = 1_000;
+      const ingestion = new HookIngestion({
+        adapter,
+        activityLedger: ledger,
+        dedupTtlMs: 100,
+        now: () => clock,
+      });
+      const hydrated = await ingestion.hydrateFromLedger('kookr-1', ledger, { replayLiveState: true });
+      expect(hydrated.liveStateReplayed).toBe(false);
+      expect(callCount).toBe(1);
+
+      clock = 1_000_000;
+      const retried = ingestion.injectHookEvent('kookr-1', raw, undefined, { startupReplay: true });
+      expect(retried.parseStatus).toBe('ok');
+      expect(callCount).toBe(2);
+      expect(getDetectionStats().replayDedupPinnedSkips).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('pins hydrated re-dispatch hits from ingest() with replayedFromLedger past dedupTtlMs', async () => {
+    resetDetectionStats();
+    const dir = makeDir();
+    try {
+      const ledger = new ActivityLedger(dir);
+      const raw = JSON.stringify({ session_id: 'parent-1', hook_event_name: 'SessionStart' });
+      const { createHash } = await import('node:crypto');
+      const contentHash = createHash('sha256').update(raw.trim()).digest('hex');
+      await ledger.append(envelopeRow({ sequence: 2, contentHash, rawSessionId: 'parent-1' }));
+      await ledger.flush();
+
+      let clock = 1_000;
+      const adapter = makeStubAdapter();
+      const ingestion = new HookIngestion({
+        adapter,
+        activityLedger: ledger,
+        dedupTtlMs: 100,
+        now: () => clock,
+      });
+      // No rawJson in ledger -> hydrateFromLedger leaves hydrated: true.
+      await ingestion.hydrateFromLedger('kookr-1', ledger, { replayLiveState: true });
+      const first = ingestion.injectHookEvent('kookr-1', raw, undefined, { startupReplay: true });
+      expect(first.parseStatus).toBe('ok');
+      expect(adapter.calls).toHaveLength(1);
+      const rowsAfterFirst = (await ledger.readAll('kookr-1')).length;
+
+      clock = 1_000_000;
+      const second = ingestion.injectHookEvent('kookr-1', raw, undefined, { startupReplay: true });
+      expect(second.parseStatus).toBe('ok');
+      expect(adapter.calls).toHaveLength(1);
+      expect((await ledger.readAll('kookr-1')).length).toBe(rowsAfterFirst);
+      expect(getDetectionStats().replayDedupPinnedSkips).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('pins hydrated replayDeferred ok rows with replayedFromLedger and skips subsequent hits', async () => {
+    resetDetectionStats();
+    const dir = makeDir();
+    try {
+      const ledger = new ActivityLedger(dir);
+      const raw = JSON.stringify({ session_id: 'parent-1', hook_event_name: 'PostToolUse' });
+      const { createHash } = await import('node:crypto');
+      const contentHash = createHash('sha256').update(raw.trim()).digest('hex');
+      await ledger.append({
+        ...envelopeRow({ sequence: 8, contentHash, rawSessionId: 'parent-1', rawHookEventName: 'PostToolUse' }),
+        rawJson: raw,
+      });
+      await ledger.flush();
+
+      let replayCb: ((t: string, r: string, s?: number, o?: { origin?: EventOrigin }) => void) | undefined;
+      let registered = false;
+      const calls: string[] = [];
+      const adapter: HookEventInjector = {
+        setDeferredHookReplayHandler(handler) {
+          replayCb = handler;
+        },
+        injectHookEvent(_tmux, r, seq) {
+          if (!registered) {
+            return {
+              parseStatus: 'dropped',
+              agentType: 'claude-code',
+              error: 'deferred_agent_unregistered',
+              sequence: seq,
+            };
+          }
+          calls.push(r);
+          return { parseStatus: 'ok', agentType: 'claude-code', parentage: 'parent', sequence: seq };
+        },
+      };
+      let clock = 1_000;
+      const ingestion = new HookIngestion({
+        adapter,
+        activityLedger: ledger,
+        dedupTtlMs: 100,
+        now: () => clock,
+      });
+      await ingestion.hydrateFromLedger('kookr-1', ledger, { replayLiveState: true });
+      registered = true;
+      replayCb!('kookr-1', raw, 8, { origin: 'replay' });
+      expect(calls).toHaveLength(1);
+      const rowsAfterReplay = (await ledger.readAll('kookr-1')).length;
+
+      clock = 1_000_000;
+      ingestion.injectHookEvent('kookr-1', raw, undefined, { startupReplay: true });
+      expect(calls).toHaveLength(1);
+      expect((await ledger.readAll('kookr-1')).length).toBe(rowsAfterReplay);
+      expect(getDetectionStats().replayDedupPinnedSkips).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('unpins hydrated replayDeferred rows when late replay returns non-ok', async () => {
+    resetDetectionStats();
+    const dir = makeDir();
+    try {
+      const ledger = new ActivityLedger(dir);
+      const raw = JSON.stringify({ session_id: 'parent-1', hook_event_name: 'PostToolUse' });
+      const { createHash } = await import('node:crypto');
+      const contentHash = createHash('sha256').update(raw.trim()).digest('hex');
+      await ledger.append({
+        ...envelopeRow({ sequence: 9, contentHash, rawSessionId: 'parent-1', rawHookEventName: 'PostToolUse' }),
+        rawJson: raw,
+      });
+      await ledger.flush();
+
+      let replayCb: ((t: string, r: string, s?: number, o?: { origin?: EventOrigin }) => void) | undefined;
+      let phase: 'defer' | 'drop' | 'ok' = 'defer';
+      const adapter: HookEventInjector = {
+        setDeferredHookReplayHandler(handler) {
+          replayCb = handler;
+        },
+        injectHookEvent(_tmux, _r, seq) {
+          if (phase === 'defer') {
+            return { parseStatus: 'dropped', agentType: 'claude-code', error: 'deferred_agent_unregistered', sequence: seq };
+          }
+          if (phase === 'drop') {
+            return { parseStatus: 'dropped', agentType: 'claude-code', error: 'wakeup_filtered', sequence: seq };
+          }
+          return { parseStatus: 'ok', agentType: 'claude-code', parentage: 'parent', sequence: seq };
+        },
+      };
+      let clock = 1_000;
+      const ingestion = new HookIngestion({
+        adapter,
+        activityLedger: ledger,
+        dedupTtlMs: 100,
+        now: () => clock,
+      });
+      await ingestion.hydrateFromLedger('kookr-1', ledger, { replayLiveState: true });
+      phase = 'drop';
+      replayCb!('kookr-1', raw, 9, { origin: 'replay' });
+      phase = 'ok';
+      clock = 1_000_000;
+      const retry = ingestion.injectHookEvent('kookr-1', raw, undefined, { startupReplay: true });
+      expect(retry.parseStatus).toBe('ok');
+      expect(getDetectionStats().replayDedupPinnedSkips).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

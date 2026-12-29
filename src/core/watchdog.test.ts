@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Watchdog, type WatchdogConfig } from './watchdog.js';
+import { getDetectionStats, resetDetectionStats } from './detection-stats.js';
 import { ToolLatencyMetrics } from './tool-latency-metrics.js';
 import { parseHookEvent } from './hook-parser.js';
 import type { AgentEvent } from './types.js';
@@ -1723,12 +1724,17 @@ describe('Watchdog', () => {
     });
 
     test('a replayed park without a usable write time is not restored', () => {
+      resetDetectionStats();
       const t0 = 1_000_000;
       watchdog.registerAgent(agentId, t0, t0);
       for (const writtenAtMs of [undefined, 0, t0 + 1]) {
         watchdog.recordEvents(agentId, [{ ...makeParkedStop('s1'), writtenAtMs }], t0, { updateLastEventAt: false });
         expect(watchdog.isBackgroundParked(agentId, t0 + 1), String(writtenAtMs)).toBe(false);
       }
+      expect(getDetectionStats().writtenAtMsRejected).toEqual({
+        invalid: 2,
+        future_skew: 1,
+      });
     });
 
     test('a replayed turn-advancing event clears a park', () => {

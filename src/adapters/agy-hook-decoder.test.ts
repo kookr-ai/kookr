@@ -174,6 +174,42 @@ describe('agy-hook-decoder', () => {
     );
     expect(bgRunning).toMatchObject({ type: 'stop', activeBackgroundTaskCount: 1 });
 
+    const withTs = parseAgyHookEvent(
+      JSON.stringify({
+        ...BASE,
+        hookEventName: 'Stop',
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: false,
+        kookr_hook_written_at_ms: 1_798_088_278_555,
+      }),
+    );
+    expect(withTs).toMatchObject({
+      type: 'stop',
+      activeBackgroundTaskCount: 1,
+      writtenAtMs: 1_798_088_278_555,
+    });
+    expect(
+      extractAgyHookHeader(
+        JSON.stringify({
+          ...BASE,
+          hookEventName: 'Stop',
+          kookr_hook_written_at_ms: 1_798_088_278_555,
+        }),
+      ).rawWrittenAtMs,
+    ).toBe(1_798_088_278_555);
+    for (const bad of ['soon', 0, -5, 12.34, Number.MAX_SAFE_INTEGER + 1, null]) {
+      expect(
+        parseAgyHookEvent(
+          JSON.stringify({
+            ...BASE,
+            hookEventName: 'Stop',
+            kookr_hook_written_at_ms: bad,
+          }),
+        ),
+        String(bad),
+      ).not.toHaveProperty('writtenAtMs');
+    }
+
     const failed = parseAgyHookEvent(
       JSON.stringify({
         ...BASE,

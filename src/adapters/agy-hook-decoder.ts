@@ -26,6 +26,7 @@
  *   adapter to classify child-session activity cleanly without guessing.
  */
 import { HookParseError } from '../core/hook-parser.js';
+import { parseHookWrittenAtMs } from '../core/hook-events.js';
 import type { AgentEvent } from '../core/agent-events.js';
 import { unwrapProviderUserPrompt } from '../shared/contracts/user-prompt-text.js';
 
@@ -77,6 +78,8 @@ interface RawAgyHookPayload {
   terminationReason?: unknown;
   fullyIdle?: unknown;
   continuationActive?: unknown;
+  /** Stamped on every payload by bin/kookr-hook-writer.js. */
+  kookr_hook_written_at_ms?: unknown;
 }
 
 /**
@@ -91,6 +94,7 @@ export interface RawAgyHookHeader {
   rawHookEventName?: string;
   rawTranscriptPath?: string;
   rawInitialNumSteps?: number;
+  rawWrittenAtMs?: number;
   isSubagent: boolean;
 }
 
@@ -111,12 +115,14 @@ export function extractAgyHookHeader(raw: string): RawAgyHookHeader {
     parsed.initialNumSteps >= 0
       ? parsed.initialNumSteps
       : undefined;
+  const rawWrittenAtMs = parseHookWrittenAtMs(parsed.kookr_hook_written_at_ms);
   return {
     rawSessionId: conversationId,
     rawRootConversationId: rootConversationId,
     rawHookEventName: str(parsed.hookEventName),
     rawTranscriptPath: str(parsed.transcriptPath),
     ...(rawInitialNumSteps !== undefined ? { rawInitialNumSteps } : {}),
+    ...(rawWrittenAtMs !== undefined ? { rawWrittenAtMs } : {}),
     isSubagent,
   };
 }
@@ -224,6 +230,7 @@ export function parseAgyHookEvent(raw: string): AgentEvent | null {
         };
       }
       const activeBackgroundTaskCount = parsed.fullyIdle === false ? 1 : undefined;
+      const writtenAtMs = parseHookWrittenAtMs(parsed.kookr_hook_written_at_ms);
       return {
         type: 'stop',
         sessionId,
@@ -234,6 +241,7 @@ export function parseAgyHookEvent(raw: string): AgentEvent | null {
         ...(transcriptPath ? { transcriptPath } : {}),
         ...(terminationReason ? { stopReason: terminationReason } : {}),
         ...(activeBackgroundTaskCount !== undefined ? { activeBackgroundTaskCount } : {}),
+        ...(writtenAtMs !== undefined ? { writtenAtMs } : {}),
       };
     }
 

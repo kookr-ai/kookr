@@ -9,6 +9,10 @@ export const SUPPRESSION_REASONS = [
 
 export type SuppressionReason = (typeof SUPPRESSION_REASONS)[number];
 
+export const WRITTEN_AT_MS_REJECT_REASONS = ['invalid', 'future_skew'] as const;
+
+export type WrittenAtMsRejectReason = (typeof WRITTEN_AT_MS_REJECT_REASONS)[number];
+
 /**
  * Configuration surface for the anomaly detector. Kept in this module alongside
  * the detection-stats counters so callers that only touch configuration/telemetry
@@ -42,6 +46,10 @@ export interface DetectionStats {
   subagentSessionsWithOrphans: number;
   /** Outstanding subagent entries dropped by the lazy TTL eviction. */
   subagentTtlEvictions: number;
+  /** Replayed hook writer timestamps rejected by consumers (no forward-skew clamping). */
+  writtenAtMsRejected: Record<WrittenAtMsRejectReason, number>;
+  /** Duplicate file/HTTP hits skipped directly via replayedFromLedger pins. */
+  replayDedupPinnedSkips: number;
 }
 
 const ZERO_COUNTS: Record<AnomalyType, number> = {
@@ -62,6 +70,11 @@ const ZERO_SUPPRESSION_REASON_COUNTS: Record<SuppressionReason, number> = {
   subagent_running: 0,
   systemic_hook_stall: 0,
   snooze_false_positive: 0,
+};
+
+const ZERO_WRITTEN_AT_MS_REJECT_COUNTS: Record<WrittenAtMsRejectReason, number> = {
+  invalid: 0,
+  future_skew: 0,
 };
 
 function createZeroSuppressionReasons(): Record<AnomalyType, Record<SuppressionReason, number>> {
@@ -110,6 +123,8 @@ const stats: DetectionStats = {
   subagentOrphans: 0,
   subagentSessionsWithOrphans: 0,
   subagentTtlEvictions: 0,
+  writtenAtMsRejected: { ...ZERO_WRITTEN_AT_MS_REJECT_COUNTS },
+  replayDedupPinnedSkips: 0,
 };
 
 /** Get cumulative detection telemetry (checks performed vs anomalies fired per type). */
@@ -126,6 +141,8 @@ export function getDetectionStats(): DetectionStats {
     subagentOrphans: stats.subagentOrphans,
     subagentSessionsWithOrphans: stats.subagentSessionsWithOrphans,
     subagentTtlEvictions: stats.subagentTtlEvictions,
+    writtenAtMsRejected: { ...stats.writtenAtMsRejected },
+    replayDedupPinnedSkips: stats.replayDedupPinnedSkips,
   };
 }
 
@@ -158,6 +175,16 @@ export function recordSubagentOrphans(orphanCount: number, sessionsAffected: num
 /** Record a TTL-driven eviction of stale outstanding subagents. */
 export function recordSubagentTtlEviction(count: number): void {
   stats.subagentTtlEvictions += count;
+}
+
+/** Record a rejected `kookr_hook_written_at_ms` timestamp on replay. */
+export function recordWrittenAtMsRejected(reason: WrittenAtMsRejectReason): void {
+  stats.writtenAtMsRejected[reason]++;
+}
+
+/** Record a fast-path dedup skip for a row pinned with `replayedFromLedger`. */
+export function recordReplayDedupPinnedSkip(): void {
+  stats.replayDedupPinnedSkips++;
 }
 
 /**
@@ -218,8 +245,26 @@ export function hydrateDetectionStats(snapshot: Partial<DetectionStats>): void {
       }
     }
   }
-  const scalars: Array<keyof Pick<DetectionStats, 'subagentOrphans' | 'subagentSessionsWithOrphans' | 'subagentTtlEvictions'>> = [
-    'subagentOrphans', 'subagentSessionsWithOrphans', 'subagentTtlEvictions',
+  const writtenAtMsRejected = snapshot.writtenAtMsRejected;
+  if (writtenAtMsRejected && typeof writtenAtMsRejected === 'object') {
+    const incomingRejected = writtenAtMsRejected as Record<string, unknown>;
+    for (const reason of WRITTEN_AT_MS_REJECT_REASONS) {
+      const value = incomingRejected[reason];
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+        stats.writtenAtMsRejected[reason] = value;
+      }
+    }
+  }
+  const scalars: Array<
+    keyof Pick<
+      DetectionStats,
+      'subagentOrphans' | 'subagentSessionsWithOrphans' | 'subagentTtlEvictions' | 'replayDedupPinnedSkips'
+    >
+  > = [
+    'subagentOrphans',
+    'subagentSessionsWithOrphans',
+    'subagentTtlEvictions',
+    'replayDedupPinnedSkips',
   ];
   for (const key of scalars) {
     const value = snapshot[key];
@@ -244,4 +289,8 @@ export function resetDetectionStats(): void {
   stats.subagentOrphans = 0;
   stats.subagentSessionsWithOrphans = 0;
   stats.subagentTtlEvictions = 0;
+  for (const reason of WRITTEN_AT_MS_REJECT_REASONS) {
+    stats.writtenAtMsRejected[reason] = 0;
+  }
+  stats.replayDedupPinnedSkips = 0;
 }

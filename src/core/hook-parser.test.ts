@@ -146,7 +146,9 @@ describe('Hook Event Parser', () => {
       session_id: 's1', hook_event_name: 'Stop', last_assistant_message: '', kookr_hook_written_at_ms: written,
     }));
     expect(stop(1_798_088_278_555)).toMatchObject({ type: 'stop', writtenAtMs: 1_798_088_278_555 });
-    expect(stop('soon')).not.toHaveProperty('writtenAtMs');
+    for (const bad of ['soon', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, null, Number.NaN]) {
+      expect(stop(bad), String(bad)).not.toHaveProperty('writtenAtMs');
+    }
   });
 
   test('does not count the passive artifact live-update listener as background work', () => {

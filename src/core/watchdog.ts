@@ -1,6 +1,7 @@
 import type { AgentEvent, Anomaly, EventMeta } from './types.js';
 import { analyzeVisiblePaneLines, normalizeVisiblePaneLines, visibleLinesFromTerminalText } from '../shared/pane-semantics.js';
 import { isBackgroundParked as isBackgroundParkedStop, isSilentBackgroundPark, messageTail } from './background-parked.js';
+import { recordWrittenAtMsRejected } from './detection-stats.js';
 import { ToolLatencyMetrics } from './tool-latency-metrics.js';
 
 /** Open PreToolUse entry awaiting a matching PostToolUse / PostToolUseFailure. */
@@ -397,9 +398,20 @@ export class Watchdog {
       // grace period, and an abandoned one never gets a fresh window. Without a
       // usable write time the park is not restored.
       if (event.type === 'stop') {
-        const stoppedAt = options.updateLastEventAt === false ? event.writtenAtMs ?? 0 : now;
-        state.backgroundParkedAt =
-          isBackgroundParkedStop(event) && stoppedAt > 0 && stoppedAt <= now ? stoppedAt : 0;
+        const parked = isBackgroundParkedStop(event);
+        const isReplay = options.updateLastEventAt === false;
+        const writtenAtMs = event.writtenAtMs;
+        if (isReplay && parked) {
+          if (writtenAtMs === undefined || !Number.isSafeInteger(writtenAtMs) || writtenAtMs <= 0) {
+            recordWrittenAtMsRejected('invalid');
+          } else if (writtenAtMs > now) {
+            recordWrittenAtMsRejected('future_skew');
+          }
+        }
+        const stoppedAt = isReplay ? writtenAtMs ?? 0 : now;
+        const validStoppedAt =
+          stoppedAt > 0 && Number.isSafeInteger(stoppedAt) && stoppedAt <= now;
+        state.backgroundParkedAt = parked && validStoppedAt ? stoppedAt : 0;
         state.backgroundParkQuestion =
           state.backgroundParkedAt > 0 && !isSilentBackgroundPark(event) ? event.lastMessage : null;
       } else if (event.type !== 'notification' && event.type !== 'subagent_stop') {
