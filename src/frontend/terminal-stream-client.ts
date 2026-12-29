@@ -136,11 +136,25 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
     delete next.historyAvailable;
     state(next);
   }
+  function canAutoRetry(): boolean {
+    return !(options.continuity.hadView && !options.continuity.cursor && !options.continuity.resumeUnavailable);
+  }
   function send(attempt: Attempt, control: TerminalClientControl): boolean {
     if (active !== attempt || attempt.socket.readyState !== 1) return false;
     if (control.type === 'input' || control.type === 'input-bytes' || control.type === 'paste') attempt.sentInput = true;
     try { attempt.socket.send(JSON.stringify(control)); return true; }
-    catch { if (!attempt.retiring) fail(attempt, 'unavailable', 'send failed'); return false; }
+    catch {
+      if (!attempt.retiring && active === attempt) {
+        retire(attempt, 'disconnected');
+        if (!stopped && !suspended && !canAutoRetry()) {
+          state({ kind: 'continuity-unavailable', reason: 'parser continuity unavailable' });
+        } else {
+          state({ kind: 'unavailable', reason: 'send failed' });
+          scheduleRetry();
+        }
+      }
+      return false;
+    }
   }
   function ack(attempt: Attempt) {
     if (attempt.ackTimer !== null) clearTimeout(attempt.ackTimer);
@@ -168,6 +182,8 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
     // its completion boundary the saved cursor no longer describes that parser.
     if (options.writer.hasInFlight || attempt.wireState === 'seed'
       || (attempt.wireState === 'live' && !attempt.ready)) options.continuity.cursor = null;
+    // A replace seed already discarded the retained view, so retrying as a fresh view recovers instead of wedging.
+    if (attempt.wireState === 'seed' && attempt.seedMode === 'replace') options.continuity.resumeUnavailable = true;
     attempt.writer.retire();
     for (const timer of [attempt.connectTimer, attempt.helloTimer, attempt.seedTimer, attempt.ackTimer, attempt.metricsTimer]) {
       if (timer !== null) clearTimeout(timer);
@@ -204,6 +220,10 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
         : code === TERMINAL_CLOSE.accessDenied ? 'access-denied'
           : code === TERMINAL_CLOSE.ended ? 'ended'
             : code === TERMINAL_CLOSE.continuityLost ? 'continuity-unavailable' : 'unavailable';
+    if (kind === 'unavailable' && !stopped && !suspended && !canAutoRetry()) {
+      state({ kind: 'continuity-unavailable', reason: 'parser continuity unavailable' });
+      return;
+    }
     state({ kind });
     if (kind === 'unavailable') scheduleRetry();
   }
@@ -237,8 +257,8 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
       attempt.helloTimer = null;
       const size = attempt.requestedCursor ?? options.getSize();
       attempt.attachedSize = { cols: size.cols, rows: size.rows };
-      send(attempt, { type: 'attach', generation: control.generation, attachId: attempt.attachId,
-        cols: size.cols, rows: size.rows, ...(attempt.requestedCursor ? { cursor: attempt.requestedCursor } : { acceptGap: true }) });
+      if (!send(attempt, { type: 'attach', generation: control.generation, attachId: attempt.attachId,
+        cols: size.cols, rows: size.rows, ...(attempt.requestedCursor ? { cursor: attempt.requestedCursor } : { acceptGap: true }) })) return;
       attempt.seedTimer = setTimeout(() => { close(attempt, TERMINAL_CLOSE.unavailable); }, 5000);
       return;
     }

@@ -113,4 +113,23 @@ describe('OpenArtifactsInstallBanner', () => {
     await act(async () => {});
     expect(container.textContent).toBe('');
   });
+
+  test('ignores a stale mount GET once an updated status event has arrived', async () => {
+    let resolveStatus!: (r: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { resolveStatus = resolve; })));
+    await act(async () => {
+      root.render(React.createElement(OpenArtifactsInstallBanner, { onOpenWizard: vi.fn() }));
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(OPEN_ARTIFACTS_UPDATED_EVENT, { detail: statusWith(true) }));
+    });
+    expect(container.textContent).toBe('');
+
+    await act(async () => {
+      resolveStatus(jsonResponse(statusWith(false)));
+    });
+    await act(async () => {});
+    expect(container.textContent).toBe('');
+  });
 });

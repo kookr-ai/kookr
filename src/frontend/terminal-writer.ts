@@ -276,7 +276,12 @@ export function createTerminalWriter(options: TerminalWriterOptions) {
           request();
           return true;
         },
-        reset() { return this.barrier(() => options.terminal.reset()); },
+        reset() {
+          return this.barrier(() => {
+            syncCarry = EMPTY;
+            options.terminal.reset();
+          });
+        },
         retire() {
           if (!current()) return;
           generation++;

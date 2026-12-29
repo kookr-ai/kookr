@@ -538,4 +538,90 @@ describe('NFR-TERM-001: terminal streaming client', () => {
     expect(h.onState).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'unavailable' }));
     h.client.stop(); h.writer.dispose();
   });
+
+  test('a throwing attach send retries and does not arm an orphaned seed timer', () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.socket.send.mockImplementationOnce(() => { throw new Error('send boom'); });
+    h.hello();
+    expect(h.onState).toHaveBeenLastCalledWith({ kind: 'unavailable', reason: 'send failed' });
+    expect(h.sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1000);
+    expect(h.sockets).toHaveLength(2);
+    const recovered = h.sockets[1];
+    h.hello(recovered);
+    h.control({ type: 'seed-begin', transaction: 't', mode: 'replace' }, recovered);
+    h.control({ type: 'seed-end', transaction: 't', cursor: null, historyAvailable: false, approximate: true }, recovered);
+    h.settle();
+    vi.advanceTimersByTime(10_000);
+    expect(h.client.isEstablished()).toBe(true);
+    expect(h.sockets).toHaveLength(2);
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('mid-replace-seed disconnect reopens a fresh view instead of wedging on continuity-unavailable', () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.hello(); h.begin(); h.data('seed'); h.end(4); h.settle();
+    expect(h.continuity.hadView).toBe(true);
+    expect(h.continuity.resumeUnavailable).toBe(false);
+    // Start a replacing seed (as requestHistory() triggers) and drop before seed-end.
+    h.control({ type: 'seed-begin', transaction: 'replace-2', mode: 'replace' });
+    h.socket.onclose?.({ code: 1006 });
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBe(true);
+    expect(h.onState).toHaveBeenLastCalledWith({ kind: 'unavailable' });
+    vi.advanceTimersByTime(1000);
+    expect(h.sockets).toHaveLength(2);
+    const next = h.sockets[1];
+    h.hello(next);
+    const attach = next.send.mock.calls.map(([frame]) => JSON.parse(String(frame))).find((frame) => frame.type === 'attach');
+    expect(attach).toMatchObject({ acceptGap: true });
+    expect(attach.cursor).toBeUndefined();
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('mid-resume-seed disconnect reports continuity-unavailable immediately without scheduling a doomed retry', () => {
+    vi.useFakeTimers();
+    const h = harness({ cursor: { epoch: 'e', position: 4, geometryRevision: 1, cols: 80, rows: 24 }, hadView: true });
+    h.hello();
+    h.control({ type: 'seed-begin', transaction: 'resume-1', mode: 'resume' });
+    h.socket.onclose?.({ code: 1006 });
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBeFalsy();
+    expect(h.onState).toHaveBeenLastCalledWith({ kind: 'continuity-unavailable', reason: 'parser continuity unavailable' });
+    vi.advanceTimersByTime(10_000);
+    expect(h.sockets).toHaveLength(1);
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('live disconnect with an in-flight parse reports continuity-unavailable immediately without scheduling a doomed retry', () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.hello(); h.begin(); h.data('seed'); h.end(4); h.settle();
+    h.control({ type: 'source', epoch: 'e', start: 4, end: 8, geometryRevision: 1, cols: 80, rows: 24 });
+    h.data('late');
+    h.turn(); // leaves parse in flight
+    h.socket.onclose?.({ code: 1006 });
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.onState).toHaveBeenLastCalledWith({ kind: 'continuity-unavailable', reason: 'parser continuity unavailable' });
+    vi.advanceTimersByTime(10_000);
+    expect(h.sockets).toHaveLength(1);
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('throwing send during a mid-resume-seed disconnect reports continuity-unavailable without a doomed retry', () => {
+    vi.useFakeTimers();
+    const h = harness({ cursor: { epoch: 'e', position: 4, geometryRevision: 1, cols: 80, rows: 24 }, hadView: true });
+    h.hello();
+    h.control({ type: 'seed-begin', transaction: 'resume-1', mode: 'resume' });
+    h.data('more');
+    h.socket.send.mockImplementation(() => { throw new Error('send boom'); });
+    h.settle();
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.onState).toHaveBeenLastCalledWith({ kind: 'continuity-unavailable', reason: 'parser continuity unavailable' });
+    vi.advanceTimersByTime(10_000);
+    expect(h.sockets).toHaveLength(1);
+    h.client.stop(); h.writer.dispose();
+  });
 });

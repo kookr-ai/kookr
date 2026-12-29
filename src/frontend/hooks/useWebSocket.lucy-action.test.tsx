@@ -82,4 +82,21 @@ describe('useWebSocket: Lucy action cards and her own lines reach the stores', (
     receive(line);
     expect(heard).toHaveBeenCalledExactlyOnceWith(line);
   });
+
+  it('a grouped lucy_says line keeps its kinds and follow-up chips', () => {
+    const heard = vi.fn();
+    onLucySays(heard);
+    const line = {
+      type: 'lucy_says',
+      id: 'says-grouped-1',
+      kind: 'several',
+      kinds: ['task_failed', 'task_wants_review'],
+      chips: ['What went wrong with A?', 'Read the terminal of A'],
+      text: 'Two things need a look.',
+      taskIds: ['t1', 't2'],
+      at: 1790000000000,
+    };
+    receive(line);
+    expect(heard).toHaveBeenCalledExactlyOnceWith(line);
+  });
 });

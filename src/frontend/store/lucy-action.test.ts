@@ -111,6 +111,34 @@ describe('the action card store', () => {
     expect(thread()).toEqual([['action-a1', 'Reply to Billing migration: That request timed out', false, 't1']]);
   });
 
+  test('a stale failed POST does not overwrite a newer proposal sending flag or error', async () => {
+    const first = { ...card, id: 'a1', expiresAt: Date.now() - 1 };
+    const second = { ...card, id: 'a2', expiresAt: Date.now() + 60_000 };
+    let rejectFirst!: (err: unknown) => void;
+    let resolveFirst!: (res: Response) => void;
+
+    handleLucyAction({ conversationId: 'c1', proposal: first });
+    const failedNetwork = confirmLucyAction(vi.fn(() => new Promise<Response>((_, reject) => { rejectFirst = reject; })) as unknown as typeof fetch);
+    handleLucyAction({ conversationId: 'c1', proposal: second });
+    const secondInFlight = confirmLucyAction(vi.fn(() => new Promise<Response>(() => undefined)) as unknown as typeof fetch);
+    rejectFirst(new Error('offline'));
+    await failedNetwork;
+    expect(getLucyActionSnapshot()).toMatchObject({ proposal: second, sending: true, error: null });
+    expect(thread()).toEqual([]);
+
+    __resetLucyActionForTests();
+    handleLucyAction({ conversationId: 'c1', proposal: first });
+    const failedStatus = confirmLucyAction(vi.fn(() => new Promise<Response>((resolve) => { resolveFirst = resolve; })) as unknown as typeof fetch);
+    handleLucyAction({ conversationId: 'c1', proposal: second });
+    const secondInFlight2 = confirmLucyAction(vi.fn(() => new Promise<Response>(() => undefined)) as unknown as typeof fetch);
+    resolveFirst(new Response('{}', { status: 500 }));
+    await failedStatus;
+    expect(getLucyActionSnapshot()).toMatchObject({ proposal: second, sending: true, error: null });
+    expect(thread()).toEqual([]);
+    void secondInFlight;
+    void secondInFlight2;
+  });
+
   test('the server outcome for a card this tab already timed out replaces the local timed out line', () => {
     handleLucyAction({ conversationId: 'c1', proposal: card });
     expireLucyAction('a1');

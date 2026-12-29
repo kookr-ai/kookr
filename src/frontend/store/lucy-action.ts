@@ -134,6 +134,7 @@ async function post(path: string, fetcher: typeof fetch): Promise<void> {
       body: JSON.stringify({ conversationId: snapshot.conversationId, proposalId: proposal.id }),
     });
     if (!response.ok) {
+      if (snapshot.proposal?.id !== proposal.id) return;
       set({ sending: false, error: 'Lucy could not do that. Try again.' });
       expireIfDue(proposal);
       return;
@@ -146,6 +147,7 @@ async function post(path: string, fetcher: typeof fetch): Promise<void> {
     }
     if (snapshot.proposal?.id === proposal.id) set({ sending: false });
   } catch {
+    if (snapshot.proposal?.id !== proposal.id) return;
     set({ sending: false, error: 'Lucy could not be reached. Try again.' });
     expireIfDue(proposal);
   }

@@ -441,7 +441,7 @@ export function useWebSocket() {
               break;
             // A line Lucy writes on her own about a task she did not launch.
             case 'lucy_says':
-              handleLucySays({ type: 'lucy_says', id: msg.id, kind: msg.kind, text: msg.text, taskIds: msg.taskIds, at: msg.at });
+              handleLucySays(msg);
               break;
             case 'operatorAskResult':
               handleOperatorAskResult(msg.askId, msg.ok, msg.reason);
