@@ -15,7 +15,8 @@ import type {
   ClaudeAccountQuotaWindow,
   ClaudeAccountTestOutcome,
 } from '../shared/contracts/claude-accounts.js';
-import { claudeAccountLaunchEnv, stripInheritedClaudeAccountEnv } from './claude-account-env.js';
+import { claudeAccountLaunchEnv } from './claude-account-env.js';
+import { stripNonInheritableAgentEnv } from './session-spawn-env.js';
 
 export const CLAUDE_ACCOUNT_TEST_TIMEOUT_MS = 120_000;
 const MAX_MESSAGE_LENGTH = 300;
@@ -239,9 +240,9 @@ export function testClaudeAccount(
   const existing = inFlight.get(name);
   if (existing) return existing;
   const env = opts.env ?? process.env;
-  // From an agent shell on another account the inherited token would otherwise answer for `host`.
-  const childEnv: NodeJS.ProcessEnv = { ...stripInheritedClaudeAccountEnv(env), ...claudeAccountLaunchEnv(registry, name) };
-  delete childEnv.CLAUDE_CODE_CHILD_SESSION;
+  // Strip inherited account markers, process-tree markers (e.g. CLAUDE_CODE_CHILD_SESSION,
+  // CLAUDE_CODE_ENTRYPOINT), and server-only credentials before applying the account's env.
+  const childEnv: NodeJS.ProcessEnv = { ...stripNonInheritableAgentEnv(env), ...claudeAccountLaunchEnv(registry, name) };
   const bin = env.KOOKR_AGENT_BIN?.trim() || 'claude';
   const run = opts.run ?? defaultClaudeProbeRunner;
   const promise = (async (): Promise<ClaudeAccountTestResult> => {
