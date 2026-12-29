@@ -541,6 +541,7 @@ export function wireEventPipeline(deps: EventPipelineDeps): {
     tokenUsageWriter: taskStore,
     tokenScanner: tokenTracker,
     tokenActivityRecorder: watchdog,
+    subagentActivityRecorder: monitor,
     broadcastSnapshot,
     publishTaskProjection,
   });
@@ -572,19 +573,23 @@ export function wireEventPipeline(deps: EventPipelineDeps): {
   });
 
   const handleEvent = (tmuxName: string, event: AgentEvent, meta: EventMeta) => {
-    tokenAccountingProcessor.process({ tmuxName, event });
+    tokenAccountingProcessor.process({ tmuxName, event, meta });
     // Replayed hook history (after a server restart) is not activity happening
     // now: counting it would report every past tool call of every live session
     // as made in the last minute.
     if (event.type === 'tool_use' && meta.origin !== 'replay') deps.onToolCall?.(event.toolName);
 
-    // Cross-session child events do not drive parent anomaly detection,
-    // watchdog liveness, completion summaries, autonomy decisions, or the Ralph
-    // cycler. `unknown` is treated conservatively as parent-ish so
-    // events that arrive before the parent SessionStart still flow into
-    // anomaly detection — V1 SHALL keep existing detection unless a record is
-    // confidently classified as non-parent. See rfc §3.
-    if (meta.parentage === 'child' || meta.parentage === 'foreign') return;
+    // Child-conversation hooks (e.g. `agy-cli`) feed path-free child-stream
+    // liveness directly into Monitor before the parent-only early return,
+    // without synthesizing parent events or updating Watchdog's parent clock.
+    if (meta.parentage === 'child') {
+      monitor.recordChildEvent(tmuxName, event, meta);
+      return;
+    }
+
+    // Foreign-session hooks do not drive parent anomaly detection, watchdog
+    // liveness, completion summaries, autonomy decisions, or child leases.
+    if (meta.parentage === 'foreign') return;
 
     if (event.type === 'notification' && event.notificationType === 'provider_progress') {
       // This is evidence of provider output, not a turn/input transition or a

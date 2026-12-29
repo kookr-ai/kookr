@@ -1,6 +1,7 @@
 import type { Task } from '../core/task-read-model.js';
+import { toCanonicalChildKey } from '../core/hook-parentage.js';
 import { isTerminalStatus } from '../core/task-status.js';
-import type { TranscriptFormat } from '../core/token-tracker.js';
+import type { TranscriptFormat, TranscriptRole } from '../core/token-tracker.js';
 
 /** A transcript that should be registered with the token tracker at boot. */
 export interface BootTranscriptRegistration {
@@ -8,6 +9,12 @@ export interface BootTranscriptRegistration {
   taskId: string;
   /** Transcript schema; omitted for Claude Code (the TokenTracker default). */
   format?: TranscriptFormat;
+  /** Ownership role used to attribute transcript growth to parent vs child liveness. */
+  role: TranscriptRole;
+  /** Kookr tmux session name owning this transcript. */
+  tmuxSession: string;
+  /** Path-free child key (`toCanonicalChildKey(storageKey)`) for `role: 'child'`. */
+  canonicalChildKey?: string;
 }
 
 /**
@@ -35,10 +42,22 @@ export interface BootTranscriptRegistration {
 export function collectBootTranscriptRegistrations(tasks: Task[]): BootTranscriptRegistration[] {
   const registrations: BootTranscriptRegistration[] = [];
   const seenPaths = new Set<string>();
-  const add = (transcriptPath: string, taskId: string, format?: TranscriptFormat): void => {
+  const add = (
+    transcriptPath: string,
+    taskId: string,
+    meta: { role: TranscriptRole; tmuxSession: string; canonicalChildKey?: string },
+    format?: TranscriptFormat,
+  ): void => {
     if (!transcriptPath || seenPaths.has(transcriptPath)) return;
     seenPaths.add(transcriptPath);
-    registrations.push(format ? { transcriptPath, taskId, format } : { transcriptPath, taskId });
+    registrations.push({
+      transcriptPath,
+      taskId,
+      role: meta.role,
+      tmuxSession: meta.tmuxSession,
+      ...(meta.canonicalChildKey ? { canonicalChildKey: meta.canonicalChildKey } : {}),
+      ...(format ? { format } : {}),
+    });
   };
 
   for (const task of tasks) {
@@ -50,12 +69,26 @@ export function collectBootTranscriptRegistrations(tasks: Task[]): BootTranscrip
       }
       const format: TranscriptFormat | undefined = effectiveAgentType === 'agy-cli' ? 'agy' : undefined;
       if (session.transcriptPath) {
-        add(session.transcriptPath, task.id, format);
+        add(
+          session.transcriptPath,
+          task.id,
+          { role: 'parent', tmuxSession: session.tmuxSession },
+          format,
+        );
       }
       if (effectiveAgentType === 'agy-cli' && session.childSessionIds) {
-        for (const child of Object.values(session.childSessionIds)) {
+        for (const [storageKey, child] of Object.entries(session.childSessionIds)) {
           if (child?.transcriptPath) {
-            add(child.transcriptPath, task.id, 'agy');
+            add(
+              child.transcriptPath,
+              task.id,
+              {
+                role: 'child',
+                tmuxSession: session.tmuxSession,
+                canonicalChildKey: toCanonicalChildKey(storageKey),
+              },
+              'agy',
+            );
           }
         }
       }

@@ -1809,8 +1809,13 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   // data. Filtered to non-terminal Claude Code and Antigravity CLI sessions
   // (issue #1620, change a): terminal tasks never grow again, and other rollout
   // files (Codex / Grok / opencode) are metered elsewhere.
-  for (const { transcriptPath, taskId, format } of collectBootTranscriptRegistrations(taskStore.getAllTasks())) {
-    tokenTracker.register(transcriptPath, taskId, format ? { format } : undefined);
+  for (const { transcriptPath, taskId, format, role, tmuxSession, canonicalChildKey } of collectBootTranscriptRegistrations(taskStore.getAllTasks())) {
+    tokenTracker.register(transcriptPath, taskId, {
+      ...(format ? { format } : {}),
+      role,
+      tmuxSession,
+      ...(canonicalChildKey ? { canonicalChildKey } : {}),
+    });
   }
 
   // Late-bound R16 block-alert callback. The Telegram integration is started

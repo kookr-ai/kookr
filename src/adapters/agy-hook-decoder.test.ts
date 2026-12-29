@@ -162,6 +162,7 @@ describe('agy-hook-decoder', () => {
       cwd: '/workspace/app',
       transcriptPath: BASE.transcriptPath,
       stopReason: 'NO_TOOL_CALL',
+      noSubordinateWork: true,
     });
 
     const bgRunning = parseAgyHookEvent(

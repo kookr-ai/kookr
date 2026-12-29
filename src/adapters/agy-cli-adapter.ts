@@ -50,6 +50,7 @@ import {
   classifyHookParentage,
   createSessionRuntimeIdentity,
   recordSessionStart,
+  toCanonicalChildKey,
   type SessionRuntimeIdentity,
 } from '../core/hook-parentage.js';
 import {
@@ -791,7 +792,8 @@ export class AgyCliAdapter implements AgentAdapter {
 
     const isReplay = options?.origin === 'replay';
 
-    const parentage = this.updateParentage(tmuxName, event, header, observedAtIso);
+    const parentageResult = this.updateParentage(tmuxName, event, header, observedAtIso);
+    const { parentage, canonicalChildKey, childFirstSeenAtMs } = parentageResult;
 
     // Record transcript path only for non-child events so a child hook missing
     // rootConversationId cannot overwrite the parent's transcript path (#4683).
@@ -863,6 +865,8 @@ export class AgyCliAdapter implements AgentAdapter {
       ...(options?.origin ? { origin: options.origin } : {}),
       ...(event.sessionId ? { rawSessionId: event.sessionId } : {}),
       ...(header.rawWrittenAtMs !== undefined ? { writtenAtMs: header.rawWrittenAtMs } : {}),
+      ...(parentage === 'child' && canonicalChildKey ? { canonicalChildKey } : {}),
+      ...(parentage === 'child' && childFirstSeenAtMs !== undefined ? { childFirstSeenAtMs } : {}),
     };
 
     // Refresh git info after git branch/checkout commands finish.
@@ -1039,32 +1043,57 @@ export class AgyCliAdapter implements AgentAdapter {
     event: AgentEvent,
     header: RawAgyHookHeader,
     observedAtIso: string,
-  ): EventParentage {
+  ): { parentage: EventParentage; canonicalChildKey?: string; childFirstSeenAtMs?: number } {
     const taskId = this.tmuxToTaskId.get(tmuxName) ?? this.taskStore.findTaskBySession(tmuxName)?.id;
     if (taskId && !this.tmuxToTaskId.has(tmuxName)) this.tmuxToTaskId.set(tmuxName, taskId);
     const identity = this.getOrHydrateIdentity(tmuxName, taskId);
     const rawSessionId = 'sessionId' in event ? event.sessionId : header.rawSessionId;
 
+    const childMeta = (
+      storageKey: string | undefined,
+      firstSeenAtIso?: string,
+    ): { canonicalChildKey?: string; childFirstSeenAtMs?: number } => {
+      if (!storageKey) return {};
+      const parsedFirstSeen = firstSeenAtIso ? Date.parse(firstSeenAtIso) : Number.NaN;
+      const childFirstSeenAtMs =
+        Number.isSafeInteger(parsedFirstSeen) && parsedFirstSeen > 0
+          ? parsedFirstSeen
+          : undefined;
+      return {
+        canonicalChildKey: toCanonicalChildKey(storageKey),
+        ...(childFirstSeenAtMs !== undefined ? { childFirstSeenAtMs } : {}),
+      };
+    };
+
     if (header.isSubagent) {
+      let storageKey: string | undefined;
+      let firstSeenAtIso: string | undefined;
       if (rawSessionId) {
-        const storageKey = childSessionStorageKey(identity, rawSessionId, header.rawTranscriptPath);
-        if (!identity.childSessionIds.has(storageKey)) {
+        storageKey = childSessionStorageKey(identity, rawSessionId, header.rawTranscriptPath);
+        const existing = identity.childSessionIds.get(storageKey);
+        if (!existing) {
           const childInfo = {
             firstSeenAt: observedAtIso,
             ...(header.rawTranscriptPath ? { transcriptPath: header.rawTranscriptPath } : {}),
             reason: 'inherited_settings' as const,
           };
           identity.childSessionIds.set(storageKey, childInfo);
+          firstSeenAtIso = childInfo.firstSeenAt;
           if (taskId) {
             this.taskStore.recordChildSession(taskId, tmuxName, storageKey, childInfo);
           }
+        } else {
+          firstSeenAtIso = existing.firstSeenAt;
         }
       }
-      return 'child';
+      return { parentage: 'child', ...childMeta(storageKey, firstSeenAtIso) };
     }
 
     if (event.type === 'session_start' && rawSessionId) {
       const parentage = recordSessionStart(identity, rawSessionId, event.transcriptPath, observedAtIso);
+      const storageKey = parentage === 'child'
+        ? childSessionStorageKey(identity, rawSessionId, event.transcriptPath)
+        : undefined;
       if (taskId) {
         if (parentage === 'parent') {
           const task = this.taskStore.getTask(taskId);
@@ -1075,11 +1104,11 @@ export class AgyCliAdapter implements AgentAdapter {
               ...(event.transcriptPath ? { transcriptPath: event.transcriptPath } : {}),
             });
           }
-        } else if (parentage === 'child') {
+        } else if (parentage === 'child' && storageKey) {
           this.taskStore.recordChildSession(
             taskId,
             tmuxName,
-            childSessionStorageKey(identity, rawSessionId, event.transcriptPath),
+            storageKey,
             {
               firstSeenAt: observedAtIso,
               ...(event.transcriptPath ? { transcriptPath: event.transcriptPath } : {}),
@@ -1088,10 +1117,22 @@ export class AgyCliAdapter implements AgentAdapter {
           );
         }
       }
-      return parentage;
+      if (parentage === 'child') {
+        const firstSeenAtIso = storageKey
+          ? identity.childSessionIds.get(storageKey)?.firstSeenAt ?? observedAtIso
+          : observedAtIso;
+        return { parentage, ...childMeta(storageKey, firstSeenAtIso) };
+      }
+      return { parentage };
     }
 
-    return classifyHookParentage(rawSessionId, identity, header.rawTranscriptPath);
+    const parentage = classifyHookParentage(rawSessionId, identity, header.rawTranscriptPath);
+    if (parentage === 'child' && rawSessionId) {
+      const storageKey = childSessionStorageKey(identity, rawSessionId, header.rawTranscriptPath);
+      const firstSeenAtIso = identity.childSessionIds.get(storageKey)?.firstSeenAt;
+      return { parentage, ...childMeta(storageKey, firstSeenAtIso) };
+    }
+    return { parentage };
   }
 
   private refreshGitInfo(tmuxName: string, eventCwd?: string): void {

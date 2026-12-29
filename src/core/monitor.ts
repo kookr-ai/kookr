@@ -1,4 +1,4 @@
-import type { AgentActivityMeta, AgentEvent, Anomaly, AnomalyType, TokenUsage, TurnState, WorktreeHealth } from './types.js';
+import type { AgentActivityMeta, AgentEvent, Anomaly, AnomalyType, EventMeta, TokenUsage, TurnState, WorktreeHealth } from './types.js';
 import type { CompletionDigest } from './completion-digest.js';
 import type { TaskDependencyEdge, TaskLaunchPermissionPosture } from '../shared/contracts/task.js';
 import type { Task, TaskLaunchHealthSummary, TaskStore } from './tasks.js';
@@ -17,9 +17,11 @@ import type { LatestCompletionSignal } from '../shared/contracts/completion-sign
 import {
   recordDetectionCheck,
   recordDetectionFire,
+  recordReplayChildSeedSkipped,
   recordSubagentOrphans,
   recordSubagentTtlEviction,
   recordSuppression,
+  recordWrittenAtMsRejected,
   type AnomalyDetectorConfig,
 } from './detection-stats.js';
 import {
@@ -359,6 +361,56 @@ export class Monitor {
   }
 
   /**
+   * Record liveness from a child-conversation hook (`child_stream`). Only
+   * tracks adapters that supply a path-free `meta.canonicalChildKey` (so
+   * Claude/Grok `subagent_hook` entries are never double-tracked). Never
+   * closes `child_stream` entries on child `Stop`, and never creates synthetic
+   * parent events.
+   */
+  recordChildEvent(
+    agentId: string,
+    _event: AgentEvent,
+    meta: Pick<EventMeta, 'parentage' | 'origin' | 'writtenAtMs' | 'canonicalChildKey' | 'childFirstSeenAtMs'>,
+    now: number = Date.now(),
+  ): void {
+    if (this.stoppedAgents.has(agentId)) return;
+    if (meta.parentage !== 'child' || !meta.canonicalChildKey) return;
+    const isReplay = meta.origin === 'replay';
+    if (isReplay) {
+      const w = meta.writtenAtMs;
+      if (w === undefined || !Number.isSafeInteger(w) || w <= 0) {
+        recordWrittenAtMsRejected('invalid');
+        recordReplayChildSeedSkipped('missing_ts');
+        return;
+      }
+      if (w > now) {
+        recordWrittenAtMsRejected('future_skew');
+        recordReplayChildSeedSkipped('missing_ts');
+        return;
+      }
+    }
+    const res = this.outstandingSubagents.recordChildEvent(agentId, meta.canonicalChildKey, {
+      now,
+      isReplay,
+      writtenAtMs: meta.writtenAtMs,
+      firstSeenAtMs: meta.childFirstSeenAtMs,
+    });
+    if (!res.recorded && isReplay && (res.skipReason === 'missing_ts' || res.skipReason === 'expired' || res.skipReason === 'max_expired')) {
+      recordReplayChildSeedSkipped(res.skipReason);
+    }
+  }
+
+  /**
+   * Refresh `lastActivityAt` on an already-tracked child entry (e.g. from
+   * attributed child transcript byte growth). Strictly update-only — never
+   * inserts a new entry or resurrects a max-expired child.
+   */
+  recordSubagentActivity(agentId: string, canonicalChildKey?: string, now: number = Date.now()): void {
+    if (this.stoppedAgents.has(agentId) || !canonicalChildKey) return;
+    this.outstandingSubagents.recordActivity(agentId, canonicalChildKey, now);
+  }
+
+  /**
    * Register an agent with no events yet (e.g. just launched).
    * Clears any prior stopped state so relaunched agents work correctly.
    */
@@ -658,6 +710,7 @@ export class Monitor {
     for (const events of this.agentEvents.values()) retainedEvents += events.length;
     let suppressedCompletionSignalIds = 0;
     for (const ids of this.suppressedCompletionSignalIds.values()) suppressedCompletionSignalIds += ids.size;
+    const subagentRetention = this.outstandingSubagents.getRetentionMetrics();
     return {
       agents: this.agentEvents.size,
       retainedEvents,
@@ -667,6 +720,8 @@ export class Monitor {
       suppressedCompletionSignalIds,
       outstandingSubagentParents: this.outstandingSubagents.parentCount(),
       outstandingSubagents: this.outstandingSubagents.totalOutstanding(),
+      maxExpiredChildAgents: subagentRetention.maxExpiredAgents,
+      maxExpiredChildren: subagentRetention.maxExpiredEntries,
       ttlEvictedSubagentCounts: this.ttlEvictedSubagentEventCounts.size,
       unownedDeadGraceTracked: this.agentFirstUnownedDeadAt.size,
     };
@@ -1061,9 +1116,12 @@ export class Monitor {
    * cannot double-count.
    */
   private flushAndDeleteSubagents(agentId: string): void {
-    const orphanCount = this.outstandingSubagents.flush(agentId);
-    if (orphanCount > 0) {
-      recordSubagentOrphans(orphanCount, 1);
+    const flushed = this.outstandingSubagents.flushDetailed(agentId);
+    if (flushed.total > 0) {
+      recordSubagentOrphans(flushed.total, 1, {
+        subagentHook: flushed.subagentHook,
+        childStream: flushed.childStream,
+      });
     }
   }
 
@@ -1071,41 +1129,48 @@ export class Monitor {
    * Drop subagent entries older than the tracker TTL. Caps suppression duration
    * when SubagentStop is lost (SIGKILL, watcher drop). Returns surviving size.
    *
-   * Eviction is lazy: it only runs when suppressIfSubagentsRunning is called.
-   * Telemetry and snapshot TTL-eviction markers stay on Monitor; the tracker is
-   * pure map mutation.
+   * `child_stream` TTL evictions never latch `suppressedCompletionSignalIds` so
+   * an orphaned `agy` child never permanently masks `completed_turn`.
    */
   private evictStaleSubagents(
     agentId: string,
     now: number,
     options: { markSnapshotTtlEviction?: boolean } = {},
   ): number {
-    const { remaining, evicted } = this.outstandingSubagents.evictStale(agentId, now);
-    if (evicted > 0) {
-      recordSubagentTtlEviction(evicted);
-      if (options.markSnapshotTtlEviction ?? true) {
+    const res = this.outstandingSubagents.evictStaleDetailed(agentId, now);
+    if (res.evicted > 0) {
+      recordSubagentTtlEviction(res.evicted, {
+        subagentHook: res.subagentHookEvicted,
+        childStreamIdle: res.childStreamIdleEvicted,
+        childStreamMax: res.childStreamMaxEvicted,
+      });
+      if ((options.markSnapshotTtlEviction ?? true) && res.subagentHookEvicted > 0) {
         this.ttlEvictedSubagentEventCounts.set(agentId, this._eventCounts.get(agentId) ?? 0);
       }
     }
-    return remaining;
+    return res.remaining;
   }
 
   /**
    * Suppress watchdog-routed anomaly types when one or more background subagents
    * are still running for the agent. Policy lives in
-   * {@link OutstandingSubagentTracker.suppressIfRunning}; this wrapper records
-   * TTL telemetry / snapshot markers and remains free of recordSuppression so
-   * it can be called from both write and read paths.
+   * {@link OutstandingSubagentTracker.suppressIfRunningDetailed}; this wrapper
+   * records split TTL telemetry and remains free of recordSuppression so it can
+   * be called from both write and read paths.
    */
   private suppressIfSubagentsRunning(
     anomaly: Anomaly | null,
     agentId: string,
     options: { markSnapshotTtlEviction?: boolean } = {},
   ): Anomaly | null {
-    const result = this.outstandingSubagents.suppressIfRunning(anomaly, agentId, Date.now());
+    const result = this.outstandingSubagents.suppressIfRunningDetailed(anomaly, agentId, Date.now());
     if (result.evicted > 0) {
-      recordSubagentTtlEviction(result.evicted);
-      if (options.markSnapshotTtlEviction ?? true) {
+      recordSubagentTtlEviction(result.evicted, {
+        subagentHook: result.subagentHookEvicted,
+        childStreamIdle: result.childStreamIdleEvicted,
+        childStreamMax: result.childStreamMaxEvicted,
+      });
+      if ((options.markSnapshotTtlEviction ?? true) && result.subagentHookEvicted > 0) {
         this.ttlEvictedSubagentEventCounts.set(agentId, this._eventCounts.get(agentId) ?? 0);
       }
     }
@@ -1157,7 +1222,10 @@ export class Monitor {
    */
   private deriveTurnStateForSnapshot(agentId: string, events: AgentEvent[]): TurnState {
     const turnState = deriveTurnState(events);
-    const outstandingBeforeEviction = this.outstandingSubagents.size(agentId);
+    // Only `subagent_hook` entries latch `suppressedCompletionSignalIds` on TTL
+    // expiry; dead/orphaned `child_stream` entries must never permanently mask
+    // `completed_turn`.
+    const subagentHookBeforeEviction = this.outstandingSubagents.sizeBySource(agentId, 'subagent_hook');
     const remainingAfterEviction = this.evictStaleSubagents(agentId, Date.now());
     if (turnState === 'completed_turn' && remainingAfterEviction > 0) {
       return 'running';
@@ -1170,7 +1238,7 @@ export class Monitor {
     const ttlEvictedBeforeProjection = ttlEvictedAtEventCount === (this._eventCounts.get(agentId) ?? 0);
     if (
       turnState === 'completed_turn'
-      && (outstandingBeforeEviction > 0 || ttlEvictedBeforeProjection)
+      && (subagentHookBeforeEviction > 0 || ttlEvictedBeforeProjection)
       && remainingAfterEviction === 0
     ) {
       if (latestCompletionSignal) this.rememberSuppressedCompletionSignal(agentId, latestCompletionSignal.id);

@@ -13,6 +13,10 @@ export const WRITTEN_AT_MS_REJECT_REASONS = ['invalid', 'future_skew'] as const;
 
 export type WrittenAtMsRejectReason = (typeof WRITTEN_AT_MS_REJECT_REASONS)[number];
 
+export const REPLAY_CHILD_SEED_SKIP_REASONS = ['missing_ts', 'expired', 'max_expired'] as const;
+
+export type ReplayChildSeedSkipReason = (typeof REPLAY_CHILD_SEED_SKIP_REASONS)[number];
+
 /**
  * Configuration surface for the anomaly detector. Kept in this module alongside
  * the detection-stats counters so callers that only touch configuration/telemetry
@@ -42,12 +46,21 @@ export interface DetectionStats {
   suppressionReasons: Record<AnomalyType, Record<SuppressionReason, number>>;
   /** Outstanding subagent entries dropped at session/agent end (lost SubagentStop). */
   subagentOrphans: number;
+  /** Split orphan counters (aggregate `subagentOrphans` kept for backward compat). */
+  subagentHookOrphans: number;
+  childStreamOrphans: number;
   /** Distinct sessions that ended with at least one orphan — correct denominator for orphan-rate. */
   subagentSessionsWithOrphans: number;
   /** Outstanding subagent entries dropped by the lazy TTL eviction. */
   subagentTtlEvictions: number;
+  /** Split TTL eviction counters (aggregate `subagentTtlEvictions` kept for backward compat). */
+  subagentHookTtlEvictions: number;
+  childStreamIdleTtlEvictions: number;
+  childStreamMaxTtlEvictions: number;
   /** Replayed hook writer timestamps rejected by consumers (no forward-skew clamping). */
   writtenAtMsRejected: Record<WrittenAtMsRejectReason, number>;
+  /** Replayed child-stream hooks skipped when seeding leases. */
+  replayChildSeedSkipped: Record<ReplayChildSeedSkipReason, number>;
   /** Duplicate file/HTTP hits skipped directly via replayedFromLedger pins. */
   replayDedupPinnedSkips: number;
 }
@@ -75,6 +88,12 @@ const ZERO_SUPPRESSION_REASON_COUNTS: Record<SuppressionReason, number> = {
 const ZERO_WRITTEN_AT_MS_REJECT_COUNTS: Record<WrittenAtMsRejectReason, number> = {
   invalid: 0,
   future_skew: 0,
+};
+
+const ZERO_REPLAY_CHILD_SEED_SKIP_COUNTS: Record<ReplayChildSeedSkipReason, number> = {
+  missing_ts: 0,
+  expired: 0,
+  max_expired: 0,
 };
 
 function createZeroSuppressionReasons(): Record<AnomalyType, Record<SuppressionReason, number>> {
@@ -121,9 +140,15 @@ const stats: DetectionStats = {
   suppressed: { ...ZERO_COUNTS },
   suppressionReasons: createZeroSuppressionReasons(),
   subagentOrphans: 0,
+  subagentHookOrphans: 0,
+  childStreamOrphans: 0,
   subagentSessionsWithOrphans: 0,
   subagentTtlEvictions: 0,
+  subagentHookTtlEvictions: 0,
+  childStreamIdleTtlEvictions: 0,
+  childStreamMaxTtlEvictions: 0,
   writtenAtMsRejected: { ...ZERO_WRITTEN_AT_MS_REJECT_COUNTS },
+  replayChildSeedSkipped: { ...ZERO_REPLAY_CHILD_SEED_SKIP_COUNTS },
   replayDedupPinnedSkips: 0,
 };
 
@@ -139,9 +164,15 @@ export function getDetectionStats(): DetectionStats {
       Object.entries(stats.suppressionReasons).map(([type, reasons]) => [type, { ...reasons }]),
     ) as Record<AnomalyType, Record<SuppressionReason, number>>,
     subagentOrphans: stats.subagentOrphans,
+    subagentHookOrphans: stats.subagentHookOrphans,
+    childStreamOrphans: stats.childStreamOrphans,
     subagentSessionsWithOrphans: stats.subagentSessionsWithOrphans,
     subagentTtlEvictions: stats.subagentTtlEvictions,
+    subagentHookTtlEvictions: stats.subagentHookTtlEvictions,
+    childStreamIdleTtlEvictions: stats.childStreamIdleTtlEvictions,
+    childStreamMaxTtlEvictions: stats.childStreamMaxTtlEvictions,
     writtenAtMsRejected: { ...stats.writtenAtMsRejected },
+    replayChildSeedSkipped: { ...stats.replayChildSeedSkipped },
     replayDedupPinnedSkips: stats.replayDedupPinnedSkips,
   };
 }
@@ -167,19 +198,44 @@ export function recordSuppression(type: AnomalyType, reason: SuppressionReason):
 }
 
 /** Record a session ending with outstanding subagents. Pass distinct session count separately. */
-export function recordSubagentOrphans(orphanCount: number, sessionsAffected: number): void {
+export function recordSubagentOrphans(
+  orphanCount: number,
+  sessionsAffected: number,
+  breakdown?: { subagentHook?: number; childStream?: number },
+): void {
   stats.subagentOrphans += orphanCount;
   stats.subagentSessionsWithOrphans += sessionsAffected;
+  if (breakdown) {
+    stats.subagentHookOrphans += breakdown.subagentHook ?? 0;
+    stats.childStreamOrphans += breakdown.childStream ?? 0;
+  } else {
+    stats.subagentHookOrphans += orphanCount;
+  }
 }
 
 /** Record a TTL-driven eviction of stale outstanding subagents. */
-export function recordSubagentTtlEviction(count: number): void {
+export function recordSubagentTtlEviction(
+  count: number,
+  breakdown?: { subagentHook?: number; childStreamIdle?: number; childStreamMax?: number },
+): void {
   stats.subagentTtlEvictions += count;
+  if (breakdown) {
+    stats.subagentHookTtlEvictions += breakdown.subagentHook ?? 0;
+    stats.childStreamIdleTtlEvictions += breakdown.childStreamIdle ?? 0;
+    stats.childStreamMaxTtlEvictions += breakdown.childStreamMax ?? 0;
+  } else {
+    stats.subagentHookTtlEvictions += count;
+  }
 }
 
 /** Record a rejected `kookr_hook_written_at_ms` timestamp on replay. */
 export function recordWrittenAtMsRejected(reason: WrittenAtMsRejectReason): void {
   stats.writtenAtMsRejected[reason]++;
+}
+
+/** Record a skipped child-stream replay seed. */
+export function recordReplayChildSeedSkipped(reason: ReplayChildSeedSkipReason): void {
+  stats.replayChildSeedSkipped[reason]++;
 }
 
 /** Record a fast-path dedup skip for a row pinned with `replayedFromLedger`. */
@@ -255,15 +311,38 @@ export function hydrateDetectionStats(snapshot: Partial<DetectionStats>): void {
       }
     }
   }
+  const replayChildSeedSkipped = snapshot.replayChildSeedSkipped;
+  if (replayChildSeedSkipped && typeof replayChildSeedSkipped === 'object') {
+    const incomingSkipped = replayChildSeedSkipped as Record<string, unknown>;
+    for (const reason of REPLAY_CHILD_SEED_SKIP_REASONS) {
+      const value = incomingSkipped[reason];
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+        stats.replayChildSeedSkipped[reason] = value;
+      }
+    }
+  }
   const scalars: Array<
     keyof Pick<
       DetectionStats,
-      'subagentOrphans' | 'subagentSessionsWithOrphans' | 'subagentTtlEvictions' | 'replayDedupPinnedSkips'
+      | 'subagentOrphans'
+      | 'subagentHookOrphans'
+      | 'childStreamOrphans'
+      | 'subagentSessionsWithOrphans'
+      | 'subagentTtlEvictions'
+      | 'subagentHookTtlEvictions'
+      | 'childStreamIdleTtlEvictions'
+      | 'childStreamMaxTtlEvictions'
+      | 'replayDedupPinnedSkips'
     >
   > = [
     'subagentOrphans',
+    'subagentHookOrphans',
+    'childStreamOrphans',
     'subagentSessionsWithOrphans',
     'subagentTtlEvictions',
+    'subagentHookTtlEvictions',
+    'childStreamIdleTtlEvictions',
+    'childStreamMaxTtlEvictions',
     'replayDedupPinnedSkips',
   ];
   for (const key of scalars) {
@@ -287,10 +366,18 @@ export function resetDetectionStats(): void {
     }
   }
   stats.subagentOrphans = 0;
+  stats.subagentHookOrphans = 0;
+  stats.childStreamOrphans = 0;
   stats.subagentSessionsWithOrphans = 0;
   stats.subagentTtlEvictions = 0;
+  stats.subagentHookTtlEvictions = 0;
+  stats.childStreamIdleTtlEvictions = 0;
+  stats.childStreamMaxTtlEvictions = 0;
   for (const reason of WRITTEN_AT_MS_REJECT_REASONS) {
     stats.writtenAtMsRejected[reason] = 0;
+  }
+  for (const reason of REPLAY_CHILD_SEED_SKIP_REASONS) {
+    stats.replayChildSeedSkipped[reason] = 0;
   }
   stats.replayDedupPinnedSkips = 0;
 }

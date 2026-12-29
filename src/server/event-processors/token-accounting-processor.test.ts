@@ -42,7 +42,10 @@ describe('TokenAccountingProcessor', () => {
     });
 
     expect(tokenTracker.register).toHaveBeenCalledTimes(1);
-    expect(tokenTracker.register).toHaveBeenCalledWith('/tmp/transcript.jsonl', 'task-1');
+    expect(tokenTracker.register).toHaveBeenCalledWith('/tmp/transcript.jsonl', 'task-1', {
+      role: 'parent',
+      tmuxSession: 'kookr-agent',
+    });
 
     processor.process({
       tmuxName: 'kookr-agent',
@@ -72,7 +75,11 @@ describe('TokenAccountingProcessor', () => {
       },
     });
 
-    expect(tokenTracker.register).toHaveBeenCalledWith('/tmp/sidechain.jsonl', 'parent-task');
+    expect(tokenTracker.register).toHaveBeenCalledWith('/tmp/sidechain.jsonl', 'parent-task', {
+      role: 'child',
+      tmuxSession: 'kookr-agent',
+      canonicalChildKey: 'reviewer-1',
+    });
   });
 
   describe('following a subagent from its start', () => {
@@ -106,7 +113,11 @@ describe('TokenAccountingProcessor', () => {
     test('registers the subagent transcript when the subagent starts', () => {
       const { tokenTracker, start } = build();
       start();
-      expect(tokenTracker.register).toHaveBeenCalledWith(GUESSED, 'parent-task');
+      expect(tokenTracker.register).toHaveBeenCalledWith(GUESSED, 'parent-task', {
+        role: 'child',
+        tmuxSession: 'kookr-agent',
+        canonicalChildKey: 'a1b2',
+      });
     });
 
     test('the stop report for the same path changes nothing', () => {
@@ -115,7 +126,11 @@ describe('TokenAccountingProcessor', () => {
       stop(GUESSED);
       expect(tokenTracker.unregister).not.toHaveBeenCalled();
       // Registered again with the same path: the tracker ignores a path it already has.
-      expect(tokenTracker.register.mock.calls).toEqual([[GUESSED, 'parent-task'], [GUESSED, 'parent-task']]);
+      const expectedOpts = { role: 'child', tmuxSession: 'kookr-agent', canonicalChildKey: 'a1b2' };
+      expect(tokenTracker.register.mock.calls).toEqual([
+        [GUESSED, 'parent-task', expectedOpts],
+        [GUESSED, 'parent-task', expectedOpts],
+      ]);
     });
 
     test('a wrong guess is dropped once the real path is reported', () => {
@@ -124,7 +139,11 @@ describe('TokenAccountingProcessor', () => {
       start();
       stop(real);
       expect(tokenTracker.unregister).toHaveBeenCalledWith(GUESSED);
-      expect(tokenTracker.register).toHaveBeenLastCalledWith(real, 'parent-task');
+      expect(tokenTracker.register).toHaveBeenLastCalledWith(real, 'parent-task', {
+        role: 'child',
+        tmuxSession: 'kookr-agent',
+        canonicalChildKey: 'a1b2',
+      });
     });
 
     test('a start without a parent transcript, or with an unsafe id, registers nothing', () => {
@@ -273,10 +292,11 @@ describe('TokenAccountingProcessor', () => {
     });
 
     expect(tokenTracker.register).toHaveBeenCalledTimes(4);
-    expect(tokenTracker.register).toHaveBeenNthCalledWith(1, '/agy/parent.jsonl', 'agy-task', { format: 'agy' });
-    expect(tokenTracker.register).toHaveBeenNthCalledWith(2, '/agy/child-1.jsonl', 'agy-task', { format: 'agy' });
-    expect(tokenTracker.register).toHaveBeenNthCalledWith(3, '/agy/child-2.jsonl', 'agy-task', { format: 'agy' });
-    expect(tokenTracker.register).toHaveBeenNthCalledWith(4, '/agy/child-3.jsonl', 'agy-task', { format: 'agy' });
+    const parentAgy = { format: 'agy', role: 'parent', tmuxSession: 'kookr-agy' };
+    expect(tokenTracker.register).toHaveBeenNthCalledWith(1, '/agy/parent.jsonl', 'agy-task', parentAgy);
+    expect(tokenTracker.register).toHaveBeenNthCalledWith(2, '/agy/child-1.jsonl', 'agy-task', parentAgy);
+    expect(tokenTracker.register).toHaveBeenNthCalledWith(3, '/agy/child-2.jsonl', 'agy-task', parentAgy);
+    expect(tokenTracker.register).toHaveBeenNthCalledWith(4, '/agy/child-3.jsonl', 'agy-task', parentAgy);
     expect(tokenTracker.unregister).not.toHaveBeenCalled();
   });
 
@@ -307,8 +327,9 @@ describe('TokenAccountingProcessor', () => {
     });
 
     expect(tokenTracker.register).toHaveBeenCalledTimes(2);
-    expect(tokenTracker.register).toHaveBeenCalledWith('/agy/parent.jsonl', 'agy-task', { format: 'agy' });
-    expect(tokenTracker.register).toHaveBeenCalledWith('/agy/child-1.jsonl', 'agy-task', { format: 'agy' });
+    const parentAgy = { format: 'agy', role: 'parent', tmuxSession: 'kookr-agy' };
+    expect(tokenTracker.register).toHaveBeenCalledWith('/agy/parent.jsonl', 'agy-task', parentAgy);
+    expect(tokenTracker.register).toHaveBeenCalledWith('/agy/child-1.jsonl', 'agy-task', parentAgy);
   });
 
   test('does not register transcriptPath on stop or stop_failure for non-agy tasks', () => {
@@ -405,9 +426,9 @@ describe('TokenAccountingProcessor', () => {
     });
 
     expect(tokenTracker.register.mock.calls).toEqual([
-      ['/agy/parent.jsonl', 'agy-reopen', { format: 'agy' }],
-      ['/agy/child-1.jsonl', 'agy-reopen', { format: 'agy' }],
-      ['/agy/child-2.jsonl', 'agy-reopen', { format: 'agy' }],
+      ['/agy/parent.jsonl', 'agy-reopen', { format: 'agy', role: 'parent', tmuxSession: 'kookr-agy-2' }],
+      ['/agy/child-1.jsonl', 'agy-reopen', { format: 'agy', role: 'child', tmuxSession: 'kookr-agy-1', canonicalChildKey: 'child-1' }],
+      ['/agy/child-2.jsonl', 'agy-reopen', { format: 'agy', role: 'child', tmuxSession: 'kookr-agy-2', canonicalChildKey: 'child-2' }],
     ]);
   });
 
@@ -455,7 +476,7 @@ describe('TokenAccountingProcessor', () => {
     });
 
     expect(tokenTracker.register.mock.calls).toEqual([
-      ['/agy/child-1.jsonl', 'agy-deferred', { format: 'agy' }],
+      ['/agy/child-1.jsonl', 'agy-deferred', { format: 'agy', role: 'child', tmuxSession: 'kookr-agy-1', canonicalChildKey: 'child-1' }],
     ]);
   });
 
@@ -490,7 +511,7 @@ describe('TokenAccountingProcessor', () => {
     });
 
     expect(tokenTracker.register.mock.calls).toEqual([
-      ['/claude/parent.jsonl', 'claude-reopen'],
+      ['/claude/parent.jsonl', 'claude-reopen', { role: 'parent', tmuxSession: 'kookr-claude' }],
     ]);
   });
 
@@ -533,9 +554,58 @@ describe('TokenAccountingProcessor', () => {
     });
 
     expect(tokenTracker.register.mock.calls).toEqual([
-      ['/agy/new-parent.jsonl', 'agy-reopen-parent', { format: 'agy' }],
-      ['/agy/old-parent.jsonl', 'agy-reopen-parent', { format: 'agy' }],
-      ['/agy/child-1.jsonl', 'agy-reopen-parent', { format: 'agy' }],
+      ['/agy/new-parent.jsonl', 'agy-reopen-parent', { format: 'agy', role: 'parent', tmuxSession: 'kookr-agy-new' }],
+      ['/agy/old-parent.jsonl', 'agy-reopen-parent', { format: 'agy', role: 'parent', tmuxSession: 'kookr-agy-old' }],
+      ['/agy/child-1.jsonl', 'agy-reopen-parent', { format: 'agy', role: 'child', tmuxSession: 'kookr-agy-old', canonicalChildKey: 'child-1' }],
+    ]);
+  });
+
+  test('skips foreign parentage and guards agy child stop against overwriting parent transcript path', () => {
+    const task = {
+      ...mockTask('agy-guard', 'agy-cli'),
+      sessions: [
+        {
+          tmuxSession: 'kookr-agy',
+          agentType: 'agy-cli' as const,
+          createdAt: new Date(),
+          cwd: '/repo',
+          transcriptPath: '/agy/parent.jsonl',
+        },
+      ],
+    };
+    const tokenTracker = { register: vi.fn() };
+    const processor = createTokenAccountingProcessor({
+      taskLookup: { findTaskBySession: vi.fn().mockReturnValue(task) },
+      transcriptRegistry: tokenTracker,
+    });
+
+    processor.process({
+      tmuxName: 'kookr-agy',
+      event: { type: 'session_start', sessionId: 'foreign-1', transcriptPath: '/other/foreign.jsonl' },
+      meta: { parentage: 'foreign' },
+    });
+    processor.process({
+      tmuxName: 'kookr-agy',
+      event: { type: 'stop', sessionId: 'child-1', lastMessage: '', transcriptPath: '/agy/parent.jsonl' },
+      meta: { parentage: 'child', canonicalChildKey: 'transcript-sha256:0123456789abcdef' },
+    });
+    processor.process({
+      tmuxName: 'kookr-agy',
+      event: { type: 'stop', sessionId: 'child-1', lastMessage: '', transcriptPath: '/agy/child-1.jsonl' },
+      meta: { parentage: 'child', canonicalChildKey: 'transcript-sha256:0123456789abcdef' },
+    });
+
+    expect(tokenTracker.register.mock.calls).toEqual([
+      [
+        '/agy/child-1.jsonl',
+        'agy-guard',
+        {
+          format: 'agy',
+          role: 'child',
+          tmuxSession: 'kookr-agy',
+          canonicalChildKey: 'transcript-sha256:0123456789abcdef',
+        },
+      ],
     ]);
   });
 });

@@ -78,6 +78,14 @@ export interface EventMeta {
   observedAt: number;
   /** Hook writer's epoch ms timestamp (`kookr_hook_written_at_ms`), when valid. */
   writtenAtMs?: number;
+  /**
+   * Adapter-computed path-free key for child-conversation hooks (hashes
+   * `transcript:<path>` to `transcript-sha256:<16-hex>`). Present when
+   * `parentage === 'child'` on adapters that emit child-stream liveness.
+   */
+  canonicalChildKey?: string;
+  /** Persisted `firstSeenAt` epoch ms of the child conversation, when known. */
+  childFirstSeenAtMs?: number;
 }
 
 /**

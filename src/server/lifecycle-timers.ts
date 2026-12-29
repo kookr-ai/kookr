@@ -1444,16 +1444,39 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
       // long streaming turn whose `usage` block hasn't finalized yet. Must run
       // BEFORE scanAll so the byte-delta hasn't been consumed yet.
       const growths = await tokenTracker.scanGrowth();
-      for (const g of growths) {
-        const task = taskStore.getTask(g.taskId);
-        if (!task) continue;
+      const attributeTranscriptActivity = (entry: {
+        taskId: string;
+        role: 'parent' | 'child' | 'unknown';
+        tmuxSession?: string;
+        canonicalChildKey?: string;
+      }): void => {
+        if (entry.role === 'child') {
+          if (entry.tmuxSession && entry.canonicalChildKey) {
+            monitor.recordSubagentActivity(entry.tmuxSession, entry.canonicalChildKey);
+          }
+          return;
+        }
+        if (entry.tmuxSession) {
+          watchdog.recordTokenActivity(entry.tmuxSession);
+          return;
+        }
+        // Legacy callers/registrations without tmuxSession fall back to active
+        // non-terminal sessions of the owning task.
+        const task = taskStore.getTask(entry.taskId);
+        if (!task) return;
         for (const session of task.sessions) {
           if (session.lastStatus !== 'completed' && session.lastStatus !== 'aborted') {
             watchdog.recordTokenActivity(session.tmuxSession);
           }
         }
+      };
+      for (const g of growths) {
+        attributeTranscriptActivity(g);
       }
-      await tokenTracker.scanAll();
+      const scanDeltas = await tokenTracker.scanAll();
+      for (const d of scanDeltas) {
+        attributeTranscriptActivity(d);
+      }
       let changed = false;
       for (const taskId of tokenTracker.getTrackedTaskIds()) {
         const usage = tokenTracker.getUsage(taskId);
@@ -1472,12 +1495,6 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
           ) {
             taskStore.updateTokenUsage(taskId, usage);
             changed = true;
-            // Notify watchdog that agent is actively consuming tokens
-            for (const session of task.sessions) {
-              if (session.lastStatus !== 'completed' && session.lastStatus !== 'aborted') {
-                watchdog.recordTokenActivity(session.tmuxSession);
-              }
-            }
           }
 
           // Budget threshold check (issue #98). Reactive — fires at most once per
