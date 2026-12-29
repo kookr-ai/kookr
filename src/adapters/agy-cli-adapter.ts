@@ -791,12 +791,13 @@ export class AgyCliAdapter implements AgentAdapter {
 
     const isReplay = options?.origin === 'replay';
 
-    // Record transcript path for live token usage and Stop lastMessage lookup.
-    if (!header.isSubagent && header.rawTranscriptPath) {
+    const parentage = this.updateParentage(tmuxName, event, header, observedAtIso);
+
+    // Record transcript path only for non-child events so a child hook missing
+    // rootConversationId cannot overwrite the parent's transcript path (#4683).
+    if (parentage !== 'child' && header.rawTranscriptPath) {
       this.transcriptPaths.set(tmuxName, header.rawTranscriptPath);
     }
-
-    const parentage = this.updateParentage(tmuxName, event, header, observedAtIso);
 
     // Unblock initial prompt confirmation on non-child live user_prompt
     // (PreInvocation invocationNum === 0) BEFORE the wakeup filter so launch
@@ -835,8 +836,13 @@ export class AgyCliAdapter implements AgentAdapter {
     // Live events read the latest response (or bounded pane tail fallback).
     // Replayed events require the hook write timestamp so they recover only
     // assistant text emitted at or before that stop, never a newer turn or the
-    // current pane.
-    if ((event.type === 'stop' || event.type === 'stop_failure') && !event.lastMessage) {
+    // current pane. Skip enrichment for child hooks so subagent stops never
+    // inherit the parent's transcript or pane tail (#4683).
+    if (
+      parentage !== 'child' &&
+      (event.type === 'stop' || event.type === 'stop_failure') &&
+      !event.lastMessage
+    ) {
       const transcriptPath = event.transcriptPath ?? this.transcriptPaths.get(tmuxName);
       const resolvedMsg = isReplay
         ? (() => {

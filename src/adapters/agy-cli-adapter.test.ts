@@ -711,6 +711,99 @@ describe('AgyCliAdapter', () => {
     expect(persisted?.transcriptPath).toBe(transcriptFile);
   });
 
+  test('does not let child hooks overwrite parent transcriptPath or enrich subagent Stop from parent (#4683)', async () => {
+    const parentTranscript = join(sessionRoot, 'parent-transcript.jsonl');
+    const childTranscript = join(sessionRoot, 'child-transcript.jsonl');
+    writeFileSync(
+      parentTranscript,
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', content: 'PARENT FINAL ANSWER' }) + '\n',
+    );
+    writeFileSync(
+      childTranscript,
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', content: 'CHILD ANSWER' }) + '\n',
+    );
+
+    const adapter = new AgyCliAdapter(backend, taskStore, {
+      sessionRoot,
+      pluginDir: '',
+      promptBracketedPaste: false,
+      promptReadyTimeoutMs: 0,
+    });
+    const events: Array<{ event: AgentEvent; meta: EventMeta }> = [];
+    adapter.onEvent((_tmux, event, meta) => events.push({ event, meta }));
+
+    const task = taskStore.createTask('Parentage isolation', '/workspace/repo', undefined, undefined, 'agy-cli');
+    const sessionId = await adapter.launch(task.id, 'Parentage isolation', '/workspace/repo', undefined, {
+      tmuxName: 'kookr-agy-parentage',
+    });
+    backend.setCaptureContent(sessionId, 'PARENT PANE TAIL');
+    await adapter.captureDisplay(sessionId);
+
+    // 1. Establish parent session + transcript path
+    expect(
+      adapter.injectHookEvent(
+        sessionId,
+        JSON.stringify({
+          conversationId: 'conv-parent',
+          rootConversationId: 'conv-parent',
+          hookEventName: 'SessionStart',
+          cwd: '/workspace/repo',
+          transcriptPath: parentTranscript,
+        }),
+      ),
+    ).toMatchObject({ parseStatus: 'ok', parentage: 'parent' });
+
+    // 2. Child SessionStart WITHOUT rootConversationId must not overwrite parent transcriptPath
+    expect(
+      adapter.injectHookEvent(
+        sessionId,
+        JSON.stringify({
+          conversationId: 'conv-child',
+          hookEventName: 'SessionStart',
+          cwd: '/workspace/repo',
+          transcriptPath: childTranscript,
+        }),
+      ),
+    ).toMatchObject({ parseStatus: 'ok', parentage: 'child' });
+
+    // 3. Subagent Stop without lastMessage/transcriptPath must not fall back to parent transcript or pane tail
+    expect(
+      adapter.injectHookEvent(
+        sessionId,
+        JSON.stringify({
+          conversationId: 'conv-child',
+          rootConversationId: 'conv-parent',
+          hookEventName: 'Stop',
+          cwd: '/workspace/repo',
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+        }),
+      ),
+    ).toMatchObject({ parseStatus: 'ok', parentage: 'child' });
+
+    // 4. Subsequent parent Stop without transcriptPath still reads parent transcript, not child transcript
+    expect(
+      adapter.injectHookEvent(
+        sessionId,
+        JSON.stringify({
+          conversationId: 'conv-parent',
+          rootConversationId: 'conv-parent',
+          hookEventName: 'Stop',
+          cwd: '/workspace/repo',
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+        }),
+      ),
+    ).toMatchObject({ parseStatus: 'ok', parentage: 'parent' });
+
+    const stops = events.filter((e) => e.event.type === 'stop');
+    expect(stops).toHaveLength(2);
+    expect(stops[0]!.meta.parentage).toBe('child');
+    expect('lastMessage' in stops[0]!.event ? stops[0]!.event.lastMessage : undefined).toBe('');
+    expect(stops[1]!.meta.parentage).toBe('parent');
+    expect(stops[1]!.event).toMatchObject({ type: 'stop', lastMessage: 'PARENT FINAL ANSWER' });
+  });
+
   test('refreshes git info when PostToolUse run_command switches branches, and cleans up sessionDir on createSession failure', async () => {
     const { getGitInfo } = await import('./git-info.js');
     const getGitInfoMock = vi.mocked(getGitInfo);

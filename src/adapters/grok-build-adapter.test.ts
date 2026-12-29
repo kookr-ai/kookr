@@ -167,6 +167,30 @@ describe('GrokBuildAdapter', () => {
     expect(await backend.isAlive(createdId)).toBe(false);
   });
 
+  test('carries early SessionStart sessionId and transcriptPath into addSession when hook fires during boot (#4683)', async () => {
+    const adapter = makeAdapter();
+    const task = taskStore.createTask('early start', '/workspace');
+    const transcriptPath = join(sessionHomeRoot, 'early-updates.jsonl');
+    const origCreate = backend.createSession.bind(backend);
+    backend.createSession = async (spec) => {
+      await origCreate(spec);
+      adapter.injectHookEvent(
+        spec.id,
+        JSON.stringify({
+          hookEventName: 'session_start',
+          sessionId: 'grok-early-1',
+          transcriptPath,
+          cwd: '/workspace',
+        }),
+      );
+    };
+
+    const sessionId = await adapter.launch(task.id, 'early start', '/workspace');
+    const persisted = taskStore.getTask(task.id)?.sessions.find((s) => s.tmuxSession === sessionId);
+    expect(persisted?.claudeSessionId).toBe('grok-early-1');
+    expect(persisted?.transcriptPath).toBe(transcriptPath);
+  });
+
   test('launch env is allowlisted: GROK_HOME set, shared GROK_AUTH_PATH, server secrets excluded', async () => {
     const adapter = makeAdapter();
     const task = taskStore.createTask('do it', '/workspace');

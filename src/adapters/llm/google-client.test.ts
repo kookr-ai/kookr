@@ -45,4 +45,70 @@ describe('GoogleLlmClient', () => {
 
     expect(requestUrl(fetchMock).pathname).toBe('/v1beta/models/gemini-3-flash-preview:generateContent');
   });
+
+  test('handles pre-aborted DOMException signal without throwing TypeError or leaking timer (#4683)', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new GoogleLlmClient('test-key');
+      const internalClient = (client as unknown as {
+        client: { models: { generateContent: (args: { config?: { abortSignal?: AbortSignal } }) => Promise<unknown> } };
+      }).client;
+      let capturedSignal: AbortSignal | undefined;
+      vi.spyOn(internalClient.models, 'generateContent').mockImplementation(async ({ config }) => {
+        capturedSignal = config?.abortSignal;
+        throw config?.abortSignal?.reason;
+      });
+      const timeoutReason = new DOMException('timed out', 'TimeoutError');
+      const signal = AbortSignal.abort(timeoutReason);
+
+      const err = await client.complete({ userMessage: 'Say ok.', maxTokens: 16, timeoutMs: 30_000, signal }).catch((e: unknown) => e);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(err).not.toBeInstanceOf(TypeError);
+      expect(err).toMatchObject({ name: 'AbortError', message: 'timed out', cause: timeoutReason });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('propagates in-flight DOMException abort through the SDK fetch path and clears timer (#4683)', async () => {
+    vi.useFakeTimers();
+    try {
+      let seenSignal: AbortSignal | undefined;
+      let fetchStarted!: () => void;
+      const started = new Promise<void>((resolve) => { fetchStarted = resolve; });
+      const fetchMock = vi.fn().mockImplementation(
+        (_url: string | URL | Request, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            seenSignal = init?.signal ?? undefined;
+            if (init?.signal?.aborted) {
+              reject(init.signal.reason);
+              return;
+            }
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+            fetchStarted();
+          }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const client = new GoogleLlmClient('test-key');
+      const upstream = new AbortController();
+
+      const pending = client.complete({
+        userMessage: 'Say ok.',
+        maxTokens: 16,
+        timeoutMs: 30_000,
+        signal: upstream.signal,
+      });
+      await started;
+      upstream.abort(new DOMException('upstream timed out', 'TimeoutError'));
+
+      const err = await pending.catch((e: unknown) => e);
+      expect(seenSignal?.aborted).toBe(true);
+      expect(err).not.toBeInstanceOf(TypeError);
+      expect(err).toMatchObject({ name: 'AbortError' });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

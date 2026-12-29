@@ -142,6 +142,17 @@ describe('OpenRouterChatStreamParser', () => {
     expect(parser.finish()).toEqual([{ type: 'finish', finishReason: null, usage: { inputTokens: 0, outputTokens: 0, costUsd: null } }]);
   });
 
+  test('ignores negative usage and cost values without clobbering prior readings (#4683)', () => {
+    const parser = new OpenRouterChatStreamParser();
+    parser.push(data({ choices: [], usage: { prompt_tokens: -10, completion_tokens: -5, prompt_tokens_details: { cached_tokens: -3 }, cost: -99.5 } }));
+    expect(parser.finish()).toEqual([{ type: 'finish', finishReason: null, usage: { inputTokens: 0, outputTokens: 0, costUsd: null } }]);
+
+    const parser2 = new OpenRouterChatStreamParser();
+    parser2.push(data({ choices: [], usage: { prompt_tokens: 12, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 2 }, cost: 0.01 } }));
+    parser2.push(data({ choices: [], usage: { prompt_tokens: -1, completion_tokens: -2, prompt_cache_hit_tokens: -3, cost: -4 } }));
+    expect(parser2.finish()).toEqual([{ type: 'finish', finishReason: null, usage: { inputTokens: 12, cachedInputTokens: 2, outputTokens: 4, costUsd: 0.01 } }]);
+  });
+
   test('an error reported inside the stream is thrown as a provider failure', () => {
     const parser = new OpenRouterChatStreamParser();
     let thrown: unknown;
@@ -240,6 +251,34 @@ describe('createOpenRouterChatStream', () => {
     caller.abort();
     await expect(collect(createOpenRouterChatStream(CONFIG, fetchImpl)({ ...REQUEST, signal: caller.signal }))).rejects.toMatchObject({ kind: 'aborted' });
     expect(called).toBe(false);
+  });
+
+  test('classifies a stalled or aborted error-body read as timeout/aborted instead of http (#4683)', async () => {
+    const stalledFetch = ((_url: string | URL | Request, init?: RequestInit) =>
+      Promise.resolve({
+        ok: false,
+        status: 500,
+        text: () => new Promise<string>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        }),
+      } as unknown as Response)) as typeof fetch;
+    await expect(collect(createOpenRouterChatStream({ ...CONFIG, stallTimeoutMs: 20 }, stalledFetch)(REQUEST)))
+      .rejects.toMatchObject({ kind: 'timeout' });
+
+    const caller = new AbortController();
+    const abortedFetch = ((_url: string | URL | Request, init?: RequestInit) =>
+      Promise.resolve({
+        ok: false,
+        status: 500,
+        text: () => {
+          queueMicrotask(() => caller.abort());
+          return new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+          });
+        },
+      } as unknown as Response)) as typeof fetch;
+    await expect(collect(createOpenRouterChatStream(CONFIG, abortedFetch)({ ...REQUEST, signal: caller.signal })))
+      .rejects.toMatchObject({ kind: 'aborted' });
   });
 });
 

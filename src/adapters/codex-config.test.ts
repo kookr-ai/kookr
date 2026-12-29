@@ -111,4 +111,14 @@ describe('upsertCodexTrustEntry', () => {
 
     expect(upsertCodexTrustEntry(input, '/tmp/project')).toBe(input);
   });
+
+  test('escapes TOML basic-string control characters and stays idempotent (#4683)', () => {
+    const cwd = '/tmp/proj\n[evil]\r\t\b\f\u0000\u001b\u007f"\\end';
+    const first = upsertCodexTrustEntry('', cwd);
+    expect(first).toBe(
+      '[projects."/tmp/proj\\n[evil]\\r\\t\\b\\f\\u0000\\u001b\\u007f\\"\\\\end"]\ntrust_level = "trusted"\n',
+    );
+    expect(first.trimEnd().split('\n')).toHaveLength(2);
+    expect(upsertCodexTrustEntry(first, cwd)).toBe(first);
+  });
 });

@@ -682,11 +682,19 @@ export class GrokBuildAdapter implements AgentAdapter {
     }
     // Phase instrumentation (issue #1589): ack — Grok acknowledged the prompt.
     opts?.onPhase?.('ack');
+    // SessionStart may have arrived during agent-boot (before addSession ran)
+    // and populated `this.identities`; carry its session id and transcript path
+    // into the persisted SessionInfo so resume and transcript reads find them (#4683).
+    const observedIdentity = this.identities.get(tmuxName);
     this.taskStore.addSession(taskId, {
       tmuxSession: tmuxName,
       agentType: 'grok-build',
       cwd,
       createdAt: new Date(),
+      ...(observedIdentity?.parentSessionId ? { claudeSessionId: observedIdentity.parentSessionId } : {}),
+      ...(observedIdentity?.parentTranscriptPath
+        ? { transcriptPath: observedIdentity.parentTranscriptPath }
+        : {}),
       ...(deliveryResult ? { promptDelivery: toPromptDeliveryHealth(deliveryResult) } : {}),
     });
 

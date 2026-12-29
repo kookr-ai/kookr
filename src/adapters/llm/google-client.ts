@@ -58,20 +58,23 @@ export class GoogleLlmClient implements LlmClient {
     );
     const onUpstreamAbort = (): void => {
       const reason = req.signal?.reason;
-      const err = reason instanceof Error ? reason : new Error('Request aborted');
-      if (err.name !== 'AbortError') err.name = 'AbortError';
+      const message =
+        reason instanceof Error && reason.message ? reason.message : 'Request aborted';
+      const err = new Error(message, reason !== undefined ? { cause: reason } : undefined);
+      err.name = 'AbortError';
       controller.abort(err);
     };
-    if (req.signal) {
-      if (req.signal.aborted) onUpstreamAbort();
-      else req.signal.addEventListener('abort', onUpstreamAbort, { once: true });
-    }
-
-    // GenerateContentConfig.abortSignal is honored by the SDK fetch path
-    // (`@google/genai`'s `GenerateContentConfig`).
-    config.abortSignal = controller.signal;
 
     try {
+      if (req.signal) {
+        if (req.signal.aborted) onUpstreamAbort();
+        else req.signal.addEventListener('abort', onUpstreamAbort, { once: true });
+      }
+
+      // GenerateContentConfig.abortSignal is honored by the SDK fetch path
+      // (`@google/genai`'s `GenerateContentConfig`).
+      config.abortSignal = controller.signal;
+
       const response = await this.client.models.generateContent({
         model: this.model,
         contents: req.userMessage,

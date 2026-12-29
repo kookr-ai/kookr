@@ -160,8 +160,8 @@ function extractError(json: unknown): string | undefined {
   return typeof code === 'number' || typeof code === 'string' ? `code ${String(code).slice(0, 40)}` : 'no code given';
 }
 
-function finiteUsageNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+function nonNegativeUsageNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 function extractUsage(json: unknown, previous: StreamChatUsage | null): StreamChatUsage | null {
@@ -175,17 +175,14 @@ function extractUsage(json: unknown, previous: StreamChatUsage | null): StreamCh
     prompt_cache_hit_tokens?: unknown;
     cost?: unknown;
   };
-  const cached = finiteUsageNumber(u.prompt_tokens_details?.cached_tokens)
-    ?? finiteUsageNumber(u.prompt_cache_hit_tokens);
-  const cachedInputTokens = cached !== null && cached >= 0
-    ? cached
-    : previous?.cachedInputTokens;
-  const cost = finiteUsageNumber(u.cost);
+  const cachedInputTokens = nonNegativeUsageNumber(u.prompt_tokens_details?.cached_tokens)
+    ?? nonNegativeUsageNumber(u.prompt_cache_hit_tokens)
+    ?? previous?.cachedInputTokens;
   return {
-    inputTokens: finiteUsageNumber(u.prompt_tokens) ?? previous?.inputTokens ?? 0,
+    inputTokens: nonNegativeUsageNumber(u.prompt_tokens) ?? previous?.inputTokens ?? 0,
     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-    outputTokens: finiteUsageNumber(u.completion_tokens) ?? previous?.outputTokens ?? 0,
-    costUsd: cost !== null && cost >= 0 ? cost : (previous?.costUsd ?? null),
+    outputTokens: nonNegativeUsageNumber(u.completion_tokens) ?? previous?.outputTokens ?? 0,
+    costUsd: nonNegativeUsageNumber(u.cost) ?? previous?.costUsd ?? null,
   };
 }
 
@@ -262,6 +259,9 @@ export async function* streamBasetenChat(
     }
     if (!res.ok) {
       const body = await res.text().catch(() => '');
+      // Re-check timeout/abort after reading the error body: res.text() rejections are
+      // swallowed above, so a stalled/aborted error response would otherwise look like HTTP (#4683).
+      if (timedOut || req.signal?.aborted) throw failure(undefined);
       // The key is in a header, never the body, so echoing a short body is safe.
       throw new BasetenStreamError('http', `${service} returned HTTP ${res.status}: ${body.slice(0, 200)}`, res.status);
     }
