@@ -109,7 +109,7 @@ export function createLucyLive(deps: LucyLiveDeps): LucyLiveService {
           },
           ...(deps.getAsks && deps.answerAsk ? {
             pendingAsks: () => pendingVoiceAsks(deps.getAsks!()),
-            matchAnswer: deps.matchAnswer ?? matchWithHelperModel(deps.config.brain),
+            matchAnswer: deps.matchAnswer ?? matchWithHelperModel(deps.config.brain, now),
             answerAsk: (askId: string, optionIndex: number) => deps.answerAsk!({ askId, optionIndex }),
           } : {}),
           ...(deps.getAsks ? {
@@ -253,19 +253,111 @@ async function* streamFromOperator(
 
 const ANSWER_MATCH_TIMEOUT_MS = 6000;
 
+interface MatchChatCompletionResponse {
+  choices?: Array<{
+    message?: {
+      content?: string | null;
+      tool_calls?: Array<{
+        function?: { arguments?: string };
+      }>;
+    };
+  }>;
+  usage?: {
+    prompt_tokens?: unknown;
+    completion_tokens?: unknown;
+    prompt_tokens_details?: { cached_tokens?: unknown };
+    prompt_cache_hit_tokens?: unknown;
+    cost?: unknown;
+  };
+}
+
+function nonNegativeFiniteUsage(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 /** The mapping call: one non-streaming completion, no reasoning, JSON out. A failure is reported to the caller, who then sends nothing. */
-function matchWithHelperModel(brain: LucyLiveBrain): (req: { transcript: string; asks: readonly VoiceAskChoice[]; signal: AbortSignal }) => Promise<AnswerMatch> {
-  const client = answerMatchClient(brain);
+function matchWithHelperModel(
+  brain: LucyLiveBrain,
+  now: () => number,
+): (req: { transcript: string; asks: readonly VoiceAskChoice[]; signal: AbortSignal }) => Promise<AnswerMatch> {
   return async (req) => {
+    if (getLucyBudgetSnapshot(now()).state === 'hard_cap') {
+      return { kind: 'none' };
+    }
+    const apiKey = brain.apiKey.trim();
+    if (!apiKey) throw new Error(`no ${brain.provider} key is configured`);
+
     const { system, user } = buildAnswerMatchPrompt(req.transcript, req.asks);
-    const raw = await client.complete({
-      system,
-      userMessage: user,
-      maxTokens: 60,
-      timeoutMs: ANSWER_MATCH_TIMEOUT_MS,
-      signal: req.signal,
-      responseFormat: { type: 'json_object' },
-    });
+    const baseUrl = brain.baseUrl.trim().replace(/\/+$/, '');
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+      ...(brain.provider === 'openrouter' ? { 'X-Title': brain.appTitle?.trim() || 'Kookr' } : {}),
+      ...(brain.provider === 'openrouter' && brain.httpReferer?.trim() ? { 'HTTP-Referer': brain.httpReferer.trim() } : {}),
+    };
+    const body: Record<string, unknown> = {
+      ...(brain.provider === 'openrouter' ? { reasoning: { enabled: false } } : { reasoning_effort: 'none' }),
+      model: brain.model.trim(),
+      max_tokens: 60,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+    };
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      const err = new Error(`${brain.provider} request timed out after ${ANSWER_MATCH_TIMEOUT_MS}ms`);
+      err.name = 'TimeoutError';
+      controller.abort(err);
+    }, ANSWER_MATCH_TIMEOUT_MS);
+    const onAbort = (): void => {
+      const err = new Error('Request aborted');
+      err.name = 'AbortError';
+      controller.abort(err);
+    };
+    if (req.signal.aborted) onAbort();
+    else req.signal.addEventListener('abort', onAbort, { once: true });
+
+    let data: MatchChatCompletionResponse;
+    try {
+      const response = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        throw new Error(`${brain.provider} request failed: ${response.status} ${response.statusText}`);
+      }
+      data = (await response.json()) as MatchChatCompletionResponse;
+    } finally {
+      clearTimeout(timer);
+      req.signal.removeEventListener('abort', onAbort);
+    }
+
+    if (data.usage && typeof data.usage === 'object') {
+      const inputTokens = nonNegativeFiniteUsage(data.usage.prompt_tokens) ?? 0;
+      const outputTokens = nonNegativeFiniteUsage(data.usage.completion_tokens) ?? 0;
+      const cachedInputTokens = nonNegativeFiniteUsage(data.usage.prompt_tokens_details?.cached_tokens)
+        ?? nonNegativeFiniteUsage(data.usage.prompt_cache_hit_tokens);
+      const costUsd = nonNegativeFiniteUsage(data.usage.cost);
+      recordLucyLiveCall({
+        model: brain.model,
+        inputTokens,
+        ...(cachedInputTokens !== null ? { cachedInputTokens } : {}),
+        outputTokens,
+        costUsd,
+        at: now(),
+      });
+    }
+
+    const message = data.choices?.[0]?.message;
+    const content = message?.content;
+    const raw = (typeof content === 'string' && content.trim())
+      ? content.trim()
+      : (message?.tool_calls?.find((call) => typeof call.function?.arguments === 'string')?.function?.arguments?.trim() || null);
     return parseAnswerMatch(raw, req.asks);
   };
 }

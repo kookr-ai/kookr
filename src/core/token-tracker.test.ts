@@ -1342,3 +1342,31 @@ describe('estimateCost', () => {
     expect(warn).toHaveBeenCalledWith('[pricing-tables] Unknown pricing model "unknown-model-twice"; using default Sonnet pricing');
   });
 });
+
+describe('TokenTracker Claude usage sanitization (#4682)', () => {
+  test('ignores non-finite, non-numeric, and negative Claude token counts and costs', async () => {
+    const dir = makeTempDir();
+    const tracker = new TokenTracker();
+    try {
+      const path = join(dir, 'transcript.jsonl');
+      writeFileSync(path, [
+        '{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":1e309,"output_tokens":"abc","cache_read_input_tokens":-100,"cache_creation_input_tokens":-50}},"cost_usd":-2}',
+        '{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":1000,"output_tokens":200}}}',
+        '{"type":"assistant","message":{"id":"m2","model":"claude-sonnet-4-6","usage":{"input_tokens":-1000000,"output_tokens":-500}}}',
+        '{"type":"result","total_cost_usd":-5}',
+      ].join('\n') + '\n', 'utf-8');
+      tracker.register(path, 'task-sanitized');
+      await tracker.scanAll();
+
+      const usage = tracker.getUsage('task-sanitized')!;
+      expect(usage.inputTokens).toBe(1000);
+      expect(usage.outputTokens).toBe(200);
+      expect(usage.cacheReadTokens).toBe(0);
+      expect(usage.cacheWriteTokens).toBe(0);
+      expect(Number.isFinite(usage.costUsd)).toBe(true);
+      expect(usage.costUsd).toBeGreaterThan(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

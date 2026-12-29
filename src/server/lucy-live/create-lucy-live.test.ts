@@ -518,4 +518,56 @@ describe('Lucy live spend ledger and budget guardrail (issue #4390)', () => {
       resetLucyOperatorDiagnosticsForTest();
     }
   });
+
+  it('records matchWithHelperModel usage and skips the HTTP call at hard_cap (#4682)', async () => {
+    resetLucyOperatorDiagnosticsForTest({ monthlyBudgetUsd: 1, dailyBurstBudgetUsd: 0.5 });
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ kind: 'match', askId: 'a1', optionIndex: 0 }) } }],
+      usage: {
+        prompt_tokens: 120,
+        completion_tokens: 15,
+        prompt_tokens_details: { cached_tokens: 20 },
+        cost: 0.1,
+      },
+    }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const ask: OperatorAskView = {
+        id: 'a1',
+        taskId: 'task-1',
+        taskName: 'Cleanup',
+        state: 'pending',
+        question: 'When should I run it?',
+        options: ['now', 'tonight'],
+        allowText: false,
+        createdAt: new Date(1000).toISOString(),
+      } as OperatorAskView;
+      const { ws, ears } = setup({
+        extraDeps: {
+          config: { ...CONFIG, brain: { provider: 'baseten', apiKey: 'k', model: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast', baseUrl: 'http://brain' } },
+          getAsks: () => [ask],
+          answerAsk: vi.fn(async () => ({ ok: true as const, ask })),
+        },
+      });
+      ears.finish.mockResolvedValue('run it now');
+      await runTurn(ws, 'm1');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(getLucyOperatorDiagnosticsSnapshot(1000)).toMatchObject({
+        liveCalls30d: 1,
+        inputTokens30d: 120,
+        cachedInputTokens30d: 20,
+        outputTokens30d: 15,
+        reportedCostUsd: 0.1,
+      });
+
+      // Push past hard_cap -> matchWithHelperModel must return { kind: 'none' } without hitting fetch.
+      recordLucyLiveCall({ model: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast', inputTokens: 0, outputTokens: 0, costUsd: 0.9, at: 1000 });
+      fetchMock.mockClear();
+      await runTurn(ws, 'm2');
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      resetLucyOperatorDiagnosticsForTest();
+    }
+  });
 });
