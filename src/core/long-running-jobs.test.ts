@@ -108,6 +108,7 @@ describe('deny-list: services and watchers are not jobs (issue #4243)', () => {
     ['gopls', proc('gopls', 'gopls serve')],
     ['rust-analyzer', proc('rust-analyzer', '/home/u/.cargo/bin/rust-analyzer')],
     ['MCP via npx', proc('node', 'npx -y @modelcontextprotocol/server-github')],
+    ['Open Artifacts MCP mode', proc('node', 'node /p/scripts/open-artifacts.mjs mcp --harness antigravity')],
     ['MCP via uvx', proc('python3', 'uvx mcp-server-fetch')],
     ['MCP server script', proc('python3', 'python3 -u /opt/tools/mcp_server.py')],
     ['MCP bin (n8n-mcp)', proc('node', 'node /r/node_modules/.bin/n8n-mcp')],
@@ -149,6 +150,9 @@ describe('deny-list: services and watchers are not jobs (issue #4243)', () => {
     ['vite build', proc('node', 'node /repo/node_modules/vite/bin/vite.js build')],
     ['bun script', proc('bun', 'bun scripts/bench.ts')],
     ['a script given an mcp file', proc('python', 'python eval.py mcp.yaml')],
+    ['a script given the word mcp', proc('python', 'python eval.py mcp')],
+    ['a test runner filtered on mcp', proc('node', 'node /repo/node_modules/vitest/vitest.mjs mcp')],
+    ['another Open Artifacts command', proc('node', 'node /p/scripts/open-artifacts.mjs export mcp')],
     ['ssh remote job', proc('ssh', 'ssh gpu-box python train.py')],
     ['a shell whose script mentions --watch', proc('bash', '/bin/bash -c tsc --watch & python train.py')],
   ])('%s still counts as a job', (_label, p) => {
@@ -260,6 +264,13 @@ describe('evaluateOsJobAlertHold & selectSessionJobsDetailed', () => {
 
   it('does not hide a silent agent whose only processes are its own startup helpers', () => {
     expect(hold(helpers)).toEqual({ hold: false, reason: 'no_job' });
+  });
+
+  it('recognises a startup helper that launches its tool server through a wrapper', () => {
+    const [bridge] = helpers as [ProcessInfo];
+    const shell: ProcessInfo = { pid: 214, ppid: bridge.pid, comm: 'sh', command: 'sh -c "chrome-devtools-mcp"', startedAtMs: START + 9_000 };
+    const server: ProcessInfo = { pid: 215, ppid: 214, comm: 'chrome-devtools', command: 'chrome-devtools-mcp', startedAtMs: START + 9_000 };
+    expect(hold([bridge, shell, server])).toEqual({ hold: false, reason: 'no_job' });
   });
 
   it('still protects a job started in the first two minutes, next to the helpers or watched by tail', () => {

@@ -151,6 +151,12 @@ function isLspOrMcpServer(token: string): boolean {
 const PACKAGE_EXEC_SUBCOMMANDS = new Set(['exec', 'dlx', 'x']);
 
 /**
+ * CLIs whose `mcp` subcommand is an MCP server: `node open-artifacts.mjs mcp --harness …`.
+ * Listed by name, because `pytest mcp` or `eval.py mcp` is a job.
+ */
+const MCP_SUBCOMMAND_CLIS = new Set(['open-artifacts']);
+
+/**
  * True for a process on the deny-list above. Judged from `comm`, from a
  * `--watch` flag, and from the program token of the command line (past an
  * interpreter and its flags) plus its subcommand (after `run` for a package
@@ -187,8 +193,7 @@ function nonJobServiceKind(proc: Pick<ProcessInfo, 'comm' | 'command'>): 'tool-s
   const program = programName(raw);
   if (SERVICE_COMMS.has(program) || SERVER_PROGRAMS.has(program)) return 'other';
   if (isLspOrMcpServer(raw)) return 'tool-server';
-  // `node open-artifacts.mjs mcp --harness …`: a tool started in its MCP server mode.
-  if (tokens[i + 1] === 'mcp') return 'tool-server';
+  if (MCP_SUBCOMMAND_CLIS.has(program) && tokens[i + 1] === 'mcp') return 'tool-server';
   if (!DEV_SERVER_CLIS.has(program)) return null;
   const positional = tokens.slice(i + 1).filter((t) => !t.startsWith('-'));
   if (PACKAGE_RUNNERS.has(program) && PACKAGE_EXEC_SUBCOMMANDS.has(positional[0] ?? '')) {
