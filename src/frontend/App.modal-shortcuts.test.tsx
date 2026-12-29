@@ -140,4 +140,31 @@ describe('App global shortcut modal isolation', () => {
     await flush();
     expect(container.querySelector('[data-testid="shortcuts-help"]')).toBeNull();
   });
+
+  test('Alt+S opens the snooze dialog for a running agent, but not for one that is still starting', async () => {
+    const press = async (key: string, code: string) => {
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key, code, altKey: true, bubbles: true }));
+      });
+      await flush();
+    };
+    const [running] = useKookrStore.getState().agents;
+    const starting = { ...running, agentId: 'pending-task-1', taskStatus: 'open' as const, launchStartedAt: '2026-06-11T12:00:00.000Z' };
+    await act(async () => {
+      useKookrStore.setState({ agents: [starting], selectedAgentId: starting.agentId, selectedTaskId: 'task-1' });
+    });
+    await press('s', 'KeyS');
+    await press('z', 'KeyZ');
+    expect(sendMock.mock.calls.map(([message]) => message.type)).not.toContain('snooze');
+
+    // The agent is ready: a dialog asked for while it started must not open now.
+    await act(async () => {
+      useKookrStore.setState({ agents: [running], selectedAgentId: running.agentId, selectedTaskId: 'task-1' });
+    });
+    await flush();
+    expect(document.querySelector('.snooze-dialog')).toBeNull();
+
+    await press('s', 'KeyS');
+    expect(document.querySelector('.snooze-dialog')).not.toBeNull();
+  });
 });

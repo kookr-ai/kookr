@@ -350,7 +350,7 @@ export function computeProjectSummaries(deps: ProjectSummaryDeps): ProjectSummar
     if (
       config?.localPath
       && localPathChecker.isMissing(config.localPath)
-      && !agentList.some((a) => a.taskStatus === 'inProgress')
+      && !agentList.some((a) => a.taskStatus === 'inProgress' || a.launchStartedAt !== undefined)
     ) {
       continue;
     }
@@ -364,7 +364,7 @@ export function computeProjectSummaries(deps: ProjectSummaryDeps): ProjectSummar
       : undefined;
 
     const activeAgents = agentList.filter(
-      (a) => a.taskStatus === 'inProgress' && !a.snoozedUntil,
+      (a) => (a.taskStatus === 'inProgress' || a.launchStartedAt !== undefined) && !a.snoozedUntil,
     ).length;
 
     const stalledAgents = agentList.filter(

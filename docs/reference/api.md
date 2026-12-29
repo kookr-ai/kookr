@@ -1148,7 +1148,7 @@ instance (issue #1526 Phase B / FM12, FM16).
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /api/snapshot` | Current agent states and anomalies. An agent whose PRs have a delivery state also has `prDelivery`: one `{ number, url, stage, ... }` per PR (see the PR `delivery` field below) |
+| `GET /api/snapshot` | Current agent states and anomalies. An agent whose PRs have a delivery state also has `prDelivery`: one `{ number, url, stage, ... }` per PR (see the PR `delivery` field below). An agent that is still booting has `launchStartedAt` (ISO time this launch attempt began), `taskStatus: "open"` and the id `pending-<taskId>`, which has no session to message or attach to |
 | `GET /api/queue` | Attention queue contents |
 | `GET /api/anomaly-stats` | Anomaly counters and detector stats |
 | `GET /api/capture/:sessionId` | Snapshot of the dtach session ring buffer; falls back to a persisted task tail (`source: "persisted"`) when the live ring is gone |

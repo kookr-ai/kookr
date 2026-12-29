@@ -2578,6 +2578,24 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     getLoadShedActive: () => realtime.isLoadShedActive(),
     onToolCall: (toolName) => fleetVitalsService.noteToolCall(toolName),
   });
+  // Launches and promotions show the task as soon as they begin (they run only
+  // after this point in startup).
+  let summariesQueued = false;
+  lifecycleDeps.requestSnapshotBroadcast = () => {
+    requestSnapshotBroadcast();
+    // The sidebar counts active tasks from the summaries, not from the agent
+    // list. Deferred, so a failure cannot reach the launch that asked for it.
+    if (summariesQueued) return;
+    summariesQueued = true;
+    setImmediate(() => {
+      summariesQueued = false;
+      try {
+        broadcastProjectSummaries();
+      } catch (err) {
+        console.warn('[launch] Project summary broadcast failed', err);
+      }
+    });
+  };
   // An agent whose startup preflight failed and that a later re-probe
   // registered: push a snapshot so open dashboards list it without a reload.
   agentAvailability.onAvailable(() => requestSnapshotBroadcast());

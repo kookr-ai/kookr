@@ -1,4 +1,6 @@
 import React from 'react';
+import { isStartingAgent } from '../store/finding-helpers.js';
+import { StartingStatus } from './StartingStatus.js';
 import type { AgentState } from '../../shared/protocol.js';
 import type { CompletionDigest } from '../../shared/contracts/completion-digest.js';
 import {
@@ -415,7 +417,9 @@ export function OverviewEmptyState({
                       <span className="overview-waiting-name">{agent.taskName ?? agent.agentId}</span>
                       <span className="overview-waiting-meta">
                         {agent.projectDisplayLabel ?? projectLabel(agent.cwd)}
-                        {duration && <> · running {duration}</>}
+                        {isStartingAgent(agent)
+                          ? <> · <StartingStatus agent={agent} /></>
+                          : duration && <> · running {duration}</>}
                         {costRate && (
                           <> · <span data-testid="overview-running-cost-rate">{costRate}</span></>
                         )}

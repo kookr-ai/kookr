@@ -1859,6 +1859,10 @@ button.section-header.detection-stats-header:focus-visible {
   transition: background 0.15s, border-color 0.15s;
 }
 .healthy-row:hover { background: var(--bg-card-hover); }
+/* Agent still booting: dashed outline, blue left edge. */
+.healthy-row.starting-row { border: 1px dashed var(--border); border-left: 3px solid var(--blue); }
+.healthy-row.starting-row.selected { border-color: var(--teal); }
+.terminal-starting { flex: 1; display: flex; align-items: center; justify-content: center; font-size: 13px; color: var(--text-muted); }
 .healthy-row.selected {
   border-color: var(--teal);
   background: var(--bg-card-selected);

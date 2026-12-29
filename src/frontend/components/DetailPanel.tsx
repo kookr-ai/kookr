@@ -1,4 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, Suspense, type ComponentType, type LazyExoticComponent } from 'react';
+import { isStartingAgent } from '../store/finding-helpers.js';
+import { StartingStatus } from './StartingStatus.js';
 import { useAvatarPageCovered } from '../store/avatar-panel-prefs.js';
 import { TaskAccountBadge, TaskAccountBanner, TaskAccountMovedNote } from './DetailPanel/TaskAccountControls.js';
 import type { ChangesPanel as ChangesPanelComponent } from './ChangesPanel.js';
@@ -1138,6 +1140,8 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     label: operatorNeeded ? 'Operator needed' : 'Agent signal',
     tone: operatorNeeded ? 'bad' as const : 'need' as const,
   } : null;
+  // Booting agent: no session yet, so no terminal, reply box or task actions.
+  const starting = isStartingAgent(agent);
   const showEvolutionPanel = Boolean(agent.taskId && agent.playbookId === 'autonomous-evolution.md');
   // Skip and Snooze decide what happens to the finding, so they sit in the
   // decision card when it shows; the reply row keeps input, voice and Send.
@@ -1263,7 +1267,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
             />
           )}
           <DetailHeaderActions
-            taskId={agent.taskId}
+            taskId={starting ? undefined : agent.taskId}
             taskStatus={agent.taskStatus}
             agentType={agent.agentType}
             signalCompleteReady={signalCompleteReady}
@@ -1508,6 +1512,10 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
                   >
                     {isCompleted && agent.taskId ? (
                       <TranscriptView key={agent.taskId} taskId={agent.taskId} />
+                    ) : starting ? (
+                      <div className="terminal-starting" data-testid="terminal-starting">
+                        <StartingStatus agent={agent} />
+                      </div>
                     ) : (
                       <Suspense fallback={null}>
                         <TerminalPanel
@@ -1544,7 +1552,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
       })()}
 
       {/* Response area */}
-      <div className={`response-area${focusZone === 'response-input' ? ' zone-active' : ''}${agent.anomaly?.type === 'needs_input' ? ' awaiting-input' : ''}`}>
+      {!starting && <div className={`response-area${focusZone === 'response-input' ? ' zone-active' : ''}${agent.anomaly?.type === 'needs_input' ? ' awaiting-input' : ''}`}>
         {respondAllAgentIds && (
           <div className="respond-all-banner">
             Responding to {respondAllAgentIds.length} agents
@@ -1679,7 +1687,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
             />
           </Suspense>
         )}
-      </div>
+      </div>}
       </div>
       {factsVisible && (
         <TaskFactsColumn
