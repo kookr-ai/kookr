@@ -23,7 +23,7 @@ export function registerTaskChangesRoutes(
   app: Hono,
   deps: TaskChangesRouteDeps,
   runGit: GitRunner = defaultGitRunner,
-  pullRequests: PullRequestChanges = new PullRequestChanges(),
+  pullRequests: PullRequestChanges = deps.pullRequestChanges ?? new PullRequestChanges(),
 ): void {
   const { taskStore } = deps;
 

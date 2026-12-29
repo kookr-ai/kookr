@@ -502,4 +502,45 @@ describe('buildLucyOperator', () => {
     expect(second).toMatchObject({ kind: 'summary', source: 'pull_request', pullRequestNumber: 77 });
     expect(fetchPage).toHaveBeenCalledTimes(1);
   });
+
+  test('falls back to deps.pullRequestChanges when no explicit pullRequests argument is passed (#4696)', async () => {
+    const missingDir = join('/srv/work/kookr', 'missing-wt-deps-' + Date.now());
+    const task = {
+      id: 't-pr-deps',
+      name: 'PR deps cache test',
+      status: 'completed' as const,
+      prompt: 'p',
+      cwd: missingDir,
+      agentType: 'claude-code',
+      createdAt: NOW,
+      updatedAt: NOW,
+      sessions: [{ tmuxSession: 's1', lastStatus: 'completed', gitBranch: 'feat-branch' }],
+    };
+    const ownPr = {
+      ref: { type: 'pr' as const, owner: 'kookr-ai', repo: 'kookr', number: 88, url: 'https://github.com/kookr-ai/kookr/pull/88', detectedFrom: 's1' },
+      status: 'merged' as const,
+      branch: 'feat-branch',
+      baseBranch: 'staging',
+      createdAt: NOW,
+    };
+    const fetchPage = vi.fn(async () => [{ filename: 'src/b.ts', status: 'modified', additions: 1, deletions: 0, patch: '@@ -0,0 +1,1 @@\n+x' }]);
+    const prChanges = new PullRequestChanges(fetchPage);
+    const model = { apiKey: 'k', model: 'm', baseUrl: 'http://127.0.0.1:9', providers: [], reasoning: 'medium' as const };
+    const deps = routeDeps({
+      lucyOperatorConfig: { enabled: true, ok: true, warnings: [], model },
+      pullRequestChanges: prChanges,
+      taskStore: { viewTasks: () => [task], getTask: (id: string) => (id === task.id ? task : undefined), getLifetimeSpendUsd: () => 0 },
+      githubStateStore: { getReferences: () => [], getTaskState: () => ({ prs: [ownPr] }) },
+    }).deps;
+
+    registry.scopeSource = undefined;
+    buildLucyOperator(deps);
+    expect(registry.scopeSource).toBeDefined();
+
+    await prChanges.list({ owner: 'kookr-ai', repo: 'kookr', number: 88, url: ownPr.ref.url, branch: 'feat-branch', baseBranch: 'staging' });
+    const result = await registry.scopeSource!(['/srv/work/kookr']).taskChanges?.('t-pr-deps');
+
+    expect(result).toMatchObject({ kind: 'summary', source: 'pull_request', pullRequestNumber: 88 });
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+  });
 });

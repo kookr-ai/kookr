@@ -42,6 +42,7 @@ import { registerCostComparisonRoutes } from './routes/cost-comparison-routes.js
 import { registerOutcomeLedgerRoutes } from './routes/outcome-ledger-routes.js';
 import { registerTaskRelationsRoutes } from './routes/task-relations-routes.js';
 import { registerTaskChangesRoutes } from './routes/task-changes-routes.js';
+import { PullRequestChanges } from './task-changes-pr.js';
 import { registerSupervisionRoutes } from './routes/supervision-routes.js';
 import { registerSentinelRoutes } from './routes/sentinel-routes.js';
 import { registerRalphRoutes } from './ralph/routes.js';
@@ -143,6 +144,8 @@ export function createRoutes(deps: RouteDeps): Hono {
     requestDurationMetrics,
     controlPlaneLatencyMetrics,
     lucyModelHealth: deps.lucyModelHealth ?? createLucyModelHealth(),
+    // One PR file-list cache (60 s TTL) shared by the Changes tab and Lucy's read_task_changes (#4696).
+    pullRequestChanges: deps.pullRequestChanges ?? new PullRequestChanges(),
     coordinatorSuppressions:
       deps.coordinatorSuppressions ?? new CoordinatorSuppressionStore(deps.kookrDir ?? deps.serverCwd),
     // Shared lesson-yield cache so /api/health and /metrics see the same
@@ -233,7 +236,7 @@ export function createRoutes(deps: RouteDeps): Hono {
   registerFileRoutes(app, sharedDeps);
   registerTerminalImageRoutes(app, sharedDeps);
   registerTaskRelationsRoutes(app, sharedDeps);
-  registerTaskChangesRoutes(app, sharedDeps);
+  registerTaskChangesRoutes(app, sharedDeps, undefined, sharedDeps.pullRequestChanges);
   registerSupervisionRoutes(app, sharedDeps);
   registerSentinelRoutes(app, sharedDeps);
   if (sharedDeps.issueClaims) registerIssueClaimRoutes(app, sharedDeps.issueClaims);
@@ -315,7 +318,7 @@ export function createRoutes(deps: RouteDeps): Hono {
     launchTaskSource: lucyLaunchTaskSource(sharedDeps.taskStore, sharedDeps.kookrDir),
   });
   registerLucyLiveRoutes(app, { lucyLiveStatus: deps.lucyLiveStatus, getLucyLiveStatus: deps.getLucyLiveStatus });
-  const lucyOperator = buildLucyOperator(sharedDeps, { lifecycleCommands: taskLifecycleCommands });
+  const lucyOperator = buildLucyOperator(sharedDeps, { lifecycleCommands: taskLifecycleCommands }, sharedDeps.pullRequestChanges);
   registerLucyOperatorRoutes(app, { lucyOperator, speech: sharedDeps.asks?.speech });
   registerLucyStandingOrdersRoutes(app, { store: sharedDeps.lucyStandingOrders });
   registerLucyBriefingRoutes(app, {

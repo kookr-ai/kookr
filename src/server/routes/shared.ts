@@ -289,6 +289,8 @@ export interface OutcomeLedgerRouteDeps {
 export interface TaskChangesRouteDeps {
   taskStore: TaskStore;
   githubStateStore?: Pick<GitHubStateStore, 'getTaskState'>;
+  /** Shared cache of GitHub PR file lists (60 s TTL) so the Changes tab and Lucy reuse one instance (#4696). */
+  pullRequestChanges?: import('../task-changes-pr.js').PullRequestChanges;
 }
 
 /** Narrower deps for the typed task-relation graph routes (issue #599). */
@@ -416,6 +418,8 @@ export interface RouteDeps {
   lucyPermissionNotices?: Pick<import('../lucy-permission-notice.js').LucyPermissionNotifier, 'notice' | 'list'>;
   /** What Lucy said or wrote without being asked, lately; each of her turns is shown it (issue #4143). */
   lucyUnprompted?: import('../lucy-unprompted.js').LucyUnpromptedLog;
+  /** Shared cache of GitHub PR file lists (60 s TTL) reused by the Changes tab and Lucy's `read_task_changes` (#4696). */
+  pullRequestChanges?: import('../task-changes-pr.js').PullRequestChanges;
   /** Threaded to TaskRouteDeps so REST terminal transitions release claims (R8). */
   issueClaimRegistry?: import('../agent-lifecycle.js').LifecycleDeps['issueClaimRegistry'];
   /** Threaded to TaskRouteDeps so REST task signals can notify remote-chat origins. */
