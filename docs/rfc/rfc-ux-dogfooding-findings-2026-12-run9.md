@@ -1,6 +1,6 @@
 # RFC: UX Dogfooding Findings — December 2026, run 9
 
-- **Status**: Draft (running log)
+- **Status**: Complete
 - **Author**: Claude (Opus 5.6), dogfooding session on the operator's live dashboard
 - **Date**: 2026-12-29 (clock times are UTC)
 - **Base**: `origin/main` @ `0292a8449`, the build production was running
@@ -57,8 +57,13 @@ accepted the fix for "the next batch", and three later runs still listed it as w
 #4606 shows earlier answers only to later tasks of the same chain. The playbook tells a run to
 look for unpushed branches, but not for answers.
 
-**Fix.** Both approved changes are built in this run. The playbook gains a setup step: read the
-answers to earlier runs' questions before listing anything as undecided.
+**Fix (built).** Both approved changes. While an agent boots, its task is now a card under Working:
+"Starting Claude Code · 4 s". The state lives in memory only, so a launch whose starter died cannot
+leave a card behind. The help text now sits under its input. The playbook gains a setup step: read
+the answers to earlier runs' questions before listing anything as undecided.
+
+**Still without a card:** agents restarted after a crash, and the seconds Kookr spends on checks
+before it creates the task.
 
 ### R9-F4. `kookr status` counts finished tasks as agents and gives one agent's cost as the total — severity: low
 
@@ -99,6 +104,21 @@ Found by reading the code of features shipped since run 8, and fixed together:
 | "Not answered — task will decide", on Telegram (`ask-service.ts`) | Shown even when the task could not be told | low |
 | "Answering from the board", by Lucy on Telegram at her budget cap (`turn.ts`) | No board text follows there. She now names the setting to raise | low |
 
+## What was delivered
+
+In the order of their value to the operator:
+
+| Order | Finding | Pull request |
+|---|---|---|
+| 1 | R9-F5, R9-F1: tell a hung agent from a waiting one | #4707 |
+| 2 | R9-F3: the "Starting" card and the squeezed help text | #4711 |
+| 3 | R9-F2, R9-F4 (cost line), R6-F1, R6-F7: wording on the home page | #4708 |
+| 4 | R9-F6: three untrue messages | #4709 |
+| 5 | R9-F3: the playbook step, with this report | this pull request |
+
+The four code changes were also merged together in a trial copy: 2,816 related tests and the type
+check pass.
+
 ## Found, not fixed in this run
 
 From the same reading of the code. Not tried on a running system.
@@ -112,6 +132,8 @@ From the same reading of the code. Not tried on a running system.
   has no caller (`diagnostics.ts:109`).
 - **A held alert depends on the next check to end on time** (low). The stored end time is never read
   (`monitor.ts:643`, `:745`). Found by the independent reviewer.
+- **The dashboard does not say when a declined question could not be delivered** (low). #4709 covers
+  Telegram's short notice only (`ws-connection-handler.ts:627`). Found by the independent reviewer.
 
 ## Findings of earlier runs, checked again
 
@@ -157,3 +179,10 @@ Everything on #4589 is still open at `0292a8449`; no commit since run 8 touches 
 - Independent review (Antigravity) stopped the first version of R9-F1 and of the wording change. Among the
   real defects: the documented time limits were wrong, an agent that paused with a question was
   reported as waiting on its job, and a new field had slipped into the JSON of `kookr status`.
+- The "Starting" card was tried in a browser on a throwaway server with a simulated agent: the card
+  appears, counts, and turns into the normal card. Not tried with a real agent.
+- A Telegram test for "Don't answer" failed about one run in five, before and independently of this
+  work. It now waits for what it checks, and passed 12 runs in a row.
+- A review script of mine did not start because it was not executable, and a refused push looked like a
+  success because the command after it succeeded. Both were caught by comparing the reviewed and
+  pushed commits with the branch before going on.
