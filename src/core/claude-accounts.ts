@@ -187,7 +187,7 @@ function parseRegistry(raw: string, path: string): ClaudeAccountRegistry {
       throw new ClaudeAccountError('malformed_registry', `${path} "default" must be a string`);
     }
     if (obj.default !== HOST_CLAUDE_ACCOUNT) {
-      if (!accounts[obj.default]) {
+      if (!Object.hasOwn(accounts, obj.default)) {
         throw new ClaudeAccountError('malformed_registry', `${path} default account "${obj.default}" is not registered`);
       }
       registry.default = obj.default;
@@ -253,7 +253,7 @@ export function withAccount(
 
 /** Remove an account. Removing the default account resets the default to `host`. */
 export function withoutAccount(registry: ClaudeAccountRegistry, name: string): ClaudeAccountRegistry {
-  if (!registry.accounts[name]) {
+  if (!Object.hasOwn(registry.accounts, name)) {
     throw new ClaudeAccountError('unknown_account', `no Claude account named "${name}"`);
   }
   const accounts = { ...registry.accounts };

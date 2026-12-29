@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkspaceAttemptRepository } from './workspace-attempt-repository.js';
@@ -385,8 +385,8 @@ describe('WorkspaceAttemptRepository', () => {
 
     it('cleans up the temp file when the final rename fails', () => {
       const filePath = join(tempDir, 'workspace-attempts-target');
-      mkdirSync(filePath);
       const persistentRepo = new WorkspaceAttemptRepository(filePath);
+      mkdirSync(filePath);
 
       expect(() => persistentRepo.createAttempt({
         type: 'cleanup',
@@ -455,6 +455,54 @@ describe('WorkspaceAttemptRepository', () => {
         // The live file holds only what was written after the damage was found.
         expect(new WorkspaceAttemptRepository(filePath).listByProject('proj')).toHaveLength(1);
       } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('records loadError on unreadable file and refuses to overwrite it (#4681)', () => {
+      const filePath = join(tempDir, 'workspace-attempts.json');
+      const original = JSON.stringify({
+        version: 1,
+        attempts: [
+          {
+            attemptId: 'existing-1',
+            type: 'preflight',
+            projectId: 'proj',
+            reasonCode: 'cleanup_requested',
+            source: 'workspace_ui',
+            observedAt: '2026-01-01T00:00:00.000Z',
+            startedAt: '2026-01-01T00:00:00.000Z',
+            status: 'passed',
+            disposition: 'passed',
+            evidenceSummary: 'keep me',
+          },
+        ],
+      }) + '\n';
+      writeFileSync(filePath, original, 'utf-8');
+      chmodSync(filePath, 0o000);
+      let readable = false;
+      try {
+        readFileSync(filePath, 'utf-8');
+        readable = true;
+      } catch {
+        readable = false;
+      }
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        if (readable) return;
+        const repoWithLoadError = new WorkspaceAttemptRepository(filePath);
+        expect(repoWithLoadError.getAttempt('existing-1')).toBeUndefined();
+        expect(() => repoWithLoadError.createAttempt({
+          type: 'preflight',
+          projectId: 'proj',
+          reasonCode: 'cleanup_requested',
+          source: 'workspace_ui',
+          evidenceSummary: 'must not overwrite',
+        })).toThrow(/loadError/i);
+        chmodSync(filePath, 0o600);
+        expect(readFileSync(filePath, 'utf-8')).toBe(original);
+      } finally {
+        chmodSync(filePath, 0o600);
         warn.mockRestore();
       }
     });

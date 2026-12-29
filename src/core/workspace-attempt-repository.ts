@@ -8,7 +8,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, openSync, readFileSync, renameSync, closeSync, unlinkSync, writeFileSync, fsyncSync } from 'node:fs';
+import { mkdirSync, openSync, readFileSync, renameSync, closeSync, unlinkSync, writeFileSync, fsyncSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type {
   WorkspaceAttemptRecord,
@@ -25,6 +25,7 @@ interface WorkspaceAttemptFile {
 export class WorkspaceAttemptRepository {
   private attempts = new Map<string, WorkspaceAttemptRecord>();
   private filePath?: string;
+  private loadError: Error | null = null;
 
   constructor(filePath?: string) {
     this.filePath = filePath;
@@ -173,15 +174,20 @@ export class WorkspaceAttemptRepository {
   }
 
   private load(): void {
-    if (!this.filePath || !existsSync(this.filePath)) return;
+    if (!this.filePath) return;
 
     let raw: string;
     try {
       raw = readFileSync(this.filePath, 'utf-8');
     } catch (err) {
-      // Not readable right now (permissions, I/O, not a regular file): this says
-      // nothing about the content, so the file is left where it is.
-      console.warn('[workspace] Failed to load workspace attempt history:', err instanceof Error ? err.message : err);
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.loadError = null;
+        return;
+      }
+      // Not readable right now (permissions, I/O, not a regular file): record
+      // loadError so persist() refuses to overwrite unseen audit history.
+      this.loadError = err instanceof Error ? err : new Error(String(err));
+      console.warn('[workspace] Failed to load workspace attempt history:', this.loadError.message);
       return;
     }
 
@@ -190,6 +196,7 @@ export class WorkspaceAttemptRepository {
       for (const attempt of parsed.attempts ?? []) {
         this.attempts.set(attempt.attemptId, attempt);
       }
+      this.loadError = null;
     } catch (err) {
       this.attempts.clear();
       // The content is damaged, and the next persist() replaces this file. Move
@@ -217,6 +224,13 @@ export class WorkspaceAttemptRepository {
 
   private persist(): void {
     if (!this.filePath) return;
+    if (this.loadError) {
+      throw new Error(
+        `Cannot persist workspace attempt history while loadError is set (${this.loadError.message}). `
+        + `Repair or remove ${this.filePath} and restart Kookr before modifying attempts.`,
+        { cause: this.loadError },
+      );
+    }
 
     mkdirSync(dirname(this.filePath), { recursive: true });
     const tempPath = join(dirname(this.filePath), `.tmp-${randomUUID()}`);
