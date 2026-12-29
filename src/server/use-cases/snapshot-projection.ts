@@ -7,7 +7,14 @@ import { deriveLatestCompletionSignal } from '../../core/completion-signal.js';
 import { displayPromptForTask } from '../../core/prompt-display.js';
 import { presentTaskName } from '../../core/task-naming.js';
 import { projectDisplayLabel } from '../../core/project-identity.js';
-import { isAgedTerminalTask, isTerminalStatus, taskSnapshotRecencyMs, type Task, type TaskLaunchHealthSummary } from '../../core/tasks.js';
+import {
+  isAgedTerminalTask,
+  isTerminalStatus,
+  taskSnapshotRecencyMs,
+  type StartingLaunch,
+  type Task,
+  type TaskLaunchHealthSummary,
+} from '../../core/tasks.js';
 import type { AgentStatus, Anomaly, TaskStatus, WorktreeHealth } from '../../core/types.js';
 import { normalizeTerminalWorktreeHealth } from '../../core/worktree-health.js';
 import type { AgentState } from '../../shared/contracts/agent-state.js';
@@ -135,6 +142,12 @@ export function buildSnapshotProjection(deps: {
    * caller no longer clones the owning tasks just to build the session index.
    */
   suppressSessionIds?: ReadonlySet<string>;
+  /**
+   * Launches in flight by task id. Such a task gets a "Starting" entry until a
+   * monitor state represents it. This is the only way an `open` task without a
+   * session is shown: one whose launcher is gone has no entry here.
+   */
+  startingLaunches?: ReadonlyMap<string, StartingLaunch>;
 }): AgentState[] {
   // Hot-path ranking (issue #1781): snapshot rebuild runs on every broadcast and
   // is a known heavy contributor. Two clock reads + one O(1) record per rebuild.
@@ -187,6 +200,11 @@ export function buildSnapshotProjection(deps: {
 
   const states: AgentState[] = [];
   const presentTaskIds = new Set<string>();
+  // Hook events can reach the monitor before the session is attached to its task.
+  const bootingSessionIds = new Set<string>();
+  for (const launch of deps.startingLaunches?.values() ?? []) {
+    if (launch.sessionId) bootingSessionIds.add(launch.sessionId);
+  }
   for (const rawState of deps.monitorStates) {
     const meta = sessionIndex.get(rawState.agentId);
     if (
@@ -201,7 +219,7 @@ export function buildSnapshotProjection(deps: {
     // from the (bounded) clone set, so there is no session-index entry to
     // suppress this live monitor state via the terminal branch above. Drop it
     // here instead of leaking it as an unattributed agent card.
-    if (!meta && deps.suppressSessionIds?.has(rawState.agentId)) {
+    if (!meta && (deps.suppressSessionIds?.has(rawState.agentId) || bootingSessionIds.has(rawState.agentId))) {
       continue;
     }
 
@@ -216,6 +234,12 @@ export function buildSnapshotProjection(deps: {
   const pendingTasks: Task[] = [];
   const terminalCandidates: Task[] = [];
   for (const task of deps.tasks) {
+    const launch = deps.startingLaunches?.get(task.id);
+    if (launch && !isTerminalStatus(task.status) && !presentTaskIds.has(task.id)) {
+      states.push(buildStartingTaskEntry(task, launch));
+      presentTaskIds.add(task.id);
+      continue;
+    }
     if (task.status === 'pending') {
       pendingTasks.push(task);
       continue;
@@ -335,6 +359,21 @@ function enrichLiveState(state: AgentState, meta: SessionSnapshotMeta): void {
   if (state.turnState === 'completed_turn' && latestCompletionSignal) {
     state.latestCompletionSignal = latestCompletionSignal;
   }
+}
+
+/**
+ * A task whose agent is booting. Keeps the queued entry's `pending-<id>` id, so
+ * a queued task that starts keeps its identity; `startedAt` is this attempt's
+ * start, not the task's creation.
+ */
+function buildStartingTaskEntry(task: Task, launch: StartingLaunch): AgentState {
+  const launchStartedAt = new Date(launch.startedAtMs).toISOString();
+  return {
+    ...buildPendingTaskEntry(task),
+    taskStatus: 'open',
+    startedAt: launchStartedAt,
+    launchStartedAt,
+  };
 }
 
 function buildPendingTaskEntry(task: Task): AgentState {
