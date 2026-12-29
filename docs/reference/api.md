@@ -1905,7 +1905,7 @@ Detects the local Open Artifacts installation state (`OpenArtifactsStatus`): Nod
 Runs one setup action (`OpenArtifactsActionRequest`):
 
 - `{ "action": "install-cli" }`
-- `{ "action": "install-harness", "harness": "antigravity" | "claude-code" | "codex" | "grok" | "hermes" }`. On an outdated Claude Code plugin it runs `claude plugin update`; `message` says when the plugin is still outdated afterwards.
+- `{ "action": "install-harness", "harness": "antigravity" | "claude-code" | "codex" | "grok" | "hermes" }`. On an outdated Claude Code plugin it runs `claude plugin marketplace update` and `claude plugin update`. For every harness, `message` says when the plugin is still outdated afterwards.
 - `{ "action": "install-shared-skill" }`
 - `{ "action": "configure-port", "port"?: number }`
 - `{ "action": "start-daemon" }`
