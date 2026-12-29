@@ -110,4 +110,37 @@ describe('SessionHealthService', () => {
     expect(diagnostics.sessions.find((session) => session.sessionId === 'idle')?.coordinatedStall).toBeUndefined();
     expect(service.getSessionHealth('attach-1', 'running')?.coordinatedStall).toEqual(diagnostics.coordinatedStall);
   });
+
+  test('asks per session whether a silent agent is waiting on its own background work', () => {
+    const service = new SessionHealthService({
+      now: () => 100_000,
+      restartEpoch: 1_000,
+      listSessions: () => [
+        { sessionId: 'waiting', taskStatus: 'inProgress', turnState: 'running' },
+        { sessionId: 'silent', taskStatus: 'inProgress', turnState: 'running' },
+      ],
+      getWatchdogState: () => ({ lastEventAt: 10_000 }),
+      isWaitingOnOwnWork: (sessionId, now) => sessionId === 'waiting' && now === 100_000,
+      getBackendDiagnostics: (sessionId) => ({
+        sessionId,
+        socketPresent: true,
+        identityVerified: true,
+        masterPid: 101,
+        agentPid: 202,
+        attachChildAlive: true,
+        recoveryInProgress: false,
+        attachGeneration: 1,
+        reattachCount: 0,
+        ringHead: 1,
+        lastByteAt: 10_000,
+        lastAttachAt: 9_000,
+      }),
+      browser: new SessionHealthTracker(),
+    });
+
+    expect(service.getSessionHealth('waiting')).toMatchObject({
+      classification: 'healthy-working', waitingOn: 'own-background-work',
+    });
+    expect(service.getSessionHealth('silent')?.classification).toBe('provider-or-agent-stalled');
+  });
 });

@@ -57,6 +57,12 @@ export interface SessionHealthInput {
     lastAttachAt: number | null;
   };
   browser: BrowserBridgeHealthInput;
+  /**
+   * True while the agent is known to be waiting on work it started itself.
+   * The caller owns the time limit: once it reports false, silence counts as a
+   * stall again, so a background job that never returns is still caught.
+   */
+  waitingOnOwnWork?: boolean;
 }
 
 export { SESSION_HEALTH_SCHEMA_VERSION } from '../shared/contracts/session-health.js';
@@ -127,6 +133,7 @@ export function classifySessionHealth(
   // Set only on the branches that resolve to health-unknown, so a single stable
   // reason code (issue #2793) tracks exactly which conservative fallback fired.
   let unknownReason: SessionHealthUnknownReason | null = null;
+  let waitingOnOwnWork = false;
   const evidence: string[] = [];
 
   // Transport loss/recovery is actionable even when the task's last turn was
@@ -171,6 +178,14 @@ export function classifySessionHealth(
   } else if (pty.state === 'fresh' && providerFresh) {
     classification = 'healthy-working';
     evidence.push('PTY/ring, hook, and transcript progress are advancing');
+  } else if (input.waitingOnOwnWork === true) {
+    // An agent that pauses for its own test run or subagent writes nothing until
+    // that work ends, so its silence is expected. Without this branch it looks
+    // exactly like a hung provider. The branches above still win: a lost session,
+    // a blocked turn or a stalled terminal connection needs attention regardless.
+    classification = 'healthy-working';
+    waitingOnOwnWork = true;
+    evidence.push('agent is waiting on background work it started itself');
   } else {
     classification = 'provider-or-agent-stalled';
     evidence.push('provider and transcript progress are stale while the session transport remains live');
@@ -212,6 +227,7 @@ export function classifySessionHealth(
       stallAgeMs,
     },
     evidence,
+    ...(waitingOnOwnWork ? { waitingOn: 'own-background-work' as const } : {}),
     ...(unknownDetail ? { unknownDetail } : {}),
   };
 }

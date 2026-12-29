@@ -847,6 +847,10 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     listSessions: () => taskStore.listSessionHealthRefs(),
     getTurnState: (sessionId) => monitor.getLiveTurnState(sessionId),
     getWatchdogState: (sessionId) => watchdog.getState(sessionId),
+    // The same two facts that keep the hung-task reaper away from a waiting agent
+    // (task-attention-signals.ts), so health and reaping agree about it.
+    isWaitingOnOwnWork: (sessionId, now) => watchdog.isBackgroundParked(sessionId, now)
+      || monitor.isEvidencedWaitSuppressed(sessionId, now),
     getBackendDiagnostics: (sessionId) => terminalBackend.getSessionDiagnostics?.(sessionId),
     browser: sessionHealthTracker,
     restartEpoch,

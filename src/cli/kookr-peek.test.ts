@@ -135,6 +135,11 @@ describe('deriveRunState', () => {
 
   it('reports a running turn as working', () => {
     expect(deriveRunState({ turnState: 'running', classification: 'healthy-working' }).state).toBe('working');
+    const waiting = deriveRunState({
+      turnState: 'running', classification: 'healthy-working', waitingOn: 'own-background-work',
+    });
+    expect(waiting.state).toBe('working');
+    expect(waiting.headline).toContain('waiting on background work');
   });
 
   it('reports a stalled session as possibly-hung', () => {

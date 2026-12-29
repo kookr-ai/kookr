@@ -2522,6 +2522,12 @@ ended cleanly (`turnState` `completed_turn` / `waiting_for_input`, or session he
 stale `provider-or-agent-stalled` classification, so a task parked at the prompt is
 never mislabeled as hung.
 
+An agent that paused until its own background work finishes (a test run, a scheduled
+wake-up, a subagent) writes nothing in the meantime. It is reported as `working`, with
+the headline "waiting on background work it started itself". That explanation has a time
+limit: a background command that stays silent for more than 45 minutes, with no other sign
+of life, is reported as `possibly-hung` again.
+
 **Task resolution.** The reference is matched by exact `taskId` **or** `taskName`
 against `GET /api/snapshot`; a live match is preferred when a name is shared with
 history, and more than one live match is `AMBIGUOUS_TASK` (exit `5`). A reference

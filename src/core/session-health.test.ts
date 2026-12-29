@@ -50,6 +50,56 @@ describe('session health classification', () => {
     expect(health.restartEpoch).toBe(new Date(RESTART_EPOCH).toISOString());
   });
 
+  // Quiet for 90 s, but since the last server start: older signals count as unknown.
+  const silent = {
+    restartEpoch: 1_000,
+    pty: { ringHead: 42, lastByteAt: 10_000 },
+    hooks: { lastEventAt: 10_000 },
+    transcript: { present: true, lastRecordAt: 10_000 },
+  };
+
+  test('a silent agent waiting on its own background work is working, not stalled', () => {
+    const health = classifySessionHealth(input({ ...silent, waitingOnOwnWork: true }));
+
+    expect(health.classification).toBe('healthy-working');
+    expect(health.waitingOn).toBe('own-background-work');
+    expect(health.evidence.join(' ')).toContain('background work it started itself');
+  });
+
+  test('the same silence is a stall once the wait is over its time limit', () => {
+    const health = classifySessionHealth(input({ ...silent, waitingOnOwnWork: false }));
+
+    expect(health.classification).toBe('provider-or-agent-stalled');
+    expect(health).not.toHaveProperty('waitingOn');
+  });
+
+  test('a lost session, a blocked turn or a stalled terminal is reported even while background work runs', () => {
+    const base = input({ ...silent, waitingOnOwnWork: true });
+    const lost = classifySessionHealth({ ...base, backend: { ...base.backend, socketPresent: false } });
+    const blocked = classifySessionHealth({ ...base, turnState: 'blocked' });
+    const attachStalled = classifySessionHealth({ ...base, hooks: { lastEventAt: 95_000 } });
+
+    expect(lost.classification).toBe('session-lost');
+    expect(attachStalled.classification).toBe('terminal-attach-stalled');
+    expect(blocked.classification).toBe('provider-or-agent-stalled');
+    expect(lost).not.toHaveProperty('waitingOn');
+  });
+
+  test('visible progress is not labelled as waiting', () => {
+    const health = classifySessionHealth(input({ waitingOnOwnWork: true }));
+
+    expect(health.classification).toBe('healthy-working');
+    expect(health).not.toHaveProperty('waitingOn');
+  });
+
+  test('several waiting agents are not reported as one coordinated stall', () => {
+    const waiting = ['a', 'b', 'c'].map((sessionId) => classifySessionHealth(
+      input({ ...silent, sessionId, waitingOnOwnWork: true }),
+    ));
+
+    expect(detectCoordinatedStall(waiting)).toBeNull();
+  });
+
   test('TS-HEALTH-002 keeps completed turns healthy-idle despite terminal silence', () => {
     const health = classifySessionHealth(input({
       turnState: 'completed_turn',
