@@ -21,7 +21,7 @@ function fakeRunner(opts: {
         return { stdout: opts.list ?? '[]', stderr: '' };
       }
       if (args[1] === 'details') {
-        const id = args[2];
+        const id = args[2] === '--' ? args[3] : args[2];
         return { stdout: opts.details?.[id] ?? '', stderr: '' };
       }
       return { stdout: '', stderr: '' };

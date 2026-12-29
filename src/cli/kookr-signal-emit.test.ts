@@ -65,6 +65,22 @@ describe('runSignalEmitCli liveness', () => {
   test('missing --registry is a user error', async () => {
     expect(await runSignalEmitCli(['liveness'])).toBe(2);
   });
+
+  test('invalid or empty --now is a user error instead of dropping stale alerts (#4684)', async () => {
+    const dir = await tempDir();
+    const fixtures = await tempDir();
+    const artifact = join(fixtures, 'stale.json');
+    await writeFile(artifact, '{}');
+    const registryPath = join(fixtures, 'registry.json');
+    await writeFile(registryPath, JSON.stringify([
+      { name: 'hb', maxAgeMs: 1_000, path: artifact },
+    ]));
+
+    expect(await runSignalEmitCli(['liveness', '--registry', registryPath, '--now', 'not-a-date', '--dir', dir])).toBe(2);
+    expect(await runSignalEmitCli(['liveness', '--registry', registryPath, '--now', '', '--dir', dir])).toBe(2);
+    expect(await runSignalEmitCli(['liveness', '--registry', registryPath, '--now', '--dir', dir])).toBe(2);
+    expect(await listSignalFiles(dir)).toEqual([]);
+  });
 });
 
 describe('runSignalEmitCli misc', () => {

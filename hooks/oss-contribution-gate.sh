@@ -50,7 +50,7 @@ fi
 # --- Check if this is a PR creation command ---
 # Only match `gh pr create` — not curl, not gh api.
 # Other bypass vectors are handled by agent instructions, not this hook.
-if ! echo "$COMMAND" | grep -qE '\bgh\s+pr\s+create\b'; then
+if ! printf '%s\n' "$COMMAND" | grep -qE '(^|[^[:alnum:]_])gh[[:space:]]+pr[[:space:]]+create([^[:alnum:]_]|$)'; then
   # Not a PR creation command — allow silently
   exit 0
 fi

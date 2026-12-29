@@ -68,6 +68,23 @@ describe('parseEmissionArgs', () => {
       title: 'Hello world',
     });
   });
+
+  it('rejects empty or whitespace-only numeric flags instead of coercing to 0 (#4684)', () => {
+    for (const flag of [
+      '--requested',
+      '--count',
+      '--threshold',
+      '--constrained',
+      '--drain-window',
+      '--drain-ratio',
+      '--drain-floor',
+      '--retro-verify-threshold',
+    ]) {
+      expect(() => parseEmissionArgs(['plan', `${flag}=`]), `${flag}=`).toThrow();
+      expect(() => parseEmissionArgs(['plan', `${flag}=   `]), `${flag}=spaces`).toThrow();
+      expect(() => parseEmissionArgs(['plan', flag, '']), `${flag} ''`).toThrow();
+    }
+  });
 });
 
 function toNdjson(items: unknown[]): string {

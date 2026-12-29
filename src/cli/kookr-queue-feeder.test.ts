@@ -49,6 +49,14 @@ describe('parseQueueFeederArgs', () => {
     expect(() => parseQueueFeederArgs(['plan', '--nope'])).toThrow(QueueFeederUsageError);
     expect(() => parseQueueFeederArgs(['plan', '--free', '-1'])).toThrow(QueueFeederUsageError);
   });
+
+  it('rejects empty or whitespace-only numeric flags instead of coercing to 0 (#4684)', () => {
+    for (const flag of ['--free', '--pending', '--free-threshold']) {
+      expect(() => parseQueueFeederArgs(['plan', `${flag}=`]), `${flag}=`).toThrow(QueueFeederUsageError);
+      expect(() => parseQueueFeederArgs(['plan', `${flag}=   `]), `${flag}=spaces`).toThrow(QueueFeederUsageError);
+      expect(() => parseQueueFeederArgs(['plan', flag, '']), `${flag} ''`).toThrow(QueueFeederUsageError);
+    }
+  });
 });
 
 describe('parseSnapshot', () => {

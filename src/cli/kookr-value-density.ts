@@ -19,6 +19,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { resolveKookrDataDir } from './kookr-maintenance.js';
+import { parseFiniteCliNumber } from './parse-cli-number.js';
 import {
   DEFAULT_MAX_REFACTOR_PER_WINDOW,
   DEFAULT_MIN_DRIFT_SCORE_DELTA,
@@ -157,14 +158,12 @@ export function parseValueDensityArgs(argv: string[]): ParsedArgs {
       if (v === undefined) throw new ValueDensityUsageError(`option ${tok} requires a value`);
       return v;
     };
-    const eatNum = (label: string): number => {
-      const raw = eat();
-      const n = Number(raw);
-      if (!Number.isFinite(n)) {
-        throw new ValueDensityUsageError(`${label} must be a number (got ${raw})`);
-      }
-      return n;
-    };
+    const eatNum = (label: string): number =>
+      parseFiniteCliNumber(label, eat(), (msg) => new ValueDensityUsageError(msg));
+    const parseNum = (label: string, prefix: string): number =>
+      tok.includes('=')
+        ? parseFiniteCliNumber(label, tok.slice(prefix.length), (msg) => new ValueDensityUsageError(msg))
+        : eatNum(label);
 
     if (tok === '-h' || tok === '--help' || tok === 'help') {
       out.help = true;
@@ -185,47 +184,29 @@ export function parseValueDensityArgs(argv: string[]): ParsedArgs {
     } else if (tok === '--body' || tok.startsWith('--body=')) {
       out.body = tok.includes('=') ? tok.slice('--body='.length) : eat();
     } else if (tok === '--drift-score-delta' || tok.startsWith('--drift-score-delta=')) {
-      out.driftScoreDelta = tok.includes('=')
-        ? Number(tok.slice('--drift-score-delta='.length))
-        : eatNum('--drift-score-delta');
-      if (!Number.isFinite(out.driftScoreDelta)) {
-        throw new ValueDensityUsageError('--drift-score-delta must be a number');
-      }
+      out.driftScoreDelta = parseNum('--drift-score-delta', '--drift-score-delta=');
     } else if (tok === '--refactor-count' || tok.startsWith('--refactor-count=')) {
-      out.refactorCount = tok.includes('=')
-        ? Number(tok.slice('--refactor-count='.length))
-        : eatNum('--refactor-count');
-      if (!Number.isFinite(out.refactorCount) || out.refactorCount! < 0) {
+      out.refactorCount = parseNum('--refactor-count', '--refactor-count=');
+      if (out.refactorCount < 0) {
         throw new ValueDensityUsageError('--refactor-count must be a non-negative number');
       }
     } else if (tok === '--max-refactor' || tok.startsWith('--max-refactor=')) {
-      out.maxRefactor = tok.includes('=')
-        ? Number(tok.slice('--max-refactor='.length))
-        : eatNum('--max-refactor');
-      if (!Number.isFinite(out.maxRefactor) || out.maxRefactor < 0) {
+      out.maxRefactor = parseNum('--max-refactor', '--max-refactor=');
+      if (out.maxRefactor < 0) {
         throw new ValueDensityUsageError('--max-refactor must be a non-negative number');
       }
     } else if (tok === '--min-drift-delta' || tok.startsWith('--min-drift-delta=')) {
-      out.minDriftDelta = tok.includes('=')
-        ? Number(tok.slice('--min-drift-delta='.length))
-        : eatNum('--min-drift-delta');
-      if (!Number.isFinite(out.minDriftDelta)) {
-        throw new ValueDensityUsageError('--min-drift-delta must be a number');
-      }
+      out.minDriftDelta = parseNum('--min-drift-delta', '--min-drift-delta=');
     } else if (tok === '--repo' || tok.startsWith('--repo=')) {
       out.repo = tok.includes('=') ? tok.slice('--repo='.length) : eat();
     } else if (tok === '--window-hours' || tok.startsWith('--window-hours=')) {
-      out.windowHours = tok.includes('=')
-        ? Number(tok.slice('--window-hours='.length))
-        : eatNum('--window-hours');
-      if (!Number.isFinite(out.windowHours) || out.windowHours <= 0) {
+      out.windowHours = parseNum('--window-hours', '--window-hours=');
+      if (out.windowHours <= 0) {
         throw new ValueDensityUsageError('--window-hours must be a positive number');
       }
     } else if (tok === '--value-target' || tok.startsWith('--value-target=')) {
-      out.valueTarget = tok.includes('=')
-        ? Number(tok.slice('--value-target='.length))
-        : eatNum('--value-target');
-      if (!Number.isFinite(out.valueTarget) || out.valueTarget < 0) {
+      out.valueTarget = parseNum('--value-target', '--value-target=');
+      if (out.valueTarget < 0) {
         throw new ValueDensityUsageError('--value-target must be a non-negative number');
       }
     } else if (tok === '--source' || tok.startsWith('--source=')) {

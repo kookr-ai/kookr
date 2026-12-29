@@ -60,30 +60,30 @@ export class ClaudePluginCli {
     return parseListOutput(stdout);
   }
 
-  /** `claude plugin details <id>` → the always-on token figure (best-effort). */
+  /** `claude plugin details -- <id>` → the always-on token figure (best-effort). */
   async details(id: string): Promise<PluginDetails> {
     let stdout: string;
     try {
-      ({ stdout } = await this.runner.run(['plugin', 'details', id]));
+      ({ stdout } = await this.runner.run(['plugin', 'details', '--', id]));
     } catch {
       return { alwaysOnTokens: null };
     }
     return { alwaysOnTokens: parseAlwaysOnTokens(stdout) };
   }
 
-  /** `claude plugin update <id> -y --json`. Throws on non-zero exit (caller handles). */
+  /** `claude plugin update -y --json -- <id>`. Throws on non-zero exit (caller handles). */
   async update(id: string): Promise<void> {
-    await this.runner.run(['plugin', 'update', id, '-y', '--json']);
+    await this.runner.run(['plugin', 'update', '-y', '--json', '--', id]);
   }
 
-  /** `claude plugin marketplace add <source>`. Throws on non-zero exit. */
+  /** `claude plugin marketplace add -- <source>`. Throws on non-zero exit. */
   async marketplaceAdd(source: string): Promise<void> {
-    await this.runner.run(['plugin', 'marketplace', 'add', source]);
+    await this.runner.run(['plugin', 'marketplace', 'add', '--', source]);
   }
 
-  /** `claude plugin install <id>`. Throws on non-zero exit. */
+  /** `claude plugin install -- <id>`. Throws on non-zero exit. */
   async install(id: string): Promise<void> {
-    await this.runner.run(['plugin', 'install', id]);
+    await this.runner.run(['plugin', 'install', '--', id]);
   }
 }
 

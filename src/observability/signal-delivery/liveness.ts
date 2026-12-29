@@ -83,7 +83,8 @@ export function checkLiveness(input: CheckLivenessInput): CheckLivenessResult {
     const prior = input.prevState[entry.name] ?? { stale: false, lastEmittedAt: null };
     const age = input.ageMsOf(entry);
     const missing = age === null;
-    const stale = missing || age > entry.maxAgeMs;
+    const invalidAge = age !== null && !Number.isFinite(age);
+    const stale = missing || invalidAge || age > entry.maxAgeMs;
 
     if (stale) {
       const due = prior.lastEmittedAt === null || input.now - prior.lastEmittedAt >= reEmit;
@@ -94,7 +95,9 @@ export function checkLiveness(input: CheckLivenessInput): CheckLivenessResult {
           source: 'liveness',
           title: missing
             ? `${entry.name} artifact missing`
-            : `${entry.name} is stale (${describeAge(age)} > ${describeAge(entry.maxAgeMs)} budget)`,
+            : invalidAge
+              ? `${entry.name} age is invalid (${String(age)})`
+              : `${entry.name} is stale (${describeAge(age)} > ${describeAge(entry.maxAgeMs)} budget)`,
           detail: entry.path ? `artifact: ${entry.path}` : undefined,
         });
         nextState[entry.name] = { stale: true, lastEmittedAt: input.now };

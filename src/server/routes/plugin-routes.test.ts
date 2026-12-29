@@ -42,7 +42,9 @@ case "$sub" in
     echo updated > "$HOME/.claude/plugins/updated-marker"
     # Simulate the registry moving to a new version for the updated plugin.
     if [ -f "$HOME/.kookr-fake/update-version" ]; then
-      printf '{"version":2,"plugins":{"%s":[{"scope":"user","version":"%s"}]}}' "$3" "$(cat "$HOME/.kookr-fake/update-version")" > "$HOME/.claude/plugins/installed_plugins.json"
+      last_arg=""
+      for last_arg in "$@"; do :; done
+      printf '{"version":2,"plugins":{"%s":[{"scope":"user","version":"%s"}]}}' "$last_arg" "$(cat "$HOME/.kookr-fake/update-version")" > "$HOME/.claude/plugins/installed_plugins.json"
     fi
     exit 0;;
 esac
@@ -153,6 +155,44 @@ describe('POST /api/plugins/:id/update', () => {
     env = await setup([]);
     const res = await makeApp(env).request('/api/plugins/not-an-id/update', { method: 'POST' });
     expect(res.status).toBe(400);
+  });
+
+  it('rejects leading-dash and malformed plugin ids / marketplace sources with 400 (#4680)', async () => {
+    env = await setup([]);
+    const app = makeApp(env);
+
+    for (const badId of ['--scope=local@mkt', '--help@mkt', '-x@mkt', 'a b@mkt', 'a\n@mkt', '@mkt', 'name@', 'a@b@c']) {
+      const upd = await app.request(`/api/plugins/${encodeURIComponent(badId)}/update`, { method: 'POST' });
+      expect(upd.status, `update ${badId}`).toBe(400);
+
+      const en = await app.request('/api/plugins/own-session/enablement', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ pluginId: badId, value: true }),
+      });
+      expect(en.status, `enablement ${badId}`).toBe(400);
+
+      const inst = await app.request('/api/plugins/own-session/install', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ pluginId: badId }),
+      });
+      expect(inst.status, `install ${badId}`).toBe(400);
+    }
+
+    for (const badSource of ['', '--scope=project', '-h', 'owner/repo --scope=project', 'owner/repo\nfoo']) {
+      const mkt = await app.request('/api/plugins/own-session/marketplace', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ source: badSource }),
+      });
+      expect(mkt.status, `marketplace ${badSource}`).toBe(400);
+
+      if (badSource) {
+        const inst = await app.request('/api/plugins/own-session/install', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ pluginId: 'demo@mkt', marketplaceSource: badSource }),
+        });
+        expect(inst.status, `install marketplaceSource ${badSource}`).toBe(400);
+      }
+    }
   });
 
   it('returns 409 naming the lock holder when a mutation is already in flight', async () => {

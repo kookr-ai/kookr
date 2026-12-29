@@ -315,18 +315,54 @@ normalize_review_lane() {
   esac
 }
 
-# resolve_pr_implementer_agent — read the last non-empty `kookr-implementer-agent:`
-# line from the PR body JSON (lowercased and trimmed), or empty when absent.
-resolve_pr_implementer_agent() {
+# _extract_pr_implementer_agent_raw — read the last non-empty
+# `kookr-implementer-agent:` line from the PR body JSON outside Markdown fenced
+# code blocks (backtick/tilde, CommonMark length rules) and blockquotes (`>`).
+_extract_pr_implementer_agent_raw() {
   local view_json="$1"
   printf '%s' "$view_json" | jq -r --arg prefix "$KOOKR_IMPLEMENTER_AGENT_PREFIX" '
     def strip: gsub("^\\s+|\\s+$"; "");
-    [ ((.body // "") | split("\n") | map(strip))[]
-      | select(ascii_downcase | startswith($prefix))
-      | .[($prefix | length):] | ascii_downcase | strip
-      | select(length > 0)
-    ] | last // ""
+    (reduce ((.body // "") | split("\n"))[] as $raw (
+      { fenceChar: "", fenceLen: 0, lines: [] };
+      ($raw | rtrimstr("\r")) as $line
+      | if .fenceChar != "" then
+          if ($line | test("^ {0,3}" + .fenceChar + "{" + (.fenceLen | tostring) + ",}[ \t]*$")) then
+            .fenceChar = "" | .fenceLen = 0
+          else . end
+        elif ($line | test("^ {0,3}(`{3,}[^`]*|~{3,}.*)$")) then
+          ($line | capture("^ {0,3}(?<marker>`{3,}|~{3,})").marker) as $m
+          | .fenceChar = $m[0:1] | .fenceLen = ($m | length)
+        else
+          ($line | strip) as $trimmed
+          | if ($trimmed | startswith(">")) then .
+            else .lines += [$trimmed]
+            end
+        end
+    ) | .lines) as $lines
+    | [ $lines[]
+        | select(ascii_downcase | startswith($prefix))
+        | .[($prefix | length):] | ascii_downcase | strip
+        | select(length > 0)
+      ] | last // ""
   '
+}
+
+# resolve_pr_implementer_agent <view_json> [author_association_override] — read
+# the last non-empty unfenced, unquoted `kookr-implementer-agent:` line from the
+# PR body JSON only when the PR author has write access (OWNER, MEMBER, or
+# COLLABORATOR). Fails closed (empty string) when untrusted or absent (#4678).
+resolve_pr_implementer_agent() {
+  local view_json="$1"
+  local assoc_override="${2:-}"
+  local assoc
+  assoc="$(printf '%s' "$view_json" | jq -r --arg override "$assoc_override" '
+    (if $override != "" then $override else (.authorAssociation // .author_association // "") end) | ascii_upcase
+  ')"
+  case "$assoc" in
+    OWNER|MEMBER|COLLABORATOR) ;;
+    *) return 0 ;;
+  esac
+  _extract_pr_implementer_agent_raw "$view_json"
 }
 
 # resolve_required_review_lane [pr_implementer_agent] — decide whether this merge
@@ -397,7 +433,27 @@ require_review_verdict() {
     echo "kookr-merge: could not read PR comments/labels for the review gate" >&2
     refuse 4 "the independent-review gate" "gh pr view $PR could not read the comments, so no verdict could be checked" "check \`gh auth status\`, then run: $(rerun_command)"
   fi
-  pr_implementer_agent="$(resolve_pr_implementer_agent "$view")"
+  local raw_pr_implementer_agent="" pr_author_assoc=""
+  raw_pr_implementer_agent="$(_extract_pr_implementer_agent_raw "$view")"
+  if [[ -n "$raw_pr_implementer_agent" && -z "${KOOKR_MERGE_REQUIRED_REVIEW_LANE+x}" ]]; then
+    pr_author_assoc="$(printf '%s' "$view" | jq -r '(.authorAssociation // .author_association // "") | ascii_upcase')"
+    if [[ -z "$pr_author_assoc" ]]; then
+      local pr_slug
+      if [[ -n "$REPO_SLUG" ]]; then
+        pr_slug="$(repo_slug_of_url "$REPO_SLUG")"
+      else
+        pr_slug="{owner}/{repo}"
+      fi
+      if [[ -n "$pr_slug" ]]; then
+        pr_author_assoc="$(gh api "repos/${pr_slug}/pulls/${PR}" --jq '.author_association // ""' </dev/null 2>/dev/null || true)"
+        pr_author_assoc="$(printf '%s' "$pr_author_assoc" | tr '[:lower:]' '[:upper:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+      fi
+    fi
+    pr_implementer_agent="$(resolve_pr_implementer_agent "$view" "$pr_author_assoc")"
+    if [[ -z "$pr_implementer_agent" ]]; then
+      echo "kookr-merge: ignored kookr-implementer-agent '$raw_pr_implementer_agent' from PR body because authorAssociation '${pr_author_assoc:-unknown}' is not OWNER, MEMBER, or COLLABORATOR" >&2
+    fi
+  fi
   required_lane="$(resolve_required_review_lane "$pr_implementer_agent")"
   if [[ -n "$pr_implementer_agent" && -z "${KOOKR_MERGE_REQUIRED_REVIEW_LANE+x}" ]]; then
     echo "kookr-merge: keying required review-lane (${required_lane:-any}) on PR implementer agent '$pr_implementer_agent'"

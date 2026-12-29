@@ -46,6 +46,60 @@ describe('collectDiffFacts fails closed when a diff cannot be read', () => {
     const git = fakeGit({ ...OK, [`diff --unified=0 ${RANGE}`]: { exitCode: 2 } });
     await expect(collectDiffFacts(git, 'main')).rejects.toThrow(/git diff --unified=0 failed: exit code 2/);
   });
+
+  it('decodes C-quoted non-ASCII, tab, quote, and backslash paths so scans cannot be bypassed (#4669)', async () => {
+    const secretLine = 'const key = "AKIA' + 'IOSFODNN7EXAMPLE";';
+    const envLine = 'const v = process' + '.env.SUPER_SECRET_NEW_VAR;';
+    const git = fakeGit({
+      ...OK,
+      [`diff --name-status ${RANGE}`]: {
+        stdout: 'A\t"src/caf\\303\\251.ts"\nR100\tsrc/old.ts\t"src/a\\tb\\\\\\"c.ts"',
+      },
+      [`diff --unified=0 ${RANGE}`]: {
+        stdout: [
+          'diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"',
+          '--- /dev/null',
+          '+++ "b/src/caf\\303\\251.ts"',
+          '@@ -0,0 +1,2 @@',
+          `+${secretLine}`,
+          `+${envLine}`,
+          '--- a/src/old.ts',
+          '+++ "b/src/a\\tb\\\\\\"c.ts"',
+          '@@ -1 +1,1 @@',
+          '+++ "b/not-a-header.ts"',
+        ].join('\n'),
+      },
+    });
+    const facts = await collectDiffFacts(git, 'main');
+    expect(facts.changedPaths).toEqual(['src/café.ts', 'src/a\tb\\"c.ts']);
+    expect(facts.addedFiles).toEqual(['src/café.ts']);
+    expect(facts.addedSourceLines).toEqual([secretLine, envLine, '++ "b/not-a-header.ts"']);
+    expect(facts.addedScannableLines).toEqual([
+      { file: 'src/café.ts', text: secretLine },
+      { file: 'src/café.ts', text: envLine },
+      { file: 'src/a\tb\\"c.ts', text: '++ "b/not-a-header.ts"' },
+    ]);
+  });
+
+  it('clears currentFile on +++ /dev/null and fails closed on unparseable +++ headers (#4669)', async () => {
+    const deleted = fakeGit({
+      ...OK,
+      [`diff --unified=0 ${RANGE}`]: {
+        stdout: '+++ b/src/x.ts\n+const a = 1;\n+++ /dev/null\n+stray',
+      },
+    });
+    expect((await collectDiffFacts(deleted, 'main')).addedScannableLines).toEqual([
+      { file: 'src/x.ts', text: 'const a = 1;' },
+    ]);
+
+    const malformed = fakeGit({
+      ...OK,
+      [`diff --unified=0 ${RANGE}`]: {
+        stdout: '--- /dev/null\n+++ "b/src/unterminated.ts\n+const a = 1;',
+      },
+    });
+    await expect(collectDiffFacts(malformed, 'main')).rejects.toBeInstanceOf(ChecklistInputError);
+  });
 });
 
 // #4279: a branch cut from `staging` was compared with `main`, so the checklist counted every

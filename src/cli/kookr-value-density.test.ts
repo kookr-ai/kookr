@@ -42,6 +42,21 @@ describe('parseValueDensityArgs', () => {
       ValueDensityUsageError,
     );
   });
+
+  it('rejects empty or whitespace-only numeric flags instead of coercing to 0 (#4684)', () => {
+    for (const flag of [
+      '--drift-score-delta',
+      '--refactor-count',
+      '--max-refactor',
+      '--min-drift-delta',
+      '--window-hours',
+      '--value-target',
+    ]) {
+      expect(() => parseValueDensityArgs(['admit', `${flag}=`]), `${flag}=`).toThrow(ValueDensityUsageError);
+      expect(() => parseValueDensityArgs(['admit', `${flag}=   `]), `${flag}=spaces`).toThrow(ValueDensityUsageError);
+      expect(() => parseValueDensityArgs(['admit', flag, '']), `${flag} ''`).toThrow(ValueDensityUsageError);
+    }
+  });
 });
 
 describe('runValueDensityCli classify / admit', () => {

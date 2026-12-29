@@ -25,7 +25,7 @@ export function execGit(cwd: string): GitRunner {
     new Promise((resolve) => {
       execFile(
         'git',
-        ['-C', cwd, ...args],
+        ['-C', cwd, '-c', 'core.quotepath=false', ...args],
         { maxBuffer: MAX_DIFF_BYTES, encoding: 'utf-8', windowsHide: true, timeout: 30_000 },
         (error, stdout, stderr) => {
           const nodeError = error as NodeJS.ErrnoException | null;
@@ -115,6 +115,75 @@ async function onFirstParentLine(runner: GitRunner, ref: string, sha: string): P
   return line !== null && line.split('\n').includes(sha);
 }
 
+const SIMPLE_C_ESCAPES: Record<string, number> = {
+  a: 0x07,
+  b: 0x08,
+  f: 0x0c,
+  n: 0x0a,
+  r: 0x0d,
+  t: 0x09,
+  v: 0x0b,
+  '\\': 0x5c,
+  '"': 0x22,
+};
+
+/**
+ * Decode a Git C-quoted path (e.g. `"src/caf\303\251.ts"`), leaving unquoted
+ * paths unchanged. Throws `ChecklistInputError` (fail closed) on malformed
+ * quotes or unknown escapes so non-ASCII/special paths cannot bypass checks.
+ */
+function unquoteGitPath(raw: string): string {
+  if (!raw.startsWith('"')) return raw;
+  if (!raw.endsWith('"') || raw.length < 2) {
+    throw new ChecklistInputError(`cannot parse quoted git path: ${raw.slice(0, 120)}`);
+  }
+  const bytes: number[] = [];
+  for (let i = 1; i < raw.length - 1; i += 1) {
+    const ch = raw[i]!;
+    if (ch === '\\') {
+      const next = raw[++i];
+      if (next === undefined || i >= raw.length - 1) {
+        throw new ChecklistInputError(`unterminated escape in git path: ${raw.slice(0, 120)}`);
+      }
+      if (next >= '0' && next <= '7') {
+        const oct = raw.slice(i, i + 3);
+        if (!/^[0-7]{3}$/.test(oct)) {
+          throw new ChecklistInputError(`invalid octal escape in git path: ${raw.slice(0, 120)}`);
+        }
+        const value = Number.parseInt(oct, 8);
+        if (value > 0xff) {
+          throw new ChecklistInputError(`octal escape out of byte range in git path: ${raw.slice(0, 120)}`);
+        }
+        bytes.push(value);
+        i += 2;
+      } else {
+        const mapped = SIMPLE_C_ESCAPES[next];
+        if (mapped === undefined) {
+          throw new ChecklistInputError(`unknown escape in git path: ${raw.slice(0, 120)}`);
+        }
+        bytes.push(mapped);
+      }
+      continue;
+    }
+    if (ch === '"') {
+      throw new ChecklistInputError(`unexpected quote in git path: ${raw.slice(0, 120)}`);
+    }
+    for (const b of Buffer.from(ch, 'utf8')) bytes.push(b);
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function parseUnifiedPlusPath(line: string): string | null {
+  if (line === '+++ /dev/null') return null;
+  if (line.startsWith('+++ b/')) return line.slice(6);
+  if (line.startsWith('+++ "')) {
+    const unquoted = unquoteGitPath(line.slice(4));
+    if (unquoted.startsWith('b/')) return unquoted.slice(2);
+    throw new ChecklistInputError(`unexpected diff target header: ${line.slice(0, 120)}`);
+  }
+  throw new ChecklistInputError(`cannot parse diff target header: ${line.slice(0, 120)}`);
+}
+
 /** Collect the diff facts the engine needs for the range `<baseSha>...HEAD`. */
 /**
  * `extraTestPatterns` are the repo's declared test globs (compiled): files they
@@ -143,7 +212,7 @@ export async function collectDiffFacts(
   for (const line of nameStatus.split('\n').filter(Boolean)) {
     const parts = line.split('\t');
     const status = parts[0][0];
-    const path = parts[parts.length - 1]; // rename dest
+    const path = unquoteGitPath(parts[parts.length - 1]!); // rename dest
     changedPaths.push(path);
     if (status === 'A') addedFiles.push(path);
   }
@@ -152,11 +221,20 @@ export async function collectDiffFacts(
   const addedSourceLines: string[] = [];
   const addedScannableLines: { file: string; text: string }[] = [];
   let currentFile: string | null = null;
+  let hunkRemaining = 0;
   let count = 0;
   for (const line of unified.split('\n')) {
-    if (line.startsWith('+++ b/')) {
-      currentFile = line.slice(6);
-    } else if (line.startsWith('+') && !line.startsWith('+++') && currentFile) {
+    if (hunkRemaining === 0 && line.startsWith('+++ ')) {
+      currentFile = parseUnifiedPlusPath(line);
+      continue;
+    }
+    if (hunkRemaining === 0 && line.startsWith('@@ ')) {
+      const m = /^@@ -\d+(?:,\d+)? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (m) hunkRemaining = m[1] === undefined ? 1 : Number(m[1]);
+      continue;
+    }
+    if (line.startsWith('+') && (hunkRemaining > 0 || !line.startsWith('+++')) && currentFile) {
+      if (hunkRemaining > 0) hunkRemaining -= 1;
       if (++count > MAX_ADDED_LINES) throw new ChecklistInputError('diff exceeds MAX_ADDED_LINES cap');
       const text = line.slice(1);
       // Test files are not product source: an env var only a test reads or

@@ -26,6 +26,9 @@
 
 HEAVY_JOB_LEASE_SLOT_DIR=""
 HEAVY_JOB_LEASE_EMPTY_SECS=""
+HEAVY_JOB_LEASE_META_EMPTY_SECS=""
+HEAVY_JOB_LEASE_RECLAIM_EMPTY_SECS=""
+HEAVY_JOB_LEASE_EMPTY_GRACE_SECONDS=15
 
 _heavy_job_pos_int() {
   local raw="$1" fallback="$2"
@@ -90,6 +93,108 @@ _heavy_job_rm_lockdir() {
   rmdir "$dir" 2>/dev/null || true
 }
 
+_heavy_job_dir_mtime() {
+  local dir="$1" mtime=""
+  case "$(uname -s 2>/dev/null || true)" in
+    Darwin|FreeBSD|OpenBSD|NetBSD)
+      mtime="$(stat -f %m "$dir" 2>/dev/null || true)"
+      ;;
+    *)
+      mtime="$(stat -c %Y "$dir" 2>/dev/null || true)" # portability-ok
+      ;;
+  esac
+  case "$mtime" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  printf '%s' "$mtime"
+}
+
+# Return 0 when lockdir $1 is stale: either its owner PID is dead, or it has no
+# owner PID and has persisted for at least HEAVY_JOB_LEASE_EMPTY_GRACE_SECONDS.
+# Uses portable directory mtime when available; otherwise increments the named
+# per-waiter counter variable ($3) by poll ($2).
+_heavy_job_lockdir_stale() {
+  local dir="$1" poll="$2" counter_var="$3" pid mtime now age prev
+  pid="$(_heavy_job_read_field "$dir/owner" pid)"
+  if [ -n "$pid" ]; then
+    eval "$counter_var=\"\""
+    ! _heavy_job_pid_alive "$pid"
+    return $?
+  fi
+  if mtime="$(_heavy_job_dir_mtime "$dir")"; then
+    now="$(date +%s)"
+    age=$((now - mtime))
+    [ "$age" -ge "$HEAVY_JOB_LEASE_EMPTY_GRACE_SECONDS" ]
+    return $?
+  fi
+  eval "prev=\"\${$counter_var:-0}\""
+  if [ "$prev" -ge "$HEAVY_JOB_LEASE_EMPTY_GRACE_SECONDS" ]; then
+    eval "$counter_var=\"\""
+    return 0
+  fi
+  eval "$counter_var=\"$((prev + poll))\""
+  return 1
+}
+
+_heavy_job_acquire_meta_lock() {
+  local base="$1" poll="$2" meta="$base/meta.lock" reclaim="$base/meta.reclaim.lock" stale=""
+  if mkdir "$meta" 2>/dev/null; then
+    HEAVY_JOB_LEASE_META_EMPTY_SECS=""
+    HEAVY_JOB_LEASE_RECLAIM_EMPTY_SECS=""
+    _heavy_job_write_owner "$meta" "reclaim" || true
+    return 0
+  fi
+  [ -d "$meta" ] || {
+    mkdir "$meta" 2>/dev/null || return 1
+    HEAVY_JOB_LEASE_META_EMPTY_SECS=""
+    HEAVY_JOB_LEASE_RECLAIM_EMPTY_SECS=""
+    _heavy_job_write_owner "$meta" "reclaim" || true
+    return 0
+  }
+  _heavy_job_lockdir_stale "$meta" "$poll" HEAVY_JOB_LEASE_META_EMPTY_SECS || return 1
+
+  # Serialize stale meta.lock reclamation behind an atomic token directory so
+  # two waiters seeing the same dead or ownerless meta.lock cannot both remove
+  # the winner's newly acquired meta.lock (#4659).
+  if ! mkdir "$reclaim" 2>/dev/null; then
+    if [ -d "$reclaim" ] && _heavy_job_lockdir_stale "$reclaim" "$poll" HEAVY_JOB_LEASE_RECLAIM_EMPTY_SECS; then
+      stale="$base/meta.reclaim.stale.$$"
+      if mv "$reclaim" "$stale" 2>/dev/null; then
+        _heavy_job_rm_lockdir "$stale"
+      fi
+      mkdir "$reclaim" 2>/dev/null || return 1
+    else
+      return 1
+    fi
+  fi
+  HEAVY_JOB_LEASE_RECLAIM_EMPTY_SECS=""
+  _heavy_job_write_owner "$reclaim" "meta-reclaim" || true
+
+  # Re-verify under the reclaim token before moving meta.lock aside.
+  if [ -d "$meta" ]; then
+    if ! _heavy_job_lockdir_stale "$meta" "$poll" HEAVY_JOB_LEASE_META_EMPTY_SECS; then
+      _heavy_job_rm_lockdir "$reclaim"
+      return 1
+    fi
+    stale="$base/meta.stale.$$"
+    if mv "$meta" "$stale" 2>/dev/null; then
+      _heavy_job_rm_lockdir "$stale"
+    else
+      _heavy_job_rm_lockdir "$reclaim"
+      return 1
+    fi
+  fi
+
+  if mkdir "$meta" 2>/dev/null; then
+    HEAVY_JOB_LEASE_META_EMPTY_SECS=""
+    _heavy_job_write_owner "$meta" "reclaim" || true
+    _heavy_job_rm_lockdir "$reclaim"
+    return 0
+  fi
+  _heavy_job_rm_lockdir "$reclaim"
+  return 1
+}
+
 _heavy_job_holder_summary() {
   local base="$1" slots="$2" i=1 slot owner pid label started_iso part out=""
   while [ "$i" -le "$slots" ]; do
@@ -111,17 +216,7 @@ _heavy_job_holder_summary() {
 
 _heavy_job_reclaim_stale() {
   local base="$1" slots="$2" poll="$3" meta="$base/meta.lock" i=1 slot owner pid
-  if ! mkdir "$meta" 2>/dev/null; then
-    local meta_pid
-    meta_pid="$(_heavy_job_read_field "$meta/owner" pid)"
-    if [ -n "$meta_pid" ] && ! _heavy_job_pid_alive "$meta_pid"; then
-      _heavy_job_rm_lockdir "$meta"
-      mkdir "$meta" 2>/dev/null || return 0
-    else
-      return 0
-    fi
-  fi
-  _heavy_job_write_owner "$meta" "reclaim" || true
+  _heavy_job_acquire_meta_lock "$base" "$poll" || return 0
 
   local saw_empty=0
   while [ "$i" -le "$slots" ]; do
@@ -138,7 +233,7 @@ _heavy_job_reclaim_stale() {
         saw_empty=1
         # An empty lock dir may belong to a winner that has not finished writing
         # its owner file yet. Only reclaim after an empty slot persists for 15s.
-        if [ "${HEAVY_JOB_LEASE_EMPTY_SECS:-0}" -ge 15 ]; then
+        if [ "${HEAVY_JOB_LEASE_EMPTY_SECS:-0}" -ge "$HEAVY_JOB_LEASE_EMPTY_GRACE_SECONDS" ]; then
           printf '[heavy-job-lease] reclaiming ownerless stale slot-%s\n' "$i" >&2
           _heavy_job_rm_lockdir "$slot"
         fi
@@ -148,7 +243,7 @@ _heavy_job_reclaim_stale() {
   done
   if [ "$saw_empty" -eq 1 ]; then
     local prev="${HEAVY_JOB_LEASE_EMPTY_SECS:-0}"
-    if [ "$prev" -ge 15 ]; then
+    if [ "$prev" -ge "$HEAVY_JOB_LEASE_EMPTY_GRACE_SECONDS" ]; then
       HEAVY_JOB_LEASE_EMPTY_SECS=""
     else
       HEAVY_JOB_LEASE_EMPTY_SECS=$((prev + poll))
@@ -197,6 +292,8 @@ heavy_job_lease_acquire() {
 
   start="$(date +%s)"
   HEAVY_JOB_LEASE_EMPTY_SECS=""
+  HEAVY_JOB_LEASE_META_EMPTY_SECS=""
+  HEAVY_JOB_LEASE_RECLAIM_EMPTY_SECS=""
   while :; do
     i=1
     while [ "$i" -le "$slots" ]; do

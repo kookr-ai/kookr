@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -182,5 +182,74 @@ describe('scripts/heavy-job-lease.sh (#4617)', () => {
   test('missing command exits 2', async () => {
     const r = await runLease(['--label', 'empty'], baseEnv());
     expect(r.code).toBe(2);
+  });
+
+  test('reclaims an ownerless meta.lock after the 15s grace period (#4659)', async () => {
+    const deadPid = await new Promise<number>((resolve, reject) => {
+      const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+      const pid = child.pid;
+      child.on('error', reject);
+      child.on('close', () => (pid ? resolve(pid) : reject(new Error('missing pid'))));
+    });
+    const staleSlot = join(leaseDir, 'slot-1.lock');
+    const staleMeta = join(leaseDir, 'meta.lock');
+    mkdirSync(staleSlot, { recursive: true });
+    mkdirSync(staleMeta, { recursive: true });
+    writeFileSync(join(staleSlot, 'owner'), `pid=${deadPid}\nstarted=1\nstarted_iso=2020-01-01T00:00:00Z\nlabel=crashed\n`);
+    const oldDate = new Date(Date.now() - 30_000);
+    utimesSync(staleMeta, oldDate, oldDate);
+
+    const r = await runLease(['--label', 'repro', '--', 'echo', 'ACQUIRED'], baseEnv({ KOOKR_HEAVY_JOB_LEASE_TIMEOUT_SECONDS: '5' }));
+    expect(r.code).toBe(0);
+    expect(r.stdout.trim()).toBe('ACQUIRED');
+    expect(r.stderr).toContain(`reclaiming stale slot-1 from dead pid ${deadPid}`);
+  });
+
+  test('does not reclaim a fresh ownerless meta.lock within the 15s grace period (#4659)', async () => {
+    const deadPid = await new Promise<number>((resolve, reject) => {
+      const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+      const pid = child.pid;
+      child.on('error', reject);
+      child.on('close', () => (pid ? resolve(pid) : reject(new Error('missing pid'))));
+    });
+    const staleSlot = join(leaseDir, 'slot-1.lock');
+    const staleMeta = join(leaseDir, 'meta.lock');
+    mkdirSync(staleSlot, { recursive: true });
+    mkdirSync(staleMeta, { recursive: true });
+    writeFileSync(join(staleSlot, 'owner'), `pid=${deadPid}\nstarted=1\nstarted_iso=2020-01-01T00:00:00Z\nlabel=crashed\n`);
+
+    const r = await runLease(['--label', 'fresh-meta', '--', 'echo', 'SHOULD_WAIT'], baseEnv({ KOOKR_HEAVY_JOB_LEASE_TIMEOUT_SECONDS: '2' }));
+    expect(r.code).toBe(75);
+    expect(r.stdout).toBe('');
+  });
+
+  test('serializes concurrent reclamation of a dead meta.lock (#4659)', async () => {
+    const deadPid = await new Promise<number>((resolve, reject) => {
+      const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+      const pid = child.pid;
+      child.on('error', reject);
+      child.on('close', () => (pid ? resolve(pid) : reject(new Error('missing pid'))));
+    });
+    const staleSlot = join(leaseDir, 'slot-1.lock');
+    const staleMeta = join(leaseDir, 'meta.lock');
+    mkdirSync(staleSlot, { recursive: true });
+    mkdirSync(staleMeta, { recursive: true });
+    writeFileSync(join(staleSlot, 'owner'), `pid=${deadPid}\nstarted=1\nstarted_iso=2020-01-01T00:00:00Z\nlabel=crashed\n`);
+    writeFileSync(join(staleMeta, 'owner'), `pid=${deadPid}\nstarted=1\nstarted_iso=2020-01-01T00:00:00Z\nlabel=reclaim\n`);
+
+    const env = baseEnv({ KOOKR_HEAVY_JOB_LEASE_TIMEOUT_SECONDS: '5' });
+    const [r1, r2] = await Promise.all([
+      runLease(['--label', 'w1', '--', ...jobCmd('W1', 300)], env),
+      runLease(['--label', 'w2', '--', ...jobCmd('W2', 200)], env),
+    ]);
+    expect(r1.code).toBe(0);
+    expect(r2.code).toBe(0);
+
+    const events = parseEvents(logFile);
+    const w1Start = events.find((e) => e.id === 'W1' && e.kind === 'start')!.ms;
+    const w1End = events.find((e) => e.id === 'W1' && e.kind === 'end')!.ms;
+    const w2Start = events.find((e) => e.id === 'W2' && e.kind === 'start')!.ms;
+    const w2End = events.find((e) => e.id === 'W2' && e.kind === 'end')!.ms;
+    expect(w1End <= w2Start || w2End <= w1Start).toBe(true);
   });
 });

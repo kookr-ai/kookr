@@ -83,4 +83,18 @@ describe('checkLiveness — AC: stale emits one signal, one more after 6h', () =
     expect(signals).toHaveLength(0);
     expect(nextState['gate-heartbeat']).toEqual({ stale: true, lastEmittedAt: 123 });
   });
+
+  test('non-finite age is treated as stale and never emits a false clear (#4684)', () => {
+    const prevState: LivenessState = { 'gate-heartbeat': { stale: true, lastEmittedAt: 0 } };
+    const { signals, nextState } = checkLiveness({
+      registry: [gate],
+      ageMsOf: () => Number.NaN,
+      now: DEFAULT_LIVENESS_REEMIT_INTERVAL_MS,
+      prevState,
+    });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.kind).toBe('alert');
+    expect(signals[0]!.title).toContain('invalid');
+    expect(nextState['gate-heartbeat']).toEqual({ stale: true, lastEmittedAt: DEFAULT_LIVENESS_REEMIT_INTERVAL_MS });
+  });
 });

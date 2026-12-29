@@ -47,8 +47,19 @@ INPUT=$(cat)
 
 # Resolve this script through its install symlink to the repo it lives in,
 # so the TS entry point is found whether run from ~/.claude/hooks/ or in-repo.
-SELF=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")
-REPO_DIR=$(cd "$(dirname "$SELF")/.." 2>/dev/null && pwd) || { log_err "repo dir unresolved"; exit 0; }
+# Portable symlink loop (no GNU readlink -f — macOS BSD readlink lacks -f). portability-ok
+SELF="${BASH_SOURCE[0]}"
+_kbci_hops=0
+while [ -L "$SELF" ] && [ "$_kbci_hops" -lt 40 ]; do
+  _kbci_dir=$(cd "$(dirname "$SELF")" 2>/dev/null && pwd -P) || break
+  _kbci_target=$(readlink "$SELF" 2>/dev/null) || break
+  case "$_kbci_target" in
+    /*) SELF="$_kbci_target" ;;
+    *) SELF="$_kbci_dir/$_kbci_target" ;;
+  esac
+  _kbci_hops=$((_kbci_hops + 1))
+done
+REPO_DIR=$(cd "$(dirname "$SELF")/.." 2>/dev/null && pwd -P) || { log_err "repo dir unresolved"; exit 0; }
 ENTRY="$REPO_DIR/src/core/kb-context-injection-hook-run.ts"
 [ -f "$ENTRY" ] || { log_err "entry not found: $ENTRY"; exit 0; }
 

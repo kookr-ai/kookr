@@ -15,7 +15,7 @@ import type { ClaudePluginCli } from './cli.js';
 import type { ClaudeSettingsStore } from '../../core/claude-settings/settings-store.js';
 import type { ConfigEpochStore } from './config-epoch.js';
 import { assembleManagedPlugins } from './read-model.js';
-import { readInstalledPlugins } from './registry.js';
+import { readInstalledPlugins, selectInstallRecord } from './registry.js';
 import {
   captureScopedSnapshot,
   restoreScopedSnapshot,
@@ -38,14 +38,21 @@ export interface CreateAutoUpdateOpsDeps {
   now?: () => Date;
 }
 
-/** The highest-version install record's install path for a plugin, or null. */
+/**
+ * Install path for the selected install record (user scope when present, else
+ * highest version), matching `selectInstallRecord()`. Returns null when no
+ * record exists or the selected record lacks an `installPath`, avoiding
+ * snapshotting/restoring a different scope's directory (#4665).
+ */
 async function resolveInstallPath(homeDir: string, pluginId: string): Promise<string | null> {
   const all = await readInstalledPlugins(homeDir);
   const records = all.get(pluginId);
   if (!records || records.length === 0) return null;
-  // Prefer a record that actually has an install path; fall back to the first.
-  const withPath = records.find((r) => typeof r.installPath === 'string');
-  return withPath?.installPath ?? null;
+  const selected = selectInstallRecord(records);
+  if (!selected || typeof selected.installPath !== 'string' || selected.installPath.length === 0) {
+    return null;
+  }
+  return selected.installPath;
 }
 
 export function createAutoUpdateOps(deps: CreateAutoUpdateOpsDeps): AutoUpdateOps {

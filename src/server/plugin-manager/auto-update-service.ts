@@ -412,7 +412,9 @@ export class AutoUpdateService {
     for (const id of applyWhenIdle) {
       const decision = await this.evaluatePlugin(id, { manual: false });
       decisions.push(decision);
-      if (decision.state === 'applied' || decision.state === 'rolled-back') kookrChanged.add(id);
+      // Every non-skipped decision attempted ops.update(), so disk state may have
+      // moved even on verify-failed, rollback-failed, or failed (#4680).
+      if (decision.state !== 'skipped') kookrChanged.add(id);
     }
 
     // Observe (registry read + diff + baseline write, under the lock but with no

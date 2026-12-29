@@ -38,6 +38,14 @@ describe('parseRetroVerifyArgs', () => {
       verifyCmd: 'true',
     });
   });
+
+  it('rejects empty or whitespace-only numeric flags instead of coercing to 0 (#4684)', () => {
+    for (const flag of ['--pr', '--limit']) {
+      expect(() => parseRetroVerifyArgs(['drain', `${flag}=`]), `${flag}=`).toThrow();
+      expect(() => parseRetroVerifyArgs(['drain', `${flag}=   `]), `${flag}=spaces`).toThrow();
+      expect(() => parseRetroVerifyArgs(['drain', flag, '']), `${flag} ''`).toThrow();
+    }
+  });
 });
 
 describe('runRetroVerifyCli (issue #1703)', () => {
