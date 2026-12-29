@@ -687,6 +687,34 @@ describe('reclaimAgedProviderPausedTasks (issue #2079)', () => {
     expect(metrics.getSnapshot().skippedAwaitingProviderReset).toBe(1);
   });
 
+  it('filters out tasks with an active completion hold before recordProviderPause and never reclaims them', async () => {
+    const task = makePausedTask({
+      issueClaim: { repo: 'kookr-ai/kookr', number: 2079 },
+      completionHold: { markedAt: new Date(NOW.getTime() - 60_000).toISOString() },
+    });
+    const taskStore = makeMockTaskStore([task]);
+    const lifecycleDeps = makeLifecycleDeps(taskStore);
+    const tracker = new ProviderPausedStartTracker();
+    tracker.observe(task, true, NOW.getTime() - (TTL_MS + 60_000));
+    const recordProviderPause = vi.fn(() => ({ holdForResume: true }));
+
+    const result = await reclaimAgedProviderPausedTasks(
+      {
+        taskStore,
+        lifecycleDeps,
+        isProviderPaused: () => true,
+        pauseStartTracker: tracker,
+        recordProviderPause,
+        isHoldingOpenPr: () => false,
+      },
+      { now: NOW, ttlMs: TTL_MS },
+    );
+
+    expect(result.reclaimedTaskIds).toEqual([]);
+    expect(recordProviderPause).not.toHaveBeenCalled();
+    expect(taskStore.terminateTask).not.toHaveBeenCalled();
+  });
+
   it('reclaims after hard TTL even when holdForResume is still true (#2423)', async () => {
     const task = makePausedTask({
       issueClaim: { repo: 'kookr-ai/kookr', number: 2079 },

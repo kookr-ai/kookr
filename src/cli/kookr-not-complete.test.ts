@@ -27,9 +27,8 @@ describe('kookr-not-complete CLI', () => {
         return new Response(JSON.stringify([{ id: 'abcd1234567890ef' }]), { status: 200 });
       }
       expect(target).toContain('/api/tasks/abcd1234567890ef/not-complete');
-      expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer tok');
-      expect((init?.headers as Record<string, string>)['X-Kookr-Supervisor-Token']).toBe('sup');
-      expect((init?.headers as Record<string, string>)['X-Kookr-Actor']).toBe('cli-test');
+      expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer sup');
+      expect((init?.headers as Record<string, string>)['X-Kookr-Api-Token']).toBe('tok');
       expect(JSON.parse(String(init?.body))).toEqual({ reason: 'hold please', holdForMs: 3600_000 });
       return new Response(JSON.stringify({
         ok: true,
@@ -44,7 +43,6 @@ describe('kookr-not-complete CLI', () => {
         KOOKR_API_BASE_URL: 'http://127.0.0.1:4801',
         KOOKR_API_TOKEN: 'tok',
         KOOKR_SUPERVISOR_TOKEN: 'sup',
-        KOOKR_ACTOR: 'cli-test',
       },
       out,
       err,

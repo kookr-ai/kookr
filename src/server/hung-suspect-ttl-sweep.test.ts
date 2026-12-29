@@ -1432,4 +1432,27 @@ describe('reclaimAgedHungSuspectTasks operator draft veto (issue #4268)', () => 
     const { run } = sweep(makeHungTask());
     expect((await run()).reclaimedTaskIds).toEqual(['task-1']);
   });
+
+  it('skips a held task in snapshotPastTtlCandidateJobs and never reclaims it', async () => {
+    const held = makeHungTask({ completionHold: { markedAt: new Date(NOW.getTime() - 60_000).toISOString() } });
+    const taskStore = makeMockTaskStore([held]);
+    const lifecycleDeps = makeLifecycleDeps(taskStore);
+    const snapshotSessionJobs = vi.fn(async () => new Map());
+
+    const result = await reclaimAgedHungSuspectTasks(
+      {
+        taskStore,
+        lifecycleDeps,
+        isHungSuspect: () => true,
+        getLiveness: () => silentFor(TTL_MS + 60_000),
+        isHoldingOpenPr: () => false,
+        snapshotSessionJobs,
+      },
+      { now: NOW, ttlMs: TTL_MS },
+    );
+
+    expect(result.reclaimedTaskIds).toEqual([]);
+    expect(snapshotSessionJobs).not.toHaveBeenCalled();
+    expect(taskStore.terminateTask).not.toHaveBeenCalled();
+  });
 });

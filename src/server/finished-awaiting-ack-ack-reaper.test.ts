@@ -454,6 +454,43 @@ describe('reapAwaitingPollFinishedAwaitingAckTasks (issue #2170)', () => {
     const result = await run(new Date(NOW.getTime() + GRACE_MS + 2_000));
     expect(result.warnedTaskIds).toEqual(['task-fresh']);
   });
+
+  it('skips cleanly without recording a reap failure when a completion hold lands before completeTask finishes', async () => {
+    const task = makeFaaTask();
+    const taskStore = makeMockTaskStore([task]);
+    taskStore.updateTokenUsage = vi.fn();
+    const coordinator = new ReapWarningCoordinator();
+    const metrics = new FinishedAwaitingAckAckReaperMetrics();
+    const armSpy = vi.spyOn(metrics, 'armRewarnSuppression');
+    // Pass 1 warms the warning so pass 2 enters the reap branch.
+    await reapAwaitingPollFinishedAwaitingAckTasks(
+      baseDeps(taskStore, coordinator, { metrics }),
+      { now: NOW },
+    );
+    const lifecycleDeps = makeLifecycleDeps(taskStore, {
+      tokenTracker: {
+        unregister: vi.fn(),
+        scanTask: vi.fn(async () => {
+          task.completionHold = { markedAt: new Date().toISOString() };
+          return true;
+        }),
+        getUsage: vi.fn(() => undefined),
+      },
+    });
+    const later = new Date(NOW.getTime() + GRACE_MS + 1_000);
+    const result = await reapAwaitingPollFinishedAwaitingAckTasks(
+      baseDeps(taskStore, coordinator, { metrics, lifecycleDeps }),
+      { now: later },
+    );
+
+    expect(result.reapedTaskIds).toEqual([]);
+    expect(lifecycleDeps.tokenTracker?.scanTask).toHaveBeenCalledTimes(1);
+    expect(metrics.getSnapshot().reapFailedTotal).toBe(0);
+    expect(taskStore.completeTask).not.toHaveBeenCalled();
+    expect(taskStore.clearPendingSignal).not.toHaveBeenCalled();
+    expect(armSpy).not.toHaveBeenCalled();
+    expect(task.status).toBe('inProgress');
+  });
 });
 
 describe('runFinishedAwaitingAckReapMaintenance (issue #2170)', () => {

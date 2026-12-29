@@ -1063,4 +1063,61 @@ describe('soft/hard TTL honours the ack-path reaper grace and keep-alive (issue 
     expect(result.ackGraceHeldTaskIds).toEqual(['meta-1']);
     expect(task.status).toBe('inProgress');
   });
+
+  it('catches CompletionHeldError cleanly in both standard reclaim and meta auto-complete paths', async () => {
+    const stdTask = makeFaaTask({ id: 'std-1' });
+    const stdStore = makeLiveStore([stdTask]);
+    stdStore.updateTokenUsage = vi.fn();
+    const stdDeps = makeLifecycleDeps(stdStore, {
+      tokenTracker: {
+        unregister: vi.fn(),
+        scanTask: vi.fn(async () => {
+          stdTask.completionHold = { markedAt: new Date().toISOString() };
+          return true;
+        }),
+        getUsage: vi.fn(() => undefined),
+      },
+    });
+    const stdRes = await reclaimAgedFinishedAwaitingAckTasks(
+      { taskStore: stdStore, lifecycleDeps: stdDeps, auditLogPath, isHoldingOpenPr: () => false },
+      { now: NOW, ttlMs: TTL_MS },
+    );
+    expect(stdRes.reclaimedTaskIds).toEqual([]);
+    expect(stdStore.completeTask).not.toHaveBeenCalled();
+    expect(stdStore.clearPendingSignal).not.toHaveBeenCalled();
+    expect(stdTask.status).toBe('inProgress');
+
+    const META_TTL = 12 * 60_000;
+    const metaTask = makeFaaTask({
+      id: 'meta-held',
+      playbookId: 'cross-repo-orchestrator.md',
+      name: 'Cross-Repo Autonomous Orchestrator',
+      sessions: [aSession({ tmuxSession: 'kookr-meta-held', lastStatus: 'inProgress', lastTurnState: 'completed_turn' })],
+      pendingSignal: {
+        kind: 'completion_ready',
+        raisedAt: new Date(T0 - META_TTL - 60_000).toISOString(),
+        source: 'http',
+      },
+    });
+    const metaStore = makeLiveStore([metaTask]);
+    metaStore.updateTokenUsage = vi.fn();
+    const metaDeps = makeLifecycleDeps(metaStore, {
+      tokenTracker: {
+        unregister: vi.fn(),
+        scanTask: vi.fn(async () => {
+          metaTask.completionHold = { markedAt: new Date().toISOString() };
+          return true;
+        }),
+        getUsage: vi.fn(() => undefined),
+      },
+    });
+    const metaRes = await reclaimAgedFinishedAwaitingAckTasks(
+      { taskStore: metaStore, lifecycleDeps: metaDeps, auditLogPath, isHoldingOpenPr: () => undefined },
+      { now: NOW, ttlMs: TTL_MS, metaAutoCompleteTtlMs: META_TTL },
+    );
+    expect(metaRes.autoCompletedTaskIds).toEqual([]);
+    expect(metaStore.completeTask).not.toHaveBeenCalled();
+    expect(metaStore.clearPendingSignal).not.toHaveBeenCalled();
+    expect(metaTask.status).toBe('inProgress');
+  });
 });

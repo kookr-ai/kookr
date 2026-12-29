@@ -527,6 +527,18 @@ describe('idle backstop', () => {
     await svc.sweep();
     expect(h.completeIdleIteration).not.toHaveBeenCalled();
   });
+
+  it('never idle-completes a tip with an active completion hold', async () => {
+    const h = harness();
+    const first = await startResearchChain(h, { maxIterations: 3 });
+    h.setIdle(first, true);
+    h.taskStore.setCompletionHold(first.id, { hold: { markedAt: new Date(h.nowMs()).toISOString() } });
+    await h.service.sweep();
+    h.advance(CHAIN_IDLE_COMPLETE_MS * 2);
+    await h.service.sweep();
+    expect(h.completeIdleIteration).not.toHaveBeenCalled();
+    expect(h.taskStore.getTask(first.id)?.status).toBe('inProgress');
+  });
 });
 
 describe('signalled tips', () => {

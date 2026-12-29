@@ -7,6 +7,7 @@
  * Endpoint: POST /api/tasks/:id/not-complete  { reason?, holdForMs? }
  */
 
+import { cliAuthHeaders } from './auth-headers.js';
 import { parseDuration } from './kookr-ask.js';
 import { resolveStopBaseUrl } from './kookr-stop.js';
 
@@ -102,17 +103,6 @@ export interface NotCompleteCliIo {
   out?: { log: (...args: unknown[]) => void };
   err?: { error: (...args: unknown[]) => void };
   fetchImpl?: typeof fetch;
-}
-
-function cliAuthHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
-  const headers: Record<string, string> = {};
-  const apiToken = env.KOOKR_API_TOKEN?.trim();
-  if (apiToken) headers.Authorization = `Bearer ${apiToken}`;
-  const supervisorToken = env.KOOKR_SUPERVISOR_TOKEN?.trim();
-  if (supervisorToken) headers['X-Kookr-Supervisor-Token'] = supervisorToken;
-  const actor = env.KOOKR_ACTOR?.trim();
-  if (actor) headers['X-Kookr-Actor'] = actor;
-  return headers;
 }
 
 async function resolveTaskId(

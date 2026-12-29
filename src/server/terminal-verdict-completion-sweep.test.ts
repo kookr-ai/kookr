@@ -552,4 +552,19 @@ describe('autoCompleteTerminalVerdictTasks', () => {
     expect(result.completedTaskIds).toEqual([]);
     expect(taskStore.getTask(taskId)?.status).toBe('inProgress');
   });
+
+  test('skips a task with an active completion hold without inspecting worktrees or closing it', async () => {
+    const taskStore = new TaskStore();
+    const [taskId, agentId] = makeRunningTask(taskStore);
+    taskStore.setCompletionHold(taskId, { hold: { markedAt: new Date().toISOString() } });
+    const monitor = stubMonitor({
+      [agentId]: { anomaly: needsInputAnomaly(agentId), events: [stopEvent(agentId, 'converged — serving 194eda77 main 194eda77')] },
+    });
+
+    const result = await autoCompleteTerminalVerdictTasks(deps(taskStore, monitor));
+
+    expect(result.completedTaskIds).toEqual([]);
+    expect(taskStore.getTask(taskId)?.status).toBe('inProgress');
+    expect(mockSurfaceDirty).not.toHaveBeenCalled();
+  });
 });

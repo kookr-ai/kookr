@@ -18,8 +18,10 @@ import { buildOutcomeLedger } from '../core/outcome-ledger.js';
 import { deriveStuckReason } from '../core/stuck-reason.js';
 import { TaskStore } from '../core/tasks.js';
 import { CompletionHeldError, completeTask, terminateTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { autoCloseStaleCompletionReadyTasks } from './completion-ready-sweep.js';
 import { CompletionHoldService } from './completion-hold-service.js';
 import { autoCompleteDeliveredTasks, createDeliveredCompletionTracker } from './delivered-task-completion-sweep.js';
+import * as dirtyWorktreeFinding from './dirty-worktree-completion-finding.js';
 import { reconcile, reconcileStaleOpenLaunches } from './reconciliation.js';
 import { buildFalseCompletionSummary14d } from './reflection-task.js';
 import { registerTaskRoutes } from './routes/task-routes.js';
@@ -146,7 +148,7 @@ describe('completion-hold cross-system integration', () => {
     expect(r2.tasksTerminated).toContain(dead.id);
   });
 
-  test('delivered sweep forgets merge clock while held and stamps delivered_settle_sweep vs delivered_sweep', async () => {
+  test('delivered sweep forgets merge clock while held without observing or closing', async () => {
     const store = new TaskStore();
     const t = makeRunning(store, 's-del', { autoCloseOnSignal: true });
     const t0 = new Date('2026-12-29T10:00:00.000Z');
@@ -165,6 +167,34 @@ describe('completion-hold cross-system integration', () => {
     expect(res.completedTaskIds).toEqual([]);
     expect(forgetSpy).toHaveBeenCalledWith(t.id);
     expect(observeSpy).not.toHaveBeenCalled();
+  });
+
+  test('completion-ready sweep skips a held task before dirty-worktree inspection or closing', async () => {
+    const store = new TaskStore();
+    const t = makeRunning(store, 's-cr', { autoCloseOnSignal: true });
+    const now = new Date();
+    const raisedAt = new Date(now.getTime() - 2 * H).toISOString();
+    store.setPendingSignal(t.id, { kind: 'completion_ready', raisedAt });
+    // Keep pendingSignal populated so the sweep enters the per-task loop and hits the hold guard at line 171.
+    store.setCompletionHold(t.id, { hold: { markedAt: now.toISOString() } });
+    const dirtySpy = vi.spyOn(dirtyWorktreeFinding, 'surfaceDirtyWorktreeOnHeadlessCompletion').mockResolvedValue(false);
+    const stopSpy = vi.fn(async () => {});
+    try {
+      const res = await autoCloseStaleCompletionReadyTasks(
+        {
+          taskStore: store,
+          isHoldingOpenPr: () => false,
+          lifecycleDeps: { adapter: { stop: stopSpy }, monitor: { unregisterAgent: () => {} }, taskStore: store },
+        },
+        { now, thresholdMs: 60_000 },
+      );
+      expect(res.closedTaskIds).toEqual([]);
+      expect(dirtySpy).not.toHaveBeenCalled();
+      expect(stopSpy).not.toHaveBeenCalled();
+      expect(store.getTask(t.id)?.status).toBe('inProgress');
+    } finally {
+      dirtySpy.mockRestore();
+    }
   });
 
   test('CapacityLedger counts completionHeld in phantomActive (not effectiveWorking) and deriveStuckReason suppresses only hung_suspect', () => {
