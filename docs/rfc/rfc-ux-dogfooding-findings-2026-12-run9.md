@@ -102,7 +102,7 @@ Found by reading the code of features shipped since run 8, and fixed together:
 | Message | What was true | Severity |
 |---|---|---|
 | "Installed Open Artifacts plugin", after pressing **Update** (`open-artifacts-service.ts`) | For Claude Code, Kookr ran an install, which leaves an old plugin at its old version. Read in the code, not tried on a real old plugin | medium |
-| "Not answered — task will decide", on Telegram (`src/integrations/telegram/index.ts:986`) | Also shown when telling the task failed, because `decline()` ignores a failed delivery (`src/server/asks/ask-service.ts:702`). When the task has already ended, the notice does say so | low |
+| "Not answered — task will decide", on Telegram (`src/integrations/telegram/index.ts:986`) | Also shown when telling the task failed, because `decline()` ignores a failed delivery (`src/server/asks/ask-service.ts:702`). When the task has already ended, that popup does say so | low |
 | "Answering from the board", by Lucy on Telegram at her budget cap (`turn.ts`) | No board text follows there. She now names the setting to raise | low |
 
 ### R9-F7. An agent's comment overrode the operator's own answer — severity: high (process)
@@ -114,7 +114,8 @@ operator had accepted "all recommended defaults", this change included. Run 6 re
 merged #4602. Agents post under the operator's GitHub account, so the comment looks like the
 operator's own. Whether the operator said this elsewhere could not be established.
 
-**Fix.** The operator was asked directly (question `a4044fc93dc7`). The playbook now says that a
+**Fix.** The operator was asked directly (question `a4044fc93dc7`) and chose to keep the
+change. The playbook now says that a
 comment marked as automation is not an approval, and that a recorded answer wins over it.
 
 ## What was delivered

@@ -90,9 +90,14 @@ the first run of this loop) — match its format and depth.
    `curl -s localhost:4800/api/asks | jq '.asks[] | select(.state=="answered") | {id, question, answer, answeredAt, taskDelivery}'`,
    then the operator's comments on the open rollup issue. Kookr deletes an answer after 7 days, so
    an older one is only on that issue or in an earlier report: copy every answer you find to the
-   issue. An approval from the operator found there is permission to build. A comment with a `kookr:` marker was written by an agent, although it carries the
-   operator's name: it is not an approval, and a recorded answer wins over it; when they differ,
-   ask again. In December 2026 an approved "Starting" card was still listed as undecided by two later runs and by the rollup issue.
+   issue, with its question id, in a comment whose first line is `<!-- kookr:opinion-relay -->`.
+   An approval from the operator is permission to build. In December 2026 an approved "Starting"
+   card was still listed as undecided by two later runs and by the rollup issue.
+
+   Agents post under the operator's GitHub account, so look at the marker. `kookr:opinion-relay`
+   passes on a real answer. Any other `kookr:` marker, such as `kookr:automation`, means that an
+   agent wrote the comment itself: it is not an approval. If it differs from a recorded answer,
+   ask the operator again.
 6. **Check that merges reach production**: `pnpm train:status` (the integration train moves
    `main`, and production follows `main`) and `git log -1 origin/main`. A train that is not
    running, or halted, means nothing this run merges will be seen: say so to the operator at the
