@@ -129,6 +129,7 @@ describe('buildCapacityLedger', () => {
       finishedAwaitingAck: 1,
       hungSuspect: 1,
       launching: 1,
+      completionHeld: 0,
     } satisfies Record<TaskCapacityClass, number>);
     expect(ledger.active).toBe(5); // 2 + 1 + 1 + 1
     expect(ledger.effectiveWorking).toBe(3); // working 2 + launching 1
@@ -254,7 +255,7 @@ describe('buildCapacityLedger', () => {
 
   test('an empty task list produces all-zero counts and free === maxActiveTasks', () => {
     const ledger = byClassOf([]);
-    expect(ledger.byClass).toEqual({ working: 0, finishedAwaitingAck: 0, hungSuspect: 0, launching: 0 });
+    expect(ledger.byClass).toEqual({ working: 0, finishedAwaitingAck: 0, hungSuspect: 0, launching: 0, completionHeld: 0 });
     expect(ledger.finishedAwaitingAckByCause).toEqual({
       awaiting_poll: 0,
       ack_sweep_backlog: 0,
@@ -346,6 +347,7 @@ describe('buildCapacityLedger', () => {
       finishedAwaitingAck: 1,
       hungSuspect: 7,
       launching: 0,
+      completionHeld: 0,
     });
     expect(ledger.active).toBe(14);
     expect(ledger.effectiveWorking).toBe(6);

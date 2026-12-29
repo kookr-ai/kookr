@@ -58,18 +58,32 @@ interface Props {
   title?: React.ReactNode;
   /** Extra fields merged into every `finding_snoozed` event (e.g. `{ bulk: true, count }`). */
   telemetry?: Record<string, unknown>;
-  onSnooze: (durationMs: number) => void;
+  /** Show the default-checked "Also mark not complete (pause auto-close)" toggle. */
+  showMarkIncompleteOption?: boolean;
+  onSnooze: (durationMs: number, markIncomplete?: boolean) => void;
   onClose: () => void;
 }
 
-export function SnoozeDialog({ agentId, agentName, title, telemetry, onSnooze, onClose }: Props) {
+const MAX_DEFAULT_HOLD_MS = 12 * 60 * 60 * 1000;
+
+export function SnoozeDialog({
+  agentId,
+  agentName,
+  title,
+  telemetry,
+  showMarkIncompleteOption,
+  onSnooze,
+  onClose,
+}: Props) {
   const [mode, setMode] = useState<Mode>('presets');
   const [manualValue, setManualValue] = useState('');
   const [timeValue, setTimeValue] = useState('09:00');
+  const [markIncomplete, setMarkIncomplete] = useState(true);
   const inputRef = useRef<HTMLInputElement>(null);
   const firstPresetRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  const markIncompleteArg = showMarkIncompleteOption ? markIncomplete : undefined;
 
   useEscapeToClose(onClose);
   useDialogFocus({ dialogRef, initialFocusRef: firstPresetRef });
@@ -102,12 +116,12 @@ export function SnoozeDialog({ agentId, agentName, title, telemetry, onSnooze, o
         if (hasShortcutModifier(e)) return;
         e.preventDefault();
         trackSnooze(preset.ms, 'shortcut');
-        onSnooze(preset.ms);
+        onSnooze(preset.ms, markIncompleteArg);
       }
     }
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [mode, agentId, onSnooze]);
+  }, [mode, agentId, onSnooze, markIncompleteArg]);
 
   function handleManualSubmit() {
     const minutes = parseInt(manualValue, 10);
@@ -117,7 +131,7 @@ export function SnoozeDialog({ agentId, agentName, title, telemetry, onSnooze, o
     }
     const ms = minutes * 60 * 1000;
     trackSnooze(ms, 'shortcut_manual');
-    onSnooze(ms);
+    onSnooze(ms, markIncompleteArg);
   }
 
   function snoozeUntil(hhmm: string) {
@@ -127,7 +141,7 @@ export function SnoozeDialog({ agentId, agentName, title, telemetry, onSnooze, o
       return;
     }
     trackSnooze(ms, 'shortcut_time');
-    onSnooze(ms);
+    onSnooze(ms, markIncompleteArg);
   }
 
   return (
@@ -151,21 +165,35 @@ export function SnoozeDialog({ agentId, agentName, title, telemetry, onSnooze, o
         <div id={titleId} className="snooze-dialog-title">
           {title ?? <>Snooze <strong>{agentName}</strong></>}
         </div>
+        {showMarkIncompleteOption && (
+          <label className="snooze-dialog-toggle">
+            <input
+              type="checkbox"
+              data-testid="snooze-mark-incomplete"
+              checked={markIncomplete}
+              onChange={(e) => setMarkIncomplete(e.target.checked)}
+            />
+            {' '}Also mark not complete (pause auto-close)
+          </label>
+        )}
         {mode === 'presets' ? (
           <div className="snooze-dialog-options">
-            {PRESETS.map((p, index) => (
-              <button
-                key={p.key}
-                ref={index === 0 ? firstPresetRef : undefined}
-                className="snooze-dialog-btn"
-                onClick={() => {
-                  trackSnooze(p.ms, 'shortcut');
-                  onSnooze(p.ms);
-                }}
-              >
-                <kbd>{p.key}</kbd> {p.label}
-              </button>
-            ))}
+            {PRESETS.map((p, index) => {
+              const showCap = Boolean(showMarkIncompleteOption && markIncomplete && p.ms > MAX_DEFAULT_HOLD_MS);
+              return (
+                <button
+                  key={p.key}
+                  ref={index === 0 ? firstPresetRef : undefined}
+                  className="snooze-dialog-btn"
+                  onClick={() => {
+                    trackSnooze(p.ms, 'shortcut');
+                    onSnooze(p.ms, markIncompleteArg);
+                  }}
+                >
+                  <kbd>{p.key}</kbd> {p.label}{showCap ? ' (up to 12h)' : ''}
+                </button>
+              );
+            })}
             <button className="snooze-dialog-btn" onClick={() => setMode('time')}>
               <kbd>T</kbd> Until time…
             </button>

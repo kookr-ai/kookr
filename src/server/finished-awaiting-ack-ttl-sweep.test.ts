@@ -100,7 +100,7 @@ describe('reclaimAgedFinishedAwaitingAckTasks (issue #1884)', () => {
     );
 
     expect(result.reclaimedTaskIds).toEqual(['task-1']);
-    expect(taskStore.completeTask).toHaveBeenCalledWith('task-1');
+    expect(taskStore.completeTask).toHaveBeenCalledWith('task-1', { source: 'faa_ttl_sweep' });
     expect(taskStore.clearPendingSignal).toHaveBeenCalledWith('task-1');
 
     expect(lifecycleDeps.interactionLog!.append).toHaveBeenCalledWith(
@@ -411,7 +411,7 @@ describe('reclaimAgedFinishedAwaitingAckTasks (issue #1884)', () => {
     );
 
     expect(result.reclaimedTaskIds).toEqual(['squatter-1']);
-    expect(taskStore.completeTask).toHaveBeenCalledWith('squatter-1');
+    expect(taskStore.completeTask).toHaveBeenCalledWith('squatter-1', { source: 'faa_ttl_sweep' });
     const rows = (await readFile(auditLogPath, 'utf-8')).trim().split('\n').map((l) => JSON.parse(l));
     expect(rows[0]).toMatchObject({
       type: 'task.finishedAwaitingAckTtlReclaimed',
@@ -699,7 +699,7 @@ describe('meta FAA auto-complete (issue #2070)', () => {
 
     expect(result.reclaimedTaskIds).toEqual([]);
     expect(result.autoCompletedTaskIds).toEqual(['meta-1']);
-    expect(taskStore.completeTask).toHaveBeenCalledWith('meta-1');
+    expect(taskStore.completeTask).toHaveBeenCalledWith('meta-1', { source: 'faa_ttl_sweep' });
     expect(lifecycleDeps.interactionLog!.append).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'task_completed',

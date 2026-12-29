@@ -171,6 +171,8 @@ export interface OutcomeLedgerByAgentRow {
   medianDurationMs: number | null;
   p95DurationMs: number | null;
   thumbsUpRate: number | null;
+  /** Sum of explicit `Task.completionRevertCount` values in this window/scope. */
+  falseCompletionReverts: number;
 }
 
 export interface OutcomeLedgerTaskRow {

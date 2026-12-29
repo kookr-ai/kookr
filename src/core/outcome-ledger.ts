@@ -67,15 +67,24 @@ export function buildOutcomeLedger(input: OutcomeLedgerInput): OutcomeLedgerResp
   // rows all recompute over the same task set (issue #2850). An unknown project
   // ID simply matches nothing here and yields a valid empty scoreboard rather
   // than broadening the query.
-  const taskRows = input.tasks
+  const filteredTasks = input.tasks
     .filter((task) => taskMatchesScope(task, scope))
-    .filter((task) => isTaskInWindow(task, input.windowStartMs, input.windowEndMs))
-    .map((task) => projectTask(task, input));
+    .filter((task) => isTaskInWindow(task, input.windowStartMs, input.windowEndMs));
+  const taskRows = filteredTasks.map((task) => projectTask(task, input));
+  const revertsByAgent = new Map<AgentType, number>();
+  for (const task of filteredTasks) {
+    if (task.completionRevertCount && task.completionRevertCount > 0) {
+      revertsByAgent.set(
+        task.agentType,
+        (revertsByAgent.get(task.agentType) ?? 0) + task.completionRevertCount,
+      );
+    }
+  }
 
   const summary = summarize(taskRows);
   const launchSourceMix = summarizeLaunchSourceMix(taskRows);
   const quality = summarizeQuality(taskRows);
-  const byAgent = summarizeByAgent(taskRows);
+  const byAgent = summarizeByAgent(taskRows, revertsByAgent);
   const findings = buildFindings(taskRows);
   const readiness = computeReadiness(summary, quality, findings);
   const comparison = buildComparison(input, scope, summary, quality);
@@ -426,7 +435,10 @@ function summarizeQuality(rows: OutcomeLedgerTaskRow[]): OutcomeLedgerQualitySum
   return quality;
 }
 
-function summarizeByAgent(rows: OutcomeLedgerTaskRow[]): OutcomeLedgerByAgentRow[] {
+function summarizeByAgent(
+  rows: OutcomeLedgerTaskRow[],
+  revertsByAgent: ReadonlyMap<AgentType, number> = new Map(),
+): OutcomeLedgerByAgentRow[] {
   const byAgent = new Map<AgentType, MutableAgentRow>();
   for (const row of rows) {
     let acc = byAgent.get(row.agentType);
@@ -442,6 +454,7 @@ function summarizeByAgent(rows: OutcomeLedgerTaskRow[]): OutcomeLedgerByAgentRow
         medianDurationMs: null,
         p95DurationMs: null,
         thumbsUpRate: null,
+        falseCompletionReverts: revertsByAgent.get(row.agentType) ?? 0,
         durations: [],
         feedbackUp: 0,
         feedbackDown: 0,
@@ -473,6 +486,7 @@ function summarizeByAgent(rows: OutcomeLedgerTaskRow[]): OutcomeLedgerByAgentRow
       medianDurationMs: sortedDurations.length > 0 ? percentile(sortedDurations, 0.5) : null,
       p95DurationMs: sortedDurations.length > 0 ? percentile(sortedDurations, 0.95) : null,
       thumbsUpRate: feedbackDenom > 0 ? acc.feedbackUp / feedbackDenom : null,
+      falseCompletionReverts: acc.falseCompletionReverts,
     };
   }).sort((a, b) => b.taskCount - a.taskCount);
 }

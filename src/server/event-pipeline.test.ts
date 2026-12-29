@@ -771,7 +771,7 @@ describe('wireEventPipeline – stale suggestion clearing (integration)', () => 
   describe('issue #4349: an operator prompt on a task that never said finished', () => {
     function deliveriesObserving(source: UserInputDeliverySource | undefined) {
       return {
-        observeProviderUserPrompt: vi.fn(() => source),
+        observeProviderUserPrompt: vi.fn(() => (source ? { source, createdAtMs: Date.now() } : undefined)),
         getSnapshot: vi.fn(() => []),
         finalizeSession: vi.fn(),
       } as unknown as UserInputDeliveryService;

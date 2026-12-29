@@ -1,6 +1,6 @@
 import type { Task, TaskStore } from '../core/tasks.js';
 import type { ServerMessage } from '../shared/contracts/messages.js';
-import { completeTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { CompletionHeldError, completeTask, type LifecycleDeps } from './agent-lifecycle.js';
 import { selectExpiredFinishedAwaitingAckTasks } from '../core/finished-awaiting-ack-ttl.js';
 import { evaluateLiveWorkVeto } from './live-work-veto.js';
 import {
@@ -351,8 +351,11 @@ export async function reapAwaitingPollFinishedAwaitingAckTasks(
     try {
       await completeTask(task.id, lifecycleDeps, {
         interactionLogReason: 'finished_awaiting_ack_ack_reap',
+        terminalSource: 'faa_ack_reaper',
+        respectCompletionHold: true,
       });
     } catch (err) {
+      if (err instanceof CompletionHeldError) continue;
       // Force-complete failed — either a benign race with a manual ack / other
       // terminal transition, or a task persistently wedged in a state that
       // keeps rejecting completeTask (issue #3156). Track it (counted as a
@@ -500,7 +503,7 @@ export async function runFinishedAwaitingAckReapMaintenance(
 async function appendFaaReapWarningClearedAudit(
   auditLogPath: string | undefined,
   taskId: string,
-  reason: 'recovered' | 'gone' | 'stale' | 'disabled',
+  reason: 'recovered' | 'gone' | 'stale' | 'disabled' | 'incomplete',
 ): Promise<void> {
   await appendAuditRow(auditLogPath, {
     type: 'task.finishedAwaitingAckReapWarningCleared',

@@ -9,7 +9,7 @@ import { buildReapDisposition } from '../core/hung-task-reaper.js';
 import { formatReclaimKillLine, type KilledProcess } from '../core/long-running-jobs.js';
 import { nowISO } from '../core/interaction-log.js';
 import { hungTaskReportBasename } from './hung-task-report-paths.js';
-import { terminateTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { CompletionHeldError, terminateTask, type LifecycleDeps } from './agent-lifecycle.js';
 import { liveSessionIdOf } from './session-job-snapshot.js';
 import {
   reaperEvidence,
@@ -341,8 +341,16 @@ export async function reapHungTask(
     await terminateTask(task.id, deps.lifecycleDeps, {
       reason: 'timeout',
       detail: `hung-task-reaper: silent for ${Math.round(evidence.silentForMs / 1000)}s (threshold ${Math.round(evidence.thresholdMs / 1000)}s)`,
-    });
+    }, { respectCompletionHold: true });
   } catch (err) {
+    if (err instanceof CompletionHeldError) {
+      return {
+        outcome,
+        reportPersistence: 'skipped',
+        dispositionPersistence: 'skipped',
+        auditPersistence: 'skipped',
+      };
+    }
     // The terminate that frees the slot rejected (issue #3154). Previously this
     // throw was unguarded: it skipped the audit row + disposition below and
     // surfaced only as a generic "Watchdog error" in the one caller. Record a

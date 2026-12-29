@@ -39,7 +39,8 @@
  * deferral does not use one of the per-tick completion slots.
  */
 
-import { completeTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { CompletionHeldError, completeTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../core/completion-hold.js';
 import { evaluateLiveWorkVeto, liveWorkVetoReasonText } from './live-work-veto.js';
 import { surfaceDirtyWorktreeOnHeadlessCompletion } from './dirty-worktree-completion-finding.js';
 import { appendAuditRow } from '../core/audit-log.js';
@@ -262,16 +263,16 @@ async function raiseCompletionReadyViaOutbox(opts: {
   spoolDir?: string;
   taskId: string;
   note: string;
-  /**
-   * Session/generation identity this completion is being raised for (issue
-   * #3066): the task's current live session id. Stamped on the durable entry so
-   * a stale replay that survives a crash is fenced at drain — it can only ever
-   * terminalize the generation it was raised for, never a later live session.
-   */
   boundSessionId?: string;
   now: Date;
+  maxHoldMs: number;
   onTaskOutcome?: AutoCompleteDeliveredDeps['onTaskOutcome'];
-}): Promise<void> {
+}): Promise<boolean> {
+  const before = opts.taskStore.getTask(opts.taskId);
+  if (!before || isCompletionHoldActive(before, opts.now.getTime(), opts.maxHoldMs)) {
+    return false;
+  }
+
   const entry = buildSignalOutboxEntry({
     taskId: opts.taskId,
     kind: 'completion_ready',
@@ -284,18 +285,34 @@ async function raiseCompletionReadyViaOutbox(opts: {
     await appendSignalOutbox(opts.spoolDir, entry, { now: opts.now });
   }
 
-  opts.taskStore.setPendingSignal(opts.taskId, {
-    kind: 'completion_ready',
-    raisedAt: opts.now.toISOString(),
-    note: opts.note,
-    signalId: entry.signalId,
-    source: 'outbox',
-  });
+  const afterAppend = opts.taskStore.getTask(opts.taskId);
+  if (!afterAppend || isCompletionHoldActive(afterAppend, opts.now.getTime(), opts.maxHoldMs)) {
+    if (opts.spoolDir) {
+      await removeSignalOutboxEntry(opts.spoolDir, entry.signalId);
+    }
+    return false;
+  }
+
+  const stored = opts.taskStore.setPendingSignalChecked(
+    opts.taskId,
+    {
+      kind: 'completion_ready',
+      raisedAt: opts.now.toISOString(),
+      note: opts.note,
+      signalId: entry.signalId,
+      source: 'outbox',
+    },
+    { nowMs: opts.now.getTime(), maxHoldMs: opts.maxHoldMs },
+  );
 
   if (opts.spoolDir) {
-    // Applied in-process → the entry is delivered; drop it so the periodic
-    // SignalOutboxService drain never re-touches it (and never re-gates it).
+    // Applied or rejected in-process → drop the spool entry so the periodic
+    // SignalOutboxService drain never re-touches it (or orphans it on reject).
     await removeSignalOutboxEntry(opts.spoolDir, entry.signalId);
+  }
+
+  if (stored !== 'stored') {
+    return false;
   }
 
   try {
@@ -303,6 +320,7 @@ async function raiseCompletionReadyViaOutbox(opts: {
   } catch {
     // onTaskOutcome is best-effort observability; never block completion.
   }
+  return true;
 }
 
 async function recordDeliveredAutoComplete(
@@ -408,9 +426,17 @@ export async function autoCompleteDeliveredTasks(
   const maxPerTick = opts.maxPerTick ?? DEFAULT_MAX_DELIVERED_COMPLETE_PER_TICK;
   let completedThisTick = 0;
 
+  const maxHoldMs = deps.lifecycleDeps?.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
+
   for (const task of deps.taskStore.listTasks()) {
     // A non-running task can never be delivered-completed here; forget its clock.
     if (task.status !== 'inProgress') {
+      tracker.forget(task.id);
+      continue;
+    }
+    // Reset the merge observation clock while held so post-expiry gets a fresh
+    // settle/cleanup window (RFC rfc-incomplete-task-signal §4).
+    if (isCompletionHoldActive(task, nowMs, maxHoldMs)) {
       tracker.forget(task.id);
       continue;
     }
@@ -431,6 +457,7 @@ export async function autoCompleteDeliveredTasks(
       budgetMs,
       settleMs,
       providerPaused,
+      completionHeld: isCompletionHoldActive(task, nowMs, maxHoldMs),
       work: deps.getWorkEvidence?.(task, nowMs),
     });
     if (!decision.autoComplete) {
@@ -471,15 +498,25 @@ export async function autoCompleteDeliveredTasks(
 
     const note = buildDeliveredCompletionNote(merged.prNumber, waitMs, path);
     try {
-      await raiseCompletionReadyViaOutbox({
+      const raised = await raiseCompletionReadyViaOutbox({
         taskStore: deps.taskStore,
         spoolDir: deps.signalOutboxSpoolDir,
         taskId: task.id,
         note,
         boundSessionId: task.sessions[task.sessions.length - 1]?.tmuxSession,
         now,
+        maxHoldMs,
         onTaskOutcome: deps.onTaskOutcome,
       });
+      if (!raised) {
+        tracker.forget(task.id);
+        continue;
+      }
+      const preSurface = deps.taskStore.getTask(task.id);
+      if (!preSurface || isCompletionHoldActive(preSurface, Date.now(), maxHoldMs)) {
+        tracker.forget(task.id);
+        continue;
+      }
       // Same headless-completion visibility guard as the auto-close sweep
       // (issue #1580): surface a finding if the delivered task still holds
       // uncommitted work, so a dirty worktree is never discarded/kept silently.
@@ -490,8 +527,13 @@ export async function autoCompleteDeliveredTasks(
       });
       await completeTask(task.id, deps.lifecycleDeps, {
         actorSource: DELIVERED_AUTO_COMPLETE_ACTOR,
-        // On the settle path the agent did say it was finished; here nobody did.
-        ...(path === 'post_merge_budget_exceeded' ? { terminalSource: 'delivered_sweep' as const } : {}),
+        // Preserve `'delivered_sweep'` strictly for `post_merge_budget_exceeded`
+        // (playbook-chain.ts treats `'delivered_sweep'` as unhealthy runaway).
+        terminalSource: path === 'post_merge_budget_exceeded'
+          ? 'delivered_sweep'
+          : 'delivered_settle_sweep',
+        respectCompletionHold: true,
+        maxHoldMs,
         // `task` is the clone read before the raise above: the sweep's own
         // completion_ready is not the task's chain stop reason (issue #3678).
         handoffSnapshot: task,
@@ -502,6 +544,10 @@ export async function autoCompleteDeliveredTasks(
       completedTaskIds.push(task.id);
       await recordDeliveredAutoComplete(deps, task, merged, decision.elapsedSinceMergeMs ?? 0, waitMs, path);
     } catch (err) {
+      if (err instanceof CompletionHeldError) {
+        tracker.forget(task.id);
+        continue;
+      }
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[delivered-complete] auto-complete failed for task ${task.id}: ${message}`);
       // Idempotency backstop: if the task did reach terminal despite the throw,

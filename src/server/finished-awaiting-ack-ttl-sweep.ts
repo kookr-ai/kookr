@@ -1,6 +1,6 @@
 import type { Task, TaskStore } from '../core/tasks.js';
 import type { ServerMessage } from '../shared/contracts/messages.js';
-import { completeTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { CompletionHeldError, completeTask, type LifecycleDeps } from './agent-lifecycle.js';
 import {
   selectExpiredFinishedAwaitingAckTasks,
   listMetaFinishedAwaitingAckAutoCompleteTasks,
@@ -446,8 +446,13 @@ export async function reclaimAgedFinishedAwaitingAckTasks(
       ? 'system:finished-awaiting-ack-capacity-pressure'
       : 'system:finished-awaiting-ack-ttl';
     try {
-      await completeTask(task.id, lifecycleDeps, { interactionLogReason: reason });
+      await completeTask(task.id, lifecycleDeps, {
+        interactionLogReason: reason,
+        terminalSource: 'faa_ttl_sweep',
+        respectCompletionHold: true,
+      });
     } catch (err) {
+      if (err instanceof CompletionHeldError) continue;
       // Raced a manual ack or another terminal transition — skip; the task is
       // no longer (only) finishedAwaitingAck, so it is somebody else's to finish.
       console.warn(
@@ -550,8 +555,11 @@ export async function reclaimAgedFinishedAwaitingAckTasks(
     try {
       await completeTask(task.id, lifecycleDeps, {
         interactionLogReason: 'finished_awaiting_ack_auto_complete',
+        terminalSource: 'faa_ttl_sweep',
+        respectCompletionHold: true,
       });
     } catch (err) {
+      if (err instanceof CompletionHeldError) continue;
       console.warn(
         `[finished-awaiting-ack-auto-complete] could not complete task ${task.id}:`,
         err instanceof Error ? err.message : err,

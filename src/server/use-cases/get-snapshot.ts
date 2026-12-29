@@ -83,6 +83,8 @@ export interface SnapshotQueryDeps {
   scope?: Scope;
   /** Injectable clock (tests). Drives the aged-terminal-task snapshot cutoff. */
   now?: () => Date;
+  /** Live `longRunningJobReclaimCapHours * 3_600_000` ceiling for completion holds. */
+  getLongRunningJobReclaimCapMs?: () => number;
   /**
    * Precomputed full-fleet (scope-`all`) client-projected agents, reused across
    * every per-scope snapshot build in one broadcast flush (#1398). When set,
@@ -308,6 +310,7 @@ function computeFullClientSnapshotAgents(deps: SnapshotQueryDeps): AgentState[] 
       ? deriveStuckReason({
         status: agent.taskStatus,
         pendingSignal,
+        completionHeld: Boolean(agent.completionHold),
         // Issue #1667: surface provider_paused from the already-projected
         // anomaly rather than a second event scan on the snapshot hot path.
         providerPaused: isProviderPaused({
@@ -440,12 +443,14 @@ function getProjectedSnapshotAgents(
   // Lightweight tests and legacy mocks may provide only raw monitor state.
   // The real server Monitor implements getTaskSnapshot, so production
   // dashboard paths receive task/session projection from this use-case.
+  const maxHoldMs = deps.getLongRunningJobReclaimCapMs?.();
   const projected = !taskSnapshot
     ? rawMonitorStates
     : buildSnapshotProjection({
         monitorStates: rawMonitorStates,
         tasks: taskSnapshot,
         startingLaunches: deps.monitor.getStartingLaunches?.(),
+        ...(maxHoldMs !== undefined ? { maxHoldMs } : {}),
         ...(opts.excludeTerminalBeforeMs !== undefined
           ? { excludeTerminalBeforeMs: opts.excludeTerminalBeforeMs }
           : {}),
@@ -485,12 +490,14 @@ function getProjectedSnapshotAgents(
 function getAggregationAgents(deps: SnapshotQueryDeps): AgentState[] {
   const rawMonitorStates = deps.monitor.getSnapshot();
   const taskSnapshot = deps.monitor.getTaskSnapshotReadonly?.() ?? deps.monitor.getTaskSnapshot?.();
+  const maxHoldMs = deps.getLongRunningJobReclaimCapMs?.();
   const projected = !taskSnapshot
     ? rawMonitorStates
     : buildSnapshotProjection({
         monitorStates: rawMonitorStates,
         tasks: taskSnapshot,
         startingLaunches: deps.monitor.getStartingLaunches?.(),
+        ...(maxHoldMs !== undefined ? { maxHoldMs } : {}),
       });
   return filterAgentsToScope(projected, deps.scope);
 }
@@ -572,10 +579,12 @@ export function getAgentStateProjected(deps: AgentLookupDeps, agentId: string): 
   }
   const liveState = monitor.getAgentState(agentId);
   const task = resolveOwningTask(taskStore, agentId);
+  const maxHoldMs = deps.getLongRunningJobReclaimCapMs?.();
   const projected = buildSnapshotProjection({
     monitorStates: liveState ? [liveState] : [],
     tasks: task ? [task] : [],
     startingLaunches: monitor.getStartingLaunches?.(),
+    ...(maxHoldMs !== undefined ? { maxHoldMs } : {}),
   });
   return filterAgentsToScope(projected, deps.scope).find((agent) => agent.agentId === agentId);
 }
@@ -603,10 +612,12 @@ export function getTaskAgentsProjected(deps: AgentLookupDeps, taskId: string): A
   const monitorStates = task.sessions
     .map((session) => monitor.getAgentState!(session.tmuxSession))
     .filter((state): state is AgentState => state !== undefined);
+  const maxHoldMs = deps.getLongRunningJobReclaimCapMs?.();
   const projected = buildSnapshotProjection({
     monitorStates,
     tasks: [task],
     startingLaunches: monitor.getStartingLaunches?.(),
+    ...(maxHoldMs !== undefined ? { maxHoldMs } : {}),
   });
   return filterAgentsToScope(projected, deps.scope);
 }

@@ -602,6 +602,7 @@ const EMPTY_CAPACITY: CapacityLedger = {
     finishedAwaitingAck: 0,
     hungSuspect: 0,
     launching: 0,
+    completionHeld: 0,
   },
   finishedAwaitingAckByCause: {
     awaiting_poll: 0,

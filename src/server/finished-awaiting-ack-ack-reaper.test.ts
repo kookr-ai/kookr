@@ -156,7 +156,7 @@ describe('reapAwaitingPollFinishedAwaitingAckTasks (issue #2170)', () => {
         summary: expect.stringContaining('Reaped 1 finishedAwaitingAck task(s) on the ack path'),
       }),
     );
-    expect(taskStore.completeTask).toHaveBeenCalledWith('task-1');
+    expect(taskStore.completeTask).toHaveBeenCalledWith('task-1', { source: 'faa_ack_reaper' });
     expect(taskStore.clearPendingSignal).toHaveBeenCalledWith('task-1');
     // Warning consumed on reap.
     expect(coordinator.getWarning('task-1')).toBeUndefined();

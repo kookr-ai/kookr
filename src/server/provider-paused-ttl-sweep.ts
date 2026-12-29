@@ -28,7 +28,8 @@ import { listExhaustedProviderResetsMs } from './provider-reset-scheduler.js';
 import { appendAuditRow } from '../core/audit-log.js';
 import { appendDispositionEntry, type DispositionEntry } from '../core/disposition-ledger.js';
 import { nowISO } from '../core/interaction-log.js';
-import { terminateTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { CompletionHeldError, terminateTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../core/completion-hold.js';
 import { readStoreDeliveredPr, resolveReapDeliveredPr } from './hung-suspect-ttl-sweep.js';
 import { operatorDraftRegistry } from './operator-draft-registry.js';
 
@@ -598,7 +599,12 @@ export async function reclaimAgedProviderPausedTasks(
     softTtlMs,
     capacityAllowsEarlyReclaim,
   });
-  const tasks = deps.taskStore.viewTasks();
+  const maxHoldMs = deps.lifecycleDeps?.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
+  // Filter held tasks before selection so `recordProviderPause` never registers
+  // phantom #1896 resume holds on operator-held tasks.
+  const tasks = deps.taskStore.viewTasks().filter(
+    (task) => !isCompletionHoldActive(task, nowMs, maxHoldMs),
+  );
 
   const getPauseStartedAtMs = deps.pauseStartTracker.observeAll(
     tasks,
@@ -756,8 +762,9 @@ export async function reclaimAgedProviderPausedTasks(
           + `(threshold ${Math.round(ttlMs / 1000)}s`
           + (capacityAllowsEarlyReclaim && ttlMs < hardTtlMs ? ', soft/capacity' : '')
           + `)`,
-      });
+      }, { respectCompletionHold: true, maxHoldMs });
     } catch (err) {
+      if (err instanceof CompletionHeldError) continue;
       console.warn(
         `[provider-paused-ttl] could not reclaim task ${task.id}:`,
         err instanceof Error ? err.message : err,

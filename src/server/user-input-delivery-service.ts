@@ -11,12 +11,24 @@ import type {
   UserInputDeliverySource,
 } from '../shared/contracts/user-input-delivery.js';
 
+export interface CompletionHoldNoticePort {
+  peek(sessionId: string): { text: string; taskId: string; markedAt: string } | undefined;
+  markDelivered(taskId: string, expectedMarkedAt: string): void;
+}
+
+export interface ObservedProviderUserPrompt {
+  source: UserInputDeliverySource;
+  createdAtMs: number;
+}
+
 interface UserInputDeliveryServiceDeps {
   adapter: Pick<AgentAdapter, 'sendInput'>;
   /** Refuse free text while the agent is on a choice dialog (issue #3513). */
   isAwaitingChoice?: AwaitingChoiceProbe;
   interactionLog?: DeferredInteractionLogWriter;
   retry?: UserInputDeliveryRetryDeps;
+  /** Optional one-shot completion-hold advisory note port (RFC §5). */
+  completionHoldNotice?: CompletionHoldNoticePort;
   now?: () => Date;
   idGenerator?: () => string;
 }
@@ -89,6 +101,9 @@ export class UserInputDeliveryService {
   private readonly deliveriesBySession = new Map<string, UserInputDeliverySnapshot[]>();
   private readonly nextSeqBySession = new Map<string, number>();
   private readonly observedHookIds = new Set<string>();
+  /** Server-internal delivered text (with optional prepended Kookr note), never projected to clients. */
+  private readonly wireTextByDeliveryId = new Map<string, string>();
+  private readonly sessionLocks = new Map<string, Promise<unknown>>();
 
   constructor(private readonly deps: UserInputDeliveryServiceDeps) {}
 
@@ -97,18 +112,51 @@ export class UserInputDeliveryService {
     text: string,
     source: UserInputDeliverySource,
   ): Promise<UserInputDeliverySnapshot> {
+    const prior = this.sessionLocks.get(sessionId);
+    // Start immediately (synchronously up to sendInput) when uncontended so
+    // callers and tests observe sendInput before awaiting; chain behind any
+    // in-flight submission on the same session to serialize markDelivered.
+    const run = prior
+      ? prior.catch(() => undefined).then(() => this.submitMessageInner(sessionId, text, source))
+      : this.submitMessageInner(sessionId, text, source);
+    this.sessionLocks.set(sessionId, run);
+    try {
+      return await run;
+    } finally {
+      if (this.sessionLocks.get(sessionId) === run) {
+        this.sessionLocks.delete(sessionId);
+      }
+    }
+  }
+
+  private async submitMessageInner(
+    sessionId: string,
+    text: string,
+    source: UserInputDeliverySource,
+  ): Promise<UserInputDeliverySnapshot> {
     // Throws AgentInputRefusedError before anything is recorded or typed.
     const sendOpts = guardChoiceDialog(sessionId, this.deps.isAwaitingChoice);
+    // Prepend one-shot advisory note on operator messages only; never corrupt slash commands.
+    const notice = isOperatorDeliverySource(source) && !text.trimStart().startsWith('/')
+      ? this.deps.completionHoldNotice?.peek(sessionId)
+      : undefined;
+    const wireText = notice ? `${notice.text}\n\n${text}` : text;
     const delivery = this.createDelivery(sessionId, text, source);
+    if (notice) {
+      this.wireTextByDeliveryId.set(delivery.deliveryId, wireText);
+    }
     this.appendDelivery(delivery);
 
     try {
       try {
         await (sendOpts
-          ? this.deps.adapter.sendInput(sessionId, text, sendOpts)
-          : this.deps.adapter.sendInput(sessionId, text));
+          ? this.deps.adapter.sendInput(sessionId, wireText, sendOpts)
+          : this.deps.adapter.sendInput(sessionId, wireText));
       } catch (sendErr) {
         throw asInputRefusal(sendErr, sessionId);
+      }
+      if (notice) {
+        this.deps.completionHoldNotice?.markDelivered(notice.taskId, notice.markedAt);
       }
       const acceptedAt = this.nowIso();
       const current = this.getDelivery(sessionId, delivery.deliveryId);
@@ -134,6 +182,7 @@ export class UserInputDeliveryService {
       }
       return this.getDelivery(sessionId, delivery.deliveryId);
     } catch (error) {
+      this.wireTextByDeliveryId.delete(delivery.deliveryId);
       const failedAt = this.nowIso();
       this.replaceDelivery(sessionId, delivery.deliveryId, {
         ...delivery,
@@ -150,22 +199,26 @@ export class UserInputDeliveryService {
     prompt: string,
     hookLineId: string,
     observedAtMs = Date.now(),
-  ): UserInputDeliverySource | undefined {
+  ): ObservedProviderUserPrompt | undefined {
     const hookKey = `${sessionId}:${hookLineId}`;
     if (this.observedHookIds.has(hookKey)) return undefined;
     this.observedHookIds.add(hookKey);
 
     const deliveries = this.deliveriesBySession.get(sessionId) ?? [];
     const normalizedPrompt = normalizePrompt(prompt);
-    const match = deliveries.find((delivery) => (
-      delivery.status === 'queued'
-      && delivery.ptyAcceptedAt !== undefined
-      && delivery.submittedHookLineId === undefined
-      && observedAtMs > Date.parse(delivery.createdAt)
-      && normalizePrompt(delivery.text) === normalizedPrompt
-    ));
+    const match = deliveries.find((delivery) => {
+      const expectedText = this.wireTextByDeliveryId.get(delivery.deliveryId) ?? delivery.text;
+      return (
+        delivery.status === 'queued'
+        && delivery.ptyAcceptedAt !== undefined
+        && delivery.submittedHookLineId === undefined
+        && observedAtMs > Date.parse(delivery.createdAt)
+        && normalizePrompt(expectedText) === normalizedPrompt
+      );
+    });
     if (!match) return undefined;
 
+    this.wireTextByDeliveryId.delete(match.deliveryId);
     const submittedAt = this.nowIso();
     this.replaceDelivery(sessionId, match.deliveryId, {
       ...match,
@@ -173,13 +226,17 @@ export class UserInputDeliveryService {
       submittedHookLineId: hookLineId,
       updatedAt: submittedAt,
     });
-    return match.source;
+    return {
+      source: match.source,
+      createdAtMs: Date.parse(match.createdAt),
+    };
   }
 
   finalizeSession(sessionId: string): void {
     const deliveries = this.deliveriesBySession.get(sessionId) ?? [];
     for (const delivery of deliveries) {
       if (delivery.status !== 'queued') continue;
+      this.wireTextByDeliveryId.delete(delivery.deliveryId);
       const finalizedAt = this.nowIso();
       this.replaceDelivery(sessionId, delivery.deliveryId, {
         ...delivery,

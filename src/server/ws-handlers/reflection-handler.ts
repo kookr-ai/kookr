@@ -5,7 +5,12 @@ import type { Monitor } from '../../core/monitor.js';
 import type { DeferredInteractionLogWriter } from '../../core/interaction-log.js';
 import { nowISO, readInteractionLog } from '../../core/interaction-log.js';
 import { analyzeSession } from '../../core/friction-analyzer.js';
-import { buildReflectionRecommendationResponse, buildReflectionTaskPrompt } from '../reflection-task.js';
+import {
+  buildFalseCompletionSummary14d,
+  buildReflectionRecommendationResponse,
+  buildReflectionTaskPrompt,
+} from '../reflection-task.js';
+import type { SupervisorFeedbackCaseStore } from '../supervisor-feedback-case-store.js';
 
 /**
  * Narrow dependency bag for the `reflect` message.
@@ -22,6 +27,7 @@ export interface ReflectionHandlerDeps {
   serverCwd: string;
   interactionLog?: DeferredInteractionLogWriter;
   launchTask?: (opts: LaunchOpts, serverOpts?: LaunchTaskServerOptions) => Promise<LaunchResult>;
+  supervisorFeedbackCaseStore?: Pick<SupervisorFeedbackCaseStore, 'readAll'>;
 }
 
 type ReflectMessage = Extract<ClientMessage, { type: 'reflect' }>;
@@ -61,12 +67,18 @@ export class ReflectionHandler {
       return;
     }
 
+    const caseRead = await this.deps.supervisorFeedbackCaseStore?.readAll().catch(() => undefined);
+    const falseCompletionSummary = caseRead
+      ? buildFalseCompletionSummary14d(caseRead.records)
+      : undefined;
+
     const launchResult = await this.deps.launchTask({
       prompt: buildReflectionTaskPrompt({
         interactionLogPath: logPath,
         report,
         taskStore: this.deps.taskStore,
         monitor: this.deps.monitor,
+        ...(falseCompletionSummary ? { falseCompletionSummary } : {}),
       }),
       cwd: this.deps.serverCwd,
       name: 'Reflect on session friction',

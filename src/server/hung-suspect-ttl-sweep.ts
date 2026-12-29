@@ -13,7 +13,8 @@ import {
 } from '../core/hung-suspect-ttl.js';
 import { appendDispositionEntry, type DispositionEntry } from '../core/disposition-ledger.js';
 import { nowISO } from '../core/interaction-log.js';
-import { terminateTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { CompletionHeldError, terminateTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../core/completion-hold.js';
 import { reaperEvidence, describeReaperEvidenceFailure, writeReaperAuditRow } from './bounded-reaper-evidence.js';
 import {
   formatReclaimKillLine,
@@ -507,12 +508,15 @@ export async function reclaimAgedHungSuspectTasks(
 
   const now = opts.now ?? new Date();
   const ttlMs = opts.ttlMs ?? DEFAULT_HUNG_SUSPECT_TTL_MS;
+  const maxHoldMs = lifecycleDeps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
+  const isCompletionHeld = (task: Task) => isCompletionHoldActive(task, now.getTime(), maxHoldMs);
   const tasks = deps.taskStore.viewTasks();
-  const sessionJobs = await snapshotPastTtlCandidateJobs(tasks, deps, now.getTime(), ttlMs);
+  const sessionJobs = await snapshotPastTtlCandidateJobs(tasks, deps, now.getTime(), ttlMs, maxHoldMs);
   const selection = selectExpiredHungSuspectTasks(tasks, {
     now,
     ttlMs,
     isHungSuspect: deps.isHungSuspect,
+    isCompletionHeld,
     getLiveness: deps.getLiveness,
     getQueuedAnomalyType: deps.getQueuedAnomalyType,
     isProviderPaused: deps.isProviderPaused,
@@ -591,8 +595,12 @@ export async function reclaimAgedHungSuspectTasks(
         detail:
           `hung-suspect-ttl: silent for ${Math.round(silentForMs / 1000)}s ` +
           `(threshold ${Math.round(ttlMs / 1000)}s)`,
-      });
+      }, { respectCompletionHold: true, maxHoldMs });
     } catch (err) {
+      if (err instanceof CompletionHeldError) {
+        failedReapAt?.delete(task.id);
+        continue;
+      }
       // Terminate rejected: the slot is still held. Count it as a reclaim
       // failure (issue #3251) so residual with reclaimSucceeded=0 can tell
       // "still under TTL" from "terminate keeps throwing." Continue so a
@@ -728,10 +736,12 @@ async function snapshotPastTtlCandidateJobs(
   deps: ReclaimHungSuspectTasksDeps,
   nowMs: number,
   ttlMs: number,
+  maxHoldMs: number = DEFAULT_MAX_COMPLETION_HOLD_MS,
 ): Promise<Map<string, SessionJob[]>> {
   if (!deps.snapshotSessionJobs) return new Map();
   const candidates = tasks.filter((task) => {
     if (task.status !== 'inProgress' || task.pendingSignal?.kind === 'completion_ready') return false;
+    if (isCompletionHoldActive(task, nowMs, maxHoldMs)) return false;
     if (!deps.isHungSuspect(task)) return false;
     const liveness = deps.getLiveness(task);
     if (!liveness) return false;

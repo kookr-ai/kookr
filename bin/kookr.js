@@ -27,6 +27,7 @@ Usage:
   kookr peek <taskId|name> [--max-chars N] [--json]  Show a task's run-state and its FULL last assistant message.
   kookr stop|abort <taskId>... [--reason <text>]  Abort (terminate) running task(s).
   kookr keep-alive <taskId> --for <dur> --reason <text> [--json]  Keep a warned task from being closed (its parent or the operator).
+  kookr not-complete <taskId> [--for <dur>] [--reason "<text>"] [--json]  Revert a completion signal and pause auto-close.
   kookr queue list|remove <id> [--json]  Show or edit the ready queue that \`kookr spawn --queue\` fills.
   kookr doctor [--json]         Run launch preflight checks (human table or JSON).
   kookr signal <kind> [OPTIONS]  Raise an agent → user signal for the current task.
@@ -270,6 +271,11 @@ async function main({
   // POST /api/tasks/:id/keep-alive; the caller's KOOKR_TASK_ID names it.
   if (command === 'keep-alive') {
     return exit(await runTsCliModule('kookr-keep-alive', 'runKeepAliveCli', rest, { env, out, err }));
+  }
+
+  // Revert a false completion signal and pause automated closes (RFC rfc-incomplete-task-signal).
+  if (command === 'not-complete') {
+    return exit(await runTsCliModule('kookr-not-complete', 'runNotCompleteCli', rest, { env, out, err }));
   }
 
   // Playbook chains (RFC rfc-playbook-chains): thin HTTP client over

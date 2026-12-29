@@ -42,7 +42,10 @@ import { drainLifecycles } from '../core/suggestion-telemetry.js';
 import { createRoutes } from './routes.js';
 import { PipelineStarvationService } from './pipeline-starvation-service.js';
 import { InventPriorityHealthRefresher } from './invent-priority-health-refresher.js';
-import { cancelTask, promotePendingTasks, type AgentLifecycleDeps, type TerminalInputDeps } from './agent-lifecycle.js';
+import { CompletionHeldError, cancelTask, promotePendingTasks, type AgentLifecycleDeps, type TerminalInputDeps } from './agent-lifecycle.js';
+import { CompletionHoldService } from './completion-hold-service.js';
+import { isCompletionHoldActive } from '../core/completion-hold.js';
+import { appendAuditRow } from '../core/audit-log.js';
 import { switchClaudeAccount } from './use-cases/switch-claude-account.js';
 import { ClaudeAccountQuotaStore } from './claude-account-quota-store.js';
 import { resetSourceForTask } from './claude-account-reset-source.js';
@@ -666,6 +669,9 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   });
   const coordinatorSuppressions = new CoordinatorSuppressionStore(kookrDir);
   let currentSettings = coreStores.currentSettings;
+  // Shared live 12h cap thunk reused by every completion-hold, ledger, and sweep boundary.
+  const getLongRunningJobReclaimCapMs = () => currentSettings.longRunningJobReclaimCapHours * 3_600_000;
+  let completionHoldService: CompletionHoldService | undefined;
   let settingsLoadedFromDefaults = coreStores.settingsLoadedFromDefaults;
   let settingsLoadWarnings = coreStores.settingsLoadWarnings;
   // Issue #2085: corrupt/unreadable settings force fail-closed SAFE MODE until
@@ -943,6 +949,10 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     adapter,
     interactionLog,
     isAwaitingChoice: (sessionId) => monitor.isAwaitingChoice(sessionId),
+    completionHoldNotice: {
+      peek: (sessionId) => completionHoldService?.peekAgentNotice(sessionId),
+      markDelivered: (taskId, expectedMarkedAt) => completionHoldService?.markAgentNoticeDelivered(taskId, expectedMarkedAt),
+    },
     retry: {
       sendEnter: (sessionId) => adapter.sendKeystroke(sessionId, 'Enter'),
       capturePane: (sessionId) => adapter.captureDisplay(sessionId),
@@ -1068,6 +1078,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     safeMode: getSafeModeStatus(),
     terminalInputSnapshots: terminalInputCoordinator,
     userInputDeliveryProvider: userInputDeliveries,
+    getLongRunningJobReclaimCapMs,
     ...(precomputedClientAgents ? { precomputedClientAgents } : {}),
   });
   const buildScopedSnapshot = (scope: Scope, precomputedClientAgents?: AgentState[]): SnapshotMessage =>
@@ -1163,6 +1174,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     prLessonsState,
     getRegistryActiveProjects,
     getRegistryActiveRepos,
+    getLongRunningJobReclaimCapMs,
     ossAttemptStore,
     // slice 2 (hermes-fleet#15): snapshot source for the observed lane's
     // `observed.snapshot` broadcast. Deferred closure — `observedActivityStore`
@@ -1207,7 +1219,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     broadcastObservedActivity,
   } = realtime;
   const selectionController = new DashboardSelectionController({
-    getAgents: () => getSnapshotAgentsForClient({ monitor }),
+    getAgents: () => getSnapshotAgentsForClient({ monitor, getLongRunningJobReclaimCapMs }),
   });
 
   // Issue #1785: pause non-critical background timers when event-loop delay p95
@@ -1649,7 +1661,9 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   }
 
   // Reconcile with live backend sessions
-  const reconcileResult = await reconcile(taskStore, terminalBackend, worktreeRegistry);
+  const reconcileResult = await reconcile(taskStore, terminalBackend, worktreeRegistry, undefined, {
+    maxHoldMs: getLongRunningJobReclaimCapMs(),
+  });
   // Boot-only sweep (issue #1526 Phase C / #1528): launches that died with
   // the previous process leave open/zero-session tasks that reconcile()'s
   // dead-session logic never touches. Terminate them here and merge into
@@ -1663,7 +1677,9 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   // The returned id list is also threaded into `runStartupRecoveryPhase` so
   // its post-recovery audit knows exactly which terminations this sweep is
   // contractually covering.
-  const staleOpenLaunchTaskIds = reconcileStaleOpenLaunches(taskStore, join(kookrDir, 'disposition.jsonl'));
+  const staleOpenLaunchTaskIds = reconcileStaleOpenLaunches(taskStore, join(kookrDir, 'disposition.jsonl'), {
+    maxHoldMs: getLongRunningJobReclaimCapMs(),
+  });
   reconcileResult.tasksTerminated.push(...staleOpenLaunchTaskIds);
   if (reconcileResult.resumed.length > 0) {
     console.log(`Resumed monitoring: ${reconcileResult.resumed.join(', ')}`);
@@ -2064,6 +2080,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     attemptRepository,
     issueClaimRegistry: issueClaimServices?.registry,
     getCleanupWorktreeOnComplete,
+    getLongRunningJobReclaimCapMs,
     reflectWorktreesDir,
     onTaskOutcome: (taskId, outcome) => {
       onTaskOutcomeHolder?.(taskId, outcome);
@@ -2235,10 +2252,13 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     getReservedSlotSources,
     getCapacityLedger: () => {
       const now = Date.now();
+      const maxHoldMs = getLongRunningJobReclaimCapMs();
       return buildCapacityLedger(taskStore.viewTasks(), {
         now,
         maxActiveTasks: getMaxActiveTasks(),
-        isHungSuspect: (task) => resolveTaskAttentionSignals(task, { queue, watchdog, monitor }, now).hungSuspect,
+        isCompletionHeld: (task) => isCompletionHoldActive(task, now, maxHoldMs),
+        isHungSuspect: (task) =>
+          resolveTaskAttentionSignals(task, { queue, watchdog, monitor, getLongRunningJobReclaimCapMs }, now).hungSuspect,
         isLaunching: (task) => taskStore.hasFreshActiveLaunchReservation(task.id),
         reservedActiveSlots: getReservedActiveSlots(),
         reservedSlotSources: getReservedSlotSources(),
@@ -2472,6 +2492,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   // routes and the WS handler can start/stop chains; its sweep is started only
   // after the startup recovery phase below (recovery may reopen a chain tip).
   const playbookChainService = new PlaybookChainService({
+    getLongRunningJobReclaimCapMs,
     taskStore,
     launchTask: (opts, serverOpts) => launchTask(launchServiceDeps, opts, serverOpts),
     resolveAutomationProjectId: (cwd) => getProjectId(cwd),
@@ -2497,12 +2518,19 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       // The dirty-worktree check awaited git; re-validate before completing.
       if (!stillValid()) return false;
       // The chain launches the next iteration itself: no auto-retry beside it.
-      await completeTaskWithoutAutoRetry(task.id, {
-        actorSource: 'system',
-        completionPath: how === 'signalled' ? 'normal' : 'recovery',
-        lessonGateExempt: how === 'signalled' ? 'chain_signal_complete' : 'chain_idle_complete',
-        interactionLogReason: how === 'signalled' ? 'chain_signal_complete' : 'chain_idle_complete',
-      });
+      try {
+        await completeTaskWithoutAutoRetry(task.id, {
+          actorSource: 'system',
+          completionPath: how === 'signalled' ? 'normal' : 'recovery',
+          lessonGateExempt: how === 'signalled' ? 'chain_signal_complete' : 'chain_idle_complete',
+          interactionLogReason: how === 'signalled' ? 'chain_signal_complete' : 'chain_idle_complete',
+          respectCompletionHold: true,
+          maxHoldMs: getLongRunningJobReclaimCapMs(),
+        });
+      } catch (err) {
+        if (err instanceof CompletionHeldError) return false;
+        throw err;
+      }
       return true;
     },
     // Called only after startup (sweeps, routes), by which time the snapshot
@@ -2928,11 +2956,13 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   ): boolean => {
     try {
       const now = Date.now();
+      const maxHoldMs = getLongRunningJobReclaimCapMs();
       const capacity = buildCapacityLedger(taskStore.viewTasks(), {
         now,
         maxActiveTasks: getMaxActiveTasks(),
+        isCompletionHeld: (task) => isCompletionHoldActive(task, now, maxHoldMs),
         isHungSuspect: (task) =>
-          resolveTaskAttentionSignals(task, { queue, watchdog, monitor }, now).hungSuspect,
+          resolveTaskAttentionSignals(task, { queue, watchdog, monitor, getLongRunningJobReclaimCapMs }, now).hungSuspect,
         isLaunching: (task) => taskStore.hasFreshActiveLaunchReservation(task.id),
         reservedActiveSlots: getReservedActiveSlots(),
         reservedSlotSources: getReservedSlotSources(),
@@ -2963,11 +2993,13 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   const getCapacityAllowsFinishedAwaitingAckEarlyReclaim = (): boolean => {
     try {
       const now = Date.now();
+      const maxHoldMs = getLongRunningJobReclaimCapMs();
       const capacity = buildCapacityLedger(taskStore.viewTasks(), {
         now,
         maxActiveTasks: getMaxActiveTasks(),
+        isCompletionHeld: (task) => isCompletionHoldActive(task, now, maxHoldMs),
         isHungSuspect: (task) =>
-          resolveTaskAttentionSignals(task, { queue, watchdog, monitor }, now).hungSuspect,
+          resolveTaskAttentionSignals(task, { queue, watchdog, monitor, getLongRunningJobReclaimCapMs }, now).hungSuspect,
         isLaunching: (task) => taskStore.hasFreshActiveLaunchReservation(task.id),
         reservedActiveSlots: getReservedActiveSlots(),
         reservedSlotSources: getReservedSlotSources(),
@@ -3225,6 +3257,47 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     : Buffer.alloc(32, 0);
   const findingEvidenceReviewLogStore = ReviewLogStore.forKookrDir(kookrDir);
   const supervisorFeedbackCaseStore = SupervisorFeedbackCaseStore.forKookrDir(kookrDir);
+  const auditLogPath = join(kookrDir, 'audit.jsonl');
+  completionHoldService = new CompletionHoldService({
+    taskStore,
+    monitor,
+    attentionQueue: queue,
+    getLongRunningJobReclaimCapMs,
+    faaAckReapWarningCoordinator,
+    hungSuspectTtlReapWarningCoordinator,
+    reapWarningCoordinator,
+    auditLogPath,
+    onFaaReapWarningCleared: (taskId, reason) =>
+      appendAuditRow(auditLogPath, {
+        type: 'task.finishedAwaitingAckReapWarningCleared',
+        timestamp: new Date().toISOString(),
+        actor: 'system:finished-awaiting-ack-ack-reaper',
+        taskId,
+        reason,
+      }),
+    onReapWarningCleared: (taskId, reason) =>
+      appendAuditRow(auditLogPath, {
+        type: 'task.hungTaskReapWarningCleared',
+        timestamp: new Date().toISOString(),
+        actor: 'system:hung-task-reaper',
+        taskId,
+        reason,
+      }),
+    supervisorFeedbackCaseStore,
+    githubStateStore,
+    broadcastTaskUpdate: (taskId) => {
+      const states = getSnapshotAgentsForClient({
+        monitor,
+        activityMetaProvider: hookIngestion,
+        pendingSignalProvider: taskStore,
+        userInputDeliveryProvider: userInputDeliveries,
+        getLongRunningJobReclaimCapMs,
+      }).filter((agent) => agent.taskId === taskId);
+      for (const state of states) {
+        broadcastToAll({ type: 'update', agentId: state.agentId, state });
+      }
+    },
+  });
   const detectionStatsStore = DetectionStatsStore.forKookrDir(kookrDir);
   // Restore cumulative detector telemetry so FP/FN/suppression rates survive
   // the daily restarts; a missing/corrupt file just leaves counters at zero.
@@ -3521,7 +3594,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     reapWarningCoordinator,
     faaAckReapWarningCoordinator,
     hungSuspectTtlReapWarningCoordinator,
-    getLongRunningJobReclaimCapMs: () => currentSettings.longRunningJobReclaimCapHours * 3_600_000,
+    getLongRunningJobReclaimCapMs,
+    completionHoldService,
     faaAckReaperMetrics,
     hungTaskReaperMetrics,
     lucyPermissionNotices: lucyPermissionNotifier,
@@ -4346,6 +4420,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     // Same hooksDir root the HTTP signal route uses so outbox drains cannot
     // bypass the lesson-decision gate (issue #1608).
     kookrDir,
+    getLongRunningJobReclaimCapMs,
     onTaskOutcome: (taskId, outcome) => {
       try {
         onTaskOutcomeHolder?.(taskId, outcome);
@@ -4524,6 +4599,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       activityMetaProvider: hookIngestion,
       coordinator: { taskStore, auditTailProvider: hookIngestion, suppressions: coordinatorSuppressions },
       relationTaskStore: taskStore,
+      getLongRunningJobReclaimCapMs,
     }),
     auditLogPath: join(kookrDir, 'audit.jsonl'),
     // The dashboard's "Move this task to..." (switchClaudeAccount). Read on
@@ -4539,6 +4615,8 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     reapWarningCoordinator,
     faaAckReapWarningCoordinator,
     hungSuspectTtlReapWarningCoordinator,
+    completionHoldService,
+    getLongRunningJobReclaimCapMs,
     terminalInputCoordinator,
     userInputDeliveries,
     buildScopedSnapshot,

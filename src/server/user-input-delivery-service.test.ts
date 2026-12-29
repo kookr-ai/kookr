@@ -61,9 +61,9 @@ describe('UserInputDeliveryService', () => {
     });
     await service.submitMessage('s1', 'continue\n', 'respond');
 
-    const source = service.observeProviderUserPrompt('s1', 'continue', 'hook-1');
+    const observed = service.observeProviderUserPrompt('s1', 'continue', 'hook-1');
 
-    expect(source).toBe('respond');
+    expect(observed?.source).toBe('respond');
     expect(service.getSnapshot('s1')[0]).toMatchObject({
       status: 'submitted_by_agent',
       submittedHookLineId: 'hook-1',
@@ -79,7 +79,7 @@ describe('UserInputDeliveryService', () => {
     await service.submitMessage('s1', 'continue', 'respond');
 
     expect(service.observeProviderUserPrompt('s1', 'different', 'hook-1')).toBeUndefined();
-    expect(service.observeProviderUserPrompt('s1', 'continue', 'hook-2')).toBe('respond');
+    expect(service.observeProviderUserPrompt('s1', 'continue', 'hook-2')?.source).toBe('respond');
     expect(service.observeProviderUserPrompt('s1', 'continue', 'hook-2')).toBeUndefined();
   });
 

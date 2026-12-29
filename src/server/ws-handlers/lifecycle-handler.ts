@@ -77,6 +77,10 @@ export interface LifecycleHandlerDeps {
   faaAckReapWarningCoordinator?: ReapWarningCoordinator;
   /** hungSuspect TTL reclaim coordinator for the `keepTaskAlive` veto (issue #4241). */
   hungSuspectTtlReapWarningCoordinator?: ReapWarningCoordinator;
+  /** Single process-wide owner for operator "not complete yet" holds. */
+  completionHoldService?: import('../completion-hold-service.js').CompletionHoldService;
+  /** Live `longRunningJobReclaimCapHours * 3_600_000` ceiling for completion holds. */
+  getLongRunningJobReclaimCapMs?: () => number;
   /** Where feedback bundles are written. Typically `<kookrDir>/feedback`. Optional — feedback is fail-open. */
   feedbackDir?: string;
   /** Where anytime task snapshot bundles are written. Typically `<kookrDir>/task-snapshots`. */
@@ -101,6 +105,8 @@ type LifecycleMessage = Extract<ClientMessage, {
     | 'batchAbortTasks'
     | 'reopenTask'
     | 'dismissAgentSignal'
+    | 'markTaskIncomplete'
+    | 'clearCompletionHold'
     | 'keepTaskAlive'
     | 'renameTask'
     | 'setTaskPriority'
@@ -334,6 +340,7 @@ export class LifecycleHandler {
             monitor: this.deps.monitor,
             activityMetaProvider: this.deps.activityMetaProvider,
             pendingSignalProvider: this.deps.taskStore,
+            getLongRunningJobReclaimCapMs: this.deps.getLongRunningJobReclaimCapMs,
           });
           const state = snapshot.find((s) => s.agentId === next.agentId);
           if (state) {
@@ -408,11 +415,74 @@ export class LifecycleHandler {
         return { duplicate: false };
 
       case 'dismissAgentSignal': {
-        // User dismissed the agent's pending signal (RFC:
-        // rfc-agent-signal-surface). Clear it and push an immediate update so
-        // the banner disappears without waiting for the next periodic snapshot.
+        // Route active completion_ready dismissals through CompletionHoldService
+        // so both layers stay consistent; non-inProgress orphan signals fall back
+        // to clearing the stale pendingSignal directly (RFC §2).
+        const task = this.deps.taskStore.getTask(msg.taskId);
+        if (
+          this.deps.completionHoldService
+          && task?.status === 'inProgress'
+          && task.pendingSignal?.kind === 'completion_ready'
+          && !isSharedTaskId(msg.taskId)
+        ) {
+          const actor = this.deps.deletionAuditActor?.();
+          const res = this.deps.completionHoldService.markTaskIncomplete(msg.taskId, {
+            actor: actor ? `${actor.source}:${actor.actorId}` : 'operator:dismiss',
+          });
+          if (!res.ok) {
+            this.deps.send({
+              type: 'alert',
+              agentId: task.sessions[task.sessions.length - 1]?.tmuxSession ?? '',
+              summary: 'Cannot mark task not complete',
+              details: res.error,
+              severity: 'warning',
+            });
+          }
+          return { duplicate: false };
+        }
         if (this.deps.taskStore.clearPendingSignal(msg.taskId)) {
           this.broadcastTaskUpdate(msg.taskId);
+        }
+        return { duplicate: false };
+      }
+
+      case 'markTaskIncomplete': {
+        if (!this.deps.completionHoldService) {
+          throw new Error('Completion hold service unavailable');
+        }
+        const actor = this.deps.deletionAuditActor?.();
+        const res = this.deps.completionHoldService.markTaskIncomplete(msg.taskId, {
+          reason: msg.reason,
+          holdDurationMs: msg.holdDurationMs,
+          actor: actor ? `${actor.source}:${actor.actorId}` : 'operator:ws',
+        });
+        if (!res.ok) {
+          const task = this.deps.taskStore.getTask(msg.taskId);
+          this.deps.send({
+            type: 'alert',
+            agentId: task?.sessions[task.sessions.length - 1]?.tmuxSession ?? '',
+            summary: 'Cannot mark task not complete',
+            details: res.error,
+            severity: 'warning',
+          });
+        }
+        return { duplicate: false };
+      }
+
+      case 'clearCompletionHold': {
+        if (!this.deps.completionHoldService) {
+          throw new Error('Completion hold service unavailable');
+        }
+        const res = this.deps.completionHoldService.clearCompletionHold(msg.taskId);
+        if (!res.ok) {
+          const task = this.deps.taskStore.getTask(msg.taskId);
+          this.deps.send({
+            type: 'alert',
+            agentId: task?.sessions[task.sessions.length - 1]?.tmuxSession ?? '',
+            summary: 'Cannot resume completion review',
+            details: res.error,
+            severity: 'warning',
+          });
         }
         return { duplicate: false };
       }
@@ -622,6 +692,7 @@ export class LifecycleHandler {
       monitor: this.deps.monitor,
       activityMetaProvider: this.deps.activityMetaProvider,
       pendingSignalProvider: this.deps.taskStore,
+      getLongRunningJobReclaimCapMs: this.deps.getLongRunningJobReclaimCapMs,
     }).filter((agent) => agent.taskId === taskId);
     for (const state of states) {
       this.deps.broadcastToAll({ type: 'update', agentId: state.agentId, state });

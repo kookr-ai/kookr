@@ -3,6 +3,7 @@ import type { AgentEvent } from './agent-events.js';
 import type { AgentActivityMeta } from './hook-events.js';
 import type { Anomaly, AnomalySeverity, FindingEvidenceAuditRecord } from './anomalies.js';
 import type { PendingAgentSignal } from './agent-signal.js';
+import type { TaskCompletionHoldView } from './completion-hold.js';
 import type { OperatorNeeded } from './operator-needed.js';
 import type { TaskStuckReason } from './task-stuck-reason.js';
 import type { CompletionDigest } from './completion-digest.js';
@@ -164,6 +165,18 @@ export interface AgentState {
    * raw live `MonitorAgentState` never carries it. Absent when no signal is raised.
    */
   pendingSignal?: PendingAgentSignal;
+  /**
+   * Active completion hold projected from `Task.completionHold` with internal
+   * flags stripped and live `effectiveExpiresAt` computed server-side. Absent
+   * once expired or cleared.
+   */
+  completionHold?: TaskCompletionHoldView;
+  /**
+   * True when the current `completed_turn`'s `latestCompletionSignal.id`
+   * matches `Task.revertedCompletionSignalId` (even after `completionHold`
+   * expires), keeping the UI neutral instead of flashing "SIGNALED COMPLETE".
+   */
+  completionSignalReverted?: boolean;
   /**
    * True when this task was launched unattended/autonomous (issue #1562),
    * projected from the task record so the dashboard can label the task and

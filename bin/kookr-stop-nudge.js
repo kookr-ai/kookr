@@ -140,12 +140,12 @@ function isTerminalStatus(status) {
 }
 
 async function fetchTask(baseUrl, taskId) {
-  // No single-task GET endpoint exists; read the list and find ours.
-  const res = await fetch(`${baseUrl}/api/tasks`, { signal: AbortSignal.timeout(API_TIMEOUT_MS) });
+  const res = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(taskId)}`, {
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+  });
   if (!res.ok) return null;
-  const list = await res.json();
-  if (!Array.isArray(list)) return null;
-  return list.find((t) => t && t.id === taskId) ?? null;
+  const task = await res.json();
+  return task && typeof task === 'object' ? task : null;
 }
 
 async function main(env = process.env) {
@@ -207,6 +207,9 @@ async function main(env = process.env) {
   }
   if (!task) return done(false);
   if (isTerminalStatus(task.status)) return done(false);
+  // Operator marked this task "not complete yet" — stay silent without writing
+  // the once-per-task marker so future stops behave normally once hold clears.
+  if (task.completionHold) return done(false);
   if (task.pendingSignal) {
     // Already signaled — nothing to remind. When the raised signal is an
     // accepted completion_ready, persist the once-per-task marker now. Its

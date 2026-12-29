@@ -701,7 +701,7 @@ export type ClientMessage =
   | EmptyEnterIntentRequest
   | { type: 'skip'; agentId: string }
   | { type: 'skipAll'; agentIds: string[] }
-  | { type: 'snooze'; agentId: string; taskId?: string; durationMs: number; reason?: string; resumeMonitoring?: boolean }
+  | { type: 'snooze'; agentId: string; taskId?: string; durationMs: number; reason?: string; resumeMonitoring?: boolean; markIncomplete?: boolean }
   | { type: 'cancelSnooze'; agentId: string; taskId?: string }
   | {
       type: 'launch';
@@ -749,6 +749,8 @@ export type ClientMessage =
   | { type: 'batchAbortTasks'; taskIds: string[]; reason?: string }
   | { type: 'reopenTask'; taskId: string }
   | { type: 'dismissAgentSignal'; taskId: string }
+  | { type: 'markTaskIncomplete'; taskId: string; reason?: string; holdDurationMs?: number }
+  | { type: 'clearCompletionHold'; taskId: string }
   /** Veto a pending hung-task reap: extend its grace deadline (RFC rfc-reap-grace-warning.md). */
   | { type: 'keepTaskAlive'; taskId: string }
   | { type: 'deleteTask'; taskId: string }
@@ -906,6 +908,8 @@ export const CLIENT_MESSAGE_TYPES = [
   'batchAbortTasks',
   'reopenTask',
   'dismissAgentSignal',
+  'markTaskIncomplete',
+  'clearCompletionHold',
   'keepTaskAlive',
   'deleteTask',
   'renameTask',

@@ -11,6 +11,8 @@ export type DetailHeaderActionId =
   | 'markDone'
   | 'relaunch'
   | 'reopen'
+  | 'markNotComplete'
+  | 'resumeReview'
   | 'reflect'
   | 'migrate'
   | 'cancel';
@@ -25,11 +27,21 @@ export interface DetailHeaderActionsInput {
   taskStatus?: TaskStatus;
   /** At least one other agent type can continue this task (Migrate to…). */
   canMigrate: boolean;
+  /** Offer "Mark not complete" when task visually presents as complete. */
+  showMarkNotComplete?: boolean;
+  /** Offer "Resume review" when an operator completion hold is active. */
+  hasCompletionHold?: boolean;
 }
 
 const NONE: DetailHeaderActions = { primary: null, menu: [] };
 
-export function deriveDetailHeaderActions({ taskId, taskStatus, canMigrate }: DetailHeaderActionsInput): DetailHeaderActions {
+export function deriveDetailHeaderActions({
+  taskId,
+  taskStatus,
+  canMigrate,
+  showMarkNotComplete,
+  hasCompletionHold,
+}: DetailHeaderActionsInput): DetailHeaderActions {
   if (!taskId) return NONE;
   // Migrate is offered only for a dead process: a live session cannot migrate.
   const migrate: DetailHeaderActionId[] = canMigrate ? ['migrate'] : [];
@@ -43,8 +55,14 @@ export function deriveDetailHeaderActions({ taskId, taskStatus, canMigrate }: De
       return { primary: 'relaunch', menu: ['reopen', 'reflect', ...migrate] };
     case 'completed':
       return { primary: 'relaunch', menu: ['reopen', 'reflect'] };
-    default:
+    default: {
       // inProgress, open, or a status the client does not know yet.
-      return { primary: 'complete', menu: ['reflect', 'cancel'] };
+      const holdActions: DetailHeaderActionId[] = hasCompletionHold
+        ? ['resumeReview']
+        : showMarkNotComplete
+          ? ['markNotComplete']
+          : [];
+      return { primary: 'complete', menu: [...holdActions, 'reflect', 'cancel'] };
+    }
   }
 }

@@ -107,6 +107,11 @@ export const KOOKR_COMPLETION_COMMANDS: readonly CommandCompletion[] = [
     flags: ['--for', '--reason', '--json', '-h', '--help'],
   },
   {
+    // RFC rfc-incomplete-task-signal; keep in sync with src/cli/kookr-not-complete.ts.
+    name: 'not-complete',
+    flags: ['--for', '--reason', '--json', '-h', '--help'],
+  },
+  {
     // Ready queue (#3933); keep in sync with src/cli/kookr-queue.ts.
     name: 'queue',
     subcommands: ['list', 'remove'],
@@ -582,6 +587,7 @@ function renderBashCompletion(): string {
   const stopFlags = flagsFor('stop');
   const abortFlags = flagsFor('abort');
   const keepAliveFlags = flagsFor('keep-alive');
+  const notCompleteFlags = flagsFor('not-complete');
   const queueSubcommands = subcommandsFor('queue');
   const queueFlags = flagsFor('queue');
   const interruptedSubcommands = subcommandsFor('interrupted');
@@ -752,6 +758,9 @@ _kookr()
       ;;
     keep-alive)
       COMPREPLY=( $(compgen -W "${keepAliveFlags}" -- "\${cur}") )
+      ;;
+    not-complete)
+      COMPREPLY=( $(compgen -W "${notCompleteFlags}" -- "\${cur}") )
       ;;
     queue)
       if [[ "\${COMP_CWORD}" == 2 ]]; then
@@ -1080,6 +1089,7 @@ function renderZshCompletion(): string {
   const stopFlags = flagsFor('stop');
   const abortFlags = flagsFor('abort');
   const keepAliveFlags = flagsFor('keep-alive');
+  const notCompleteFlags = flagsFor('not-complete');
   const queueSubcommands = subcommandsFor('queue');
   const queueFlags = flagsFor('queue');
   const interruptedSubcommands = subcommandsFor('interrupted');
@@ -1206,6 +1216,9 @@ _kookr()
       ;;
     keep-alive)
       compadd -- ${keepAliveFlags}
+      ;;
+    not-complete)
+      compadd -- ${notCompleteFlags}
       ;;
     queue)
       if (( CURRENT == 3 )); then

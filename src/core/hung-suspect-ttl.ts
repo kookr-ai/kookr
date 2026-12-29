@@ -87,7 +87,8 @@ export type HungSuspectReclaimSkipReason =
   | 'skipped_exempt_anomaly'
   | 'skipped_provider_paused'
   | 'skipped_supervision_wake_scheduled'
-  | 'skipped_long_running_job';
+  | 'skipped_long_running_job'
+  | 'skipped_completion_held';
 
 export const HUNG_SUSPECT_RECLAIM_SKIP_REASONS: readonly HungSuspectReclaimSkipReason[] = [
   'skipped_no_liveness',
@@ -98,6 +99,7 @@ export const HUNG_SUSPECT_RECLAIM_SKIP_REASONS: readonly HungSuspectReclaimSkipR
   'skipped_provider_paused',
   'skipped_supervision_wake_scheduled',
   'skipped_long_running_job',
+  'skipped_completion_held',
 ] as const;
 
 export type HungSuspectReclaimSkipCounts = Record<HungSuspectReclaimSkipReason, number>;
@@ -112,6 +114,7 @@ export function emptyHungSuspectReclaimSkipCounts(): HungSuspectReclaimSkipCount
     skipped_provider_paused: 0,
     skipped_supervision_wake_scheduled: 0,
     skipped_long_running_job: 0,
+    skipped_completion_held: 0,
   };
 }
 
@@ -224,6 +227,8 @@ export interface ListExpiredHungSuspectTasksOpts {
   getSessionJobs?: (task: Task) => readonly SessionJob[] | undefined;
   /** Hard cap on the long-running-job hold, as silence age (default 12h). */
   longRunningJobCapMs?: number;
+  /** True when the task carries an active operator completion hold (RFC rfc-incomplete-task-signal). */
+  isCompletionHeld?: (task: Task) => boolean;
 }
 
 /**
@@ -269,6 +274,13 @@ export function selectExpiredHungSuspectTasks(
     if (!opts.isHungSuspect(task)) continue;
 
     candidatesConsidered += 1;
+
+    // Operator marked task "not complete yet" — hold pauses all automated reclaims.
+    if (opts.isCompletionHeld?.(task) === true) {
+      skips.skipped_completion_held += 1;
+      outcomes.push({ taskId: task.id, outcome: 'skipped_completion_held' });
+      continue;
+    }
 
     // Provider pause stays a hard bar (#1667 / issue #2072: do not widen).
     if (opts.isProviderPaused?.(task)) {

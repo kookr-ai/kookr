@@ -2,18 +2,21 @@ import type { Task } from '../core/tasks.js';
 import type { AttentionQueue } from '../core/attention-queue.js';
 import type { Watchdog } from '../core/watchdog.js';
 import { isTaskHungSuspect, type HungTaskLivenessEvidence } from '../core/hung-task-reaper.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../core/completion-hold.js';
 import { isProviderPaused as classifyIsProviderPaused } from '../core/provider-pause.js';
 import type { AnomalyReconciliation } from '../core/anomaly-types.js';
+import type { TaskCompletionHold } from '../shared/contracts/completion-hold.js';
 
 /**
  * Structural task shape this module needs — deliberately narrower than
- * `Task` (just `status`/`pendingSignal`/session-tmux-ids) so callers that
- * already hold a projected shape (`ApiTask`, `CompactApiTask`) can pass it
- * straight through without widening to a full session record.
+ * `Task` (just `status`/`pendingSignal`/`completionHold`/session-tmux-ids) so
+ * callers that already hold a projected shape (`ApiTask`, `CompactApiTask`) can
+ * pass it straight through without widening to a full session record.
  */
 export interface TaskAttentionSubject {
   status: Task['status'];
   pendingSignal?: Task['pendingSignal'];
+  completionHold?: Pick<TaskCompletionHold, 'markedAt' | 'holdUntil' | 'reason'>;
   sessions: Array<{ tmuxSession: string }>;
 }
 
@@ -80,12 +83,17 @@ export function resolveTaskAttentionSignals(
       effectiveStaleThresholdMs?(agentId: string): number;
     };
     monitor?: { isEvidencedWaitSuppressed?(agentId: string, now?: number): boolean };
+    /** Live `longRunningJobReclaimCapHours * 3_600_000` ceiling for active-hold evaluation. */
+    getLongRunningJobReclaimCapMs?: () => number;
+    maxHoldMs?: number;
   },
   now: number,
 ): TaskAttentionSignals {
   const agentId = task.sessions[task.sessions.length - 1]?.tmuxSession;
   if (!agentId) return NO_SIGNALS;
 
+  const maxHoldMs = deps.maxHoldMs ?? deps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
+  const completionHeld = isCompletionHoldActive(task, now, maxHoldMs);
   const queued = deps.queue?.peek(agentId) ?? null;
   const queuedAnomalyType = queued?.type ?? null;
   const state = deps.watchdog?.getState(agentId);
@@ -97,6 +105,7 @@ export function resolveTaskAttentionSignals(
     {
       queuedAnomalyType,
       liveness,
+      completionHeld,
       toolInProgress: deps.watchdog?.hasToolInProgress(agentId) ?? false,
       // A turn parked on its own background work is silent by design — keep
       // it out of hungSuspect (and the TTL reclaim that keys off it) while
@@ -108,7 +117,7 @@ export function resolveTaskAttentionSignals(
         deps.watchdog?.effectiveStaleThresholdMs?.(agentId) ?? 0,
       ),
     },
-    { now },
+    { now, maxHoldMs },
   );
   const providerPaused = classifyIsProviderPaused({
     anomalyType: queuedAnomalyType,

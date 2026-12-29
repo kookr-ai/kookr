@@ -154,6 +154,7 @@ const ClientMessageSchemaImpl = z.union([
     durationMs: z.number(),
     reason: z.string().optional(),
     resumeMonitoring: z.boolean().optional(),
+    markIncomplete: z.boolean().optional(),
   }),
   z.object({ type: z.literal('cancelSnooze'), agentId: z.string(), taskId: z.string().optional() }),
   z.object({
@@ -235,6 +236,13 @@ const ClientMessageSchemaImpl = z.union([
   }),
   z.object({ type: z.literal('reopenTask'), taskId: z.string() }),
   z.object({ type: z.literal('dismissAgentSignal'), taskId: z.string() }),
+  z.object({
+    type: z.literal('markTaskIncomplete'),
+    taskId: z.string(),
+    reason: z.string().optional(),
+    holdDurationMs: z.number().positive().finite().optional(),
+  }),
+  z.object({ type: z.literal('clearCompletionHold'), taskId: z.string() }),
   z.object({ type: z.literal('keepTaskAlive'), taskId: z.string() }),
   z.object({ type: z.literal('deleteTask'), taskId: z.string() }),
   z.object({ type: z.literal('renameTask'), taskId: z.string(), name: z.string() }),

@@ -21,6 +21,34 @@ export interface SupervisorFeedbackCaseSnapshotV1 {
   auditRecordId?: string;
 }
 
+export type FalseCompletionSourceV1 = 'explicit_signal' | 'derived_completed_turn' | 'both';
+
+export interface FalseCompletionObjectiveStateV1 {
+  openPrCount?: number;
+  mergedPrCount?: number;
+  runningSubagentCount?: number;
+  osJobHeld?: boolean;
+}
+
+export interface FalseCompletionCaseRecordV1 {
+  schemaVersion: typeof SUPERVISOR_FEEDBACK_CASE_SCHEMA_VERSION;
+  kind: 'false_completion';
+  taskId: string;
+  agentId: string;
+  agentType?: string;
+  playbookId?: string;
+  projectId?: string;
+  timestamp: string;
+  source: FalseCompletionSourceV1;
+  fromSnooze?: boolean;
+  revertCount: number;
+  pendingSignalSource?: 'http' | 'outbox';
+  deliveryAuthorization?: string;
+  objectiveState?: FalseCompletionObjectiveStateV1;
+  userReason?: string;
+  snapshot: SupervisorFeedbackCaseSnapshotV1;
+}
+
 export type SupervisorFeedbackCaseRecordV1 =
   | {
       schemaVersion: typeof SUPERVISOR_FEEDBACK_CASE_SCHEMA_VERSION;
@@ -40,7 +68,22 @@ export type SupervisorFeedbackCaseRecordV1 =
       userReason: string;
       suspectedType?: AnomalyType;
       snapshot: SupervisorFeedbackCaseSnapshotV1;
-    };
+    }
+  | FalseCompletionCaseRecordV1;
+
+export type AnomalyFeedbackCaseRecordV1 = Exclude<SupervisorFeedbackCaseRecordV1, FalseCompletionCaseRecordV1>;
+
+export function isFalseCompletionCase(
+  record: SupervisorFeedbackCaseRecordV1,
+): record is FalseCompletionCaseRecordV1 {
+  return record.kind === 'false_completion';
+}
+
+export function isAnomalyFeedbackCase(
+  record: SupervisorFeedbackCaseRecordV1,
+): record is AnomalyFeedbackCaseRecordV1 {
+  return record.kind === 'false_positive' || record.kind === 'false_negative';
+}
 
 export interface SupervisorFeedbackCaseReadDiagnostic {
   lineNumber: number;
@@ -125,6 +168,40 @@ function isSupervisorFeedbackCaseRecord(value: unknown): value is SupervisorFeed
   if (value.kind === 'false_negative') {
     if (typeof value.userReason !== 'string' || value.userReason === '') return false;
     if (value.suspectedType !== undefined && typeof value.suspectedType !== 'string') return false;
+    return true;
+  }
+  if (value.kind === 'false_completion') {
+    if (typeof value.taskId !== 'string' || value.taskId === '') return false;
+    if (
+      value.source !== 'explicit_signal'
+      && value.source !== 'derived_completed_turn'
+      && value.source !== 'both'
+    ) {
+      return false;
+    }
+    if (
+      typeof value.revertCount !== 'number'
+      || !Number.isInteger(value.revertCount)
+      || value.revertCount < 0
+    ) {
+      return false;
+    }
+    if (value.fromSnooze !== undefined && typeof value.fromSnooze !== 'boolean') return false;
+    if (value.agentType !== undefined && typeof value.agentType !== 'string') return false;
+    if (value.playbookId !== undefined && typeof value.playbookId !== 'string') return false;
+    if (value.projectId !== undefined && typeof value.projectId !== 'string') return false;
+    if (
+      value.pendingSignalSource !== undefined
+      && value.pendingSignalSource !== 'http'
+      && value.pendingSignalSource !== 'outbox'
+    ) {
+      return false;
+    }
+    if (value.deliveryAuthorization !== undefined && typeof value.deliveryAuthorization !== 'string') {
+      return false;
+    }
+    if (value.userReason !== undefined && typeof value.userReason !== 'string') return false;
+    if (value.objectiveState !== undefined && !isRecord(value.objectiveState)) return false;
     return true;
   }
   return false;

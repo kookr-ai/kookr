@@ -14,13 +14,14 @@ import {
  * genuinely occupy a concurrency slot are classified, and the class explains
  * WHY the slot is occupied.
  */
-export type TaskCapacityClass = 'working' | 'finishedAwaitingAck' | 'hungSuspect' | 'launching';
+export type TaskCapacityClass = 'working' | 'finishedAwaitingAck' | 'hungSuspect' | 'launching' | 'completionHeld';
 
 export const TASK_CAPACITY_CLASSES: readonly TaskCapacityClass[] = [
   'working',
   'finishedAwaitingAck',
   'hungSuspect',
   'launching',
+  'completionHeld',
 ];
 
 export interface CapacityClassifyDeps {
@@ -28,6 +29,8 @@ export interface CapacityClassifyDeps {
   isHungSuspect: boolean;
   /** True when the task has a fresh slot-occupying launch reservation (`TaskStore.hasFreshActiveLaunchReservation`). */
   isLaunching: boolean;
+  /** True when the `inProgress` task carries an active completion hold (counted in `phantomActive`). */
+  isCompletionHeld?: boolean;
 }
 
 /**
@@ -40,6 +43,7 @@ export function classifyTaskCapacity(
   deps: CapacityClassifyDeps,
 ): TaskCapacityClass | null {
   if (task.status === 'inProgress') {
+    if (deps.isCompletionHeld) return 'completionHeld';
     if (task.pendingSignal?.kind === 'completion_ready') return 'finishedAwaitingAck';
     return deps.isHungSuspect ? 'hungSuspect' : 'working';
   }
@@ -72,7 +76,7 @@ export interface CapacityLedger {
    */
   effectiveWorking: number;
   /**
-   * Phantom occupancy (issue #1935): `hungSuspect + finishedAwaitingAck`.
+   * Phantom occupancy (issue #1935): `hungSuspect + finishedAwaitingAck + completionHeld`.
    * These hold real concurrency slots but produce no forward progress —
    * the 2026-08-03 reflection's 7 hung / 6 working grid had 50% phantom.
    * Always present; 0 when every active task is productive.
@@ -171,6 +175,8 @@ export interface BuildCapacityLedgerDeps {
   isHungSuspect: (task: Task) => boolean;
   /** Per-task launch-reservation check — see {@link CapacityClassifyDeps.isLaunching}. */
   isLaunching: (task: Task) => boolean;
+  /** Per-task completion-hold check — see {@link CapacityClassifyDeps.isCompletionHeld}. */
+  isCompletionHeld?: (task: Task) => boolean;
   /**
    * Stale threshold for FAA root-cause classification (issue #2142). Defaults
    * inside {@link classifyFaaRootCause} to the shared stale-completion window;
@@ -205,6 +211,7 @@ export function buildCapacityLedger(tasks: readonly Task[], deps: BuildCapacityL
     finishedAwaitingAck: 0,
     hungSuspect: 0,
     launching: 0,
+    completionHeld: 0,
   };
   const finishedAwaitingAckByCause = emptyFaaRootCauseTally();
   let pendingQueueDepth = 0;
@@ -217,6 +224,7 @@ export function buildCapacityLedger(tasks: readonly Task[], deps: BuildCapacityL
     const taskClass = classifyTaskCapacity(task, {
       isHungSuspect: deps.isHungSuspect(task),
       isLaunching: deps.isLaunching(task),
+      isCompletionHeld: deps.isCompletionHeld?.(task) === true,
     });
     if (taskClass) {
       byClass[taskClass]++;
@@ -258,7 +266,7 @@ export function buildCapacityLedger(tasks: readonly Task[], deps: BuildCapacityL
   // real occupancy so privileged free and the raw free gauge never oversell
   // slots still held by hungSuspect / finishedAwaitingAck.
   const effectiveWorking = byClass.working + byClass.launching;
-  const phantomActive = byClass.hungSuspect + byClass.finishedAwaitingAck;
+  const phantomActive = byClass.hungSuspect + byClass.finishedAwaitingAck + byClass.completionHeld;
   const active = effectiveWorking + phantomActive;
   const free = Math.max(0, deps.maxActiveTasks - active);
 

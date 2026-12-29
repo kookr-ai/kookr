@@ -504,17 +504,20 @@ async function main({
         result.code === 'lesson_decision_required'
         || result.code === 'lesson_decision_hooks_missing';
       const isHooksMissing = result.code === 'lesson_decision_hooks_missing';
+      const isCompletionHeld = result.code === 'completion_held';
       if (args.json) {
         return exitJson({
           out,
           exit,
           exitCode: EXIT_SERVER_ERROR,
           ok: false,
-          code: isHooksMissing
-            ? 'LESSON_DECISION_HOOKS_MISSING'
-            : isLessonGate
-              ? 'LESSON_DECISION_REQUIRED'
-              : 'SERVER_ERROR',
+          code: isCompletionHeld
+            ? 'COMPLETION_HELD'
+            : isHooksMissing
+              ? 'LESSON_DECISION_HOOKS_MISSING'
+              : isLessonGate
+                ? 'LESSON_DECISION_REQUIRED'
+                : 'SERVER_ERROR',
           message,
           details: {
             status: result.status,
@@ -526,7 +529,9 @@ async function main({
         });
       }
       err.error(`kookr signal: server rejected the signal (HTTP ${result.status}): ${result.message}`);
-      if (isLessonGate) {
+      if (isCompletionHeld) {
+        err.error('This task is currently held as NOT complete by the operator. Wait for new direction before re-signaling.');
+      } else if (isLessonGate) {
         if (result.hint) err.error(result.hint);
         if (isHooksMissing) {
           err.error(

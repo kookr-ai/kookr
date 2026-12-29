@@ -113,6 +113,10 @@ export interface TaskRouteDeps {
    * existing route tests can omit it.
    */
   githubStateStore?: import('../agent-lifecycle.js').LifecycleDeps['githubStateStore'];
+  /** Live `longRunningJobReclaimCapHours * 3_600_000` ceiling for completion holds. */
+  getLongRunningJobReclaimCapMs?: () => number;
+  /** Single process-wide owner for operator "not complete yet" holds. */
+  completionHoldService?: import('../completion-hold-service.js').CompletionHoldService;
   queue?: AttentionQueue;
   adapter: AgentAdapter;
   hookWatcher: HookFileWatcher;
@@ -1129,6 +1133,8 @@ export interface RouteDeps {
   hungSuspectTtlReapWarningCoordinator?: import('../../core/reap-warning-coordinator.js').ReapWarningCoordinator;
   /** Live getter — the 12h silence cap shared by the job hold (#4237) and keep-alive (#4241). */
   getLongRunningJobReclaimCapMs?: () => number;
+  /** Single process-wide owner for operator "not complete yet" holds. */
+  completionHoldService?: import('../completion-hold-service.js').CompletionHoldService;
   /** FAA ack-path reap coordinator — surfaced read-only via /api/diagnostics/reap-warnings (issue #2170). */
   faaAckReapWarningCoordinator?: import('../../core/reap-warning-coordinator.js').ReapWarningCoordinator;
   /** FAA ack-path reaper counters — surfaced read-only via /api/diagnostics/reap-warnings (issue #2170). */

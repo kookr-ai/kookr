@@ -86,12 +86,12 @@ function ReapWarningBanner({
         <div className="reap-warning-detail">
           {warning.heldByPresence ? (
             isFaa ? (
-              <>Auto-close is paused while you have this task open. Acknowledge or reopen it to keep it around.</>
+              <>Auto-close is paused while you have this task open. Acknowledge it or mark it not complete yet.</>
             ) : (
               <>Termination is paused while you have this task open. <strong>Send it a message</strong> to keep working on it.</>
             )
           ) : warning.vetoCapReached ? (
-            <>Will be {actionVerb} in <strong>{formatCountdown(remainingMs)}</strong> to free the slot. It has been kept alive {warning.keptAliveCount}× already — {isFaa ? <><strong>acknowledge it</strong> to keep it</> : <><strong>type a message and send it</strong> to keep working on this task</>}.</>
+            <>Will be {actionVerb} in <strong>{formatCountdown(remainingMs)}</strong> to free the slot. It has been kept alive {warning.keptAliveCount}× already — {isFaa ? <><strong>acknowledge it</strong> or mark it not complete yet</> : <><strong>type a message and send it</strong> to keep working on this task</>}.</>
           ) : (
             <>Will be {actionVerb} in <strong>{formatCountdown(remainingMs)}</strong> to free the slot.
               {warning.keptAliveCount > 0 ? ` (kept alive ${warning.keptAliveCount}×)` : ''}</>
@@ -103,17 +103,29 @@ function ReapWarningBanner({
           </div>
         ) : null}
       </div>
-      <button
-        type="button"
-        className="reap-warning-keepalive"
-        disabled={warning.vetoCapReached}
-        onClick={() => send({ type: 'keepTaskAlive', taskId })}
-        title={warning.vetoCapReached
-          ? 'Keep-alive limit reached — send the task a message instead'
-          : 'Cancel the scheduled termination and give yourself more time'}
-      >
-        Keep it alive
-      </button>
+      {isFaa ? (
+        <button
+          type="button"
+          className="reap-warning-keepalive"
+          data-testid="reap-warning-not-complete"
+          onClick={() => send({ type: 'markTaskIncomplete', taskId })}
+          title="Revert the completion signal and pause auto-close"
+        >
+          Not complete yet
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="reap-warning-keepalive"
+          disabled={warning.vetoCapReached}
+          onClick={() => send({ type: 'keepTaskAlive', taskId })}
+          title={warning.vetoCapReached
+            ? 'Keep-alive limit reached — send the task a message instead'
+            : 'Cancel the scheduled termination and give yourself more time'}
+        >
+          Keep it alive
+        </button>
+      )}
     </div>
   );
 }

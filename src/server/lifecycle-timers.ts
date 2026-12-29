@@ -17,6 +17,7 @@
  */
 import type { Monitor } from '../core/monitor.js';
 import type { Task, TaskStore } from '../core/tasks.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../core/completion-hold.js';
 import type { TerminationReason } from '../core/task-status.js';
 import { operatorDraftRegistry } from './operator-draft-registry.js';
 import type { AgentActivityMeta, AgentEvent, Anomaly, TokenUsage } from '../core/types.js';
@@ -915,7 +916,12 @@ export async function maybeReapHungTask(
     lastPaneChangeAt: state.lastPaneChangeAt,
     lastTokenActivityAt: state.lastTokenActivityAt,
   };
-  const verdict = evaluateHungTaskReap(task, liveness, { now: nowDate.getTime(), thresholdMs });
+  const maxHoldMs = deps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
+  const verdict = evaluateHungTaskReap(task, liveness, {
+    now: nowDate.getTime(),
+    thresholdMs,
+    maxHoldMs,
+  });
   if (!verdict.eligible) return false;
 
   // Issue #4268: an operator with an unsent draft is writing in this task.
@@ -1163,7 +1169,7 @@ export async function runReapWarningMaintenance(
   deps: Pick<TimerDeps,
     'reapWarningCoordinator' | 'getHungTaskReapWarningEnabled' | 'getHungTaskReapMs'
     | 'getHungTaskReapGraceMs' | 'isTaskSelectedByAnyConnection' | 'watchdog' | 'auditLogPath'
-    | 'monitor'>,
+    | 'monitor' | 'getLongRunningJobReclaimCapMs'>,
   taskStore: TaskStore,
   now: () => Date = () => new Date(),
 ): Promise<boolean> {
@@ -1212,6 +1218,7 @@ export async function runReapWarningMaintenance(
       ? (deps.monitor.isEvidencedWaitSuppressed?.(warning.agentId, nowMs) ?? false)
       : false;
     const state = warning ? deps.watchdog.getState(warning.agentId) : undefined;
+    const maxHoldMs = deps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
     const stillEligible = !evidencedWaitSuppressed && state
       ? evaluateHungTaskReap(
         task,
@@ -1220,7 +1227,7 @@ export async function runReapWarningMaintenance(
           lastPaneChangeAt: state.lastPaneChangeAt,
           lastTokenActivityAt: state.lastTokenActivityAt,
         },
-        { now: nowMs, thresholdMs },
+        { now: nowMs, thresholdMs, maxHoldMs },
       ).eligible
       : false; // no watchdog state → agent gone/untracked → treat as recovered
 
@@ -1252,7 +1259,7 @@ export async function runReapWarningMaintenance(
 async function appendReapWarningClearedAudit(
   auditLogPath: string | undefined,
   taskId: string,
-  reason: 'recovered' | 'gone' | 'stale',
+  reason: 'recovered' | 'gone' | 'stale' | 'incomplete',
 ): Promise<void> {
   await appendAuditRow(auditLogPath, {
     type: 'task.hungTaskReapWarningCleared',
@@ -2003,7 +2010,9 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
       ) {
         await deps.worktreeRegistry.refresh(deps.worktreeRegistryRepoPath);
       }
-      const result = await reconcile(taskStore, terminalBackend, deps.worktreeRegistry);
+      const result = await reconcile(taskStore, terminalBackend, deps.worktreeRegistry, undefined, {
+        maxHoldMs: deps.getLongRunningJobReclaimCapMs?.(),
+      });
 
       for (const settled of result.dependencyProbeCleanupSettled ?? []) {
         deps.agentLifecycleDeps?.launchDependencyAdmission?.settleReconciledProbe(
@@ -2396,7 +2405,12 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
         if (!signals) {
           signals = resolveTaskAttentionSignals(
             task,
-            { queue: deps.queue, watchdog: deps.watchdog, monitor: deps.monitor },
+            {
+              queue: deps.queue,
+              watchdog: deps.watchdog,
+              monitor: deps.monitor,
+              getLongRunningJobReclaimCapMs: deps.getLongRunningJobReclaimCapMs,
+            },
             hungSuspectNowMs,
           );
           hungSuspectSignalsCache.set(task.id, signals);
@@ -2487,10 +2501,12 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
         const ttlCoordinator = deps.hungSuspectTtlReapWarningCoordinator;
         const residualNowMs = Date.now();
         let residualHungSuspect = 0;
+        const residualMaxHoldMs = deps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
         // Live-only: hungSuspect residual is inProgress-only capacity math.
         for (const task of taskStore.viewLiveTasks()) {
           if (task.status !== 'inProgress') continue;
           if (task.pendingSignal?.kind === 'completion_ready') continue;
+          if (isCompletionHoldActive(task, residualNowMs, residualMaxHoldMs)) continue;
           if (reclaimedIds.has(task.id)) continue;
           if (isHeldOutOfHungResidual({
             nowMs: residualNowMs,

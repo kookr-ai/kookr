@@ -72,6 +72,7 @@ import {
   evaluateIdleCapacityFinding,
   resolveIdleCapacitySignalInputs,
 } from '../../core/capacity-ledger.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../../core/completion-hold.js';
 import { resolveTaskAttentionSignals } from '../task-attention-signals.js';
 import { MAX_ACTIVE_TASKS } from '../config.js';
 import {
@@ -486,8 +487,23 @@ export function registerDiagnosticsRoutes(app: Hono, deps: RouteDeps): void {
     const capacity = buildCapacityLedger(tasks, {
       now: capacitySampledAtMs,
       maxActiveTasks: deps.getMaxActiveTasks?.() ?? MAX_ACTIVE_TASKS,
+      isCompletionHeld: (task) =>
+        isCompletionHoldActive(
+          task,
+          capacitySampledAtMs,
+          deps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS,
+        ),
       isHungSuspect: (task) =>
-        resolveTaskAttentionSignals(task, { queue, watchdog: deps.watchdog, monitor: deps.monitor }, capacitySampledAtMs).hungSuspect,
+        resolveTaskAttentionSignals(
+          task,
+          {
+            queue,
+            watchdog: deps.watchdog,
+            monitor: deps.monitor,
+            getLongRunningJobReclaimCapMs: deps.getLongRunningJobReclaimCapMs,
+          },
+          capacitySampledAtMs,
+        ).hungSuspect,
       isLaunching: (task) => taskStore.hasFreshActiveLaunchReservation(task.id),
       // FAA root-cause classification (issue #2142) must use the SAME live
       // thresholds the auto-close sweep uses, or a task the sweep already treats
