@@ -2476,10 +2476,25 @@ describe('Monitor', () => {
       monitor.processEvents('kookr-bk', [makeToolUse('kookr-bk', 'Read', { file_path: '/c' })], { origin: 'live' });
       expect(monitor.getBackoffStep('kookr-bk')).toBe(1);
 
-      // Operator FP bumps 1 -> 2 (cap).
-      expect(monitor.recordStaleFalsePositive('kookr-bk')).toBe(true);
+      // Independent second autonomous episode (after non-actionable healthy tick clears
+      // backoffBumpedForEpisode) escalates 1 -> 2 without needing a human prompt.
+      monitor.applyWatchdogVerdict('kookr-bk', { status: 'healthy' }, { paneCaptureSucceeded: true });
+      monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true });
+      monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true });
+      monitor.processEvents('kookr-bk', [makeToolUse('kookr-bk', 'Read', { file_path: '/d' })], { origin: 'live' });
       expect(monitor.getBackoffStep('kookr-bk')).toBe(2);
+
+      // Already capped at 2: operator FP returns false without inflating bumps.
+      monitor.applyWatchdogVerdict('kookr-bk', { status: 'healthy' }, { paneCaptureSucceeded: true });
       expect(monitor.recordStaleFalsePositive('kookr-bk')).toBe(false);
+      expect(monitor.getBackoffStep('kookr-bk')).toBe(2);
+
+      // markInputReceived disarms activeStaleEpisode even when last event is tool_use (non-waiting).
+      monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true });
+      monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true });
+      expect(monitor.markInputReceived('kookr-bk', { source: 'keystroke' })).toBe(false);
+      monitor.processEvents('kookr-bk', [makeToolUse('kookr-bk', 'Read', { file_path: '/e' })], { origin: 'live' });
+      expect(monitor.getBackoffStep('kookr-bk')).toBe(2);
 
       // Persist & restore filters out non-live sessions.
       const exported = monitor.exportBackoffState();
@@ -2492,9 +2507,12 @@ describe('Monitor', () => {
       expect(restored.getBackoffStep('kookr-bk')).toBe(2);
       expect(restored.getBackoffStep('dead-session')).toBe(0);
 
-      // 3 live non-parked stops decay step 2 -> 1; parked/replay stops do not.
+      // 3 live non-parked stops decay step 2 -> 1; parked/replay/continuationActive stops do not.
       const quietStop = { type: 'stop' as const, sessionId: 's1', lastMessage: 'done', noSubordinateWork: true };
+      const contStop = { type: 'stop' as const, sessionId: 's1', lastMessage: 'more', noSubordinateWork: false };
+      monitor.applyWatchdogVerdict('kookr-bk', { status: 'healthy' }, { paneCaptureSucceeded: true });
       monitor.processEvents('kookr-bk', [quietStop], { origin: 'replay' });
+      monitor.processEvents('kookr-bk', [contStop], { origin: 'live' });
       monitor.processEvents('kookr-bk', [quietStop], { origin: 'live' });
       monitor.processEvents('kookr-bk', [quietStop], { origin: 'live' });
       expect(monitor.getBackoffStep('kookr-bk')).toBe(2);
@@ -2502,6 +2520,11 @@ describe('Monitor', () => {
       expect(monitor.getBackoffStep('kookr-bk')).toBe(1);
       expect(saves).toBeGreaterThanOrEqual(3);
       expect(multipliers.at(-1)).toEqual(['kookr-bk', 2]);
+
+      // Unregistered agent ignores stale Phase-3 watchdog verdicts (no resurrection).
+      monitor.unregisterAgent('kookr-bk');
+      expect(monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true })).toBe(false);
+      expect(monitor.getCurrentAnomaly('kookr-bk')).toBeNull();
     });
   });
 });

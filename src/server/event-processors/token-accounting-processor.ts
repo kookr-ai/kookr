@@ -146,9 +146,11 @@ export function createTokenAccountingProcessor({
       // Skip foreign sessions completely so they can never be registered for
       // this task's token totals or liveness attribution.
       if (parentage === 'foreign') return;
-      // Treat `'unknown'` (or omitted meta in legacy callers) as `'parent'`,
-      // matching pre-SessionStart handling in event-pipeline.ts.
-      const eventRole: TranscriptRole = parentage === 'child' ? 'child' : 'parent';
+      // Keep `'unknown'` upgradeable so a child transcript seen before parent
+      // SessionStart can still upgrade `'unknown' -> 'child'` later (consumers
+      // already treat `'unknown'` as parent liveness until upgraded).
+      const eventRole: TranscriptRole =
+        parentage === 'child' ? 'child' : parentage === 'parent' ? 'parent' : 'unknown';
       const eventChildKey = parentage === 'child' ? meta?.canonicalChildKey : undefined;
 
       // Token tracking runs for parent and child parentages: a cross-session

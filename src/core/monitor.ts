@@ -392,16 +392,17 @@ export class Monitor {
    * Never call for `hook_disconnected`.
    */
   recordStaleFalsePositive(agentId: string): boolean {
-    if (this.backoffBumpedForEpisode.has(agentId)) return false;
+    if (this.stoppedAgents.has(agentId) || this.backoffBumpedForEpisode.has(agentId)) return false;
     const prev = this.backoffSteps.get(agentId) ?? 0;
     const next: 0 | 1 | 2 = prev >= 2 ? 2 : ((prev + 1) as 0 | 1 | 2);
-    this.backoffSteps.set(agentId, next);
     this.backoffBumpedForEpisode.add(agentId);
     this.activeStaleEpisode.delete(agentId);
     this.quietStopStreaks.delete(agentId);
+    if (next === prev) return false;
+    this.backoffSteps.set(agentId, next);
     recordStaleBackoffBump('operator_fp');
     this.backoffHooks.onMultiplierChange?.(agentId, this.stepToMultiplier(next));
-    if (next !== prev) this.backoffHooks.onStateChange?.();
+    this.backoffHooks.onStateChange?.();
     watchdogLogger.info('stale backoff bumped', { agentId, reason: 'operator_fp', prevStep: prev, nextStep: next });
     return true;
   }
@@ -459,7 +460,7 @@ export class Monitor {
       } else if (
         event.type === 'stop'
         && !this.activeStaleEpisode.has(agentId)
-        && (event.noSubordinateWork === true || !isBackgroundParkedStop(event))
+        && (event.noSubordinateWork === true || (event.noSubordinateWork !== false && !isBackgroundParkedStop(event)))
       ) {
         const curStep = this.backoffSteps.get(agentId) ?? 0;
         if (curStep > 0) {
@@ -485,7 +486,7 @@ export class Monitor {
     const hasLiveNonOverlay = sequencedEvents.some(
       (e) => e.type !== 'notification' && e.type !== 'subagent_stop',
     );
-    if (hasLiveNonOverlay) {
+    if (isLive && hasLiveNonOverlay) {
       this.osJobHeldAgents.delete(agentId);
     }
 
@@ -677,6 +678,8 @@ export class Monitor {
     verdict: WatchdogVerdict,
     options: { paneCaptureSucceeded: boolean; paneText?: string; osJobHold?: OsJobAlertHold },
   ): boolean {
+    // Reject verdicts for agents unregistered mid-sweep (e.g. during Phase-2 OS-job await).
+    if (this.stoppedAgents.has(agentId)) return false;
     // Explicit-literal form (rather than `isWatchdogOwnedType(verdict.status)`)
     // so TypeScript narrows the discriminated union and verdict.anomaly is
     // typed below. The literals here match WATCHDOG_OWNED_TYPES.
@@ -693,6 +696,10 @@ export class Monitor {
       }
       if (rawAnomaly.type !== 'stale_agent') {
         this.osJobHeldAgents.delete(agentId);
+        this.clearSuppressionLatch(agentId, 'stale_agent');
+      }
+      if (rawAnomaly.type !== 'hook_disconnected') {
+        this.clearSuppressionLatch(agentId, 'hook_disconnected');
       }
 
       const latchKey = this.suppressionLatchKey(agentId, rawAnomaly.type);
@@ -844,8 +851,12 @@ export class Monitor {
       return true;
     }
 
-    // Non-actionable verdict: break streak, clear OS-job hold and suppression latches.
+    // Non-actionable verdict: break streak, end any stale episode, and clear
+    // OS-job hold and suppression latches so a future independent episode can
+    // escalate cleanly.
     this.watchdogVerdictStreak.delete(agentId);
+    this.activeStaleEpisode.delete(agentId);
+    this.backoffBumpedForEpisode.delete(agentId);
     const hadOsJobHold = this.osJobHeldAgents.delete(agentId);
     if (hadOsJobHold) {
       watchdogLogger.info('os_job hold exited', { agentId, exitReason: verdict.status });
@@ -902,6 +913,12 @@ export class Monitor {
   markInputReceived(agentId: string, opts?: { source?: 'keystroke' }): boolean {
     if (this.stoppedAgents.has(agentId)) return false;
     this.osJobHeldAgents.delete(agentId);
+    // Disarm any active stale episode immediately even when `isWaiting` is
+    // false (e.g. stale_agent after a tool_use), so a tool call seconds after
+    // operator rescue cannot falsely bump backoff as autonomous recovery.
+    this.activeStaleEpisode.delete(agentId);
+    this.backoffBumpedForEpisode.delete(agentId);
+    this.quietStopStreaks.delete(agentId);
     const events = this.agentEvents.get(agentId);
     if (!events) return false;
 
@@ -1617,9 +1634,10 @@ export class Monitor {
     if (osJobHold) state.osJobHold = { ...osJobHold };
     const backoffStep = this.backoffSteps.get(agentId) ?? 0;
     if (backoffStep > 0) state.backoffStep = backoffStep;
-    const staleReason =
-      this.activeSuppressionReason.get(this.suppressionLatchKey(agentId, 'stale_agent'))
-      ?? this.activeSuppressionReason.get(this.suppressionLatchKey(agentId, 'hook_disconnected'));
+    const staleReason = anomaly === null
+      ? (this.activeSuppressionReason.get(this.suppressionLatchKey(agentId, 'stale_agent'))
+        ?? this.activeSuppressionReason.get(this.suppressionLatchKey(agentId, 'hook_disconnected')))
+      : undefined;
     if (staleReason) state.suppressionReason = staleReason;
 
     return state;

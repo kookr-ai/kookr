@@ -629,4 +629,24 @@ describe('task-sqlite-store', () => {
     expect(reopened.loadAll().backoffState).toEqual([]);
     reopened.close();
   });
+
+  test('JSON to SQLite migration writes backoffState into tasks.sqlite immediately', async () => {
+    const mem = new TaskStore();
+    await saveTasks(
+      mem.getAllTasks(),
+      tasksFile,
+      mem.getLifetimeSpendUsd(),
+      undefined,
+      undefined,
+      undefined,
+      [{ agentId: 'migrated-a1', step: 1, quietStopStreak: 2 }],
+    );
+    const opened = await openTaskStateStore(tasksFile);
+    expect(opened.load.backoffState).toEqual([{ agentId: 'migrated-a1', step: 1, quietStopStreak: 2 }]);
+    // Reopen SQLite directly without any post-migration flush.
+    opened.sqliteStore?.close();
+    const reopened = new TaskSqliteStore(resolveTaskSqlitePath(tasksFile));
+    expect(reopened.loadAll().backoffState).toEqual([{ agentId: 'migrated-a1', step: 1, quietStopStreak: 2 }]);
+    reopened.close();
+  });
 });

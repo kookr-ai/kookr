@@ -619,7 +619,7 @@ export class HookIngestion implements HookEventInjector {
       lagSample: null,
       projectionOverride: isHydrated ? 'diagnostic_only' : undefined,
       skipAuditTail: isHydrated,
-      pinReplayedFromLedger: isHydrated && origin === 'replay',
+      pinReplayedFromLedger: isHydrated,
       dropHydratedPinOnFailure: isHydrated,
     });
   }

@@ -306,6 +306,7 @@ export class Watchdog {
   /** Remove all agent state. Used by test reset. */
   clear(): void {
     this.agents.clear();
+    this.staleBackoffMultipliers.clear();
   }
 
   /**
@@ -672,7 +673,7 @@ export class Watchdog {
     const backoffMultiplier = this.getStaleBackoffMultiplier(agentId);
     if (toolInProgress) {
       const effectiveMaxToolMs = Math.min(
-        40 * 60_000,
+        Math.max(40 * 60_000, this.config.maxToolExecutionTimeMs),
         this.config.maxToolExecutionTimeMs * backoffMultiplier,
       );
       if (timeSinceLastEvent >= effectiveMaxToolMs) {

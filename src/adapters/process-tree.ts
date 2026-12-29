@@ -210,6 +210,35 @@ export type GpuComputePidsResult =
   | { status: 'unmappable' }
   | { status: 'unavailable' };
 
+export function parseGpuComputePidsOutput(stdout: string): GpuComputePidsResult {
+  const pids = new Set<number>();
+  let sawUnmappable = false;
+  for (const rawLine of String(stdout).split('\n')) {
+    const firstCol = rawLine.split(',')[0]?.trim() ?? '';
+    if (!firstCol) continue;
+    if (firstCol === '[N/A]' || firstCol === 'N/A') {
+      sawUnmappable = true;
+      continue;
+    }
+    const pid = Number(firstCol);
+    if (!Number.isInteger(pid) || pid <= 0) {
+      sawUnmappable = true;
+      continue;
+    }
+    if (pid === 1) {
+      // WSL2 GPU-PV exits 0 emitting `1, /infinity_v3, [N/A]` instead of
+      // guest Linux PIDs; admitting PID 1 reports ok with no matches.
+      sawUnmappable = true;
+      continue;
+    }
+    pids.add(pid);
+  }
+  if (sawUnmappable) {
+    return { status: 'unmappable' };
+  }
+  return { status: 'ok', pids };
+}
+
 /**
  * Pids of processes using the GPU, from
  * `nvidia-smi --query-compute-apps=pid --format=csv,noheader` (issue #4237).
@@ -230,33 +259,7 @@ export function readGpuComputePids(
             resolve({ status: code === 'ENOENT' ? 'absent' : 'unavailable' });
             return;
           }
-          const pids = new Set<number>();
-          let sawUnmappable = false;
-          for (const rawLine of String(stdout).split('\n')) {
-            const firstCol = rawLine.split(',')[0]?.trim() ?? '';
-            if (!firstCol) continue;
-            if (firstCol === '[N/A]' || firstCol === 'N/A') {
-              sawUnmappable = true;
-              continue;
-            }
-            const pid = Number(firstCol);
-            if (!Number.isInteger(pid) || pid <= 0) {
-              sawUnmappable = true;
-              continue;
-            }
-            if (pid === 1) {
-              // WSL2 GPU-PV exits 0 emitting `1, /infinity_v3, [N/A]` instead of
-              // guest Linux PIDs; admitting PID 1 reports ok with no matches.
-              sawUnmappable = true;
-              continue;
-            }
-            pids.add(pid);
-          }
-          if (sawUnmappable) {
-            resolve({ status: 'unmappable' });
-            return;
-          }
-          resolve({ status: 'ok', pids });
+          resolve(parseGpuComputePidsOutput(stdout));
         },
       );
     } catch {

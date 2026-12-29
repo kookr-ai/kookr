@@ -374,6 +374,7 @@ function migrateTasksJsonToSqlite(
       lifetimeSpendUsd: fromJson.lifetimeSpendUsd,
       snoozes: fromJson.snoozes ?? fromJson.snoozedFindings as PersistedSnooze[] | undefined,
       suppressionState: fromJson.suppressionState,
+      backoffState: fromJson.backoffState,
       relations: fromJson.relations,
       migratedFrom: tasksFile,
     });

@@ -54,6 +54,7 @@ export function registerTaskRelationsRoutes(app: Hono, deps: TaskRelationsRouteD
     } else if (deps.tasksFile) {
       const snoozes = deps.queue ? serializeSnoozed(deps.queue, taskStore) : undefined;
       const suppressionState = deps.suppressionTracker?.export();
+      const backoffState = deps.monitor?.exportBackoffState?.();
       await saveTasks(
         taskStore.getAllTasks(),
         deps.tasksFile,
@@ -61,6 +62,7 @@ export function registerTaskRelationsRoutes(app: Hono, deps: TaskRelationsRouteD
         snoozes,
         suppressionState,
         taskStore.listRelations(),
+        backoffState,
       );
     }
     return c.json({ ok: true, relation });

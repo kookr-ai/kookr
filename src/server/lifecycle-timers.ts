@@ -1616,6 +1616,8 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
         paneCaptureSucceeded: boolean;
         verdict: ReturnType<Watchdog['tick']>;
         watchdogActionable: boolean;
+        existedInPhase1: boolean;
+        registeredAt: number;
         lastEventAt: number;
         lastTokenActivityAt: number;
         eventSeq: number;
@@ -1673,6 +1675,8 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
             paneCaptureSucceeded,
             verdict,
             watchdogActionable,
+            existedInPhase1: preState !== undefined,
+            registeredAt: preState?.registeredAt ?? 0,
             lastEventAt: preState?.lastEventAt ?? 0,
             lastTokenActivityAt: preState?.lastTokenActivityAt ?? 0,
             eventSeq: preEventSeq,
@@ -1733,10 +1737,13 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
           const curState = watchdog.getState(agentId);
           const curEventSeq = monitor.getAgentEventCount?.(agentId) ?? 0;
           if (
-            curState
-            && (curState.lastEventAt !== row.lastEventAt
+            (row.existedInPhase1 && !curState)
+            || (curState !== undefined && (
+              curState.registeredAt !== row.registeredAt
+              || curState.lastEventAt !== row.lastEventAt
               || curState.lastTokenActivityAt !== row.lastTokenActivityAt
-              || curEventSeq !== row.eventSeq)
+              || curEventSeq !== row.eventSeq
+            ))
           ) {
             deps.watchdogSweepMetrics?.recordToctouSkip();
             continue;

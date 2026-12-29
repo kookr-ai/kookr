@@ -231,7 +231,9 @@ export function parseAgyHookEvent(raw: string): AgentEvent | null {
       }
       const activeBackgroundTaskCount = parsed.fullyIdle === false ? 1 : undefined;
       const noSubordinateWork =
-        parsed.fullyIdle === true && parsed.continuationActive !== true ? true : undefined;
+        parsed.fullyIdle === true
+          ? parsed.continuationActive !== true
+          : undefined;
       const writtenAtMs = parseHookWrittenAtMs(parsed.kookr_hook_written_at_ms);
       return {
         type: 'stop',
@@ -243,7 +245,7 @@ export function parseAgyHookEvent(raw: string): AgentEvent | null {
         ...(transcriptPath ? { transcriptPath } : {}),
         ...(terminationReason ? { stopReason: terminationReason } : {}),
         ...(activeBackgroundTaskCount !== undefined ? { activeBackgroundTaskCount } : {}),
-        ...(noSubordinateWork ? { noSubordinateWork } : {}),
+        ...(noSubordinateWork !== undefined ? { noSubordinateWork } : {}),
         ...(writtenAtMs !== undefined ? { writtenAtMs } : {}),
       };
     }
