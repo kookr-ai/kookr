@@ -29,6 +29,7 @@ import type { LaunchOpts } from '../shared/contracts/launch.js';
 import type { TaskLaunchSource } from '../shared/contracts/task.js';
 import { isChainSettled, type ChainEndReason, type ChainSpec, type TaskChainState } from '../shared/contracts/playbook-chain.js';
 import type { Task, TaskStore } from '../core/tasks.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../core/completion-hold.js';
 import type { AgentEvent, Anomaly } from '../core/types.js';
 import { deriveTurnStateDetails } from '../core/turn-state.js';
 import { isBackgroundParked } from '../core/background-parked.js';
@@ -96,6 +97,8 @@ export interface PlaybookChainServiceDeps {
   listAsks?: () => readonly AskRecord[];
   /** True while the task's provider is paused (billing/quota); never idle-close those. */
   isProviderPaused?: (task: Task) => boolean;
+  /** Live `longRunningJobReclaimCapHours * 3_600_000` ceiling for completion holds. */
+  getLongRunningJobReclaimCapMs?: () => number;
   /**
    * Complete an iteration on the chain's behalf: either its agent raised
    * `completion-ready` (`'signalled'`) or it went idle without closing its task
@@ -410,6 +413,8 @@ export class PlaybookChainService {
   private isIdle(taskId: string): boolean {
     const task = this.deps.taskStore.getTask(taskId);
     if (!task || task.status !== 'inProgress' || task.pendingSignal) return false;
+    const maxHoldMs = this.deps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
+    if (isCompletionHoldActive(task, this.now().getTime(), maxHoldMs)) return false;
     if (this.deps.isProviderPaused?.(task) === true) return false;
     // An operator writing in the tip's terminal is not an idle agent.
     if (operatorDraftRegistry.hasUnsentDraft(task)) return false;

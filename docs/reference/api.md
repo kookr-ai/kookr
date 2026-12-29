@@ -2068,7 +2068,9 @@ delta sequence number.
 | `cancelTask` | Cancel a task and terminate its session. | `taskId` |
 | `batchAbortTasks` | Idempotently abort multiple tasks at once, interrupting each live session; broadcasts a concise result summary. | `taskIds`, optional `reason` |
 | `reopenTask` | Reopen a terminal task (same command as [`POST /api/tasks/:id/reopen`](#post-apitasksidreopen)). A task that is not terminal is refused with an alert (`task_not_terminal`). Fails with an alert (`reopen_launch_failed`) when the relaunch it triggers is cancelled with a `launch_failure` receipt, for example `opencode_session_unreadable`. | `taskId` |
-| `dismissAgentSignal` | Dismiss a surfaced agent signal. | `taskId` |
+| `dismissAgentSignal` | Dismiss a surfaced agent signal (routes active `completion_ready` signals on `inProgress` tasks to `markTaskIncomplete`). | `taskId` |
+| `markTaskIncomplete` | Revert a completion signal on an active task and place a bounded completion hold pausing automated close/reap paths. | `taskId`, optional `reason`, optional `holdDurationMs` |
+| `clearCompletionHold` | Clear an active completion hold and resume normal completion review. | `taskId` |
 | `keepTaskAlive` | Veto a pending hung-task reap, extending its grace deadline. | `taskId` |
 | `deleteTask` | Delete a task. | `taskId` |
 | `renameTask` | Rename a task. | `taskId`, `name` |

@@ -37,6 +37,17 @@ export interface SnoozeEntry {
   expiredPendingRestore?: boolean;
   reason?: string;
   wakeOnChange?: boolean;
+  /**
+   * Set when a snooze was placed alongside a completion hold. Suppresses
+   * non-`ask_user_question` `needs_input` anomalies so they neither trigger
+   * `wakeOnChange` nor re-attach to the snoozed entry and resurrect
+   * "Signaled Complete" on unhide or expiry.
+   */
+  suppressCompletionAnomaly?: boolean;
+}
+
+function isSuppressibleCompletionAnomaly(anomaly: Anomaly): boolean {
+  return anomaly.type === 'needs_input' && anomaly.subType !== 'ask_user_question';
 }
 
 /** Default cap for resolved-anomaly fallbacks retained after remove(). */
@@ -132,6 +143,10 @@ export class AttentionQueue {
     // for the server expiry timer.
     const snoozed = this.snoozed.get(key);
     if (snoozed && Date.now() < snoozed.expiresAt) {
+      if (snoozed.suppressCompletionAnomaly && isSuppressibleCompletionAnomaly(anomaly)) {
+        this.notifySuppressed(agentId, anomaly, 'queue_snoozed');
+        return;
+      }
       if (this.shouldWakeSnooze(snoozed, anomaly)) {
         this.snoozed.delete(key);
         this.entries.set(agentId, { agentId, anomaly, skipped: false });
@@ -197,6 +212,20 @@ export class AttentionQueue {
     this.entries.delete(agentId); // No-op if entry was already absent
     this.lastRemoved.delete(agentId); // Consumed — no longer needed
     return snooze;
+  }
+
+  /**
+   * Convert an existing snooze entry into a `kind: 'task'` hold-backed snooze,
+   * stripping any reverted completion `needs_input` anomaly and preventing
+   * subsequent completion anomalies from waking or re-attaching.
+   */
+  downgradeSnoozeToTask(agentIdOrKey: string): boolean {
+    const snoozed = this.snoozed.get(agentIdOrKey) ?? this.snoozed.get(this.snoozeKey(agentIdOrKey));
+    if (!snoozed) return false;
+    snoozed.kind = 'task';
+    delete snoozed.anomaly;
+    snoozed.suppressCompletionAnomaly = true;
+    return true;
   }
 
   /** Cancel snooze — move agent from snoozed map back to active entries. Returns true if the agent was snoozed. */
@@ -294,6 +323,7 @@ export class AttentionQueue {
       expiredPendingRestore?: boolean;
       reason?: string;
       wakeOnChange?: boolean;
+      suppressCompletionAnomaly?: boolean;
     }>,
   ): void {
     for (const entry of entries) {
@@ -308,6 +338,7 @@ export class AttentionQueue {
         expiredPendingRestore: entry.expiredPendingRestore,
         reason: entry.reason,
         wakeOnChange: entry.wakeOnChange ?? entry.expiresAt - createdAt >= SNOOZE_UNTIL_NEXT_CHANGE_DURATION_MS,
+        ...(entry.suppressCompletionAnomaly ? { suppressCompletionAnomaly: true } : {}),
       });
       // Remove from active entries to avoid duplicates (race: events arrived before import)
       this.entries.delete(entry.agentId);
@@ -469,6 +500,7 @@ export class AttentionQueue {
   }
 
   private shouldWakeSnooze(snoozed: SnoozeEntry, anomaly: Anomaly): boolean {
+    if (snoozed.suppressCompletionAnomaly && isSuppressibleCompletionAnomaly(anomaly)) return false;
     if (!snoozed.anomaly) return snoozed.wakeOnChange === true;
 
     const sameFingerprint = hasSameFingerprint(snoozed.anomaly, anomaly);

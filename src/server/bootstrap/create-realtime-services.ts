@@ -63,6 +63,7 @@ export interface RealtimeServicesDeps {
   prLessonsState: PrLessonsStateHolder;
   getRegistryActiveProjects: () => string[];
   getRegistryActiveRepos: () => string[];
+  getLongRunningJobReclaimCapMs?: () => number;
   ossAttemptStore: OssAttemptStore;
   /**
    * Snapshot source for the Hermes observed-activity lane (jeanibarz/hermes-fleet#15,
@@ -363,7 +364,10 @@ export async function createRealtimeServices(deps: RealtimeServicesDeps): Promis
 
   function snapshotAgentsForCoordinator(msg: SnapshotMessage): SnapshotMessage['agents'] {
     if (msg.agents.length > 0) return msg.agents;
-    return getSnapshotAgentsForClient({ monitor: deps.monitor });
+    return getSnapshotAgentsForClient({
+      monitor: deps.monitor,
+      getLongRunningJobReclaimCapMs: deps.getLongRunningJobReclaimCapMs,
+    });
   }
 
   achievementWatcher = new AchievementWatcher(achievementsFile, achievementState, (unlock) => {

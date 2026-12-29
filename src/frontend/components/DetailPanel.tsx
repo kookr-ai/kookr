@@ -41,6 +41,7 @@ import { AskLucyButton } from './AskLucyButton.js';
 import { DetailMetaLine } from './DetailPanel/DetailMetaLine.js';
 import { DecisionCard } from './DetailPanel/DecisionCard.js';
 import { AgentSignalNotice, OperatorNeededNotice, type NoticePlacement } from './DetailPanel/AgentNotices.js';
+import { isCompletionPresentation } from '../../shared/contracts/completion-hold.js';
 import { TaskFactsColumn } from './DetailPanel/TaskFactsColumn.js';
 import { usePaneAtLeast, FACTS_DOCK_MIN_PANE_PX } from './DetailPanel/use-pane-at-least.js';
 import { appendDictation } from '../append-dictation.js';
@@ -983,11 +984,27 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     nextBottleneck();
   }
 
-  function handleSnooze(durationMs: number) {
+  function handleSnooze(durationMs: number, markIncomplete?: boolean) {
     if (!agent) return;
     trackClick('snooze');
-    send({ type: 'snooze', agentId: agent.agentId, durationMs });
-    snoozeAgent(agent.agentId, durationMs);
+    send({
+      type: 'snooze',
+      agentId: agent.agentId,
+      taskId: agent.taskId,
+      durationMs,
+      ...(markIncomplete !== undefined ? { markIncomplete } : {}),
+    });
+    const snoozeLooksComplete = isCompletionPresentation({
+      pendingSignalKind: agent.pendingSignal?.kind,
+      anomalyType: agent.anomaly?.type,
+      anomalySubType: agent.anomaly?.subType,
+      turnState: agent.turnState,
+    }) && !agent.completionHold && !agent.completionSignalReverted;
+    // Wait for server confirmation when a completion hold is paired with snooze
+    // so a rejected hold (e.g. SharedTask) does not leave an optimistic ghost snooze.
+    if (!(snoozeLooksComplete && markIncomplete !== false)) {
+      snoozeAgent(agent.agentId, durationMs);
+    }
   }
 
   async function handleRelaunch() {
@@ -1065,8 +1082,12 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   // A `needs_input` finding derived from a normal Stop is a completion signal,
   // not an explicit question — keep the detail badge consistent with the
   // finding card's "Signaled Complete" presentation. See issue #358.
-  const isCompletedTurn = agent.anomaly?.type === 'needs_input'
-    && agent.turnState === 'completed_turn';
+  const completionHold = agent.completionHold;
+  const isCompletedTurn = isCompletionPresentation({
+    anomalyType: agent.anomaly?.type,
+    anomalySubType: agent.anomaly?.subType,
+    turnState: agent.turnState,
+  }) && !completionHold && !agent.completionSignalReverted;
 
   // Agent → user signal (RFC: rfc-agent-signal-surface). Show a non-modal
   // notice while the task is active (in the decision card, see #4024); only emphasise Complete (pulse) when the
@@ -1078,14 +1099,28 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   // visible instead of the agent hanging on an unanswerable prompt.
   const operatorNeeded = agent.operatorNeeded;
   const hasDerivedCompletionSignal = !!agent.latestCompletionSignal && isCompletedTurn;
-  const showSignalBanner = (!!pendingSignal || hasDerivedCompletionSignal)
+  const looksComplete = isCompletionPresentation({
+    pendingSignalKind: pendingSignal?.kind,
+    anomalyType: agent.anomaly?.type,
+    anomalySubType: agent.anomaly?.subType,
+    turnState: agent.turnState,
+  }) && !completionHold && !agent.completionSignalReverted;
+  const showSignalBanner = (!!pendingSignal || hasDerivedCompletionSignal || !!completionHold)
     && agent.taskStatus !== 'pending'
     && !isTerminalTaskStatus(agent.taskStatus);
-  const signalCompleteReady = showSignalBanner && isCompletedTurn;
-  const badgeClass = agent.anomaly ? findingKindClass(agent.anomaly.type, agent.turnState) : '';
-  const badgeLabel = agent.anomaly
-    ? isCompletedTurn ? 'SIGNALED COMPLETE' : agent.anomaly.type.replace('_', ' ').toUpperCase()
-    : 'RUNNING';
+  const signalCompleteReady = showSignalBanner && isCompletedTurn && !completionHold;
+  const badgeClass = agent.anomaly
+    ? findingKindClass(agent.anomaly.type, agent.turnState, {
+        subType: agent.anomaly.subType,
+        completionHeld: !!completionHold,
+        completionSignalReverted: !!agent.completionSignalReverted,
+      })
+    : '';
+  const badgeLabel = completionHold
+    ? 'NOT COMPLETE (HELD)'
+    : agent.anomaly
+      ? isCompletedTurn ? 'SIGNALED COMPLETE' : agent.anomaly.type.replace('_', ' ').toUpperCase()
+      : 'RUNNING';
   const taskGitHubState = agent.taskId ? githubState[agent.taskId] : undefined;
   const nextStepRecommendations = deriveTaskNextStepRecommendations(agent, taskGitHubState?.prs ?? []);
   const shareHeaderStatus = deriveTaskShareHeaderStatus(agent.taskId, shareHeaderShares);
@@ -1127,6 +1162,13 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
           placement={placement}
           ready={signalCompleteReady}
           note={pendingSignal?.note}
+          completionHold={completionHold}
+          onMarkIncomplete={looksComplete && agent.taskStatus === 'inProgress'
+            ? () => send({ type: 'markTaskIncomplete', taskId: agent.taskId! })
+            : undefined}
+          onResumeReview={completionHold
+            ? () => send({ type: 'clearCompletionHold', taskId: agent.taskId! })
+            : undefined}
           onDismiss={pendingSignal && !hasDerivedCompletionSignal
             ? () => send({ type: 'dismissAgentSignal', taskId: agent.taskId! })
             : undefined}
@@ -1271,11 +1313,15 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
             taskStatus={agent.taskStatus}
             agentType={agent.agentType}
             signalCompleteReady={signalCompleteReady}
+            showMarkNotComplete={looksComplete && agent.taskStatus === 'inProgress'}
+            hasCompletionHold={!!completionHold}
             handlers={{
               complete: handleComplete,
               markDone: () => send({ type: 'ackTerminatedTask', taskId: agent.taskId! }),
               relaunch: () => { void handleRelaunch(); },
               reopen: () => send({ type: 'reopenTask', taskId: agent.taskId! }),
+              markNotComplete: () => send({ type: 'markTaskIncomplete', taskId: agent.taskId! }),
+              resumeReview: () => send({ type: 'clearCompletionHold', taskId: agent.taskId! }),
               reflect: handleReflect,
               cancel: handleCancel,
             }}
@@ -1619,11 +1665,13 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
             placeholder={
               isDirectReply
                 ? `Message ${agent.taskName ?? agent.agentId}...`
-                : agent.turnState === 'completed_turn'
-                  ? `Signaled complete — review or send a follow-up to ${agent.taskName ?? agent.agentId}...`
-                  : agent.anomaly?.type === 'needs_input'
-                    ? `${agent.taskName ?? agent.agentId} is waiting — send a hint...`
-                    : `Send a hint to ${agent.taskName ?? agent.agentId}...`
+                : completionHold
+                  ? `Held as not complete — send a follow-up to ${agent.taskName ?? agent.agentId}...`
+                  : agent.turnState === 'completed_turn' && !agent.completionSignalReverted
+                    ? `Signaled complete — review or send a follow-up to ${agent.taskName ?? agent.agentId}...`
+                    : agent.anomaly?.type === 'needs_input'
+                      ? `${agent.taskName ?? agent.agentId} is waiting — send a hint...`
+                      : `Send a hint to ${agent.taskName ?? agent.agentId}...`
             }
             value={input}
             onChange={handleInputChange}
@@ -1672,7 +1720,8 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
           <SnoozeDialog
             agentId={agent.agentId}
             agentName={agent.taskName ?? agent.agentId}
-            onSnooze={(durationMs) => { handleSnooze(durationMs); setShowSnooze(false); }}
+            showMarkIncompleteOption={looksComplete}
+            onSnooze={(durationMs, markIncomplete) => { handleSnooze(durationMs, markIncomplete); setShowSnooze(false); }}
             onClose={() => setShowSnooze(false)}
           />
         )}

@@ -6,6 +6,13 @@ import { saveTasks, serializeSnoozed } from '../../core/task-persistence.js';
 import { normalizeAgentSelection } from '../../core/agent-types.js';
 import { createSnapshotMessage } from '../use-cases/get-snapshot.js';
 import { isTerminalStatus } from '../../core/task-status.js';
+import {
+  DEFAULT_MAX_COMPLETION_HOLD_MS,
+  hasUnexpiredCompletionHold,
+  isCompletionHoldActive,
+  toCompletionHoldView,
+} from '../../core/completion-hold.js';
+import type { TaskCompletionHoldView } from '../../shared/contracts/completion-hold.js';
 import { redactSecrets } from '../../core/redact-secrets.js';
 import {
   AGENT_SIGNAL_KINDS,
@@ -235,6 +242,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
   const auditLogPath = deps.kookrDir ? join(deps.kookrDir, 'audit.jsonl') : undefined;
   /** Resolve the `X-Kookr-Actor` header into an attributed audit-row actor (issue #1526 Phase B). */
   const actorFromRequest = (c: Context) => resolveLifecycleActor('api', c.req.header(ACTOR_HEADER));
+  const getMaxHoldMs = () => deps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
   // One instance for the routes; built ahead and passed in when another caller (Lucy's close action) shares it.
   const lifecycleCommands = deps.lifecycleCommands ?? createTaskRouteLifecycleCommands(deps);
 
@@ -245,6 +253,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
       activityMetaProvider: hookIngestion,
       coordinator: { taskStore, auditTailProvider: hookIngestion, suppressions: coordinatorSuppressions },
       relationTaskStore: taskStore,
+      getLongRunningJobReclaimCapMs: deps.getLongRunningJobReclaimCapMs,
     }));
   }
 
@@ -265,7 +274,12 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
   // is exposed via the `X-Total-Count` response header so pagers can render
   // page controls without a second request.
   app.get('/api/tasks', (c) => {
-    const attentionDeps = { queue: deps.queue, watchdog: deps.watchdog, monitor: deps.monitor };
+    const attentionDeps = {
+      queue: deps.queue,
+      watchdog: deps.watchdog,
+      monitor: deps.monitor,
+      getLongRunningJobReclaimCapMs: deps.getLongRunningJobReclaimCapMs,
+    };
     const listQuery = parseTaskListQuery({
       limit: c.req.query('limit'),
       offset: c.req.query('offset'),
@@ -281,10 +295,11 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
       return sliceTaskList(filtered, listQuery);
     };
 
+    const maxHoldMs = getMaxHoldMs();
     if (c.req.query('view') === 'compact' || c.req.query('compact') === 'true') {
       const now = Date.now();
       const compact = selectTasks()
-        .map((t) => toCompactApiTask(t, taskStore))
+        .map((t) => toCompactApiTask(t, taskStore, maxHoldMs))
         .map((t) => attachStuckReason(t, attentionDeps, now));
       if (!deps.suppressionTracker) return c.json(compact);
       const tracker = deps.suppressionTracker;
@@ -292,7 +307,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
     }
     const now = Date.now();
     const tasks = selectTasks()
-      .map(normalizeTaskForApi)
+      .map((t) => normalizeTaskForApi(t, maxHoldMs))
       .map((t) => attachAggregateTokenUsage(t, taskStore))
       .map((t) => attachStuckReason(t, attentionDeps, now));
     if (!deps.suppressionTracker) return c.json(tasks);
@@ -311,7 +326,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
     // older client that doesn't know the field simply ignores it.
     const tasks = listStaleCompletionReadyTasks(taskStore.listTasks(), { now: generatedAt, thresholdMs, ttlMs })
       .map((entry) => ({
-        task: normalizeTaskForApi(entry.task),
+        task: normalizeTaskForApi(entry.task, getMaxHoldMs()),
         signal: entry.signal,
         ageMs: entry.ageMs,
         canAutoClose: entry.canAutoClose,
@@ -406,7 +421,11 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
     let skippedRecords = 0;
     for (const r of result.records) {
       try {
-        records.push({ archivedAt: r.archivedAt, lastActivityMs: r.lastActivityMs, task: normalizeTaskForApi(r.task) });
+        records.push({
+          archivedAt: r.archivedAt,
+          lastActivityMs: r.lastActivityMs,
+          task: normalizeTaskForApi(r.task, getMaxHoldMs()),
+        });
       } catch (err) {
         skippedRecords += 1;
         console.warn(`[task-archive] skipping unprojectable record ${r.task.id}:`, err);
@@ -564,8 +583,13 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
     const task = taskStore.getTask(id);
     if (!task) return c.json({ error: 'Task not found' }, 404);
     const normalized = attachStuckReason(
-      attachAggregateTokenUsage(normalizeTaskForApi(task), taskStore),
-      { queue: deps.queue, watchdog: deps.watchdog, monitor: deps.monitor },
+      attachAggregateTokenUsage(normalizeTaskForApi(task, getMaxHoldMs()), taskStore),
+      {
+        queue: deps.queue,
+        watchdog: deps.watchdog,
+        monitor: deps.monitor,
+        getLongRunningJobReclaimCapMs: deps.getLongRunningJobReclaimCapMs,
+      },
       Date.now(),
     );
     if (!deps.suppressionTracker) return c.json(normalized);
@@ -1420,6 +1444,64 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
     }
   });
 
+  app.post('/api/tasks/:id/not-complete', async (c) => {
+    if (!isAuthorizedSupervisorRequest(c.req.header(SUPERVISOR_AUTH_HEADER))) {
+      return supervisorUnauthorizedResponse(c);
+    }
+    const id = c.req.param('id');
+    if (isSharedTaskId(id)) return c.json({ error: 'SharedTask IDs are remote-owned' }, 403);
+    if (!deps.completionHoldService) {
+      return c.json({ error: 'Completion hold service unavailable' }, 503);
+    }
+
+    const rawBody = await c.req.text();
+    let parsed: Record<string, unknown> = {};
+    if (rawBody.trim() !== '') {
+      try {
+        const candidate: unknown = JSON.parse(rawBody);
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+          return c.json({ error: 'invalid JSON body' }, 400);
+        }
+        parsed = candidate as Record<string, unknown>;
+      } catch {
+        return c.json({ error: 'invalid JSON body' }, 400);
+      }
+    }
+    let reason: string | undefined;
+    if (parsed.reason !== undefined) {
+      if (typeof parsed.reason !== 'string') {
+        return c.json({ error: 'reason must be a string when supplied' }, 400);
+      }
+      reason = parsed.reason;
+    }
+    let holdForMs: number | undefined;
+    if (parsed.holdForMs !== undefined) {
+      if (typeof parsed.holdForMs !== 'number' || !Number.isFinite(parsed.holdForMs) || parsed.holdForMs <= 0) {
+        return c.json({ error: 'holdForMs must be a positive number when supplied' }, 400);
+      }
+      holdForMs = parsed.holdForMs;
+    }
+
+    const actor = actorFromRequest(c);
+    const result = deps.completionHoldService.markTaskIncomplete(id, {
+      reason,
+      holdDurationMs: holdForMs,
+      actor: `${actor.source}:${actor.actorId}`,
+    });
+    if (!result.ok) {
+      const status = result.code === 'not_found' ? 404 : result.code === 'shared_task' ? 403 : 409;
+      return c.json({ error: result.error, code: result.code }, status);
+    }
+    broadcastSnapshotWithCoordinator();
+    return c.json({
+      ok: true,
+      task: normalizeTaskForApi(result.task, getMaxHoldMs()),
+      hold: result.hold,
+      revertCount: result.revertCount,
+      isDuplicateSameTurn: result.isDuplicateSameTurn,
+    });
+  });
+
   // Cross-agent task migration (RFC: rfc-cross-agent-task-migration). Continue
   // interrupted tasks under a DIFFERENT, user-chosen agent by creating linked
   // continuation tasks through the ordinary launch path. Single / id-batch /
@@ -1582,6 +1664,25 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
       signalId = body.signalId.trim();
     }
 
+    const heldReject = (target: Task) => {
+      const nowMs = Date.now();
+      const maxHoldMs = getMaxHoldMs();
+      if (!hasUnexpiredCompletionHold(target, nowMs, maxHoldMs)) return null;
+      const rejection = deps.completionHoldService?.buildHeldSignalRejection(target, nowMs);
+      if (rejection) return rejection;
+      return {
+        code: 'completion_held' as const,
+        error: 'Task is held as not complete. Wait for new operator direction before raising completion-ready again.',
+      };
+    };
+
+    // Check completion hold BEFORE replay and async gates so held tasks never
+    // return 200 idempotent replay or spend async gate probes (RFC §5).
+    if (body.kind === 'completion_ready') {
+      const rejection = heldReject(task);
+      if (rejection) return c.json(rejection, 409);
+    }
+
     // Pure replay of an already-processed signalId: return the current pending
     // signal (or a synthetic one) without re-firing outcome hooks.
     if (signalId) {
@@ -1692,6 +1793,10 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
         409,
       );
     }
+    if (body.kind === 'completion_ready') {
+      const rejection = heldReject(latestTask);
+      if (rejection) return c.json(rejection, 409);
+    }
 
     const signal: PendingAgentSignal = {
       kind: body.kind,
@@ -1702,8 +1807,23 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
       // normal (gated) signal from an outbox-drained one (issue #1608).
       source: 'http',
     };
-    if (!taskStore.setPendingSignal(id, signal)) {
+    const setResult = taskStore.setPendingSignalChecked(id, signal, {
+      nowMs: Date.now(),
+      maxHoldMs: getMaxHoldMs(),
+    });
+    if (setResult === 'not_found') {
       return c.json({ error: 'Task not found' }, 404);
+    }
+    if (setResult === 'completion_held') {
+      const fresh = taskStore.getTask(id);
+      const rejection = fresh ? heldReject(fresh) : null;
+      return c.json(
+        rejection ?? {
+          code: 'completion_held',
+          error: 'Task is held as not complete. Wait for new operator direction before raising completion-ready again.',
+        },
+        409,
+      );
     }
     if (signal.kind === 'completion_ready') {
       try {
@@ -1918,7 +2038,12 @@ function parseThresholdMs(raw: string | undefined): number | Error {
  * `/api/projects` `recentTasks[]`, and `/api/snapshot` agents (which all key
  * by `taskId`). `id` stays for backwards compatibility.
  */
-type ApiTask = Task & { taskId: string; aggregateTokenUsage?: TokenUsage; stuckReason?: TaskStuckReason };
+type ApiTask = Omit<Task, 'completionHold'> & {
+  completionHold?: TaskCompletionHoldView;
+  taskId: string;
+  aggregateTokenUsage?: TokenUsage;
+  stuckReason?: TaskStuckReason;
+};
 
 /**
  * Attach the descendant-rolled-up token usage to a parent/batch task so a
@@ -1946,7 +2071,12 @@ function attachAggregateTokenUsage(task: ApiTask, store: TaskStore): ApiTask {
  * reusing the same agent id isn't dedup-suppressed.
  */
 function attachStuckReason<
-  T extends { status: Task['status']; pendingSignal?: Task['pendingSignal']; sessions: Array<{ tmuxSession: string }> },
+  T extends {
+    status: Task['status'];
+    pendingSignal?: Task['pendingSignal'];
+    completionHold?: Pick<TaskCompletionHoldView, 'markedAt' | 'holdUntil' | 'reason'>;
+    sessions: Array<{ tmuxSession: string }>;
+  },
 >(
   task: T,
   deps: {
@@ -1955,6 +2085,7 @@ function attachStuckReason<
       effectiveStaleThresholdMs?(agentId: string): number;
     };
     monitor?: { isEvidencedWaitSuppressed?(agentId: string, now?: number): boolean };
+    getLongRunningJobReclaimCapMs?: () => number;
   },
   now: number,
 ): T & { stuckReason?: TaskStuckReason } {
@@ -1966,12 +2097,14 @@ function attachStuckReason<
     if (agentId) clearWaitingOnInputTracking(agentId);
     return task;
   }
+  const maxHoldMs = deps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
   const { hungSuspect, queuedAnomalyType, providerPaused, liveness } = resolveTaskAttentionSignals(task, deps, now);
   const stuckReason = deriveStuckReason({
     status: task.status,
     pendingSignal: task.pendingSignal,
     providerPaused,
     hungSuspect,
+    completionHeld: isCompletionHoldActive(task, now, maxHoldMs),
     anomalyType: queuedAnomalyType,
     liveness,
     now,
@@ -2070,6 +2203,8 @@ type CompactApiTask = Pick<
   sessions: CompactApiTaskSession[];
   /** Why an `inProgress` task is occupying a slot without visible work (issue #1526 Phase B). */
   stuckReason?: TaskStuckReason;
+  /** Wire-projected active completion hold (omits internal flags and `completionRevertCount`). */
+  completionHold?: TaskCompletionHoldView;
 };
 
 /**
@@ -2078,11 +2213,16 @@ type CompactApiTask = Pick<
  * terminal worktree health per session exactly like `normalizeTaskForApi`.
  * Undefined optional fields serialize away, so terminal/leaf tasks stay lean.
  */
-function toCompactApiTask(task: Task, store: TaskStore): CompactApiTask {
+function toCompactApiTask(
+  task: Task,
+  store: TaskStore,
+  maxHoldMs: number = DEFAULT_MAX_COMPLETION_HOLD_MS,
+): CompactApiTask {
   const aggregateTokenUsage =
     task.childTaskIds && task.childTaskIds.length > 0
       ? store.getAggregateTokenUsage(task.id) ?? undefined
       : undefined;
+  const completionHold = toCompletionHoldView(task.completionHold, maxHoldMs);
   return {
     id: task.id,
     taskId: task.id,
@@ -2105,6 +2245,7 @@ function toCompactApiTask(task: Task, store: TaskStore): CompactApiTask {
     tokenUsage: task.tokenUsage,
     aggregateTokenUsage,
     pendingSignal: task.pendingSignal,
+    ...(completionHold ? { completionHold } : {}),
     issueClaim: task.issueClaim,
     issueClaims: task.issueClaims,
     ralphLoop: task.ralphLoop,
@@ -2244,7 +2385,10 @@ export function sliceTaskList(tasks: Task[], query: TaskListQuery): Task[] {
   return tasks.slice(start, query.limit !== undefined ? start + query.limit : undefined);
 }
 
-function normalizeTaskForApi(task: Task): ApiTask {
+function normalizeTaskForApi(
+  task: Task,
+  maxHoldMs: number = DEFAULT_MAX_COMPLETION_HOLD_MS,
+): ApiTask {
   let changed = false;
   const sessions = task.sessions.map((session) => {
     const worktreeHealth = normalizeTerminalWorktreeHealth(task.status, session.worktreeHealth);
@@ -2253,7 +2397,14 @@ function normalizeTaskForApi(task: Task): ApiTask {
     return { ...session, worktreeHealth };
   });
 
-  const base = changed ? { ...task, sessions, taskId: task.id } : { ...task, taskId: task.id };
+  const { completionHold, ...taskWithoutHold } = task;
+  const holdView = toCompletionHoldView(completionHold, maxHoldMs);
+  const base: ApiTask = {
+    ...taskWithoutHold,
+    sessions: changed ? sessions : task.sessions,
+    taskId: task.id,
+    ...(holdView ? { completionHold: holdView } : {}),
+  };
   // Structured terminal-transition receipt (issue #2847). Projecting rather than
   // relying on the raw spread lets a terminal task persisted before the field
   // existed surface an explicit `unknown_legacy` receipt instead of nothing.

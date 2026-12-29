@@ -7,6 +7,7 @@ import type { ArchivedTaskRecordJson } from './completed-history.js';
 import { toolLabel } from '../shared/contracts/activity-summary.js';
 import { presentTaskName, stripWorktreeGuardrailPrefix } from '../shared/task-name-display.js';
 import { launchFailureText } from '../shared/launch-failure.js';
+import { isCompletionPresentation } from '../shared/contracts/completion-hold.js';
 
 /**
  * A small palette of muted background/text color pairs for project badges.
@@ -299,13 +300,18 @@ export function healthyCurrentToolLabel(events: AgentEvent[]): string {
  * See issue #358 — `completed_turn` must read as an idle, review-ready turn
  * rather than an actively-running or hung session.
  */
-export function turnStateLabel(turnState: TurnState | undefined): string {
+export function turnStateLabel(
+  turnState: TurnState | undefined,
+  opts?: { completionHeld?: boolean; completionSignalReverted?: boolean },
+): string {
   switch (turnState) {
     case 'running':
       return 'Running';
     case 'waiting_for_input':
       return 'Waiting for your input';
     case 'completed_turn':
+      if (opts?.completionHeld) return 'Held — waiting (not complete)';
+      if (opts?.completionSignalReverted) return 'Waiting for follow-up';
       return 'Signaled complete — waiting for review';
     case 'blocked':
       return 'Blocked';
@@ -398,10 +404,20 @@ export const FINDING_KIND_CLASS: Record<AnomalyType, Exclude<FindingKindClass, '
   merge_conflict: 'stuck',
 };
 
-export function findingKindClass(anomalyType: AnomalyType, turnState: TurnState | undefined): FindingKindClass {
+export function findingKindClass(
+  anomalyType: AnomalyType,
+  turnState: TurnState | undefined,
+  opts?: { subType?: string; completionHeld?: boolean; completionSignalReverted?: boolean },
+): FindingKindClass {
   // A normal completed turn is a review-ready signal, not a hung turn; an
   // explicit mid-turn AskUserQuestion still reads as `input`. See issue #358.
-  if (anomalyType === 'needs_input' && turnState === 'completed_turn') return 'turn-complete';
+  if (
+    isCompletionPresentation({ anomalyType, anomalySubType: opts?.subType, turnState })
+    && !opts?.completionHeld
+    && !opts?.completionSignalReverted
+  ) {
+    return 'turn-complete';
+  }
   return FINDING_KIND_CLASS[anomalyType] ?? 'error';
 }
 
@@ -412,9 +428,29 @@ export function findingKindClass(anomalyType: AnomalyType, turnState: TurnState 
 export function findingTypeLabel(agent: AgentState): string {
   const anomalyType = agent.anomaly?.type;
   if (anomalyType === undefined) return '';
+  if (
+    agent.completionHold
+    && isCompletionPresentation({
+      pendingSignalKind: agent.pendingSignal?.kind,
+      anomalyType,
+      anomalySubType: agent.anomaly?.subType,
+      turnState: agent.turnState,
+    })
+  ) {
+    return 'Not Complete (Held)';
+  }
   // `completed_turn` => the agent signaled it is ready for review; `Needs Input`
-  // is reserved for an explicit mid-turn question. See issue #358.
-  if (anomalyType === 'needs_input' && agent.turnState === 'completed_turn') return 'Signaled Complete';
+  // is reserved for an explicit mid-turn question (or reverted turn post-expiry).
+  if (
+    isCompletionPresentation({
+      anomalyType,
+      anomalySubType: agent.anomaly?.subType,
+      turnState: agent.turnState,
+    })
+    && !agent.completionSignalReverted
+  ) {
+    return 'Signaled Complete';
+  }
   return anomalyTypeLabel(anomalyType);
 }
 
@@ -423,13 +459,17 @@ export function findingTypeLabel(agent: AgentState): string {
  * `.finding-turn-state.turn-state--{suffix}`. Returns '' when there is
  * nothing to render.
  */
-export function turnStateClass(turnState: TurnState | undefined): string {
+export function turnStateClass(
+  turnState: TurnState | undefined,
+  opts?: { completionHeld?: boolean; completionSignalReverted?: boolean },
+): string {
   switch (turnState) {
     case 'running':
       return 'running';
     case 'waiting_for_input':
       return 'waiting';
     case 'completed_turn':
+      if (opts?.completionHeld || opts?.completionSignalReverted) return 'waiting';
       return 'complete';
     case 'blocked':
       return 'blocked';
@@ -633,8 +673,13 @@ export function formatRelativeTimeAgo(timestamp: Date | string | undefined, nowM
 }
 
 export function findingWaitStartedAt(agent: AgentState): Date | string | undefined {
-  const isSignaledCompleteFinding = agent.anomaly?.type === 'needs_input'
-    && agent.turnState === 'completed_turn'
+  const isSignaledCompleteFinding = isCompletionPresentation({
+    anomalyType: agent.anomaly?.type,
+    anomalySubType: agent.anomaly?.subType,
+    turnState: agent.turnState,
+  })
+    && !agent.completionHold
+    && !agent.completionSignalReverted
     && agent.pendingSignal?.kind === 'completion_ready';
   // Completion signals survive anomaly re-stamps across server restarts; other
   // finding types must keep their own detection time for DND and urgency.

@@ -767,7 +767,7 @@ describe('autoCompleteDeliveredTasks — settle path after a post-merge "finishe
     ]);
     expect(taskStore.getTask(id)?.completionDigest?.bullets[0]).toContain('settle time');
     // Here the agent did say it was finished.
-    expect(taskStore.getTask(id)?.terminalReceipt?.source).toBe('task_self');
+    expect(taskStore.getTask(id)?.terminalReceipt?.source).toBe('delivered_settle_sweep');
   });
 
   test('does not complete inside the settle time', async () => {

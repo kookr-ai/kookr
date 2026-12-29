@@ -1,6 +1,7 @@
 import type { Task, TaskStore } from '../core/tasks.js';
 import type { ServerMessage } from '../shared/contracts/messages.js';
-import { completeTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { CompletionHeldError, completeTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../core/completion-hold.js';
 import { surfaceDirtyWorktreeOnHeadlessCompletion } from './dirty-worktree-completion-finding.js';
 import { appendAuditRow } from '../core/audit-log.js';
 import { nowISO } from '../core/interaction-log.js';
@@ -166,6 +167,11 @@ export async function autoCloseStaleCompletionReadyTasks(
         continue;
       }
 
+      const maxHoldMs = lifecycleDeps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
+      if (isCompletionHoldActive(fresh, Date.now(), maxHoldMs)) {
+        continue;
+      }
+
       // Headless completion bypasses the interactive dialog's dirty-worktree
       // verdict, so surface a finding first when the worktree holds
       // uncommitted work (issue #1580). Inspection runs before the transition,
@@ -175,13 +181,17 @@ export async function autoCloseStaleCompletionReadyTasks(
         auditLogPath: deps.auditLogPath,
         broadcastToAll: deps.broadcastToAll,
       });
-      await completeTask(taskId, lifecycleDeps);
+      await completeTask(taskId, lifecycleDeps, {
+        terminalSource: 'completion_ready_sweep',
+        respectCompletionHold: true,
+      });
       deps.taskStore.clearPendingSignal(taskId);
       closedTaskIds.push(taskId);
       if (entry.closeReason === 'ttl_escalation') {
         await recordTtlEscalation(entry, deps);
       }
     } catch (err) {
+      if (err instanceof CompletionHeldError) continue;
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[completion-ready] auto-close failed for task ${taskId}: ${message}`);
       if (deps.taskStore.getTask(taskId)?.status === 'completed') {

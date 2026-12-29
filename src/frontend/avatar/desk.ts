@@ -4,6 +4,7 @@
  * count as "today". Pure functions, so the wording is tested without rendering anything.
  */
 import type { AgentState } from '../../shared/protocol.js';
+import { isCompletionPresentation } from '../../shared/contracts/completion-hold.js';
 import type { OperatorAskView } from '../../shared/contracts/asks.js';
 import { findingTypeLabel } from '../presentation.js';
 import { needsYouActionText, needsYouTimeLeftText, type NeedsYouItem } from '../store/needs-you.js';
@@ -39,7 +40,17 @@ const FINISHED_WORDS: FindingWords = { kind: 'Says it is finished', because: 'it
 /** The finding's kind in words; a kind Kookr has no sentence for falls back to the dashboard's own label. */
 export function findingWords(agent: AgentState): FindingWords {
   const type = agent.anomaly?.type;
-  if (type === 'needs_input' && agent.turnState === 'completed_turn') return FINISHED_WORDS;
+  if (
+    isCompletionPresentation({
+      anomalyType: type,
+      anomalySubType: agent.anomaly?.subType,
+      turnState: agent.turnState,
+    })
+    && !agent.completionHold
+    && !agent.completionSignalReverted
+  ) {
+    return FINISHED_WORDS;
+  }
   const known = type ? FINDING_WORDS[type] : undefined;
   if (known) return known;
   const label = findingTypeLabel(agent) || 'Needs a look';

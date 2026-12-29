@@ -24,6 +24,12 @@ function formatCountdown(snoozedUntil: number): string {
   return `resumes in ${s}s`;
 }
 
+function formatHoldClock(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 export function SnoozedRow({ agent, selected, send }: {
   agent: AgentState;
   selected: boolean;
@@ -71,17 +77,26 @@ export function SnoozedRow({ agent, selected, send }: {
           <SpeakTaskSummaryControl agent={agent} selected={selected} />
         </div>
         <div className="snoozed-countdown">
-          {agent.suppressed ? 'Paused' : `Snoozed · ${formatCountdown(agent.snoozedUntil!)}`}
+          {agent.suppressed
+            ? 'Paused'
+            : agent.completionHold
+              ? `Snoozed · held until ${formatHoldClock(agent.completionHold.effectiveExpiresAt)}`
+              : agent.completionSignalReverted
+                ? 'Snoozed · hold expired'
+                : `Snoozed · ${formatCountdown(agent.snoozedUntil!)}`}
           <TaskPriorityButton agent={agent} send={send} />
           {!agent.suppressed && (
             <button
               className="btn-xs"
+              title={agent.completionHold || agent.completionSignalReverted
+                ? 'Unhides task; completion hold stays active until Resume review'
+                : undefined}
               onClick={(e) => {
                 e.stopPropagation();
                 send({ type: 'cancelSnooze', agentId: agent.agentId, taskId: agent.taskId });
               }}
             >
-              Resume now
+              {agent.completionHold || agent.completionSignalReverted ? 'Show task' : 'Resume now'}
             </button>
           )}
         </div>

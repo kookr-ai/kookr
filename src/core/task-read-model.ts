@@ -1,6 +1,7 @@
 import type { CompletionDigest } from './completion-digest.js';
 import type { IssueClaim } from './issue-claim-types.js';
 import type { PendingAgentSignal } from '../shared/contracts/agent-signal.js';
+import type { TaskCompletionHold } from '../shared/contracts/completion-hold.js';
 import type { OperatorNeeded } from '../shared/contracts/operator-needed.js';
 import type { AgentType } from './agent-types.js';
 import type { SessionInfo } from './session-read-model.js';
@@ -282,6 +283,27 @@ export interface Task {
    * onto the client-facing AgentState at projection time.
    */
   pendingSignal?: PendingAgentSignal;
+  /**
+   * Active "not complete yet" hold overlay (RFC: rfc-incomplete-task-signal).
+   * Pauses automated completion/reap paths without adding a new `TaskStatus`.
+   * Cleared on undo (`clearCompletionHold`), qualifying operator prompts,
+   * terminal transitions, and terminal -> `open` reopens (preserved across
+   * `inProgress -> open` rotations).
+   */
+  completionHold?: TaskCompletionHold;
+  /**
+   * Completion-signal ID suppressed by the latest revert, kept outside
+   * {@link completionHold} so hold expiry does not flash "SIGNALED COMPLETE"
+   * back for the same old turn. Compared strictly against the current
+   * `latestCompletionSignal.id` so a genuinely new turn shows complete again
+   * (issue #4716).
+   */
+  revertedCompletionSignalId?: string;
+  /**
+   * Monotonic count of explicit operator reverts (`fromSnooze !== true`).
+   * Survives hold clears and reopens; feeds `outcome-ledger.ts`.
+   */
+  completionRevertCount?: number;
   /**
    * When this task last raised a `completion_ready` ("finished") signal, as an
    * ISO timestamp (issue #3930). Unlike {@link pendingSignal}, this survives the

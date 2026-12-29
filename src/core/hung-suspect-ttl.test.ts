@@ -468,6 +468,7 @@ describe('selectExpiredHungSuspectTasks skip-reason breakdown (issue #2045)', ()
       skipped_provider_paused: 1,
       skipped_supervision_wake_scheduled: 0,
       skipped_long_running_job: 0,
+      skipped_completion_held: 0,
     });
     // Task-id outcomes cover every candidate (issue #2072 audit).
     expect(sel.outcomes).toHaveLength(6);

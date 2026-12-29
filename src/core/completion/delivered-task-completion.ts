@@ -255,7 +255,8 @@ export type DeliveredCompletionReason =
   | 'already_signaled'
   | 'new_work_after_delivery'
   | 'still_working'
-  | 'provider_paused';
+  | 'provider_paused'
+  | 'completion_held';
 
 export interface DeliveredCompletionDecision {
   autoComplete: boolean;
@@ -335,12 +336,20 @@ export function classifyDeliveredCompletion(
      * elapsed — a billing/quota stall is not post-merge cleanup hang.
      */
     providerPaused?: boolean;
+    /**
+     * Precomputed via `isCompletionHoldActive` (RFC rfc-incomplete-task-signal).
+     * When true, refuse auto-complete while the operator's hold is active.
+     */
+    completionHeld?: boolean;
     /** What the agent is doing now; absent evidence never keeps a task open. */
     work?: PostMergeWorkEvidence;
   },
 ): DeliveredCompletionDecision {
   if (task.status !== 'inProgress') {
     return { autoComplete: false, reason: 'not_in_progress' };
+  }
+  if (opts.completionHeld === true) {
+    return { autoComplete: false, reason: 'completion_held' };
   }
   if (task.autoCloseOnSignal !== true) {
     return { autoComplete: false, reason: 'not_opted_in' };

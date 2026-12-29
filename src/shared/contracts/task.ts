@@ -495,6 +495,11 @@ export type TerminalTransitionSource =
   | 'task_self' // the task's own agent (self-signal, outbox drain, session death)
   | 'supervisor' // supervisor/batch controller
   | 'delivered_sweep' // Kookr closed it after its merge; the agent never said it was finished
+  | 'delivered_settle_sweep' // Kookr closed it after its merge AND the agent said it was finished
+  | 'faa_ack_reaper' // finished-awaiting-ack ack-path reaper (issue #2170)
+  | 'faa_ttl_sweep' // finished-awaiting-ack TTL / capacity-pressure sweep
+  | 'completion_ready_sweep' // completion-ready opt-in auto-close / TTL escalation sweep
+  | 'terminal_verdict_sweep' // terminal-success verdict auto-complete sweep (issue #2532)
   | 'unknown' // new transition with no declared source
   | 'unknown_legacy'; // synthesized for a row that predates the receipt
 

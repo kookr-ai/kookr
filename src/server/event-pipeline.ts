@@ -139,6 +139,8 @@ export interface EventPipelineDeps {
   /** Optional publisher for refreshing remote task-share projections after local task state changes. */
   taskShareService?: { publishTaskProjectionForTask(taskId: string): void };
   terminalInputCoordinator?: TerminalInputCoordinatorPort;
+  /** Live `longRunningJobReclaimCapHours * 3_600_000` ceiling for completion holds. */
+  getLongRunningJobReclaimCapMs?: () => number;
   /**
    * Fixed coalescing window (ms) for centralized snapshot broadcasts (#704 / #1778).
    * A burst of events within this window collapses to a single full-snapshot
@@ -338,12 +340,21 @@ function isAttentionAnomaly(anomaly: Anomaly | null | undefined): boolean {
   return !!anomaly && (anomaly.severity === 'warning' || anomaly.severity === 'critical');
 }
 
-function getProjectedAgentState(monitor: Monitor, taskStore: TaskStore, agentId: string): AgentState | undefined {
+function getProjectedAgentState(
+  monitor: Monitor,
+  taskStore: TaskStore,
+  agentId: string,
+  maxHoldMs?: number,
+): AgentState | undefined {
   const rawState = monitor.getAgentState(agentId);
   if (!rawState) return undefined;
   const ownerTask = taskStore.findTaskBySession(agentId);
   if (!ownerTask) return rawState;
-  return buildSnapshotProjection({ monitorStates: [rawState], tasks: [ownerTask] })[0];
+  return buildSnapshotProjection({
+    monitorStates: [rawState],
+    tasks: [ownerTask],
+    ...(maxHoldMs !== undefined ? { maxHoldMs } : {}),
+  })[0];
 }
 
 /**
@@ -519,7 +530,8 @@ export function wireEventPipeline(deps: EventPipelineDeps): {
   const publishTaskProjection = (taskId: string) => {
     deps.taskShareService?.publishTaskProjectionForTask(taskId);
   };
-  const getAgentState = (agentId: string) => getProjectedAgentState(monitor, taskStore, agentId);
+  const getAgentState = (agentId: string) =>
+    getProjectedAgentState(monitor, taskStore, agentId, deps.getLongRunningJobReclaimCapMs?.());
 
   const tokenAccountingProcessor = createTokenAccountingProcessor({
     taskLookup: taskStore,
@@ -625,17 +637,19 @@ export function wireEventPipeline(deps: EventPipelineDeps): {
     // Kookr on their behalf. A prompt with no matching delivery (the agent's own
     // scheduled wake-up, a hook-injected line) and Kookr's own nudges are not.
     let operatorPrompt = false;
+    let operatorPromptCreatedAtMs: number | undefined;
     switch (pipelineEvent.type) {
       case 'user_prompt': {
-        const deliverySource = deps.userInputDeliveries?.observeProviderUserPrompt(
+        const observedDelivery = deps.userInputDeliveries?.observeProviderUserPrompt(
           tmuxName,
           pipelineEvent.prompt,
           pipelineEvent.hookLineId ?? String(meta.sequence),
           meta.observedAt,
         );
         operatorPrompt = meta.origin !== 'replay'
-          && deliverySource !== undefined
-          && isOperatorDeliverySource(deliverySource);
+          && observedDelivery !== undefined
+          && isOperatorDeliverySource(observedDelivery.source);
+        operatorPromptCreatedAtMs = observedDelivery?.createdAtMs;
         observeInputUpdate(deps.terminalInputCoordinator?.markUserPromptSubmitted(tmuxName));
         break;
       }
@@ -778,6 +792,19 @@ export function wireEventPipeline(deps: EventPipelineDeps): {
         if (meta.origin !== 'replay' && pipelineEvent.type === 'user_prompt') {
           if (taskStore.clearFinishedSignal(ownerTask.id) || operatorPrompt) {
             taskStore.markNewWorkRequested(ownerTask.id);
+          }
+          // Gate clearing an active completion hold on deliveryCreatedAtMs >= markedAt
+          // so a message sent just before clicking "Not complete yet" cannot wipe it.
+          if (operatorPrompt && operatorPromptCreatedAtMs !== undefined) {
+            const freshOwner = taskStore.getTask(ownerTask.id);
+            if (freshOwner?.completionHold) {
+              const markedAtMs = Date.parse(freshOwner.completionHold.markedAt);
+              if (!Number.isFinite(markedAtMs) || operatorPromptCreatedAtMs >= markedAtMs) {
+                taskStore.clearCompletionHold(ownerTask.id, { clearRevertedSignal: true });
+              }
+            } else if (freshOwner?.revertedCompletionSignalId !== undefined) {
+              taskStore.clearCompletionHold(ownerTask.id, { clearRevertedSignal: true });
+            }
           }
         }
       }

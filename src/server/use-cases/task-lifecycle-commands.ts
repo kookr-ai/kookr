@@ -329,8 +329,9 @@ export class TaskLifecycleCommands {
       recordNewWork?: boolean;
     } & TaskDeletionAuditOpts = {},
   ): Promise<TaskLifecycleCommandResult> {
-    const result = await this.reopenTaskInner(taskId, opts.note, opts.recordNewWork !== false);
-    await this.writeTaskCommandAudit('task.reopen', taskId, result, opts.actor);
+    const recordNewWork = opts.recordNewWork !== false;
+    const { result, priorProvenance } = await this.reopenTaskInner(taskId, opts.note, recordNewWork);
+    await this.writeTaskCommandAudit('task.reopen', taskId, result, opts.actor, priorProvenance);
     return result;
   }
 
@@ -338,7 +339,10 @@ export class TaskLifecycleCommands {
     taskId: string,
     note: string | null | undefined,
     recordNewWork: boolean,
-  ): Promise<TaskLifecycleCommandResult> {
+  ): Promise<{
+    result: TaskLifecycleCommandResult;
+    priorProvenance?: { priorTerminalSource: string; priorTerminalReason?: string; gapMs?: number };
+  }> {
     // Only a terminal task can be reopened. The store also allows
     // `inProgress -> open`, so without this guard a reopen of a running task
     // would pend and promote it, launching a second agent beside the live one.
@@ -353,7 +357,7 @@ export class TaskLifecycleCommands {
     };
     const before = this.deps.taskStore.getTask(taskId);
     const refusedBefore = notReopenable(before);
-    if (refusedBefore || !before) return refusedBefore!;
+    if (refusedBefore || !before) return { result: refusedBefore! };
     // Decide what the relaunch does with the prior conversation BEFORE the
     // launch: promotion consumes the resume flag and appends a new session.
     const resume = await describeReopenResume(before, { activeRalphLoop: isActiveRalphLoop(before) });
@@ -362,7 +366,25 @@ export class TaskLifecycleCommands {
     // pendTask nothing awaits, so the check and the transitions are atomic.
     const task = this.deps.taskStore.getTask(taskId);
     const refusedNow = notReopenable(task);
-    if (refusedNow || !task) return refusedNow!;
+    if (refusedNow || !task) return { result: refusedNow! };
+    // Capture prior close receipt BEFORE tryPromotePending so a relaunch failure
+    // overwrite cannot erase the automated-sweep provenance (RFC §6).
+    const priorTerminalReceipt = task.terminalReceipt;
+    const isAutomatedPriorClose = Boolean(
+      recordNewWork
+      && priorTerminalReceipt
+      && priorTerminalReceipt.source !== 'user'
+      && priorTerminalReceipt.source !== 'unknown'
+      && priorTerminalReceipt.source !== 'unknown_legacy',
+    );
+    const priorAtMs = priorTerminalReceipt ? Date.parse(priorTerminalReceipt.at) : NaN;
+    const priorProvenance = isAutomatedPriorClose && priorTerminalReceipt
+      ? {
+          priorTerminalSource: priorTerminalReceipt.source,
+          ...(priorTerminalReceipt.reason ? { priorTerminalReason: priorTerminalReceipt.reason } : {}),
+          ...(Number.isFinite(priorAtMs) ? { gapMs: Math.max(0, Date.now() - priorAtMs) } : {}),
+        }
+      : undefined;
     // Reopening a terminal task must re-queue it, not merely un-terminate it.
     //
     // The bare `terminated -> open` transition is not durable on its own: the
@@ -394,7 +416,10 @@ export class TaskLifecycleCommands {
       this.deps.taskStore.reopenTask(taskId); // terminated -> open
     } catch (err) {
       if (!(err instanceof TaskCleanupInProgressError)) throw err;
-      return { outcome: 'invalid', code: 'task_cleanup_in_progress', error: err.message };
+      return {
+        result: { outcome: 'invalid', code: 'task_cleanup_in_progress', error: err.message },
+        priorProvenance,
+      };
     }
     // Reopening a done task asks it for more work. Its merged pull request and
     // its "finished" signal describe the work it already did, so the
@@ -425,12 +450,15 @@ export class TaskLifecycleCommands {
     const receipt = reopened.terminalReceipt;
     if (reopened.status === 'cancelled' && receipt?.reason === 'launch_failure') {
       return {
-        outcome: 'invalid',
-        code: 'reopen_launch_failed',
-        error: `Task ${taskId} was reopened but its relaunch failed: ${receipt.detail ?? 'unknown launch error'}`,
+        result: {
+          outcome: 'invalid',
+          code: 'reopen_launch_failed',
+          error: `Task ${taskId} was reopened but its relaunch failed: ${receipt.detail ?? 'unknown launch error'}`,
+        },
+        priorProvenance,
       };
     }
-    return { outcome: 'reopened', task: reopened, resume };
+    return { result: { outcome: 'reopened', task: reopened, resume }, priorProvenance };
   }
 
   /**
@@ -1086,6 +1114,7 @@ export class TaskLifecycleCommands {
     taskId: string,
     result: TaskLifecycleCommandResult,
     actor?: TaskDeletionAuditActor,
+    extra?: Record<string, unknown>,
   ): Promise<void> {
     if (!this.deps.auditLogPath) return;
     const row: Record<string, unknown> = {
@@ -1098,6 +1127,7 @@ export class TaskLifecycleCommands {
       ...(result.outcome === 'reopened' ? { resumeMode: result.resume.mode } : {}),
       ...('code' in result ? { code: result.code } : {}),
       ...('error' in result ? { error: result.error } : {}),
+      ...(extra ?? {}),
     };
     try {
       await mkdir(dirname(this.deps.auditLogPath), { recursive: true });

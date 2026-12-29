@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { AskLucyButton } from '../AskLucyButton.js';
+import { isCompletionPresentation } from '../../../shared/contracts/completion-hold.js';
 import type { AgentState, ClientMessage, QuickAction } from '../../../shared/protocol.js';
 import { track, trackClick } from '../../telemetry.js';
 import {
@@ -148,9 +149,15 @@ export const FindingCard = React.memo(function FindingCard({ agent, selected, se
     nextBottleneck();
   }
 
-  function handleSnooze(durationMs: number) {
+  function handleSnooze(durationMs: number, markIncomplete?: boolean) {
     trackClick('snooze');
-    send({ type: 'snooze', agentId: agent.agentId, taskId: agent.taskId, durationMs });
+    send({
+      type: 'snooze',
+      agentId: agent.agentId,
+      taskId: agent.taskId,
+      durationMs,
+      ...(markIncomplete !== undefined ? { markIncomplete } : {}),
+    });
   }
 
   function handleCardQuickAction(action: QuickAction) {
@@ -310,12 +317,21 @@ export const FindingCard = React.memo(function FindingCard({ agent, selected, se
             ) : null}
           </div>
         )}
-        {turnStateLabel(agent.turnState) && (
+        {turnStateLabel(agent.turnState, {
+          completionHeld: Boolean(agent.completionHold),
+          completionSignalReverted: Boolean(agent.completionSignalReverted),
+        }) && (
           <div
-            className={`finding-turn-state turn-state--${turnStateClass(agent.turnState)}`}
+            className={`finding-turn-state turn-state--${turnStateClass(agent.turnState, {
+              completionHeld: Boolean(agent.completionHold),
+              completionSignalReverted: Boolean(agent.completionSignalReverted),
+            })}`}
             data-testid="finding-turn-state"
           >
-            {turnStateLabel(agent.turnState)}
+            {turnStateLabel(agent.turnState, {
+              completionHeld: Boolean(agent.completionHold),
+              completionSignalReverted: Boolean(agent.completionSignalReverted),
+            })}
           </div>
         )}
         {agent.anomaly && (
@@ -381,6 +397,23 @@ export const FindingCard = React.memo(function FindingCard({ agent, selected, se
             testId="finding-ask-lucy"
           />}
           <button className="btn-xs" onClick={(e) => { e.stopPropagation(); handleSkip(); }}>Skip</button>
+          {agent.taskId && agent.taskStatus === 'inProgress' && isCompletionPresentation({
+            pendingSignalKind: agent.pendingSignal?.kind,
+            anomalyType: agent.anomaly?.type,
+            anomalySubType: agent.anomaly?.subType,
+            turnState: agent.turnState,
+          }) && !agent.completionHold && !agent.completionSignalReverted && (
+            <button
+              className="btn-xs"
+              data-testid="finding-not-complete"
+              onClick={(e) => {
+                e.stopPropagation();
+                send({ type: 'markTaskIncomplete', taskId: agent.taskId! });
+              }}
+            >
+              Not complete
+            </button>
+          )}
           <button className="btn-xs" onClick={(e) => { e.stopPropagation(); setShowSnooze(true); }}>Snooze</button>
           <button className="btn-xs btn-fp" onClick={(e) => { e.stopPropagation(); setShowFlagFP(true); }} title="Flag this finding as a false positive">Not a real issue</button>
         </div>
@@ -388,7 +421,13 @@ export const FindingCard = React.memo(function FindingCard({ agent, selected, se
           <SnoozeDialog
             agentId={agent.agentId}
             agentName={agent.taskName ?? agent.agentId}
-            onSnooze={(durationMs) => { handleSnooze(durationMs); setShowSnooze(false); }}
+            showMarkIncompleteOption={isCompletionPresentation({
+              pendingSignalKind: agent.pendingSignal?.kind,
+              anomalyType: agent.anomaly?.type,
+              anomalySubType: agent.anomaly?.subType,
+              turnState: agent.turnState,
+            }) && !agent.completionHold && !agent.completionSignalReverted}
+            onSnooze={(durationMs, markIncomplete) => { handleSnooze(durationMs, markIncomplete); setShowSnooze(false); }}
             onClose={() => setShowSnooze(false)}
           />
         )}

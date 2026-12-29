@@ -14,6 +14,8 @@ import { sendDirectAgentInput } from '../use-cases/agent-input.js';
 import type { SupervisorFeedbackCaseStore } from '../supervisor-feedback-case-store.js';
 import { SUPERVISOR_FEEDBACK_CASE_SCHEMA_VERSION } from '../supervisor-feedback-case-store.js';
 import type { UserInputDeliveryService } from '../user-input-delivery-service.js';
+import { isCompletionPresentation } from '../../shared/contracts/completion-hold.js';
+import { isSharedTaskId } from '../../shared/contracts/contact-share.js';
 
 /**
  * Narrow dependency bag for anomaly-response messages.
@@ -38,6 +40,8 @@ export interface AnomalyHandlerDeps {
   caseLogStore?: SupervisorFeedbackCaseStore;
   /** Max number of recent agent events to include in case snapshots (default 30). */
   caseSnapshotEventCap?: number;
+  /** Single process-wide owner for operator "not complete yet" holds. */
+  completionHoldService?: import('../completion-hold-service.js').CompletionHoldService;
 }
 
 type AnomalyMessage = Extract<ClientMessage, {
@@ -183,6 +187,7 @@ export class AnomalyHandler {
       }
 
       case 'snooze': {
+        const peekedAnomaly = this.deps.queue.peek(msg.agentId);
         const snoozeAnomaly = this.deps.queue.getAnomaly(msg.agentId);
 
         // If resumeMonitoring is set, reset suppression instead of snoozing
@@ -198,17 +203,18 @@ export class AnomalyHandler {
           return;
         }
 
+        const resolvedTask = msg.taskId
+          ? this.deps.taskStore.getTask(msg.taskId)
+          : this.deps.taskStore.findTaskBySession(msg.agentId);
+
         if (!snoozeAnomaly) {
-          const task = msg.taskId
-            ? this.deps.taskStore.getTask(msg.taskId)
-            : this.deps.taskStore.findTaskBySession(msg.agentId);
           const sessionTask = this.deps.taskStore.findTaskBySession(msg.agentId);
-          const liveSession = task ? latestLiveSession(task) : undefined;
-          const validTask = task
-            && task.status === 'inProgress'
-            && sessionTask?.id === task.id
+          const liveSession = resolvedTask ? latestLiveSession(resolvedTask) : undefined;
+          const validTask = resolvedTask
+            && resolvedTask.status === 'inProgress'
+            && sessionTask?.id === resolvedTask.id
             && liveSession?.tmuxSession === msg.agentId
-            && (msg.taskId === undefined || msg.taskId === task.id);
+            && (msg.taskId === undefined || msg.taskId === resolvedTask.id);
           if (!validTask) {
             this.deps.send({
               type: 'alert',
@@ -221,8 +227,59 @@ export class AnomalyHandler {
           }
         }
 
+        const turnState = this.deps.monitor.getAgentState?.(msg.agentId)?.turnState;
+        const looksComplete = isCompletionPresentation({
+          pendingSignalKind: resolvedTask?.pendingSignal?.kind,
+          anomalyType: peekedAnomaly?.type,
+          anomalySubType: peekedAnomaly?.subType,
+          turnState,
+        });
+        const shouldHold = Boolean(
+          looksComplete
+          && msg.markIncomplete !== false
+          && resolvedTask
+          && this.deps.completionHoldService,
+        );
+
+        // Validate and place the completion hold BEFORE queue.snooze so a
+        // rejected hold (SharedTask or race to terminal) leaves no ghost snooze.
+        let holdApplied = false;
+        if (shouldHold && resolvedTask && this.deps.completionHoldService) {
+          if (isSharedTaskId(resolvedTask.id)) {
+            this.deps.send({
+              type: 'alert',
+              agentId: msg.agentId,
+              summary: 'Cannot mark task not complete',
+              details: 'SharedTask IDs are remote-owned',
+              severity: 'warning',
+            });
+            return;
+          }
+          const holdResult = this.deps.completionHoldService.markTaskIncomplete(resolvedTask.id, {
+            fromSnooze: true,
+            skipQueueRemove: true,
+            holdDurationMs: msg.durationMs,
+            reason: msg.reason,
+            actor: 'operator:snooze',
+          });
+          if (!holdResult.ok) {
+            this.deps.send({
+              type: 'alert',
+              agentId: msg.agentId,
+              summary: 'Cannot mark task not complete',
+              details: holdResult.error,
+              severity: 'warning',
+            });
+            return;
+          }
+          holdApplied = true;
+        }
+
         const snooze = this.deps.queue.snooze(msg.agentId, msg.durationMs, msg.reason, snoozeAnomaly ?? undefined);
         if (!snooze) return;
+        if (holdApplied) {
+          this.deps.queue.downgradeSnoozeToTask(snooze.key);
+        }
         const snoozeTs = nowISO();
         if (snoozeAnomaly) {
           await this.deps.interactionLog?.append({

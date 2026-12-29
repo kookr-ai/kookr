@@ -3,6 +3,11 @@ import { DEFAULT_AGENT_TYPE, type AgentType } from './agent-types.js';
 import { capCompletionDigestForStorage, type CompletionDigest } from './completion-digest.js';
 import { CHAIN_ENDED_WITHOUT_HANDOFF_BULLET } from './completion/chain-handoff.js';
 import { evaluateCompletionSignal, type CompletionSignalDecision } from './completion-signal.js';
+import {
+  DEFAULT_MAX_COMPLETION_HOLD_MS,
+  hasUnexpiredCompletionHold,
+  type TaskCompletionHold,
+} from './completion-hold.js';
 import { MAX_LAUNCH_TIMEOUT_SEC } from './settings-store.js';
 import { deterministicTaskName } from './task-naming.js';
 import { deriveTaskProvenance } from './task-provenance.js';
@@ -697,6 +702,118 @@ export class TaskStore {
   }
 
   /**
+   * Completion-hold-checked variant of {@link setPendingSignal}. Rejects
+   * `completion_ready` raises when a non-terminal task carries an unexpired
+   * completion hold, returning `'completion_held'` BEFORE recording the
+   * `signalId` as processed so replay and outbox paths stay consistent.
+   */
+  setPendingSignalChecked(
+    taskId: string,
+    signal: PendingAgentSignal,
+    opts: { nowMs?: number; maxHoldMs: number },
+  ): 'stored' | 'not_found' | 'completion_held' {
+    const task = this.tasks.get(taskId);
+    if (!task) return 'not_found';
+    if (
+      signal.kind === 'completion_ready'
+      && hasUnexpiredCompletionHold(task, opts.nowMs ?? Date.now(), opts.maxHoldMs)
+    ) {
+      return 'completion_held';
+    }
+    return this.setPendingSignal(taskId, signal) ? 'stored' : 'not_found';
+  }
+
+  /**
+   * Atomically persist a completion hold alongside optional clearing of the
+   * explicit completion signal, `finishedSignalAt` / `newWorkRequestedAt`,
+   * `revertedCompletionSignalId`, and `completionRevertCount`.
+   */
+  setCompletionHold(
+    taskId: string,
+    input: {
+      hold: TaskCompletionHold;
+      revertedCompletionSignalId?: string;
+      updateRevertedSignalId?: boolean;
+      incrementRevertCount?: boolean;
+      clearCompletionReadySignal?: boolean;
+      markNewWork?: boolean;
+      at?: Date;
+    },
+  ): Task | undefined {
+    const task = this.tasks.get(taskId);
+    if (!task || isTerminalStatus(task.status)) return undefined;
+    const now = input.at ?? new Date();
+    if (input.clearCompletionReadySignal && task.pendingSignal?.kind === 'completion_ready') {
+      delete task.pendingSignal;
+    }
+    if (input.markNewWork) {
+      delete task.finishedSignalAt;
+      task.newWorkRequestedAt = now.toISOString();
+    }
+    task.completionHold = structuredClone(input.hold);
+    if (input.updateRevertedSignalId) {
+      if (input.revertedCompletionSignalId !== undefined) {
+        task.revertedCompletionSignalId = input.revertedCompletionSignalId;
+      } else {
+        delete task.revertedCompletionSignalId;
+      }
+    }
+    if (input.incrementRevertCount) {
+      task.completionRevertCount = (task.completionRevertCount ?? 0) + 1;
+    }
+    task.updatedAt = now;
+    this.markTaskDirty(taskId);
+    return cloneTask(task);
+  }
+
+  /**
+   * Clear a non-terminal task's completion hold (and by default its
+   * `revertedCompletionSignalId`). Returns true when any field changed.
+   */
+  clearCompletionHold(
+    taskId: string,
+    opts: { clearRevertedSignal?: boolean } = {},
+  ): boolean {
+    const task = this.tasks.get(taskId);
+    if (!task || isTerminalStatus(task.status)) return false;
+    const clearReverted = opts.clearRevertedSignal !== false;
+    let changed = false;
+    if (task.completionHold) {
+      delete task.completionHold;
+      changed = true;
+    }
+    if (clearReverted && task.revertedCompletionSignalId !== undefined) {
+      delete task.revertedCompletionSignalId;
+      changed = true;
+    }
+    if (changed) {
+      task.updatedAt = new Date();
+      this.markTaskDirty(taskId);
+    }
+    return changed;
+  }
+
+  /**
+   * Clear `completionHold.pendingAgentNotice` only when `markedAt` still
+   * matches `expectedMarkedAt`, so a delivery completing mid-revert never
+   * swallows a freshly placed hold's notice.
+   */
+  consumeCompletionHoldNotice(taskId: string, expectedMarkedAt: string): boolean {
+    const task = this.tasks.get(taskId);
+    if (
+      !task?.completionHold
+      || task.completionHold.pendingAgentNotice !== true
+      || task.completionHold.markedAt !== expectedMarkedAt
+    ) {
+      return false;
+    }
+    delete task.completionHold.pendingAgentNotice;
+    task.updatedAt = new Date();
+    this.markTaskDirty(taskId);
+    return true;
+  }
+
+  /**
    * Look up a previously processed client signalId (issue #1541). Returns the
    * recorded task/kind when the id was seen within the TTL window, else undefined.
    */
@@ -766,7 +883,7 @@ export class TaskStore {
   evaluateCompletionSignal(
     taskId: string,
     events: AgentEvent[],
-    opts: { agentId?: string; deliverySatisfied?: boolean } = {},
+    opts: { agentId?: string; deliverySatisfied?: boolean; nowMs?: number; maxHoldMs?: number } = {},
   ): CompletionSignalDecision {
     const task = this.tasks.get(taskId);
     if (!task) {
@@ -777,6 +894,11 @@ export class TaskStore {
       agentId: opts.agentId ?? taskId,
       status: task.status,
       pendingSignalKind: task.pendingSignal?.kind,
+      completionHeld: hasUnexpiredCompletionHold(
+        task,
+        opts.nowMs ?? Date.now(),
+        opts.maxHoldMs ?? DEFAULT_MAX_COMPLETION_HOLD_MS,
+      ),
       deliveryAuthorization: task.deliveryAuthorization,
       deliverySatisfied: opts.deliverySatisfied,
       events,
@@ -1059,12 +1181,23 @@ export class TaskStore {
         now.toISOString(),
         effectiveContext,
       );
+      // Clear active hold + per-turn suppression on every terminal transition
+      // (preserving `completionRevertCount` for outcome-ledger aggregation).
+      delete task.completionHold;
+      delete task.revertedCompletionSignalId;
     } else {
       delete task.finishedAt;
       // A "keep worktree" choice belongs to the completion it was made in
       // (issue #3972); a reopened task that later ends another way must not
       // inherit it.
       delete task.worktreeKeptOnComplete;
+      // Only clear completion holds on terminal -> non-terminal reopens.
+      // Preserving holds across `inProgress -> open` rotations keeps
+      // `switchClaudeAccount`, automatic failover, and crash recovery safe.
+      if (isTerminalStatus(priorState)) {
+        delete task.completionHold;
+        delete task.revertedCompletionSignalId;
+      }
     }
     if (dependencyAdmission && isTerminalStatus(to) && !dependencyCleanupFence) {
       // Terminal work is no longer retryable pending intent. Remove the

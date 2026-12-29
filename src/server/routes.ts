@@ -207,6 +207,7 @@ export function createRoutes(deps: RouteDeps): Hono {
       serverCwd: sharedDeps.serverCwd,
       activityMetaProvider: sharedDeps.hookIngestion,
       relationTaskStore: sharedDeps.taskStore,
+      getLongRunningJobReclaimCapMs: sharedDeps.getLongRunningJobReclaimCapMs,
     })),
   });
   if (sharedDeps.interruptedTasks) {

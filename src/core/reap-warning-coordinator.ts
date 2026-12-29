@@ -106,7 +106,7 @@ export type ReapAdvance =
  * ReapWarningCoordinator.advance} via `expiredToReapTotal`, so this union covers
  * only the non-reap removals {@link ReapWarningCoordinator.clear} handles.
  */
-export type ReapWarningClearedReason = 'recovered' | 'gone' | 'stale' | 'disabled';
+export type ReapWarningClearedReason = 'recovered' | 'gone' | 'stale' | 'disabled' | 'incomplete';
 
 export type ReapVetoResult =
   | { accepted: true; warning: ReapWarning }
@@ -153,6 +153,7 @@ export interface ReapWarningMetrics {
   clearedGoneTotal: number;
   clearedStaleTotal: number;
   clearedDisabledTotal: number;
+  clearedIncompleteTotal: number;
 }
 
 export class ReapWarningCoordinator {
@@ -166,6 +167,7 @@ export class ReapWarningCoordinator {
     clearedGoneTotal: 0,
     clearedStaleTotal: 0,
     clearedDisabledTotal: 0,
+    clearedIncompleteTotal: 0,
   };
 
   /**
@@ -345,6 +347,7 @@ export class ReapWarningCoordinator {
       case 'gone': this.metrics.clearedGoneTotal += 1; break;
       case 'stale': this.metrics.clearedStaleTotal += 1; break;
       case 'disabled': this.metrics.clearedDisabledTotal += 1; break;
+      case 'incomplete': this.metrics.clearedIncompleteTotal += 1; break;
       default: break;
     }
     return w;

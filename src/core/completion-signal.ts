@@ -56,6 +56,7 @@ export type CompletionSignalAction = 'auto_signal' | 'remediate' | 'skip';
 /** Machine-readable reason recorded for observability (why auto-signal was accepted/refused). */
 export type CompletionSignalReason =
   | 'already_signaled'
+  | 'completion_held'
   | 'delivery_blocked'
   | 'merge_required'
   | 'terminal_status'
@@ -73,6 +74,8 @@ export interface CompletionSignalEvaluationInput {
   status?: TaskStatus;
   /** Kind of any pending agent → user signal already raised for the task. */
   pendingSignalKind?: string;
+  /** True when an unexpired operator completion hold is active on the task. */
+  completionHeld?: boolean;
   /** Delivery policy resolved at launch. Absent means the task is not delivery-gated. */
   deliveryAuthorization?: DeliveryAuthorization;
   /**
@@ -138,6 +141,14 @@ export function evaluateCompletionSignal(input: CompletionSignalEvaluationInput)
       action: 'skip',
       reason: 'already_signaled',
       detail: 'Task already has a pending completion-ready signal; signaling is idempotent.',
+    };
+  }
+
+  if (input.completionHeld === true) {
+    return {
+      action: 'skip',
+      reason: 'completion_held',
+      detail: 'Task has an active completion hold; refusing to auto-signal or remediate.',
     };
   }
 

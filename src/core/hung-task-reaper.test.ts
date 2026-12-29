@@ -355,6 +355,25 @@ describe('evaluateHungTaskReap', () => {
       );
       expect(suspect).toBe(false);
     });
+
+    test('a task with an active completion hold is not eligible for reap and not hung suspect', () => {
+      const held = {
+        status: 'inProgress' as const,
+        completionHold: { markedAt: new Date(NOW - 1_000).toISOString() },
+      };
+      expect(evaluateHungTaskReap(held, silentSince(NOW - THRESHOLD_MS - 1), { now: NOW, thresholdMs: THRESHOLD_MS }))
+        .toEqual({ eligible: false, reason: 'completion_held' });
+      expect(isTaskHungSuspect(
+        held,
+        {
+          queuedAnomalyType: 'stale_agent',
+          liveness: silentSince(0),
+          toolInProgress: false,
+          unconditionalStaleThresholdMs: SUSPECT_THRESHOLD_MS,
+        },
+        { now: NOW },
+      )).toBe(false);
+    });
   });
 });
 

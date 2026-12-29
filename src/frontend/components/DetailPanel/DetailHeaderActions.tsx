@@ -10,6 +10,8 @@ export interface DetailHeaderActionHandlers {
   markDone: () => void;
   relaunch: () => void;
   reopen: () => void;
+  markNotComplete?: () => void;
+  resumeReview?: () => void;
   reflect: () => void;
   cancel: () => void;
 }
@@ -37,6 +39,18 @@ const SPECS: Record<Exclude<DetailHeaderActionId, 'migrate'>, ActionSpec> = {
     title: 'Resume this task where it left off (continues the prior conversation when recoverable)',
     className: 'action-btn action-btn--neutral',
   },
+  markNotComplete: {
+    label: 'Mark not complete',
+    testId: 'action-mark-not-complete',
+    title: 'Revert the completion signal and pause auto-close',
+    className: 'action-btn action-btn--neutral',
+  },
+  resumeReview: {
+    label: 'Resume review',
+    testId: 'action-resume-review',
+    title: 'Clear the completion hold and resume normal review',
+    className: 'action-btn action-btn--neutral',
+  },
   reflect: { label: 'Reflect…', testId: 'action-reflect', title: 'Analyze this task without changing its status', className: 'action-btn action-btn--neutral' },
   cancel: { label: 'Cancel task…', testId: 'action-cancel', title: 'Stop the agent and cancel this task', className: 'action-btn action-btn--danger', danger: true },
 };
@@ -52,17 +66,27 @@ export function DetailHeaderActions({
   taskStatus,
   agentType,
   signalCompleteReady,
+  showMarkNotComplete,
+  hasCompletionHold,
   handlers,
 }: {
   taskId?: string;
   taskStatus?: TaskStatus;
   agentType?: AgentType;
   signalCompleteReady: boolean;
+  showMarkNotComplete?: boolean;
+  hasCompletionHold?: boolean;
   handlers: DetailHeaderActionHandlers;
 }) {
   const availableAgentTypes = useKookrStore((state) => state.availableAgentTypes);
   const canMigrate = migrationTargetOptions(availableAgentTypes, agentType).length > 0;
-  const { primary, menu } = deriveDetailHeaderActions({ taskId, taskStatus, canMigrate });
+  const { primary, menu } = deriveDetailHeaderActions({
+    taskId,
+    taskStatus,
+    canMigrate,
+    showMarkNotComplete,
+    hasCompletionHold,
+  });
   const [menuOpen, setMenuOpen] = useState(false);
   const [migrateOpen, setMigrateOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -128,7 +152,7 @@ export function DetailHeaderActions({
       return;
     }
     // Let the menu close before Cancel's confirm() or Reflect's prompt() blocks.
-    window.setTimeout(() => handlers[id](), 0);
+    window.setTimeout(() => handlers[id]?.(), 0);
   }
 
   return (
@@ -139,7 +163,7 @@ export function DetailHeaderActions({
           data-testid={SPECS[primary].testId}
           className={`${SPECS[primary].className}${primary === 'complete' && signalCompleteReady ? ' action-btn--signal-ready' : ''}`}
           title={SPECS[primary].title}
-          onClick={() => handlers[primary]()}
+          onClick={() => handlers[primary]?.()}
         >
           {SPECS[primary].label}
         </button>

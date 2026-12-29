@@ -174,6 +174,10 @@ export interface WsConnectionDeps {
   faaAckReapWarningCoordinator?: import('../core/reap-warning-coordinator.js').ReapWarningCoordinator;
   /** hungSuspect TTL reclaim coordinator for the `keepTaskAlive` veto (issue #4241). */
   hungSuspectTtlReapWarningCoordinator?: import('../core/reap-warning-coordinator.js').ReapWarningCoordinator;
+  /** Single process-wide owner for operator "not complete yet" holds. */
+  completionHoldService?: import('./completion-hold-service.js').CompletionHoldService;
+  /** Live `longRunningJobReclaimCapHours * 3_600_000` ceiling for completion holds. */
+  getLongRunningJobReclaimCapMs?: () => number;
   terminalInputCoordinator?: TerminalInputCoordinatorPort;
   /** Where task feedback bundles are written. */
   feedbackDir?: string;
@@ -317,6 +321,8 @@ export function handleWsConnection(
     reapWarningCoordinator: deps.reapWarningCoordinator,
     faaAckReapWarningCoordinator: deps.faaAckReapWarningCoordinator,
     hungSuspectTtlReapWarningCoordinator: deps.hungSuspectTtlReapWarningCoordinator,
+    completionHoldService: deps.completionHoldService,
+    getLongRunningJobReclaimCapMs: deps.getLongRunningJobReclaimCapMs,
     terminalInputCoordinator: deps.terminalInputCoordinator,
     userInputDeliveries: deps.userInputDeliveries,
     getDrainStatus: deps.getDrainStatus,

@@ -42,7 +42,8 @@ import type { Anomaly, AgentEvent } from '../core/types.js';
 import type { SessionInfo } from '../core/session-read-model.js';
 import type { Task, TaskStore } from '../core/tasks.js';
 import type { ServerMessage } from '../shared/contracts/messages.js';
-import { completeTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { CompletionHeldError, completeTask, type LifecycleDeps } from './agent-lifecycle.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../core/completion-hold.js';
 import { surfaceDirtyWorktreeOnHeadlessCompletion } from './dirty-worktree-completion-finding.js';
 import { appendAuditRow } from '../core/audit-log.js';
 import { nowISO } from '../core/interaction-log.js';
@@ -193,6 +194,8 @@ function evaluateCandidate(
 ): TerminalSuccessVerdictMatch | null {
   if (task.status !== 'inProgress') return null;
   if (isActiveRalphLoop(task)) return null;
+  const maxHoldMs = deps.lifecycleDeps?.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
+  if (isCompletionHoldActive(task, Date.now(), maxHoldMs)) return null;
   // A signalled task belongs to the finishedAwaitingAck reclaim path, not here.
   if (task.pendingSignal) return null;
   // A billing/quota pause is not a completion (issue #1667 parity).
@@ -274,6 +277,8 @@ export async function autoCompleteTerminalVerdictTasks(
       await completeTask(task.id, lifecycleDeps, {
         actorSource: TERMINAL_VERDICT_AUTO_COMPLETE_ACTOR,
         interactionLogReason: 'terminal_success_auto_complete',
+        terminalSource: 'terminal_verdict_sweep',
+        respectCompletionHold: true,
       });
       // Only a successful completion consumes the per-tick budget and the audit
       // trail — a raced/failed completion must not burn a slot or alert. The
@@ -283,6 +288,7 @@ export async function autoCompleteTerminalVerdictTasks(
       completedTaskIds.push(task.id);
       await recordTerminalVerdictAutoComplete(deps, fresh, revalidated.verdict);
     } catch (err) {
+      if (err instanceof CompletionHeldError) continue;
       // Raced a manual ack or another terminal transition — skip; the task is no
       // longer this sweep's to finish. Keeps draining the rest of the batch.
       console.error(

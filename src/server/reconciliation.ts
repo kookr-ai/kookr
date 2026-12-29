@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises';
 import type { Task, TaskStore } from '../core/tasks.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, hasUnexpiredCompletionHold } from '../core/completion-hold.js';
 import { isTerminalStatus } from '../core/task-status.js';
 import { appendDispositionEntry } from '../core/disposition-ledger.js';
 import { deterministicTaskName } from '../core/task-naming.js';
@@ -100,6 +101,7 @@ export async function reconcile(
   backend: TerminalBackend,
   worktreeRegistry?: Pick<WorktreeRegistry, 'byPath' | 'snapshot'>,
   pathExists: (path: string) => Promise<boolean> = defaultPathExists,
+  opts?: { maxHoldMs?: number; nowMs?: number },
 ): Promise<ReconciliationResult> {
   const result: ReconciliationResult = {
     resumed: [],
@@ -299,7 +301,12 @@ export async function reconcile(
       !ralphActive &&
       latestTask.launchAdmission?.status !== 'probing' &&
       (latestTask.status === 'inProgress' || latestTask.status === 'open') &&
-      allSessionsDone
+      allSessionsDone &&
+      !hasUnexpiredCompletionHold(
+        latestTask,
+        opts?.nowMs ?? Date.now(),
+        opts?.maxHoldMs ?? DEFAULT_MAX_COMPLETION_HOLD_MS,
+      )
     ) {
       if (latestTask.status === 'open') {
         taskStore.startTask(latestTask.id);
@@ -375,12 +382,17 @@ export async function reconcile(
 export function reconcileStaleOpenLaunches(
   taskStore: TaskStore,
   dispositionLedgerPath?: string,
+  opts?: { maxHoldMs?: number; nowMs?: number },
 ): string[] {
   const terminated: string[] = [];
+  const nowMs = opts?.nowMs ?? Date.now();
+  const maxHoldMs = opts?.maxHoldMs ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
   for (const task of taskStore.viewTasks()) {
     if (task.status !== 'open') continue;
     if (task.sessions.length > 0) continue;
     if (taskStore.hasFreshLaunchReservation(task.id)) continue;
+    // Preserve holds across restarts during `switchClaudeAccount` / failover re-parks.
+    if (hasUnexpiredCompletionHold(task, nowMs, maxHoldMs)) continue;
     try {
       if (task.launchAdmission?.status === 'probing') {
         // New probe markers preallocate and persist the exact terminal id.

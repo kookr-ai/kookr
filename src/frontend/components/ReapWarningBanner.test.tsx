@@ -146,7 +146,8 @@ describe('ReapWarningBanners', () => {
     expect(text).toContain('Will be closed in');
     expect(text).not.toContain('type a message and send it');
     const button = container.querySelector('.reap-warning-keepalive') as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe('Not complete yet');
+    expect(button.disabled).toBe(false);
   });
 
   test('finished-awaiting-ack presence-held copy mentions auto-close, not termination', () => {

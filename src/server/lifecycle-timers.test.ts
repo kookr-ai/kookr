@@ -2585,6 +2585,43 @@ describe('startLifecycleTimers schedules-paused residual wiring (issue #2426)', 
       clearAllTimers(handles);
     }
   });
+
+  test('hungSuspectResidualAlerter excludes tasks with an active completion hold', async () => {
+    vi.useFakeTimers();
+    const taskStore = new TaskStore();
+    const queue = new AttentionQueue({ taskIdFor: (agentId) => taskStore.findTaskBySession(agentId)?.id ?? null });
+    const watchdog = new Watchdog();
+    const longAgo = Date.now() - 20 * 60_000;
+    const task = taskStore.createTask({ prompt: 'held', cwd: '/repo', name: 'held' });
+    const session = 'kookr-residual-held';
+    taskStore.addSession(task.id, { tmuxSession: session, agentType: 'claude-code', cwd: '/repo', createdAt: new Date() });
+    taskStore.setCompletionHold(task.id, { hold: { markedAt: new Date().toISOString() } });
+    watchdog.registerAgent(session, longAgo, longAgo);
+    queue.enqueue(session, {
+      agentId: session, type: 'stale_agent', severity: 'warning', explanation: 'silent', detectedAt: new Date(),
+    });
+    const evaluate = vi.fn();
+
+    const handles = startLifecycleTimers(wiringDeps({
+      taskStore,
+      queue,
+      watchdog,
+      terminalBackend: {
+        listSessions: vi.fn(async () => [session]),
+        isAlive: vi.fn(async () => true),
+      } as TimerDeps['terminalBackend'],
+      isTaskHoldingOpenPr: () => true,
+      getHungSuspectTtlMs: () => 1,
+      getHungSuspectTtlReclaimGraceMs: () => 3_600_000,
+      hungSuspectResidualAlerter: { evaluate },
+    }));
+    try {
+      await vi.waitFor(() => expect(evaluate).toHaveBeenCalled(), { timeout: 10_000, interval: 50 });
+      expect(evaluate.mock.calls[0]?.[0].residualCount).toBe(0);
+    } finally {
+      clearAllTimers(handles);
+    }
+  });
 });
 
 describe('startLifecycleTimers permission-prompt page wiring (issue #3872)', () => {

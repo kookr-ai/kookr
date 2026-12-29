@@ -77,6 +77,7 @@ import type { PluginMutationService } from './plugin-manager/mutation-service.js
 import { ConfigEpochStore, stampSessionConfigEpoch } from './plugin-manager/config-epoch.js';
 import { isActiveStatus, isTerminalStatus } from '../core/task-status.js';
 import { buildCapacityLedger, isReservedSlotLaunch, type CapacityLedger } from '../core/capacity-ledger.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../core/completion-hold.js';
 import { spawnBudgetKey, type SpawnRateLimiter, type SpawnRateVerdict } from '../core/spawn-rate-limiter.js';
 import { evaluateHostLoadAdmission, type HostLoadSample } from '../core/host-load-admission.js';
 import {
@@ -377,6 +378,8 @@ export interface LaunchServiceDeps {
    * the task store alone (hungSuspect always 0).
    */
   getCapacityLedger?: () => CapacityLedger;
+  /** Live `longRunningJobReclaimCapHours * 3_600_000` ceiling for degraded ledger fallback. */
+  getLongRunningJobReclaimCapMs?: () => number;
   /**
    * CPU-aware task admission (issue #1630). Live getter for the load-per-core
    * threshold (`KOOKR_MAX_HOST_LOAD_PER_CPU`). When it returns a value > 0 AND
@@ -1105,9 +1108,12 @@ export function snapshotCapacityLedger(deps: LaunchServiceDeps, maxActive: numbe
   const tasks: readonly Task[] = typeof deps.taskStore.viewTasks === 'function'
     ? deps.taskStore.viewTasks()
     : deps.taskStore.listTasks();
+  const snapshotNowMs = Date.now();
+  const maxHoldMs = deps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
   return buildCapacityLedger(tasks, {
-    now: Date.now(),
+    now: snapshotNowMs,
     maxActiveTasks: maxActive,
+    isCompletionHeld: (task) => isCompletionHoldActive(task, snapshotNowMs, maxHoldMs),
     isHungSuspect: () => false,
     isLaunching: (task) => deps.taskStore.hasFreshActiveLaunchReservation(task.id),
     // Issue #1564: reflect the reservation in the degraded snapshot too, so a

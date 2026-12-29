@@ -43,6 +43,12 @@ export interface StuckReasonInput {
   providerPaused?: boolean;
   /** Precomputed via `isTaskHungSuspect` — see class doc above. */
   hungSuspect?: boolean;
+  /**
+   * True when the task carries an active operator completion hold. Suppresses
+   * only `'hung_suspect'` so `'provider_paused'`, `'permission_blocked'`, and
+   * `'waiting_on_input'` (e.g. preserved `AskUserQuestion`) remain visible.
+   */
+  completionHeld?: boolean;
   anomalyType?: string | null;
   /**
    * Raw liveness timestamps for the task's agent (`Watchdog.getState`), issue
@@ -94,7 +100,12 @@ export function deriveStuckReason(input: StuckReasonInput): TaskStuckReason | nu
   // (e.g. background-parked or evidenced-wait suppression) even when a stale
   // anomaly is still queued; keep `anomalyType === 'stale_agent'` as fallback
   // when `hungSuspect` is omitted by direct snapshot callers.
-  if (input.hungSuspect === true || (input.hungSuspect === undefined && input.anomalyType === 'stale_agent')) {
+  // An active completion hold suppresses only `hung_suspect` so real blocks
+  // (provider pause, permission prompt, AskUserQuestion) remain visible.
+  if (
+    !input.completionHeld
+    && (input.hungSuspect === true || (input.hungSuspect === undefined && input.anomalyType === 'stale_agent'))
+  ) {
     return 'hung_suspect';
   }
   if (input.anomalyType === 'needs_input') {

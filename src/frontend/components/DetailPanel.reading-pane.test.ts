@@ -439,8 +439,8 @@ describe('DetailPanel reading pane header and facts (#3561 slice 4b)', () => {
     // Nothing to answer or set aside without a finding.
     expect(container.querySelector('[data-testid="finding-skip"]')).toBeNull();
     expect(card.querySelector('.decision-card-acts')).toBeNull();
-    act(() => (card.querySelector('[data-testid="agent-signal-dismiss"]') as HTMLButtonElement).click());
-    expect(sent).toContainEqual({ type: 'dismissAgentSignal', taskId: 'task-1' });
+    act(() => (card.querySelector('[data-testid="agent-signal-not-complete"]') as HTMLButtonElement).click());
+    expect(sent).toContainEqual({ type: 'markTaskIncomplete', taskId: 'task-1' });
   });
 
   test('without a finding, operator needed titles a red card; the Terminal tab keeps it compact (#4024)', () => {
@@ -486,8 +486,8 @@ describe('DetailPanel reading pane header and facts (#3561 slice 4b)', () => {
     expect(card.querySelector('[data-testid="agent-signal-banner"]')?.textContent).toContain('PR #12 is green');
     expect(container.querySelectorAll('[data-testid="finding-skip"]')).toHaveLength(1);
     expect(card.querySelector('[data-testid="finding-skip"]')).not.toBeNull();
-    act(() => (card.querySelector('[data-testid="agent-signal-dismiss"]') as HTMLButtonElement).click());
-    expect(sent).toContainEqual({ type: 'dismissAgentSignal', taskId: 'task-1' });
+    act(() => (card.querySelector('[data-testid="agent-signal-not-complete"]') as HTMLButtonElement).click());
+    expect(sent).toContainEqual({ type: 'markTaskIncomplete', taskId: 'task-1' });
   });
 
   test('where no card shows, the notices keep their banner above the tabs (#4024)', () => {

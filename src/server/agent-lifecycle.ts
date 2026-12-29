@@ -59,6 +59,21 @@ import {
 import { appendAuditRow } from '../core/audit-log.js';
 import { terminalSourceFromActor } from '../core/terminal-receipt.js';
 import type { TerminalTransitionSource } from '../shared/contracts/task.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../core/completion-hold.js';
+
+/**
+ * Thrown by automated close/terminate callers when `respectCompletionHold` is
+ * enabled and the task carries an active operator completion hold. Callers must
+ * catch this before generic error handlers so no audit/failure/digest
+ * bookkeeping runs.
+ */
+export class CompletionHeldError extends Error {
+  readonly code = 'completion_held' as const;
+  constructor(readonly taskId: string) {
+    super(`Task ${taskId} has an active completion hold`);
+    this.name = 'CompletionHeldError';
+  }
+}
 import { CHAIN_ENDED_WITHOUT_HANDOFF_BULLET, endsChainWithoutHandoff } from '../core/completion/chain-handoff.js';
 import {
   planTerminalClassification,
@@ -346,6 +361,8 @@ export interface LifecycleDeps {
   };
   /** Live default used when a completion request omits its per-task override. */
   getCleanupWorktreeOnComplete?: () => boolean;
+  /** Live `longRunningJobReclaimCapHours * 3_600_000` ceiling for completion holds. */
+  getLongRunningJobReclaimCapMs?: () => number;
   /** Configured root for ephemeral reflection worktrees. */
   reflectWorktreesDir?: string;
   /**
@@ -740,6 +757,10 @@ export async function completeTask(
      * reason, so the chain-break check reads this snapshot instead.
      */
     handoffSnapshot?: Task;
+    /** When true, throw {@link CompletionHeldError} if an active hold exists post-flush. */
+    respectCompletionHold?: boolean;
+    /** Optional live max-hold override; falls back to `deps.getLongRunningJobReclaimCapMs`. */
+    maxHoldMs?: number;
   } = {},
 ): Promise<void> {
   const initialTask = deps.taskStore.getTask(taskId);
@@ -756,6 +777,12 @@ export async function completeTask(
   if (!task) throw new Error(`Task not found: ${taskId}`);
   if (task.status !== initialTask.status && task.status !== 'inProgress' && task.status !== 'terminated') {
     throw new InvalidTransitionError(task.status, 'completed');
+  }
+  if (opts.respectCompletionHold === true) {
+    const maxHoldMs = opts.maxHoldMs ?? deps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
+    if (isCompletionHoldActive(task, Date.now(), maxHoldMs)) {
+      throw new CompletionHeldError(taskId);
+    }
   }
   const completionEvents = captureCompletionEvents(task, deps);
   const chainBreak = task.status === 'inProgress' && endsChainWithoutHandoff(opts.handoffSnapshot ?? task);
@@ -1023,11 +1050,22 @@ export async function terminateTask(
   taskId: string,
   deps: LifecycleDeps,
   cause?: TerminationCause,
+  opts?: { respectCompletionHold?: boolean; maxHoldMs?: number },
 ): Promise<void> {
   const task = deps.taskStore.getTask(taskId);
   if (!task) throw new Error(`Task not found: ${taskId}`);
+  const maxHoldMs = opts?.maxHoldMs ?? deps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
+  if (opts?.respectCompletionHold === true && isCompletionHoldActive(task, Date.now(), maxHoldMs)) {
+    throw new CompletionHeldError(taskId);
+  }
 
   await stopAllLiveSessions(task, deps, 'completed');
+  if (opts?.respectCompletionHold === true) {
+    const afterStop = deps.taskStore.getTask(taskId);
+    if (afterStop && isCompletionHoldActive(afterStop, Date.now(), maxHoldMs)) {
+      throw new CompletionHeldError(taskId);
+    }
+  }
   deps.queue?.purgeTask(taskId);
   deps.taskStore.terminateTask(taskId, cause);
 

@@ -11,6 +11,7 @@
  */
 
 import { isTerminalStatus } from '../core/task-status.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, hasUnexpiredCompletionHold } from '../core/completion-hold.js';
 import type { TaskStore } from '../core/tasks.js';
 import type { PendingAgentSignal } from '../shared/contracts/agent-signal.js';
 import {
@@ -63,6 +64,8 @@ export interface SignalOutboxServiceOptions {
    * outbox cannot silently bypass issue #1538 / #1608.
    */
   kookrDir?: string;
+  /** Live `longRunningJobReclaimCapHours * 3_600_000` ceiling for completion holds. */
+  getLongRunningJobReclaimCapMs?: () => number;
 }
 
 export interface SignalOutboxTickResult {
@@ -83,6 +86,7 @@ export class SignalOutboxService {
   private readonly onTaskOutcome?: SignalOutboxServiceOptions['onTaskOutcome'];
   private readonly onDelivered?: () => void;
   private readonly kookrDir?: string;
+  private readonly getLongRunningJobReclaimCapMs?: () => number;
 
   constructor(opts: SignalOutboxServiceOptions) {
     this.taskStore = opts.taskStore;
@@ -94,6 +98,7 @@ export class SignalOutboxService {
     this.onTaskOutcome = opts.onTaskOutcome;
     this.onDelivered = opts.onDelivered;
     this.kookrDir = opts.kookrDir;
+    this.getLongRunningJobReclaimCapMs = opts.getLongRunningJobReclaimCapMs;
   }
 
   start(): void {
@@ -214,12 +219,28 @@ export class SignalOutboxService {
     error?: string;
   }> {
     try {
+      const nowMs = this.now().getTime();
+      const maxHoldMs = this.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
+      const taskBeforeReplay = this.taskStore.getTask(entry.taskId);
+      // Check hold BEFORE replay so a replayed signalId never returns `'delivered'`
+      // while the operator holds the task as not complete.
+      if (
+        entry.kind === 'completion_ready'
+        && taskBeforeReplay
+        && hasUnexpiredCompletionHold(taskBeforeReplay, nowMs, maxHoldMs)
+      ) {
+        this.log(
+          `[signal-outbox] drop completion_ready for ${entry.taskId}: completion_held`,
+        );
+        return { outcome: 'permanent_fail', error: 'completion_held' };
+      }
+
       const prior = this.taskStore.getProcessedSignal(entry.signalId);
       if (prior && prior.taskId === entry.taskId && prior.kind === entry.kind) {
         return { outcome: 'delivered' };
       }
 
-      const task = this.taskStore.getTask(entry.taskId);
+      const task = taskBeforeReplay;
       if (!task) {
         return { outcome: 'permanent_fail', error: 'Task not found' };
       }
@@ -307,7 +328,19 @@ export class SignalOutboxService {
         signalId: entry.signalId,
         source: 'outbox',
       };
-      this.taskStore.setPendingSignal(entry.taskId, signal);
+      const storeResult = this.taskStore.setPendingSignalChecked(entry.taskId, signal, {
+        nowMs: this.now().getTime(),
+        maxHoldMs,
+      });
+      if (storeResult === 'completion_held') {
+        this.log(
+          `[signal-outbox] drop completion_ready for ${entry.taskId}: completion_held`,
+        );
+        return { outcome: 'permanent_fail', error: 'completion_held' };
+      }
+      if (storeResult === 'not_found') {
+        return { outcome: 'permanent_fail', error: 'Task not found' };
+      }
 
       // Fire outcome only on the first completion_ready for this task state —
       // same-kind replays already had their hook fired by the original raise.

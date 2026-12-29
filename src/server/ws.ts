@@ -152,6 +152,10 @@ export interface MessageRouterDeps {
   faaAckReapWarningCoordinator?: ReapWarningCoordinator;
   /** hungSuspect TTL reclaim coordinator for the `keepTaskAlive` veto (issue #4241). */
   hungSuspectTtlReapWarningCoordinator?: ReapWarningCoordinator;
+  /** Single process-wide owner for operator "not complete yet" holds. */
+  completionHoldService?: import('./completion-hold-service.js').CompletionHoldService;
+  /** Live `longRunningJobReclaimCapHours * 3_600_000` ceiling for completion holds. */
+  getLongRunningJobReclaimCapMs?: () => number;
 }
 
 export class MessageRouter {
@@ -190,6 +194,7 @@ export class MessageRouter {
       serverCwd: this.serverCwd,
       interactionLog: this.deps.interactionLog,
       launchTask: this.deps.launchTask,
+      supervisorFeedbackCaseStore: this.deps.supervisorFeedbackCaseStore,
     });
     const recordWatchdogInputReceived = this.deps.watchdog?.recordInputReceived
       ?.bind(this.deps.watchdog);
@@ -207,6 +212,7 @@ export class MessageRouter {
       suppressionTracker: this.deps.suppressionTracker,
       onRespond: this.deps.onRespond,
       caseLogStore: this.deps.supervisorFeedbackCaseStore,
+      completionHoldService: this.deps.completionHoldService,
     });
     this.lifecycleHandler = new LifecycleHandler({
       send: this.deps.send,
@@ -241,6 +247,8 @@ export class MessageRouter {
       reapWarningCoordinator: this.deps.reapWarningCoordinator,
       faaAckReapWarningCoordinator: this.deps.faaAckReapWarningCoordinator,
       hungSuspectTtlReapWarningCoordinator: this.deps.hungSuspectTtlReapWarningCoordinator,
+      completionHoldService: this.deps.completionHoldService,
+      getLongRunningJobReclaimCapMs: this.deps.getLongRunningJobReclaimCapMs,
     });
     this.workspaceHandler = new WorkspaceHandler({
       send: this.deps.send,
@@ -467,8 +475,10 @@ export class MessageRouter {
             return;
           }
           const task = this.deps.taskStore.getTask(msg.taskId);
-          const agentState = getSnapshotAgentsForClient({ monitor: this.deps.monitor })
-            .find((agent) => agent.agentId === msg.sessionId);
+          const agentState = getSnapshotAgentsForClient({
+            monitor: this.deps.monitor,
+            getLongRunningJobReclaimCapMs: this.deps.getLongRunningJobReclaimCapMs,
+          }).find((agent) => agent.agentId === msg.sessionId);
           if (task && agentState?.anomaly) {
             this.deps.queue.skip(msg.sessionId);
           }
@@ -492,6 +502,8 @@ export class MessageRouter {
       case 'batchAbortTasks':
       case 'reopenTask':
       case 'dismissAgentSignal':
+      case 'markTaskIncomplete':
+      case 'clearCompletionHold':
       case 'keepTaskAlive':
       case 'deleteTask':
       case 'renameTask':
@@ -571,6 +583,7 @@ export class MessageRouter {
       activityMetaProvider: this.deps.activityMetaProvider,
       pendingSignalProvider: this.deps.taskStore,
       userInputDeliveryProvider: this.deps.userInputDeliveries,
+      getLongRunningJobReclaimCapMs: this.deps.getLongRunningJobReclaimCapMs,
     });
     const state = snapshot.find((s) => s.agentId === agentId);
     if (state) {

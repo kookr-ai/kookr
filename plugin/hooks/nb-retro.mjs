@@ -206,7 +206,7 @@ const kookrTaskId = (process.env.KOOKR_TASK_ID ?? '').trim();
 const resignalHint = kookrTaskId
   ? `Kookr task: if you had already run \`kookr signal completion-ready\` before this reminder, ` +
     `run it again (same --note) as your LAST call, after the retrospective: any other tool call, ` +
-    `nb included, clears a pending completion signal.\n`
+    `nb included, clears a pending completion signal — unless Kookr rejected it as completion_held (wait for new direction).\n`
   : '';
 process.stderr.write(
   `Before finishing, run the agent-notebook retrospective on the shelves you opened this task ` +

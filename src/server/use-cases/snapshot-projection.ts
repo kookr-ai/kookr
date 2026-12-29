@@ -4,6 +4,12 @@ import { recordHotPath } from '../../core/hot-path-sampler.js';
 import { toClientAgentState } from '../../core/monitor-agent-state.js';
 import type { AgentType } from '../../core/agent-types.js';
 import { deriveLatestCompletionSignal } from '../../core/completion-signal.js';
+import {
+  DEFAULT_MAX_COMPLETION_HOLD_MS,
+  isCompletionHoldActive,
+  isCompletionSignalReverted,
+  toCompletionHoldView,
+} from '../../core/completion-hold.js';
 import { displayPromptForTask } from '../../core/prompt-display.js';
 import { presentTaskName } from '../../core/task-naming.js';
 import { projectDisplayLabel } from '../../core/project-identity.js';
@@ -148,6 +154,10 @@ export function buildSnapshotProjection(deps: {
    * session is shown: one whose launcher is gone has no entry here.
    */
   startingLaunches?: ReadonlyMap<string, StartingLaunch>;
+  /** Evaluation timestamp (epoch ms) for completion-hold expiry; defaults to `Date.now()`. */
+  nowMs?: number;
+  /** Live `longRunningJobReclaimCapHours * 3_600_000` ceiling for completion holds. */
+  maxHoldMs?: number;
 }): AgentState[] {
   // Hot-path ranking (issue #1781): snapshot rebuild runs on every broadcast and
   // is a known heavy contributor. Two clock reads + one O(1) record per rebuild.
@@ -225,7 +235,12 @@ export function buildSnapshotProjection(deps: {
 
     const state = toClientAgentState(rawState);
     if (meta) {
-      enrichLiveState(state, meta);
+      enrichLiveState(
+        state,
+        meta,
+        deps.nowMs ?? Date.now(),
+        deps.maxHoldMs ?? DEFAULT_MAX_COMPLETION_HOLD_MS,
+      );
     }
     states.push(state);
     if (state.taskId) presentTaskIds.add(state.taskId);
@@ -308,7 +323,12 @@ function resolveTerminalCap(deps: {
   return undefined;
 }
 
-function enrichLiveState(state: AgentState, meta: SessionSnapshotMeta): void {
+function enrichLiveState(
+  state: AgentState,
+  meta: SessionSnapshotMeta,
+  nowMs: number,
+  maxHoldMs: number,
+): void {
   const task = meta.task;
   state.taskId = meta.taskId;
   state.taskName = presentTaskName({ name: meta.name, autoNamed: meta.task.autoNamed }, meta.displayPrompt, promptTitle);
@@ -356,7 +376,25 @@ function enrichLiveState(state: AgentState, meta: SessionSnapshotMeta): void {
     taskStatus: state.taskStatus,
     events: state.events,
   });
-  if (state.turnState === 'completed_turn' && latestCompletionSignal) {
+  const completionHoldView = isCompletionHoldActive(task, nowMs, maxHoldMs)
+    ? toCompletionHoldView(task.completionHold, maxHoldMs, nowMs)
+    : undefined;
+  if (completionHoldView) {
+    state.completionHold = completionHoldView;
+  }
+  // Strict signal-ID comparison (issue #4716): after hold expiry, an autonomous
+  // background/subagent turn finishing with a new signal id shows complete again
+  // while the same reverted turn stays neutral.
+  const signalReverted = isCompletionSignalReverted(task, latestCompletionSignal?.id);
+  if (signalReverted) {
+    state.completionSignalReverted = true;
+  }
+  if (
+    state.turnState === 'completed_turn'
+    && latestCompletionSignal
+    && !completionHoldView
+    && !signalReverted
+  ) {
     state.latestCompletionSignal = latestCompletionSignal;
   }
 }

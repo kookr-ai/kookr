@@ -1,5 +1,6 @@
 import type { Task } from './task-read-model.js';
 import type { MergedPrAttribution } from './completion/index.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from './completion-hold.js';
 import type { TaskDisposition, TaskReapOutcome } from '../shared/contracts/task.js';
 
 /** Default silence threshold (issue #1526 Phase A / FM6): 3 hours. */
@@ -81,6 +82,8 @@ export function hasRecentLiveness(
 export type HungTaskReapIneligibleReason =
   /** A2 hard exclusion: the task's population overlaps A1's — it already has a pending signal. */
   | 'has_pending_signal'
+  /** Operator placed an active "not complete yet" hold on the task. */
+  | 'completion_held'
   /** The task isn't an active in-progress task (not launched yet, or already terminal). */
   | 'not_in_progress'
   /** At least one liveness channel is not yet silent for the full threshold. */
@@ -116,12 +119,15 @@ export type HungTaskReapVerdict =
  * server/lifecycle-timers.ts for the full gate this function depends on.
  */
 export function evaluateHungTaskReap(
-  task: Pick<Task, 'status' | 'pendingSignal'>,
+  task: Pick<Task, 'status' | 'pendingSignal' | 'completionHold'>,
   liveness: HungTaskLivenessEvidence,
-  opts: { now: number; thresholdMs?: number },
+  opts: { now: number; thresholdMs?: number; maxHoldMs?: number },
 ): HungTaskReapVerdict {
   if (task.pendingSignal) return { eligible: false, reason: 'has_pending_signal' };
   if (task.status !== 'inProgress') return { eligible: false, reason: 'not_in_progress' };
+  if (isCompletionHoldActive(task, opts.now, opts.maxHoldMs ?? DEFAULT_MAX_COMPLETION_HOLD_MS)) {
+    return { eligible: false, reason: 'completion_held' };
+  }
 
   const thresholdMs = opts.thresholdMs ?? DEFAULT_HUNG_TASK_REAP_MS;
   const lastActivityAt = Math.max(
@@ -180,6 +186,8 @@ export interface HungSuspectEvidence {
    * Keeps `hungSuspect` consistent with suppression and the 3h reaper.
    */
   evidencedWait?: boolean;
+  /** True when the task carries an active operator completion hold. */
+  completionHeld?: boolean;
   /**
    * The watchdog's own `unconditionalStaleThresholdMs` (`Watchdog.getConfig()`),
    * NOT the (much larger) hung-task reap threshold — this flags a suspect
@@ -209,10 +217,13 @@ export interface HungSuspectEvidence {
  *    reap threshold.
  */
 export function isTaskHungSuspect(
-  task: Pick<Task, 'status' | 'pendingSignal'>,
+  task: Pick<Task, 'status' | 'pendingSignal' | 'completionHold'>,
   evidence: HungSuspectEvidence,
-  opts: { now: number },
+  opts: { now: number; maxHoldMs?: number },
 ): boolean {
+  const maxHoldMs = opts.maxHoldMs ?? DEFAULT_MAX_COMPLETION_HOLD_MS;
+  // An active completion hold wins even over a queued `stale_agent` verdict.
+  if (evidence.completionHeld || isCompletionHoldActive(task, opts.now, maxHoldMs)) return false;
   // An in-bounds background park wins even over a queued `stale_agent`: the
   // verdict may predate the park (and is purged on the next watchdog tick,
   // which reports the non-actionable `background_parked` instead).
@@ -224,5 +235,6 @@ export function isTaskHungSuspect(
   return evaluateHungTaskReap(task, evidence.liveness, {
     now: opts.now,
     thresholdMs: evidence.unconditionalStaleThresholdMs,
+    maxHoldMs,
   }).eligible;
 }

@@ -14,6 +14,7 @@ import {
 } from '../prometheus-exposition.js';
 import { taskSaveMetrics } from '../../core/task-save-metrics.js';
 import { buildCapacityLedger, type CapacityLedger } from '../../core/capacity-ledger.js';
+import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../../core/completion-hold.js';
 import { resolveTaskAttentionSignals } from '../task-attention-signals.js';
 import { MAX_ACTIVE_TASKS } from '../config.js';
 import type { RouteDeps } from './shared.js';
@@ -175,7 +176,7 @@ export function registerMetricsRoutes(app: Hono, deps: RouteDeps): void {
  */
 export function collectCapacityLedger(deps: Pick<
   RouteDeps,
-  'taskStore' | 'queue' | 'watchdog' | 'monitor' | 'getMaxActiveTasks' | 'settings'
+  'taskStore' | 'queue' | 'watchdog' | 'monitor' | 'getMaxActiveTasks' | 'settings' | 'getLongRunningJobReclaimCapMs'
 >): CapacityLedger {
   const capacitySampledAtMs = Date.now();
   const maxActiveTasks = deps.getMaxActiveTasks?.() ?? MAX_ACTIVE_TASKS;
@@ -190,10 +191,21 @@ export function collectCapacityLedger(deps: Pick<
   return buildCapacityLedger(tasks, {
     now: capacitySampledAtMs,
     maxActiveTasks,
+    isCompletionHeld: (task) =>
+      isCompletionHoldActive(
+        task,
+        capacitySampledAtMs,
+        deps.getLongRunningJobReclaimCapMs?.() ?? DEFAULT_MAX_COMPLETION_HOLD_MS,
+      ),
     isHungSuspect: (task) =>
       resolveTaskAttentionSignals(
         task,
-        { queue: deps.queue, watchdog: deps.watchdog, monitor: deps.monitor },
+        {
+          queue: deps.queue,
+          watchdog: deps.watchdog,
+          monitor: deps.monitor,
+          getLongRunningJobReclaimCapMs: deps.getLongRunningJobReclaimCapMs,
+        },
         capacitySampledAtMs,
       ).hungSuspect,
     isLaunching: (task) => deps.taskStore?.hasFreshActiveLaunchReservation(task.id) ?? false,
