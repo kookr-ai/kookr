@@ -1,7 +1,26 @@
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+
+const writeHook = vi.hoisted(() => ({
+  beforeWrite: null as null | (() => Promise<void>),
+}));
+
+vi.mock('../persistence-utils.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../persistence-utils.js')>();
+  return {
+    ...actual,
+    atomicWriteFile: async (...args: Parameters<typeof actual.atomicWriteFile>) => {
+      if (writeHook.beforeWrite) {
+        const hook = writeHook.beforeWrite;
+        writeHook.beforeWrite = null;
+        await hook();
+      }
+      return actual.atomicWriteFile(...args);
+    },
+  };
+});
 import {
   classifyLucyCostBasis,
   createLucySpendLedger,
@@ -23,6 +42,7 @@ function makeTempDir(): string {
 }
 
 afterEach(() => {
+  writeHook.beforeWrite = null;
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -272,6 +292,37 @@ describe('createLucySpendLedger', () => {
     expect(existsSync(filePath)).toBe(true);
     const reloaded = createLucySpendLedger({ filePath, now: () => nowMs });
     expect(reloaded.snapshot().spent30dUsd).toBe(1.5);
+  });
+
+  test('keeps dirty true when a record arrives during an in-flight write (#4664)', async () => {
+    const dir = makeTempDir();
+    const filePath = join(dir, 'lucy-spend-ledger.json');
+    const nowMs = Date.parse('2026-12-28T12:00:00.000Z');
+    const ledger = createLucySpendLedger({ filePath, now: () => nowMs });
+
+    let signalStarted!: () => void;
+    let releaseWrite!: () => void;
+    const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+    const release = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    writeHook.beforeWrite = async () => {
+      signalStarted();
+      await release;
+    };
+
+    ledger.record({ kind: 'turn', inputTokens: 100, outputTokens: 20, costUsd: 1.0 });
+    const firstFlush = ledger.flush();
+    await started;
+
+    // Record arrives while the first atomicWriteFile is still in flight.
+    ledger.record({ kind: 'turn', inputTokens: 200, outputTokens: 40, costUsd: 2.5 });
+    releaseWrite();
+    await firstFlush;
+
+    // A follow-up flush must still write the newer generation.
+    await ledger.flush();
+    const reloaded = createLucySpendLedger({ filePath, now: () => nowMs });
+    expect(reloaded.snapshot().spent30dUsd).toBe(3.5);
+    expect(reloaded.snapshot().turns30d).toBe(2);
   });
 
   test('supports floating-point exact boundary transitions and live budget changes', () => {
