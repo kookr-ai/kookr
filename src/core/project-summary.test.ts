@@ -57,6 +57,17 @@ describe('computeProjectSummaries', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
+  test('counts a task whose agent is still booting as active', () => {
+    const agents = [makeAgent({
+      agentId: 'pending-task-1', projectId: 'github.com/org/repo-a', taskStatus: 'open', taskId: 'task-1',
+      launchStartedAt: '2026-12-29T11:00:00.000Z',
+    })];
+
+    const [summary] = computeProjectSummaries({ agents, ledgerAnalytics, configStore });
+
+    expect(summary).toMatchObject({ activeAgents: 1, stalledAgents: 0, findingCount: 0 });
+  });
+
   test('groups agents by projectId', () => {
     const agents: AgentState[] = [
       makeAgent({ agentId: 'a1', projectId: 'github.com/org/repo-a', taskStatus: 'inProgress', taskId: 'task-1' }),

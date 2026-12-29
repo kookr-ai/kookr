@@ -3050,6 +3050,55 @@ Review daily work.
       await new Promise<void>((r) => ws.on('close', () => r()));
     }, 15_000);
 
+    test('a launch reaches clients as starting, then only as its session', async () => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+      type Agent = { agentId: string; taskName?: string; taskId?: string; launchStartedAt?: string };
+      const rows = new Map<string, Agent>();
+      const startingIds: string[] = [];
+      const apply = (agents: Agent[]) => {
+        for (const agent of agents) {
+          rows.set(`${agent.agentId}:${agent.taskId ?? ''}`, agent);
+          if (agent.launchStartedAt) startingIds.push(agent.agentId);
+        }
+      };
+      ws.on('message', (data) => {
+        const frame = JSON.parse(data.toString());
+        if (frame.type === 'snapshot') {
+          rows.clear();
+          apply(frame.agents);
+        } else if (frame.type === 'delta') {
+          for (const key of frame.agents?.removed ?? []) rows.delete(key);
+          apply(frame.agents?.upserts ?? []);
+        }
+      });
+      await new Promise<void>((resolve) => ws.once('message', () => resolve()));
+
+      // Hold the agent in its boot until the dashboard has shown it.
+      const adapter = server.adapter;
+      const launch = adapter.launch.bind(adapter);
+      let release!: () => void;
+      const booted = new Promise<void>((resolve) => { release = resolve; });
+      const spy = vi.spyOn(adapter, 'launch').mockImplementation(async (...args) => {
+        await booted;
+        return launch(...args);
+      });
+
+      ws.send(JSON.stringify({ type: 'launch', prompt: 'Test starting wiring', cwd: CWD }));
+      await vi.waitFor(() => expect(startingIds.length).toBeGreaterThan(0), { timeout: 5_000 });
+      const [task] = server.taskStore.listTasks();
+      expect(startingIds[0]).toBe(`pending-${task.id}`);
+
+      release();
+      await vi.waitFor(() => {
+        const mine = [...rows.values()].filter((agent) => agent.taskId === task.id);
+        expect(mine.map((agent) => agent.agentId)).toEqual([server.taskStore.getTask(task.id)!.sessions[0].tmuxSession]);
+      }, { timeout: 5_000 });
+
+      spy.mockRestore();
+      ws.close();
+      await new Promise<void>((r) => ws.on('close', () => r()));
+    }, 20_000);
+
     test('adapter events trigger broadcast to connected clients', async () => {
       const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
 
@@ -3087,20 +3136,18 @@ Review daily work.
         permission_mode: 'acceptEdits',
       }));
 
-      // Wait for the broadcast triggered by the event (snapshot or Stage-2 delta).
-      const msg = await new Promise<string>((resolve) => {
+      // Wait for the broadcast that carries the event: launch frames may still be arriving.
+      await new Promise<void>((resolve) => {
         const handler = (data: unknown) => {
           const parsed = JSON.parse(data!.toString());
-          if (parsed.type === 'snapshot' || parsed.type === 'delta') {
+          const agents = parsed.agents?.upserts ?? (Array.isArray(parsed.agents) ? parsed.agents : []);
+          if (agents.some((agent: { events?: Array<{ type: string }> }) => agent.events?.some((e) => e.type === 'tool_use'))) {
             ws.off('message', handler);
-            resolve(data!.toString());
+            resolve();
           }
         };
         ws.on('message', handler);
       });
-
-      const parsed = JSON.parse(msg);
-      expect(['snapshot', 'delta']).toContain(parsed.type);
 
       ws.close();
       await new Promise<void>((r) => ws.on('close', () => r()));

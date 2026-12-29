@@ -605,3 +605,12 @@ describe('runPeekCli: pending question', () => {
     expect(io.logs.join('\n')).not.toContain('Pending question');
   });
 });
+
+describe('deriveRunState for a booting task', () => {
+  it('says it is starting, so nobody launches it twice', () => {
+    const verdict = deriveRunState({ taskStatus: 'open', launchStartedAt: '2026-12-29T11:00:00.000Z' });
+
+    expect(verdict.state).toBe('working');
+    expect(verdict.headline).toContain('STARTING');
+  });
+});

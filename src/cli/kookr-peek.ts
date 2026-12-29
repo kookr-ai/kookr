@@ -163,6 +163,8 @@ export interface PeekSnapshotAgent {
   turnState?: TurnState;
   anomaly?: { type?: string; subType?: string; explanation?: string } | null;
   sessionHealth?: { classification?: string } | null;
+  /** Set while the agent is still booting. */
+  launchStartedAt?: string;
   /** A pending close and any keep-alive (issue #4241). */
   reapWarning?: {
     kind?: string;
@@ -267,12 +269,18 @@ export function deriveRunState(input: {
   anomalyType?: string;
   anomalySubType?: string;
   classification?: string;
+  /** Set while the agent is still booting and has no session yet. */
+  launchStartedAt?: string;
 }): RunStateVerdict {
-  const { taskStatus, turnState, anomalyType, anomalySubType, classification } = input;
+  const { taskStatus, turnState, anomalyType, anomalySubType, classification, launchStartedAt } = input;
   const signals = { taskStatus, turnState, anomalyType, anomalySubType, classification };
 
   if (taskStatus && isTerminalStatus(taskStatus)) {
     return { state: 'terminal', headline: `TERMINAL — task is ${taskStatus}`, signals };
+  }
+
+  if (launchStartedAt !== undefined) {
+    return { state: 'working', headline: 'STARTING — the agent is still booting; do not launch it again', signals };
   }
 
   // Hard blocks need operator action and take precedence over an idle turn
@@ -555,6 +563,7 @@ export async function runPeekCli(argv: string[], io: PeekCliIo = {}): Promise<nu
     anomalyType: agent?.anomaly?.type,
     anomalySubType: agent?.anomaly?.subType,
     classification: agent?.sessionHealth?.classification,
+    launchStartedAt: agent?.launchStartedAt,
   });
 
   // A worker showing a menu: read the live question so the caller can answer it with

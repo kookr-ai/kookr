@@ -2124,7 +2124,7 @@ export function App() {
           <ProjectSidebarManager onClose={closeModal} />
         </Suspense>
       )}
-      {activeModal === 'snooze' && selectedAgent && (
+      {activeModal === 'snooze' && selectedAgent && !isStartingAgent(selectedAgent) && (
         <SnoozeDialog
           agentId={selectedAgent.agentId}
           agentName={selectedAgent.taskName ?? selectedAgent.agentId}

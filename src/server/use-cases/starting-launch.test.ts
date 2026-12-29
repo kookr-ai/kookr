@@ -84,6 +84,15 @@ describe('a task whose agent is booting', () => {
     expect(registered[0].launchStartedAt).toBeUndefined();
   });
 
+  test('gives way to the terminal entry when the launch fails or is cancelled', () => {
+    const { store, task, project } = setup();
+    store.beginStartingLaunch(task.id);
+    store.cancelTask(task.id);
+
+    expect(project()).toEqual([expect.objectContaining({ agentId: `done-${task.id}`, taskStatus: 'cancelled' })]);
+    expect(project()[0].launchStartedAt).toBeUndefined();
+  });
+
   test('reaches the client snapshot through the monitor', () => {
     const { store, task } = setup();
     store.beginStartingLaunch(task.id);

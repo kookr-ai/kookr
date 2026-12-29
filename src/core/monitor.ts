@@ -1053,12 +1053,13 @@ export class Monitor {
    * {@link TaskStore.viewTasks}: callers MUST NOT mutate or retain them. Use
    * {@link getTaskSnapshot} (cloning) when detached copies are required.
    */
-  getStartingLaunches(): ReturnType<TaskStore['viewStartingLaunches']> | undefined {
-    return this.taskStore.viewStartingLaunches?.();
-  }
-
   getTaskSnapshotReadonly(): readonly Task[] {
     return this.taskStore.viewTasks();
+  }
+
+  /** Launches whose agent is still booting, for the snapshot's "Starting" entries. */
+  getStartingLaunches(): ReturnType<TaskStore['viewStartingLaunches']> | undefined {
+    return this.taskStore.viewStartingLaunches?.();
   }
 
   /**

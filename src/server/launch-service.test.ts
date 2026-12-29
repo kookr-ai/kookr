@@ -7112,6 +7112,7 @@ describe('launchTask: the dashboard sees the launch as soon as it begins', () =>
   it('broadcasts while the agent is still booting, and again when it fails', async () => {
     const store = new TaskStore();
     const deps = makeDeps(store);
+    deps.getProjectId = async () => 'github.com/o/r';
     const startingAtBroadcast: number[] = [];
     deps.lifecycleDeps.requestSnapshotBroadcast = () => {
       startingAtBroadcast.push(store.viewStartingLaunches().size);
