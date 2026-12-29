@@ -1,13 +1,14 @@
 import { readdir } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-// TypeScript 7's stable package root (`import … from 'typescript'`) only exports
-// version metadata. Parsing/AST helpers live under the unstable subpaths — using
-// the root entry yields `TypeError: Cannot read properties of undefined
-// (reading 'Latest')` when code touches `ts.ScriptTarget` / `createSourceFile`.
+// TypeScript 7's package root (`import … from 'typescript'`) only exports
+// version metadata. Parsing/AST helpers live under the ast/sync subpaths
+// (renamed from typescript/unstable/* in TypeScript 7.1) — using the root
+// entry yields `TypeError: Cannot read properties of undefined (reading 'Latest')`
+// when code touches `ts.ScriptTarget` / `createSourceFile`.
 // See https://github.com/kookr-ai/kookr/issues/1438.
-import * as ts from 'typescript/unstable/ast';
-import { API, type Snapshot } from 'typescript/unstable/sync';
+import * as ts from 'typescript/ast';
+import { API, type Snapshot } from 'typescript/sync';
 
 const EXCLUDED_SRC_ROOT_DIRS = new Set(['remote', 'node_modules', 'dist', '__fixtures__', '__tests__']);
 const EXCLUDED_SUBDIRS = new Set(['node_modules', 'dist']);
@@ -68,14 +69,14 @@ function requireSourceFile(snapshot: Snapshot, file: string): ts.SourceFile {
   if (!project) {
     throw new Error(
       `TypeScript 7 API could not assign a project for ${file}. `
-      + `Import boundary checks must use typescript/unstable/* — the package root export is version-only and cannot parse sources.`,
+      + `Import boundary checks must use typescript/ast and typescript/sync — the package root export is version-only and cannot parse sources.`,
     );
   }
   const source = project.program.getSourceFile(file);
   if (!source) {
     throw new Error(
       `TypeScript 7 API did not produce an AST for ${file}. `
-      + `This usually means the checker resolved the version-only 'typescript' package root instead of typescript/unstable/sync.`,
+      + `This usually means the checker resolved the version-only 'typescript' package root instead of typescript/sync.`,
     );
   }
   return source;
@@ -154,7 +155,7 @@ export async function checkRemoteImportBoundaries(root = process.cwd()): Promise
   }
 
   const api = new API({ cwd: resolvedRoot });
-  const snapshot = api.updateSnapshot({ openFiles: files });
+  const snapshot = api.createSnapshot({ openFiles: files });
   try {
     const violations = files.flatMap((file) => {
       const source = requireSourceFile(snapshot, file);

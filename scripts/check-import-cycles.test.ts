@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API, Snapshot } from 'typescript/unstable/sync';
+import { API, Snapshot } from 'typescript/sync';
 
 import { checkImportCycles, findCycles } from './check-import-cycles';
 
@@ -271,18 +271,43 @@ describe('import cycle gate', () => {
 
 // Exercise the real parser session while observing its resource boundary.
 // Failures must reject the gate and still release the child process.
+// TS 7.1 defines sync API methods as lazy getters that cache onto the instance;
+// spying directly invokes the getter on the prototype with `this` uninitialized.
+function spyLazyMethod<T extends object, K extends keyof T>(
+  proto: T,
+  key: K,
+  override?: (...args: never[]) => unknown,
+) {
+  const originalGetter = Object.getOwnPropertyDescriptor(proto, key)!.get!;
+  const spy = vi.fn();
+  vi.spyOn(proto, key as never, 'get' as never).mockImplementation(function (this: T) {
+    const real = originalGetter.call(this) as ((...args: unknown[]) => unknown) & { gen?: unknown };
+    const wrapped = Object.assign(
+      (...args: unknown[]) => {
+        spy(...args);
+        return override ? override(...(args as never[])) : real(...args);
+      },
+      real.gen ? { gen: real.gen } : {},
+    ) as unknown as T[K];
+    // Re-pin the wrapper on the instance: originalGetter cached `real` there, so a second read would skip the spy.
+    Object.defineProperty(this, key, { configurable: true, value: wrapped });
+    return wrapped;
+  } as never);
+  return spy;
+}
+
 describe('parser lifecycle', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('opens one batch and disposes it after extracting all files', async () => {
-    const update = vi.spyOn(API.prototype, 'updateSnapshot');
-    const dispose = vi.spyOn(Snapshot.prototype, 'dispose');
-    const close = vi.spyOn(API.prototype, 'close');
+    const create = spyLazyMethod(API.prototype, 'createSnapshot');
+    const dispose = spyLazyMethod(Snapshot.prototype, 'dispose');
+    const close = spyLazyMethod(API.prototype, 'close');
     await withFixture(
       { 'src/a.ts': "import './b.js';", 'src/b.ts': '' },
       async (root) => {
         expect((await checkImportCycles(root)).edgeCount).toBe(1);
-        expect(update).toHaveBeenCalledExactlyOnceWith({
+        expect(create).toHaveBeenCalledExactlyOnceWith({
           openFiles: [join(root, 'src/a.ts'), join(root, 'src/b.ts')],
         });
         expect(dispose).toHaveBeenCalledTimes(1);
@@ -292,10 +317,10 @@ describe('parser lifecycle', () => {
   });
 
   it('closes the parser when snapshot creation fails', async () => {
-    vi.spyOn(API.prototype, 'updateSnapshot').mockImplementation(() => {
+    spyLazyMethod(API.prototype, 'createSnapshot', () => {
       throw new Error('snapshot failed');
     });
-    const close = vi.spyOn(API.prototype, 'close');
+    const close = spyLazyMethod(API.prototype, 'close');
     await withFixture({ 'src/a.ts': '' }, async (root) => {
       await expect(checkImportCycles(root)).rejects.toThrow('snapshot failed');
       expect(close).toHaveBeenCalledTimes(1);
@@ -303,9 +328,9 @@ describe('parser lifecycle', () => {
   });
 
   it('rejects missing source ASTs and releases the snapshot and parser', async () => {
-    vi.spyOn(Snapshot.prototype, 'getDefaultProjectForFile').mockReturnValue(undefined);
-    const dispose = vi.spyOn(Snapshot.prototype, 'dispose');
-    const close = vi.spyOn(API.prototype, 'close');
+    spyLazyMethod(Snapshot.prototype, 'getDefaultProjectForFile', () => undefined);
+    const dispose = spyLazyMethod(Snapshot.prototype, 'dispose');
+    const close = spyLazyMethod(API.prototype, 'close');
     await withFixture({ 'src/a.ts': '' }, async (root) => {
       await expect(checkImportCycles(root)).rejects.toThrow(/AST.*a\.ts/);
       expect(dispose).toHaveBeenCalledTimes(1);
