@@ -959,6 +959,21 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
     expect(said(events)).toContain('cannot launch, answer, reply or close');
   });
 
+  test('hard cap with a briefing that fails does not promise a board answer', async () => {
+    const t = setup([{ text: 'should never run' }]);
+    const { events, summary } = await run(
+      {
+        ...t.deps,
+        briefing: () => { throw new Error('board unavailable'); },
+        budget: () => ({ state: 'hard_cap', spent24hUsd: 0, spent30dUsd: 20, monthlyBudgetUsd: 20, dailyBurstBudgetUsd: 2 }),
+      },
+      { text: 'status?', conversationId: 'c1' },
+    );
+    expect(said(events)).not.toContain('Answering from the board');
+    expect(said(events)).toContain('lucyMonthlyBudgetUsd');
+    expect(summary.done.reason).toContain('lucyMonthlyBudgetUsd');
+  });
+
   test('hard cap without briefing (scoped turn) still short-circuits with zero provider calls', async () => {
     const t = setup([{ text: 'should never run' }]);
     const { events, summary } = await run(
@@ -973,6 +988,9 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
     expect(summary.cost?.budgetFallback).toBe(true);
     expect(said(events)).toContain('Monthly Lucy budget reached');
     expect(said(events)).not.toContain('From the board:');
+    // No board text follows, so she must not promise one; she names the way out instead.
+    expect(said(events)).not.toContain('Answering from the board');
+    expect(said(events)).toContain('lucyMonthlyBudgetUsd');
   });
 
   test('soft cap clamps reasoningCap to low, maxSteps to 2, and maxTokens to 12,000', async () => {

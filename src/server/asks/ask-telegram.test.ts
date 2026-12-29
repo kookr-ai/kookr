@@ -516,7 +516,8 @@ describe('kookr ask over Telegram', () => {
       tap(decline.callback_data, { messageId });
       await waitFor(() => expect(store.get(a.id)?.state).toBe('cancelled'));
       expect(store.get(a.id)).toMatchObject({ resolution: 'dismissed' });
-      expect(deliver).toHaveBeenCalledWith('t1', `Operator chose not to answer ask ${a.id}. Do not wait for an answer: decide by yourself and carry on.`);
+      // The Telegram message is closed before the task is told, so this can come later than the state.
+      await waitFor(() => expect(deliver).toHaveBeenCalledWith('t1', `Operator chose not to answer ask ${a.id}. Do not wait for an answer: decide by yourself and carry on.`));
       await waitFor(() => expect(fake.outbound.editMessageText.some((e) => e.message_id === messageId && e.text.startsWith('🙅 Not answered: you chose not to answer.'))).toBe(true));
       await waitFor(() => expect(toasts()).toContain('Not answered — task will decide.'));
       await waitFor(() => expect(audit().some((e) => e.kind === 'ask_declined' && e.askId === a.id && e.sender === USER)).toBe(true));

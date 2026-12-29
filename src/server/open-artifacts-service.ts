@@ -4,6 +4,7 @@ import { cp, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { pluginUpdateCommands } from '../shared/contracts/plugin-version.js';
 import {
   KOOKR_RESERVED_PORTS,
   OPEN_ARTIFACTS_MIN_NODE,
@@ -573,7 +574,7 @@ export class OpenArtifactsService {
     }
     this.busy = true;
     const env = this.subprocessEnv();
-    const manualCommands = openArtifactsManualCommandsForAction(req);
+    let manualCommands = openArtifactsManualCommandsForAction(req);
 
     try {
       switch (req.action) {
@@ -591,12 +592,24 @@ export class OpenArtifactsService {
         }
 
         case 'install-harness': {
-          await this.installHarness(req.harness, env);
+          const pluginState = (status: OpenArtifactsStatus) => status.harnesses.find((h) => h.id === req.harness)?.pluginState;
+          const updating = pluginState(await this.detectStatus()) === 'outdated';
+          if (updating && req.harness === 'claude-code') {
+            // `claude plugin install` leaves an installed plugin at its old version.
+            manualCommands = pluginUpdateCommands('open-artifacts@open-artifacts', 'open-artifacts').cli;
+            await this.execFn('claude', ['plugin', 'marketplace', 'update', 'open-artifacts'], { env });
+            await this.execFn('claude', ['plugin', 'update', 'open-artifacts@open-artifacts'], { env });
+          } else {
+            await this.installHarness(req.harness, env);
+          }
           const openArtifacts = await this.detectStatus();
+          const title = HARNESS_TITLES[req.harness] ?? req.harness;
           return {
             status: 'ok',
             action: req.action,
-            message: `Installed Open Artifacts plugin for ${HARNESS_TITLES[req.harness] ?? req.harness}.`,
+            message: pluginState(openArtifacts) === 'outdated'
+              ? `The Open Artifacts plugin for ${title} is still an older version. Try again, or update it from ${title}.`
+              : `${updating ? 'Updated' : 'Installed'} Open Artifacts plugin for ${title}.`,
             openArtifacts,
           };
         }

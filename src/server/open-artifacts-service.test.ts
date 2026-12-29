@@ -223,19 +223,77 @@ describe('OpenArtifactsService', () => {
     await svc.runAction({ action: 'install-cli' });
     expect(calls[0]).toEqual({ cmd: 'npm', args: ['install', '-g', '@openartifactsai/cli'] });
 
+    const pluginCalls = () => calls.filter((c) => c.args[0] === 'plugin');
     calls.length = 0;
     await svc.runAction({ action: 'install-harness', harness: 'antigravity' });
-    expect(calls[0]).toEqual({
+    expect(pluginCalls()).toEqual([{
       cmd: 'agy',
       args: ['plugin', 'install', 'https://github.com/openartifactsai/open-artifacts-agy'],
-    });
+    }]);
 
     calls.length = 0;
     await svc.runAction({ action: 'install-harness', harness: 'claude-code' });
-    expect(calls.slice(0, 2)).toEqual([
+    expect(pluginCalls()).toEqual([
       { cmd: 'claude', args: ['plugin', 'marketplace', 'add', 'openartifactsai/open-artifacts-claude-code'] },
       { cmd: 'claude', args: ['plugin', 'install', 'open-artifacts@open-artifacts'] },
     ]);
+  });
+
+  describe('install-harness on an outdated plugin', () => {
+    function outdated(options: { harness?: 'claude-code' | 'codex'; updateWorks?: boolean; failingStep?: 'marketplace' | 'update' }) {
+      const harness = options.harness ?? 'claude-code';
+      const calls: string[] = [];
+      let state = 'outdated';
+      const exec = vi.fn(async (cmd: string, args: string[]) => {
+        if (args[0] === 'plugin') {
+          calls.push([cmd, ...args].join(' '));
+          if (args[1] === options.failingStep) throw new Error('network down');
+          if (args[1] === 'update' && options.updateWorks) state = 'current';
+        }
+        if (cmd === 'open-artifacts' && args[0] === '--version') return { stdout: '0.38.1\n', stderr: '' };
+        if (cmd === 'open-artifacts' && args[0] === 'agents') {
+          return {
+            stdout: fakeAgentsListJson({
+              apps: [{
+                id: harness,
+                title: harness,
+                app: { found: true, by: 'cli', cli: `/home/u/.local/bin/${harness}` },
+                plugin: { state, version: '0.30.0', path: '/p' },
+                notes: [],
+              }],
+            }),
+            stderr: '',
+          };
+        }
+        return { stdout: '', stderr: '' };
+      });
+      const svc = new OpenArtifactsService({ exec, homeDir: '/home/u', nodeVersion: '24.11.1', exists: () => false });
+      return { calls, run: () => svc.runAction({ action: 'install-harness', harness }) };
+    }
+
+    it('updates the Claude Code plugin instead of installing it again', async () => {
+      const { calls, run } = outdated({ updateWorks: true });
+      const res = await run();
+      expect(calls).toEqual([
+        'claude plugin marketplace update open-artifacts',
+        'claude plugin update open-artifacts@open-artifacts',
+      ]);
+      expect(res.message).toBe('Updated Open Artifacts plugin for Claude Code.');
+    });
+
+    it.each(['claude-code', 'codex'] as const)('does not claim success when the %s plugin is still outdated afterwards', async (harness) => {
+      const res = await outdated({ harness }).run();
+      expect(res.message).toContain('still an older version');
+    });
+
+    it.each(['marketplace', 'update'] as const)('offers the update commands, not the install ones, when the %s step fails', async (failingStep) => {
+      const err = await outdated({ failingStep }).run().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(OpenArtifactsCommandError);
+      expect((err as OpenArtifactsCommandError).manualCommands).toEqual([
+        'claude plugin marketplace update open-artifacts',
+        'claude plugin update open-artifacts@open-artifacts',
+      ]);
+    });
   });
 
   it('returns blocked status with manual commands when Open Artifacts enforces agentAccess: protected', async () => {
@@ -290,7 +348,7 @@ describe('OpenArtifactsService', () => {
     });
 
     await svc.runAction({ action: 'install-harness', harness: 'hermes' });
-    expect(calls[0]).toMatchObject({
+    expect(calls.find((c) => c.cmd === 'git')).toMatchObject({
       cmd: 'git',
       args: ['-C', '/home/u/.hermes/plugins/open-artifacts', 'pull', '--ff-only'],
     });
