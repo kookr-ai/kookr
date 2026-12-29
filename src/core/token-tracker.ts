@@ -10,9 +10,18 @@ import {
 /** Transcript JSONL schema handled by {@link TokenTracker}. */
 export type TranscriptFormat = 'claude' | 'agy';
 
+/** Transcript ownership role for attributing growth to parent vs child liveness. */
+export type TranscriptRole = 'parent' | 'child' | 'unknown';
+
 export interface TranscriptRegisterOptions {
   /** Transcript schema. Defaults to `'claude'`. */
   format?: TranscriptFormat;
+  /** Ownership role. Defaults to `'unknown'` (treated as `'parent'` until upgraded). */
+  role?: TranscriptRole;
+  /** Owning Kookr tmux session name for session-scoped liveness updates. */
+  tmuxSession?: string;
+  /** Path-free child key (`canonicalChildKey` or `event.agentId`) when `role === 'child'`. */
+  canonicalChildKey?: string;
 }
 
 /**
@@ -24,6 +33,19 @@ export interface TranscriptRegisterOptions {
 export interface TranscriptGrowth {
   taskId: string;
   bytesGained: number;
+  role: TranscriptRole;
+  tmuxSession?: string;
+  canonicalChildKey?: string;
+}
+
+/** Per-transcript attributed delta emitted by `scanAll` and `scanTaskWithDeltas`. */
+export interface TranscriptDelta {
+  taskId: string;
+  role: TranscriptRole;
+  tmuxSession?: string;
+  canonicalChildKey?: string;
+  bytesGained: number;
+  usageChanged: boolean;
 }
 
 /**
@@ -100,6 +122,15 @@ interface RawAgyTranscriptEntry {
 interface TranscriptState {
   taskId: string;
   format: TranscriptFormat;
+  role: TranscriptRole;
+  tmuxSession?: string;
+  canonicalChildKey?: string;
+  /**
+   * False until the first `scanOneNow` finishes (and reset to `false` on file
+   * truncation/rotation) so historical bytes metered during catch-up never emit
+   * bogus liveness deltas.
+   */
+  hasCompletedInitialScan: boolean;
   /**
    * Byte offset into the on-disk transcript up to which `scanOne` has parsed
    * complete records. The incremental reader seeks here and reads only the
@@ -283,7 +314,23 @@ export class TokenTracker {
 
   /** Register a transcript file for a task. */
   register(transcriptPath: string, taskId: string, options?: TranscriptRegisterOptions): void {
-    if (this.transcripts.has(transcriptPath)) return;
+    const incomingRole: TranscriptRole = options?.role ?? 'unknown';
+    const existing = this.transcripts.get(transcriptPath);
+    if (existing) {
+      // Allow upgrading 'unknown' -> 'parent' | 'child', never downgrading
+      // 'child' -> 'parent'. Fill missing session/child keys without resetting
+      // scan offsets or hasCompletedInitialScan.
+      if (existing.role === 'unknown' && incomingRole !== 'unknown') {
+        existing.role = incomingRole;
+      }
+      if (!existing.tmuxSession && options?.tmuxSession) {
+        existing.tmuxSession = options.tmuxSession;
+      }
+      if (existing.role === 'child' && !existing.canonicalChildKey && options?.canonicalChildKey) {
+        existing.canonicalChildKey = options.canonicalChildKey;
+      }
+      return;
+    }
     // Seed byteOffset to the file's current size so scanGrowth treats
     // pre-existing bytes as "already accounted for" rather than as fresh
     // growth on the first tick. The transcript may not exist yet — that's
@@ -293,6 +340,10 @@ export class TokenTracker {
     this.transcripts.set(transcriptPath, {
       taskId,
       format: options?.format ?? 'claude',
+      role: incomingRole,
+      ...(options?.tmuxSession ? { tmuxSession: options.tmuxSession } : {}),
+      ...(options?.canonicalChildKey ? { canonicalChildKey: options.canonicalChildKey } : {}),
+      hasCompletedInitialScan: false,
       parseByteOffset: 0,
       byteOffset: initialByteOffset,
       tokenBuckets: new Map(),
@@ -342,19 +393,21 @@ export class TokenTracker {
     this.taskToTranscripts.delete(taskId);
   }
 
-  /** Scan all registered transcripts for new cost data. */
-  async scanAll(): Promise<void> {
+  /** Scan all registered transcripts for new cost data and return attributed deltas. */
+  async scanAll(): Promise<TranscriptDelta[]> {
+    const deltas: TranscriptDelta[] = [];
     for (const [path, state] of this.transcripts) {
-      await this.scanOne(path, state);
+      const outcome = await this.scanOne(path, state);
+      if (outcome.delta) deltas.push(outcome.delta);
     }
+    return deltas;
   }
 
   /**
    * Stat each registered transcript and report any whose on-disk size exceeds
-   * the last byte offset consumed by {@link scanAll}. This is a near-zero-cost
-   * freshness probe used to suppress watchdog `stale_agent` findings while an
-   * LLM is mid-stream — long thinking turns finalize their `usage` block only
-   * at message end, but bytes arrive continuously in the meantime.
+   * the last byte offset consumed by {@link scanAll}. Skips transcripts that
+   * have not completed their initial catch-up scan so restart/truncation never
+   * emits bogus freshness deltas.
    *
    * Call this BEFORE `scanAll` on the same tick so `scanAll` does not advance
    * `state.byteOffset` past the growth this probe is supposed to observe.
@@ -362,10 +415,17 @@ export class TokenTracker {
   async scanGrowth(): Promise<TranscriptGrowth[]> {
     const growths: TranscriptGrowth[] = [];
     for (const [path, state] of this.transcripts) {
+      if (!state.hasCompletedInitialScan) continue;
       const s = await stat(path).catch(() => null);
       if (!s) continue;
       if (s.size > state.byteOffset) {
-        growths.push({ taskId: state.taskId, bytesGained: s.size - state.byteOffset });
+        growths.push({
+          taskId: state.taskId,
+          bytesGained: s.size - state.byteOffset,
+          role: state.role,
+          ...(state.tmuxSession ? { tmuxSession: state.tmuxSession } : {}),
+          ...(state.canonicalChildKey ? { canonicalChildKey: state.canonicalChildKey } : {}),
+        });
       }
     }
     return growths;
@@ -373,23 +433,21 @@ export class TokenTracker {
 
   /** Scan only transcripts belonging to a specific task. Returns true if usage changed. */
   async scanTask(taskId: string): Promise<boolean> {
+    return (await this.scanTaskWithDeltas(taskId)).changed;
+  }
+
+  /** Scan one task's transcripts and return both `changed` and attributed deltas. */
+  async scanTaskWithDeltas(taskId: string): Promise<{ changed: boolean; deltas: TranscriptDelta[] }> {
     let changed = false;
+    const deltas: TranscriptDelta[] = [];
     for (const path of this.taskToTranscripts.get(taskId) ?? []) {
       const state = this.transcripts.get(path);
       if (!state) continue;
-      const before = totalTokenCounts(state);
-      await this.scanOne(path, state);
-      const after = totalTokenCounts(state);
-      if (
-        after.inputTokens !== before.inputTokens
-        || after.outputTokens !== before.outputTokens
-        || after.cacheReadTokens !== before.cacheReadTokens
-        || after.cacheWriteTokens !== before.cacheWriteTokens
-      ) {
-        changed = true;
-      }
+      const outcome = await this.scanOne(path, state);
+      if (outcome.usageChanged) changed = true;
+      if (outcome.delta) deltas.push(outcome.delta);
     }
-    return changed;
+    return { changed, deltas };
   }
 
   /** Get aggregated token usage for a task (across all its sessions). */
@@ -524,7 +582,10 @@ export class TokenTracker {
     return dominantModel(agyModelWeights) ?? agyFirstModel;
   }
 
-  private scanOne(path: string, state: TranscriptState): Promise<void> {
+  private scanOne(
+    path: string,
+    state: TranscriptState,
+  ): Promise<{ usageChanged: boolean; delta: TranscriptDelta | null }> {
     const previous = this.scanQueues.get(path) ?? Promise.resolve();
     const run = previous.then(() => this.scanOneNow(path, state));
     // The queue never holds a rejection, so one failed scan does not fail the next.
@@ -537,13 +598,19 @@ export class TokenTracker {
   }
 
   /** Scan one transcript. Call only through {@link scanOne}, which serializes per path. */
-  private async scanOneNow(path: string, state: TranscriptState): Promise<void> {
+  private async scanOneNow(
+    path: string,
+    state: TranscriptState,
+  ): Promise<{ usageChanged: boolean; delta: TranscriptDelta | null }> {
     let size: number;
     try {
       size = (await stat(path)).size;
     } catch {
-      return; // File doesn't exist yet or is unreadable
+      return { usageChanged: false, delta: null }; // File doesn't exist yet or is unreadable
     }
+
+    const prevByteOffset = state.byteOffset;
+    let wasInitialScan = !state.hasCompletedInitialScan;
 
     // Stat-first guard (issue #1620, change b): when the file has not grown
     // past what we already parsed, skip the read entirely. A full `readFile`
@@ -552,7 +619,19 @@ export class TokenTracker {
     // scanGrowth doesn't re-fire on the unchanged file.
     if (size === state.parseByteOffset) {
       state.byteOffset = size;
-      return;
+      state.hasCompletedInitialScan = true;
+      const bytesGained = Math.max(0, size - prevByteOffset);
+      const delta: TranscriptDelta | null = !wasInitialScan && bytesGained > 0
+        ? {
+            taskId: state.taskId,
+            role: state.role,
+            ...(state.tmuxSession ? { tmuxSession: state.tmuxSession } : {}),
+            ...(state.canonicalChildKey ? { canonicalChildKey: state.canonicalChildKey } : {}),
+            bytesGained,
+            usageChanged: false,
+          }
+        : null;
+      return { usageChanged: false, delta };
     }
 
     let start = state.parseByteOffset;
@@ -565,6 +644,8 @@ export class TokenTracker {
       // bookkeeping — otherwise the surviving lines would double-count.
       start = 0;
       state.parseByteOffset = 0;
+      state.hasCompletedInitialScan = false;
+      wasInitialScan = true;
       state.tokenBuckets.clear();
       state.explicitCostUsd = 0;
       state.totalCostUsd = null;
@@ -590,7 +671,7 @@ export class TokenTracker {
         await handle.close();
       }
     } catch {
-      return; // File vanished or became unreadable between stat and read.
+      return { usageChanged: false, delta: null }; // File vanished or became unreadable between stat and read.
     }
 
     // Only consume up to the final newline: a trailing partial line is a
@@ -603,9 +684,22 @@ export class TokenTracker {
       // No complete line yet — leave parseByteOffset unchanged so these bytes
       // are re-read once the line finishes. Advance the freshness baseline.
       state.byteOffset = size;
-      return;
+      if (size === 0) state.hasCompletedInitialScan = true;
+      const bytesGained = Math.max(0, size - prevByteOffset);
+      const delta: TranscriptDelta | null = !wasInitialScan && bytesGained > 0
+        ? {
+            taskId: state.taskId,
+            role: state.role,
+            ...(state.tmuxSession ? { tmuxSession: state.tmuxSession } : {}),
+            ...(state.canonicalChildKey ? { canonicalChildKey: state.canonicalChildKey } : {}),
+            bytesGained,
+            usageChanged: false,
+          }
+        : null;
+      return { usageChanged: false, delta };
     }
 
+    const before = totalTokenCounts(state);
     const consumable = buffer.subarray(0, lastNewline + 1);
     const newContent = consumable.toString('utf-8');
     state.parseByteOffset = start + consumable.length;
@@ -634,6 +728,26 @@ export class TokenTracker {
         this.processEntry(state, parsed as TranscriptCostEntry);
       }
     }
+
+    state.hasCompletedInitialScan = true;
+    const after = totalTokenCounts(state);
+    const usageChanged =
+      after.inputTokens !== before.inputTokens
+      || after.outputTokens !== before.outputTokens
+      || after.cacheReadTokens !== before.cacheReadTokens
+      || after.cacheWriteTokens !== before.cacheWriteTokens;
+    const bytesGained = Math.max(0, size - prevByteOffset);
+    const delta: TranscriptDelta | null = !wasInitialScan && (bytesGained > 0 || usageChanged)
+      ? {
+          taskId: state.taskId,
+          role: state.role,
+          ...(state.tmuxSession ? { tmuxSession: state.tmuxSession } : {}),
+          ...(state.canonicalChildKey ? { canonicalChildKey: state.canonicalChildKey } : {}),
+          bytesGained,
+          usageChanged,
+        }
+      : null;
+    return { usageChanged, delta };
   }
 
   private processAgyEntry(state: TranscriptState, entry: RawAgyTranscriptEntry): void {

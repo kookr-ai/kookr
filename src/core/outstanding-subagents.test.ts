@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import type { AgentEvent, Anomaly } from './types.js';
 import {
   OutstandingSubagentTracker,
+  SUBAGENT_MAX_TTL_MS,
   SUBAGENT_SUPPRESSIBLE_TYPES,
   SUBAGENT_TTL_MS,
 } from './outstanding-subagents.js';
@@ -23,6 +24,7 @@ function makeStopEvent(subagentId: string): AgentEvent {
 function makeParentStop(opts?: {
   activeBackgroundTaskCount?: number;
   activeSessionCronCount?: number;
+  noSubordinateWork?: boolean;
 }): AgentEvent {
   return {
     type: 'stop',
@@ -30,6 +32,7 @@ function makeParentStop(opts?: {
     lastMessage: 'parent stop',
     activeBackgroundTaskCount: opts?.activeBackgroundTaskCount,
     activeSessionCronCount: opts?.activeSessionCronCount,
+    ...(opts?.noSubordinateWork !== undefined ? { noSubordinateWork: opts.noSubordinateWork } : {}),
   };
 }
 
@@ -45,7 +48,7 @@ function makeAnomaly(type: Anomaly['type']): Anomaly {
 describe('OutstandingSubagentTracker', () => {
   test('tracks start/stop and suppresses needs_input while outstanding', () => {
     const tracker = new OutstandingSubagentTracker();
-    const t0 = 1_000_000;
+    const t0 = 10_000_000;
     tracker.updateFromEvent('parent', makeStart('sa-1'), t0);
     expect(tracker.size('parent')).toBe(1);
 
@@ -62,7 +65,7 @@ describe('OutstandingSubagentTracker', () => {
 
   test('totalFresh counts live subagents across parents and leaves expired ones in place', () => {
     const tracker = new OutstandingSubagentTracker();
-    const t0 = 1_000_000;
+    const t0 = 10_000_000;
     tracker.updateFromEvent('parent-a', makeStart('a1'), t0);
     tracker.updateFromEvent('parent-a', makeStart('a2'), t0 + 60_000);
     tracker.updateFromEvent('parent-b', makeStart('b1'), t0 + 60_000);
@@ -81,7 +84,7 @@ describe('OutstandingSubagentTracker', () => {
 
   test('holds suppression until all outstanding subagents clear', () => {
     const tracker = new OutstandingSubagentTracker();
-    const t0 = 1_000_000;
+    const t0 = 10_000_000;
     tracker.updateFromEvent('parent', makeStart('a'), t0);
     tracker.updateFromEvent('parent', makeStart('b'), t0);
     expect(tracker.suppressIfRunning(makeAnomaly('stale_agent'), 'parent', t0).anomaly).toBeNull();
@@ -119,7 +122,7 @@ describe('OutstandingSubagentTracker', () => {
 
   test('TTL eviction drops stale entries and reports evicted count', () => {
     const tracker = new OutstandingSubagentTracker();
-    const t0 = 1_000_000;
+    const t0 = 10_000_000;
     tracker.updateFromEvent('parent', makeStart('old'), t0);
     tracker.updateFromEvent('parent', makeStart('fresh'), t0 + 1_000);
 
@@ -188,5 +191,59 @@ describe('OutstandingSubagentTracker', () => {
       'needs_input',
       'stale_agent',
     ]);
+  });
+
+  test('child_stream leases refresh on activity, enforce non-bypassable 90m ceiling, and reject stale/missing replay ts', () => {
+    const tracker = new OutstandingSubagentTracker();
+    const t0 = 10_000_000;
+
+    // Replay without writtenAtMs or past idle TTL is skipped.
+    expect(tracker.recordChildEvent('parent', 'c1', { now: t0, isReplay: true })).toEqual({
+      recorded: false,
+      skipReason: 'missing_ts',
+    });
+    expect(
+      tracker.recordChildEvent('parent', 'c1', {
+        now: t0,
+        isReplay: true,
+        writtenAtMs: t0 - SUBAGENT_TTL_MS - 1,
+      }),
+    ).toEqual({
+      recorded: false,
+      skipReason: 'expired',
+    });
+
+    // recordActivity is update-only (never inserts).
+    expect(tracker.recordActivity('parent', 'c1', t0)).toBe(false);
+    expect(tracker.hasFresh('parent', t0)).toBe(false);
+
+    // Live start anchors firstSeenAtMs; activity refreshes idle TTL past 30m.
+    expect(
+      tracker.recordChildEvent('parent', 'c1', {
+        now: t0,
+        isReplay: false,
+        firstSeenAtMs: t0 - 10_000,
+      }),
+    ).toEqual({ recorded: true });
+    expect(tracker.recordActivity('parent', 'c1', t0 + 25 * 60_000)).toBe(true);
+    expect(tracker.hasFresh('parent', t0 + 50 * 60_000)).toBe(true);
+
+    // After 90m from anchored firstSeenAtMs, eviction tombstones c1 so looping hooks cannot recreate it.
+    const afterMax = t0 - 10_000 + SUBAGENT_MAX_TTL_MS + 1;
+    const evicted = tracker.evictStaleDetailed('parent', afterMax);
+    expect(evicted.childStreamMaxEvicted).toBe(1);
+    expect(tracker.recordChildEvent('parent', 'c1', { now: afterMax + 1_000, isReplay: false })).toEqual({
+      recorded: false,
+      skipReason: 'max_expired',
+    });
+    expect(tracker.hasFresh('parent', afterMax + 1_000)).toBe(false);
+
+    // noSubordinateWork clears child_stream + tombstones without touching subagent_hook entries.
+    tracker.updateFromEvent('parent', makeStart('claude-sub'), afterMax + 2_000);
+    tracker.updateFromEvent('parent', makeParentStop({ noSubordinateWork: true }), afterMax + 3_000);
+    expect(tracker.sizeBySource('parent', 'subagent_hook')).toBe(1);
+    expect(tracker.recordChildEvent('parent', 'c1', { now: afterMax + 4_000, isReplay: false })).toEqual({
+      recorded: true,
+    });
   });
 });

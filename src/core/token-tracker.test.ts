@@ -89,7 +89,7 @@ describe('TokenTracker', () => {
       tracker.register(first, 'task-1');
       tracker.register(second, 'task-2');
 
-      await expect(tracker.scanAll()).resolves.toBeUndefined();
+      await expect(tracker.scanAll()).resolves.toEqual([]);
 
       expect(tracker.getUsage('task-1')!.inputTokens).toBe(10);
       expect(tracker.getUsage('task-2')!.inputTokens).toBe(30);
@@ -1365,6 +1365,78 @@ describe('TokenTracker Claude usage sanitization (#4682)', () => {
       expect(usage.cacheWriteTokens).toBe(0);
       expect(Number.isFinite(usage.costUsd)).toBe(true);
       expect(usage.costUsd).toBeGreaterThan(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('TokenTracker attribution and initial-scan suppression', () => {
+  test('suppresses deltas on initial scan and truncation catch-up, then attributes parent vs child across all 3 scan paths', async () => {
+    const dir = makeTempDir();
+    const tracker = new TokenTracker();
+    try {
+      const parentPath = join(dir, 'parent.jsonl');
+      const childPath = join(dir, 'child.jsonl');
+      writeJsonl(parentPath, [
+        { type: 'assistant', message: { id: 'p1', model: 'claude-sonnet-4-6', usage: { input_tokens: 10, output_tokens: 5 } } },
+      ]);
+      writeJsonl(childPath, [
+        { type: 'assistant', message: { id: 'c1', model: 'claude-sonnet-4-6', usage: { input_tokens: 20, output_tokens: 7 } } },
+      ]);
+
+      // Register child as 'unknown' first, then verify upgrade to 'child' never downgrades to 'parent'.
+      tracker.register(childPath, 'task-1', { role: 'unknown', tmuxSession: 'kookr-s1' });
+      tracker.register(childPath, 'task-1', { role: 'child', tmuxSession: 'kookr-s1', canonicalChildKey: 'child-key-1' });
+      tracker.register(childPath, 'task-1', { role: 'parent', tmuxSession: 'kookr-s1' });
+      tracker.register(parentPath, 'task-1', { role: 'parent', tmuxSession: 'kookr-s1' });
+
+      // Initial scan meters historical tokens without emitting liveness deltas.
+      expect(await tracker.scanAll()).toEqual([]);
+      expect(tracker.getUsage('task-1')?.inputTokens).toBe(30);
+
+      // Append fresh lines to child only: scanGrowth and scanTaskWithDeltas attribute child key.
+      appendFileSync(
+        childPath,
+        JSON.stringify({ type: 'assistant', message: { id: 'c2', model: 'claude-sonnet-4-6', usage: { input_tokens: 25, output_tokens: 9 } } }) + '\n',
+      );
+      const growths = await tracker.scanGrowth();
+      expect(growths).toEqual([
+        expect.objectContaining({
+          taskId: 'task-1',
+          role: 'child',
+          tmuxSession: 'kookr-s1',
+          canonicalChildKey: 'child-key-1',
+        }),
+      ]);
+      const taskRes = await tracker.scanTaskWithDeltas('task-1');
+      expect(taskRes.changed).toBe(true);
+      expect(taskRes.deltas).toEqual([
+        expect.objectContaining({
+          taskId: 'task-1',
+          role: 'child',
+          tmuxSession: 'kookr-s1',
+          canonicalChildKey: 'child-key-1',
+          usageChanged: true,
+        }),
+      ]);
+
+      // Truncate parent and re-populate: catch-up scan suppresses bogus delta.
+      writeJsonl(parentPath, [
+        { type: 'assistant', message: { id: 'p2', model: 'claude-sonnet-4-6', usage: { input_tokens: 1, output_tokens: 1 } } },
+      ]);
+      expect(await tracker.scanAll()).toEqual([]);
+
+      // Subsequent parent append emits role='parent'.
+      appendFileSync(parentPath, '{"partial":true\n');
+      expect(await tracker.scanAll()).toEqual([
+        expect.objectContaining({
+          taskId: 'task-1',
+          role: 'parent',
+          tmuxSession: 'kookr-s1',
+          usageChanged: false,
+        }),
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

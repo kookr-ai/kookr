@@ -296,6 +296,7 @@ export interface TaskChangesRouteDeps {
 /** Narrower deps for the typed task-relation graph routes (issue #599). */
 export interface TaskRelationsRouteDeps {
   taskStore: TaskStore;
+  monitor?: Pick<Monitor, 'exportBackoffState'>;
   queue?: AttentionQueue;
   suppressionTracker?: SnoozeSuppressionTracker;
   tasksFile?: string;

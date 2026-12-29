@@ -218,11 +218,29 @@ export function sanitizeCommand(command: string, maxChars: number = MAX_JOB_COMM
  *
  * Returns jobs oldest first, at most {@link MAX_REPORTED_JOBS}.
  */
-export function selectSessionJobs(
+/** Cap for silent non-GPU OS-job `stale_agent` alert suppression (2h). */
+export const OS_JOB_ALERT_CAP_MS = 2 * 60 * 60_000;
+
+/** Minimum age before a non-GPU OS job suppresses `stale_agent` alerts (2m). */
+export const OS_JOB_ALERT_MIN_AGE_MS = 120_000;
+
+export interface SessionJobSelection {
+  jobs: SessionJob[];
+  /** True when any descendant holds the GPU, computed before MAX_REPORTED_JOBS truncation. */
+  hasGpuJob: boolean;
+  /** True when any non-service, non-shell descendant exists, computed before truncation. */
+  hasNonServiceJob: boolean;
+}
+
+/**
+ * Select worker jobs under `rootPid`, returning pre-truncation flags alongside
+ * the top {@link MAX_REPORTED_JOBS} entries sorted oldest first.
+ */
+export function selectSessionJobsDetailed(
   rootPid: number,
   processes: readonly ProcessInfo[],
   opts: { nowMs: number; gpuPids?: ReadonlySet<number> },
-): SessionJob[] {
+): SessionJobSelection {
   const byPid = new Map<number, ProcessInfo>();
   const children = new Map<number, number[]>();
   for (const proc of processes) {
@@ -232,11 +250,13 @@ export function selectSessionJobs(
     else children.set(proc.ppid, [proc.pid]);
   }
   const root = byPid.get(rootPid);
-  if (!root) return [];
+  if (!root) return { jobs: [], hasGpuJob: false, hasNonServiceJob: false };
   const rootStartedAt = root.startedAtMs;
   const gpuPids = opts.gpuPids ?? new Set<number>();
 
   const jobs: SessionJob[] = [];
+  let hasGpuJob = false;
+  let hasNonServiceJob = false;
   const seen = new Set<number>([rootPid]);
   // `underService`: an ancestor is on the deny-list, so this process is part
   // of that service (a hung `git push`'s `ssh`, a dev server's bundler).
@@ -252,6 +272,8 @@ export function selectSessionJobs(
 
     if (isAgent) continue; // the agent itself
     const holdsGpu = gpuPids.has(pid);
+    if (holdsGpu) hasGpuJob = true;
+    if (!inService && !NON_JOB_COMMS.has(proc.comm)) hasNonServiceJob = true;
     if (!holdsGpu) {
       if (inService) continue;
       if (NON_JOB_COMMS.has(proc.comm)) continue;
@@ -266,7 +288,91 @@ export function selectSessionJobs(
       holdsGpu,
     });
   }
-  return jobs.sort((a, b) => b.ageMs - a.ageMs).slice(0, MAX_REPORTED_JOBS);
+  return {
+    jobs: jobs.sort((a, b) => b.ageMs - a.ageMs).slice(0, MAX_REPORTED_JOBS),
+    hasGpuJob,
+    hasNonServiceJob,
+  };
+}
+
+export function selectSessionJobs(
+  rootPid: number,
+  processes: readonly ProcessInfo[],
+  opts: { nowMs: number; gpuPids?: ReadonlySet<number> },
+): SessionJob[] {
+  return selectSessionJobsDetailed(rootPid, processes, opts).jobs;
+}
+
+export type OsJobAlertHold =
+  | {
+      hold: true;
+      reason: 'os_job_running' | 'unknown_gpu';
+      job: SessionJob | null;
+      capMs: number;
+      capExpiresAt: number;
+    }
+  | { hold: false; reason: 'no_job' | 'cap_reached' };
+
+/**
+ * Decide whether an active OS job should suppress a `stale_agent` alert.
+ * - Confirmed GPU jobs hold up to `gpuCapMs` (12h default).
+ * - When `nvidia-smi` is `unavailable` or `unmappable` (WSL2 PID-1 blind spot)
+ *   and a non-service descendant exists, hold up to `gpuCapMs` tagged
+ *   `unknown_gpu` so contended or unmapped GPU queries never drop CUDA jobs.
+ * - Non-GPU jobs at least `minAgeMs` (2m) old hold up to `nonGpuCapMs` (2h).
+ * - `absent` (`ENOENT` on CPU-only Linux) stays on the 2h non-GPU cap.
+ */
+export function evaluateOsJobAlertHold(
+  snapshot: {
+    jobs: readonly SessionJob[];
+    hasGpuJob: boolean;
+    hasNonServiceJob: boolean;
+    gpuQueryStatus: 'ok' | 'absent' | 'unmappable' | 'unavailable';
+  } | undefined,
+  opts: {
+    nowMs: number;
+    silentForMs: number;
+    nonGpuCapMs?: number;
+    gpuCapMs?: number;
+    minAgeMs?: number;
+  },
+): OsJobAlertHold {
+  if (!snapshot) return { hold: false, reason: 'no_job' };
+  const nonGpuCapMs = opts.nonGpuCapMs ?? OS_JOB_ALERT_CAP_MS;
+  const gpuCapMs = opts.gpuCapMs ?? DEFAULT_LONG_RUNNING_JOB_CAP_MS;
+  const minAgeMs = opts.minAgeMs ?? OS_JOB_ALERT_MIN_AGE_MS;
+
+  let reason: 'os_job_running' | 'unknown_gpu';
+  let capMs: number;
+  let job: SessionJob | null = null;
+
+  if (snapshot.hasGpuJob) {
+    reason = 'os_job_running';
+    capMs = gpuCapMs;
+    job = snapshot.jobs.find((j) => j.holdsGpu) ?? snapshot.jobs[0] ?? null;
+  } else if (
+    (snapshot.gpuQueryStatus === 'unavailable' || snapshot.gpuQueryStatus === 'unmappable') &&
+    snapshot.hasNonServiceJob
+  ) {
+    reason = 'unknown_gpu';
+    capMs = gpuCapMs;
+    job = snapshot.jobs[0] ?? null;
+  } else {
+    const nonGpuJob = snapshot.jobs.find((j) => j.ageMs >= minAgeMs);
+    if (!nonGpuJob) return { hold: false, reason: 'no_job' };
+    reason = 'os_job_running';
+    capMs = nonGpuCapMs;
+    job = nonGpuJob;
+  }
+
+  if (opts.silentForMs >= capMs) return { hold: false, reason: 'cap_reached' };
+  return {
+    hold: true,
+    reason,
+    job,
+    capMs,
+    capExpiresAt: opts.nowMs + Math.max(0, capMs - opts.silentForMs),
+  };
 }
 
 export type LongRunningJobHold =

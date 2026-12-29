@@ -39,8 +39,8 @@ describe('collectBootTranscriptRegistrations', () => {
       makeTask({ id: 'open', status: 'open', sessions: [{ transcriptPath: '/t/open.jsonl' }] }),
     ];
     expect(collectBootTranscriptRegistrations(tasks)).toEqual([
-      { transcriptPath: '/t/active.jsonl', taskId: 'active' },
-      { transcriptPath: '/t/open.jsonl', taskId: 'open' },
+      { transcriptPath: '/t/active.jsonl', taskId: 'active', role: 'parent', tmuxSession: 'active-s0' },
+      { transcriptPath: '/t/open.jsonl', taskId: 'open', role: 'parent', tmuxSession: 'open-s0' },
     ]);
   });
 
@@ -66,7 +66,7 @@ describe('collectBootTranscriptRegistrations', () => {
       }),
     ];
     expect(collectBootTranscriptRegistrations(tasks)).toEqual([
-      { transcriptPath: '/t/claude.jsonl', taskId: 'mixed' },
+      { transcriptPath: '/t/claude.jsonl', taskId: 'mixed', role: 'parent', tmuxSession: 'mixed-s0' },
     ]);
   });
 
@@ -75,7 +75,7 @@ describe('collectBootTranscriptRegistrations', () => {
       makeTask({ id: 'legacy', status: 'inProgress', sessions: [{ transcriptPath: '/t/legacy.jsonl', agentType: undefined }] }),
     ];
     expect(collectBootTranscriptRegistrations(tasks)).toEqual([
-      { transcriptPath: '/t/legacy.jsonl', taskId: 'legacy' },
+      { transcriptPath: '/t/legacy.jsonl', taskId: 'legacy', role: 'parent', tmuxSession: 'legacy-s0' },
     ]);
   });
 
@@ -96,7 +96,7 @@ describe('collectBootTranscriptRegistrations', () => {
       makeTask({ id: 't', status: 'inProgress', sessions: [{}, { transcriptPath: '/t/has.jsonl' }] }),
     ];
     expect(collectBootTranscriptRegistrations(tasks)).toEqual([
-      { transcriptPath: '/t/has.jsonl', taskId: 't' },
+      { transcriptPath: '/t/has.jsonl', taskId: 't', role: 'parent', tmuxSession: 't-s1' },
     ]);
   });
 
@@ -154,10 +154,10 @@ describe('collectBootTranscriptRegistrations', () => {
       }),
     ];
     expect(collectBootTranscriptRegistrations(tasks)).toEqual([
-      { transcriptPath: '/agy/parent.jsonl', taskId: 'agy-live', format: 'agy' },
-      { transcriptPath: '/agy/child-1.jsonl', taskId: 'agy-live', format: 'agy' },
-      { transcriptPath: '/agy/legacy.jsonl', taskId: 'agy-legacy', format: 'agy' },
-      { transcriptPath: '/claude/parent.jsonl', taskId: 'claude-with-child' },
+      { transcriptPath: '/agy/parent.jsonl', taskId: 'agy-live', format: 'agy', role: 'parent', tmuxSession: 'agy-live-s0' },
+      { transcriptPath: '/agy/child-1.jsonl', taskId: 'agy-live', format: 'agy', role: 'child', tmuxSession: 'agy-live-s0', canonicalChildKey: 'child-1' },
+      { transcriptPath: '/agy/legacy.jsonl', taskId: 'agy-legacy', format: 'agy', role: 'parent', tmuxSession: 'agy-legacy-s0' },
+      { transcriptPath: '/claude/parent.jsonl', taskId: 'claude-with-child', role: 'parent', tmuxSession: 'claude-with-child-s0' },
     ]);
   });
 });

@@ -265,7 +265,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
   // is exposed via the `X-Total-Count` response header so pagers can render
   // page controls without a second request.
   app.get('/api/tasks', (c) => {
-    const attentionDeps = { queue: deps.queue, watchdog: deps.watchdog };
+    const attentionDeps = { queue: deps.queue, watchdog: deps.watchdog, monitor: deps.monitor };
     const listQuery = parseTaskListQuery({
       limit: c.req.query('limit'),
       offset: c.req.query('offset'),
@@ -565,7 +565,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
     if (!task) return c.json({ error: 'Task not found' }, 404);
     const normalized = attachStuckReason(
       attachAggregateTokenUsage(normalizeTaskForApi(task), taskStore),
-      { queue: deps.queue, watchdog: deps.watchdog },
+      { queue: deps.queue, watchdog: deps.watchdog, monitor: deps.monitor },
       Date.now(),
     );
     if (!deps.suppressionTracker) return c.json(normalized);
@@ -697,6 +697,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
     } else if (deps.tasksFile) {
       const snoozes = deps.queue ? serializeSnoozed(deps.queue, taskStore) : undefined;
       const suppressionState = deps.suppressionTracker?.export();
+      const backoffState = deps.monitor?.exportBackoffState?.();
       await saveTasks(
         taskStore.getAllTasks(),
         deps.tasksFile,
@@ -704,6 +705,7 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
         snoozes,
         suppressionState,
         taskStore.listRelations(),
+        backoffState,
       );
     }
     broadcastSnapshotWithCoordinator();
@@ -1947,7 +1949,13 @@ function attachStuckReason<
   T extends { status: Task['status']; pendingSignal?: Task['pendingSignal']; sessions: Array<{ tmuxSession: string }> },
 >(
   task: T,
-  deps: { queue?: Pick<AttentionQueue, 'peek'>; watchdog?: Pick<Watchdog, 'getState' | 'getConfig' | 'hasToolInProgress' | 'isBackgroundParked'> },
+  deps: {
+    queue?: Pick<AttentionQueue, 'peek'>;
+    watchdog?: Pick<Watchdog, 'getState' | 'getConfig' | 'hasToolInProgress' | 'isBackgroundParked'> & {
+      effectiveStaleThresholdMs?(agentId: string): number;
+    };
+    monitor?: { isEvidencedWaitSuppressed?(agentId: string, now?: number): boolean };
+  },
   now: number,
 ): T & { stuckReason?: TaskStuckReason } {
   const agentId = task.sessions[task.sessions.length - 1]?.tmuxSession;

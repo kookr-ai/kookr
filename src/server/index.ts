@@ -1809,8 +1809,13 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   // data. Filtered to non-terminal Claude Code and Antigravity CLI sessions
   // (issue #1620, change a): terminal tasks never grow again, and other rollout
   // files (Codex / Grok / opencode) are metered elsewhere.
-  for (const { transcriptPath, taskId, format } of collectBootTranscriptRegistrations(taskStore.getAllTasks())) {
-    tokenTracker.register(transcriptPath, taskId, format ? { format } : undefined);
+  for (const { transcriptPath, taskId, format, role, tmuxSession, canonicalChildKey } of collectBootTranscriptRegistrations(taskStore.getAllTasks())) {
+    tokenTracker.register(transcriptPath, taskId, {
+      ...(format ? { format } : {}),
+      role,
+      tmuxSession,
+      ...(canonicalChildKey ? { canonicalChildKey } : {}),
+    });
   }
 
   // Late-bound R16 block-alert callback. The Telegram integration is started
@@ -2232,7 +2237,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       return buildCapacityLedger(taskStore.viewTasks(), {
         now,
         maxActiveTasks: getMaxActiveTasks(),
-        isHungSuspect: (task) => resolveTaskAttentionSignals(task, { queue, watchdog }, now).hungSuspect,
+        isHungSuspect: (task) => resolveTaskAttentionSignals(task, { queue, watchdog, monitor }, now).hungSuspect,
         isLaunching: (task) => taskStore.hasFreshActiveLaunchReservation(task.id),
         reservedActiveSlots: getReservedActiveSlots(),
         reservedSlotSources: getReservedSlotSources(),
@@ -2908,7 +2913,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
         now,
         maxActiveTasks: getMaxActiveTasks(),
         isHungSuspect: (task) =>
-          resolveTaskAttentionSignals(task, { queue, watchdog }, now).hungSuspect,
+          resolveTaskAttentionSignals(task, { queue, watchdog, monitor }, now).hungSuspect,
         isLaunching: (task) => taskStore.hasFreshActiveLaunchReservation(task.id),
         reservedActiveSlots: getReservedActiveSlots(),
         reservedSlotSources: getReservedSlotSources(),
@@ -2943,7 +2948,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
         now,
         maxActiveTasks: getMaxActiveTasks(),
         isHungSuspect: (task) =>
-          resolveTaskAttentionSignals(task, { queue, watchdog }, now).hungSuspect,
+          resolveTaskAttentionSignals(task, { queue, watchdog, monitor }, now).hungSuspect,
         isLaunching: (task) => taskStore.hasFreshActiveLaunchReservation(task.id),
         reservedActiveSlots: getReservedActiveSlots(),
         reservedSlotSources: getReservedSlotSources(),
@@ -3135,7 +3140,12 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     sqliteStore: taskSqliteStore,
     queue,
     suppressionTracker,
+    exportBackoffState: () => monitor.exportBackoffState(),
     persistenceHealth,
+  });
+  monitor.setBackoffHooks({
+    onMultiplierChange: (agentId, multiplier) => watchdog.setStaleBackoffMultiplier(agentId, multiplier),
+    onStateChange: () => taskStateSaveScheduler.requestSave('flush'),
   });
   // Wire the shared crash-safety barrier for dependency admission and the
   // existing issue-claim durability paths (holder declared above).
@@ -3975,6 +3985,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     // from viewTasks for recovery tooling.
     const snoozes = serializeSnoozed(queue, taskStore);
     const suppressionState = suppressionTracker?.export();
+    const backoffState = monitor.exportBackoffState();
     try {
       await persistTaskState({
         taskStore,
@@ -3982,6 +3993,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
         policy: 'predelete',
         snoozes,
         suppressionState,
+        backoffState,
         sqliteStore: taskSqliteStore,
         forceFull: false,
       });
@@ -4685,7 +4697,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       snapshotSessionJobs: createSessionJobSnapshotter({
         getSessionRootPid: async (sessionId) => (await terminalBackend.getSessionRootPid?.(sessionId)) ?? null,
         readProcessTable,
-        readGpuPids: () => readGpuComputePids(),
+        readGpuPids: () => readGpuComputePids(1_500),
       }),
       getLongRunningJobReclaimCapMs: () => currentSettings.longRunningJobReclaimCapHours * 3_600_000,
       sendLineToSession: async (sessionId, line) => {
@@ -5178,11 +5190,15 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     // Final task-state save (dirty flush under SQLite; full rewrite under JSON)
     try {
       const snoozedFindings = serializeSnoozed(queue, taskStore);
+      const suppressionState = suppressionTracker?.export();
+      const backoffState = monitor.exportBackoffState();
       await persistTaskState({
         taskStore,
         tasksFile,
         policy: 'none',
         snoozes: snoozedFindings,
+        suppressionState,
+        backoffState,
         sqliteStore: taskSqliteStore,
       });
       persistenceHealth.recordSuccess('task_state');

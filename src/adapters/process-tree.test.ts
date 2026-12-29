@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs';
 import {
   collectProcessTree,
   killProcessTree,
+  parseGpuComputePidsOutput,
   readGpuComputePids,
   readProcessStartTimeMs,
   readProcessTable,
@@ -174,8 +175,35 @@ describe('readProcessTable (issue #4237)', () => {
 });
 
 describe('readGpuComputePids (issue #4237)', () => {
-  it('never rejects, and yields positive integer pids', async () => {
-    const pids = await readGpuComputePids(2_000);
-    for (const pid of pids) expect(Number.isInteger(pid) && pid > 0).toBe(true);
+  it('never rejects, and returns an explicit status with valid guest pids (>1) when ok', async () => {
+    const result = await readGpuComputePids(2_000);
+    expect(['ok', 'absent', 'unmappable', 'unavailable']).toContain(result.status);
+    if (result.status === 'ok') {
+      for (const pid of result.pids) expect(Number.isInteger(pid) && pid > 1).toBe(true);
+    }
+  });
+});
+
+describe('parseGpuComputePidsOutput (WSL2 sentinel and PID parsing)', () => {
+  it('marks WSL2 GPU-PV sentinel PID 1 and [N/A] as unmappable', () => {
+    expect(parseGpuComputePidsOutput('1, /infinity_v3, [N/A]\n')).toEqual({ status: 'unmappable' });
+    expect(parseGpuComputePidsOutput('[N/A]\n')).toEqual({ status: 'unmappable' });
+    expect(parseGpuComputePidsOutput('N/A\n')).toEqual({ status: 'unmappable' });
+    expect(parseGpuComputePidsOutput('1\n2345\n')).toEqual({ status: 'unmappable' });
+  });
+
+  it('returns ok with an empty set for empty stdout and guest PIDs (>1) for normal rows', () => {
+    expect(parseGpuComputePidsOutput('')).toEqual({ status: 'ok', pids: new Set() });
+    expect(parseGpuComputePidsOutput('   \n')).toEqual({ status: 'ok', pids: new Set() });
+    expect(parseGpuComputePidsOutput('2345\n6789, /usr/bin/python3, 4096 MiB\n')).toEqual({
+      status: 'ok',
+      pids: new Set([2345, 6789]),
+    });
+  });
+
+  it('marks non-positive or non-numeric PID rows as unmappable', () => {
+    expect(parseGpuComputePidsOutput('0\n')).toEqual({ status: 'unmappable' });
+    expect(parseGpuComputePidsOutput('-3\n')).toEqual({ status: 'unmappable' });
+    expect(parseGpuComputePidsOutput('not-a-pid\n')).toEqual({ status: 'unmappable' });
   });
 });

@@ -29,7 +29,12 @@ describe('createSessionJobSnapshotter (issue #4237)', () => {
     });
     const result = await snapshot([task('t1'), task('t2', 'kookr-unknown')]);
     expect([...result.keys()]).toEqual(['t1']);
-    expect(result.get('t1')).toEqual([{ pid: 201, command: 'python train.py', ageMs: 2 * HOUR, holdsGpu: true }]);
+    expect(result.get('t1')).toEqual({
+      jobs: [{ pid: 201, command: 'python train.py', ageMs: 2 * HOUR, holdsGpu: true }],
+      hasGpuJob: true,
+      hasNonServiceJob: true,
+      gpuQueryStatus: 'ok',
+    });
     expect(readGpuPids).toHaveBeenCalledTimes(1);
   });
 
@@ -42,7 +47,12 @@ describe('createSessionJobSnapshotter (issue #4237)', () => {
       readGpuPids: async () => new Set([202]),
       now: () => NOW,
     });
-    expect((await snapshot([task('t1')])).get('t1')).toEqual([expect.objectContaining({ pid: 202, holdsGpu: true })]);
+    expect((await snapshot([task('t1')])).get('t1')).toEqual({
+      jobs: [expect.objectContaining({ pid: 202, holdsGpu: true })],
+      hasGpuJob: true,
+      hasNonServiceJob: true,
+      gpuQueryStatus: 'ok',
+    });
   });
 
   it('resolves the latest live session, skipping crash-recovered and stale earlier records', async () => {
@@ -62,7 +72,12 @@ describe('createSessionJobSnapshotter (issue #4237)', () => {
         aSession({ tmuxSession: 'kookr-new', lastStatus: 'inProgress' }),
       ],
     });
-    expect((await snapshot([relaunched])).get('ralph')).toEqual([expect.objectContaining({ pid: 201 })]);
+    expect((await snapshot([relaunched])).get('ralph')).toEqual({
+      jobs: [expect.objectContaining({ pid: 201 })],
+      hasGpuJob: false,
+      hasNonServiceJob: true,
+      gpuQueryStatus: 'ok',
+    });
     expect(getSessionRootPid).toHaveBeenCalledWith('kookr-new');
     expect(getSessionRootPid).toHaveBeenCalledTimes(1);
   });
@@ -75,7 +90,12 @@ describe('createSessionJobSnapshotter (issue #4237)', () => {
       readGpuPids,
       now: () => NOW,
     });
-    expect((await snapshot([task('t1')])).size).toBe(0);
+    expect((await snapshot([task('t1')])).get('t1')).toEqual({
+      jobs: [],
+      hasGpuJob: false,
+      hasNonServiceJob: false,
+      gpuQueryStatus: 'ok',
+    });
     expect(readGpuPids).not.toHaveBeenCalled();
   });
 
@@ -90,8 +110,13 @@ describe('createSessionJobSnapshotter (issue #4237)', () => {
     });
     expect((await snapshot([ended])).size).toBe(0);
     expect(getSessionRootPid).not.toHaveBeenCalled();
-    // GPU failure: jobs still reported, just without GPU use.
-    expect((await snapshot([task('t1')])).get('t1')).toEqual([expect.objectContaining({ pid: 201, holdsGpu: false })]);
+    // GPU failure: jobs still reported with explicit 'unavailable' status.
+    expect((await snapshot([task('t1')])).get('t1')).toEqual({
+      jobs: [expect.objectContaining({ pid: 201, holdsGpu: false })],
+      hasGpuJob: false,
+      hasNonServiceJob: true,
+      gpuQueryStatus: 'unavailable',
+    });
 
     const broken = createSessionJobSnapshotter({
       getSessionRootPid: async () => { throw new Error('manifest unreadable'); },
@@ -99,5 +124,22 @@ describe('createSessionJobSnapshotter (issue #4237)', () => {
       readGpuPids: async () => new Set(),
     });
     expect((await broken([task('t1')])).size).toBe(0);
+  });
+
+  it('preserves empty-jobs entries when gpuQueryStatus is unmappable or unavailable', async () => {
+    const rows = table(false);
+    rows.push({ pid: 300, ppid: 101, comm: 'python', command: 'python train.py', startedAtMs: NOW - 5 * HOUR + 30_000 });
+    const snapshot = createSessionJobSnapshotter({
+      getSessionRootPid: async () => 100,
+      readProcessTable: () => rows,
+      readGpuPids: async () => ({ status: 'unmappable' }),
+      now: () => NOW,
+    });
+    expect((await snapshot([task('t1')])).get('t1')).toEqual({
+      jobs: [],
+      hasGpuJob: false,
+      hasNonServiceJob: true,
+      gpuQueryStatus: 'unmappable',
+    });
   });
 });

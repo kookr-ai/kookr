@@ -50,6 +50,11 @@ describe('deriveStuckReason', () => {
     expect(reason).toBe('hung_suspect');
   });
 
+  test('explicit hungSuspect false suppresses hung_suspect even when stale_agent is queued', () => {
+    const reason = deriveStuckReason({ status: 'inProgress', hungSuspect: false, anomalyType: 'stale_agent' });
+    expect(reason).toBeNull();
+  });
+
   test('anomalyType needs_input → waiting_on_input', () => {
     const reason = deriveStuckReason({ status: 'inProgress', hungSuspect: false, anomalyType: 'needs_input' });
     expect(reason).toBe('waiting_on_input');

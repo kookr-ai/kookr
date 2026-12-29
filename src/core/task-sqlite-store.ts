@@ -32,11 +32,19 @@ const logger = createLogger('task-sqlite');
 
 export const TASK_SQLITE_SCHEMA_VERSION = '1';
 
+/** Persisted per-agent stale backoff entry (owned by Monitor, separate from SnoozeSuppressionTracker). */
+export interface PersistedBackoffEntry {
+  agentId: string;
+  step: 0 | 1 | 2;
+  quietStopStreak: number;
+}
+
 export interface TaskSqliteLoadResult {
   tasks: Task[];
   lifetimeSpendUsd: number;
   snoozes: PersistedSnooze[];
   suppressionState: PersistedSuppressionEntry[];
+  backoffState: PersistedBackoffEntry[];
   relations: TaskRelation[];
   quarantinedRows: number;
   source: 'sqlite' | 'migrated-json' | 'empty';
@@ -50,6 +58,7 @@ export interface TaskSqliteFlushInput {
   lifetimeSpendUsd?: number;
   snoozes?: PersistedSnooze[] | null;
   suppressionState?: PersistedSuppressionEntry[] | null;
+  backoffState?: PersistedBackoffEntry[] | null;
   /** When true, rewrite the full relations table from the provided list. */
   replaceRelations?: boolean;
 }
@@ -210,8 +219,11 @@ export class TaskSqliteStore {
   private readonly insertSnoozeStmt: Database.Statement;
   private readonly clearSuppressionStmt: Database.Statement;
   private readonly insertSuppressionStmt: Database.Statement;
+  private readonly clearBackoffStmt: Database.Statement;
+  private readonly insertBackoffStmt: Database.Statement;
   private lastSnoozesJson: string | null = null;
   private lastSuppressionJson: string | null = null;
+  private lastBackoffJson: string | null = null;
   private walDirty = false;
   private lastVacuumAttemptMs = 0;
 
@@ -296,6 +308,10 @@ export class TaskSqliteStore {
       this.clearSuppressionStmt = this.db.prepare('DELETE FROM suppression_state');
       this.insertSuppressionStmt = this.db.prepare(`
         INSERT INTO suppression_state (key, data) VALUES (@key, @data)
+      `);
+      this.clearBackoffStmt = this.db.prepare('DELETE FROM backoff_state');
+      this.insertBackoffStmt = this.db.prepare(`
+        INSERT INTO backoff_state (key, data) VALUES (@key, @data)
       `);
     } catch (err) {
       // Do not leak the native handle (and its WAL/SHM locks) when schema
@@ -390,6 +406,7 @@ export class TaskSqliteStore {
     lifetimeSpendUsd?: number;
     snoozes?: PersistedSnooze[];
     suppressionState?: PersistedSuppressionEntry[];
+    backoffState?: PersistedBackoffEntry[];
     relations?: TaskRelation[];
     migratedFrom?: string;
   }): void {
@@ -399,6 +416,7 @@ export class TaskSqliteStore {
       this.clearRelationsStmt.run();
       this.clearSnoozesStmt.run();
       this.clearSuppressionStmt.run();
+      this.clearBackoffStmt.run();
 
       for (const task of input.tasks) {
         this.upsertTaskRow(task);
@@ -408,6 +426,7 @@ export class TaskSqliteStore {
       }
       this.replaceSnoozes(input.snoozes ?? []);
       this.replaceSuppression(input.suppressionState ?? []);
+      this.replaceBackoff(input.backoffState ?? []);
       this.setMetaStmt.run('schema_version', TASK_SQLITE_SCHEMA_VERSION);
       this.setMetaStmt.run(
         'lifetime_spend_usd',
@@ -422,6 +441,7 @@ export class TaskSqliteStore {
     // Update caches only after commit so a rolled-back transaction never leaves stale state.
     this.lastSnoozesJson = JSON.stringify(input.snoozes ?? []);
     this.lastSuppressionJson = JSON.stringify(input.suppressionState ?? []);
+    this.lastBackoffJson = JSON.stringify(input.backoffState ?? []);
     this.walDirty = true;
     this.assertIntegrity();
   }
@@ -503,6 +523,23 @@ export class TaskSqliteStore {
       }
     }
 
+    const backoffState: PersistedBackoffEntry[] = [];
+    const backoffRows = this.db.prepare('SELECT key, data FROM backoff_state').all() as Array<{ key: string; data: string }>;
+    for (const row of backoffRows) {
+      try {
+        backoffState.push(JSON.parse(row.data) as PersistedBackoffEntry);
+      } catch (err) {
+        quarantinedRows += 1;
+        this.quarantine(
+          'backoff_state',
+          row.key,
+          row.data,
+          err instanceof Error ? err.message : String(err),
+        );
+        this.db.prepare('DELETE FROM backoff_state WHERE key = ?').run(row.key);
+      }
+    }
+
     const spendRaw = this.getMeta('lifetime_spend_usd');
     const lifetimeSpendUsd = spendRaw !== undefined && Number.isFinite(Number(spendRaw))
       ? Number(spendRaw)
@@ -511,12 +548,14 @@ export class TaskSqliteStore {
     const migratedFrom = this.getMeta('migrated_from');
     this.lastSnoozesJson = JSON.stringify(snoozes);
     this.lastSuppressionJson = JSON.stringify(suppressionState);
+    this.lastBackoffJson = JSON.stringify(backoffState);
     if (quarantinedRows > 0) this.walDirty = true;
     return {
       tasks,
       lifetimeSpendUsd,
       snoozes,
       suppressionState,
+      backoffState,
       relations,
       quarantinedRows,
       source: migratedFrom ? 'migrated-json' : 'sqlite',
@@ -543,9 +582,15 @@ export class TaskSqliteStore {
       input.suppressionState !== undefined && input.suppressionState !== null
         ? JSON.stringify(input.suppressionState)
         : null;
+    const nextBackoffJson =
+      input.backoffState !== undefined && input.backoffState !== null
+        ? JSON.stringify(input.backoffState)
+        : null;
     const snoozesChanged = nextSnoozesJson !== null && nextSnoozesJson !== this.lastSnoozesJson;
     const suppressionChanged =
       nextSuppressionJson !== null && nextSuppressionJson !== this.lastSuppressionJson;
+    const backoffChanged =
+      nextBackoffJson !== null && nextBackoffJson !== this.lastBackoffJson;
 
     if (
       input.deletedTaskIds.length === 0
@@ -554,6 +599,7 @@ export class TaskSqliteStore {
       && input.lifetimeSpendUsd === undefined
       && !snoozesChanged
       && !suppressionChanged
+      && !backoffChanged
     ) {
       return {
         taskUpserts: 0,
@@ -589,11 +635,15 @@ export class TaskSqliteStore {
       if (suppressionChanged && input.suppressionState) {
         this.replaceSuppression(input.suppressionState);
       }
+      if (backoffChanged && input.backoffState) {
+        this.replaceBackoff(input.backoffState);
+      }
       this.setMetaStmt.run('schema_version', TASK_SQLITE_SCHEMA_VERSION);
     });
     run();
     if (snoozesChanged) this.lastSnoozesJson = nextSnoozesJson;
     if (suppressionChanged) this.lastSuppressionJson = nextSuppressionJson;
+    if (backoffChanged) this.lastBackoffJson = nextBackoffJson;
     this.walDirty = true;
     if (taskDeletes > 0) {
       try {
@@ -688,6 +738,16 @@ export class TaskSqliteStore {
     }
   }
 
+  private replaceBackoff(entries: PersistedBackoffEntry[]): void {
+    this.clearBackoffStmt.run();
+    for (const entry of entries) {
+      this.insertBackoffStmt.run({
+        key: entry.agentId,
+        data: JSON.stringify(entry),
+      });
+    }
+  }
+
   private migrate(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS tasks (
@@ -746,6 +806,11 @@ export class TaskSqliteStore {
       CREATE INDEX IF NOT EXISTS task_snoozes_task_idx ON task_snoozes(task_id);
 
       CREATE TABLE IF NOT EXISTS suppression_state (
+        key  TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS backoff_state (
         key  TEXT PRIMARY KEY,
         data TEXT NOT NULL
       );

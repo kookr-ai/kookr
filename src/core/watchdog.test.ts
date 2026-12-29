@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Watchdog, type WatchdogConfig } from './watchdog.js';
+import { getDetectionStats, resetDetectionStats } from './detection-stats.js';
 import { ToolLatencyMetrics } from './tool-latency-metrics.js';
 import { parseHookEvent } from './hook-parser.js';
 import type { AgentEvent } from './types.js';
@@ -1723,12 +1724,17 @@ describe('Watchdog', () => {
     });
 
     test('a replayed park without a usable write time is not restored', () => {
+      resetDetectionStats();
       const t0 = 1_000_000;
       watchdog.registerAgent(agentId, t0, t0);
       for (const writtenAtMs of [undefined, 0, t0 + 1]) {
         watchdog.recordEvents(agentId, [{ ...makeParkedStop('s1'), writtenAtMs }], t0, { updateLastEventAt: false });
         expect(watchdog.isBackgroundParked(agentId, t0 + 1), String(writtenAtMs)).toBe(false);
       }
+      expect(getDetectionStats().writtenAtMsRejected).toEqual({
+        invalid: 2,
+        future_skew: 1,
+      });
     });
 
     test('a replayed turn-advancing event clears a park', () => {
@@ -1863,6 +1869,44 @@ describe('Watchdog', () => {
         expect(watchdog.isBackgroundParked(agentId, t0 + 2_000)).toBe(false);
         expect(watchdog.getState(agentId)?.backgroundParkQuestion).toBeNull();
       });
+    });
+  });
+
+  describe('bounded stale backoff multipliers', () => {
+    test('survives registerAgent, scales frozen stale_agent & tool_running, and leaves hook_disconnected unscaled', () => {
+      const wd = new Watchdog({
+        staleThresholdMs: 30_000,
+        unconditionalStaleThresholdMs: 60_000,
+        maxToolExecutionTimeMs: 10 * 60_000,
+        gracePeriodMs: 10_000,
+      });
+      const t0 = 1_000_000;
+      // Set multiplier BEFORE registerAgent (boot hydration order).
+      wd.setStaleBackoffMultiplier('a1', 4);
+      wd.registerAgent('a1', t0, t0);
+      expect(wd.effectiveStaleThresholdMs('a1')).toBe(120_000);
+
+      // Seed pane hash at t0.
+      wd.tick('a1', 'line 1', [], t0 + 11_000);
+      // Frozen pane at 90s (< 120s effective) stays healthy.
+      expect(wd.tick('a1', 'line 1', [], t0 + 90_000).status).toBe('healthy');
+      // Frozen pane at 120s fires stale_agent with backoff explanation.
+      const fired = wd.tick('a1', 'line 1', [], t0 + 120_000);
+      expect(fired.status).toBe('stale_agent');
+      if (fired.status === 'stale_agent') {
+        expect(fired.anomaly.explanation).toContain('backoff 4×');
+      }
+      // Changing pane past unscaled 60s STILL fires hook_disconnected immediately.
+      expect(wd.tick('a1', 'line 2 changed', [], t0 + 61_000).status).toBe('hook_disconnected');
+
+      // toolInProgress scales maxToolExecutionTimeMs up to 40m cap.
+      wd.recordEvents('a1', [makeToolUse('s1', 'Bash', 'tu1')], t0 + 130_000);
+      expect(wd.tick('a1', 'line 2 changed', [], t0 + 130_000 + 25 * 60_000).status).toBe('tool_running');
+      expect(wd.tick('a1', 'line 2 changed', [], t0 + 130_000 + 40 * 60_000).status).toBe('stale_agent');
+
+      // unregisterAgent clears multiplier.
+      wd.unregisterAgent('a1');
+      expect(wd.getStaleBackoffMultiplier('a1')).toBe(1);
     });
   });
 });

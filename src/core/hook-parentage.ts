@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ChildSessionInfo, EventParentage } from './types.js';
 
 /**
@@ -129,6 +130,20 @@ export function childSessionStorageKey(
     return childTranscriptKey(transcriptPath);
   }
   return rawSessionId;
+}
+
+/**
+ * Convert a persisted child storage key into a path-free canonical key safe for
+ * in-memory liveness trackers and telemetry. Path-bearing `transcript:<path>`
+ * keys are hashed to `transcript-sha256:<16-hex>` so raw paths never leak into
+ * `OutstandingSubagentTracker` or diagnostic maps.
+ */
+export function toCanonicalChildKey(storageKey: string): string {
+  if (storageKey.startsWith('transcript:')) {
+    const digest = createHash('sha256').update(storageKey).digest('hex').slice(0, 16);
+    return `transcript-sha256:${digest}`;
+  }
+  return storageKey;
 }
 
 function transcriptBelongsToSession(transcriptPath: string | undefined, rawSessionId: string): boolean {

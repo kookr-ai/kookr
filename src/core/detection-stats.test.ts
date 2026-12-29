@@ -12,6 +12,8 @@ import {
   recordSubagentOrphans,
   recordSubagentTtlEviction,
   recordSuppression,
+  recordWrittenAtMsRejected,
+  recordReplayDedupPinnedSkip,
   resetDetectionStats,
 } from './detection-stats.js';
 import type { DetectionStats } from './detection-stats.js';
@@ -285,7 +287,28 @@ describe('detection-stats', () => {
       expect(stats.subagentOrphans).toBe(0);
       expect(stats.subagentSessionsWithOrphans).toBe(0);
       expect(stats.subagentTtlEvictions).toBe(0);
+      expect(stats.writtenAtMsRejected).toEqual({ invalid: 0, future_skew: 0 });
+      expect(stats.replayDedupPinnedSkips).toBe(0);
     });
+  });
+
+  test('writtenAtMsRejected and replayDedupPinnedSkips accumulate, hydrate, and validate', () => {
+    recordWrittenAtMsRejected('invalid');
+    recordWrittenAtMsRejected('future_skew');
+    recordWrittenAtMsRejected('invalid');
+    recordReplayDedupPinnedSkip();
+    recordReplayDedupPinnedSkip();
+
+    const live = getDetectionStats();
+    expect(live.writtenAtMsRejected).toEqual({ invalid: 2, future_skew: 1 });
+    expect(live.replayDedupPinnedSkips).toBe(2);
+
+    hydrateDetectionStats({
+      writtenAtMsRejected: { invalid: -1, future_skew: 9 },
+      replayDedupPinnedSkips: 14,
+    });
+    expect(getDetectionStats().writtenAtMsRejected).toEqual({ invalid: 2, future_skew: 9 });
+    expect(getDetectionStats().replayDedupPinnedSkips).toBe(14);
   });
 
   test('every exported ANOMALY_TYPE has record coverage in checks and fires', () => {

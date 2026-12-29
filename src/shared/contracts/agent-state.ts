@@ -50,6 +50,19 @@ export interface AgentState {
   turnState?: TurnState;
   snoozedUntil?: number;
   suppressed?: boolean;
+  /** Active evidenced-wait OS-job hold details, when suppressed by a live job. */
+  osJobHold?: {
+    reason: 'os_job_running' | 'unknown_gpu';
+    pid: number | null;
+    ageMs: number;
+    holdsGpu: boolean;
+    capMs: number;
+    capExpiresAt: number;
+  };
+  /** Bounded stale backoff step (`0 | 1 | 2` → `1× | 2× | 4×`), when > 0. */
+  backoffStep?: 0 | 1 | 2;
+  /** Active suppression reason for the agent's liveness alert, if suppressed. */
+  suppressionReason?: 'subagent_running' | 'systemic_hook_stall' | 'snooze_false_positive' | 'os_job_running' | 'unknown_gpu';
   taskId?: string;
   taskName?: string;
   taskStatus?: TaskStatus;

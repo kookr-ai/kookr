@@ -1,4 +1,4 @@
-import type { AgentActivityMeta, AgentEvent, Anomaly, AnomalyType, TokenUsage, TurnState, WorktreeHealth } from './types.js';
+import type { AgentActivityMeta, AgentEvent, Anomaly, AnomalyType, EventMeta, EventOrigin, TokenUsage, TurnState, WorktreeHealth } from './types.js';
 import type { CompletionDigest } from './completion-digest.js';
 import type { TaskDependencyEdge, TaskLaunchPermissionPosture } from '../shared/contracts/task.js';
 import type { Task, TaskLaunchHealthSummary, TaskStore } from './tasks.js';
@@ -17,11 +17,21 @@ import type { LatestCompletionSignal } from '../shared/contracts/completion-sign
 import {
   recordDetectionCheck,
   recordDetectionFire,
+  recordReplayChildSeedSkipped,
+  recordStaleBackoffBump,
+  recordStaleBackoffDecay,
+  recordStaleBackoffReset,
   recordSubagentOrphans,
   recordSubagentTtlEviction,
   recordSuppression,
+  recordWrittenAtMsRejected,
   type AnomalyDetectorConfig,
+  type SuppressionReason,
 } from './detection-stats.js';
+import { isBackgroundParked as isBackgroundParkedStop } from './background-parked.js';
+import type { OsJobAlertHold } from './long-running-jobs.js';
+import type { PersistedBackoffEntry } from './task-sqlite-store.js';
+import { createLogger } from './logger.js';
 import {
   FindingEvidenceAuditor,
   type FindingEvidenceAuditRecord,
@@ -32,6 +42,18 @@ import {
   SystemicHookStallTracker,
 } from './systemic-hook-stall.js';
 import { lastAssistantMessage } from './transcript-parser.js';
+
+const watchdogLogger = createLogger('watchdog');
+
+/** Held OS-job state published on MonitorAgentState and used for eviction/audit. */
+export interface OsJobHoldState {
+  reason: 'os_job_running' | 'unknown_gpu';
+  pid: number | null;
+  ageMs: number;
+  holdsGpu: boolean;
+  capMs: number;
+  capExpiresAt: number;
+}
 
 /**
  * Live agent state produced by {@link Monitor}.
@@ -57,6 +79,12 @@ export interface MonitorAgentState {
   latestCompletionSignal?: LatestCompletionSignal;
   snoozedUntil?: number; // ms since epoch — set when agent is snoozed in the attention queue
   suppressed?: boolean; // true when auto-suppressed due to repeated liveness snoozes
+  /** Active evidenced-wait OS-job hold details, when suppressed by a live job. */
+  osJobHold?: OsJobHoldState;
+  /** Bounded stale backoff step (`0 | 1 | 2` → `1× | 2× | 4×`), when > 0. */
+  backoffStep?: 0 | 1 | 2;
+  /** Active suppression reason for the agent's liveness alert, if suppressed. */
+  suppressionReason?: SuppressionReason | 'unknown_gpu';
   taskId?: string;
   taskName?: string;
   taskStatus?: import('./types.js').TaskStatus;
@@ -259,6 +287,26 @@ export class Monitor {
   private sessionHealthProvider?: (agentId: string, turnState: TurnState) => SessionHealthSnapshot | undefined;
   /** Event count at which an outstanding subagent set was TTL-evicted before snapshot turn-state projection. */
   private ttlEvictedSubagentEventCounts = new Map<string, number>();
+  /** Agents currently held out of `stale_agent` by a live OS job or unknown_gpu probe. */
+  private osJobHeldAgents = new Map<string, OsJobHoldState>();
+  /**
+   * Last suppression reason recorded per `${agentId}\0${anomalyType}` so
+   * repeated 5s ticks in the same suppressed state neither re-emit auditor
+   * records nor force unnecessary WS snapshot broadcasts.
+   */
+  private activeSuppressionReason = new Map<string, SuppressionReason | 'unknown_gpu'>();
+  /** Bounded per-agent stale backoff step (`0 | 1 | 2` → `1× | 2× | 4×`), separate from SnoozeSuppressionTracker. */
+  private backoffSteps = new Map<string, 0 | 1 | 2>();
+  /** Agents whose current surfaced `stale_agent` episode already bumped `backoffSteps`. */
+  private backoffBumpedForEpisode = new Set<string>();
+  /** Agents with an active surfaced `stale_agent` episode (disarmed on user_prompt/input_received). */
+  private activeStaleEpisode = new Set<string>();
+  /** Consecutive live non-parked / `noSubordinateWork` stops without a surfaced `stale_agent` episode. */
+  private quietStopStreaks = new Map<string, number>();
+  private backoffHooks: {
+    onMultiplierChange?: (agentId: string, multiplier: 1 | 2 | 4) => void;
+    onStateChange?: () => void;
+  } = {};
 
   constructor(
     private taskStore: TaskStore,
@@ -290,7 +338,76 @@ export class Monitor {
    * Appends to the existing event window (capped at windowSize) and runs anomaly detection.
    * Silently drops events for explicitly stopped agents to prevent resurrection.
    */
-  processEvents(agentId: string, events: AgentEvent[], opts?: { eventId?: string }): void {
+  /** Connect Watchdog multiplier sync and persistence save scheduling for Monitor-owned backoff state. */
+  setBackoffHooks(hooks: {
+    onMultiplierChange?: (agentId: string, multiplier: 1 | 2 | 4) => void;
+    onStateChange?: () => void;
+  }): void {
+    this.backoffHooks = hooks;
+  }
+
+  private stepToMultiplier(step: 0 | 1 | 2): 1 | 2 | 4 {
+    return step === 2 ? 4 : step === 1 ? 2 : 1;
+  }
+
+  getBackoffStep(agentId: string): 0 | 1 | 2 {
+    return this.backoffSteps.get(agentId) ?? 0;
+  }
+
+  exportBackoffState(): PersistedBackoffEntry[] {
+    const entries: PersistedBackoffEntry[] = [];
+    for (const [agentId, step] of this.backoffSteps) {
+      if (step > 0) {
+        entries.push({
+          agentId,
+          step,
+          quietStopStreak: this.quietStopStreaks.get(agentId) ?? 0,
+        });
+      }
+    }
+    return entries;
+  }
+
+  /**
+   * Restore persisted backoff entries at boot. Filters out terminal/deleted
+   * sessions when `liveAgentIds` is supplied, and pushes multipliers to
+   * `Watchdog` immediately (independent of `registerAgent()` order).
+   */
+  importBackoffState(entries: readonly PersistedBackoffEntry[], liveAgentIds?: ReadonlySet<string>): void {
+    for (const entry of entries) {
+      if (!entry || typeof entry.agentId !== 'string') continue;
+      if (liveAgentIds && !liveAgentIds.has(entry.agentId)) continue;
+      if (entry.step !== 1 && entry.step !== 2) continue;
+      this.backoffSteps.set(entry.agentId, entry.step);
+      if (typeof entry.quietStopStreak === 'number' && Number.isInteger(entry.quietStopStreak) && entry.quietStopStreak > 0) {
+        this.quietStopStreaks.set(entry.agentId, entry.quietStopStreak);
+      }
+      this.backoffHooks.onMultiplierChange?.(entry.agentId, this.stepToMultiplier(entry.step));
+    }
+  }
+
+  /**
+   * Operator explicitly flagged a `stale_agent` finding as false positive.
+   * Bumps backoff step at most once per episode (up to step 2 = 4×).
+   * Never call for `hook_disconnected`.
+   */
+  recordStaleFalsePositive(agentId: string): boolean {
+    if (this.stoppedAgents.has(agentId) || this.backoffBumpedForEpisode.has(agentId)) return false;
+    const prev = this.backoffSteps.get(agentId) ?? 0;
+    const next: 0 | 1 | 2 = prev >= 2 ? 2 : ((prev + 1) as 0 | 1 | 2);
+    this.backoffBumpedForEpisode.add(agentId);
+    this.activeStaleEpisode.delete(agentId);
+    this.quietStopStreaks.delete(agentId);
+    if (next === prev) return false;
+    this.backoffSteps.set(agentId, next);
+    recordStaleBackoffBump('operator_fp');
+    this.backoffHooks.onMultiplierChange?.(agentId, this.stepToMultiplier(next));
+    this.backoffHooks.onStateChange?.();
+    watchdogLogger.info('stale backoff bumped', { agentId, reason: 'operator_fp', prevStep: prev, nextStep: next });
+    return true;
+  }
+
+  processEvents(agentId: string, events: AgentEvent[], opts?: { eventId?: string; origin?: EventOrigin }): void {
     // Guard: reject events for explicitly stopped agents (prevents hook watcher race)
     if (this.stoppedAgents.has(agentId)) return;
 
@@ -314,9 +431,63 @@ export class Monitor {
     this.agentEvents.set(agentId, capped);
     this.rememberTranscriptPath(agentId, sequencedEvents);
 
-    // Update subagent tracking before detection so suppression sees current state
+    // Update subagent tracking and bounded stale-backoff episode state (live only).
+    const isLive = opts?.origin !== 'replay';
     for (const event of sequencedEvents) {
       this.updateSubagentTracking(agentId, event);
+      if (!isLive) continue;
+      if (event.type === 'user_prompt' || event.type === 'input_received') {
+        // Operator rescue / fresh prompt disarms the episode immediately so a
+        // tool call seconds later can never masquerade as autonomous recovery.
+        this.activeStaleEpisode.delete(agentId);
+        this.backoffBumpedForEpisode.delete(agentId);
+        this.quietStopStreaks.delete(agentId);
+      } else if (event.type === 'tool_use' || event.type === 'tool_result') {
+        // Strict autonomous recovery: structured tool_use / tool_result only
+        // (never JSONL transcript growth, which includes USER_INPUT / nudges).
+        if (this.activeStaleEpisode.has(agentId) && !this.backoffBumpedForEpisode.has(agentId)) {
+          const prev = this.backoffSteps.get(agentId) ?? 0;
+          const next: 0 | 1 | 2 = prev >= 2 ? 2 : ((prev + 1) as 0 | 1 | 2);
+          this.backoffSteps.set(agentId, next);
+          this.backoffBumpedForEpisode.add(agentId);
+          this.activeStaleEpisode.delete(agentId);
+          this.quietStopStreaks.delete(agentId);
+          recordStaleBackoffBump('autonomous_recovery');
+          this.backoffHooks.onMultiplierChange?.(agentId, this.stepToMultiplier(next));
+          if (next !== prev) this.backoffHooks.onStateChange?.();
+          watchdogLogger.info('stale backoff bumped', { agentId, reason: 'autonomous_recovery', prevStep: prev, nextStep: next });
+        }
+      } else if (
+        event.type === 'stop'
+        && !this.activeStaleEpisode.has(agentId)
+        && (event.noSubordinateWork === true || (event.noSubordinateWork !== false && !isBackgroundParkedStop(event)))
+      ) {
+        const curStep = this.backoffSteps.get(agentId) ?? 0;
+        if (curStep > 0) {
+          const streak = (this.quietStopStreaks.get(agentId) ?? 0) + 1;
+          if (streak >= 3) {
+            const next = (curStep - 1) as 0 | 1 | 2;
+            if (next === 0) this.backoffSteps.delete(agentId);
+            else this.backoffSteps.set(agentId, next);
+            this.quietStopStreaks.delete(agentId);
+            recordStaleBackoffDecay();
+            this.backoffHooks.onMultiplierChange?.(agentId, this.stepToMultiplier(next));
+            this.backoffHooks.onStateChange?.();
+            watchdogLogger.info('stale backoff decayed', { agentId, prevStep: curStep, nextStep: next });
+          } else {
+            this.quietStopStreaks.set(agentId, streak);
+          }
+        }
+      }
+    }
+
+    // Any live non-overlay hook event proves the session resumed, clearing any
+    // OS-job hold so stale/recovery transitions stay accurate.
+    const hasLiveNonOverlay = sequencedEvents.some(
+      (e) => e.type !== 'notification' && e.type !== 'subagent_stop',
+    );
+    if (isLive && hasLiveNonOverlay) {
+      this.osJobHeldAgents.delete(agentId);
     }
 
     // Run anomaly detection, then apply subagent-aware suppression.
@@ -352,10 +523,62 @@ export class Monitor {
   recordProviderProgress(agentId: string): void {
     if (this.stoppedAgents.has(agentId) || this.getEventAnomaly(agentId)) return;
     this.watchdogVerdictStreak.delete(agentId);
+    this.osJobHeldAgents.delete(agentId);
     const queued = this.attentionQueue.peek(agentId);
     if (queued?.type !== 'stale_agent' && queued?.type !== 'hook_disconnected') return;
     this.attentionQueue.purge(agentId);
+    this.clearSuppressionLatch(agentId, queued.type);
     this.findingEvidenceAuditor.observe(agentId, null, this.agentEvents.get(agentId) ?? []);
+  }
+
+  /**
+   * Record liveness from a child-conversation hook (`child_stream`). Only
+   * tracks adapters that supply a path-free `meta.canonicalChildKey` (so
+   * Claude/Grok `subagent_hook` entries are never double-tracked). Never
+   * closes `child_stream` entries on child `Stop`, and never creates synthetic
+   * parent events.
+   */
+  recordChildEvent(
+    agentId: string,
+    _event: AgentEvent,
+    meta: Pick<EventMeta, 'parentage' | 'origin' | 'writtenAtMs' | 'canonicalChildKey' | 'childFirstSeenAtMs'>,
+    now: number = Date.now(),
+  ): void {
+    if (this.stoppedAgents.has(agentId)) return;
+    if (meta.parentage !== 'child' || !meta.canonicalChildKey) return;
+    const isReplay = meta.origin === 'replay';
+    if (isReplay) {
+      const w = meta.writtenAtMs;
+      if (w === undefined || !Number.isSafeInteger(w) || w <= 0) {
+        recordWrittenAtMsRejected('invalid');
+        recordReplayChildSeedSkipped('missing_ts');
+        return;
+      }
+      if (w > now) {
+        recordWrittenAtMsRejected('future_skew');
+        recordReplayChildSeedSkipped('missing_ts');
+        return;
+      }
+    }
+    const res = this.outstandingSubagents.recordChildEvent(agentId, meta.canonicalChildKey, {
+      now,
+      isReplay,
+      writtenAtMs: meta.writtenAtMs,
+      firstSeenAtMs: meta.childFirstSeenAtMs,
+    });
+    if (!res.recorded && isReplay && (res.skipReason === 'missing_ts' || res.skipReason === 'expired' || res.skipReason === 'max_expired')) {
+      recordReplayChildSeedSkipped(res.skipReason);
+    }
+  }
+
+  /**
+   * Refresh `lastActivityAt` on an already-tracked child entry (e.g. from
+   * attributed child transcript byte growth). Strictly update-only — never
+   * inserts a new entry or resurrects a max-expired child.
+   */
+  recordSubagentActivity(agentId: string, canonicalChildKey?: string, now: number = Date.now()): void {
+    if (this.stoppedAgents.has(agentId) || !canonicalChildKey) return;
+    this.outstandingSubagents.recordActivity(agentId, canonicalChildKey, now);
   }
 
   /**
@@ -411,11 +634,52 @@ export class Monitor {
    * leftover queue-only finding. This matches the original predicate exactly
    * and now lives next to the state machine it reads from.
    */
+  /**
+   * Pure read-only predicate: true when `agentId` is actively suppressed by an
+   * evidenced wait (`subagent_running` within TTL or an active OS-job hold).
+   * Intentionally excludes `snooze_false_positive` and `systemic_hook_stall` so
+   * those never block `hungSuspect` or the 3h hung-task reaper.
+   */
+  isEvidencedWaitSuppressed(agentId: string, now: number = Date.now()): boolean {
+    return this.outstandingSubagents.hasFresh(agentId, now) || this.osJobHeldAgents.has(agentId);
+  }
+
+  /** Current OS-job hold details for diagnostics/UI, if held. */
+  getOsJobHold(agentId: string): OsJobHoldState | undefined {
+    const hold = this.osJobHeldAgents.get(agentId);
+    return hold ? { ...hold } : undefined;
+  }
+
+  /**
+   * Monotonic event count for Phase-3 TOCTOU validation against mid-await
+   * hook ingestion during OS-job probing.
+   */
+  getAgentEventCount(agentId: string): number {
+    return this._eventCounts.get(agentId) ?? 0;
+  }
+
+  private suppressionLatchKey(agentId: string, anomalyType: string): string {
+    return `${agentId}\0${anomalyType}`;
+  }
+
+  private clearSuppressionLatch(agentId: string, anomalyType: string): void {
+    this.activeSuppressionReason.delete(this.suppressionLatchKey(agentId, anomalyType));
+  }
+
+  private clearAllSuppressionLatches(agentId: string): void {
+    const prefix = `${agentId}\0`;
+    for (const key of this.activeSuppressionReason.keys()) {
+      if (key.startsWith(prefix)) this.activeSuppressionReason.delete(key);
+    }
+  }
+
   applyWatchdogVerdict(
     agentId: string,
     verdict: WatchdogVerdict,
-    options: { paneCaptureSucceeded: boolean; paneText?: string },
+    options: { paneCaptureSucceeded: boolean; paneText?: string; osJobHold?: OsJobAlertHold },
   ): boolean {
+    // Reject verdicts for agents unregistered mid-sweep (e.g. during Phase-2 OS-job await).
+    if (this.stoppedAgents.has(agentId)) return false;
     // Explicit-literal form (rather than `isWatchdogOwnedType(verdict.status)`)
     // so TypeScript narrows the discriminated union and verdict.anomaly is
     // typed below. The literals here match WATCHDOG_OWNED_TYPES.
@@ -426,98 +690,159 @@ export class Monitor {
 
     if (actionable) {
       const rawAnomaly = this.withTranscriptContext(verdict.anomaly, agentId, { forceRefresh: true }) ?? verdict.anomaly;
-      // One actionable verdict = one watchdog evaluation of this type. Recorded
-      // pre-suppression so detection-stats rates read as admitted/raised for
-      // watchdog-owned types (the event path records its own checks).
       recordDetectionCheck(rawAnomaly.type);
-      // Feed the systemic-stall signal from the raw verdict, before any
-      // suppression: the signal must reflect what the watchdog observed, not
-      // what survived suppression — deriving it from queue state is what
-      // caused the admit→purge oscillation.
       if (rawAnomaly.type === 'hook_disconnected') {
         this.systemicHookStall.recordVerdict(agentId);
       }
+      if (rawAnomaly.type !== 'stale_agent') {
+        this.osJobHeldAgents.delete(agentId);
+        this.clearSuppressionLatch(agentId, 'stale_agent');
+      }
+      if (rawAnomaly.type !== 'hook_disconnected') {
+        this.clearSuppressionLatch(agentId, 'hook_disconnected');
+      }
+
+      const latchKey = this.suppressionLatchKey(agentId, rawAnomaly.type);
       const anomaly = this.suppressIfSubagentsRunning(rawAnomaly, agentId);
       if (anomaly === null) {
-        // Subagent suppressor swallowed the verdict. Clear any prior queued
-        // watchdog-owned finding that the same suppressor would also have
-        // swallowed, mirroring the non-actionable purge guard below: only
-        // purge watchdog-owned types, and only when no event-derived anomaly
-        // is currently shadowing the queue.
+        this.osJobHeldAgents.delete(agentId);
         recordSuppression(rawAnomaly.type, 'subagent_running');
         const queued = this.attentionQueue.peek(agentId);
+        let purged = false;
         if (queued && isWatchdogOwnedType(queued.type) && !this.getEventAnomaly(agentId)) {
           this.attentionQueue.purge(agentId);
+          purged = true;
         }
-        // Audit trail: surface the suppressed verdict as a resolved record
-        // tagged possible_false_positive. Two-step (create-then-resolve) so
-        // the M3/M4 review pipeline sees the would-have-been anomaly, not
-        // just a silent drop.
-        const events = this.agentEvents.get(agentId) ?? [];
-        this.findingEvidenceAuditor.observe(agentId, rawAnomaly, events, {
-          source: 'watchdog_tick',
-          paneText: options.paneText,
-        });
-        this.findingEvidenceAuditor.observe(agentId, null, events, {
-          source: 'watchdog_tick',
-          paneText: options.paneText,
-          suppressionReason: 'subagent_running',
-        });
-        return true;
+        const transitioned = this.activeSuppressionReason.get(latchKey) !== 'subagent_running';
+        if (transitioned) {
+          this.activeSuppressionReason.set(latchKey, 'subagent_running');
+          const events = this.agentEvents.get(agentId) ?? [];
+          this.findingEvidenceAuditor.observe(agentId, rawAnomaly, events, {
+            source: 'watchdog_tick',
+            paneText: options.paneText,
+          });
+          this.findingEvidenceAuditor.observe(agentId, null, events, {
+            source: 'watchdog_tick',
+            paneText: options.paneText,
+            suppressionReason: 'subagent_running',
+          });
+        }
+        return transitioned || purged;
+      }
+
+      // Live OS-job suppression: applies strictly to `stale_agent`, never
+      // `hook_disconnected` or `permission_blocked`.
+      if (rawAnomaly.type === 'stale_agent') {
+        const osJobHold = options.osJobHold;
+        if (osJobHold?.hold) {
+          const prevHold = this.osJobHeldAgents.get(agentId);
+          this.osJobHeldAgents.set(agentId, {
+            reason: osJobHold.reason,
+            pid: osJobHold.job?.pid ?? null,
+            ageMs: osJobHold.job?.ageMs ?? 0,
+            holdsGpu: osJobHold.job?.holdsGpu ?? false,
+            capMs: osJobHold.capMs,
+            capExpiresAt: osJobHold.capExpiresAt,
+          });
+          if (osJobHold.reason === 'os_job_running') {
+            recordSuppression('stale_agent', 'os_job_running');
+          }
+          this.watchdogVerdictStreak.delete(agentId);
+          const queued = this.attentionQueue.peek(agentId);
+          let purged = false;
+          if (queued && queued.type === 'stale_agent' && !this.getEventAnomaly(agentId)) {
+            this.attentionQueue.purge(agentId);
+            purged = true;
+          }
+          const transitioned = this.activeSuppressionReason.get(latchKey) !== osJobHold.reason;
+          if (transitioned) {
+            this.activeSuppressionReason.set(latchKey, osJobHold.reason);
+            const events = this.agentEvents.get(agentId) ?? [];
+            this.findingEvidenceAuditor.observe(agentId, rawAnomaly, events, {
+              source: 'watchdog_tick',
+              paneText: options.paneText,
+            });
+            this.findingEvidenceAuditor.observe(agentId, null, events, {
+              source: 'watchdog_tick',
+              paneText: options.paneText,
+              suppressionReason: osJobHold.reason,
+            });
+            watchdogLogger.info('os_job hold entered', {
+              agentId,
+              reason: osJobHold.reason,
+              pid: osJobHold.job?.pid ?? null,
+              ageMs: osJobHold.job?.ageMs ?? 0,
+              holdsGpu: osJobHold.job?.holdsGpu ?? false,
+              capMs: osJobHold.capMs,
+            });
+          }
+          return transitioned || purged || prevHold?.pid !== (osJobHold.job?.pid ?? null);
+        }
+        const clearedHold = this.osJobHeldAgents.get(agentId);
+        if (clearedHold) {
+          this.osJobHeldAgents.delete(agentId);
+          watchdogLogger.info('os_job hold exited', {
+            agentId,
+            previousReason: clearedHold.reason,
+            exitReason: osJobHold?.reason ?? 'cleared',
+          });
+        }
       }
 
       const eventAnomaly = this.getEventAnomaly(agentId);
       if (eventAnomaly) {
-        // Event-derived findings are the source of truth when hook evidence is
-        // present; watchdog verdicts should not replace or re-age that finding.
+        this.activeSuppressionReason.delete(latchKey);
         const queued = this.attentionQueue.peek(agentId);
         this.attentionQueue.enqueue(agentId, eventAnomaly);
         return !queued
           || anomalyFingerprint(queued) !== anomalyFingerprint(eventAnomaly)
           || queued.detectedAt.getTime() !== eventAnomaly.detectedAt.getTime();
       }
-      // Suppression tracker opts the agent out of queue entry but the UI still
-      // needs to reflect the suppressed state, so report "changed" either way.
       if (this.suppressionTracker?.shouldSuppress(agentId, anomaly.type)) {
         recordSuppression(anomaly.type, 'snooze_false_positive');
-        return true;
+        const transitioned = this.activeSuppressionReason.get(latchKey) !== 'snooze_false_positive';
+        this.activeSuppressionReason.set(latchKey, 'snooze_false_positive');
+        return transitioned;
       }
-      // Flicker debounce: silence-derived findings must hold for consecutive
-      // ticks before surfacing. A first-tick verdict is recorded but produces
-      // no queue entry, no audit record, and no broadcast.
       const streak = this.bumpWatchdogStreak(agentId, anomaly.type);
       if (WATCHDOG_DEBOUNCE_TYPES.has(anomaly.type) && streak < WATCHDOG_DEBOUNCE_MIN_STREAK) {
+        this.activeSuppressionReason.delete(latchKey);
         return false;
       }
-      // Systemic hook-stall guard: when multiple agents go hook-silent at once
-      // the hook pipeline (not any single agent) is the cause. Suppress this
-      // finding and purge any sibling hook_disconnected entries so one infra
-      // blip does not surface as N per-agent false positives. The verdict-window
-      // signal keeps suppressing for as long as ≥2 agents keep producing
-      // hook_disconnected verdicts — the purge cannot reset it.
       if (this.systemicHookStall.shouldSuppress(anomaly.type)) {
         recordSuppression('hook_disconnected', SYSTEMIC_HOOK_STALL_REASON);
-        const events = this.agentEvents.get(agentId) ?? [];
-        this.findingEvidenceAuditor.observe(agentId, anomaly, events, {
-          source: 'watchdog_tick',
-          paneText: options.paneText,
-        });
-        this.findingEvidenceAuditor.observe(agentId, null, events, {
-          source: 'watchdog_tick',
-          paneText: options.paneText,
-          suppressionReason: SYSTEMIC_HOOK_STALL_REASON,
-        });
+        const transitioned = this.activeSuppressionReason.get(latchKey) !== SYSTEMIC_HOOK_STALL_REASON;
+        if (transitioned) {
+          this.activeSuppressionReason.set(latchKey, SYSTEMIC_HOOK_STALL_REASON);
+          const events = this.agentEvents.get(agentId) ?? [];
+          this.findingEvidenceAuditor.observe(agentId, anomaly, events, {
+            source: 'watchdog_tick',
+            paneText: options.paneText,
+          });
+          this.findingEvidenceAuditor.observe(agentId, null, events, {
+            source: 'watchdog_tick',
+            paneText: options.paneText,
+            suppressionReason: SYSTEMIC_HOOK_STALL_REASON,
+          });
+        }
         this.purgeSystemicHookStallSiblings(agentId, options.paneText);
-        return true;
+        return transitioned;
       }
-      // Fire telemetry only on a genuine queue transition: re-enqueues of the
-      // same finding (same fingerprint) preserve detectedAt and are not new
-      // detections. Watchdog fires were previously never recorded at all,
-      // leaving detection-stats blind to stale_agent/hook_disconnected storms.
+      this.activeSuppressionReason.delete(latchKey);
       const queuedBefore = this.attentionQueue.peek(agentId);
       this.attentionQueue.enqueue(agentId, anomaly);
       if (!queuedBefore || anomalyFingerprint(queuedBefore) !== anomalyFingerprint(anomaly)) {
         recordDetectionFire(anomaly.type);
+        if (anomaly.type === 'stale_agent') {
+          this.activeStaleEpisode.add(agentId);
+          this.quietStopStreaks.delete(agentId);
+          watchdogLogger.info('stale_agent fired', {
+            agentId,
+            explanation: anomaly.explanation,
+          });
+        }
+      } else if (anomaly.type === 'stale_agent') {
+        this.activeStaleEpisode.add(agentId);
       }
       this.findingEvidenceAuditor.observe(agentId, anomaly, this.agentEvents.get(agentId) ?? [], {
         source: 'watchdog_tick',
@@ -526,25 +851,31 @@ export class Monitor {
       return true;
     }
 
-    // Non-actionable verdict: the consecutive-verdict streak is broken.
+    // Non-actionable verdict: break streak, end any stale episode, and clear
+    // OS-job hold and suppression latches so a future independent episode can
+    // escalate cleanly.
     this.watchdogVerdictStreak.delete(agentId);
+    this.activeStaleEpisode.delete(agentId);
+    this.backoffBumpedForEpisode.delete(agentId);
+    const hadOsJobHold = this.osJobHeldAgents.delete(agentId);
+    if (hadOsJobHold) {
+      watchdogLogger.info('os_job hold exited', { agentId, exitReason: verdict.status });
+    }
+    this.clearAllSuppressionLatches(agentId);
 
-    // Non-actionable: the watchdog believes the agent is healthy / in grace /
-    // running a tool / etc. If a leftover watchdog-enqueued finding is still on
-    // the queue, clear it — but only when pane capture succeeded (otherwise we
-    // cannot distinguish "agent recovered" from "we just couldn't read it").
-    // When an event-derived anomaly already exists, leave the queue alone;
-    // processEvents is responsible for that entry.
-    if (!options.paneCaptureSucceeded) return false;
+    if (!options.paneCaptureSucceeded) return hadOsJobHold;
     const queued = this.attentionQueue.peek(agentId);
-    if (!queued) return false;
+    if (!queued) return hadOsJobHold;
     const eventAnomaly = this.getEventAnomaly(agentId);
-    if (eventAnomaly) return false;
+    if (eventAnomaly) return hadOsJobHold;
 
-    if (!isWatchdogOwnedType(queued.type)) return false;
+    if (!isWatchdogOwnedType(queued.type)) return hadOsJobHold;
 
     this.attentionQueue.purge(agentId);
-    this.findingEvidenceAuditor.observe(agentId, null, this.agentEvents.get(agentId) ?? []);
+    this.findingEvidenceAuditor.observe(agentId, null, this.agentEvents.get(agentId) ?? [], {
+      source: 'watchdog_tick',
+      paneText: options.paneText,
+    });
     return true;
   }
 
@@ -581,6 +912,13 @@ export class Monitor {
    */
   markInputReceived(agentId: string, opts?: { source?: 'keystroke' }): boolean {
     if (this.stoppedAgents.has(agentId)) return false;
+    this.osJobHeldAgents.delete(agentId);
+    // Disarm any active stale episode immediately even when `isWaiting` is
+    // false (e.g. stale_agent after a tool_use), so a tool call seconds after
+    // operator rescue cannot falsely bump backoff as autonomous recovery.
+    this.activeStaleEpisode.delete(agentId);
+    this.backoffBumpedForEpisode.delete(agentId);
+    this.quietStopStreaks.delete(agentId);
     const events = this.agentEvents.get(agentId);
     if (!events) return false;
 
@@ -658,6 +996,7 @@ export class Monitor {
     for (const events of this.agentEvents.values()) retainedEvents += events.length;
     let suppressedCompletionSignalIds = 0;
     for (const ids of this.suppressedCompletionSignalIds.values()) suppressedCompletionSignalIds += ids.size;
+    const subagentRetention = this.outstandingSubagents.getRetentionMetrics();
     return {
       agents: this.agentEvents.size,
       retainedEvents,
@@ -667,6 +1006,12 @@ export class Monitor {
       suppressedCompletionSignalIds,
       outstandingSubagentParents: this.outstandingSubagents.parentCount(),
       outstandingSubagents: this.outstandingSubagents.totalOutstanding(),
+      maxExpiredChildAgents: subagentRetention.maxExpiredAgents,
+      maxExpiredChildren: subagentRetention.maxExpiredEntries,
+      osJobHeldAgents: this.osJobHeldAgents.size,
+      activeSuppressionReasons: this.activeSuppressionReason.size,
+      backoffSteps: this.backoffSteps.size,
+      backoffBumpedForEpisode: this.backoffBumpedForEpisode.size,
       ttlEvictedSubagentCounts: this.ttlEvictedSubagentEventCounts.size,
       unownedDeadGraceTracked: this.agentFirstUnownedDeadAt.size,
     };
@@ -894,6 +1239,18 @@ export class Monitor {
     // affect any surviving agent's projection.
     this.suppressedCompletionSignalIds.delete(agentId);
     this.ttlEvictedSubagentEventCounts.delete(agentId);
+    this.osJobHeldAgents.delete(agentId);
+    this.clearAllSuppressionLatches(agentId);
+    const hadBackoff = (this.backoffSteps.get(agentId) ?? 0) > 0;
+    this.backoffSteps.delete(agentId);
+    this.backoffBumpedForEpisode.delete(agentId);
+    this.activeStaleEpisode.delete(agentId);
+    this.quietStopStreaks.delete(agentId);
+    this.backoffHooks.onMultiplierChange?.(agentId, 1);
+    if (hadBackoff) {
+      recordStaleBackoffReset();
+      this.backoffHooks.onStateChange?.();
+    }
     this.addStoppedAgent(agentId);
   }
 
@@ -1061,9 +1418,12 @@ export class Monitor {
    * cannot double-count.
    */
   private flushAndDeleteSubagents(agentId: string): void {
-    const orphanCount = this.outstandingSubagents.flush(agentId);
-    if (orphanCount > 0) {
-      recordSubagentOrphans(orphanCount, 1);
+    const flushed = this.outstandingSubagents.flushDetailed(agentId);
+    if (flushed.total > 0) {
+      recordSubagentOrphans(flushed.total, 1, {
+        subagentHook: flushed.subagentHook,
+        childStream: flushed.childStream,
+      });
     }
   }
 
@@ -1071,41 +1431,48 @@ export class Monitor {
    * Drop subagent entries older than the tracker TTL. Caps suppression duration
    * when SubagentStop is lost (SIGKILL, watcher drop). Returns surviving size.
    *
-   * Eviction is lazy: it only runs when suppressIfSubagentsRunning is called.
-   * Telemetry and snapshot TTL-eviction markers stay on Monitor; the tracker is
-   * pure map mutation.
+   * `child_stream` TTL evictions never latch `suppressedCompletionSignalIds` so
+   * an orphaned `agy` child never permanently masks `completed_turn`.
    */
   private evictStaleSubagents(
     agentId: string,
     now: number,
     options: { markSnapshotTtlEviction?: boolean } = {},
   ): number {
-    const { remaining, evicted } = this.outstandingSubagents.evictStale(agentId, now);
-    if (evicted > 0) {
-      recordSubagentTtlEviction(evicted);
-      if (options.markSnapshotTtlEviction ?? true) {
+    const res = this.outstandingSubagents.evictStaleDetailed(agentId, now);
+    if (res.evicted > 0) {
+      recordSubagentTtlEviction(res.evicted, {
+        subagentHook: res.subagentHookEvicted,
+        childStreamIdle: res.childStreamIdleEvicted,
+        childStreamMax: res.childStreamMaxEvicted,
+      });
+      if ((options.markSnapshotTtlEviction ?? true) && res.subagentHookEvicted > 0) {
         this.ttlEvictedSubagentEventCounts.set(agentId, this._eventCounts.get(agentId) ?? 0);
       }
     }
-    return remaining;
+    return res.remaining;
   }
 
   /**
    * Suppress watchdog-routed anomaly types when one or more background subagents
    * are still running for the agent. Policy lives in
-   * {@link OutstandingSubagentTracker.suppressIfRunning}; this wrapper records
-   * TTL telemetry / snapshot markers and remains free of recordSuppression so
-   * it can be called from both write and read paths.
+   * {@link OutstandingSubagentTracker.suppressIfRunningDetailed}; this wrapper
+   * records split TTL telemetry and remains free of recordSuppression so it can
+   * be called from both write and read paths.
    */
   private suppressIfSubagentsRunning(
     anomaly: Anomaly | null,
     agentId: string,
     options: { markSnapshotTtlEviction?: boolean } = {},
   ): Anomaly | null {
-    const result = this.outstandingSubagents.suppressIfRunning(anomaly, agentId, Date.now());
+    const result = this.outstandingSubagents.suppressIfRunningDetailed(anomaly, agentId, Date.now());
     if (result.evicted > 0) {
-      recordSubagentTtlEviction(result.evicted);
-      if (options.markSnapshotTtlEviction ?? true) {
+      recordSubagentTtlEviction(result.evicted, {
+        subagentHook: result.subagentHookEvicted,
+        childStreamIdle: result.childStreamIdleEvicted,
+        childStreamMax: result.childStreamMaxEvicted,
+      });
+      if ((options.markSnapshotTtlEviction ?? true) && result.subagentHookEvicted > 0) {
         this.ttlEvictedSubagentEventCounts.set(agentId, this._eventCounts.get(agentId) ?? 0);
       }
     }
@@ -1138,6 +1505,10 @@ export class Monitor {
       if (anomaly.type !== 'hook_disconnected') continue;
       this.attentionQueue.purge(agentId);
       if (agentId === candidateAgentId) continue;
+      this.activeSuppressionReason.set(
+        this.suppressionLatchKey(agentId, 'hook_disconnected'),
+        SYSTEMIC_HOOK_STALL_REASON,
+      );
       this.findingEvidenceAuditor.observe(agentId, null, this.agentEvents.get(agentId) ?? [], {
         source: 'watchdog_tick',
         paneText,
@@ -1157,7 +1528,10 @@ export class Monitor {
    */
   private deriveTurnStateForSnapshot(agentId: string, events: AgentEvent[]): TurnState {
     const turnState = deriveTurnState(events);
-    const outstandingBeforeEviction = this.outstandingSubagents.size(agentId);
+    // Only `subagent_hook` entries latch `suppressedCompletionSignalIds` on TTL
+    // expiry; dead/orphaned `child_stream` entries must never permanently mask
+    // `completed_turn`.
+    const subagentHookBeforeEviction = this.outstandingSubagents.sizeBySource(agentId, 'subagent_hook');
     const remainingAfterEviction = this.evictStaleSubagents(agentId, Date.now());
     if (turnState === 'completed_turn' && remainingAfterEviction > 0) {
       return 'running';
@@ -1170,7 +1544,7 @@ export class Monitor {
     const ttlEvictedBeforeProjection = ttlEvictedAtEventCount === (this._eventCounts.get(agentId) ?? 0);
     if (
       turnState === 'completed_turn'
-      && (outstandingBeforeEviction > 0 || ttlEvictedBeforeProjection)
+      && (subagentHookBeforeEviction > 0 || ttlEvictedBeforeProjection)
       && remainingAfterEviction === 0
     ) {
       if (latestCompletionSignal) this.rememberSuppressedCompletionSignal(agentId, latestCompletionSignal.id);
@@ -1255,6 +1629,16 @@ export class Monitor {
         state.suppressed = true;
       }
     }
+
+    const osJobHold = this.osJobHeldAgents.get(agentId);
+    if (osJobHold) state.osJobHold = { ...osJobHold };
+    const backoffStep = this.backoffSteps.get(agentId) ?? 0;
+    if (backoffStep > 0) state.backoffStep = backoffStep;
+    const staleReason = anomaly === null
+      ? (this.activeSuppressionReason.get(this.suppressionLatchKey(agentId, 'stale_agent'))
+        ?? this.activeSuppressionReason.get(this.suppressionLatchKey(agentId, 'hook_disconnected')))
+      : undefined;
+    if (staleReason) state.suppressionReason = staleReason;
 
     return state;
   }

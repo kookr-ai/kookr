@@ -1472,7 +1472,13 @@ describe('startLifecycleTimers token usage scan', () => {
       adapterRegistry: {} as any,
       tokenTracker: {
         scanGrowth: vi.fn(async () => []),
-        scanAll: vi.fn(async () => undefined),
+        scanAll: vi.fn(async () => [{
+          taskId: task.id,
+          role: 'parent' as const,
+          tmuxSession: `agent-${field}`,
+          bytesGained: 128,
+          usageChanged: true,
+        }]),
         getTrackedTaskIds: vi.fn(() => [task.id]),
         getUsage: vi.fn(() => updated),
       } as any,
@@ -1637,6 +1643,103 @@ describe('startLifecycleTimers hung-task reaper wiring (issue #1526 Phase A)', (
     try {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(taskStore.getTask(task.id)?.status).toBe('terminated');
+    } finally {
+      clearAllTimers(handles);
+    }
+  });
+
+  test('skips Phase-3 verdict application (TOCTOU) if an agent is unregistered during Phase-2 OS-job snapshot', async () => {
+    vi.useFakeTimers();
+    const agentId = 'agent-toctou-unreg';
+    const recordToctouSkip = vi.fn();
+    let resolveSnapshot!: (m: Map<string, any>) => void;
+    const snapshotSessionJobs = vi.fn(() => new Promise<Map<string, any>>((resolve) => {
+      resolveSnapshot = resolve;
+    }));
+    const { taskStore, deps } = baseTimerDeps({
+      snapshotSessionJobs,
+      watchdogSweepMetrics: {
+        recordProbeTimeout: vi.fn(),
+        recordOsJobError: vi.fn(),
+        recordUnknownGpuFallback: vi.fn(),
+        recordGpuPidUnmappable: vi.fn(),
+        recordToctouSkip,
+        recordSweep: vi.fn(),
+        setEvidencedWaitSuppressed: vi.fn(),
+      } as any,
+    });
+    const task = taskStore.createTask({ prompt: 'racing unregister', cwd: '/tmp' });
+    taskStore.addSession(task.id, { tmuxSession: agentId, agentType: 'claude-code', cwd: '/tmp', createdAt: new Date() });
+    registerStaleAgent(deps.watchdog, agentId);
+
+    const handles = startLifecycleTimers(deps);
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(snapshotSessionJobs).toHaveBeenCalledTimes(1));
+      deps.watchdog.unregisterAgent(agentId);
+      resolveSnapshot(new Map());
+      await vi.waitFor(() => expect(recordToctouSkip).toHaveBeenCalledTimes(1));
+      expect(deps.monitor.applyWatchdogVerdict).not.toHaveBeenCalled();
+    } finally {
+      clearAllTimers(handles);
+    }
+  });
+
+  test('skips Phase-3 verdict application (TOCTOU) if lastEventAt advances during Phase-2 OS-job snapshot', async () => {
+    vi.useFakeTimers();
+    const agentId = 'agent-toctou-event';
+    const recordToctouSkip = vi.fn();
+    let resolveSnapshot!: (m: Map<string, any>) => void;
+    const snapshotSessionJobs = vi.fn(() => new Promise<Map<string, any>>((resolve) => {
+      resolveSnapshot = resolve;
+    }));
+    const { taskStore, deps } = baseTimerDeps({
+      snapshotSessionJobs,
+      watchdogSweepMetrics: {
+        recordProbeTimeout: vi.fn(),
+        recordOsJobError: vi.fn(),
+        recordUnknownGpuFallback: vi.fn(),
+        recordGpuPidUnmappable: vi.fn(),
+        recordToctouSkip,
+        recordSweep: vi.fn(),
+        setEvidencedWaitSuppressed: vi.fn(),
+      } as any,
+    });
+    const task = taskStore.createTask({ prompt: 'racing hook', cwd: '/tmp' });
+    taskStore.addSession(task.id, { tmuxSession: agentId, agentType: 'claude-code', cwd: '/tmp', createdAt: new Date() });
+    registerStaleAgent(deps.watchdog, agentId);
+
+    const handles = startLifecycleTimers(deps);
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(snapshotSessionJobs).toHaveBeenCalledTimes(1));
+      deps.watchdog.recordEvents(
+        agentId,
+        [{ type: 'tool_use', sessionId: agentId, toolName: 'Bash', toolUseId: 'tu-1' }],
+        Date.now(),
+      );
+      resolveSnapshot(new Map());
+      await vi.waitFor(() => expect(recordToctouSkip).toHaveBeenCalledTimes(1));
+      expect(deps.monitor.applyWatchdogVerdict).not.toHaveBeenCalled();
+    } finally {
+      clearAllTimers(handles);
+    }
+  });
+
+  test('maybeReapHungTask reuses the Phase-2 OS-job snapshot without a second probe', async () => {
+    vi.useFakeTimers();
+    const agentId = 'agent-reuse-snapshot';
+    const snapshotSessionJobs = vi.fn(async () => new Map());
+    const { taskStore, deps } = baseTimerDeps({ snapshotSessionJobs });
+    const task = taskStore.createTask({ prompt: 'hung with empty snapshot', cwd: '/tmp' });
+    taskStore.addSession(task.id, { tmuxSession: agentId, agentType: 'claude-code', cwd: '/tmp', createdAt: new Date() });
+    registerStaleAgent(deps.watchdog, agentId);
+
+    const handles = startLifecycleTimers(deps);
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(taskStore.getTask(task.id)?.status).toBe('terminated'));
+      expect(snapshotSessionJobs).toHaveBeenCalledTimes(1);
     } finally {
       clearAllTimers(handles);
     }

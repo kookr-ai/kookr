@@ -667,6 +667,27 @@ describe('stuckReason projection (issue #1526 Phase B)', () => {
     expect(row.stuckReason).toBe('hung_suspect');
   });
 
+  test('evidenced wait from monitor suppresses stuckReason hung_suspect on list, compact, and detail routes', async () => {
+    const taskStore = new TaskStore();
+    const task = seedInProgressTask(taskStore, 'kookr-evidenced-wait');
+    const queue = new AttentionQueue();
+    queue.enqueue('kookr-evidenced-wait', anomaly({ agentId: 'kookr-evidenced-wait', type: 'stale_agent', severity: 'warning' }));
+
+    const deps = mkLoopDeps(taskStore);
+    deps.queue = queue;
+    deps.watchdog = new Watchdog();
+    const spy = vi.spyOn(deps.monitor, 'isEvidencedWaitSuppressed').mockReturnValue(true);
+
+    const app = mkApp(deps);
+    const fullRow = findRow(await (await app.request('/api/tasks')).json(), task.id);
+    expect(fullRow.stuckReason).toBeUndefined();
+    const compactRow = findRow(await (await app.request('/api/tasks?view=compact')).json(), task.id);
+    expect(compactRow.stuckReason).toBeUndefined();
+    const detail = await (await app.request(`/api/tasks/${task.id}`)).json();
+    expect(detail.stuckReason).toBeUndefined();
+    expect(spy).toHaveBeenCalled();
+  });
+
   test('a genuinely healthy inProgress task carries no stuckReason field at all', async () => {
     const taskStore = new TaskStore();
     const task = seedInProgressTask(taskStore, 'kookr-healthy-row');

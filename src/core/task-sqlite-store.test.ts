@@ -15,6 +15,7 @@ import {
   hydrateTaskFromPersistedJson,
   resolveTaskSqlitePath,
   resolveTaskStoreMode,
+  TASK_SQLITE_SCHEMA_VERSION,
   TaskSqliteStore,
 } from './task-sqlite-store.js';
 
@@ -606,5 +607,46 @@ describe('task-sqlite-store', () => {
     expect(stats.freelistCount).toBe(0);
     expect(stats.freelistRatio).toBe(0);
     db.close();
+  });
+
+  test('persists and reloads backoff_state while keeping schema version 1', () => {
+    const dbPath = resolveTaskSqlitePath(tasksFile);
+    const db = new TaskSqliteStore(dbPath);
+    db.flush({
+      tasks: [],
+      deletedTaskIds: [],
+      backoffState: [{ agentId: 'kookr-live', step: 2, quietStopStreak: 1 }],
+    });
+    const loaded = db.loadAll();
+    expect(loaded.backoffState).toEqual([{ agentId: 'kookr-live', step: 2, quietStopStreak: 1 }]);
+    expect(TASK_SQLITE_SCHEMA_VERSION).toBe('1');
+    db.close();
+
+    const reopened = new TaskSqliteStore(dbPath);
+    expect(reopened.loadAll().backoffState).toEqual([{ agentId: 'kookr-live', step: 2, quietStopStreak: 1 }]);
+    // Full-replace clears removed entries.
+    reopened.flush({ tasks: [], deletedTaskIds: [], backoffState: [] });
+    expect(reopened.loadAll().backoffState).toEqual([]);
+    reopened.close();
+  });
+
+  test('JSON to SQLite migration writes backoffState into tasks.sqlite immediately', async () => {
+    const mem = new TaskStore();
+    await saveTasks(
+      mem.getAllTasks(),
+      tasksFile,
+      mem.getLifetimeSpendUsd(),
+      undefined,
+      undefined,
+      undefined,
+      [{ agentId: 'migrated-a1', step: 1, quietStopStreak: 2 }],
+    );
+    const opened = await openTaskStateStore(tasksFile);
+    expect(opened.load.backoffState).toEqual([{ agentId: 'migrated-a1', step: 1, quietStopStreak: 2 }]);
+    // Reopen SQLite directly without any post-migration flush.
+    opened.sqliteStore?.close();
+    const reopened = new TaskSqliteStore(resolveTaskSqlitePath(tasksFile));
+    expect(reopened.loadAll().backoffState).toEqual([{ agentId: 'migrated-a1', step: 1, quietStopStreak: 2 }]);
+    reopened.close();
   });
 });

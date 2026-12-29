@@ -3,6 +3,7 @@ import { debuglog } from 'node:util';
 
 const hookIngestionDebug = debuglog('hook-ingestion');
 import type { HttpPushTracker } from '../core/http-push-tracker.js';
+import { recordReplayDedupPinnedSkip } from '../core/detection-stats.js';
 import type { TaskStore } from '../core/tasks.js';
 import type { ActivityLedger, ActivityLedgerRow, HookEnvelopeV1 } from '../core/activity-ledger.js';
 import type { AgentActivityMeta, EventOrigin, InjectHookEventResult } from '../core/types.js';
@@ -165,6 +166,14 @@ interface CacheEntry {
    * sequence space. See rfc-activity-log-reliability edge cases.
    */
   hydrated?: boolean;
+  /**
+   * Set once a hydrated `parseStatus === 'ok'` row has been replayed into live
+   * state in this process. Distinct from `hydrated` (which means "still needs
+   * live-state re-dispatch"): subsequent watcher/HTTP hits return immediately
+   * without re-dispatching, writing `diagnostic_only` ledger rows, or bumping
+   * duplicate counts.
+   */
+  replayedFromLedger?: boolean;
 }
 
 const COORDINATOR_AUDIT_TAIL_LIMIT = 1_000;
@@ -344,12 +353,32 @@ export class HookIngestion implements HookEventInjector {
     };
 
     let existing = this.cache.get(key);
-    if (existing && !existing.hydrated && existing.ts < now - this.dedupTtlMs) {
+    if (
+      existing &&
+      !existing.hydrated &&
+      !existing.replayedFromLedger &&
+      existing.ts < now - this.dedupTtlMs
+    ) {
       this.cache.delete(key);
       existing = undefined;
     }
     if (existing) {
       httpTrackerCall();
+      if (existing.replayedFromLedger) {
+        // Already hydrated AND replayed into live state in this process:
+        // short-circuit before either hydrated re-dispatch or duplicate
+        // diagnostic_only writes so offset-0 replays never amplify the ledger.
+        recordReplayDedupPinnedSkip();
+        const eventId = mintEventId(kookrSessionId, existing.result.sequence ?? 0);
+        return {
+          dispatched: false,
+          reason: 'duplicate',
+          contentHash,
+          eventId,
+          origin,
+          injectResult: { ...existing.result, origin },
+        };
+      }
       if (existing.hydrated) {
         // Restart-replay hit: this record was already ledger-recorded before
         // the crash, but the in-memory monitor/watchdog state is empty after
@@ -395,7 +424,16 @@ export class HookIngestion implements HookEventInjector {
           });
           return { dispatched: false, reason: 'deferred', contentHash, eventId, origin, injectResult: result };
         }
-        this.cache.set(key, { ts: now, result, firstSource: existing.firstSource });
+        if (result.parseStatus === 'ok') {
+          this.cache.set(key, {
+            ts: Number.POSITIVE_INFINITY,
+            result,
+            firstSource: existing.firstSource,
+            replayedFromLedger: true,
+          });
+        } else {
+          this.cache.delete(key);
+        }
         this.bumpMeta(kookrSessionId, { duplicate: false, result });
         this.writeLedger({
           kookrSessionId,
@@ -512,7 +550,10 @@ export class HookIngestion implements HookEventInjector {
     const now = this.now();
     const existing = this.cache.get(key);
     const isHydrated = existing?.hydrated === true || pending?.hydrated === true;
-    if (existing && !existing.hydrated && existing.ts >= now - this.dedupTtlMs) {
+    if (
+      existing &&
+      (existing.replayedFromLedger || (!existing.hydrated && existing.ts >= now - this.dedupTtlMs))
+    ) {
       this.deferredMeta.delete(key);
       return;
     }
@@ -552,6 +593,7 @@ export class HookIngestion implements HookEventInjector {
         lagSample: null,
         projectionOverride: isHydrated ? 'diagnostic_only' : undefined,
         skipAuditTail: isHydrated,
+        dropHydratedPinOnFailure: isHydrated,
       });
       throw err;
     }
@@ -577,6 +619,8 @@ export class HookIngestion implements HookEventInjector {
       lagSample: null,
       projectionOverride: isHydrated ? 'diagnostic_only' : undefined,
       skipAuditTail: isHydrated,
+      pinReplayedFromLedger: isHydrated,
+      dropHydratedPinOnFailure: isHydrated,
     });
   }
 
@@ -671,13 +715,25 @@ export class HookIngestion implements HookEventInjector {
     lagSample?: { lagMs: number; writeTimestampSource: HookWriteTimestampSource } | null;
     projectionOverride?: ActivityLedgerRow['projection'];
     skipAuditTail?: boolean;
+    pinReplayedFromLedger?: boolean;
+    dropHydratedPinOnFailure?: boolean;
   }): void {
     const {
       kookrSessionId, contentHash, key, source, normalized, sequence, eventId,
       origin, startupReplay, now, result, lagSample, projectionOverride, skipAuditTail,
+      pinReplayedFromLedger, dropHydratedPinOnFailure,
     } = args;
     if (result.parseStatus === 'ok') {
-      this.cache.set(key, { ts: now, result, firstSource: source });
+      this.cache.set(key, pinReplayedFromLedger
+        ? {
+            ts: Number.POSITIVE_INFINITY,
+            result,
+            firstSource: source,
+            replayedFromLedger: true,
+          }
+        : { ts: now, result, firstSource: source });
+    } else if (dropHydratedPinOnFailure) {
+      this.cache.delete(key);
     }
     this.bumpMeta(kookrSessionId, { duplicate: false, result });
     this.markDiagnosticsArrival(kookrSessionId, { duplicate: false, dispatched: result.parseStatus === 'ok' });
@@ -910,11 +966,17 @@ export class HookIngestion implements HookEventInjector {
           replayedAllRows = false;
         }
         this.bumpMeta(kookrSessionId, { duplicate: false, result });
-        this.cache.set(`${kookrSessionId}::${row.envelope.contentHash}`, {
-          ts: this.now(),
-          result,
-          firstSource: row.envelope.source,
-        });
+        const rowKey = `${kookrSessionId}::${row.envelope.contentHash}`;
+        if (result.parseStatus === 'ok') {
+          this.cache.set(rowKey, {
+            ts: Number.POSITIVE_INFINITY,
+            result,
+            firstSource: row.envelope.source,
+            replayedFromLedger: true,
+          });
+        } else {
+          this.cache.delete(rowKey);
+        }
       }
       liveStateReplayed = replayedAllRows;
     }
@@ -1228,6 +1290,12 @@ function extractHookWriteTimestampMs(
   return { source: 'missing', ms: 0 };
 }
 
+/**
+ * Multi-format hook write timestamp parser strictly for ingestion lag
+ * diagnostics. Do not reuse for park restoration or replay ordering — those
+ * require the strict `kookr_hook_written_at_ms` validator
+ * {@link parseHookWrittenAtMs} in `src/core/hook-events.ts`.
+ */
 function extractPayloadTimestampMs(raw: string): { source: HookWriteTimestampSource; ms: number } | undefined {
   let parsed: unknown;
   try {

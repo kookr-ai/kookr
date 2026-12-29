@@ -462,6 +462,13 @@ export async function runStartupRecoveryPhase({
     console.log(`[suppression] Restored ${persisted.suppressionState.length} suppression state(s)`);
   }
 
+  // Restore bounded stale backoff state BEFORE watchdog.registerAgent() so
+  // multipliers take effect immediately (filtered to live resumed sessions).
+  if (persisted.backoffState && persisted.backoffState.length > 0) {
+    monitor.importBackoffState?.(persisted.backoffState, new Set(reconcileResult.resumed));
+    console.log(`[watchdog] Restored backoff state candidate(s): ${persisted.backoffState.length}`);
+  }
+
   for (const tmuxName of reconcileResult.resumed) {
     monitor.registerAgent(tmuxName);
     const resumedTask = taskStore.findTaskBySession(tmuxName);

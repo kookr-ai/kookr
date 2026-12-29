@@ -90,7 +90,13 @@ export function deriveStuckReason(input: StuckReasonInput): TaskStuckReason | nu
   // it ahead of hung_suspect so auto-complete / reaper paths that consult
   // stuckReason never treat a provider pause as silent death.
   if (input.providerPaused === true) return 'provider_paused';
-  if (input.hungSuspect || input.anomalyType === 'stale_agent') return 'hung_suspect';
+  // Honor an explicit `hungSuspect: false` from `resolveTaskAttentionSignals`
+  // (e.g. background-parked or evidenced-wait suppression) even when a stale
+  // anomaly is still queued; keep `anomalyType === 'stale_agent'` as fallback
+  // when `hungSuspect` is omitted by direct snapshot callers.
+  if (input.hungSuspect === true || (input.hungSuspect === undefined && input.anomalyType === 'stale_agent')) {
+    return 'hung_suspect';
+  }
   if (input.anomalyType === 'needs_input') {
     // #1653: don't flag a demonstrably-working agent. A live spinner / running
     // shell / animating token counter within the last minute advances the

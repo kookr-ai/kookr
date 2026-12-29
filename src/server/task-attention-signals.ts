@@ -74,7 +74,13 @@ const NO_SIGNALS: TaskAttentionSignals = {
  */
 export function resolveTaskAttentionSignals(
   task: TaskAttentionSubject,
-  deps: { queue?: Pick<AttentionQueue, 'peek'>; watchdog?: Pick<Watchdog, 'getState' | 'getConfig' | 'hasToolInProgress' | 'isBackgroundParked'> },
+  deps: {
+    queue?: Pick<AttentionQueue, 'peek'>;
+    watchdog?: Pick<Watchdog, 'getState' | 'getConfig' | 'hasToolInProgress' | 'isBackgroundParked'> & {
+      effectiveStaleThresholdMs?(agentId: string): number;
+    };
+    monitor?: { isEvidencedWaitSuppressed?(agentId: string, now?: number): boolean };
+  },
   now: number,
 ): TaskAttentionSignals {
   const agentId = task.sessions[task.sessions.length - 1]?.tmuxSession;
@@ -96,7 +102,11 @@ export function resolveTaskAttentionSignals(
       // it out of hungSuspect (and the TTL reclaim that keys off it) while
       // the park is within the watchdog's grace bound.
       backgroundParked: deps.watchdog?.isBackgroundParked(agentId, now) ?? false,
-      unconditionalStaleThresholdMs: deps.watchdog?.getConfig().unconditionalStaleThresholdMs ?? Infinity,
+      evidencedWait: deps.monitor?.isEvidencedWaitSuppressed?.(agentId, now) ?? false,
+      unconditionalStaleThresholdMs: Math.max(
+        deps.watchdog?.getConfig().unconditionalStaleThresholdMs ?? Infinity,
+        deps.watchdog?.effectiveStaleThresholdMs?.(agentId) ?? 0,
+      ),
     },
     { now },
   );

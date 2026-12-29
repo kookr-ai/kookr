@@ -197,12 +197,56 @@ export function readProcessTable(): ProcessInfo[] {
 const NVIDIA_SMI_TIMEOUT_MS = 5_000;
 
 /**
+ * Result of probing active GPU compute processes via `nvidia-smi`.
+ * Distinguishes CPU-only hosts (`absent` on `ENOENT`), WSL2/container NVML
+ * blind spots (`unmappable` when `nvidia-smi` exits 0 emitting sentinel PID `1`
+ * or `[N/A]` instead of guest Linux PIDs), and transient timeouts/errors
+ * (`unavailable`), so callers never mistake an unmapped or contended query for
+ * "no GPU job running".
+ */
+export type GpuComputePidsResult =
+  | { status: 'ok'; pids: Set<number> }
+  | { status: 'absent' }
+  | { status: 'unmappable' }
+  | { status: 'unavailable' };
+
+export function parseGpuComputePidsOutput(stdout: string): GpuComputePidsResult {
+  const pids = new Set<number>();
+  let sawUnmappable = false;
+  for (const rawLine of String(stdout).split('\n')) {
+    const firstCol = rawLine.split(',')[0]?.trim() ?? '';
+    if (!firstCol) continue;
+    if (firstCol === '[N/A]' || firstCol === 'N/A') {
+      sawUnmappable = true;
+      continue;
+    }
+    const pid = Number(firstCol);
+    if (!Number.isInteger(pid) || pid <= 0) {
+      sawUnmappable = true;
+      continue;
+    }
+    if (pid === 1) {
+      // WSL2 GPU-PV exits 0 emitting `1, /infinity_v3, [N/A]` instead of
+      // guest Linux PIDs; admitting PID 1 reports ok with no matches.
+      sawUnmappable = true;
+      continue;
+    }
+    pids.add(pid);
+  }
+  if (sawUnmappable) {
+    return { status: 'unmappable' };
+  }
+  return { status: 'ok', pids };
+}
+
+/**
  * Pids of processes using the GPU, from
  * `nvidia-smi --query-compute-apps=pid --format=csv,noheader` (issue #4237).
- * Never throws: a host without `nvidia-smi`, a timeout or a parse failure all
- * yield an empty set.
+ * Never throws.
  */
-export function readGpuComputePids(timeoutMs: number = NVIDIA_SMI_TIMEOUT_MS): Promise<Set<number>> {
+export function readGpuComputePids(
+  timeoutMs: number = NVIDIA_SMI_TIMEOUT_MS,
+): Promise<GpuComputePidsResult> {
   return new Promise((resolve) => {
     try {
       execFile(
@@ -211,19 +255,15 @@ export function readGpuComputePids(timeoutMs: number = NVIDIA_SMI_TIMEOUT_MS): P
         { encoding: 'utf-8', timeout: timeoutMs },
         (err, stdout) => {
           if (err) {
-            resolve(new Set());
+            const code = (err as NodeJS.ErrnoException).code;
+            resolve({ status: code === 'ENOENT' ? 'absent' : 'unavailable' });
             return;
           }
-          const pids = new Set<number>();
-          for (const line of String(stdout).split('\n')) {
-            const pid = Number(line.trim());
-            if (Number.isInteger(pid) && pid > 0) pids.add(pid);
-          }
-          resolve(pids);
+          resolve(parseGpuComputePidsOutput(stdout));
         },
       );
     } catch {
-      resolve(new Set());
+      resolve({ status: 'unavailable' });
     }
   });
 }

@@ -69,6 +69,16 @@ export type AgentEvent = (
       /** Active Claude Code session crons reported by the Stop hook, when available. */
       activeSessionCronCount?: number;
       /**
+       * Provider-neutral tristate signaling whether subordinate work (child
+       * streams) remains after this parent Stop. Set by adapters such as
+       * `agy-cli` to `true` when `fullyIdle === true && continuationActive !== true`
+       * (clearing `child_stream` entries and allowing quiet-stop backoff decay)
+       * and `false` when `fullyIdle === true && continuationActive === true`
+       * (keeping `child_stream` entries and blocking quiet-stop decay); omitted
+       * otherwise. Does not touch Claude's background/cron waits.
+       */
+      noSubordinateWork?: boolean;
+      /**
        * Epoch ms at which the hook writer recorded this Stop, when it did. Unlike
        * the ingestion clock it survives a replay, so a wait on background work can
        * be restored after a restart with its real start (`watchdog.ts`).

@@ -1,24 +1,39 @@
 import type { Task } from '../core/tasks.js';
-import { selectSessionJobs, type ProcessInfo, type SessionJob } from '../core/long-running-jobs.js';
+import type { GpuComputePidsResult } from '../adapters/process-tree.js';
+import {
+  selectSessionJobsDetailed,
+  type ProcessInfo,
+  type SessionJob,
+} from '../core/long-running-jobs.js';
+
+export type GpuQueryStatus = GpuComputePidsResult['status'];
+
+export interface TaskSessionJobSnapshot {
+  jobs: SessionJob[];
+  hasGpuJob: boolean;
+  hasNonServiceJob: boolean;
+  gpuQueryStatus: GpuQueryStatus;
+}
 
 /**
  * Snapshot the worker jobs running under each task's live session (issue
- * #4237): what a reclaim would kill along with the agent. One process-table
- * read per call, and one GPU query only when some task has a job at all.
- *
- * Fail-open in the "no jobs" direction: a task whose session root cannot be
- * resolved, a missing `/proc`, or any error yields no entry, which leaves the
- * reclaim exactly as it was before this check existed.
+ * #4237): what a reclaim would kill or what justifies suppressing `stale_agent`.
+ * One process-table read per call, concurrent root-PID probes via
+ * `Promise.allSettled`, and one GPU query only when some task has a descendant
+ * below its agent. Preserves entries even when `jobs.length === 0` so
+ * `unavailable`/`unmappable` GPU probe states are never silently dropped.
  */
-export type SessionJobSnapshotter = (tasks: readonly Task[]) => Promise<Map<string, SessionJob[]>>;
+export type SessionJobSnapshotter = (
+  tasks: readonly Task[],
+) => Promise<Map<string, TaskSessionJobSnapshot>>;
 
 export interface SessionJobSnapshotDeps {
   /** Root pid of a session's process tree (`TerminalBackend.getSessionRootPid`). */
   getSessionRootPid: (sessionId: string) => Promise<number | null>;
   /** Whole-host process table (`readProcessTable` from `adapters/process-tree.ts`). */
   readProcessTable: () => ProcessInfo[];
-  /** Pids currently using the GPU (`readGpuComputePids`); empty when unknown. */
-  readGpuPids: () => Promise<ReadonlySet<number>>;
+  /** Active GPU compute PIDs (`readGpuComputePids`). Accepts legacy `Set<number>` in narrow test doubles. */
+  readGpuPids: () => Promise<GpuComputePidsResult | ReadonlySet<number>>;
   now?: () => number;
 }
 
@@ -37,16 +52,19 @@ export function liveSessionIdOf(task: Pick<Task, 'sessions'>): string | undefine
 
 export function createSessionJobSnapshotter(deps: SessionJobSnapshotDeps): SessionJobSnapshotter {
   return async (tasks) => {
-    const out = new Map<string, SessionJob[]>();
-    const roots: Array<{ taskId: string; rootPid: number }> = [];
-    for (const task of tasks) {
-      const sessionId = liveSessionIdOf(task);
-      if (!sessionId) continue;
-      try {
+    const out = new Map<string, TaskSessionJobSnapshot>();
+    const probes = await Promise.allSettled(
+      tasks.map(async (task) => {
+        const sessionId = liveSessionIdOf(task);
+        if (!sessionId) return null;
         const rootPid = await deps.getSessionRootPid(sessionId);
-        if (rootPid !== null && rootPid > 1) roots.push({ taskId: task.id, rootPid });
-      } catch {
-        // Unknown root — no jobs visible for this task.
+        return rootPid !== null && rootPid > 1 ? { taskId: task.id, rootPid } : null;
+      }),
+    );
+    const roots: Array<{ taskId: string; rootPid: number }> = [];
+    for (const settled of probes) {
+      if (settled.status === 'fulfilled' && settled.value) {
+        roots.push(settled.value);
       }
     }
     if (roots.length === 0) return out;
@@ -61,7 +79,7 @@ export function createSessionJobSnapshotter(deps: SessionJobSnapshotDeps): Sessi
     const withoutGpu = roots.map(({ taskId, rootPid }) => ({
       taskId,
       rootPid,
-      jobs: selectSessionJobs(rootPid, table, { nowMs }),
+      selection: selectSessionJobsDetailed(rootPid, table, { nowMs }),
     }));
     // Query the GPU whenever a session has anything below its agent: a GPU
     // holder is a job even when the filters above dropped it (started with the
@@ -70,17 +88,38 @@ export function createSessionJobSnapshotter(deps: SessionJobSnapshotDeps): Sessi
       table.filter((p) => roots.some((r) => r.rootPid === p.ppid)).map((p) => p.pid),
     );
     const anyBelowAgent = table.some((p) => agentPids.has(p.ppid));
-    if (!anyBelowAgent) return out;
-
-    let gpuPids: ReadonlySet<number> = new Set();
-    try {
-      gpuPids = await deps.readGpuPids();
-    } catch {
-      gpuPids = new Set();
+    if (!anyBelowAgent) {
+      for (const { taskId, selection } of withoutGpu) {
+        out.set(taskId, {
+          jobs: selection.jobs,
+          hasGpuJob: selection.hasGpuJob,
+          hasNonServiceJob: selection.hasNonServiceJob,
+          gpuQueryStatus: 'ok',
+        });
+      }
+      return out;
     }
-    for (const { taskId, rootPid, jobs } of withoutGpu) {
-      const final = gpuPids.size > 0 ? selectSessionJobs(rootPid, table, { nowMs, gpuPids }) : jobs;
-      if (final.length > 0) out.set(taskId, final);
+
+    let gpuResult: GpuComputePidsResult;
+    try {
+      const raw = await deps.readGpuPids();
+      gpuResult = raw instanceof Set
+        ? { status: 'ok', pids: raw as Set<number> }
+        : (raw as GpuComputePidsResult);
+    } catch {
+      gpuResult = { status: 'unavailable' };
+    }
+    const gpuPids = gpuResult.status === 'ok' ? gpuResult.pids : undefined;
+    for (const { taskId, rootPid, selection } of withoutGpu) {
+      const final = gpuPids && gpuPids.size > 0
+        ? selectSessionJobsDetailed(rootPid, table, { nowMs, gpuPids })
+        : selection;
+      out.set(taskId, {
+        jobs: final.jobs,
+        hasGpuJob: final.hasGpuJob,
+        hasNonServiceJob: final.hasNonServiceJob,
+        gpuQueryStatus: gpuResult.status,
+      });
     }
     return out;
   };

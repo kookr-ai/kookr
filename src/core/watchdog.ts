@@ -1,6 +1,7 @@
 import type { AgentEvent, Anomaly, EventMeta } from './types.js';
 import { analyzeVisiblePaneLines, normalizeVisiblePaneLines, visibleLinesFromTerminalText } from '../shared/pane-semantics.js';
 import { isBackgroundParked as isBackgroundParkedStop, isSilentBackgroundPark, messageTail } from './background-parked.js';
+import { recordWrittenAtMsRejected } from './detection-stats.js';
 import { ToolLatencyMetrics } from './tool-latency-metrics.js';
 
 /** Open PreToolUse entry awaiting a matching PostToolUse / PostToolUseFailure. */
@@ -199,6 +200,12 @@ export interface WatchdogOptions {
 
 export class Watchdog {
   private agents = new Map<string, AgentWatchdogState>();
+  /**
+   * Per-agent stale backoff multiplier (`1 | 2 | 4`), stored outside
+   * `AgentWatchdogState` so boot-time hydration before `registerAgent()` never
+   * silently no-ops. Cleared only by `unregisterAgent()`.
+   */
+  private staleBackoffMultipliers = new Map<string, 1 | 2 | 4>();
   private config: WatchdogConfig;
   private readonly toolLatencyMetrics: ToolLatencyMetrics;
 
@@ -278,11 +285,28 @@ export class Watchdog {
    */
   unregisterAgent(agentId: string): void {
     this.agents.delete(agentId);
+    this.staleBackoffMultipliers.delete(agentId);
+  }
+
+  /** Set the bounded stale backoff multiplier (`1 | 2 | 4`) independent of `registerAgent`. */
+  setStaleBackoffMultiplier(agentId: string, multiplier: 1 | 2 | 4): void {
+    if (multiplier === 1) this.staleBackoffMultipliers.delete(agentId);
+    else this.staleBackoffMultipliers.set(agentId, multiplier);
+  }
+
+  getStaleBackoffMultiplier(agentId: string): 1 | 2 | 4 {
+    return this.staleBackoffMultipliers.get(agentId) ?? 1;
+  }
+
+  /** Single owner of the effective frozen-pane `stale_agent` threshold (ms). */
+  effectiveStaleThresholdMs(agentId: string): number {
+    return this.config.staleThresholdMs * this.getStaleBackoffMultiplier(agentId);
   }
 
   /** Remove all agent state. Used by test reset. */
   clear(): void {
     this.agents.clear();
+    this.staleBackoffMultipliers.clear();
   }
 
   /**
@@ -397,9 +421,20 @@ export class Watchdog {
       // grace period, and an abandoned one never gets a fresh window. Without a
       // usable write time the park is not restored.
       if (event.type === 'stop') {
-        const stoppedAt = options.updateLastEventAt === false ? event.writtenAtMs ?? 0 : now;
-        state.backgroundParkedAt =
-          isBackgroundParkedStop(event) && stoppedAt > 0 && stoppedAt <= now ? stoppedAt : 0;
+        const parked = isBackgroundParkedStop(event);
+        const isReplay = options.updateLastEventAt === false;
+        const writtenAtMs = event.writtenAtMs;
+        if (isReplay && parked) {
+          if (writtenAtMs === undefined || !Number.isSafeInteger(writtenAtMs) || writtenAtMs <= 0) {
+            recordWrittenAtMsRejected('invalid');
+          } else if (writtenAtMs > now) {
+            recordWrittenAtMsRejected('future_skew');
+          }
+        }
+        const stoppedAt = isReplay ? writtenAtMs ?? 0 : now;
+        const validStoppedAt =
+          stoppedAt > 0 && Number.isSafeInteger(stoppedAt) && stoppedAt <= now;
+        state.backgroundParkedAt = parked && validStoppedAt ? stoppedAt : 0;
         state.backgroundParkQuestion =
           state.backgroundParkedAt > 0 && !isSilentBackgroundPark(event) ? event.lastMessage : null;
       } else if (event.type !== 'notification' && event.type !== 'subagent_stop') {
@@ -635,16 +670,24 @@ export class Watchdog {
     }
 
     // Tool in progress: suppress stale_agent unless tool has been running too long
+    const backoffMultiplier = this.getStaleBackoffMultiplier(agentId);
     if (toolInProgress) {
-      if (timeSinceLastEvent >= this.config.maxToolExecutionTimeMs) {
+      const effectiveMaxToolMs = Math.min(
+        Math.max(40 * 60_000, this.config.maxToolExecutionTimeMs),
+        this.config.maxToolExecutionTimeMs * backoffMultiplier,
+      );
+      if (timeSinceLastEvent >= effectiveMaxToolMs) {
         // Tool has been running far too long — override the guard
+        const backoffSuffix = backoffMultiplier > 1
+          ? ` (backoff ${backoffMultiplier}×, threshold ${formatActivityGap(effectiveMaxToolMs)})`
+          : '';
         return {
           status: 'stale_agent',
           anomaly: {
             agentId,
             type: 'stale_agent',
             severity: 'warning',
-            explanation: `Tool running for ${formatActivityGap(timeSinceLastEvent)} with no response — may be hung`,
+            explanation: `Tool running for ${formatActivityGap(timeSinceLastEvent)} with no response — may be hung${backoffSuffix}`,
             detectedAt: new Date(now),
           },
         };
@@ -669,7 +712,8 @@ export class Watchdog {
 
     // No tool in progress, events stale past threshold
     if (paneChanged) {
-      // Pane is changing but no events — hook pipeline is broken, not the agent
+      // Pane is changing but no events — hook pipeline is broken, not the agent.
+      // Kept strictly UNSCALED so backoff never hides a broken hook pipeline.
       if (timeSinceLastEvent >= this.config.unconditionalStaleThresholdMs) {
         return {
           status: 'hook_disconnected',
@@ -694,14 +738,22 @@ export class Watchdog {
       return { status: 'quiet_working' };
     }
 
-    // Pane frozen + no events + no tool in progress + no token activity = stuck
+    // Frozen pane + no events + no tool + no token activity: apply bounded backoff
+    // AFTER `hook_disconnected` so hook breakage is never masked.
+    const effectiveStaleThresholdMs = this.effectiveStaleThresholdMs(agentId);
+    if (timeSinceLastEvent < effectiveStaleThresholdMs) {
+      return { status: 'healthy' };
+    }
+    const backoffSuffix = backoffMultiplier > 1
+      ? ` (backoff ${backoffMultiplier}×, threshold ${formatActivityGap(effectiveStaleThresholdMs)})`
+      : '';
     return {
       status: 'stale_agent',
       anomaly: {
         agentId,
         type: 'stale_agent',
         severity: 'warning',
-        explanation: `No activity for ${formatActivityGap(timeSinceLastEvent)} — agent may be stuck or disconnected`,
+        explanation: `No activity for ${formatActivityGap(timeSinceLastEvent)} — agent may be stuck or disconnected${backoffSuffix}`,
         detectedAt: new Date(now),
       },
     };

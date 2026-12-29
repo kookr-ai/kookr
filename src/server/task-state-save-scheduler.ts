@@ -3,6 +3,7 @@ import type { TaskSqliteStore } from '../core/task-sqlite-store.js';
 import type { AttentionQueue } from '../core/attention-queue.js';
 import type { PersistenceHealthRecorder } from '../core/persistence-health.js';
 import type { SnoozeSuppressionTracker } from '../core/snooze-suppression.js';
+import type { PersistedBackoffEntry } from '../core/task-sqlite-store.js';
 import type { TaskStore } from '../core/tasks.js';
 
 export const DEFAULT_TASK_STATE_SAVE_COALESCE_MS = 1_000;
@@ -36,6 +37,8 @@ export interface TaskStateSaveSchedulerDeps {
   sqliteStore?: TaskSqliteStore | null;
   queue?: AttentionQueue;
   suppressionTracker?: SnoozeSuppressionTracker;
+  /** Narrow port exporting Monitor-owned bounded stale backoff entries. */
+  exportBackoffState?: () => PersistedBackoffEntry[];
   persistenceHealth?: PersistenceHealthRecorder;
   coalesceMs?: number;
   /** Base delay for the first transient-failure retry (issue #2775). */
@@ -57,6 +60,7 @@ export interface TaskStateSaveSchedulerDeps {
     policy: SnapshotPolicy;
     snoozes?: ReturnType<typeof serializeSnoozed>;
     suppressionState?: ReturnType<SnoozeSuppressionTracker['export']>;
+    backoffState?: PersistedBackoffEntry[];
     sqliteStore?: TaskSqliteStore | null;
     forceFull?: boolean;
   }) => Promise<void>;
@@ -175,6 +179,7 @@ export class TaskStateSaveScheduler implements TaskStateSaveSchedulerLike {
   ): Promise<void> {
     const snoozes = this.deps.queue ? serializeSnoozed(this.deps.queue, this.deps.taskStore) : undefined;
     const suppressionState = this.deps.suppressionTracker?.export();
+    const backoffState = this.deps.exportBackoffState?.();
     try {
       await this.taskStateSaver({
         taskStore: this.deps.taskStore,
@@ -182,6 +187,7 @@ export class TaskStateSaveScheduler implements TaskStateSaveSchedulerLike {
         policy,
         snoozes,
         suppressionState,
+        backoffState,
         sqliteStore: this.deps.sqliteStore,
         forceFull,
       });

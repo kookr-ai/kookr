@@ -87,6 +87,8 @@ function createMockDeps(): {
   const broadcasts: ServerMessage[] = [];
   const monitorMock = {
     processEvents: vi.fn(),
+    recordChildEvent: vi.fn(),
+    recordSubagentActivity: vi.fn(),
     getSnapshot: vi.fn().mockReturnValue([]),
     getAgentEvents: vi.fn().mockReturnValue([]),
     markInputReceived: vi.fn(),
@@ -1173,7 +1175,11 @@ describe('event-pipeline: R13 subagent_stop registration', () => {
       agentTranscriptPath: '/tmp/sidechain-1.jsonl',
     });
 
-    expect(deps.tokenTracker.register).toHaveBeenCalledWith('/tmp/sidechain-1.jsonl', 'parent-task-1');
+    expect(deps.tokenTracker.register).toHaveBeenCalledWith('/tmp/sidechain-1.jsonl', 'parent-task-1', {
+      role: 'child',
+      tmuxSession: 'kookr-parent',
+      canonicalChildKey: 'sub-1',
+    });
   });
 
   test('does not register when agentTranscriptPath is missing', () => {
@@ -1318,7 +1324,10 @@ describe('event-pipeline: parentage gating (rfc-activity-log-reliability)', () =
 
     // RFC §3: "child events feed token tracking" — the child's transcript
     // must still register against the parent task so its tokens roll up.
-    expect(deps.tokenTracker.register).toHaveBeenCalledWith('/t/child.jsonl', 'parent-task-1');
+    expect(deps.tokenTracker.register).toHaveBeenCalledWith('/t/child.jsonl', 'parent-task-1', {
+      role: 'child',
+      tmuxSession: 'kookr-parent',
+    });
     // But the child must NOT drive parent anomaly detection.
     expect(deps.monitor.processEvents).not.toHaveBeenCalled();
   });

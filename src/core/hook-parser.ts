@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { parseHookWrittenAtMs } from './hook-events.js';
 import type { AgentEvent, CodexHookCapabilities, HookEventName } from './types.js';
 import { unwrapProviderUserPrompt } from '../shared/contracts/user-prompt-text.js';
 import { recordHotPath } from './hot-path-sampler.js';
@@ -227,7 +228,7 @@ function normalizeHookPayload(parsed: RawHookPayload): AgentEvent | null {
     case 'Stop': {
       const activeBackgroundTaskCount = activeCollectionCount(parsed.background_tasks);
       const activeSessionCronCount = activeCollectionCount(parsed.session_crons);
-      const writtenAtMs = parsed.kookr_hook_written_at_ms;
+      const writtenAtMs = parseHookWrittenAtMs(parsed.kookr_hook_written_at_ms);
       return {
         type: 'stop',
         sessionId,
@@ -236,7 +237,7 @@ function normalizeHookPayload(parsed: RawHookPayload): AgentEvent | null {
         ...(parsed.transcript_path ? { transcriptPath: parsed.transcript_path } : {}),
         ...(activeBackgroundTaskCount !== undefined ? { activeBackgroundTaskCount } : {}),
         ...(activeSessionCronCount !== undefined ? { activeSessionCronCount } : {}),
-        ...(Number.isSafeInteger(writtenAtMs) ? { writtenAtMs: writtenAtMs as number } : {}),
+        ...(writtenAtMs !== undefined ? { writtenAtMs } : {}),
       };
     }
 
