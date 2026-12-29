@@ -1057,6 +1057,11 @@ export class Monitor {
     return this.taskStore.viewTasks();
   }
 
+  /** Launches whose agent is still booting, for the snapshot's "Starting" entries. */
+  getStartingLaunches(): ReturnType<TaskStore['viewStartingLaunches']> | undefined {
+    return this.taskStore.viewStartingLaunches?.();
+  }
+
   /**
    * Re-evaluate the Ralph zero-diff signal after the Ralph cycler has updated
    * loop state. Returns true when the queue was mutated (signal inserted or

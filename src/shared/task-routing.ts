@@ -12,6 +12,14 @@ export type { EmptyEnterAdvanceDiagnostics } from './contracts/terminal-input.js
  * would have excluded.
  */
 
+/**
+ * True while the task's agent is still booting. It counts as Working, but there
+ * is no session yet to type into, attach to, snooze or abort.
+ */
+export function isStartingAgent(agent: Pick<AgentState, 'launchStartedAt'>): boolean {
+  return agent.launchStartedAt !== undefined;
+}
+
 /** True when the agent has an active finding that needs attention. */
 export function isActiveFinding(agent: AgentState): boolean {
   return (
@@ -43,7 +51,7 @@ export function isHealthyRunning(agent: AgentState): boolean {
  * suppressed agents are never routable.
  */
 export function isRoutableAgent(agent: AgentState): boolean {
-  return isActiveFinding(agent) || isHealthyRunning(agent);
+  return !isStartingAgent(agent) && (isActiveFinding(agent) || isHealthyRunning(agent));
 }
 
 export interface NextRoutableSelection {
@@ -96,7 +104,7 @@ export function selectNextRoutableSessionId(input: SelectNextRoutableInput): Sel
         .filter((agent): agent is AgentState => agent !== undefined && isRoutableAgent(agent))
     : [
         ...input.agents.filter(isActiveFinding),
-        ...input.agents.filter(isHealthyRunning),
+        ...input.agents.filter((agent) => isHealthyRunning(agent) && !isStartingAgent(agent)),
       ];
 
   const currentIndex = routable.findIndex((agent) => agent.agentId === input.currentSessionId);

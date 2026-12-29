@@ -275,12 +275,21 @@ describe('AI task naming integration', () => {
     // Wait for naming to complete
     await waitForTaskName(server, task.id);
 
-    // Wait for the broadcast containing the AI-generated name
+    // Wait for the broadcast containing the AI-generated name. A launch sends
+    // its "Starting" entry as the baseline snapshot, so the rename can arrive
+    // in a Stage-2 delta frame instead of a full snapshot.
     await vi.waitFor(() => {
-      const namedSnapshot = messages.find(
-        (m: any) => m.type === 'snapshot' && m.agents?.some((a: any) => a.taskName === 'Fix JWT Token Invalidation'),
-      );
-      expect(namedSnapshot).toBeDefined();
+      const namedFrame = messages.find((m: any) => {
+        const agents = m.type === 'snapshot'
+          ? m.agents
+          : m.type === 'delta'
+            ? m.agents?.upserts
+            : undefined;
+        return Array.isArray(agents) && agents.some(
+          (a: any) => a.taskId === task.id && a.taskName === 'Fix JWT Token Invalidation',
+        );
+      });
+      expect(namedFrame).toBeDefined();
     }, { timeout: 3000 });
 
     ws.close();

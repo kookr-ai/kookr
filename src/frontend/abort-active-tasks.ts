@@ -1,5 +1,6 @@
 import type { AgentState } from '../shared/protocol.js';
 import { isTerminalStatus } from '../shared/contracts/task-status.js';
+import { isStartingAgent } from '../shared/task-routing.js';
 
 /**
  * Active (non-terminal) task IDs drawn from a scoped agent list, deduped by
@@ -20,6 +21,8 @@ export function computeAbortActiveTaskIds(
     const taskId = agent.taskId;
     if (!taskId || seen.has(taskId) || pendingDestructiveTaskIds.has(taskId)) continue;
     if (agent.taskStatus !== undefined && isTerminalStatus(agent.taskStatus)) continue;
+    // A booting agent has no session to interrupt yet.
+    if (isStartingAgent(agent)) continue;
     seen.add(taskId);
     ids.push(taskId);
   }

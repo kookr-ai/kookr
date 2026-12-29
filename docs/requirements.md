@@ -571,6 +571,20 @@ The system SHALL identify resource-watchdog investigation and meta-reflection la
 
 **Evidence:** `src/shared/contracts/task.ts`, `src/core/automation-kill-switch.ts`, `src/server/resource-watchdog-service.ts`, `src/server/index.ts`, `src/core/automation-kill-switch.test.ts`, `src/server/resource-watchdog-service.test.ts`.
 
+### R4.1i: Show a Launching Task Before Its Agent Is Ready [F4.1] — SHALL — `done`
+
+The system SHALL list a task in Working as soon as its agent starts to boot, so that a launch does not look lost and get repeated.
+
+**Acceptance criteria:**
+- The card has a dashed border with a blue left edge and reads "<task name>" over "<project> · Starting <agent> · <n> s". The seconds count from the start of this launch attempt, not from the task's creation
+- It is counted in Working and in the project sidebar's active tasks, and it becomes the normal card when the agent is registered; a selection on it follows the task
+- It has no reply, snooze, complete, cancel or report actions, is skipped by empty-Enter advancement and "Abort all", and its detail view offers no reply box, with the same progress line in the Terminal tab in place of a terminal
+- It covers every launch surface (dialog, quick launch, playbook, CLI/API, schedule) and a queued, reopened or relaunched task being promoted. Boot-time crash recovery and the later iterations of a Ralph loop are not covered
+- It disappears when the launch fails; the task then shows as it did before this requirement
+- It does not survive a server restart: it comes from an in-memory record of the launch in flight, never from the task's status
+
+**Evidence:** `src/core/tasks.ts` (`beginStartingLaunch`), `src/server/use-cases/snapshot-projection.ts`, `src/frontend/components/FindingsPanel/StartingRow.tsx`, `src/server/use-cases/starting-launch.test.ts`, `src/frontend/components/FindingsPanel/StartingRow.test.tsx`.
+
 ### R4.2: Stop Agent [F4.2] — SHOULD — `done`
 
 The system SHOULD allow terminating a running agent from the GUI.
@@ -2324,6 +2338,7 @@ See [speech recognition usage](reference/speech-recognition.md).
 | R4.1f | F4.1 | SHALL | done | task contracts, automation-kill-switch, post-recovery-service, launch-service |
 | R4.1g | F4.13 | SHALL | done | settings-store, launch-service, schedule-runner, SettingsDialog |
 | R4.1h | F4.1 | SHALL | done | task contracts, automation-kill-switch, resource-watchdog-service |
+| R4.1i | F4.1 | SHALL | done | tasks, snapshot-projection, launch-service, agent-lifecycle, StartingRow |
 | R4.2 | F4.2 | SHOULD | done | claude-code-adapter, local-dtach-backend, ws, DetailPanel |
 | R4.3 | F4.3 | SHOULD | done | tasks (relaunch), ws (relaunch handler), LaunchTaskDialog |
 | R4.4 | F4.4 | SHALL | done | tasks, task-persistence, reconciliation, crash-recovery, diagnostics-routes |
