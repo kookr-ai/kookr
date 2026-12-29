@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { OpenArtifactsStatus } from '../../shared/contracts/open-artifacts.js';
 import { OpenArtifactsWizardDialog } from './OpenArtifactsWizardDialog.js';
+import { OPEN_ARTIFACTS_UPDATED_EVENT } from '../api/index.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -212,5 +213,73 @@ describe('OpenArtifactsWizardDialog', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test('ignores a stale Re-check GET that settles after an action succeeds', async () => {
+    let statusCalls = 0;
+    let resolveRecheck!: (r: Response) => void;
+    const updatedEvents: OpenArtifactsStatus[] = [];
+    const onUpdated = (event: Event) => {
+      updatedEvents.push((event as CustomEvent<OpenArtifactsStatus>).detail);
+    };
+    window.addEventListener(OPEN_ARTIFACTS_UPDATED_EVENT, onUpdated);
+
+    const installed = makeStatus({
+      cliInstalled: true,
+      cliVersion: '0.38.1',
+      cliPath: '/usr/local/bin/open-artifacts',
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/open-artifacts/status') {
+          statusCalls += 1;
+          if (statusCalls === 1) return jsonResponse(makeStatus());
+          return new Promise<Response>((resolve) => {
+            resolveRecheck = resolve;
+          });
+        }
+        if (url === '/api/open-artifacts/action' && init?.method === 'POST') {
+          return jsonResponse({
+            status: 'ok',
+            action: 'install-cli',
+            message: 'Installed Open Artifacts CLI v0.38.1.',
+            openArtifacts: installed,
+          });
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      }),
+    );
+
+    try {
+      await act(async () => {
+        root.render(React.createElement(OpenArtifactsWizardDialog, { isOpen: true, onClose: vi.fn() }));
+      });
+      await act(async () => {});
+
+      await act(async () => {
+        buttonByText('Re-check').click();
+      });
+      await act(async () => {
+        buttonByText('Install CLI').click();
+      });
+      await act(async () => {});
+
+      expect(document.body.textContent).toContain('Installed v0.38.1');
+      expect(buttonByText('Re-check').disabled).toBe(false);
+
+      await act(async () => {
+        resolveRecheck(jsonResponse(makeStatus()));
+      });
+      await act(async () => {});
+
+      expect(document.body.textContent).toContain('Installed v0.38.1');
+      expect(
+        Array.from(document.body.querySelectorAll('button')).some((b) => b.textContent?.trim() === 'Install CLI'),
+      ).toBe(false);
+      expect(updatedEvents.at(-1)?.cliInstalled).toBe(true);
+    } finally {
+      window.removeEventListener(OPEN_ARTIFACTS_UPDATED_EVENT, onUpdated);
+    }
   });
 });

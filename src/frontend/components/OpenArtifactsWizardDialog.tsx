@@ -54,6 +54,7 @@ export function OpenArtifactsWizardDialog({ isOpen, onClose }: OpenArtifactsWiza
 function OpenArtifactsWizardDialogBody({ onClose }: { onClose: () => void }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const requestSeqRef = useRef(0);
 
   const [status, setStatus] = useState<OpenArtifactsStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -73,30 +74,40 @@ function OpenArtifactsWizardDialogBody({ onClose }: { onClose: () => void }) {
   useDialogFocus({ dialogRef, initialFocusRef: closeButtonRef });
 
   const load = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
       const next = await getOpenArtifactsStatus();
+      if (seq !== requestSeqRef.current) return;
       setStatus(next);
       emitOpenArtifactsUpdated(next);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
+    return () => {
+      requestSeqRef.current += 1;
+    };
   }, [load]);
 
   async function run(req: OpenArtifactsActionRequest) {
     if (busyKey !== null) return;
+    const seq = ++requestSeqRef.current;
     const key = actionKey(req);
+    setLoading(false);
+    setLoadError(null);
     setBusyKey(key);
     setFeedback(null);
     try {
       const { ok, body } = await runOpenArtifactsAction(req);
+      if (seq !== requestSeqRef.current) return;
       if (ok && body && 'status' in body) {
         const result = body as OpenArtifactsActionResult;
         setStatus(result.openArtifacts);
@@ -119,12 +130,13 @@ function OpenArtifactsWizardDialogBody({ onClose }: { onClose: () => void }) {
         });
       }
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       setFeedback({
         kind: 'error',
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setBusyKey(null);
+      if (seq === requestSeqRef.current) setBusyKey(null);
     }
   }
 

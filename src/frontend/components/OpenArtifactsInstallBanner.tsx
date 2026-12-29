@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { OpenArtifactsStatus } from '../../shared/contracts/open-artifacts.js';
 import { OPEN_ARTIFACTS_UPDATED_EVENT, getOpenArtifactsStatus } from '../api/index.js';
 
@@ -24,6 +24,19 @@ interface OpenArtifactsInstallBannerProps {
 export function OpenArtifactsInstallBanner({ onOpenWizard }: OpenArtifactsInstallBannerProps) {
   const [status, setStatus] = useState<OpenArtifactsStatus | null>(null);
   const [dismissed, setDismissed] = useState<boolean>(readDismissed);
+  const updatedRef = useRef(false);
+
+  useEffect(() => {
+    const onUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<OpenArtifactsStatus>).detail;
+      if (detail) {
+        updatedRef.current = true;
+        setStatus(detail);
+      }
+    };
+    window.addEventListener(OPEN_ARTIFACTS_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(OPEN_ARTIFACTS_UPDATED_EVENT, onUpdated);
+  }, []);
 
   useEffect(() => {
     if (dismissed) return;
@@ -31,7 +44,7 @@ export function OpenArtifactsInstallBanner({ onOpenWizard }: OpenArtifactsInstal
     (async () => {
       try {
         const next = await getOpenArtifactsStatus();
-        if (!cancelled && next) setStatus(next);
+        if (!cancelled && !updatedRef.current && next) setStatus(next);
       } catch {
         // Backend unreachable or older server — stay silent.
       }
@@ -40,15 +53,6 @@ export function OpenArtifactsInstallBanner({ onOpenWizard }: OpenArtifactsInstal
       cancelled = true;
     };
   }, [dismissed]);
-
-  useEffect(() => {
-    const onUpdated = (event: Event) => {
-      const detail = (event as CustomEvent<OpenArtifactsStatus>).detail;
-      if (detail) setStatus(detail);
-    };
-    window.addEventListener(OPEN_ARTIFACTS_UPDATED_EVENT, onUpdated);
-    return () => window.removeEventListener(OPEN_ARTIFACTS_UPDATED_EVENT, onUpdated);
-  }, []);
 
   if (dismissed || !status || status.cliInstalled) return null;
 

@@ -160,6 +160,21 @@ describe('FR-TERM-003: terminal writer', () => {
     expect(second.carry.length).toBe(0);
   });
 
+  test('clears carried DECSET 2026 prefix bytes on session reset', () => {
+    const h = harness();
+    const session = h.writer.begin(false);
+    session.write(new TextEncoder().encode('\x1b[?20'));
+    h.turn();
+    session.reset();
+    h.turn();
+    session.write(new TextEncoder().encode('FRESH_SEED'));
+    h.turn();
+    expect(h.terminal.reset).toHaveBeenCalledOnce();
+    expect(h.terminal.write).toHaveBeenCalledOnce();
+    expect(new TextDecoder().decode(h.terminal.write.mock.calls[0][0])).toBe('FRESH_SEED');
+    h.writer.dispose();
+  });
+
   test('retires a stalled instance instead of resetting a running parser', () => {
     vi.useFakeTimers();
     const h = harness();
