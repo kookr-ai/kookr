@@ -47,7 +47,7 @@ export function HealthyRow({ agent, selected, send, onSchedulePlaybook }: {
   // Live-updating duration / tool / cost; render each (with its leading
   // separator) only when it has content, so a row without token usage never
   // trails a stray "·".
-  const durText = healthyStatusLabel(agent.events, agent.startedAt);
+  const durText = healthyStatusLabel(agent.events, agent.startedAt, agent.turnState);
   const toolText = healthyCurrentToolLabel(agent.events);
   const costText = agent.tokenUsage ? formatTokenUsage(agent.tokenUsage) : '';
   // Same compact $/h finding cards already show; formatCostRate hides it

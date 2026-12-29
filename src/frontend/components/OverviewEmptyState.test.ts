@@ -1624,7 +1624,7 @@ describe('OverviewEmptyState', () => {
       const chip = container.querySelector('[data-testid="overview-fleet-cost"]');
       expect(chip).not.toBeNull();
       // 1.25 + 2.50 + 0.75 + 0.50 = $5.00, formatted by formatCost.
-      expect(chip?.textContent).toBe('$5.00 live spend');
+      expect(chip?.textContent).toBe('$5.00 metered');
     });
 
     test('is zero-safe: agents with missing or zero cost do not break the total', () => {
@@ -1638,7 +1638,7 @@ describe('OverviewEmptyState', () => {
 
       const chip = container.querySelector('[data-testid="overview-fleet-cost"]');
       expect(chip).not.toBeNull();
-      expect(chip?.textContent).toBe('$1.50 live spend');
+      expect(chip?.textContent).toBe('$1.50 metered · 2 with no cost reported');
     });
 
     test('hides the chip when the total spend is zero', () => {
@@ -1666,9 +1666,9 @@ describe('OverviewEmptyState', () => {
 
       const mix = container.querySelector('[data-testid="overview-runtime-mix"]');
       expect(mix).not.toBeNull();
-      expect(mix?.textContent).toBe('$0.50 live spend');
+      expect(mix?.textContent).toBe('$0.50 metered');
       expect(container.querySelector('[data-testid="overview-fleet-cost"]')?.textContent)
-        .toBe('$0.50 live spend');
+        .toBe('$0.50 metered');
     });
 
     test('renders the runtime mix and the spend chip together, separated once', () => {
@@ -1684,9 +1684,9 @@ describe('OverviewEmptyState', () => {
 
       const mix = container.querySelector('[data-testid="overview-runtime-mix"]');
       // Runtime tally first, then a single separator, then the summed spend chip.
-      expect(mix?.textContent).toBe('Claude 2 · $2.50 live spend');
+      expect(mix?.textContent).toBe('Claude 2 · $2.50 metered');
       expect(container.querySelector('[data-testid="overview-fleet-cost"]')?.textContent)
-        .toBe('$2.50 live spend');
+        .toBe('$2.50 metered');
     });
 
     test('clicking a visible spend chip calls the Cost Comparison opener (issue #3391)', () => {
@@ -1700,9 +1700,9 @@ describe('OverviewEmptyState', () => {
 
       const chip = container.querySelector<HTMLButtonElement>('[data-testid="overview-fleet-cost"]');
       expect(chip?.tagName).toBe('BUTTON');
-      expect(chip?.textContent).toBe('$1.50 live spend');
+      expect(chip?.textContent).toBe('$1.50 metered');
       expect(chip?.getAttribute('aria-label')).toBe(
-        '$1.50 live spend. Open Cost Comparison',
+        '$1.50 metered. Open Cost Comparison',
       );
 
       act(() => {
@@ -1721,7 +1721,7 @@ describe('OverviewEmptyState', () => {
       const chip = container.querySelector('[data-testid="overview-fleet-cost"]');
       expect(chip).not.toBeNull();
       expect(chip?.tagName).toBe('SPAN');
-      expect(chip?.textContent).toBe('$1.50 live spend');
+      expect(chip?.textContent).toBe('$1.50 metered');
     });
 
     test('does not invent a clickable chip when fleet spend is hidden', () => {

@@ -267,6 +267,7 @@ function summarize(agents) {
   for (const s of SEVERITIES) severityCounts[s] = 0;
   const findings = [];
   let totalCost = 0;
+  let noCostCount = 0;
   for (const agent of agents) {
     const status = agent.taskStatus ?? 'unknown';
     statusCounts[status] = (statusCounts[status] ?? 0) + 1;
@@ -274,6 +275,9 @@ function summarize(agents) {
     if (typeof cost === 'number' && Number.isFinite(cost)) {
       totalCost += cost;
     }
+    // Agents on a subscription report 0; without this count the total would
+    // read as the cost of every agent listed.
+    if (!(cost > 0)) noCostCount += 1;
     if (isActiveFinding(agent)) {
       const severity = agent.anomaly.severity;
       if (Object.hasOwn(severityCounts, severity)) severityCounts[severity] += 1;
@@ -286,7 +290,7 @@ function summarize(agents) {
       });
     }
   }
-  return { statusCounts, severityCounts, findings, totalCost };
+  return { statusCounts, severityCounts, findings, totalCost, noCostCount };
 }
 
 function hasFindingsAtOrAbove(summary, failOn) {
@@ -1231,7 +1235,7 @@ function renderReport({ port, health, agents, readiness, degraded }) {
     ? ` (${health.build.version})`
     : '';
 
-  const { statusCounts, severityCounts, findings, totalCost } = summarize(agents);
+  const { statusCounts, severityCounts, findings, totalCost, noCostCount } = summarize(agents);
 
   lines.push(port != null ? `Kookr on port ${port}${buildLabel}` : `Kookr${buildLabel}`);
   lines.push(`Uptime:  ${uptime}`);
@@ -1291,7 +1295,7 @@ function renderReport({ port, health, agents, readiness, degraded }) {
       lines.push(`Status:  ${statusLine}`);
     }
 
-    lines.push(`Cost:    ${formatCost(totalCost)}`);
+    lines.push(`Cost:    ${formatCost(totalCost)}${noCostCount > 0 ? `  (${noCostCount} with no cost reported)` : ''}`);
   }
 
   // Automation kill-switch / SAFE MODE (issue #1710) — daily-digest line so

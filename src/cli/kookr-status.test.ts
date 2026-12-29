@@ -424,7 +424,7 @@ describe('kookr-status renderReport', () => {
     expect(lines[1]).toMatch(/^Uptime:  \dm \d+s$/);
     expect(lines[2]).toBe('Agents:  1');
     expect(lines[3]).toBe('Status:  inProgress=1');
-    expect(lines[4]).toBe('Cost:    $0.00');
+    expect(lines[4]).toBe('Cost:    $0.00  (1 with no cost reported)');
     expect(lines[5]).toBe('');
     expect(lines[6]).toBe('No active findings.');
     expect(lines).toHaveLength(7);

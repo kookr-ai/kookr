@@ -247,7 +247,7 @@ export function UsageSummary({
           data-testid="usage-quota-host-caption"
           title="Kookr reads quota for the host login only, not for the account new tasks use"
         >
-          Quota: host login
+          Claude quota: host login
         </div>
       )}
       {quotaStatus && hasQuota && (
