@@ -3067,22 +3067,14 @@ Review daily work.
         cwd: CWD,
       }));
 
-      // Wait for launch state fan-out; resourceStatus messages may be interleaved.
-      // Stage 2 (#1754) may deliver a `delta` after the first full-snapshot baseline.
-      await new Promise<void>((resolve) => {
-        const handler = (data: unknown) => {
-          const parsed = JSON.parse(data!.toString());
-          if (parsed.type === 'snapshot' || parsed.type === 'delta') {
-            ws.off('message', handler);
-            resolve();
-          }
-        };
-        ws.on('message', handler);
+      // The first launch fan-out shows the task as starting, before its session
+      // exists, so wait for the session itself.
+      await vi.waitFor(() => {
+        expect(server.taskStore.listTasks({ status: 'inProgress' }).length).toBeGreaterThan(0);
       });
 
       // Get the tmux session name from the task
       const tasks = server.taskStore.listTasks({ status: 'inProgress' });
-      expect(tasks.length).toBeGreaterThan(0);
       const tmuxName = tasks[0].sessions[0].tmuxSession;
 
       // Inject a hook event — should trigger adapter event handler → broadcast

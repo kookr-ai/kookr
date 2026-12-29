@@ -7124,10 +7124,11 @@ describe('launchTask: the dashboard sees the launch as soon as it begins', () =>
     const launched = launchTask(deps, { prompt: 'fix it', cwd, agentType: 'claude-code' });
     const rejected = expect(launched).rejects.toThrow('boot failed');
     await vi.waitFor(() => expect(launch).toHaveBeenCalled());
-    expect(startingAtBroadcast).toEqual([1]);
+    // One when the boot begins, one once the task's project is known.
+    await vi.waitFor(() => expect(startingAtBroadcast).toEqual([1, 1]));
 
     fail(new Error('boot failed'));
     await rejected;
-    expect(startingAtBroadcast).toEqual([1, 0]);
+    expect(startingAtBroadcast).toEqual([1, 1, 0]);
   });
 });

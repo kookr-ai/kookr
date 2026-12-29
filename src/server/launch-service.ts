@@ -2454,7 +2454,11 @@ async function runLaunchPipeline(
     const createdTaskId = task.id;
     void (deps.getProjectId ?? getProjectId)(opts.cwd).then((projectId) => {
       const current = taskStore.getTask(createdTaskId);
-      if (current && !current.projectId) taskStore.setProjectId(createdTaskId, projectId);
+      if (current && !current.projectId) {
+        taskStore.setProjectId(createdTaskId, projectId);
+        // A dashboard filtered to one project hides the starting card until it has one.
+        deps.lifecycleDeps.requestSnapshotBroadcast?.();
+      }
     }).catch((err) => {
       console.error(`[launch] could not resolve the project of task ${createdTaskId}:`, err);
     });
