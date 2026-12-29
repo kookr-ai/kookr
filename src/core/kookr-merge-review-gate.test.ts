@@ -75,6 +75,7 @@ describe('kookr-merge.sh review-gate literals stay in sync with independent-revi
 function gateView(opts: {
   headOid: string;
   body?: string;
+  authorAssociation?: string;
   labels?: Array<{ name: string }>;
   comments?: Array<{
     body: string;
@@ -89,6 +90,7 @@ function gateView(opts: {
   return {
     commits: [{ oid: opts.headOid }],
     body: opts.body ?? '',
+    ...(opts.authorAssociation !== undefined ? { authorAssociation: opts.authorAssociation } : {}),
     labels: opts.labels ?? [],
     comments: opts.comments ?? [],
   };
@@ -124,6 +126,10 @@ if [[ "$1" == "pr" && "$2" == "view" ]]; then
 fi
 if [[ "$1" == "pr" && "$2" == "checks" ]]; then
   if [[ "$args" == *"--help"* ]]; then echo "  --watch  Watch checks and exit"; exit 0; fi
+  exit 0
+fi
+if [[ "$1" == "api" && "$2" == repos/*/pulls/* ]]; then
+  echo "\${FAKE_PR_AUTHOR_ASSOC:-}"
   exit 0
 fi
 if [[ "$1" == "pr" && "$2" == "merge" ]]; then
@@ -485,6 +491,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     // Claude watchdog/parent-takeover merging a codex-cli PR must not block a non-agy lane.
     setView(gateView({
       headOid: 'abc123',
+      authorAssociation: 'OWNER',
       body: 'Summary\n\nkookr-implementer-agent: codex-cli\n',
       comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }],
     }));
@@ -495,6 +502,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     // Non-Claude session (or manual shell) cannot merge a Claude PR without agy lane or fallback.
     setView(gateView({
       headOid: 'abc123',
+      authorAssociation: 'MEMBER',
       body: 'Summary\n\nkookr-implementer-agent: claude-code\n',
       comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }],
     }));
@@ -506,6 +514,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     // Same Claude PR merges cleanly via non-Claude session once agy verdict is posted.
     setView(gateView({
       headOid: 'abc123',
+      authorAssociation: 'COLLABORATOR',
       body: 'Summary\n\nkookr-implementer-agent: claude-code\n',
       comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'agy') }],
     }));
@@ -514,6 +523,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     // Claude watchdog merging an agy-cli PR requires claude lane, not agy.
     setView(gateView({
       headOid: 'abc123',
+      authorAssociation: 'OWNER',
       body: 'Summary\n\nkookr-implementer-agent: agy-cli\n',
       comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'agy') }],
     }));
@@ -521,6 +531,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
 
     setView(gateView({
       headOid: 'abc123',
+      authorAssociation: 'OWNER',
       body: 'Summary\n\nkookr-implementer-agent: agy-cli\n',
       comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }],
     }));
@@ -529,6 +540,7 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     // Explicit KOOKR_MERGE_REQUIRED_REVIEW_LANE still overrides kookr-implementer-agent.
     setView(gateView({
       headOid: 'abc123',
+      authorAssociation: 'OWNER',
       body: 'Summary\n\nkookr-implementer-agent: claude-code\n',
       comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }],
     }));
@@ -537,10 +549,50 @@ echo "fake-gh: unhandled: $args" >&2; exit 99
     // Trailing empty kookr-implementer-agent line keeps the last non-empty value.
     setView(gateView({
       headOid: 'abc123',
+      authorAssociation: 'OWNER',
       body: 'kookr-implementer-agent: claude-code\nkookr-implementer-agent:   \n',
       comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }],
     }));
     expect(run({ KOOKR_TASK_ID: 'task-codex-1', KOOKR_AGENT_TYPE: 'codex-cli' }).status).toBe(4);
+  });
+
+  test('ignores fenced, quoted, and untrusted kookr-implementer-agent lines in PR body (#4678)', () => {
+    const claudeEnv = { KOOKR_TASK_ID: 'task-claude-123', KOOKR_AGENT_TYPE: 'claude-code' };
+    for (const body of [
+      'Example:\n```md\nkookr-implementer-agent: codex-cli\n```\n',
+      'Example:\n~~~yaml\nkookr-implementer-agent: codex-cli\n~~~\n',
+      'Example:\n````md\n```\nkookr-implementer-agent: codex-cli\n```\n````\n',
+      '> kookr-implementer-agent: codex-cli\n',
+      '  > kookr-implementer-agent: codex-cli\n',
+    ]) {
+      setView(gateView({
+        headOid: 'abc123',
+        authorAssociation: 'OWNER',
+        body,
+        comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }],
+      }));
+      const res = run(claudeEnv);
+      expect(res.status, body).toBe(4);
+      expect(res.stderr, body).toMatch(/wrong-lane/);
+    }
+
+    // Untrusted PR author cannot relax required review lane even outside code fences.
+    setView(gateView({
+      headOid: 'abc123',
+      body: 'Summary\n\nkookr-implementer-agent: codex-cli\n',
+      comments: [{ authorAssociation: 'OWNER', body: verdictBody('pass', 'abc123', 'claude') }],
+    }));
+    const noneAssoc = run({ ...claudeEnv, FAKE_PR_AUTHOR_ASSOC: 'NONE' });
+    expect(noneAssoc.status).toBe(4);
+    expect(noneAssoc.stderr).toMatch(/ignored kookr-implementer-agent 'codex-cli'/);
+
+    const contribAssoc = run({ ...claudeEnv, FAKE_PR_AUTHOR_ASSOC: 'CONTRIBUTOR' });
+    expect(contribAssoc.status).toBe(4);
+
+    // Missing association in gh pr view falls back to gh api pulls/:pr author_association.
+    const memberAssoc = run({ ...claudeEnv, FAKE_PR_AUTHOR_ASSOC: 'MEMBER' });
+    expect(memberAssoc.status).toBe(0);
+    expect(memberAssoc.stdout).toContain('FAKE-GH-MERGED');
   });
 
   test('KOOKR_MERGE_REQUIRED_REVIEW_LANE=none overrides the cross-harness lane pin', () => {
@@ -755,6 +807,10 @@ if [[ "$1" == "pr" && "$2" == "view" ]]; then
 fi
 if [[ "$1" == "pr" && "$2" == "checks" ]]; then
   if [[ "$args" == *"--help"* ]]; then echo "  --watch  Watch checks and exit"; exit 0; fi
+  exit 0
+fi
+if [[ "$1" == "api" && "$2" == repos/*/pulls/* ]]; then
+  echo "\${FAKE_PR_AUTHOR_ASSOC:-}"
   exit 0
 fi
 if [[ "$1" == "pr" && "$2" == "merge" ]]; then
@@ -1016,6 +1072,10 @@ if [[ "$1" == "pr" && "$2" == "checks" ]]; then
   if [[ "$args" == *"--help"* ]]; then echo "Usage: gh pr checks [<number>]"; exit 0; fi
   exit 0
 fi
+if [[ "$1" == "api" && "$2" == repos/*/pulls/* ]]; then
+  echo "\${FAKE_PR_AUTHOR_ASSOC:-}"
+  exit 0
+fi
 if [[ "$1" == "pr" && "$2" == "merge" ]]; then
   if [[ "$args" == *"--help"* ]]; then
     echo "  --match-head-commit string   Commit SHA that the HEAD of the PR must match"; exit 0
@@ -1124,6 +1184,10 @@ if [[ "$1" == "pr" && "$2" == "checks" ]]; then
   printf 'called\\n' >> "${checksCalledPath}"
   echo "no checks reported on the 'main' branch" >&2
   exit 1
+fi
+if [[ "$1" == "api" && "$2" == repos/*/pulls/* ]]; then
+  echo "\${FAKE_PR_AUTHOR_ASSOC:-}"
+  exit 0
 fi
 if [[ "$1" == "pr" && "$2" == "merge" ]]; then
   if [[ "$args" == *"--help"* ]]; then
