@@ -83,6 +83,7 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
   let launches: LucyStoredLaunches = { launchedFrom: [], reports: [] };
   let loaded = false;
   let dirty = false;
+  let generation = 0;
   let timer: NodeJS.Timeout | undefined;
   let writing: Promise<void> = Promise.resolve();
 
@@ -138,12 +139,16 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
   const write = (): Promise<void> => {
     if (timer) { clearTimeout(timer); timer = undefined; }
     if (!dirty) return writing;
-    dirty = false;
-    const data = serialize();
     writing = writing.then(async () => {
+      if (!dirty) return;
+      const targetGeneration = generation;
+      const data = serialize();
       try {
         mkdirSync(dirname(options.filePath), { recursive: true });
         await atomicWriteFile(options.filePath, data, { mode: 0o600 });
+        if (generation === targetGeneration) {
+          dirty = false;
+        }
       } catch (err) {
         warn(`could not write ${options.filePath}: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -152,6 +157,7 @@ export function createLucyStateStore(options: LucyStateStoreOptions): LucyStateS
   };
 
   const touch = (): void => {
+    generation += 1;
     dirty = true;
     if (timer) return;
     timer = setTimeout(() => { void write(); }, WRITE_DELAY_MS);

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -80,5 +80,26 @@ describe('lucy state store', () => {
     const b = open();
     expect(b.loadConversations().map((c) => c.id)).toEqual(['ok']);
     expect(b.loadLaunches()).toEqual({ launchedFrom: [['a', 'b']], reports: [], reportedDone: [] });
+  });
+
+  test('keeps dirty state on transient write failure and retries on next flush (#4664)', async () => {
+    const blockingParent = join(dir, 'parent');
+    writeFileSync(blockingParent, 'not a directory', 'utf-8');
+    const nestedFile = join(blockingParent, 'lucy-conversations.json');
+    const warnings: string[] = [];
+    const store = createLucyStateStore({ filePath: nestedFile, retentionMs: DAY, now: () => clock, warn: (m) => warnings.push(m) });
+
+    store.saveConversations([conv('operator-main', clock)]);
+    store.saveLaunches({ launchedFrom: [['t1', 'operator-main']], reports: [] });
+    await store.flush();
+    expect(existsSync(nestedFile)).toBe(false);
+    expect(warnings.some((m) => m.includes('could not write'))).toBe(true);
+
+    unlinkSync(blockingParent);
+    await store.flush();
+    expect(existsSync(nestedFile)).toBe(true);
+    const reloaded = createLucyStateStore({ filePath: nestedFile, retentionMs: DAY, now: () => clock, warn: () => {} });
+    expect(reloaded.loadConversations().map((c) => c.id)).toEqual(['operator-main']);
+    expect(reloaded.loadLaunches().launchedFrom).toEqual([['t1', 'operator-main']]);
   });
 });

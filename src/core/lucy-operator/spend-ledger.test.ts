@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
@@ -184,6 +184,94 @@ describe('createLucySpendLedger', () => {
     expect(ledger.snapshot().costBasis).toBe('none');
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('damaged');
+  });
+
+  test('quarantines a corrupt ledger once before overwriting on the next flush (#4664)', async () => {
+    const dir = makeTempDir();
+    const filePath = join(dir, 'lucy-spend-ledger.json');
+    const warnings: string[] = [];
+    const damaged = '{corrupt json';
+    writeFileSync(filePath, damaged, 'utf8');
+
+    const ledger = createLucySpendLedger({ filePath, warn: (m) => warnings.push(m) });
+    ledger.record({ kind: 'turn', inputTokens: 10, outputTokens: 5, costUsd: 0.25 });
+    await ledger.flush();
+
+    const quarantined = readdirSync(dir).filter((name) => name.startsWith('lucy-spend-ledger.json.corrupt-'));
+    expect(quarantined).toHaveLength(1);
+    expect(readFileSync(join(dir, quarantined[0]!), 'utf8')).toBe(damaged);
+    expect(JSON.parse(readFileSync(filePath, 'utf8')).version).toBe(1);
+
+    // Subsequent writes must not create a second quarantine file.
+    ledger.record({ kind: 'turn', inputTokens: 10, outputTokens: 5, costUsd: 0.5 });
+    await ledger.flush();
+    expect(readdirSync(dir).filter((name) => name.startsWith('lucy-spend-ledger.json.corrupt-'))).toHaveLength(1);
+  });
+
+  test('refuses to overwrite an unreadable ledger on flush (#4664)', async () => {
+    const dir = makeTempDir();
+    const filePath = join(dir, 'lucy-spend-ledger.json');
+    const warnings: string[] = [];
+    const original = JSON.stringify({
+      version: 1,
+      days: {
+        [utcDayKey(Date.now())]: {
+          turns: 5,
+          writerCalls: 0,
+          liveCalls: 0,
+          inputTokens: 1000,
+          cachedInputTokens: 0,
+          outputTokens: 500,
+          reportedCostUsd: 25,
+          estimatedCostUsd: 0,
+        },
+      },
+    });
+    writeFileSync(filePath, original, 'utf8');
+    chmodSync(filePath, 0o000);
+    // Skip chmod assertion when running as root (UID 0 bypasses DAC read bits).
+    let isReadable = false;
+    try {
+      readFileSync(filePath, 'utf8');
+      isReadable = true;
+    } catch {
+      isReadable = false;
+    }
+    try {
+      if (isReadable) return;
+      const ledger = createLucySpendLedger({ filePath, warn: (m) => warnings.push(m) });
+      ledger.record({ kind: 'turn', inputTokens: 10, outputTokens: 5, costUsd: 0.01 });
+      await ledger.flush();
+      await ledger.flush();
+      chmodSync(filePath, 0o600);
+      expect(readFileSync(filePath, 'utf8')).toBe(original);
+      expect(warnings.some((m) => m.includes('refusing to overwrite unreadable'))).toBe(true);
+    } finally {
+      chmodSync(filePath, 0o600);
+    }
+  });
+
+  test('keeps dirty state on transient write failure and retries on next flush (#4664)', async () => {
+    const dir = makeTempDir();
+    const blockingParent = join(dir, 'parent');
+    const filePath = join(blockingParent, 'lucy-spend-ledger.json');
+    const warnings: string[] = [];
+    const nowMs = Date.parse('2026-12-28T12:00:00.000Z');
+
+    // Load while parent is absent (ENOENT => loadState is 'ok'), then introduce
+    // a transient write failure by placing a regular file at the parent path.
+    const ledger = createLucySpendLedger({ filePath, now: () => nowMs, warn: (m) => warnings.push(m) });
+    writeFileSync(blockingParent, 'not a directory', 'utf8');
+    ledger.record({ kind: 'turn', inputTokens: 100, outputTokens: 20, costUsd: 1.5 });
+    await ledger.flush();
+    expect(existsSync(filePath)).toBe(false);
+    expect(warnings.some((m) => m.includes('could not write'))).toBe(true);
+
+    unlinkSync(blockingParent);
+    await ledger.flush();
+    expect(existsSync(filePath)).toBe(true);
+    const reloaded = createLucySpendLedger({ filePath, now: () => nowMs });
+    expect(reloaded.snapshot().spent30dUsd).toBe(1.5);
   });
 
   test('supports floating-point exact boundary transitions and live budget changes', () => {

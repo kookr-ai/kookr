@@ -24,7 +24,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { LucyBudgetState, LucyCostBasis } from '../../shared/contracts/diagnostic.js';
-import { atomicWriteFile } from '../persistence-utils.js';
+import { atomicWriteFile, quarantineCorruptJsonFile } from '../persistence-utils.js';
 import { estimateModelCost } from '../pricing-tables.js';
 
 export const LUCY_SPEND_LEDGER_FILE = 'lucy-spend-ledger.json';
@@ -249,9 +249,19 @@ export function createLucySpendLedger(options: LucySpendLedgerOptions = {}): Luc
 
   // Map prevents prototype-key collisions on arbitrary parsed JSON keys.
   const days = new Map<string, LucySpendDayBucket>();
+  // `unreadable`: read failed for a reason other than ENOENT (do not overwrite).
+  // `damaged`: content was not usable JSON/schema (quarantine once before writing).
+  let loadState: 'ok' | 'damaged' | 'unreadable' = 'ok';
+  let warnedUnreadableWrite = false;
   let dirty = false;
+  let generation = 0;
   let timer: NodeJS.Timeout | undefined;
   let writing: Promise<void> = Promise.resolve();
+
+  const markDirty = (): void => {
+    generation += 1;
+    dirty = true;
+  };
 
   const pruneOldDays = (atMs: number): boolean => {
     const cutoffKey = utcDayKey(atMs - (retentionDays - 1) * DAY_MS);
@@ -271,9 +281,12 @@ export function createLucySpendLedger(options: LucySpendLedgerOptions = {}): Luc
     try {
       raw = readFileSync(filePath, 'utf-8');
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        warn(`could not read ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        loadState = 'ok';
+        return;
       }
+      loadState = 'unreadable';
+      warn(`could not read ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
     try {
@@ -290,8 +303,10 @@ export function createLucySpendLedger(options: LucySpendLedgerOptions = {}): Luc
         const bucket = parseBucket(value);
         if (bucket) days.set(key, bucket);
       }
-      if (pruneOldDays(now())) dirty = true;
+      loadState = 'ok';
+      if (pruneOldDays(now())) markDirty();
     } catch (err) {
+      loadState = 'damaged';
       warn(`${filePath} is damaged; starting with an empty spend ledger (${err instanceof Error ? err.message : String(err)})`);
     }
   };
@@ -312,12 +327,38 @@ export function createLucySpendLedger(options: LucySpendLedgerOptions = {}): Luc
       timer = undefined;
     }
     if (!filePath || !dirty) return writing;
-    dirty = false;
-    const data = serialize();
+    if (loadState === 'unreadable') {
+      if (!warnedUnreadableWrite) {
+        warnedUnreadableWrite = true;
+        warn(`refusing to overwrite unreadable spend ledger ${filePath}`);
+      }
+      return writing;
+    }
     writing = writing.then(async () => {
+      if (!dirty) return;
+      if (loadState === 'unreadable') return;
+      if (loadState === 'damaged') {
+        try {
+          const quarantinedPath = await quarantineCorruptJsonFile(filePath);
+          loadState = 'ok';
+          warn(`${filePath} was damaged; moved it to ${quarantinedPath} before saving`);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+            loadState = 'ok';
+          } else {
+            warn(`could not quarantine damaged ${filePath}; refusing to overwrite (${err instanceof Error ? err.message : String(err)})`);
+            return;
+          }
+        }
+      }
+      const targetGeneration = generation;
+      const data = serialize();
       try {
         mkdirSync(dirname(filePath), { recursive: true });
         await atomicWriteFile(filePath, data, { mode: 0o600 });
+        if (generation === targetGeneration) {
+          dirty = false;
+        }
       } catch (err) {
         warn(`could not write ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -327,7 +368,7 @@ export function createLucySpendLedger(options: LucySpendLedgerOptions = {}): Luc
 
   const touch = (): void => {
     if (!filePath) return;
-    dirty = true;
+    markDirty();
     if (timer) return;
     timer = setTimeout(() => { void write(); }, WRITE_DELAY_MS);
     timer.unref?.();
