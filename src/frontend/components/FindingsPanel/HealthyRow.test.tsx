@@ -122,4 +122,17 @@ describe('HealthyRow cost-rate', () => {
     expect(container.querySelector('.healthy-row-cost')).toBeNull();
     expect(container.textContent).not.toMatch(/\$0\.00\/h/);
   });
+
+  test.each([
+    ['running', 'waiting on its own job'],
+    ['completed_turn', 'done'],
+  ] as const)('after a stop with turn state %s the row says "%s"', (turnState, label) => {
+    root = renderRow(container, makeAgent({
+      turnState,
+      events: [{ type: 'stop', sessionId: 's1', lastMessage: 'Tests are running.' }],
+    }));
+    const text = container.textContent ?? '';
+    expect(text).toContain(label);
+    expect(text).not.toContain(label === 'done' ? 'waiting on its own job' : 'done');
+  });
 });

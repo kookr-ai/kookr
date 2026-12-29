@@ -1,7 +1,7 @@
 import { describe, test, expect, vi } from 'vitest';
 import { AGENT_TYPES } from '../shared/contracts/agent-types.js';
 import { ANOMALY_TYPES } from '../shared/contracts/anomalies.js';
-import { agentProviderPresentation, anomalyTypeLabel, findingKindClass, archivedTaskToAgentState, cacheHitRatio, deriveTaskNextStepRecommendations, findingTypeLabel, findingWaitStartedAt, finishedOutcomeLabel, formatAge, formatCacheHit, formatCostRate, formatDuration, formatOldestFindingWait, healthyCurrentToolLabel, healthyDotClass, healthyStatusLabel, oldestFindingWaitAgent, oldestFindingWaitStartedAt, projectLabel, projectColor, taskStatusLabel, turnStateLabel, turnStateClass, worktreeHealthLabel, worktreeHealthTitle } from './presentation.js';
+import { agentProviderPresentation, anomalyTypeLabel, findingKindClass, archivedTaskToAgentState, cacheHitRatio, deriveTaskNextStepRecommendations, findingTypeLabel, findingWaitStartedAt, finishedOutcomeLabel, formatAge, formatCacheHit, formatCost, formatCostRate, formatDuration, formatOldestFindingWait, healthyCurrentToolLabel, healthyDotClass, healthyStatusLabel, oldestFindingWaitAgent, oldestFindingWaitStartedAt, projectLabel, projectColor, taskStatusLabel, turnStateLabel, turnStateClass, worktreeHealthLabel, worktreeHealthTitle } from './presentation.js';
 import type { AgentEvent, AgentState, GitHubPRState, TokenUsage } from '../shared/protocol.js';
 
 function makeCompletedAgent(overrides: Partial<AgentState> = {}): AgentState {
@@ -288,6 +288,14 @@ describe('healthyStatusLabel', () => {
       { type: 'stop', sessionId: 's1', lastMessage: 'All done!' },
     ];
     expect(healthyStatusLabel(events, '2026-03-24T10:00:00.000Z')).toBe('done');
+  });
+
+  test('says the agent waits when its turn is still open after a stop', () => {
+    const events: AgentEvent[] = [{ type: 'stop', sessionId: 's1', lastMessage: 'Waiting for the tests.' }];
+    expect(healthyStatusLabel(events, undefined, 'running')).toBe('waiting on its own job');
+    expect(healthyStatusLabel(events, undefined, 'completed_turn')).toBe('done');
+    const ended: AgentEvent[] = [{ type: 'session_end', sessionId: 's1' }];
+    expect(healthyStatusLabel(ended, undefined, 'running')).toBe('done');
   });
 
   test('returns formatted duration when last event is not stop', () => {
@@ -677,6 +685,15 @@ describe('cacheHitRatio / formatCacheHit', () => {
     const u = usage({ inputTokens: 1, cacheReadTokens: 2 });
     expect(cacheHitRatio(u)).toBeCloseTo(2 / 3, 5);
     expect(formatCacheHit(u)).toBe('67%');
+  });
+});
+
+describe('formatCost', () => {
+  test('separates thousands and keeps small amounts as they were', () => {
+    expect(formatCost(64280.24)).toBe('$64,280.24');
+    expect(formatCost(999.5)).toBe('$999.50');
+    expect(formatCost(0.5)).toBe('$0.50');
+    expect(formatCost(0.0012)).toBe('$0.0012');
   });
 });
 

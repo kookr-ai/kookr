@@ -265,11 +265,15 @@ export function healthyDotClass(events: AgentEvent[]): 'done' | 'running' {
 }
 
 /**
- * Return the status label for a healthy agent row.
- * "done" if the last event is 'stop', formatted duration otherwise.
+ * Return the status label for a healthy agent row: the running time while the
+ * agent works, and once its turn has ended "done". The server keeps the turn
+ * state at `running` after a Stop only when the agent paused for work it started
+ * itself (a background job, a wake-up, a subagent); such a row says so.
  */
-export function healthyStatusLabel(events: AgentEvent[], startedAt?: string): string {
+export function healthyStatusLabel(events: AgentEvent[], startedAt?: string, turnState?: TurnState): string {
   const doneTypes: string[] = ['stop', 'stop_failure', 'session_end'];
+  const last = events[events.length - 1];
+  if (last?.type === 'stop' && turnState === 'running') return 'waiting on its own job';
   if (events.length > 0 && doneTypes.includes(events[events.length - 1].type)) {
     return 'done';
   }
@@ -462,8 +466,8 @@ export function formatDuration(startedAt?: string, endedAt?: string): string {
  */
 export function formatCost(costUsd: number): string {
   if (costUsd < 0.01) return `$${costUsd.toFixed(4)}`;
-  if (costUsd < 1) return `$${costUsd.toFixed(2)}`;
-  return `$${costUsd.toFixed(2)}`;
+  // Fixed locale: "$64,280.24" on every machine, whatever the browser's language.
+  return `$${costUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 /**

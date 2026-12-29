@@ -70,7 +70,7 @@ describe('footer account switcher', () => {
     server = installFakeAccountsServer(['pro'], 'pro');
     await mount();
     expect(q('[data-testid="account-chip"]')!.textContent).toContain('New tasks: pro');
-    expect(q('[data-testid="usage-quota-host-caption"]')!.textContent).toBe('Quota: host login');
+    expect(q('[data-testid="usage-quota-host-caption"]')!.textContent).toBe('Claude quota: host login');
   });
 
   test('popover: radio sets the default, out-of-quota account keeps a Test now button, Manage opens settings', async () => {

@@ -115,7 +115,7 @@ describe('navigation footer: spend and quota (#3561 slice 5b)', () => {
     expect(footer?.getAttribute('aria-label')).toBe('Spend and quota');
     expect(container.querySelector('[data-testid="system-usage-heading"]')).toBeNull();
     expect(footer?.querySelector('[data-testid="cost-24h-chip"]')?.textContent).toBe('$47.25 (24h)');
-    expect(footer?.querySelector('[data-testid="all-time-spend"]')?.textContent).toBe('$1234.50');
+    expect(footer?.querySelector('[data-testid="all-time-spend"]')?.textContent).toBe('$1,234.50');
 
     const fiveHour = footer?.querySelector<HTMLElement>('[data-testid="usage-quota-5h"]');
     expect(fiveHour?.querySelector('.usage-label-long')?.textContent).toBe('5-hour quota');

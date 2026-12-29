@@ -289,6 +289,15 @@ function summarize(agents) {
   return { statusCounts, severityCounts, findings, totalCost };
 }
 
+// Agents on a subscription report 0; without this count the total would read as
+// the cost of every agent listed.
+function countWithoutCost(agents) {
+  return agents.filter((agent) => {
+    const cost = agent.tokenUsage?.costUsd;
+    return !(typeof cost === 'number' && Number.isFinite(cost) && cost > 0);
+  }).length;
+}
+
 function hasFindingsAtOrAbove(summary, failOn) {
   if (failOn === 'none') return false;
   const thresholdIndex = SEVERITIES.indexOf(failOn);
@@ -1291,7 +1300,8 @@ function renderReport({ port, health, agents, readiness, degraded }) {
       lines.push(`Status:  ${statusLine}`);
     }
 
-    lines.push(`Cost:    ${formatCost(totalCost)}`);
+    const noCostCount = countWithoutCost(agents);
+    lines.push(`Cost:    ${formatCost(totalCost)}${noCostCount > 0 ? `  (${noCostCount} with no cost reported)` : ''}`);
   }
 
   // Automation kill-switch / SAFE MODE (issue #1710) — daily-digest line so

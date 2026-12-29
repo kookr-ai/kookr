@@ -267,6 +267,10 @@ export function OverviewEmptyState({
     0,
   );
   const showFleetCost = fleetCostUsd > 0;
+  // Agents on a subscription report a cost of 0 and some report none at all, so
+  // the sum alone would read as the cost of everything listed.
+  const noCostCount = liveAgents.filter((agent) => !((agent.tokenUsage?.costUsd ?? 0) > 0)).length;
+  const fleetCostText = `${formatCost(fleetCostUsd)} metered${noCostCount > 0 ? ` · ${noCostCount} with no cost reported` : ''}`;
   const showCreateScheduleCta = !hasAnyTask && schedules.length === 0;
   const recentCompleted = [...completed]
     .sort(compareCompletedAgents)
@@ -332,19 +336,19 @@ export function OverviewEmptyState({
                     type="button"
                     className="overview-runtime-mix-entry"
                     data-testid="overview-fleet-cost"
-                    title="Total cost across running, waiting, and completed agents"
-                    aria-label={`${formatCost(fleetCostUsd)} live spend. Open Cost Comparison`}
+                    title="Cost reported by running, waiting and finished agents. Agents on a subscription report none."
+                    aria-label={`${fleetCostText}. Open Cost Comparison`}
                     onClick={onOpenCostComparison}
                   >
-                    {formatCost(fleetCostUsd)} live spend
+                    {fleetCostText}
                   </button>
                 ) : (
                   <span
                     className="overview-runtime-mix-entry"
                     data-testid="overview-fleet-cost"
-                    title="Total cost across running, waiting, and completed agents"
+                    title="Cost reported by running, waiting and finished agents. Agents on a subscription report none."
                   >
-                    {formatCost(fleetCostUsd)} live spend
+                    {fleetCostText}
                   </span>
                 )}
               </>

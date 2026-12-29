@@ -400,9 +400,18 @@ describe('kookr-status renderReport', () => {
     expect(out).toContain('Kookr on port 4800');
     expect(out).toContain('Agents:  1');
     expect(out).toContain('Status:  inProgress=1');
-    expect(out).toContain('Cost:    $0.10');
+    expect(out.split('\n')).toContain('Cost:    $0.10');
     expect(out).toContain('No active findings.');
     expect(out).not.toContain('Findings (');
+  });
+
+  it('says how many agents reported no cost, so the total does not read as everyone\'s', () => {
+    const agent = (agentId: string, tokenUsage?: { costUsd: number }) => (
+      { agentId, taskName: agentId, taskStatus: 'inProgress', tokenUsage, anomaly: null }
+    );
+    const agents = [agent('metered', { costUsd: 4.02 }), agent('subscription', { costUsd: 0 }), agent('unknown')];
+    const out = renderReport({ port: 4800, health: baseHealth, agents });
+    expect(out.split('\n')).toContain('Cost:    $4.02  (2 with no cost reported)');
   });
 
   it('produces the expected line-by-line shape for a simple snapshot', () => {
@@ -424,7 +433,7 @@ describe('kookr-status renderReport', () => {
     expect(lines[1]).toMatch(/^Uptime:  \dm \d+s$/);
     expect(lines[2]).toBe('Agents:  1');
     expect(lines[3]).toBe('Status:  inProgress=1');
-    expect(lines[4]).toBe('Cost:    $0.00');
+    expect(lines[4]).toBe('Cost:    $0.00  (1 with no cost reported)');
     expect(lines[5]).toBe('');
     expect(lines[6]).toBe('No active findings.');
     expect(lines).toHaveLength(7);
@@ -3342,6 +3351,7 @@ describe('kookr-status main (integration-style)', () => {
         },
       },
     });
+    expect(Object.keys(envelope.details.summary).sort()).toEqual(['findings', 'severityCounts', 'statusCounts', 'totalCost']);
     expect(envelope.details.failOn).toBeUndefined();
     expect(envelope.details.highestSeverity).toBeUndefined();
     // No pipelineStarvation / staleProcesses / payloadDiet / firstHookMissTotal
