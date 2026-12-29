@@ -72,3 +72,34 @@ test('suppresses likely silence even when a hinted response contains glossary te
     .toEqual({ text: '', sentences: [], noSpeechProb: 0.9 });
   expect(fetch.mock.calls[0][1].body.get('prompt')).toBe(DEFAULT_VOCABULARY);
 });
+
+test('keeps transcript when leading segment looks like silence but a later segment has speech (#4687)', async () => {
+  fetch.mockResolvedValueOnce(Response.json({
+    text: 'Deploy the staging branch now.',
+    segments: [
+      { no_speech_prob: 0.92 },
+      { no_speech_prob: 0.03 },
+    ],
+    words: [
+      { word: 'Deploy', start: 1.0, end: 1.3 },
+      { word: 'the', start: 1.3, end: 1.4 },
+      { word: 'staging', start: 1.4, end: 1.8 },
+      { word: 'branch', start: 1.8, end: 2.1 },
+      { word: 'now.', start: 2.1, end: 2.4 },
+    ],
+  }));
+  const result = await whisperBackend.transcribe(new Float32Array(16000));
+  expect(result.text).toBe('Deploy the staging branch now.');
+  expect(result.sentences).toHaveLength(1);
+  expect(result.noSpeechProb).toBe(0.03);
+});
+
+test('suppresses transcript when every segment has high no_speech_prob (#4687)', async () => {
+  fetch.mockResolvedValueOnce(Response.json({
+    text: 'Thank you.',
+    segments: [{ no_speech_prob: 0.92 }, { no_speech_prob: 0.71 }],
+    words: [{ word: 'Thank', start: 0, end: 0.3 }, { word: 'you.', start: 0.3, end: 0.6 }],
+  }));
+  expect(await whisperBackend.transcribe(new Float32Array(16000)))
+    .toEqual({ text: '', sentences: [], noSpeechProb: 0.71 });
+});

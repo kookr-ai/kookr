@@ -45,6 +45,12 @@ export class AudioBuffer {
     this._trimmedSamples = 0;
     /** @type {Float32Array|null} */
     this._cachedBuffer = null;
+    /**
+     * Leftover byte from an odd-length 16-bit PCM chunk, prepended to the next
+     * chunk so sample boundaries stay aligned across WebSocket frames.
+     * @type {number|null}
+     */
+    this._pendingByte = null;
   }
 
   /**
@@ -63,15 +69,30 @@ export class AudioBuffer {
    * @returns {number} Current buffer duration in seconds
    */
   addChunk(pcmBytes) {
-    const sampleCount = pcmBytes.byteLength / 2;
+    if (!pcmBytes || pcmBytes.byteLength === 0) return this.duration();
+
+    let bytes = pcmBytes;
+    if (this._pendingByte !== null) {
+      const combined = new Uint8Array(1 + pcmBytes.byteLength);
+      combined[0] = this._pendingByte;
+      combined.set(pcmBytes, 1);
+      this._pendingByte = null;
+      bytes = combined;
+    }
+
+    if (bytes.byteLength % 2 !== 0) {
+      this._pendingByte = bytes[bytes.byteLength - 1];
+    }
+
+    const sampleCount = Math.floor(bytes.byteLength / 2);
     if (sampleCount === 0) return this.duration();
 
     // Node.js pooled Buffers can have odd byteOffset, which crashes
     // Int16Array (requires 2-byte alignment). Copy to an aligned buffer
     // when the offset is not a multiple of 2.
-    let aligned = pcmBytes;
-    if (pcmBytes.byteOffset % 2 !== 0) {
-      aligned = Buffer.from(pcmBytes);
+    let aligned = bytes;
+    if (bytes.byteOffset % 2 !== 0) {
+      aligned = new Uint8Array(bytes.subarray(0, sampleCount * 2));
     }
     const int16 = new Int16Array(
       aligned.buffer,
@@ -153,5 +174,6 @@ export class AudioBuffer {
     this._totalSamples = 0;
     this._trimmedSamples = 0;
     this._cachedBuffer = null;
+    this._pendingByte = null;
   }
 }

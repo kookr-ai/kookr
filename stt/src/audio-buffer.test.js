@@ -204,4 +204,77 @@ describe('AudioBuffer', () => {
       expect(ab.trimmedSamples).toBe(0);
     });
   });
+
+  describe('odd-length PCM chunk framing (#4687)', () => {
+    test('carries a trailing byte across chunks and keeps integer sample counts and cache reuse', () => {
+      const ab = new AudioBuffer(16000, 4);
+      const samples = [1000, -2000, 3000, 4000, 5000];
+      const full = Buffer.alloc(samples.length * 2);
+      samples.forEach((v, i) => full.writeInt16LE(v, i * 2));
+
+      // Split after 3 bytes (1 full sample + 1 leftover byte), then send the remaining 7 bytes.
+      ab.addChunk(full.subarray(0, 3));
+      expect(Number.isInteger(ab._totalSamples)).toBe(true);
+      expect(ab._totalSamples).toBe(1);
+      const firstAudio = ab.getAudio();
+      expect(firstAudio.length).toBe(1);
+      expect(ab.getAudio()).toBe(firstAudio);
+      expect(firstAudio[0]).toBeCloseTo(1000 / 32768, 4);
+
+      ab.addChunk(full.subarray(3));
+      expect(ab.trimmedSamples).toBe(1);
+      expect(Number.isInteger(ab.trimmedSamples)).toBe(true);
+      expect(ab._totalSamples).toBe(4);
+      const trimmed = ab.getAudio();
+      expect(trimmed.length).toBe(4);
+      expect(trimmed[0]).toBeCloseTo(-2000 / 32768, 4);
+      expect(trimmed[1]).toBeCloseTo(3000 / 32768, 4);
+      expect(trimmed[2]).toBeCloseTo(4000 / 32768, 4);
+      expect(trimmed[3]).toBeCloseTo(5000 / 32768, 4);
+    });
+
+    test('reassembles two 1-byte chunks into the exact Int16 sample', () => {
+      const ab = new AudioBuffer();
+      const single = Buffer.alloc(2);
+      single.writeInt16LE(16384, 0); // 0.5
+
+      ab.addChunk(single.subarray(0, 1));
+      expect(ab._totalSamples).toBe(0);
+      expect(ab.duration()).toBe(0);
+
+      ab.addChunk(single.subarray(1, 2));
+      expect(ab._totalSamples).toBe(1);
+      expect(ab.getAudio().length).toBe(1);
+      expect(ab.getAudio()[0]).toBeCloseTo(0.5, 5);
+    });
+
+    test('handles odd byteOffset together with odd byteLength', () => {
+      const ab = new AudioBuffer();
+      const raw = Buffer.alloc(5);
+      raw.writeInt16LE(1234, 0);
+      raw.writeInt16LE(5678, 2);
+      raw[4] = 0x00;
+      const unaligned = createPooledBuffer(raw, 1);
+
+      ab.addChunk(unaligned);
+      expect(ab._totalSamples).toBe(2);
+      expect(ab.getAudio()[0]).toBeCloseTo(1234 / 32768, 4);
+      expect(ab.getAudio()[1]).toBeCloseTo(5678 / 32768, 4);
+
+      ab.addChunk(Buffer.from([0x40])); // 0x4000 = 16384 -> 0.5
+      expect(ab._totalSamples).toBe(3);
+      expect(ab.getAudio()[2]).toBeCloseTo(0.5, 5);
+    });
+
+    test('clear() discards any pending trailing byte', () => {
+      const ab = new AudioBuffer();
+      ab.addChunk(Buffer.from([0xff]));
+      ab.clear();
+      const sample = Buffer.alloc(2);
+      sample.writeInt16LE(8192, 0);
+      ab.addChunk(sample);
+      expect(ab.getAudio().length).toBe(1);
+      expect(ab.getAudio()[0]).toBeCloseTo(0.25, 5);
+    });
+  });
 });
