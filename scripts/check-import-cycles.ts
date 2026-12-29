@@ -1,9 +1,9 @@
 import { readdir } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-// TypeScript 7's package root is version-only; parsing uses these subpaths.
-import * as ts from 'typescript/unstable/ast';
-import { API } from 'typescript/unstable/sync';
+// TypeScript 7's package root is version-only; parsing uses the stable subpaths (renamed from typescript/unstable/* in TS 7.1).
+import * as ts from 'typescript/ast';
+import { API } from 'typescript/sync';
 
 // Locks in the codebase's zero-import-cycle property (kookr#1829). A local gate
 // here is the cheapest way to stop AI-induced drift from silently
@@ -148,7 +148,7 @@ export async function buildImportGraph(files: string[], root = process.cwd()): P
   // and TSX). Keep parser startup inside the cleanup boundary as well.
   const api = new API({ cwd: resolve(root) });
   try {
-    const snapshot = api.updateSnapshot({ openFiles: files });
+    const snapshot = api.createSnapshot({ openFiles: files });
     try {
       for (const file of files) {
         const source = snapshot.getDefaultProjectForFile(file)?.program.getSourceFile(file);

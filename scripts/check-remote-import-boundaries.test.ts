@@ -160,10 +160,10 @@ describe('remote import boundaries', () => {
 
   // Regression for #1438: TypeScript 7 package reshape made the root export
   // version-only, so `ts.ScriptTarget.Latest` / `createSourceFile` throw under CI.
-  it('uses TypeScript 7 unstable parse APIs instead of the version-only package root', async () => {
+  it('uses TypeScript 7 ast/sync parse APIs instead of the version-only package root', async () => {
     const source = readFileSync(scriptPath, 'utf8');
-    expect(source).toMatch(/from ['"]typescript\/unstable\/ast['"]/);
-    expect(source).toMatch(/from ['"]typescript\/unstable\/sync['"]/);
+    expect(source).toMatch(/from ['"]typescript\/ast['"]/);
+    expect(source).toMatch(/from ['"]typescript\/sync['"]/);
     // Only flag real imports of the version-only package root — comments may mention it.
     expect(source).not.toMatch(/^\s*import\s+.*from\s+['"]typescript['"]/m);
     expect(source).not.toMatch(/createSourceFile\s*\(/);
@@ -180,10 +180,10 @@ describe('remote import boundaries', () => {
     expect(rootPackage.createSourceFile).toBeUndefined();
     expect(typeof rootPackage.version).toBe('string');
 
-    const { ScriptTarget } = await import('typescript/unstable/ast');
+    const { ScriptTarget } = await import('typescript/ast');
     expect(ScriptTarget?.Latest).toBeDefined();
 
-    // Empty fixture must parse cleanly (no TypeError) via the unstable API path.
+    // Empty fixture must parse cleanly (no TypeError) via the ast/sync API path.
     const root = mkdtempSync(join(tmpdir(), 'kookr-import-boundary-empty-'));
     try {
       mkdirSync(join(root, 'src/server'), { recursive: true });
