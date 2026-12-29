@@ -279,4 +279,36 @@ describe('extractFromGhCommand', () => {
       expect(extractFromGhCommand('gh pr create --fill --body "x"')?.bodySource).toEqual({ kind: 'inline', text: 'x' });
     });
   });
+
+  it('rejects repeated --body, --body-file, --base, and combined --body + --body-file (#4670)', () => {
+    expect(extractFromGhCommand('gh pr create --body "clean checklist" --body "evil"')?.bodySource).toMatchObject({
+      kind: 'unverifiable',
+      templateRequired: true,
+    });
+    expect(extractFromGhCommand('gh pr create --body "clean" -b "evil"')?.bodySource).toMatchObject({
+      kind: 'unverifiable',
+      templateRequired: true,
+    });
+    expect(extractFromGhCommand('gh pr create -b"clean" -b"evil"')?.bodySource).toMatchObject({
+      kind: 'unverifiable',
+      templateRequired: true,
+    });
+    expect(extractFromGhCommand('gh pr create --body-file clean.md --body-file evil.md')?.bodySource).toMatchObject({
+      kind: 'unverifiable',
+      templateRequired: true,
+    });
+    expect(extractFromGhCommand('gh pr create -F clean.md --body-file=evil.md')?.bodySource).toMatchObject({
+      kind: 'unverifiable',
+      templateRequired: true,
+    });
+    expect(extractFromGhCommand('gh pr create --body "clean" --body-file evil.md')?.bodySource).toMatchObject({
+      kind: 'unverifiable',
+      templateRequired: true,
+    });
+    expect(extractFromGhCommand('gh pr create --base main --base release --body "x"')?.base).toBeNull();
+    expect(extractFromGhCommand('gh pr create -Bmain -Brelease --body "x"')?.base).toBeNull();
+    expect(extractFromGhCommand('gh pr create --base "$(echo main)" --body "x"')?.base).toBeNull();
+    // A flag-looking value passed to --body must not be miscounted as another flag.
+    expect(extractFromGhCommand('gh pr create --body "-b"')?.bodySource).toEqual({ kind: 'inline', text: '-b' });
+  });
 });

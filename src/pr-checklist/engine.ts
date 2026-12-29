@@ -6,7 +6,7 @@
 // caps (S8). Fail-closed on repo-input errors is the caller's job (the CLI maps
 // a thrown collect error to a verification failure, not a soft skip — S2).
 
-import { readFile, realpath } from 'node:fs/promises';
+import { open, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import {
   compileTestGlobs,
@@ -401,7 +401,38 @@ export async function readConfined(root: string, absPath: string, cap: number): 
   if (rel.startsWith('..') || isAbsolute(rel)) {
     throw new ChecklistInputError('path escapes repository root');
   }
-  const buf = await readFile(real, { encoding: 'utf-8' });
-  if (buf.length > cap) throw new ChecklistInputError(OVERSIZED_FILE_MESSAGE);
-  return buf;
+  const st = await stat(real);
+  if (!st.isFile()) {
+    throw new ChecklistInputError('path is not a regular file');
+  }
+  if (st.size > cap) {
+    throw new ChecklistInputError(OVERSIZED_FILE_MESSAGE);
+  }
+  const fh = await open(real, 'r');
+  try {
+    const fst = await fh.stat();
+    if (!fst.isFile()) {
+      throw new ChecklistInputError('path is not a regular file');
+    }
+    if (fst.size > cap) {
+      throw new ChecklistInputError(OVERSIZED_FILE_MESSAGE);
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = Math.min(Math.max(fst.size + 1, 1), 65_536, cap + 1);
+    while (total <= cap) {
+      const remaining = cap + 1 - total;
+      const chunk = Buffer.allocUnsafe(Math.min(chunkSize, remaining));
+      const { bytesRead } = await fh.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      chunks.push(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+      total += bytesRead;
+    }
+    if (total > cap) {
+      throw new ChecklistInputError(OVERSIZED_FILE_MESSAGE);
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  } finally {
+    await fh.close();
+  }
 }

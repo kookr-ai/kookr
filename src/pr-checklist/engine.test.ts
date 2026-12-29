@@ -646,4 +646,25 @@ describe('declared test globs (testGlobs, #4257)', () => {
     const without = await collectAndVerify({ cwd: '/repo', base: 'main', body: null, gitRunner: gitFor(changes, false), readFileText: read });
     expect(without.results.find((r) => r.id === 'new-tests')?.summary).toMatch(/zz-new\.check\.ts/);
   });
+
+  it('readConfined enforces byte caps on multi-byte UTF-8 and rejects directories (#4670)', async () => {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { readConfined } = await import('./engine.js');
+    const root = mkdtempSync(join(tmpdir(), 'kookr-read-confined-'));
+    try {
+      const multi = join(root, 'euro.txt');
+      // 400 UTF-16 code units, 1200 UTF-8 bytes — must fail a 1024-byte cap.
+      writeFileSync(multi, '€'.repeat(400), 'utf8');
+      await expect(readConfined(root, multi, 1024)).rejects.toThrow(/exceeds/i);
+      expect(await readConfined(root, multi, 1200)).toBe('€'.repeat(400));
+
+      const sub = join(root, 'dir');
+      mkdirSync(sub);
+      await expect(readConfined(root, sub, 1024)).rejects.toThrow(/regular file/i);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

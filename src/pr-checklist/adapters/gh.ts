@@ -256,26 +256,32 @@ function repoTarget(args: string[]): string | null {
   return slug.join('/');
 }
 
-/** Value of `--flag value` / `--flag=value` / `-x value`; null if absent. Sets `expanded` on `$(...)`. */
-function flagValue(args: string[], names: string[]): { value: string | null; expanded: boolean } {
+/** Collect all values of `--long` / `-s` (plain, `=`, or attached short form). Stops at `--`. */
+function flagValues(args: string[], long: string, short: string): { values: string[]; expanded: boolean } {
+  const values: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
-    for (const name of names) {
-      if (a === name) {
-        const v = args[i + 1] ?? '';
-        return { value: v, expanded: hasExpansion(v) };
-      }
-      if (a.startsWith(`${name}=`)) {
-        const v = a.slice(name.length + 1);
-        return { value: v, expanded: hasExpansion(v) };
-      }
+    if (a === '--') break;
+    if (a === long || a === short) {
+      values.push(args[i + 1] ?? '');
+      i += 1;
+    } else if (a.startsWith(`${long}=`)) {
+      values.push(a.slice(long.length + 1));
+    } else if (a.startsWith(`${short}=`)) {
+      values.push(a.slice(short.length + 1));
+    } else if (a.startsWith(short) && !a.startsWith('--')) {
+      values.push(a.slice(short.length));
     }
   }
-  return { value: null, expanded: false };
+  return { values, expanded: values.some(hasExpansion) };
 }
 
 function hasFlag(args: string[], names: string[]): boolean {
-  return args.some((a) => names.some((n) => a === n || a.startsWith(`${n}=`)));
+  for (const a of args) {
+    if (a === '--') break;
+    if (names.some((n) => a === n || a.startsWith(`${n}=`))) return true;
+  }
+  return false;
 }
 
 /**
@@ -287,35 +293,77 @@ export function extractFromGhCommand(rawCommand: string): GhExtract | null {
   const args = ghPrCreateArgs(tokenize(command));
   if (args === null) return null;
 
-  const base = flagValue(args, ['--base', '-B']).value;
+  // gh (pflag) uses the LAST occurrence of repeated flags; refuse to guess so a
+  // clean first value can never mask a different submitted value (#4670).
+  const baseFlag = flagValues(args, '--base', '-B');
+  const base = baseFlag.values.length === 1 && !baseFlag.expanded ? baseFlag.values[0]! : null;
   const repo = repoTarget(args);
   // Any `$` or backtick may be something the shell expands (`--title "$TITLE"`,
   // `` `git log -1 --format=%s` ``); the text on the command is then not the
   // real title, so it is not checked at all.
   // gh keeps the LAST of a repeated --title; we refuse to guess (as for -R).
-  const titleFlag = flagValue(args, ['--title', '-t']);
-  const repeated = args.filter((a) => /^(?:--title|-t)(?:=|$)/.test(a)).length > 1;
-  const title = titleFlag.value === null || repeated || /[$`]/.test(titleFlag.value) ? null : titleFlag.value;
+  const titleFlag = flagValues(args, '--title', '-t');
+  const title =
+    titleFlag.values.length !== 1 || /[$`]/.test(titleFlag.values[0]!) ? null : titleFlag.values[0]!;
 
-  const file = flagValue(args, ['--body-file', '-F']);
-  if (file.value !== null) {
-    if (file.value === '-') {
+  const file = flagValues(args, '--body-file', '-F');
+  const body = flagValues(args, '--body', '-b');
+  if (file.values.length > 0 && body.values.length > 0) {
+    return {
+      base,
+      repo,
+      title,
+      bodySource: {
+        kind: 'unverifiable',
+        reason: 'both --body/-b and --body-file/-F supplied (ambiguous)',
+        templateRequired: true,
+      },
+    };
+  }
+  if (file.values.length > 1) {
+    return {
+      base,
+      repo,
+      title,
+      bodySource: {
+        kind: 'unverifiable',
+        reason: 'repeated --body-file/-F flag (ambiguous)',
+        templateRequired: true,
+      },
+    };
+  }
+  if (body.values.length > 1) {
+    return {
+      base,
+      repo,
+      title,
+      bodySource: {
+        kind: 'unverifiable',
+        reason: 'repeated --body/-b flag (ambiguous)',
+        templateRequired: true,
+      },
+    };
+  }
+
+  if (file.values.length === 1) {
+    const fileValue = file.values[0]!;
+    if (fileValue === '-') {
       return { base, repo, title, bodySource: { kind: 'unverifiable', reason: '--body-file -: body read from stdin' } };
     }
     if (file.expanded) {
       return { base, repo, title, bodySource: { kind: 'unverifiable', reason: '--body-file path contains a shell expansion' } };
     }
-    return { base, repo, title, bodySource: { kind: 'file', path: file.value } };
+    return { base, repo, title, bodySource: { kind: 'file', path: fileValue } };
   }
 
-  const body = flagValue(args, ['--body', '-b']);
-  if (body.value !== null) {
-    const heredoc = bodies.get(body.value);
+  if (body.values.length === 1) {
+    const bodyValue = body.values[0]!;
+    const heredoc = bodies.get(bodyValue);
     if (heredoc !== undefined) return { base, repo, title, bodySource: { kind: 'inline', text: heredoc } };
     if (body.expanded) {
       return { base, repo, title, bodySource: { kind: 'unverifiable', reason: '--body contains a shell expansion ($(…)/`…`)' } };
     }
-    return { base, repo, title, bodySource: { kind: 'inline', text: body.value } };
+    return { base, repo, title, bodySource: { kind: 'inline', text: bodyValue } };
   }
 
   // gh derives the body itself (commit messages) — it can never carry the repo
