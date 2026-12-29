@@ -125,8 +125,22 @@ export async function runSignalEmitCli(argv: string[]): Promise<number> {
       process.stderr.write(`signal-emit liveness: cannot read registry: ${err instanceof Error ? err.message : String(err)}\n`);
       return EXIT_USER_ERROR;
     }
+    if (flags.now === true) {
+      process.stderr.write('signal-emit liveness: --now requires an ISO timestamp\n');
+      return EXIT_USER_ERROR;
+    }
     const nowIso = str(flags, 'now');
-    const now = nowIso ? () => new Date(nowIso) : () => new Date();
+    let now: () => Date;
+    if (nowIso !== undefined) {
+      const parsedNow = new Date(nowIso);
+      if (nowIso.trim() === '' || !Number.isFinite(parsedNow.getTime())) {
+        process.stderr.write(`signal-emit liveness: invalid --now timestamp '${nowIso}'\n`);
+        return EXIT_USER_ERROR;
+      }
+      now = () => new Date(parsedNow.getTime());
+    } else {
+      now = () => new Date();
+    }
     const result = await runLivenessEmit({ dir, registry, now, ageMsOf: (entry) => artifactAgeMs(entry, now()) });
     process.stdout.write(`emitted ${result.emitted} liveness signal(s)\n`);
     return EXIT_OK;

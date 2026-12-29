@@ -23,6 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { homedir } from 'node:os';
+import { parseFiniteCliNumber } from './parse-cli-number.js';
 import {
   DEFAULT_FREE_SLOTS_THRESHOLD,
   QUEUE_FEEDER_SCHEMA,
@@ -147,15 +148,13 @@ export function parseQueueFeederArgs(argv: string[]): ParsedArgs {
       if (v === undefined) throw new QueueFeederUsageError(`option ${tok} requires a value`);
       return v;
     };
-    const eatNum = (label: string): number => {
-      const raw = eat();
-      const n = Number(raw);
-      if (!Number.isFinite(n)) {
-        throw new QueueFeederUsageError(`${label} must be a number (got ${raw})`);
-      }
-      return n;
-    };
+    const eatNum = (label: string): number =>
+      parseFiniteCliNumber(label, eat(), (msg) => new QueueFeederUsageError(msg));
     const valueOf = (prefix: string): string => (tok.includes('=') ? tok.slice(prefix.length) : eat());
+    const parseNum = (label: string, prefix: string): number =>
+      tok.includes('=')
+        ? parseFiniteCliNumber(label, tok.slice(prefix.length), (msg) => new QueueFeederUsageError(msg))
+        : eatNum(label);
 
     if (tok === '-h' || tok === '--help' || tok === 'help') {
       out.help = true;
@@ -172,20 +171,18 @@ export function parseQueueFeederArgs(argv: string[]): ParsedArgs {
     } else if (tok === '--kookr-dir' || tok.startsWith('--kookr-dir=')) {
       out.kookrDir = valueOf('--kookr-dir=');
     } else if (tok === '--free' || tok.startsWith('--free=')) {
-      out.free = tok.includes('=') ? Number(tok.slice('--free='.length)) : eatNum('--free');
-      if (!Number.isFinite(out.free) || out.free! < 0) {
+      out.free = parseNum('--free', '--free=');
+      if (out.free < 0) {
         throw new QueueFeederUsageError('--free must be a non-negative number');
       }
     } else if (tok === '--pending' || tok.startsWith('--pending=')) {
-      out.pending = tok.includes('=') ? Number(tok.slice('--pending='.length)) : eatNum('--pending');
-      if (!Number.isFinite(out.pending) || out.pending! < 0) {
+      out.pending = parseNum('--pending', '--pending=');
+      if (out.pending < 0) {
         throw new QueueFeederUsageError('--pending must be a non-negative number');
       }
     } else if (tok === '--free-threshold' || tok.startsWith('--free-threshold=')) {
-      out.freeThreshold = tok.includes('=')
-        ? Number(tok.slice('--free-threshold='.length))
-        : eatNum('--free-threshold');
-      if (!Number.isFinite(out.freeThreshold) || out.freeThreshold < 1) {
+      out.freeThreshold = parseNum('--free-threshold', '--free-threshold=');
+      if (out.freeThreshold < 1) {
         throw new QueueFeederUsageError('--free-threshold must be a positive number');
       }
     } else if (tok.startsWith('-') && tok !== '-') {

@@ -104,19 +104,19 @@ COMPACT=$(printf '%s' "$COMMAND" | tr '\n\r\t' '   ')
 
 DENY_REASON="Kookr production port ${GUARDED_PORT} is protected. Do not run ad hoc lsof/xargs/kill or manual server start commands against prod. Use pnpm prod:update for deploys, or pnpm prod:restart for an intentional restart."
 
-if printf '%s' "$COMPACT" | grep -Eq "lsof[[:space:]][^|;&]*-t[^|;&]*(:( )?|[[:space:]])${GUARDED_PORT}([[:space:]][^|;&]*)?[|;&].*\\b(xargs[[:space:]][^|;&]*kill|kill)\\b"; then
+if printf '%s' "$COMPACT" | grep -Eq "lsof[[:space:]][^|;&]*-t[^|;&]*(:( )?|[[:space:]])${GUARDED_PORT}([[:space:]][^|;&]*)?[|;&].*(^|[^[:alnum:]_])(xargs[[:space:]][^|;&]*kill|kill)([^[:alnum:]_]|$)"; then
   emit_deny "$DENY_REASON"
 fi
 
-if printf '%s' "$COMPACT" | grep -Eq "\\bkill\\b[^|;&]*\\\$\\([^)]*lsof[^)]*-t[^)]*(:( )?|[[:space:]])${GUARDED_PORT}([[:space:]][^)]*)?\\)"; then
+if printf '%s' "$COMPACT" | grep -Eq "(^|[^[:alnum:]_])kill([^[:alnum:]_]|$)[^|;&]*\\\$\\([^)]*lsof[^)]*-t[^)]*(:( )?|[[:space:]])${GUARDED_PORT}([[:space:]][^)]*)?\\)"; then
   emit_deny "$DENY_REASON"
 fi
 
-if printf '%s' "$COMPACT" | grep -Eq "\\bfuser\\b[^|;&]*-k[^|;&]*(${GUARDED_PORT}/tcp|[[:space:]]${GUARDED_PORT}([^0-9]|$))"; then
+if printf '%s' "$COMPACT" | grep -Eq "(^|[^[:alnum:]_])fuser([^[:alnum:]_]|$)[^|;&]*-k[^|;&]*(${GUARDED_PORT}/tcp|[[:space:]]${GUARDED_PORT}([^0-9]|$))"; then
   emit_deny "$DENY_REASON"
 fi
 
-if printf '%s' "$COMPACT" | grep -Eq "(^|[[:space:];])((KOOKR_)?PORT=${GUARDED_PORT}[[:space:]]+)?node\\b.*(dist/server/start\\.js|src/server/(start|index)\\.ts)"; then
+if printf '%s' "$COMPACT" | grep -Eq "(^|[[:space:];])((KOOKR_)?PORT=${GUARDED_PORT}[[:space:]]+)?node([^[:alnum:]_]|$).*(dist/server/start\\.js|src/server/(start|index)\\.ts)"; then
   emit_deny "$DENY_REASON"
 fi
 

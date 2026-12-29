@@ -17,6 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { parseFiniteCliNumber } from './parse-cli-number.js';
 import {
   computeCiBlindDebt,
   formatCiBlindDebtLogLine,
@@ -126,12 +127,12 @@ export function parseRetroVerifyArgs(argv: string[]): ParsedArgs {
       if (v === undefined) throw new RetroVerifyUsageError(`option ${tok} requires a value`);
       return v;
     };
-    const eatNum = (label: string): number => {
-      const raw = eat();
-      const n = Number(raw);
-      if (!Number.isFinite(n)) throw new RetroVerifyUsageError(`${label} must be a number (got ${raw})`);
-      return n;
-    };
+    const eatNum = (label: string): number =>
+      parseFiniteCliNumber(label, eat(), (msg) => new RetroVerifyUsageError(msg));
+    const parseNum = (label: string, prefix: string): number =>
+      tok.includes('=')
+        ? parseFiniteCliNumber(label, tok.slice(prefix.length), (msg) => new RetroVerifyUsageError(msg))
+        : eatNum(label);
 
     if (tok === '-h' || tok === '--help' || tok === 'help') {
       out.help = true;
@@ -146,15 +147,11 @@ export function parseRetroVerifyArgs(argv: string[]): ParsedArgs {
     } else if (tok === '--repo' || tok.startsWith('--repo=')) {
       out.repo = tok.includes('=') ? tok.slice('--repo='.length) : eat();
     } else if (tok === '--pr' || tok.startsWith('--pr=')) {
-      out.pr = tok.includes('=') ? Number(tok.slice('--pr='.length)) : eatNum('--pr');
-      if (!Number.isFinite(out.pr)) throw new RetroVerifyUsageError('--pr must be a number');
+      out.pr = parseNum('--pr', '--pr=');
     } else if (tok === '--reason' || tok.startsWith('--reason=')) {
       out.reason = tok.includes('=') ? tok.slice('--reason='.length) : eat();
     } else if (tok === '--limit' || tok.startsWith('--limit=')) {
-      out.limit = tok.includes('=')
-        ? Number(tok.slice('--limit='.length))
-        : eatNum('--limit');
-      if (!Number.isFinite(out.limit)) throw new RetroVerifyUsageError('--limit must be a number');
+      out.limit = parseNum('--limit', '--limit=');
     } else if (tok === '--repo-dir' || tok.startsWith('--repo-dir=')) {
       out.repoDir = tok.includes('=') ? tok.slice('--repo-dir='.length) : eat();
     } else if (tok === '--verify-cmd' || tok.startsWith('--verify-cmd=')) {

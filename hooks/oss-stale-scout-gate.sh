@@ -110,7 +110,7 @@ CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null) || CWD=""
 # Here-strings, not `printf … | grep -q`: under `set -o pipefail` a pipeline
 # whose reader exits early can report failure, which would turn "this is a
 # draft, allow it" into a deny.
-grep -qE '\bgh\s+pr\s+create\b' <<<"$COMMAND" || exit 0
+grep -qE '(^|[^[:alnum:]_])gh[[:space:]]+pr[[:space:]]+create([^[:alnum:]_]|$)' <<<"$COMMAND" || exit 0
 if grep -qE '(^|[[:space:]])--draft([[:space:]]|$)' <<<"$COMMAND"; then
   exit 0
 fi

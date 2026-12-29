@@ -51,7 +51,7 @@ if [ -z "$COMMAND" ]; then
 fi
 
 # --- Only match gh pr create (defense-in-depth — the `if` matcher already filters) ---
-if ! echo "$COMMAND" | grep -qE '\bgh\s+pr\s+create\b'; then
+if ! printf '%s\n' "$COMMAND" | grep -qE '(^|[^[:alnum:]_])gh[[:space:]]+pr[[:space:]]+create([^[:alnum:]_]|$)'; then
   exit 0
 fi
 

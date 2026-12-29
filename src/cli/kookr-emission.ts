@@ -31,6 +31,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
+import { parseFiniteCliNumber } from './parse-cli-number.js';
 import {
   DEFAULT_CONSTRAINED_BUDGET,
   DEFAULT_DEDUPE_SIMILARITY_THRESHOLD,
@@ -265,12 +266,12 @@ export function parseEmissionArgs(argv: string[]): ParsedArgs {
       if (v === undefined) throw new EmissionUsageError(`option ${tok} requires a value`);
       return v;
     };
-    const eatNum = (label: string): number => {
-      const raw = eat();
-      const n = Number(raw);
-      if (!Number.isFinite(n)) throw new EmissionUsageError(`${label} must be a number (got ${raw})`);
-      return n;
-    };
+    const eatNum = (label: string): number =>
+      parseFiniteCliNumber(label, eat(), (msg) => new EmissionUsageError(msg));
+    const parseNum = (label: string, prefix: string): number =>
+      tok.includes('=')
+        ? parseFiniteCliNumber(label, tok.slice(prefix.length), (msg) => new EmissionUsageError(msg))
+        : eatNum(label);
     const parseNonNegInt = (label: string, raw: string): number => {
       if (!/^\d+$/.test(raw)) {
         throw new EmissionUsageError(`${label} must be a non-negative integer (got ${raw})`);
@@ -303,15 +304,9 @@ export function parseEmissionArgs(argv: string[]): ParsedArgs {
     } else if (tok === '--repo' || tok.startsWith('--repo=')) {
       out.repo = tok.includes('=') ? tok.slice('--repo='.length) : eat();
     } else if (tok === '--requested' || tok.startsWith('--requested=')) {
-      out.requested = tok.includes('=')
-        ? Number(tok.slice('--requested='.length))
-        : eatNum('--requested');
-      if (!Number.isFinite(out.requested)) throw new EmissionUsageError('--requested must be a number');
+      out.requested = parseNum('--requested', '--requested=');
     } else if (tok === '--count' || tok.startsWith('--count=')) {
-      out.overrideCount = tok.includes('=')
-        ? Number(tok.slice('--count='.length))
-        : eatNum('--count');
-      if (!Number.isFinite(out.overrideCount)) throw new EmissionUsageError('--count must be a number');
+      out.overrideCount = parseNum('--count', '--count=');
     } else if (tok === '--expires-at' || tok.startsWith('--expires-at=')) {
       out.expiresAt = tok.includes('=') ? tok.slice('--expires-at='.length) : eat();
     } else if (tok === '--override-id' || tok.startsWith('--override-id=')) {
@@ -337,47 +332,19 @@ export function parseEmissionArgs(argv: string[]): ParsedArgs {
       const raw = tok.includes('=') ? tok.slice('--finding-key='.length) : eat();
       out.findingKey = parseFindingKey(raw);
     } else if (tok === '--threshold' || tok.startsWith('--threshold=')) {
-      out.threshold = tok.includes('=')
-        ? Number(tok.slice('--threshold='.length))
-        : eatNum('--threshold');
-      if (!Number.isFinite(out.threshold)) throw new EmissionUsageError('--threshold must be a number');
+      out.threshold = parseNum('--threshold', '--threshold=');
     } else if (tok === '--constrained' || tok.startsWith('--constrained=')) {
-      out.constrained = tok.includes('=')
-        ? Number(tok.slice('--constrained='.length))
-        : eatNum('--constrained');
-      if (!Number.isFinite(out.constrained)) {
-        throw new EmissionUsageError('--constrained must be a number');
-      }
+      out.constrained = parseNum('--constrained', '--constrained=');
     } else if (tok === '--drain-window' || tok.startsWith('--drain-window=')) {
-      out.drainWindow = tok.includes('=')
-        ? Number(tok.slice('--drain-window='.length))
-        : eatNum('--drain-window');
-      if (!Number.isFinite(out.drainWindow)) {
-        throw new EmissionUsageError('--drain-window must be a number');
-      }
+      out.drainWindow = parseNum('--drain-window', '--drain-window=');
     } else if (tok === '--drain-ratio' || tok.startsWith('--drain-ratio=')) {
-      out.drainRatio = tok.includes('=')
-        ? Number(tok.slice('--drain-ratio='.length))
-        : eatNum('--drain-ratio');
-      if (!Number.isFinite(out.drainRatio)) {
-        throw new EmissionUsageError('--drain-ratio must be a number');
-      }
+      out.drainRatio = parseNum('--drain-ratio', '--drain-ratio=');
     } else if (tok === '--drain-floor' || tok.startsWith('--drain-floor=')) {
-      out.drainFloor = tok.includes('=')
-        ? Number(tok.slice('--drain-floor='.length))
-        : eatNum('--drain-floor');
-      if (!Number.isFinite(out.drainFloor)) {
-        throw new EmissionUsageError('--drain-floor must be a number');
-      }
+      out.drainFloor = parseNum('--drain-floor', '--drain-floor=');
     } else if (tok === '--no-retro-verify-coupling') {
       out.retroVerifyCoupling = false;
     } else if (tok === '--retro-verify-threshold' || tok.startsWith('--retro-verify-threshold=')) {
-      out.retroVerifyDepthThreshold = tok.includes('=')
-        ? Number(tok.slice('--retro-verify-threshold='.length))
-        : eatNum('--retro-verify-threshold');
-      if (!Number.isFinite(out.retroVerifyDepthThreshold)) {
-        throw new EmissionUsageError('--retro-verify-threshold must be a number');
-      }
+      out.retroVerifyDepthThreshold = parseNum('--retro-verify-threshold', '--retro-verify-threshold=');
     } else if (tok === '--retro-verify-dir' || tok.startsWith('--retro-verify-dir=')) {
       out.retroVerifyDir = tok.includes('=')
         ? tok.slice('--retro-verify-dir='.length)
