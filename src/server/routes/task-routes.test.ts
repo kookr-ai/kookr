@@ -33,8 +33,17 @@ vi.mock('../use-cases/delete-task.js', async (importActual) => {
   };
 });
 
+vi.mock('../../core/lesson-decision.js', async (importActual) => {
+  const actual = await importActual<typeof import('../../core/lesson-decision.js')>();
+  return {
+    ...actual,
+    resolveTaskLessonDecision: vi.fn(actual.resolveTaskLessonDecision),
+  };
+});
+
 import { launchTask, ChromeValidationError, CwdValidationError, DrainModeError, EffortValidationError, AgentBlacklistedError, GrokAuthUnavailableError, ModelValidationError, ProfileValidationError, PendingQueueFullError, SpawnBurstLimitError, HostLoadAdmissionError, QuotaHeadroomAdmissionError } from '../launch-service.js';
 import { deleteTask } from '../use-cases/delete-task.js';
+import { resolveTaskLessonDecision } from '../../core/lesson-decision.js';
 import { registerTaskRoutes } from './task-routes.js';
 import { buildCoordinatorSnapshotState } from '../coordinator/detectors.js';
 import Database from 'better-sqlite3';
@@ -3141,6 +3150,80 @@ describe('POST /api/tasks/:id/signal', () => {
     });
     expect(res.status).toBe(409);
     expect(taskStore.getPendingSignal(task.id)).toBeUndefined();
+  });
+
+  test('re-checks task status after async lesson gate and skips onTaskOutcome when cancelled or deleted mid-flight (#4679)', async () => {
+    const prevGate = process.env.KOOKR_LESSON_DECISION_GATE;
+    process.env.KOOKR_LESSON_DECISION_GATE = '1';
+    const kookrDir = mkdtempSync(join(tmpdir(), 'kookr-signal-toctou-'));
+    try {
+      const taskStore = new TaskStore();
+      const onTaskOutcome = vi.fn();
+      const deps = { ...mkLoopDeps(taskStore), kookrDir, onTaskOutcome };
+      const app = mkApp(deps);
+
+      const cancelledTask = taskStore.createTask('Ship it', '/repo');
+      taskStore.startTask(cancelledTask.id);
+
+      vi.mocked(resolveTaskLessonDecision).mockImplementationOnce(async () => {
+        taskStore.cancelTask(cancelledTask.id);
+        return {
+          sessionsScanned: 0,
+          decision: 'no-kb-activity',
+          counts: { remember: 0, skip: 0 },
+          missingLogs: 0,
+          observed: { kbCalls: 0, skipCalls: 0 },
+        } as Awaited<ReturnType<typeof resolveTaskLessonDecision>>;
+      });
+
+      const cancelRes = await app.request(`/api/tasks/${cancelledTask.id}/signal`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'completion_ready' }),
+      });
+      expect(cancelRes.status).toBe(409);
+      expect(await cancelRes.json()).toMatchObject({ code: 'task_terminal' });
+      expect(taskStore.getPendingSignal(cancelledTask.id)).toBeUndefined();
+      expect(onTaskOutcome).not.toHaveBeenCalled();
+
+      const deletedTask = taskStore.createTask('Delete me', '/repo');
+      taskStore.startTask(deletedTask.id);
+
+      vi.mocked(resolveTaskLessonDecision).mockImplementationOnce(async () => {
+        taskStore.deleteTask(deletedTask.id);
+        return {
+          sessionsScanned: 0,
+          decision: 'no-kb-activity',
+          counts: { remember: 0, skip: 0 },
+          missingLogs: 0,
+          observed: { kbCalls: 0, skipCalls: 0 },
+        } as Awaited<ReturnType<typeof resolveTaskLessonDecision>>;
+      });
+
+      const deleteRes = await app.request(`/api/tasks/${deletedTask.id}/signal`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'completion_ready' }),
+      });
+      expect(deleteRes.status).toBe(404);
+      expect(onTaskOutcome).not.toHaveBeenCalled();
+
+      // If setPendingSignal itself returns false, onTaskOutcome must not fire.
+      const racedTask = taskStore.createTask('Race me', '/repo');
+      taskStore.startTask(racedTask.id);
+      vi.spyOn(taskStore, 'setPendingSignal').mockReturnValueOnce(false);
+      const raceRes = await app.request(`/api/tasks/${racedTask.id}/signal`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'completion_ready' }),
+      });
+      expect(raceRes.status).toBe(404);
+      expect(onTaskOutcome).not.toHaveBeenCalled();
+    } finally {
+      rmSync(kookrDir, { recursive: true, force: true });
+      if (prevGate === undefined) delete process.env.KOOKR_LESSON_DECISION_GATE;
+      else process.env.KOOKR_LESSON_DECISION_GATE = prevGate;
+    }
   });
 
   test('rejects a SharedTask id with 403', async () => {

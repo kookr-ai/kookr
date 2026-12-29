@@ -231,4 +231,34 @@ describe('createRoutes session-auth wiring (issue #804)', () => {
     });
     expect(res.status).toBe(404);
   });
+
+  it('CSRF guard rejects cookie auth paired with a bogus auth header when no nonce is sent (#4679)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sa = sessionAuth();
+    const app = createRoutes(makeDeps({ required: true, token: OWNER }, sa));
+    for (const badHeaders of [
+      { authorization: 'Bearer bogus' },
+      { 'x-kookr-api-token': 'bogus' },
+    ]) {
+      const res = await app.request('http://lan.example/api/does-not-exist', {
+        method: 'POST',
+        headers: {
+          cookie: `${SESSION_COOKIE_NAME}=${OWNER}`,
+          ...badHeaders,
+        },
+      });
+      expect(res.status).toBe(403);
+      expect((await res.json()).error).toBe('csrf-failed');
+    }
+
+    // Valid header auth alongside a bogus header still bypasses CSRF (#4520).
+    const dual = await app.request('http://lan.example/api/does-not-exist', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer supervisor-token',
+        'x-kookr-api-token': OWNER,
+      },
+    });
+    expect(dual.status).toBe(404);
+  });
 });

@@ -14,6 +14,7 @@ import { advertisedAgentTypes } from '../../core/agent-types.js';
 import { runSettingsExclusive } from '../settings-exclusive.js';
 import { fromDashboard, NOT_FROM_DASHBOARD } from './lucy-standing-orders-routes.js';
 import { DEFAULT_LUCY_AUTONOMY } from '../../shared/contracts/lucy-launch.js';
+import { parseJsonObject } from './shared.js';
 
 /**
  * Narrow dependency contract for the settings routes (issue #1463). Reuses the
@@ -55,8 +56,8 @@ export function registerSettingsRoutes(app: Hono, deps: SettingsRouteDeps): void
   app.put('/api/settings', async (c) => {
     if (!deps.settings) return c.json({ error: 'Settings not configured' }, 500);
     try {
-      const body = await c.req.json() as Record<string, unknown>;
-      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      const body = await parseJsonObject(c);
+      if (!body) {
         return c.json({ error: 'Body must be a JSON object' }, 400);
       }
 

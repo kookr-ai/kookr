@@ -1102,4 +1102,88 @@ Loop {{target}}.
       // behavior under test.
     });
   });
+
+  it('checks maxActiveTasks before cancelling the existing loop and credits an active replaced task (#4679)', async () => {
+    await withPlaybook(`---
+name: Loopable
+tags: [workflow, loopable]
+---
+
+Loop {{target}}.
+`, async (cwd) => {
+      const taskStore = new TaskStore();
+      const old = setupActiveLoop(taskStore, cwd);
+      taskStore.startTask(old.id);
+      const other1 = taskStore.createTask({ prompt: 'other 1', cwd });
+      taskStore.startTask(other1.id);
+      const other2 = taskStore.createTask({ prompt: 'other 2', cwd });
+      taskStore.startTask(other2.id);
+
+      const cancelReplacedTask = vi.fn(async () => undefined);
+      const deps = baseDeps(taskStore, {
+        cancelReplacedTask,
+        getMaxActiveTasks: () => 2,
+      });
+
+      // 3 active tasks including old; freeing old still leaves 2 >= 2.
+      await expect(replaceLoopedPlaybook(deps as never, {
+        replacedTaskId: old.id,
+        cwd,
+        playbookPath: 'workflow.md',
+        parameterValues: { target: 'repo' },
+      })).rejects.toMatchObject({ status: 409 });
+
+      expect(deps.ralphLoopService.cancelLoop).not.toHaveBeenCalled();
+      expect(cancelReplacedTask).not.toHaveBeenCalled();
+      expect(taskStore.getTask(old.id)?.ralphLoop?.status).toBe('running');
+      expect(taskStore.getTask(old.id)?.status).toBe('inProgress');
+
+      // Dropping to 2 active tasks including old: freeing old leaves 1 < 2, so replace succeeds.
+      taskStore.completeTask(other2.id);
+      const { replacedTaskId } = await replaceLoopedPlaybook(baseDeps(taskStore, {
+        cancelReplacedTask: vi.fn(async (id: string) => {
+          taskStore.cancelTask(id);
+        }),
+        getMaxActiveTasks: () => 2,
+      }) as never, {
+        replacedTaskId: old.id,
+        cwd,
+        playbookPath: 'workflow.md',
+        parameterValues: { target: 'repo' },
+      });
+      expect(replacedTaskId).toBe(old.id);
+    });
+  });
+
+  it('does not credit an open replaced task without a launch reservation (#4679)', async () => {
+    await withPlaybook(`---
+name: Loopable
+tags: [workflow, loopable]
+---
+
+Loop {{target}}.
+`, async (cwd) => {
+      const taskStore = new TaskStore();
+      // setupActiveLoop leaves old.status === 'open' (not counted in getActiveCount).
+      const old = setupActiveLoop(taskStore, cwd);
+      const other = taskStore.createTask({ prompt: 'other', cwd });
+      taskStore.startTask(other.id);
+
+      const cancelReplacedTask = vi.fn(async () => undefined);
+      const deps = baseDeps(taskStore, {
+        cancelReplacedTask,
+        getMaxActiveTasks: () => 1,
+      });
+
+      await expect(replaceLoopedPlaybook(deps as never, {
+        replacedTaskId: old.id,
+        cwd,
+        playbookPath: 'workflow.md',
+        parameterValues: { target: 'repo' },
+      })).rejects.toMatchObject({ status: 409 });
+
+      expect(deps.ralphLoopService.cancelLoop).not.toHaveBeenCalled();
+      expect(cancelReplacedTask).not.toHaveBeenCalled();
+    });
+  });
 });

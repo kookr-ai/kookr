@@ -358,13 +358,30 @@ export class HookIngestion implements HookEventInjector {
         // allocation.
         const origSeq = existing.result.sequence ?? 0;
         const eventId = mintEventId(kookrSessionId, origSeq);
-        const result = this.adapter.injectHookEvent(
-          kookrSessionId,
-          normalized,
-          existing.result.sequence,
-          { origin },
-        );
-        result.origin = origin;
+        let result: InjectHookEventResult;
+        try {
+          result = this.adapter.injectHookEvent(
+            kookrSessionId,
+            normalized,
+            existing.result.sequence,
+            { origin },
+          );
+          result.origin = origin;
+        } catch (err) {
+          this.recordInjectFailure({
+            kookrSessionId,
+            contentHash,
+            source,
+            sequence: origSeq,
+            eventId,
+            normalized,
+            origin,
+            startupReplay,
+            lagSample,
+            err,
+          });
+          throw err;
+        }
         if (isDeferredUnregistered(result)) {
           // Leave the pinned hydrated entry, meta, and ledger untouched until
           // the late-registered agent triggers replayDeferred (#4568).
@@ -435,43 +452,17 @@ export class HookIngestion implements HookEventInjector {
       // Adapters MUST NOT throw on a malformed payload, but if a different
       // bug surfaces, record a malformed ledger row and rethrow so callers
       // see the failure. Cache stays empty so a replay can retry.
-      const malformed: InjectHookEventResult = {
-        parseStatus: 'malformed',
-        agentType: 'claude-code',
-        error: err instanceof Error ? err.message : String(err),
-        origin,
-      };
-      this.bumpMeta(kookrSessionId, { duplicate: false, result: malformed });
-      this.emitParseDegradation({
-        kookrSessionId,
-        source,
-        eventId,
-        sequence,
-        result: malformed,
-        raw: normalized,
-        origin,
-        startupReplay,
-      });
-      this.writeLedger({
+      this.recordInjectFailure({
         kookrSessionId,
         contentHash,
         source,
         sequence,
-        rawBytes: normalized.length,
-        rawJson: normalized,
-        result: malformed,
-        projection: 'diagnostic_only',
-      });
-      hookIngestionDebug('event ingested %j', {
         eventId,
-        kookrSessionId,
-        sequence,
-        source,
-        ...(lagSample ? {
-          lagMs: lagSample.lagMs,
-          writeTimestampSource: lagSample.writeTimestampSource,
-        } : {}),
-        parseStatus: malformed.parseStatus,
+        normalized,
+        origin,
+        startupReplay,
+        lagSample,
+        err,
       });
       throw err;
     }
@@ -518,11 +509,13 @@ export class HookIngestion implements HookEventInjector {
     const contentHash = createHash('sha256').update(normalized).digest('hex');
     const key = `${kookrSessionId}::${contentHash}`;
     const pending = this.deferredMeta.get(key);
-    this.deferredMeta.delete(key);
     const now = this.now();
     const existing = this.cache.get(key);
     const isHydrated = existing?.hydrated === true || pending?.hydrated === true;
-    if (existing && !existing.hydrated && existing.ts >= now - this.dedupTtlMs) return;
+    if (existing && !existing.hydrated && existing.ts >= now - this.dedupTtlMs) {
+      this.deferredMeta.delete(key);
+      return;
+    }
 
     const effectiveSequence = existing?.hydrated
       ? (existing.result.sequence ?? pending?.sequence ?? sequence ?? this.nextSequence(kookrSessionId))
@@ -537,6 +530,7 @@ export class HookIngestion implements HookEventInjector {
       result = this.adapter.injectHookEvent(kookrSessionId, normalized, effectiveSequence, { origin });
       result.origin = origin;
     } catch (err) {
+      this.deferredMeta.delete(key);
       const malformed: InjectHookEventResult = {
         parseStatus: 'malformed',
         agentType: 'claude-code',
@@ -563,8 +557,11 @@ export class HookIngestion implements HookEventInjector {
     }
 
     if (isDeferredUnregistered(result)) {
+      // Preserve deferredMeta so a later replay keeps the original source,
+      // eventId, and sequence (issue #4679).
       return;
     }
+    this.deferredMeta.delete(key);
     this.recordDispatchedOutcome({
       kookrSessionId,
       contentHash,
@@ -580,6 +577,59 @@ export class HookIngestion implements HookEventInjector {
       lagSample: null,
       projectionOverride: isHydrated ? 'diagnostic_only' : undefined,
       skipAuditTail: isHydrated,
+    });
+  }
+
+  private recordInjectFailure(args: {
+    kookrSessionId: string;
+    contentHash: string;
+    source: 'file' | 'http';
+    sequence: number;
+    eventId: string;
+    normalized: string;
+    origin: EventOrigin;
+    startupReplay: boolean;
+    lagSample?: { lagMs: number; writeTimestampSource: HookWriteTimestampSource } | null;
+    err: unknown;
+  }): void {
+    const { kookrSessionId, contentHash, source, sequence, eventId, normalized, origin, startupReplay, lagSample, err } = args;
+    const malformed: InjectHookEventResult = {
+      parseStatus: 'malformed',
+      agentType: 'claude-code',
+      error: err instanceof Error ? err.message : String(err),
+      origin,
+    };
+    this.bumpMeta(kookrSessionId, { duplicate: false, result: malformed });
+    this.emitParseDegradation({
+      kookrSessionId,
+      source,
+      eventId,
+      sequence,
+      result: malformed,
+      raw: normalized,
+      origin,
+      startupReplay,
+    });
+    this.writeLedger({
+      kookrSessionId,
+      contentHash,
+      source,
+      sequence,
+      rawBytes: normalized.length,
+      rawJson: normalized,
+      result: malformed,
+      projection: 'diagnostic_only',
+    });
+    hookIngestionDebug('event ingested %j', {
+      eventId,
+      kookrSessionId,
+      sequence,
+      source,
+      ...(lagSample ? {
+        lagMs: lagSample.lagMs,
+        writeTimestampSource: lagSample.writeTimestampSource,
+      } : {}),
+      parseStatus: malformed.parseStatus,
     });
   }
 
