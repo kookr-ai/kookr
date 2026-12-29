@@ -127,15 +127,20 @@ to say or write it, and in the trial below she never did.
 | Time | 30 s | The model call in progress is cancelled |
 | Silence from the provider on a model call | 12 s | A call that has sent no data of any kind by then (no text, no look-up and no reasoning) is cancelled and counts as a failure (see below) |
 | Tokens read and written | 40,000 | No further model call is made |
+| Monthly Lucy budget | Rolling 30-day USD cap | Checked after at least one model call has run, before the next call; stops the turn with `budget_cap` when the ledger is at `hard_cap` or the turn's accumulated cost would push the 30-day total to the cap |
 | Look-ups from one model call | 4 | Any beyond the fourth are dropped |
 | Turns running at once, over all conversations | 4 | A further request is refused with `429` |
 
 The limits are checked before each model call. The time limit also cancels a model call that is in
 progress, and it stops waiting for a look-up that is still running.
 
-When a limit ends a turn, her last sentence says so ("I ran out of steps before I could finish, so
+When a turn limit ends a turn, her last sentence says so ("I ran out of steps before I could finish, so
 please ask me something narrower."), and the `done` event carries `step_cap`, `time_cap` or
-`token_cap`.
+`token_cap`. When the rolling 30-day monthly Lucy budget is reached mid-turn (including when this turn's
+accumulated reported and estimated cost would push the spend ledger over the cap, because the ledger
+records a turn only after it finishes), no further model call runs; she says "Monthly Lucy budget reached
+($spent / $limit), so I stopped." and the `done` event carries `end: "budget_cap"` and that sentence in
+`reason`.
 
 ## When her model does not answer
 
@@ -607,7 +612,8 @@ or task requests must not leave the machine, leave the setting off.
 - **Interaction log.** Each turn adds one line of kind `operator_turn` to
   `~/.kookr/lucy-interactions.jsonl`: what was asked, what she said (both with secret-looking tokens
   replaced), the names of the look-ups she made, how the turn ended, the model and provider, time to
-  first text, total time, tokens and cost, and `fallback: "board"` when her model failed and the reply was
+  first text, total time, tokens, cost and `costBasis` (`"reported"`, `"estimated"`, `"mixed"`, or
+  `"none"`), and `fallback: "board"` when her model failed and the reply was
   written from the board. What the look-ups returned is not recorded. The log follows
   the existing setting **Keep a local log of Lucy's interactions**.
 - **What she did to a task.** Every step of a proposal about an existing task adds a line of kind

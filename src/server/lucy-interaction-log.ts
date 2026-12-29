@@ -37,6 +37,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { appendJsonlWithRotation, type JsonlRotationOptions } from '../core/jsonl-rotation.js';
+import type { LucyCostBasis } from '../shared/contracts/diagnostic.js';
 import { LUCY_OPERATOR_ACTOR_ID } from '../shared/contracts/lucy-launch.js';
 import type { SpeakAgentFallbackReason } from '../shared/contracts/speech.js';
 
@@ -109,6 +110,8 @@ export interface LucyOperatorTurnRecordInput {
   inputTokens: number;
   outputTokens: number;
   costUsd?: number;
+  /** Basis of `costUsd`: `'reported'`, `'estimated'`, `'mixed'`, or `'none'` when `costUsd` is absent. */
+  costBasis?: LucyCostBasis;
   askedWords: number;
   answerWords: number;
 }
@@ -348,7 +351,7 @@ const LIVE_TURN_FIELDS = [
 
 const OPERATOR_TURN_FIELDS = [
   'conversationId', 'end', 'reason', 'fallback', 'asked', 'answer', 'model', 'provider', 'steps',
-  'firstTextMs', 'totalMs', 'inputTokens', 'outputTokens', 'costUsd', 'askedWords', 'answerWords',
+  'firstTextMs', 'totalMs', 'inputTokens', 'outputTokens', 'costUsd', 'costBasis', 'askedWords', 'answerWords',
 ] as const;
 
 const LAUNCH_FIELDS = [
