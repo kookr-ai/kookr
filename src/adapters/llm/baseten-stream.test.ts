@@ -63,6 +63,15 @@ describe('SseDeltaParser', () => {
     expect(p.push(`data: ${delta('tail')}`)).toEqual([]);
     expect(p.end()).toEqual(['tail']);
   });
+
+  it('ignores negative token counts and cost without clobbering prior usage (#4683)', () => {
+    const p = new SseDeltaParser();
+    p.push(sse(JSON.stringify({ choices: [], usage: { prompt_tokens: -10, completion_tokens: -5, prompt_tokens_details: { cached_tokens: -2 }, cost: -9.9 } })));
+    expect(p.usage).toEqual({ inputTokens: 0, outputTokens: 0, costUsd: null });
+    p.push(sse(JSON.stringify({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 3 }, cost: 0.02 } })));
+    p.push(sse(JSON.stringify({ choices: [], usage: { prompt_tokens: -1, completion_tokens: -2, prompt_cache_hit_tokens: -3, cost: -4 } })));
+    expect(p.usage).toEqual({ inputTokens: 10, cachedInputTokens: 3, outputTokens: 5, costUsd: 0.02 });
+  });
 });
 
 describe('streamBasetenChat', () => {
@@ -224,6 +233,32 @@ describe('streamBasetenChat', () => {
     }) as unknown as typeof fetch;
     await expect(collect(streamBasetenChat(CONFIG, { messages: [], timeoutMs: 20 }, fetchImpl)))
       .rejects.toMatchObject({ kind: 'timeout' });
+  });
+
+  it('classifies a stalled or aborted error-body read as timeout/aborted instead of http (#4683)', async () => {
+    const stalledFetch = (async (_u: string, init: RequestInit) => ({
+      ok: false,
+      status: 500,
+      text: () => new Promise<string>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      }),
+    })) as unknown as typeof fetch;
+    await expect(collect(streamBasetenChat(CONFIG, { messages: [], timeoutMs: 20 }, stalledFetch)))
+      .rejects.toMatchObject({ kind: 'timeout' });
+
+    const ac = new AbortController();
+    const abortedFetch = (async (_u: string, init: RequestInit) => ({
+      ok: false,
+      status: 500,
+      text: () => {
+        queueMicrotask(() => ac.abort());
+        return new Promise<string>((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+      },
+    })) as unknown as typeof fetch;
+    await expect(collect(streamBasetenChat(CONFIG, { messages: [], signal: ac.signal }, abortedFetch)))
+      .rejects.toMatchObject({ kind: 'aborted' });
   });
 });
 

@@ -206,7 +206,7 @@ export const MAX_TASK_CHANGES_FILES = 40;
 export const MAX_TASK_CHANGES_CHARS = 3000;
 const MAX_TASK_CHANGE_SUBJECT_CHARS = 200;
 const MAX_TASK_CHANGE_PATH_CHARS = 4096;
-/** What `read_pr` sends: untrusted PR titles, unresolved threads, and revert failing test lines capped at 3500 chars. */
+/** What `read_pr` sends: untrusted PR titles, integration branch, check names, unresolved threads, and revert failing test lines capped at 3500 chars. */
 export const MAX_TASK_PR_CHARS = 3500;
 const MAX_PR_CHECK_NAMES = 20;
 const MAX_PR_THREADS = 20;
@@ -401,7 +401,7 @@ function describeTaskPullRequests(task: LucyBoardTask, prs: readonly LucyTaskPul
       `review: ${review}`,
     ];
     if (pr.delivery) {
-      let delivery = `${pr.delivery.stage} (${cleanSingleLine(pr.delivery.integrationBranch, 60)})`;
+      let delivery = pr.delivery.stage;
       if (pr.delivery.attempt !== undefined) {
         delivery += pr.delivery.maxAttempts !== undefined
           ? `, revert attempt ${pr.delivery.attempt}/${pr.delivery.maxAttempts}`
@@ -411,13 +411,19 @@ function describeTaskPullRequests(task: LucyBoardTask, prs: readonly LucyTaskPul
       parts.push(`delivery: ${delivery}`);
     }
     headerLines.push(`- ${parts.join(' · ')}`);
-    const failing = formatCheckNames('  Failing checks', pr.failingChecks);
-    if (failing) headerLines.push(failing);
-    const pending = formatCheckNames('  Pending checks', pr.pendingChecks);
-    if (pending) headerLines.push(pending);
+    if (pr.failingChecks.length > 0) headerLines.push(`  Failing checks: ${pr.failingChecks.length}`);
+    if (pr.pendingChecks.length > 0) headerLines.push(`  Pending checks: ${pr.pendingChecks.length}`);
     headerLines.push(`  Unresolved threads: ${pr.unresolvedThreads.length}`);
 
     const block: string[] = [`PR #${pr.number} title: ${cleanSingleLine(pr.title, MAX_PR_TITLE_CHARS)}`];
+    if (pr.delivery?.integrationBranch) {
+      const branch = cleanSingleLine(pr.delivery.integrationBranch, 60);
+      if (branch) block.push(`Integration branch: ${branch}`);
+    }
+    const failing = formatCheckNames('Failing checks', pr.failingChecks);
+    if (failing) block.push(failing);
+    const pending = formatCheckNames('Pending checks', pr.pendingChecks);
+    if (pending) block.push(pending);
     for (const thread of pr.unresolvedThreads.slice(0, MAX_PR_THREADS)) {
       const hasLine = typeof thread.line === 'number' && Number.isInteger(thread.line) && thread.line > 0;
       const loc = thread.path ? `${cleanSingleLine(thread.path, 120)}${hasLine ? `:${thread.line}` : ''} ` : '';

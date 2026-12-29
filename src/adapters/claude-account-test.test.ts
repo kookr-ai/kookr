@@ -210,6 +210,31 @@ describe('testClaudeAccount', () => {
     expect((run.mock.calls[0] as unknown as [string, string[], NodeJS.ProcessEnv])[2].CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
   });
 
+  test('strips server-only credentials and non-inheritable agent env markers (#4676)', async () => {
+    const run = vi.fn(async () => probe(0, 'OK'));
+    await testClaudeAccount(registry, 'work', {
+      env: {
+        PATH: '/bin',
+        CLAUDE_CODE_CHILD_SESSION: '1',
+        CLAUDE_CODE_ENTRYPOINT: 'sdk-cli',
+        KOOKR_DISCORD_WEBHOOK_URL: 'https://discord.example/hook',
+        KOOKR_TELEGRAM_BOT_TOKEN: 'tg-secret',
+        KOOKR_RELAY_ADMIN_TOKEN: 'relay-secret',
+        KOOKR_HERMES_OBSERVER_TOKEN: 'hermes-secret',
+      },
+      run,
+    });
+    const receivedEnv = (run.mock.calls[0] as unknown as [string, string[], NodeJS.ProcessEnv])[2];
+    expect(receivedEnv.PATH).toBe('/bin');
+    expect(receivedEnv.CLAUDE_CODE_OAUTH_TOKEN).toBe(TOKEN);
+    expect(receivedEnv.CLAUDE_CODE_CHILD_SESSION).toBeUndefined();
+    expect(receivedEnv.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
+    expect(receivedEnv.KOOKR_DISCORD_WEBHOOK_URL).toBeUndefined();
+    expect(receivedEnv.KOOKR_TELEGRAM_BOT_TOKEN).toBeUndefined();
+    expect(receivedEnv.KOOKR_RELAY_ADMIN_TOKEN).toBeUndefined();
+    expect(receivedEnv.KOOKR_HERMES_OBSERVER_TOKEN).toBeUndefined();
+  });
+
   test('an unknown account throws unknown_account', () => {
     expect(() => testClaudeAccount(registry, 'nope', { run: async () => probe(0, 'OK') })).toThrow(ClaudeAccountError);
   });

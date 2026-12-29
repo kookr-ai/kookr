@@ -112,5 +112,19 @@ function getDefaultCodexConfigPath(): string {
 }
 
 function escapeTomlBasicString(value: string): string {
-  return value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+  // TOML basic strings require escaping backslash, quote, and control chars
+  // (U+0000-U+001F and U+007F) so paths with newlines/CR/tabs cannot inject
+  // extra config lines or break idempotent section lookup (#4683).
+  return value.replace(/[\u0000-\u001f\u007f"\\]/g, (ch) => {
+    switch (ch) {
+      case '\\': return '\\\\';
+      case '"': return '\\"';
+      case '\b': return '\\b';
+      case '\t': return '\\t';
+      case '\n': return '\\n';
+      case '\f': return '\\f';
+      case '\r': return '\\r';
+      default: return `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`;
+    }
+  });
 }

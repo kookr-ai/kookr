@@ -34,8 +34,8 @@ function serviceField(service: LucyChatService): Pick<LucyModelErrorDetail, 'ser
   return service === 'OpenRouter' ? {} : { service };
 }
 
-function finiteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+function nonNegativeFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 /**
@@ -150,16 +150,14 @@ export class LucyChatStreamParser {
       throw new LucyModelError('provider', line, errorDetail.status, errorDetail);
     }
     if (chunk.usage) {
-      const cached = finiteNumber(chunk.usage.prompt_tokens_details?.cached_tokens)
-        ?? finiteNumber(chunk.usage.prompt_cache_hit_tokens);
-      const cachedInputTokens = cached !== null && cached >= 0
-        ? cached
-        : this.usage.cachedInputTokens;
+      const cachedInputTokens = nonNegativeFiniteNumber(chunk.usage.prompt_tokens_details?.cached_tokens)
+        ?? nonNegativeFiniteNumber(chunk.usage.prompt_cache_hit_tokens)
+        ?? this.usage.cachedInputTokens;
       this.usage = {
-        inputTokens: finiteNumber(chunk.usage.prompt_tokens) ?? this.usage.inputTokens,
+        inputTokens: nonNegativeFiniteNumber(chunk.usage.prompt_tokens) ?? this.usage.inputTokens,
         ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-        outputTokens: finiteNumber(chunk.usage.completion_tokens) ?? this.usage.outputTokens,
-        costUsd: finiteNumber(chunk.usage.cost) ?? this.usage.costUsd,
+        outputTokens: nonNegativeFiniteNumber(chunk.usage.completion_tokens) ?? this.usage.outputTokens,
+        costUsd: nonNegativeFiniteNumber(chunk.usage.cost) ?? this.usage.costUsd,
       };
     }
 
@@ -251,6 +249,9 @@ export async function* streamLucyChat(
     }
     if (!res.ok) {
       const body = await res.text().catch(() => '');
+      // Re-check stall/abort after reading the error body: res.text() rejections are
+      // swallowed above, so a stalled/aborted error response would otherwise look like HTTP (#4683).
+      if (stalled || request.signal?.aborted) throw failure(undefined);
       // The message is for the server log only (the loop never forwards it). The key is in a header, never the body.
       // The body's `error.metadata` gives the provider's name and codes, kept as short checked fields.
       let metadata: unknown;
