@@ -295,7 +295,7 @@ export function buildLucyLookSource(
 export function buildLucyOperator(
   deps: RouteDeps,
   wiring: LucyActionWiring = {},
-  pullRequests: PullRequestChanges = new PullRequestChanges(),
+  pullRequests: PullRequestChanges = deps.pullRequestChanges ?? new PullRequestChanges(),
 ): LucyOperatorRouteDeps['lucyOperator'] {
   const config = deps.lucyOperatorConfig;
   if (!config || !config.enabled) return undefined;

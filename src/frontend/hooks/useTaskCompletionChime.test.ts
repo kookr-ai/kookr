@@ -157,7 +157,7 @@ describe('useTaskCompletionChime', () => {
         currentTime: 0,
         state: 'running',
         destination: {},
-        close: vi.fn(),
+        close: vi.fn().mockResolvedValue(undefined),
         createOscillator: () => ({
           connect: vi.fn(),
           frequency: { value: 0 },

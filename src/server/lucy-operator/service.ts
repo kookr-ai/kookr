@@ -242,6 +242,7 @@ export function createLucyOperator(deps: LucyOperatorDeps): LucyOperatorService 
       inputTokens: done.inputTokens,
       outputTokens: done.outputTokens,
       ...(done.costUsd !== null ? { costUsd: done.costUsd } : {}),
+      ...(done.costBasis !== undefined ? { costBasis: done.costBasis } : {}),
       askedWords: countSpokenWords(asked),
       answerWords: said ? countSpokenWords(said) : 0,
     });

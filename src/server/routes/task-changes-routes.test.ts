@@ -1,11 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gitExecEnv } from '../../core/git-helpers.js';
-import type { TaskChangesRouteDeps } from './shared.js';
+import { taskHandles } from '../../core/lucy-operator/board.js';
+import type { LucyTurnEvent } from '../../shared/contracts/lucy-turn.js';
+import { createRoutes } from '../routes.js';
+import type { RouteDeps, TaskChangesRouteDeps } from './shared.js';
 import { registerTaskChangesRoutes } from './task-changes-routes.js';
 import { PR_FILES_PER_PAGE, PullRequestChanges, type PullRequestFile, type PullRequestFilesPage } from '../task-changes-pr.js';
 
@@ -230,5 +234,102 @@ describe('the pull request fallback once the worktree is gone (#4024 slice 3)', 
     const body = await (await app.request('/api/tasks/t1/changes')).json();
     expect(body.source).toBeUndefined();
     expect(fetchPage).not.toHaveBeenCalled();
+  });
+
+  it('shares one PullRequestChanges cache between Changes tab and Lucy read_task_changes in createRoutes (#4696)', async () => {
+    const task = {
+      id: 't1',
+      name: 'Gone worktree PR task',
+      status: 'completed' as const,
+      prompt: 'Check the PR',
+      cwd: undefined,
+      agentType: 'claude-code',
+      createdAt: new Date('2026-11-16T12:00:00Z'),
+      updatedAt: new Date('2026-11-16T13:00:00Z'),
+      sessions: [{ tmuxSession: 'agent-1', cwd: path.join(root, 'removed-worktree'), gitBranch: 'feat-gone', lastStatus: 'completed' }],
+    };
+    const code = taskHandles([task]).get(task.id)!;
+    const sse = (chunk: unknown): string => `data: ${JSON.stringify(chunk)}\n\n`;
+    const received: Array<{ body: { messages: Array<{ role: string; content?: string }> } }> = [];
+    const replies = [
+      [
+        sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'read_task_changes', arguments: JSON.stringify({ task: code }) } }] }, finish_reason: 'tool_calls' }] }),
+        sse({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } }),
+      ],
+      [
+        sse({ choices: [{ delta: { content: 'Reviewed.' } }] }),
+        sse({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2 } }),
+      ],
+    ];
+    const provider = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => { raw += chunk; });
+      req.on('end', () => {
+        received.push({ body: JSON.parse(raw) });
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        for (const part of replies.shift() ?? []) res.write(part);
+        res.end('data: [DONE]\n\n');
+      });
+    });
+    await new Promise<void>((resolve) => provider.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = provider.address();
+      if (!addr || typeof addr !== 'object') throw new Error('Fake provider failed to listen');
+      const fetchPage = vi.fn<PullRequestFilesPage>(async () => FILES);
+      let nowMs = Date.parse('2026-11-16T13:05:00Z');
+      const app = createRoutes({
+        frontendDir: '/nonexistent-frontend',
+        serverCwd: root,
+        serverPort: 4800,
+        kookrDir: root,
+        pullRequestChanges: new PullRequestChanges(fetchPage, () => nowMs),
+        taskStore: {
+          viewTasks: () => [task],
+          getTask: (id: string) => (id === task.id ? task : undefined),
+          getLifetimeSpendUsd: () => 0,
+        },
+        queue: { inspectActive: () => [] },
+        githubStateStore: {
+          getReferences: () => [],
+          getAllPRStates: () => [],
+          getTaskState: () => ({ prs: [OWN_PR], issues: [] }),
+        },
+        lucyOperatorConfig: {
+          enabled: true,
+          ok: true,
+          warnings: [],
+          model: {
+            apiKey: 'test-key',
+            model: 'test/model',
+            baseUrl: `http://127.0.0.1:${addr.port}`,
+            providers: [],
+            reasoning: 'medium',
+          },
+        },
+      } as unknown as RouteDeps);
+
+      const changesRes = await app.request('http://localhost/api/tasks/t1/changes');
+      expect(changesRes.status).toBe(200);
+      expect(await changesRes.json()).toMatchObject({ kind: 'ok', source: 'pull_request', pullRequest: { number: 4070 } });
+      expect(fetchPage).toHaveBeenCalledTimes(1);
+
+      nowMs += 30_000;
+      const turnRes = await app.request('http://localhost/api/lucy/turn', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'What did it change?', conversationId: 'conv-pr-cache' }),
+      });
+      expect(turnRes.status).toBe(200);
+      const events = (await turnRes.text()).trim().split('\n').map((line) => JSON.parse(line) as LucyTurnEvent);
+      expect(events.some((e) => e.type === 'tool_result' && e.name === 'read_task_changes' && e.ok)).toBe(true);
+      expect(events.at(-1)).toMatchObject({ type: 'done', end: 'answered' });
+      expect(received[1]?.body.messages.at(-1)).toMatchObject({
+        role: 'tool',
+        content: expect.stringContaining('src/a.ts'),
+      });
+      expect(fetchPage).toHaveBeenCalledTimes(1);
+    } finally {
+      await new Promise<void>((resolve) => provider.close(() => resolve()));
+    }
   });
 });

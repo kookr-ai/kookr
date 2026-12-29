@@ -220,10 +220,20 @@ describe('createLucyOperator', () => {
         inputTokens: 2400,
         outputTokens: 42,
         costUsd: 0.0003,
+        costBasis: 'reported',
         askedWords: 4,
         answerWords: 6,
       },
     ]);
+  });
+
+  test('records costBasis on operator turns even when costUsd is null', async () => {
+    const { service, records } = setup([
+      { text: 'No cost reported.', usage: { inputTokens: 100, outputTokens: 10, costUsd: null } },
+    ]);
+    await drain(service.runTurn({ text: 'Status?', conversationId: 'conv-basis' }));
+    expect(records[0]).toMatchObject({ costBasis: 'none' });
+    expect(records[0]).not.toHaveProperty('costUsd');
   });
 
   test('the record carries the turn\'s real timings', async () => {
