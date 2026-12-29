@@ -11,8 +11,6 @@ import {
   worktreeHealthTitle,
 } from '../../presentation.js';
 import { useKookrStore } from '../../store/useStore.js';
-import { isStartingAgent } from '../../store/finding-helpers.js';
-import { StartingRow } from './StartingRow.js';
 import type { SchedulePrefill } from '../SchedulesDialog.js';
 import { Tooltip } from '../Tooltip.js';
 import { SnoozeDialog } from '../SnoozeDialog.js';
@@ -33,20 +31,12 @@ import { ChainBadge, ChainStopButton } from './ChainBadge.js';
 import { SchedulePlaybookButton } from './SchedulePlaybookButton.js';
 import { ReplyIcon, SnoozeIcon, MissedIcon } from './icons.js';
 
-interface Props {
+export function HealthyRow({ agent, selected, send, onSchedulePlaybook }: {
   agent: AgentState;
   selected: boolean;
   send: (msg: ClientMessage) => void;
   onSchedulePlaybook?: (prefill: SchedulePrefill) => void;
-}
-
-export function HealthyRow(props: Props) {
-  return isStartingAgent(props.agent)
-    ? <StartingRow agent={props.agent} selected={props.selected} />
-    : <RunningRow {...props} />;
-}
-
-function RunningRow({ agent, selected, send, onSchedulePlaybook }: Props) {
+}) {
   const [showSnooze, setShowSnooze] = useState(false);
   const [showFlagMissed, setShowFlagMissed] = useState(false);
   const selectedProject = useKookrStore((s) => s.selectedProject);

@@ -181,14 +181,6 @@ const LAUNCH_RESERVATION_MARGIN_MS = 2 * 60 * 1000;
  */
 export const LAUNCH_RESERVATION_TTL_MS = MAX_LAUNCH_TIMEOUT_SEC * 1000 + LAUNCH_RESERVATION_MARGIN_MS;
 
-/** One in-flight agent launch, from the moment it begins until the agent is registered or the launch fails. */
-export interface StartingLaunch {
-  /** When this attempt began (epoch ms). A relaunch gets a new value. */
-  startedAtMs: number;
-  /** Terminal session the adapter created for this attempt, once it exists. */
-  sessionId?: string;
-}
-
 interface LaunchReservation {
   reservedAt: number;
   token: string;
@@ -208,13 +200,6 @@ export class TaskStore {
    */
   private launchReservations = new Map<string, LaunchReservation>();
   private launchReservationSequence = 0;
-  /**
-   * Launches in flight, for the dashboard's "Starting" card. Not the launch
-   * reservation above: attaching the session drops the reservation before the
-   * monitor knows the agent, which would leave the task on screen nowhere.
-   * Never persisted, so no launch can look "starting" after a restart.
-   */
-  private startingLaunches = new Map<string, StartingLaunch>();
   /**
    * Tasks whose NEXT launch should resume the prior provider conversation
    * rather than start fresh from the prompt (user-initiated reopen; see
@@ -1443,31 +1428,6 @@ export class TaskStore {
   endLaunch(taskId: string, token: string): void {
     if (this.launchReservations.get(taskId)?.token !== token) return;
     this.launchReservations.delete(taskId);
-  }
-
-  /**
-   * Record that an agent launch for this task has begun. The caller owns the
-   * returned record: it sets `sessionId` on it once the terminal session exists
-   * (so early hook events are not shown as a second card), and passes it to
-   * {@link endStartingLaunch}.
-   */
-  beginStartingLaunch(taskId: string): StartingLaunch {
-    const launch: StartingLaunch = { startedAtMs: Date.now() };
-    this.startingLaunches.set(taskId, launch);
-    return launch;
-  }
-
-  /** Close the caller's own attempt. One that a newer attempt has replaced leaves the newer one alone. */
-  endStartingLaunch(taskId: string, launch: StartingLaunch): void {
-    if (this.startingLaunches.get(taskId) === launch) this.startingLaunches.delete(taskId);
-  }
-
-  /** In-flight launches by task id. An entry older than the longest allowed launch is dropped. */
-  viewStartingLaunches(): ReadonlyMap<string, StartingLaunch> {
-    for (const [taskId, launch] of this.startingLaunches) {
-      if (Date.now() - launch.startedAtMs >= LAUNCH_RESERVATION_TTL_MS) this.startingLaunches.delete(taskId);
-    }
-    return this.startingLaunches;
   }
 
   /** True only while the exact async owner still holds a fresh reservation. */

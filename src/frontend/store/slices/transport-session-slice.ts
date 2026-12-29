@@ -70,14 +70,7 @@ function selectedAgentUpdateAfterServerState(
   if (!selectedAgentId) return {};
 
   const previousSelected = findAgent(previousAgents, selectedAgentId, selectedTaskId);
-  let nextSelected = findAgent(nextAgents, selectedAgentId, selectedTaskId);
-  // A queued or starting row's `pending-<taskId>` id is replaced by the session
-  // id once the agent is ready: the selection follows the task.
-  let handover: { selectedAgentId: string; selectedAgentSource: 'manual' } | undefined;
-  if (!nextSelected && selectedTaskId && selectedAgentId === `pending-${selectedTaskId}`) {
-    nextSelected = nextAgents.find((agent) => agent.taskId === selectedTaskId);
-    if (nextSelected) handover = { selectedAgentId: nextSelected.agentId, selectedAgentSource: 'manual' };
-  }
+  const nextSelected = findAgent(nextAgents, selectedAgentId, selectedTaskId);
   if (!nextSelected) {
     // An archive-only row is not in the live snapshot. Keep the selection so a
     // refresh cannot yank the user off older history they just opened.
@@ -105,7 +98,7 @@ function selectedAgentUpdateAfterServerState(
     };
   }
 
-  return handover ?? {};
+  return {};
 }
 
 function consumeDashboardTaskIdFromWindow(): string | null {

@@ -549,7 +549,7 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
     [agents],
   );
   const cappedCount = useMemo(
-    () => agents.filter((a) => a.taskStatus === 'inProgress' || a.launchStartedAt !== undefined).length,
+    () => agents.filter((a) => a.taskStatus === 'inProgress').length,
     [agents],
   );
   // Capacity breakdown (issue #1526 Phase B / FM9): during the 2026-07-24

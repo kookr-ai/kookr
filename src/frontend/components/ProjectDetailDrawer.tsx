@@ -483,21 +483,19 @@ export function ProjectDetailDrawer({ project, onClose, send, onOpenWorkspace, o
               <span className="settings-toggle-knob" />
             </button>
           </div>
-          <div className="project-drawer-setting project-drawer-setting-block">
-            <div className="project-drawer-setting">
-              <label htmlFor={`daily-limit-${project.project}`}>Daily PR cap</label>
-              <input
-                id={`daily-limit-${project.project}`}
-                type="number"
-                min="0"
-                value={dailyLimit}
-                placeholder="—"
-                onChange={(e) => { setDailyLimit(e.target.value); setDailyLimitError(null); markDirty('dailyPrLimit'); }}
-                aria-invalid={dailyLimitError !== null}
-                className="project-drawer-input"
-                data-testid="daily-limit-input"
-              />
-            </div>
+          <div className="project-drawer-setting">
+            <label htmlFor={`daily-limit-${project.project}`}>Daily PR cap</label>
+            <input
+              id={`daily-limit-${project.project}`}
+              type="number"
+              min="0"
+              value={dailyLimit}
+              placeholder="—"
+              onChange={(e) => { setDailyLimit(e.target.value); setDailyLimitError(null); markDirty('dailyPrLimit'); }}
+              aria-invalid={dailyLimitError !== null}
+              className="project-drawer-input"
+              data-testid="daily-limit-input"
+            />
             {dailyLimitError && (
               <span className="project-drawer-setting-error" role="alert">{dailyLimitError}</span>
             )}
@@ -516,26 +514,24 @@ export function ProjectDetailDrawer({ project, onClose, send, onOpenWorkspace, o
               data-testid="budget-warn-input"
             />
           </div>
-          <div className="project-drawer-setting project-drawer-setting-block">
-            <div className="project-drawer-setting">
-              <label htmlFor={`zero-drain-issue-limit-${project.project}`}>Zero-drain issue limit</label>
-              <input
-                id={`zero-drain-issue-limit-${project.project}`}
-                type="number"
-                min={project.zeroDrainIssueLimitMax === undefined ? -1 : 0}
-                step="1"
-                max={project.zeroDrainIssueLimitMax}
-                value={zeroDrainIssueLimit}
-                placeholder={inheritedZeroDrainIssueLimit === -1
-                  ? '-1 (unlimited)'
-                  : `${inheritedZeroDrainIssueLimit}`}
-                onChange={(e) => { setZeroDrainIssueLimit(e.target.value); setSaveError(null); markDirty('zeroDrainIssueLimit'); }}
-                aria-invalid={saveError !== null}
-                aria-describedby={zeroDrainHintId}
-                className="project-drawer-input"
-                data-testid="zero-drain-issue-limit-input"
-              />
-            </div>
+          <div className="project-drawer-setting">
+            <label htmlFor={`zero-drain-issue-limit-${project.project}`}>Zero-drain issue limit</label>
+            <input
+              id={`zero-drain-issue-limit-${project.project}`}
+              type="number"
+              min={project.zeroDrainIssueLimitMax === undefined ? -1 : 0}
+              step="1"
+              max={project.zeroDrainIssueLimitMax}
+              value={zeroDrainIssueLimit}
+              placeholder={inheritedZeroDrainIssueLimit === -1
+                ? '-1 (unlimited)'
+                : `${inheritedZeroDrainIssueLimit}`}
+              onChange={(e) => { setZeroDrainIssueLimit(e.target.value); setSaveError(null); markDirty('zeroDrainIssueLimit'); }}
+              aria-invalid={saveError !== null}
+              aria-describedby={zeroDrainHintId}
+              className="project-drawer-input"
+              data-testid="zero-drain-issue-limit-input"
+            />
             <span id={zeroDrainHintId} className="project-drawer-setting-hint">
               Issues allowed when the repository closed none in the drain window.
               {project.zeroDrainIssueLimitMax === undefined

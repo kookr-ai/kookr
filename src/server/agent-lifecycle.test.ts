@@ -1618,8 +1618,6 @@ function makePromotionDeps(overrides: Partial<PromotionDeps> = {}): PromotionDep
       beginLaunchWithToken: vi.fn().mockReturnValue('test-launch-reservation'),
       takeResumeOnNextLaunch: vi.fn().mockReturnValue(false),
       ownsLaunchReservation: vi.fn().mockReturnValue(true),
-      beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
-      endStartingLaunch: vi.fn(),
       endLaunch: vi.fn(),
       listRelations: vi.fn().mockReturnValue([]),
       setLaunchPermissionPosture: vi.fn(),
@@ -1687,8 +1685,6 @@ describe('promotePendingTasks', () => {
       beginLaunchWithToken: vi.fn().mockReturnValue('test-launch-reservation'),
       takeResumeOnNextLaunch: vi.fn().mockReturnValue(false),
       ownsLaunchReservation: vi.fn().mockReturnValue(true),
-      beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
-      endStartingLaunch: vi.fn(),
       endLaunch: vi.fn(),
       listRelations: vi.fn().mockReturnValue([]),
       setLaunchPermissionPosture: vi.fn(),
@@ -1736,8 +1732,6 @@ describe('promotePendingTasks', () => {
       beginLaunchWithToken: vi.fn().mockReturnValue('test-launch-reservation'),
       takeResumeOnNextLaunch: vi.fn().mockReturnValue(false),
       ownsLaunchReservation: vi.fn().mockReturnValue(true),
-      beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
-      endStartingLaunch: vi.fn(),
       endLaunch: vi.fn(),
       listRelations: vi.fn().mockReturnValue([]),
       setLaunchPermissionPosture: vi.fn(),
@@ -1788,8 +1782,6 @@ describe('promotePendingTasks', () => {
       takeResumeOnNextLaunch: vi.fn().mockReturnValue(true),
       takeReopenNoteOnNextResume: vi.fn().mockReturnValue(false),
       ownsLaunchReservation: vi.fn().mockReturnValue(true),
-      beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
-      endStartingLaunch: vi.fn(),
       endLaunch: vi.fn(),
       listRelations: vi.fn().mockReturnValue([]),
       setLaunchPermissionPosture: vi.fn(),
@@ -1826,8 +1818,6 @@ describe('promotePendingTasks', () => {
         takeResumeOnNextLaunch: vi.fn().mockReturnValue(resume),
         takeReopenNoteOnNextResume: vi.fn().mockReturnValue(noteOnResume),
         ownsLaunchReservation: vi.fn().mockReturnValue(true),
-        beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
-        endStartingLaunch: vi.fn(),
         endLaunch: vi.fn(),
         listRelations: vi.fn().mockReturnValue([]),
         setLaunchPermissionPosture: vi.fn(),
@@ -1969,8 +1959,6 @@ describe('promotePendingTasks', () => {
       beginLaunchWithToken: vi.fn().mockReturnValue('test-launch-reservation'),
       takeResumeOnNextLaunch: vi.fn().mockReturnValue(false),
       ownsLaunchReservation: vi.fn().mockReturnValue(true),
-      beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
-      endStartingLaunch: vi.fn(),
       endLaunch: vi.fn(),
       listRelations: vi.fn().mockReturnValue([]),
       setLaunchPermissionPosture: vi.fn(),
@@ -2010,8 +1998,6 @@ describe('promotePendingTasks', () => {
       beginLaunchWithToken: vi.fn().mockReturnValue('test-launch-reservation'),
       takeResumeOnNextLaunch: vi.fn().mockReturnValue(false),
       ownsLaunchReservation: vi.fn().mockReturnValue(true),
-      beginStartingLaunch: vi.fn(() => ({ startedAtMs: 0 })),
-      endStartingLaunch: vi.fn(),
       endLaunch: vi.fn(),
       listRelations: vi.fn().mockReturnValue([]),
     };
@@ -4857,58 +4843,5 @@ describe('completeTask — provider-transient reclassification (issue #1712)', (
 
     expect(deps.taskStore.completeTask).toHaveBeenCalledWith('task-1712');
     expect(deps.taskStore.terminateTask).not.toHaveBeenCalled();
-  });
-});
-
-describe('promotePendingTasks: a promoted task is shown as starting', () => {
-  beforeEach(() => {
-    mockGetProjectId.mockResolvedValue('project');
-  });
-
-  test('from before the adapter boots until the agent is registered', async () => {
-    const taskStore = new TaskStore();
-    const task = taskStore.createTask({ prompt: 'fix it', cwd: '/workspace/project' });
-    taskStore.pendTask(task.id);
-    const adapter = createMockAdapter(taskStore);
-    const deps = createPromotionDeps(taskStore, adapter);
-    const startingAtBroadcast: number[] = [];
-    deps.lifecycleDeps.requestSnapshotBroadcast = () => {
-      startingAtBroadcast.push(taskStore.viewStartingLaunches().size);
-    };
-    const launch = vi.mocked(adapter.launch).getMockImplementation()!;
-    let seenAtBoot: number[] = [];
-    vi.mocked(adapter.launch).mockImplementation(async (...args) => {
-      seenAtBoot = [...startingAtBroadcast];
-      return launch(...args);
-    });
-
-    await promotePendingTasks(deps);
-
-    expect(seenAtBoot).toEqual([1]);
-    expect(startingAtBroadcast).toEqual([1, 0]);
-  });
-
-  test('knows its session before the task does, and stops being shown when the launch fails', async () => {
-    const taskStore = new TaskStore();
-    const task = taskStore.createTask({ prompt: 'fix it', cwd: '/workspace/project' });
-    taskStore.pendTask(task.id);
-    const adapter = createMockAdapter(taskStore);
-    const deps = createPromotionDeps(taskStore, adapter);
-    const startingAtBroadcast: number[] = [];
-    deps.lifecycleDeps.requestSnapshotBroadcast = () => {
-      startingAtBroadcast.push(taskStore.viewStartingLaunches().size);
-    };
-    let sessionWhileBooting: string | undefined;
-    vi.mocked(adapter.launch).mockImplementation(async (taskId, _prompt, _cwd, _resume, options) => {
-      options?.onSessionCreated?.('kookr-early');
-      sessionWhileBooting = taskStore.viewStartingLaunches().get(taskId)?.sessionId;
-      throw new Error('boot failed');
-    });
-
-    await promotePendingTasks(deps);
-
-    expect(sessionWhileBooting).toBe('kookr-early');
-    expect(startingAtBroadcast[0]).toBe(1);
-    expect(startingAtBroadcast.at(-1)).toBe(0);
   });
 });

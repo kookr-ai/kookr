@@ -1,5 +1,4 @@
 import React, { useEffect, useRef } from 'react';
-import { isStartingAgent } from '../../store/finding-helpers.js';
 import type { AgentState } from '../../../shared/contracts/agent-state.js';
 import type { GitHubPRState } from '../../../shared/protocol.js';
 import {
@@ -150,7 +149,7 @@ export function TaskFactsColumn({
           <Fact label="Agent">
             <span className="detail-agent-type-group">
               <AgentProviderBadge agentType={agent.agentType} provider={provider} />
-              {!isStartingAgent(agent) && <button
+              <button
                 ref={hookSettingsTriggerRef}
                 type="button"
                 className="detail-hook-settings-btn"
@@ -159,7 +158,7 @@ export function TaskFactsColumn({
                 onClick={onShowHookSettings}
               >
                 hooks
-              </button>}
+              </button>
             </span>
           </Fact>
         )}

@@ -417,14 +417,3 @@ describe('POST /api/projects/configs non-object body (issue #4358)', () => {
     expect(res.status).toBe(400);
   });
 });
-
-describe('filterTempLocalProjects with a starting task', () => {
-  test('keeps a local project whose only task is still starting', () => {
-    const summary = {
-      project: 'local/x', localPath: undefined, activeAgents: 1,
-      recentTasks: [{ taskId: 't', name: 'n', status: 'open' }],
-    } as unknown as ProjectSummary;
-
-    expect(filterTempLocalProjects([summary])).toEqual([summary]);
-  });
-});

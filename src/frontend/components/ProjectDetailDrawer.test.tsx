@@ -281,16 +281,3 @@ describe('ProjectDetailDrawer — project automation toggle', () => {
     expect(container.textContent).toContain('Paused since 2026-09-03T00:00:00.000Z');
   });
 });
-
-describe('ProjectDetailDrawer — zero-drain limit layout', () => {
-  test('puts the help text under the label and input, not beside them', () => {
-    renderDrawer(baseProject({}));
-    const input = container.querySelector('[data-testid="zero-drain-issue-limit-input"]')!;
-    const hint = document.getElementById(input.getAttribute('aria-describedby')!)!;
-    const row = input.parentElement!;
-
-    expect(row.querySelector('label')?.textContent).toBe('Zero-drain issue limit');
-    expect(hint.parentElement).toBe(row.parentElement);
-    expect(row.parentElement?.classList.contains('project-drawer-setting-block')).toBe(true);
-  });
-});

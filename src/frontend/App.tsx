@@ -1,5 +1,4 @@
 import { useNeedsYou } from './store/needs-you.js';
-import { isStartingAgent } from './store/finding-helpers.js';
 import React, { Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useReducer, useRef } from 'react';
 import { isLiveChainTip } from '../shared/contracts/playbook-chain.js';
 import { lazyWithReload } from './lazy-with-reload.js';
@@ -1144,7 +1143,7 @@ export function App() {
       if (matchesShortcutAction(e, shortcutBindings, 'snooze_dialog')) {
         e.preventDefault();
         const state = useKookrStore.getState();
-        if (state.selectedAgentId && !(selectedAgent && isStartingAgent(selectedAgent))) {
+        if (state.selectedAgentId) {
           track({ type: 'shortcut_used', key: formatShortcutBinding(shortcutBindings.snooze_dialog), action: 'snooze_dialog', context: 'global' });
           openModal('snooze');
         }
@@ -1152,7 +1151,7 @@ export function App() {
       if (matchesShortcutAction(e, shortcutBindings, 'quick_snooze')) {
         e.preventDefault();
         const state = useKookrStore.getState();
-        if (state.selectedAgentId && !(selectedAgent && isStartingAgent(selectedAgent))) {
+        if (state.selectedAgentId) {
           const durationMs = 5 * 60 * 1000; // 5-minute default snooze
           track({ type: 'shortcut_used', key: formatShortcutBinding(shortcutBindings.quick_snooze), action: 'quick_snooze', context: 'global' });
           send({ type: 'snooze', agentId: state.selectedAgentId, taskId: selectedAgent?.taskId, durationMs });
@@ -1190,7 +1189,7 @@ export function App() {
         e.preventDefault();
         const state = useKookrStore.getState();
         if (state.selectedAgentId) {
-          if (selectedAgent?.taskId && !isStartingAgent(selectedAgent)) {
+          if (selectedAgent?.taskId) {
             track({ type: 'shortcut_used', key: formatShortcutBinding(shortcutBindings.cancel_task), action: 'cancel_task', context: 'global' });
             setConfirmAction('cancel');
           }
@@ -1200,7 +1199,7 @@ export function App() {
         e.preventDefault();
         const state = useKookrStore.getState();
         if (state.selectedAgentId) {
-          if (selectedAgent?.taskId && !isStartingAgent(selectedAgent)) {
+          if (selectedAgent?.taskId) {
             track({ type: 'shortcut_used', key: formatShortcutBinding(shortcutBindings.complete_task), action: 'complete_task', context: 'global' });
             openCompleteConfirmation({
               taskId: selectedAgent.taskId,
@@ -2124,7 +2123,7 @@ export function App() {
           <ProjectSidebarManager onClose={closeModal} />
         </Suspense>
       )}
-      {activeModal === 'snooze' && selectedAgent && !isStartingAgent(selectedAgent) && (
+      {activeModal === 'snooze' && selectedAgent && (
         <SnoozeDialog
           agentId={selectedAgent.agentId}
           agentName={selectedAgent.taskName ?? selectedAgent.agentId}

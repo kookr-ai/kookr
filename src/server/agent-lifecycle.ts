@@ -147,11 +147,6 @@ export interface AgentLifecycleDeps {
   onPendingTaskPromoted?: (task: Task) => void | Promise<void>;
   /** Force durable task state at crash-sensitive pre-launch boundaries. */
   flushTasks: () => Promise<void>;
-  /**
-   * Ask for a coalesced dashboard snapshot, so a launch shows as soon as it
-   * begins rather than when its agent is ready.
-   */
-  requestSnapshotBroadcast?: () => void;
 }
 
 /**
@@ -1356,9 +1351,6 @@ export async function promotePendingTasks(deps: PromotionDeps): Promise<number> 
     }
     seen.add(pending.id);
 
-    const starting = taskStore.beginStartingLaunch(pending.id);
-    lifecycleDeps.requestSnapshotBroadcast?.();
-
     let adapterLaunchSettled = false;
     let adapterLaunchStarted = false;
     let launchAdapter: AgentAdapter | undefined;
@@ -1426,7 +1418,6 @@ export async function promotePendingTasks(deps: PromotionDeps): Promise<number> 
         ...permissionOption,
         signal: launchAbort.signal,
         onSessionCreated: (sessionId: string) => {
-          starting.sessionId = sessionId;
           const lateCleanup = noteLaunchSession(
             launchReapGuard,
             adapter,
@@ -1879,10 +1870,6 @@ export async function promotePendingTasks(deps: PromotionDeps): Promise<number> 
       // Success: addSession already consumed the reservation (task is
       // inProgress). Failure: release so the record isn't left reserved.
       taskStore.endLaunch(pending.id, launchReservationToken);
-      // After registration, so the normal card replaces the starting one; on a
-      // failure this removes the starting card.
-      taskStore.endStartingLaunch(pending.id, starting);
-      lifecycleDeps.requestSnapshotBroadcast?.();
     }
   }
 

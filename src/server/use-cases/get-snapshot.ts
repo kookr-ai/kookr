@@ -45,7 +45,7 @@ import {
 import { isProjectInScope, type Scope } from '../viewer-data-policy.js';
 
 export interface SnapshotQueryDeps {
-  monitor: Pick<Monitor, 'getSnapshot'> & Partial<Pick<Monitor, 'getTaskSnapshot' | 'getTaskSnapshotReadonly' | 'getStartingLaunches'>>;
+  monitor: Pick<Monitor, 'getSnapshot'> & Partial<Pick<Monitor, 'getTaskSnapshot' | 'getTaskSnapshotReadonly'>>;
   /** Optional provider of per-Kookr-session activity counters. Wires
    *  {@link AgentState.activityMeta} on each snapshot so the activity panel
    *  can disclose partial-window state and child / malformed counts. */
@@ -445,7 +445,6 @@ function getProjectedSnapshotAgents(
     : buildSnapshotProjection({
         monitorStates: rawMonitorStates,
         tasks: taskSnapshot,
-        startingLaunches: deps.monitor.getStartingLaunches?.(),
         ...(opts.excludeTerminalBeforeMs !== undefined
           ? { excludeTerminalBeforeMs: opts.excludeTerminalBeforeMs }
           : {}),
@@ -487,11 +486,7 @@ function getAggregationAgents(deps: SnapshotQueryDeps): AgentState[] {
   const taskSnapshot = deps.monitor.getTaskSnapshotReadonly?.() ?? deps.monitor.getTaskSnapshot?.();
   const projected = !taskSnapshot
     ? rawMonitorStates
-    : buildSnapshotProjection({
-        monitorStates: rawMonitorStates,
-        tasks: taskSnapshot,
-        startingLaunches: deps.monitor.getStartingLaunches?.(),
-      });
+    : buildSnapshotProjection({ monitorStates: rawMonitorStates, tasks: taskSnapshot });
   return filterAgentsToScope(projected, deps.scope);
 }
 
@@ -575,7 +570,6 @@ export function getAgentStateProjected(deps: AgentLookupDeps, agentId: string): 
   const projected = buildSnapshotProjection({
     monitorStates: liveState ? [liveState] : [],
     tasks: task ? [task] : [],
-    startingLaunches: monitor.getStartingLaunches?.(),
   });
   return filterAgentsToScope(projected, deps.scope).find((agent) => agent.agentId === agentId);
 }
@@ -603,11 +597,7 @@ export function getTaskAgentsProjected(deps: AgentLookupDeps, taskId: string): A
   const monitorStates = task.sessions
     .map((session) => monitor.getAgentState!(session.tmuxSession))
     .filter((state): state is AgentState => state !== undefined);
-  const projected = buildSnapshotProjection({
-    monitorStates,
-    tasks: [task],
-    startingLaunches: monitor.getStartingLaunches?.(),
-  });
+  const projected = buildSnapshotProjection({ monitorStates, tasks: [task] });
   return filterAgentsToScope(projected, deps.scope);
 }
 

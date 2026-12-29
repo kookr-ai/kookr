@@ -286,6 +286,5 @@ export async function filterDeadLocalProjects(summaries: ProjectSummary[]): Prom
 }
 
 function hasActiveTask(summary: ProjectSummary): boolean {
-  // activeAgents also counts a task whose agent is still starting.
-  return summary.activeAgents > 0 || summary.recentTasks.some((task) => task.status === 'inProgress');
+  return summary.recentTasks.some((task) => task.status === 'inProgress');
 }

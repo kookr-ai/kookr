@@ -160,8 +160,6 @@ export interface PeekSnapshotAgent {
   taskId?: string;
   taskName?: string;
   taskStatus?: TaskStatus;
-  /** Set while the agent is still booting. */
-  launchStartedAt?: string;
   turnState?: TurnState;
   anomaly?: { type?: string; subType?: string; explanation?: string } | null;
   sessionHealth?: { classification?: string; waitingOn?: string } | null;
@@ -264,8 +262,6 @@ const STALLED_CLASSIFICATIONS = new Set([
  * `awaiting-operator`, never to a stall.
  */
 export function deriveRunState(input: {
-  /** Set while the agent is still booting and has no session yet. */
-  launchStartedAt?: string;
   taskStatus?: TaskStatus;
   turnState?: TurnState;
   anomalyType?: string;
@@ -278,10 +274,6 @@ export function deriveRunState(input: {
 
   if (taskStatus && isTerminalStatus(taskStatus)) {
     return { state: 'terminal', headline: `TERMINAL — task is ${taskStatus}`, signals };
-  }
-
-  if (input.launchStartedAt !== undefined) {
-    return { state: 'working', headline: 'STARTING — the agent is still booting; do not launch it again', signals };
   }
 
   // Hard blocks need operator action and take precedence over an idle turn
@@ -567,7 +559,6 @@ export async function runPeekCli(argv: string[], io: PeekCliIo = {}): Promise<nu
   }
 
   const verdict = deriveRunState({
-    launchStartedAt: agent?.launchStartedAt,
     taskStatus: agent?.taskStatus,
     turnState: agent?.turnState,
     anomalyType: agent?.anomaly?.type,

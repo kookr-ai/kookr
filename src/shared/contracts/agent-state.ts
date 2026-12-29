@@ -86,12 +86,6 @@ export interface AgentState {
   agentType?: AgentType;
   startedAt?: string;
   /**
-   * Present while the task's agent is still booting: when this launch attempt
-   * began. Such an entry has no terminal session behind its `agentId`, so
-   * nothing may attach, reply or snooze on it.
-   */
-  launchStartedAt?: string;
-  /**
    * ISO timestamp for the first terminal transition. Present on synthetic
    * completed/cancelled/terminated entries so the dashboard can show and sort
    * completed history by finish time.
