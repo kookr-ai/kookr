@@ -109,4 +109,37 @@ describe('src/remote module-load purity', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it.each([
+    { name: 'O_CREAT', expr: 'constants.O_RDONLY | constants.O_CREAT', precreate: false },
+    { name: 'O_TRUNC', expr: 'constants.O_RDONLY | constants.O_TRUNC', precreate: true },
+    { name: 'O_APPEND', expr: 'constants.O_RDONLY | constants.O_APPEND', precreate: true },
+    { name: 'O_EXCL', expr: 'constants.O_RDONLY | constants.O_EXCL', precreate: true },
+  ])('catches numeric O_RDONLY | $name openSync flags at module load', ({ name, expr, precreate }) => {
+    const dir = mkdtempSync(join(tmpdir(), `kookr-remote-purity-rdonly-${name.toLowerCase()}-`));
+    try {
+      const sideEffectPath = join(dir, 'side-effect.txt');
+      if (precreate) writeFileSync(sideEffectPath, 'seed', 'utf8');
+      const mod = join(dir, 'bad-rdonly-open-module.ts');
+      writeFileSync(
+        mod,
+        `import { closeSync, constants, openSync } from 'node:fs';\nconst fd = openSync(${JSON.stringify(sideEffectPath)}, ${expr});\ncloseSync(fd);\n`,
+        'utf8',
+      );
+
+      const result = spawnSync(process.execPath, ['--import', 'tsx', probe, mod], {
+        cwd: root,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          KOOKR_RELAY_URL: '',
+        },
+      });
+
+      expect(result.status, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(1);
+      expect(result.stderr).toContain('fs.openSync');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

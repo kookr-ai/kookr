@@ -13,6 +13,7 @@
  * reports what became of a proposal.
  */
 
+import type { LucyCostBasis } from './diagnostic.js';
 import type { LucyStandingOrderProposalView } from './lucy-standing-order.js';
 import type { LucyActionOutcome, LucyActionProposalView } from './lucy-action.js';
 import type { LucyLaunchOutcome, LucyLaunchProposalView } from './lucy-launch.js';
@@ -90,12 +91,13 @@ export type LucyActionToolName = (typeof LUCY_ACTION_TOOL_NAMES)[number];
  * Why a turn ended:
  * - `answered`: she finished her reply.
  * - `ignored`: spoken words that could have been her own voice were left alone (she said nothing).
- * - `step_cap` / `time_cap` / `token_cap`: a limit was reached; her last sentence says so.
+ * - `step_cap` / `time_cap` / `token_cap`: a per-turn limit was reached; her last sentence says so.
+ * - `budget_cap`: the rolling 30-day Lucy USD budget was crossed mid-turn; `reason` and her last sentence say so.
  * - `aborted`: the client went away, or the server is shutting down.
  * - `error`: the model or a look-up failed; `reason` says what, in plain words. When the model fails on
  *   its first call the turn does not end this way: it ends `answered` with `source: 'board'` on `done`.
  */
-export type LucyTurnEnd = 'answered' | 'ignored' | 'step_cap' | 'time_cap' | 'token_cap' | 'aborted' | 'error';
+export type LucyTurnEnd = 'answered' | 'ignored' | 'step_cap' | 'time_cap' | 'token_cap' | 'budget_cap' | 'aborted' | 'error';
 
 export type LucyTurnEvent =
   /** A piece of her reply, in the order it was generated. Concatenate them to get the whole reply. */
@@ -139,8 +141,15 @@ export type LucyTurnEvent =
       steps: number;
       inputTokens: number;
       outputTokens: number;
-      /** What the provider charged for this turn, in US dollars; null when it did not say. */
+      /**
+       * Combined US-dollar cost for this turn: provider-reported cost for steps where the provider
+       * reported one, plus locally estimated cost from `pricing-tables.ts` for steps where it did not.
+       * `null` when neither was available. See `costBasis` for whether this value is reported, estimated,
+       * mixed, or absent.
+       */
       costUsd: number | null;
+      /** Basis of `costUsd`: `'reported'`, `'estimated'`, `'mixed'`, or `'none'` when `costUsd` is `null`. */
+      costBasis?: LucyCostBasis;
       /** Which provider served the last model call, as OpenRouter names it; absent when unknown, and always absent on Baseten (its replies name no provider). */
       provider?: string;
     };

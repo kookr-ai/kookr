@@ -27,7 +27,7 @@
  * same against OpenRouter and against a script in tests.
  */
 
-import type { LucyBudgetState } from '../../shared/contracts/diagnostic.js';
+import type { LucyBudgetState, LucyCostBasis } from '../../shared/contracts/diagnostic.js';
 import type { LucyTurnContext, LucyTurnDoneEvent, LucyTurnEnd, LucyTurnEvent } from '../../shared/contracts/lucy-turn.js';
 import { estimateModelCost } from '../pricing-tables.js';
 import { redactSpeechSecrets } from '../task-speech-summary.js';
@@ -269,6 +269,11 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
     const costUsd = hasReportedCost || hasEstimatedCost
       ? Math.round((reportedCostUsd + estimatedCostUsd) * 1e8) / 1e8
       : null;
+    const costBasis: LucyCostBasis =
+      hasReportedCost && hasEstimatedCost ? 'mixed'
+        : hasReportedCost ? 'reported'
+          : hasEstimatedCost ? 'estimated'
+            : 'none';
     return {
       answer,
       tools,
@@ -283,6 +288,7 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
         inputTokens,
         outputTokens,
         costUsd,
+        costBasis,
         ...(provider ? { provider } : {}),
       },
       cost: {
@@ -368,7 +374,7 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
     ];
 
     for (;;) {
-      // Checked before every model call, in this order: gone, too slow, too many calls, too much read.
+      // Checked before every model call, in this order: gone, too slow, too many calls, too much read, monthly budget.
       let cap: 'step_cap' | 'time_cap' | 'token_cap' | null = null;
       if (controller.signal.aborted && !timedOut) {
         const result = end('aborted');
@@ -378,12 +384,33 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
       if (timedOut || now() - startedAt >= limits.maxMs) cap = 'time_cap';
       else if (steps >= limits.maxSteps) cap = 'step_cap';
       else if (steps > 0 && inputTokens + outputTokens >= limits.maxTokens) cap = 'token_cap';
-      else if (steps > 0 && deps.budget?.().state === 'hard_cap') cap = 'token_cap';
       if (cap) {
         yield textEvent(joined(LUCY_CAP_SENTENCES[cap]));
         const result = end(cap);
         yield result.done;
         return result;
+      }
+      if (steps > 0) {
+        const liveBudget = deps.budget?.();
+        // The spend ledger records this turn only after it settles, so project the current
+        // turn's accumulated cost when the ledger itself is not yet at hard_cap.
+        const projected30dUsd = liveBudget
+          ? Math.round((liveBudget.spent30dUsd + reportedCostUsd + estimatedCostUsd) * 1e8) / 1e8
+          : 0;
+        if (
+          liveBudget
+          && (
+            liveBudget.state === 'hard_cap'
+            || (liveBudget.monthlyBudgetUsd > 0 && projected30dUsd >= liveBudget.monthlyBudgetUsd)
+          )
+        ) {
+          const shownSpent = liveBudget.state === 'hard_cap' ? liveBudget.spent30dUsd : projected30dUsd;
+          const reason = `Monthly Lucy budget reached ($${shownSpent.toFixed(2)} / $${liveBudget.monthlyBudgetUsd.toFixed(2)}), so I stopped.`;
+          yield textEvent(joined(reason));
+          const result = end('budget_cap', reason);
+          yield result.done;
+          return result;
+        }
       }
 
       steps += 1;

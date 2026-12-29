@@ -37,8 +37,14 @@ function isReadOnlyOpen(kind: string, args: unknown[]): boolean {
   if (typeof flags === 'number') {
     // Node does not expose POSIX O_ACCMODE on fs.constants (undefined & flags === 0
     // would treat every numeric flag, including O_WRONLY/O_RDWR, as read-only).
+    // Also reject mutating flags combined with O_RDONLY (e.g. O_RDONLY | O_CREAT).
     const accessModeMask = fs.constants.O_RDONLY | fs.constants.O_WRONLY | fs.constants.O_RDWR;
-    return (flags & accessModeMask) === fs.constants.O_RDONLY;
+    const mutatingFlags =
+      (fs.constants.O_CREAT ?? 0)
+      | (fs.constants.O_TRUNC ?? 0)
+      | (fs.constants.O_APPEND ?? 0)
+      | (fs.constants.O_EXCL ?? 0);
+    return (flags & accessModeMask) === fs.constants.O_RDONLY && (flags & mutatingFlags) === 0;
   }
   return false;
 }

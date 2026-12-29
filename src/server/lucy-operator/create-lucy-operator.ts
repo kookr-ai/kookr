@@ -208,14 +208,17 @@ export function createLucyTaskChangesReader(
 }
 
 /** Connect her look-ups to the server's stores. Exported so the connections can be tested one by one. */
-export function buildLucyLookSource(deps: RouteDeps, options: { launching?: boolean; allowedCwds?: readonly string[] } = {}): LucyLookSource {
+export function buildLucyLookSource(
+  deps: RouteDeps,
+  options: { launching?: boolean; allowedCwds?: readonly string[]; pullRequests?: PullRequestChanges } = {},
+): LucyLookSource {
   // A scoped source (a remote chat, issue #4393) shows only the tasks inside the allowed folders, and only
   // the findings, questions and permission cards of those tasks: what `/tasks` and `/brief` already do.
   const scope = options.allowedCwds ? [...options.allowedCwds] : undefined;
   const getTasks = () => (scope ? deps.taskStore.viewTasks().filter((task) => isWithinAllowedProject(task.cwd, scope)) : deps.taskStore.viewTasks());
   const inScope = (taskId: string): boolean => !scope || getTasks().some((task) => task.id === taskId);
   const spendCache = new Map<string, { atMs: number; value: ReturnType<typeof summarizeLucySpend> }>();
-  const getTaskChanges = createLucyTaskChangesReader(deps);
+  const getTaskChanges = createLucyTaskChangesReader(deps, defaultGitRunner, options.pullRequests);
   return createLucyLookSource({
     getTasks,
     // `inspectActive` only reads; `getAll` would also bring expired snoozes back as a side effect.
@@ -289,7 +292,11 @@ export function buildLucyLookSource(deps: RouteDeps, options: { launching?: bool
   });
 }
 
-export function buildLucyOperator(deps: RouteDeps, wiring: LucyActionWiring = {}): LucyOperatorRouteDeps['lucyOperator'] {
+export function buildLucyOperator(
+  deps: RouteDeps,
+  wiring: LucyActionWiring = {},
+  pullRequests: PullRequestChanges = new PullRequestChanges(),
+): LucyOperatorRouteDeps['lucyOperator'] {
   const config = deps.lucyOperatorConfig;
   if (!config || !config.enabled) return undefined;
   if (!config.ok) return { unavailableReason: config.reason };
@@ -310,8 +317,8 @@ export function buildLucyOperator(deps: RouteDeps, wiring: LucyActionWiring = {}
   const service = createLucyOperator({
     model,
     modelName: config.model.model,
-    source: buildLucyLookSource(deps, { launching: Boolean(config.launch) }),
-    scopeSource: (allowedCwds) => buildLucyLookSource(deps, { allowedCwds }),
+    source: buildLucyLookSource(deps, { launching: Boolean(config.launch), pullRequests }),
+    scopeSource: (allowedCwds) => buildLucyLookSource(deps, { allowedCwds, pullRequests }),
     budget: () => getLucyBudgetSnapshot(),
     // The facts of the opening briefing (the same ones its route reads): her answer when the model is not.
     briefing: () => operatorBriefingInput(

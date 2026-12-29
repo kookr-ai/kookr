@@ -19,6 +19,7 @@ import {
   useSoundPreference,
 } from './sound-preference.js';
 import { getDndState } from '../hooks/useDnd.js';
+import { closeAudioContextQuietly } from './clip-playback.js';
 
 export {
   __resetSoundPreferenceForTests,
@@ -176,7 +177,7 @@ function scheduleChime(volume: number, chimeSound: ChimeSound): AudioScheduleRes
     resumePromise = ctx.resume();
   }
 
-  setTimeout(() => void ctx.close(), closeDelayMs);
+  setTimeout(() => closeAudioContextQuietly(ctx), closeDelayMs);
 
   return {
     metadata: {
