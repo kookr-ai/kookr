@@ -18,6 +18,10 @@ export const REPLAY_CHILD_SEED_SKIP_REASONS = ['missing_ts', 'expired', 'max_exp
 
 export type ReplayChildSeedSkipReason = (typeof REPLAY_CHILD_SEED_SKIP_REASONS)[number];
 
+export const STALE_BACKOFF_BUMP_REASONS = ['autonomous_recovery', 'operator_fp'] as const;
+
+export type StaleBackoffBumpReason = (typeof STALE_BACKOFF_BUMP_REASONS)[number];
+
 /**
  * Configuration surface for the anomaly detector. Kept in this module alongside
  * the detection-stats counters so callers that only touch configuration/telemetry
@@ -64,6 +68,10 @@ export interface DetectionStats {
   replayChildSeedSkipped: Record<ReplayChildSeedSkipReason, number>;
   /** Duplicate file/HTTP hits skipped directly via replayedFromLedger pins. */
   replayDedupPinnedSkips: number;
+  /** Bounded stale backoff bumps split by autonomous recovery vs operator FP. */
+  staleBackoffBumpsByReason: Record<StaleBackoffBumpReason, number>;
+  staleBackoffDecays: number;
+  staleBackoffResets: number;
 }
 
 const ZERO_COUNTS: Record<AnomalyType, number> = {
@@ -96,6 +104,11 @@ const ZERO_REPLAY_CHILD_SEED_SKIP_COUNTS: Record<ReplayChildSeedSkipReason, numb
   missing_ts: 0,
   expired: 0,
   max_expired: 0,
+};
+
+const ZERO_STALE_BACKOFF_BUMP_COUNTS: Record<StaleBackoffBumpReason, number> = {
+  autonomous_recovery: 0,
+  operator_fp: 0,
 };
 
 function createZeroSuppressionReasons(): Record<AnomalyType, Record<SuppressionReason, number>> {
@@ -152,6 +165,9 @@ const stats: DetectionStats = {
   writtenAtMsRejected: { ...ZERO_WRITTEN_AT_MS_REJECT_COUNTS },
   replayChildSeedSkipped: { ...ZERO_REPLAY_CHILD_SEED_SKIP_COUNTS },
   replayDedupPinnedSkips: 0,
+  staleBackoffBumpsByReason: { ...ZERO_STALE_BACKOFF_BUMP_COUNTS },
+  staleBackoffDecays: 0,
+  staleBackoffResets: 0,
 };
 
 /** Get cumulative detection telemetry (checks performed vs anomalies fired per type). */
@@ -176,6 +192,9 @@ export function getDetectionStats(): DetectionStats {
     writtenAtMsRejected: { ...stats.writtenAtMsRejected },
     replayChildSeedSkipped: { ...stats.replayChildSeedSkipped },
     replayDedupPinnedSkips: stats.replayDedupPinnedSkips,
+    staleBackoffBumpsByReason: { ...stats.staleBackoffBumpsByReason },
+    staleBackoffDecays: stats.staleBackoffDecays,
+    staleBackoffResets: stats.staleBackoffResets,
   };
 }
 
@@ -243,6 +262,18 @@ export function recordReplayChildSeedSkipped(reason: ReplayChildSeedSkipReason):
 /** Record a fast-path dedup skip for a row pinned with `replayedFromLedger`. */
 export function recordReplayDedupPinnedSkip(): void {
   stats.replayDedupPinnedSkips++;
+}
+
+export function recordStaleBackoffBump(reason: StaleBackoffBumpReason): void {
+  stats.staleBackoffBumpsByReason[reason]++;
+}
+
+export function recordStaleBackoffDecay(): void {
+  stats.staleBackoffDecays++;
+}
+
+export function recordStaleBackoffReset(): void {
+  stats.staleBackoffResets++;
 }
 
 /**
@@ -323,6 +354,16 @@ export function hydrateDetectionStats(snapshot: Partial<DetectionStats>): void {
       }
     }
   }
+  const staleBackoffBumpsByReason = snapshot.staleBackoffBumpsByReason;
+  if (staleBackoffBumpsByReason && typeof staleBackoffBumpsByReason === 'object') {
+    const incomingBumps = staleBackoffBumpsByReason as Record<string, unknown>;
+    for (const reason of STALE_BACKOFF_BUMP_REASONS) {
+      const value = incomingBumps[reason];
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+        stats.staleBackoffBumpsByReason[reason] = value;
+      }
+    }
+  }
   const scalars: Array<
     keyof Pick<
       DetectionStats,
@@ -335,6 +376,8 @@ export function hydrateDetectionStats(snapshot: Partial<DetectionStats>): void {
       | 'childStreamIdleTtlEvictions'
       | 'childStreamMaxTtlEvictions'
       | 'replayDedupPinnedSkips'
+      | 'staleBackoffDecays'
+      | 'staleBackoffResets'
     >
   > = [
     'subagentOrphans',
@@ -346,6 +389,8 @@ export function hydrateDetectionStats(snapshot: Partial<DetectionStats>): void {
     'childStreamIdleTtlEvictions',
     'childStreamMaxTtlEvictions',
     'replayDedupPinnedSkips',
+    'staleBackoffDecays',
+    'staleBackoffResets',
   ];
   for (const key of scalars) {
     const value = snapshot[key];
@@ -382,4 +427,9 @@ export function resetDetectionStats(): void {
     stats.replayChildSeedSkipped[reason] = 0;
   }
   stats.replayDedupPinnedSkips = 0;
+  for (const reason of STALE_BACKOFF_BUMP_REASONS) {
+    stats.staleBackoffBumpsByReason[reason] = 0;
+  }
+  stats.staleBackoffDecays = 0;
+  stats.staleBackoffResets = 0;
 }

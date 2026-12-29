@@ -3140,7 +3140,12 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     sqliteStore: taskSqliteStore,
     queue,
     suppressionTracker,
+    exportBackoffState: () => monitor.exportBackoffState(),
     persistenceHealth,
+  });
+  monitor.setBackoffHooks({
+    onMultiplierChange: (agentId, multiplier) => watchdog.setStaleBackoffMultiplier(agentId, multiplier),
+    onStateChange: () => taskStateSaveScheduler.requestSave('flush'),
   });
   // Wire the shared crash-safety barrier for dependency admission and the
   // existing issue-claim durability paths (holder declared above).
@@ -3980,6 +3985,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     // from viewTasks for recovery tooling.
     const snoozes = serializeSnoozed(queue, taskStore);
     const suppressionState = suppressionTracker?.export();
+    const backoffState = monitor.exportBackoffState();
     try {
       await persistTaskState({
         taskStore,
@@ -3987,6 +3993,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
         policy: 'predelete',
         snoozes,
         suppressionState,
+        backoffState,
         sqliteStore: taskSqliteStore,
         forceFull: false,
       });
@@ -5183,11 +5190,15 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     // Final task-state save (dirty flush under SQLite; full rewrite under JSON)
     try {
       const snoozedFindings = serializeSnoozed(queue, taskStore);
+      const suppressionState = suppressionTracker?.export();
+      const backoffState = monitor.exportBackoffState();
       await persistTaskState({
         taskStore,
         tasksFile,
         policy: 'none',
         snoozes: snoozedFindings,
+        suppressionState,
+        backoffState,
         sqliteStore: taskSqliteStore,
       });
       persistenceHealth.recordSuccess('task_state');

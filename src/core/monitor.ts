@@ -1,4 +1,4 @@
-import type { AgentActivityMeta, AgentEvent, Anomaly, AnomalyType, EventMeta, TokenUsage, TurnState, WorktreeHealth } from './types.js';
+import type { AgentActivityMeta, AgentEvent, Anomaly, AnomalyType, EventMeta, EventOrigin, TokenUsage, TurnState, WorktreeHealth } from './types.js';
 import type { CompletionDigest } from './completion-digest.js';
 import type { TaskDependencyEdge, TaskLaunchPermissionPosture } from '../shared/contracts/task.js';
 import type { Task, TaskLaunchHealthSummary, TaskStore } from './tasks.js';
@@ -18,6 +18,9 @@ import {
   recordDetectionCheck,
   recordDetectionFire,
   recordReplayChildSeedSkipped,
+  recordStaleBackoffBump,
+  recordStaleBackoffDecay,
+  recordStaleBackoffReset,
   recordSubagentOrphans,
   recordSubagentTtlEviction,
   recordSuppression,
@@ -25,7 +28,9 @@ import {
   type AnomalyDetectorConfig,
   type SuppressionReason,
 } from './detection-stats.js';
+import { isBackgroundParked as isBackgroundParkedStop } from './background-parked.js';
 import type { OsJobAlertHold } from './long-running-jobs.js';
+import type { PersistedBackoffEntry } from './task-sqlite-store.js';
 import { createLogger } from './logger.js';
 import {
   FindingEvidenceAuditor,
@@ -74,6 +79,12 @@ export interface MonitorAgentState {
   latestCompletionSignal?: LatestCompletionSignal;
   snoozedUntil?: number; // ms since epoch — set when agent is snoozed in the attention queue
   suppressed?: boolean; // true when auto-suppressed due to repeated liveness snoozes
+  /** Active evidenced-wait OS-job hold details, when suppressed by a live job. */
+  osJobHold?: OsJobHoldState;
+  /** Bounded stale backoff step (`0 | 1 | 2` → `1× | 2× | 4×`), when > 0. */
+  backoffStep?: 0 | 1 | 2;
+  /** Active suppression reason for the agent's liveness alert, if suppressed. */
+  suppressionReason?: SuppressionReason | 'unknown_gpu';
   taskId?: string;
   taskName?: string;
   taskStatus?: import('./types.js').TaskStatus;
@@ -284,6 +295,18 @@ export class Monitor {
    * records nor force unnecessary WS snapshot broadcasts.
    */
   private activeSuppressionReason = new Map<string, SuppressionReason | 'unknown_gpu'>();
+  /** Bounded per-agent stale backoff step (`0 | 1 | 2` → `1× | 2× | 4×`), separate from SnoozeSuppressionTracker. */
+  private backoffSteps = new Map<string, 0 | 1 | 2>();
+  /** Agents whose current surfaced `stale_agent` episode already bumped `backoffSteps`. */
+  private backoffBumpedForEpisode = new Set<string>();
+  /** Agents with an active surfaced `stale_agent` episode (disarmed on user_prompt/input_received). */
+  private activeStaleEpisode = new Set<string>();
+  /** Consecutive live non-parked / `noSubordinateWork` stops without a surfaced `stale_agent` episode. */
+  private quietStopStreaks = new Map<string, number>();
+  private backoffHooks: {
+    onMultiplierChange?: (agentId: string, multiplier: 1 | 2 | 4) => void;
+    onStateChange?: () => void;
+  } = {};
 
   constructor(
     private taskStore: TaskStore,
@@ -315,7 +338,75 @@ export class Monitor {
    * Appends to the existing event window (capped at windowSize) and runs anomaly detection.
    * Silently drops events for explicitly stopped agents to prevent resurrection.
    */
-  processEvents(agentId: string, events: AgentEvent[], opts?: { eventId?: string }): void {
+  /** Connect Watchdog multiplier sync and persistence save scheduling for Monitor-owned backoff state. */
+  setBackoffHooks(hooks: {
+    onMultiplierChange?: (agentId: string, multiplier: 1 | 2 | 4) => void;
+    onStateChange?: () => void;
+  }): void {
+    this.backoffHooks = hooks;
+  }
+
+  private stepToMultiplier(step: 0 | 1 | 2): 1 | 2 | 4 {
+    return step === 2 ? 4 : step === 1 ? 2 : 1;
+  }
+
+  getBackoffStep(agentId: string): 0 | 1 | 2 {
+    return this.backoffSteps.get(agentId) ?? 0;
+  }
+
+  exportBackoffState(): PersistedBackoffEntry[] {
+    const entries: PersistedBackoffEntry[] = [];
+    for (const [agentId, step] of this.backoffSteps) {
+      if (step > 0) {
+        entries.push({
+          agentId,
+          step,
+          quietStopStreak: this.quietStopStreaks.get(agentId) ?? 0,
+        });
+      }
+    }
+    return entries;
+  }
+
+  /**
+   * Restore persisted backoff entries at boot. Filters out terminal/deleted
+   * sessions when `liveAgentIds` is supplied, and pushes multipliers to
+   * `Watchdog` immediately (independent of `registerAgent()` order).
+   */
+  importBackoffState(entries: readonly PersistedBackoffEntry[], liveAgentIds?: ReadonlySet<string>): void {
+    for (const entry of entries) {
+      if (!entry || typeof entry.agentId !== 'string') continue;
+      if (liveAgentIds && !liveAgentIds.has(entry.agentId)) continue;
+      if (entry.step !== 1 && entry.step !== 2) continue;
+      this.backoffSteps.set(entry.agentId, entry.step);
+      if (typeof entry.quietStopStreak === 'number' && Number.isInteger(entry.quietStopStreak) && entry.quietStopStreak > 0) {
+        this.quietStopStreaks.set(entry.agentId, entry.quietStopStreak);
+      }
+      this.backoffHooks.onMultiplierChange?.(entry.agentId, this.stepToMultiplier(entry.step));
+    }
+  }
+
+  /**
+   * Operator explicitly flagged a `stale_agent` finding as false positive.
+   * Bumps backoff step at most once per episode (up to step 2 = 4×).
+   * Never call for `hook_disconnected`.
+   */
+  recordStaleFalsePositive(agentId: string): boolean {
+    if (this.backoffBumpedForEpisode.has(agentId)) return false;
+    const prev = this.backoffSteps.get(agentId) ?? 0;
+    const next: 0 | 1 | 2 = prev >= 2 ? 2 : ((prev + 1) as 0 | 1 | 2);
+    this.backoffSteps.set(agentId, next);
+    this.backoffBumpedForEpisode.add(agentId);
+    this.activeStaleEpisode.delete(agentId);
+    this.quietStopStreaks.delete(agentId);
+    recordStaleBackoffBump('operator_fp');
+    this.backoffHooks.onMultiplierChange?.(agentId, this.stepToMultiplier(next));
+    if (next !== prev) this.backoffHooks.onStateChange?.();
+    watchdogLogger.info('stale backoff bumped', { agentId, reason: 'operator_fp', prevStep: prev, nextStep: next });
+    return true;
+  }
+
+  processEvents(agentId: string, events: AgentEvent[], opts?: { eventId?: string; origin?: EventOrigin }): void {
     // Guard: reject events for explicitly stopped agents (prevents hook watcher race)
     if (this.stoppedAgents.has(agentId)) return;
 
@@ -339,9 +430,54 @@ export class Monitor {
     this.agentEvents.set(agentId, capped);
     this.rememberTranscriptPath(agentId, sequencedEvents);
 
-    // Update subagent tracking before detection so suppression sees current state
+    // Update subagent tracking and bounded stale-backoff episode state (live only).
+    const isLive = opts?.origin !== 'replay';
     for (const event of sequencedEvents) {
       this.updateSubagentTracking(agentId, event);
+      if (!isLive) continue;
+      if (event.type === 'user_prompt' || event.type === 'input_received') {
+        // Operator rescue / fresh prompt disarms the episode immediately so a
+        // tool call seconds later can never masquerade as autonomous recovery.
+        this.activeStaleEpisode.delete(agentId);
+        this.backoffBumpedForEpisode.delete(agentId);
+        this.quietStopStreaks.delete(agentId);
+      } else if (event.type === 'tool_use' || event.type === 'tool_result') {
+        // Strict autonomous recovery: structured tool_use / tool_result only
+        // (never JSONL transcript growth, which includes USER_INPUT / nudges).
+        if (this.activeStaleEpisode.has(agentId) && !this.backoffBumpedForEpisode.has(agentId)) {
+          const prev = this.backoffSteps.get(agentId) ?? 0;
+          const next: 0 | 1 | 2 = prev >= 2 ? 2 : ((prev + 1) as 0 | 1 | 2);
+          this.backoffSteps.set(agentId, next);
+          this.backoffBumpedForEpisode.add(agentId);
+          this.activeStaleEpisode.delete(agentId);
+          this.quietStopStreaks.delete(agentId);
+          recordStaleBackoffBump('autonomous_recovery');
+          this.backoffHooks.onMultiplierChange?.(agentId, this.stepToMultiplier(next));
+          if (next !== prev) this.backoffHooks.onStateChange?.();
+          watchdogLogger.info('stale backoff bumped', { agentId, reason: 'autonomous_recovery', prevStep: prev, nextStep: next });
+        }
+      } else if (
+        event.type === 'stop'
+        && !this.activeStaleEpisode.has(agentId)
+        && (event.noSubordinateWork === true || !isBackgroundParkedStop(event))
+      ) {
+        const curStep = this.backoffSteps.get(agentId) ?? 0;
+        if (curStep > 0) {
+          const streak = (this.quietStopStreaks.get(agentId) ?? 0) + 1;
+          if (streak >= 3) {
+            const next = (curStep - 1) as 0 | 1 | 2;
+            if (next === 0) this.backoffSteps.delete(agentId);
+            else this.backoffSteps.set(agentId, next);
+            this.quietStopStreaks.delete(agentId);
+            recordStaleBackoffDecay();
+            this.backoffHooks.onMultiplierChange?.(agentId, this.stepToMultiplier(next));
+            this.backoffHooks.onStateChange?.();
+            watchdogLogger.info('stale backoff decayed', { agentId, prevStep: curStep, nextStep: next });
+          } else {
+            this.quietStopStreaks.set(agentId, streak);
+          }
+        }
+      }
     }
 
     // Any live non-overlay hook event proves the session resumed, clearing any
@@ -691,11 +827,15 @@ export class Monitor {
       if (!queuedBefore || anomalyFingerprint(queuedBefore) !== anomalyFingerprint(anomaly)) {
         recordDetectionFire(anomaly.type);
         if (anomaly.type === 'stale_agent') {
+          this.activeStaleEpisode.add(agentId);
+          this.quietStopStreaks.delete(agentId);
           watchdogLogger.info('stale_agent fired', {
             agentId,
             explanation: anomaly.explanation,
           });
         }
+      } else if (anomaly.type === 'stale_agent') {
+        this.activeStaleEpisode.add(agentId);
       }
       this.findingEvidenceAuditor.observe(agentId, anomaly, this.agentEvents.get(agentId) ?? [], {
         source: 'watchdog_tick',
@@ -853,6 +993,8 @@ export class Monitor {
       maxExpiredChildren: subagentRetention.maxExpiredEntries,
       osJobHeldAgents: this.osJobHeldAgents.size,
       activeSuppressionReasons: this.activeSuppressionReason.size,
+      backoffSteps: this.backoffSteps.size,
+      backoffBumpedForEpisode: this.backoffBumpedForEpisode.size,
       ttlEvictedSubagentCounts: this.ttlEvictedSubagentEventCounts.size,
       unownedDeadGraceTracked: this.agentFirstUnownedDeadAt.size,
     };
@@ -1082,6 +1224,16 @@ export class Monitor {
     this.ttlEvictedSubagentEventCounts.delete(agentId);
     this.osJobHeldAgents.delete(agentId);
     this.clearAllSuppressionLatches(agentId);
+    const hadBackoff = (this.backoffSteps.get(agentId) ?? 0) > 0;
+    this.backoffSteps.delete(agentId);
+    this.backoffBumpedForEpisode.delete(agentId);
+    this.activeStaleEpisode.delete(agentId);
+    this.quietStopStreaks.delete(agentId);
+    this.backoffHooks.onMultiplierChange?.(agentId, 1);
+    if (hadBackoff) {
+      recordStaleBackoffReset();
+      this.backoffHooks.onStateChange?.();
+    }
     this.addStoppedAgent(agentId);
   }
 
@@ -1460,6 +1612,15 @@ export class Monitor {
         state.suppressed = true;
       }
     }
+
+    const osJobHold = this.osJobHeldAgents.get(agentId);
+    if (osJobHold) state.osJobHold = { ...osJobHold };
+    const backoffStep = this.backoffSteps.get(agentId) ?? 0;
+    if (backoffStep > 0) state.backoffStep = backoffStep;
+    const staleReason =
+      this.activeSuppressionReason.get(this.suppressionLatchKey(agentId, 'stale_agent'))
+      ?? this.activeSuppressionReason.get(this.suppressionLatchKey(agentId, 'hook_disconnected'));
+    if (staleReason) state.suppressionReason = staleReason;
 
     return state;
   }

@@ -333,6 +333,9 @@ export class AnomalyHandler {
           timestamp: fpTs,
         });
         recordFalsePositive(msg.anomalyType);
+        if (msg.anomalyType === 'stale_agent') {
+          this.deps.monitor.recordStaleFalsePositive?.(msg.agentId);
+        }
         await this.deps.caseLogStore?.append({
           schemaVersion: SUPERVISOR_FEEDBACK_CASE_SCHEMA_VERSION,
           kind: 'false_positive',

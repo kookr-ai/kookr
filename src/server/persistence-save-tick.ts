@@ -1,6 +1,7 @@
 import type { TaskStore } from '../core/tasks.js';
 import type { AttentionQueue } from '../core/attention-queue.js';
 import type { SnoozeSuppressionTracker } from '../core/snooze-suppression.js';
+import type { PersistedBackoffEntry } from '../core/task-sqlite-store.js';
 import type { PersistenceHealthRecorder } from '../core/persistence-health.js';
 import type { TaskStateSaveSchedulerLike } from './task-state-save-scheduler.js';
 import { saveTasksWithSnapshotPolicy, serializeSnoozed } from '../core/task-persistence.js';
@@ -16,6 +17,8 @@ export interface PersistenceSaveTickDeps {
   queue: AttentionQueue;
   tasksFile: string;
   suppressionTracker?: SnoozeSuppressionTracker;
+  /** Narrow port exporting Monitor-owned bounded stale backoff entries. */
+  exportBackoffState?: () => PersistedBackoffEntry[];
   detectionStatsStore?: { save(stats: DetectionStats): Promise<void> };
   persistenceHealth?: PersistenceHealthRecorder;
   taskStateSaveScheduler?: TaskStateSaveSchedulerLike;
@@ -38,6 +41,7 @@ export async function runPersistenceSaveTick(deps: PersistenceSaveTickDeps): Pro
     } else {
       const snoozes = serializeSnoozed(deps.queue, deps.taskStore);
       const suppressionState = deps.suppressionTracker?.export();
+      const backoffState = deps.exportBackoffState?.();
       const taskStateSaver = deps.taskStateSaver ?? saveTasksWithSnapshotPolicy;
       await taskStateSaver(
         deps.taskStore.getAllTasks(),
@@ -47,6 +51,7 @@ export async function runPersistenceSaveTick(deps: PersistenceSaveTickDeps): Pro
         snoozes,
         suppressionState,
         deps.taskStore.listRelations(),
+        backoffState,
       );
       deps.persistenceHealth?.recordSuccess('task_state');
     }

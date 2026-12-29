@@ -15,6 +15,7 @@ import {
   hydrateTaskFromPersistedJson,
   resolveTaskSqlitePath,
   resolveTaskStoreMode,
+  TASK_SQLITE_SCHEMA_VERSION,
   TaskSqliteStore,
 } from './task-sqlite-store.js';
 
@@ -606,5 +607,26 @@ describe('task-sqlite-store', () => {
     expect(stats.freelistCount).toBe(0);
     expect(stats.freelistRatio).toBe(0);
     db.close();
+  });
+
+  test('persists and reloads backoff_state while keeping schema version 1', () => {
+    const dbPath = resolveTaskSqlitePath(tasksFile);
+    const db = new TaskSqliteStore(dbPath);
+    db.flush({
+      tasks: [],
+      deletedTaskIds: [],
+      backoffState: [{ agentId: 'kookr-live', step: 2, quietStopStreak: 1 }],
+    });
+    const loaded = db.loadAll();
+    expect(loaded.backoffState).toEqual([{ agentId: 'kookr-live', step: 2, quietStopStreak: 1 }]);
+    expect(TASK_SQLITE_SCHEMA_VERSION).toBe('1');
+    db.close();
+
+    const reopened = new TaskSqliteStore(dbPath);
+    expect(reopened.loadAll().backoffState).toEqual([{ agentId: 'kookr-live', step: 2, quietStopStreak: 1 }]);
+    // Full-replace clears removed entries.
+    reopened.flush({ tasks: [], deletedTaskIds: [], backoffState: [] });
+    expect(reopened.loadAll().backoffState).toEqual([]);
+    reopened.close();
   });
 });

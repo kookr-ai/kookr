@@ -1949,7 +1949,9 @@ function attachStuckReason<
   task: T,
   deps: {
     queue?: Pick<AttentionQueue, 'peek'>;
-    watchdog?: Pick<Watchdog, 'getState' | 'getConfig' | 'hasToolInProgress' | 'isBackgroundParked'>;
+    watchdog?: Pick<Watchdog, 'getState' | 'getConfig' | 'hasToolInProgress' | 'isBackgroundParked'> & {
+      effectiveStaleThresholdMs?(agentId: string): number;
+    };
     monitor?: { isEvidencedWaitSuppressed?(agentId: string, now?: number): boolean };
   },
   now: number,

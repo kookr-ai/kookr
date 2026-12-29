@@ -161,6 +161,9 @@ export async function createCoreStores(deps: CoreStoresDeps): Promise<CoreStores
     staleThresholdMs: currentSettings.watchdogStaleThresholdSec * 1000,
     unconditionalStaleThresholdMs: currentSettings.watchdogStaleThresholdSec * 2 * 1000,
   });
+  monitor.setBackoffHooks({
+    onMultiplierChange: (agentId, multiplier) => watchdog.setStaleBackoffMultiplier(agentId, multiplier),
+  });
   const ralphCycler = new RalphCycler();
   const tokenTracker = new TokenTracker();
 

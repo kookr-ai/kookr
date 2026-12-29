@@ -2435,4 +2435,73 @@ describe('Monitor', () => {
       expect(monitor.isEvidencedWaitSuppressed('kookr-os')).toBe(false);
     });
   });
+
+  describe('bounded stale backoff lifecycle', () => {
+    test('bumps on live tool recovery or operator FP once per episode, disarms on prompt, excludes replay, and decays on 3 quiet stops', () => {
+      const multipliers: Array<[string, 1 | 2 | 4]> = [];
+      let saves = 0;
+      monitor.setBackoffHooks({
+        onMultiplierChange: (id, m) => multipliers.push([id, m]),
+        onStateChange: () => { saves += 1; },
+      });
+      monitor.registerAgent('kookr-bk');
+      const stale = {
+        status: 'stale_agent' as const,
+        anomaly: {
+          agentId: 'kookr-bk',
+          type: 'stale_agent' as const,
+          severity: 'warning' as const,
+          explanation: 'silent',
+          detectedAt: new Date('2026-12-29T12:00:00Z'),
+        },
+      };
+
+      // Surface stale_agent (2 ticks debounce).
+      monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true });
+      monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true });
+
+      // Replay tool_use does NOT bump.
+      monitor.processEvents('kookr-bk', [makeToolUse('kookr-bk', 'Read', { file_path: '/a' })], { origin: 'replay' });
+      expect(monitor.getBackoffStep('kookr-bk')).toBe(0);
+
+      // Live tool_use bumps 0 -> 1 once per episode; a second tool_use stays at 1.
+      monitor.processEvents('kookr-bk', [makeToolUse('kookr-bk', 'Read', { file_path: '/a' })], { origin: 'live' });
+      monitor.processEvents('kookr-bk', [makeToolUse('kookr-bk', 'Read', { file_path: '/b' })], { origin: 'live' });
+      expect(monitor.getBackoffStep('kookr-bk')).toBe(1);
+
+      // Surface again, then operator rescue (user_prompt) disarms episode before tool_use.
+      monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true });
+      monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true });
+      monitor.processEvents('kookr-bk', [{ type: 'user_prompt', sessionId: 's1', prompt: 'hi' }], { origin: 'live' });
+      monitor.processEvents('kookr-bk', [makeToolUse('kookr-bk', 'Read', { file_path: '/c' })], { origin: 'live' });
+      expect(monitor.getBackoffStep('kookr-bk')).toBe(1);
+
+      // Operator FP bumps 1 -> 2 (cap).
+      expect(monitor.recordStaleFalsePositive('kookr-bk')).toBe(true);
+      expect(monitor.getBackoffStep('kookr-bk')).toBe(2);
+      expect(monitor.recordStaleFalsePositive('kookr-bk')).toBe(false);
+
+      // Persist & restore filters out non-live sessions.
+      const exported = monitor.exportBackoffState();
+      expect(exported).toEqual([{ agentId: 'kookr-bk', step: 2, quietStopStreak: 0 }]);
+      const restored = new Monitor(taskStore, new AttentionQueue());
+      restored.importBackoffState(
+        [...exported, { agentId: 'dead-session', step: 2, quietStopStreak: 0 }],
+        new Set(['kookr-bk']),
+      );
+      expect(restored.getBackoffStep('kookr-bk')).toBe(2);
+      expect(restored.getBackoffStep('dead-session')).toBe(0);
+
+      // 3 live non-parked stops decay step 2 -> 1; parked/replay stops do not.
+      const quietStop = { type: 'stop' as const, sessionId: 's1', lastMessage: 'done', noSubordinateWork: true };
+      monitor.processEvents('kookr-bk', [quietStop], { origin: 'replay' });
+      monitor.processEvents('kookr-bk', [quietStop], { origin: 'live' });
+      monitor.processEvents('kookr-bk', [quietStop], { origin: 'live' });
+      expect(monitor.getBackoffStep('kookr-bk')).toBe(2);
+      monitor.processEvents('kookr-bk', [quietStop], { origin: 'live' });
+      expect(monitor.getBackoffStep('kookr-bk')).toBe(1);
+      expect(saves).toBeGreaterThanOrEqual(3);
+      expect(multipliers.at(-1)).toEqual(['kookr-bk', 2]);
+    });
+  });
 });

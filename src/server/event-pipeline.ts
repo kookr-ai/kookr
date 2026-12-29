@@ -677,7 +677,7 @@ export function wireEventPipeline(deps: EventPipelineDeps): {
     const preState = monitor.getAgentState(tmuxName);
     const wasNeedsInput = preState?.anomaly?.type === 'needs_input';
 
-    monitor.processEvents(tmuxName, [pipelineEvent], { eventId });
+    monitor.processEvents(tmuxName, [pipelineEvent], { eventId, origin: meta.origin });
     if (meta.origin === 'replay') {
       // Replayed hook history restores pairing/finding state but must not move
       // the liveness clock forward to the restart time.

@@ -45,6 +45,7 @@ interface TaskFileEnvelope {
   snoozes?: PersistedSnooze[];
   snoozedFindings?: LegacyPersistedSnooze[];
   suppressionState?: PersistedSuppressionEntry[];
+  backoffState?: PersistedBackoffEntry[];
   /** Typed task-relation graph (issue #599). Absent envelopes pre-#599 deserialize to an empty graph. */
   relations?: TaskRelation[];
 }
@@ -90,6 +91,7 @@ export async function saveTasks(
   snoozes?: PersistedSnooze[],
   suppressionState?: PersistedSuppressionEntry[],
   relations?: TaskRelation[],
+  backoffState?: PersistedBackoffEntry[],
 ): Promise<TaskSaveMetrics> {
   const startedAt = performance.now();
   const envelope: TaskFileEnvelope = {
@@ -102,6 +104,9 @@ export async function saveTasks(
   }
   if (suppressionState && suppressionState.length > 0) {
     envelope.suppressionState = suppressionState;
+  }
+  if (backoffState && backoffState.length > 0) {
+    envelope.backoffState = backoffState;
   }
   if (relations && relations.length > 0) {
     envelope.relations = relations;
@@ -295,8 +300,9 @@ export async function saveTasksWithSnapshotPolicy(
   snoozes?: PersistedSnooze[],
   suppressionState?: PersistedSuppressionEntry[],
   relations?: TaskRelation[],
+  backoffState?: PersistedBackoffEntry[],
 ): Promise<void> {
-  await saveTasks(tasks, filePath, lifetimeSpendUsd, snoozes, suppressionState, relations);
+  await saveTasks(tasks, filePath, lifetimeSpendUsd, snoozes, suppressionState, relations, backoffState);
   switch (policy) {
     case 'daily':
       await applyDailySnapshot(filePath);
@@ -313,13 +319,14 @@ export async function saveTasksWithSnapshotPolicy(
 // SQLite-backed task state (#1755)
 // ---------------------------------------------------------------------------
 
-export type { TaskSqliteLoadResult };
+export type { PersistedBackoffEntry, TaskSqliteLoadResult };
 export {
   resolveTaskSqlitePath,
   resolveTaskStoreMode,
   TaskSqliteStore,
   renameTasksJsonBackup,
 } from './task-sqlite-store.js';
+import type { PersistedBackoffEntry } from './task-sqlite-store.js';
 
 export interface OpenTaskStateStoreResult {
   mode: 'sqlite' | 'json';
@@ -451,6 +458,7 @@ export async function openTaskStateStore(tasksFile: string): Promise<OpenTaskSta
           snoozes: fromJson.snoozes,
           snoozedFindings: fromJson.snoozedFindings,
           suppressionState: fromJson.suppressionState,
+          backoffState: fromJson.backoffState,
           relations: fromJson.relations,
           recovery: fromJson.recovery,
         },
@@ -485,6 +493,7 @@ export async function openTaskStateStore(tasksFile: string): Promise<OpenTaskSta
         lifetimeSpendUsd: loaded.lifetimeSpendUsd,
         snoozes: loaded.snoozes,
         suppressionState: loaded.suppressionState,
+        backoffState: loaded.backoffState,
         relations: loaded.relations,
       },
       loadedFrom: dbPath,
@@ -501,6 +510,7 @@ export interface PersistTaskStateOptions {
   policy?: SnapshotPolicy;
   snoozes?: PersistedSnooze[];
   suppressionState?: PersistedSuppressionEntry[];
+  backoffState?: PersistedBackoffEntry[];
   /** Open SQLite handle when mode is sqlite. Required for the SQLite path. */
   sqliteStore?: TaskSqliteStore | null;
   /**
@@ -535,6 +545,7 @@ export async function persistTaskState(opts: PersistTaskStateOptions): Promise<v
       opts.snoozes,
       opts.suppressionState,
       opts.taskStore.listRelations(),
+      opts.backoffState,
     );
     opts.taskStore.clearDirtyPersistence();
     return;
@@ -563,6 +574,7 @@ export async function persistTaskState(opts: PersistTaskStateOptions): Promise<v
     || dirty.metaDirty
     || opts.snoozes !== undefined
     || opts.suppressionState !== undefined
+    || opts.backoffState !== undefined
     || opts.forceFull;
 
   if (hasWork) {
@@ -579,6 +591,7 @@ export async function persistTaskState(opts: PersistTaskStateOptions): Promise<v
           : undefined,
         snoozes: opts.snoozes ?? null,
         suppressionState: opts.suppressionState ?? null,
+        backoffState: opts.backoffState ?? null,
       });
       // Always-on ring for /metrics (issue #1777). SQLite flush is one timed
       // transaction — treat full duration as write; serializeMs stays 0.
@@ -628,6 +641,7 @@ export async function persistTaskState(opts: PersistTaskStateOptions): Promise<v
       opts.snoozes,
       opts.suppressionState,
       opts.taskStore.listRelations(),
+      opts.backoffState,
     );
   } else if (policy === 'daily') {
     const today = formatYmd(new Date());
@@ -641,6 +655,7 @@ export async function persistTaskState(opts: PersistTaskStateOptions): Promise<v
         opts.snoozes,
         opts.suppressionState,
         opts.taskStore.listRelations(),
+        opts.backoffState,
       );
     }
   }
@@ -654,6 +669,7 @@ export interface LoadTasksResult {
   snoozes?: PersistedSnooze[];
   snoozedFindings?: LegacyPersistedSnooze[];
   suppressionState?: PersistedSuppressionEntry[];
+  backoffState?: PersistedBackoffEntry[];
   /** Validated relations. Empty array when the file pre-dates #599 or has no relations. */
   relations?: TaskRelation[];
   recovery?: TaskFileRecovery;
@@ -687,6 +703,7 @@ export async function loadTasks(filePath: string): Promise<LoadTasksResult> {
     let snoozes: PersistedSnooze[] | undefined;
     let snoozedFindings: LegacyPersistedSnooze[] | undefined;
     let suppressionState: PersistedSuppressionEntry[] | undefined;
+    let backoffState: PersistedBackoffEntry[] | undefined;
     let relations: TaskRelation[] | undefined;
     if (Array.isArray(parsed)) {
       // v1 format: plain array of tasks
@@ -698,6 +715,7 @@ export async function loadTasks(filePath: string): Promise<LoadTasksResult> {
       snoozes = parsed.snoozes ?? [];
       snoozedFindings = parsed.snoozedFindings ?? [];
       suppressionState = parsed.suppressionState;
+      backoffState = Array.isArray(parsed.backoffState) ? parsed.backoffState : undefined;
       relations = normalizePersistedRelations(parsed.relations);
     } else {
       throw new Error('Unexpected task file format');
@@ -718,7 +736,7 @@ export async function loadTasks(filePath: string): Promise<LoadTasksResult> {
         session.createdAt = new Date(session.createdAt);
       }
     }
-    return { tasks, lifetimeSpendUsd, snoozes, snoozedFindings, suppressionState, relations };
+    return { tasks, lifetimeSpendUsd, snoozes, snoozedFindings, suppressionState, backoffState, relations };
   } catch (err) {
     throw new CorruptTaskFileError(filePath, err);
   }
