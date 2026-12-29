@@ -2579,7 +2579,11 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   });
   // Launches and promotions show the task as soon as they begin (they run only
   // after this point in startup).
-  lifecycleDeps.requestSnapshotBroadcast = requestSnapshotBroadcast;
+  lifecycleDeps.requestSnapshotBroadcast = () => {
+    requestSnapshotBroadcast();
+    // The sidebar counts active tasks from the summaries, not from the agent list.
+    broadcastProjectSummaries();
+  };
   // An agent whose startup preflight failed and that a later re-probe
   // registered: push a snapshot so open dashboards list it without a reload.
   agentAvailability.onAvailable(() => requestSnapshotBroadcast());

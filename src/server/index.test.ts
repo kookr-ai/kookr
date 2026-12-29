@@ -3055,6 +3055,7 @@ Review daily work.
       type Agent = { agentId: string; taskName?: string; taskId?: string; launchStartedAt?: string };
       const rows = new Map<string, Agent>();
       const startingIds: string[] = [];
+      let summaryFrames = 0;
       const apply = (agents: Agent[]) => {
         for (const agent of agents) {
           rows.set(`${agent.agentId}:${agent.taskId ?? ''}`, agent);
@@ -3063,6 +3064,7 @@ Review daily work.
       };
       ws.on('message', (data) => {
         const frame = JSON.parse(data.toString());
+        if (frame.type === 'projectSummaries') summaryFrames++;
         if (frame.type === 'snapshot') {
           rows.clear();
           apply(frame.agents);
@@ -3083,10 +3085,12 @@ Review daily work.
         return launch(...args);
       });
 
+      const summariesBefore = summaryFrames;
       ws.send(JSON.stringify({ type: 'launch', prompt: 'Test starting wiring', cwd: CWD }));
       await vi.waitFor(() => expect(startingIds.length).toBeGreaterThan(0), { timeout: 5_000 });
       const [task] = server.taskStore.listTasks();
       expect(startingIds[0]).toBe(`pending-${task.id}`);
+      await vi.waitFor(() => expect(summaryFrames).toBeGreaterThan(summariesBefore));
 
       release();
       await vi.waitFor(() => {

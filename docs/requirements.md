@@ -578,7 +578,7 @@ The system SHALL list a task in Working as soon as its agent starts to boot, so 
 **Acceptance criteria:**
 - The card has a dashed border with a blue left edge and reads "<task name>" over "<project> · Starting <agent> · <n> s". The seconds count from the start of this launch attempt, not from the task's creation
 - It is counted in Working and in the project sidebar's active tasks, and it becomes the normal card when the agent is registered; a selection on it follows the task
-- It has no reply, snooze, complete, cancel or report actions, is skipped by empty-Enter advancement and "Abort all", and its detail view shows the same progress line in place of a terminal and reply box
+- It has no reply, snooze, complete, cancel or report actions, is skipped by empty-Enter advancement and "Abort all", and its detail view offers no reply box, with the same progress line in the Terminal tab in place of a terminal
 - It covers every launch surface (dialog, quick launch, playbook, CLI/API, schedule) and a queued, reopened or relaunched task being promoted. Boot-time crash recovery is not covered
 - It disappears when the launch fails; the task then shows as it did before this requirement
 - It does not survive a server restart: it comes from an in-memory record of the launch in flight, never from the task's status
