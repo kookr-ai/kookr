@@ -27,7 +27,7 @@
  * same against OpenRouter and against a script in tests.
  */
 
-import type { LucyBudgetState } from '../../shared/contracts/diagnostic.js';
+import type { LucyBudgetState, LucyCostBasis } from '../../shared/contracts/diagnostic.js';
 import type { LucyTurnContext, LucyTurnDoneEvent, LucyTurnEnd, LucyTurnEvent } from '../../shared/contracts/lucy-turn.js';
 import { estimateModelCost } from '../pricing-tables.js';
 import { redactSpeechSecrets } from '../task-speech-summary.js';
@@ -269,6 +269,11 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
     const costUsd = hasReportedCost || hasEstimatedCost
       ? Math.round((reportedCostUsd + estimatedCostUsd) * 1e8) / 1e8
       : null;
+    const costBasis: LucyCostBasis =
+      hasReportedCost && hasEstimatedCost ? 'mixed'
+        : hasReportedCost ? 'reported'
+          : hasEstimatedCost ? 'estimated'
+            : 'none';
     return {
       answer,
       tools,
@@ -283,6 +288,7 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
         inputTokens,
         outputTokens,
         costUsd,
+        costBasis,
         ...(provider ? { provider } : {}),
       },
       cost: {

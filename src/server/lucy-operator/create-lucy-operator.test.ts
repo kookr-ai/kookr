@@ -1,7 +1,17 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
-const registry = vi.hoisted(() => ({ summaries: [] as unknown[] }));
+const registry = vi.hoisted(() => ({ summaries: [] as unknown[], scopeSource: undefined as ((allowedCwds: readonly string[]) => { taskChanges?: (taskId: string, filePath?: string) => Promise<unknown> }) | undefined }));
 vi.mock('../routes/project-routes.js', () => ({ listProjectSummaries: async () => registry.summaries }));
+vi.mock('./service.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./service.js')>();
+  return {
+    ...actual,
+    createLucyOperator: (deps: Parameters<typeof actual.createLucyOperator>[0]) => {
+      registry.scopeSource = deps.scopeSource;
+      return actual.createLucyOperator(deps);
+    },
+  };
+});
 
 import { closeSharedTerminalSnapshotWorker } from '../terminal-snapshot-worker.js';
 import type { RouteDeps } from '../routes/shared.js';
@@ -448,5 +458,48 @@ describe('buildLucyOperator', () => {
     const model = { apiKey: 'k', model: 'm', baseUrl: 'http://127.0.0.1:9', providers: [], reasoning: 'medium' as const };
     const result = buildLucyOperator(routeDeps({ lucyOperatorConfig: { enabled: true, ok: true, warnings: [], model } }).deps);
     expect(result?.service?.isBusy('c1')).toBe(false);
+  });
+
+  test('shares one PullRequestChanges cache across scoped source calls within 60s (#4650)', async () => {
+    const missingDir = join('/srv/work/kookr', 'missing-wt-' + Date.now());
+    const task = {
+      id: 't-pr-cache',
+      name: 'PR cache test',
+      status: 'completed' as const,
+      prompt: 'p',
+      cwd: missingDir,
+      agentType: 'claude-code',
+      createdAt: NOW,
+      updatedAt: NOW,
+      sessions: [{ tmuxSession: 's1', lastStatus: 'completed', gitBranch: 'feat-branch' }],
+    };
+    const ownPr = {
+      ref: { type: 'pr' as const, owner: 'kookr-ai', repo: 'kookr', number: 77, url: 'https://github.com/kookr-ai/kookr/pull/77', detectedFrom: 's1' },
+      status: 'merged' as const,
+      branch: 'feat-branch',
+      baseBranch: 'staging',
+      createdAt: NOW,
+    };
+    const fetchPage = vi.fn(async () => [{ filename: 'src/a.ts', status: 'modified', additions: 2, deletions: 1, patch: '@@ -1,1 +1,1 @@\n-a\n+b' }]);
+    let nowMs = NOW.getTime();
+    const prChanges = new PullRequestChanges(fetchPage, () => nowMs);
+    const model = { apiKey: 'k', model: 'm', baseUrl: 'http://127.0.0.1:9', providers: [], reasoning: 'medium' as const };
+    const deps = routeDeps({
+      lucyOperatorConfig: { enabled: true, ok: true, warnings: [], model },
+      taskStore: { viewTasks: () => [task], getTask: (id: string) => (id === task.id ? task : undefined), getLifetimeSpendUsd: () => 0 },
+      githubStateStore: { getReferences: () => [], getTaskState: () => ({ prs: [ownPr] }) },
+    }).deps;
+
+    registry.scopeSource = undefined;
+    buildLucyOperator(deps, {}, prChanges);
+    expect(registry.scopeSource).toBeDefined();
+
+    const first = await registry.scopeSource!(['/srv/work/kookr']).taskChanges?.('t-pr-cache');
+    nowMs += 30_000;
+    const second = await registry.scopeSource!(['/srv/work/kookr']).taskChanges?.('t-pr-cache');
+
+    expect(first).toMatchObject({ kind: 'summary', source: 'pull_request', pullRequestNumber: 77 });
+    expect(second).toMatchObject({ kind: 'summary', source: 'pull_request', pullRequestNumber: 77 });
+    expect(fetchPage).toHaveBeenCalledTimes(1);
   });
 });

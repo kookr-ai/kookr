@@ -1038,6 +1038,31 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
       estimatedCostUsd: 0.306,
     });
     expect(summary.done.costUsd).toBeCloseTo(0.326, 6);
+    expect(summary.done.costBasis).toBe('mixed');
+  });
+
+  test('reports exact costBasis on done for reported (including $0), estimated, and absent costs', async () => {
+    const reportedZero = await run(
+      setup([{ text: 'Free.', usage: { inputTokens: 100, outputTokens: 10, costUsd: 0 } }]).deps,
+      { text: 'hi', conversationId: 'c1' },
+    );
+    expect(reportedZero.summary.done).toMatchObject({ costUsd: 0, costBasis: 'reported' });
+
+    const estimatedOnly = await run(
+      {
+        ...setup([{ text: 'Est.', usage: { inputTokens: 1000, outputTokens: 100, costUsd: null } }]).deps,
+        modelName: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast',
+      },
+      { text: 'hi', conversationId: 'c1' },
+    );
+    expect(estimatedOnly.summary.done.costBasis).toBe('estimated');
+    expect(estimatedOnly.summary.done.costUsd).toBeGreaterThan(0);
+
+    const none = await run(
+      setup([{ text: 'Unknown.', usage: { inputTokens: 100, outputTokens: 10, costUsd: null } }]).deps,
+      { text: 'hi', conversationId: 'c1' },
+    );
+    expect(none.summary.done).toMatchObject({ costUsd: null, costBasis: 'none' });
   });
 
   test('mid-turn crossing to hard_cap stops before the next model call', async () => {

@@ -13,6 +13,7 @@
  * reports what became of a proposal.
  */
 
+import type { LucyCostBasis } from './diagnostic.js';
 import type { LucyStandingOrderProposalView } from './lucy-standing-order.js';
 import type { LucyActionOutcome, LucyActionProposalView } from './lucy-action.js';
 import type { LucyLaunchOutcome, LucyLaunchProposalView } from './lucy-launch.js';
@@ -139,8 +140,15 @@ export type LucyTurnEvent =
       steps: number;
       inputTokens: number;
       outputTokens: number;
-      /** What the provider charged for this turn, in US dollars; null when it did not say. */
+      /**
+       * Combined US-dollar cost for this turn: provider-reported cost for steps where the provider
+       * reported one, plus locally estimated cost from `pricing-tables.ts` for steps where it did not.
+       * `null` when neither was available. See `costBasis` for whether this value is reported, estimated,
+       * mixed, or absent.
+       */
       costUsd: number | null;
+      /** Basis of `costUsd`: `'reported'`, `'estimated'`, `'mixed'`, or `'none'` when `costUsd` is `null`. */
+      costBasis?: LucyCostBasis;
       /** Which provider served the last model call, as OpenRouter names it; absent when unknown, and always absent on Baseten (its replies name no provider). */
       provider?: string;
     };
