@@ -3055,7 +3055,8 @@ Review daily work.
       type Agent = { agentId: string; taskName?: string; taskId?: string; launchStartedAt?: string };
       const rows = new Map<string, Agent>();
       const startingIds: string[] = [];
-      let summaryFrames = 0;
+      let activeInSummaries = 0;
+      const rowCounts: number[] = [];
       const apply = (agents: Agent[]) => {
         for (const agent of agents) {
           rows.set(`${agent.agentId}:${agent.taskId ?? ''}`, agent);
@@ -3064,13 +3065,19 @@ Review daily work.
       };
       ws.on('message', (data) => {
         const frame = JSON.parse(data.toString());
-        if (frame.type === 'projectSummaries') summaryFrames++;
+        if (frame.type === 'projectSummaries') {
+          for (const project of frame.projects) activeInSummaries = Math.max(activeInSummaries, project.activeAgents);
+        }
         if (frame.type === 'snapshot') {
           rows.clear();
           apply(frame.agents);
         } else if (frame.type === 'delta') {
           for (const key of frame.agents?.removed ?? []) rows.delete(key);
           apply(frame.agents?.upserts ?? []);
+        }
+        // Once shown, the task has exactly one row after every frame.
+        if (startingIds.length > 0 && (frame.type === 'snapshot' || frame.type === 'delta')) {
+          rowCounts.push([...rows.values()].filter((agent) => agent.taskName !== undefined).length);
         }
       });
       await new Promise<void>((resolve) => ws.once('message', () => resolve()));
@@ -3085,18 +3092,25 @@ Review daily work.
         return launch(...args);
       });
 
-      const summariesBefore = summaryFrames;
-      ws.send(JSON.stringify({ type: 'launch', prompt: 'Test starting wiring', cwd: CWD }));
+      // Over HTTP, as a script or schedule would: no WebSocket message of ours
+      // can then prompt the server to resend project summaries.
+      const launched = fetch(`http://127.0.0.1:${port}/api/tasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Test starting wiring', cwd: CWD }),
+      });
       await vi.waitFor(() => expect(startingIds.length).toBeGreaterThan(0), { timeout: 5_000 });
       const [task] = server.taskStore.listTasks();
       expect(startingIds[0]).toBe(`pending-${task.id}`);
-      await vi.waitFor(() => expect(summaryFrames).toBeGreaterThan(summariesBefore));
+      await vi.waitFor(() => expect(activeInSummaries).toBe(1));
 
       release();
+      expect((await launched).ok).toBe(true);
       await vi.waitFor(() => {
         const mine = [...rows.values()].filter((agent) => agent.taskId === task.id);
         expect(mine.map((agent) => agent.agentId)).toEqual([server.taskStore.getTask(task.id)!.sessions[0].tmuxSession]);
       }, { timeout: 5_000 });
+      expect(new Set(rowCounts)).toEqual(new Set([1]));
 
       spy.mockRestore();
       ws.close();
