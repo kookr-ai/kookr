@@ -912,6 +912,43 @@ describe('UmbrellaChainAdvancer', () => {
     }
   });
 
+  test('retains owner ledger and records claim-finalize-failed when review correction finalize throws (#4663)', async () => {
+    const harness = makeHarness(makeLedger({
+      phases: [
+        {
+          id: 'P1',
+          dependsOn: [],
+          prNumber: 10,
+          status: 'merged',
+          taskId: 'owner-1',
+          ownerTerminal: true,
+          mergedAt: '2026-08-22T00:00:00.000Z',
+          reviewVerdict: 'block',
+          reviewedAt: '2026-08-23T09:00:00.000Z',
+          reviewerTaskId: 'review-1',
+          reviewAttempts: 1,
+          reviewHeadSha: 'test-head',
+        },
+        { id: 'P2', dependsOn: ['P1'], status: 'pending' },
+      ],
+    }), { mode: 'spawn', reachable: new Set([10]), finalizeFails: true });
+
+    await harness.advancer.sweep();
+
+    expect(harness.calls.filter((call) => call.startsWith('launch:'))).toHaveLength(1);
+    const chain = harness.advancer.getHealthSnapshot().chains[0];
+    expect(chain).toMatchObject({
+      status: 'blocked',
+      nextPhase: 'P1',
+      inFlight: true,
+    });
+    expect(chain?.reason).toMatch(/^claim-finalize-failed:/);
+    expect(chain?.reviewAudit).toBeUndefined();
+    expect(harness.issue.body).toContain('"status": "in-flight"');
+    expect(harness.issue.body).toContain('"reviewAttempts": 2');
+    expect(harness.issue.body).not.toContain('"blockedReason": "review-block"');
+  });
+
   test('off mode does not start a sweep', async () => {
     const harness = makeHarness(makeLedger(), { mode: 'off' });
     harness.advancer.start();
