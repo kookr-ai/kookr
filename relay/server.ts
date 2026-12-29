@@ -57,6 +57,7 @@ import {
   ContactShareEnvelopeCapacityError,
   ContactShareEnvelopeConflictError,
   ContactShareEnvelopeExpiredError,
+  DEFAULT_ENVELOPE_TTL_MS,
   InMemoryContactShareEnvelopeStore,
 } from './src/contact-share/envelopes.js';
 import { createRelayShutdownHandler, installRelayProcessSignalHandlers } from './shutdown.js';
@@ -1137,9 +1138,30 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
     },
   });
   const contactShareEnvelopes = new InMemoryContactShareEnvelopeStore();
+  const startupNowMs = Date.now();
+  let skippedStartupEnvelopes = 0;
   for (const envelope of stateSnapshot.contactShareEnvelopes) {
-    if (envelope.expiresAt !== undefined && Date.parse(envelope.expiresAt) <= Date.now()) continue;
-    contactShareEnvelopes.put(envelope);
+    const createdAtMs = Date.parse(envelope.createdAt);
+    if (envelope.expiresAt !== undefined && Date.parse(envelope.expiresAt) <= startupNowMs) {
+      skippedStartupEnvelopes += 1;
+      continue;
+    }
+    if (Number.isFinite(createdAtMs) && createdAtMs + DEFAULT_ENVELOPE_TTL_MS <= startupNowMs) {
+      skippedStartupEnvelopes += 1;
+      continue;
+    }
+    try {
+      contactShareEnvelopes.put(envelope);
+    } catch (err) {
+      if (err instanceof ContactShareEnvelopeCapacityError || err instanceof ContactShareEnvelopeExpiredError) {
+        skippedStartupEnvelopes += 1;
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (skippedStartupEnvelopes > 0) {
+    console.warn(`[relay] skipped ${skippedStartupEnvelopes} persisted contact-share envelope(s) exceeding startup retention/capacity caps`);
   }
   const streamMetrics = { clientDropped: { backpressure: 0 } };
   const streamBackpressureBytes = opts.streamBackpressureBytes ?? 1_000_000;

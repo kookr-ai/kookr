@@ -2,6 +2,9 @@
 // 1. Cross-invitation presence metadata must not leak to member callers.
 // 2. Contact-share envelopeId must bind to submitting nodeId with 409 conflicts and rate limits.
 // 3. Forwarded member commands must match activeLease.leaseId (and payload.leaseId if present).
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { once } from 'node:events';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -10,14 +13,16 @@ import WebSocket from 'ws';
 import { makeNodeHello } from '../../src/remote/handshake.js';
 import { asNodeEpoch } from '../../src/remote/ids.js';
 import { createRelayServer, type RelayServerHandle } from '../server.js';
+import { DEFAULT_ENVELOPE_TTL_MS, DEFAULT_MAX_ENVELOPES_PER_RECIPIENT } from '../src/contact-share/envelopes.js';
+import { RelaySqliteStateStore } from '../src/state/sqlite.js';
 
 async function listen(relay: RelayServerHandle): Promise<void> {
   await new Promise<void>((resolve) => relay.httpServer.listen(0, '127.0.0.1', () => resolve()));
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 2_000): Promise<void> {
   const started = Date.now();
-  while (!predicate()) {
+  while (!(await predicate())) {
     if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for condition');
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -388,5 +393,58 @@ describe('relay privacy, integrity, and lease enforcement (#4685)', () => {
       commandId: 'cmd-valid-submit',
       leaseId: lease.leaseId,
     }));
+  });
+
+  it('boots cleanly when persisted SQLite envelopes exceed capacity and skips expired rows', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kookr-relay-4685-'));
+    const dbPath = join(dir, 'relay.sqlite');
+    try {
+      const store = new RelaySqliteStateStore(dbPath);
+      const freshCreatedAt = new Date().toISOString();
+      const staleCreatedAt = new Date(Date.now() - DEFAULT_ENVELOPE_TTL_MS - 60_000).toISOString();
+      // Persist one TTL-expired envelope plus more fresh envelopes than the per-recipient cap.
+      store.saveContactShareEnvelope({
+        schemaVersion: 'contact-share-envelope.v1',
+        envelopeId: 'env-stale',
+        shareId: 'share-1',
+        decisionVersion: 1,
+        senderContactId: 'sender-1',
+        recipientContactId: 'recip-1',
+        recipientDeviceId: 'dev-cap',
+        kind: 'share.invite',
+        createdAt: staleCreatedAt,
+        ciphertext: 'stale',
+        senderSignature: 'sig-stale',
+      });
+      for (let i = 0; i < DEFAULT_MAX_ENVELOPES_PER_RECIPIENT + 5; i += 1) {
+        store.saveContactShareEnvelope({
+          schemaVersion: 'contact-share-envelope.v1',
+          envelopeId: `env-cap-${i}`,
+          shareId: 'share-1',
+          decisionVersion: 1,
+          senderContactId: 'sender-1',
+          recipientContactId: 'recip-1',
+          recipientDeviceId: 'dev-cap',
+          kind: 'share.invite',
+          createdAt: freshCreatedAt,
+          ciphertext: `payload-${i}`,
+          senderSignature: `sig-${i}`,
+        });
+      }
+      store.close();
+
+      relay = createRelayServer({ allowInsecureClients: false, adminToken: 'admin', stateDbPath: dbPath });
+      await listen(relay);
+      const node = relay.registerNode({ displayName: 'desktop', deviceId: 'dev-cap' });
+      const res = await fetch(new URL('/relay/node/contact-share/envelopes?recipientDeviceId=dev-cap', relay.url()), {
+        headers: { authorization: `Bearer ${node.nodeToken}` },
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json() as { envelopes: Array<{ envelopeId: string }> };
+      expect(body.envelopes).toHaveLength(DEFAULT_MAX_ENVELOPES_PER_RECIPIENT);
+      expect(body.envelopes.some((env) => env.envelopeId === 'env-stale')).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
