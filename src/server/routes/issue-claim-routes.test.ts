@@ -412,6 +412,26 @@ describe('issue-claim routes', () => {
       expect(resolveRepo).toHaveBeenCalledWith({ cwd: '/some/checkout', repoFlag: 'kookr-ai/kookr' });
       expect(registry.ownerRecord(KEY)).toBeNull();
     });
+
+    test('releases only the requested issue in a multi-issue bundle (#4660)', async () => {
+      port.addTask('a', 'inProgress');
+      const key2 = { repo: KEY.repo, number: 780 };
+      const key3 = { repo: KEY.repo, number: 781 };
+      registry.claimMany([KEY, key2, key3], { taskId: 'a' });
+
+      const res = await mkApp(deps).request(
+        '/api/issue-claims',
+        jsonRequest('DELETE', { repo: KEY.repo, number: KEY.number, taskId: 'a' }),
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ ok: true });
+      expect(registry.ownerRecord(KEY)).toBeNull();
+      expect(registry.ownerRecord(key2)?.taskId).toBe('a');
+      expect(registry.ownerRecord(key3)?.taskId).toBe('a');
+      expect(port.tasks.get('a')?.issueClaim?.number).toBe(780);
+      expect(port.tasks.get('a')?.issueClaims?.map((c) => c.number)).toEqual([780, 781]);
+      expect(flushTasks).toHaveBeenCalled();
+    });
   });
 
   describe('GET /api/issue-claims', () => {

@@ -224,7 +224,7 @@ export function registerIssueClaimRoutes(app: Hono, deps: IssueClaimRouteDeps): 
       return c.json({ error: 'not the current owner of this claim' }, 403);
     }
 
-    deps.registry.releaseAllFor(taskId);
+    deps.registry.releaseOne({ repo, number }, taskId);
     // Persist the cleared projection (R5 applies to releases too — an
     // unflushed release could resurrect the claim at reboot).
     await deps.flushTasks();
