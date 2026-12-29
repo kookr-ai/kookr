@@ -66,6 +66,37 @@ describe('findStaleDtachAttachers', () => {
       { pid: 12, sock: staleSock },
     ]);
   });
+
+  it('ignores sibling port prefixes (port-4800 vs port-48000) and parent-directory traversal (#4668)', () => {
+    const entries: ProcessTableEntry[] = [
+      { pid: 101, command: 'dtach -a /tmp/kookr-dtach/1000/port-48000/sess-a.sock -E' },
+      { pid: 102, command: `dtach -a ${INSTANCE_DIR}/../port-48000/sess-b.sock -E` },
+      { pid: 103, command: `dtach -a ${INSTANCE_DIR}/.sock -E` },
+      { pid: 104, command: `dtach -a ${INSTANCE_DIR}/deleted.sock -E` },
+    ];
+    expect(findStaleDtachAttachers(INSTANCE_DIR, entries, () => false)).toEqual([
+      { pid: 104, sock: `${INSTANCE_DIR}/deleted.sock` },
+    ]);
+    expect(findStaleDtachAttachers(`${INSTANCE_DIR}/`, entries, () => false)).toEqual([
+      { pid: 104, sock: `${INSTANCE_DIR}/deleted.sock` },
+    ]);
+    expect(findStaleDtachAttachers('', entries, () => false)).toEqual([]);
+  });
+
+  it('requires positional dtach argv[0] basename and argv[1] === -a (#4668)', () => {
+    const sock = `${INSTANCE_DIR}/deleted.sock`;
+    const entries: ProcessTableEntry[] = [
+      { pid: 201, command: `sh -c "dtach -a ${sock} -E"` },
+      { pid: 202, command: `grep dtach -a ${sock}` },
+      { pid: 203, command: `my-dtach -a ${sock} -E` },
+      { pid: 204, command: `dtach -E -a ${sock}` },
+      { pid: 205, command: `/opt/custom/kookr-dtach -a ${sock} -E` },
+    ];
+    expect(findStaleDtachAttachers(INSTANCE_DIR, entries, () => false)).toEqual([]);
+    expect(findStaleDtachAttachers(INSTANCE_DIR, entries, () => false, '/opt/custom/kookr-dtach')).toEqual([
+      { pid: 205, sock },
+    ]);
+  });
 });
 
 describe('reapStaleDtachAttachers', () => {

@@ -28,6 +28,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
+import { basename, sep } from 'node:path';
 import { escalateKill, realProcessSignaler, type ProcessSignaler } from './process-signal-escalation.js';
 
 export interface ProcessTableEntry {
@@ -41,16 +42,37 @@ export interface StaleDtachAttacher {
   sock: string;
 }
 
+function normalizeInstanceDirPrefix(instanceDir: string): string | null {
+  if (!instanceDir) return null;
+  return instanceDir.endsWith(sep) ? instanceDir : `${instanceDir}${sep}`;
+}
+
+function isDtachAttachBinary(execPath: string, dtachBinary?: string): boolean {
+  const base = basename(execPath);
+  if (base === 'dtach') return true;
+  const customBase = dtachBinary?.trim() ? basename(dtachBinary.trim()) : '';
+  return customBase !== '' && base === customBase;
+}
+
 /**
- * Best-effort extraction of the `-a <sock>` argument from a `dtach -a <sock>
- * -E` command line, restricted to sockets under `instanceDir`. Returns `null`
- * when no such token is present.
+ * Extract the `<sock>` argument from a `dtach -a <sock> ...` command line,
+ * enforcing positional argv (`basename(argv[0])` is `dtach` or the configured
+ * binary, `argv[1] === '-a'`) and restricting `argv[2]` to `.sock` paths under
+ * `dirPrefix` with no `..` traversal segment. Returns `null` otherwise.
  */
-function extractInstanceSocketPath(command: string, instanceDir: string): string | null {
-  for (const token of command.split(/\s+/)) {
-    if (token.startsWith(instanceDir) && token.endsWith('.sock')) return token;
-  }
-  return null;
+function extractInstanceSocketPath(
+  command: string,
+  dirPrefix: string,
+  dtachBinary?: string,
+): string | null {
+  const argv = command.trim().split(/\s+/);
+  if (argv.length < 3 || argv[1] !== '-a') return null;
+  if (!isDtachAttachBinary(argv[0]!, dtachBinary)) return null;
+  const sock = argv[2]!;
+  if (!sock.startsWith(dirPrefix) || !sock.endsWith('.sock')) return null;
+  const rel = sock.slice(dirPrefix.length);
+  if (!rel || rel === '.sock' || rel.split(/[\\/]/).includes('..')) return null;
+  return sock;
 }
 
 /**
@@ -63,13 +85,13 @@ export function findStaleDtachAttachers(
   instanceDir: string,
   entries: ProcessTableEntry[],
   socketExists: (sock: string) => boolean,
+  dtachBinary?: string,
 ): StaleDtachAttacher[] {
+  const dirPrefix = normalizeInstanceDirPrefix(instanceDir);
+  if (!dirPrefix) return [];
   const out: StaleDtachAttacher[] = [];
   for (const entry of entries) {
-    if (!entry.command.includes('dtach')) continue;
-    if (!/(^|\s)-a(\s|$)/.test(entry.command)) continue;
-    if (!entry.command.includes(instanceDir)) continue;
-    const sock = extractInstanceSocketPath(entry.command, instanceDir);
+    const sock = extractInstanceSocketPath(entry.command, dirPrefix, dtachBinary);
     if (!sock) continue;
     if (socketExists(sock)) continue; // socket still present — a live attach, not stale.
     out.push({ pid: entry.pid, sock });
@@ -83,6 +105,7 @@ export interface ReapStaleDtachAttachersDeps {
   signaler?: ProcessSignaler;
   graceMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  dtachBinary?: string;
 }
 
 /**
@@ -97,7 +120,7 @@ export async function reapStaleDtachAttachers(
   deps: ReapStaleDtachAttachersDeps,
 ): Promise<StaleDtachAttacher[]> {
   const entries = deps.listProcesses();
-  const stale = findStaleDtachAttachers(instanceDir, entries, deps.socketExists);
+  const stale = findStaleDtachAttachers(instanceDir, entries, deps.socketExists, deps.dtachBinary);
   if (stale.length === 0) return stale;
   await escalateKill(
     stale.map((s) => s.pid),
