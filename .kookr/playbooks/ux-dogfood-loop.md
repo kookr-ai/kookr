@@ -88,8 +88,9 @@ the first run of this loop) — match its format and depth.
 5. **Read the answers to earlier runs' questions** before calling anything undecided. An answer that
    comes after the asking task has ended is recorded but reaches no agent:
    `curl -s localhost:4800/api/asks | jq '.asks[] | select(.state=="answered") | {id, question, answer, answeredAt, taskDelivery}'`,
-   then the operator's comments on the open rollup issue. An approval found there is permission to
-   build: in December 2026 an approved "Starting" card was still
+   then the operator's comments on the open rollup issue. Kookr deletes an answer after 7 days, so
+   an older one is only on that issue or in an earlier report: copy every answer you find to the
+   issue. An approval found in any of these places is permission to build: in December 2026 an approved "Starting" card was still
    listed as undecided by two later runs and by the rollup issue.
 6. **Check that merges reach production**: `pnpm train:status` (the integration train moves
    `main`, and production follows `main`) and `git log -1 origin/main`. A train that is not

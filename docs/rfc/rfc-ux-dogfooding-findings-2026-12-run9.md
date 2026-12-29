@@ -51,7 +51,8 @@ list" about 4 hours later. The asking task had ended, so the answer was recorded
 #4589 asked the operator to decide it again.
 
 The squeezed help text (D3-F4) had the same fate: the operator's comment of 26 December on #4589
-accepted the fix for "the next batch", and three later runs still listed it as waiting for approval.
+accepted the fix for "the next batch". Run 6 noted the approval but still held the change back, and
+runs 7 and 8 listed it as waiting for approval.
 
 **Root cause.** Four of the ten answered questions in the store were skipped this way.
 #4606 shows earlier answers only to later tasks of the same chain. The playbook tells a run to
@@ -101,7 +102,7 @@ Found by reading the code of features shipped since run 8, and fixed together:
 | Message | What was true | Severity |
 |---|---|---|
 | "Installed Open Artifacts plugin", after pressing **Update** (`open-artifacts-service.ts`) | For Claude Code, Kookr ran an install, which leaves an old plugin at its old version. Read in the code, not tried on a real old plugin | medium |
-| "Not answered — task will decide", on Telegram (`ask-service.ts`) | Shown even when the task could not be told | low |
+| "Not answered — task will decide", on Telegram (`src/integrations/telegram/index.ts:986`) | Also shown when telling the task failed, because `decline()` ignores a failed delivery (`src/server/asks/ask-service.ts:702`). When the task has already ended, the notice does say so | low |
 | "Answering from the board", by Lucy on Telegram at her budget cap (`turn.ts`) | No board text follows there. She now names the setting to raise | low |
 
 ## What was delivered
@@ -127,7 +128,7 @@ From the same reading of the code. Not tried on a running system.
   busy with its own job, no screen says so (`src/core/monitor.ts:1633`). A badge needs an approved design.
 - **"Monthly" budget is really the last 30 days** (low), in Lucy's messages (`turn.ts:310`).
 - **In economy mode Lucy blames the question, not the budget** (low), when she stops early (`turn.ts:236`).
-- **The budget cap never triggers for a Baseten model without a known price** (low) (`pricing-tables.ts:248`).
+- **The budget cap never triggers for a model without a known price**, for example on Baseten (low) (`pricing-tables.ts:248`).
 - **A diagnostic says Lucy's unprompted calls are paused, but nothing pauses them** (low): `isLucyProactiveLlmPaused`
   has no caller (`diagnostics.ts:109`).
 - **A held alert depends on the next check to end on time** (low). The stored end time is never read
