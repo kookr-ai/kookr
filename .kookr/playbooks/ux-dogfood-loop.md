@@ -85,7 +85,13 @@ the first run of this loop) — match its format and depth.
    pull request that carried it is named as merged) is not unpushed work: leave it
    alone.
 
-5. **Check that merges reach production**: `pnpm train:status` (the integration train moves
+5. **Read the answers to earlier runs' questions** before calling anything undecided. An answer that
+   comes after the asking task has ended is recorded but reaches no agent:
+   `curl -s localhost:4800/api/asks | jq '.asks[] | select(.state=="answered") | {id, question, answer, answeredAt, taskDelivery}'`,
+   then the operator's comments on the open rollup issue. An approval found there is permission to
+   build: in December 2026 an approved "Starting" card was still
+   listed as undecided by two later runs and by the rollup issue.
+6. **Check that merges reach production**: `pnpm train:status` (the integration train moves
    `main`, and production follows `main`) and `git log -1 origin/main`. A train that is not
    running, or halted, means nothing this run merges will be seen: say so to the operator at the
    start, through `kookr ask` (no `--wait`), not in the final report. Run 8 merged five pull
