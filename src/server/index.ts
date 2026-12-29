@@ -120,7 +120,7 @@ import { autoUpdateApplyEnabled, autoUpdateSweepIntervalMs } from './plugin-mana
 import { PlanQuotaBindingCache } from '../core/plan-quota-binding-cache.js';
 import { buildCapacityLedger } from '../core/capacity-ledger.js';
 import { SpawnRateLimiter } from '../core/spawn-rate-limiter.js';
-import { resolveTaskAttentionSignals } from './task-attention-signals.js';
+import { isWaitingOnOwnWork, resolveTaskAttentionSignals } from './task-attention-signals.js';
 import { IdempotencyLedger } from '../core/idempotency-ledger.js';
 import { LaunchOutcomeMetrics, bindLaunchOutcomeMetrics } from '../core/launch-outcome-metrics.js';
 import { AgentBootLatencyMonitor } from '../core/agent-boot-latency.js';
@@ -847,6 +847,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     listSessions: () => taskStore.listSessionHealthRefs(),
     getTurnState: (sessionId) => monitor.getLiveTurnState(sessionId),
     getWatchdogState: (sessionId) => watchdog.getState(sessionId),
+    isWaitingOnOwnWork: (sessionId, now) => isWaitingOnOwnWork({ watchdog, monitor }, sessionId, now),
     getBackendDiagnostics: (sessionId) => terminalBackend.getSessionDiagnostics?.(sessionId),
     browser: sessionHealthTracker,
     restartEpoch,

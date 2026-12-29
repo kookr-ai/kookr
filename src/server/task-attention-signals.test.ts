@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { Watchdog } from '../core/watchdog.js';
-import { resolveTaskAttentionSignals } from './task-attention-signals.js';
+import { isWaitingOnOwnWork, resolveTaskAttentionSignals } from './task-attention-signals.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -198,5 +198,32 @@ describe('resolveTaskAttentionSignals', () => {
       expect(signals.mergeReady).toBe(false);
       expect(signals.reconciliation).toBeUndefined();
     });
+  });
+});
+
+describe('isWaitingOnOwnWork', () => {
+  const NOW = Date.parse('2026-12-29T15:31:00.000Z');
+  const evidence = (held: boolean) => ({ isEvidencedWaitSuppressed: () => held });
+  function parked(lastMessage: string) {
+    const watchdog = new Watchdog();
+    watchdog.registerAgent('a', NOW - HOUR_MS);
+    watchdog.recordEvents('a', [{ type: 'stop', sessionId: 's', lastMessage, activeBackgroundTaskCount: 1 }], NOW);
+    return watchdog;
+  }
+
+  it('holds for 45 minutes after the agent paused for a background job', () => {
+    const watchdog = parked('Waiting for the test run.');
+    expect(isWaitingOnOwnWork({ watchdog, monitor: evidence(false) }, 'a', NOW + 44 * 60_000)).toBe(true);
+    expect(isWaitingOnOwnWork({ watchdog, monitor: evidence(false) }, 'a', NOW + 46 * 60_000)).toBe(false);
+  });
+
+  it('also holds while a subagent or a process of its own is known to run', () => {
+    expect(isWaitingOnOwnWork({ watchdog: new Watchdog(), monitor: evidence(true) }, 'a', NOW)).toBe(true);
+    expect(isWaitingOnOwnWork({ watchdog: new Watchdog(), monitor: evidence(false) }, 'a', NOW)).toBe(false);
+  });
+
+  it('does not hold when the agent paused with a question to the operator', () => {
+    const watchdog = parked('The tests are running. Shall I merge afterwards?');
+    expect(isWaitingOnOwnWork({ watchdog, monitor: evidence(true) }, 'a', NOW + 60_000)).toBe(false);
   });
 });

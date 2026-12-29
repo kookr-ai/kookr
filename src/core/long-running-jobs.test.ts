@@ -108,6 +108,7 @@ describe('deny-list: services and watchers are not jobs (issue #4243)', () => {
     ['gopls', proc('gopls', 'gopls serve')],
     ['rust-analyzer', proc('rust-analyzer', '/home/u/.cargo/bin/rust-analyzer')],
     ['MCP via npx', proc('node', 'npx -y @modelcontextprotocol/server-github')],
+    ['Open Artifacts MCP mode', proc('node', 'node /p/scripts/open-artifacts.mjs mcp --harness antigravity')],
     ['MCP via uvx', proc('python3', 'uvx mcp-server-fetch')],
     ['MCP server script', proc('python3', 'python3 -u /opt/tools/mcp_server.py')],
     ['MCP bin (n8n-mcp)', proc('node', 'node /r/node_modules/.bin/n8n-mcp')],
@@ -148,6 +149,10 @@ describe('deny-list: services and watchers are not jobs (issue #4243)', () => {
     ['pnpm test', proc('node', 'node /usr/lib/pnpm/bin/pnpm.cjs test')],
     ['vite build', proc('node', 'node /repo/node_modules/vite/bin/vite.js build')],
     ['bun script', proc('bun', 'bun scripts/bench.ts')],
+    ['a script given an mcp file', proc('python', 'python eval.py mcp.yaml')],
+    ['a script given the word mcp', proc('python', 'python eval.py mcp')],
+    ['a test runner filtered on mcp', proc('node', 'node /repo/node_modules/vitest/vitest.mjs mcp')],
+    ['another Open Artifacts command', proc('node', 'node /p/scripts/open-artifacts.mjs export mcp')],
     ['ssh remote job', proc('ssh', 'ssh gpu-box python train.py')],
     ['a shell whose script mentions --watch', proc('bash', '/bin/bash -c tsc --watch & python train.py')],
   ])('%s still counts as a job', (_label, p) => {
@@ -242,6 +247,44 @@ describe('kill report formatting (issue #4237)', () => {
 });
 
 describe('evaluateOsJobAlertHold & selectSessionJobsDetailed', () => {
+  // Process tree of an idle Antigravity agent on 29 December 2026.
+  const START = NOW - 5 * HOUR;
+  const helpers: ProcessInfo[] = [
+    { pid: 210, ppid: 101, comm: 'node', command: '/usr/bin/node /home/u/.local/bin/chrome-devtools-wsl-bridge.mjs', startedAtMs: START + 3_000 },
+    { pid: 211, ppid: 210, comm: 'npm exec chrome', command: 'npm exec chrome-devtools-mcp@latest --wsEndpoint ws://127.0.0.1:9333', startedAtMs: START + 4_000 },
+    { pid: 212, ppid: 211, comm: 'sh', command: 'sh -c "chrome-devtools-mcp"', startedAtMs: START + 9_000 },
+    { pid: 213, ppid: 212, comm: 'chrome-devtools', command: 'chrome-devtools-mcp', startedAtMs: START + 9_000 },
+    { pid: 220, ppid: 101, comm: 'node', command: 'node /home/u/plugins/open-artifacts/scripts/open-artifacts.mjs mcp --harness antigravity', startedAtMs: START + 5_000 },
+    { pid: 221, ppid: 220, comm: 'node', command: 'node /home/u/plugins/open-artifacts/scripts/open-artifacts.mjs daemon run', startedAtMs: START + 6_000 },
+  ];
+  const hold = (extra: ProcessInfo[]) => evaluateOsJobAlertHold(
+    { ...selectSessionJobsDetailed(100, sessionTree(extra), { nowMs: NOW }), gpuQueryStatus: 'unmappable' },
+    { nowMs: NOW, silentForMs: 10 * MIN },
+  );
+
+  it('does not hide a silent agent whose only processes are its own startup helpers', () => {
+    expect(hold(helpers)).toEqual({ hold: false, reason: 'no_job' });
+  });
+
+  it('recognises a startup helper that launches its tool server through a wrapper', () => {
+    const [bridge] = helpers as [ProcessInfo];
+    const shell: ProcessInfo = { pid: 214, ppid: bridge.pid, comm: 'sh', command: 'sh -c "chrome-devtools-mcp"', startedAtMs: START + 9_000 };
+    const server: ProcessInfo = { pid: 215, ppid: 214, comm: 'chrome-devtools', command: 'chrome-devtools-mcp', startedAtMs: START + 9_000 };
+    expect(hold([bridge, shell, server])).toEqual({ hold: false, reason: 'no_job' });
+  });
+
+  it('still protects a job started in the first two minutes, next to the helpers or watched by tail', () => {
+    const training: ProcessInfo = { pid: 230, ppid: 101, comm: 'python', command: 'python train.py', startedAtMs: START + 30_000 };
+    const tail: ProcessInfo = { pid: 231, ppid: 230, comm: 'tail', command: 'tail -f run.log', startedAtMs: START + 31_000 };
+    expect(hold([...helpers, training, tail])).toMatchObject({ hold: true, reason: 'unknown_gpu' });
+  });
+
+  it('still protects a later job that uses an MCP server', () => {
+    const job: ProcessInfo = { pid: 240, ppid: 101, comm: 'python', command: 'python eval.py', startedAtMs: NOW - HOUR };
+    const server: ProcessInfo = { pid: 241, ppid: 240, comm: 'node', command: 'npx mcp-remote http://localhost', startedAtMs: NOW - HOUR };
+    expect(hold([...helpers, job, server])).toMatchObject({ hold: true });
+  });
+
   it('computes hasGpuJob pre-truncation (>8 jobs) and distinguishes absent vs unmappable vs unavailable', () => {
     const procs: ProcessInfo[] = [
       { pid: 1, ppid: 0, comm: 'dtach', command: 'dtach', startedAtMs: NOW - 5 * HOUR },

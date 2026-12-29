@@ -29,6 +29,8 @@ export interface SessionHealthServiceDeps {
   /** Live turn state accessor; the snapshot callback can override this value. */
   getTurnState?: (sessionId: string) => TurnState | undefined;
   getWatchdogState?: (sessionId: string) => { lastEventAt: number } | undefined;
+  /** True while the agent is waiting, within a time limit, on work it started itself. */
+  isWaitingOnOwnWork?: (sessionId: string, now: number) => boolean;
   getBackendDiagnostics?: (sessionId: string) => TerminalSessionDiagnostics | null | undefined;
   browser: Pick<SessionHealthTracker, 'getBrowserHealth'>;
   restartEpoch: number;
@@ -136,6 +138,7 @@ export class SessionHealthService {
         lastAttachAt: backend?.lastAttachAt ?? null,
       },
       browser,
+      waitingOnOwnWork: this.deps.isWaitingOnOwnWork?.(session.sessionId, now) ?? false,
     };
     return classifySessionHealth(input, this.deps.policy);
   }

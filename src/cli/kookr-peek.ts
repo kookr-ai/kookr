@@ -162,7 +162,7 @@ export interface PeekSnapshotAgent {
   taskStatus?: TaskStatus;
   turnState?: TurnState;
   anomaly?: { type?: string; subType?: string; explanation?: string } | null;
-  sessionHealth?: { classification?: string } | null;
+  sessionHealth?: { classification?: string; waitingOn?: string } | null;
   /** A pending close and any keep-alive (issue #4241). */
   reapWarning?: {
     kind?: string;
@@ -267,8 +267,9 @@ export function deriveRunState(input: {
   anomalyType?: string;
   anomalySubType?: string;
   classification?: string;
+  waitingOn?: string;
 }): RunStateVerdict {
-  const { taskStatus, turnState, anomalyType, anomalySubType, classification } = input;
+  const { taskStatus, turnState, anomalyType, anomalySubType, classification, waitingOn } = input;
   const signals = { taskStatus, turnState, anomalyType, anomalySubType, classification };
 
   if (taskStatus && isTerminalStatus(taskStatus)) {
@@ -305,6 +306,14 @@ export function deriveRunState(input: {
 
   if (classification && STALLED_CLASSIFICATIONS.has(classification)) {
     return { state: 'possibly-hung', headline: `POSSIBLY HUNG — session health is ${classification}`, signals };
+  }
+
+  if (waitingOn === 'own-background-work') {
+    return {
+      state: 'working',
+      headline: 'WORKING — waiting on background work it started itself. Read its last message below.',
+      signals,
+    };
   }
 
   if (turnState === 'running' || classification === 'healthy-working') {
@@ -555,6 +564,7 @@ export async function runPeekCli(argv: string[], io: PeekCliIo = {}): Promise<nu
     anomalyType: agent?.anomaly?.type,
     anomalySubType: agent?.anomaly?.subType,
     classification: agent?.sessionHealth?.classification,
+    waitingOn: agent?.sessionHealth?.waitingOn,
   });
 
   // A worker showing a menu: read the live question so the caller can answer it with

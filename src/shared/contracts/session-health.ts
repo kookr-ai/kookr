@@ -140,6 +140,13 @@ export interface SessionHealthSnapshot {
   browser: SessionHealthBrowser;
   progress: SessionHealthProgress;
   evidence: string[];
+  /**
+   * Set when the agent's own signals (hooks and transcript) are quiet for a
+   * known, harmless reason: the agent paused until work it started itself (a background command, a
+   * scheduled wake-up or a subagent) finishes. The classification is then
+   * `healthy-working`. Absent when the session is making visible progress.
+   */
+  waitingOn?: 'own-background-work';
   /** Present only when `classification === 'health-unknown'` (issue #2793). */
   unknownDetail?: SessionHealthUnknownDetail;
   coordinatedStall?: CoordinatedStallFinding;

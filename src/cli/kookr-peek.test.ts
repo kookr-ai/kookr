@@ -135,6 +135,11 @@ describe('deriveRunState', () => {
 
   it('reports a running turn as working', () => {
     expect(deriveRunState({ turnState: 'running', classification: 'healthy-working' }).state).toBe('working');
+    const waiting = deriveRunState({
+      turnState: 'running', classification: 'healthy-working', waitingOn: 'own-background-work',
+    });
+    expect(waiting.state).toBe('working');
+    expect(waiting.headline).toContain('waiting on background work');
   });
 
   it('reports a stalled session as possibly-hung', () => {
@@ -216,6 +221,23 @@ describe('runPeekCli', () => {
     const code = await runPeekCli(['--help'], { env: {}, out: io.out, err: io.err });
     expect(code).toBe(0);
     expect(io.logs).toEqual([PEEK_HELP_TEXT]);
+  });
+
+  it('says that a quiet agent is waiting on its own background work', async () => {
+    const agent = {
+      agentId: 'kookr-1', taskId: 'f8862dd9', taskName: 'delivery', taskStatus: 'inProgress',
+      turnState: 'running', anomaly: null,
+      sessionHealth: { classification: 'healthy-working', waitingOn: 'own-background-work' },
+    };
+    const peek = async (snapshotAgent: unknown) => {
+      const io = captureIo();
+      const { impl } = fakeFetch({ agents: [snapshotAgent] });
+      expect(await runPeekCli(['f8862dd9'], { env: BASE_ENV, out: io.out, err: io.err, fetchImpl: impl })).toBe(0);
+      return io.logs.join('\n');
+    };
+
+    expect(await peek(agent)).toContain('WORKING — waiting on background work');
+    expect(await peek({ ...agent, anomaly: { type: 'needs_input', subType: 'stop' } })).toContain('AWAITING OPERATOR');
   });
 
   it('reproduces the scenario: a paused agent reads as awaiting-operator with its full last words', async () => {

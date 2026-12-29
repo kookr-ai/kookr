@@ -121,3 +121,21 @@ export function resolveTaskAttentionSignals(
 
   return { hungSuspect, queuedAnomalyType, providerPaused, liveness, mergeReady, ...(reconciliation ? { reconciliation } : {}) };
 }
+
+/**
+ * True while a silent agent is waiting on work it started itself: it paused for a
+ * background command or wake-up, or a subagent or process of its own is still
+ * running. Both sources carry their own time limit. An agent that paused with a
+ * question is waiting on the operator, whatever still runs behind it.
+ */
+export function isWaitingOnOwnWork(
+  deps: {
+    watchdog: Pick<Watchdog, 'getState' | 'isBackgroundParked'>;
+    monitor: { isEvidencedWaitSuppressed(agentId: string, now?: number): boolean };
+  },
+  agentId: string,
+  now: number,
+): boolean {
+  if (typeof deps.watchdog.getState(agentId)?.backgroundParkQuestion === 'string') return false;
+  return deps.watchdog.isBackgroundParked(agentId, now) || deps.monitor.isEvidencedWaitSuppressed(agentId, now);
+}
