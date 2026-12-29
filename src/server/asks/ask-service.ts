@@ -698,10 +698,12 @@ export class AskService {
       ? '🙅 Not answered: you chose not to answer.'
       : '🙅 Not answered: you chose not to answer this in Kookr.\nNothing more is needed here.';
     await this.finalize(done, headline);
-    if (skipReason === undefined) {
-      await this.deliver(done, declinedAskTaskText(done.id)).catch(() => undefined);
-    }
-    return skipReason === undefined ? { ok: true, ask: done } : { ok: true, ask: done, notTyped: skipReason };
+    if (skipReason !== undefined) return { ok: true, ask: done, notTyped: skipReason };
+    const delivered = await this.deliver(done, declinedAskTaskText(done.id)).catch(() => ({ ok: false }));
+    // Without this the operator reads "task will decide" about a task that was never told.
+    return delivered.ok
+      ? { ok: true, ask: done }
+      : { ok: true, ask: done, notTyped: 'The task could not be reached, so it may still be waiting for an answer.' };
   }
 
   /**

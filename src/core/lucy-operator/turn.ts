@@ -307,7 +307,11 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
 
   // Hard cap: short-circuit before building prompts or touching any provider.
   if (budget?.state === 'hard_cap') {
-    const reason = `Monthly Lucy budget reached ($${budget.spent30dUsd.toFixed(2)} / $${budget.monthlyBudgetUsd.toFixed(2)}). Answering from the board without calling the model.`;
+    const reached = `Monthly Lucy budget reached ($${budget.spent30dUsd.toFixed(2)} / $${budget.monthlyBudgetUsd.toFixed(2)}).`;
+    // A project-scoped turn (Telegram) has no board to answer from, so it says how to go on instead.
+    const reason = deps.briefing
+      ? `${reached} Answering from the board without calling the model.`
+      : `${reached} I cannot answer until my spend over the last 30 days falls below it, or you raise the setting lucyMonthlyBudgetUsd.`;
     const fromBoard = deps.briefing ? boardReply(reason, input.text, deps.briefing, now()) : null;
     yield textEvent(fromBoard ?? `${reason}${ACTION_REQUEST_RE.test(input.text) ? ` ${CANNOT_ACT_SENTENCE}` : ''}`);
     const result = end('answered', reason, 'board', true);

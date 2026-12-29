@@ -1201,6 +1201,21 @@ describe('AskService.answerFromDashboard with decline ("Don\'t answer")', () => 
     expect(await h.service.pollForWaiter(ask.id)).toMatchObject({ state: 'cancelled', resolution: 'dismissed' });
   });
 
+  it('says so when the task could not be told', async () => {
+    const refused = await createOk();
+    h.deliver.mockResolvedValueOnce({ ok: false, reason: 'no session' });
+    expect(await h.service.answerFromDashboard({ askId: refused.id, decline: true }))
+      .toMatchObject({ ok: true, ask: { state: 'cancelled' }, notTyped: expect.stringContaining('could not be reached') });
+
+    const thrown = await createOk();
+    h.deliver.mockRejectedValueOnce(new Error('pty gone'));
+    expect(await h.service.answerFromDashboard({ askId: thrown.id, decline: true }))
+      .toMatchObject({ ok: true, notTyped: expect.stringContaining('could not be reached') });
+
+    const told = await createOk();
+    expect(await h.service.answerFromDashboard({ askId: told.id, decline: true })).not.toHaveProperty('notTyped');
+  });
+
   it('records it but types nothing when the task has ended', async () => {
     const ask = await createOk({ taskId: 't2' });
     h.statuses.set('t2', 'completed' as TaskStatus);

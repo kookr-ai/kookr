@@ -362,7 +362,7 @@ export type AnswerRejection =
   | 'task_gone';
 
 export type AnswerResult =
-  /** `notTyped`: set when the answer was recorded but not typed into the task (`taskDelivery: 'skipped'`), saying why in one sentence. */
+  /** `notTyped`: set when the answer was recorded but not typed into the task (it ended, was relaunched, or could not be told that a question was declined), saying why in one sentence. */
   | { ok: true; ask: AskRecord; notTyped?: string }
   | { ok: false; reason: AnswerRejection; ask?: AskRecord };
 
