@@ -2337,6 +2337,7 @@ See [speech recognition usage](reference/speech-recognition.md).
 | R4.1f | F4.1 | SHALL | done | task contracts, automation-kill-switch, post-recovery-service, launch-service |
 | R4.1g | F4.13 | SHALL | done | settings-store, launch-service, schedule-runner, SettingsDialog |
 | R4.1h | F4.1 | SHALL | done | task contracts, automation-kill-switch, resource-watchdog-service |
+| R4.1i | F4.1 | SHALL | done | tasks, snapshot-projection, launch-service, agent-lifecycle, StartingRow |
 | R4.2 | F4.2 | SHOULD | done | claude-code-adapter, local-dtach-backend, ws, DetailPanel |
 | R4.3 | F4.3 | SHOULD | done | tasks (relaunch), ws (relaunch handler), LaunchTaskDialog |
 | R4.4 | F4.4 | SHALL | done | tasks, task-persistence, reconciliation, crash-recovery, diagnostics-routes |
