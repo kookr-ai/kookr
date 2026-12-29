@@ -250,23 +250,43 @@ export async function pruneAgedTaskRecords(
     }
   }
 
+  // Re-read live state after the async capture-gate, snapshot, and archive
+  // writes (issue #4662, mirroring clearFinishedTasks #4378). Any task reopened,
+  // re-probed, newly linked to a child or chain member, or absent from the
+  // archived `toPrune` set stays protected.
+  const toPruneIds = new Set(toPrune.map((task) => task.id));
+  const liveTasks = typeof deps.taskStore.viewTasks === 'function'
+    ? deps.taskStore.viewTasks()
+    : deps.taskStore.listTasks();
+  const protectedIds = new Set(heldTaskIds);
+  for (const liveTask of liveTasks) {
+    if (!toPruneIds.has(liveTask.id)) {
+      protectedIds.add(liveTask.id);
+    }
+  }
+  const liveToPrune = selectPrunableTasks(liveTasks, cutoffMs, protectedIds);
+
   const prunedTaskIds: string[] = [];
-  for (const task of toPrune) {
-    if (!deps.taskStore.getTask(task.id)) continue; // deleted concurrently
+  for (const task of liveToPrune) {
+    const current = deps.taskStore.getTask(task.id);
+    if (!current || !isAgedTerminalTask(current, cutoffMs) || current.launchAdmission?.status === 'probing') {
+      continue;
+    }
+    const sessions = [...current.sessions];
     // Terminal record sweep, not an active task delete — no adapter.stop, but
     // free the Monitor's per-session state (mirrors deleteFinishedTaskRecord).
-    for (const session of task.sessions) {
+    for (const session of sessions) {
       deps.monitor.unregisterAgent(session.tmuxSession);
     }
     try {
-      deps.taskStore.deleteTask(task.id);
-      deps.githubStateStore?.removeTask(task.id);
-      for (const session of task.sessions) {
+      deps.taskStore.deleteTask(current.id);
+      deps.githubStateStore?.removeTask(current.id);
+      for (const session of sessions) {
         deps.hookIngestion?.forgetSession(session.tmuxSession);
       }
-      prunedTaskIds.push(task.id);
+      prunedTaskIds.push(current.id);
     } catch (err) {
-      console.warn(`[task-record-prune] failed to delete task ${task.id}:`, err);
+      console.warn(`[task-record-prune] failed to delete task ${current.id}:`, err);
     }
   }
 

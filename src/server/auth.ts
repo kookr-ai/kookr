@@ -41,6 +41,13 @@ export type Actor =
   | { kind: 'owner' }
   | { kind: 'viewer'; grantId: string; scope: Scope };
 
+export type ActorCredentialSource = 'bearer' | 'api-token-header' | 'cookie' | 'loopback';
+
+export interface ResolvedActor {
+  actor: Actor;
+  source: ActorCredentialSource;
+}
+
 // Make `c.set('actor', …)` / `c.get('actor')` type-safe on **every** Hono
 // instance app-wide via the framework's `ContextVariableMap` augmentation,
 // rather than threading a `Hono<Env>` type parameter through all ~20
@@ -51,6 +58,8 @@ export type Actor =
 declare module 'hono' {
   interface ContextVariableMap {
     actor?: Actor;
+    /** Credential slot that actually authenticated `actor` (CSRF exemption checks this, #4679). */
+    actorCredentialSource?: ActorCredentialSource;
   }
 }
 
@@ -451,18 +460,32 @@ export function classifyCredential(config: ApiAuthConfig, presented: string): Cr
  * structured rejection log.
  */
 export function resolveActor(config: ApiAuthConfig, ctx: ActorResolutionContext): Actor | null {
+  return resolveActorWithSource(config, ctx)?.actor ?? null;
+}
+
+/**
+ * Resolve both the {@link Actor} and which credential slot actually
+ * authenticated it so downstream CSRF middleware exempts header auth only when
+ * a header credential succeeded (not when a bogus header rode along with a
+ * valid session cookie, issue #4679).
+ */
+export function resolveActorWithSource(
+  config: ApiAuthConfig,
+  ctx: ActorResolutionContext,
+): ResolvedActor | null {
   // R9: loopback / auth-not-required ⇒ owner, hot path untouched.
-  if (!config.required || !config.token) return { kind: 'owner' };
-  if (isLoopbackHost(ctx.host)) return { kind: 'owner' };
+  if (!config.required || !config.token) return { actor: { kind: 'owner' }, source: 'loopback' };
+  if (isLoopbackHost(ctx.host)) return { actor: { kind: 'owner' }, source: 'loopback' };
   const throttle = getOrCreateAuthThrottle(config);
   const source = ctx.remoteAddr;
   const lockedOut = throttle?.isLockedOut(source) ?? false;
 
-  const candidates = [
-    extractBearerToken(ctx.authorization),
-    ctx.apiTokenHeader,
-    ctx.cookies?.[SESSION_COOKIE_NAME],
-  ].filter((t): t is string => Boolean(t));
+  const candidates: Array<{ token: string; source: ActorCredentialSource }> = [];
+  const bearer = extractBearerToken(ctx.authorization);
+  if (bearer) candidates.push({ token: bearer, source: 'bearer' });
+  if (ctx.apiTokenHeader) candidates.push({ token: ctx.apiTokenHeader, source: 'api-token-header' });
+  const cookieToken = ctx.cookies?.[SESSION_COOKIE_NAME];
+  if (cookieToken) candidates.push({ token: cookieToken, source: 'cookie' });
 
   if (candidates.length === 0) {
     // Distinguish "a cookie was sent but not ours" from "nothing presented at
@@ -480,12 +503,12 @@ export function resolveActor(config: ApiAuthConfig, ctx: ActorResolutionContext)
   // session cookie) so a dual-token client sending Authorization: Bearer
   // <supervisor> alongside a valid X-Kookr-Api-Token can satisfy both gates
   // (#4520). Only a single failure is recorded if none succeed.
-  let firstFailure: Exclude<ReturnType<typeof classifyCredential>, { actor: Actor }> | null = null;
+  let firstFailure: Exclude<CredentialClassification, { actor: Actor }> | null = null;
   const seen = new Set<string>();
   for (const candidate of candidates) {
-    if (seen.has(candidate)) continue;
-    seen.add(candidate);
-    const classified = classifyCredential(config, candidate);
+    if (seen.has(candidate.token)) continue;
+    seen.add(candidate.token);
+    const classified = classifyCredential(config, candidate.token);
     if (classified.actor) {
       if (lockedOut) {
         throttle?.recordThrottledAttempt(source);
@@ -493,7 +516,7 @@ export function resolveActor(config: ApiAuthConfig, ctx: ActorResolutionContext)
         return null;
       }
       if (classified.actor.kind === 'owner') throttle?.reset(source);
-      return classified.actor;
+      return { actor: classified.actor, source: candidate.source };
     }
     firstFailure ??= classified;
   }
@@ -572,7 +595,7 @@ export function createApiAuthMiddleware(config: ApiAuthConfig): MiddlewareHandle
 
     const remoteAddr = remoteAddrFromContext(c);
 
-    const actor = resolveActor(config, {
+    const resolved = resolveActorWithSource(config, {
       // The bind is non-loopback here (config.required); no trusted per-request
       // host to elevate from, so rely on config + presented credential.
       authorization: c.req.header('authorization'),
@@ -583,7 +606,8 @@ export function createApiAuthMiddleware(config: ApiAuthConfig): MiddlewareHandle
 
     // Lowercase-hyphenated machine codes match the existing auth-rejection
     // bodies in admin-routes.ts (`admin-forbidden`) and diagnostics-routes.ts.
-    if (!actor) return c.json({ error: 'unauthorized' }, 401);
+    if (!resolved) return c.json({ error: 'unauthorized' }, 401);
+    const { actor } = resolved;
 
     if (actor.kind === 'viewer' && !isViewerAllowedRoute(path)) {
       logAuthRejected('viewer_route_denied', c.req.header('x-forwarded-for') ?? undefined, actor.grantId);
@@ -591,6 +615,7 @@ export function createApiAuthMiddleware(config: ApiAuthConfig): MiddlewareHandle
     }
 
     c.set('actor', actor);
+    c.set('actorCredentialSource', resolved.source);
     return next();
   };
 }

@@ -345,11 +345,12 @@ export function registerAuthSessionRoutes(
 /**
  * Double-submit CSRF guard for owner mutations (RFC §"Browser auth"). Applies
  * only on a non-loopback bind, only to mutating `/api/*` methods, and only when
- * the request is **cookie-authenticated** — a request bearing an
+ * the request is **cookie-authenticated** — a request authenticated by an
  * `Authorization`/`X-Kookr-Api-Token` header (the CLI) cannot be forged
- * cross-site and is exempt. The cookie-exchange route runs its own same-origin
- * check and is skipped here. Viewers cannot mutate regardless (R3); this protects
- * the owner's cookie session.
+ * cross-site and is exempt, whereas a bogus header alongside a valid session
+ * cookie still requires the CSRF nonce (#4679). The cookie-exchange route runs
+ * its own same-origin check and is skipped here. Viewers cannot mutate
+ * regardless (R3); this protects the owner's cookie session.
  *
  * `isExempt` lets the caller skip routes that already enforce their own CSRF
  * scheme on the same header name (the relay/contact-share family — see
@@ -369,9 +370,26 @@ export function createCsrfMiddleware(config: {
     if (path === '/api/auth/session') return next();
     if (config.isExempt?.(path)) return next();
 
-    const hasHeaderCred =
-      !!extractBearerToken(c.req.header('authorization')) || !!c.req.header(API_TOKEN_HEADER);
-    if (hasHeaderCred) return next();
+    const credentialSource = c.get('actorCredentialSource');
+    if (
+      credentialSource === 'bearer'
+      || credentialSource === 'api-token-header'
+      || credentialSource === 'loopback'
+    ) {
+      return next();
+    }
+    if (credentialSource === undefined) {
+      // Standalone mount without createApiAuthMiddleware: exempt only when a
+      // header credential actually authenticates an actor (without touching the
+      // throttle) so an invalid header + valid cookie cannot bypass CSRF.
+      const headerCandidates = [
+        extractBearerToken(c.req.header('authorization')),
+        c.req.header(API_TOKEN_HEADER),
+      ].filter((t): t is string => Boolean(t));
+      if (headerCandidates.some((token) => classifyCredential(config.apiAuth, token).actor !== null)) {
+        return next();
+      }
+    }
 
     const cookieToken = parseCookieHeader(c.req.header('cookie'))[SESSION_COOKIE_NAME];
     // No cookie credential ⇒ the auth middleware already rejected (or will) this

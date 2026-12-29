@@ -368,6 +368,40 @@ describe('IssueClaimRegistry', () => {
       expect(legacyRegistry.ownerRecord(OTHER_KEY)).toMatchObject({ taskId: 'a', number: 780 });
       expect(legacyRegistry.listRecords()).toHaveLength(2);
     });
+
+    it('releaseOne removes only the targeted claim and rewrites/clears the holder projection (#4660)', () => {
+      port.addTask('a', 'inProgress');
+      port.addTask('b', 'inProgress');
+      registry.claimMany([KEY, OTHER_KEY, KEY_3], { taskId: 'a' });
+
+      // Non-owner cannot release.
+      expect(registry.releaseOne(KEY, 'b')).toBe(false);
+      expect(registry.ownerRecord(KEY)?.taskId).toBe('a');
+
+      // Release first of three: two remain in issueClaims and primary issueClaim shifts.
+      expect(registry.releaseOne(KEY, 'a')).toBe(true);
+      expect(registry.ownerRecord(KEY)).toBeNull();
+      expect(registry.ownerRecord(OTHER_KEY)?.taskId).toBe('a');
+      expect(registry.ownerRecord(KEY_3)?.taskId).toBe('a');
+      expect(port.tasks.get('a')?.issueClaim?.number).toBe(780);
+      expect(port.tasks.get('a')?.issueClaims?.map((c) => c.number)).toEqual([780, 781]);
+
+      // Release second of two: collapses back to single issueClaim projection.
+      expect(registry.releaseOne(OTHER_KEY, 'a')).toBe(true);
+      expect(registry.ownerRecord(OTHER_KEY)).toBeNull();
+      expect(registry.ownerRecord(KEY_3)?.taskId).toBe('a');
+      expect(port.tasks.get('a')?.issueClaim?.number).toBe(781);
+      expect(port.tasks.get('a')?.issueClaims).toBeUndefined();
+
+      // Release last: clears projection completely.
+      expect(registry.releaseOne(KEY_3, 'a')).toBe(true);
+      expect(registry.ownerRecord(KEY_3)).toBeNull();
+      expect(port.tasks.get('a')?.issueClaim).toBeUndefined();
+      expect(port.tasks.get('a')?.issueClaims).toBeUndefined();
+
+      // Releasing an unowned key is a no-op returning false.
+      expect(registry.releaseOne(KEY_3, 'a')).toBe(false);
+    });
   });
 });
 

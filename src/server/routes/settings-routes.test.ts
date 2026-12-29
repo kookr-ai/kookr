@@ -161,6 +161,24 @@ describe('settings routes', () => {
     expect(deps.settings.get().maxActiveTasks).toBe(6);
   });
 
+  test('PUT /api/settings returns 400 (not 500) on malformed JSON (#4679)', async () => {
+    const deps = mkRouteDeps({
+      initialSettings: mkSettings({ maxActiveTasks: 6 }),
+    });
+
+    const res = await mkApp(deps).request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{invalid-json',
+    });
+
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: 'Body must be a JSON object' });
+    expect(deps.settings.update).not.toHaveBeenCalled();
+    expect(deps.broadcastToAll).not.toHaveBeenCalled();
+    expect(deps.settings.get().maxActiveTasks).toBe(6);
+  });
+
   test('PUT /api/settings persists validated settings and returns the committed server-managed fields', async () => {
     const deps = mkRouteDeps({
       initialSettings: mkSettings({

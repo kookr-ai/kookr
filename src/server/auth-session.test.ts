@@ -413,6 +413,23 @@ describe('createCsrfMiddleware', () => {
     expect(res.status).toBe(200);
   });
 
+  test('cookie-authed mutation with an invalid auth header and NO CSRF nonce ⇒ 403 (#4679)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sessionAuth = ownerSessionAuth({ mode: 'trusted-tunnel' });
+    const app = makeCsrfApp(sessionAuth);
+    for (const badHeaders of [
+      { authorization: 'Bearer bogus' },
+      { 'x-kookr-api-token': 'bogus' },
+    ]) {
+      const res = await app.request('http://lan.example/api/tasks', {
+        method: 'POST',
+        headers: { cookie: cookieHeader(OWNER_TOKEN), ...badHeaders },
+      });
+      expect(res.status).toBe(403);
+      expect((await res.json()).error).toBe('csrf-failed');
+    }
+  });
+
   test('safe methods (GET) are never CSRF-gated', async () => {
     const sessionAuth = ownerSessionAuth({ mode: 'trusted-tunnel' });
     const app = makeCsrfApp(sessionAuth);

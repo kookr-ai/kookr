@@ -417,6 +417,87 @@ describe('pruneAgedTaskRecords', () => {
     ).rejects.toThrow(/maxAgeDays/);
   });
 
+  it('skips a task reopened with a new session while awaiting predelete snapshot (#4662)', async () => {
+    const store = new TaskStore();
+    const aged = seedTask(store, { session: 'sess-old', finishedAt: AGED });
+    const monitor = monitorSpy();
+
+    const result = await pruneAgedTaskRecords({
+      taskStore: store,
+      monitor,
+      takePredeleteSnapshot: async () => {
+        store.reopenTask(aged.id);
+        store.startTask(aged.id);
+        store.addSession(aged.id, {
+          tmuxSession: 'sess-live',
+          agentType: 'claude-code',
+          cwd: '/repo',
+          createdAt: NOW,
+        });
+      },
+      now: () => NOW.getTime(),
+    });
+
+    expect(result.outcome).toBe('pruned');
+    expect(result.prunedTaskIds).toEqual([]);
+    expect(store.getTask(aged.id)?.status).toBe('inProgress');
+    expect(monitor.unregisterAgent).not.toHaveBeenCalled();
+  });
+
+  it('protects an aged parent that gains a child or probing fence while awaiting archive (#4662)', async () => {
+    const store = new TaskStore();
+    const agedParent = seedTask(store, { session: 'parent-old', finishedAt: AGED });
+    const agedProbed = seedTask(store, { session: 'probed-old', finishedAt: AGED });
+    const monitor = monitorSpy();
+
+    const result = await pruneAgedTaskRecords({
+      taskStore: store,
+      monitor,
+      archiveTerminalTasks: async () => {
+        seedTask(store, { session: 'child-new', finishedAt: RECENT, parentTaskId: agedParent.id });
+        store.setLaunchAdmission(agedProbed.id, {
+          status: 'probing',
+          reason: 'half_open_probe_in_flight',
+          dependencies: [{ dependency: 'kb', state: 'half_open' }],
+          startedAt: NOW.toISOString(),
+          sessionId: 'probed-old',
+        });
+      },
+      now: () => NOW.getTime(),
+    });
+
+    expect(result.outcome).toBe('pruned');
+    expect(result.prunedTaskIds).toEqual([]);
+    expect(store.getTask(agedParent.id)).toBeDefined();
+    expect(store.getTask(agedProbed.id)).toBeDefined();
+    expect(monitor.unregisterAgent).not.toHaveBeenCalled();
+  });
+
+  it('unregisters sessions from live state when a task stays eligible across awaits (#4662)', async () => {
+    const store = new TaskStore();
+    const aged = seedTask(store, { session: 'sess-old', finishedAt: AGED });
+    const monitor = monitorSpy();
+
+    const result = await pruneAgedTaskRecords({
+      taskStore: store,
+      monitor,
+      takePredeleteSnapshot: async () => {
+        const mut = store.getTaskForMutation(aged.id)!;
+        mut.sessions.push({
+          tmuxSession: 'sess-extra',
+          agentType: 'claude-code',
+          cwd: '/repo',
+          createdAt: AGED,
+        });
+      },
+      now: () => NOW.getTime(),
+    });
+
+    expect(result.prunedTaskIds).toEqual([aged.id]);
+    expect(monitor.unregisterAgent).toHaveBeenCalledWith('sess-old');
+    expect(monitor.unregisterAgent).toHaveBeenCalledWith('sess-extra');
+  });
+
   describe('captureGate', () => {
     const DAY = 24 * 60 * 60 * 1000;
 

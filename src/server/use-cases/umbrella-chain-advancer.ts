@@ -804,16 +804,25 @@ export class UmbrellaChainAdvancer {
       delete phase.reviewHeadSha;
       phase.reviewAttempts = attempt;
       await this.claimStore.finalize(key, launchedTaskId, claim.claim.ownerToken);
-      await this.persistIfChanged(project, issue, ledger, true);
-      this.emit(project, { ledger: 'ok', next: phase.id, depSatisfied: true, inFlight: true, claim: 'acquired', decision: 'spawn', reason: `review-correction:${phase.id}:${attempt}` }, issue.number);
-      return true;
     } catch (error) {
       if (launchedTaskId === undefined) {
         try { await this.claimStore.release(key, claim.claim.ownerToken); } catch { /* retain the original blocker */ }
+        this.logger.warn?.(`[umbrella-chain-advancer] review correction failed: ${messageOf(error)}`);
+        return false;
       }
-      this.logger.warn?.(`[umbrella-chain-advancer] review correction failed: ${messageOf(error)}`);
-      return false;
+      // The correction task already exists. Retain the durable claim and owner
+      // ledger entry intentionally so a finalization failure cannot fall through
+      // into reviewAuditKind on the mutated phase or trigger a duplicate spawn.
+      this.logger.warn?.(`[umbrella-chain-advancer] review correction claim finalize failed: ${messageOf(error)}`);
+      await this.persistIfChanged(project, issue, ledger, true);
+      const reason = `claim-finalize-failed:${messageOf(error)}`;
+      this.recordHealth(project, ledger, 'blocked', phase.id, true, reason);
+      this.emit(project, { ledger: 'ok', next: phase.id, depSatisfied: true, inFlight: true, claim: 'acquired', decision: 'skip', reason }, issue.number);
+      return true;
     }
+    await this.persistIfChanged(project, issue, ledger, true);
+    this.emit(project, { ledger: 'ok', next: phase.id, depSatisfied: true, inFlight: true, claim: 'acquired', decision: 'spawn', reason: `review-correction:${phase.id}:${attempt}` }, issue.number);
+    return true;
   }
 
   private recordHealth(

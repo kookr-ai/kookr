@@ -281,6 +281,27 @@ export async function replaceLoopedPlaybook(
       );
     }
 
+    const effectiveLoop = prepared.playbook.effectiveLoop;
+    if (!effectiveLoop) {
+      throw new LoopedPlaybookLaunchError('playbook does not have valid loop defaults', 400);
+    }
+
+    // Check queue capacity BEFORE cancelling the existing loop, crediting the
+    // slot occupied by an active replaced task (issue #4679). Otherwise a 409
+    // leaves the old loop cancelled with no replacement running.
+    const maxActiveTasks = deps.getMaxActiveTasks?.() ?? MAX_ACTIVE_TASKS;
+    const currentOldTask = deps.taskStore.getTask(input.replacedTaskId) ?? oldTask;
+    const oldOccupiesActiveSlot =
+      currentOldTask.status === 'inProgress'
+      || ((currentOldTask.status === 'open' || currentOldTask.status === 'pending')
+        && deps.taskStore.hasFreshActiveLaunchReservation(currentOldTask.id));
+    if (deps.taskStore.getActiveCount() - (oldOccupiesActiveSlot ? 1 : 0) >= maxActiveTasks) {
+      throw new LoopedPlaybookLaunchError(
+        'cannot start looped playbook while the task queue is full; wait for an active task to finish and try again',
+        409,
+      );
+    }
+
     // Flip loop.status='cancelled' BEFORE killing the runtime. Otherwise a
     // buffered Stop event from the dying session reaches the cycler with
     // loop.status still 'running' and the cycler spawns iteration N+1
@@ -301,13 +322,8 @@ export async function replaceLoopedPlaybook(
       );
     }
 
-    const effectiveLoop = prepared.playbook.effectiveLoop;
-    if (!effectiveLoop) {
-      throw new LoopedPlaybookLaunchError('playbook does not have valid loop defaults', 400);
-    }
     const loopPrompt = buildLoopedPlaybookRuntimePrompt(prepared.launchOpts.prompt, effectiveLoop.iterationCap);
 
-    const maxActiveTasks = deps.getMaxActiveTasks?.() ?? MAX_ACTIVE_TASKS;
     if (deps.taskStore.getActiveCount() >= maxActiveTasks) {
       throw new LoopedPlaybookLaunchError(
         'cannot start looped playbook while the task queue is full; wait for an active task to finish and try again',

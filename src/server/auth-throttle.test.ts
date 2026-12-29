@@ -32,7 +32,27 @@ describe('AuthThrottle', () => {
     now += 100;
     expect(throttle.isLockedOut('10.0.0.1')).toBe(false);
     throttle.recordFailure('10.0.0.1', 'bad_token');
-    expect(throttle.snapshot().lockedOutSources).toEqual([]);
+    expect(throttle.snapshot().lockedOutSources[0]).toEqual(expect.objectContaining({
+      source: '10.0.0.1',
+      failures: 4,
+      retryAfterMs: 200,
+    }));
+
+    now += 200;
+    throttle.recordFailure('10.0.0.1', 'bad_token');
+    expect(throttle.snapshot().lockedOutSources[0]).toEqual(expect.objectContaining({
+      source: '10.0.0.1',
+      failures: 5,
+      retryAfterMs: 400,
+    }));
+
+    now += 400;
+    throttle.recordFailure('10.0.0.1', 'bad_token');
+    expect(throttle.snapshot().lockedOutSources[0]).toEqual(expect.objectContaining({
+      source: '10.0.0.1',
+      failures: 6,
+      retryAfterMs: 500,
+    }));
   });
 
   test('bounds source state with LRU eviction', () => {
@@ -87,7 +107,7 @@ describe('AuthThrottle', () => {
     }));
   });
 
-  test('expires old failure state after the backoff or failure window passes', () => {
+  test('expires old failure state only after the failure window passes (#4661)', () => {
     let now = 0;
     const throttle = new AuthThrottle({
       freeFailures: 1,
@@ -109,7 +129,17 @@ describe('AuthThrottle', () => {
       retryAfterMs: 100,
     }));
 
+    // Lockout expiry alone does not reset failures while inside failureWindowMs.
     now += 100;
+    throttle.recordFailure('10.0.0.5', 'bad_token');
+    expect(throttle.snapshot().lockedOutSources[0]).toEqual(expect.objectContaining({
+      source: '10.0.0.5',
+      failures: 3,
+      retryAfterMs: 200,
+    }));
+
+    // Waiting past failureWindowMs resets the failure count.
+    now += 501;
     throttle.recordFailure('10.0.0.5', 'bad_token');
     expect(throttle.snapshot().lockedOutSources).toEqual([]);
   });

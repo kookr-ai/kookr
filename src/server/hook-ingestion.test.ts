@@ -1017,6 +1017,120 @@ describe('HookIngestion.hydrateFromLedger (restart-replay edge case)', () => {
     }
   });
 
+  it('preserves deferredMeta across re-deferral in replayDeferred (#4679)', async () => {
+    const dir = makeDir();
+    try {
+      const ledger = new ActivityLedger(dir);
+      const raw = JSON.stringify({ session_id: 'parent-1', hook_event_name: 'Stop' });
+      let mode: 'defer' | 'ok' = 'defer';
+      let replayHandler: ((tmux: string, rawJson: string, seq: number | undefined, opts?: { origin?: EventOrigin }) => void) | undefined;
+      const adapter: HookEventInjector = {
+        setDeferredHookReplayHandler(handler) {
+          replayHandler = handler;
+        },
+        injectHookEvent(_tmux, _rawJson, sequence) {
+          if (mode === 'defer') {
+            return {
+              parseStatus: 'dropped',
+              agentType: 'agy-cli',
+              error: 'deferred_agent_unregistered',
+              sequence,
+            };
+          }
+          return {
+            parseStatus: 'ok',
+            agentType: 'agy-cli',
+            rawHookEventName: 'Stop',
+            sequence,
+          };
+        },
+      };
+
+      const ingestion = new HookIngestion({
+        adapter,
+        activityLedger: ledger,
+        now: () => Date.parse('2026-05-21T12:30:00.000Z'),
+      });
+      const first = ingestion.ingestFromHttp('kookr-1', raw);
+      expect(first.reason).toBe('deferred');
+
+      // First replay re-defers — must retain original source/sequence/eventId.
+      replayHandler?.('kookr-1', raw, undefined, { origin: 'live' });
+
+      // Second replay succeeds — ledger row keeps source='http' and sequence=1.
+      mode = 'ok';
+      replayHandler?.('kookr-1', raw, undefined, { origin: 'live' });
+      await ledger.flush();
+
+      const rows = await ledger.readAll('kookr-1');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        envelope: {
+          source: 'http',
+          sequence: 1,
+          parseStatus: 'ok',
+        },
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('records malformed metadata, parse degradation, and ledger row when hydrated injectHookEvent throws (#4679)', async () => {
+    const dir = makeDir();
+    try {
+      const ledger = new ActivityLedger(dir);
+      const raw = JSON.stringify({ session_id: 'parent-1', hook_event_name: 'Stop' });
+      const { createHash } = await import('node:crypto');
+      const contentHash = createHash('sha256').update(raw.trim()).digest('hex');
+      await ledger.append({
+        ...envelopeRow({
+          taskId: 'task-1',
+          kookrSessionId: 'kookr-1',
+          rawHookEventName: 'Stop',
+          observedAt: '2026-05-21T11:45:00.000Z',
+          sequence: 3,
+          contentHash,
+          rawSessionId: 'parent-1',
+        }),
+        rawJson: raw,
+      });
+      await ledger.flush();
+
+      const degradations: unknown[] = [];
+      const adapter: HookEventInjector = {
+        injectHookEvent() {
+          throw new Error('hydrated boom');
+        },
+      };
+      const ingestion = new HookIngestion({
+        adapter,
+        activityLedger: ledger,
+        onParseDegradation: (event) => degradations.push(event),
+        now: () => Date.parse('2026-05-21T12:30:00.000Z'),
+      });
+      await ingestion.hydrateFromLedger('kookr-1', ledger);
+
+      expect(() => ingestion.ingestFromHttp('kookr-1', raw)).toThrow('hydrated boom');
+      expect(ingestion.getActivityMeta('kookr-1')).toMatchObject({
+        malformedRecordCount: 1,
+      });
+      expect(degradations).toHaveLength(1);
+      await ledger.flush();
+      const rows = await ledger.readAll('kookr-1');
+      expect(
+        rows.some(
+          (row) =>
+            row.envelope.sequence === 3
+            && row.envelope.parseStatus === 'malformed'
+            && row.projection === 'diagnostic_only',
+        ),
+      ).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('advances the per-session sequence counter to the hydrated max so post-restart sequences continue', async () => {
     const dir = makeDir();
     try {

@@ -1680,6 +1680,17 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
       }
     }
 
+    // Re-read after the async lesson/merge gates so a task cancelled or deleted
+    // mid-flight is never mutated and never fires onTaskOutcome (issue #4679).
+    const latestTask = taskStore.getTask(id);
+    if (!latestTask) return c.json({ error: 'Task not found' }, 404);
+    if (isTerminalStatus(latestTask.status)) {
+      return c.json(
+        { error: `Cannot signal a task in status "${latestTask.status}"`, code: 'task_terminal' },
+        409,
+      );
+    }
+
     const signal: PendingAgentSignal = {
       kind: body.kind,
       raisedAt: new Date().toISOString(),
@@ -1689,7 +1700,9 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
       // normal (gated) signal from an outbox-drained one (issue #1608).
       source: 'http',
     };
-    taskStore.setPendingSignal(id, signal);
+    if (!taskStore.setPendingSignal(id, signal)) {
+      return c.json({ error: 'Task not found' }, 404);
+    }
     if (signal.kind === 'completion_ready') {
       try {
         deps.onTaskOutcome?.(id, { kind: 'completion_ready', ...(signal.note ? { note: signal.note } : {}) });
@@ -1704,12 +1717,12 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
     // completes stale eligible tasks. Without that opt-in, ask-first delivery
     // tasks keep the signal surfaced for manual review.
     // See docs/reference/auto-close-on-signal.md.
-    const closePolicy = classifyCompletionReadyClosePolicy(task);
+    const closePolicy = classifyCompletionReadyClosePolicy(latestTask);
     const autoCloseScheduled =
       body.kind === 'completion_ready' &&
       closePolicy.canAutoClose &&
-      task.status === 'inProgress' &&
-      !isActiveRalphLoop(task);
+      latestTask.status === 'inProgress' &&
+      !isActiveRalphLoop(latestTask);
 
     broadcastSnapshotWithCoordinator();
     // Re-read so same-kind re-raises report the preserved raisedAt.

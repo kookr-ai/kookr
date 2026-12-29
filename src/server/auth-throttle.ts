@@ -185,7 +185,6 @@ export class AuthThrottle {
   }
 
   private shouldResetState(state: SourceState, now: number): boolean {
-    if (state.lockedUntilMs > 0 && state.lockedUntilMs <= now) return true;
     return now - state.lastAttemptMs > this.failureWindowMs;
   }
 

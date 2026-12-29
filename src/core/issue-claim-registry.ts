@@ -366,6 +366,24 @@ export class IssueClaimRegistry {
   }
 
   /**
+   * Release a single claim held by a task, leaving any sibling claims intact.
+   * Holder-checked: only removes the key when `owners.get(k) === taskId` so a
+   * stale or non-owning caller cannot release another task's claim (R10).
+   */
+  releaseOne(
+    key: ClaimKey,
+    taskId: string,
+    reason: 'released' | 'dead_reclaim' | 'orphan_reclaim' = 'released',
+  ): boolean {
+    const k = claimKeyString(key);
+    if (this.owners.get(k) !== taskId) return false;
+    this.owners.delete(k);
+    this.removeKeysFromHolderProjection(taskId, new Set([k]));
+    this.emit({ decision: reason, ...key, requestingTaskId: taskId, priorOwnerTaskId: taskId });
+    return true;
+  }
+
+  /**
    * Release every claim held by a task. Holder-checked by construction: only
    * map entries pointing at `taskId` are cleared, so a displaced-then-
    * terminal old owner cannot delete the new owner's claim (R10).
