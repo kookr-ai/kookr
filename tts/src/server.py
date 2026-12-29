@@ -5,10 +5,11 @@ import math
 import re
 import base64
 import logging
+import stat
 import threading
 from typing import Optional, Dict, Any
 from fastapi import FastAPI, HTTPException, Body
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import torch
 import torchaudio
 import scipy.io.wavfile
@@ -22,6 +23,12 @@ logger = logging.getLogger("tts-server")
 app = FastAPI(title="Kookr TTS API")
 
 MAX_TEXT_LENGTH = int(os.environ.get("TTS_MAX_TEXT_LENGTH", "5000"))
+MAX_FRAMES_AFTER_EOS = 50
+VOICES_DIR = Path(os.environ.get("TTS_VOICES_DIR", "/app/voices")).resolve()
+POCKET_BUILTIN_VOICES = frozenset({
+    "alba", "marius", "javert", "jean", "fantine", "cosette", "eponine", "azelma",
+})
+ALLOWED_VOICE_EXTENSIONS = frozenset({".mp3", ".wav", ".flac", ".ogg", ".m4a"})
 
 # The voice Kookr was started with. It decides which engine loads at startup; the other
 # engine loads the first time one of its voices is requested, so an install that only
@@ -78,7 +85,7 @@ def soften_for_kokoro(text: str) -> str:
 
 class GenerationParams(BaseModel):
     temperature: Optional[float] = None
-    framesAfterEos: Optional[int] = None
+    framesAfterEos: Optional[int] = Field(default=None, ge=0, le=MAX_FRAMES_AFTER_EOS)
 
 class SynthesisRequest(BaseModel):
     text: str
@@ -173,8 +180,43 @@ def synthesize_kokoro(text: str, voice: str):
     return torch.cat(chunks), KOKORO_SAMPLE_RATE
 
 
+def resolve_pocket_voice(voice_name_or_path: str) -> tuple[str, Path | str]:
+    """Allow only built-in Pocket voice names or canonical regular audio files in VOICES_DIR."""
+    if voice_name_or_path in POCKET_BUILTIN_VOICES:
+        return voice_name_or_path, voice_name_or_path
+
+    if not voice_name_or_path or "\x00" in voice_name_or_path:
+        raise HTTPException(status_code=400, detail="Unsupported voice")
+
+    voices_dir = VOICES_DIR.resolve()
+    raw_path = Path(voice_name_or_path)
+    candidate = raw_path if raw_path.is_absolute() else voices_dir / raw_path
+
+    try:
+        resolved = candidate.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise HTTPException(status_code=400, detail="Unsupported voice")
+
+    if not resolved.is_relative_to(voices_dir):
+        raise HTTPException(status_code=400, detail="Unsupported voice")
+
+    if resolved.suffix.lower() not in ALLOWED_VOICE_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported voice")
+
+    try:
+        st = os.stat(resolved)
+    except OSError:
+        raise HTTPException(status_code=400, detail="Unsupported voice")
+
+    if not stat.S_ISREG(st.st_mode):
+        raise HTTPException(status_code=400, detail="Unsupported voice")
+
+    return str(resolved), resolved
+
+
 def synthesize_pocket(text: str, voice: str, frames_after_eos):
     """Returns (audio tensor on CPU, sample rate)."""
+    resolve_pocket_voice(voice)
     pocket = ensure_pocket_model()
     voice_state = get_voice_state(voice)
     # Move voice state to model device recursively
@@ -188,58 +230,43 @@ def synthesize_pocket(text: str, voice: str, frames_after_eos):
 
 
 def get_voice_state(voice_name_or_path: str):
-    if voice_name_or_path in voice_states:
-        return voice_states[voice_name_or_path]
-    
-    logger.info(f"Loading voice state: {voice_name_or_path}")
-    
+    cache_key, loader_arg = resolve_pocket_voice(voice_name_or_path)
+    if cache_key in voice_states:
+        return voice_states[cache_key]
+
+    logger.info(f"Loading voice state: {cache_key}")
+
     # Workaround for potential device mismatch in pocket-tts during encoding
     original_device = model.device
-    
+
     # Determine if cuda
     is_cuda = False
     if isinstance(original_device, torch.device):
         is_cuda = original_device.type == 'cuda'
     else:
         is_cuda = str(original_device).startswith('cuda')
-        
-    moved_temp = False
-    
-    try:
-        # Check if local file path
-        if os.path.exists(voice_name_or_path):
-             # Move model to CPU temporarily for robust loading
-             if is_cuda:
-                 logger.info("Moving model to CPU for voice loading")
-                 model.cpu()
-                 moved_temp = True
 
-             # Load using path
-             state = model.get_state_for_audio_prompt(Path(voice_name_or_path))
-             
-        else:
-             # Built-in voices
-             if is_cuda:
-                 logger.info("Moving model to CPU for voice loading")
-                 model.cpu()
-                 moved_temp = True
-                 
-             state = model.get_state_for_audio_prompt(voice_name_or_path)
+    moved_temp = False
+
+    try:
+        if is_cuda:
+            logger.info("Moving model to CPU for voice loading")
+            model.cpu()
+            moved_temp = True
+
+        state = model.get_state_for_audio_prompt(loader_arg)
 
         if moved_temp:
-             logger.info("Moving model back to CUDA")
-             if isinstance(original_device, torch.device):
-                 model.to(original_device)
-             else:
-                 model.to(original_device) # works for string 'cuda' too
-             
-        voice_states[voice_name_or_path] = state
+            logger.info("Moving model back to CUDA")
+            model.to(original_device)
+
+        voice_states[cache_key] = state
         return state
     except Exception as e:
         # Ensure model is moved back in case of error
         if moved_temp:
-             model.to(original_device) # Use model.to() to move the model instance
-        logger.error(f"Failed to load voice {voice_name_or_path}: {e}")
+            model.to(original_device)
+        logger.error(f"Failed to load voice {cache_key}: {e}")
         raise HTTPException(status_code=400, detail=f"Voice load failed: {str(e)}")
 
 @app.get("/health")

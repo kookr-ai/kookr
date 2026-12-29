@@ -19,7 +19,7 @@ services:
       dockerfile: Dockerfile
     container_name: kookr-tts
     ports:
-      - "${KOOKR_TTS_PORT:-8004}:8000"
+      - "${KOOKR_TTS_BIND_HOST:-127.0.0.1}:${KOOKR_TTS_PORT:-8004}:8000"
     environment:
       TTS_MODEL_TEMPERATURE: ${TTS_MODEL_TEMPERATURE:-0.7}
       TTS_MODEL_LSD_STEPS: ${TTS_MODEL_LSD_STEPS:-1}
