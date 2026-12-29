@@ -160,10 +160,19 @@ const PACKAGE_EXEC_SUBCOMMANDS = new Set(['exec', 'dlx', 'x']);
  * a whole script, and its children are judged one by one.
  */
 export function isNonJobService(proc: Pick<ProcessInfo, 'comm' | 'command'>): boolean {
-  if (NON_JOB_COMMS.has(proc.comm)) return false;
-  if (SERVICE_COMMS.has(proc.comm)) return true;
+  return nonJobServiceKind(proc) !== null;
+}
+
+/**
+ * Which rule of {@link isNonJobService} matched. `tool-server` is a language or
+ * MCP server, which only an editor or an agent starts; `other` is a watcher,
+ * dev server or network client, which a real job may also start.
+ */
+function nonJobServiceKind(proc: Pick<ProcessInfo, 'comm' | 'command'>): 'tool-server' | 'other' | null {
+  if (NON_JOB_COMMS.has(proc.comm)) return null;
+  if (SERVICE_COMMS.has(proc.comm)) return 'other';
   const tokens = proc.command.split(/\s+/).filter(Boolean);
-  if (tokens.some((t) => t === '--watch' || t.startsWith('--watch='))) return true;
+  if (tokens.some((t) => t === '--watch' || t.startsWith('--watch='))) return 'other';
   let i = 0;
   if (tokens.length > 0 && INTERPRETER_RE.test(programName(tokens[0]!))) {
     i = 1;
@@ -174,20 +183,22 @@ export function isNonJobService(proc: Pick<ProcessInfo, 'comm' | 'command'>): bo
     }
   }
   const raw = tokens[i];
-  if (!raw) return false;
+  if (!raw) return null;
   const program = programName(raw);
-  if (SERVICE_COMMS.has(program) || SERVER_PROGRAMS.has(program)) return true;
-  if (isLspOrMcpServer(raw)) return true;
-  if (!DEV_SERVER_CLIS.has(program)) return false;
+  if (SERVICE_COMMS.has(program) || SERVER_PROGRAMS.has(program)) return 'other';
+  if (isLspOrMcpServer(raw)) return 'tool-server';
+  // `node open-artifacts.mjs mcp --harness …`: a tool started in its MCP server mode.
+  if (tokens[i + 1] === 'mcp') return 'tool-server';
+  if (!DEV_SERVER_CLIS.has(program)) return null;
   const positional = tokens.slice(i + 1).filter((t) => !t.startsWith('-'));
   if (PACKAGE_RUNNERS.has(program) && PACKAGE_EXEC_SUBCOMMANDS.has(positional[0] ?? '')) {
-    return isNonJobService({ comm: '', command: positional.slice(1).join(' ') });
+    return nonJobServiceKind({ comm: '', command: positional.slice(1).join(' ') });
   }
   const sub = PACKAGE_RUNNERS.has(program) && positional[0] === 'run' ? positional[1] : positional[0];
   // Bare `vite` (or `vite --port 3000`) is its dev server; `vite build` is a job.
-  if (program === 'vite' && (sub === undefined || !['build', 'optimize'].includes(sub))) return true;
-  if (sub === undefined) return false;
-  return DEV_SERVER_SUBCOMMANDS.has(sub) || (program === 'flask' && sub === 'run');
+  if (program === 'vite' && (sub === undefined || !['build', 'optimize'].includes(sub))) return 'other';
+  if (sub === undefined) return null;
+  return DEV_SERVER_SUBCOMMANDS.has(sub) || (program === 'flask' && sub === 'run') ? 'other' : null;
 }
 
 /** Longest command kept for one process. */
@@ -228,7 +239,10 @@ export interface SessionJobSelection {
   jobs: SessionJob[];
   /** True when any descendant holds the GPU, computed before MAX_REPORTED_JOBS truncation. */
   hasGpuJob: boolean;
-  /** True when any non-service, non-shell descendant exists, computed before truncation. */
+  /**
+   * True when any non-service, non-shell descendant exists, computed before truncation.
+   * A startup-time process that launched a language or MCP server is a helper, not a job.
+   */
   hasNonServiceJob: boolean;
 }
 
@@ -257,6 +271,9 @@ export function selectSessionJobsDetailed(
   const jobs: SessionJob[] = [];
   let hasGpuJob = false;
   let hasNonServiceJob = false;
+  // Startup-time processes not yet known to be a job or a helper, and the parents of tool servers.
+  const startupPids: number[] = [];
+  const toolServerLaunchers = new Set<number>();
   const seen = new Set<number>([rootPid]);
   // `underService`: an ancestor is on the deny-list, so this process is part
   // of that service (a hung `git push`'s `ssh`, a dev server's bundler).
@@ -267,18 +284,29 @@ export function selectSessionJobsDetailed(
     seen.add(pid);
     const proc = byPid.get(pid);
     const isAgent = !proc || proc.ppid === rootPid;
-    const inService = underService || (!isAgent && isNonJobService(proc));
+    const serviceKind = isAgent ? null : nonJobServiceKind(proc);
+    const inService = underService || serviceKind !== null;
+    if (serviceKind === 'tool-server') {
+      for (let up = byPid.get(proc!.ppid); up && up.ppid !== rootPid && !toolServerLaunchers.has(up.pid); up = byPid.get(up.ppid)) {
+        toolServerLaunchers.add(up.pid);
+      }
+    }
     for (const child of children.get(pid) ?? []) stack.push({ pid: child, underService: inService });
 
     if (isAgent) continue; // the agent itself
     const holdsGpu = gpuPids.has(pid);
     if (holdsGpu) hasGpuJob = true;
-    if (!inService && !NON_JOB_COMMS.has(proc.comm)) hasNonServiceJob = true;
+    const inStartupWindow = rootStartedAt !== null && proc.startedAtMs !== null
+      && proc.startedAtMs - rootStartedAt < SESSION_STARTUP_WINDOW_MS;
+    if (!inService && !NON_JOB_COMMS.has(proc.comm)) {
+      if (inStartupWindow && !holdsGpu) startupPids.push(pid);
+      else hasNonServiceJob = true;
+    }
     if (!holdsGpu) {
       if (inService) continue;
       if (NON_JOB_COMMS.has(proc.comm)) continue;
       if (proc.startedAtMs === null) continue;
-      if (rootStartedAt !== null && proc.startedAtMs - rootStartedAt < SESSION_STARTUP_WINDOW_MS) continue;
+      if (inStartupWindow) continue;
     }
     const ageMs = proc.startedAtMs === null ? 0 : Math.max(0, opts.nowMs - proc.startedAtMs);
     jobs.push({
@@ -288,6 +316,10 @@ export function selectSessionJobsDetailed(
       holdsGpu,
     });
   }
+  // Decided last: a helper is recognised by the tool server it launched, which is visited after it.
+  // Without this, on a host where nvidia-smi cannot name processes, an agent's own
+  // browser or MCP helper counted as a possible GPU job and hid a hung agent for 12 h.
+  if (startupPids.some((pid) => !toolServerLaunchers.has(pid))) hasNonServiceJob = true;
   return {
     jobs: jobs.sort((a, b) => b.ageMs - a.ageMs).slice(0, MAX_REPORTED_JOBS),
     hasGpuJob,
