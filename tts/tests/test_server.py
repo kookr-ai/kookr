@@ -131,8 +131,8 @@ def test_kokoro_voices_are_synthesized_by_kokoro_not_pocket(server, voice):
     assert fake_model.generate_calls == []
 
 
-@pytest.mark.parametrize("voice", ["alba", "/clips/a-voice-that-is-not-on-disk.mp3", "af_bella", "AF_HEART"])
-def test_every_other_voice_still_goes_to_pocket(server, voice):
+@pytest.mark.parametrize("voice", ["alba", "marius"])
+def test_allowed_pocket_voices_still_go_to_pocket(server, voice):
     fake_model = FakeModel()
     fake_pipeline = FakeKokoroPipeline()
     server.model = fake_model
@@ -144,6 +144,247 @@ def test_every_other_voice_still_goes_to_pocket(server, voice):
     assert fake_pipeline.calls == []
     # Pocket gets the text as written: the softening is a Kokoro rule.
     assert fake_model.generate_calls == [({"voice": voice}, "Tests pass. It is merged.", None)]
+
+
+def test_voice_file_inside_voices_dir_is_canonicalized_and_cached(server, monkeypatch, tmp_path):
+    voices_dir = tmp_path / "voices"
+    voices_dir.mkdir()
+    (voices_dir / "sub").mkdir()
+    clip = voices_dir / "custom.mp3"
+    clip.write_bytes(b"fake-audio")
+    monkeypatch.setattr(server, "VOICES_DIR", voices_dir)
+    fake_model = FakeModel()
+    server.model = fake_model
+    client = TestClient(server.app)
+
+    res1 = client.post("/synthesize", json={"text": "Hello.", "voice": str(clip)})
+    res2 = client.post("/synthesize", json={"text": "Again.", "voice": f"{voices_dir}/./sub/../custom.mp3"})
+    res3 = client.post("/synthesize", json={"text": "Relative.", "voice": "custom.mp3"})
+
+    assert res1.status_code == 200
+    assert res2.status_code == 200
+    assert res3.status_code == 200
+    assert fake_model.voice_calls == [clip.resolve()]
+    assert list(server.voice_states.keys()) == [str(clip.resolve())]
+
+
+@pytest.mark.parametrize(
+    "voice",
+    [
+        "/etc/passwd",
+        "/clips/a-voice-that-is-not-on-disk.mp3",
+        "does_not_exist_voice",
+        "af_bella",
+        "AF_HEART",
+        "../outside.mp3",
+        "notes.txt",
+        "bad\x00name.mp3",
+        "",
+    ],
+)
+def test_disallowed_voices_return_uniform_400_without_touching_model(server, monkeypatch, tmp_path, voice):
+    voices_dir = tmp_path / "voices"
+    voices_dir.mkdir()
+    (voices_dir / "notes.txt").write_text("secret")
+    (tmp_path / "outside.mp3").write_bytes(b"outside")
+    monkeypatch.setattr(server, "VOICES_DIR", voices_dir)
+    fake_model = FakeModel()
+    server.model = fake_model
+
+    response = TestClient(server.app).post("/synthesize", json={"text": "Hello.", "voice": voice})
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Unsupported voice"}
+    assert fake_model.voice_calls == []
+    assert fake_model.generate_calls == []
+
+
+def test_symlink_escaping_voices_dir_and_non_regular_files_are_rejected(server, monkeypatch, tmp_path):
+    voices_dir = tmp_path / "voices"
+    voices_dir.mkdir()
+    outside = tmp_path / "outside.mp3"
+    outside.write_bytes(b"outside")
+    escape = voices_dir / "escape.mp3"
+    escape.symlink_to(outside)
+    dir_with_ext = voices_dir / "dir.wav"
+    dir_with_ext.mkdir()
+    monkeypatch.setattr(server, "VOICES_DIR", voices_dir)
+    fake_model = FakeModel()
+    server.model = fake_model
+    client = TestClient(server.app)
+
+    for candidate in (str(escape), str(dir_with_ext)):
+        response = client.post("/synthesize", json={"text": "Hello.", "voice": candidate})
+        assert response.status_code == 400
+        assert response.json() == {"detail": "Unsupported voice"}
+
+    assert fake_model.voice_calls == []
+
+
+def test_disallowed_voice_does_not_trigger_lazy_model_load(server, monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "VOICES_DIR", tmp_path)
+    loads = []
+    monkeypatch.setattr(server, "load_model", lambda: loads.append(1))
+    server.model = None
+
+    response = TestClient(server.app).post("/synthesize", json={"text": "Hello.", "voice": "/etc/passwd"})
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Unsupported voice"}
+    assert loads == []
+
+
+@pytest.mark.parametrize("frames", [-999, -1, 51, 10_000_000])
+def test_out_of_range_frames_after_eos_is_rejected(server, frames):
+    fake_model = FakeModel()
+    server.model = fake_model
+
+    response = TestClient(server.app).post(
+        "/synthesize",
+        json={"text": "Hello.", "voice": "alba", "params": {"framesAfterEos": frames}},
+    )
+
+    assert response.status_code == 422
+    assert fake_model.generate_calls == []
+
+
+@pytest.mark.parametrize("frames", [0, 50])
+def test_boundary_frames_after_eos_is_accepted(server, frames):
+    fake_model = FakeModel()
+    server.model = fake_model
+
+    response = TestClient(server.app).post(
+        "/synthesize",
+        json={"text": "Hello.", "voice": "alba", "params": {"framesAfterEos": frames}},
+    )
+
+    assert response.status_code == 200
+    assert fake_model.generate_calls == [({"voice": "alba"}, "Hello.", frames)]
+
+
+def test_docker_compose_binds_tts_to_localhost_by_default():
+    compose = (Path(__file__).parents[1] / "docker-compose.yml").read_text()
+    assert '"${KOOKR_TTS_BIND_HOST:-127.0.0.1}:${KOOKR_TTS_PORT:-8004}:8000"' in compose
+
+
+def test_pocket_requests_serialize_cuda_cpu_voice_loading_and_generation(server):
+    import threading
+    import time
+
+    started_load = threading.Event()
+
+    class CudaCheckedModel:
+        sample_rate = 24_000
+
+        def __init__(self):
+            self.device = torch.device("cuda:0")
+            self.moves = []
+            self.in_flight = 0
+            self.max_in_flight = 0
+            self._state_lock = threading.Lock()
+
+        def cpu(self):
+            with self._state_lock:
+                self.moves.append("cpu")
+                self.device = torch.device("cpu")
+            return self
+
+        def to(self, device):
+            with self._state_lock:
+                self.moves.append(f"to({device})")
+                self.device = torch.device(device)
+            return self
+
+        def get_state_for_audio_prompt(self, voice):
+            with self._state_lock:
+                self.in_flight += 1
+                self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            try:
+                if self.device.type != "cpu":
+                    raise RuntimeError(f"Expected cpu during voice load, got {self.device}")
+                started_load.set()
+                time.sleep(0.05)
+                return {"voice": voice}
+            finally:
+                with self._state_lock:
+                    self.in_flight -= 1
+
+        def generate_audio(self, voice_state, text, *, frames_after_eos):
+            with self._state_lock:
+                self.in_flight += 1
+                self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            try:
+                if self.device != torch.device("cuda:0"):
+                    raise RuntimeError(f"Expected model on cuda:0, got {self.device}")
+                time.sleep(0.02)
+                return torch.zeros(24, dtype=torch.float32)
+            finally:
+                with self._state_lock:
+                    self.in_flight -= 1
+
+    fake_model = CudaCheckedModel()
+    server.model = fake_model
+    server.voice_states["marius"] = {"voice": "marius"}
+    client = TestClient(server.app)
+    results = {}
+
+    def run_req(name, voice):
+        results[name] = client.post("/synthesize", json={"text": f"Hello from {name}.", "voice": voice})
+
+    thread_a = threading.Thread(target=run_req, args=("uncached", "alba"))
+    thread_b = threading.Thread(target=run_req, args=("cached", "marius"))
+    thread_a.start()
+    assert started_load.wait(timeout=2.0)
+    thread_b.start()
+    thread_a.join(timeout=5.0)
+    thread_b.join(timeout=5.0)
+
+    assert not thread_a.is_alive() and not thread_b.is_alive()
+    assert results["uncached"].status_code == 200, results["uncached"].text
+    assert results["cached"].status_code == 200, results["cached"].text
+    assert fake_model.moves == ["cpu", "to(cuda:0)"]
+    assert fake_model.device == torch.device("cuda:0")
+    assert fake_model.max_in_flight == 1
+
+
+def test_pocket_restores_cuda_device_when_voice_load_fails(server):
+    class FailingCudaModel:
+        sample_rate = 24_000
+
+        def __init__(self):
+            self.device = torch.device("cuda:0")
+            self.moves = []
+
+        def cpu(self):
+            self.moves.append("cpu")
+            self.device = torch.device("cpu")
+            return self
+
+        def to(self, device):
+            self.moves.append(f"to({device})")
+            self.device = torch.device(device)
+            return self
+
+        def get_state_for_audio_prompt(self, voice):
+            raise RuntimeError("decode failed")
+
+        def generate_audio(self, voice_state, text, *, frames_after_eos):
+            if self.device != torch.device("cuda:0"):
+                raise RuntimeError(f"Expected model on cuda:0, got {self.device}")
+            return torch.zeros(24, dtype=torch.float32)
+
+    fake_model = FailingCudaModel()
+    server.model = fake_model
+    server.voice_states["marius"] = {"voice": "marius"}
+    client = TestClient(server.app)
+
+    failed = client.post("/synthesize", json={"text": "Hello.", "voice": "alba"})
+    assert failed.status_code == 400
+    assert fake_model.moves == ["cpu", "to(cuda:0)"]
+    assert fake_model.device == torch.device("cuda:0")
+
+    ok = client.post("/synthesize", json={"text": "Still works.", "voice": "marius"})
+    assert ok.status_code == 200
 
 
 @pytest.mark.parametrize(

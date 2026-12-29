@@ -100,9 +100,13 @@ export const whisperBackend = {
       const data = await response.json();
 
       // Check Whisper's own confidence that speech is present.
-      // Segments with high no_speech_prob are likely hallucinations.
-      const noSpeechProb = data.segments?.[0]?.no_speech_prob ?? 0;
-      if (noSpeechProb > 0.6) {
+      // Drop the transcript only when every returned segment looks like silence
+      // so a leading breath or pause does not discard subsequent speech.
+      const segments = Array.isArray(data.segments) ? data.segments : [];
+      const noSpeechProb = segments.length > 0
+        ? Math.min(...segments.map((segment) => segment?.no_speech_prob ?? 0))
+        : 0;
+      if (segments.length > 0 && segments.every((segment) => (segment?.no_speech_prob ?? 0) > 0.6)) {
         return { text: '', sentences: [], noSpeechProb };
       }
 

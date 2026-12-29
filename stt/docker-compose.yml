@@ -38,7 +38,7 @@ services:
       dockerfile: Dockerfile
     container_name: kookr-stt
     ports:
-      - "${KOOKR_STT_PORT:-8003}:8003"
+      - "${KOOKR_STT_BIND_HOST:-127.0.0.1}:${KOOKR_STT_PORT:-8003}:8003"
     environment:
       STT_BACKEND: whisper
       WHISPER_URL: http://kookr-stt-whisper:8010

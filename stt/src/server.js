@@ -261,6 +261,11 @@ function handleConnection(ws, req) {
       return;
     }
 
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      console.warn('Invalid JSON control message received');
+      return;
+    }
+
     const msgType = data.type;
 
     if (msgType === 'config') {
