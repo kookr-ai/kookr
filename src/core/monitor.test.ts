@@ -2476,6 +2476,15 @@ describe('Monitor', () => {
       monitor.processEvents('kookr-bk', [makeToolUse('kookr-bk', 'Read', { file_path: '/c' })], { origin: 'live' });
       expect(monitor.getBackoffStep('kookr-bk')).toBe(1);
 
+      // markInputReceived disarms activeStaleEpisode even when last event is tool_use (non-waiting).
+      // Run while still at step 1 (before escalating to cap 2) so a missing clear would bump to 2.
+      monitor.applyWatchdogVerdict('kookr-bk', { status: 'healthy' }, { paneCaptureSucceeded: true });
+      monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true });
+      monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true });
+      expect(monitor.markInputReceived('kookr-bk', { source: 'keystroke' })).toBe(false);
+      monitor.processEvents('kookr-bk', [makeToolUse('kookr-bk', 'Read', { file_path: '/c2' })], { origin: 'live' });
+      expect(monitor.getBackoffStep('kookr-bk')).toBe(1);
+
       // Independent second autonomous episode (after non-actionable healthy tick clears
       // backoffBumpedForEpisode) escalates 1 -> 2 without needing a human prompt.
       monitor.applyWatchdogVerdict('kookr-bk', { status: 'healthy' }, { paneCaptureSucceeded: true });
@@ -2487,13 +2496,6 @@ describe('Monitor', () => {
       // Already capped at 2: operator FP returns false without inflating bumps.
       monitor.applyWatchdogVerdict('kookr-bk', { status: 'healthy' }, { paneCaptureSucceeded: true });
       expect(monitor.recordStaleFalsePositive('kookr-bk')).toBe(false);
-      expect(monitor.getBackoffStep('kookr-bk')).toBe(2);
-
-      // markInputReceived disarms activeStaleEpisode even when last event is tool_use (non-waiting).
-      monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true });
-      monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true });
-      expect(monitor.markInputReceived('kookr-bk', { source: 'keystroke' })).toBe(false);
-      monitor.processEvents('kookr-bk', [makeToolUse('kookr-bk', 'Read', { file_path: '/e' })], { origin: 'live' });
       expect(monitor.getBackoffStep('kookr-bk')).toBe(2);
 
       // Persist & restore filters out non-live sessions.
@@ -2521,8 +2523,10 @@ describe('Monitor', () => {
       expect(saves).toBeGreaterThanOrEqual(3);
       expect(multipliers.at(-1)).toEqual(['kookr-bk', 2]);
 
-      // Unregistered agent ignores stale Phase-3 watchdog verdicts (no resurrection).
+      // Unregistered agent ignores stale Phase-3 watchdog verdicts even past the
+      // 2-tick debounce threshold (no resurrection).
       monitor.unregisterAgent('kookr-bk');
+      expect(monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true })).toBe(false);
       expect(monitor.applyWatchdogVerdict('kookr-bk', stale, { paneCaptureSucceeded: true })).toBe(false);
       expect(monitor.getCurrentAnomaly('kookr-bk')).toBeNull();
     });
