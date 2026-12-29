@@ -285,21 +285,32 @@ export class OssAttemptStore {
       attempts: [],
       lastRefreshAt: null,
     };
-    const loaded = await readJsonFile<OssAttemptStoreFile>(this.filePath, fallback, {
+    const loaded = await readJsonFile<unknown>(this.filePath, fallback, {
       quarantineCorrupt: true,
       warningPrefix: 'oss-attempt-store',
     });
-    if (loaded.schemaVersion !== OSS_ATTEMPTS_SCHEMA_VERSION) {
+    if (!loaded || typeof loaded !== 'object' || Array.isArray(loaded)) {
       console.warn(
-        `[oss-attempt-store] Unknown schemaVersion ${loaded.schemaVersion}, falling back to empty store`,
+        '[oss-attempt-store] Malformed oss-attempts file (expected object), falling back to empty store',
       );
       this.attempts = [];
       this.lastRefreshAt = null;
+      this.lastRefreshIssueCheckErrors = [];
+      return;
+    }
+    const file = loaded as Partial<OssAttemptStoreFile>;
+    if (file.schemaVersion !== OSS_ATTEMPTS_SCHEMA_VERSION) {
+      console.warn(
+        `[oss-attempt-store] Unknown schemaVersion ${file.schemaVersion}, falling back to empty store`,
+      );
+      this.attempts = [];
+      this.lastRefreshAt = null;
+      this.lastRefreshIssueCheckErrors = [];
       return;
     }
     // Validate records; skip invalid ones with a warning
     const valid: ContributionAttempt[] = [];
-    for (const a of Array.isArray(loaded.attempts) ? loaded.attempts : []) {
+    for (const a of Array.isArray(file.attempts) ? file.attempts : []) {
       if (this.isValidAttempt(a)) {
         valid.push(a);
       } else {
@@ -307,9 +318,9 @@ export class OssAttemptStore {
       }
     }
     this.attempts = valid;
-    this.lastRefreshAt = loaded.lastRefreshAt ?? null;
-    this.lastRefreshIssueCheckErrors = Array.isArray(loaded.lastRefreshIssueCheckErrors)
-      ? loaded.lastRefreshIssueCheckErrors
+    this.lastRefreshAt = file.lastRefreshAt ?? null;
+    this.lastRefreshIssueCheckErrors = Array.isArray(file.lastRefreshIssueCheckErrors)
+      ? file.lastRefreshIssueCheckErrors
       : [];
 
     // Compact aged terminal attempts so neither memory nor the next durable

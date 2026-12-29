@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   closeSync,
   existsSync,
   fsyncSync,
@@ -292,6 +293,63 @@ describe('TS-COORD-005: atomic coordinator-suppressions writes (#2297)', () => {
       suppressions: [created],
     });
     expect(existsSync(finalPath)).toBe(true);
+  });
+
+  test('quarantines corrupt suppressions file once before overwriting on suppress (#4681)', () => {
+    const directory = createTempDirectory();
+    const finalPath = join(directory, 'coordinator-suppressions.json');
+    const corrupt = '{not-json';
+    writeFileSync(finalPath, corrupt, 'utf8');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const store = new CoordinatorSuppressionStore(directory);
+      expect(store.isSuppressed('stale', 'codex-cli', NOW)).toBe(false);
+      // Reading a damaged file must not touch disk.
+      expect(readdirSync(directory).filter((name) => name.startsWith('coordinator-suppressions.json.corrupt-'))).toEqual([]);
+
+      store.suppress('stale', 'codex-cli', NOW);
+      const quarantined = readdirSync(directory).filter((name) => name.startsWith('coordinator-suppressions.json.corrupt-'));
+      expect(quarantined).toHaveLength(1);
+      expect(readFileSync(join(directory, quarantined[0]!), 'utf8')).toBe(corrupt);
+      expect(JSON.parse(readFileSync(finalPath, 'utf8')).suppressions).toHaveLength(1);
+
+      // A second write must not create another quarantine backup.
+      store.suppress('stale', 'codex-cli', NOW);
+      expect(readdirSync(directory).filter((name) => name.startsWith('coordinator-suppressions.json.corrupt-'))).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('refuses to overwrite an unreadable suppressions file (#4681)', () => {
+    const directory = createTempDirectory();
+    const finalPath = join(directory, 'coordinator-suppressions.json');
+    const original = JSON.stringify({
+      version: 'coordinator-suppressions.v1',
+      suppressions: [{ ...PRIOR, dismissalCount: 2 }],
+    }, null, 2) + '\n';
+    writeFileSync(finalPath, original, 'utf8');
+    chmodSync(finalPath, 0o000);
+    let readable = false;
+    try {
+      readFileSync(finalPath, 'utf8');
+      readable = true;
+    } catch {
+      readable = false;
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      if (readable) return;
+      const store = new CoordinatorSuppressionStore(directory);
+      expect(store.isSuppressed('stale', 'claude-code', NOW)).toBe(false);
+      expect(() => store.suppress('duplicate', 'codex-cli', NOW)).toThrow(/unreadable/i);
+      expect(() => store.acknowledgeTask('stale', 'codex-cli', 'task-1', NOW)).toThrow(/unreadable/i);
+      chmodSync(finalPath, 0o600);
+      expect(readFileSync(finalPath, 'utf8')).toBe(original);
+    } finally {
+      chmodSync(finalPath, 0o600);
+      warn.mockRestore();
+    }
   });
 });
 

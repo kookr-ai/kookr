@@ -389,6 +389,35 @@ describe('Task Persistence', () => {
     await expect(loadTasks(filePath)).rejects.toThrow(CorruptTaskFileError);
   });
 
+  test('load propagates non-ENOENT errors such as ENOTDIR (#4667)', async () => {
+    const blockingFile = join(tempDir, 'not-a-dir');
+    writeFileSync(blockingFile, 'plain file');
+
+    await expect(loadTasks(join(blockingFile, 'tasks.json'))).rejects.toMatchObject({
+      code: 'ENOTDIR',
+    });
+  });
+
+  test('loadTasksWithRecovery preserves both corrupt files within the same millisecond (#4667)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-29T00:00:00.000Z'));
+    try {
+      writeFileSync(filePath, '{first-corrupt');
+      const r1 = await loadTasksWithRecovery(filePath);
+      expect(r1.recovery?.quarantinedPath).toBeDefined();
+
+      writeFileSync(filePath, '{second-corrupt');
+      const r2 = await loadTasksWithRecovery(filePath);
+      expect(r2.recovery?.quarantinedPath).toBeDefined();
+
+      expect(r2.recovery!.quarantinedPath).not.toBe(r1.recovery!.quarantinedPath);
+      expect(readFileSync(r1.recovery!.quarantinedPath, 'utf-8')).toBe('{first-corrupt');
+      expect(readFileSync(r2.recovery!.quarantinedPath, 'utf-8')).toBe('{second-corrupt');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('loadTasksWithRecovery quarantines corrupt file and restores newest valid daily snapshot', async () => {
     const olderStore = new TaskStore();
     createTaskForMutation(olderStore, 'Older snapshot task', '/older');

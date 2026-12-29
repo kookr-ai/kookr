@@ -127,6 +127,15 @@ describe('BudgetChecker', () => {
     expect(checker.check('task-1', 'agent-1', 100, undefined, 0)).toBeNull();
     expect(checker.hasFired('task-1')).toEqual({ warning: false, critical: false });
   });
+
+  test('ignores non-finite and negative costs without latching breaches (#4682)', () => {
+    const checker = new BudgetChecker(5);
+    for (const badCost of [Infinity, -Infinity, Number.NaN, -10]) {
+      expect(checker.check('task-1', 'agent-1', badCost)).toBeNull();
+      expect(checker.hasFired('task-1')).toEqual({ warning: false, critical: false });
+    }
+    expect(checker.check('task-1', 'agent-1', 6)?.severity).toBe('warning');
+  });
 });
 
 describe('readBudgetThresholdFromEnv', () => {

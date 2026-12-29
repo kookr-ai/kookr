@@ -172,10 +172,10 @@ function updateBucket(
     };
     state.tokenBuckets.set(key, bucket);
   }
-  bucket.inputTokens += factor * (usage.input_tokens ?? 0);
-  bucket.outputTokens += factor * (usage.output_tokens ?? 0);
-  bucket.cacheReadTokens += factor * (usage.cache_read_input_tokens ?? 0);
-  bucket.cacheWriteTokens += factor * (usage.cache_creation_input_tokens ?? 0);
+  bucket.inputTokens += factor * toPositiveFinite(usage.input_tokens);
+  bucket.outputTokens += factor * toPositiveFinite(usage.output_tokens);
+  bucket.cacheReadTokens += factor * toPositiveFinite(usage.cache_read_input_tokens);
+  bucket.cacheWriteTokens += factor * toPositiveFinite(usage.cache_creation_input_tokens);
 }
 
 /**
@@ -705,7 +705,7 @@ export class TokenTracker {
           // No message.id (legacy transcript). Preserve the pre-v2.1
           // consecutive-signature dedup so older on-disk logs don't suddenly
           // start over-counting content-block duplicates.
-          const sig = `${model ?? ''}:${usage.input_tokens ?? 0}:${usage.output_tokens ?? 0}:${usage.cache_read_input_tokens ?? 0}:${usage.cache_creation_input_tokens ?? 0}`;
+          const sig = `${model ?? ''}:${toPositiveFinite(usage.input_tokens)}:${toPositiveFinite(usage.output_tokens)}:${toPositiveFinite(usage.cache_read_input_tokens)}:${toPositiveFinite(usage.cache_creation_input_tokens)}`;
           if (sig === state.lastLegacySignature) return;
           state.lastLegacySignature = sig;
         }
@@ -713,14 +713,14 @@ export class TokenTracker {
       }
 
       // Legacy format: top-level cost_usd
-      if (typeof entry.cost_usd === 'number' && Number.isFinite(entry.cost_usd)) {
+      if (typeof entry.cost_usd === 'number' && Number.isFinite(entry.cost_usd) && entry.cost_usd >= 0) {
         state.explicitCostUsd += entry.cost_usd;
       }
     }
 
     // Result entry (legacy format): authoritative session total
     if (entryType === 'result') {
-      if (typeof entry.total_cost_usd === 'number' && Number.isFinite(entry.total_cost_usd)) {
+      if (typeof entry.total_cost_usd === 'number' && Number.isFinite(entry.total_cost_usd) && entry.total_cost_usd >= 0) {
         state.totalCostUsd = entry.total_cost_usd;
       }
       // A result entry marks an authoritative boundary. Drop per-msg

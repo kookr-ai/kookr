@@ -1,7 +1,6 @@
 import {
   appendFileSync,
   closeSync,
-  existsSync,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -77,7 +76,8 @@ export class CoordinatorSuppressionStore implements CoordinatorSuppressionRegist
 
   suppress(detectorId: CoordinatorDetectorId, agentType: AgentType, now = new Date()): CoordinatorSuppressionEntry {
     assertAgentType(agentType);
-    const state = this.read();
+    const loaded = this.readForWrite();
+    const state = loaded.file;
     const key = suppressionKey(detectorId, agentType);
     const active = pruneExpired(state.suppressions, now);
     const existing = active.find((entry) => entry.key === key);
@@ -116,7 +116,8 @@ export class CoordinatorSuppressionStore implements CoordinatorSuppressionRegist
 
   acknowledgeTask(detectorId: CoordinatorDetectorId, agentType: AgentType, taskId: string, now = new Date()): CoordinatorSuppressionEntry {
     assertAgentType(agentType);
-    const state = this.read();
+    const loaded = this.readForWrite();
+    const state = loaded.file;
     const key = taskAcknowledgementKey(detectorId, agentType, taskId);
     const active = pruneExpired(state.suppressions, now);
     const next: CoordinatorSuppressionEntry = {
@@ -144,9 +145,10 @@ export class CoordinatorSuppressionStore implements CoordinatorSuppressionRegist
    * entry is kept iff `suppressedUntil > now`.
    */
   private readAndPrune(now: Date): CoordinatorSuppressionFile {
-    const state = this.read();
+    const loaded = this.read();
+    const state = loaded.file;
     const suppressions = pruneExpired(state.suppressions, now);
-    if (suppressions.length !== state.suppressions.length) {
+    if (loaded.loadState === 'ok' && suppressions.length !== state.suppressions.length) {
       const next: CoordinatorSuppressionFile = { version: state.version, suppressions };
       this.write(next);
       return next;
@@ -154,25 +156,86 @@ export class CoordinatorSuppressionStore implements CoordinatorSuppressionRegist
     return { version: state.version, suppressions };
   }
 
-  private read(): CoordinatorSuppressionFile {
-    if (!existsSync(this.filePath)) {
-      return { version: 'coordinator-suppressions.v1', suppressions: [] };
+  private readForWrite(): SuppressionReadResult {
+    const loaded = this.read();
+    if (loaded.loadState === 'unreadable') {
+      throw new Error(
+        `Cannot overwrite unreadable coordinator suppressions file ${this.filePath}: ${loaded.error?.message ?? 'read failed'}`,
+        { cause: loaded.error },
+      );
+    }
+    if (loaded.loadState === 'damaged') {
+      try {
+        const quarantinedPath = quarantineDamagedFileSync(this.filePath);
+        console.warn(
+          `[coordinator-suppressions] ${this.filePath} was damaged; moved it to ${quarantinedPath} before saving`,
+        );
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw new Error(
+            `Cannot quarantine damaged coordinator suppressions file ${this.filePath}; refusing to overwrite`,
+            { cause: err },
+          );
+        }
+      }
+    }
+    return loaded;
+  }
+
+  private read(): SuppressionReadResult {
+    let raw: string;
+    try {
+      raw = readFileSync(this.filePath, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        return {
+          file: { version: 'coordinator-suppressions.v1', suppressions: [] },
+          loadState: 'ok',
+        };
+      }
+      const error = err instanceof Error ? err : new Error(String(err));
+      console.warn(`[coordinator-suppressions] could not read ${this.filePath}: ${error.message}`);
+      return {
+        file: { version: 'coordinator-suppressions.v1', suppressions: [] },
+        loadState: 'unreadable',
+        error,
+      };
     }
     try {
-      const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<CoordinatorSuppressionFile>;
-      if (parsed.version !== 'coordinator-suppressions.v1' || !Array.isArray(parsed.suppressions)) {
-        return { version: 'coordinator-suppressions.v1', suppressions: [] };
+      const parsed = JSON.parse(raw) as unknown;
+      if (
+        !parsed
+        || typeof parsed !== 'object'
+        || Array.isArray(parsed)
+        || (parsed as Partial<CoordinatorSuppressionFile>).version !== 'coordinator-suppressions.v1'
+        || !Array.isArray((parsed as Partial<CoordinatorSuppressionFile>).suppressions)
+      ) {
+        console.warn(`[coordinator-suppressions] ${this.filePath} has an unexpected format; treating as damaged`);
+        return {
+          file: { version: 'coordinator-suppressions.v1', suppressions: [] },
+          loadState: 'damaged',
+        };
       }
+      const file = parsed as CoordinatorSuppressionFile;
       return {
-        version: 'coordinator-suppressions.v1',
-        suppressions: parsed.suppressions.filter((candidate) => {
-          if (isEntry(candidate)) return true;
-          logInvalidEntry(candidate);
-          return false;
-        }),
+        file: {
+          version: 'coordinator-suppressions.v1',
+          suppressions: file.suppressions.filter((candidate) => {
+            if (isEntry(candidate)) return true;
+            logInvalidEntry(candidate);
+            return false;
+          }),
+        },
+        loadState: 'ok',
       };
-    } catch {
-      return { version: 'coordinator-suppressions.v1', suppressions: [] };
+    } catch (err) {
+      console.warn(
+        `[coordinator-suppressions] ${this.filePath} is damaged: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return {
+        file: { version: 'coordinator-suppressions.v1', suppressions: [] },
+        loadState: 'damaged',
+      };
     }
   }
 
@@ -184,6 +247,41 @@ export class CoordinatorSuppressionStore implements CoordinatorSuppressionRegist
   private write(state: CoordinatorSuppressionFile): void {
     atomicWriteTextFileSync(this.filePath, `${JSON.stringify(state, null, 2)}\n`);
   }
+}
+
+type LoadState = 'ok' | 'damaged' | 'unreadable';
+
+interface SuppressionReadResult {
+  file: CoordinatorSuppressionFile;
+  loadState: LoadState;
+  error?: Error;
+}
+
+function quarantineDamagedFileSync(filePath: string): string {
+  const stamp = new Date().toISOString();
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const suffix = attempt === 0 ? '' : `-${attempt}`;
+    const target = `${filePath}.corrupt-${stamp}${suffix}`;
+    let reserved = false;
+    try {
+      const fd = openSync(target, 'wx');
+      closeSync(fd);
+      reserved = true;
+      renameSync(filePath, target);
+      return target;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      if (reserved) {
+        try {
+          unlinkSync(target);
+        } catch {
+          // Best-effort cleanup of the empty reservation file.
+        }
+      }
+      throw err;
+    }
+  }
+  throw new Error(`Unable to choose a quarantine path for corrupt JSON file: ${filePath}`);
 }
 
 /** Sync fs ops used by {@link atomicWriteTextFileSync}; injectable for unit tests. */

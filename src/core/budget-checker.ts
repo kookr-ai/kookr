@@ -51,7 +51,7 @@ export class BudgetChecker {
     now = new Date(),
     thresholdUsd = this.thresholdUsd,
   ): Anomaly | null {
-    if (thresholdUsd <= 0) return null;
+    if (thresholdUsd <= 0 || !Number.isFinite(costUsd) || costUsd < 0) return null;
 
     let state = this.states.get(taskId);
     if (!state) {

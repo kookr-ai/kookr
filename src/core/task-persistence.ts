@@ -1,5 +1,5 @@
 import { existsSync, renameSync, rmSync } from 'node:fs';
-import { readFile, access, copyFile, readdir, unlink, rename } from 'node:fs/promises';
+import { readFile, access, copyFile, readdir, unlink } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { isActiveStatus, type Task } from './tasks.js';
@@ -9,7 +9,7 @@ import type { TaskStore } from './tasks.js';
 import type { PersistedSuppressionEntry } from './snooze-suppression.js';
 import { normalizeAgentType } from './agent-types.js';
 import { UNKNOWN_PROVENANCE } from './task-provenance.js';
-import { atomicWriteFile } from './persistence-utils.js';
+import { atomicWriteFile, quarantineCorruptJsonFile } from './persistence-utils.js';
 import { createLogger } from './logger.js';
 import { recordHotPath } from './hot-path-sampler.js';
 import {
@@ -670,13 +670,15 @@ export interface TaskFileRecovery {
  * Supports both v1 (plain array) and v2 (envelope with lifetimeSpendUsd).
  */
 export async function loadTasks(filePath: string): Promise<LoadTasksResult> {
+  let raw: string;
   try {
-    await access(filePath);
-  } catch {
-    return { tasks: [] };
+    raw = await readFile(filePath, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { tasks: [] };
+    }
+    throw err;
   }
-
-  const raw = await readFile(filePath, 'utf-8');
   try {
     const parsed = JSON.parse(raw);
     // Detect format: v2 envelope has a "version" field, v1 is a plain array
@@ -734,7 +736,7 @@ export async function loadTasksWithRecovery(filePath: string): Promise<LoadTasks
     if (!(err instanceof CorruptTaskFileError)) throw err;
   }
 
-  const quarantinedPath = await quarantineCorruptTaskFile(filePath);
+  const quarantinedPath = await quarantineCorruptJsonFile(filePath);
   const restored = await loadNewestDailySnapshot(filePath);
   if (restored) {
     await restoreSnapshotToLiveFile(restored.path, filePath);
@@ -747,22 +749,6 @@ export async function loadTasksWithRecovery(filePath: string): Promise<LoadTasks
 
 async function restoreSnapshotToLiveFile(snapshotPath: string, filePath: string): Promise<void> {
   await atomicWriteFile(filePath, await readFile(snapshotPath, 'utf-8'));
-}
-
-async function quarantineCorruptTaskFile(filePath: string): Promise<string> {
-  const stamp = new Date().toISOString();
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const suffix = attempt === 0 ? '' : `-${attempt}`;
-    const target = `${filePath}.corrupt-${stamp}${suffix}`;
-    try {
-      await rename(filePath, target);
-      return target;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
-      throw err;
-    }
-  }
-  throw new Error(`Unable to choose a quarantine path for corrupt task file: ${filePath}`);
 }
 
 async function loadNewestDailySnapshot(filePath: string): Promise<{ path: string; result: LoadTasksResult } | null> {

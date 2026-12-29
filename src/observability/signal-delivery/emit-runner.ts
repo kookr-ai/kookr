@@ -6,9 +6,15 @@
  * kept as dotfiles alongside the outbox.
  */
 
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import {
+  atomicWriteFile,
+  quarantineCorruptJsonFile,
+  readJsonFile,
+} from '../../core/persistence-utils.js';
+import { withCrossProcessLock } from '../../server/cross-process-lock.js';
 import { detectTransition, type MonitorStatus } from './emit-transition.js';
 import {
   checkLiveness,
@@ -19,34 +25,42 @@ import { writeOperatorSignal } from './operator-signal.js';
 
 export const TRANSITION_STATE_FILE = '.transition-state.json';
 export const LIVENESS_STATE_FILE = '.liveness-state.json';
+const TRANSITION_STATE_LOCK = '.transition-state.lock';
+const LIVENESS_STATE_LOCK = '.liveness-state.lock';
+const LOCK_TIMEOUT_MS = 5_000;
+const LOCK_RETRY_MS = 15;
 
 /** map: monitor source → last known status. */
 type TransitionState = Record<string, MonitorStatus>;
 
-async function readJsonFile<T>(path: string, fallback: T): Promise<T> {
-  try {
-    const raw = await readFile(path, 'utf8');
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as T;
-    return fallback;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return fallback;
-    return fallback;
+async function withStateLock<T>(lockPath: string, action: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  while (true) {
+    const result = await withCrossProcessLock(lockPath, action);
+    if (result.kind === 'acquired') return result.value;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out waiting for signal state lock ${lockPath}`
+        + (result.holderPid !== undefined ? ` (held by pid ${result.holderPid})` : ''),
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
   }
 }
 
-async function writeJsonFile(path: string, value: unknown): Promise<void> {
-  const tmp = `${path}.tmp-write`;
-  let renamed = false;
-  try {
-    await writeFile(tmp, JSON.stringify(value, null, 2), 'utf8');
-    await rename(tmp, path);
-    renamed = true;
-  } finally {
-    if (!renamed) {
-      try { await unlink(tmp); } catch { /* best-effort temp cleanup */ }
-    }
+async function readStateObject<T extends object>(path: string, fallback: T): Promise<T> {
+  const parsed = await readJsonFile<unknown>(path, fallback, {
+    quarantineCorrupt: true,
+    warningPrefix: 'signal-emit',
+  });
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    return parsed as T;
   }
+  const quarantinedPath = await quarantineCorruptJsonFile(path);
+  console.warn(
+    `[signal-emit] Unexpected JSON shape in ${path}; quarantined at ${quarantinedPath}; using fallback`,
+  );
+  return fallback;
 }
 
 export interface RunTransitionEmitInput {
@@ -72,12 +86,16 @@ export async function runTransitionEmit(input: RunTransitionEmitInput): Promise<
   const { dir, source, curr, detail } = input;
   await mkdir(dir, { recursive: true });
   const statePath = join(dir, TRANSITION_STATE_FILE);
-  const state = await readJsonFile<TransitionState>(statePath, {});
-  const prev = state[source] ?? 'unknown';
+  const lockPath = join(dir, TRANSITION_STATE_LOCK);
 
-  const { signal, nextPrev } = detectTransition({ source, prev, curr, ...(detail !== undefined ? { detail } : {}) });
-  state[source] = nextPrev;
-  await writeJsonFile(statePath, state);
+  const { signal, prev, nextPrev } = await withStateLock(lockPath, async () => {
+    const state = await readStateObject<TransitionState>(statePath, {});
+    const prevStatus = state[source] ?? 'unknown';
+    const result = detectTransition({ source, prev: prevStatus, curr, ...(detail !== undefined ? { detail } : {}) });
+    state[source] = result.nextPrev;
+    await atomicWriteFile(statePath, JSON.stringify(state, null, 2));
+    return { signal: result.signal, prev: prevStatus, nextPrev: result.nextPrev };
+  });
 
   if (!signal) return { emitted: false, prev, next: nextPrev };
 
@@ -116,17 +134,21 @@ export async function runLivenessEmit(input: RunLivenessEmitInput): Promise<RunL
   const { dir, registry, ageMsOf } = input;
   await mkdir(dir, { recursive: true });
   const statePath = join(dir, LIVENESS_STATE_FILE);
-  const prevState = await readJsonFile<LivenessState>(statePath, {});
+  const lockPath = join(dir, LIVENESS_STATE_LOCK);
   const nowMs = input.now().getTime();
 
-  const { signals, nextState } = checkLiveness({
-    registry,
-    ageMsOf,
-    now: nowMs,
-    prevState,
-    ...(input.reEmitIntervalMs !== undefined ? { reEmitIntervalMs: input.reEmitIntervalMs } : {}),
+  const signals = await withStateLock(lockPath, async () => {
+    const prevState = await readStateObject<LivenessState>(statePath, {});
+    const result = checkLiveness({
+      registry,
+      ageMsOf,
+      now: nowMs,
+      prevState,
+      ...(input.reEmitIntervalMs !== undefined ? { reEmitIntervalMs: input.reEmitIntervalMs } : {}),
+    });
+    await atomicWriteFile(statePath, JSON.stringify(result.nextState, null, 2));
+    return result.signals;
   });
-  await writeJsonFile(statePath, nextState);
 
   const fileNames: string[] = [];
   for (const signal of signals) {

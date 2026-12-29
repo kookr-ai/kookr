@@ -91,6 +91,13 @@ describe('claude account registry', () => {
     expect(() => loadClaudeAccounts(bad)).toThrow(/invalid entry/);
   });
 
+  test('rejects prototype property names as default or account removals (#4681)', () => {
+    const bad = join(dir, 'proto-default.json');
+    writeFileSync(bad, JSON.stringify({ version: 1, default: 'toString', accounts: {} }));
+    expect(() => loadClaudeAccounts(bad)).toThrow(/not registered/);
+    expect(() => withoutAccount(emptyClaudeAccountRegistry(), 'toString')).toThrow(/no Claude account named "toString"/);
+  });
+
   test('the file location honours the override variable', () => {
     expect(resolveClaudeAccountsFile({ KOOKR_CLAUDE_ACCOUNTS_FILE: '/x/y.json' })).toBe('/x/y.json');
     expect(resolveClaudeAccountsFile({ HOME: '/srv/op-home' })).toBe('/srv/op-home/.kookr/claude-accounts.json');

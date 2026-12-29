@@ -1,7 +1,26 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+const writeHook = vi.hoisted(() => ({
+  beforeWrite: null as null | (() => Promise<void>),
+}));
+
+vi.mock('../../core/persistence-utils.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../core/persistence-utils.js')>();
+  return {
+    ...actual,
+    atomicWriteFile: async (...args: Parameters<typeof actual.atomicWriteFile>) => {
+      if (writeHook.beforeWrite) {
+        const hook = writeHook.beforeWrite;
+        writeHook.beforeWrite = null;
+        await hook();
+      }
+      return actual.atomicWriteFile(...args);
+    },
+  };
+});
 import { createLucyStateStore, MAX_STATE_BYTES, MAX_STORED_MESSAGES } from './lucy-state-store.js';
 
 const SECRET = ['ghp', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('_'); // pragma: allowlist secret
@@ -10,7 +29,7 @@ let dir: string;
 let file: string;
 let clock: number;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lucy-state-')); file = join(dir, 'lucy-conversations.json'); clock = 10 * DAY; });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => { writeHook.beforeWrite = null; rmSync(dir, { recursive: true, force: true }); });
 
 const open = () => createLucyStateStore({ filePath: file, retentionMs: DAY, now: () => clock, warn: () => {} });
 const conv = (id: string, lastUsedAt: number, n = 2, text = 'hello') => ({
@@ -80,5 +99,52 @@ describe('lucy state store', () => {
     const b = open();
     expect(b.loadConversations().map((c) => c.id)).toEqual(['ok']);
     expect(b.loadLaunches()).toEqual({ launchedFrom: [['a', 'b']], reports: [], reportedDone: [] });
+  });
+
+  test('keeps dirty state on transient write failure and retries on next flush (#4664)', async () => {
+    const blockingParent = join(dir, 'parent');
+    writeFileSync(blockingParent, 'not a directory', 'utf-8');
+    const nestedFile = join(blockingParent, 'lucy-conversations.json');
+    const warnings: string[] = [];
+    const store = createLucyStateStore({ filePath: nestedFile, retentionMs: DAY, now: () => clock, warn: (m) => warnings.push(m) });
+
+    store.saveConversations([conv('operator-main', clock)]);
+    store.saveLaunches({ launchedFrom: [['t1', 'operator-main']], reports: [] });
+    await store.flush();
+    expect(existsSync(nestedFile)).toBe(false);
+    expect(warnings.some((m) => m.includes('could not write'))).toBe(true);
+
+    unlinkSync(blockingParent);
+    await store.flush();
+    expect(existsSync(nestedFile)).toBe(true);
+    const reloaded = createLucyStateStore({ filePath: nestedFile, retentionMs: DAY, now: () => clock, warn: () => {} });
+    expect(reloaded.loadConversations().map((c) => c.id)).toEqual(['operator-main']);
+    expect(reloaded.loadLaunches().launchedFrom).toEqual([['t1', 'operator-main']]);
+  });
+
+  test('keeps dirty true when state updates during an in-flight write (#4664)', async () => {
+    const store = open();
+    let signalStarted!: () => void;
+    let releaseWrite!: () => void;
+    const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+    const release = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    writeHook.beforeWrite = async () => {
+      signalStarted();
+      await release;
+    };
+
+    store.saveConversations([conv('first', clock)]);
+    const firstFlush = store.flush();
+    await started;
+
+    // Update arrives while the first atomicWriteFile is still in flight.
+    store.saveConversations([conv('first', clock), conv('second', clock)]);
+    releaseWrite();
+    await firstFlush;
+
+    // A follow-up flush must still write the newer generation.
+    await store.flush();
+    const reloaded = open();
+    expect(reloaded.loadConversations().map((c) => c.id)).toEqual(['first', 'second']);
   });
 });
