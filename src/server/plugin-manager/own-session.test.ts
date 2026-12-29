@@ -87,7 +87,7 @@ describe('OwnSessionAssist', () => {
 
   test('addMarketplace runs the CLI under the lock and bumps the epoch', async () => {
     const res = await assist.addMarketplace('owner/repo');
-    expect(fake.calls).toContainEqual(['plugin', 'marketplace', 'add', 'owner/repo']);
+    expect(fake.calls).toContainEqual(['plugin', 'marketplace', 'add', '--', 'owner/repo']);
     expect(res.epoch).toBe(1);
   });
 
@@ -107,8 +107,8 @@ describe('OwnSessionAssist', () => {
     });
     // plugins-dir mutations happen before the settings write.
     expect(fake.calls).toEqual([
-      ['plugin', 'marketplace', 'add', 'owner/repo'],
-      ['plugin', 'install', 'foo@bar'],
+      ['plugin', 'marketplace', 'add', '--', 'owner/repo'],
+      ['plugin', 'install', '--', 'foo@bar'],
     ]);
     expect(readUserSettings().enabledPlugins).toEqual({ 'foo@bar': true });
     expect(res).toEqual({ epoch: 1, enabled: true });

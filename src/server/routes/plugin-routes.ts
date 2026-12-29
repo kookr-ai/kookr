@@ -157,6 +157,20 @@ function isLoadoutLevel(value: string): value is ScopedLoadoutLevel {
   return (SCOPED_LOADOUT_LEVELS as readonly string[]).includes(value);
 }
 
+const HAS_WHITESPACE_OR_CONTROL = /[\s\x00-\x1f\x7f]/;
+
+/** Reject empty IDs, leading dashes (CLI option injection), whitespace, control chars, and malformed `<name>@<marketplace>` (#4680). */
+function isValidPluginId(id: string): boolean {
+  if (!id || id.startsWith('-') || HAS_WHITESPACE_OR_CONTROL.test(id)) return false;
+  const at = id.indexOf('@');
+  return at > 0 && at < id.length - 1 && id.indexOf('@', at + 1) === -1;
+}
+
+/** Reject empty sources, leading dashes (CLI option injection), whitespace, and control chars (#4680). */
+function isValidMarketplaceSource(source: string): boolean {
+  return source.length > 0 && !source.startsWith('-') && !HAS_WHITESPACE_OR_CONTROL.test(source);
+}
+
 /** Coerce an untrusted request body into a plugin-level desired state (plugin id → boolean). */
 function parseDesiredState(body: unknown): LoadoutDesiredState | null {
   if (typeof body !== 'object' || body === null) return null;
@@ -165,7 +179,7 @@ function parseDesiredState(body: unknown): LoadoutDesiredState | null {
   const clean: Record<string, boolean> = {};
   for (const [id, v] of Object.entries(plugins as Record<string, unknown>)) {
     if (typeof v !== 'boolean') return null; // reject malformed rather than silently drop
-    if (!id.includes('@')) return null; // ids are `<name>@<marketplace>`
+    if (!isValidPluginId(id)) return null; // ids are `<name>@<marketplace>`
     clean[id] = v;
   }
   return { plugins: clean };
@@ -331,7 +345,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
 
   app.post('/api/plugins/:id/update', async (c) => {
     const id = c.req.param('id');
-    if (!id || !id.includes('@')) {
+    if (!isValidPluginId(id)) {
       return c.json<PluginActionError>({ error: 'Invalid plugin id', pluginId: id }, 400);
     }
 
@@ -550,7 +564,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
       return c.json<OwnSessionActionError>({ error: 'Invalid JSON body' }, 400);
     }
     const pluginId = typeof body?.pluginId === 'string' ? body.pluginId : '';
-    if (!pluginId.includes('@')) {
+    if (!isValidPluginId(pluginId)) {
       return c.json<OwnSessionActionError>({ error: 'Invalid plugin id (expected <name>@<marketplace>)' }, 400);
     }
     if (!(body.value === true || body.value === false || body.value === null)) {
@@ -589,8 +603,8 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
       return c.json<OwnSessionActionError>({ error: 'Invalid JSON body' }, 400);
     }
     const source = typeof body?.source === 'string' ? body.source.trim() : '';
-    if (!source) {
-      return c.json<OwnSessionActionError>({ error: 'source is required' }, 400);
+    if (!isValidMarketplaceSource(source)) {
+      return c.json<OwnSessionActionError>({ error: 'source must be a valid non-flag marketplace source without whitespace or control characters' }, 400);
     }
     const assist = ownSessionAssistFor(deps, hookHomeDir, pluginMutation);
     try {
@@ -613,17 +627,26 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
       return c.json<OwnSessionActionError>({ error: 'Invalid JSON body' }, 400);
     }
     const pluginId = typeof body?.pluginId === 'string' ? body.pluginId : '';
-    if (!pluginId.includes('@')) {
+    if (!isValidPluginId(pluginId)) {
       return c.json<OwnSessionActionError>({ error: 'Invalid plugin id (expected <name>@<marketplace>)' }, 400);
     }
     const scope = normalizeOwnSessionScope(body.scope);
     if (scope === null) {
       return c.json<OwnSessionActionError>({ error: `Invalid scope: ${String(body.scope)}` }, 400);
     }
-    const marketplaceSource =
-      typeof body.marketplaceSource === 'string' && body.marketplaceSource.trim()
-        ? body.marketplaceSource.trim()
-        : undefined;
+    let marketplaceSource: string | undefined;
+    if (body.marketplaceSource !== undefined && body.marketplaceSource !== null) {
+      if (typeof body.marketplaceSource !== 'string') {
+        return c.json<OwnSessionActionError>({ error: 'Invalid marketplace source' }, 400);
+      }
+      const trimmed = body.marketplaceSource.trim();
+      if (trimmed.length > 0) {
+        if (!isValidMarketplaceSource(trimmed)) {
+          return c.json<OwnSessionActionError>({ error: 'Invalid marketplace source' }, 400);
+        }
+        marketplaceSource = trimmed;
+      }
+    }
     const assist = ownSessionAssistFor(deps, hookHomeDir, pluginMutation);
     try {
       const { epoch } = await assist.installPlugin(pluginId, {

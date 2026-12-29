@@ -50,7 +50,7 @@ describe('ClaudePluginCli', () => {
     expect(await cli.list()).toEqual([]);
   });
 
-  it('update() invokes `plugin update <id> -y --json`', async () => {
+  it('update(), install(), marketplaceAdd(), and details() pass -- before positional args (#4680)', async () => {
     const calls: string[][] = [];
     const cli = new ClaudePluginCli({
       async run(args) {
@@ -59,7 +59,15 @@ describe('ClaudePluginCli', () => {
       },
     });
     await cli.update('a@m');
-    expect(calls).toEqual([['plugin', 'update', 'a@m', '-y', '--json']]);
+    await cli.install('a@m');
+    await cli.marketplaceAdd('owner/repo');
+    await cli.details('a@m');
+    expect(calls).toEqual([
+      ['plugin', 'update', '-y', '--json', '--', 'a@m'],
+      ['plugin', 'install', '--', 'a@m'],
+      ['plugin', 'marketplace', 'add', '--', 'owner/repo'],
+      ['plugin', 'details', '--', 'a@m'],
+    ]);
   });
 
   it('details() returns null tokens when the runner throws', async () => {

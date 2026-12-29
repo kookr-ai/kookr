@@ -256,6 +256,53 @@ describe('AutoUpdateService', () => {
     expect(ops.discarded).toContain('/snap/a'); // the EXPIRED snapshot dir is cleaned up
   });
 
+  test('runSweep does not misreport failed/verify-failed/rollback-failed attempts as external_change (#4680)', async () => {
+    for (const scenario of ['verify-failed', 'rollback-failed', 'failed'] as const) {
+      const localDir = mkdtempSync(join(tmpdir(), 'kookr-aus-4680-'));
+      const localHome = mkdtempSync(join(tmpdir(), 'kookr-aus-4680-home-'));
+      try {
+        mkdirSync(join(localHome, '.claude'), { recursive: true });
+        const localStore = new AutoUpdateStore(localDir);
+        const localAudit = new AutoUpdateAuditStore(localDir);
+        const localMutation = new PluginMutationService();
+        const localSettings = new ClaudeSettingsStore(defaultScopeFiles(localDir, localHome));
+        const localOps = new FakeOps();
+        localOps.inspectResult = { installedVersion: '1.0.0', availableVersion: '1.1.0', behind: true, installPath: '/install/a' };
+        if (scenario === 'verify-failed') {
+          localOps.verifyResult = false;
+          localOps.snapshotResult = null;
+        } else if (scenario === 'rollback-failed') {
+          localOps.verifyResult = false;
+          localOps.restoreResult = { ok: false, snapshotPath: '/snap/a' };
+        } else {
+          localOps.updateError = new Error('boom');
+        }
+        await localStore.setPolicy(ID, 'apply-when-idle');
+        await localStore.update((d) => { d.observed[ID] = '1.0.0'; });
+        const seenExternal: unknown[] = [];
+        const svc = new AutoUpdateService({
+          store: localStore,
+          audit: localAudit,
+          mutation: localMutation,
+          settings: localSettings,
+          ops: localOps,
+          getTasks: () => [],
+          readInstalledVersions: async () => new Map([[ID, '1.1.0']]),
+          onExternalChanges: (changes) => { seenExternal.push(...changes); },
+          applyEnabled: true,
+          now: () => new Date('2026-03-03T00:00:00.000Z'),
+        });
+        const res = await svc.runSweep();
+        expect(res.decisions[0]?.state).toBe(scenario);
+        expect(res.externalChanges).toBe(0);
+        expect(seenExternal).toEqual([]);
+      } finally {
+        rmSync(localDir, { recursive: true, force: true });
+        rmSync(localHome, { recursive: true, force: true });
+      }
+    }
+  });
+
   test('a fresh apply discards the OLD (superseded) snapshot dir, keeps the new', async () => {
     await store.setPolicy(ID, 'apply-when-idle');
     await store.update((d) => { d.snapshots[ID] = meta({ snapshotPath: '/snap/OLD' }); });
