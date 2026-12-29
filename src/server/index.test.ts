@@ -205,7 +205,7 @@ async function memberWebSocketNonce(relayUrl: string, memberToken: string, devic
   return body.security!.webSocketNonce!;
 }
 
-async function acquireRelayControllerLease(relayUrl: string, nodeId: string, memberToken: string, deviceId: string): Promise<void> {
+async function acquireRelayControllerLease(relayUrl: string, nodeId: string, memberToken: string, deviceId: string): Promise<string> {
   const stateRes = await fetch(`${relayUrl}/relay/member/share-state`, {
     headers: {
       cookie: [
@@ -233,6 +233,9 @@ async function acquireRelayControllerLease(relayUrl: string, nodeId: string, mem
     body: JSON.stringify({ nodeId, holderLabel: 'test device' }),
   });
   expect(leaseRes.status).toBe(200);
+  const leaseBody = await leaseRes.json() as { lease: { leaseId: string } };
+  expect(leaseBody.lease?.leaseId).toBeTruthy();
+  return leaseBody.lease.leaseId;
 }
 
 /**
@@ -1123,7 +1126,7 @@ describe('createKookrServer', () => {
         const messages: unknown[] = [];
         clientWs.on('message', (data) => messages.push(JSON.parse(data.toString()) as unknown));
         await new Promise<void>((resolve) => clientWs!.once('open', () => resolve()));
-        await acquireRelayControllerLease(
+        const leaseId = await acquireRelayControllerLease(
           relay.url(),
           registration.nodeId,
           accepted.accepted.memberToken,
@@ -1139,7 +1142,7 @@ describe('createKookrServer', () => {
           idempotencyKey: 'idem-member-lease',
           action: 'leaseAcquire',
           baseRevision: 1,
-          payload: { leaseId: 'lease-member' },
+          payload: { leaseId },
         }));
         await waitForCondition(() => messages.some((msg) => (msg as { commandId?: string }).commandId === 'cmd-member-lease'));
         expect(messages).toContainEqual(expect.objectContaining({
@@ -1156,14 +1159,14 @@ describe('createKookrServer', () => {
           sessionEpoch: '1',
           idempotencyKey: 'idem-member-submit',
           action: 'submitMessage',
-          leaseId: 'lease-member',
+          leaseId,
           baseRevision: 1,
           lastSeenSeq: 0,
           payload: {
             type: 'submit-message',
             sessionId: 'member-session',
             sessionEpoch: '1',
-            leaseId: 'lease-member',
+            leaseId,
             commandId: 'cmd-member-submit',
             idempotencyKey: 'idem-member-submit',
             text: 'hello member',
