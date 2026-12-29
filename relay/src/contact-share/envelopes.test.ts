@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ContactShareEnvelope } from '../../../src/shared/contracts/contact-share.js';
-import { InMemoryContactShareEnvelopeStore } from './envelopes.js';
+import {
+  ContactShareEnvelopeCapacityError,
+  ContactShareEnvelopeConflictError,
+  ContactShareEnvelopeExpiredError,
+  InMemoryContactShareEnvelopeStore,
+} from './envelopes.js';
 
 function makeEnvelope(overrides: Partial<ContactShareEnvelope> = {}): ContactShareEnvelope {
   return {
@@ -57,17 +62,104 @@ describe('InMemoryContactShareEnvelopeStore', () => {
     });
   });
 
-  describe('first-write-wins deduplication', () => {
-    it('preserves the first value for a duplicate envelope id', () => {
+  describe('ownership binding and conflict rejection (#4685)', () => {
+    it('rejects a duplicate envelope id with a different payload', () => {
       const store = new InMemoryContactShareEnvelopeStore();
       const first = makeEnvelope({ envelopeId: 'dup', ciphertext: 'first' });
       const second = makeEnvelope({ envelopeId: 'dup', ciphertext: 'second' });
 
-      store.put(first);
-      const returned = store.put(second);
-
-      expect(returned.ciphertext).toBe('first');
+      store.put(first, { senderNodeId: 'node-1' });
+      expect(() => store.put(second, { senderNodeId: 'node-1' })).toThrow(ContactShareEnvelopeConflictError);
       expect(store.list()).toEqual([first]);
+    });
+
+    it('rejects a duplicate envelope id submitted by a different node even with identical payload', () => {
+      const store = new InMemoryContactShareEnvelopeStore();
+      const envelope = makeEnvelope({ envelopeId: 'dup', ciphertext: 'same' });
+
+      store.put(envelope, { senderNodeId: 'node-1' });
+      expect(() => store.put(envelope, { senderNodeId: 'node-2' })).toThrow(ContactShareEnvelopeConflictError);
+      expect(() => store.put(envelope)).toThrow(ContactShareEnvelopeConflictError);
+      expect(store.list()).toEqual([envelope]);
+    });
+
+    it('returns the existing envelope on an idempotent retry from the same node', () => {
+      const store = new InMemoryContactShareEnvelopeStore();
+      const envelope = makeEnvelope({ envelopeId: 'dup', ciphertext: 'same' });
+
+      store.put(envelope, { senderNodeId: 'node-1' });
+      const retried = store.put(makeEnvelope({ envelopeId: 'dup', ciphertext: 'same' }), { senderNodeId: 'node-1' });
+
+      expect(retried).toEqual(envelope);
+      retried.ciphertext = 'mutated';
+      expect(store.list()[0]?.ciphertext).toBe('same');
+    });
+
+    it('rejects a conflicting payload against a legacy entry without senderNodeId without claiming ownership', () => {
+      const store = new InMemoryContactShareEnvelopeStore();
+      const envelope = makeEnvelope({ envelopeId: 'legacy', ciphertext: 'orig' });
+      store.put(envelope);
+
+      expect(() => store.put(makeEnvelope({ envelopeId: 'legacy', ciphertext: 'evil' }), { senderNodeId: 'node-2' }))
+        .toThrow(ContactShareEnvelopeConflictError);
+      expect(store.put(envelope, { senderNodeId: 'node-2' })).toEqual(envelope);
+      // node-2 must not have claimed ownership on the identical replay.
+      expect(store.put(envelope, { senderNodeId: 'node-1' })).toEqual(envelope);
+    });
+  });
+
+  describe('mailbox caps and TTL (#4685)', () => {
+    it('enforces per-recipient and total mailbox caps while allowing idempotent retries', () => {
+      const store = new InMemoryContactShareEnvelopeStore({
+        maxEnvelopesPerRecipient: 2,
+        maxTotalEnvelopes: 3,
+      });
+      const env1 = makeEnvelope({ envelopeId: 'e1', recipientDeviceId: 'dev-a' });
+      const env2 = makeEnvelope({ envelopeId: 'e2', recipientDeviceId: 'dev-a' });
+      const env3 = makeEnvelope({ envelopeId: 'e3', recipientDeviceId: 'dev-a' });
+      const env4 = makeEnvelope({ envelopeId: 'e4', recipientDeviceId: 'dev-b' });
+      const env5 = makeEnvelope({ envelopeId: 'e5', recipientDeviceId: 'dev-c' });
+
+      store.put(env1, { senderNodeId: 'n1' });
+      store.put(env2, { senderNodeId: 'n1' });
+      expect(() => store.put(env3, { senderNodeId: 'n1' })).toThrow(ContactShareEnvelopeCapacityError);
+      expect(store.put(env1, { senderNodeId: 'n1' })).toEqual(env1);
+
+      store.put(env4, { senderNodeId: 'n1' });
+      expect(() => store.put(env5, { senderNodeId: 'n1' })).toThrow(ContactShareEnvelopeCapacityError);
+    });
+
+    it('evicts envelopes once their TTL elapses and frees mailbox capacity', () => {
+      let nowMs = Date.parse('2026-06-01T00:00:00.000Z');
+      const store = new InMemoryContactShareEnvelopeStore({
+        maxEnvelopesPerRecipient: 1,
+        ttlMs: 1_000,
+        now: () => nowMs,
+      });
+      store.put(makeEnvelope({ envelopeId: 'old', recipientDeviceId: 'dev-a' }), { senderNodeId: 'n1' });
+      expect(store.listForDevice('dev-a')).toHaveLength(1);
+
+      nowMs += 1_000;
+      expect(store.listForDevice('dev-a')).toEqual([]);
+      store.put(makeEnvelope({ envelopeId: 'new', recipientDeviceId: 'dev-a' }), { senderNodeId: 'n2' });
+      expect(store.listForDevice('dev-a').map((e) => e.envelopeId)).toEqual(['new']);
+    });
+
+    it('rejects already-expired envelopes and respects explicit expiresAt before ttlMs', () => {
+      let nowMs = Date.parse('2026-06-01T00:00:00.000Z');
+      const store = new InMemoryContactShareEnvelopeStore({ ttlMs: 60_000, now: () => nowMs });
+
+      expect(() => store.put(makeEnvelope({
+        envelopeId: 'past',
+        expiresAt: '2026-05-31T23:59:59.000Z',
+      }))).toThrow(ContactShareEnvelopeExpiredError);
+
+      store.put(makeEnvelope({
+        envelopeId: 'soon',
+        expiresAt: '2026-06-01T00:00:05.000Z',
+      }));
+      nowMs += 5_000;
+      expect(store.list()).toEqual([]);
     });
   });
 

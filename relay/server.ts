@@ -53,7 +53,12 @@ import { createPushFanout, type PushDeliveryOutcome, type PushFanout, type PushS
 import { createPushSubscriptionStore, isPushSubscription, type PushSubscriptionStore, type StoredPushSubscription } from './src/push/subscriptions.js';
 import { createVapidKeyStore, type VapidKeyStore } from './src/push/vapid.js';
 import { RelaySqliteStateStore, type PersistedNodeRegistration } from './src/state/sqlite.js';
-import { InMemoryContactShareEnvelopeStore } from './src/contact-share/envelopes.js';
+import {
+  ContactShareEnvelopeCapacityError,
+  ContactShareEnvelopeConflictError,
+  ContactShareEnvelopeExpiredError,
+  InMemoryContactShareEnvelopeStore,
+} from './src/contact-share/envelopes.js';
 import { createRelayShutdownHandler, installRelayProcessSignalHandlers } from './shutdown.js';
 import { installDieWithParentWatchdog, readDieWithParentConfig } from './die-with-parent.js';
 
@@ -1109,6 +1114,8 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
   const accountPairLimiter = createWindowLimiter(60_000);
   const shareCreateLimiter = createWindowLimiter(60_000);
   const shareResetLimiter = createWindowLimiter(60_000);
+  const contactShareEnvelopeLimiter = createWindowLimiter(60_000);
+  const CONTACT_SHARE_ENVELOPE_LIMIT_PER_MINUTE = 60;
   const shareMaxTtlMs = resolveRelayShareMaxTtlMs(opts.shareMaxTtlMs ?? process.env.KOOKR_RELAY_SHARE_MAX_TTL_MS);
   const relayMetrics = emptyMetrics();
   const windowEvents: Array<{ at: number; kind: 'rateLimitHits' | 'perShareLockCount' | 'securityEvents' | 'http5xxCount' }> = [];
@@ -1131,6 +1138,7 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
   });
   const contactShareEnvelopes = new InMemoryContactShareEnvelopeStore();
   for (const envelope of stateSnapshot.contactShareEnvelopes) {
+    if (envelope.expiresAt !== undefined && Date.parse(envelope.expiresAt) <= Date.now()) continue;
     contactShareEnvelopes.put(envelope);
   }
   const streamMetrics = { clientDropped: { backpressure: 0 } };
@@ -1640,8 +1648,10 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
     return viewers.size;
   };
 
-  const publicPresenceMembers = (nodeId: NodeId): PublicPresenceMember[] => (
-    [...(presence.get(nodeId)?.values() ?? [])].map(({ memberId: _memberId, deviceId: _deviceId, ...member }) => member)
+  const publicPresenceMembers = (nodeId: NodeId, auth?: RelayClientAuth): PublicPresenceMember[] => (
+    [...(presence.get(nodeId)?.values() ?? [])]
+      .filter((member) => auth?.kind !== 'member' || (Boolean(auth.invitationId) && member.invitationId === auth.invitationId))
+      .map(({ memberId: _memberId, deviceId: _deviceId, ...member }) => member)
   );
 
   const toNodeInvitationViewWithPresence = (invitation: InvitationRecord): RelayNodeInvitationView => (
@@ -2089,7 +2099,7 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
               .map((event) => eventForAuth(auth, event))
             : [],
           terminalEvents: [],
-          members: publicPresenceMembers(asNodeId(nodeId)),
+          members: publicPresenceMembers(requestedNodeId, auth),
         });
         return;
       }
@@ -2154,12 +2164,36 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
           sendJson(res, 401, { error: 'unauthorized' });
           return;
         }
+        if (!contactShareEnvelopeLimiter(`node:${registration.nodeId}`, CONTACT_SHARE_ENVELOPE_LIMIT_PER_MINUTE)) {
+          incrementRateLimit();
+          sendJson(res, 429, { error: 'rate-limit-exceeded' });
+          return;
+        }
         const body = await readJson(req);
         if (!isContactShareEnvelope(body)) {
           sendJson(res, 400, { error: 'invalid contact share envelope' });
           return;
         }
-        const stored = contactShareEnvelopes.put(body);
+        let stored: ContactShareEnvelope;
+        try {
+          stored = contactShareEnvelopes.put(body, { senderNodeId: registration.nodeId });
+        } catch (err) {
+          if (err instanceof ContactShareEnvelopeConflictError) {
+            incrementSecurityEvent();
+            sendJson(res, 409, { error: err.code });
+            return;
+          }
+          if (err instanceof ContactShareEnvelopeCapacityError) {
+            incrementRateLimit();
+            sendJson(res, 429, { error: err.code });
+            return;
+          }
+          if (err instanceof ContactShareEnvelopeExpiredError) {
+            sendJson(res, 400, { error: err.code });
+            return;
+          }
+          throw err;
+        }
         persistContactShareEnvelope(stored);
         sendJson(res, 201, { envelope: stored });
         return;
@@ -3457,14 +3491,14 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
   function broadcastPresence(nodeId: NodeId): void {
     const subscribed = subscribers.get(nodeId);
     if (!subscribed) return;
-    const encoded = JSON.stringify({
-      type: 'relay.presence',
-      nodeId,
-      members: publicPresenceMembers(nodeId),
-    });
     for (const sub of [...subscribed]) {
       if (!subscriptionStillAuthorized(nodeId, sub)) continue;
-      if (sub.ws.readyState === sub.ws.OPEN) sub.ws.send(encoded);
+      if (sub.ws.readyState !== sub.ws.OPEN) continue;
+      sub.ws.send(JSON.stringify({
+        type: 'relay.presence',
+        nodeId,
+        members: publicPresenceMembers(nodeId, sub.auth),
+      }));
     }
   }
 
@@ -3868,13 +3902,18 @@ export function createRelayServer(opts: RelayServerOptions = {}): RelayServerHan
             ...(payload.provenance === 'paste' ? { provenance: 'paste' as const } : { provenance: 'typed' as const }),
           };
         }
+        const payloadLeaseId = typeof (command.payload as { leaseId?: unknown } | undefined)?.leaseId === 'string'
+          ? (command.payload as { leaseId: string }).leaseId
+          : undefined;
         const activeLease = invitation.controllerLease && Date.parse(invitation.controllerLease.expiresAt) > Date.now()
           ? invitation.controllerLease
           : null;
         const leaseMatches = Boolean(
           activeLease
           && auth.deviceId
-          && activeLease.deviceId === auth.deviceId,
+          && activeLease.deviceId === auth.deviceId
+          && leaseId === activeLease.leaseId
+          && (!payloadLeaseId || payloadLeaseId === activeLease.leaseId),
         );
         if (!leaseMatches) {
           sendCommandReject(activeLease && activeLease.deviceId !== auth.deviceId
