@@ -1065,7 +1065,7 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
     expect(none.summary.done).toMatchObject({ costUsd: null, costBasis: 'none' });
   });
 
-  test('mid-turn crossing to hard_cap stops before the next model call', async () => {
+  test('mid-turn crossing to hard_cap stops before the next model call with budget_cap', async () => {
     let spent = 19.99;
     const port: LucyTurnDeps['model'] = () => (async function* () {
       spent = 20.01;
@@ -1086,7 +1086,34 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
       },
       { text: 'check', conversationId: 'c1' },
     );
-    expect(summary.done.end).toBe('token_cap');
+    expect(summary.done.end).toBe('budget_cap');
+    expect(summary.done.reason).toBe('Monthly Lucy budget reached ($20.01 / $20.00), so I stopped.');
+    expect(summary.answer).toBe('Monthly Lucy budget reached ($20.01 / $20.00), so I stopped.');
+    expect(summary.done.steps).toBe(1);
+  });
+
+  test('mid-turn own spend pushing projected 30-day total over monthly budget stops with budget_cap', async () => {
+    const port: LucyTurnDeps['model'] = () => (async function* () {
+      yield { type: 'tool_call', call: { id: 'c1', name: 'read_board', arguments: '{}' } };
+      yield { type: 'finish', finishReason: 'tool_calls', usage: { inputTokens: 100, outputTokens: 50, costUsd: 0.1 } };
+    })();
+    const { summary } = await run(
+      {
+        model: port,
+        source: fakeSource(),
+        budget: () => ({
+          state: 'soft_cap',
+          spent24hUsd: 0.5,
+          spent30dUsd: 19.95,
+          monthlyBudgetUsd: 20,
+          dailyBurstBudgetUsd: 2,
+        }),
+      },
+      { text: 'check', conversationId: 'c1' },
+    );
+    expect(summary.done.end).toBe('budget_cap');
+    expect(summary.done.reason).toBe('Monthly Lucy budget reached ($20.05 / $20.00), so I stopped.');
+    expect(summary.answer).toBe('Monthly Lucy budget reached ($20.05 / $20.00), so I stopped.');
     expect(summary.done.steps).toBe(1);
   });
 });
