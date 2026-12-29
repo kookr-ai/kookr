@@ -160,11 +160,11 @@ export interface PeekSnapshotAgent {
   taskId?: string;
   taskName?: string;
   taskStatus?: TaskStatus;
+  /** Set while the agent is still booting. */
+  launchStartedAt?: string;
   turnState?: TurnState;
   anomaly?: { type?: string; subType?: string; explanation?: string } | null;
   sessionHealth?: { classification?: string } | null;
-  /** Set while the agent is still booting. */
-  launchStartedAt?: string;
   /** A pending close and any keep-alive (issue #4241). */
   reapWarning?: {
     kind?: string;
@@ -264,22 +264,22 @@ const STALLED_CLASSIFICATIONS = new Set([
  * `awaiting-operator`, never to a stall.
  */
 export function deriveRunState(input: {
+  /** Set while the agent is still booting and has no session yet. */
+  launchStartedAt?: string;
   taskStatus?: TaskStatus;
   turnState?: TurnState;
   anomalyType?: string;
   anomalySubType?: string;
   classification?: string;
-  /** Set while the agent is still booting and has no session yet. */
-  launchStartedAt?: string;
 }): RunStateVerdict {
-  const { taskStatus, turnState, anomalyType, anomalySubType, classification, launchStartedAt } = input;
+  const { taskStatus, turnState, anomalyType, anomalySubType, classification } = input;
   const signals = { taskStatus, turnState, anomalyType, anomalySubType, classification };
 
   if (taskStatus && isTerminalStatus(taskStatus)) {
     return { state: 'terminal', headline: `TERMINAL — task is ${taskStatus}`, signals };
   }
 
-  if (launchStartedAt !== undefined) {
+  if (input.launchStartedAt !== undefined) {
     return { state: 'working', headline: 'STARTING — the agent is still booting; do not launch it again', signals };
   }
 
@@ -558,12 +558,12 @@ export async function runPeekCli(argv: string[], io: PeekCliIo = {}): Promise<nu
   }
 
   const verdict = deriveRunState({
+    launchStartedAt: agent?.launchStartedAt,
     taskStatus: agent?.taskStatus,
     turnState: agent?.turnState,
     anomalyType: agent?.anomaly?.type,
     anomalySubType: agent?.anomaly?.subType,
     classification: agent?.sessionHealth?.classification,
-    launchStartedAt: agent?.launchStartedAt,
   });
 
   // A worker showing a menu: read the live question so the caller can answer it with
