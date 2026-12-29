@@ -25,8 +25,9 @@ knew better: the agent's last `stop` event carried `activeBackgroundTaskCount: 1
 watchdog and the hung-task reaper both use it (`src/server/task-attention-signals.ts:104`).
 Session health never asked.
 
-**Fix.** Ask the same two checks. Both have a time limit, so a job that never returns is still
-reported. The headline becomes "WORKING — waiting on background work it started itself".
+**Fix (built).** Ask the same two checks. Both have a time limit, so a job that never returns is still
+reported. The headline becomes "WORKING — waiting on background work it started itself". An agent
+that paused with a question is not covered: it waits on the operator, not on its job.
 
 ### R9-F2. The home page says "done" about the same agents — severity: medium
 
@@ -37,7 +38,8 @@ therefore "Working" (section), "done" (row), "running" (overview) and "POSSIBLY 
 last event is any `stop`, without reading whether the agent reported a job still running. This
 sharpens R6-F7, which had proposed "idle" or "turn done"; both would also be wrong here.
 
-**Proposed fix (needs approval).** "waiting on its own job" when the stop event says so.
+**Fix (built, approved in question `90c15aafdb8b`).** "waiting on its own job" when the server still
+counts the turn as open after the stop. "done" stays for a turn that really ended.
 
 ### R9-F3. The operator approved a change on 24 December and nobody built it — severity: high (process)
 
@@ -62,7 +64,54 @@ answers to earlier runs' questions before listing anything as undecided.
 
 **What the operator sees.** `Agents:  62` and `Cost:    $0.48`, while 8 agents were running and 61 of
 the 62 reported no cost. This is R6-F1 on the command line. Its wording should follow the operator's
-choice for the dashboard, so it waits for the same answer (question `90c15aafdb8b`).
+choice for the dashboard (question `90c15aafdb8b`).
+
+**Fix (partly built).** The cost line now says how many agents reported no cost. The `Agents:` line
+still counts finished tasks; the `Status:` line below it splits them by state.
+
+### R9-F5. A hung Antigravity agent stays hidden for up to 12 hours — severity: high
+
+**What the operator sees.** Nothing, and that is the problem: no alert and no automatic cleanup when
+such an agent hangs. This is a regression from the change that production had just received (#4703).
+
+**Root cause.** Before Kookr raises the alert, it checks whether the silent agent has a job of its own
+running, so that a long training run is not killed. On this machine (WSL2) `nvidia-smi` cannot say
+which process uses the graphics card. Kookr then treats any process it does not recognise as possible
+training and waits 12 hours. Every Antigravity agent starts two such processes itself: a browser
+bridge and the Open Artifacts helper. On 29 December the check was run on the startup processes of
+the live agents: all seven Antigravity agents were covered. The cost of the rule was visible in a
+counter too: `kookr_watchdog_unknown_gpu_fallback_total` stood at 268.
+
+**Fix (built).** `src/core/long-running-jobs.ts` recognises the Open Artifacts helper, and treats a
+process started with the agent as a helper when it launched a language or MCP server. With the fix,
+none of the live Antigravity agents is covered by its helpers. A training run keeps its 12 hours,
+even one started in the first two minutes.
+
+**Rejected.** Shortening the 12 hours to 2 for everything: it would put real training at risk again.
+
+### R9-F6. Three messages claim something that did not happen — severity: low to medium
+
+Found by reading the code of features shipped since run 8, and fixed together:
+
+| Message | What was true | Severity |
+|---|---|---|
+| "Installed Open Artifacts plugin", after pressing **Update** (`open-artifacts-service.ts`) | For Claude Code, Kookr ran an install, which leaves an old plugin at its old version. Read in the code, not tried on a real old plugin | medium |
+| "Not answered — task will decide", on Telegram (`ask-service.ts`) | Shown even when the task could not be told | low |
+| "Answering from the board", by Lucy on Telegram at her budget cap (`turn.ts`) | No board text follows there. She now names the setting to raise | low |
+
+## Found, not fixed in this run
+
+From the same reading of the code. Not tried on a running system.
+
+- **Nothing shows that an alert is being held back** (medium). When Kookr decides that a silent agent is
+  busy with its own job, no screen says so (`src/core/monitor.ts:1633`). A badge needs an approved design.
+- **"Monthly" budget is really the last 30 days** (low), in Lucy's messages (`turn.ts:310`).
+- **In economy mode Lucy blames the question, not the budget** (low), when she stops early (`turn.ts:236`).
+- **The budget cap never triggers for a Baseten model without a known price** (low) (`pricing-tables.ts:248`).
+- **A diagnostic says Lucy's unprompted calls are paused, but nothing pauses them** (low): `isLucyProactiveLlmPaused`
+  has no caller (`diagnostics.ts:109`).
+- **A held alert depends on the next check to end on time** (low). The stored end time is never read
+  (`monitor.ts:643`, `:745`). Found by the independent reviewer.
 
 ## Findings of earlier runs, checked again
 
@@ -102,3 +151,9 @@ Everything on #4589 is still open at `0292a8449`; no commit since run 8 touches 
 - 15:36 — One look at the live dashboard, without clicking anything in it but the tour's Skip. R9-F2 found.
 - 15:38 — Question `90c15aafdb8b` sent with mock-ups for three wording changes. Not waited for.
 - 15:40 — R9-F1 fixed and committed; three new tests fail without the fix.
+- The operator approved all three wording changes ("All three"). Built in their own branch.
+- The audit of recent features returned nine findings. R9-F5 confirmed on the live agents, with the
+  check run before and after the fix.
+- Independent review (Antigravity) stopped the first version of R9-F1 and of the wording change. Among the
+  real defects: the documented time limits were wrong, an agent that paused with a question was
+  reported as waiting on its job, and a new field had slipped into the JSON of `kookr status`.
