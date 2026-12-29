@@ -83,6 +83,22 @@ describe('OssAttemptStore', () => {
     expect(store.getAllAttempts()).toEqual([]);
   });
 
+  test.each(['null', '[]', '"text"', '42'])(
+    'falls back to empty store on valid wrong-shape JSON %s (#4666)',
+    async (payload) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        writeFileSync(join(tempDir, 'oss-attempts.json'), payload);
+        await store.load();
+        expect(store.getAllAttempts()).toEqual([]);
+        expect(store.getLastRefreshAt()).toBeNull();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('expected object'));
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
   test('skips invalid records with a warning', async () => {
     writeFileSync(
       join(tempDir, 'oss-attempts.json'),

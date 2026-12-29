@@ -476,4 +476,49 @@ describe('ProjectConfigStore — rate limits', () => {
       automationPausedSince: '2026-09-03T00:00:00.000Z',
     });
   });
+
+  test('preserves in-memory configs when project-configs.json is valid wrong-shape JSON (#4666)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await store.load();
+      store.setConfig('github.com/org/repo', { dailyPrLimit: 4 });
+      writeFileSync(join(tempDir, 'project-configs.json'), '{}');
+
+      await store.load();
+
+      expect(store.getConfig('github.com/org/repo')?.dailyPrLimit).toBe(4);
+      expect(store.getProjectAutomationStatus().loadWarning).toContain('expected a JSON array');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('handles valid wrong-shape rate-limits.json without throwing (#4666)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      writeFileSync(join(tempDir, 'rate-limits.json'), JSON.stringify({ blocked: 'owner/repo' }));
+      await store.loadRateLimits();
+      expect(store.getBlockedRepos()).toEqual([]);
+      expect(store.getEffectiveDailyLimit('github.com/org/repo')).toBeUndefined();
+
+      writeFileSync(join(tempDir, 'rate-limits.json'), JSON.stringify({ blocked: ['org/bad', 123] }));
+      await store.loadRateLimits();
+      expect(store.getBlockedRepos()).toEqual(['org/bad']);
+
+      writeFileSync(join(tempDir, 'rate-limits.json'), JSON.stringify({}));
+      await store.loadRateLimits();
+      expect(store.getEffectiveDailyLimit('github.com/org/repo')).toBeUndefined();
+
+      writeFileSync(join(tempDir, 'rate-limits.json'), JSON.stringify({ overrides: null }));
+      await store.loadRateLimits();
+      expect(store.getEffectiveDailyLimit('github.com/org/repo')).toBeUndefined();
+
+      writeFileSync(join(tempDir, 'rate-limits.json'), '[]');
+      await store.loadRateLimits();
+      expect(store.getBlockedRepos()).toEqual([]);
+      expect(store.getEffectiveDailyLimit('github.com/org/repo')).toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

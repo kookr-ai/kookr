@@ -10,9 +10,13 @@ import {
 // --- Rate Limit Config (from oss-contribution-gate hook) ---
 
 export interface RateLimitConfig {
-  defaults: { maxPrsPerDay: number };
+  defaults?: { maxPrsPerDay: number };
   overrides: Record<string, { maxPrsPerDay?: number }>;
   blocked: string[];
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 // --- Project Config ---
@@ -84,7 +88,7 @@ export class ProjectConfigStore {
 
   async load(): Promise<void> {
     this.loadWarning = undefined;
-    const arr = await readJsonFile<unknown[]>(this.filePath, [], {
+    const arr = await readJsonFile<unknown>(this.filePath, [], {
       quarantineCorrupt: true,
       warningPrefix: 'project-config-store',
       warn: (message, cause) => {
@@ -92,6 +96,12 @@ export class ProjectConfigStore {
         console.warn(message, cause);
       },
     });
+    if (!Array.isArray(arr)) {
+      const message = `[project-config-store] Malformed project-configs file ${this.filePath}: expected a JSON array; preserving in-memory configs`;
+      this.loadWarning = message;
+      console.warn(message);
+      return;
+    }
     this.configs.clear();
     for (const rawConfig of arr) {
       const config = sanitizeProjectConfig(rawConfig);
@@ -119,16 +129,53 @@ export class ProjectConfigStore {
    * Merges with any manually-set project configs (manual configs take precedence).
    */
   async loadRateLimits(): Promise<void> {
-    this.rateLimits = await readJsonFile<RateLimitConfig | null>(this.rateLimitsPath, null, {
+    const raw = await readJsonFile<unknown>(this.rateLimitsPath, null, {
       quarantineCorrupt: true,
       warningPrefix: 'project-config-store',
     });
-    if (!this.rateLimits) return;
+    if (raw === null) {
+      this.rateLimits = null;
+      this.blockedRepos = new Set();
+      return;
+    }
+    if (!isPlainObject(raw)) {
+      console.warn(
+        `[project-config-store] Malformed rate-limits file ${this.rateLimitsPath}: expected a JSON object; ignoring`,
+      );
+      this.rateLimits = null;
+      this.blockedRepos = new Set();
+      return;
+    }
+
+    const defaultsObj = isPlainObject(raw.defaults) ? raw.defaults : undefined;
+    const defaultLimit =
+      typeof defaultsObj?.maxPrsPerDay === 'number' && Number.isFinite(defaultsObj.maxPrsPerDay)
+        ? defaultsObj.maxPrsPerDay
+        : undefined;
+    const overrides = Object.create(null) as Record<string, { maxPrsPerDay?: number }>;
+    if (isPlainObject(raw.overrides)) {
+      for (const [repo, value] of Object.entries(raw.overrides)) {
+        if (
+          isPlainObject(value)
+          && typeof value.maxPrsPerDay === 'number'
+          && Number.isFinite(value.maxPrsPerDay)
+        ) {
+          overrides[repo] = { maxPrsPerDay: value.maxPrsPerDay };
+        }
+      }
+    }
+    const blocked = Array.isArray(raw.blocked)
+      ? raw.blocked.filter((r): r is string => typeof r === 'string')
+      : [];
+
+    this.rateLimits = {
+      ...(defaultLimit !== undefined ? { defaults: { maxPrsPerDay: defaultLimit } } : {}),
+      overrides,
+      blocked,
+    };
 
     // Track blocked repos
-    this.blockedRepos = new Set(
-      (this.rateLimits.blocked ?? []).map((r) => r.toLowerCase()),
-    );
+    this.blockedRepos = new Set(blocked.map((r) => r.toLowerCase()));
   }
 
   /**
@@ -144,7 +191,7 @@ export class ProjectConfigStore {
 
     // Check rate-limits.json overrides (repo format: "owner/repo")
     const repoName = projectIdToRepoName(project);
-    if (repoName) {
+    if (repoName && Object.hasOwn(this.rateLimits.overrides, repoName)) {
       const override = this.rateLimits.overrides[repoName];
       if (override?.maxPrsPerDay !== undefined) return override.maxPrsPerDay;
     }
