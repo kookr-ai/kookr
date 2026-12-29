@@ -130,8 +130,14 @@ import {
 } from '../core/finished-awaiting-ack-ttl.js';
 import { restoreExpiredSnoozes } from './snooze-restore.js';
 import { runPersistenceSaveTick } from './persistence-save-tick.js';
-import type { SessionJobSnapshotter } from './session-job-snapshot.js';
-import { evaluateLongRunningJobHold, toKilledProcesses, type SessionJob } from '../core/long-running-jobs.js';
+import type { SessionJobSnapshotter, TaskSessionJobSnapshot } from './session-job-snapshot.js';
+import {
+  evaluateLongRunningJobHold,
+  evaluateOsJobAlertHold,
+  toKilledProcesses,
+  type OsJobAlertHold,
+  type SessionJob,
+} from '../core/long-running-jobs.js';
 import {
   runScheduledMaintenancePrune,
   runScheduledRelayOrphanSweep,
@@ -419,7 +425,12 @@ export interface TimerDeps {
    */
   watchdogSweepMetrics?: Pick<
     import('./watchdog-sweep-metrics.js').WatchdogSweepMetrics,
-    'recordProbeTimeout' | 'recordSweep'
+    | 'recordProbeTimeout'
+    | 'recordSweep'
+    | 'recordOsJobError'
+    | 'recordUnknownGpuFallback'
+    | 'recordGpuPidUnmappable'
+    | 'recordToctouSkip'
   >;
   /**
    * Operator page when hungSuspect residual stays high after the TTL reclaim
@@ -876,6 +887,8 @@ export async function maybeReapHungTask(
   lifecycleDeps: LifecycleDeps,
   /** Injectable clock (issue #1526 Phase A review fix) — mirrors reapHungTask's own `now`, so tests can assert exact threshold boundaries instead of padding with a wall-clock buffer. Defaults to the real clock. */
   now: () => Date = () => new Date(),
+  /** Optional Phase-2 OS-job snapshot reused from the watchdog sweep to avoid duplicate nvidia-smi calls. */
+  prefetchedJobs?: SessionJob[] | null,
 ): Promise<boolean> {
   if (!(deps.getHungTaskReapEnabled?.() ?? true)) return false;
 
@@ -886,6 +899,16 @@ export async function maybeReapHungTask(
   if (!state) return false;
 
   const nowDate = now();
+  // Never reap a task actively suppressed by an evidenced wait (subagent or
+  // live OS job). Deliberately does NOT gate on snooze_false_positive or
+  // systemic_hook_stall so those still reap at 3h.
+  if (deps.monitor.isEvidencedWaitSuppressed?.(agentId, nowDate.getTime())) {
+    const clearedWarning = deps.reapWarningCoordinator?.clear(task.id, 'recovered');
+    if (clearedWarning) {
+      await appendReapWarningClearedAudit(deps.auditLogPath, task.id, 'recovered');
+    }
+    return clearedWarning !== undefined;
+  }
   const thresholdMs = deps.getHungTaskReapMs?.();
   const liveness = {
     lastHookEventAt: state.lastEventAt,
@@ -957,12 +980,17 @@ export async function maybeReapHungTask(
   // The snapshot is kept: a reap below kills these jobs with the agent and
   // reports them (issue #4243).
   let jobs: SessionJob[] | undefined;
-  if (deps.snapshotSessionJobs) {
+  if (prefetchedJobs !== undefined) {
+    jobs = prefetchedJobs ?? undefined;
+  } else if (deps.snapshotSessionJobs) {
     try {
-      jobs = (await deps.snapshotSessionJobs([task])).get(task.id);
+      const raw = (await deps.snapshotSessionJobs([task])).get(task.id);
+      jobs = Array.isArray(raw) ? raw : raw?.jobs;
     } catch {
       jobs = undefined;
     }
+  }
+  if (jobs !== undefined) {
     const hold = evaluateLongRunningJobHold(jobs, {
       silentForMs: verdict.silentForMs,
       capMs: deps.getLongRunningJobReclaimCapMs?.(),
@@ -1134,7 +1162,8 @@ export const REAP_WARNING_STUCK_CLEAR_MS = 60_000;
 export async function runReapWarningMaintenance(
   deps: Pick<TimerDeps,
     'reapWarningCoordinator' | 'getHungTaskReapWarningEnabled' | 'getHungTaskReapMs'
-    | 'getHungTaskReapGraceMs' | 'isTaskSelectedByAnyConnection' | 'watchdog' | 'auditLogPath'>,
+    | 'getHungTaskReapGraceMs' | 'isTaskSelectedByAnyConnection' | 'watchdog' | 'auditLogPath'
+    | 'monitor'>,
   taskStore: TaskStore,
   now: () => Date = () => new Date(),
 ): Promise<boolean> {
@@ -1179,8 +1208,11 @@ export async function runReapWarningMaintenance(
     }
 
     const warning = coordinator.getWarning(taskId);
+    const evidencedWaitSuppressed = warning
+      ? (deps.monitor.isEvidencedWaitSuppressed?.(warning.agentId, nowMs) ?? false)
+      : false;
     const state = warning ? deps.watchdog.getState(warning.agentId) : undefined;
-    const stillEligible = state
+    const stillEligible = !evidencedWaitSuppressed && state
       ? evaluateHungTaskReap(
         task,
         {
@@ -1255,11 +1287,13 @@ export const WATCHDOG_PROBE_TIMEOUT_MS = 2_000;
  * pre-#2770 behavior, still bounded per agent by the probe deadline).
  * Overridable via `getWatchdogSweepBudgetMs`.
  */
-export const WATCHDOG_SWEEP_BUDGET_MS = 4_000;
+export const WATCHDOG_SWEEP_BUDGET_MS = 3_000;
+/** Budget reserved for the Phase-2 batched OS-job snapshot inside the 5s watchdog tick. */
+export const WATCHDOG_OS_JOB_TIMEOUT_MS = 1_500;
 
 /** Sentinel error raised when a watchdog external probe exceeds its deadline. */
 export class WatchdogProbeTimeoutError extends Error {
-  constructor(public readonly kind: 'capture' | 'drain') {
+  constructor(public readonly kind: 'capture' | 'drain' | 'os_job') {
     super(`watchdog ${kind} probe timed out`);
     this.name = 'WatchdogProbeTimeoutError';
   }
@@ -1277,7 +1311,7 @@ export class WatchdogProbeTimeoutError extends Error {
 export function raceWatchdogProbe<T>(
   probe: Promise<T>,
   timeoutMs: number,
-  kind: 'capture' | 'drain',
+  kind: 'capture' | 'drain' | 'os_job',
 ): Promise<T> {
   if (!(timeoutMs > 0)) return probe;
   return new Promise<T>((resolve, reject) => {
@@ -1474,7 +1508,7 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
         attributeTranscriptActivity(g);
       }
       const scanDeltas = await tokenTracker.scanAll();
-      for (const d of scanDeltas) {
+      for (const d of scanDeltas ?? []) {
         attributeTranscriptActivity(d);
       }
       let changed = false;
@@ -1574,13 +1608,22 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
       let lastProcessedAgentId: string | undefined;
       let changed = false;
 
+      // Phase 1: capture pane, drain hook files, and compute pure watchdog
+      // verdicts within WATCHDOG_SWEEP_BUDGET_MS (leaving headroom for Phase 2).
+      const phase1Results: Array<{
+        agentId: string;
+        paneContent: string;
+        paneCaptureSucceeded: boolean;
+        verdict: ReturnType<Watchdog['tick']>;
+        watchdogActionable: boolean;
+        lastEventAt: number;
+        lastTokenActivityAt: number;
+        eventSeq: number;
+        task?: Task;
+      }> = [];
+
       for (let i = 0; i < agents.length; i++) {
         const agentId = agents[i]!;
-        // Budget gate: once the sweep has spent its wall-clock budget, defer the
-        // remaining agents to the next tick (the cursor already points past the
-        // last one processed, so they lead next sweep). The first agent always
-        // runs even under a zero remaining budget so forward progress is
-        // guaranteed. `sweepBudgetMs <= 0` disables the budget entirely.
         if (
           sweepBudgetMs > 0
           && checkedCount > 0
@@ -1589,15 +1632,10 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
           skippedCount = agents.length - i;
           break;
         }
-        // Count + cursor-advance BEFORE the body so a first-hook-miss `continue`
-        // or a reap teardown still marks this agent checked and moves the cursor
-        // past it — otherwise a mid-loop `continue` would leave the cursor stuck.
         checkedCount++;
         lastProcessedAgentId = agentId;
         watchdogLastCheckedAt.set(agentId, sweepStartedAt);
         try {
-          // Capture pane output — bounded by the per-probe deadline (issue
-          // #2770) so a wedged terminal backend cannot hang the whole sweep.
           let paneContent = '';
           let paneCaptureSucceeded = true;
           try {
@@ -1607,47 +1645,132 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
               'capture',
             );
           } catch (err) {
-            // Session might be dead — liveness check will handle it. A timeout
-            // is recorded so operators can see a slow/wedged capture backend.
             paneCaptureSucceeded = false;
             if (err instanceof WatchdogProbeTimeoutError) {
               deps.watchdogSweepMetrics?.recordProbeTimeout('capture');
             }
           }
 
-          // Backup read path: hook-watcher already tails the file via fs.watch
-          // and a 3s backup poll, but the watchdog tick forces a drain here so
-          // stuck-detection never waits on a dropped fs.watch event. The drain
-          // updates the single offset map and dispatches any recovered lines
-          // through adapter.onEvent — no parallel parsing, no parallel offset.
-          // Bounded by the same per-probe deadline so a stuck drain cannot hang
-          // the sweep (issue #2770).
           try {
             await raceWatchdogProbe(hookWatcher.drainNow(agentId), probeTimeoutMs, 'drain');
           } catch (err) {
-            // Drain failures are non-critical — next tick retries.
             if (err instanceof WatchdogProbeTimeoutError) {
               deps.watchdogSweepMetrics?.recordProbeTimeout('drain');
             }
           }
 
-          // Hook events have already propagated into watchdog via recordEvents
-          // in the event-pipeline; the tick only evaluates state now.
-          // A failed capture passes null: it must not read as an empty pane
-          // that changed (issue #4355).
+          const preState = watchdog.getState(agentId);
+          const preEventSeq = monitor.getAgentEventCount?.(agentId) ?? 0;
           const verdict = watchdog.tick(agentId, paneCaptureSucceeded ? paneContent : null, []);
-
-          // Monitor is the single owner of the Anomaly union. Hand the verdict
-          // to it and let Monitor decide whether to enqueue, suppress, or clear —
-          // this replaces the former in-place reconciliation between Monitor
-          // and Watchdog that lived in this file (issue #367 sub-goal 3).
           const watchdogActionable = verdict.status === 'needs_input'
             || verdict.status === 'permission_blocked'
             || verdict.status === 'stale_agent'
             || verdict.status === 'hook_disconnected';
 
-          if (monitor.applyWatchdogVerdict(agentId, verdict, { paneCaptureSucceeded, paneText: paneContent })) {
+          phase1Results.push({
+            agentId,
+            paneContent,
+            paneCaptureSucceeded,
+            verdict,
+            watchdogActionable,
+            lastEventAt: preState?.lastEventAt ?? 0,
+            lastTokenActivityAt: preState?.lastTokenActivityAt ?? 0,
+            eventSeq: preEventSeq,
+            task: verdict.status === 'stale_agent' ? (taskStore.findTaskBySession(agentId) ?? undefined) : undefined,
+          });
+        } catch (err) {
+          console.error(`Watchdog error for ${agentId}:`, err);
+        }
+      }
+
+      // Phase 2: single batched OS-job snapshot ONLY when at least one agent
+      // returned `stale_agent`, bounded to WATCHDOG_OS_JOB_TIMEOUT_MS so the
+      // full sweep stays inside WATCHDOG_INTERVAL_MS.
+      let osJobSnapshots: Map<string, TaskSessionJobSnapshot> | undefined;
+      const staleCandidateTasks = phase1Results
+        .filter((r) => r.verdict.status === 'stale_agent' && r.task !== undefined)
+        .map((r) => r.task!);
+      if (staleCandidateTasks.length > 0 && deps.snapshotSessionJobs) {
+        const uniqueTasks = [...new Map(staleCandidateTasks.map((t) => [t.id, t])).values()];
+        try {
+          const rawMap = await raceWatchdogProbe(
+            deps.snapshotSessionJobs(uniqueTasks),
+            WATCHDOG_OS_JOB_TIMEOUT_MS,
+            'os_job',
+          );
+          osJobSnapshots = new Map<string, TaskSessionJobSnapshot>();
+          let sawUnmappable = false;
+          for (const [taskId, entry] of rawMap) {
+            if (Array.isArray(entry)) {
+              osJobSnapshots.set(taskId, {
+                jobs: entry,
+                hasGpuJob: entry.some((j) => j.holdsGpu),
+                hasNonServiceJob: entry.length > 0,
+                gpuQueryStatus: 'ok',
+              });
+            } else {
+              osJobSnapshots.set(taskId, entry);
+              if (entry.gpuQueryStatus === 'unmappable') sawUnmappable = true;
+            }
+          }
+          if (sawUnmappable) deps.watchdogSweepMetrics?.recordGpuPidUnmappable();
+        } catch (err) {
+          if (err instanceof WatchdogProbeTimeoutError) {
+            deps.watchdogSweepMetrics?.recordProbeTimeout('os_job');
+          } else {
+            deps.watchdogSweepMetrics?.recordOsJobError();
+          }
+          osJobSnapshots = undefined;
+        }
+      }
+
+      // Phase 3: TOCTOU guard, verdict application, shadow evaluation, and reap.
+      let evidencedWaitSuppressedCount = 0;
+      const phase3NowMs = Date.now();
+      for (const row of phase1Results) {
+        const { agentId, paneContent, paneCaptureSucceeded, verdict, watchdogActionable, task } = row;
+        try {
+          const curState = watchdog.getState(agentId);
+          const curEventSeq = monitor.getAgentEventCount?.(agentId) ?? 0;
+          if (
+            curState
+            && (curState.lastEventAt !== row.lastEventAt
+              || curState.lastTokenActivityAt !== row.lastTokenActivityAt
+              || curEventSeq !== row.eventSeq)
+          ) {
+            deps.watchdogSweepMetrics?.recordToctouSkip();
+            continue;
+          }
+
+          let osJobHold: OsJobAlertHold | undefined;
+          const taskSnapshot = task ? osJobSnapshots?.get(task.id) : undefined;
+          if (verdict.status === 'stale_agent' && taskSnapshot && curState) {
+            const silentForMs = Math.max(
+              0,
+              phase3NowMs - Math.max(curState.lastEventAt, curState.lastPaneChangeAt, curState.lastTokenActivityAt),
+            );
+            osJobHold = evaluateOsJobAlertHold(taskSnapshot, {
+              nowMs: phase3NowMs,
+              silentForMs,
+              gpuCapMs: deps.getLongRunningJobReclaimCapMs?.(),
+            });
+            if (osJobHold.hold && osJobHold.reason === 'unknown_gpu') {
+              deps.watchdogSweepMetrics?.recordUnknownGpuFallback();
+            }
+          }
+
+          if (
+            monitor.applyWatchdogVerdict(agentId, verdict, {
+              paneCaptureSucceeded,
+              paneText: paneContent,
+              osJobHold,
+            })
+          ) {
             changed = true;
+          }
+
+          if (monitor.isEvidencedWaitSuppressed?.(agentId, phase3NowMs)) {
+            evidencedWaitSuppressedCount++;
           }
 
           if (
@@ -1657,18 +1780,11 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
             changed = true;
           }
 
-          // Run shadow strategies (fire-and-forget, never affects real detection)
           if (shadowRegistry) {
             const realAnomaly = monitor.getCurrentAnomaly(agentId);
             shadowRegistry.evaluate(agentId, { paneText: paneContent, realAnomaly });
           }
 
-          // First-hook miss reaper (issue #2036). Independent of the watchdog
-          // verdict: a post-spawn session that never emits SessionStart / any
-          // agent hook must free capacity well before the multi-hour hung-task
-          // threshold. Runs after hook drain so a late-but-in-window SessionStart
-          // is recorded as firstHookAt before we evaluate. MCP-startup grace is
-          // honored inside evaluateFirstHookMiss.
           {
             const firstHookState = watchdog.getState(agentId);
             if (
@@ -1709,41 +1825,26 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
               )
             ) {
               changed = true;
-              continue; // session is gone — skip hung-task reaper for this agent
+              continue;
             }
           }
 
-          // Hung-task reaper (issue #1526 Phase A / FM6). Gated on the SAME
-          // `stale_agent` verdict just computed above.
-          //
-          // What `stale_agent` actually guarantees: no recent hook event
-          // (`timeSinceLastEvent >= staleThresholdMs`, 30s default), not
-          // waiting on input/permission, and not in the MCP-startup/grace
-          // window. It does NOT guarantee "no tool in progress" — watchdog.tick
-          // also returns `stale_agent` for a tool that's been unmatched
-          // (PreToolUse with no PostToolUse) for >= maxToolExecutionTimeMs
-          // (10 min default); that override exists specifically so a hung tool
-          // call doesn't hide behind indefinite `tool_running` suppression.
-          // This is the exact shape of the incident's hung task (20e2ddbd: last
-          // event a PreToolUse, pane frozen mid-`write`, silent for 33h) — a
-          // tool that's been silent past the reap threshold (hours, not
-          // minutes) is correctly treated as hung either way.
-          //
-          // What protects a genuinely-recent tool call: `evaluateHungTaskReap`
-          // checks `lastHookEventAt` (below) against its OWN, much larger
-          // threshold, independent of the watchdog's 10-minute override. A
-          // PreToolUse an hour ago, with a 3h reap threshold, keeps the hook
-          // channel "live" and blocks the reap — regardless of what
-          // `verdict.status` says at this instant.
-          //
-          // Reusing `stale_agent` here means a task genuinely waiting on the
-          // user or a permission prompt is excluded for free: those verdicts
-          // (`needs_input`, `permission_blocked`, …) never reach this branch.
-          // So is a task parked on its own background work: the watchdog
-          // reports the bounded `background_parked` instead of `stale_agent`
-          // while the park is within `backgroundParkGracePeriodMs`.
-          if (verdict.status === 'stale_agent' && (deps.getHungTaskReapEnabled?.() ?? true)) {
-            if (await maybeReapHungTask(agentId, paneContent, deps, taskStore, lifecycleDeps)) {
+          if (
+            verdict.status === 'stale_agent'
+            && !monitor.isEvidencedWaitSuppressed?.(agentId, phase3NowMs)
+            && (deps.getHungTaskReapEnabled?.() ?? true)
+          ) {
+            if (
+              await maybeReapHungTask(
+                agentId,
+                paneContent,
+                deps,
+                taskStore,
+                lifecycleDeps,
+                () => new Date(),
+                osJobSnapshots !== undefined ? (taskSnapshot?.jobs ?? null) : undefined,
+              )
+            ) {
               changed = true;
             }
           }
@@ -1779,6 +1880,7 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
           durationMs: sweepEndedAt - sweepStartedAt,
           oldestCheckAgeMs,
           trackedAgents: trackedAgents.length,
+          evidencedWaitSuppressed: evidencedWaitSuppressedCount,
         });
       }
 
@@ -2287,7 +2389,7 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
         if (!signals) {
           signals = resolveTaskAttentionSignals(
             task,
-            { queue: deps.queue, watchdog: deps.watchdog },
+            { queue: deps.queue, watchdog: deps.watchdog, monitor: deps.monitor },
             hungSuspectNowMs,
           );
           hungSuspectSignalsCache.set(task.id, signals);

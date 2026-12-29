@@ -2388,4 +2388,51 @@ describe('Monitor', () => {
       expect(dropped.has('kookr-ghost')).toBe(true);
     });
   });
+
+  describe('applyWatchdogVerdict OS-job hold and transition-only broadcast', () => {
+    test('holds stale_agent on os_job_running, emits transition-only true, and never suppresses hook_disconnected', () => {
+      monitor.registerAgent('kookr-os');
+      const staleVerdict = {
+        status: 'stale_agent' as const,
+        anomaly: {
+          agentId: 'kookr-os',
+          type: 'stale_agent' as const,
+          severity: 'warning' as const,
+          explanation: 'No activity for 2m',
+          detectedAt: new Date('2026-12-29T12:00:00Z'),
+        },
+      };
+      const hold = {
+        hold: true as const,
+        reason: 'os_job_running' as const,
+        job: { pid: 4242, command: 'flock lock train', ageMs: 180_000, holdsGpu: false },
+        capMs: 2 * 3_600_000,
+        capExpiresAt: Date.now() + 3_600_000,
+      };
+
+      expect(
+        monitor.applyWatchdogVerdict('kookr-os', staleVerdict, { paneCaptureSucceeded: true, osJobHold: hold }),
+      ).toBe(true);
+      expect(monitor.isEvidencedWaitSuppressed('kookr-os')).toBe(true);
+      expect(monitor.getCurrentAnomaly('kookr-os')).toBeNull();
+      // Repeated identical tick does NOT force another broadcast.
+      expect(
+        monitor.applyWatchdogVerdict('kookr-os', staleVerdict, { paneCaptureSucceeded: true, osJobHold: hold }),
+      ).toBe(false);
+
+      // hook_disconnected must NEVER be suppressed by OS-job hold and clears osJobHeldAgents.
+      const hookDiscVerdict = {
+        status: 'hook_disconnected' as const,
+        anomaly: {
+          agentId: 'kookr-os',
+          type: 'hook_disconnected' as const,
+          severity: 'warning' as const,
+          explanation: 'No hook events',
+          detectedAt: new Date('2026-12-29T12:01:00Z'),
+        },
+      };
+      monitor.applyWatchdogVerdict('kookr-os', hookDiscVerdict, { paneCaptureSucceeded: true, osJobHold: hold });
+      expect(monitor.isEvidencedWaitSuppressed('kookr-os')).toBe(false);
+    });
+  });
 });

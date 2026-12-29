@@ -1472,7 +1472,13 @@ describe('startLifecycleTimers token usage scan', () => {
       adapterRegistry: {} as any,
       tokenTracker: {
         scanGrowth: vi.fn(async () => []),
-        scanAll: vi.fn(async () => undefined),
+        scanAll: vi.fn(async () => [{
+          taskId: task.id,
+          role: 'parent' as const,
+          tmuxSession: `agent-${field}`,
+          bytesGained: 128,
+          usageChanged: true,
+        }]),
         getTrackedTaskIds: vi.fn(() => [task.id]),
         getUsage: vi.fn(() => updated),
       } as any,

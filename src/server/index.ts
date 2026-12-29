@@ -2237,7 +2237,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       return buildCapacityLedger(taskStore.viewTasks(), {
         now,
         maxActiveTasks: getMaxActiveTasks(),
-        isHungSuspect: (task) => resolveTaskAttentionSignals(task, { queue, watchdog }, now).hungSuspect,
+        isHungSuspect: (task) => resolveTaskAttentionSignals(task, { queue, watchdog, monitor }, now).hungSuspect,
         isLaunching: (task) => taskStore.hasFreshActiveLaunchReservation(task.id),
         reservedActiveSlots: getReservedActiveSlots(),
         reservedSlotSources: getReservedSlotSources(),
@@ -2913,7 +2913,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
         now,
         maxActiveTasks: getMaxActiveTasks(),
         isHungSuspect: (task) =>
-          resolveTaskAttentionSignals(task, { queue, watchdog }, now).hungSuspect,
+          resolveTaskAttentionSignals(task, { queue, watchdog, monitor }, now).hungSuspect,
         isLaunching: (task) => taskStore.hasFreshActiveLaunchReservation(task.id),
         reservedActiveSlots: getReservedActiveSlots(),
         reservedSlotSources: getReservedSlotSources(),
@@ -2948,7 +2948,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
         now,
         maxActiveTasks: getMaxActiveTasks(),
         isHungSuspect: (task) =>
-          resolveTaskAttentionSignals(task, { queue, watchdog }, now).hungSuspect,
+          resolveTaskAttentionSignals(task, { queue, watchdog, monitor }, now).hungSuspect,
         isLaunching: (task) => taskStore.hasFreshActiveLaunchReservation(task.id),
         reservedActiveSlots: getReservedActiveSlots(),
         reservedSlotSources: getReservedSlotSources(),
@@ -4690,7 +4690,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
       snapshotSessionJobs: createSessionJobSnapshotter({
         getSessionRootPid: async (sessionId) => (await terminalBackend.getSessionRootPid?.(sessionId)) ?? null,
         readProcessTable,
-        readGpuPids: () => readGpuComputePids(),
+        readGpuPids: () => readGpuComputePids(1_500),
       }),
       getLongRunningJobReclaimCapMs: () => currentSettings.longRunningJobReclaimCapHours * 3_600_000,
       sendLineToSession: async (sessionId, line) => {

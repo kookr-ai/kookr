@@ -740,7 +740,16 @@ async function snapshotPastTtlCandidateJobs(
   });
   if (candidates.length === 0) return new Map();
   try {
-    return await deps.snapshotSessionJobs(candidates);
+    const raw = await deps.snapshotSessionJobs(candidates);
+    const out = new Map<string, SessionJob[]>();
+    for (const [taskId, entry] of raw) {
+      if (Array.isArray(entry)) {
+        if (entry.length > 0) out.set(taskId, entry);
+      } else if (entry && entry.jobs.length > 0) {
+        out.set(taskId, entry.jobs);
+      }
+    }
+    return out;
   } catch (err) {
     console.warn(
       '[hung-suspect-ttl] session job snapshot failed; reclaiming without the long-running-job hold:',

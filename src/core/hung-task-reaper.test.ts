@@ -327,6 +327,21 @@ describe('evaluateHungTaskReap', () => {
       expect(suspect).toBe(true);
     });
 
+    test('evidencedWait clears hungSuspect even when stale_agent was previously queued', () => {
+      const suspect = isTaskHungSuspect(
+        { status: 'inProgress' },
+        {
+          queuedAnomalyType: 'stale_agent',
+          liveness: silentSince(NOW - SUSPECT_THRESHOLD_MS * 10),
+          toolInProgress: false,
+          evidencedWait: true,
+          unconditionalStaleThresholdMs: SUSPECT_THRESHOLD_MS,
+        },
+        { now: NOW },
+      );
+      expect(suspect).toBe(false);
+    });
+
     test('a task with a pending signal is never hung suspect via the fallback, even fully silent', () => {
       const suspect = isTaskHungSuspect(
         { status: 'inProgress', pendingSignal: { kind: 'completion_ready', raisedAt: '2026-06-20T00:00:00.000Z' } },

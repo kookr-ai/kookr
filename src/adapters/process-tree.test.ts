@@ -174,8 +174,11 @@ describe('readProcessTable (issue #4237)', () => {
 });
 
 describe('readGpuComputePids (issue #4237)', () => {
-  it('never rejects, and yields positive integer pids', async () => {
-    const pids = await readGpuComputePids(2_000);
-    for (const pid of pids) expect(Number.isInteger(pid) && pid > 0).toBe(true);
+  it('never rejects, and returns an explicit status with valid guest pids (>1) when ok', async () => {
+    const result = await readGpuComputePids(2_000);
+    expect(['ok', 'absent', 'unmappable', 'unavailable']).toContain(result.status);
+    if (result.status === 'ok') {
+      for (const pid of result.pids) expect(Number.isInteger(pid) && pid > 1).toBe(true);
+    }
   });
 });

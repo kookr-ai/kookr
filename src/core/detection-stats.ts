@@ -5,6 +5,7 @@ export const SUPPRESSION_REASONS = [
   'subagent_running',
   'systemic_hook_stall',
   'snooze_false_positive',
+  'os_job_running',
 ] as const;
 
 export type SuppressionReason = (typeof SUPPRESSION_REASONS)[number];
@@ -83,6 +84,7 @@ const ZERO_SUPPRESSION_REASON_COUNTS: Record<SuppressionReason, number> = {
   subagent_running: 0,
   systemic_hook_stall: 0,
   snooze_false_positive: 0,
+  os_job_running: 0,
 };
 
 const ZERO_WRITTEN_AT_MS_REJECT_COUNTS: Record<WrittenAtMsRejectReason, number> = {

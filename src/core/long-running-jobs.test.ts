@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_LONG_RUNNING_JOB_CAP_MS,
   MAX_PARENT_LINE_CHARS,
+  OS_JOB_ALERT_CAP_MS,
   evaluateLongRunningJobHold,
+  evaluateOsJobAlertHold,
   formatReclaimKillLine,
   isNonJobService,
   sanitizeCommand,
   selectSessionJobs,
+  selectSessionJobsDetailed,
   toKilledProcesses,
   type ProcessInfo,
   type SessionJob,
@@ -235,5 +238,50 @@ describe('kill report formatting (issue #4237)', () => {
     const line = formatReclaimKillLine({ workerName: 'w', silentForMs: HOUR, killed });
     expect(line.length).toBeLessThanOrEqual(MAX_PARENT_LINE_CHARS);
     expect(line).not.toMatch(/\n/);
+  });
+});
+
+describe('evaluateOsJobAlertHold & selectSessionJobsDetailed', () => {
+  it('computes hasGpuJob pre-truncation (>8 jobs) and distinguishes absent vs unmappable vs unavailable', () => {
+    const procs: ProcessInfo[] = [
+      { pid: 1, ppid: 0, comm: 'dtach', command: 'dtach', startedAtMs: NOW - 5 * HOUR },
+      { pid: 2, ppid: 1, comm: 'agy', command: 'agy', startedAtMs: NOW - 5 * HOUR },
+    ];
+    for (let i = 0; i < 9; i++) {
+      procs.push({ pid: 10 + i, ppid: 2, comm: 'python', command: `cpu_${i}`, startedAtMs: NOW - (30 + i) * MIN });
+    }
+    procs.push({ pid: 99, ppid: 2, comm: 'python', command: 'gpu_young', startedAtMs: NOW - 1 * MIN });
+    const sel = selectSessionJobsDetailed(1, procs, { nowMs: NOW, gpuPids: new Set([99]) });
+    expect(sel.jobs).toHaveLength(8);
+    expect(sel.hasGpuJob).toBe(true);
+    expect(sel.hasNonServiceJob).toBe(true);
+
+    // GPU hold lasts past 2h up to 12h.
+    expect(evaluateOsJobAlertHold({ ...sel, gpuQueryStatus: 'ok' }, { nowMs: NOW, silentForMs: 3 * HOUR })).toMatchObject({
+      hold: true,
+      reason: 'os_job_running',
+      capMs: DEFAULT_LONG_RUNNING_JOB_CAP_MS,
+    });
+    // absent (ENOENT) stays on 2h non-GPU cap.
+    expect(
+      evaluateOsJobAlertHold(
+        { jobs: sel.jobs, hasGpuJob: false, hasNonServiceJob: true, gpuQueryStatus: 'absent' },
+        { nowMs: NOW, silentForMs: OS_JOB_ALERT_CAP_MS },
+      ),
+    ).toEqual({ hold: false, reason: 'cap_reached' });
+    // unmappable (WSL2 PID 1) holds non-service job up to 12h tagged unknown_gpu.
+    expect(
+      evaluateOsJobAlertHold(
+        { jobs: [], hasGpuJob: false, hasNonServiceJob: true, gpuQueryStatus: 'unmappable' },
+        { nowMs: NOW, silentForMs: 3 * HOUR },
+      ),
+    ).toMatchObject({ hold: true, reason: 'unknown_gpu', capMs: DEFAULT_LONG_RUNNING_JOB_CAP_MS });
+    // unmappable does NOT hold service-only children (e.g. MCP/LSP).
+    expect(
+      evaluateOsJobAlertHold(
+        { jobs: [], hasGpuJob: false, hasNonServiceJob: false, gpuQueryStatus: 'unmappable' },
+        { nowMs: NOW, silentForMs: 3 * MIN },
+      ),
+    ).toEqual({ hold: false, reason: 'no_job' });
   });
 });

@@ -487,7 +487,7 @@ export function registerDiagnosticsRoutes(app: Hono, deps: RouteDeps): void {
       now: capacitySampledAtMs,
       maxActiveTasks: deps.getMaxActiveTasks?.() ?? MAX_ACTIVE_TASKS,
       isHungSuspect: (task) =>
-        resolveTaskAttentionSignals(task, { queue, watchdog: deps.watchdog }, capacitySampledAtMs).hungSuspect,
+        resolveTaskAttentionSignals(task, { queue, watchdog: deps.watchdog, monitor: deps.monitor }, capacitySampledAtMs).hungSuspect,
       isLaunching: (task) => taskStore.hasFreshActiveLaunchReservation(task.id),
       // FAA root-cause classification (issue #2142) must use the SAME live
       // thresholds the auto-close sweep uses, or a task the sweep already treats

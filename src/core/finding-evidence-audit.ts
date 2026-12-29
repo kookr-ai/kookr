@@ -21,7 +21,9 @@ export type {
  * the attention queue. M3/M4 review pipelines distinguish these from natural
  * "finding resolved" transitions when measuring detector quality.
  */
-export type FindingSuppressionReason = Extract<SuppressionReason, 'subagent_running' | 'systemic_hook_stall'>;
+export type FindingSuppressionReason =
+  | Extract<SuppressionReason, 'subagent_running' | 'systemic_hook_stall' | 'os_job_running'>
+  | 'unknown_gpu';
 
 export interface FindingEvidenceAuditOptions {
   maxRecords?: number;
@@ -113,7 +115,7 @@ export class FindingEvidenceAuditor {
     } = { source: 'event' },
   ): boolean {
     const now = options.now ?? new Date();
-    if (!anomaly) return this.resolve(agentId, events, now, options.suppressionReason);
+    if (!anomaly) return this.resolve(agentId, events, now, options.suppressionReason, options.source);
 
     const existing = this.activeRecord(agentId);
     if (existing && anomalyFingerprintFromRecord(existing) !== anomalyFingerprint(anomaly)) {
@@ -144,6 +146,7 @@ export class FindingEvidenceAuditor {
     events: AgentEvent[],
     now: Date = new Date(),
     suppressionReason?: FindingSuppressionReason,
+    source: FindingEvidenceObservationSource = 'event',
   ): boolean {
     const activeId = this.activeByAgent.get(agentId);
     if (!activeId) return false;
@@ -159,7 +162,7 @@ export class FindingEvidenceAuditor {
     record.observations.push({
       sampledAt: now.toISOString(),
       ageMs,
-      source: 'event',
+      source,
       anomalyStillPresent: false,
       lastEventType: last?.type ?? null,
       eventCount: events.length,
@@ -169,8 +172,17 @@ export class FindingEvidenceAuditor {
       record.observations = record.observations.slice(-this.opts.maxObservationsPerRecord);
     }
     if (suppressionReason) {
-      record.verdict = 'possible_false_positive';
-      record.notes = [`Finding suppressed: ${suppressionReason}.`];
+      if (suppressionReason === 'os_job_running' || suppressionReason === 'unknown_gpu') {
+        record.verdict = 'resolved';
+        record.notes = [
+          suppressionReason === 'unknown_gpu'
+            ? 'Finding suppressed: unknown_gpu (GPU PID probe unavailable or unmappable; holding non-service job).'
+            : 'Finding suppressed: os_job_running (active OS job verified under session).',
+        ];
+      } else {
+        record.verdict = 'possible_false_positive';
+        record.notes = [`Finding suppressed: ${suppressionReason}.`];
+      }
     } else {
       record.verdict = ageMs <= this.opts.transientGraceMs ? 'transient_too_fast' : 'resolved';
       record.notes = [

@@ -175,7 +175,7 @@ export function registerMetricsRoutes(app: Hono, deps: RouteDeps): void {
  */
 export function collectCapacityLedger(deps: Pick<
   RouteDeps,
-  'taskStore' | 'queue' | 'watchdog' | 'getMaxActiveTasks' | 'settings'
+  'taskStore' | 'queue' | 'watchdog' | 'monitor' | 'getMaxActiveTasks' | 'settings'
 >): CapacityLedger {
   const capacitySampledAtMs = Date.now();
   const maxActiveTasks = deps.getMaxActiveTasks?.() ?? MAX_ACTIVE_TASKS;
@@ -193,7 +193,7 @@ export function collectCapacityLedger(deps: Pick<
     isHungSuspect: (task) =>
       resolveTaskAttentionSignals(
         task,
-        { queue: deps.queue, watchdog: deps.watchdog },
+        { queue: deps.queue, watchdog: deps.watchdog, monitor: deps.monitor },
         capacitySampledAtMs,
       ).hungSuspect,
     isLaunching: (task) => deps.taskStore?.hasFreshActiveLaunchReservation(task.id) ?? false,

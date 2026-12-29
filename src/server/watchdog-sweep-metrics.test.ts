@@ -10,6 +10,12 @@ describe('WatchdogSweepMetrics (issue #2770)', () => {
       probeTimeoutsTotal: 0,
       captureTimeoutsTotal: 0,
       drainTimeoutsTotal: 0,
+      osJobTimeoutsTotal: 0,
+      osJobErrorsTotal: 0,
+      unknownGpuFallbackTotal: 0,
+      gpuPidUnmappableTotal: 0,
+      lastToctouSkipsTotal: 0,
+      evidencedWaitSuppressed: 0,
       lastSweepCheckedCount: 0,
       lastSweepSkippedCount: 0,
       lastSweepDurationMs: 0,
@@ -23,10 +29,20 @@ describe('WatchdogSweepMetrics (issue #2770)', () => {
     m.recordProbeTimeout('capture');
     m.recordProbeTimeout('capture');
     m.recordProbeTimeout('drain');
+    m.recordProbeTimeout('os_job');
+    m.recordOsJobError();
+    m.recordUnknownGpuFallback();
+    m.recordGpuPidUnmappable();
+    m.recordToctouSkip();
     const snap = m.getSnapshot();
     expect(snap.captureTimeoutsTotal).toBe(2);
     expect(snap.drainTimeoutsTotal).toBe(1);
-    expect(snap.probeTimeoutsTotal).toBe(3);
+    expect(snap.osJobTimeoutsTotal).toBe(1);
+    expect(snap.probeTimeoutsTotal).toBe(4);
+    expect(snap.osJobErrorsTotal).toBe(1);
+    expect(snap.unknownGpuFallbackTotal).toBe(1);
+    expect(snap.gpuPidUnmappableTotal).toBe(1);
+    expect(snap.lastToctouSkipsTotal).toBe(1);
   });
 
   test('recordSweep bumps cumulative counters and overwrites the last-sweep gauges', () => {

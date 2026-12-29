@@ -175,6 +175,12 @@ export interface HungSuspectEvidence {
    */
   backgroundParked?: boolean;
   /**
+   * True when the monitor is actively suppressing stale alerts for an
+   * evidenced wait (`subagent_running`, `os_job_running`, or `unknown_gpu`).
+   * Keeps `hungSuspect` consistent with suppression and the 3h reaper.
+   */
+  evidencedWait?: boolean;
+  /**
    * The watchdog's own `unconditionalStaleThresholdMs` (`Watchdog.getConfig()`),
    * NOT the (much larger) hung-task reap threshold — this flags a suspect
    * early, well before the reaper would act.
@@ -211,6 +217,7 @@ export function isTaskHungSuspect(
   // verdict may predate the park (and is purged on the next watchdog tick,
   // which reports the non-actionable `background_parked` instead).
   if (evidence.backgroundParked) return false;
+  if (evidence.evidencedWait) return false;
   if (evidence.queuedAnomalyType === 'stale_agent') return true;
   if (evidence.toolInProgress) return false;
   if (!evidence.liveness) return false;
