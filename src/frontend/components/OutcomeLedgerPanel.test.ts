@@ -1767,4 +1767,239 @@ describe('OutcomeLedgerPanel', () => {
     expect(el.querySelector<HTMLSelectElement>('.outcome-project-select')!.value).toBe('all');
     expect(fetch).toHaveBeenCalledWith('/api/outcome-ledger?window=7d', expect.any(Object));
   });
+
+  test('excludes unpriced AGY and Grok completions from $/completed and formats grok-build as Unpriced', async () => {
+    vi.mocked(fetch).mockImplementation(() => Promise.resolve(fetchResponse(response({
+      summary: {
+        ...response().summary,
+        taskCount: 192,
+        terminalTaskCount: 189,
+        completedTaskCount: 186,
+        totalKnownCostUsd: 311.65,
+      },
+      quality: {
+        ...response().quality,
+        costKnownTasks: 192,
+        costCoverage: 1,
+      },
+      byAgent: [{
+        agentType: 'claude-code',
+        taskCount: 23,
+        completedTaskCount: 17,
+        terminalTaskCount: 20,
+        completionRate: 17 / 20,
+        totalKnownCostUsd: 311.65,
+        costCoverage: 1,
+        medianDurationMs: 60_000,
+        p95DurationMs: 120_000,
+        thumbsUpRate: 0.8,
+        falseCompletionReverts: 0,
+      }, {
+        agentType: 'agy-cli',
+        taskCount: 165,
+        completedTaskCount: 165,
+        terminalTaskCount: 165,
+        completionRate: 1,
+        totalKnownCostUsd: 0,
+        costCoverage: 1,
+        medianDurationMs: 30_000,
+        p95DurationMs: 45_000,
+        thumbsUpRate: null,
+        falseCompletionReverts: 0,
+      }, {
+        agentType: 'grok-build',
+        taskCount: 4,
+        completedTaskCount: 4,
+        terminalTaskCount: 4,
+        completionRate: 1,
+        totalKnownCostUsd: 0,
+        costCoverage: 1,
+        medianDurationMs: 20_000,
+        p95DurationMs: 35_000,
+        thumbsUpRate: null,
+        falseCompletionReverts: 0,
+      }],
+    }))));
+    const el = mount();
+
+    await flush();
+
+    const yieldMetric = Array.from(el.querySelectorAll('.outcome-metric')).find(
+      (metric) => metric.querySelector('.outcome-metric-label')?.textContent === '$ / completed',
+    );
+    expect(yieldMetric?.querySelector('strong')?.textContent).toBe('$18.33');
+    expect(yieldMetric?.querySelector('.outcome-metric-detail')?.textContent).toBe('$311.65 / 17');
+
+    const rows = Array.from(el.querySelectorAll('.outcome-agent-table tbody tr'));
+    const agyRow = rows.find((row) => row.textContent?.includes('Antigravity CLI'));
+    const grokRow = rows.find((row) => row.textContent?.includes('Grok Build'));
+    expect(agyRow?.textContent).toContain('Unpriced (165 runs)');
+    expect(grokRow?.textContent).toContain('Unpriced (4 runs)');
+  });
+
+  test('derives $/completed from complete tasks list and hides it when only honest-zero agents completed', async () => {
+    const tasks = [
+      flaggedTask({ taskId: 'c-1', agentType: 'claude-code', status: 'completed', knownCostUsd: 20, flags: [] }),
+      flaggedTask({ taskId: 'c-2', agentType: 'claude-code', status: 'completed', knownCostUsd: 30, flags: [] }),
+      flaggedTask({ taskId: 'a-1', agentType: 'agy-cli', status: 'completed', knownCostUsd: 0, flags: [] }),
+      flaggedTask({ taskId: 'g-1', agentType: 'grok-build', status: 'completed', knownCostUsd: 0, flags: [] }),
+    ];
+    vi.mocked(fetch).mockImplementation(() => Promise.resolve(fetchResponse(response({
+      summary: {
+        ...response().summary,
+        taskCount: 4,
+        terminalTaskCount: 4,
+        completedTaskCount: 4,
+        totalKnownCostUsd: 50,
+      },
+      quality: {
+        ...response().quality,
+        costKnownTasks: 4,
+        costCoverage: 1,
+      },
+      byAgent: [],
+      tasks,
+    }))));
+    const el = mount();
+    await flush();
+
+    const yieldMetric = Array.from(el.querySelectorAll('.outcome-metric')).find(
+      (metric) => metric.querySelector('.outcome-metric-label')?.textContent === '$ / completed',
+    );
+    expect(yieldMetric?.querySelector('strong')?.textContent).toBe('$25.00');
+    expect(yieldMetric?.querySelector('.outcome-metric-detail')?.textContent).toBe('$50.00 / 2');
+
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+
+    vi.mocked(fetch).mockImplementation(() => Promise.resolve(fetchResponse(response({
+      summary: {
+        ...response().summary,
+        taskCount: 2,
+        terminalTaskCount: 2,
+        completedTaskCount: 2,
+        totalKnownCostUsd: 0,
+      },
+      quality: {
+        ...response().quality,
+        costKnownTasks: 2,
+        costCoverage: 1,
+      },
+      byAgent: [],
+      tasks: [
+        flaggedTask({ taskId: 'a-only', agentType: 'agy-cli', status: 'completed', knownCostUsd: 0, flags: [] }),
+        flaggedTask({ taskId: 'g-only', agentType: 'grok-build', status: 'completed', knownCostUsd: 0, flags: [] }),
+      ],
+    }))));
+    const el2 = mount();
+    await flush();
+
+    const hiddenYield = Array.from(el2.querySelectorAll('.outcome-metric')).find(
+      (metric) => metric.querySelector('.outcome-metric-label')?.textContent === '$ / completed',
+    );
+    expect(hiddenYield).toBeUndefined();
+  });
+
+  test('excludes unpriced billed-agent runs in both complete tasks and byAgent paths', async () => {
+    const tasks = [
+      ...Array.from({ length: 17 }, (_, i) => flaggedTask({
+        taskId: `c-priced-${i}`,
+        agentType: 'claude-code',
+        status: 'completed',
+        knownCostUsd: 311.65 / 17,
+        flags: [],
+      })),
+      ...Array.from({ length: 3 }, (_, i) => flaggedTask({
+        taskId: `c-miss-${i}`,
+        agentType: 'claude-code',
+        status: 'completed',
+        knownCostUsd: null,
+        flags: ['missing_cost'],
+      })),
+      flaggedTask({ taskId: 'a-1', agentType: 'agy-cli', status: 'completed', knownCostUsd: 0, flags: [] }),
+    ];
+    vi.mocked(fetch).mockImplementation(() => Promise.resolve(fetchResponse(response({
+      summary: {
+        ...response().summary,
+        taskCount: 21,
+        terminalTaskCount: 21,
+        completedTaskCount: 21,
+        totalKnownCostUsd: 311.65,
+      },
+      quality: {
+        ...response().quality,
+        costKnownTasks: 18,
+        missingCostTasks: 3,
+        costCoverage: 18 / 21,
+      },
+      byAgent: [],
+      tasks,
+    }))));
+    const el = mount();
+    await flush();
+
+    const yieldMetric = Array.from(el.querySelectorAll('.outcome-metric')).find(
+      (metric) => metric.querySelector('.outcome-metric-label')?.textContent === '$ / completed',
+    );
+    expect(yieldMetric?.querySelector('strong')?.textContent).toBe('$18.33');
+    expect(yieldMetric?.querySelector('.outcome-metric-detail')?.textContent).toBe('$311.65 / 17');
+
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+
+    vi.mocked(fetch).mockImplementation(() => Promise.resolve(fetchResponse(response({
+      summary: {
+        ...response().summary,
+        taskCount: 30,
+        terminalTaskCount: 30,
+        completedTaskCount: 30,
+        totalKnownCostUsd: 311.65,
+      },
+      quality: {
+        ...response().quality,
+        costKnownTasks: 17,
+        missingCostTasks: 13,
+        costCoverage: 17 / 30,
+      },
+      byAgent: [
+        {
+          agentType: 'claude-code',
+          taskCount: 20,
+          completedTaskCount: 20,
+          terminalTaskCount: 20,
+          completionRate: 1,
+          totalKnownCostUsd: 311.65,
+          costCoverage: 0.85,
+          medianDurationMs: 60_000,
+          p95DurationMs: 120_000,
+          thumbsUpRate: null,
+          falseCompletionReverts: 0,
+        },
+        {
+          agentType: 'codex-cli',
+          taskCount: 10,
+          completedTaskCount: 10,
+          terminalTaskCount: 10,
+          completionRate: 1,
+          totalKnownCostUsd: 0,
+          costCoverage: 0,
+          medianDurationMs: 60_000,
+          p95DurationMs: 120_000,
+          thumbsUpRate: null,
+          falseCompletionReverts: 0,
+        },
+      ],
+      tasks: [],
+    }))));
+    const el2 = mount();
+    await flush();
+
+    const byAgentYield = Array.from(el2.querySelectorAll('.outcome-metric')).find(
+      (metric) => metric.querySelector('.outcome-metric-label')?.textContent === '$ / completed',
+    );
+    expect(byAgentYield?.querySelector('strong')?.textContent).toBe('$18.33');
+    expect(byAgentYield?.querySelector('.outcome-metric-detail')?.textContent).toBe('$311.65 / 17');
+  });
 });
