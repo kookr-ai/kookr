@@ -613,6 +613,8 @@ describe('TopBar 4-zone I-04 overhaul', () => {
 
     const chip = container.querySelector<HTMLButtonElement>('[data-testid="permission-mode-chip"]')!;
     expect(chip.textContent).toContain('Bypass: Global');
+    expect(chip.getAttribute('aria-label')).toBe('Bypass: Global');
+    expect(chip.querySelector('.mode-chip-label')?.textContent).toBe('Bypass: Global');
 
     act(() => chip.click());
     const popover = container.querySelector('[data-testid="bypass-popover"]')!;
@@ -621,6 +623,14 @@ describe('TopBar 4-zone I-04 overhaul', () => {
     act(() => pauseBtn.click());
     expect(onPauseAll).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-testid="bypass-popover"]')).toBeNull();
+  });
+
+  test('wraps logo wordmark for compact visual hiding without prohibited aria-label on span', () => {
+    renderOverhaul({ compact: true });
+
+    const logo = container.querySelector('.logo')!;
+    expect(logo.getAttribute('aria-label')).toBeNull();
+    expect(logo.querySelector('.logo-wordmark')?.textContent).toBe('KOOKR');
   });
 
   test('keeps plugin manager accessible inside the System popover Quick Controls', () => {

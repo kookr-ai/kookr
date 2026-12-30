@@ -3,8 +3,16 @@
 import React, { act, StrictMode, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { useDialogFocus } from './useDialogFocus.js';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  DEFAULT_BACKGROUND_INERT_SELECTOR,
+  hasBackgroundInert,
+  hasBackgroundInertFor,
+  setBackgroundInert,
+  subscribeBackgroundInert,
+  useBackgroundInert,
+  useDialogFocus,
+} from './useDialogFocus.js';
 
 function flush() {
   return act(async () => {
@@ -335,5 +343,227 @@ describe('useDialogFocus', () => {
       await rerender(false, false);
       expect(document.activeElement).toBe(opener);
     });
+  });
+});
+
+describe('setBackgroundInert / useBackgroundInert', () => {
+  let roots: Root[] = [];
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+
+  afterEach(async () => {
+    for (const root of roots) {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+    roots = [];
+    document.body.innerHTML = '';
+  });
+
+  test('ref-counts stacked locks, notifies subscribers, and releases idempotently', () => {
+    const bg = document.createElement('div');
+    bg.dataset.testid = 'app-dashboard';
+    document.body.appendChild(bg);
+
+    const listener = vi.fn();
+    const unsubscribe = subscribeBackgroundInert(listener);
+
+    try {
+      expect(hasBackgroundInert()).toBe(false);
+      expect(bg.inert).toBe(false);
+
+      const noop = setBackgroundInert(bg, false);
+      noop();
+      expect(hasBackgroundInert()).toBe(false);
+      expect(listener).not.toHaveBeenCalled();
+
+      const releaseA = setBackgroundInert('[data-testid="app-dashboard"]', true);
+      expect(bg.inert).toBe(true);
+      expect(hasBackgroundInert()).toBe(true);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      const releaseB = setBackgroundInert(bg, true);
+      expect(bg.inert).toBe(true);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      // Releasing A twice must not decrement B's lock.
+      releaseA();
+      releaseA();
+      expect(bg.inert).toBe(true);
+      expect(hasBackgroundInert()).toBe(true);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      releaseB();
+      expect(bg.inert).toBe(false);
+      expect(hasBackgroundInert()).toBe(false);
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  test('restores a target that was already inert before acquisition', () => {
+    const bg = document.createElement('div');
+    bg.inert = true;
+    document.body.appendChild(bg);
+
+    const release = setBackgroundInert(bg, true);
+    expect(bg.inert).toBe(true);
+    release();
+    expect(bg.inert).toBe(true);
+    expect(hasBackgroundInert()).toBe(false);
+  });
+
+  test('skips targets that contain the dialog element (non-portalled safety)', () => {
+    const bg = document.createElement('div');
+    const dialog = document.createElement('div');
+    bg.appendChild(dialog);
+    document.body.appendChild(bg);
+
+    const release = setBackgroundInert(bg, true, dialog);
+    expect(bg.inert).toBe(false);
+    expect(hasBackgroundInert()).toBe(false);
+    release();
+    expect(bg.inert).toBe(false);
+  });
+
+  test.each([false, true])(
+    'useBackgroundInert inerts external background for portalled dialogs and cleans up (StrictMode: %s)',
+    async (strict) => {
+      const bg = document.createElement('div');
+      bg.dataset.testid = 'app-dashboard';
+      document.body.appendChild(bg);
+
+      function PortalledModal() {
+        const dialogRef = useRef<HTMLDivElement>(null);
+        useBackgroundInert('[data-testid="app-dashboard"]', true, dialogRef);
+        return createPortal(
+          <div ref={dialogRef} role="dialog" aria-modal="true">Modal</div>,
+          document.body,
+        );
+      }
+
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      roots.push(root);
+
+      const render = (open: boolean) => {
+        const tree = open ? <PortalledModal /> : null;
+        root.render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+      };
+
+      await act(async () => { render(true); });
+      await flush();
+      expect(bg.inert).toBe(true);
+      expect(hasBackgroundInert()).toBe(true);
+
+      await act(async () => { render(false); });
+      await flush();
+      expect(bg.inert).toBe(false);
+      expect(hasBackgroundInert()).toBe(false);
+    },
+  );
+
+  test('hasBackgroundInertFor scopes locks to matching selectors and elements', () => {
+    const dashboard = document.createElement('div');
+    dashboard.dataset.testid = 'app-dashboard';
+    const unrelated = document.createElement('div');
+    unrelated.dataset.testid = 'other-panel';
+    document.body.appendChild(dashboard);
+    document.body.appendChild(unrelated);
+
+    const listener = vi.fn();
+    const unsubscribe = subscribeBackgroundInert(listener);
+    try {
+      const releaseOther = setBackgroundInert('[data-testid="other-panel"]', true);
+      expect(hasBackgroundInert()).toBe(true);
+      expect(hasBackgroundInertFor('[data-testid="other-panel"]')).toBe(true);
+      expect(hasBackgroundInertFor(DEFAULT_BACKGROUND_INERT_SELECTOR)).toBe(false);
+      expect(unrelated.inert).toBe(true);
+      expect(dashboard.inert).toBe(false);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      const releaseDashboardEl = setBackgroundInert(dashboard, true);
+      expect(hasBackgroundInertFor(DEFAULT_BACKGROUND_INERT_SELECTOR)).toBe(true);
+      expect(dashboard.inert).toBe(true);
+      expect(listener).toHaveBeenCalledTimes(2);
+
+      releaseDashboardEl();
+      expect(hasBackgroundInertFor(DEFAULT_BACKGROUND_INERT_SELECTOR)).toBe(false);
+      expect(hasBackgroundInertFor('[data-testid="other-panel"]')).toBe(true);
+      expect(dashboard.inert).toBe(false);
+      expect(listener).toHaveBeenCalledTimes(3);
+
+      releaseOther();
+      expect(hasBackgroundInert()).toBe(false);
+      expect(hasBackgroundInertFor('[data-testid="other-panel"]')).toBe(false);
+      expect(listener).toHaveBeenCalledTimes(4);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  test('useDialogFocus releases inertTarget before restoring focus to opener', async () => {
+    const bg = document.createElement('div');
+    bg.dataset.testid = 'app-dashboard';
+    const opener = document.createElement('button');
+    opener.type = 'button';
+    opener.textContent = 'Open';
+    bg.appendChild(opener);
+    document.body.appendChild(bg);
+
+    let inertDuringRestore: boolean | null = null;
+    const origFocus = opener.focus.bind(opener);
+    const focusSpy = vi.spyOn(opener, 'focus').mockImplementation((options) => {
+      inertDuringRestore = bg.inert;
+      origFocus(options);
+    });
+
+    function InertDialog() {
+      const dialogRef = useRef<HTMLDivElement>(null);
+      useDialogFocus({
+        dialogRef,
+        inertTarget: DEFAULT_BACKGROUND_INERT_SELECTOR,
+      });
+      return createPortal(
+        <div ref={dialogRef} role="dialog" aria-modal="true">
+          <button type="button">Inside</button>
+        </div>,
+        document.body,
+      );
+    }
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    roots.push(root);
+
+    try {
+      opener.focus();
+      focusSpy.mockClear();
+      inertDuringRestore = null;
+
+      await act(async () => {
+        root.render(<InertDialog />);
+      });
+      await flush();
+      expect(bg.inert).toBe(true);
+      expect(hasBackgroundInertFor(DEFAULT_BACKGROUND_INERT_SELECTOR)).toBe(true);
+
+      await act(async () => {
+        root.render(null);
+      });
+      await flush();
+      expect(bg.inert).toBe(false);
+      expect(inertDuringRestore).toBe(false);
+      expect(focusSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      focusSpy.mockRestore();
+    }
   });
 });

@@ -1,6 +1,8 @@
 import { useNeedsYou } from './store/needs-you.js';
 import { isStartingAgent } from './store/finding-helpers.js';
-import React, { Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useReducer, useRef } from 'react';
+import React, { Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useReducer, useRef, useSyncExternalStore } from 'react';
+import { hasBackgroundInertFor, DEFAULT_BACKGROUND_INERT_SELECTOR, subscribeBackgroundInert } from './hooks/useDialogFocus.js';
+import { listSchedules } from './schedule-api.js';
 import { isLiveChainTip } from '../shared/contracts/playbook-chain.js';
 import { lazyWithReload } from './lazy-with-reload.js';
 import { useShallow } from 'zustand/react/shallow';
@@ -82,8 +84,6 @@ import { UnifiedInboxView } from './components/inbox/UnifiedInboxView.js';
 import type { AuditLogSourceFilter } from './components/authoring/AuditLogMiniView.js';
 import type { QuickLaunchRepoOption, QuickLaunchSubmission } from './components/authoring/QuickLaunchDrawer.js';
 import type { Playbook } from '../shared/protocol.js';
-import { listSchedules } from './schedule-api.js';
-import { GlobalPauseAllButton } from './components/automation/SchedulesLifecycleView.js';
 import { useRuntimeBreakerStore } from './components/automation/runtime-circuit-breakers.js';
 import { QuotaPill } from './components/insights/QuotaPill.js';
 import { hydrateDetectorQuarantine, useAnomalyTelemetry } from './components/insights/detector-quarantine.js';
@@ -622,7 +622,15 @@ export function App() {
     observer.observe(target, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, [lucyCoversDashboard]);
-  const dashboardInert = lucyCoversDashboard && !dialogOverLucy;
+  const modalInert = useSyncExternalStore(
+    subscribeBackgroundInert,
+    () => hasBackgroundInertFor(DEFAULT_BACKGROUND_INERT_SELECTOR),
+    () => false,
+  );
+  const dashboardInert = (lucyCoversDashboard && !dialogOverLucy) || modalInert;
+  useLayoutEffect(() => {
+    if (dashboardRef.current) dashboardRef.current.inert = dashboardInert;
+  }, [dashboardInert, modalInert, lucyCoversDashboard, dialogOverLucy]);
   useEffect(() => {
     // Optional Long Task API observer (debug/?longtask=1). Measured snapshot /
     // xterm spans sample independently of this flag.
@@ -2395,7 +2403,12 @@ export function App() {
       onOpenSchedules={() => openModal('schedules')}
       onOpenAuditLog={openAuditLog}
       onLaunchPlaybookInDrawer={handleLaunchPlaybookInDrawer}
-      hideHeaderPauseAll={!isMobileViewport}
+      onRefreshSchedules={() => {
+        void listSchedules()
+          .then((res) => useKookrStore.getState().handleSchedules(res))
+          .catch(() => {});
+      }}
+      hideHeaderPauseAll={false}
     />
   ) : activeRoute === 'insights' ? (
     <InsightsRouteView
@@ -2461,13 +2474,15 @@ export function App() {
         <a href="#main-content" className="skip-link" data-testid="skip-to-content">
           Skip to content
         </a>
-        <ReadOnlyBanner />
-        <SafeModeBanner />
-        <DrainModeBanner />
-        <ConnectionBanner initialGraceMs={1200} />
-        <WisdomReviewBanner />
-        <SweepProgress />
-        <SweepReport send={send} />
+        <div className="app-banner-overlay" data-testid="app-banner-overlay">
+          <ReadOnlyBanner />
+          <SafeModeBanner />
+          <DrainModeBanner />
+          <ConnectionBanner initialGraceMs={1200} />
+          <WisdomReviewBanner />
+          <SweepProgress />
+          <SweepReport send={send} />
+        </div>
         <TopBar
           routeLabel={routeLabel}
           projectLabel={selectedProjectSummary?.displayName ?? null}
@@ -2505,44 +2520,6 @@ export function App() {
               unpricedAgyCount={unpricedLiveAgents.agyUnpriced}
               onClick={() => setActiveRoute('insights')}
             />
-          }
-          routeActions={
-            activeRoute === 'schedules' ? (
-              <GlobalPauseAllButton
-                schedules={schedules}
-                onScheduleMutated={() => {
-                  void listSchedules()
-                    .then((res) => useKookrStore.getState().handleSchedules(res))
-                    .catch(() => {});
-                }}
-                onPaused={(result) => {
-                  if (!result.dryRun) {
-                    void listSchedules()
-                      .then((res) => useKookrStore.getState().handleSchedules(res))
-                      .catch(() => {});
-                  }
-                  if (result.dryRun) {
-                    handleAlert(
-                      '',
-                      `Dry-run: Global Pause All would pause ${result.pausedIds.length} active schedule(s) (audit #${result.auditRef}).`,
-                      'info',
-                    );
-                  } else if (result.failedIds.length > 0) {
-                    handleAlert(
-                      '',
-                      `Global Pause All paused ${result.pausedIds.length} schedule(s); ${result.failedIds.length} failed (audit #${result.auditRef}).`,
-                      'error',
-                    );
-                  } else {
-                    handleAlert(
-                      '',
-                      `Global Pause All paused ${result.pausedIds.length} schedule(s) (audit #${result.auditRef}).`,
-                      'info',
-                    );
-                  }
-                }}
-              />
-            ) : undefined
           }
           terminalFocusMode={terminalFocusMode}
           terminalFocusAvailable={wideDetailActive}

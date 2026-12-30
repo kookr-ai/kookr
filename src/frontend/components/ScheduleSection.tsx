@@ -107,10 +107,15 @@ export function ScheduleSection({ schedules }: Props) {
     >
       {hasSchedules && (
         <>
-        <div className="section-header" onClick={toggle} aria-expanded={!collapsed}>
+        <button
+          type="button"
+          className="section-header schedule-section-header"
+          onClick={toggle}
+          aria-expanded={!collapsed}
+        >
           <span className="section-chevron">{collapsed ? '\u25B8' : '\u25BE'}</span>
           <span className="schedule-label">Schedules ({schedules.length})</span>
-        </div>
+        </button>
         {!collapsed && schedules.map((s) => (
           <div key={s.id} className={`schedule-row${s.enabled ? '' : ' schedule-disabled'}`}>
             <div className="schedule-row-top">

@@ -1810,7 +1810,8 @@ kbd {
 }
 /* Button reset when .section-header is used as a disclosure toggle */
 button.section-header.circuit-breaker-header,
-button.section-header.detection-stats-header {
+button.section-header.detection-stats-header,
+button.section-header.schedule-section-header {
   width: 100%;
   padding: 0;
   border: 0;
@@ -1821,7 +1822,8 @@ button.section-header.detection-stats-header {
   cursor: pointer;
 }
 button.section-header.circuit-breaker-header:focus-visible,
-button.section-header.detection-stats-header:focus-visible {
+button.section-header.detection-stats-header:focus-visible,
+button.section-header.schedule-section-header:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: 4px;
@@ -10195,7 +10197,15 @@ button.ops-health-pill.ops-health-timer-overdue:focus-visible {
 
 .project-icon:hover { background: var(--bg-card-hover); }
 .project-icon.selected { border-color: var(--state-work); background: var(--bg-card); }
-.project-icon.inactive { opacity: 0.5; }
+.project-icon.inactive { opacity: 1; }
+/* Distinguish inactive projects without dimming foreground text below 4.5:1 */
+.project-icon.inactive:not(.selected) {
+  border-color: var(--border-dim);
+  border-style: dashed;
+}
+.project-icon.inactive:not(.selected):not(:hover) {
+  background: var(--bg-panel);
+}
 .project-icon.drag-active { opacity: 0.45; transform: scale(0.96); }
 
 .project-icon.all {
@@ -17589,8 +17599,8 @@ button.coordinator-chain-member:focus-visible {
 @keyframes avatar-dock-pulse { 50% { opacity: 0.35; } }
 .avatar-dock-spacer { flex: 1; }
 .avatar-dock-button {
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
   border: 0;
