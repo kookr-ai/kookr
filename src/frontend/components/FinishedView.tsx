@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { isAnyGChordArmed } from '../design-system/keyboard-chords.js';
 import type { AgentState } from '../../shared/protocol.js';
 import { computeReceiptVerificationStats } from '../../shared/contracts/completion-receipt.js';
 import { buildReceiptFromAgent } from './CompletionReceiptCard.js';
@@ -58,15 +59,48 @@ export interface FinishedViewProps {
 interface PeekOutputLine {
   text: string;
   tone: 'default' | 'ok' | 'warn' | 'error';
+  href?: string;
 }
 
-function buildPeekLines(agent: AgentState): PeekOutputLine[] {
+function buildPeekLines(agent: AgentState, githubState?: TaskGithubState): PeekOutputLine[] {
   const lines: PeekOutputLine[] = [];
   const digest = agent.completionDigest;
 
+  const seenPrUrls = new Set<string>();
+  const primaryPr = githubState?.prs?.[0];
+  if (primaryPr) {
+    const href = primaryPr.ref.url && /^https?:\/\//i.test(primaryPr.ref.url)
+      ? primaryPr.ref.url
+      : undefined;
+    if (href) seenPrUrls.add(href);
+    lines.push({
+      text: `PR #${primaryPr.ref.number} (${primaryPr.status})`,
+      href,
+      tone: primaryPr.status === 'merged' ? 'ok' : 'default',
+    });
+  }
+  if (digest?.prUrls && digest.prUrls.length > 0) {
+    for (const rawUrl of digest.prUrls) {
+      if (typeof rawUrl !== 'string' || !/^https?:\/\//i.test(rawUrl) || seenPrUrls.has(rawUrl)) continue;
+      seenPrUrls.add(rawUrl);
+      const prMatch = rawUrl.match(/\/pull\/(\d+)\b/);
+      lines.push({
+        text: prMatch ? `PR #${prMatch[1]}` : rawUrl,
+        href: rawUrl,
+        tone: 'default',
+      });
+    }
+  }
+  if (digest?.filesChanged && digest.filesChanged.length > 0) {
+    const count = digest.filesChanged.length;
+    lines.push({
+      text: `${count} file${count === 1 ? '' : 's'} changed`,
+      tone: 'default',
+    });
+  }
   if (digest?.verificationCommands && digest.verificationCommands.length > 0) {
     for (const cmd of digest.verificationCommands) {
-      lines.push({ text: cmd, tone: 'ok' });
+      lines.push({ text: `${cmd} (exit code not recorded)`, tone: 'default' });
     }
   }
   if (digest?.testSummary) {
@@ -379,20 +413,18 @@ export function FinishedView({
     }
 
     if (event.key === 'r' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (isAnyGChordArmed()) return;
       if (!peekedAgent || !onRetryTask) return;
       event.preventDefault();
       onRetryTask(peekedAgent);
     }
   }
 
+  const peekGithubState = peekedAgent?.taskId ? githubState?.[peekedAgent.taskId] : undefined;
   const peekBadges = peekedAgent
-    ? deriveSignalBadges(
-      peekedAgent,
-      peekedAgent.taskId ? githubState?.[peekedAgent.taskId] : undefined,
-      nowMs,
-    )
+    ? deriveSignalBadges(peekedAgent, peekGithubState, nowMs)
     : [];
-  const peekLines = peekedAgent ? buildPeekLines(peekedAgent) : [];
+  const peekLines = peekedAgent ? buildPeekLines(peekedAgent, peekGithubState) : [];
 
   return (
     <section
@@ -532,8 +564,9 @@ export function FinishedView({
                       agent.taskId && pendingDeletionTaskIds?.has(agent.taskId),
                     );
                     const isLive = isLiveAgent(agent);
-                    const showFreshness = deriveSignalBadges(agent, gh, nowMs)
-                      .some((badge) => badge.id === 'receipt' && (badge.label === 'unverified' || badge.label === 'missing-digest'));
+                    const showFreshness = !isMergedTask(agent, gh)
+                      && deriveSignalBadges(agent, gh, nowMs)
+                        .some((badge) => badge.id === 'receipt' && (badge.label === 'unverified' || badge.label === 'missing-digest'));
 
                     return (
                       <li key={key} className="finished-bucket__item">
@@ -620,21 +653,19 @@ export function FinishedView({
           <div className="finished-peek-intro">
             <div className="finished-peek-intro__row">
               <h2 className="finished-peek-intro__heading">
-                <span>Anchored</span>
-                <kbd className="finished-kbd">Space</kbd>
                 <span>Quick-Peek</span>
-                <span className="finished-peek-intro__sub">· rail scroll never shifts</span>
+                <kbd className="finished-kbd">Space</kbd>
               </h2>
             </div>
             <p className="finished-peek-intro__hint">
-              Max 2 verbs + overflow per row · kill chord moved to{' '}
-              <kbd className="finished-kbd">Ctrl+Shift+Backspace</kbd>
+              Press <kbd className="finished-kbd">Space</kbd> to peek, <kbd className="finished-kbd">x</kbd> to select, or{' '}
+              <kbd className="finished-kbd">Ctrl+Shift+Backspace</kbd> to stop or delete.
             </p>
           </div>
 
           {!peekOpen ? (
             <div className="finished-peek-card finished-peek-card--closed" data-testid="finished-peek-closed">
-              Quick-Peek collapsed. Press <kbd className="finished-kbd">Space</kbd> to reopen without shifting rail scroll.
+              Quick-Peek collapsed. Press <kbd className="finished-kbd">Space</kbd> to reopen.
             </div>
           ) : peekedAgent ? (
             <div className="finished-peek-card" data-testid="finished-peek-pane">
@@ -706,7 +737,18 @@ export function FinishedView({
                     key={index}
                     className={`finished-peek-card__line${line.tone !== 'default' ? ` finished-peek-card__line--${line.tone}` : ''}`}
                   >
-                    {line.text}
+                    {line.href ? (
+                      <a
+                        href={line.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="finished-peek-card__link"
+                      >
+                        {line.text}
+                      </a>
+                    ) : (
+                      line.text
+                    )}
                   </li>
                 ))}
               </ul>
@@ -735,14 +777,22 @@ export function FinishedView({
         {/* Bottom 3 summary KPI tiles */}
         <div className="finished-kpis" aria-label="Finished view metrics">
           <div className="finished-kpi">
-            <span className="finished-kpi__label">Title readability</span>
-            <span className="finished-kpi__value">100%</span>
-            <span className="finished-kpi__sub">2-line clamp (no &ldquo;F..&rdquo; truncation)</span>
+            <span className="finished-kpi__label">Verified receipts</span>
+            <span className="finished-kpi__value">{receiptStats.verified}</span>
+            <span className="finished-kpi__sub">
+              {agents.length === 0
+                ? 'No finished tasks yet'
+                : receiptStats.attention > 0
+                  ? `${receiptStats.attention} awaiting review`
+                  : 'All receipts verified'}
+            </span>
           </div>
           <div className="finished-kpi">
-            <span className="finished-kpi__label">Hit target floor</span>
-            <span className="finished-kpi__value">32 / 44px</span>
-            <span className="finished-kpi__sub">desktop / coarse touch floor</span>
+            <span className="finished-kpi__label">Awaiting review</span>
+            <span className="finished-kpi__value">{receiptStats.attention}</span>
+            <span className="finished-kpi__sub">
+              {`${receiptStats.missingDigest} missing digest · ${receiptStats.unverified} unverified · ${receiptStats.failed} failed`}
+            </span>
           </div>
           <div className="finished-kpi">
             <span className="finished-kpi__label">Total / Merged</span>

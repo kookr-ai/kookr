@@ -21,6 +21,7 @@
  */
 import { useEffect } from 'react';
 import type { RefObject } from 'react';
+import { isAnyGChordArmed, isEditableTarget } from '../design-system/keyboard-chords.js';
 import { ASK_PRESS_GUARD_MS } from './WaitingTray.js';
 
 /** Decision keys are ignored for this long after the list of items changes: the cards' own press guard. */
@@ -44,8 +45,7 @@ const DIALOG_SELECTOR = '.dialog-overlay, [aria-modal="true"]';
 
 /** Whether the keyboard is typing into something: a bare key there is a character, not a command. */
 export function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || target.closest('input, textarea, select, [contenteditable="true"]') !== null;
+  return isEditableTarget(target);
 }
 
 /** The items the cursor visits, in page order: the Decisions, then the Fleet rows. */
@@ -120,6 +120,9 @@ export function useDeskKeyboardTriage(enabled: boolean, dockRef: RefObject<HTMLE
       onChange();
       if (event.defaultPrevented || event.repeat || event.isComposing) return;
       if (isTypingTarget(event.target) || document.querySelector(DIALOG_SELECTOR)) return;
+      // Document bubble runs before window bubble; yield while a `g` leader is armed
+      // so chords like `g r` reach App's window listener instead of desk `r`.
+      if (isAnyGChordArmed(Date.now())) return;
       if (event.ctrlKey || event.metaKey) return;
       const focusComposer = (): void => {
         event.preventDefault();

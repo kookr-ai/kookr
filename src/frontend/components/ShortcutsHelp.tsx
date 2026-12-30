@@ -10,7 +10,14 @@ import {
   matchesShortcutAction,
   type ShortcutBindingMap,
 } from '../../shared/contracts/shortcut-bindings.js';
+import {
+  CHORD_CONFLICT_MAP,
+  EDITABLE_SUPPRESSION_RULE,
+  type ChordConflictScope,
+} from '../design-system/keyboard-chords.js';
 import { ShortcutKeys } from './ShortcutKeys.js';
+
+const CONFLICT_SCOPES: readonly ChordConflictScope[] = ['Global', 'Inbox', 'Finished', 'Unverified'];
 
 interface Props {
   bindings: ShortcutBindingMap;
@@ -190,6 +197,33 @@ export function ShortcutsHelp({ bindings, onClose, onShareView }: Props) {
               </div>
             </div>
           ))}
+          <div className="shortcuts-group" data-testid="shortcuts-chord-conflict-map">
+            <h4>Chord &amp; conflict map</h4>
+            <p className="shortcuts-conflict-note">{EDITABLE_SUPPRESSION_RULE}.</p>
+            <div className="shortcuts-conflict-grid">
+              {CONFLICT_SCOPES.map((scope) => {
+                const entries = CHORD_CONFLICT_MAP.filter((entry) => entry.scope === scope);
+                return (
+                  <div key={scope} className="shortcuts-conflict-scope" data-testid={`shortcuts-conflict-scope-${scope.toLowerCase()}`}>
+                    <h5>{scope}</h5>
+                    <div className="shortcuts-list">
+                      {entries.map((entry) => (
+                        <div key={entry.id} className="shortcut-row shortcuts-conflict-row">
+                          <span className="shortcut-keys">
+                            <kbd>{entry.chord}</kbd>
+                          </span>
+                          <span className="shortcut-desc">
+                            {entry.action}
+                            <span className="shortcut-context"> — {entry.suppressedIn}</span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
         <div className="shortcuts-footer">
           Press <kbd>?</kbd> or <kbd>Esc</kbd> to close

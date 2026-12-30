@@ -151,11 +151,11 @@ describe('CostComparisonPanel', () => {
     expect(cards).toEqual([
       {
         title: 'Claude',
-        stats: ['tasks 18', 'total $4.21', 'in tok 1.3M', 'out tok 84.0k', 'cache rd 512', 'med dur 12m00s', 'p95 dur —', 'max dur —', '👍 rate —'],
+        stats: ['tasks 18', 'total $4.21', 'in tok 1.3M', 'out tok 84.0k', 'cache rd 512', 'med dur 12m00s', 'p95 dur —', 'max dur —', 'Feedback rate —'],
       },
       {
         title: 'Codex',
-        stats: ['tasks 12', 'total $6.83', 'in tok 2.0M', 'out tok 120.5k', 'cache rd 0', 'med dur 18m00s', 'p95 dur —', 'max dur —', '👍 rate —'],
+        stats: ['tasks 12', 'total $6.83', 'in tok 2.0M', 'out tok 120.5k', 'cache rd 0', 'med dur 18m00s', 'p95 dur —', 'max dur —', 'Feedback rate —'],
       },
     ]);
   });
@@ -179,8 +179,8 @@ describe('CostComparisonPanel', () => {
     const thumbStats = Array.from(el.querySelectorAll('.cost-aggregate-card'))
       .map((card) => Array.from(card.querySelectorAll('.cost-stat'))
         .map((s) => s.textContent?.replace(/\s+/g, ' ').trim())
-        .find((t) => t?.startsWith('👍 rate')));
-    expect(thumbStats).toEqual(['👍 rate 78% (n=9)', '👍 rate 100% (n=1)']);
+        .find((t) => t?.startsWith('Feedback rate')));
+    expect(thumbStats).toEqual(['Feedback rate 78% (n=9)', 'Feedback rate 100% (n=1)']);
   });
 
   test('the 👍 rate percentage is derived from the vote count, not a drifted thumbsUpRate', async () => {
@@ -198,8 +198,8 @@ describe('CostComparisonPanel', () => {
     await flush();
     const thumbStat = Array.from(el.querySelector('.cost-aggregate-card')!.querySelectorAll('.cost-stat'))
       .map((s) => s.textContent?.replace(/\s+/g, ' ').trim())
-      .find((t) => t?.startsWith('👍 rate'));
-    expect(thumbStat).toBe('👍 rate 78% (n=9)');
+      .find((t) => t?.startsWith('Feedback rate'));
+    expect(thumbStat).toBe('Feedback rate 78% (n=9)');
   });
 
   test('the 👍 rate card implies no rate when there are zero feedback votes', async () => {
@@ -215,8 +215,8 @@ describe('CostComparisonPanel', () => {
     await flush();
     const thumbStat = Array.from(el.querySelector('.cost-aggregate-card')!.querySelectorAll('.cost-stat'))
       .map((s) => s.textContent?.replace(/\s+/g, ' ').trim())
-      .find((t) => t?.startsWith('👍 rate'));
-    expect(thumbStat).toBe('👍 rate —');
+      .find((t) => t?.startsWith('Feedback rate'));
+    expect(thumbStat).toBe('Feedback rate —');
   });
 
   test('distinguishes otherwise identical tasks by name and renders names as plain text', async () => {
@@ -230,7 +230,7 @@ describe('CostComparisonPanel', () => {
     await flush();
     const table = el.querySelector('.cost-per-task-table')!;
     expect(Array.from(table.querySelectorAll('th'), cell => cell.textContent))
-      .toEqual(['Task', 'Started', 'Agent', 'Model', 'Playbook', 'DurDuration', 'Cost', '👍Feedback', 'Quality']);
+      .toEqual(['Task', 'Started', 'Agent', 'Model', 'Playbook', 'DurDuration', 'Cost', 'Feedback', 'Quality']);
     const rows = Array.from(table.querySelectorAll('tbody tr'), row =>
       Array.from(row.querySelectorAll('td'), cell => cell.textContent));
     expect(rows.map(row => row[0])).toEqual(['Fix <b>login</b>', 'Fix logout']);

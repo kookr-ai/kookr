@@ -17,6 +17,7 @@ import {
   saveCostComparisonPrefs,
   type CostComparisonAgentFilter,
 } from '../store/cost-comparison-prefs.js';
+import { Icon } from './ui/index.js';
 
 /**
  * Cost Comparison panel (rfc-cost-comparison-panel.md). Renders three sections:
@@ -306,7 +307,7 @@ function PerPlaybookSection({ rows }: { rows: PerPlaybookRow[] }): React.ReactEl
                 <th>Claude</th>
                 <th>Codex</th>
                 <th>Cost ratio</th>
-                <th>👍 ratio</th>
+                <th>Feedback ratio</th>
               </tr>
             </thead>
             <tbody>
@@ -401,7 +402,7 @@ function AgentAggregateCard({ label, m }: { label: string; m: AggregateMetrics }
         <span className="cost-stat-label">max dur</span> <span className="cost-stat-val">{formatDur(m.maxDurationMs)}</span>
       </div>
       <div className="cost-stat">
-        <span className="cost-stat-label">👍 rate</span> <span className="cost-stat-val">{formatThumbsRate(m)}</span>
+        <span className="cost-stat-label">Feedback rate</span> <span className="cost-stat-val">{formatThumbsRate(m)}</span>
       </div>
     </div>
   );
@@ -556,7 +557,7 @@ function PerTaskSection({
                 <th>Playbook</th>
                 <PerTaskSortHeader label="Dur" accessibleName="Duration" column="duration" sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} />
                 <PerTaskSortHeader label="Cost" accessibleName="Cost" column="cost" sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} />
-                <th><span aria-hidden="true">👍</span><span className="sr-only">Feedback</span></th>
+                <th>Feedback</th>
                 <th>Quality</th>
               </tr>
             </thead>
@@ -675,10 +676,10 @@ function formatRowDur(row: PerTaskRow): string {
 
 function formatThumbCell(thumb: PerTaskRow['thumb']): React.ReactElement | string {
   if (thumb === 'up') {
-    return <><span aria-hidden="true">👍</span><span className="sr-only">Thumbs-up feedback</span></>;
+    return <><Icon name="thumbs-up" size={14} /><span className="sr-only">Thumbs-up feedback</span></>;
   }
   if (thumb === 'down') {
-    return <><span aria-hidden="true">👎</span><span className="sr-only">Thumbs-down feedback</span></>;
+    return <><Icon name="thumbs-down" size={14} /><span className="sr-only">Thumbs-down feedback</span></>;
   }
   return '—';
 }

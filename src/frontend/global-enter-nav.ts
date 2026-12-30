@@ -1,3 +1,5 @@
+import { isEditableTarget } from './design-system/keyboard-chords.js';
+
 /**
  * Decide whether a bare Enter keypress that bubbled to the window (i.e. was not
  * consumed by a focused composer) should advance to the next task.
@@ -11,17 +13,9 @@
 export function globalEnterShouldNavigate(activeEl: Element | null): boolean {
   const tag = activeEl?.tagName;
   const role = activeEl?.getAttribute('role');
-  // Check both the live `isContentEditable` property (correct in real browsers,
-  // covers inherited editability) and the attribute (jsdom doesn't implement the
-  // property, and `contenteditable=""` means true).
-  const ce = activeEl?.getAttribute('contenteditable');
-  const isEditable =
-    (activeEl instanceof HTMLElement && activeEl.isContentEditable)
-    || ce === '' || ce === 'true' || ce === 'plaintext-only';
   const isInteractive =
-    tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+    isEditableTarget(activeEl)
     || tag === 'BUTTON' || tag === 'A'
-    || isEditable
     || role === 'button' || role === 'menuitem' || role === 'tab';
   if (isInteractive) return false;
 

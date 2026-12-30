@@ -158,7 +158,7 @@ export function BatchBlastRadiusDialog({
           <div className="blast-radius-dialog__metric">
             <span className="blast-radius-dialog__metric-label">2x p90 baseline</span>
             <strong className="blast-radius-dialog__metric-value">
-              {hasBaseline ? formatUsd(2 * p90Usd) : 'n<5 · no baseline'}
+              {hasBaseline ? formatUsd(2 * p90Usd) : 'Too few runs for a baseline yet'}
             </strong>
           </div>
         </div>

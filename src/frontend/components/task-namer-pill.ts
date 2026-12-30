@@ -33,6 +33,6 @@ export function formatTaskNamerTitle(status: TaskNamerStatus): string {
   if (status.lastSuccessAtMs !== null) {
     parts.push(`last successful name ${new Date(status.lastSuccessAtMs).toISOString()}`);
   }
-  parts.push('Check KOOKR_LLM_PROVIDER and the provider model · GET /api/health.taskNamer and helperLlm');
+  parts.push('Check the configured LLM provider and model in System health');
   return parts.join(' · ');
 }

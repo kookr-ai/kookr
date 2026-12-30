@@ -83,7 +83,11 @@ import { FleetPrQueue, type FleetPrQueueEntry } from './components/workbench/Fle
 import { UnifiedInboxView } from './components/inbox/UnifiedInboxView.js';
 import { buildUnifiedInboxItems } from './components/inbox/inbox-model.js';
 import type { AuditLogSourceFilter } from './components/authoring/AuditLogMiniView.js';
-import type { QuickLaunchRepoOption, QuickLaunchSubmission } from './components/authoring/QuickLaunchDrawer.js';
+import {
+  isLegacyLaunchDialogEnabled,
+  type QuickLaunchRepoOption,
+  type QuickLaunchSubmission,
+} from './components/authoring/QuickLaunchDrawer.js';
 import type { Playbook } from '../shared/protocol.js';
 import { useRuntimeBreakerStore } from './components/automation/runtime-circuit-breakers.js';
 import { QuotaPill } from './components/insights/QuotaPill.js';
@@ -98,10 +102,11 @@ import { useSystemAttentionReasons } from './components/SystemStatusDetails.js';
 import {
   createGChordController,
   isBannedKillChord,
+  isCommandBusChord,
   isEditableTarget,
   isStopKillChord,
 } from './design-system/keyboard-chords.js';
-import type { CommandPrItem } from './components/command-palette-model.js';
+import type { CommandPlaybookItem, CommandPrItem } from './components/command-palette-model.js';
 import { maybeOpenForFirstRun, open as openOnboardingTour } from './store/onboarding-store.js';
 import {
   clampFindingsWidth,
@@ -1260,20 +1265,24 @@ export function App() {
     function handleKeyDown(e: KeyboardEvent) {
       // ⌘K / Ctrl+K toggles the command palette from anywhere — including while
       // typing in a field — so it must run before the dialog/composition guards.
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
+      if (isCommandBusChord(e)) {
         e.preventDefault();
         toggleCommandPaletteSafe();
         return;
       }
       if ((showOperations || modalBlocksShortcuts) && e.key !== 'Escape') {
+        gChordRef.current?.reset();
         return;
       }
       // Lucy covers the dashboard (her room, or the full-width sheet): a key pressed there must not act on a task
       // that is out of sight (bare Enter advancing, Alt+End completing, Escape deselecting and taking focus out of
       // her text box). Her own shortcuts (Talk, the room) are handled in AvatarDock and keep working.
       if (lucyCoversDashboard) {
+        gChordRef.current?.reset();
         return;
       }
+      // Suppress all dashboard shortcuts during IME composition.
+      if (e.isComposing) return;
       if (matchesShortcutAction(e, shortcutBindings, 'stt_toggle')) {
         e.preventDefault();
         // Voice shortcut toggles recording — target the right mic button.
@@ -1307,10 +1316,10 @@ export function App() {
         || confirmAction !== null
         || hasDashboardDialogOpen(dashboardRef.current);
       if (anyDialogOpen) {
+        gChordRef.current?.reset();
         // Still allow the self-toggling shortcuts to close the panel they own.
         if (activeModal === 'shortcuts' && matchesShortcutAction(e, shortcutBindings, 'toggle_shortcuts_help')) {
-          const tag = (e.target as HTMLElement)?.tagName;
-          if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          if (!isEditableTarget(e.target) && !isEditableTarget(document.activeElement)) {
             e.preventDefault();
             toggleModal('shortcuts');
           }
@@ -1329,7 +1338,11 @@ export function App() {
       if (matchesShortcutAction(e, shortcutBindings, 'quick_launch')) {
         e.preventDefault();
         track({ type: 'shortcut_used', key: formatShortcutBinding(shortcutBindings.quick_launch), action: 'quick_launch', context: 'global' });
-        openModal('quickLaunch');
+        if (isLegacyLaunchDialogEnabled()) {
+          openBlankLaunch('quick_launch_legacy_flag');
+        } else {
+          openModal('quickLaunch');
+        }
       }
       if (matchesShortcutAction(e, shortcutBindings, 'snooze_dialog')) {
         e.preventDefault();
@@ -1357,14 +1370,9 @@ export function App() {
         }
       }
       if (matchesShortcutAction(e, shortcutBindings, 'speak_agent')) {
-        // Skip when the user is typing into any editable field so the keystroke
-        // reaches the input. .closest covers <input>/<textarea> as well as
-        // contenteditable subtrees (rich composers, code editors).
-        const focused = document.activeElement as HTMLElement | null;
-        const inEditable =
-          focused?.tagName === 'INPUT' ||
-          focused?.tagName === 'TEXTAREA' ||
-          (focused?.isContentEditable ?? false);
+        // Skip when focused in any editable field (input, textarea, select,
+        // combobox, textbox, contenteditable, or xterm).
+        const inEditable = isEditableTarget(e.target) || isEditableTarget(document.activeElement);
         if (!inEditable) {
           const state = useKookrStore.getState();
           const speakButton = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="speak-button"]'))
@@ -1416,7 +1424,11 @@ export function App() {
           return;
         }
       }
-      if (matchesShortcutAction(e, shortcutBindings, 'cancel_task')) {
+      if (
+        !isEditableTarget(e.target)
+        && !isEditableTarget(document.activeElement)
+        && matchesShortcutAction(e, shortcutBindings, 'cancel_task')
+      ) {
         e.preventDefault();
         const state = useKookrStore.getState();
         if (state.selectedAgentId) {
@@ -1510,10 +1522,9 @@ export function App() {
           }
         }
       }
-      // ? to open shortcuts help — only when not focused on an input/textarea
+      // ? to open shortcuts help — only when not focused on an editable target
       if (matchesShortcutAction(e, shortcutBindings, 'toggle_shortcuts_help')) {
-        const tag = (e.target as HTMLElement)?.tagName;
-        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+        if (!isEditableTarget(e.target) && !isEditableTarget(document.activeElement)) {
           e.preventDefault();
           toggleModal('shortcuts');
         }
@@ -1559,7 +1570,10 @@ export function App() {
       }
     }
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      gChordRef.current?.reset();
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [nextBottleneck, nextTask, advanceEmptyEnter, previousTask, send, shortcutBindings, modalBlocksShortcuts, activeModal, showCommandPalette, showAchievements, ossShowView, confirmAction, lucyCoversDashboard, showOperations, openModal, toggleModal, toggleCommandPaletteSafe, openCompleteConfirmation, toggleProjectSidebar, toggleTerminalFocusMode, selectProject, toggleAchievementsPanel, wideDetailActive, selectedAgent]);
 
   useEffect(() => {
@@ -2082,12 +2096,23 @@ export function App() {
   for (const a of agents) {
     if (!a.taskId || seenCommandTaskIds.has(a.taskId)) continue;
     seenCommandTaskIds.add(a.taskId);
+    const totalTokens = a.tokenUsage
+      ? a.tokenUsage.inputTokens + a.tokenUsage.outputTokens
+      : 0;
+    const tokenSummary = a.tokenUsage
+      ? `${totalTokens >= 1000 ? `${(totalTokens / 1000).toFixed(1)}k` : String(totalTokens)} tok`
+      : undefined;
     commandTasks.push({
       taskId: a.taskId,
       agentId: a.agentId,
       label: a.taskName ?? a.agentId,
       status: a.taskStatus,
       projectLabel: a.projectId,
+      cwd: a.cwd,
+      branch: a.gitBranch ?? undefined,
+      costUsd: a.tokenUsage?.costUsd,
+      tokenSummary,
+      anomalySummary: a.anomaly?.explanation,
     });
   }
   const commandFindings: CommandFindingItem[] = commandPaletteFindings.map((agent) => ({
@@ -2131,6 +2156,12 @@ export function App() {
               : pr.reviewDecision === 'review_required'
                 ? 'reviewing'
                 : 'open';
+      const failingChecks = pr.checks.filter((c) => c.conclusion === 'failure' || c.conclusion === 'timed_out').length;
+      const checksSummary = pr.checks.length > 0
+        ? failingChecks > 0
+          ? `${failingChecks}/${pr.checks.length} failing`
+          : `${pr.checks.length}/${pr.checks.length} ok`
+        : undefined;
       commandPrs.push({
         id,
         number: pr.ref.number,
@@ -2139,9 +2170,24 @@ export function App() {
         state: prState,
         url: pr.ref.url,
         branch: pr.branch,
+        mergeable: pr.mergeable,
+        reviewDecision: pr.reviewDecision ?? undefined,
+        checksSummary,
       });
     }
   }
+  const commandPlaybooks: CommandPlaybookItem[] = playbooks.map((pb) => ({
+    id: pb.id,
+    sourceCwd: pb.sourceCwd,
+    label: pb.name,
+    description: pb.description,
+    tags: pb.tags,
+    scope: pb.scope,
+    model: pb.model,
+    parameterCount: pb.parameters.length,
+    checklistCount: pb.checklist.length,
+    cwd: pb.cwd,
+  }));
   const routeLabel = activeRoute === 'inbox'
     ? 'Inbox'
     : activeRoute === 'schedules'
@@ -2207,8 +2253,11 @@ export function App() {
         ...(submission.completionCriteria.trim() ? { criteria: submission.completionCriteria.trim() } : {}),
         ...(submission.agentType ? { agentType: submission.agentType as AgentSelection } : {}),
         ...(submission.model ? { model: submission.model } : {}),
+        ...(submission.effort ? { effort: submission.effort } : {}),
         ...(submission.newWorktree ? { newWorktree: true } : {}),
         ...(submission.hardCapUsd !== null && submission.hardCapUsd > 0 ? { hardCapUsd: submission.hardCapUsd } : {}),
+        ...(submission.disableDedup ? { disableDedup: true } : {}),
+        ...(submission.metadataIntent ? { metadataIntent: submission.metadataIntent } : {}),
       });
       if (sent !== false) anySent = true;
     }
@@ -2250,6 +2299,14 @@ export function App() {
       model: playbook.model,
       hardCapUsd: playbook.effectiveLoop?.costCapUsd ?? playbook.loop?.costCapUsd ?? null,
     });
+    if (isLegacyLaunchDialogEnabled()) {
+      setLaunchInitialTab('playbooks');
+      setLaunchPlaybookId(playbook.id);
+      setLaunchProjectCwd(playbook.cwd || playbook.sourceCwd || null);
+      track({ type: 'launch_dialog_opened', method: 'playbook_drawer_legacy_flag' });
+      openModal('launch');
+      return;
+    }
     openModal('quickLaunch');
   }, [openModal]);
   const handleSelectRoute = useCallback((route: AppRoute) => {
@@ -2789,6 +2846,7 @@ export function App() {
           findings={commandFindings}
           projects={commandProjects}
           prs={commandPrs}
+          playbooks={commandPlaybooks}
           onSelectTask={(agentId, taskId) => { selectAgent(agentId, taskId); setActiveRoute('tasks'); }}
           onSelectFinding={(agentId, taskId) => { selectAgent(agentId, taskId); setActiveRoute('tasks'); }}
           onSelectProject={(projectId) => { selectProject(projectId); setActiveRoute('tasks'); }}
@@ -2799,6 +2857,10 @@ export function App() {
               if (match) { selectAgent(match.agentId, match.taskId); setActiveRoute('tasks'); return; }
             }
             if (pr.url && /^https?:\/\//i.test(pr.url)) window.open(pr.url, '_blank', 'noopener,noreferrer');
+          }}
+          onSelectPlaybook={(pb) => {
+            const match = playbooks.find((entry) => entry.id === pb.id && (pb.sourceCwd === undefined || entry.sourceCwd === pb.sourceCwd));
+            if (match) handleLaunchPlaybookInDrawer(match);
           }}
           onLaunchProject={handleLaunchProjectFromPalette}
           {...(isViewer ? {} : { onAskLucy: (text: string) => askLucyWithContext({ prompt: text, autoSend: true }) })}
@@ -2917,6 +2979,15 @@ export function App() {
             onClose={() => { setQuickLaunchPrefill(null); closeModal(); }}
             onLaunch={handleQuickLaunchSubmit}
             onOpenFullDialog={() => { setQuickLaunchPrefill(null); openBlankLaunch('quick_launch_full'); }}
+            send={send}
+            playbooks={playbooks}
+            projectContext={selectedProjectSummary ?? undefined}
+            agents={agents}
+            onOpenExisting={(task) => {
+              if (task.agentId) {
+                selectAgent(task.agentId, task.taskId ?? task.id ?? null);
+              }
+            }}
             repos={quickLaunchRepos}
             defaultRepoId={quickLaunchPrefill?.repoId ?? selectedProjectSummary?.localPath ?? quickLaunchRepos[0]?.id}
             defaultCompletionCriteria={quickLaunchPrefill?.completionCriteria}

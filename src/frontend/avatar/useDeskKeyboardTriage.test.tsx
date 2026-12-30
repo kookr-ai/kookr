@@ -45,6 +45,7 @@ import { AVATAR_PANEL_KEY, AVATAR_ROOM_KEY, __resetAvatarPanelPrefsForTests, get
 import { __resetLucyConversationForTests, appendConversationEntry } from '../store/lucy-conversation.js';
 import { __resetLucyPermissionForTests, handleLucyPermissionCards } from '../store/lucy-permission.js';
 import { ASK_PRESS_GUARD_MS } from './WaitingTray.js';
+import { createGChordController } from '../design-system/keyboard-chords.js';
 import { DESK_HINT_TEXT } from './useDeskKeyboardTriage.js';
 import { __resetOperatorAsksForTests, handleOperatorAsks } from '../store/operator-asks.js';
 import { __resetLucyTypedForTests } from './LucyTypedInput.js';
@@ -329,5 +330,36 @@ describe('AvatarDock: keyboard triage in the desk', () => {
     expect(cursorItems()).toHaveLength(0);
     key('1');
     expect(onAnswerAsk).not.toHaveBeenCalled();
+  });
+
+  test('yields while a g-chord leader is armed so g r bubbles to window instead of focusing ask input', async () => {
+    pushAsks([ask('q1')]);
+    render();
+    await settle();
+    afterGuard();
+    key('j');
+    const gCtrl = createGChordController();
+    gCtrl.handleKeyDown({ key: 'g' }, Date.now());
+    const rDuringG = key('r');
+    expect(rDuringG.defaultPrevented).toBe(false);
+    gCtrl.reset();
+    const rAfterReset = key('r');
+    expect(rAfterReset.defaultPrevented).toBe(true);
+  });
+
+  test('suppresses desk triage keys inside role=combobox targets', async () => {
+    const onAnswerAsk = vi.fn(() => true);
+    pushAsks([ask('q1')]);
+    render({ onAnswerAsk });
+    await settle();
+    afterGuard();
+    key('j');
+    const combo = document.createElement('div');
+    combo.setAttribute('role', 'combobox');
+    document.body.appendChild(combo);
+    expect(key('1', {}, combo).defaultPrevented).toBe(false);
+    expect(key('j', {}, combo).defaultPrevented).toBe(false);
+    expect(onAnswerAsk).not.toHaveBeenCalled();
+    combo.remove();
   });
 });

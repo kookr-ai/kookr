@@ -154,6 +154,10 @@ describe('UnifiedInboxView', () => {
     dispatch('x');
     expect(container.querySelectorAll('[data-selected="true"]')).toHaveLength(1);
 
+    // Shift+X must NOT toggle selection (banned kill chord safety invariant)
+    dispatch('X', true);
+    expect(container.querySelectorAll('[data-selected="true"]')).toHaveLength(1);
+
     // Extend selection down with `Shift+J`
     dispatch('J', true);
     expect(container.querySelectorAll('[data-selected="true"]')).toHaveLength(2);
@@ -168,6 +172,44 @@ describe('UnifiedInboxView', () => {
     dispatch('Escape');
     expect(container.querySelectorAll('[data-selected="true"]')).toHaveLength(0);
     expect(container.querySelector('[data-testid="inbox-snooze-batch-btn"]')).toBeNull();
+
+    // [role="combobox"] suppresses j/k/x single-key shortcuts
+    const combo = document.createElement('div');
+    combo.setAttribute('role', 'combobox');
+    view.appendChild(combo);
+    act(() => {
+      combo.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
+      combo.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelectorAll('[data-selected="true"]')).toHaveLength(0);
+    combo.remove();
+  });
+
+  test('ignores Ctrl+Enter instead of opening focused item', () => {
+    const onOpenItem = vi.fn();
+    const agents: AgentState[] = [
+      {
+        agentId: 'a1',
+        taskId: 't1',
+        taskName: 'First task',
+        events: [],
+        anomaly: {
+          agentId: 'a1',
+          type: 'stale_agent',
+          severity: 'warning',
+          explanation: 'Waiting',
+          detectedAt: new Date(NOW - 10_000),
+        },
+      },
+    ];
+    act(() => {
+      root.render(<UnifiedInboxView agents={agents} onOpenItem={onOpenItem} nowMs={NOW} />);
+    });
+    const view = container.querySelector<HTMLElement>('[data-testid="unified-inbox-view"]')!;
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onOpenItem).not.toHaveBeenCalled();
   });
 
   test('WCAG 2.2.1 10s Undo bar pauses on hover and focus, resumes on leave/blur, and supports Cmd+Z', () => {

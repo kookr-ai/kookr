@@ -112,6 +112,6 @@ export function formatLaunchDepsTitle(status: LaunchDependenciesStatus): string 
     parts.push(`${row.dependency}=${Math.floor(row.degradedTaskCount)}${cats}`);
   }
 
-  parts.push('See GET /api/health.launchDependencies');
+  parts.push('See launch dependencies in System health');
   return parts.join(' · ');
 }

@@ -3,6 +3,7 @@
 // and keyboard target guards. No JSX or store access so everything is trivial to unit-test.
 
 import type { AgentState } from '../../../shared/protocol.js';
+import { isEditableTarget } from '../../design-system/keyboard-chords.js';
 import type { TaskGitHub } from '../../store/store-types.js';
 
 export type AgeBucketId = 'recent-15m' | 'recent-1h' | 'today' | 'older';
@@ -189,16 +190,7 @@ export function toggleMultiSelectId(
  * xterm surface where single-key shortcuts must be suppressed.
  */
 export function isEditableKeyboardTarget(target: EventTarget | null): boolean {
-  if (!target || !(target instanceof Element)) return false;
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  const ce = target.getAttribute('contenteditable');
-  if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
-  if (target instanceof HTMLElement && target.isContentEditable) return true;
-  if (target.closest('[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], .xterm, .terminal-xterm, [role="textbox"]')) {
-    return true;
-  }
-  return false;
+  return isEditableTarget(target);
 }
 
 /**

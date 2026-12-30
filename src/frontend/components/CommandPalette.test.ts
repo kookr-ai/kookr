@@ -542,4 +542,145 @@ describe('CommandPalette', () => {
     act(() => setInputValue(input, '/daily/'));
     expect(container.querySelector('[data-testid="command-palette-playbook"]')?.textContent).toContain('Daily audit');
   });
+
+  test('exposes all 8 g-nav chords, removes leaked breakpoint copy, marks dashboard inert, and reconciles Space quick-peek', () => {
+    const dashboard = document.createElement('div');
+    dashboard.setAttribute('data-testid', 'app-dashboard');
+    document.body.appendChild(dashboard);
+    const onLaunchProject = vi.fn();
+
+    act(() => {
+      root.render(React.createElement(CommandPalette, {
+        actions: [
+          {
+            id: 'diagnostics',
+            label: 'Diagnostics',
+            section: 'view',
+            description: 'Inspect runtime health and breakers',
+            keywords: ['health', 'ops'],
+            shortcut: 'Alt+D',
+            run: vi.fn(),
+          },
+        ],
+        tasks: [
+          {
+            taskId: 't-1',
+            agentId: 'a-1',
+            label: 'Audit chords',
+            status: 'inProgress',
+            projectLabel: 'kookr',
+            elapsedLabel: '14m',
+            branch: 'feat/chords',
+            cwd: '/work/kookr',
+            costUsd: 1.25,
+            tokenSummary: '42k tok',
+            anomalySummary: 'Idle 10m',
+          },
+        ],
+        findings,
+        projects,
+        prs: [
+          {
+            id: 'pr-9',
+            number: 9,
+            title: 'Consolidate editable guards',
+            repoLabel: 'kookr',
+            state: 'reviewing',
+            branch: 'feat/chords',
+            checksSummary: '8/8 pass',
+            reviewDecision: 'APPROVED',
+            mergeable: 'MERGEABLE',
+            url: 'https://github.com/kookr-ai/kookr/pull/9',
+          },
+        ],
+        playbooks: [
+          {
+            id: 'pb-1',
+            label: 'Daily audit',
+            description: 'Check fleet health',
+            scope: 'plugin',
+            model: 'sonnet',
+            parameterCount: 2,
+            checklistCount: 4,
+            cwd: '/work/kookr',
+            tags: ['ops'],
+          },
+        ],
+        onSelectTask: vi.fn(),
+        onSelectFinding: vi.fn(),
+        onSelectProject: vi.fn(),
+        onLaunchProject,
+        onSelectPr: vi.fn(),
+        onSelectPlaybook: vi.fn(),
+        onClose: vi.fn(),
+      }));
+    });
+
+    // Background dashboard is held inert while palette is open (I-05).
+    expect(dashboard.inert).toBe(true);
+
+    // All 8 g chords rendered; leaked breakpoint copy removed; Alt+Space replaced by Space.
+    const chordText = container.querySelector('[data-testid="cmd-route-chords"]')?.textContent ?? '';
+    for (const chord of ['g h', 'g t', 'g r', 'g v', 'g s', 'g i', 'g d', 'g n']) {
+      expect(chordText).toContain(chord);
+    }
+    expect(container.textContent).not.toContain('4 breakpoints');
+    expect(container.textContent).not.toContain('Alt+Space');
+    expect(container.querySelector('.cmd-foot-hints')?.textContent).toContain('Space quick-peek');
+
+    // Enriched Quick-Peek across all 5 scopes: action/verb, task, PR, playbook, repo.
+    const peek = container.querySelector('[data-testid="command-palette-peek"]')!;
+    expect(peek.textContent).toContain('Inspect runtime health and breakers');
+    expect(peek.textContent).toContain('Alt+D');
+
+    const input = container.querySelector<HTMLInputElement>('[data-testid="command-palette-input"]')!;
+    // Unmodified Space toggles quick-peek only when the search input is empty.
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
+    });
+    expect(peek.classList.contains('cmd-peek-pane--open')).toBe(true);
+    // Alt+Space no longer toggles quick-peek (avoids Linux/Windows window menu collision).
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', altKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(peek.classList.contains('cmd-peek-pane--open')).toBe(true);
+
+    act(() => setInputValue(input, '#'));
+    expect(peek.textContent).toContain('14m');
+    expect(peek.textContent).toContain('$1.25');
+    expect(peek.textContent).toContain('42k tok');
+    expect(peek.textContent).toContain('feat/chords');
+    expect(peek.textContent).toContain('Idle 10m');
+
+    act(() => setInputValue(input, ':'));
+    expect(peek.textContent).toContain('8/8 pass');
+    expect(peek.textContent).toContain('APPROVED');
+    expect(peek.textContent).toContain('mergeable');
+    expect(peek.textContent).toContain('View on GitHub');
+
+    act(() => setInputValue(input, '/'));
+    expect(peek.textContent).toContain('plugin');
+    expect(peek.textContent).toContain('sonnet');
+    expect(peek.textContent).toContain('4');
+
+    // Space while input is non-empty is NOT hijacked.
+    const spaceWhileTyping = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true });
+    act(() => {
+      input.dispatchEvent(spaceWhileTyping);
+    });
+    expect(spaceWhileTyping.defaultPrevented).toBe(false);
+
+    // macOS Cmd+Ctrl+L launches highlighted repo.
+    act(() => setInputValue(input, '@kookr'));
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', metaKey: true, ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onLaunchProject).toHaveBeenCalledWith('github.com/kookr-ai/kookr');
+
+    // Cleanup releases background inert.
+    act(() => root.unmount());
+    expect(dashboard.inert).toBe(false);
+    dashboard.remove();
+    root = createRoot(container);
+  });
 });

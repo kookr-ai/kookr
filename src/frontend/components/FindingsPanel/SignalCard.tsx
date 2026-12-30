@@ -303,7 +303,7 @@ export function deriveSignalBadges(
   }
 
   const cue = freshnessIso ? computeFreshnessCue(freshnessIso, nowMs) : null;
-  if (cue?.stale) {
+  if (cue?.stale && !merged) {
     badges.push({
       id: 'freshness',
       label: cue.label,

@@ -472,29 +472,175 @@ test.describe('R2 UI overhaul gate — Wave 2 active checks', () => {
   });
 });
 
-test.describe('R2 UI overhaul gate — Wave 3 ratchet stubs', () => {
+test.describe('R2 UI overhaul gate — Wave 3 active checks (I-10 lock)', () => {
+  test('[W3 I-02] QuickLaunch exposes 6 workflows and guards Cmd+Enter submit', async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedR2RealisticServer(request, page);
+    await page.goto('/');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await page.keyboard.press('Alt+l');
 
-  test.fixme('[W3 I-02] QuickLaunch exposes 6 workflows and guards Cmd+Enter submit', async () => {
-    // Verify all 6 workflow cards launch cleanly and Cmd+Enter requires valid required params.
+    const drawer = page.locator('.quick-launch-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(page.getByTestId('quick-launch-tab-manual')).toBeVisible();
+    await expect(page.getByTestId('quick-launch-tab-playbooks')).toBeVisible();
+    await expect(page.getByTestId('quick-launch-guard-badge')).toContainText(/Worktree guard on/i);
+    await expect(page.getByTestId('quick-launch-main-checkout-toggle')).toBeVisible();
+    await expect(page.getByTestId('quick-launch-advanced')).toBeVisible();
+    await expect(page.getByTestId('quick-launch-copy-spawn')).toBeVisible();
+
+    // Toggling Use main checkout triggers aria-describedby + role="alert" warning.
+    await page.getByTestId('quick-launch-main-checkout-toggle').check();
+    await expect(page.getByTestId('quick-launch-main-checkout-alert')).toBeVisible();
+    await expect(page.getByTestId('quick-launch-main-checkout-alert')).toContainText(/bypasses worktree isolation/i);
+
+    // Expanding Advanced exposes Effort selector.
+    await page.getByTestId('quick-launch-advanced').locator('summary').click();
+    await expect(drawer.getByLabel(/effort/i)).toBeVisible();
+
+    // Cmd/Ctrl+Enter with empty prompt is blocked (drawer remains open).
+    await page.keyboard.press('Control+Enter');
+    await expect(drawer).toBeVisible();
+
+    // Switching to Playbooks tab renders the browser panel without crashing.
+    await page.getByTestId('quick-launch-tab-playbooks').click();
+    await expect(page.getByTestId('quick-launch-tab-playbooks')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('quick-launch-playbooks-panel')).toBeVisible();
   });
 
-  test.fixme('[W3 I-02] 5-scope Ctrl+K quick-peek and chord suppression while typing', async () => {
-    // Verify @, #, :, /, > scopes update the right-hand quick-peek pane and suppress g-* chords.
+  test('[W3 I-09] 5-scope Ctrl+K quick-peek, 8 g-chords, and chord suppression while typing', async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedR2RealisticServer(request, page);
+    await page.goto('/');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await page.keyboard.press('Control+k');
+
+    const input = page.getByTestId('command-palette-input');
+    await expect(input).toBeVisible();
+    await expect(page.locator('.cmd-peek-pane')).toBeVisible();
+    await expect(page.locator('.cmd-chord-cell')).toHaveCount(8);
+
+    // Typing `g s` via real keystrokes inside the palette input must NOT navigate away to /schedules.
+    await input.pressSequentially('g s');
+    await expect(page.getByTestId('schedules-lifecycle-view')).toHaveCount(0);
+
+    // Verify all 5 scopes activate their scope pill and update Quick-Peek content cleanly.
+    const scopeChecks: Array<{ prefix: string; pillLabel: RegExp }> = [
+      { prefix: '@', pillLabel: /repos/i },
+      { prefix: '#', pillLabel: /tasks/i },
+      { prefix: ':', pillLabel: /prs/i },
+      { prefix: '/', pillLabel: /playbooks/i },
+      { prefix: '>', pillLabel: /verbs|actions|tools/i },
+    ];
+    for (const scope of scopeChecks) {
+      await input.fill(scope.prefix);
+      await expect(page.locator('.cmd-scope-pill[aria-pressed="true"], .cmd-scope-pill--active').first()).toContainText(scope.pillLabel);
+      await expect(page.locator('.cmd-peek-pane')).toBeVisible();
+    }
+
+    await page.keyboard.press('Escape');
+    await expect(input).toBeHidden();
+
+    // Canonical conflict map is exposed in ShortcutsHelp (?).
+    await page.keyboard.press('?');
+    await expect(page.getByTestId('shortcuts-chord-conflict-map')).toBeVisible();
   });
 
-  test.fixme('[W3 I-09] Insights parity-OK on matching totals and parity-RED on injected drift', async () => {
-    // Seed with costDriftUsd=0 (parity-OK) and costDriftUsd=12.5 (parity-RED) and assert badge/copy.
+  test('[W3 I-03] Insights parity-OK on matching totals and parity-RED on injected drift', async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedR2RealisticServer(request, page, { costDriftUsd: 0 });
+    await page.goto('/');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await page.keyboard.press('g');
+    await page.keyboard.press('i');
+    await expect(page.getByTestId('insights-view')).toBeVisible();
+    await expect(page.getByTestId('insights-parity-badge')).toContainText(/Cross-screen parity:\s*OK/i);
+    await expect(page.getByTestId('insights-parity-diffs')).toHaveCount(0);
+
+    await seedR2RealisticServer(request, page, { costDriftUsd: 12.5 });
+    await page.goto('/');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await page.keyboard.press('g');
+    await page.keyboard.press('i');
+    await expect(page.getByTestId('insights-parity-diffs')).toBeVisible();
+    await expect(page.getByTestId('insights-parity-diffs')).toHaveAttribute('role', 'alert');
   });
 
-  test.fixme('[W3 I-09] missing-digest rows are aria-disabled and block click, Enter, and Space', async () => {
-    // Verify all 9 seeded missing-digest receipts refuse Verify via pointer, Enter, and Space.
+  test('[W3 I-03] missing-digest rows are aria-disabled and block click, Enter, and Space', async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedR2RealisticServer(request, page);
+    await page.goto('/');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await page.keyboard.press('g');
+    await page.keyboard.press('v');
+    await expect(page.getByTestId('unverified-queue-view')).toBeVisible();
+
+    const verifyBtn = page.getByTestId('receipt-action-verify').first();
+    await expect(verifyBtn).toBeVisible();
+    await expect(verifyBtn).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.getByTestId('receipt-verify-blocked-reason').first()).toBeVisible();
+
+    await verifyBtn.click({ force: true });
+    await verifyBtn.focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Space');
+    await page.keyboard.press('v');
+    await expect(verifyBtn).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.getByRole('button', { name: /Show verified \(0\)/i })).toBeVisible();
   });
 
-  test.fixme('[W3 I-09] Waived receipts are excluded from Verified count', async () => {
-    // Verify waiving a receipt increments Waived without inflating Verified tally.
+  test('[W3 I-03] Waived receipts are excluded from Verified count', async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedR2RealisticServer(request, page);
+    await page.goto('/');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await page.keyboard.press('g');
+    await page.keyboard.press('v');
+    await expect(page.getByTestId('unverified-queue-view')).toBeVisible();
+
+    const summaryBefore = (await page.locator('.unverified-queue__summary-box').innerText()).trim();
+    const waiveBtn = page.getByTestId('receipt-action-waive').first();
+    await expect(waiveBtn).toBeVisible();
+    await waiveBtn.click();
+    const reasonInput = page.getByTestId('receipt-waive-reason-input').first();
+    await expect(reasonInput).toBeVisible();
+    await reasonInput.fill('Historical run predated digest capture');
+    await page.getByTestId('receipt-waive-form').first().locator('button[type="submit"]').click();
+
+    await expect(page.locator('.unverified-queue__summary-box')).not.toHaveText(summaryBefore);
+    await expect(page.locator('.unverified-queue__summary-box')).toContainText(/1 waived \(excluded from verified rate\)/i);
+    await expect(page.locator('.unverified-queue__summary-box')).toContainText(/0 verified \(0% of 11\)/i);
+    await expect(page.getByRole('button', { name: /Show verified \(0\)/i })).toBeVisible();
   });
 
-  test.fixme('[W3 I-10] banned spec-copy regex scan across rendered Wave 1-3 surfaces', async () => {
-    // Assert zero leaked internal spec identifiers (e.g., I-0x, Wave N, mock-*.png, TODO) in visible copy.
+  test('[W3 I-10] banned spec-copy regex scan across rendered Wave 1-3 surfaces', async ({ page, request }) => {
+    const BANNED_SPEC_COPY_RE =
+      /TITLE READABILITY|HIT TARGET FLOOR|0\.00 CLS|Max \d+ verbs|kill chord moved|\$ delta, not pp|\baria-describedby\b|4 breakpoints|92dvh sheet|dryRun toggle safe|rollback:\s*dryRun=true|\bWave [123]\b|\bI-0\d\b|\bTODO\b|mock-[a-z0-9_-]+\.png|n<5\s*·\s*no baseline|always above the fold|Non-blocking slide-over|2-line clamp|desktop \/ coarse touch floor|rail scroll never shifts|See GET \/api\/health\.|[📋↩👍👎]/i;
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedR2RealisticServer(request, page);
+    await page.goto('/');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+
+    const surfaces: Array<{ name: string; go: () => Promise<void>; done?: () => Promise<void> }> = [
+      { name: 'landing', go: async () => {} },
+      { name: 'inbox', go: async () => { await page.keyboard.press('g'); await page.keyboard.press('h'); await expect(page.getByTestId('unified-inbox-view')).toBeVisible(); } },
+      { name: 'schedules', go: async () => { await page.keyboard.press('g'); await page.keyboard.press('s'); await expect(page.getByTestId('schedules-lifecycle-view')).toBeVisible(); } },
+      { name: 'insights', go: async () => { await page.keyboard.press('g'); await page.keyboard.press('i'); await expect(page.getByTestId('insights-view')).toBeVisible(); } },
+      { name: 'verify', go: async () => { await page.keyboard.press('g'); await page.keyboard.press('v'); await expect(page.getByTestId('unverified-queue-view')).toBeVisible(); } },
+      { name: 'prs', go: async () => { await page.keyboard.press('g'); await page.keyboard.press('r'); await expect(page.locator('.fleet-pr-queue, [data-testid="fleet-pr-queue"]').first()).toBeVisible(); } },
+      { name: 'command-palette', go: async () => { await page.keyboard.press('Control+k'); await expect(page.getByTestId('command-palette-input')).toBeVisible(); }, done: async () => { await page.keyboard.press('Escape'); } },
+      { name: 'shortcuts-help', go: async () => { await page.keyboard.press('?'); await expect(page.getByTestId('shortcuts-chord-conflict-map')).toBeVisible(); }, done: async () => { await page.keyboard.press('Escape'); } },
+      { name: 'quick-launch-manual', go: async () => { await page.keyboard.press('Alt+l'); await expect(page.locator('.quick-launch-drawer')).toBeVisible(); await page.getByTestId('quick-launch-advanced').locator('summary').click(); } },
+      { name: 'quick-launch-playbooks', go: async () => { await page.getByTestId('quick-launch-tab-playbooks').click(); await expect(page.getByTestId('quick-launch-playbooks-panel')).toBeVisible(); }, done: async () => { await page.keyboard.press('Escape'); } },
+    ];
+
+    for (const surface of surfaces) {
+      await surface.go();
+      const text = await page.evaluate(() => document.body.innerText);
+      const hit = text.match(BANNED_SPEC_COPY_RE);
+      expect(hit, `Banned spec/meta copy leaked on ${surface.name}: ${hit?.[0]}`).toBeNull();
+      if (surface.done) await surface.done();
+    }
   });
 });

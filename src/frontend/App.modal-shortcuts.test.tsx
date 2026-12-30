@@ -34,6 +34,7 @@ vi.mock('./components/ShortcutsHelp.js', () => ({
 vi.mock('./components/authoring/QuickLaunchDrawer.js', () => ({
   QuickLaunchDrawer: ({ open }: { open: boolean }) =>
     open ? React.createElement('div', { 'data-testid': 'quick-launch', className: 'dialog-overlay' }) : null,
+  isLegacyLaunchDialogEnabled: () => false,
 }));
 
 function syncGlobalStore() {

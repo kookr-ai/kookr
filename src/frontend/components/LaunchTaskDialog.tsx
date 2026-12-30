@@ -57,6 +57,7 @@ import { retainDictation, submitDictationDraft, acknowledgeDictationLaunch, dict
 import { DictationCorpusStatus } from './DictationCorpusStatus.js';
 import { appendDictation } from '../append-dictation.js';
 import { SAMPLE_LAUNCH_PROMPTS } from './sample-launch-prompts.js';
+import { Icon } from './ui/index.js';
 
 export { SAMPLE_LAUNCH_PROMPTS } from './sample-launch-prompts.js';
 
@@ -726,7 +727,7 @@ export function LaunchTaskDialog({ send, onClose, defaultCwd, defaultPrompt, def
                   aria-label="Paste from clipboard"
                   onClick={handlePasteFromClipboard}
                 >
-                  📋 Paste from clipboard
+                  <Icon name="tasks" size={14} /> Paste from clipboard
                 </button>
               </div>
               <RecentPromptsPicker
@@ -781,8 +782,8 @@ export function LaunchTaskDialog({ send, onClose, defaultCwd, defaultPrompt, def
                       }
                     >
                       {serverCwdProtected
-                        ? `↩ Use main checkout (${serverCwdTarget})`
-                        : `↩ Use server cwd (${serverCwdTarget})`}
+                        ? `Use main checkout (${serverCwdTarget})`
+                        : `Use server cwd (${serverCwdTarget})`}
                     </button>
                   )}
                 </div>

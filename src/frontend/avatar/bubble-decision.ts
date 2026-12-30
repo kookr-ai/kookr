@@ -20,6 +20,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OperatorAskView } from '../../shared/contracts/asks.js';
 import type { LucyPermissionCardView } from '../../shared/contracts/lucy-permission.js';
+import { isEditableTarget } from '../design-system/keyboard-chords.js';
 import { useDnd } from '../hooks/useDnd.js';
 import { permissionButtonsLive, useLucyPermission } from '../store/lucy-permission.js';
 import { askOutcome } from './AskCard.js';
@@ -110,8 +111,7 @@ export function waitingItems(asks: readonly OperatorAskView[], cards: readonly L
 
 /** A text field or a terminal (xterm keeps a hidden textarea): typing there is what the card must not interrupt. */
 function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || target.closest('input, textarea, select, .xterm') !== null;
+  return isEditableTarget(target);
 }
 
 export interface UseBubbleDecisionOptions {

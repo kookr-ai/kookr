@@ -342,4 +342,47 @@ describe('FinishedView', () => {
 
     expect(container.textContent).toContain('3 unverified (1+1+1) · 1 verified · 1 waived');
   });
+
+  test('drops stale badge on merged tasks, shows real diffstat and PR link in Quick-Peek, and omits spec copy', () => {
+    const mergedAgent = makeAgent({
+      taskId: 't-merged-peek',
+      agentId: 'a-merged-peek',
+      taskName: 'Merged with verification command',
+      finishedAt: '2026-12-30T01:00:00.000Z',
+      completionDigest: {
+        bullets: ['Landed fix'],
+        filesChanged: ['src/a.ts', 'src/b.ts'],
+        prUrls: ['https://github.com/kookr-ai/kookr/pull/1526'],
+        verificationCommands: ['pnpm vitest run foo.test.ts'],
+        mergeCommit: 'abc1234def5678',
+      },
+    });
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <FinishedView
+          agents={[mergedAgent]}
+          githubState={{ 't-merged-peek': { prs: [makeMergedPr('t-merged-peek', 1526)] } }}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-badge-id="freshness"]')).toBeNull();
+    const peek = container.querySelector('[data-testid="finished-peek-pane"]')!;
+    expect(peek.textContent).toContain('2 files changed');
+    const prLink = peek.querySelector<HTMLAnchorElement>('a.finished-peek-card__link');
+    expect(prLink?.getAttribute('href')).toBe('https://github.com/kookr-ai/kookr/pull/1526');
+    expect(prLink?.textContent).toContain('PR #1526');
+    const cmdLine = Array.from(peek.querySelectorAll('.finished-peek-card__line'))
+      .find((li) => li.textContent?.includes('pnpm vitest run foo.test.ts'));
+    expect(cmdLine?.textContent).toContain('exit code not recorded');
+    expect(cmdLine?.classList.contains('finished-peek-card__line--ok')).toBe(false);
+
+    expect(container.textContent).not.toContain('rail scroll never shifts');
+    expect(container.textContent).not.toContain('Title readability');
+    expect(container.textContent).not.toContain('Hit target floor');
+    expect(container.textContent).not.toContain('Max 2 verbs');
+  });
 });

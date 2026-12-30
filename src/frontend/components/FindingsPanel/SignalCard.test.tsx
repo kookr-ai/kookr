@@ -81,7 +81,6 @@ describe('SignalCard', () => {
       root!.render(
         <SignalCard
           agent={makeAgent()}
-          githubState={{ prs: [makeMergedPr()] }}
           freshnessIso="2026-12-30T01:40:00.000Z"
           nowMs={NOW}
         />,
@@ -104,6 +103,17 @@ describe('SignalCard', () => {
 
     // No raw thumbs/warning emojis
     expect(article?.textContent).not.toMatch(/[👍👎🔍🔒🏆👋]/);
+  });
+
+  test('drops stale freshness badge on merged tasks', () => {
+    const badges = deriveSignalBadges(
+      makeAgent(),
+      { prs: [makeMergedPr()] },
+      NOW,
+      '2026-12-30T01:40:00.000Z',
+    );
+    expect(badges.find((b) => b.id === 'merged')?.tone).toBe('teal');
+    expect(badges.find((b) => b.id === 'freshness')).toBeUndefined();
   });
 
   test('never renders a red merged pill (teal for clean, amber for billing CI or hung-after)', () => {

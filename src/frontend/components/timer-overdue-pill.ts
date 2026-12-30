@@ -47,6 +47,6 @@ export function formatTimerOverdueTitle(
       ? 'Open Diagnostics'
       : 'A safety-net loop stopped ticking',
   );
-  parts.push('See GET /api/health.timerHealth');
+  parts.push('See timer health in System health');
   return parts.join(' · ');
 }

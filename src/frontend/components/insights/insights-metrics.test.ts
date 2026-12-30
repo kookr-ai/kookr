@@ -71,7 +71,7 @@ describe('insights-metrics', () => {
     expect(rateDown.tone).toBe('degraded');
 
     const currencyNull = formatDeltaBadge(null, 'currency');
-    expect(currencyNull.text).toBe('$ delta, not pp');
+    expect(currencyNull.text).toBe('dollar change');
     expect(currencyNull.tone).toBe('neutral');
 
     const currencyNum = formatDeltaBadge(12.5, 'currency');
@@ -237,7 +237,7 @@ describe('insights-metrics', () => {
     expect(summary.kpis).toHaveLength(4);
     expect(summary.kpis[0]?.value).toBe('\u2014');
     expect(summary.kpis[1]?.value).toBe('\u2014');
-    expect(summary.kpis[1]?.badge.text).toBe('$ delta, not pp');
+    expect(summary.kpis[1]?.badge.text).toBe('dollar change');
     expect(summary.kpis[2]?.value).toBe('\u2014');
     expect(summary.kpis[3]?.value).toBe('\u2014');
   });

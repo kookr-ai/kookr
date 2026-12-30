@@ -474,11 +474,148 @@
     white-space: nowrap;
   }
 
+  .quick-launch-drawer__tabs {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border-subtle, #1f2738);
+    background: var(--surface-panel, #10151f);
+  }
+
+  .quick-launch-drawer__tab {
+    min-height: 32px;
+    padding: 0 12px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-v2-muted, #94a1ba);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .quick-launch-drawer__tab:hover {
+    background: var(--surface-card, #151b27);
+    color: var(--text-v2-bright, #e8edf5);
+  }
+
+  .quick-launch-drawer__tab.is-active {
+    border-color: var(--accent-teal, #2dd4bf);
+    background: rgba(45, 212, 191, 0.12);
+    color: var(--accent-teal, #2dd4bf);
+    font-weight: 600;
+  }
+
+  .quick-launch-drawer__tab:focus-visible {
+    outline: 2px solid var(--accent-teal, #2dd4bf);
+    outline-offset: 2px;
+  }
+
+  .quick-launch-drawer__playbooks-panel {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+  }
+
+  .quick-launch-drawer__playbooks-empty {
+    margin: 0;
+    color: var(--text-v2-muted, #94a1ba);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .quick-launch-drawer__playbooks-fallback {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .quick-launch-drawer__playbooks-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-subtle, #1f2738);
+    border-radius: 8px;
+    background: var(--surface-card, #151b27);
+    color: var(--text-v2-bright, #e8edf5);
+    font-size: 13px;
+  }
+
+  .quick-launch-drawer__playbooks-desc {
+    color: var(--text-v2-muted, #94a1ba);
+    font-size: 12px;
+  }
+
+  .quick-launch-drawer__main-checkout-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    color: var(--text-v2-body, #c4cede);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .quick-launch-drawer__isolation-alert {
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--truth-degraded-border, rgba(251, 191, 36, 0.35));
+    border-radius: 8px;
+    background: var(--truth-degraded-bg, rgba(251, 191, 36, 0.12));
+    color: var(--truth-degraded-fg, #fbbf24);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .quick-launch-drawer__advanced {
+    flex-shrink: 0;
+    border: 1px solid var(--border-subtle, #1f2738);
+    border-radius: 8px;
+    background: var(--surface-card, #151b27);
+  }
+
+  .quick-launch-drawer__advanced-summary {
+    display: flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 6px 12px;
+    color: var(--text-v2-muted, #94a1ba);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .quick-launch-drawer__advanced-summary:focus-visible {
+    outline: 2px solid var(--accent-teal, #2dd4bf);
+    outline-offset: -2px;
+    border-radius: 8px;
+  }
+
+  .quick-launch-drawer__advanced-body {
+    padding: 0 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
   .quick-launch-drawer__secondary-row {
     flex-shrink: 0;
     display: flex;
     align-items: center;
     justify-content: flex-start;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .quick-launch-drawer__footer {
@@ -773,6 +910,9 @@
     .quick-launch-drawer__repo-input,
     .quick-launch-drawer__compact-control,
     .quick-launch-drawer__input,
+    .quick-launch-drawer__tab,
+    .quick-launch-drawer__main-checkout-toggle,
+    .quick-launch-drawer__advanced-summary,
     .quick-launch-drawer .ui-btn {
       min-height: 44px;
     }
@@ -788,6 +928,9 @@
     .quick-launch-drawer__wt-toggle,
     .quick-launch-drawer__repo-select,
     .quick-launch-drawer__compact-control,
+    .quick-launch-drawer__tab,
+    .quick-launch-drawer__main-checkout-toggle,
+    .quick-launch-drawer__advanced-summary,
     .audit-log-mini__select,
     .audit-log-mini__search {
       min-height: 44px;
