@@ -391,10 +391,10 @@ export function AvatarDock({
   const operatorAsks = useOperatorAsks();
   const lucyPermission = useLucyPermission();
   const allAgents = useKookrStore((s) => s.agents);
-  // What waits on the operator across the dashboard's passed-in findings.
-  // In the Desk with a project filter active, `deskNeedsYou` replaces this with
-  // project-scoped asks and permission cards below.
-  const globalNeedsYou = useNeedsYou(findings);
+  // What waits on the operator across the dashboard's passed-in findings,
+  // scoped to `selectedProject` whenever a project filter is active so asks
+  // and permission cards match the filtered findings outside the Desk too.
+  const globalNeedsYou = useNeedsYou(findings, { selectedProject, agents: allAgents });
   // Why a press on the unavailable Talk button did nothing, for people who cannot see its tooltip.
   const [talkNotice, setTalkNotice] = useState<string | null>(null);
   // Bumped on every press of the unavailable Talk button so the announcement is spoken again.
@@ -570,26 +570,28 @@ export function AvatarDock({
   }, []);
 
   const deskNowMs = now + askClockOffsetMs();
-  const asks = visibleOperatorAsks(operatorAsks.asks, deskNowMs);
-  const scopeActive = inRoom && selectedProject !== null;
+  const allVisibleAsks = visibleOperatorAsks(operatorAsks.asks, deskNowMs);
+  const projectScopeActive = selectedProject !== null;
+  const scopeActive = inRoom && projectScopeActive;
   const deskScope = useMemo(
     () => scopeDeskItemsByProject(
-      scopeActive ? selectedProject : null,
+      projectScopeActive ? selectedProject : null,
       allAgents,
-      asks,
+      allVisibleAsks,
       lucyPermission.cards,
       deskNowMs,
     ),
-    [scopeActive, selectedProject, allAgents, asks, lucyPermission.cards, deskNowMs],
+    [projectScopeActive, selectedProject, allAgents, allVisibleAsks, lucyPermission.cards, deskNowMs],
   );
+  const asks = projectScopeActive ? deskScope.asks : allVisibleAsks;
   const scopedAllAsks = useMemo(
-    () => (scopeActive
+    () => (projectScopeActive
       ? scopeDeskItemsByProject(selectedProject, allAgents, operatorAsks.asks, [], deskNowMs).asks
       : operatorAsks.asks),
-    [scopeActive, selectedProject, allAgents, operatorAsks.asks, deskNowMs],
+    [projectScopeActive, selectedProject, allAgents, operatorAsks.asks, deskNowMs],
   );
   const needsYouList = useMemo(
-    () => (scopeActive
+    () => (projectScopeActive
       ? buildNeedsYou({
           findings,
           asks: deskScope.asks,
@@ -597,7 +599,7 @@ export function AvatarDock({
           nowMs: deskNowMs,
         })
       : globalNeedsYou),
-    [scopeActive, findings, deskScope.asks, deskScope.permissionCards, deskNowMs, globalNeedsYou],
+    [projectScopeActive, findings, deskScope.asks, deskScope.permissionCards, deskNowMs, globalNeedsYou],
   );
   const needsTaskIds = useMemo(
     () => needsYouList.items.flatMap((item) => (item.taskId ? [item.taskId] : [])),
@@ -1245,7 +1247,7 @@ export function AvatarDock({
           it has no box (`display: contents`), so the column's stack is what it always was. */}
       <div className="avatar-desk-left">
         <WaitingTray
-          asks={scopeActive ? deskScope.asks : asks}
+          asks={asks}
           submit={operatorAsks.submit}
           nowMs={deskNowMs}
           dockRef={dockRef}
@@ -1253,7 +1255,7 @@ export function AvatarDock({
           needsYou={needsYouList}
           findings={findings}
           allAsks={scopedAllAsks}
-          {...(scopeActive ? { permissionCards: deskScope.permissionCards } : {})}
+          {...(projectScopeActive ? { permissionCards: deskScope.permissionCards } : {})}
           {...(onAnswerAsk ? { onAnswerAsk } : {})}
           {...(openTask ? { onOpenTask: openTask } : {})}
           {...(rail && openTask ? { onInspectTask: inspectTask } : {})}
