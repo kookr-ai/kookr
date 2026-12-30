@@ -50,6 +50,8 @@ export function assertKookrDiff(before: FileSnapshot, after: FileSnapshot): void
       || entry === 'timer-health.state.json'
       // The plugin auto-update store is written at server startup (auto-update-store.ts).
       || entry === 'plugin-auto-update.json'
+      // Written by the project sidebar preference store on sync/save (src/core/project-sidebar-store.ts).
+      || entry === 'project-sidebar.json'
       // The task-namer health snapshot is written after the first naming call (task-namer-health.ts, #3616).
       || entry === 'task-namer-health.json'
       // Written when the first achievement unlocks, after the launch that unlocked it has returned
