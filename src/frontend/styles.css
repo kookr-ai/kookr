@@ -6465,6 +6465,11 @@ label.task-share-row {
   position: relative;
 }
 
+.combo-input input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
 .combo-dropdown {
   position: absolute;
   top: 100%;
@@ -9836,6 +9841,7 @@ button.oldest-finding-wait-pill:focus-visible {
    Hidden entirely when healthy; amber/red so they read as attention, not info. */
 .ops-health-pills {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   margin-left: 6px;
