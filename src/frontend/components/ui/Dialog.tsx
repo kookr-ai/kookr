@@ -1,6 +1,11 @@
 import React, { useId, useRef, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { useDialogFocus } from '../../hooks/useDialogFocus.js';
+import {
+  DEFAULT_BACKGROUND_INERT_SELECTOR,
+  useBackgroundInert,
+  useDialogFocus,
+  type InertTarget,
+} from '../../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose.js';
 import { Button } from './Button.js';
 
@@ -17,6 +22,8 @@ export interface DialogProps {
   initialFocusRef?: RefObject<HTMLElement | null>;
   closeOnBackdropClick?: boolean;
   closeLabel?: string;
+  /** Element or selector marked `inert` while open; pass `null` to opt out. */
+  inertTarget?: InertTarget;
   children: React.ReactNode;
   'data-testid'?: string;
 }
@@ -34,6 +41,7 @@ function DialogContent({
   initialFocusRef,
   closeOnBackdropClick = true,
   closeLabel = 'Close',
+  inertTarget = DEFAULT_BACKGROUND_INERT_SELECTOR,
   children,
   'data-testid': testId,
 }: DialogContentProps) {
@@ -43,6 +51,7 @@ function DialogContent({
 
   useEscapeToClose(onClose);
   useDialogFocus({ dialogRef, initialFocusRef });
+  useBackgroundInert(inertTarget, true, dialogRef);
 
   const dialogClasses = ['ui-dialog', size === 'lg' ? 'ui-dialog--lg' : undefined, className]
     .filter(Boolean)

@@ -1372,7 +1372,13 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
           })}
         </div>
 
-        <div className="settings-dialog-body settings-dialog-body--scroll-fade" ref={bodyRef}>
+        <div
+          className="settings-dialog-body settings-dialog-body--scroll-fade"
+          ref={bodyRef}
+          tabIndex={0}
+          role="region"
+          aria-label="Settings content"
+        >
           {/* Always-mounted live region so screen readers reliably announce the
               no-results state when it appears (text is toggled, not the node). */}
           <div className="settings-search-empty" role="status" aria-live="polite">

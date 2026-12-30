@@ -568,7 +568,7 @@ export function TopBar({
       <div className="topbar-left topbar-zone-left">
         <span className="logo">
           <img src="/kookr-mark-32.png" alt="" aria-hidden="true" width={18} height={18} className="logo-mark" />
-          KOOKR
+          <span className="logo-wordmark">KOOKR</span>
         </span>
         {!compact && (
           <span className="topbar-breadcrumb" data-testid="topbar-breadcrumb">
@@ -976,6 +976,7 @@ export function TopBar({
               type="button"
               className="mode-chip"
               data-testid="permission-mode-chip"
+              aria-label={bypassScopeLabel}
               aria-expanded={showBypassPopover}
               aria-controls="bypass-popover"
               title="Bypass mode: new agent launches run without permission prompts"
@@ -985,7 +986,7 @@ export function TopBar({
               }}
             >
               <ShieldIcon />
-              <span>{bypassScopeLabel}</span>
+              <span className="mode-chip-label">{bypassScopeLabel}</span>
             </button>
             {showBypassPopover && (
               <div

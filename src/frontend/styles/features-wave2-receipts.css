@@ -19,7 +19,7 @@
     color: var(--text-v2-body, #c4cede);
     font-size: 14px;
     line-height: 1.45;
-    overflow: hidden;
+    min-width: 0;
   }
 
   .receipt-card--compact {
@@ -42,15 +42,25 @@
 
   .receipt-card__summary {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 16px;
+    gap: 8px 16px;
+    min-width: 0;
     padding: 14px 16px;
     cursor: pointer;
     list-style: none;
     background: var(--surface-panel, #10151f);
     transition: background-color 120ms ease;
     min-height: 44px;
+  }
+
+  .receipt-card:not([open]) .receipt-card__summary {
+    border-radius: inherit;
+  }
+
+  .receipt-card[open] .receipt-card__summary {
+    border-radius: 8px 8px 0 0;
   }
 
   .receipt-card--compact .receipt-card__summary {
@@ -176,6 +186,7 @@
   .receipt-card__body {
     display: flex;
     flex-direction: column;
+    min-width: 0;
     border-top: 1px solid var(--border-subtle, #1f2738);
   }
 
@@ -261,9 +272,10 @@
 
   .receipt-command {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px 12px;
     padding: 8px 12px;
     background: var(--surface-input, #141a26);
     border: 1px solid var(--border-subtle, #1f2738);
@@ -283,9 +295,11 @@
 
   .receipt-command__status {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     flex-shrink: 0;
+    min-width: 0;
     font-variant-numeric: tabular-nums;
   }
 
@@ -408,6 +422,12 @@
     border-color: var(--truth-ok-border, rgba(52, 211, 153, 0.35));
   }
 
+  a.receipt-pr-pill {
+    min-height: 32px;
+    padding: 4px 12px;
+    box-sizing: border-box;
+  }
+
   a.receipt-pr-pill:hover {
     border-color: var(--accent-teal, #2dd4bf);
   }
@@ -456,10 +476,12 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px 12px;
+    min-width: 0;
     padding: 12px 16px;
     background: var(--surface-panel, #10151f);
     border-top: 1px solid var(--border-subtle, #1f2738);
+    border-radius: 0 0 8px 8px;
   }
 
   .receipt-card--compact .receipt-card__actions {
@@ -471,6 +493,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
+    min-width: 0;
   }
 
   .receipt-kbd {
@@ -493,6 +516,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
+    min-width: 0;
     color: var(--text-v2-muted, #94a1ba);
     font-size: 12px;
   }
@@ -863,6 +887,7 @@
 
   @media (max-width: 767px), (pointer: coarse) {
     .receipt-card__buttons .ui-btn,
+    a.receipt-pr-pill,
     .receipt-audit-link,
     .unverified-queue__toggle,
     .unverified-queue__item,

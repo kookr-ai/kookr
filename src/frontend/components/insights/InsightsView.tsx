@@ -172,7 +172,12 @@ function CostDistributionScatter({
           No priced task spend recorded for this window yet.
         </div>
       ) : (
-        <div className="insights-scatter-wrap">
+        <div
+          className="insights-scatter-wrap"
+          tabIndex={0}
+          role="region"
+          aria-label={`Cost distribution scatter chart across ${pricedTasks.length} priced tasks`}
+        >
           <svg
             className="insights-scatter-svg"
             viewBox={`0 0 ${width} ${height}`}

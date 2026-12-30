@@ -18,6 +18,16 @@
     border-radius: 8px;
   }
 
+  .settings-dialog-body {
+    padding-bottom: 16px;
+    scroll-padding-bottom: 72px;
+  }
+
+  .settings-dialog-body:focus-visible {
+    outline: 2px solid var(--accent-teal, #2dd4bf);
+    outline-offset: -2px;
+  }
+
   .settings-dialog-body--scroll-fade {
     flex: 1 1 auto;
     min-height: 0;
@@ -72,16 +82,15 @@
   }
 
   .settings-dialog-footer {
-    position: sticky;
-    bottom: 0;
+    position: relative;
     z-index: var(--z-sticky, 200);
     flex-shrink: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 12px 16px;
-    margin-top: 0;
+    padding: 12px 24px;
+    margin: 0 -24px -24px;
     background: var(--surface-panel, #10151f);
     border-top: 1px solid var(--border-subtle, #1f2738);
   }
@@ -701,6 +710,15 @@
       max-height: 92dvh;
       border-radius: 8px 8px 0 0;
       padding-bottom: env(safe-area-inset-bottom, 0);
+    }
+
+    .settings-dialog {
+      padding-bottom: 0;
+    }
+
+    .settings-dialog-footer {
+      margin: 0 -16px 0;
+      padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0));
     }
 
     .quick-launch-drawer {

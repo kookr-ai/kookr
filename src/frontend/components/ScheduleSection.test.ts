@@ -88,12 +88,16 @@ describe('ScheduleSection collapsed-state persistence', () => {
     // Default is collapsed; click expands and writes "0", click again collapses and writes "1".
     root = render(container, [makeSchedule()]);
 
-    const header = container.querySelector('.section-header') as HTMLElement;
+    const header = container.querySelector('.section-header') as HTMLButtonElement;
+    expect(header.tagName).toBe('BUTTON');
+    expect(header.type).toBe('button');
+    expect(header.getAttribute('aria-expanded')).toBe('false');
     act(() => {
       header.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
 
     expect(localStorage.getItem(SCHEDULE_SECTION_COLLAPSED_KEY)).toBe('0');
+    expect(header.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelectorAll('.schedule-row').length).toBe(1);
 
     act(() => {
@@ -101,6 +105,7 @@ describe('ScheduleSection collapsed-state persistence', () => {
     });
 
     expect(localStorage.getItem(SCHEDULE_SECTION_COLLAPSED_KEY)).toBe('1');
+    expect(header.getAttribute('aria-expanded')).toBe('false');
     expect(container.querySelectorAll('.schedule-row').length).toBe(0);
   });
 

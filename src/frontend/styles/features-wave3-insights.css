@@ -12,6 +12,10 @@
   .quota-pill {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
+    min-width: 0;
+    max-width: 240px;
+    flex: 0 0 auto;
     min-height: 32px;
     max-height: 44px;
     padding: 0 12px;
@@ -24,6 +28,23 @@
     line-height: 1.2;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+    overflow: hidden;
+  }
+
+  @media (min-width: 1440px) {
+    .topbar .quota-pill {
+      width: 230px;
+      max-width: 230px;
+      flex: 0 0 230px;
+    }
+  }
+
+  @media (min-width: 768px) and (max-width: 1439px) {
+    .topbar .quota-pill {
+      width: 164px;
+      max-width: 164px;
+      flex: 0 0 164px;
+    }
   }
 
   button.quota-pill {
@@ -43,8 +64,10 @@
   }
 
   .quota-pill__text {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* --- Insights & System Route Shell --- */
@@ -295,7 +318,15 @@
 
   .insights-scatter-wrap {
     width: 100%;
+    min-height: 220px;
+    aspect-ratio: 560 / 220;
     overflow-x: auto;
+  }
+
+  .insights-scatter-wrap:focus-visible {
+    outline: 2px solid var(--accent-teal, #2dd4bf);
+    outline-offset: 2px;
+    border-radius: 4px;
   }
 
   .insights-scatter-svg {

@@ -3,8 +3,14 @@
 import React, { act, StrictMode, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { useDialogFocus } from './useDialogFocus.js';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  hasBackgroundInert,
+  setBackgroundInert,
+  subscribeBackgroundInert,
+  useBackgroundInert,
+  useDialogFocus,
+} from './useDialogFocus.js';
 
 function flush() {
   return act(async () => {
@@ -336,4 +342,128 @@ describe('useDialogFocus', () => {
       expect(document.activeElement).toBe(opener);
     });
   });
+});
+
+describe('setBackgroundInert / useBackgroundInert', () => {
+  let roots: Root[] = [];
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+
+  afterEach(async () => {
+    for (const root of roots) {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+    roots = [];
+    document.body.innerHTML = '';
+  });
+
+  test('ref-counts stacked locks, notifies subscribers, and releases idempotently', () => {
+    const bg = document.createElement('div');
+    bg.dataset.testid = 'app-dashboard';
+    document.body.appendChild(bg);
+
+    const listener = vi.fn();
+    const unsubscribe = subscribeBackgroundInert(listener);
+
+    try {
+      expect(hasBackgroundInert()).toBe(false);
+      expect(bg.inert).toBe(false);
+
+      const noop = setBackgroundInert(bg, false);
+      noop();
+      expect(hasBackgroundInert()).toBe(false);
+      expect(listener).not.toHaveBeenCalled();
+
+      const releaseA = setBackgroundInert('[data-testid="app-dashboard"]', true);
+      expect(bg.inert).toBe(true);
+      expect(hasBackgroundInert()).toBe(true);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      const releaseB = setBackgroundInert(bg, true);
+      expect(bg.inert).toBe(true);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      // Releasing A twice must not decrement B's lock.
+      releaseA();
+      releaseA();
+      expect(bg.inert).toBe(true);
+      expect(hasBackgroundInert()).toBe(true);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      releaseB();
+      expect(bg.inert).toBe(false);
+      expect(hasBackgroundInert()).toBe(false);
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  test('restores a target that was already inert before acquisition', () => {
+    const bg = document.createElement('div');
+    bg.inert = true;
+    document.body.appendChild(bg);
+
+    const release = setBackgroundInert(bg, true);
+    expect(bg.inert).toBe(true);
+    release();
+    expect(bg.inert).toBe(true);
+    expect(hasBackgroundInert()).toBe(false);
+  });
+
+  test('skips targets that contain the dialog element (non-portalled safety)', () => {
+    const bg = document.createElement('div');
+    const dialog = document.createElement('div');
+    bg.appendChild(dialog);
+    document.body.appendChild(bg);
+
+    const release = setBackgroundInert(bg, true, dialog);
+    expect(bg.inert).toBe(false);
+    expect(hasBackgroundInert()).toBe(false);
+    release();
+    expect(bg.inert).toBe(false);
+  });
+
+  test.each([false, true])(
+    'useBackgroundInert inerts external background for portalled dialogs and cleans up (StrictMode: %s)',
+    async (strict) => {
+      const bg = document.createElement('div');
+      bg.dataset.testid = 'app-dashboard';
+      document.body.appendChild(bg);
+
+      function PortalledModal() {
+        const dialogRef = useRef<HTMLDivElement>(null);
+        useBackgroundInert('[data-testid="app-dashboard"]', true, dialogRef);
+        return createPortal(
+          <div ref={dialogRef} role="dialog" aria-modal="true">Modal</div>,
+          document.body,
+        );
+      }
+
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      roots.push(root);
+
+      const render = (open: boolean) => {
+        const tree = open ? <PortalledModal /> : null;
+        root.render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+      };
+
+      await act(async () => { render(true); });
+      await flush();
+      expect(bg.inert).toBe(true);
+      expect(hasBackgroundInert()).toBe(true);
+
+      await act(async () => { render(false); });
+      await flush();
+      expect(bg.inert).toBe(false);
+      expect(hasBackgroundInert()).toBe(false);
+    },
+  );
 });
