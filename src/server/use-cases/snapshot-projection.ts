@@ -369,6 +369,7 @@ function enrichLiveState(
   if (task.tokenUsage) {
     state.tokenUsage = task.tokenUsage;
   }
+  if (task.hardCapUsd !== undefined) state.hardCapUsd = task.hardCapUsd;
   if (task.launchIntent?.model) state.requestedModel = task.launchIntent.model;
   const latestCompletionSignal = deriveLatestCompletionSignal({
     taskId: meta.taskId,
@@ -433,6 +434,7 @@ function buildPendingTaskEntry(task: Task): AgentState {
     description: displayPrompt,
     cwd: task.cwd,
     agentType: task.agentType,
+    ...(task.hardCapUsd !== undefined ? { hardCapUsd: task.hardCapUsd } : {}),
     ...(task.launchIntent?.model ? { requestedModel: task.launchIntent.model } : {}),
     ...(taskCreatedAt ? { startedAt: taskCreatedAt } : {}),
     playbookId: task.playbookId,
@@ -489,6 +491,7 @@ function buildTerminalTaskEntry(task: Task): AgentState {
     projectDisplayLabel: projectDisplayLabel({ projectId: task.projectId, cwd: lastSession?.cwd ?? task.cwd }),
     priority: task.priority,
     tokenUsage: task.tokenUsage,
+    ...(task.hardCapUsd !== undefined ? { hardCapUsd: task.hardCapUsd } : {}),
     ...(task.launchIntent?.model ? { requestedModel: task.launchIntent.model } : {}),
     gitBranch: lastSession?.gitBranch,
     gitCommit: lastSession?.gitCommit,

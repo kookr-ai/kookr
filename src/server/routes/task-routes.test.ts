@@ -41,7 +41,7 @@ vi.mock('../../core/lesson-decision.js', async (importActual) => {
   };
 });
 
-import { launchTask, ChromeValidationError, CwdValidationError, DrainModeError, EffortValidationError, AgentBlacklistedError, GrokAuthUnavailableError, ModelValidationError, ProfileValidationError, PendingQueueFullError, SpawnBurstLimitError, HostLoadAdmissionError, QuotaHeadroomAdmissionError } from '../launch-service.js';
+import { launchTask, ChromeValidationError, CwdValidationError, DrainModeError, EffortValidationError, HardCapValidationError, LaunchWorktreeError, AgentBlacklistedError, GrokAuthUnavailableError, ModelValidationError, ProfileValidationError, PendingQueueFullError, SpawnBurstLimitError, HostLoadAdmissionError, QuotaHeadroomAdmissionError } from '../launch-service.js';
 import { deleteTask } from '../use-cases/delete-task.js';
 import { resolveTaskLessonDecision } from '../../core/lesson-decision.js';
 import { registerTaskRoutes } from './task-routes.js';
@@ -1996,6 +1996,77 @@ Phase {{phase}}: {{prompt}}
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ code: 'invalid_chrome' });
     expect(launchTask).not.toHaveBeenCalled();
+  });
+
+  test('validates and forwards hardCapUsd and newWorktree and maps worktree errors', async () => {
+    const taskStore = new TaskStore();
+    mockRouteLaunchTask(taskStore);
+
+    const okRes = await mkApp(mkLoopDeps(taskStore)).request('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'p', cwd: '/cwd', hardCapUsd: 7.5, newWorktree: true }),
+    });
+    expect(okRes.status).toBe(201);
+    expect(launchTask).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      hardCapUsd: 7.5,
+      newWorktree: true,
+    }));
+
+    vi.mocked(launchTask).mockClear();
+    for (const badCap of [0, -2, '5', null]) {
+      const badRes = await mkApp(mkLoopDeps(taskStore)).request('/api/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'p', cwd: '/cwd', hardCapUsd: badCap }),
+      });
+      expect(badRes.status).toBe(400);
+      expect(await badRes.json()).toMatchObject({ code: 'invalid_hard_cap' });
+    }
+    const badWtRes = await mkApp(mkLoopDeps(taskStore)).request('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'p', cwd: '/cwd', newWorktree: 'true' }),
+    });
+    expect(badWtRes.status).toBe(400);
+    expect(await badWtRes.json()).toMatchObject({ code: 'invalid_new_worktree' });
+    expect(launchTask).not.toHaveBeenCalled();
+
+    vi.mocked(launchTask).mockRejectedValueOnce(new HardCapValidationError());
+    const errCap = await mkApp(mkLoopDeps(taskStore)).request('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'p', cwd: '/cwd', hardCapUsd: 1 }),
+    });
+    expect(errCap.status).toBe(400);
+    expect(await errCap.json()).toMatchObject({ code: 'invalid_hard_cap' });
+
+    vi.mocked(launchTask).mockRejectedValueOnce(new LaunchWorktreeError('new_worktree_requires_git_repo', 'not a git repo'));
+    const errNonGit = await mkApp(mkLoopDeps(taskStore)).request('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'p', cwd: '/cwd', newWorktree: true }),
+    });
+    expect(errNonGit.status).toBe(400);
+    expect(await errNonGit.json()).toMatchObject({ code: 'new_worktree_requires_git_repo' });
+
+    vi.mocked(launchTask).mockRejectedValueOnce(new LaunchWorktreeError('new_worktree_unborn_repo', 'unborn'));
+    const errUnborn = await mkApp(mkLoopDeps(taskStore)).request('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'p', cwd: '/cwd', newWorktree: true }),
+    });
+    expect(errUnborn.status).toBe(400);
+    expect(await errUnborn.json()).toMatchObject({ code: 'new_worktree_unborn_repo' });
+
+    vi.mocked(launchTask).mockRejectedValueOnce(new LaunchWorktreeError('new_worktree_failed', 'git failed'));
+    const errFailed = await mkApp(mkLoopDeps(taskStore)).request('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'p', cwd: '/cwd', newWorktree: true }),
+    });
+    expect(errFailed.status).toBe(500);
+    expect(await errFailed.json()).toMatchObject({ code: 'new_worktree_failed' });
   });
 
   test('maps AgentBlacklistedError to 403 with code agent_blacklisted (issue #3025)', async () => {

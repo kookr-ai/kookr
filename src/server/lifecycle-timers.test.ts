@@ -1386,6 +1386,102 @@ describe('startLifecycleTimers budget threshold wiring', () => {
       clearAllTimers(handles);
     }
   });
+
+  test('triggers reactive hard-cap enforcement with supervisor reason and skips unpriced/zero cost or duplicate stops', async () => {
+    vi.useFakeTimers();
+    const taskStore = new TaskStore();
+    const cappedTask = taskStore.createTask({
+      prompt: 'capped task',
+      cwd: '/tmp',
+      hardCapUsd: 10,
+    });
+    taskStore.addSession(cappedTask.id, aSession({ tmuxSession: 'agent-capped', lastStatus: 'running' }));
+    const unpricedTask = taskStore.createTask({
+      prompt: 'unpriced task',
+      cwd: '/tmp',
+      agentType: 'agy-cli',
+      hardCapUsd: 10,
+    });
+    taskStore.addSession(unpricedTask.id, aSession({ tmuxSession: 'agent-unpriced', lastStatus: 'running' }));
+
+    let resolveStop!: () => void;
+    const stopPromise = new Promise<void>((resolve) => { resolveStop = resolve; });
+    const onHardCapExceeded = vi.fn(async () => { await stopPromise; });
+    const queue = new AttentionQueue();
+    const handles = startLifecycleTimers({
+      monitor: {
+        getSnapshot: () => [],
+        getAgentEvents: () => [],
+        applyWatchdogVerdict: vi.fn(),
+        sampleFindingEvidence: vi.fn(),
+        getCurrentAnomaly: vi.fn(),
+      } as any,
+      taskStore,
+      queue,
+      adapter: { captureDisplay: vi.fn(async () => '') } as any,
+      adapterRegistry: {} as any,
+      tokenTracker: {
+        scanGrowth: vi.fn(async () => []),
+        scanAll: vi.fn(async () => undefined),
+        getTrackedTaskIds: vi.fn(() => [cappedTask.id, unpricedTask.id]),
+        getUsage: vi.fn((id: string) => ({
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: id === cappedTask.id ? 10.25 : 0,
+        })),
+      } as any,
+      watchdog: {
+        getTrackedAgents: vi.fn(() => []),
+        recordTokenActivity: vi.fn(),
+        tick: vi.fn(),
+      } as any,
+      hookWatcher: { drainNow: vi.fn(async () => undefined) } as any,
+      terminalBackend: { listSessions: vi.fn(async () => []) } as any,
+      hooksDir: '/tmp/hooks',
+      tasksFile: '/tmp/tasks.json',
+      serverCwd: '/tmp/repo',
+      saveIntervalMs: 60_000,
+      livenessIntervalMs: 60_000,
+      broadcastToAll: vi.fn(),
+      onHardCapExceeded,
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onHardCapExceeded).toHaveBeenCalledTimes(1);
+      expect(onHardCapExceeded).toHaveBeenCalledWith(
+        expect.objectContaining({ id: cappedTask.id }),
+        expect.objectContaining({
+          reason: 'supervisor',
+          detail: expect.stringContaining('overshoot by one turn'),
+        }),
+      );
+      const updatedCapped = taskStore.getTask(cappedTask.id)!;
+      expect(updatedCapped.hardCapTriggeredAt).toBeTruthy();
+      expect(updatedCapped.hardCapObservedUsd).toBe(10.25);
+      expect(taskStore.getTask(unpricedTask.id)?.hardCapTriggeredAt).toBeUndefined();
+      expect(queue.getAll()).toEqual([
+        expect.objectContaining({
+          agentId: 'agent-capped',
+          anomaly: expect.objectContaining({
+            type: 'budget_exceeded',
+            severity: 'critical',
+          }),
+        }),
+      ]);
+
+      // Advancing while the first stop is still in flight must not double-trigger.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onHardCapExceeded).toHaveBeenCalledTimes(1);
+      resolveStop();
+      await Promise.resolve();
+    } finally {
+      resolveStop();
+      clearAllTimers(handles);
+    }
+  });
 });
 
 describe('startLifecycleTimers token usage scan', () => {

@@ -724,6 +724,10 @@ export type ClientMessage =
       metadataIntent?: TaskMetadataIntent;
       /** Explicit user-relaunch lineage; never inferred from prompt/cwd. */
       parentTaskId?: string;
+      /** Optional per-run hard spend cap in USD (reactive stop once observed cost reaches this amount). */
+      hardCapUsd?: number;
+      /** When true, create an isolated git worktree and branch from the repo base ref on launch. */
+      newWorktree?: boolean;
     }
   | {
       type: 'completeTask';

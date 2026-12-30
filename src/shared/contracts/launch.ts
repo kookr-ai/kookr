@@ -213,6 +213,17 @@ export interface LaunchOpts {
    */
   priorAgentSubstitutions?: readonly AgentSubstitutionHop[];
   /**
+   * Optional per-run hard spend cap in USD. Reactive enforcement stops the task
+   * with `terminationReason: 'supervisor'` once observed `costUsd` reaches this
+   * threshold (one turn may overshoot).
+   */
+  hardCapUsd?: number;
+  /**
+   * When true, Kookr creates an isolated git worktree and branch from the
+   * repository's base ref before starting the task.
+   */
+  newWorktree?: boolean;
+  /**
    * Extra agent types to deprioritize for THIS launch only (issue #3085).
    * Merged with the process-wide boot-latency deprioritization when resolving
    * the `round-robin` sentinel (and a pinned-agent fallback), so a low-cadence

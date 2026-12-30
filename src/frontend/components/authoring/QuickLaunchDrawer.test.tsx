@@ -237,8 +237,12 @@ describe('QuickLaunchDrawer', () => {
     const capInput = container.querySelector<HTMLInputElement>('input[aria-label="Hard cap ($/run)"]')!;
     const wtBtn = container.querySelector<HTMLButtonElement>('.quick-launch-drawer__wt-toggle')!;
     expect(capInput.disabled).toBe(true);
+    expect(capInput.placeholder).toBe('Unavailable');
+    expect(capInput.title).toBe('Server-enforced per-run hard caps unavailable');
     expect(wtBtn.disabled).toBe(true);
-    expect(wtBtn.textContent).toContain('Wave 3');
+    expect(wtBtn.textContent).toContain('Unavailable');
+    expect(wtBtn.textContent).not.toContain('Wave 3');
+    expect(wtBtn.title).toBe('Isolated worktree creation unavailable');
 
     const goal = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Task goal"]')!;
     act(() => setControlValue(goal, 'Keep this draft on rejection'));
@@ -300,5 +304,31 @@ describe('QuickLaunchDrawer', () => {
     expect(events).toHaveLength(1);
     expect(events[0]?.state).toBe('failed');
     expect(events[0]?.summary).toContain('launch did not run');
+  });
+
+  test('treats 0 or negative hard cap input as no cap (null)', () => {
+    const onLaunch = vi.fn();
+    act(() => {
+      root.render(
+        <QuickLaunchDrawer
+          open
+          onClose={vi.fn()}
+          onLaunch={onLaunch}
+        />,
+      );
+    });
+
+    const goal = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Task goal"]')!;
+    const cap = container.querySelector<HTMLInputElement>('input[aria-label="Hard cap ($/run)"]')!;
+    const launchBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Launch') && !b.textContent?.includes('Keep'))!;
+
+    act(() => {
+      setControlValue(goal, 'No cap when zero');
+      setControlValue(cap, '0');
+    });
+    act(() => launchBtn.click());
+    expect(onLaunch).toHaveBeenCalledTimes(1);
+    expect(onLaunch.mock.calls[0][0].hardCapUsd).toBeNull();
+    expect(onLaunch.mock.calls[0][0].newWorktree).toBe(true);
   });
 });

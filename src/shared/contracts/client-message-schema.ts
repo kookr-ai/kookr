@@ -181,6 +181,8 @@ const ClientMessageSchemaImpl = z.union([
     disableDedup: z.boolean().optional(),
     metadataIntent: z.literal('keep_as_duplicate').optional(),
     parentTaskId: z.string().min(1).optional(),
+    hardCapUsd: z.number().finite().positive().optional(),
+    newWorktree: z.boolean().optional(),
   }).superRefine((val, ctx) => {
     if (val.disableDedup === true && val.metadataIntent !== 'keep_as_duplicate') {
       ctx.addIssue({

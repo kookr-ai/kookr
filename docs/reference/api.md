@@ -413,7 +413,32 @@ GET /api/tasks?limit=50&offset=100
 
 `prompt` (required, except for a `playbook` launch, see below) and `cwd` (required) plus optional `criteria`, `parentTaskId`,
 `agentType`, `modelTier`, `effort`, `model`, `profile`, `claudeAccount`, `chrome`, `issue`, `disableDedup`, `metadata`,
-`dependencies`, `autoCloseOnSignal`, `unattended`, `idempotencyKey`, and `playbook`.
+`dependencies`, `autoCloseOnSignal`, `unattended`, `hardCapUsd`, `newWorktree`, `idempotencyKey`, and `playbook`.
+
+`hardCapUsd` (optional, positive finite number) sets a reactive per-run spend
+cap in USD. During the 5-second token-scan tick, once the task's observed
+`tokenUsage.costUsd` reaches `hardCapUsd`, Kookr records `hardCapTriggeredAt`
+and `hardCapObservedUsd`, emits a critical `budget_exceeded` anomaly, and stops
+the task with `terminationReason: "supervisor"` (non-recoverable so crash
+recovery will not auto-relaunch it). Because usage is observed after turns
+complete, one turn may overshoot the cap. Zero, negative, or non-finite values
+return `400 {"error", "code": "invalid_hard_cap"}`. Unpriced agents such as
+`agy-cli` receive a `launchNote` explaining that enforcement only triggers if a
+positive finite `costUsd` is reported.
+
+`newWorktree` (optional, boolean) asks Kookr to create an isolated git worktree
+under `<kookrDir>/task-worktrees/<repoBase>-<shortUuid>` on branch
+`kookr/task-<shortUuid>` from the repository's base ref (`origin/HEAD`,
+`origin/main`, `origin/staging`, `origin/master`, then `main`, `master`, or
+`HEAD`) before starting the task. Non-git directories return
+`400 {"error", "code": "new_worktree_requires_git_repo"}`, unborn repositories
+return `400 {"error", "code": "new_worktree_unborn_repo"}`, non-boolean values
+return `400 {"error", "code": "invalid_new_worktree"}`, and git creation
+failures return `500 {"error", "code": "new_worktree_failed"}`. If the main
+checkout has uncommitted changes, Kookr attaches a `launchNote` warning that
+those edits are excluded from the new worktree. The task's prompt guidance
+instructs the agent to work directly inside the created worktree rather than
+creating a nested one.
 
 `agentType: "opencode"` launches the opt-in opencode agent. It is only
 available when the server runs with `KOOKR_OPENCODE_ENABLED=1` and the pinned
@@ -2061,7 +2086,7 @@ delta sequence number.
 | `skipAll` | Skip findings for multiple agents. | `agentIds` |
 | `snooze` | Snooze monitoring or attention for an agent. | `agentId`, `durationMs`, optional `taskId`, `reason`, `resumeMonitoring` |
 | `cancelSnooze` | Wake a snoozed agent. | `agentId`, optional `taskId` |
-| `launch` | Launch a new task. | `prompt`, `cwd`, optional `criteria`, `agentType`, `dependencies`, `dictationSubmissionId` (UUID for a corpus submission receipt), `parentTaskId` (user-relaunch lineage), `disableDedup`, `metadataIntent` (`keep_as_duplicate`, required when `disableDedup` is true) |
+| `launch` | Launch a new task. | `prompt`, `cwd`, optional `criteria`, `agentType`, `dependencies`, `dictationSubmissionId` (UUID for a corpus submission receipt), `parentTaskId` (user-relaunch lineage), `disableDedup`, `metadataIntent` (`keep_as_duplicate`, required when `disableDedup` is true), `hardCapUsd` (positive finite per-run USD cap), `newWorktree` (boolean; create an isolated git worktree on launch) |
 | `completeTask` | Mark a task complete, optionally with feedback, reflection request, or worktree cleanup override. | `taskId`, optional `feedback`, `requestReflect`, `cleanupWorktree` |
 | `setTaskFeedback` | Save feedback for an existing task. | `taskId`, `feedback` |
 | `requestTaskReflect` | Start task reflection from thumbs-up/down feedback. | `taskId`, `direction` |

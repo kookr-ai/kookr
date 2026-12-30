@@ -31,6 +31,7 @@ export interface LaunchIntentOptions extends LaunchIntentPins {
   idempotencyKey?: string;
   profile?: string;
   issue?: number;
+  hardCapUsd?: number;
 }
 
 export type PersistedLaunchIntentValidation =
@@ -53,6 +54,7 @@ export function buildTaskLaunchIntent(agentType: AgentType, options: LaunchInten
     ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     ...(options.profile !== undefined ? { profile: options.profile } : {}),
     ...(options.issue !== undefined ? { issue: options.issue } : {}),
+    ...(options.hardCapUsd !== undefined ? { hardCapUsd: options.hardCapUsd } : {}),
   };
 }
 
@@ -171,6 +173,13 @@ export function validatePersistedLaunchIntent(
       detail: 'launch intent issue must be a positive integer when present',
     };
   }
+  if (candidate.hardCapUsd !== undefined && (typeof candidate.hardCapUsd !== 'number' || !Number.isFinite(candidate.hardCapUsd) || candidate.hardCapUsd <= 0)) {
+    return {
+      ok: false,
+      reason: 'malformed_launch_intent',
+      detail: 'launch intent hardCapUsd must be a positive finite number when present',
+    };
+  }
   if (candidate.ralphVerdictEnv !== undefined && typeof candidate.ralphVerdictEnv !== 'boolean') {
     return {
       ok: false,
@@ -207,6 +216,7 @@ export function validatePersistedLaunchIntent(
       ...(candidate.idempotencyKey !== undefined ? { idempotencyKey: candidate.idempotencyKey } : {}),
       ...(candidate.profile !== undefined ? { profile: candidate.profile } : {}),
       ...(candidate.issue !== undefined ? { issue: candidate.issue } : {}),
+      ...(candidate.hardCapUsd !== undefined ? { hardCapUsd: candidate.hardCapUsd } : {}),
     }),
   };
 }
@@ -249,6 +259,7 @@ export function launchIntentFingerprint(intent: unknown): string | undefined {
     // byte-identical to those persisted before profiles existed.
     ...(raw.profile !== undefined ? [['profile', raw.profile]] : []),
     ...(raw.issue !== undefined ? [['issue', raw.issue]] : []),
+    ...(raw.hardCapUsd !== undefined ? [['hardCapUsd', raw.hardCapUsd]] : []),
   ]);
 }
 

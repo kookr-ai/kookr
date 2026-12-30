@@ -108,6 +108,8 @@ export interface AgentState {
   /** Account automatic failover moved this task off; shown as "Moved from X to Y". Absent when it never moved or moved back. */
   claudeMovedFrom?: string;
   tokenUsage?: TokenUsage;
+  /** Optional per-run hard spend cap in USD configured at launch. */
+  hardCapUsd?: number;
   /**
    * Model pinned at launch (`launchIntent.model`), as the operator requested
    * it. Absent when no pin was set and the agent used its own default. The

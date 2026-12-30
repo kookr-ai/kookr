@@ -102,7 +102,7 @@ function deliveryGateSentence(deliveryPolicy: DeliveryPolicy): string {
   return "After committing, don't end your turn silently — unless the task already told you to deliver, ask the user whether to push the branch and open a PR.";
 }
 
-async function resolveRemoteWorktreeBase(cwd: string): Promise<string | null> {
+export async function resolveRemoteWorktreeBase(cwd: string): Promise<string | null> {
   const originHead = await gitIn(cwd, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD');
   if (originHead?.startsWith('origin/')) return originHead;
 
@@ -171,15 +171,34 @@ function buildGuidance(
   return guidance.join('\n');
 }
 
+export interface WorktreeGuardrailOptions {
+  /** True when Kookr already created a dedicated worktree for this launch. */
+  alreadyIsolated?: boolean;
+}
+
+function buildIsolatedGuidance(deliveryPolicy: DeliveryPolicy): string {
+  return [
+    'Kookr created a dedicated isolated git worktree and branch for this task from the repository base ref. Perform all tracked-file edits, commits, and pushes directly in your current working directory — do NOT create another nested worktree or commit to the main checkout.',
+    `- When an investigation or analysis wraps up and the task hasn't already fixed the path forward, pick a right-sized next step from the evidence and execute it autonomously without presenting a menu of options (implement now for a small change, open an issue for a medium one, draft an RFC or umbrella issue for a large one). Do not stop after the diagnosis to ask which path to take when the size is already clear from the evidence. Carry the chosen path through its required follow-up (RFC iterative review when drafting; planned implementation slices when the diagnosis warrants them and delivery rules allow). Report what you chose and why. Ask only when the right size is genuinely ambiguous or a product/scope choice cannot be justified from the evidence.`,
+    `- ${deliveryGateSentence(deliveryPolicy)}`,
+    SELF_REPORT_GUIDANCE,
+  ].join('\n');
+}
+
 export async function applyWorktreeGuardrails(
   prompt: string,
   cwd: string,
   deliveryPolicy: DeliveryPolicy = 'pre-authorized',
+  options: WorktreeGuardrailOptions = {},
 ): Promise<string> {
   if (!prompt.trim() || hasWorktreeGuardrails(prompt)) return prompt;
 
   const context = await getCheckoutContext(cwd);
   if (!context) return prompt;
+
+  if (options.alreadyIsolated) {
+    return `${buildIsolatedGuidance(deliveryPolicy)}\n\n${prompt}`;
+  }
 
   const branchLabel = await readBranchLabel(cwd);
   const worktreeBaseRef = await resolveRemoteWorktreeBase(cwd);

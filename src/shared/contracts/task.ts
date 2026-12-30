@@ -230,6 +230,8 @@ export interface TaskLaunchIntent {
   profile?: string;
   /** opencode issue number the worker closes (KOOKR_OPENCODE_ISSUE); part of the launch identity. */
   issue?: number;
+  /** Optional per-run hard spend cap in USD, retained across deferred promotion. */
+  hardCapUsd?: number;
 }
 
 export type LaunchDependencyState = 'healthy' | 'degraded' | 'unknown' | 'half_open';

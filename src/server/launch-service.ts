@@ -67,7 +67,17 @@ import { registerNewAgent, type AgentLifecycleDeps } from './agent-lifecycle.js'
 import { hashPrompt } from './hash-prompt.js';
 import { runLaunchDependencyPreflights } from './launch-dependency-runner.js';
 import { canonicalizeCwd } from './cwd.js';
-import { isAbsolute } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import {
+  LaunchWorktreeError,
+  createLaunchWorktree,
+  isLaunchWorktreeError,
+  rollbackLaunchWorktree,
+  validateLaunchWorktreeEligibility,
+  type CreatedLaunchWorktree,
+  type LaunchWorktreeEligibility,
+} from './launch-worktree.js';
 import { normalizePromptFileReferences } from './prompt-file-paths.js';
 import { applyWorktreeGuardrails, type DeliveryPolicy } from './worktree-guardrails.js';
 import { autoSyncCheckoutForManualLaunch } from './checkout-auto-sync.js';
@@ -125,6 +135,7 @@ export {
   LaunchTimeoutError,
   raceLaunchAgainstTimeout,
 } from './launch-timeout.js';
+export { LaunchWorktreeError, isLaunchWorktreeError } from './launch-worktree.js';
 
 export type { LaunchOpts } from '../shared/contracts/launch.js';
 export type LaunchResult = SharedLaunchResult<Task>;
@@ -287,6 +298,8 @@ export interface LaunchServiceDeps {
    * wiring/tests) ⇒ no audit row (the record + kill still happen).
    */
   auditLogPath?: string;
+  /** Kookr data dir used for server-managed launch worktrees (`<kookrDir>/task-worktrees`). */
+  kookrDir?: string;
   dependencyPreflightRunner?: DependencyPreflightRunner;
   /** Provider-aware circuit that parks launches requiring confirmed-degraded dependencies. */
   launchDependencyAdmission?: LaunchDependencyAdmission;
@@ -948,6 +961,40 @@ export function isCwdValidationError(err: unknown): err is CwdValidationError {
 }
 
 /**
+ * Thrown when `hardCapUsd` is not a positive finite number.
+ * REST maps this to HTTP 400 with `code: 'invalid_hard_cap'`.
+ */
+export class HardCapValidationError extends Error {
+  readonly code = 'invalid_hard_cap';
+  constructor(message = 'hardCapUsd must be a positive finite number') {
+    super(message);
+    this.name = 'HardCapValidationError';
+  }
+}
+
+export function isHardCapValidationError(err: unknown): err is HardCapValidationError {
+  return err instanceof HardCapValidationError;
+}
+
+const AGY_CLI_HARD_CAP_NOTE =
+  'Note: hardCapUsd is configured, but agy-cli does not report token spend in USD by default. '
+  + 'Server-enforced hard-cap stopping only triggers if positive finite costUsd is reported.';
+
+const DIRTY_MAIN_CHECKOUT_NOTE =
+  'Note: the main checkout had uncommitted changes when this isolated worktree was created from the base ref. '
+  + 'Those uncommitted edits are excluded from this worktree.';
+
+function resolveLaunchWorktreesDir(deps: LaunchServiceDeps): string {
+  if (deps.kookrDir) return join(deps.kookrDir, 'task-worktrees');
+  if (deps.auditLogPath) return join(dirname(deps.auditLogPath), 'task-worktrees');
+  return join(homedir(), '.kookr', 'task-worktrees');
+}
+
+function appendLaunchNote(existing: string | undefined, addition: string): string {
+  return existing ? `${existing}\n\n${addition}` : addition;
+}
+
+/**
  * Thrown by {@link launchTask} when a launch would pend at capacity but the
  * pending queue is already at its depth limit (issue #1526 Phase C / C3,
  * FM3). Carries the capacity-ledger snapshot so every surface can render WHY:
@@ -1193,6 +1240,7 @@ export function checkSubmission(
     ralphVerdictEnv?: boolean;
     profile?: string;
     issue?: number;
+    hardCapUsd?: number;
   } = {},
 ): Task | undefined {
   const hash = hashPrompt(prompt);
@@ -1611,11 +1659,23 @@ async function runLaunchPipeline(
       );
     }
   }
+  // Fail fast on an invalid per-run hard cap before any filesystem/git/store work.
+  if (
+    opts.hardCapUsd !== undefined
+    && (typeof opts.hardCapUsd !== 'number' || !Number.isFinite(opts.hardCapUsd) || opts.hardCapUsd <= 0)
+  ) {
+    throw new HardCapValidationError();
+  }
   // Fail fast on a missing working directory (RFC F12) — before dedup, task
   // creation, or any spawn attempt, so the caller gets the actual cause
   // instead of a delayed "dtach socket did not appear" session failure and no
   // cleanup is needed.
   await (deps.validateLaunchCwd ?? assertLaunchCwdExists)(opts.cwd);
+  // Fail fast when `newWorktree: true` targets a non-git or unborn directory,
+  // before running agent selection, dedup, or side effects.
+  const launchWorktreeEligibility: LaunchWorktreeEligibility | undefined = opts.newWorktree
+    ? await validateLaunchWorktreeEligibility(opts.cwd)
+    : undefined;
   const maxActive = deps.getMaxActiveTasks?.() ?? MAX_ACTIVE_TASKS;
   // Resolve the agent for this launch. An explicit per-launch request wins
   // over the configured default; either may be the `round-robin` sentinel,
@@ -1935,6 +1995,9 @@ async function runLaunchPipeline(
   ));
   const launchHealthSummary = summarizeLaunchHealth(dependencyFindings);
   let launchNote = formatLaunchNote(dependencyFindings);
+  if (opts.hardCapUsd !== undefined && agentType === 'agy-cli') {
+    launchNote = appendLaunchNote(launchNote, AGY_CLI_HARD_CAP_NOTE);
+  }
 
   const userPrompt = normalizePromptFileReferences(opts.prompt, opts.cwd);
   const deliveryAuthorization: DeliveryAuthorization = serverOpts.deliveryPolicy ?? 'pre-authorized';
@@ -1943,7 +2006,9 @@ async function runLaunchPipeline(
   // tell it to open a second worktree and push/open/merge a PR, which defeats the gate and the profile.
   const guardedPrompt = opts.profile !== undefined
     ? opts.prompt
-    : await applyWorktreeGuardrails(opts.prompt, opts.cwd, deliveryAuthorization);
+    : await applyWorktreeGuardrails(opts.prompt, opts.cwd, deliveryAuthorization, {
+        alreadyIsolated: Boolean(opts.newWorktree),
+      });
   const effectivePrompt = normalizePromptFileReferences(guardedPrompt, opts.cwd);
   const bypassAllPermissions = (serverOpts.bypassPermissions ?? deps.bypassAllPermissions) === true;
 
@@ -1968,6 +2033,7 @@ async function runLaunchPipeline(
       ralphVerdictEnv: opts.ralphVerdictEnv,
       ...(opts.profile !== undefined ? { profile: opts.profile } : {}),
       ...(opts.issue !== undefined ? { issue: opts.issue } : {}),
+      ...(opts.hardCapUsd !== undefined ? { hardCapUsd: opts.hardCapUsd } : {}),
     }))) {
       const activeDuplicate = await validateDuplicateCandidate(deps, existing);
       if (activeDuplicate) {
@@ -2386,15 +2452,37 @@ async function runLaunchPipeline(
   // a dependency-park note) rather than overwriting it.
   const autoSyncWarning = await maybeAutoSyncCheckoutForManualLaunch(opts, deps);
   if (autoSyncWarning) {
-    launchNote = launchNote ? `${launchNote}\n\n${autoSyncWarning}` : autoSyncWarning;
+    launchNote = appendLaunchNote(launchNote, autoSyncWarning);
   }
+
+  // Create the isolated worktree only AFTER every reject-before-create gate
+  // (dedup, quota, burst, host-load, claim pre-check, pending queue) passes so
+  // rejected launches never leak worktrees or branches.
+  let createdWorktree: CreatedLaunchWorktree | undefined;
+  let worktreeRolledBack = false;
+  const rollbackCreatedWorktree = async (): Promise<void> => {
+    if (!createdWorktree || worktreeRolledBack) return;
+    worktreeRolledBack = true;
+    await rollbackLaunchWorktree(createdWorktree);
+  };
+  if (opts.newWorktree) {
+    createdWorktree = await createLaunchWorktree({
+      cwd: opts.cwd,
+      worktreesDir: resolveLaunchWorktreesDir(deps),
+      eligibility: launchWorktreeEligibility,
+    });
+    if (createdWorktree.mainRepoDirty) {
+      launchNote = appendLaunchNote(launchNote, DIRTY_MAIN_CHECKOUT_NOTE);
+    }
+  }
+  const effectiveCwd = createdWorktree ? createdWorktree.worktreePath : opts.cwd;
 
   let task: Task;
   try {
     task = taskStore.createTask({
       prompt: effectivePrompt,
       userPrompt,
-      cwd: opts.cwd,
+      cwd: effectiveCwd,
       criteria: opts.criteria,
       parentTaskId: opts.parentTaskId,
       // Launch provenance signals (issue #1583). createTask derives the immutable
@@ -2409,7 +2497,8 @@ async function runLaunchPipeline(
       projectId: opts.projectId,
       playbookParameterValues: opts.playbookParameterValues,
       ...(serverOpts.chain ? { chain: serverOpts.chain } : {}),
-      launchIntent: buildLaunchIntent(opts, {
+      ...(opts.hardCapUsd !== undefined ? { hardCapUsd: opts.hardCapUsd } : {}),
+      launchIntent: buildLaunchIntent({ ...opts, cwd: effectiveCwd }, {
         agentType,
         ...(portableModelTier !== undefined ? { modelTier: portableModelTier } : {}),
         effort: effectiveEffort,
@@ -2451,6 +2540,7 @@ async function runLaunchPipeline(
     // a supplied parent task disappeared). Never strand the circuit in
     // half_open_probe_busy when no task was persisted.
     deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
+    await rollbackCreatedWorktree();
     throw err;
   }
 
@@ -2494,6 +2584,7 @@ async function runLaunchPipeline(
         if (!decision.admit) {
           deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
           taskStore.deleteTask(task.id);
+          await rollbackCreatedWorktree();
           if (decision.reason === 'backoff') {
             throw new RelaunchDeniedError('backoff', key, {
               retryAfterMs: decision.retryAfterMs,
@@ -2509,6 +2600,7 @@ async function runLaunchPipeline(
         if (holder && holder.taskId !== task.id) {
           deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
           taskStore.deleteTask(task.id);
+          await rollbackCreatedWorktree();
           throw new IssueClaimHeldError({
             ...key,
             taskId: holder.taskId,
@@ -2533,6 +2625,7 @@ async function runLaunchPipeline(
         }
         deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
         taskStore.deleteTask(task.id);
+        await rollbackCreatedWorktree();
         if (acquire.reason === 'backoff') {
           throw new RelaunchDeniedError('backoff', key, {
             retryAfterMs: acquire.retryAfterMs,
@@ -2556,6 +2649,7 @@ async function runLaunchPipeline(
         deps.relaunchArbiter?.release(key, task.id);
       }
       taskStore.deleteTask(task.id);
+      await rollbackCreatedWorktree();
       throw new IssueClaimHeldError(claimResult.owner);
     }
   }
@@ -2582,6 +2676,7 @@ async function runLaunchPipeline(
       }
       deps.issueClaimRegistry?.safeReleaseAllFor(task.id, 'released');
       taskStore.deleteTask(task.id);
+      await rollbackCreatedWorktree();
       throw new IssueClaimLeaseRequiredError(missingKey);
     }
   }
@@ -2599,6 +2694,7 @@ async function runLaunchPipeline(
     if (!denialReservationToken) {
       const err = new Error(`Task ${task.id} could not reserve its dependency-denied launch`);
       disposeUnacknowledgedTaskAfterPersistenceFailure(deps, task.id, err, resolvedClaimKeys);
+      await rollbackCreatedWorktree();
       throw err;
     }
     const deniedAdmissionWrittenByOwner = task.launchAdmission;
@@ -2621,6 +2717,7 @@ async function runLaunchPipeline(
           err,
           resolvedClaimKeys,
         );
+        await rollbackCreatedWorktree();
       }
       throw err;
     }
@@ -2666,6 +2763,7 @@ async function runLaunchPipeline(
       deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
       const err = new Error(`Task ${task.id} could not reserve its capacity-wait launch`);
       disposeUnacknowledgedTaskAfterPersistenceFailure(deps, task.id, err, resolvedClaimKeys);
+      await rollbackCreatedWorktree();
       throw err;
     }
     let queuedTask = taskStore.pendTask(task.id);
@@ -2697,6 +2795,7 @@ async function runLaunchPipeline(
             err,
             resolvedClaimKeys,
           );
+          await rollbackCreatedWorktree();
         }
         throw err;
       }
@@ -2801,7 +2900,7 @@ async function runLaunchPipeline(
         taskStore.recordAbandonedLaunchSession(task.id, {
           tmuxSession: sessionId,
           agentType,
-          cwd: opts.cwd,
+          cwd: effectiveCwd,
           createdAt: new Date(),
         });
         // `recordAbandonedLaunchSession` defaults to aborted for historical
@@ -2895,7 +2994,7 @@ async function runLaunchPipeline(
     ...(opts.ralphVerdictEnv
       ? {
           extraEnv: {
-            RALPH_VERDICT_FILE: defaultVerdictPath(opts.cwd, task.id),
+            RALPH_VERDICT_FILE: defaultVerdictPath(effectiveCwd, task.id),
             RALPH_ITERATION: '0',
           },
         }
@@ -2915,6 +3014,7 @@ async function runLaunchPipeline(
   phaseTracker.enter('reserve');
   let launchReservationToken = taskStore.beginLaunchWithToken(task.id);
   if (!launchReservationToken) {
+    await rollbackCreatedWorktree();
     throw new Error(`Task ${task.id} could not reserve its direct launch`);
   }
   let adapterLaunchStarted = false;
@@ -2996,7 +3096,7 @@ async function runLaunchPipeline(
     adapterLaunchStarted = true;
     recordResolvedLaunchBootHealth();
     await raceLaunchAgainstTimeout(
-      adapter.launch(task.id, promptWithLaunchNote(task), opts.cwd, undefined, adapterOpts),
+      adapter.launch(task.id, promptWithLaunchNote(task), effectiveCwd, undefined, adapterOpts),
       resolveLaunchTimeoutMs(deps),
       { taskId: task.id, agentType, adapter, reapGuard: abandon, abort: launchAbort },
     );
@@ -3031,6 +3131,7 @@ async function runLaunchPipeline(
             err,
             resolvedClaimKeys,
           );
+          await rollbackCreatedWorktree();
         }
         throw err;
       }
@@ -3049,7 +3150,7 @@ async function runLaunchPipeline(
             taskStore.recordAbandonedLaunchSession(task.id, {
               tmuxSession: failedProbeSessionId,
               agentType,
-              cwd: opts.cwd,
+              cwd: effectiveCwd,
               createdAt: new Date(),
             });
             taskStore.updateSession(task.id, failedProbeSessionId, { lastStatus: undefined });
@@ -3236,6 +3337,9 @@ async function runLaunchPipeline(
     deps.recordLaunchBootLatency?.(agentType, phaseTimings);
     attachResolvedAgentType(err, agentType);
     markDisposedTask(err, task.id);
+    if (!abandon.sessionId) {
+      await rollbackCreatedWorktree();
+    }
     throw err;
   }
   // --- Launch succeeded: a session is attached and the agent is live. ---
@@ -3307,7 +3411,7 @@ async function runLaunchPipeline(
     }
   }
   const source = opts.launchSource ?? 'api';
-  console.log(`[launch] source=${source} agent=${agentType} taskId=${task.id} cwd=${opts.cwd}`);
+  console.log(`[launch] source=${source} agent=${agentType} taskId=${task.id} cwd=${effectiveCwd}`);
   const launchedTask = taskStore.getTask(task.id) ?? task;
   await registerNewAgent(launchedTask, lifecycleDeps);
   return {
@@ -3492,6 +3596,7 @@ function buildLaunchIntent(
     ...(opts.idempotencyKey !== undefined ? { idempotencyKey: opts.idempotencyKey } : {}),
     ...(opts.profile !== undefined ? { profile: opts.profile } : {}),
     ...(opts.issue !== undefined ? { issue: opts.issue } : {}),
+    ...(opts.hardCapUsd !== undefined ? { hardCapUsd: opts.hardCapUsd } : {}),
   });
 }
 
