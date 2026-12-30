@@ -118,7 +118,11 @@ export function BatchBlastRadiusDialog({
           </span>
         </span>
       )}
-      description={`Dispatching ${taskCount} ${taskLabel} across ${resolvedWorktrees} isolated ${worktreeLabel}.`}
+      description={
+        resolvedWorktrees > 0
+          ? `Dispatching ${taskCount} ${taskLabel} across ${resolvedWorktrees} isolated ${worktreeLabel}.`
+          : `Dispatching ${taskCount} ${taskLabel} in the active workspace checkout.`
+      }
       footer={(
         <div className="blast-radius-dialog__footer">
           <Badge status="required" icon={false}>GuardedEvent</Badge>

@@ -250,4 +250,55 @@ describe('QuickLaunchDrawer', () => {
     expect(goal.value).toBe('Keep this draft on rejection');
     expect(useGuardedEventsStore.getState().events).toHaveLength(0);
   });
+
+  test('marks blast-radius GuardedEvent failed when onLaunch returns false and skips recording on direct cap rejection', () => {
+    const onLaunch = vi.fn(() => false);
+    const onClose = vi.fn();
+
+    // Case 1: direct hardCapUsd > 0 rejection records zero events.
+    act(() => {
+      root.render(
+        <QuickLaunchDrawer
+          open
+          onClose={onClose}
+          onLaunch={onLaunch}
+          defaultHardCapUsd={5}
+        />,
+      );
+    });
+    const goal1 = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Task goal"]')!;
+    act(() => setControlValue(goal1, 'Cap rejection'));
+    const launchBtn1 = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Launch') && !b.textContent?.includes('Keep'))!;
+    act(() => launchBtn1.click());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(useGuardedEventsStore.getState().events).toHaveLength(0);
+
+    // Case 2: blast-radius gate rejection transitions the confirmed event to failed.
+    act(() => {
+      root.render(
+        <QuickLaunchDrawer
+          open
+          onClose={onClose}
+          onLaunch={onLaunch}
+          batchCount={3}
+          bypassEnabled
+          hardCapSupported={false}
+          newWorktreeSupported={false}
+        />,
+      );
+    });
+    const goal2 = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Task goal"]')!;
+    act(() => setControlValue(goal2, 'Blast gate rejection'));
+    const launchBtn2 = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Launch') && !b.textContent?.includes('Keep'))!;
+    act(() => launchBtn2.click());
+    expect(document.body.textContent).toContain('in the active workspace checkout.');
+    const confirmBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.includes('Confirm & Dispatch 3'))!;
+    act(() => confirmBtn.click());
+
+    expect(onClose).not.toHaveBeenCalled();
+    const events = useGuardedEventsStore.getState().events;
+    expect(events).toHaveLength(1);
+    expect(events[0]?.state).toBe('failed');
+    expect(events[0]?.summary).toContain('launch did not run');
+  });
 });

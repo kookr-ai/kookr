@@ -192,12 +192,35 @@ function QuickLaunchDrawerContent({
     }
   }
 
-  function dispatchAndFinish(submission: QuickLaunchSubmission, afterSuccess?: () => void) {
-    const raw = onLaunch(submission);
+  function dispatchAndFinish(
+    submission: QuickLaunchSubmission,
+    afterSuccess?: () => void,
+    onFailure?: () => void,
+  ) {
+    let raw: boolean | void | Promise<boolean | void>;
+    try {
+      raw = onLaunch(submission);
+    } catch {
+      onFailure?.();
+      return;
+    }
     if (raw && typeof (raw as PromiseLike<boolean | void>).then === 'function') {
-      void (raw as PromiseLike<boolean | void>).then((resolved) => {
-        applyLaunchResult(submission, resolved, afterSuccess);
-      });
+      void Promise.resolve(raw).then(
+        (resolved) => {
+          if (resolved === false) {
+            onFailure?.();
+            return;
+          }
+          applyLaunchResult(submission, resolved, afterSuccess);
+        },
+        () => {
+          onFailure?.();
+        },
+      );
+      return;
+    }
+    if (raw === false) {
+      onFailure?.();
       return;
     }
     applyLaunchResult(submission, raw as boolean | void, afterSuccess);
@@ -498,6 +521,7 @@ function QuickLaunchDrawerContent({
         <BatchBlastRadiusDialog
           open
           taskCount={pendingGate.submission.batchCount}
+          worktreeCount={pendingGate.submission.newWorktree ? pendingGate.submission.batchCount : 0}
           bypassEnabled={pendingGate.submission.bypassEnabled}
           projectedCeilingUsd={pendingGate.projectedCeilingUsd}
           p90Usd={p90Usd}
@@ -506,7 +530,15 @@ function QuickLaunchDrawerContent({
           onConfirm={(event) => {
             const submission = pendingGate.submission;
             setPendingGate(null);
-            finalizeLaunch({ ...submission, guardedEvent: event });
+            dispatchAndFinish(
+              { ...submission, guardedEvent: event },
+              undefined,
+              () => {
+                useGuardedEventsStore.getState().updateEventState(event.eventId, 'failed', {
+                  summary: `Batch dispatch failed (${submission.batchCount} task${submission.batchCount === 1 ? '' : 's'}): launch did not run`,
+                });
+              },
+            );
           }}
         />
       )}
