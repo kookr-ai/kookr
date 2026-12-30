@@ -449,7 +449,21 @@ describe('inbox-model', () => {
       expect(item.summary).not.toContain(rawUuid);
     }
     const opinion = result.items.find((item) => item.id === 'opinion:ask-uuid');
-    expect(opinion?.primaryActionLabel).toBe('Accept Promote Wave 0 default…');
+    expect(opinion?.primaryActionLabel).toBe('Review');
+    expect(opinion?.secondaryActionLabel).toBeUndefined();
     expect(opinion?.summary).toContain('Untitled task');
+  });
+
+  test('marks system asks with isSystem so Inbox never treats them as declinable', () => {
+    const result = buildUnifiedInboxItems({
+      asks: [
+        makeAsk({ id: 'sys-1', taskId: 'system:interrupted-tasks', system: 'interrupted-tasks', taskEnded: true }),
+        makeAsk({ id: 'task-1', taskId: 't-1', taskEnded: true }),
+      ],
+      nowMs: NOW,
+    });
+
+    expect(result.items.find((item) => item.id === 'opinion:sys-1')?.isSystem).toBe(true);
+    expect(result.items.find((item) => item.id === 'opinion:task-1')?.isSystem).toBeUndefined();
   });
 });

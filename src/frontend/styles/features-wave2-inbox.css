@@ -402,6 +402,12 @@
     font-size: 12px;
   }
 
+  .inbox-card__ask-embed {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+  }
+
   .inbox-card__actions {
     display: flex;
     align-items: center;

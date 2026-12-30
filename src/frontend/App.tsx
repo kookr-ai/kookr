@@ -130,7 +130,7 @@ import type { VerbosityScale } from '../shared/contracts/speech.js';
 import { setSpeakVerbositySnapshot } from './hooks/useSpeakAgent.js';
 import { applyAvatarRoomAddress, setAvatarRoom, updateAvatarPanelPrefs, useAvatarPageCovered, useAvatarPanelPrefs, useTrayOpenRequests } from './store/avatar-panel-prefs.js';
 import { askLucyWithContext } from './store/lucy-ask-context.js';
-import { buildAnswerAskMessage, type AskAnswerChoice } from './store/operator-asks.js';
+import { buildAnswerAskMessage, markAskSubmitting, type AskAnswerChoice } from './store/operator-asks.js';
 import { AvatarErrorBoundary } from './avatar/AvatarErrorBoundary.js';
 import { isTerminalStatus } from '../shared/contracts/task-status.js';
 import { computeAbortActiveTaskIds } from './abort-active-tasks.js';
@@ -425,9 +425,39 @@ export function App() {
   const send = useViewerGuardedSend(rawSend, isViewer);
   // A `kookr ask` question answered in Lucy's panel (the same question is on Telegram; the server
   // closes it there). Returns whether the message left this tab.
+  // Persisted locally ignored non-ask Inbox items; non-system asks are declined server-side.
+  const [ignoredInboxIds, setIgnoredInboxIds] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem('kookr-inbox-ignored-ids');
+      if (!raw) return new Set();
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? new Set(parsed.filter((v): v is string => typeof v === 'string'))
+        : new Set();
+    } catch {
+      return new Set();
+    }
+  });
+  const persistIgnoredInboxIds = useCallback((next: Set<string>) => {
+    setIgnoredInboxIds(next);
+    try {
+      if (next.size === 0) localStorage.removeItem('kookr-inbox-ignored-ids');
+      else localStorage.setItem('kookr-inbox-ignored-ids', JSON.stringify([...next]));
+    } catch {
+      // Ignore storage quota/privacy failures; in-memory state still updates.
+    }
+  }, []);
   const answerOperatorAsk = useCallback(
     (askId: string, choice: AskAnswerChoice): boolean => send(buildAnswerAskMessage(askId, choice)),
     [send],
+  );
+  const answerOperatorAskWithStatus = useCallback(
+    (askId: string, choice: AskAnswerChoice): boolean => {
+      const sent = answerOperatorAsk(askId, choice);
+      markAskSubmitting(askId, sent);
+      return sent;
+    },
+    [answerOperatorAsk],
   );
   useEffect(() => {
     installReadOnlyNoticeListener();
@@ -2462,6 +2492,32 @@ export function App() {
         }
       }}
       canSnoozeItem={(item) => Boolean(item.agentId && agents.some((a) => a.agentId === item.agentId))}
+      ignoredIds={ignoredInboxIds}
+      onRestoreIgnored={() => persistIgnoredInboxIds(new Set())}
+      askSubmit={operatorAsks.submit}
+      onAnswerAsk={answerOperatorAskWithStatus}
+      onOpenAskTask={(taskId) => {
+        const match = agents.find((a) => a.taskId === taskId);
+        if (!match) return false;
+        selectAgent(match.agentId, match.taskId);
+        setActiveRoute('tasks');
+        return true;
+      }}
+      onDismissItems={(items) => {
+        let nextIgnored: Set<string> | null = null;
+        for (const item of items) {
+          if (item.askId) {
+            // System asks are non-declinable on the server; only task asks/opinions accept decline.
+            if (!item.isSystem) {
+              answerOperatorAskWithStatus(item.askId, { decline: true });
+            }
+            continue;
+          }
+          nextIgnored ??= new Set(ignoredInboxIds);
+          nextIgnored.add(item.id);
+        }
+        if (nextIgnored) persistIgnoredInboxIds(nextIgnored);
+      }}
       onSnoozeItems={(items, durationMs) => {
         for (const item of items) {
           if (item.agentId && agents.some((a) => a.agentId === item.agentId)) {

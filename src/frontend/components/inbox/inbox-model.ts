@@ -100,6 +100,8 @@ export interface UnifiedInboxItem {
   auditRef?: string;
   expiresAt?: number;
   isOpinion?: boolean;
+  /** True for Kookr-generated system asks (`ask.system`), which cannot be declined. */
+  isSystem?: boolean;
   riskLevel: UnifiedInboxRiskLevel;
   primaryActionLabel: string;
   secondaryActionLabel?: string;
@@ -552,10 +554,12 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
           ...(opinionProjectLabel ? { projectLabel: opinionProjectLabel } : {}),
           expiresAt: ask.expiresAt,
           isOpinion: true,
+          ...(isSystem ? { isSystem: true } : {}),
           askId: ask.id,
           riskLevel: 'elevated',
-          primaryActionLabel: formatOptionCtaLabel(ask.options[0]),
-          secondaryActionLabel: 'Review',
+          // Show Review rather than pre-selecting option[0] so operators see
+          // all choices, free-text input (when allowed), and Dismiss/Don't answer.
+          primaryActionLabel: 'Review',
           snoozeKey: `opinion:${ask.id}`,
         });
       } else {
@@ -575,6 +579,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
           taskId: ask.taskId,
           projectLabel: taskLabel,
           expiresAt: ask.expiresAt,
+          ...(isSystem ? { isSystem: true } : {}),
           askId: ask.id,
           riskLevel: routineSafe ? 'low' : 'elevated',
           primaryActionLabel: 'Answer',
