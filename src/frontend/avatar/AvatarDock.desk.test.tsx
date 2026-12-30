@@ -513,11 +513,38 @@ describe('AvatarDock: the desk', () => {
       expect(region('Decisions')!.textContent).toContain('Alpha ask');
       expect(region('Decisions')!.textContent).not.toContain('Beta ask');
       expect(region('Decisions')!.textContent).not.toContain('Beta perm');
+      expect(region('Decisions')!.textContent).not.toContain('Question sys?');
       // Header already scopes the Desk, so finished-today row omits redundant project label.
       expect(q('avatar-desk-finished')!.querySelector('.avatar-desk-row-meta')!.textContent).toBe('5m ago');
 
       click(q('avatar-desk-scope-clear'));
       expect(onClearProjectFilter).toHaveBeenCalledOnce();
+    });
+
+    test('narrow scoped Desk (< 1100 px, rail === false) renders only in-project permission cards', () => {
+      act(() => { useKookrStore.setState({ agents: [projA, projB] }); });
+      pushAsks([ask('qa', { taskId: 'task-a', taskName: 'Alpha ask' })]);
+      pushPermissions([
+        permission({ promptId: 'p-a', taskId: 'task-a', agentId: 'agent-a', taskName: 'Alpha perm' }),
+        permission({ promptId: 'p-b', taskId: 'task-b', agentId: 'agent-b', taskName: 'Beta perm' }),
+      ]);
+      setWindowWidth(900);
+      render({
+        selectedProject: 'github.com/acme/alpha',
+        selectedProjectLabel: 'Alpha',
+        running: [projA],
+        completed: [projA],
+        findings: [],
+      });
+
+      expect(dock().getAttribute('data-desk-columns')).toBe('1');
+      expect(dock().getAttribute('data-room-rail')).toBe('false');
+      expect(text('avatar-desk-scope-hidden')).toBe('(1 outside)');
+      expect(text('avatar-desk-summary')).toBe('1 running · 2 need you');
+      expect(text('avatar-tray-count')).toBe('2');
+      expect(all('avatar-permission')).toHaveLength(1);
+      expect(q('avatar-tray')!.textContent).toContain('Alpha perm');
+      expect(q('avatar-tray')!.textContent).not.toContain('Beta perm');
     });
   });
 });

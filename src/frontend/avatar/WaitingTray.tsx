@@ -126,7 +126,7 @@ export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onIn
   const findingById = useMemo(() => new Map(findingList.map((agent) => [`finding:${agent.agentId}:${agent.taskId ?? ''}`, agent])), [findingList]);
   const cardByPrompt = useMemo(() => new Map(permissionCards.map((card) => [card.promptId, card])), [permissionCards]);
   const cardByTask = useMemo(() => new Map(permissionCards.map((card) => [card.taskId, card])), [permissionCards]);
-  const permissionClock = useSecondClock(rail && permissionCards.length > 0);
+  const permissionClock = useSecondClock((rail || permissionCardsProp !== undefined) && permissionCards.length > 0);
 
   // Folded to one line until the operator unfolds it; remembered for this browser tab.
   const [expanded, setExpanded] = useState(loadTrayExpanded);
@@ -540,10 +540,23 @@ export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onIn
           {(stripOpen || rail) && (
             <>
             {!rail && (
-              <LucyPermissionCards
-                {...(onPermissionChoice ? { onChoice: onPermissionChoice } : {})}
-                {...(onOpenTask ? { onOpenTask } : {})}
-              />
+              permissionCardsProp !== undefined ? (
+                permissionCards.length > 0 && (
+                  <ol
+                    className="avatar-asks avatar-permissions"
+                    role="list"
+                    aria-label={`Tasks waiting for your permission (${permissionCards.length})`}
+                    data-testid="avatar-permissions"
+                  >
+                    {permissionCards.map(permissionCardView)}
+                  </ol>
+                )
+              ) : (
+                <LucyPermissionCards
+                  {...(onPermissionChoice ? { onChoice: onPermissionChoice } : {})}
+                  {...(onOpenTask ? { onOpenTask } : {})}
+                />
+              )
             )}
             {(rail ? needs.total > 0 || opinions.length > 0 : asks.length > 0) && (
               <ol
