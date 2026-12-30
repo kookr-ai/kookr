@@ -210,6 +210,10 @@ describe('App operations modal shortcuts', () => {
     await act(async () => {
       root.render(React.createElement(App));
     });
+    const systemIndicator = await waitForElement<HTMLButtonElement>(container, '[data-testid="system-indicator"]');
+    await act(async () => {
+      systemIndicator.click();
+    });
     const operations = await waitForElement<HTMLButtonElement>(container, '.operations-trigger');
 
     await act(async () => {
@@ -491,6 +495,10 @@ describe('App operations modal shortcuts', () => {
       completedToggle.click();
     });
 
+    const overflowTrigger = await waitForElement<HTMLButtonElement>(container, '[data-testid="completed-row-overflow-trigger"]');
+    await act(async () => {
+      overflowTrigger.click();
+    });
     const deleteButton = await waitForElement<HTMLButtonElement>(container, 'button[aria-label="Delete Accidental delete"]');
     websocketMock.send.mockClear();
     vi.useFakeTimers();
@@ -543,6 +551,10 @@ describe('App operations modal shortcuts', () => {
     const completedToggle = await waitForElement<HTMLButtonElement>(container, '.completed-section .section-header');
     await act(async () => {
       completedToggle.click();
+    });
+    const overflowTrigger = await waitForElement<HTMLButtonElement>(container, '[data-testid="completed-row-overflow-trigger"]');
+    await act(async () => {
+      overflowTrigger.click();
     });
     const deleteButton = await waitForElement<HTMLButtonElement>(container, 'button[aria-label="Delete Expired delete"]');
     websocketMock.send.mockClear();

@@ -279,5 +279,69 @@ describe('HermesFleetObservedLane', () => {
       // ...but the footer still surfaces the bridge trouble.
       expect(container.querySelector('.hermes-lane-foot--error')).not.toBeNull();
     });
+
+    test('Escape closes the open lane and restores focus to the pill', () => {
+      mount();
+      setSnapshot(snapshot({ sessions: [session()] }));
+      const pill = container.querySelector<HTMLButtonElement>('[data-testid="hermes-pill"]')!;
+      act(() => {
+        pill.click();
+      });
+      expect(container.querySelector('[data-testid="hermes-lane-panel"]')).not.toBeNull();
+
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      expect(container.querySelector('[data-testid="hermes-lane-panel"]')).toBeNull();
+      expect(localStorage.getItem(HERMES_LANE_OPEN_KEY)).toBe('0');
+      expect(document.activeElement).toBe(pill);
+    });
+  });
+
+  describe('docked mode', () => {
+    function mountDocked(): void {
+      act(() => {
+        root = createRoot(container);
+        root.render(<HermesFleetObservedLane docked />);
+      });
+    }
+
+    test('renders an inline pill inside the footer and opens an upward clamped panel', () => {
+      mountDocked();
+      setSnapshot(snapshot({ counters: { accepted: 0, deduped: 0, rejected: {}, lastAcceptedAt: null, lastRejectAt: null, startedAt: 0 } }));
+
+      const laneRoot = container.querySelector('[data-testid="hermes-observed-lane"]');
+      expect(laneRoot?.classList.contains('hermes-lane-root--docked')).toBe(true);
+      const pill = container.querySelector<HTMLButtonElement>('[data-testid="hermes-pill"]');
+      expect(pill?.classList.contains('hermes-pill--docked')).toBe(true);
+      expect(pill?.textContent).toContain('Hermes Fleet · awaiting pulse · bridge ok');
+
+      act(() => {
+        pill!.click();
+      });
+      const panel = container.querySelector<HTMLElement>('[data-testid="hermes-lane-panel"]');
+      expect(panel?.classList.contains('hermes-lane--docked')).toBe(true);
+      expect(panel?.style.left).toMatch(/^\d+px$/);
+      expect(panel?.style.bottom).toMatch(/^\d+px$/);
+      expect(panel?.style.maxHeight).toMatch(/^\d+px$/);
+
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      expect(container.querySelector('[data-testid="hermes-lane-panel"]')).toBeNull();
+    });
+
+    test('marks docked pill label and dot when bridge is rejecting', () => {
+      mountDocked();
+      setSnapshot(snapshot({
+        now: 100_000,
+        counters: { accepted: 0, deduped: 0, rejected: { invalid_token: 2 }, lastAcceptedAt: null, lastRejectAt: 99_000, startedAt: 0 },
+      }));
+      const pill = container.querySelector('[data-testid="hermes-pill"]');
+      expect(pill?.textContent).toContain('bridge error');
+      expect(pill?.textContent).toContain('bridge rejecting');
+      expect(pill?.querySelector('.hermes-pill-docked-dot--error')).not.toBeNull();
+      expect(pill?.querySelector('.hermes-pill-docked-label--error')).not.toBeNull();
+    });
   });
 });

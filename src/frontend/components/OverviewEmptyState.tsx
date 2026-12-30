@@ -28,6 +28,7 @@ import { track } from '../telemetry.js';
 import { CliInstallGuidanceBanner } from './CliInstallGuidanceBanner.js';
 import { SAMPLE_LAUNCH_PROMPTS } from './sample-launch-prompts.js';
 import { ShortcutKeys } from './ShortcutKeys.js';
+import { resolveHeadlineStatus, type HeadlineSignals } from '../design-system/truth-contract.js';
 
 /** Distinct from Launch/Quick Launch's default banner id — the overview stays
  *  mounted under those overlays, so a shared id would collide (#3390). */
@@ -214,6 +215,8 @@ interface Props {
    */
   onExpandHealthy?: () => void;
   shortcutBindings?: ShortcutBindingMap;
+  /** Optional health-signal overrides for tests or parent-supplied probes (for example Relay health). */
+  headlineSignals?: Partial<HeadlineSignals>;
 }
 
 /**
@@ -234,6 +237,7 @@ export function OverviewEmptyState({
   onExpandCompleted,
   onExpandHealthy,
   shortcutBindings = getDefaultShortcutBindings(detectShortcutPlatform()),
+  headlineSignals,
 }: Props) {
   const selectAgent = useKookrStore((s) => s.selectAgent);
   const setRelaunchTask = useKookrStore((s) => s.setRelaunchTask);
@@ -241,6 +245,20 @@ export function OverviewEmptyState({
   const playbooks = useKookrStore((s) => s.playbooks);
   const schedules = useKookrStore((s) => s.schedules);
   const availableAgentTypes = useKookrStore((s) => s.availableAgentTypes);
+  const connected = useKookrStore((s) => s.connected);
+  const serverStartedAt = useKookrStore((s) => s.serverStartedAt);
+  const resourceStatusReceivedAtMs = useKookrStore((s) => s.resourceStatusReceivedAtMs);
+  const fleetVitalsReceivedAtMs = useKookrStore((s) => s.fleetVitalsReceivedAtMs);
+  const cpuPercent = useKookrStore(
+    (s) => s.resourceStatus?.host.cpuUsagePercent ?? s.fleetVitals?.machine.cpuUsagePercent ?? null,
+  );
+  const openCircuitBreakers = useKookrStore(
+    (s) => s.circuitBreakers.filter((b) => b.state === 'open').length,
+  );
+  const criticalBlocks = useKookrStore(
+    (s) => s.diagnosticReport?.findings.filter((f) => f.severity === 'critical').length ?? 0,
+  );
+  const bypassAllPermissions = useKookrStore((s) => s.bypassAllPermissions);
   const nextSchedule = pickNextOverviewSchedule(schedules);
   const nextRun = nextSchedule ? scheduleNextRunLabel(nextSchedule) : null;
   const runningCount = running.length;
@@ -250,6 +268,26 @@ export function OverviewEmptyState({
   const waitingOnLucy = waitingOnLucyItems(needsYou);
   const waitingTotal = waitingOnLucy.length + waiting.length;
   const hasAnyTask = waitingTotal > 0 || runningCount > 0 || completedCount > 0;
+  // Uninitialized unit-test stores leave `connected: false` with no snapshot or
+  // vitals timestamp; real connected sessions populate at least one of these,
+  // so disconnects after any live session still trip the truth contract.
+  const hasLiveConnectionState =
+    connected
+    || serverStartedAt !== null
+    || resourceStatusReceivedAtMs !== null
+    || fleetVitalsReceivedAtMs !== null;
+  const headlineStatus = resolveHeadlineStatus({
+    connected: headlineSignals?.connected ?? (hasLiveConnectionState ? connected : undefined),
+    cpuPercent: headlineSignals?.cpuPercent ?? cpuPercent,
+    relayHealthy: headlineSignals?.relayHealthy,
+    noisyDetectorRate: headlineSignals?.noisyDetectorRate,
+    openCircuitBreakers: headlineSignals?.openCircuitBreakers ?? openCircuitBreakers,
+    criticalBlocks: headlineSignals?.criticalBlocks ?? criticalBlocks,
+    actionNeededCount: waitingTotal,
+    bypassAllPermissions: headlineSignals?.bypassAllPermissions ?? bypassAllPermissions,
+    hasAnyTask,
+    activeCount: runningCount,
+  });
   // First-run only: once any task exists the operator already launched, so the
   // install nudge would be noise. Empty `availableAgentTypes` before the first
   // WS snapshot is the same flash Launch/Quick Launch already accept (#3390).
@@ -397,8 +435,16 @@ export function OverviewEmptyState({
             )}
           </div>
         ) : (
-          <p className={hasAnyTask ? 'findings-all-clear' : undefined}>
-            {hasAnyTask ? 'All clear — agents working autonomously.' : 'No agents running.'}
+          <p
+            className={
+              headlineStatus.isAllClear
+                ? 'findings-all-clear'
+                : `overview-headline-status overview-headline-status--${headlineStatus.tier}`
+            }
+            data-testid="overview-headline-status"
+            data-truth-tier={headlineStatus.tier}
+          >
+            {headlineStatus.headline}
           </p>
         )}
 

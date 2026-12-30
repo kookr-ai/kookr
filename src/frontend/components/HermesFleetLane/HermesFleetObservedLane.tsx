@@ -1,7 +1,8 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useKookrStore } from '../../store/useStore.js';
 import { agentProviderPresentation } from '../../presentation.js';
 import { loadHermesLaneOpen, saveHermesLaneOpen } from '../../store/hermes-lane-open.js';
+import { useEscapeToClose } from '../../hooks/useEscapeToClose.js';
 import type {
   ObservedActivitySnapshot,
   ObservedSessionView,
@@ -154,9 +155,31 @@ function EmptyState({ snap, kind }: { snap: ObservedActivitySnapshot; kind: Empt
   );
 }
 
-export function HermesFleetObservedLane(): React.ReactElement | null {
+export interface HermesFleetObservedLaneProps {
+  /**
+   * When true, renders as a static inline pill inside the 30px FooterStatusBar
+   * instead of a fixed floating corner overlay. When opened, the panel anchors
+   * upward above the footer and clamps within the viewport.
+   */
+  docked?: boolean;
+}
+
+const VIEWPORT_MARGIN_PX = 8;
+const DOCKED_FOOTER_CLEARANCE_PX = 38;
+const DOCKED_PANEL_MAX_HEIGHT_PX = 480;
+
+/** Registers with the shared Escape stack only while the lane popover is open. */
+function HermesEscapeLayer({ onClose }: { onClose: () => void }): null {
+  useEscapeToClose(onClose);
+  return null;
+}
+
+export function HermesFleetObservedLane({ docked = false }: HermesFleetObservedLaneProps = {}): React.ReactElement | null {
   const snap = useKookrStore((s) => s.observedActivity);
   const [open, setOpen] = useState<boolean>(() => loadHermesLaneOpen());
+  const pillRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const [panelStyle, setPanelStyle] = useState<React.CSSProperties | undefined>(undefined);
 
   const toggle = useCallback(() => {
     setOpen((prev) => {
@@ -165,6 +188,40 @@ export function HermesFleetObservedLane(): React.ReactElement | null {
       return next;
     });
   }, []);
+
+  const close = useCallback(() => {
+    setOpen(false);
+    saveHermesLaneOpen(false);
+    pillRef.current?.focus();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!docked || !open) {
+      setPanelStyle(undefined);
+      return;
+    }
+
+    const updateBounds = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const pillRect = pillRef.current?.getBoundingClientRect();
+      const panelWidth = panelRef.current?.getBoundingClientRect().width || Math.min(340, Math.max(0, vw - VIEWPORT_MARGIN_PX * 2));
+      const rawLeft = pillRect && pillRect.width > 0 ? pillRect.left : 12;
+      const maxLeft = Math.max(VIEWPORT_MARGIN_PX, vw - VIEWPORT_MARGIN_PX - panelWidth);
+      const left = Math.round(Math.min(Math.max(rawLeft, VIEWPORT_MARGIN_PX), maxLeft));
+
+      const bottom = pillRect && pillRect.top > 0
+        ? Math.round(Math.max(DOCKED_FOOTER_CLEARANCE_PX, vh - pillRect.top + VIEWPORT_MARGIN_PX))
+        : DOCKED_FOOTER_CLEARANCE_PX;
+      const maxHeight = Math.max(120, Math.min(Math.floor(vh * 0.6), DOCKED_PANEL_MAX_HEIGHT_PX, vh - bottom - VIEWPORT_MARGIN_PX));
+
+      setPanelStyle({ left, bottom, maxHeight });
+    };
+
+    updateBounds();
+    window.addEventListener('resize', updateBounds);
+    return () => window.removeEventListener('resize', updateBounds);
+  }, [docked, open, snap]);
 
   // No frame yet ⇒ flag off (or not yet received) ⇒ render nothing.
   if (!snap) return null;
@@ -183,6 +240,17 @@ export function HermesFleetObservedLane(): React.ReactElement | null {
   else if (kind === 'awaiting') summary = 'awaiting';
   else summary = 'idle';
 
+  const dockedStatusText = summary === 'awaiting' ? 'awaiting pulse' : summary;
+  const dockedDotModifier = working.length > 0
+    ? 'working'
+    : stale.length > 0
+      ? 'stale'
+      : kind === 'bridge-error'
+        ? 'error'
+        : kind === 'awaiting'
+          ? 'awaiting'
+          : 'idle';
+
   // Sort for display: working, then stale, then the rest; freshest first.
   const sorted = [...snap.sessions].sort((a, b) => {
     const rank = (s: ObservedSessionView) =>
@@ -191,25 +259,51 @@ export function HermesFleetObservedLane(): React.ReactElement | null {
   });
 
   return (
-    <div className="hermes-lane-root" data-testid="hermes-observed-lane">
+    <div
+      className={`hermes-lane-root${docked ? ' hermes-lane-root--docked' : ''}`}
+      data-testid="hermes-observed-lane"
+    >
+      {open && <HermesEscapeLayer onClose={close} />}
       <button
+        ref={pillRef}
         type="button"
-        className={`hermes-pill${open ? ' hermes-pill--open' : ''}`}
+        className={`hermes-pill${docked ? ' hermes-pill--docked' : ''}${open ? ' hermes-pill--open' : ''}`}
         onClick={toggle}
         aria-expanded={open}
         aria-label={`Hermes Fleet observed activity: ${summary}. ${open ? 'Collapse' : 'Expand'} lane.`}
         data-testid="hermes-pill"
       >
-        <HermesMark live={working.length > 0} />
-        <span className="hermes-pill-summary">{summary}</span>
-        <span
-          className={`hermes-bridge-dot${bridgeErr ? ' hermes-bridge-dot--error' : ''}`}
-          title={bridgeErr ? 'bridge rejecting' : 'bridge ok'}
-        />
+        {docked ? (
+          <>
+            <span
+              className={`hermes-pill-docked-dot hermes-pill-docked-dot--${dockedDotModifier}`}
+              aria-hidden="true"
+            />
+            <span className={`hermes-pill-docked-label${bridgeErr ? ' hermes-pill-docked-label--error' : ''}`}>
+              Hermes Fleet · {dockedStatusText} · {bridgeErr ? 'bridge rejecting' : 'bridge ok'}
+            </span>
+            {bridgeErr && <span className="hermes-bridge-dot hermes-bridge-dot--error sr-only" aria-hidden="true" />}
+          </>
+        ) : (
+          <>
+            <HermesMark live={working.length > 0} />
+            <span className="hermes-pill-summary">{summary}</span>
+            <span
+              className={`hermes-bridge-dot${bridgeErr ? ' hermes-bridge-dot--error' : ''}`}
+              title={bridgeErr ? 'bridge rejecting' : 'bridge ok'}
+            />
+          </>
+        )}
       </button>
 
       {open && (
-        <section className="hermes-lane" aria-label="Hermes Fleet observed sessions" data-testid="hermes-lane-panel">
+        <section
+          ref={panelRef}
+          className={`hermes-lane${docked ? ' hermes-lane--docked' : ''}`}
+          style={docked ? panelStyle : undefined}
+          aria-label="Hermes Fleet observed sessions"
+          data-testid="hermes-lane-panel"
+        >
           <header className="hermes-lane-header">
             <HermesMark live={working.length > 0} />
             <span className="hermes-lane-title">Hermes Fleet</span>
@@ -219,7 +313,7 @@ export function HermesFleetObservedLane(): React.ReactElement | null {
             <button
               type="button"
               className="hermes-lane-close"
-              onClick={toggle}
+              onClick={close}
               aria-label="Collapse Hermes lane"
               data-testid="hermes-lane-close"
             >

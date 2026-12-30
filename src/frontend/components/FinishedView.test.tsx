@@ -1,0 +1,244 @@
+// @vitest-environment happy-dom
+
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { AgentState, GitHubPRState } from '../../../shared/protocol.js';
+import { FinishedView } from './FinishedView.js';
+
+const NOW = Date.parse('2026-12-30T01:43:00.000Z');
+
+function makeAgent(overrides: Partial<AgentState> = {}): AgentState {
+  return {
+    agentId: 'agent-1',
+    taskId: 'task-1',
+    taskName: 'Deliver GitHub Issues — kb-mcp batch (#1526)',
+    cwd: '/home/jean/git/knowledge-base',
+    events: [],
+    anomaly: null,
+    taskStatus: 'completed',
+    startedAt: '2026-12-30T00:50:00.000Z',
+    finishedAt: '2026-12-30T01:40:00.000Z',
+    completionDigest: {
+      bullets: ['PR #1526 squashed into main'],
+      filesChanged: ['src/index.ts'],
+      testSummary: '312 passed, 0 failed',
+      mergeCommit: 'fa7967bdeadbeef',
+      criteriaVerdict: {
+        items: [],
+        summary: { pass: 2, fail: 0, unknown: 0 },
+        source: 'llm',
+        evaluatedAt: '2026-12-30T01:40:00.000Z',
+      },
+    },
+    ...overrides,
+  } as AgentState;
+}
+
+function makeMergedPr(taskId: string, number: number): GitHubPRState {
+  return {
+    ref: {
+      type: 'pr',
+      owner: 'kookr-ai',
+      repo: 'kookr',
+      number,
+      url: `https://github.com/kookr-ai/kookr/pull/${number}`,
+      detectedAt: new Date(NOW),
+      detectedFrom: 'branch',
+      taskId,
+    },
+    title: `PR #${number}`,
+    status: 'merged',
+    mergeable: 'MERGEABLE',
+    author: 'dev',
+    branch: 'feat',
+    baseBranch: 'main',
+    reviewDecision: 'approved',
+    reviewers: [],
+    unresolvedThreads: [],
+    totalComments: 0,
+    checks: [],
+    lastFetchedAt: new Date(NOW),
+  };
+}
+
+describe('FinishedView', () => {
+  let container: HTMLDivElement;
+  let root: Root | null;
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = null;
+  });
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    container.remove();
+    document.body.innerHTML = '';
+  });
+
+  test('groups finished tasks into semantic age buckets and renders KPI summary tiles', () => {
+    const agents = [
+      makeAgent({ taskId: 't-recent', agentId: 'a-recent', taskName: 'Recent task', finishedAt: '2026-12-30T01:39:00.000Z' }),
+      makeAgent({
+        taskId: 't-today',
+        agentId: 'a-today',
+        taskName: 'Earlier today',
+        finishedAt: '2026-12-29T23:40:00.000Z',
+        completionDigest: undefined,
+      }),
+      makeAgent({
+        taskId: 't-old',
+        agentId: 'a-old',
+        taskName: 'Older task',
+        finishedAt: '2026-12-27T10:00:00.000Z',
+        completionDigest: undefined,
+      }),
+    ];
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <FinishedView
+          agents={agents}
+          githubState={{
+            't-recent': { prs: [makeMergedPr('t-recent', 1526)] },
+          }}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="finished-view-heading"]')?.textContent).toBe('FINISHED · 3');
+    expect(container.querySelector('[data-testid="finished-bucket-recent-15m"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="finished-bucket-today"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="finished-bucket-older"]')).not.toBeNull();
+    expect(container.querySelectorAll('ul[role="list"] li.finished-bucket__item')).toHaveLength(3);
+    expect(container.querySelector('[data-testid="finished-kpi-total-merged"]')?.textContent?.trim()).toBe('3 / 1');
+    expect(container.querySelector('[data-testid="finished-peek-pane"]')?.textContent).toContain('fa7967b');
+  });
+
+  test('renders exact-height aria-busy skeletons when loading', () => {
+    root = createRoot(container);
+    act(() => {
+      root!.render(<FinishedView agents={[]} loading nowMs={NOW} />);
+    });
+    expect(container.querySelector('[data-testid="finished-skeleton-list"]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-testid="signal-card-skeleton"]')).toHaveLength(4);
+  });
+
+  test('Select merged checks only merged tasks and shows contextual selection toolbar', () => {
+    const onRequestDeleteSelected = vi.fn();
+    const agents = [
+      makeAgent({ taskId: 't-merged', agentId: 'a-merged', taskName: 'Merged task' }),
+      makeAgent({
+        taskId: 't-plain',
+        agentId: 'a-plain',
+        taskName: 'Plain task',
+        completionDigest: undefined,
+      }),
+    ];
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <FinishedView
+          agents={agents}
+          githubState={{
+            't-merged': { prs: [makeMergedPr('t-merged', 1575)] },
+          }}
+          onRequestDeleteSelected={onRequestDeleteSelected}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="finished-selection-toolbar"]')).toBeNull();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="finished-select-merged"]')!.click();
+    });
+
+    const toolbar = container.querySelector('[data-testid="finished-selection-toolbar"]');
+    expect(toolbar?.textContent).toContain('1 selected');
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="finished-delete-selected"]')!.click();
+    });
+    expect(onRequestDeleteSelected).toHaveBeenCalledWith(['t-merged']);
+  });
+
+  test('keyboard chords: ArrowDown/j moves peek, Space toggles peek, x selects, Shift+X ignored, Ctrl+Shift+Backspace deletes selected', () => {
+    const onRequestDeleteSelected = vi.fn();
+    const onRetryTask = vi.fn();
+    const agents = [
+      makeAgent({ taskId: 't-1', agentId: 'a-1', taskName: 'First task', finishedAt: '2026-12-30T01:41:00.000Z' }),
+      makeAgent({ taskId: 't-2', agentId: 'a-2', taskName: 'Second task', finishedAt: '2026-12-30T01:38:00.000Z' }),
+    ];
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <FinishedView
+          agents={agents}
+          onRequestDeleteSelected={onRequestDeleteSelected}
+          onRetryTask={onRetryTask}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    const view = container.querySelector<HTMLElement>('[data-testid="finished-view"]')!;
+    expect(container.querySelector('[data-testid="finished-peek-pane"]')?.textContent).toContain('First task');
+
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('[data-testid="finished-peek-pane"]')?.textContent).toContain('Second task');
+
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('[data-testid="finished-peek-closed"]')).not.toBeNull();
+
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('[data-testid="finished-peek-pane"]')).not.toBeNull();
+
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'X', shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('[data-testid="finished-selection-toolbar"]')?.textContent).toContain('1 selected');
+    expect(onRequestDeleteSelected).not.toHaveBeenCalled();
+
+    // Pressing Ctrl+Shift+Backspace while focused on a card must pass the whole multi-selection
+    const secondCard = container.querySelectorAll<HTMLElement>('[data-testid="signal-card"]')[1]!;
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      secondCard.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onRequestDeleteSelected).toHaveBeenCalledWith(['t-2']);
+
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true, cancelable: true }));
+    });
+    expect(onRetryTask).toHaveBeenCalledTimes(1);
+
+    // Editable targets must suppress single-key chords
+    const input = document.createElement('input');
+    view.appendChild(input);
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true, cancelable: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'X', shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onRetryTask).toHaveBeenCalledTimes(1);
+    input.remove();
+  });
+});

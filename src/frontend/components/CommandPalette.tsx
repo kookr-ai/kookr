@@ -1,37 +1,45 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { COMMAND_BUS_CHORD_GRID, isLaunchDrawerChord } from '../design-system/keyboard-chords.js';
 import {
+  ASK_LUCY_MIN_CHARS,
+  COMMAND_SCOPES,
   filterActions,
   filterFindings,
+  filterPlaybooks,
   filterProjects,
+  filterPrs,
   filterTasks,
   groupActionsBySection,
+  normalizeCommandProjects,
+  parseCommandQuery,
   type CommandAction,
   type CommandFindingItem,
+  type CommandPlaybookItem,
+  type CommandPrItem,
   type CommandProjectItem,
+  type CommandScope,
   type CommandTaskItem,
-  ASK_LUCY_MIN_CHARS,
+  type NormalizedCommandProject,
 } from './command-palette-model.js';
-import { taskStatusLabel } from '../presentation.js';
+import { formatCost, taskStatusLabel } from '../presentation.js';
 
 interface CommandPaletteProps {
   actions: CommandAction[];
   tasks: CommandTaskItem[];
   findings: CommandFindingItem[];
   projects: CommandProjectItem[];
+  /** Optional PR items searched under `:` scope or unprefixed queries. */
+  prs?: CommandPrItem[];
+  /** Optional playbook items searched under `/` scope or unprefixed queries. */
+  playbooks?: CommandPlaybookItem[];
   onSelectTask: (agentId: string, taskId: string) => void;
   onSelectFinding: (agentId: string, taskId?: string | null) => void;
   onSelectProject: (projectId: string) => void;
-  /**
-   * Launch a manual task scoped to a project, reusing the project drawer's
-   * launch flow. When omitted, the palette hides the per-project launch action.
-   */
   onLaunchProject?: (projectId: string) => void;
-  /**
-   * Send what was typed to Lucy as a question (issue #4363). Omitted for a read-only viewer: Lucy's answers
-   * draw on every task, so nothing is offered there. Nothing is sent while the operator types; only a press.
-   */
+  onSelectPr?: (pr: CommandPrItem) => void;
+  onSelectPlaybook?: (playbook: CommandPlaybookItem) => void;
   onAskLucy?: (text: string) => void;
   onClose: () => void;
 }
@@ -40,35 +48,74 @@ type SelectableItem =
   | { kind: 'action'; action: CommandAction }
   | { kind: 'task'; task: CommandTaskItem }
   | { kind: 'finding'; finding: CommandFindingItem }
-  | { kind: 'project'; project: CommandProjectItem }
-  | { kind: 'projectLaunch'; project: CommandProjectItem }
+  | { kind: 'project'; project: NormalizedCommandProject }
+  | { kind: 'projectLaunch'; project: NormalizedCommandProject }
+  | { kind: 'pr'; pr: CommandPrItem }
+  | { kind: 'playbook'; playbook: CommandPlaybookItem }
   | { kind: 'askLucy'; text: string };
 
 type RenderRow =
   | { kind: 'header'; key: string; label: string }
   | { kind: 'item'; key: string; index: number; item: SelectableItem };
 
+function SearchIcon(): React.ReactElement {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="11" cy="11" r="7" />
+      <line x1="20" y1="20" x2="16.2" y2="16.2" />
+    </svg>
+  );
+}
+
+function getCommandRowId(listId: string, rowKey: string): string {
+  return `${listId}-${rowKey}`;
+}
+
+function prPillTone(state: CommandPrItem['state']): '' | 'cmd-peek-pill--amber' | 'cmd-peek-pill--bad' {
+  if (state === 'failing' || state === 'conflict') return 'cmd-peek-pill--bad';
+  if (state === 'billing-ci') return 'cmd-peek-pill--amber';
+  return '';
+}
+
+function prStateLabel(state: CommandPrItem['state']): string {
+  switch (state) {
+    case 'billing-ci': return 'Billing CI';
+    case 'reviewing': return 'Reviewing';
+    case 'failing': return 'Failing';
+    case 'conflict': return 'Conflict';
+    case 'merged': return 'Merged';
+    case 'closed': return 'Closed';
+    case 'open': return 'Open';
+  }
+}
+
 /**
- * The unified command palette (top-bar redesign). Opened from the top-bar
- * "Search actions & tasks" field or ⌘K / Ctrl+K. Empty query → a browsable,
- * categorised list of every action that used to live as a top-bar icon. Typing
- * filters and ranks actions, tasks, active findings, and projects.
- * ↑/↓ move, ↵ runs, Esc closes.
+ * 2-pane Raycast-grade Command Bus (I-04).
+ *
+ * Supports prefix scopes (`@` Repos, `#` Tasks, `:` PRs, `/` Playbooks, `>` Verbs),
+ * owner-stripped & deduplicated repository rows with collision-free monograms,
+ * live right-hand Quick-Peek pane, and full backwards compatibility with
+ * unprefixed browse/search workflows.
  */
 export function CommandPalette({
   actions,
   tasks,
   findings,
   projects,
+  prs = [],
+  playbooks = [],
   onSelectTask,
   onSelectFinding,
   onSelectProject,
   onLaunchProject,
+  onSelectPr,
+  onSelectPlaybook,
   onAskLucy,
   onClose,
 }: CommandPaletteProps): React.ReactElement {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [peekOpen, setPeekOpen] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -78,31 +125,39 @@ export function CommandPalette({
   useEscapeToClose(onClose);
   useDialogFocus({ dialogRef, initialFocusRef: inputRef });
 
-  const { rows, selectable } = useMemo(() => {
-    const matchedActions = filterActions(actions, query);
-    const matchedTasks = filterTasks(tasks, query);
-    const matchedFindings = filterFindings(findings, query);
-    const matchedProjects = filterProjects(projects, query);
-    const browse = query.trim().length === 0;
+  const normalizedProjects = useMemo(() => normalizeCommandProjects(projects), [projects]);
+  const parsed = useMemo(() => parseCommandQuery(query), [query]);
 
+  const { rows, selectable } = useMemo(() => {
     const rows: RenderRow[] = [];
     const selectable: SelectableItem[] = [];
+
     const pushAction = (action: CommandAction): void => {
       const index = selectable.length;
       selectable.push({ kind: 'action', action });
       rows.push({ kind: 'item', key: `action-${action.id}`, index, item: { kind: 'action', action } });
     };
 
-    if (browse) {
-      for (const group of groupActionsBySection(matchedActions)) {
-        rows.push({ kind: 'header', key: `h-${group.section}`, label: group.label });
-        group.actions.forEach(pushAction);
+    const pushProject = (project: NormalizedCommandProject, includeLaunchRow: boolean): void => {
+      const selectIndex = selectable.length;
+      selectable.push({ kind: 'project', project });
+      rows.push({ kind: 'item', key: `project-${project.projectId}`, index: selectIndex, item: { kind: 'project', project } });
+      if (includeLaunchRow && onLaunchProject) {
+        const launchIndex = selectable.length;
+        const launchItem: SelectableItem = { kind: 'projectLaunch', project };
+        selectable.push(launchItem);
+        rows.push({ kind: 'item', key: `project-launch-${project.projectId}`, index: launchIndex, item: launchItem });
       }
-    } else {
-      if (matchedActions.length > 0) {
-        rows.push({ kind: 'header', key: 'h-actions', label: 'Actions' });
-        matchedActions.forEach(pushAction);
+    };
+
+    if (parsed.scope === 'repos') {
+      const matchedRepos = filterProjects(normalizedProjects, parsed.term, true);
+      if (matchedRepos.length > 0) {
+        rows.push({ kind: 'header', key: 'h-repos', label: 'Active repositories · owner prefix stripped' });
+        matchedRepos.forEach((project) => pushProject(project, false));
       }
+    } else if (parsed.scope === 'tasks') {
+      const matchedTasks = filterTasks(tasks, parsed.term, true);
       if (matchedTasks.length > 0) {
         rows.push({ kind: 'header', key: 'h-tasks', label: 'Tasks' });
         for (const task of matchedTasks) {
@@ -111,68 +166,149 @@ export function CommandPalette({
           rows.push({ kind: 'item', key: `task-${task.taskId}`, index, item: { kind: 'task', task } });
         }
       }
-      if (matchedFindings.length > 0) {
-        rows.push({ kind: 'header', key: 'h-findings', label: 'Findings' });
-        for (const finding of matchedFindings) {
+    } else if (parsed.scope === 'prs') {
+      const matchedPrs = filterPrs(prs, parsed.term, true);
+      if (matchedPrs.length > 0) {
+        rows.push({ kind: 'header', key: 'h-prs', label: 'Pull requests' });
+        for (const pr of matchedPrs) {
           const index = selectable.length;
-          selectable.push({ kind: 'finding', finding });
-          rows.push({ kind: 'item', key: `finding-${finding.agentId}`, index, item: { kind: 'finding', finding } });
+          selectable.push({ kind: 'pr', pr });
+          rows.push({ kind: 'item', key: `pr-${pr.id}`, index, item: { kind: 'pr', pr } });
         }
       }
-      if (matchedProjects.length > 0) {
-        rows.push({ kind: 'header', key: 'h-projects', label: 'Projects' });
-        for (const project of matchedProjects) {
-          const selectIndex = selectable.length;
-          selectable.push({ kind: 'project', project });
-          rows.push({ kind: 'item', key: `project-${project.projectId}`, index: selectIndex, item: { kind: 'project', project } });
-          // A distinct, keyboard-navigable "launch" row sits under each project
-          // result so activating it launches work in that project instead of
-          // merely selecting it. Only offered when a launch handler is wired.
-          if (onLaunchProject) {
-            const launchIndex = selectable.length;
-            const launchItem: SelectableItem = { kind: 'projectLaunch', project };
-            selectable.push(launchItem);
-            rows.push({ kind: 'item', key: `project-launch-${project.projectId}`, index: launchIndex, item: launchItem });
+    } else if (parsed.scope === 'playbooks') {
+      const matchedPlaybooks = filterPlaybooks(playbooks, parsed.term, true);
+      if (matchedPlaybooks.length > 0) {
+        rows.push({ kind: 'header', key: 'h-playbooks', label: 'Playbooks' });
+        for (const playbook of matchedPlaybooks) {
+          const index = selectable.length;
+          selectable.push({ kind: 'playbook', playbook });
+          rows.push({ kind: 'item', key: `playbook-${playbook.id}`, index, item: { kind: 'playbook', playbook } });
+        }
+      }
+    } else if (parsed.scope === 'verbs') {
+      const matchedActions = filterActions(actions, parsed.term);
+      if (matchedActions.length > 0) {
+        rows.push({ kind: 'header', key: 'h-verbs', label: 'Actions & verbs' });
+        matchedActions.forEach(pushAction);
+      }
+    } else {
+      const browse = parsed.term.length === 0;
+      const matchedActions = filterActions(actions, parsed.term);
+      const matchedTasks = filterTasks(tasks, parsed.term);
+      const matchedFindings = filterFindings(findings, parsed.term);
+      const matchedProjects = filterProjects(normalizedProjects, parsed.term);
+      const matchedPrs = filterPrs(prs, parsed.term);
+      const matchedPlaybooks = filterPlaybooks(playbooks, parsed.term);
+
+      if (browse) {
+        for (const group of groupActionsBySection(matchedActions)) {
+          rows.push({ kind: 'header', key: `h-${group.section}`, label: group.label });
+          group.actions.forEach(pushAction);
+        }
+      } else {
+        if (matchedActions.length > 0) {
+          rows.push({ kind: 'header', key: 'h-actions', label: 'Actions' });
+          matchedActions.forEach(pushAction);
+        }
+        if (matchedTasks.length > 0) {
+          rows.push({ kind: 'header', key: 'h-tasks', label: 'Tasks' });
+          for (const task of matchedTasks) {
+            const index = selectable.length;
+            selectable.push({ kind: 'task', task });
+            rows.push({ kind: 'item', key: `task-${task.taskId}`, index, item: { kind: 'task', task } });
+          }
+        }
+        if (matchedFindings.length > 0) {
+          rows.push({ kind: 'header', key: 'h-findings', label: 'Findings' });
+          for (const finding of matchedFindings) {
+            const index = selectable.length;
+            selectable.push({ kind: 'finding', finding });
+            rows.push({ kind: 'item', key: `finding-${finding.agentId}`, index, item: { kind: 'finding', finding } });
+          }
+        }
+        if (matchedProjects.length > 0) {
+          rows.push({ kind: 'header', key: 'h-projects', label: 'Projects' });
+          matchedProjects.forEach((project) => pushProject(project, true));
+        }
+        if (matchedPrs.length > 0) {
+          rows.push({ kind: 'header', key: 'h-prs', label: 'Pull requests' });
+          for (const pr of matchedPrs) {
+            const index = selectable.length;
+            selectable.push({ kind: 'pr', pr });
+            rows.push({ kind: 'item', key: `pr-${pr.id}`, index, item: { kind: 'pr', pr } });
+          }
+        }
+        if (matchedPlaybooks.length > 0) {
+          rows.push({ kind: 'header', key: 'h-playbooks', label: 'Playbooks' });
+          for (const playbook of matchedPlaybooks) {
+            const index = selectable.length;
+            selectable.push({ kind: 'playbook', playbook });
+            rows.push({ kind: 'item', key: `playbook-${playbook.id}`, index, item: { kind: 'playbook', playbook } });
           }
         }
       }
-    }
-    // Last of all, so a normal match keeps the first place (Enter runs the selected row, which starts at the
-    // first one). With nothing else matching it is the only row, so it is the one Enter runs.
-    const asked = query.trim();
-    if (onAskLucy && !browse && asked.length >= ASK_LUCY_MIN_CHARS) {
-      const index = selectable.length;
-      const item: SelectableItem = { kind: 'askLucy', text: asked };
-      selectable.push(item);
-      rows.push({ kind: 'header', key: 'h-ask-lucy', label: 'Lucy' });
-      rows.push({ kind: 'item', key: 'ask-lucy', index, item });
-    }
-    return { rows, selectable };
-  }, [actions, findings, projects, tasks, query, onLaunchProject, onAskLucy]);
 
-  // Keep the selection in range as the result set shrinks/grows.
+      if (onAskLucy && !browse && parsed.term.length >= ASK_LUCY_MIN_CHARS) {
+        const index = selectable.length;
+        const item: SelectableItem = { kind: 'askLucy', text: parsed.term };
+        selectable.push(item);
+        rows.push({ kind: 'header', key: 'h-ask-lucy', label: 'Lucy' });
+        rows.push({ kind: 'item', key: 'ask-lucy', index, item });
+      }
+    }
+
+    return { rows, selectable };
+  }, [actions, findings, normalizedProjects, tasks, prs, playbooks, parsed, onLaunchProject, onAskLucy]);
+
   useEffect(() => {
     setSelectedIndex((prev) => (selectable.length === 0 ? 0 : Math.min(prev, selectable.length - 1)));
   }, [selectable.length]);
 
+  const activeItem = selectable[selectedIndex] ?? null;
+
   const run = (item: SelectableItem): void => {
-    if (item.kind === 'action') {
-      onClose();
-      item.action.run();
-    } else {
-      onClose();
-      if (item.kind === 'task') {
+    onClose();
+    switch (item.kind) {
+      case 'action':
+        item.action.run();
+        break;
+      case 'task':
         onSelectTask(item.task.agentId, item.task.taskId);
-      } else if (item.kind === 'finding') {
+        break;
+      case 'finding':
         onSelectFinding(item.finding.agentId, item.finding.taskId);
-      } else if (item.kind === 'projectLaunch') {
+        break;
+      case 'projectLaunch':
         onLaunchProject?.(item.project.projectId);
-      } else if (item.kind === 'askLucy') {
-        onAskLucy?.(item.text);
-      } else {
+        break;
+      case 'project':
         onSelectProject(item.project.projectId);
-      }
+        break;
+      case 'pr':
+        if (onSelectPr) {
+          onSelectPr(item.pr);
+        } else if (item.pr.url && /^https?:\/\//i.test(item.pr.url) && typeof window !== 'undefined') {
+          window.open(item.pr.url, '_blank', 'noopener,noreferrer');
+        }
+        break;
+      case 'playbook':
+        onSelectPlaybook?.(item.playbook);
+        break;
+      case 'askLucy':
+        onAskLucy?.(item.text);
+        break;
     }
+  };
+
+  const applyScope = (scope: Exclude<CommandScope, 'all'>, prefix: string): void => {
+    setSelectedIndex(0);
+    if (parsed.scope === scope && parsed.term.length === 0) {
+      setQuery('');
+    } else {
+      setQuery(`${prefix}`);
+    }
+    inputRef.current?.focus();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent): void => {
@@ -184,12 +320,17 @@ export function CommandPalette({
       setSelectedIndex((prev) => (selectable.length === 0 ? 0 : (prev - 1 + selectable.length) % selectable.length));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      const item = selectable[selectedIndex];
-      if (item) run(item);
+      if (activeItem) run(activeItem);
+    } else if (isLaunchDrawerChord(e) && onLaunchProject && activeItem && (activeItem.kind === 'project' || activeItem.kind === 'projectLaunch')) {
+      e.preventDefault();
+      onClose();
+      onLaunchProject(activeItem.project.projectId);
+    } else if (e.key === ' ' && e.altKey) {
+      e.preventDefault();
+      setPeekOpen((open) => !open);
     }
   };
 
-  // Scroll the active row into view on keyboard navigation.
   useEffect(() => {
     const active = listRef.current?.querySelector<HTMLElement>('.cmd-row.sel');
     active?.scrollIntoView?.({ block: 'nearest' });
@@ -206,61 +347,143 @@ export function CommandPalette({
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
+        data-testid="command-palette"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="cmd-input-row">
-          <span className="cmd-input-mag" aria-hidden="true">🔍</span>
-          <input
-            ref={inputRef}
-            className="cmd-input"
-            type="text"
-            role="combobox"
-            aria-expanded="true"
-            aria-controls={listId}
-            aria-activedescendant={activeDescendant}
-            value={query}
-            placeholder="Search actions, tasks, findings, projects…"
-            aria-label="Search actions, tasks, findings, and projects"
-            data-testid="command-palette-input"
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleKeyDown}
-          />
+        <div className="cmd-top-bar">
+          <div className="cmd-input-row">
+            <span className="cmd-input-mag" aria-hidden="true">
+              <SearchIcon />
+            </span>
+            <input
+              ref={inputRef}
+              className="cmd-input"
+              type="text"
+              role="combobox"
+              aria-expanded="true"
+              aria-controls={listId}
+              aria-activedescendant={activeDescendant}
+              value={query}
+              placeholder="Search actions, @repos, #tasks, :prs, /playbooks, >verbs…"
+              aria-label="Search actions, tasks, findings, and projects"
+              data-testid="command-palette-input"
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={handleKeyDown}
+            />
+          </div>
+          <div className="cmd-scope-pills" role="group" aria-label="Command scopes">
+            {COMMAND_SCOPES.map((meta) => {
+              const isActive = parsed.scope === meta.scope;
+              const count = meta.scope === 'repos'
+                ? normalizedProjects.length
+                : meta.scope === 'tasks'
+                  ? tasks.length
+                  : meta.scope === 'prs'
+                    ? prs.length
+                    : meta.scope === 'playbooks'
+                      ? playbooks.length
+                      : actions.length;
+              return (
+                <button
+                  key={meta.scope}
+                  type="button"
+                  className={`cmd-scope-pill${isActive ? ' cmd-scope-pill--active' : ''}`}
+                  aria-pressed={isActive}
+                  data-testid={`cmd-scope-${meta.scope}`}
+                  onClick={() => applyScope(meta.scope, meta.prefix)}
+                >
+                  <span>{meta.prefix} {meta.label}</span>
+                  {count > 0 && <span>({count})</span>}
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <div
-          className="cmd-body"
-          ref={listRef}
-          id={listId}
-          role="listbox"
-          aria-label="Command palette results"
-          data-testid="command-palette-list"
-        >
-          {selectable.length === 0 ? (
-            <div className="cmd-empty" role="option" aria-disabled="true" aria-selected="false">
-              No matches for “{query.trim()}”.
-            </div>
-          ) : (
-            rows.map((row) =>
-              row.kind === 'header' ? (
-                <div key={row.key} className="cmd-section">
-                  {row.label}
+
+        <div className="cmd-workspace">
+          <div className="cmd-left-pane">
+            <div
+              className="cmd-body"
+              ref={listRef}
+              id={listId}
+              role="listbox"
+              aria-label="Command palette results"
+              data-testid="command-palette-list"
+            >
+              {selectable.length === 0 ? (
+                <div className="cmd-empty" role="option" aria-disabled="true" aria-selected="false">
+                  {parsed.term.length > 0
+                    ? `No matches for “${parsed.term}”.`
+                    : `No items in ${parsed.scope}.`}
                 </div>
               ) : (
-                <CommandRow
-                  key={row.key}
-                  id={getCommandRowId(listId, row.key)}
-                  item={row.item}
-                  selected={row.index === selectedIndex}
-                  onHover={() => setSelectedIndex(row.index)}
-                  onRun={() => run(row.item)}
-                />
-              ),
-            )
-          )}
+                rows.map((row) =>
+                  row.kind === 'header' ? (
+                    <div key={row.key} className="cmd-section">
+                      {row.label}
+                    </div>
+                  ) : (
+                    <CommandRow
+                      key={row.key}
+                      id={getCommandRowId(listId, row.key)}
+                      item={row.item}
+                      selected={row.index === selectedIndex}
+                      onHover={() => setSelectedIndex(row.index)}
+                      onRun={() => run(row.item)}
+                    />
+                  ),
+                )
+              )}
+            </div>
+
+            <div className="cmd-chords-footer" data-testid="cmd-route-chords">
+              <div className="cmd-chords-heading">Global route chords</div>
+              <div className="cmd-chords-grid">
+                {COMMAND_BUS_CHORD_GRID.map((chord) => (
+                  <span key={chord.target} className="cmd-chord-cell">
+                    <kbd className="cmd-row-kbd">{chord.chord}</kbd>
+                    <span>{chord.shortLabel}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <aside
+            className={`cmd-peek-pane${peekOpen ? ' cmd-peek-pane--open' : ''}`}
+            aria-label="Quick peek"
+            data-testid="command-palette-peek"
+          >
+            <CommandQuickPeek
+              item={activeItem}
+              tasks={tasks}
+              prs={prs}
+              onRun={() => activeItem && run(activeItem)}
+              onSelectProject={(id) => {
+                onClose();
+                onSelectProject(id);
+              }}
+              onLaunchProject={onLaunchProject ? (id) => {
+                onClose();
+                onLaunchProject(id);
+              } : undefined}
+              onViewRepoPrs={(repoName) => {
+                setSelectedIndex(0);
+                setQuery(`: ${repoName}`);
+                inputRef.current?.focus();
+              }}
+            />
+          </aside>
         </div>
+
         <div className="cmd-foot">
-          <span><kbd>↑↓</kbd> navigate</span>
-          <span><kbd>↵</kbd> run</span>
-          <span><kbd>esc</kbd> close</span>
+          <div className="cmd-foot-hints">
+            <span><kbd>↑↓</kbd> move</span>
+            <span><kbd>Alt+Space</kbd> quick-peek</span>
+            <span><kbd>↵</kbd> open</span>
+            <span><kbd>Esc</kbd> close</span>
+          </div>
+          <span className="cmd-foot-meta">4 breakpoints: 390 · 1280 · 1440 · 1920</span>
         </div>
       </div>
     </div>
@@ -273,10 +496,6 @@ interface CommandRowProps {
   selected: boolean;
   onHover: () => void;
   onRun: () => void;
-}
-
-function getCommandRowId(listId: string, rowKey: string): string {
-  return `${listId}-${rowKey}`;
 }
 
 function CommandRow({ id, item, selected, onHover, onRun }: CommandRowProps): React.ReactElement {
@@ -296,7 +515,9 @@ function CommandRow({ id, item, selected, onHover, onRun }: CommandRowProps): Re
         onMouseMove={onHover}
         onClick={onRun}
       >
-        <span className="cmd-row-label">{action.label}</span>
+        <span className="cmd-row-label">
+          <span className="cmd-row-primary">{action.label}</span>
+        </span>
         <span className="cmd-row-meta">
           {action.badge && (
             <span className={`cmd-row-badge cmd-row-badge--${action.badge.tone}`}>{action.badge.text}</span>
@@ -306,6 +527,7 @@ function CommandRow({ id, item, selected, onHover, onRun }: CommandRowProps): Re
       </button>
     );
   }
+
   if (item.kind === 'task') {
     const { task } = item;
     return (
@@ -323,13 +545,14 @@ function CommandRow({ id, item, selected, onHover, onRun }: CommandRowProps): Re
         onClick={onRun}
       >
         <span className="cmd-row-label">
-          {task.label}
+          <span className="cmd-row-primary">{task.label}</span>
           {task.projectLabel && <span className="cmd-row-sub">{task.projectLabel}</span>}
         </span>
-        {task.status && <span className="cmd-row-meta cmd-row-status">{taskStatusLabel(task.status)}</span>}
+        {task.status && <span className="cmd-row-meta">{taskStatusLabel(task.status)}</span>}
       </button>
     );
   }
+
   if (item.kind === 'finding') {
     const { finding } = item;
     return (
@@ -347,13 +570,63 @@ function CommandRow({ id, item, selected, onHover, onRun }: CommandRowProps): Re
         onClick={onRun}
       >
         <span className="cmd-row-label">
-          {finding.label}
+          <span className="cmd-row-primary">{finding.label}</span>
           {finding.projectLabel && <span className="cmd-row-sub">{finding.projectLabel}</span>}
         </span>
-        <span className="cmd-row-meta cmd-row-status">{finding.severity} · {finding.type}</span>
+        <span className="cmd-row-meta">{finding.severity} · {finding.type}</span>
       </button>
     );
   }
+
+  if (item.kind === 'pr') {
+    const { pr } = item;
+    return (
+      <button
+        id={id}
+        type="button"
+        role="option"
+        tabIndex={-1}
+        aria-selected={selected}
+        aria-label={`PR #${pr.number}: ${pr.title}`}
+        className={`cmd-row${selected ? ' sel' : ''}`}
+        data-testid="command-palette-pr"
+        data-pr-id={pr.id}
+        onMouseMove={onHover}
+        onClick={onRun}
+      >
+        <span className="cmd-row-label">
+          <span className="cmd-row-primary">PR #{pr.number} {pr.title}</span>
+          <span className="cmd-row-sub">{pr.repoLabel}</span>
+        </span>
+        <span className="cmd-row-meta">{prStateLabel(pr.state)}</span>
+      </button>
+    );
+  }
+
+  if (item.kind === 'playbook') {
+    const { playbook } = item;
+    return (
+      <button
+        id={id}
+        type="button"
+        role="option"
+        tabIndex={-1}
+        aria-selected={selected}
+        aria-label={`Playbook: ${playbook.label}`}
+        className={`cmd-row${selected ? ' sel' : ''}`}
+        data-testid="command-palette-playbook"
+        data-playbook-id={playbook.id}
+        onMouseMove={onHover}
+        onClick={onRun}
+      >
+        <span className="cmd-row-label">
+          <span className="cmd-row-primary">{playbook.label}</span>
+          {playbook.description && <span className="cmd-row-sub">{playbook.description}</span>}
+        </span>
+      </button>
+    );
+  }
+
   if (item.kind === 'askLucy') {
     return (
       <button
@@ -369,12 +642,13 @@ function CommandRow({ id, item, selected, onHover, onRun }: CommandRowProps): Re
         onClick={onRun}
       >
         <span className="cmd-row-label">
-          Ask Lucy: “{item.text}”
+          <span className="cmd-row-primary">Ask Lucy: “{item.text}”</span>
           <span className="cmd-row-sub">Opens Lucy and sends this as a question</span>
         </span>
       </button>
     );
   }
+
   if (item.kind === 'projectLaunch') {
     const { project } = item;
     return (
@@ -384,9 +658,6 @@ function CommandRow({ id, item, selected, onHover, onRun }: CommandRowProps): Re
         role="option"
         tabIndex={-1}
         aria-selected={selected}
-        // Keep the visible primary text ("Launch task in <label>") as a leading
-        // substring of the accessible name so speech-input activation matches
-        // (WCAG 2.5.3), while still naming the affordance for screen readers.
         aria-label={`Launch task in ${project.label} — opens the manual launch dialog`}
         className={`cmd-row${selected ? ' sel' : ''}`}
         data-testid="command-palette-project-launch"
@@ -395,17 +666,22 @@ function CommandRow({ id, item, selected, onHover, onRun }: CommandRowProps): Re
         onClick={onRun}
       >
         <span className="cmd-row-label">
-          Launch task in {project.label}
+          <span className="cmd-row-primary">Launch task in {project.label}</span>
           <span className="cmd-row-sub">Opens the manual launch dialog for this project</span>
         </span>
       </button>
     );
   }
+
   const { project } = item;
-  const projectMeta = [
-    `${project.activeAgents} active agent${project.activeAgents === 1 ? '' : 's'}`,
+  const projectSummary = [
+    project.activeAgents > 0 ? `${project.activeAgents} working` : 'idle',
+    project.openPrCount != null && project.openPrCount > 0 ? `${project.openPrCount} open PR${project.openPrCount === 1 ? '' : 's'}` : null,
     project.findingCount > 0 ? `${project.findingCount} finding${project.findingCount === 1 ? '' : 's'}` : null,
+    project.mergedCount > 1 ? 'merged local + remote entry' : null,
+    project.tokenSummary ?? null,
   ].filter((value): value is string => Boolean(value)).join(' · ');
+
   return (
     <button
       id={id}
@@ -413,18 +689,254 @@ function CommandRow({ id, item, selected, onHover, onRun }: CommandRowProps): Re
       role="option"
       tabIndex={-1}
       aria-selected={selected}
-      aria-label={`Project: ${project.label}`}
+      aria-label={`Project: ${project.displayName}`}
       className={`cmd-row${selected ? ' sel' : ''}`}
       data-testid="command-palette-project"
       data-project-id={project.projectId}
       onMouseMove={onHover}
       onClick={onRun}
     >
-      <span className="cmd-row-label">
-        {project.label}
-        <span className="cmd-row-sub">{project.projectId}</span>
+      <span className="cmd-row-main">
+        <span className={`cmd-monogram cmd-monogram--${project.hueIndex}`} data-testid="cmd-repo-monogram" aria-hidden="true">
+          {project.monogram}
+        </span>
+        <span className="cmd-row-label">
+          <span className="cmd-row-title-line">
+            <span className="cmd-row-primary">{project.displayName}</span>
+            {project.subLabel && <span className="cmd-row-sub">{project.subLabel}</span>}
+          </span>
+          <span className="cmd-row-sub">
+            {projectSummary}
+            {project.activeAgents > 0 && (
+              <span className="sr-only"> ({project.activeAgents} active agent{project.activeAgents === 1 ? '' : 's'})</span>
+            )}
+            <span className="sr-only"> {project.projectId}</span>
+          </span>
+        </span>
       </span>
-      <span className="cmd-row-meta cmd-row-status">{projectMeta}</span>
+      <span className="cmd-row-keycap" aria-hidden="true">{selected ? '↵' : ''}</span>
     </button>
+  );
+}
+
+interface CommandQuickPeekProps {
+  item: SelectableItem | null;
+  tasks: CommandTaskItem[];
+  prs: CommandPrItem[];
+  onRun: () => void;
+  onSelectProject: (projectId: string) => void;
+  onLaunchProject?: (projectId: string) => void;
+  onViewRepoPrs: (repoName: string) => void;
+}
+
+function CommandQuickPeek({
+  item,
+  tasks,
+  prs,
+  onRun,
+  onSelectProject,
+  onLaunchProject,
+  onViewRepoPrs,
+}: CommandQuickPeekProps): React.ReactElement {
+  if (!item) {
+    return (
+      <>
+        <div className="cmd-peek-eyebrow">Quick-peek</div>
+        <div className="cmd-peek-desc">Highlight any action, repository, task, PR, or playbook to preview details.</div>
+      </>
+    );
+  }
+
+  if (item.kind === 'project' || item.kind === 'projectLaunch') {
+    const { project } = item;
+    const rawDisplay = project.displayName.toLowerCase().trim();
+    const repoNameLower = rawDisplay.includes('/') ? rawDisplay.slice(rawDisplay.lastIndexOf('/') + 1) : rawDisplay;
+    const repoMatches = (raw: string): boolean => {
+      const value = raw.toLowerCase().trim();
+      if (!value) return false;
+      const stripped = value.includes('/') ? value.slice(value.lastIndexOf('/') + 1) : value;
+      return value === repoNameLower || stripped === repoNameLower;
+    };
+    const repoTasks = tasks.filter((t) => repoMatches(t.projectLabel ?? '')).slice(0, 2);
+    const repoPrs = prs.filter((p) => repoMatches(p.repoLabel)).slice(0, 2);
+    const spendLabel = project.spend7dUsd != null ? formatCost(project.spend7dUsd) : '\u2014';
+    const openPrLabel = project.openPrCount != null ? String(project.openPrCount) : String(repoPrs.length);
+    const verifiedLabel = project.verifiedCount != null && project.totalCompletedCount != null
+      ? `${project.verifiedCount}/${project.totalCompletedCount}`
+      : String(project.activeAgents);
+    const thirdLabel = project.verifiedCount != null && project.totalCompletedCount != null ? 'Verified' : 'Working';
+
+    return (
+      <>
+        <div className="cmd-peek-eyebrow">Quick-peek · repository</div>
+        <div className="cmd-peek-header">
+          <div>
+            <div className="cmd-peek-title">{project.displayName}</div>
+            {project.subLabel && <div className="cmd-row-sub">{project.subLabel}</div>}
+          </div>
+          <span className="cmd-peek-pill">
+            {project.activeAgents > 0 ? `${project.activeAgents} Working` : 'Idle'}
+          </span>
+        </div>
+
+        <div className="cmd-peek-stats">
+          <div className="cmd-peek-stat">
+            <span className="cmd-peek-stat-label">7d Spend</span>
+            <span className="cmd-peek-stat-value">{spendLabel}</span>
+          </div>
+          <div className="cmd-peek-stat">
+            <span className="cmd-peek-stat-label">Open PRs</span>
+            <span className="cmd-peek-stat-value">{openPrLabel}</span>
+          </div>
+          <div className="cmd-peek-stat">
+            <span className="cmd-peek-stat-label">{thirdLabel}</span>
+            <span className="cmd-peek-stat-value">{verifiedLabel}</span>
+          </div>
+        </div>
+
+        {(repoTasks.length > 0 || repoPrs.length > 0) && (
+          <div className="cmd-peek-list">
+            <div className="cmd-peek-eyebrow">Live &amp; recent</div>
+            {repoTasks.map((task) => (
+              <div key={task.taskId} className="cmd-peek-item">
+                <span>{task.label}</span>
+                {task.elapsedLabel && <span className="cmd-peek-pill">{task.elapsedLabel}</span>}
+              </div>
+            ))}
+            {repoPrs.map((pr) => (
+              <div key={pr.id} className="cmd-peek-item">
+                <span>PR #{pr.number} {pr.title}</span>
+                <span className={`cmd-peek-pill ${prPillTone(pr.state)}`}>{prStateLabel(pr.state)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="cmd-peek-actions">
+          <button
+            type="button"
+            className="cmd-peek-btn-primary"
+            onClick={() => onSelectProject(project.projectId)}
+          >
+            Open scope
+          </button>
+          {onLaunchProject && (
+            <button
+              type="button"
+              className="cmd-peek-btn-secondary"
+              onClick={() => onLaunchProject(project.projectId)}
+            >
+              Launch here <kbd className="cmd-row-kbd">Alt+L</kbd>
+            </button>
+          )}
+          <button
+            type="button"
+            className="cmd-peek-btn-secondary"
+            onClick={() => onViewRepoPrs(project.displayName)}
+          >
+            View PRs
+          </button>
+        </div>
+      </>
+    );
+  }
+
+  if (item.kind === 'task') {
+    return (
+      <>
+        <div className="cmd-peek-eyebrow">Quick-peek · task</div>
+        <div className="cmd-peek-header">
+          <div className="cmd-peek-title">{item.task.label}</div>
+          {item.task.status && <span className="cmd-peek-pill">{taskStatusLabel(item.task.status)}</span>}
+        </div>
+        {item.task.projectLabel && <div className="cmd-peek-desc">Repository: {item.task.projectLabel}</div>}
+        <div className="cmd-peek-actions">
+          <button type="button" className="cmd-peek-btn-primary" onClick={onRun}>Open task</button>
+        </div>
+      </>
+    );
+  }
+
+  if (item.kind === 'pr') {
+    return (
+      <>
+        <div className="cmd-peek-eyebrow">Quick-peek · pull request</div>
+        <div className="cmd-peek-header">
+          <div className="cmd-peek-title">PR #{item.pr.number} {item.pr.title}</div>
+          <span className={`cmd-peek-pill ${prPillTone(item.pr.state)}`}>{prStateLabel(item.pr.state)}</span>
+        </div>
+        <div className="cmd-peek-desc">
+          {item.pr.repoLabel}
+          {item.pr.branch ? ` · ${item.pr.branch}` : ''}
+          {item.pr.detail ? ` — ${item.pr.detail}` : ''}
+        </div>
+        <div className="cmd-peek-actions">
+          <button type="button" className="cmd-peek-btn-primary" onClick={onRun}>Open PR</button>
+        </div>
+      </>
+    );
+  }
+
+  if (item.kind === 'playbook') {
+    return (
+      <>
+        <div className="cmd-peek-eyebrow">Quick-peek · playbook</div>
+        <div className="cmd-peek-title">{item.playbook.label}</div>
+        {item.playbook.description && <div className="cmd-peek-desc">{item.playbook.description}</div>}
+        {item.playbook.tags && item.playbook.tags.length > 0 && (
+          <div className="cmd-scope-pills">
+            {item.playbook.tags.map((tag) => (
+              <span key={tag} className="cmd-peek-pill">{tag}</span>
+            ))}
+          </div>
+        )}
+        <div className="cmd-peek-actions">
+          <button type="button" className="cmd-peek-btn-primary" onClick={onRun}>Open playbook</button>
+        </div>
+      </>
+    );
+  }
+
+  if (item.kind === 'finding') {
+    return (
+      <>
+        <div className="cmd-peek-eyebrow">Quick-peek · finding</div>
+        <div className="cmd-peek-header">
+          <div className="cmd-peek-title">{item.finding.label}</div>
+          <span className="cmd-peek-pill cmd-peek-pill--amber">{item.finding.severity}</span>
+        </div>
+        <div className="cmd-peek-desc">{item.finding.explanation ?? item.finding.type}</div>
+        <div className="cmd-peek-actions">
+          <button type="button" className="cmd-peek-btn-primary" onClick={onRun}>Inspect finding</button>
+        </div>
+      </>
+    );
+  }
+
+  if (item.kind === 'askLucy') {
+    return (
+      <>
+        <div className="cmd-peek-eyebrow">Quick-peek · Lucy</div>
+        <div className="cmd-peek-title">Ask Lucy: “{item.text}”</div>
+        <div className="cmd-peek-desc">Opens Lucy and submits this prompt directly. Nothing is sent while typing.</div>
+        <div className="cmd-peek-actions">
+          <button type="button" className="cmd-peek-btn-primary" onClick={onRun}>Ask Lucy</button>
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div className="cmd-peek-eyebrow">Quick-peek · verb</div>
+      <div className="cmd-peek-header">
+        <div className="cmd-peek-title">{item.action.label}</div>
+        {item.action.shortcut && <kbd className="cmd-row-kbd">{item.action.shortcut}</kbd>}
+      </div>
+      <div className="cmd-peek-desc">Section: {item.action.section}</div>
+      <div className="cmd-peek-actions">
+        <button type="button" className="cmd-peek-btn-primary" onClick={onRun}>Run action</button>
+      </div>
+    </>
   );
 }

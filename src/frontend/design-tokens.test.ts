@@ -13,7 +13,7 @@
  *   red = failed or stuck, teal = working/selected, neutral otherwise), each
  *   with its own shape.
  */
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
@@ -34,6 +34,12 @@ function stripComments(css: string): string {
 const STYLESHEETS: Record<string, string> = {
   'styles.css': read('styles.css'),
   'critical.css': read('critical.css'),
+  ...(existsSync(join(frontendDir, 'styles', 'tokens.css'))
+    ? { 'styles/tokens.css': read('styles/tokens.css') }
+    : {}),
+  ...(existsSync(join(frontendDir, 'styles', 'primitives.css'))
+    ? { 'styles/primitives.css': read('styles/primitives.css') }
+    : {}),
   ...Object.fromEntries(
     readdirSync(join(frontendDir, 'components'))
       .filter((name) => name.endsWith('.css'))
@@ -146,11 +152,23 @@ function isBlue([r, g, b]: Rgb): boolean {
   return hue >= 190 && hue <= 260;
 }
 
-const TYPE_SCALE = new Set(['12px', '13px', '14px', '16px', '20px']);
+const TYPE_SCALE = new Set(['12px', '13px', '14px', '16px', '20px', '24px']);
+
+function resolveVar(value: string, tokens: Record<string, string>): string {
+  const trimmed = value.trim();
+  const ref = trimmed.match(/^var\((--[\w-]+)\)$/);
+  if (ref && tokens[ref[1]]) return resolveVar(tokens[ref[1]], tokens);
+  return trimmed;
+}
+
+const V2_TOKENS = STYLESHEETS['styles/tokens.css']
+  ? rootTokens(STYLESHEETS['styles/tokens.css'])
+  : {};
 
 describe('type scale', () => {
-  test('every stylesheet font-size is one of 12, 13, 14, 16 or 20 px', () => {
+  test('every stylesheet font-size is one of 12, 13, 14, 16, 20 or 24 px', () => {
     const offScale = declarations('font-size')
+      .map(({ where, value }) => ({ where, value: resolveVar(value, V2_TOKENS) }))
       .filter(({ value }) => value !== 'inherit' && !TYPE_SCALE.has(value))
       .map(({ where, value }) => `${where} ${value}`);
     expect(offScale).toEqual([]);
@@ -206,7 +224,7 @@ describe('radii', () => {
   test('corners are 4 px, 8 px, or a full pill or circle', () => {
     const allowed = new Set(['0', '4px', '8px', '999px', '50%', 'inherit']);
     const offScale = declarations('border-radius')
-      .filter(({ value }) => !value.split(/\s+/).every((part) => allowed.has(part)))
+      .filter(({ value }) => !value.split(/\s+/).every((part) => allowed.has(resolveVar(part, V2_TOKENS))))
       .map(({ where, value }) => `${where} ${value}`);
     expect(offScale).toEqual([]);
   });
@@ -676,5 +694,47 @@ describe('stacking scale (#4361)', () => {
 
   test('the dead .clear-completed-confirm rules are gone', () => {
     expect(css).not.toMatch(/\.clear-completed-confirm|\.btn-clear-completed-(confirm|cancel)/);
+  });
+});
+
+describe('cascade layers and v2 foundation (I-08)', () => {
+  const LAYER_HEADER = '@layer reset, legacy, tokens, primitives, layouts, features;';
+
+  test('critical.css and styles.css declare the strangler-fig @layer order', () => {
+    expect(STYLESHEETS['critical.css']).toContain(LAYER_HEADER);
+    expect(STYLESHEETS['styles.css']).toContain(LAYER_HEADER);
+    expect(stripComments(STYLESHEETS['styles.css'])).toMatch(/@layer\s+legacy\s*\{/);
+  });
+
+  test('tokens.css defines the 7 canonical semantic z-index layers monotonically', () => {
+    const tokensCss = stripComments(STYLESHEETS['styles/tokens.css']);
+    const zTokens = Object.fromEntries(
+      [...tokensCss.matchAll(/(--z-(?:base|sticky|popover|drawer|palette|modal|toast))\s*:\s*(\d+)\s*;/g)]
+        .map((m) => [m[1], Number(m[2])]),
+    );
+    expect(zTokens).toEqual({
+      '--z-base': 100,
+      '--z-sticky': 200,
+      '--z-popover': 300,
+      '--z-drawer': 400,
+      '--z-palette': 500,
+      '--z-modal': 600,
+      '--z-toast': 700,
+    });
+  });
+
+  test('skip-link focus style meets >= 7:1 contrast in critical, styles, and primitives', () => {
+    const tokens = {
+      ...rootTokens(STYLESHEETS['styles.css']),
+      ...rootTokens(STYLESHEETS['styles/tokens.css']),
+    };
+    for (const file of ['critical.css', 'styles.css', 'styles/primitives.css']) {
+      const sheet = rules(STYLESHEETS[file]);
+      const fg = sheet.lookup('.skip-link:focus-visible', 'color');
+      const bg = sheet.lookup('.skip-link:focus-visible', 'background');
+      expect(fg, `${file} skip-link fg`).toBeDefined();
+      expect(bg, `${file} skip-link bg`).toBeDefined();
+      expect(contrast(parseColor(fg!, tokens), parseColor(bg!, tokens)), file).toBeGreaterThanOrEqual(7);
+    }
   });
 });

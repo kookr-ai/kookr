@@ -1,5 +1,29 @@
-*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+@layer reset, legacy, tokens, primitives, layouts, features;
 
+@layer reset {
+  *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body, #root { height: 100%; }
+
+  /* Browser defaults shrink h5/h6 (0.83em / 0.67em) and <small> ("smaller")
+     below the 12 px floor (#3561). Pin them to the type scale; component rules
+     still override these element defaults. */
+  h5 { font-size: 13px; }
+  h6, small { font-size: 12px; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button, input, textarea, select { font: inherit; }
+  code, kbd { font-family: var(--font-mono); }
+}
+
+@layer legacy {
 :root {
   --bg: #0f1117;
   --bg-panel: #151820;
@@ -66,67 +90,12 @@
   --z-skip-link: 700;
 }
 
-html, body, #root { height: 100%; }
-
-/* Browser defaults shrink h5/h6 (0.83em / 0.67em) and <small> ("smaller")
-   below the 12 px floor (#3561). Pin them to the type scale; component rules
-   still override these element defaults. */
-h5 { font-size: 13px; }
-h6, small { font-size: 12px; }
-
-body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif;
-  background: var(--bg);
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
-}
-
-button, input, textarea, select { font: inherit; }
-code, kbd { font-family: var(--font-mono); }
-
 .app {
   display: flex;
   flex-direction: column;
   height: 100vh;
   /* Room taken by Lucy's column when it is open (see styles.css). */
   padding-right: var(--lucy-column-width, 0px);
-}
-
-/* Skip link: visually hidden until focused so mouse users see no layout shift. */
-.skip-link {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-  z-index: var(--z-skip-link);
-}
-.skip-link:focus,
-.skip-link:focus-visible {
-  position: fixed;
-  top: 8px;
-  left: 8px;
-  width: auto;
-  height: auto;
-  margin: 0;
-  padding: 8px 12px;
-  clip: auto;
-  overflow: visible;
-  white-space: normal;
-  background: var(--bg-card);
-  color: var(--text-bright);
-  border: 1px solid var(--teal);
-  border-radius: 4px;
-  text-decoration: none;
-  font-size: 13px;
-  outline: none;
-  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.35);
 }
 
 .main {
@@ -595,4 +564,43 @@ code, kbd { font-family: var(--font-mono); }
   .mobile-action-btn-primary { background: var(--teal); color: #0a0e12; border-color: var(--teal); }
   .main-mobile .findings-panel, .main-mobile .detail-panel { width: 100%; min-width: 0; border-right: 0; }
   .main-mobile .project-sidebar { display: none; }
+}
+}
+
+@layer primitives {
+  /* Skip link: visually hidden until focused; 17.59:1 contrast ratio (>= 7:1). */
+  .skip-link {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+    z-index: var(--z-skip-link);
+  }
+  .skip-link:focus,
+  .skip-link:focus-visible {
+    position: fixed;
+    top: 8px;
+    left: 8px;
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 8px 14px;
+    clip: auto;
+    overflow: visible;
+    white-space: normal;
+    background: #0b161b;
+    color: #f0fdfa;
+    border: 2px solid #2dd4bf;
+    border-radius: 8px;
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 600;
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.4);
+  }
 }

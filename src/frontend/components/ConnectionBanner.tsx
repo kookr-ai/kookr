@@ -56,12 +56,29 @@ export function formatFreshnessAge(ms: number): string {
  * a legitimately slow deploy. The failed-deploy verdict lives on the `kookr`
  * CLI, which reads the marker's own `staleAfterMs` budget.
  */
-export function ConnectionBanner() {
+export function ConnectionBanner({ initialGraceMs = 0 }: { initialGraceMs?: number } = {}) {
   const connected = useKookrStore((state) => state.connected);
   const deploying = useKookrStore((state) => state.deploying);
   const setDeploying = useKookrStore((state) => state.setDeploying);
   const lastInboundAt = useKookrStore((state) => state.lastInboundAt);
   const [now, setNow] = useState(() => Date.now());
+  const [graceElapsed, setGraceElapsed] = useState(() => initialGraceMs <= 0);
+
+  // Avoid a startup 39px layout shift (CLS) while the initial WebSocket
+  // handshake finishes on a fresh page load. After initialGraceMs (or once
+  // the socket has previously connected, or during a deploy), show immediately.
+  useEffect(() => {
+    if (initialGraceMs <= 0) {
+      setGraceElapsed(true);
+      return;
+    }
+    if (connected || deploying || lastInboundAt !== null) {
+      return;
+    }
+    setGraceElapsed(false);
+    const timer = setTimeout(() => setGraceElapsed(true), initialGraceMs);
+    return () => clearTimeout(timer);
+  }, [connected, deploying, lastInboundAt, initialGraceMs]);
 
   // Live TTL: a long-lived tab that never remounts must still drop redeploy copy
   // once the deploy window expires (issue #1982: clear on timeout). Only armed
@@ -145,6 +162,10 @@ export function ConnectionBanner() {
         </span>
       </div>
     );
+  }
+
+  if (!deploying && lastInboundAt === null && !graceElapsed) {
+    return null;
   }
 
   const intent = deploying ? loadDeployIntent(now) : null;

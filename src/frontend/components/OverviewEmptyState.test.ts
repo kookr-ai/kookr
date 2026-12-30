@@ -1830,4 +1830,84 @@ describe('OverviewEmptyState', () => {
       expect(kinds[1].classList.contains('overview-waiting-kind--done')).toBe(false);
     });
   });
+
+  describe('truth-contract headline arbiter (I-08)', () => {
+    test('replaces All clear with Degraded when host CPU is >= 90%', () => {
+      useKookrStore.setState({
+        connected: true,
+        resourceStatus: {
+          host: { cpuUsagePercent: 99 },
+        } as ReturnType<typeof useKookrStore.getState>['resourceStatus'],
+      });
+      render({ running: [makeRunningAgent('run-1', 'Watch logs')] });
+
+      const status = container.querySelector('[data-testid="overview-headline-status"]');
+      expect(status?.getAttribute('data-truth-tier')).toBe('degraded');
+      expect(status?.textContent).toBe('Degraded · CPU 99%');
+      expect(container.textContent).not.toContain('All clear');
+    });
+
+    test('replaces All clear when Relay fails or detector is noisy via headlineSignals', () => {
+      render({
+        running: [makeRunningAgent('run-1', 'Watch logs')],
+        headlineSignals: { relayHealthy: false, noisyDetectorRate: 0.745 },
+      });
+
+      const status = container.querySelector('[data-testid="overview-headline-status"]');
+      expect(status?.getAttribute('data-truth-tier')).toBe('degraded');
+      expect(status?.textContent).toBe('Degraded · Relay failing · Noisy detector 74.5%');
+      expect(container.textContent).not.toContain('All clear');
+    });
+
+    test('replaces All clear when a circuit breaker is open or disconnected after live sync', () => {
+      useKookrStore.setState({
+        connected: false,
+        serverStartedAt: '2026-06-20T09:00:00.000Z',
+        circuitBreakers: [
+          {
+            name: 'terminal',
+            state: 'open',
+            failureCount: 3,
+            successCount: 0,
+            rejectedCalls: 1,
+            tripCount: 1,
+            lastFailureTime: Date.now(),
+            lastStateChange: Date.now(),
+            resetTimeoutMs: 30_000,
+          },
+        ],
+      });
+      render({ running: [makeRunningAgent('run-1', 'Watch logs')] });
+
+      const status = container.querySelector('[data-testid="overview-headline-status"]');
+      expect(status?.getAttribute('data-truth-tier')).toBe('degraded');
+      expect(status?.textContent).toBe('Degraded · Disconnected · 1 breaker open');
+      expect(container.textContent).not.toContain('All clear');
+    });
+
+    test('surfaces Critical when a critical diagnostic finding exists', () => {
+      useKookrStore.setState({
+        connected: true,
+        diagnosticReport: {
+          timestamp: Date.now(),
+          findings: [
+            {
+              checkId: 'disk-full',
+              title: 'Disk full',
+              description: 'No space left',
+              severity: 'critical',
+              observed: 100,
+              threshold: 95,
+              scope: 'host',
+            },
+          ],
+        },
+      });
+      render({ running: [makeRunningAgent('run-1', 'Watch logs')] });
+
+      const status = container.querySelector('[data-testid="overview-headline-status"]');
+      expect(status?.getAttribute('data-truth-tier')).toBe('critical');
+      expect(status?.textContent).toBe('Critical · 1 blocking issue');
+    });
+  });
 });

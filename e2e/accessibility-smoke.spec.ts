@@ -146,6 +146,7 @@ test.describe('Accessibility smoke scans', () => {
   });
 
   test('diagnostics dialog has no axe violations and traps keyboard focus', async ({ page }) => {
+    await page.getByTestId('system-indicator').click();
     await page.getByRole('button', { name: 'Diagnostics' }).click();
 
     const dialog = page.getByRole('dialog', { name: 'Diagnostics' });

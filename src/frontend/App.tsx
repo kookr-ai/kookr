@@ -53,7 +53,6 @@ import { ConnectionBanner } from './components/ConnectionBanner.js';
 import { WisdomReviewBanner } from './components/WisdomReviewBanner.js';
 import { WisdomReviewPanel } from './components/WisdomReviewPanel.js';
 import { consumeWisdomReviewQuery, openWisdomReviewPanel } from './store/wisdom-review.js';
-import { HermesFleetObservedLane } from './components/HermesFleetLane/HermesFleetObservedLane.js';
 import { BugReportDialog } from './components/BugReportDialog.js';
 import { ShareViewerDialog } from './components/ShareViewerDialog.js';
 import { ReadOnlyBanner } from './components/ReadOnlyBanner.js';
@@ -72,6 +71,18 @@ import { ProjectDetailDrawer } from './components/ProjectDetailDrawer.js';
 import type { SettingsFocusField } from './components/SettingsDialog.js';
 import { OnboardingTour } from './components/OnboardingTour.js';
 import { CoordinatorFindingsPane } from './components/CoordinatorSurfaces.js';
+import { FooterStatusBar } from './components/FooterStatusBar.js';
+import { PrimaryRail, type AppRoute } from './components/PrimaryRail.js';
+import { FinishedView } from './components/FinishedView.js';
+import { InboxRouteView, InsightsRouteView, SchedulesRouteView, SystemRouteView, type InboxAttentionItem } from './components/RouteViews.js';
+import { useSystemAttentionReasons } from './components/SystemStatusDetails.js';
+import {
+  createGChordController,
+  isBannedKillChord,
+  isEditableTarget,
+  isStopKillChord,
+} from './design-system/keyboard-chords.js';
+import type { CommandPrItem } from './components/command-palette-model.js';
 import { maybeOpenForFirstRun, open as openOnboardingTour } from './store/onboarding-store.js';
 import {
   clampFindingsWidth,
@@ -114,6 +125,11 @@ import type { ActiveModal } from './app-modal-reducer.js';
 import { useCompletionConfirmation } from './hooks/useCompletionConfirmation.js';
 import type { PendingCompleteConfirmation } from './hooks/useCompletionConfirmation.js';
 import './critical.css';
+import './styles/tokens.css';
+import './styles/primitives.css';
+import './styles/features-overlays.css';
+import './styles/features-cards.css';
+import './styles/features-shell.css';
 
 type LazyModule = Record<string, unknown> & { default?: Record<string, unknown> };
 
@@ -467,10 +483,14 @@ export function App() {
   // operator actually clicks. Switch to the findings tab first because on
   // mobile the Task tab unmounts FindingsPanel — without that, the nonce
   // bump would land on a missing rail.
+  const [activeRoute, setActiveRoute] = useState<AppRoute>('tasks');
+  const gChordRef = useRef<ReturnType<typeof createGChordController> | null>(null);
+  if (!gChordRef.current) gChordRef.current = createGChordController();
   const [expandCompletedNonce, setExpandCompletedNonce] = useState(0);
   const consumedExpandNonceRef = useRef(0);
   const expandCompletedRail = useCallback(() => {
     setMobileTab('findings');
+    setActiveRoute('finished');
     setExpandCompletedNonce((n) => n + 1);
   }, []);
   // Sibling of expandCompletedRail for the overview "+N more in Working"
@@ -508,6 +528,7 @@ export function App() {
     });
   }, []);
   const [showCoordinatorFindings, setShowCoordinatorFindings] = useState(false);
+  const [coordinatorExplicitlyOpened, setCoordinatorExplicitlyOpened] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   // DND is local-only (no WS traffic), so it stays available to read-only
   // viewers. The palette entry reuses `dnd.toggle` — the same manual-layer path
@@ -626,6 +647,9 @@ export function App() {
     beginWorktreeCleanupInspect,
     clearWorktreeCleanupVerdicts,
     archivedAgents,
+    githubState,
+    schedules,
+    connected,
   } = useKookrStore(useShallow((state) => ({
     agents: state.agents,
     agentsHydrated: state.agentsHydrated,
@@ -668,7 +692,11 @@ export function App() {
     beginWorktreeCleanupInspect: state.beginWorktreeCleanupInspect,
     clearWorktreeCleanupVerdicts: state.clearWorktreeCleanupVerdicts,
     archivedAgents: state.archivedAgents,
+    githubState: state.githubState,
+    schedules: state.schedules,
+    connected: state.connected,
   })));
+  const systemAttentionReasons = useSystemAttentionReasons();
 
   useEffect(() => {
     sendRef.current = send;
@@ -1065,6 +1093,13 @@ export function App() {
   // separate boolean since it can co-exist with a modal.
   const modalBlocksShortcuts = activeModal === 'bugReport' || activeModal === 'shareViewer';
 
+  // Shared opener for Ctrl+K and the TopBar trigger. Legacy --z-command-palette
+  // sits at 690 (above modals 600-660, below toasts 700), matching #4154/#4166/#4361
+  // so Ctrl+K always opens visibly over dialogs without discarding unsaved form edits.
+  const toggleCommandPaletteSafe = useCallback(() => {
+    setShowCommandPalette((value) => !value);
+  }, []);
+
   // Keyboard shortcuts
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
@@ -1072,7 +1107,7 @@ export function App() {
       // typing in a field — so it must run before the dialog/composition guards.
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
-        setShowCommandPalette((value) => !value);
+        toggleCommandPaletteSafe();
         return;
       }
       if ((showOperations || modalBlocksShortcuts) && e.key !== 'Escape') {
@@ -1184,6 +1219,45 @@ export function App() {
             track({ type: 'shortcut_used', key: formatShortcutBinding(shortcutBindings.speak_agent), action: 'speak_agent', context: 'global' });
             speakButton.click();
           }
+        }
+      }
+      // Explicitly ban Shift+X as a kill shortcut (Wave 1 I-03/I-04 safety invariant).
+      if (isBannedKillChord(e)) {
+        gChordRef.current?.reset();
+        return;
+      }
+      // Canonical stop/kill chord (Ctrl/Cmd+Shift+Backspace) always opens the confirm dialog.
+      // Suppressed in editable fields / xterm where it is a standard delete-line/word shortcut.
+      if (isStopKillChord(e) && !isEditableTarget(e.target) && !isEditableTarget(document.activeElement)) {
+        const state = useKookrStore.getState();
+        if (state.selectedAgentId && selectedAgent?.taskId && !isStartingAgent(selectedAgent)) {
+          e.preventDefault();
+          track({ type: 'shortcut_used', key: 'Ctrl+Shift+Backspace', action: 'cancel_task', context: 'global' });
+          setConfirmAction('cancel');
+        }
+        return;
+      }
+      // Canonical `g` navigation chords (disabled in editable fields and xterm).
+      if (!isEditableTarget(e.target) && !isEditableTarget(document.activeElement) && gChordRef.current) {
+        const wasArmed = gChordRef.current.isArmed();
+        const target = gChordRef.current.handleKeyDown(e);
+        if (target) {
+          e.preventDefault();
+          if (target === 'inbox') setActiveRoute('inbox');
+          else if (target === 'tasks' || target === 'prs') setActiveRoute('tasks');
+          else if (target === 'verify') setActiveRoute('finished');
+          else if (target === 'schedules') setActiveRoute('schedules');
+          else if (target === 'insights') setActiveRoute('insights');
+          else if (target === 'system') setActiveRoute('system');
+          else if (target === 'next-needs-you') {
+            nextBottleneck();
+            setActiveRoute('tasks');
+          }
+          return;
+        }
+        if (!wasArmed && gChordRef.current.isArmed()) {
+          e.preventDefault();
+          return;
         }
       }
       if (matchesShortcutAction(e, shortcutBindings, 'cancel_task')) {
@@ -1330,7 +1404,7 @@ export function App() {
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [nextBottleneck, nextTask, advanceEmptyEnter, previousTask, send, shortcutBindings, modalBlocksShortcuts, activeModal, showCommandPalette, showAchievements, ossShowView, confirmAction, lucyCoversDashboard, showOperations, openModal, toggleModal, openCompleteConfirmation, toggleProjectSidebar, toggleTerminalFocusMode, selectProject, toggleAchievementsPanel, wideDetailActive, selectedAgent]);
+  }, [nextBottleneck, nextTask, advanceEmptyEnter, previousTask, send, shortcutBindings, modalBlocksShortcuts, activeModal, showCommandPalette, showAchievements, ossShowView, confirmAction, lucyCoversDashboard, showOperations, openModal, toggleModal, toggleCommandPaletteSafe, openCompleteConfirmation, toggleProjectSidebar, toggleTerminalFocusMode, selectProject, toggleAchievementsPanel, wideDetailActive, selectedAgent]);
 
   useEffect(() => {
     if (!selectedProject || !agentsHydrated || !projectSummariesHydrated) return;
@@ -1764,7 +1838,10 @@ export function App() {
     // keywords don't include those, so this dedicated global action reuses the
     // Diagnostics open path instead of adding a panel (issue #3281).
     { id: 'outcome-scoreboard', label: 'Outcome Scoreboard', section: 'view', keywords: ['scoreboard', 'outcome'], run: openDiagnostics },
-    { id: 'coordinator-findings', label: 'Coordinator findings', section: 'view', keywords: ['chain', 'blocked', 'prior'], run: () => setShowCoordinatorFindings((value) => !value) },
+    { id: 'coordinator-findings', label: 'Coordinator findings', section: 'view', keywords: ['chain', 'blocked', 'prior'], run: () => {
+      setCoordinatorExplicitlyOpened(true);
+      setShowCoordinatorFindings((value) => !value);
+    } },
     { id: 'oss', label: 'OSS contribution productivity', section: 'view', keywords: ['open source', 'contributions'], run: toggleOssView },
     { id: 'launch', label: 'Launch task', section: 'tools', keywords: ['spawn', 'new task'], run: () => {
       openLaunchFromPalette('manual', 'command_palette');
@@ -1852,6 +1929,176 @@ export function App() {
       ...(project.recentTasks.map((task) => task.name ?? task.taskId)),
     ].filter((keyword) => keyword.length > 0),
   }));
+  const commandPrs: CommandPrItem[] = [];
+  const prTaskIdById = new Map<string, string>();
+  const seenPrKeys = new Set<string>();
+  for (const [taskId, taskGh] of Object.entries(githubState ?? {})) {
+    for (const pr of taskGh?.prs ?? []) {
+      const repoLabel = `${pr.ref.owner}/${pr.ref.repo}`;
+      const id = `${repoLabel}#${pr.ref.number}`;
+      if (seenPrKeys.has(id)) continue;
+      seenPrKeys.add(id);
+      prTaskIdById.set(id, taskId);
+      const prState: CommandPrItem['state'] = pr.status === 'merged'
+        ? 'merged'
+        : pr.status === 'closed'
+          ? 'closed'
+          : pr.mergeable === 'CONFLICTING'
+            ? 'conflict'
+            : pr.checks.some((c) => c.conclusion === 'failure' || c.conclusion === 'timed_out')
+              ? 'failing'
+              : pr.reviewDecision === 'review_required'
+                ? 'reviewing'
+                : 'open';
+      commandPrs.push({
+        id,
+        number: pr.ref.number,
+        title: pr.title ?? `PR #${pr.ref.number}`,
+        repoLabel,
+        state: prState,
+        url: pr.ref.url,
+        branch: pr.branch,
+      });
+    }
+  }
+  const routeLabel = activeRoute === 'inbox'
+    ? 'Inbox'
+    : activeRoute === 'schedules'
+      ? 'Schedules'
+      : activeRoute === 'insights'
+        ? 'Insights'
+        : activeRoute === 'system'
+          ? 'System'
+          : activeRoute === 'finished'
+            ? 'Tasks · Finished'
+            : 'Tasks';
+  const finishedViewAgents = useMemo(
+    () => mergeCompletedHistory(completed, scopeArchivedAgents(archivedAgents, selectedProject)),
+    [archivedAgents, completed, selectedProject],
+  );
+  const inboxItems: InboxAttentionItem[] = useMemo(() => {
+    const items: InboxAttentionItem[] = [];
+    for (const agent of findings) {
+      items.push({
+        id: `finding-${agent.agentId}`,
+        title: agent.taskName ?? agent.agentId,
+        summary: agent.anomaly?.explanation ?? agent.description ?? 'Waiting for operator input',
+        severity: agent.anomaly?.severity === 'critical' ? 'critical' : 'warning',
+        source: 'finding',
+        agentId: agent.agentId,
+        taskId: agent.taskId,
+      });
+    }
+    for (const cf of coordinator?.findings ?? []) {
+      const linkedTaskId = cf.taskIds[0] ?? null;
+      const linkedAgent = linkedTaskId ? agents.find((a) => a.taskId === linkedTaskId) : undefined;
+      if (linkedAgent) {
+        items.push({
+          id: `coord-${cf.id}`,
+          title: cf.title,
+          summary: `${cf.evidenceCount} evidence item${cf.evidenceCount === 1 ? '' : 's'}`,
+          severity: 'warning',
+          source: 'coordinator',
+          agentId: linkedAgent.agentId,
+          taskId: linkedTaskId,
+        });
+      }
+    }
+    return items;
+  }, [agents, coordinator?.findings, findings]);
+  // Real detector fire-rate telemetry lands in Wave 3 (I-06); never conflate
+  // circuit-breaker state with a fabricated "Detector >20%" health cause.
+  const detectorFireRateHigh = false;
+  const handleSelectRoute = useCallback((route: AppRoute) => {
+    setActiveRoute(route);
+    if (route === 'finished') {
+      setMobileTab('findings');
+    }
+  }, []);
+  const primaryRail = !terminalFocusActive && (
+    <PrimaryRail
+      activeRoute={activeRoute}
+      onSelectRoute={handleSelectRoute}
+      onOpenSettings={() => { setSettingsFocus(undefined); openModal('settings'); }}
+      inboxCount={needsYou.total}
+      tasksCount={healthy.length}
+      compact={isMobileViewport}
+    />
+  );
+  const routeContent = activeRoute === 'finished' ? (
+    <FinishedView
+      agents={finishedViewAgents}
+      githubState={githubState}
+      selectedTaskId={selectedTaskId}
+      selectedAgentId={selectedAgentId}
+      pendingDeletionTaskIds={pendingDestructiveTaskIdSet}
+      onOpenTask={(agent) => {
+        selectAgent(agent.agentId, agent.taskId);
+        setActiveRoute('tasks');
+      }}
+      onReopenTask={(taskId) => send({ type: 'reopenTask', taskId })}
+      onRetryTask={(agent) => {
+        void relaunchFromAgent(agent, setRelaunchTask);
+      }}
+      onRequestDeleteSelected={(taskIds) => {
+        for (const taskId of taskIds) {
+          if (!liveTaskIds.has(taskId)) continue;
+          const target = finishedViewAgents.find((a) => a.taskId === taskId);
+          queueDeleteTask({ taskId, label: target?.taskName ?? taskId });
+        }
+      }}
+    />
+  ) : activeRoute === 'inbox' ? (
+    <InboxRouteView
+      items={inboxItems}
+      onOpenTask={(agentId, taskId) => {
+        selectAgent(agentId, taskId);
+        setActiveRoute('tasks');
+      }}
+      onGoToTasks={() => setActiveRoute('tasks')}
+      onOpenSystem={() => setActiveRoute('system')}
+      systemAttentionReasons={systemAttentionReasons}
+      relayStatus="unknown"
+    />
+  ) : activeRoute === 'schedules' ? (
+    <SchedulesRouteView
+      schedules={schedules}
+      onOpenSchedules={() => openModal('schedules')}
+    />
+  ) : activeRoute === 'insights' ? (
+    <InsightsRouteView
+      kpis={[
+        { label: '24h Spend', value: cost24h ? `$${cost24h.costUsd.toFixed(2)}` : '—' },
+        { label: 'Completed 24h', value: String(completedLast24h) },
+        { label: 'Launched 24h', value: String(launchedLast24h) },
+        { label: 'Running now', value: String(healthy.length) },
+      ]}
+      asOfLabel={new Date(windowNowMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+      onOpenCostComparison={() => openModal('costComparison')}
+      onOpenOutcomes={openDiagnostics}
+    />
+  ) : activeRoute === 'system' ? (
+    <SystemRouteView
+      connected={connected}
+      relayStatus="unknown"
+      detectorFireRateHigh={detectorFireRateHigh}
+      attentionReasons={systemAttentionReasons}
+      onOpenDiagnostics={openDiagnostics}
+      onOpenSettings={() => { setSettingsFocus(undefined); openModal('settings'); }}
+    />
+  ) : null;
+  const footerStatusBar = (
+    <FooterStatusBar
+      runningCount={healthy.length}
+      completedLast24h={completedLast24h}
+      launchedLast24h={launchedLast24h}
+      cost24hUsd={cost24h?.costUsd ?? null}
+      onExpandHealthy={() => { setActiveRoute('tasks'); expandHealthyRail(); }}
+      onExpandCompleted={expandCompletedRail}
+      onOpenCostComparison={() => openModal('costComparison')}
+      onOpenDiagnostics={openDiagnostics}
+    />
+  );
 
   return (
     <div className={`app${isMobileViewport ? ' app-mobile' : ''}${isViewer ? ' app-read-only' : ''}`}>
@@ -1868,11 +2115,13 @@ export function App() {
         <ReadOnlyBanner />
         <SafeModeBanner />
         <DrainModeBanner />
-        <ConnectionBanner />
+        <ConnectionBanner initialGraceMs={1200} />
         <WisdomReviewBanner />
         <SweepProgress />
         <SweepReport send={send} />
         <TopBar
+          routeLabel={routeLabel}
+          projectLabel={selectedProjectSummary?.displayName ?? null}
           findings={findings.length}
           currentIndex={currentFindingIndex}
           totalFindings={findings.length}
@@ -1880,18 +2129,25 @@ export function App() {
             // Focus the finding the queue indicator names: the currently selected
             // finding if one is active, otherwise the first waiting finding.
             const target = queueFocusTarget(findings, selectedAgentId, Boolean(selectedAgent?.anomaly));
-            if (target) selectAgent(target.agentId, target.taskId);
+            if (target) {
+              selectAgent(target.agentId, target.taskId);
+              setActiveRoute('tasks');
+            }
           }}
           compact={isMobileViewport}
           onLaunch={() => openBlankLaunch('button')}
           readOnly={isViewer}
-          onCommandPalette={() => setShowCommandPalette(true)}
+          onCommandPalette={toggleCommandPaletteSafe}
           onOpenPluginManager={() => openModal('pluginManager')}
           scheduleHintActive={scheduleHintActive}
           onOperations={toggleOperations}
           operationsOpen={showOperations}
-          onCoordinatorFindings={() => setShowCoordinatorFindings((value) => !value)}
+          onCoordinatorFindings={() => {
+            setCoordinatorExplicitlyOpened(true);
+            setShowCoordinatorFindings((value) => !value);
+          }}
           coordinatorFindingsOpen={showCoordinatorFindings}
+          detectorFireRateHigh={detectorFireRateHigh}
           terminalFocusMode={terminalFocusMode}
           terminalFocusAvailable={wideDetailActive}
           terminalFocusTriggerRef={terminalFocusTriggerRef}
@@ -1907,36 +2163,47 @@ export function App() {
           onOpenDiagnostics={openDiagnostics}
           onOpenSchedules={() => openModal('schedules')}
         />
-        <HermesFleetObservedLane />
         {isMobileViewport ? (
           <>
-            {projectSidebar}
-            <div className="mobile-dashboard-tabs" data-testid="mobile-dashboard-tabs">
-              <button
-                type="button"
-                data-testid="mobile-tab-findings"
-                className={`mobile-dashboard-tab${mobileTab === 'findings' ? ' active' : ''}`}
-                onClick={() => setMobileTab('findings')}
-              >
-                Findings
-                <span className="mobile-dashboard-badge">{findings.length}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="mobile-tab-task"
-                className={`mobile-dashboard-tab${mobileTab === 'task' ? ' active' : ''}`}
-                onClick={() => setMobileTab('task')}
-              >
-                Task
-                <span className="mobile-dashboard-badge">{selectedAgent ? 1 : 0}</span>
-              </button>
-            </div>
+            {activeRoute === 'tasks' && projectSidebar}
+            {activeRoute === 'tasks' && (
+              <div className="mobile-dashboard-tabs" data-testid="mobile-dashboard-tabs">
+                <button
+                  type="button"
+                  data-testid="mobile-tab-findings"
+                  className={`mobile-dashboard-tab${mobileTab === 'findings' ? ' active' : ''}`}
+                  onClick={() => setMobileTab('findings')}
+                >
+                  Findings
+                  <span className="mobile-dashboard-badge">{findings.length}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="mobile-tab-task"
+                  className={`mobile-dashboard-tab${mobileTab === 'task' ? ' active' : ''}`}
+                  onClick={() => setMobileTab('task')}
+                >
+                  Task
+                  <span className="mobile-dashboard-badge">{selectedAgent ? 1 : 0}</span>
+                </button>
+              </div>
+            )}
             <main id="main-content" tabIndex={-1} className="main main-mobile">
-              {mobileTab === 'findings' && projectDetailDrawer}
-              {!terminalFocusActive && <CoordinatorFindingsPane open={showCoordinatorFindings} onClose={() => setShowCoordinatorFindings(false)} />}
-              {mobileTab === 'findings' ? findingsPanel : detailPanel}
+              {activeRoute === 'tasks' ? (
+                <>
+                  {mobileTab === 'findings' && projectDetailDrawer}
+                  {!terminalFocusActive && (
+                    <CoordinatorFindingsPane
+                      open={showCoordinatorFindings}
+                      hideWhenEmpty={!coordinatorExplicitlyOpened}
+                      onClose={() => setShowCoordinatorFindings(false)}
+                    />
+                  )}
+                  {mobileTab === 'findings' ? findingsPanel : detailPanel}
+                </>
+              ) : routeContent}
             </main>
-            {mobileTab === 'findings' && (
+            {activeRoute === 'tasks' && mobileTab === 'findings' && (
               <div className="mobile-quick-actions" data-testid="mobile-quick-actions">
                 <button
                   type="button"
@@ -1989,41 +2256,61 @@ export function App() {
                 )}
               </div>
             )}
+            {footerStatusBar}
+            {primaryRail}
           </>
         ) : (
-          <main
-            id="main-content"
-            tabIndex={-1}
-            ref={mainRef}
-            className={`main${isResizingSplit ? ' main-resizing' : ''}${isResizingNav ? ' main-resizing-nav' : ''}`}
-            style={{
-              ...(findingsWidth != null ? { '--findings-panel-width': `${findingsWidth}px` } : {}),
-              ...(navWidth != null ? { '--nav-width': `${navWidth}px` } : {}),
-            } as React.CSSProperties}
-          >
-            {projectSidebar}
-            {!terminalFocusActive && (
-              <NavResizer
-                width={navWidth ?? DEFAULT_NAV_WIDTH}
-                onResizeStateChange={setIsResizingNav}
-                onResize={setNavWidth}
-                onCommit={commitNavWidth}
-                onReset={resetNavWidth}
-              />
-            )}
-            {projectDetailDrawer}
-            {!terminalFocusActive && <CoordinatorFindingsPane open={showCoordinatorFindings} onClose={() => setShowCoordinatorFindings(false)} />}
-            {findingsPanel}
-            {!terminalFocusActive && selectedAgentShowsSplit && (
-              <FindingsResizer
-                containerRef={mainRef}
-                onResizeStateChange={setIsResizingSplit}
-                onResize={setFindingsWidth}
-                onCommit={commitFindingsWidth}
-              />
-            )}
-            {detailPanel}
-          </main>
+          <>
+            <main
+              id="main-content"
+              tabIndex={-1}
+              ref={mainRef}
+              className={`main${isResizingSplit ? ' main-resizing' : ''}${isResizingNav ? ' main-resizing-nav' : ''}`}
+              style={{
+                ...(findingsWidth != null ? { '--findings-panel-width': `${findingsWidth}px` } : {}),
+                ...(navWidth != null ? { '--nav-width': `${navWidth}px` } : {}),
+              } as React.CSSProperties}
+            >
+              {primaryRail}
+              {activeRoute === 'tasks' ? (
+                <>
+                  {projectSidebar}
+                  {!terminalFocusActive && (
+                    <NavResizer
+                      width={navWidth ?? DEFAULT_NAV_WIDTH}
+                      onResizeStateChange={setIsResizingNav}
+                      onResize={setNavWidth}
+                      onCommit={commitNavWidth}
+                      onReset={resetNavWidth}
+                    />
+                  )}
+                  {projectDetailDrawer}
+                  {!terminalFocusActive && (
+                    <CoordinatorFindingsPane
+                      open={showCoordinatorFindings}
+                      hideWhenEmpty={!coordinatorExplicitlyOpened}
+                      onClose={() => setShowCoordinatorFindings(false)}
+                    />
+                  )}
+                  {findingsPanel}
+                  {!terminalFocusActive && selectedAgentShowsSplit && (
+                    <FindingsResizer
+                      containerRef={mainRef}
+                      onResizeStateChange={setIsResizingSplit}
+                      onResize={setFindingsWidth}
+                      onCommit={commitFindingsWidth}
+                    />
+                  )}
+                  {detailPanel}
+                </>
+              ) : (
+                <div className="shell-content" style={{ flex: 1, minWidth: 0, overflow: 'auto' }}>
+                  {routeContent}
+                </div>
+              )}
+            </main>
+            {footerStatusBar}
+          </>
         )}
       </div>
       {/* Diagnostics is a dialog over the page: outside the dashboard wrapper, so it stays live while Lucy covers the page. */}
@@ -2087,9 +2374,18 @@ export function App() {
           tasks={commandTasks}
           findings={commandFindings}
           projects={commandProjects}
-          onSelectTask={(agentId, taskId) => selectAgent(agentId, taskId)}
-          onSelectFinding={(agentId, taskId) => selectAgent(agentId, taskId)}
-          onSelectProject={(projectId) => selectProject(projectId)}
+          prs={commandPrs}
+          onSelectTask={(agentId, taskId) => { selectAgent(agentId, taskId); setActiveRoute('tasks'); }}
+          onSelectFinding={(agentId, taskId) => { selectAgent(agentId, taskId); setActiveRoute('tasks'); }}
+          onSelectProject={(projectId) => { selectProject(projectId); setActiveRoute('tasks'); }}
+          onSelectPr={(pr) => {
+            const linkedTaskId = prTaskIdById.get(pr.id);
+            if (linkedTaskId) {
+              const match = agents.find((a) => a.taskId === linkedTaskId);
+              if (match) { selectAgent(match.agentId, match.taskId); setActiveRoute('tasks'); return; }
+            }
+            if (pr.url && /^https?:\/\//i.test(pr.url)) window.open(pr.url, '_blank', 'noopener,noreferrer');
+          }}
           onLaunchProject={handleLaunchProjectFromPalette}
           {...(isViewer ? {} : { onAskLucy: (text: string) => askLucyWithContext({ prompt: text, autoSend: true }) })}
           onClose={() => setShowCommandPalette(false)}
