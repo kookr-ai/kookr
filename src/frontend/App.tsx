@@ -545,7 +545,14 @@ export function App() {
   // operator actually clicks. Switch to the findings tab first because on
   // mobile the Task tab unmounts FindingsPanel — without that, the nonce
   // bump would land on a missing rail.
-  const [activeRoute, setActiveRoute] = useState<AppRoute>('tasks');
+  const [activeRoute, setActiveRoute] = useState<AppRoute>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('tab') === 'oss' ? 'insights' : 'tasks';
+    } catch {
+      return 'tasks';
+    }
+  });
   const [insightsSubTab, setInsightsSubTab] = useState<'insights' | 'oss'>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -564,11 +571,14 @@ export function App() {
       } else {
         return;
       }
-      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
     } catch {
       // Ignore unavailable history APIs in minimal test hosts.
     }
   }, []);
+  useEffect(() => {
+    syncInsightsTabQuery(activeRoute === 'insights' && insightsSubTab === 'oss' ? 'oss' : 'insights');
+  }, [activeRoute, insightsSubTab, syncInsightsTabQuery]);
   const openOssTab = useCallback(() => {
     setInsightsSubTab('oss');
     setActiveRoute('insights');
@@ -650,8 +660,10 @@ export function App() {
   }, []);
   const openOutcomeScoreboard = useCallback(() => {
     setShowOperations(false);
+    setInsightsSubTab('insights');
     setActiveRoute('insights');
-  }, []);
+    syncInsightsTabQuery('insights');
+  }, [syncInsightsTabQuery]);
   const toggleOperations = useCallback(() => {
     setShowOperations((open) => {
       if (open) setOperationsFocus(null);
@@ -773,7 +785,6 @@ export function App() {
     handleAlert,
     ossShowView,
     closeOssView,
-    toggleOssView,
     coordinator,
     leftPane,
     detailPaneMode,
@@ -827,7 +838,6 @@ export function App() {
     handleAlert: state.handleAlert,
     ossShowView: state.ossShowView,
     closeOssView: state.closeOssView,
-    toggleOssView: state.toggleOssView,
     coordinator: state.coordinator,
     leftPane: state.leftPane,
     detailPaneMode: state.detailPaneMode,
@@ -1473,7 +1483,10 @@ export function App() {
           else if (target === 'prs') setActiveRoute('prs');
           else if (target === 'verify') setActiveRoute('verify');
           else if (target === 'schedules') setActiveRoute('schedules');
-          else if (target === 'insights') setActiveRoute('insights');
+          else if (target === 'insights') {
+            setInsightsSubTab('insights');
+            setActiveRoute('insights');
+          }
           else if (target === 'system') setActiveRoute('system');
           else if (target === 'next-needs-you') {
             nextBottleneck();

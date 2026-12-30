@@ -504,7 +504,7 @@ const GLOBAL_CHORD_SCOPE_META: Record<
 > = {
   'command-bus': { scope: 'global', priority: 100, suppressedInEditable: false },
   'launch-drawer': { scope: 'global', priority: 90, suppressedInEditable: true },
-  'zen-focus': { scope: 'global', priority: 80, suppressedInEditable: true },
+  'zen-focus': { scope: 'global', priority: 80, suppressedInEditable: false },
   'next-task': { scope: 'global', priority: 80, suppressedInEditable: true },
   'prev-task': { scope: 'global', priority: 80, suppressedInEditable: true },
   'stop-kill': { scope: 'global', priority: 90, suppressedInEditable: true },

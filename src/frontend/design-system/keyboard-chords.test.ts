@@ -53,6 +53,11 @@ describe('canonical keyboard chord map', () => {
       { id: 'inp', scope: 'input', chord: 'j', label: 'Down', action: 'Down', priority: 1, suppressedInEditable: false },
       { id: 'term', scope: 'terminal', chord: 'Space', label: 'Peek', action: 'Peek', priority: 1, suppressedInEditable: false },
     ])).toHaveLength(2);
+
+    const zenGlobal = SCOPED_CHORD_REGISTRY.find((entry) => entry.scope === 'global' && entry.chord === 'Alt+T');
+    const zenTerminal = SCOPED_CHORD_REGISTRY.find((entry) => entry.id === 'terminal-zen-focus');
+    expect(zenGlobal?.suppressedInEditable).toBe(false);
+    expect(zenTerminal?.suppressedInEditable).toBe(false);
   });
 
   test('covers every canonical g-nav chord and exposes all 8 in the Command Bus grid', () => {

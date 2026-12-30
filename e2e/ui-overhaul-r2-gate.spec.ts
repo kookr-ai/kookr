@@ -661,6 +661,27 @@ test.describe('R2 UI overhaul gate — Wave 3 active checks (I-10 lock)', () => 
     await expect(ossTab).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByTestId('oss-embedded-panel')).toBeVisible();
     await expect(page.locator('.oss-productivity-dialog')).toHaveCount(0);
+    await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('oss');
+
+    // Deep-link reload with ?tab=oss reopens Insights -> OSS inline.
+    await page.reload();
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await expect(page.getByTestId('oss-embedded-panel')).toBeVisible();
+    await expect(page.locator('#insights-tab-oss')).toHaveAttribute('aria-selected', 'true');
+
+    // Exiting via Outcome Scoreboard resets to Insights tab and clears ?tab=oss.
+    await page.getByTestId('command-trigger').click();
+    await page.getByTestId('command-palette-input').fill('Outcome Scoreboard');
+    await page.locator('[data-testid="command-palette-action"][data-action-id="outcome-scoreboard"]').click();
+    await expect(page.locator('#insights-tab-insights')).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBeNull();
+
+    // Switching away via g-chord clears ?tab=oss.
+    await page.locator('#insights-tab-oss').click();
+    await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('oss');
+    await page.keyboard.press('g');
+    await page.keyboard.press('t');
+    await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBeNull();
 
     // ShortcutsHelp renders live g-leader and global chord grids with no ASCII arrows.
     await page.keyboard.press('?');
