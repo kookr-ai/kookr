@@ -68,7 +68,11 @@ export function ConnectionBanner({ initialGraceMs = 0 }: { initialGraceMs?: numb
   // handshake finishes on a fresh page load. After initialGraceMs (or once
   // the socket has previously connected, or during a deploy), show immediately.
   useEffect(() => {
-    if (connected || deploying || lastInboundAt !== null || initialGraceMs <= 0) {
+    if (initialGraceMs <= 0) {
+      setGraceElapsed(true);
+      return;
+    }
+    if (connected || deploying || lastInboundAt !== null) {
       return;
     }
     setGraceElapsed(false);

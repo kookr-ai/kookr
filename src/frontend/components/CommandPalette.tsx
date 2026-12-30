@@ -288,7 +288,7 @@ export function CommandPalette({
       case 'pr':
         if (onSelectPr) {
           onSelectPr(item.pr);
-        } else if (item.pr.url && typeof window !== 'undefined') {
+        } else if (item.pr.url && /^https?:\/\//i.test(item.pr.url) && typeof window !== 'undefined') {
           window.open(item.pr.url, '_blank', 'noopener,noreferrer');
         }
         break;
@@ -479,7 +479,7 @@ export function CommandPalette({
         <div className="cmd-foot">
           <div className="cmd-foot-hints">
             <span><kbd>↑↓</kbd> move</span>
-            <span><kbd>Space</kbd> quick-peek</span>
+            <span><kbd>Alt+Space</kbd> quick-peek</span>
             <span><kbd>↵</kbd> open</span>
             <span><kbd>Esc</kbd> close</span>
           </div>
@@ -750,8 +750,14 @@ function CommandQuickPeek({
   if (item.kind === 'project' || item.kind === 'projectLaunch') {
     const { project } = item;
     const repoNameLower = project.displayName.toLowerCase();
-    const repoTasks = tasks.filter((t) => (t.projectLabel ?? '').toLowerCase().includes(repoNameLower)).slice(0, 2);
-    const repoPrs = prs.filter((p) => p.repoLabel.toLowerCase().includes(repoNameLower)).slice(0, 2);
+    const repoMatches = (raw: string): boolean => {
+      const value = raw.toLowerCase().trim();
+      if (!value) return false;
+      const stripped = value.includes('/') ? value.slice(value.lastIndexOf('/') + 1) : value;
+      return value === repoNameLower || stripped === repoNameLower;
+    };
+    const repoTasks = tasks.filter((t) => repoMatches(t.projectLabel ?? '')).slice(0, 2);
+    const repoPrs = prs.filter((p) => repoMatches(p.repoLabel)).slice(0, 2);
     const spendLabel = project.spend7dUsd != null ? formatCost(project.spend7dUsd) : '\u2014';
     const openPrLabel = project.openPrCount != null ? String(project.openPrCount) : String(repoPrs.length);
     const verifiedLabel = project.verifiedCount != null && project.totalCompletedCount != null

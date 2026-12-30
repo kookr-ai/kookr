@@ -178,17 +178,26 @@ export function FinishedView({
     };
   }, [headerMenuOpen]);
 
-  // Keep focusedKey pointed at an existing task if the list changes.
+  // Sync focus when the externally selected task changes.
   useEffect(() => {
     if (selectedTaskId && orderedAgents.some((a) => finishedTaskKey(a) === selectedTaskId)) {
       setFocusedKey(selectedTaskId);
-      return;
     }
-    if (focusedKey && orderedAgents.some((a) => finishedTaskKey(a) === focusedKey)) {
-      return;
-    }
-    setFocusedKey(orderedAgents[0] ? finishedTaskKey(orderedAgents[0]) : null);
-  }, [orderedAgents, focusedKey, selectedTaskId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only re-sync on external selection change
+  }, [selectedTaskId]);
+
+  // Fall back to the first task only when the list changes and focusedKey disappears.
+  useEffect(() => {
+    setFocusedKey((current) => {
+      if (current && orderedAgents.some((a) => finishedTaskKey(a) === current)) {
+        return current;
+      }
+      if (selectedTaskId && orderedAgents.some((a) => finishedTaskKey(a) === selectedTaskId)) {
+        return selectedTaskId;
+      }
+      return orderedAgents[0] ? finishedTaskKey(orderedAgents[0]) : null;
+    });
+  }, [orderedAgents, selectedTaskId]);
 
   const focusedIndex = orderedAgents.findIndex((a) => finishedTaskKey(a) === focusedKey);
   const peekedAgent = focusedIndex >= 0 ? orderedAgents[focusedIndex]! : orderedAgents[0] ?? null;
@@ -273,16 +282,19 @@ export function FinishedView({
     if (event.key === 'Escape') {
       if (headerMenuOpen) {
         event.preventDefault();
+        event.stopPropagation();
         setHeaderMenuOpen(false);
         return;
       }
       if (selectedIds.size > 0) {
         event.preventDefault();
+        event.stopPropagation();
         setSelectedIds(new Set());
         return;
       }
       if (peekOpen) {
         event.preventDefault();
+        event.stopPropagation();
         setPeekOpen(false);
       }
       return;

@@ -73,22 +73,22 @@
      * visual stacking order once migrated. */
     --z-dock: var(--z-base);
     --z-bubble: var(--z-sticky);
-    --z-bubble-raised: var(--z-sticky);
+    --z-bubble-raised: calc(var(--z-sticky) + 10);
     --z-panel: var(--z-sticky);
     --z-panel-overlay: var(--z-sticky);
-    --z-panel-overlay-raised: var(--z-sticky);
+    --z-panel-overlay-raised: calc(var(--z-sticky) + 5);
     --z-dropdown: var(--z-popover);
     --z-menu: var(--z-popover);
     --z-debug-panel: var(--z-drawer);
     --z-command-palette: var(--z-palette);
-    --z-modal-raised: var(--z-modal);
-    --z-hint: var(--z-modal);
-    --z-fullscreen: var(--z-modal);
-    --z-fullscreen-raised: var(--z-modal);
-    --z-banner: var(--z-modal);
-    --z-banner-dialog: var(--z-modal);
+    --z-modal-raised: calc(var(--z-modal) + 10);
+    --z-hint: calc(var(--z-modal) + 20);
+    --z-fullscreen: calc(var(--z-modal) + 30);
+    --z-fullscreen-raised: calc(var(--z-modal) + 40);
+    --z-banner: calc(var(--z-modal) + 50);
+    --z-banner-dialog: calc(var(--z-modal) + 60);
     --z-tooltip: var(--z-toast);
-    --z-skip-link: var(--z-toast);
+    --z-skip-link: calc(var(--z-toast) + 10);
 
     /* --- Touch & pointer targets --- */
     --hit-min-desktop: 32px;

@@ -1101,11 +1101,15 @@ export function App() {
       // ⌘K / Ctrl+K toggles the command palette from anywhere — including while
       // typing in a field — so it must run before the dialog/composition guards.
       // Because --z-modal (600) sits above --z-palette (500) in the canonical 7-tier
-      // ladder, close any active modal when opening the palette so it is never hidden behind it.
+      // ladder, never open the palette hidden behind a blocking overlay: refuse
+      // during destructive confirm dialogs, and close non-confirm views first.
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
-        if (!showCommandPalette && activeModal !== null) {
-          closeModal();
+        if (!showCommandPalette) {
+          if (confirmAction !== null) return;
+          if (activeModal !== null) closeModal();
+          if (showAchievements) toggleAchievementsPanel();
+          if (ossShowView) closeOssView();
         }
         setShowCommandPalette((value) => !value);
         return;
@@ -1223,10 +1227,12 @@ export function App() {
       }
       // Explicitly ban Shift+X as a kill shortcut (Wave 1 I-03/I-04 safety invariant).
       if (isBannedKillChord(e)) {
+        gChordRef.current?.reset();
         return;
       }
       // Canonical stop/kill chord (Ctrl/Cmd+Shift+Backspace) always opens the confirm dialog.
-      if (isStopKillChord(e)) {
+      // Suppressed in editable fields / xterm where it is a standard delete-line/word shortcut.
+      if (isStopKillChord(e) && !isEditableTarget(e.target) && !isEditableTarget(document.activeElement)) {
         const state = useKookrStore.getState();
         if (state.selectedAgentId && selectedAgent?.taskId && !isStartingAgent(selectedAgent)) {
           e.preventDefault();
@@ -1402,7 +1408,7 @@ export function App() {
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [nextBottleneck, nextTask, advanceEmptyEnter, previousTask, send, shortcutBindings, modalBlocksShortcuts, activeModal, closeModal, showCommandPalette, showAchievements, ossShowView, confirmAction, lucyCoversDashboard, showOperations, openModal, toggleModal, openCompleteConfirmation, toggleProjectSidebar, toggleTerminalFocusMode, selectProject, toggleAchievementsPanel, wideDetailActive, selectedAgent]);
+  }, [nextBottleneck, nextTask, advanceEmptyEnter, previousTask, send, shortcutBindings, modalBlocksShortcuts, activeModal, closeModal, showCommandPalette, showAchievements, ossShowView, closeOssView, confirmAction, lucyCoversDashboard, showOperations, openModal, toggleModal, openCompleteConfirmation, toggleProjectSidebar, toggleTerminalFocusMode, selectProject, toggleAchievementsPanel, wideDetailActive, selectedAgent]);
 
   useEffect(() => {
     if (!selectedProject || !agentsHydrated || !projectSummariesHydrated) return;
@@ -2002,7 +2008,9 @@ export function App() {
     }
     return items;
   }, [agents, coordinator?.findings, findings]);
-  const detectorFireRateHigh = circuitBreakers.some((b) => b.state !== 'closed');
+  // Real detector fire-rate telemetry lands in Wave 3 (I-06); never conflate
+  // circuit-breaker state with a fabricated "Detector >20%" health cause.
+  const detectorFireRateHigh = false;
   const handleSelectRoute = useCallback((route: AppRoute) => {
     setActiveRoute(route);
     if (route === 'finished') {
@@ -2036,6 +2044,7 @@ export function App() {
       }}
       onRequestDeleteSelected={(taskIds) => {
         for (const taskId of taskIds) {
+          if (!liveTaskIds.has(taskId)) continue;
           const target = finishedViewAgents.find((a) => a.taskId === taskId);
           queueDeleteTask({ taskId, label: target?.taskName ?? taskId });
         }
@@ -2374,7 +2383,7 @@ export function App() {
               const match = agents.find((a) => a.taskId === linkedTaskId);
               if (match) { selectAgent(match.agentId, match.taskId); setActiveRoute('tasks'); return; }
             }
-            if (pr.url) window.open(pr.url, '_blank', 'noopener,noreferrer');
+            if (pr.url && /^https?:\/\//i.test(pr.url)) window.open(pr.url, '_blank', 'noopener,noreferrer');
           }}
           onLaunchProject={handleLaunchProjectFromPalette}
           {...(isViewer ? {} : { onAskLucy: (text: string) => askLucyWithContext({ prompt: text, autoSend: true }) })}

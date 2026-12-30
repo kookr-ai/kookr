@@ -174,6 +174,11 @@ test.describe('UI overhaul gate (I-08)', () => {
       const overlaps: string[] = [];
       for (let i = 0; i < rects.length; i += 1) {
         for (let j = i + 1; j < rects.length; j += 1) {
+          // The docked Hermes pill intentionally sits inside the footer bar.
+          const isDockedHermesInFooter =
+            (rects[i].label === 'hermes' && rects[j].label === 'footer')
+            || (rects[i].label === 'footer' && rects[j].label === 'hermes');
+          if (isDockedHermesInFooter) continue;
           if (rectsOverlap(rects[i], rects[j])) {
             overlaps.push(`${rects[i].label} overlaps ${rects[j].label}`);
           }

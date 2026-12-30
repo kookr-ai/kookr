@@ -506,7 +506,6 @@
     width: 100%;
     max-width: 100%;
     position: relative;
-    z-index: var(--z-base, 100);
   }
 
   .topbar.compact {
