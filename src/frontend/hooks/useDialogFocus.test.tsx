@@ -507,4 +507,63 @@ describe('setBackgroundInert / useBackgroundInert', () => {
       unsubscribe();
     }
   });
+
+  test('useDialogFocus releases inertTarget before restoring focus to opener', async () => {
+    const bg = document.createElement('div');
+    bg.dataset.testid = 'app-dashboard';
+    const opener = document.createElement('button');
+    opener.type = 'button';
+    opener.textContent = 'Open';
+    bg.appendChild(opener);
+    document.body.appendChild(bg);
+
+    let inertDuringRestore: boolean | null = null;
+    const origFocus = opener.focus.bind(opener);
+    const focusSpy = vi.spyOn(opener, 'focus').mockImplementation((options) => {
+      inertDuringRestore = bg.inert;
+      origFocus(options);
+    });
+
+    function InertDialog() {
+      const dialogRef = useRef<HTMLDivElement>(null);
+      useDialogFocus({
+        dialogRef,
+        inertTarget: DEFAULT_BACKGROUND_INERT_SELECTOR,
+      });
+      return createPortal(
+        <div ref={dialogRef} role="dialog" aria-modal="true">
+          <button type="button">Inside</button>
+        </div>,
+        document.body,
+      );
+    }
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    roots.push(root);
+
+    try {
+      opener.focus();
+      focusSpy.mockClear();
+      inertDuringRestore = null;
+
+      await act(async () => {
+        root.render(<InertDialog />);
+      });
+      await flush();
+      expect(bg.inert).toBe(true);
+      expect(hasBackgroundInertFor(DEFAULT_BACKGROUND_INERT_SELECTOR)).toBe(true);
+
+      await act(async () => {
+        root.render(null);
+      });
+      await flush();
+      expect(bg.inert).toBe(false);
+      expect(inertDuringRestore).toBe(false);
+      expect(focusSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      focusSpy.mockRestore();
+    }
+  });
 });

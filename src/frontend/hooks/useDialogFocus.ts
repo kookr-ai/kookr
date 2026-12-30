@@ -43,6 +43,14 @@ function insertTrap(trap: FocusTrap): number {
 interface UseDialogFocusOptions {
   dialogRef: RefObject<HTMLElement | null>;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  /**
+   * Optional background element(s) to hold `inert` while the focus trap is
+   * active. Owned inside the same effect so cleanup always releases `inert`
+   * before calling `restoreFocus.focus()` (Chromium silently drops focus calls
+   * into an `inert` subtree).
+   */
+  inertTarget?: InertTarget;
+  inertActive?: boolean;
 }
 
 export const DEFAULT_BACKGROUND_INERT_SELECTOR = '[data-testid="app-dashboard"]';
@@ -171,7 +179,12 @@ export function useBackgroundInert(
   }, [target, active, excludeRef]);
 }
 
-export function useDialogFocus({ dialogRef, initialFocusRef }: UseDialogFocusOptions) {
+export function useDialogFocus({
+  dialogRef,
+  initialFocusRef,
+  inertTarget,
+  inertActive = true,
+}: UseDialogFocusOptions) {
   const [order] = useState(() => nextTrapOrder++);
 
   useEffect(() => {
@@ -185,6 +198,7 @@ export function useDialogFocus({ dialogRef, initialFocusRef }: UseDialogFocusOpt
         ? document.activeElement
         : null,
     };
+    const releaseInert = setBackgroundInert(inertTarget, inertActive, dialog);
     const index = insertTrap(trap);
     const above = openTraps[index + 1];
     if (above) {
@@ -228,6 +242,7 @@ export function useDialogFocus({ dialogRef, initialFocusRef }: UseDialogFocusOpt
     window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
+      releaseInert();
       const index = openTraps.indexOf(trap);
       if (index !== -1) openTraps.splice(index, 1);
       const nowAbove = index === -1 ? undefined : openTraps[index];
@@ -239,5 +254,5 @@ export function useDialogFocus({ dialogRef, initialFocusRef }: UseDialogFocusOpt
         trap.restoreFocus?.focus();
       }
     };
-  }, [dialogRef, initialFocusRef, order]);
+  }, [dialogRef, initialFocusRef, inertTarget, inertActive, order]);
 }

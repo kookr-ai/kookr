@@ -2,7 +2,6 @@ import React, { useId, useRef, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
   DEFAULT_BACKGROUND_INERT_SELECTOR,
-  useBackgroundInert,
   useDialogFocus,
   type InertTarget,
 } from '../../hooks/useDialogFocus.js';
@@ -50,8 +49,7 @@ function DialogContent({
   const descriptionId = useId();
 
   useEscapeToClose(onClose);
-  useDialogFocus({ dialogRef, initialFocusRef });
-  useBackgroundInert(inertTarget, true, dialogRef);
+  useDialogFocus({ dialogRef, initialFocusRef, inertTarget });
 
   const dialogClasses = ['ui-dialog', size === 'lg' ? 'ui-dialog--lg' : undefined, className]
     .filter(Boolean)

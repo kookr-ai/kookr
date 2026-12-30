@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { useKookrStore } from '../store/useStore.js';
 import {
   DEFAULT_BACKGROUND_INERT_SELECTOR,
-  useBackgroundInert,
   useDialogFocus,
 } from '../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
@@ -46,8 +45,11 @@ function BulkRemoveConfirmDialog({
   const dialogRef = useRef<HTMLDivElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   useEscapeToClose(onCancel);
-  useDialogFocus({ dialogRef, initialFocusRef: cancelButtonRef });
-  useBackgroundInert(DEFAULT_BACKGROUND_INERT_SELECTOR, true, dialogRef);
+  useDialogFocus({
+    dialogRef,
+    initialFocusRef: cancelButtonRef,
+    inertTarget: DEFAULT_BACKGROUND_INERT_SELECTOR,
+  });
 
   return (
     <ModalPortal kind="dialog">
