@@ -632,6 +632,15 @@
     gap: 6px;
   }
 
+  .quarantine-section-heading {
+    margin: 4px 0 0;
+    color: var(--text-v2-muted, #94a1ba);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
   .quarantine-row {
     display: grid;
     grid-template-columns: minmax(0, 1.4fr) auto auto;

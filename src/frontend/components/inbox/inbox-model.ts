@@ -521,12 +521,22 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
       if (ask.expiresAt <= nowMs) continue;
 
       const isSystem = ask.system !== undefined || ask.taskId.startsWith('system:');
-      const taskLabel = isSystem ? 'Kookr' : formatEntityLabel(ask.taskName, ask.taskId, 'Untitled task');
+      const matchedAgent = !isSystem ? agentByTaskId.get(ask.taskId) : undefined;
+      // Reuse the matching agent's task name when the ask omits one or carries a raw ID.
+      const preferredTaskName = formatEntityLabel(ask.taskName, matchedAgent?.taskName, '');
+      const taskLabel = isSystem
+        ? 'Kookr'
+        : formatEntityLabel(preferredTaskName, ask.taskId, 'Untitled task');
       const timeLeft = formatShortTimeLeft(ask.expiresAt, nowMs);
       const humanizedQuestion = humanizeInboxSummary(ask.question);
       const hoursLeftRank = Math.max(0, Math.min(999, Math.floor((ask.expiresAt - nowMs) / 60_000)));
 
       if (ask.taskEnded === true) {
+        // When taskLabel falls back to "Untitled task", prefer the agent's project
+        // label or omit projectLabel so the card does not repeat a placeholder badge.
+        const opinionProjectLabel = taskLabel !== 'Untitled task'
+          ? taskLabel
+          : formatEntityLabel(matchedAgent?.projectDisplayLabel, matchedAgent?.projectId, '');
         // Reconciled non-blocking opinion wanted — amber/warning, never red!
         items.push({
           id: `opinion:${ask.id}`,
@@ -539,7 +549,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
           summary: `${taskLabel} · reconciled from ended-task opinion queue`,
           rawDetail: ask.question !== humanizedQuestion ? ask.question : ask.context,
           taskId: ask.taskId,
-          projectLabel: taskLabel,
+          ...(opinionProjectLabel ? { projectLabel: opinionProjectLabel } : {}),
           expiresAt: ask.expiresAt,
           isOpinion: true,
           askId: ask.id,

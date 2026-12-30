@@ -343,9 +343,10 @@ describe('SchedulesLifecycleView', () => {
     expect(container.querySelector('[data-testid="paused-breakdown-badge"]')?.textContent).toBe(
       '1 user-paused + 1 timeout-paused + 1 auth outage',
     );
-    expect(container.querySelector('[data-testid="paused-tab-summary"]')?.textContent).toContain(
+    expect(container.querySelector('[data-testid="paused-tab-summary"]')?.textContent).toBe(
       '1 timeout-paused of 3 paused',
     );
+    expect(container.textContent).not.toContain('1 user-paused + 1 timeout-paused + 1 auth outage)');
 
     // Clear separation via non-color badge categories.
     expect(container.querySelector('[data-testid="schedule-card-sched-oauth"]')?.getAttribute('data-pause-category')).toBe('auth_outage');
@@ -395,5 +396,35 @@ describe('SchedulesLifecycleView', () => {
 
     expect(container.querySelector('[data-testid="breaker-resume-btn"]')?.textContent).toBe('Resume');
     expect(container.textContent).not.toContain('+$5 cap');
+  });
+
+  test('hides paused-tab-summary when it would duplicate paused-breakdown-badge for user-paused schedules', () => {
+    const userPausedA = makeSchedule({
+      id: 'sched-user-a',
+      name: 'Manual Pause A',
+      enabled: false,
+      operatorHold: true,
+      holdSource: 'operator',
+    });
+    const userPausedB = makeSchedule({
+      id: 'sched-user-b',
+      name: 'Manual Pause B',
+      enabled: false,
+      operatorHold: true,
+      holdSource: 'operator',
+    });
+
+    act(() => {
+      root.render(
+        <SchedulesLifecycleView
+          schedules={[userPausedA, userPausedB]}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="paused-breakdown-badge"]')?.textContent).toBe('2 user-paused');
+    expect(container.querySelector('[data-testid="paused-tab-summary"]')).toBeNull();
+    expect(container.textContent).not.toContain('2 user-paused (2 user-paused)');
   });
 });

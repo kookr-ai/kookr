@@ -125,4 +125,53 @@ describe('DetectorQuarantinePanel', () => {
     expect(container.querySelector('[data-testid="quarantine-card-api_error_401"]')).toBeNull();
     expect(container.textContent).toContain('Auth/Outage · unshadowed');
   });
+
+  test('formats circuit breaker labels under a Circuit Breakers heading while preserving raw rearm names', () => {
+    const send = vi.fn();
+    const base = {
+      failureCount: 2,
+      successCount: 0,
+      rejectedCalls: 1,
+      tripCount: 1,
+      lastFailureTime: Date.now() - 5_000,
+      lastStateChange: Date.now() - 5_000,
+      resetTimeoutMs: 60_000,
+    };
+
+    useKookrStore.setState({
+      circuitBreakers: [
+        { ...base, name: 'llm', state: 'open' },
+        { ...base, name: 'github', state: 'closed' },
+        { ...base, name: 'hook-watcher', state: 'closed' },
+        { ...base, name: 'stt', state: 'closed' },
+        { ...base, name: 'tts', state: 'closed' },
+        { ...base, name: 'terminal-pty', state: 'closed' },
+        { ...base, name: 'permission-alert', state: 'closed' },
+      ],
+    });
+
+    act(() => {
+      root.render(<DetectorQuarantinePanel stats={null} send={send} />);
+    });
+
+    expect(container.querySelector('.quarantine-section-heading')?.textContent).toBe('Circuit Breakers');
+    const names = Array.from(container.querySelectorAll('.quarantine-breaker-row .quarantine-row__name')).map(
+      (el) => el.textContent,
+    );
+    expect(names).toEqual([
+      'Helper LLM',
+      'GitHub',
+      'Hook Watcher',
+      'Speech-to-Text',
+      'Text-to-Speech',
+      'Terminal PTY',
+      'Permission Alert',
+    ]);
+
+    const rearmBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Rearm')!;
+    act(() => {
+      rearmBtn.click();
+    });
+    expect(send).toHaveBeenCalledWith({ type: 'rearmCircuitBreaker', name: 'llm' });
+  });
 });

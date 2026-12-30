@@ -27,6 +27,49 @@ export interface DetectorQuarantinePanelProps {
   className?: string;
 }
 
+const CIRCUIT_BREAKER_LABELS: Record<string, string> = {
+  llm: 'Helper LLM',
+  github: 'GitHub',
+  'hook-watcher': 'Hook Watcher',
+  stt: 'Speech-to-Text',
+  tts: 'Text-to-Speech',
+  'terminal-pty': 'Terminal PTY',
+};
+
+const CIRCUIT_BREAKER_ACRONYMS: Record<string, string> = {
+  llm: 'LLM',
+  pty: 'PTY',
+  stt: 'STT',
+  tts: 'TTS',
+  api: 'API',
+  mcp: 'MCP',
+  cli: 'CLI',
+  url: 'URL',
+};
+
+/**
+ * Format a raw circuit-breaker registry key (for example `"llm"` or `"hook-watcher"`)
+ * into a readable row label without mutating the raw key sent to backend messages.
+ */
+function formatCircuitBreakerLabel(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return name;
+  if (Object.hasOwn(CIRCUIT_BREAKER_LABELS, trimmed)) {
+    return CIRCUIT_BREAKER_LABELS[trimmed]!;
+  }
+  return trimmed
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((word) => {
+      const lower = word.toLowerCase();
+      if (Object.hasOwn(CIRCUIT_BREAKER_ACRONYMS, lower)) {
+        return CIRCUIT_BREAKER_ACRONYMS[lower]!;
+      }
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(' ');
+}
+
 function formatRate(rate: number): string {
   return `${(rate * 100).toFixed(1)}%`;
 }
@@ -243,6 +286,7 @@ export function DetectorQuarantinePanel({
         </div>
       ) : (
         <div className="quarantine-list" aria-label="Circuit breakers">
+          <h4 className="quarantine-section-heading">Circuit Breakers</h4>
           {breakers.map((breaker) => {
             const isOpen = breaker.state !== 'closed';
             const stateTone = breaker.state === 'open'
@@ -252,7 +296,7 @@ export function DetectorQuarantinePanel({
                 : '';
             return (
               <div key={breaker.name} className="quarantine-breaker-row">
-                <span className="quarantine-row__name">{breaker.name}</span>
+                <span className="quarantine-row__name">{formatCircuitBreakerLabel(breaker.name)}</span>
                 <span className={`quarantine-row__rate ${stateTone}`}>
                   {breaker.state.toUpperCase()}
                 </span>
