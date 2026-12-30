@@ -283,8 +283,11 @@ Screenshot/automation notes that save an hour:
   was active looks silent.
 - **No `&` inside a background command.** The harness then reports it finished at once and
   never notifies; let the harness do the backgrounding.
-- **Create worktrees one after the other.** Several `git worktree add` at once collide on the lock of `.git/config`: the
-  branch is created and the worktree is not. The dependency installs can then run side by side.
+- **Create worktrees one after the other, and skip `prepare` when installing in parallel.** Several
+  `git worktree add` at once collide on the lock of `.git/config`: the branch is created and the
+  worktree is not. Parallel `pnpm install` runs also collide on `.git/config.lock` inside `prepare`
+  (leaving `vendor/dtach` unbuilt): pass `--ignore-scripts` for parallel installs and then run
+  `pnpm build:dtach && pnpm fix:native-perms` (once `core.hooksPath` is already set).
 - **The playbook text a task receives comes from the checkout it was launched in.** A
   task launched in a parked `~/git/kookr` gets that checkout's older copy of this file.
   Read the current one with `git show origin/main:.kookr/playbooks/ux-dogfood-loop.md`
@@ -318,7 +321,7 @@ whether to proceed to implementation.
    read the actual files first (mapped line numbers drift), follow existing
    test conventions (Vitest; frontend uses `// @vitest-environment happy-dom`,
    or `jsdom` only when a test needs jsdom-specific behavior),
-   add regression tests, run targeted `pnpm exec vitest run <files>` plus the
+   add regression tests, run targeted `pnpm exec vitest run <files>` (plus `src/frontend/css-ratchet.test.ts` and `src/frontend/design-tokens.test.ts` whenever any `.css` file is touched) plus the
    repo typecheck, commit conventionally, and **not push**.
 4. Review each agent's diff and test results yourself before reporting.
 5. Push each verified branch, open its pull request and merge it **one at a time**
