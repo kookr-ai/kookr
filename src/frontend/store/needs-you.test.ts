@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import type { OperatorAskView } from '../../shared/contracts/asks.js';
 import type { LucyPermissionCardView } from '../../shared/contracts/lucy-permission.js';
 import type { AgentState } from '../../shared/protocol.js';
-import { buildNeedsYou, needsYouActionText, needsYouHint, needsYouTimeLeftText } from './needs-you.js';
+import { buildNeedsYou, needsYouActionText, needsYouHint, needsYouTimeLeftText, scopeNeedsYouItemsByProject } from './needs-you.js';
 
 const NOW = 1_800_000_000_000;
 
@@ -76,6 +76,57 @@ describe('buildNeedsYou', () => {
     const other = finding('f1', { taskId: 't2' });
     const needs = buildNeedsYou({ ...none, findings: [other], permissionCards: [card()] });
     expect(needs.counts).toEqual({ question: 0, permission: 1, finding: 1 });
+  });
+});
+
+describe('scopeNeedsYouItemsByProject', () => {
+  const agents = [
+    { agentId: 'ag-a', taskId: 'task-a', projectId: 'proj-a' },
+    { agentId: 'ag-b', taskId: 'task-b', projectId: 'proj-b' },
+  ];
+
+  test('returns all asks and permission cards unfiltered when selectedProject is null', () => {
+    const asks = [ask({ id: 'a', taskId: 'task-a' }), ask({ id: 'b', taskId: 'task-b' }), ask({ id: 'sys', taskId: 'system:janitor', system: 'janitor' })];
+    const cards = [card({ promptId: 'p-a', taskId: 'task-a', agentId: 'ag-a' }), card({ promptId: 'p-b', taskId: 'task-b', agentId: 'ag-b' })];
+    const scoped = scopeNeedsYouItemsByProject(null, agents, asks, cards, NOW);
+    expect(scoped.asks.map((item) => item.id)).toEqual(['a', 'b', 'sys']);
+    expect(scoped.permissionCards.map((item) => item.promptId)).toEqual(['p-a', 'p-b']);
+    expect(scoped.hiddenWaitingCount).toBe(0);
+  });
+
+  test('excludes other-project and system asks while counting only hidden waiting prompts', () => {
+    const asks = [
+      ask({ id: 'in-proj', taskId: 'task-a' }),
+      ask({ id: 'sys-same-task', taskId: 'task-a', system: 'setup' }),
+      ask({ id: 'other-waiting', taskId: 'task-b' }),
+      ask({ id: 'sys-waiting', taskId: 'system:janitor', taskName: undefined }),
+      ask({ id: 'other-opinion', taskId: 'task-b', taskEnded: true }),
+      ask({ id: 'other-expired', taskId: 'task-b', expiresAt: NOW - 1 }),
+      ask({ id: 'other-closed', taskId: 'task-b', state: 'answered', resolvedAt: NOW - 1 }),
+    ];
+    const cards = [
+      card({ promptId: 'p-task', taskId: 'task-a', agentId: 'unknown-agent' }),
+      card({ promptId: 'p-agent', taskId: 'unknown-task', agentId: 'ag-a' }),
+      card({ promptId: 'p-other', taskId: 'task-b', agentId: 'ag-b' }),
+    ];
+    const scoped = scopeNeedsYouItemsByProject('proj-a', agents, asks, cards, NOW);
+    expect(scoped.asks.map((item) => item.id)).toEqual(['in-proj']);
+    expect(scoped.permissionCards.map((item) => item.promptId)).toEqual(['p-task', 'p-agent']);
+    // sys-same-task + other-waiting + sys-waiting + p-other.
+    expect(scoped.hiddenWaitingCount).toBe(4);
+  });
+
+  test('returns empty scoped lists when selectedProject has no matching agents', () => {
+    const scoped = scopeNeedsYouItemsByProject(
+      'proj-empty',
+      agents,
+      [ask({ id: 'a', taskId: 'task-a' })],
+      [card({ promptId: 'p-a', taskId: 'task-a', agentId: 'ag-a' })],
+      NOW,
+    );
+    expect(scoped.asks).toEqual([]);
+    expect(scoped.permissionCards).toEqual([]);
+    expect(scoped.hiddenWaitingCount).toBe(2);
   });
 });
 
