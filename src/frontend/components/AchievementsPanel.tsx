@@ -232,7 +232,7 @@ export function AchievementsPanel({ onClose, send, shortcutBindings = defaultSho
               {unlockedCount} of {totalCount} unlocked
             </span>
           </div>
-          <button className="shortcuts-close" onClick={onClose} aria-label="Close">
+          <button type="button" className="achievements-close" onClick={onClose} aria-label="Close">
             &times;
           </button>
         </div>

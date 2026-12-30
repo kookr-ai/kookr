@@ -135,12 +135,6 @@
     color: var(--truth-info-fg, #60a5fa);
   }
 
-  /* Prevent DetectionStatsPanel's legacy green pill from contradicting a
-   * degraded, shadowed, error, or offline rollup inside Diagnostics. */
-  .operations-panel[data-health-level]:not([data-health-level='healthy']) .diagnostic-badge--healthy {
-    display: none;
-  }
-
   /* --- Audio settings cross-link inside Maintenance tab --- */
   .operations-panel__settings-note {
     display: flex;

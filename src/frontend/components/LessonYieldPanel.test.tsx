@@ -106,6 +106,51 @@ describe('LessonYieldPanel', () => {
     expect(container.textContent).not.toContain('below target');
   });
 
+  test('shows real Search / No KB counts when decided is 0 but completedInWindow has searchOnly or noKbActivity', () => {
+    act(() => {
+      root = createRoot(container);
+      root.render(React.createElement(LessonYieldPanel, {
+        snapshot: fixture({
+          yieldRate: 0,
+          decided: 0,
+          completedInWindow: 3,
+          buckets: { wroteLesson: 0, explicitSkip: 0, searchOnly: 1, noKbActivity: 2 },
+        }),
+      }));
+    });
+
+    expect(container.querySelector('[data-testid="lesson-yield-kpi-rate"] .lesson-yield-kpi__value')?.textContent).toBe('\u2014');
+    expect(container.querySelector('[data-testid="lesson-yield-kpi-decided"] .lesson-yield-kpi__value')?.textContent).toBe('\u2014');
+    expect(container.querySelector('[data-testid="lesson-yield-kpi-decided"]')?.textContent).toContain('3 completed');
+    expect(container.querySelector('[data-testid="lesson-yield-kpi-wrote"] .lesson-yield-kpi__value')?.textContent).toBe('\u2014');
+
+    const otherCard = container.querySelector('[data-testid="lesson-yield-kpi-other"]')!;
+    const otherValue = otherCard.querySelector('.lesson-yield-kpi__value')!;
+    expect(otherValue.textContent).toBe('3');
+    expect(otherValue.classList.contains('lesson-yield-kpi__value--empty')).toBe(false);
+    expect(otherCard.querySelector('.lesson-yield-kpi__sub')?.textContent).toBe('1 search · 2 no KB');
+  });
+
+  test('keeps Search / No KB as em-dash and No decisions when completedInWindow > 0 but both buckets are 0', () => {
+    act(() => {
+      root = createRoot(container);
+      root.render(React.createElement(LessonYieldPanel, {
+        snapshot: fixture({
+          yieldRate: 0,
+          decided: 0,
+          completedInWindow: 2,
+          buckets: { wroteLesson: 0, explicitSkip: 0, searchOnly: 0, noKbActivity: 0 },
+        }),
+      }));
+    });
+
+    const otherCard = container.querySelector('[data-testid="lesson-yield-kpi-other"]')!;
+    const otherValue = otherCard.querySelector('.lesson-yield-kpi__value')!;
+    expect(otherValue.textContent).toBe('\u2014');
+    expect(otherValue.classList.contains('lesson-yield-kpi__value--empty')).toBe(true);
+    expect(otherCard.querySelector('.lesson-yield-kpi__sub')?.textContent).toBe('No decisions');
+  });
+
   test('omits the below-target pill when yield meets target', () => {
     act(() => {
       root = createRoot(container);

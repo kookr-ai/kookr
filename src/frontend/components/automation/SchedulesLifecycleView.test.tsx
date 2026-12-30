@@ -551,4 +551,79 @@ describe('SchedulesLifecycleView', () => {
     });
     expect(setScheduleEnabled).toHaveBeenCalledWith('sched-timeout', true);
   });
+
+  test('does not bump visibleCount or highlight ?schedule= after manual tab switch to a different bucket', () => {
+    window.history.replaceState(null, '', '/schedules?schedule=active-30');
+    act(() => {
+      root.render(<SchedulesLifecycleView schedules={[]} nowMs={NOW} />);
+    });
+
+    act(() => {
+      (container.querySelector('[data-testid="tab-paused"]') as HTMLButtonElement).click();
+    });
+
+    const activeSchedules = Array.from({ length: 35 }, (_, idx) => makeSchedule({
+      id: `active-${idx}`,
+      name: `Active ${idx}`,
+      enabled: true,
+    }));
+    const pausedSchedules = Array.from({ length: 30 }, (_, idx) => makeSchedule({
+      id: `paused-${idx}`,
+      name: `Paused ${idx}`,
+      enabled: false,
+    }));
+
+    act(() => {
+      root.render(<SchedulesLifecycleView schedules={[...activeSchedules, ...pausedSchedules]} nowMs={NOW} />);
+    });
+
+    expect(container.querySelector('[data-testid="tab-paused"]')?.getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('[data-testid="schedules-visible-summary"]')?.textContent).toBe('Showing 25 of 30');
+    expect(container.querySelector('[data-highlighted="true"]')).toBeNull();
+    expect(container.querySelector('[data-schedule-id="active-30"]')).toBeNull();
+  });
+
+  test('matches exact and subdirectory cwds in pathMatchesProject fallback without prefix false positives', () => {
+    const schedules = [
+      makeSchedule({ id: 'alpha-exact', name: 'Alpha exact', cwd: '/repos/alpha' }),
+      makeSchedule({ id: 'alpha-sub', name: 'Alpha sub', cwd: '/home/u/alpha/sub' }),
+      makeSchedule({ id: 'alpha-prefix', name: 'Alphabet', cwd: '/home/u/alphabet' }),
+      makeSchedule({ id: 'alpha-prefix-sub', name: 'Alphabet sub', cwd: '/home/u/alphabet/sub' }),
+      makeSchedule({ id: 'slug-exact', name: 'Slug exact', cwd: '/home/u/org/repo' }),
+      makeSchedule({ id: 'slug-sub', name: 'Slug sub', cwd: '/home/u/org/repo/sub' }),
+      makeSchedule({ id: 'slug-prefix', name: 'Slug prefix', cwd: '/home/u/org/repo-2/sub' }),
+      makeSchedule({ id: 'slug-gap', name: 'Slug gap', cwd: '/home/u/org/other/repo' }),
+      makeSchedule({ id: 'abs-other', name: 'Abs other', cwd: '/other/repos/alpha' }),
+    ];
+
+    window.history.replaceState(null, '', '/schedules?project=alpha');
+    act(() => {
+      root.render(<SchedulesLifecycleView schedules={schedules} nowMs={NOW} />);
+    });
+    expect(container.querySelector('[data-schedule-id="alpha-exact"]')).not.toBeNull();
+    expect(container.querySelector('[data-schedule-id="alpha-sub"]')).not.toBeNull();
+    expect(container.querySelector('[data-schedule-id="alpha-prefix"]')).toBeNull();
+    expect(container.querySelector('[data-schedule-id="alpha-prefix-sub"]')).toBeNull();
+    expect(container.querySelector('[data-schedule-id="abs-other"]')).not.toBeNull();
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    window.history.replaceState(null, '', '/schedules?project=org%2Frepo');
+    act(() => {
+      root.render(<SchedulesLifecycleView schedules={schedules} nowMs={NOW} />);
+    });
+    expect(container.querySelector('[data-schedule-id="slug-exact"]')).not.toBeNull();
+    expect(container.querySelector('[data-schedule-id="slug-sub"]')).not.toBeNull();
+    expect(container.querySelector('[data-schedule-id="slug-prefix"]')).toBeNull();
+    expect(container.querySelector('[data-schedule-id="slug-gap"]')).toBeNull();
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    window.history.replaceState(null, '', '/schedules?project=%2Frepos%2Falpha');
+    act(() => {
+      root.render(<SchedulesLifecycleView schedules={schedules} nowMs={NOW} />);
+    });
+    expect(container.querySelector('[data-schedule-id="alpha-exact"]')).not.toBeNull();
+    expect(container.querySelector('[data-schedule-id="abs-other"]')).toBeNull();
+  });
 });

@@ -325,7 +325,7 @@ export function CostComparisonPanel({ onClose, liveTaskIds, onOpenTask }: Props)
             <div className="cost-comparison-meta" title={data.scannedAt}>
               data as of {formatConciseTimestamp(data.scannedAt)} ({data.scanDurationMs} ms)
             </div>
-            {data.coverage && <CoverageSummary coverage={data.coverage} />}
+            {data.coverage && <CoverageSummary coverage={data.coverage} perTask={data.perTask} />}
           </div>
         )}
 
@@ -378,12 +378,25 @@ export function CostComparisonPanel({ onClose, liveTaskIds, onOpenTask }: Props)
   );
 }
 
-function CoverageSummary({ coverage }: { coverage: NonNullable<CostComparisonResponse['coverage']> }): React.ReactElement {
+function CoverageSummary({
+  coverage,
+  perTask,
+}: {
+  coverage: NonNullable<CostComparisonResponse['coverage']>;
+  perTask: PerTaskRow[];
+}): React.ReactElement {
+  const hasFullPerTask = coverage.taskCount === perTask.length;
+  const pricedTaskCount = hasFullPerTask
+    ? perTask.filter(isIncludedPriced).length
+    : coverage.pricedTaskCount;
+  const excludedTaskCount = hasFullPerTask
+    ? perTask.length - pricedTaskCount
+    : coverage.excludedTaskCount;
   return (
     <div className="cost-coverage-summary" aria-label="Cost data coverage">
       <span>{coverage.taskCount} tasks</span>
-      <span>{coverage.pricedTaskCount} priced</span>
-      <span>{coverage.excludedTaskCount} excluded</span>
+      <span>{pricedTaskCount} priced</span>
+      <span>{excludedTaskCount} excluded</span>
       {coverage.unboundCodexThreadCount > 0 && <span>{coverage.unboundCodexThreadCount} unbound Codex</span>}
       {coverage.abandonedCodexRolloutCount > 0 && <span>{coverage.abandonedCodexRolloutCount} abandoned</span>}
       {coverage.liveData && <span>{coverage.runningTaskCount} live</span>}
@@ -833,7 +846,7 @@ function AggregateSection({ data }: {
   const dur = useMemo(() => computeDurationSummary(data), [data]);
 
   const totalPriced = recon.settledTaskCount + recon.liveTaskCount;
-  const excludedCount = data.coverage
+  const excludedCount = data.coverage && data.coverage.taskCount !== data.perTask.length
     ? data.coverage.excludedTaskCount
     : data.perTask.filter((r) => !isIncludedPriced(r)).length;
   const runningTotal = data.coverage?.runningTaskCount ?? recon.liveTaskCount;

@@ -109,6 +109,47 @@ describe('GET /api/cost-comparison', () => {
     expect(body.coverage?.excludedTaskCount).toBe(1);
   });
 
+  test('aligns coverage.pricedTaskCount and excludedTaskCount with reconciliation for complete rows with non-finite cost', async () => {
+    const taskStore = new TaskStore();
+    const good = taskStore.createTask({ prompt: 'good', cwd: '/repo', agentType: 'claude-code' });
+    taskStore.startTask(good.id);
+    taskStore.completeTask(good.id);
+    const bad = taskStore.createTask({ prompt: 'nan-cost', cwd: '/repo', agentType: 'claude-code' });
+    taskStore.startTask(bad.id);
+    taskStore.completeTask(bad.id);
+
+    const tokenTracker = {
+      getUsage: (taskId: string) => (
+        taskId === good.id
+          ? { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 1.25 }
+          : { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: Number.NaN }
+      ),
+      getModel: () => 'claude-sonnet-4',
+    };
+    const costComparisonScanner = {
+      scan: vi.fn().mockResolvedValue({
+        rollouts: [],
+        stats: { rolloutCount: 0, parseErrorCount: 0, abandonedCount: 0, scanDurationMs: 0, codexHome: '/test/rollouts' },
+      }),
+      bindTasks: vi.fn().mockReturnValue({ outcomes: new Map(), orphanBindings: [] }),
+    };
+
+    const res = await mkApp({
+      taskStore, serverCwd: '/server', tokenTracker, costComparisonScanner,
+    }).request('/api/cost-comparison?window=7d');
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as CostComparisonResponse;
+    expect(body.perTask.find((row) => row.taskId === bad.id)?.dataQuality).toBe('complete');
+    expect(body.perTask.find((row) => row.taskId === bad.id)?.estimatedCostUsd).toBeNull();
+    expect(body.coverage?.taskCount).toBe(2);
+    expect(body.coverage?.pricedTaskCount).toBe(1);
+    expect(body.coverage?.excludedTaskCount).toBe(1);
+    expect(body.reconciliation?.settledTaskCount).toBe(1);
+    expect(body.reconciliation?.liveTaskCount).toBe(0);
+    expect(body.reconciliation?.settledCents).toBe(125);
+  });
+
   test('reports sub-cent rounding residual honestly without floating-point drift', () => {
     const recon = computeCostReconciliation({
       scannedAt: '2026-12-30T00:00:00.000Z',

@@ -248,6 +248,9 @@ describe('aggregate — dataQuality propagation', () => {
     expect(r.aggregate['claude-code']?.pricedTaskCount).toBe(1);
     expect(r.aggregate['claude-code']?.totalCostUsd).toBe(1.5);
     expect(r.aggregate['claude-code']?.inputTokens).toBe(200);
+    expect(r.coverage?.taskCount).toBe(2);
+    expect(r.coverage?.pricedTaskCount).toBe(1);
+    expect(r.coverage?.excludedTaskCount).toBe(1);
     const pbMetrics = r.perPlaybook[0].perAgent['claude-code']!;
     expect(pbMetrics.taskCount).toBe(2);
     expect(pbMetrics.pricedTaskCount).toBe(1);

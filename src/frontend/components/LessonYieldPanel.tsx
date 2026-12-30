@@ -29,6 +29,8 @@ export function LessonYieldPanel({ defaultExpanded = true, snapshot }: Props) {
   const block = snapshot !== undefined ? snapshot : storeSnapshot;
 
   const hasDecisions = block != null && block.decided > 0;
+  const otherCount = block != null ? block.buckets.searchOnly + block.buckets.noKbActivity : 0;
+  const showOther = hasDecisions || (block != null && block.completedInWindow > 0 && otherCount > 0);
   const belowTarget = block != null && block.completedInWindow > 0 && block.yieldRate < 1;
 
   return (
@@ -101,14 +103,12 @@ export function LessonYieldPanel({ defaultExpanded = true, snapshot }: Props) {
               <div className="lesson-yield-kpi" data-testid="lesson-yield-kpi-other">
                 <span className="lesson-yield-kpi__label">Search / No KB</span>
                 <span
-                  className={`lesson-yield-kpi__value${hasDecisions ? '' : ' lesson-yield-kpi__value--empty'}`}
+                  className={`lesson-yield-kpi__value${showOther ? '' : ' lesson-yield-kpi__value--empty'}`}
                 >
-                  {hasDecisions
-                    ? block.buckets.searchOnly + block.buckets.noKbActivity
-                    : '\u2014'}
+                  {showOther ? otherCount : '\u2014'}
                 </span>
                 <span className="lesson-yield-kpi__sub">
-                  {hasDecisions
+                  {showOther
                     ? `${block.buckets.searchOnly} search · ${block.buckets.noKbActivity} no KB`
                     : 'No decisions'}
                 </span>

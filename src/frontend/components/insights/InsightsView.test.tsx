@@ -232,6 +232,7 @@ describe('InsightsView', () => {
     expectActiveTab('insights');
 
     press(tab('insights'), 'ArrowRight');
+    await flush();
     expectActiveTab('system');
     expect(onTabChange).toHaveBeenLastCalledWith('system');
 
@@ -241,6 +242,7 @@ describe('InsightsView', () => {
     expect(onTabChange).toHaveBeenLastCalledWith('oss');
 
     press(tab('oss'), 'ArrowRight');
+    await flush();
     expectActiveTab('insights');
     expect(onTabChange).toHaveBeenLastCalledWith('insights');
 
@@ -250,8 +252,81 @@ describe('InsightsView', () => {
     expect(onTabChange).toHaveBeenLastCalledWith('oss');
 
     press(tab('oss'), 'Home');
+    await flush();
     expectActiveTab('insights');
     expect(onTabChange).toHaveBeenLastCalledWith('insights');
+  });
+
+  test('moves focus to the destination route anchor when arrow-key navigation unmounts InsightsView', async () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+
+    function RouteHost() {
+      const [route, setRoute] = React.useState<'insights' | 'system' | 'audit'>('insights');
+      if (route === 'insights') {
+        return (
+          <InsightsView
+            onTabChange={(tab) => {
+              if (tab === 'system' || tab === 'audit') setRoute(tab);
+            }}
+          />
+        );
+      }
+      return (
+        <section data-testid="route-view-system">
+          <h1>System</h1>
+          {route === 'audit' && <section data-testid="canonical-audit-log">Audit</section>}
+        </section>
+      );
+    }
+
+    // 1. ArrowRight from `insights` -> `system` focuses the System heading and cleans up tabindex on blur.
+    act(() => {
+      root.render(<RouteHost />);
+    });
+    await flush();
+    const insightsTab = container.querySelector<HTMLButtonElement>('#insights-tab-insights')!;
+    insightsTab.focus();
+    act(() => {
+      insightsTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('[data-testid="route-view-system"]')).not.toBeNull();
+    act(() => {
+      for (const cb of rafCallbacks.splice(0)) cb(0);
+    });
+    const heading = container.querySelector<HTMLElement>('[data-testid="route-view-system"] h1')!;
+    expect(document.activeElement).toBe(heading);
+    expect(heading.getAttribute('tabindex')).toBe('-1');
+    act(() => {
+      heading.blur();
+    });
+    expect(heading.hasAttribute('tabindex')).toBe(false);
+
+    // 2. Remount InsightsView and arrow-key from `oss` -> `audit` focuses the canonical audit log section.
+    act(() => {
+      root.render(<React.Fragment />);
+    });
+    act(() => {
+      root.render(<RouteHost />);
+    });
+    await flush();
+    const ossTab = container.querySelector<HTMLButtonElement>('#insights-tab-oss')!;
+    act(() => {
+      ossTab.click();
+    });
+    await flush();
+    ossTab.focus();
+    act(() => {
+      ossTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      for (const cb of rafCallbacks.splice(0)) cb(0);
+    });
+    const auditSection = container.querySelector<HTMLElement>('[data-testid="canonical-audit-log"]')!;
+    expect(document.activeElement).toBe(auditSection);
   });
 
   test('fails parity RED (tone="critical") with structured diffs on cost drift, snapshot skew, or stale/unreachable health', async () => {

@@ -44,9 +44,12 @@
   }
 
   /* --- I-06: Bottom-dock dashboard toasts above FooterStatusBar & composer ---
+   * Keep normal `.toasts` bottom-docked even when Lucy's room is open without
+   * covering the page (`[data-lucy-desk]` present without `.toasts-in-desk`).
    * Preserve `:root[data-lucy-desk] .destructive-undo-toasts` bottom-left anchor
    * defined in legacy styles when Lucy's Desk is open. */
-  :root:not([data-lucy-desk]) .toasts:not(.toasts-in-desk) {
+  :root:not([data-lucy-desk]) .toasts:not(.toasts-in-desk),
+  .toasts:not(.toasts-in-desk):not(.destructive-undo-toasts) {
     top: auto;
     bottom: calc(var(--footer-h, 30px) + 56px + env(safe-area-inset-bottom, 0px));
     right: calc(16px + var(--lucy-column-width, 0px));
@@ -55,7 +58,8 @@
   }
 
   @media (max-width: 768px) {
-    :root:not([data-lucy-desk]) .toasts:not(.toasts-in-desk) {
+    :root:not([data-lucy-desk]) .toasts:not(.toasts-in-desk),
+    .toasts:not(.toasts-in-desk):not(.destructive-undo-toasts) {
       bottom: calc(var(--footer-h, 30px) + 96px + env(safe-area-inset-bottom, 0px));
       right: 12px;
       max-width: calc(100vw - 24px);
@@ -322,5 +326,11 @@
     .footer-status-bar__sep--hints {
       display: none;
     }
+  }
+
+  /* Prevent a saved wide findings panel from squeezing the reading pane under
+     the unified 3-pane shell (PrimaryRail 56px + icon rail 52px + drawer 280px). */
+  .main:has(> .primary-rail):has(> .project-sidebar):has(> .project-drawer) > .findings-panel {
+    max-width: max(280px, calc(100% - 428px - 56px - 52px - 280px));
   }
 }

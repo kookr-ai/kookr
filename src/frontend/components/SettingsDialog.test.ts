@@ -2184,11 +2184,81 @@ describe('SettingsDialog R3 structural & persistence clarity (I-02)', () => {
       'Disable terminal sharing',
       'Rotate credential',
       'Reset relay state',
+      'Forget',
     ]);
+
+    const forgetBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Forget');
+    expect(forgetBtn).toBeDefined();
+    expect(dangerZone!.contains(forgetBtn!)).toBe(true);
 
     const relayLogs = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Relay logs');
     expect(relayLogs).toBeDefined();
     expect(dangerZone!.contains(relayLogs!)).toBe(false);
+  });
+
+  test('Forget requires confirmation before calling DELETE /api/relay-connection/credentials', async () => {
+    const deleteCalls: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/relay-connection/credentials') && init?.method === 'DELETE') {
+        deleteCalls.push(url);
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/api/relay-connection') && (!init?.method || init.method === 'GET')) {
+        return new Response(
+          JSON.stringify({
+            status: {
+              configured: true,
+              source: 'stored',
+              relayUrl: 'https://relay.example.com',
+              nodeId: 'node-1',
+              displayName: 'Test Node',
+              connectionState: 'connected',
+              relayConnected: true,
+              envManaged: false,
+            },
+            capabilities: { enabled: true },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return origFetch(input as Parameters<typeof origFetch>[0], init);
+    }) as typeof globalThis.fetch;
+
+    const confirmSpy = vi.spyOn(window, 'confirm');
+    try {
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('#settings-tab-sharing')!.click();
+      });
+      await flush();
+
+      const forgetBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
+        .find((b) => b.textContent?.trim() === 'Forget');
+      expect(forgetBtn).toBeDefined();
+      expect(forgetBtn!.disabled).toBe(false);
+
+      // Cancelling confirmation must not send DELETE.
+      confirmSpy.mockReturnValueOnce(false);
+      await act(async () => {
+        forgetBtn!.click();
+      });
+      await flush();
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      expect(deleteCalls).toHaveLength(0);
+
+      // Accepting confirmation sends DELETE /api/relay-connection/credentials.
+      confirmSpy.mockReturnValueOnce(true);
+      await act(async () => {
+        forgetBtn!.click();
+      });
+      await flush();
+      expect(confirmSpy).toHaveBeenCalledTimes(2);
+      expect(deleteCalls).toHaveLength(1);
+    } finally {
+      confirmSpy.mockRestore();
+      globalThis.fetch = origFetch;
+    }
   });
 
   test('exposes stable #notifications and #maintenance anchors and jumps back to General from another tab', async () => {

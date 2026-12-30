@@ -21,9 +21,15 @@ import type {
   PluginVersionStatus,
 } from '../../shared/contracts/plugin-version.js';
 
-let inFlightPlugins: Promise<ApiResult<PluginsReadModel>> | null = null;
+export type PluginsFetchResult = ApiResult<PluginsReadModel> & { fetchedAt: string | null };
 
-function clearInFlightPlugins(): void {
+let inFlightPlugins: Promise<PluginsFetchResult> | null = null;
+
+/**
+ * Drop any shared in-flight `GET /api/plugins` promise so the next read hits
+ * the server.
+ */
+export function invalidatePluginsFetchCache(): void {
   inFlightPlugins = null;
 }
 
@@ -32,36 +38,49 @@ function clearInFlightPlugins(): void {
  * the server. Exported for test isolation.
  */
 export function resetPluginsFetchCacheForTests(): void {
-  clearInFlightPlugins();
+  invalidatePluginsFetchCache();
 }
 
 function mutateAndInvalidate<T>(request: Promise<T>): Promise<T> {
-  clearInFlightPlugins();
-  return request.finally(clearInFlightPlugins);
+  invalidatePluginsFetchCache();
+  return request.finally(invalidatePluginsFetchCache);
 }
 
 /**
  * Fleet Plugin Manager API client (RFC Layer 1). Parses the body before
- * inspecting `ok` so an error payload can accompany a non-2xx response.
+ * inspecting `ok` so an error payload can accompany a non-2xx response, and
+ * surfaces `X-Kookr-Fetched-At` for SWR freshness display.
  *
- * Concurrent callers share one in-flight request (for example TopBar and
- * PluginInstallBanner mounting together). The slot clears as soon as the
- * request settles or a plugin mutation runs, so later refreshes always fetch
- * fresh server state.
+ * When `fresh` is false (default), concurrent callers share one in-flight
+ * request (for example TopBar and PluginManagerDialog mounting together). The
+ * slot clears as soon as the request settles or a plugin mutation/invalidation
+ * runs, so later refreshes always fetch fresh server state.
  */
-export function getPlugins(): Promise<ApiResult<PluginsReadModel>> {
-  if (inFlightPlugins) return inFlightPlugins;
-  const promise = (async () => {
-    const res = await apiFetch('/api/plugins');
+export function getPluginsWithMeta(fresh = false): Promise<PluginsFetchResult> {
+  if (!fresh && inFlightPlugins) return inFlightPlugins;
+  const path = fresh ? '/api/plugins?fresh=1' : '/api/plugins';
+  const promise = (async (): Promise<PluginsFetchResult> => {
+    const res = await apiFetch(path);
     const body = (await res.json()) as PluginsReadModel;
-    return { ok: res.ok, status: res.status, body };
-  })().finally(() => {
-    if (inFlightPlugins === promise) {
+    const fetchedAt = res.headers?.get?.('X-Kookr-Fetched-At') ?? null;
+    return { ok: res.ok, status: res.status, body, fetchedAt };
+  })();
+  if (fresh) return promise;
+  const tracked = promise.finally(() => {
+    if (inFlightPlugins === tracked) {
       inFlightPlugins = null;
     }
   });
-  inFlightPlugins = promise;
-  return promise;
+  inFlightPlugins = tracked;
+  return tracked;
+}
+
+/**
+ * Fleet Plugin Manager read helper sharing the single in-flight request slot
+ * with `getPluginsWithMeta(false)`.
+ */
+export function getPlugins(): Promise<ApiResult<PluginsReadModel>> {
+  return getPluginsWithMeta(false);
 }
 
 /** Update one plugin via `POST /api/plugins/:id/update`. */

@@ -657,17 +657,21 @@ test.describe('R2 UI overhaul gate — Wave 3 active checks (I-10 lock)', () => 
     const ossTab = page.locator('#insights-tab-oss');
     await expect(ossTab).toBeVisible();
     await expect(ossTab).toHaveAttribute('role', 'tab');
+    // Preserve caller-owned history.state across ?tab=oss writes, reloads, and clears.
+    await page.evaluate(() => window.history.replaceState({ k: 'keep' }, ''));
     await ossTab.click();
     await expect(ossTab).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByTestId('oss-embedded-panel')).toBeVisible();
     await expect(page.locator('.oss-productivity-dialog')).toHaveCount(0);
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('oss');
+    expect(await page.evaluate(() => (window.history.state as { k?: string } | null)?.k)).toBe('keep');
 
     // Deep-link reload with ?tab=oss reopens Insights -> OSS inline.
     await page.reload();
     await expect(page.locator('.health-dot-connected')).toBeVisible();
     await expect(page.getByTestId('oss-embedded-panel')).toBeVisible();
     await expect(page.locator('#insights-tab-oss')).toHaveAttribute('aria-selected', 'true');
+    expect(await page.evaluate(() => (window.history.state as { k?: string } | null)?.k)).toBe('keep');
 
     // Exiting via Outcome Scoreboard resets to Insights tab and clears ?tab=oss.
     await page.getByTestId('command-trigger').click();
@@ -675,13 +679,27 @@ test.describe('R2 UI overhaul gate — Wave 3 active checks (I-10 lock)', () => 
     await page.locator('[data-testid="command-palette-action"][data-action-id="outcome-scoreboard"]').click();
     await expect(page.locator('#insights-tab-insights')).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBeNull();
+    expect(await page.evaluate(() => (window.history.state as { k?: string } | null)?.k)).toBe('keep');
 
     // Switching away via g-chord clears ?tab=oss.
     await page.locator('#insights-tab-oss').click();
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('oss');
+    expect(await page.evaluate(() => (window.history.state as { k?: string } | null)?.k)).toBe('keep');
     await page.keyboard.press('g');
     await page.keyboard.press('t');
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBeNull();
+    expect(await page.evaluate(() => (window.history.state as { k?: string } | null)?.k)).toBe('keep');
+
+    // Clicking a different primary rail route clears ?tab=oss and preserves history.state.
+    await page.keyboard.press('g');
+    await page.keyboard.press('i');
+    await page.locator('#insights-tab-oss').click();
+    await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('oss');
+    expect(await page.evaluate(() => (window.history.state as { k?: string } | null)?.k)).toBe('keep');
+    await page.getByTestId('rail-route-schedules').click();
+    await expect(page.getByTestId('schedules-lifecycle-view')).toBeVisible();
+    await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBeNull();
+    expect(await page.evaluate(() => (window.history.state as { k?: string } | null)?.k)).toBe('keep');
 
     // ShortcutsHelp renders live g-leader and global chord grids with no ASCII arrows.
     await page.keyboard.press('?');
@@ -706,5 +724,47 @@ test.describe('R2 UI overhaul gate — Wave 3 active checks (I-10 lock)', () => 
     expect(/\p{Extended_Pictographic}/u.test(achText)).toBe(false);
     await page.keyboard.press('Escape');
     await expect(achDialog).toBeHidden();
+  });
+
+  test('[R3 W3 I-08] @media (pointer: coarse) hides footer keyboard hints independently of mobile width', async ({
+    page,
+    request,
+    browser,
+  }) => {
+    // Use width 1024 (> 767 px) so @media (max-width: 767px) in features-overlays.css
+    // does not match; Playwright Chromium maps hasTouch:true to pointer:coarse.
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await seedR2RealisticServer(request, page);
+    await page.goto('/');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await expect(page.getByTestId('footer-quota-summary')).toBeVisible();
+    expect(await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches)).toBe(false);
+    await expect(page.locator('.footer-status-bar__hints')).toHaveCount(1);
+    await expect(page.locator('.footer-status-bar__hints')).toBeVisible();
+    await expect(page.locator('.footer-status-bar__sep--hints')).toHaveCount(1);
+    await expect(page.locator('.footer-status-bar__sep--hints')).toBeVisible();
+
+    const coarseContext = await browser.newContext({
+      viewport: { width: 1024, height: 768 },
+      hasTouch: true,
+    });
+    const coarsePage = await coarseContext.newPage();
+    try {
+      await seedR2RealisticServer(coarsePage.request, coarsePage);
+      await coarsePage.goto('/');
+      await expect(coarsePage.locator('.health-dot-connected')).toBeVisible();
+      await expect(coarsePage.getByTestId('footer-quota-summary')).toBeVisible();
+      const media = await coarsePage.evaluate(() => ({
+        coarse: window.matchMedia('(pointer: coarse)').matches,
+        narrow: window.matchMedia('(max-width: 767px)').matches,
+      }));
+      expect(media).toEqual({ coarse: true, narrow: false });
+      await expect(coarsePage.locator('.footer-status-bar__hints')).toHaveCount(1);
+      await expect(coarsePage.locator('.footer-status-bar__hints')).toBeHidden();
+      await expect(coarsePage.locator('.footer-status-bar__sep--hints')).toHaveCount(1);
+      await expect(coarsePage.locator('.footer-status-bar__sep--hints')).toBeHidden();
+    } finally {
+      await coarseContext.close();
+    }
   });
 });

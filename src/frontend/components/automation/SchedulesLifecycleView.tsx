@@ -121,11 +121,21 @@ function pathMatchesProject(
   const needle = normalizePath(projectFilter);
   if (!needle) return false;
   if (candidate === needle || candidate.startsWith(`${needle}/`)) return true;
-  if (!needle.includes('/')) {
-    const parts = candidate.split('/');
-    return parts[parts.length - 1] === needle;
+  if (needle.startsWith('/') || /^[a-z]:\//i.test(needle)) return false;
+  const candidateSegments = candidate.split('/').filter(Boolean);
+  const needleSegments = needle.split('/').filter(Boolean);
+  if (needleSegments.length === 0) return false;
+  for (let i = 0; i <= candidateSegments.length - needleSegments.length; i += 1) {
+    let matched = true;
+    for (let j = 0; j < needleSegments.length; j += 1) {
+      if (candidateSegments[i + j] !== needleSegments[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
   }
-  return candidate.endsWith(`/${needle}`);
+  return false;
 }
 
 export interface GlobalPauseAllResult {
@@ -569,7 +579,8 @@ export function SchedulesLifecycleView({
     };
     const found = locate();
     if (!found) return;
-    if (!userManuallySwitchedTabRef.current && tab !== found.bucket) {
+    if (tab !== found.bucket) {
+      if (userManuallySwitchedTabRef.current) return;
       userPickedTabRef.current = true;
       setTab(found.bucket);
       return;

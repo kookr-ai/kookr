@@ -947,6 +947,35 @@ describe('CostComparisonPanel', () => {
     expect(el.querySelector('[data-testid="cost-kpi-excluded"]')?.textContent).toContain('residual: 0¢');
   });
 
+  test('aligns coverage summary, KPI excluded card, and cohort Excluded pill with isIncludedPriced when perTask is complete', async () => {
+    mockFetchSequential([{
+      body: makeResponse({
+        coverage: {
+          taskCount: 2,
+          pricedTaskCount: 2,
+          excludedTaskCount: 0,
+          unboundCodexThreadCount: 0,
+          abandonedCodexRolloutCount: 0,
+          runningTaskCount: 0,
+          liveData: false,
+        },
+        perTask: [
+          taskRow({ taskId: 'priced-1', dataQuality: 'complete', estimatedCostUsd: 2.5 }),
+          taskRow({ taskId: 'unpriced-complete', dataQuality: 'complete', estimatedCostUsd: null }),
+        ],
+      }),
+    }]);
+    const el = mount();
+    await flush();
+
+    expect(el.querySelector('.cost-coverage-summary')?.textContent).toContain('1 priced');
+    expect(el.querySelector('.cost-coverage-summary')?.textContent).toContain('1 excluded');
+    expect(el.querySelector('[data-testid="cost-kpi-excluded"] .cost-kpi-value')?.textContent).toBe('1');
+    const excludedChip = Array.from(el.querySelectorAll('.cost-cohort-chips button'))
+      .find((b) => b.textContent?.startsWith('Excluded'));
+    expect(excludedChip?.textContent).toBe('Excluded (1)');
+  });
+
   test('replaces <no-playbook>, collapses n=0 agent columns, and toggles SVG chart data table', async () => {
     const row: PerPlaybookRow = {
       playbookId: null,
