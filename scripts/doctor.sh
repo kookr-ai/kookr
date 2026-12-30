@@ -88,16 +88,16 @@ echo
 # ---------------------------------------------------------------------------
 if command -v node >/dev/null 2>&1; then
   NODE_VERSION="$(node --version 2>/dev/null | sed 's/^v//')"
-  if version_ge "$NODE_VERSION" "22.0.0"; then
-    print_row "Node.js" "v$NODE_VERSION" "OK" "(>= 22)"
+  if version_ge "$NODE_VERSION" "22.12.0"; then
+    print_row "Node.js" "v$NODE_VERSION" "OK" "(>= 22.12)"
   else
-    print_row "Node.js" "v$NODE_VERSION" "FAIL" "need >= 22"
-    add_fix "Node.js >= 22 required. Install via nvm/asdf or distro package — see README Quick Start."
+    print_row "Node.js" "v$NODE_VERSION" "FAIL" "need >= 22.12"
+    add_fix "Node.js >= 22.12 required. Install via nvm/asdf or distro package — see README Quick Start."
     FAILS=$((FAILS + 1))
   fi
 else
   print_row "Node.js" "missing" "FAIL" "command not found"
-  add_fix "Install Node.js >= 22. Linux: curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -y nodejs. macOS: brew install node@22"
+  add_fix "Install Node.js >= 22.12. Linux: curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -y nodejs. macOS: brew install node@22"
   FAILS=$((FAILS + 1))
 fi
 

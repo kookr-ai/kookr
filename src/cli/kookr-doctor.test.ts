@@ -2086,6 +2086,40 @@ describe('kookr doctor --json', () => {
     });
   });
 
+  it('rejects Node.js 22.11.0 and accepts 22.12.0 for runtime.node (#4710)', async () => {
+    const belowFloor = await buildDoctorJsonReport({
+      env: { ...opsOkEnv },
+      commandRunner: commandRunner({
+        ...happyFixtures(),
+        [JSON.stringify(['node', ['--version']])]: { stdout: 'v22.11.0\n' },
+      }),
+      access: async () => {},
+      ...hermeticOps,
+    });
+    expect(belowFloor.ok).toBe(false);
+    expect(belowFloor.checks.find((check) => check.id === 'runtime.node')).toMatchObject({
+      status: 'fail',
+      required: true,
+      summary: 'Node.js v22.11.0 is below the required >= 22.12',
+      recommendedAction: 'Install Node.js >= 22.12.',
+    });
+
+    const atFloor = await buildDoctorJsonReport({
+      env: { ...opsOkEnv },
+      commandRunner: commandRunner({
+        ...happyFixtures(),
+        [JSON.stringify(['node', ['--version']])]: { stdout: 'v22.12.0\n' },
+      }),
+      access: async () => {},
+      ...hermeticOps,
+    });
+    expect(atFloor.checks.find((check) => check.id === 'runtime.node')).toMatchObject({
+      status: 'ok',
+      required: true,
+      summary: 'v22.12.0 satisfies >= 22.12',
+    });
+  });
+
   it('reports runtime.persistence ok when the resolved data dir is writable', async () => {
     const run = commandRunner(happyFixtures());
     const calls: Array<{ path: string; mode?: number }> = [];
@@ -3513,8 +3547,8 @@ describe('kookr doctor (human)', () => {
           category: 'runtime',
           status: 'fail',
           required: true,
-          summary: 'Node.js v20.0.0 is below the required >= 22',
-          recommendedAction: 'Install Node.js >= 22.',
+          summary: 'Node.js v20.0.0 is below the required >= 22.12',
+          recommendedAction: 'Install Node.js >= 22.12.',
         },
         {
           id: 'github.gh-auth',
@@ -3538,12 +3572,12 @@ describe('kookr doctor (human)', () => {
     });
 
     expect(text).toContain('Kookr doctor — launch preflight');
-    expect(text).toMatch(/Node\.js\s+FAIL\s+Node\.js v20\.0\.0 is below the required >= 22/);
+    expect(text).toMatch(/Node\.js\s+FAIL\s+Node\.js v20\.0\.0 is below the required >= 22\.12/);
     expect(text).toMatch(/GitHub auth\s+WARN\s+gh authentication is unavailable or not configured/);
     expect(text).toContain('not logged in');
     expect(text).toMatch(/git\s+OK\s+git version 2\.50\.1/);
     expect(text).toContain('Recommended actions:');
-    expect(text).toContain('Install Node.js >= 22.');
+    expect(text).toContain('Install Node.js >= 22.12.');
     expect(text).toContain('Run `gh auth login`');
     expect(text).toContain('Overall: FAIL (required checks failed)');
   });
@@ -3561,7 +3595,7 @@ describe('kookr doctor (human)', () => {
             category: 'runtime',
             status: 'ok',
             required: true,
-            summary: 'Node.js v22.0.0',
+            summary: 'Node.js v22.12.0',
           },
         ],
       },
@@ -3588,7 +3622,7 @@ describe('kookr doctor (human)', () => {
           category: 'runtime',
           status: 'ok',
           required: true,
-          summary: 'Node.js v22.0.0',
+          summary: 'Node.js v22.12.0',
         },
       ],
     });
@@ -3612,7 +3646,7 @@ describe('kookr doctor (human)', () => {
             category: 'runtime',
             status: 'ok',
             required: true,
-            summary: 'Node.js v22.0.0',
+            summary: 'Node.js v22.12.0',
           },
         ],
       },
@@ -3638,7 +3672,7 @@ describe('kookr doctor (human)', () => {
           category: 'runtime',
           status: 'ok',
           required: true,
-          summary: 'Node.js v22.0.0',
+          summary: 'Node.js v22.12.0',
         },
         {
           id: 'github.gh-auth',
