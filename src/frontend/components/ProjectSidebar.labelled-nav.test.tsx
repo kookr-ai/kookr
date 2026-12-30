@@ -122,6 +122,19 @@ describe('ProjectSidebar labelled navigation (#3561 slice 5a)', () => {
     expect(byTestId('project-icon-all')?.querySelector('.project-nav-name')?.textContent).toBe('All projects');
   });
 
+  test('disambiguates duplicate stripped project names by local vs remote owner without collapsing rows', async () => {
+    useKookrStore.getState().handleProjectSummaries([
+      summary('local/olympus-challenges', 'olympus-challenges', { activeAgents: 1 }),
+      summary('github.com/jeanibarz/olympus-challenges', 'jeanibarz/olympus-challenges', { activeAgents: 1 }),
+    ]);
+    await render();
+
+    const localRow = byTestId('project-icon-local/olympus-challenges');
+    const remoteRow = byTestId('project-icon-github.com/jeanibarz/olympus-challenges');
+    expect(localRow?.querySelector('.project-nav-name')?.textContent).toBe('olympus-challenges (local)');
+    expect(remoteRow?.querySelector('.project-nav-name')?.textContent).toBe('olympus-challenges (jeanibarz)');
+  });
+
   test('same-owner repositories receive unique collision-free monograms across 68 repos', async () => {
     const repos = Array.from({ length: 68 }, (_, idx) => {
       const slug = idx < 4 ? `mail-worker-${idx + 1}` : `kookr-service-${String(idx + 1).padStart(2, '0')}`;
@@ -391,6 +404,22 @@ describe('ProjectSidebar labelled navigation (#3561 slice 5a)', () => {
       await openMenu('github.com/org/waiting');
       await act(async () => { menuItem('Move up')!.click(); });
       expect(order()).toEqual(['github.com/org/live', 'github.com/org/waiting', 'github.com/org/idle-a']);
+    });
+
+    test('wide labelled layout places the organizer button inline in the Projects header row; narrow rail keeps it at the bottom', async () => {
+      setWide(true);
+      await render();
+      const wideOrganizer = byTestId('project-sidebar-organizer');
+      expect(wideOrganizer?.closest('.project-nav-heading-row')).not.toBeNull();
+      expect(container.querySelectorAll('[data-testid="project-sidebar-organizer"]')).toHaveLength(1);
+
+      await act(async () => { root.unmount(); });
+      root = createRoot(container);
+      setWide(false);
+      await render();
+      const narrowOrganizer = byTestId('project-sidebar-organizer');
+      expect(narrowOrganizer?.closest('.project-nav-heading-row')).toBeNull();
+      expect(narrowOrganizer?.previousElementSibling?.classList.contains('project-sidebar-spacer')).toBe(true);
     });
 
     test('the landmark names the queues only where the layout shows them (#3617)', async () => {

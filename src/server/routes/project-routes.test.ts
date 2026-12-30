@@ -427,4 +427,23 @@ describe('filterTempLocalProjects with a starting task', () => {
 
     expect(filterTempLocalProjects([summary])).toEqual([summary]);
   });
+
+  test('drops inactive local projects under /.kookr/playbook-state while keeping active tasks and prefix siblings', () => {
+    const mk = (project: string, localPath: string, active = false) => ({
+      project,
+      localPath,
+      recentTasks: active ? [{ taskId: 't', name: 'n', status: 'inProgress' }] : [],
+    }) as unknown as ProjectSummary;
+
+    const out = filterTempLocalProjects([
+      mk('local/ps-root', '/home/user/.kookr/playbook-state'),
+      mk('local/ps-run', '/home/user/.kookr/playbook-state/run-42'),
+      mk('local/ps-win', 'C:\\Users\\user\\.kookr\\playbook-state\\run-9'),
+      mk('local/ps-active', '/home/user/.kookr/playbook-state/live', true),
+      mk('local/ps-sibling', '/home/user/.kookr/playbook-state-backup'),
+      mk('github.com/org/ps', '/home/user/.kookr/playbook-state/run-1'),
+    ]).map((s) => s.project);
+
+    expect(out).toEqual(['local/ps-active', 'local/ps-sibling', 'github.com/org/ps']);
+  });
 });

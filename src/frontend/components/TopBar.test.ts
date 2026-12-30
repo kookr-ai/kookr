@@ -633,6 +633,20 @@ describe('TopBar 4-zone I-04 overhaul', () => {
     expect(logo.querySelector('.logo-wordmark')?.textContent).toBe('KOOKR');
   });
 
+  test('renders inline SVG logo mark without baked bitmap text and avoids double dots when degraded', () => {
+    renderOverhaul({ compact: true, relayStatus: 'error' });
+
+    const logo = container.querySelector('.logo')!;
+    expect(logo.querySelector('svg.logo-mark')).not.toBeNull();
+    expect(logo.querySelector('img')).toBeNull();
+
+    const pill = container.querySelector<HTMLButtonElement>('[data-testid="system-indicator"]')!;
+    expect(pill.getAttribute('data-health-tier')).toBe('degraded');
+    expect(pill.querySelector('.health-dot-connected')).not.toBeNull();
+    expect(pill.querySelector('svg')).not.toBeNull();
+    expect(pill.querySelector('.system-attention-dot')).toBeNull();
+  });
+
   test('renders Degraded severity verbatim on mobile compact TopBar', () => {
     renderOverhaul({ compact: true, relayStatus: 'error' });
 

@@ -319,7 +319,9 @@ export function LaunchTaskDialog({ send, onClose, defaultCwd, defaultPrompt, def
         !Object.values(hostCapabilities).some((c) => c === 'absent');
       if (!isFresh) {
         setPlaybooksLoading(true);
-        send({ type: 'listPlaybooks', cwd: targetCwd });
+        if (!send({ type: 'listPlaybooks', cwd: targetCwd })) {
+          setPlaybooksLoading(false);
+        }
       }
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- run once on mount
@@ -631,7 +633,9 @@ export function LaunchTaskDialog({ send, onClose, defaultCwd, defaultPrompt, def
     setTab('playbooks');
     if (!isFresh) {
       setPlaybooksLoading(true);
-      send({ type: 'listPlaybooks', cwd: targetCwd });
+      if (!send({ type: 'listPlaybooks', cwd: targetCwd })) {
+        setPlaybooksLoading(false);
+      }
     }
   }
 

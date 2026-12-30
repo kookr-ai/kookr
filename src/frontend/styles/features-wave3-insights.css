@@ -9,6 +9,14 @@
  */
 @layer features {
   /* --- TopBar Quota Pill --- */
+  .quota-pill-wrap {
+    position: relative;
+    display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
+    flex: 0 1 auto;
+  }
+
   .quota-pill {
     display: inline-flex;
     align-items: center;
@@ -33,9 +41,9 @@
 
   @media (min-width: 1440px) {
     .topbar .quota-pill {
-      width: 230px;
-      max-width: 230px;
-      flex: 0 1 230px;
+      width: auto;
+      max-width: 280px;
+      flex: 0 1 auto;
     }
   }
 
@@ -68,6 +76,75 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .quota-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    width: min(300px, calc(100vw - 24px));
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    border: 1px solid var(--border-default, #2d374e);
+    border-radius: 8px;
+    background: var(--surface-card, #151b27);
+    color: var(--text-v2-body, #c4cede);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+    z-index: var(--z-popover, 300);
+    font-size: 12px;
+  }
+
+  .quota-popover__stats {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .quota-popover__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--text-v2-bright, #e8edf5);
+    font-size: 12px;
+  }
+
+  .quota-popover__note {
+    padding: 6px 8px;
+    border-radius: 4px;
+    border: 1px solid var(--truth-degraded-border, rgba(251, 191, 36, 0.35));
+    background: var(--truth-degraded-bg, rgba(251, 191, 36, 0.12));
+    color: var(--truth-degraded-fg, #fbbf24);
+    font-size: 12px;
+    line-height: 1.35;
+  }
+
+  .quota-popover__cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border-default, #2d374e);
+    border-radius: 4px;
+    background: var(--surface-input, #141a26);
+    color: var(--accent-teal, #2dd4bf);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .quota-popover__cta:hover {
+    border-color: var(--accent-teal, #2dd4bf);
+    background: var(--surface-card-hover, #1b2232);
+  }
+
+  .quota-popover__cta:focus-visible {
+    outline: 2px solid var(--accent-teal, #2dd4bf);
+    outline-offset: 2px;
   }
 
   /* --- Insights & System Route Shell --- */

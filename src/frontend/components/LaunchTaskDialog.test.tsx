@@ -220,6 +220,23 @@ describe('LaunchTaskDialog sample prompt chips', () => {
     expect(chips()).toHaveLength(SAMPLE_LAUNCH_PROMPTS.length);
   });
 
+  test('clears playbooksLoading when send returns false on mount or tab switch (R10-F21)', () => {
+    const sendFail = vi.fn(() => false);
+    render({ initialTab: 'playbooks', send: sendFail });
+    expect(sendFail).toHaveBeenCalledWith(expect.objectContaining({ type: 'listPlaybooks' }));
+    expect(useKookrStore.getState().playbooksLoading).toBe(false);
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    const sendFailSwitch = vi.fn(() => false);
+    render({ initialTab: 'manual', send: sendFailSwitch });
+    const playbooksTab = Array.from(container.querySelectorAll<HTMLButtonElement>('.dialog-tab'))
+      .find((button) => button.textContent === 'Playbooks')!;
+    act(() => playbooksTab.click());
+    expect(sendFailSwitch).toHaveBeenCalledWith(expect.objectContaining({ type: 'listPlaybooks' }));
+    expect(useKookrStore.getState().playbooksLoading).toBe(false);
+  });
+
   test('sample chips are not shown on the Playbooks tab', () => {
     render({ initialTab: 'playbooks' });
     const playbooksTab = Array.from(container.querySelectorAll('.dialog-tab'))

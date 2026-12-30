@@ -71,6 +71,24 @@ describe('PlaybookHandler.listPlaybooks', () => {
     expect('checkoutMissingPlaybooks' in without).toBe(false);
   });
 
+  test('emits an empty playbooks frame with error when preparePlaybookList throws', async () => {
+    const sent: ServerMessage[] = [];
+    mockPreparePlaybookList.mockRejectedValueOnce(new Error('disk unreadable'));
+
+    const handler = new PlaybookHandler({ send: (msg) => sent.push(msg) });
+    const result = await handler.handle({ type: 'listPlaybooks', cwd: '/cwd' });
+
+    expect(result).toEqual({ duplicate: false });
+    expect(sent).toEqual([
+      {
+        type: 'playbooks',
+        cwd: '/cwd',
+        playbooks: [],
+        error: 'disk unreadable',
+      },
+    ]);
+  });
+
   test('omits capabilities when preparePlaybookList does not supply them', async () => {
     const sent: ServerMessage[] = [];
     const playbooks = [fakePlaybook()];

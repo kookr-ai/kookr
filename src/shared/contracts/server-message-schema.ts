@@ -201,6 +201,7 @@ const playbooksMessage = z.object({
     checkoutBranch: z.string().optional(),
     missing: z.array(z.string()),
   }).optional(),
+  error: z.string().optional(),
 });
 
 const quickAction = z.object({
