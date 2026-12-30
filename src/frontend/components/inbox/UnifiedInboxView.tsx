@@ -25,6 +25,8 @@ import type { PausedSchedulesStatus, TaskGitHub } from '../../store/store-types.
 import type { TruthTier } from '../../design-system/truth-contract.js';
 import { isEditableTarget } from '../../design-system/keyboard-chords.js';
 import { computeWorstOfHealth } from '../TopBar.js';
+import { AskCard } from '../../avatar/AskCard.js';
+import type { AskAnswerChoice, AskSubmitState } from '../../store/operator-asks.js';
 import { Badge, Button, Icon } from '../ui/index.js';
 import {
   buildUnifiedInboxItems,
@@ -96,6 +98,16 @@ export interface UnifiedInboxViewProps {
   /** Optional predicate restricting which items can actually be snoozed upstream. */
   canSnoozeItem?: (item: UnifiedInboxItem) => boolean;
   onDismissItems?: (items: UnifiedInboxItem[]) => void | Promise<void>;
+  /** Item IDs currently hidden locally by the operator (non-ask items). */
+  ignoredIds?: ReadonlySet<string>;
+  /** Clears locally ignored non-ask items so they reappear in the Inbox. */
+  onRestoreIgnored?: () => void;
+  /** Per-ask sending/refused state for inline `<AskCard>` controls. */
+  askSubmit?: Readonly<Record<string, AskSubmitState>>;
+  /** Submit an option, custom text reply, or `decline` directly from the Inbox. */
+  onAnswerAsk?: (askId: string, choice: AskAnswerChoice) => boolean;
+  /** Jump to the asking task when "Open task" is clicked inside an inline `<AskCard>`. */
+  onOpenAskTask?: (taskId: string) => boolean;
   /** Explicit PR-close callback; `"Close PR"` only renders when this is wired. */
   onCommitClosePr?: (request: {
     idempotencyKey: string;
@@ -192,6 +204,11 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       onSnoozeItems,
       canSnoozeItem,
       onDismissItems,
+      ignoredIds,
+      onRestoreIgnored,
+      askSubmit,
+      onAnswerAsk,
+      onOpenAskTask,
       onCommitClosePr,
       onCommitGuardedAction,
       undoDurationMs = DEFAULT_UNDO_MS,
@@ -209,6 +226,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
     const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
     const [focusedIndex, setFocusedIndex] = useState<number>(0);
     const [approveSafeConfirmOpen, setApproveSafeConfirmOpen] = useState(false);
+    const [expandedAskIds, setExpandedAskIds] = useState<Set<string>>(() => new Set());
     const anchorIndexRef = useRef<number>(0);
 
     const [undoBar, setUndoBar] = useState<PendingBatchUndo | null>(null);
@@ -219,6 +237,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
     const undoBarRef = useRef<HTMLDivElement>(null);
     const undoRemainingRef = useRef<number>(0);
     const undoBarLatestRef = useRef<PendingBatchUndo | null>(null);
+    const commitPendingUndoRef = useRef<(pending: PendingBatchUndo) => void>(() => {});
 
     const [heldActions, setHeldActions] = useState<HeldGuardedAction[]>([]);
     const heldTimersRef = useRef<Map<string, number>>(new Map());
@@ -260,15 +279,43 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       ],
     );
 
+    const askById = useMemo(() => {
+      const map = new Map<string, OperatorAskView>();
+      for (const ask of asks ?? []) map.set(ask.id, ask);
+      return map;
+    }, [asks]);
+
+    const activeIgnoredCount = useMemo(() => {
+      if (!ignoredIds || ignoredIds.size === 0) return 0;
+      let count = 0;
+      for (const item of inboxData.items) {
+        if (!item.askId && ignoredIds.has(item.id)) count += 1;
+      }
+      return count;
+    }, [ignoredIds, inboxData.items]);
+
     const visibleItems = useMemo(() => {
-      if (!undoBar) return inboxData.items;
-      return inboxData.items.filter((item) => !undoBar.itemIds.has(item.id));
-    }, [inboxData.items, undoBar]);
+      const filtered = inboxData.items.filter((item) => {
+        if (undoBar?.itemIds.has(item.id)) return false;
+        if (!item.askId && ignoredIds?.has(item.id)) return false;
+        return true;
+      });
+      return filtered;
+    }, [ignoredIds, inboxData.items, undoBar]);
 
     const visibleReconciliation = useMemo(() => {
-      if (!undoBar) return inboxData.reconciliation;
+      if (!undoBar && activeIgnoredCount === 0) return inboxData.reconciliation;
       return computeReconciliationCounts(visibleItems);
-    }, [inboxData.reconciliation, undoBar, visibleItems]);
+    }, [activeIgnoredCount, inboxData.reconciliation, undoBar, visibleItems]);
+
+    const toggleAskExpanded = useCallback((askId: string) => {
+      setExpandedAskIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(askId)) next.delete(askId);
+        else next.add(askId);
+        return next;
+      });
+    }, []);
 
     const safeItems = useMemo(
       () => visibleItems.filter((item) => isSafeBatchItem(item)),
@@ -352,6 +399,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       },
       [clearUndoTimer, onApproveSafe, onDismissItems, onSnoozeItems],
     );
+    commitPendingUndoRef.current = commitPendingUndo;
 
     const scheduleUndoTimer = useCallback(
       (remainingMs: number) => {
@@ -360,10 +408,11 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
         undoTickStartedAtRef.current = Date.now();
         undoTimerRef.current = window.setTimeout(() => {
           const latest = undoBarLatestRef.current;
-          if (latest) commitPendingUndo(latest);
+          // Invoke via ref so a parent callback update during the undo window is never lost.
+          if (latest) commitPendingUndoRef.current(latest);
         }, Math.max(0, remainingMs));
       },
-      [clearUndoTimer, commitPendingUndo],
+      [clearUndoTimer],
     );
 
     // Update countdown label every 250ms while an unpaused undo bar or held action is active.
@@ -611,9 +660,16 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
             return;
           }
           const focused = visibleItems[focusedIndex];
-          if (focused && onOpenItem) {
-            event.preventDefault();
-            onOpenItem(focused);
+          if (focused) {
+            if (focused.askId && onAnswerAsk && askById.has(focused.askId)) {
+              event.preventDefault();
+              toggleAskExpanded(focused.askId);
+              return;
+            }
+            if (onOpenItem) {
+              event.preventDefault();
+              onOpenItem(focused);
+            }
           }
           return;
         }
@@ -665,7 +721,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
           if (focused) handleToggleSelect(focused.id, focusedIndex);
         }
       },
-      [approveSafeConfirmOpen, focusedIndex, handleToggleSelect, onOpenItem, selectedIds.size, visibleItems],
+      [approveSafeConfirmOpen, askById, focusedIndex, handleToggleSelect, onAnswerAsk, onOpenItem, selectedIds.size, toggleAskExpanded, visibleItems],
     );
 
     const selectedItems = useMemo(
@@ -751,6 +807,22 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                 }
               >
                 Snooze 30m ({snoozableSelectedItems.length})
+              </Button>
+            )}
+
+            {activeIgnoredCount > 0 && onRestoreIgnored && (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="inbox-restore-ignored-btn"
+                onClick={() => {
+                  onRestoreIgnored();
+                  setAnnouncement(
+                    `Restored ${activeIgnoredCount} ignored item${activeIgnoredCount === 1 ? '' : 's'}.`,
+                  );
+                }}
+              >
+                {`Restore ignored (${activeIgnoredCount})`}
               </Button>
             )}
 
@@ -988,6 +1060,25 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                         <code>{item.rawDetail}</code>
                       </details>
                     )}
+                    {item.askId && onAnswerAsk && expandedAskIds.has(item.askId) && askById.get(item.askId) && (
+                      <ul
+                        className="inbox-card__ask-embed"
+                        role="list"
+                        data-testid="inbox-card-ask-panel"
+                        data-ask-id={item.askId}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <AskCard
+                          ask={askById.get(item.askId)!}
+                          submit={askSubmit?.[item.askId]}
+                          nowMs={nowMs ?? Date.now()}
+                          onAnswer={onAnswerAsk}
+                          onDismiss={() => toggleAskExpanded(item.askId!)}
+                          onOpenTask={onOpenAskTask}
+                          onCollapse={() => toggleAskExpanded(item.askId!)}
+                        />
+                      </ul>
+                    )}
                   </div>
 
                   <div className="inbox-card__actions">
@@ -996,12 +1087,23 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                       size="sm"
                       className="inbox-card__btn"
                       data-testid="inbox-card-primary-btn"
+                      aria-expanded={
+                        item.askId && onAnswerAsk && askById.has(item.askId)
+                          ? expandedAskIds.has(item.askId)
+                          : undefined
+                      }
                       onClick={(event) => {
                         event.stopPropagation();
+                        if (item.askId && onAnswerAsk && askById.has(item.askId)) {
+                          toggleAskExpanded(item.askId);
+                          return;
+                        }
                         onOpenItem?.(item);
                       }}
                     >
-                      {item.primaryActionLabel}
+                      {item.askId && onAnswerAsk && askById.has(item.askId) && expandedAskIds.has(item.askId)
+                        ? 'Hide'
+                        : item.primaryActionLabel}
                     </Button>
 
                     {item.secondaryActionLabel && (
@@ -1021,7 +1123,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                           </Button>
                         )
                         : item.secondaryActionLabel === 'Skip'
-                          ? Boolean(onDismissItems) && (
+                          ? Boolean(onDismissItems) && !item.isSystem && (
                             <Button
                               variant="ghost"
                               size="sm"
@@ -1051,18 +1153,31 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                           )
                     )}
 
-                    {Boolean(onDismissItems) && item.secondaryActionLabel !== 'Skip' && (
+                    {Boolean(onDismissItems) && item.secondaryActionLabel !== 'Skip' && !item.isSystem && (
                       <Button
                         variant="ghost"
                         size="sm"
                         className="inbox-card__btn"
                         data-testid="inbox-card-skip-btn"
+                        aria-label={
+                          item.askId
+                            ? `Dismiss (don't answer) "${item.title}"`
+                            : `Skip "${item.title}"`
+                        }
+                        title={
+                          item.askId
+                            ? 'Close this question without answering; the task decides by itself'
+                            : 'Hide this item from the Inbox'
+                        }
                         onClick={(event) => {
                           event.stopPropagation();
-                          beginBatchUndo('dismiss', [item], `Skipped "${item.title}"`);
+                          const label = item.askId
+                            ? `Dismissed "${item.title}" — won't answer`
+                            : `Skipped "${item.title}"`;
+                          beginBatchUndo('dismiss', [item], label);
                         }}
                       >
-                        Skip
+                        {item.askId ? 'Dismiss' : 'Skip'}
                       </Button>
                     )}
 

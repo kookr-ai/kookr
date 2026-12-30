@@ -653,4 +653,187 @@ describe('UnifiedInboxView', () => {
     expect(container.querySelector('.inbox-card__project')).toBeNull();
     expect(container.querySelector('.inbox-card__summary')?.textContent).toContain('Untitled task');
   });
+
+  test('non-system asks and opinions offer Dismiss with undo while system asks omit it', () => {
+    const onDismissItems = vi.fn();
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          asks={[
+            makeAsk({ id: 'op-dismiss', taskId: 't-1', taskEnded: true }),
+            makeAsk({ id: 'sys-no-dismiss', taskId: 'system:interrupted-tasks', system: 'interrupted-tasks', taskEnded: true }),
+          ]}
+          onDismissItems={onDismissItems}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    const cards = Array.from(container.querySelectorAll<HTMLLIElement>('[data-testid="inbox-card"]'));
+    const taskCard = cards.find((c) => c.textContent?.includes('Promote Wave 0'));
+    const allSkipBtns = container.querySelectorAll<HTMLButtonElement>('[data-testid="inbox-card-skip-btn"]');
+    expect(allSkipBtns).toHaveLength(1);
+    expect(taskCard?.querySelector('[data-testid="inbox-card-skip-btn"]')?.textContent).toBe('Dismiss');
+
+    act(() => {
+      allSkipBtns[0].click();
+    });
+    expect(container.querySelector('[data-testid="inbox-undo-bar"]')?.textContent).toContain("won't answer");
+    act(() => {
+      vi.advanceTimersByTime(10_500);
+    });
+    expect(onDismissItems).toHaveBeenCalledTimes(1);
+    expect(onDismissItems.mock.calls[0]?.[0]?.[0]?.askId).toBe('op-dismiss');
+  });
+
+  test('clicking Review expands inline AskCard with all options, free-text reply, and Don\'t answer', () => {
+    const onAnswerAsk = vi.fn(() => true);
+    const onOpenAskTask = vi.fn(() => true);
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          asks={[
+            makeAsk({
+              id: 'ask-inline',
+              options: ['Option One', 'Option Two'],
+              allowText: true,
+              context: 'Extra context line',
+            }),
+          ]}
+          onAnswerAsk={onAnswerAsk}
+          onOpenAskTask={onOpenAskTask}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    const primaryBtn = container.querySelector<HTMLButtonElement>('[data-testid="inbox-card-primary-btn"]')!;
+    expect(primaryBtn.textContent).toBe('Review');
+    act(() => {
+      primaryBtn.click();
+    });
+    expect(primaryBtn.textContent).toBe('Hide');
+
+    const panel = container.querySelector<HTMLElement>('[data-testid="inbox-card-ask-panel"]');
+    expect(panel).not.toBeNull();
+    const options = Array.from(panel!.querySelectorAll<HTMLButtonElement>('[data-testid="avatar-ask-option"]'));
+    expect(options.map((b) => b.textContent)).toEqual(['Option One', 'Option Two']);
+
+    act(() => {
+      options[1].click();
+    });
+    expect(onAnswerAsk).toHaveBeenCalledWith('ask-inline', { optionIndex: 1 });
+
+    // Custom free-text reply when preset options do not fit.
+    const input = panel!.querySelector<HTMLInputElement>('[data-testid="avatar-ask-input"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(input, 'None of these — wait for Wave 2');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      panel!.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(onAnswerAsk).toHaveBeenCalledWith('ask-inline', { text: 'None of these — wait for Wave 2' });
+
+    // Inline Don't answer button declines the question server-side.
+    act(() => {
+      panel!.querySelector<HTMLButtonElement>('[data-testid="avatar-ask-decline"]')!.click();
+    });
+    expect(onAnswerAsk).toHaveBeenCalledWith('ask-inline', { decline: true });
+  });
+
+  test('hides locally ignored non-ask items and offers Restore ignored', () => {
+    const onRestoreIgnored = vi.fn();
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          lucyNotices={[
+            { id: 'n-keep', summary: 'Keep notice', riskLevel: 'low' },
+            { id: 'n-hide', summary: 'Hidden notice', riskLevel: 'low' },
+          ]}
+          ignoredIds={new Set(['lucy:n-hide'])}
+          onRestoreIgnored={onRestoreIgnored}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="inbox-total-count"]')?.textContent).toBe('(1)');
+    expect(container.querySelectorAll('[data-testid="inbox-card"]')).toHaveLength(1);
+    const restoreBtn = container.querySelector<HTMLButtonElement>('[data-testid="inbox-restore-ignored-btn"]')!;
+    expect(restoreBtn.textContent).toContain('Restore ignored (1)');
+    act(() => {
+      restoreBtn.click();
+    });
+    expect(onRestoreIgnored).toHaveBeenCalledTimes(1);
+  });
+
+  test('sequential Skip invokes latest onDismissItems callback via ref and Enter expands asks', () => {
+    const firstDismiss = vi.fn();
+    const secondDismiss = vi.fn();
+    const onAnswerAsk = vi.fn(() => true);
+    const onOpenAskTask = vi.fn(() => true);
+
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          lucyNotices={[
+            { id: 'n-1', summary: 'First notice', riskLevel: 'low' },
+            { id: 'n-2', summary: 'Second notice', riskLevel: 'low' },
+          ]}
+          asks={[makeAsk({ id: 'ask-enter', taskEnded: true })]}
+          onDismissItems={firstDismiss}
+          onAnswerAsk={onAnswerAsk}
+          onOpenAskTask={onOpenAskTask}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    const skipBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="inbox-card-skip-btn"]'));
+    act(() => {
+      skipBtns[1].click(); // Skip first notice
+    });
+
+    // Parent updates onDismissItems while the 10s undo window is open.
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          lucyNotices={[
+            { id: 'n-1', summary: 'First notice', riskLevel: 'low' },
+            { id: 'n-2', summary: 'Second notice', riskLevel: 'low' },
+          ]}
+          asks={[makeAsk({ id: 'ask-enter', taskEnded: true })]}
+          onDismissItems={secondDismiss}
+          onAnswerAsk={onAnswerAsk}
+          onOpenAskTask={onOpenAskTask}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(10_500);
+    });
+    expect(firstDismiss).not.toHaveBeenCalled();
+    expect(secondDismiss).toHaveBeenCalledTimes(1);
+
+    // Pressing Enter on the focused opinion row expands the inline AskCard and Open task works.
+    const view = container.querySelector<HTMLElement>('[data-testid="unified-inbox-view"]')!;
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    const panel = container.querySelector<HTMLElement>('[data-testid="inbox-card-ask-panel"][data-ask-id="ask-enter"]');
+    expect(panel).not.toBeNull();
+    act(() => {
+      panel!.querySelector<HTMLButtonElement>('[data-testid="avatar-ask-open-task"]')!.click();
+    });
+    expect(onOpenAskTask).toHaveBeenCalledWith('task-ended-1');
+  });
 });

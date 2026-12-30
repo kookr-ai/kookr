@@ -402,6 +402,19 @@
     font-size: 12px;
   }
 
+  .inbox-card__ask-embed {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+  }
+
+  .inbox-card__ask-embed > .avatar-ask {
+    padding: 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border-subtle, #1f2738);
+    background: var(--surface-inset, #0b0f18);
+  }
+
   .inbox-card__actions {
     display: flex;
     align-items: center;

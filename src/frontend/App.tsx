@@ -81,7 +81,7 @@ import { UnverifiedQueueView } from './components/UnverifiedQueueView.js';
 import { CompletionReceiptSlot } from './components/CompletionReceiptCard.js';
 import { FleetPrQueue, type FleetPrQueueEntry } from './components/workbench/FleetPrQueue.js';
 import { UnifiedInboxView } from './components/inbox/UnifiedInboxView.js';
-import { buildUnifiedInboxItems } from './components/inbox/inbox-model.js';
+import { buildUnifiedInboxItems, computeReconciliationCounts } from './components/inbox/inbox-model.js';
 import type { AuditLogSourceFilter } from './components/authoring/AuditLogMiniView.js';
 import {
   isLegacyLaunchDialogEnabled,
@@ -130,7 +130,7 @@ import type { VerbosityScale } from '../shared/contracts/speech.js';
 import { setSpeakVerbositySnapshot } from './hooks/useSpeakAgent.js';
 import { applyAvatarRoomAddress, setAvatarRoom, updateAvatarPanelPrefs, useAvatarPageCovered, useAvatarPanelPrefs, useTrayOpenRequests } from './store/avatar-panel-prefs.js';
 import { askLucyWithContext } from './store/lucy-ask-context.js';
-import { buildAnswerAskMessage, type AskAnswerChoice } from './store/operator-asks.js';
+import { buildAnswerAskMessage, markAskSubmitting, type AskAnswerChoice } from './store/operator-asks.js';
 import { AvatarErrorBoundary } from './avatar/AvatarErrorBoundary.js';
 import { isTerminalStatus } from '../shared/contracts/task-status.js';
 import { computeAbortActiveTaskIds } from './abort-active-tasks.js';
@@ -425,9 +425,39 @@ export function App() {
   const send = useViewerGuardedSend(rawSend, isViewer);
   // A `kookr ask` question answered in Lucy's panel (the same question is on Telegram; the server
   // closes it there). Returns whether the message left this tab.
+  // Persisted locally ignored non-ask Inbox items; non-system asks are declined server-side.
+  const [ignoredInboxIds, setIgnoredInboxIds] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem('kookr-inbox-ignored-ids');
+      if (!raw) return new Set();
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? new Set(parsed.filter((v): v is string => typeof v === 'string'))
+        : new Set();
+    } catch {
+      return new Set();
+    }
+  });
+  useEffect(() => {
+    try {
+      if (ignoredInboxIds.size === 0) localStorage.removeItem('kookr-inbox-ignored-ids');
+      else localStorage.setItem('kookr-inbox-ignored-ids', JSON.stringify([...ignoredInboxIds]));
+    } catch {
+      // Ignore storage quota/privacy failures; in-memory state still updates.
+    }
+  }, [ignoredInboxIds]);
   const answerOperatorAsk = useCallback(
     (askId: string, choice: AskAnswerChoice): boolean => send(buildAnswerAskMessage(askId, choice)),
     [send],
+  );
+  const answerOperatorAskWithStatus = useCallback(
+    (askId: string, choice: AskAnswerChoice): boolean => {
+      if (isViewer) return answerOperatorAsk(askId, choice);
+      const sent = answerOperatorAsk(askId, choice);
+      markAskSubmitting(askId, sent);
+      return sent;
+    },
+    [answerOperatorAsk, isViewer],
   );
   useEffect(() => {
     installReadOnlyNoticeListener();
@@ -1701,6 +1731,12 @@ export function App() {
       relayErrorDetail,
     ],
   );
+  const visibleInboxReconciliation = useMemo(() => {
+    if (ignoredInboxIds.size === 0) return unifiedInbox.reconciliation;
+    return computeReconciliationCounts(
+      unifiedInbox.items.filter((item) => Boolean(item.askId) || !ignoredInboxIds.has(item.id)),
+    );
+  }, [ignoredInboxIds, unifiedInbox.items, unifiedInbox.reconciliation]);
   const clearProjectFilter = useCallback(() => selectProject(null), [selectProject]);
   const commandPaletteFindings = useMemo(
     () => buildAgentBuckets(agents, null, coordinator, projectPriorityRanks).findings,
@@ -2325,8 +2361,8 @@ export function App() {
       activeRoute={activeRoute}
       onSelectRoute={handleSelectRoute}
       onOpenSettings={() => { setSettingsFocus(undefined); openModal('settings'); }}
-      inboxCount={unifiedInbox.reconciliation.totalCount}
-      inboxBreakdown={unifiedInbox.reconciliation}
+      inboxCount={visibleInboxReconciliation.totalCount}
+      inboxBreakdown={visibleInboxReconciliation}
       tasksCount={healthy.length}
       compact={isMobileViewport}
     />
@@ -2462,6 +2498,37 @@ export function App() {
         }
       }}
       canSnoozeItem={(item) => Boolean(item.agentId && agents.some((a) => a.agentId === item.agentId))}
+      ignoredIds={ignoredInboxIds}
+      onRestoreIgnored={() => setIgnoredInboxIds(new Set())}
+      askSubmit={operatorAsks.submit}
+      onAnswerAsk={answerOperatorAskWithStatus}
+      onOpenAskTask={(taskId) => {
+        const match = agents.find((a) => a.taskId === taskId);
+        if (!match) return false;
+        selectAgent(match.agentId, match.taskId);
+        setActiveRoute('tasks');
+        return true;
+      }}
+      onDismissItems={(items) => {
+        const toIgnore: string[] = [];
+        for (const item of items) {
+          if (item.askId) {
+            // System asks are non-declinable on the server; only task asks/opinions accept decline.
+            if (!item.isSystem) {
+              answerOperatorAskWithStatus(item.askId, { decline: true });
+            }
+            continue;
+          }
+          toIgnore.push(item.id);
+        }
+        if (toIgnore.length > 0) {
+          setIgnoredInboxIds((prev) => {
+            const next = new Set(prev);
+            for (const id of toIgnore) next.add(id);
+            return next;
+          });
+        }
+      }}
       onSnoozeItems={(items, durationMs) => {
         for (const item of items) {
           if (item.agentId && agents.some((a) => a.agentId === item.agentId)) {
