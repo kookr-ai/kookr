@@ -151,9 +151,9 @@ describe('InsightsView', () => {
   });
 
   test('renders KPIs, parity badge, SVG scatter with aria-describedby table twin, excluded drill-down, and tab switch', async () => {
-    const onOpenOss = vi.fn();
+    const onTabChange = vi.fn();
     act(() => {
-      root.render(<InsightsView onOpenOss={onOpenOss} />);
+      root.render(<InsightsView onTabChange={onTabChange} />);
     });
     await flush();
 
@@ -182,14 +182,76 @@ describe('InsightsView', () => {
     act(() => {
       auditTab.click();
     });
+    expect(onTabChange).toHaveBeenCalledWith('audit');
+    expect(container.querySelector('#insights-tabpanel-audit')).not.toBeNull();
     expect(container.querySelector('[data-testid="canonical-audit-log"]')).not.toBeNull();
 
-    // Trigger OSS callback
-    const ossBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'OSS')!;
+    // Switch to promoted OSS tab and render inline embedded view (no modal dialog)
+    const ossTab = container.querySelector<HTMLButtonElement>('#insights-tab-oss')!;
+    expect(ossTab.getAttribute('role')).toBe('tab');
+    expect(ossTab.getAttribute('aria-controls')).toBe('insights-tabpanel-oss');
     act(() => {
-      ossBtn.click();
+      ossTab.click();
     });
-    expect(onOpenOss).toHaveBeenCalledOnce();
+    await flush();
+    expect(onTabChange).toHaveBeenCalledWith('oss');
+    expect(ossTab.getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('#insights-tabpanel-oss')).not.toBeNull();
+    expect(container.querySelector('[data-testid="oss-embedded-panel"]')).not.toBeNull();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  test('supports roving tabIndex and ArrowLeft/ArrowRight/Home/End navigation across all 4 tabs', async () => {
+    const onTabChange = vi.fn();
+    act(() => {
+      root.render(<InsightsView onTabChange={onTabChange} />);
+    });
+    await flush();
+
+    const ids = ['insights', 'system', 'audit', 'oss'] as const;
+    const tab = (id: (typeof ids)[number]) => container.querySelector<HTMLButtonElement>(`#insights-tab-${id}`)!;
+
+    const expectActiveTab = (active: (typeof ids)[number]) => {
+      for (const id of ids) {
+        const el = tab(id);
+        expect(el.getAttribute('aria-selected')).toBe(String(id === active));
+        expect(el.getAttribute('aria-controls')).toBe(`insights-tabpanel-${id}`);
+        expect(el.tabIndex).toBe(id === active ? 0 : -1);
+      }
+      expect(document.activeElement).toBe(tab(active));
+      expect(container.querySelector(`#insights-tabpanel-${active}`)).not.toBeNull();
+    };
+
+    const press = (target: HTMLElement, key: string) => {
+      act(() => {
+        target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      });
+    };
+
+    tab('insights').focus();
+    expectActiveTab('insights');
+
+    press(tab('insights'), 'ArrowRight');
+    expectActiveTab('system');
+    expect(onTabChange).toHaveBeenLastCalledWith('system');
+
+    press(tab('system'), 'End');
+    await flush();
+    expectActiveTab('oss');
+    expect(onTabChange).toHaveBeenLastCalledWith('oss');
+
+    press(tab('oss'), 'ArrowRight');
+    expectActiveTab('insights');
+    expect(onTabChange).toHaveBeenLastCalledWith('insights');
+
+    press(tab('insights'), 'ArrowLeft');
+    await flush();
+    expectActiveTab('oss');
+    expect(onTabChange).toHaveBeenLastCalledWith('oss');
+
+    press(tab('oss'), 'Home');
+    expectActiveTab('insights');
+    expect(onTabChange).toHaveBeenLastCalledWith('insights');
   });
 
   test('fails parity RED (tone="critical") with structured diffs on cost drift, snapshot skew, or stale/unreachable health', async () => {

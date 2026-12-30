@@ -332,6 +332,9 @@ export interface InsightsRouteViewProps {
   send?: (msg: ClientMessage) => void;
   activeTab?: InsightsSubTab;
   onTabChange?: (tab: InsightsSubTab) => void;
+  /** Optional callback to open Launch on the Playbooks tab from the embedded OSS view. */
+  onBrowsePlaybooks?: () => void;
+  /** @deprecated OSS is promoted into the `oss` sub-tab (`activeTab="oss"`). Kept for backwards compatibility. */
   onOpenOss?: () => void;
   onOpenCostComparison?: () => void;
   onOpenOutcomes?: () => void;
@@ -360,6 +363,7 @@ export function InsightsRouteView({
   send,
   activeTab,
   onTabChange,
+  onBrowsePlaybooks,
   onOpenOss,
   onOpenCostComparison,
   onOpenOutcomes,
@@ -386,6 +390,7 @@ export function InsightsRouteView({
           send={send}
           activeTab={activeTab}
           onTabChange={onTabChange}
+          onBrowsePlaybooks={onBrowsePlaybooks}
           onOpenOss={onOpenOss}
           onOpenCostComparison={onOpenCostComparison}
           onOpenDiagnostics={onOpenOutcomes}

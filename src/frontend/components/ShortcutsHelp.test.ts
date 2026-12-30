@@ -10,6 +10,7 @@ import {
   getDefaultShortcutBindings,
   resolveShortcutBindings,
 } from '../../shared/contracts/shortcut-bindings.js';
+import { G_NAV_CHORDS, GLOBAL_CHORDS } from '../design-system/keyboard-chords.js';
 import { ShortcutsHelp } from './ShortcutsHelp.js';
 import { NARRATED_DEMO_YOUTUBE_URL } from './OnboardingTour.js';
 import { GETTING_STARTED_GUIDE_URL } from './OverviewEmptyState.js';
@@ -231,5 +232,51 @@ describe('ShortcutsHelp', () => {
     expect(container.querySelector('[data-testid="shortcuts-conflict-scope-inbox"]')).toBeTruthy();
     expect(container.querySelector('[data-testid="shortcuts-conflict-scope-finished"]')).toBeTruthy();
     expect(container.querySelector('[data-testid="shortcuts-conflict-scope-unverified"]')).toBeTruthy();
+  });
+
+  test('renders monochrome SVG CTA icons without ASCII arrows and makes body focusable', () => {
+    act(() => {
+      root.render(React.createElement(ShortcutsHelp, {
+        bindings,
+        onClose: () => root.render(React.createElement(React.Fragment)),
+        onShareView: () => {},
+      }));
+    });
+
+    const body = container.querySelector<HTMLElement>('.shortcuts-body');
+    expect(body?.getAttribute('tabindex')).toBe('0');
+    expect(body?.getAttribute('role')).toBe('region');
+    expect(body?.getAttribute('aria-label')).toBe('Keyboard shortcuts reference');
+
+    const ctas = Array.from(container.querySelectorAll<HTMLElement>('.shortcuts-tour-cta'));
+    expect(ctas).toHaveLength(4);
+    for (const cta of ctas) {
+      expect(cta.textContent).not.toContain('->');
+      const svg = cta.querySelector('svg[aria-hidden="true"]');
+      expect(svg).not.toBeNull();
+    }
+  });
+
+  test('drives Navigation chords (g-leader) and Global chords live from canonical definitions', () => {
+    act(() => {
+      root.render(React.createElement(ShortcutsHelp, {
+        bindings,
+        onClose: () => root.render(React.createElement(React.Fragment)),
+      }));
+    });
+
+    const gNavSection = container.querySelector('[data-testid="shortcuts-g-nav-chords"]');
+    expect(gNavSection?.querySelector('h4')?.textContent).toBe('Navigation chords (g-leader)');
+    for (const entry of G_NAV_CHORDS) {
+      expect(gNavSection?.textContent).toContain(entry.chord);
+      expect(gNavSection?.textContent).toContain(entry.label);
+    }
+
+    const globalSection = container.querySelector('[data-testid="shortcuts-global-chords"]');
+    expect(globalSection?.querySelector('h4')?.textContent).toBe('Global chords');
+    for (const entry of GLOBAL_CHORDS) {
+      expect(globalSection?.textContent).toContain(entry.chord);
+      expect(globalSection?.textContent).toContain(entry.label);
+    }
   });
 });

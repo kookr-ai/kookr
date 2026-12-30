@@ -1,0 +1,219 @@
+/*
+ * Round 3 Wave 3 (I-08) — Help & Shortcuts modal polish.
+ *
+ * Strictly wrapped in `@layer features` with:
+ *   - 0 `!important`
+ *   - 0 raw numeric `z-index > 5`
+ *   - `font-size` strictly in {12px, 13px, 14px, 16px, 20px, 24px}
+ *   - `border-radius` strictly in {0, 0px, 4px, 8px, 999px, 50%, inherit}
+ */
+@layer features {
+  .shortcuts-help {
+    width: min(720px, 92vw);
+    background: var(--surface-panel);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+    color: var(--text-v2-body);
+  }
+
+  .shortcuts-help .shortcuts-header {
+    padding-bottom: 12px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .shortcuts-help .shortcuts-header h3 {
+    font-size: var(--text-md);
+    color: var(--text-v2-bright);
+  }
+
+  .shortcuts-help .shortcuts-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--hit-min-desktop);
+    min-height: var(--hit-min-desktop);
+    border-radius: var(--radius-sm);
+    color: var(--text-v2-muted);
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+
+  .shortcuts-help .shortcuts-close:hover {
+    background: var(--surface-card-hover);
+    color: var(--text-v2-bright);
+  }
+
+  .shortcuts-help .shortcuts-close:focus-visible {
+    outline: 2px solid var(--accent-teal);
+    outline-offset: 2px;
+  }
+
+  .shortcuts-help .shortcuts-body {
+    padding: 2px 4px 2px 2px;
+    border-radius: var(--radius-sm);
+  }
+
+  .shortcuts-help .shortcuts-body:focus-visible {
+    outline: 2px solid var(--accent-teal);
+    outline-offset: 2px;
+  }
+
+  /* Secondary/ghost CTA pills (replaces legacy bright-blue outline + ASCII arrows). */
+  .shortcuts-help .shortcuts-cta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .shortcuts-help .shortcuts-cta-row .shortcuts-tour-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: var(--hit-min-desktop);
+    padding: 6px 12px;
+    margin-bottom: 0;
+    background: var(--surface-card);
+    color: var(--text-v2-body);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.25;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  .shortcuts-help .shortcuts-cta-row .shortcuts-tour-cta:hover {
+    background: var(--surface-card-hover);
+    border-color: var(--accent-teal);
+    color: var(--text-v2-bright);
+  }
+
+  .shortcuts-help .shortcuts-cta-row .shortcuts-tour-cta:focus-visible {
+    outline: 2px solid var(--accent-teal);
+    outline-offset: 2px;
+  }
+
+  .shortcuts-cta-icon {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    color: var(--text-v2-muted);
+    transition: color 0.12s ease, transform 0.12s ease;
+  }
+
+  .shortcuts-help .shortcuts-cta-row .shortcuts-tour-cta:hover .shortcuts-cta-icon {
+    color: var(--accent-teal);
+    transform: translateX(1px);
+  }
+
+  /* Live chord reference grids driven from G_NAV_CHORDS and GLOBAL_CHORDS. */
+  .shortcuts-help .shortcuts-group h4 {
+    font-size: var(--text-xs);
+    letter-spacing: 0.06em;
+    color: var(--text-v2-muted);
+  }
+
+  .shortcuts-g-nav-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 12px;
+  }
+
+  @media (max-width: 520px) {
+    .shortcuts-g-nav-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .shortcuts-g-nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--surface-card);
+  }
+
+  .shortcuts-chord-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 6px;
+    background: var(--surface-panel);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    color: var(--text-v2-bright);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .shortcuts-g-nav-item .shortcuts-chord-kbd {
+    min-width: 36px;
+  }
+
+  .shortcuts-g-nav-label {
+    font-size: var(--text-xs);
+    color: var(--text-v2-body);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .shortcuts-global-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .shortcuts-global-row {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    padding: 4px 0;
+  }
+
+  .shortcuts-global-row .shortcuts-chord-kbd {
+    min-width: 148px;
+    justify-content: center;
+  }
+
+  .shortcuts-global-copy {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    font-size: var(--text-xs);
+    line-height: 1.4;
+    min-width: 0;
+  }
+
+  .shortcuts-global-label {
+    font-weight: 600;
+    color: var(--text-v2-bright);
+  }
+
+  .shortcuts-global-desc {
+    color: var(--text-v2-muted);
+  }
+
+  .shortcuts-help .shortcuts-footer {
+    border-top-color: var(--border-subtle);
+    color: var(--text-v2-muted);
+  }
+
+  .shortcuts-help .shortcuts-footer kbd {
+    padding: 2px 6px;
+    background: var(--surface-card);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    color: var(--text-v2-bright);
+    font-size: var(--text-xs);
+  }
+}

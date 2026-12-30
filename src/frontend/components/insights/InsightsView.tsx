@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type {
   CostComparisonResponse,
   PerTaskRow,
@@ -14,6 +14,7 @@ import { LessonYieldPanel } from '../LessonYieldPanel.js';
 import { LiveFrictionCalibrationPanel } from '../LiveFrictionCalibrationPanel.js';
 import { OutcomeLedgerPanel, type OutcomeLedgerProjectOption } from '../OutcomeLedgerPanel.js';
 import { PipelineStarvationPanel } from '../PipelineStarvationPanel.js';
+import { OssProductivityView } from '../OssProductivityView.js';
 import { SessionHealthPanel } from '../SessionHealthPanel.js';
 import { CanonicalAuditLogView } from '../system/CanonicalAuditLogView.js';
 import { DetectorQuarantinePanel } from '../system/DetectorQuarantinePanel.js';
@@ -25,7 +26,14 @@ import {
   type ParityHealthInput,
 } from './insights-metrics.js';
 
-export type InsightsSubTab = 'insights' | 'system' | 'audit';
+export type InsightsSubTab = 'insights' | 'system' | 'audit' | 'oss';
+
+const INSIGHTS_TABS: readonly { id: InsightsSubTab; label: string }[] = [
+  { id: 'insights', label: 'Insights \u00B7 Cost & Outcomes' },
+  { id: 'system', label: 'System \u00B7 Health & Detectors' },
+  { id: 'audit', label: 'Audit Log (canonical)' },
+  { id: 'oss', label: 'OSS' },
+];
 
 export interface InsightsViewProps {
   /** Optional WebSocket send callback forwarded to circuit-breaker `Rearm`. */
@@ -34,7 +42,9 @@ export interface InsightsViewProps {
   activeTab?: InsightsSubTab;
   /** Called whenever the user switches sub-tabs. */
   onTabChange?: (tab: InsightsSubTab) => void;
-  /** Optional callback to open the OSS contribution surface (hidden when omitted). */
+  /** Optional callback to open Launch on the Playbooks tab from the embedded OSS view. */
+  onBrowsePlaybooks?: () => void;
+  /** @deprecated OSS is promoted into the `oss` sub-tab (`activeTab="oss"`). Kept for backwards compatibility. */
   onOpenOss?: () => void;
   /** Optional callback to open the full `CostComparisonPanel` modal. */
   onOpenCostComparison?: () => void;
@@ -418,7 +428,8 @@ export function InsightsView({
   send,
   activeTab: activeTabProp,
   onTabChange,
-  onOpenOss,
+  onBrowsePlaybooks,
+  onOpenOss: _onOpenOss,
   onOpenCostComparison,
   onOpenDiagnostics,
   onInspectDetectorTrace,
@@ -432,6 +443,7 @@ export function InsightsView({
 }: InsightsViewProps): React.ReactElement {
   const [internalTab, setInternalTab] = useState<InsightsSubTab>('insights');
   const activeTab = activeTabProp ?? internalTab;
+  const tabRefs = useRef<Partial<Record<InsightsSubTab, HTMLButtonElement | null>>>({});
 
   const storeControlPlane = useKookrStore((s) => s.controlPlane);
   const storeHealthCacheAgeMs = useKookrStore((s) => s.healthCacheAgeMs);
@@ -470,6 +482,26 @@ export function InsightsView({
   function selectTab(next: InsightsSubTab): void {
     setInternalTab(next);
     onTabChange?.(next);
+  }
+
+  function handleTabKeyDown(e: React.KeyboardEvent<HTMLDivElement>): void {
+    const currentIndex = INSIGHTS_TABS.findIndex((t) => t.id === activeTab);
+    if (currentIndex === -1) return;
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % INSIGHTS_TABS.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + INSIGHTS_TABS.length) % INSIGHTS_TABS.length;
+    } else if (e.key === 'Home') {
+      nextIndex = 0;
+    } else if (e.key === 'End') {
+      nextIndex = INSIGHTS_TABS.length - 1;
+    }
+    if (nextIndex === null) return;
+    e.preventDefault();
+    const nextTab = INSIGHTS_TABS[nextIndex]!.id;
+    selectTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
   }
 
   useEffect(() => {
@@ -540,47 +572,34 @@ export function InsightsView({
   return (
     <div className={classes} data-testid="insights-view">
       <nav className="insights-subnav" aria-label="Insights and System sections">
-        <div className="insights-subnav__tabs" role="tablist" aria-label="Insights and System tabs">
-          <button
-            type="button"
-            role="tab"
-            id="insights-tab-insights"
-            aria-selected={activeTab === 'insights'}
-            className={`insights-subnav__tab${activeTab === 'insights' ? ' insights-subnav__tab--active' : ''}`}
-            onClick={() => selectTab('insights')}
-          >
-            Insights &middot; Cost &amp; Outcomes
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="insights-tab-system"
-            aria-selected={activeTab === 'system'}
-            className={`insights-subnav__tab${activeTab === 'system' ? ' insights-subnav__tab--active' : ''}`}
-            onClick={() => selectTab('system')}
-          >
-            System &middot; Health &amp; Detectors
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="insights-tab-audit"
-            aria-selected={activeTab === 'audit'}
-            className={`insights-subnav__tab${activeTab === 'audit' ? ' insights-subnav__tab--active' : ''}`}
-            onClick={() => selectTab('audit')}
-          >
-            Audit Log (canonical)
-          </button>
+        <div
+          className="insights-subnav__tabs"
+          role="tablist"
+          aria-label="Insights and System tabs"
+          onKeyDown={handleTabKeyDown}
+        >
+          {INSIGHTS_TABS.map((tab) => {
+            const isSelected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                ref={(el) => {
+                  tabRefs.current[tab.id] = el;
+                }}
+                type="button"
+                role="tab"
+                id={`insights-tab-${tab.id}`}
+                aria-selected={isSelected}
+                aria-controls={`insights-tabpanel-${tab.id}`}
+                tabIndex={isSelected ? 0 : -1}
+                className={`insights-subnav__tab${isSelected ? ' insights-subnav__tab--active' : ''}`}
+                onClick={() => selectTab(tab.id)}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
-        {onOpenOss && (
-          <button
-            type="button"
-            className="insights-subnav__tab"
-            onClick={onOpenOss}
-          >
-            OSS
-          </button>
-        )}
 
         <div className="insights-subnav__meta">
           {awaitingInitialHealthPoll ? (
@@ -625,7 +644,12 @@ export function InsightsView({
       )}
 
       {activeTab === 'insights' && (
-        <div role="tabpanel" aria-labelledby="insights-tab-insights" className="insights-system-stack">
+        <div
+          role="tabpanel"
+          id="insights-tabpanel-insights"
+          aria-labelledby="insights-tab-insights"
+          className="insights-system-stack"
+        >
           <div className="insights-window-bar">
             <div className="insights-window-pills" role="group" aria-label="Time window">
               {WINDOW_OPTIONS.map((option) => {
@@ -735,7 +759,12 @@ export function InsightsView({
       )}
 
       {activeTab === 'system' && (
-        <div role="tabpanel" aria-labelledby="insights-tab-system" className="insights-system-stack">
+        <div
+          role="tabpanel"
+          id="insights-tabpanel-system"
+          aria-labelledby="insights-tab-system"
+          className="insights-system-stack"
+        >
           <section className="insights-card">
             <div className="insights-card__header">
               <h3 className="insights-card__title">Noisy Detector Quarantine &amp; Circuit Breakers</h3>
@@ -761,8 +790,18 @@ export function InsightsView({
       )}
 
       {activeTab === 'audit' && (
-        <div role="tabpanel" aria-labelledby="insights-tab-audit">
+        <div role="tabpanel" id="insights-tabpanel-audit" aria-labelledby="insights-tab-audit">
           <CanonicalAuditLogView syncUrl />
+        </div>
+      )}
+
+      {activeTab === 'oss' && (
+        <div role="tabpanel" id="insights-tabpanel-oss" aria-labelledby="insights-tab-oss">
+          <OssProductivityView
+            embedded
+            onClose={() => selectTab('insights')}
+            onBrowsePlaybooks={onBrowsePlaybooks}
+          />
         </div>
       )}
     </div>

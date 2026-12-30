@@ -13,9 +13,12 @@ import {
 import {
   CHORD_CONFLICT_MAP,
   EDITABLE_SUPPRESSION_RULE,
+  G_NAV_CHORDS,
+  GLOBAL_CHORDS,
   type ChordConflictScope,
 } from '../design-system/keyboard-chords.js';
 import { ShortcutKeys } from './ShortcutKeys.js';
+import '../styles/features-r3-shortcuts.css';
 
 const CONFLICT_SCOPES: readonly ChordConflictScope[] = ['Global', 'Inbox', 'Finished', 'Unverified'];
 
@@ -105,18 +108,23 @@ export function ShortcutsHelp({ bindings, onClose, onShareView }: Props) {
             &times;
           </button>
         </div>
-        <div className="shortcuts-body">
+        <div
+          className="shortcuts-body"
+          tabIndex={0}
+          role="region"
+          aria-label="Keyboard shortcuts reference"
+        >
           <div className="shortcuts-group shortcuts-cta-row">
             <button
               type="button"
               className="shortcuts-tour-cta"
               onClick={handleReplayTour}
             >
-              Take the product tour <span aria-hidden="true">{'->'}</span>
+              Take the product tour
+              <CtaArrowIcon />
             </button>
             <a
               className="shortcuts-tour-cta"
-              style={{ textDecoration: 'none' }}
               href={NARRATED_DEMO_YOUTUBE_URL}
               target="_blank"
               rel="noopener noreferrer"
@@ -124,11 +132,10 @@ export function ShortcutsHelp({ bindings, onClose, onShareView }: Props) {
             >
               Watch the 2-minute demo
               <span className="sr-only"> (opens in a new tab)</span>
-              <span aria-hidden="true"> {'->'}</span>
+              <CtaArrowIcon external />
             </a>
             <a
               className="shortcuts-tour-cta"
-              style={{ textDecoration: 'none' }}
               href={GETTING_STARTED_GUIDE_URL}
               target="_blank"
               rel="noopener noreferrer"
@@ -136,7 +143,7 @@ export function ShortcutsHelp({ bindings, onClose, onShareView }: Props) {
             >
               Getting Started
               <span className="sr-only"> (opens in a new tab)</span>
-              <span aria-hidden="true"> {'->'}</span>
+              <CtaArrowIcon external />
             </a>
             {onShareView && (
               <button
@@ -144,7 +151,8 @@ export function ShortcutsHelp({ bindings, onClose, onShareView }: Props) {
                 className="shortcuts-tour-cta"
                 onClick={onShareView}
               >
-                Share read-only view <span aria-hidden="true">{'->'}</span>
+                Share read-only view
+                <CtaArrowIcon />
               </button>
             )}
           </div>
@@ -197,6 +205,31 @@ export function ShortcutsHelp({ bindings, onClose, onShareView }: Props) {
               </div>
             </div>
           ))}
+          <div className="shortcuts-group" data-testid="shortcuts-g-nav-chords">
+            <h4>Navigation chords (g-leader)</h4>
+            <div className="shortcuts-g-nav-grid">
+              {G_NAV_CHORDS.map((entry) => (
+                <div key={entry.target} className="shortcuts-g-nav-item">
+                  <kbd className="shortcuts-chord-kbd">{entry.chord}</kbd>
+                  <span className="shortcuts-g-nav-label">{entry.label}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="shortcuts-group" data-testid="shortcuts-global-chords">
+            <h4>Global chords</h4>
+            <div className="shortcuts-global-list">
+              {GLOBAL_CHORDS.map((entry) => (
+                <div key={entry.id} className="shortcuts-global-row">
+                  <kbd className="shortcuts-chord-kbd">{entry.chord}</kbd>
+                  <span className="shortcuts-global-copy">
+                    <span className="shortcuts-global-label">{entry.label}</span>
+                    <span className="shortcuts-global-desc">{entry.description}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
           <div className="shortcuts-group" data-testid="shortcuts-chord-conflict-map">
             <h4>Chord &amp; conflict map</h4>
             <p className="shortcuts-conflict-note">{EDITABLE_SUPPRESSION_RULE}.</p>
@@ -230,6 +263,32 @@ export function ShortcutsHelp({ bindings, onClose, onShareView }: Props) {
         </div>
       </div>
     </div>
+  );
+}
+
+function CtaArrowIcon({ external = false }: { external?: boolean }) {
+  return (
+    <svg
+      className="shortcuts-cta-icon"
+      viewBox="0 0 16 16"
+      width="12"
+      height="12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {external ? (
+        <>
+          <path d="M5.5 10.5l5-5" />
+          <path d="M6.5 5.5h4v4" />
+        </>
+      ) : (
+        <path d="M6 3.5L10.5 8 6 12.5" />
+      )}
+    </svg>
   );
 }
 

@@ -140,4 +140,29 @@ describe('AchievementsPanel reset', () => {
     expect(vi.getTimerCount()).toBe(0);
     root = createRoot(container);
   });
+
+  test('renders monochrome SVG icons without OS emojis and exposes focusable achievements region', async () => {
+    useKookrStore.setState({
+      achievements: { 'first-agent': '2026-01-01T00:00:00.000Z' },
+      achievementStreak: { currentStreak: 3, lastActiveDate: '2026-01-01' },
+    });
+    root = createRoot(container);
+    await act(async () => {
+      root.render(<AchievementsPanel onClose={() => {}} send={() => {}} />);
+    });
+
+    const panel = container.querySelector<HTMLElement>('.achievements-panel')!;
+    expect(panel).toBeTruthy();
+    expect(/\p{Extended_Pictographic}/u.test(panel.textContent ?? '')).toBe(false);
+    expect(panel.textContent).toContain('3 days');
+    expect(panel.querySelectorAll('.achievement-icon svg').length).toBeGreaterThan(0);
+    expect(panel.querySelectorAll('.achievement-status svg').length).toBeGreaterThan(0);
+    expect(panel.querySelector('.achievement-streak svg')).not.toBeNull();
+    expect(panel.querySelectorAll('.achievements-grid').length).toBeGreaterThan(0);
+
+    const body = panel.querySelector<HTMLElement>('.achievements-body')!;
+    expect(body.getAttribute('role')).toBe('region');
+    expect(body.getAttribute('aria-label')).toBe('Achievements list');
+    expect(body.tabIndex).toBe(0);
+  });
 });

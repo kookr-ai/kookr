@@ -72,6 +72,12 @@ describe('OnboardingTour readiness guidance', () => {
     expect(demo?.textContent).toBe('Watch the 2-minute demo');
     expect(demo?.target).toBe('_blank');
     expect(demo?.rel.split(/\s+/)).toEqual(expect.arrayContaining(['noopener', 'noreferrer']));
+
+    const hint = container.querySelector('.onboarding-card-footer-hint')?.textContent ?? '';
+    expect(hint).not.toContain('top right');
+    expect(hint).toContain('?');
+    expect(hint).toContain('Help & shortcuts');
+    expect(hint).toContain('Ctrl+K');
   });
 
   test('launch card names Claude Code, Codex CLI, and Grok Build providers', async () => {

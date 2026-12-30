@@ -643,4 +643,68 @@ test.describe('R2 UI overhaul gate — Wave 3 active checks (I-10 lock)', () => 
       if (surface.done) await surface.done();
     }
   });
+
+  test('[R3 W3 I-08] Insights OSS tab embeds inline, ShortcutsHelp shows live chords without ->, Achievements uses SVG icons', async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedR2RealisticServer(request, page);
+    await page.goto('/');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+
+    // Navigate to Insights and switch to embedded OSS tab via roving tablist.
+    await page.keyboard.press('g');
+    await page.keyboard.press('i');
+    await expect(page.getByTestId('insights-view')).toBeVisible();
+    const ossTab = page.locator('#insights-tab-oss');
+    await expect(ossTab).toBeVisible();
+    await expect(ossTab).toHaveAttribute('role', 'tab');
+    await ossTab.click();
+    await expect(ossTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('oss-embedded-panel')).toBeVisible();
+    await expect(page.locator('.oss-productivity-dialog')).toHaveCount(0);
+    await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('oss');
+
+    // Deep-link reload with ?tab=oss reopens Insights -> OSS inline.
+    await page.reload();
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await expect(page.getByTestId('oss-embedded-panel')).toBeVisible();
+    await expect(page.locator('#insights-tab-oss')).toHaveAttribute('aria-selected', 'true');
+
+    // Exiting via Outcome Scoreboard resets to Insights tab and clears ?tab=oss.
+    await page.getByTestId('command-trigger').click();
+    await page.getByTestId('command-palette-input').fill('Outcome Scoreboard');
+    await page.locator('[data-testid="command-palette-action"][data-action-id="outcome-scoreboard"]').click();
+    await expect(page.locator('#insights-tab-insights')).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBeNull();
+
+    // Switching away via g-chord clears ?tab=oss.
+    await page.locator('#insights-tab-oss').click();
+    await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('oss');
+    await page.keyboard.press('g');
+    await page.keyboard.press('t');
+    await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBeNull();
+
+    // ShortcutsHelp renders live g-leader and global chord grids with no ASCII arrows.
+    await page.keyboard.press('?');
+    const shortcutsDialog = page.getByRole('dialog', { name: /help & shortcuts/i });
+    await expect(shortcutsDialog).toBeVisible();
+    await expect(shortcutsDialog.getByTestId('shortcuts-g-nav-chords')).toBeVisible();
+    await expect(shortcutsDialog.getByTestId('shortcuts-global-chords')).toBeVisible();
+    await expect(shortcutsDialog.locator('.shortcuts-body')).toHaveAttribute('tabindex', '0');
+    expect(await shortcutsDialog.innerText()).not.toContain('->');
+    await page.keyboard.press('Escape');
+    await expect(shortcutsDialog).toBeHidden();
+
+    // AchievementsPanel renders zero pictographic emojis and a focusable scrollable list.
+    await page.getByTestId('command-trigger').click();
+    await page.getByTestId('command-palette-input').fill('achievements');
+    await page.locator('[data-testid="command-palette-action"][data-action-id="achievements"]').click();
+    const achDialog = page.getByRole('dialog', { name: /achievements/i });
+    await expect(achDialog).toBeVisible();
+    await expect(achDialog.locator('.achievements-body')).toHaveAttribute('tabindex', '0');
+    await expect(achDialog.locator('.achievements-grid').first()).toBeVisible();
+    const achText = await achDialog.innerText();
+    expect(/\p{Extended_Pictographic}/u.test(achText)).toBe(false);
+    await page.keyboard.press('Escape');
+    await expect(achDialog).toBeHidden();
+  });
 });
