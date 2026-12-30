@@ -170,7 +170,11 @@ describe('FleetPrQueue component', () => {
               aliases: ['#1575'],
             },
           ]}
-          renderReceipt={(taskId) => <div data-testid={`receipt-${taskId}`}>Receipt for {taskId}</div>}
+          renderReceipt={(taskId, item) => (
+            <div data-testid={`receipt-${taskId}`} data-expected-pr={`${item.pr.ref.owner}/${item.pr.ref.repo}#${item.pr.ref.number}`}>
+              Receipt for {taskId}
+            </div>
+          )}
           onOpenPr={onOpenPr}
           onInspectTask={onInspectTask}
           onReplyTask={onReplyTask}
@@ -188,6 +192,7 @@ describe('FleetPrQueue component', () => {
     expect(billingBadge.getAttribute('data-badge-tone')).not.toBe('critical');
     expect(mergedBadge.getAttribute('data-badge-tone')).not.toBe('critical');
     expect(container.querySelector('[data-testid="receipt-t-4728"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="receipt-t-4728"]')?.getAttribute('data-expected-pr')).toBe('kookr-ai/kookr#4728');
     expect(container.querySelector('[data-testid="pr-queue-reconciled-kookr-ai/kookr#1509"]')?.textContent).toContain('#1575');
 
     // Keyboard shortcuts disabled inside editable targets

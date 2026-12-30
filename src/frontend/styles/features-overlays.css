@@ -42,6 +42,13 @@
 
   .footer-status-bar__right {
     flex: 0 0 auto;
+    justify-content: flex-end;
+  }
+
+  @media (min-width: 1280px) {
+    .footer-status-bar__right {
+      min-width: 460px;
+    }
   }
 
   .footer-status-bar__sep {
@@ -367,8 +374,7 @@
 
   @media (pointer: coarse) {
     .terminal-inline-notice__btn,
-    .hermes-pill--docked,
-    .footer-status-bar__btn,
+    .hermes-pill:not(.hermes-pill--docked),
     .detail-exit-focus {
       min-height: 44px;
     }

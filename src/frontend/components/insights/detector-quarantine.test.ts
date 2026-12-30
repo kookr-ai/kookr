@@ -8,8 +8,11 @@ import {
   DETECTOR_QUARANTINE_THRESHOLD,
   evaluateDetectorQuarantine,
   formatTtlRemaining,
+  getLiveForwardBaselineIso,
+  isAuthOrOutageDetector,
   restoreQuarantinedDetector,
   setQuarantineTtl,
+  shouldNotifyInboxLiveForward,
   type DetectionStats,
 } from './detector-quarantine.js';
 
@@ -111,5 +114,69 @@ describe('detector-quarantine', () => {
     const events = useGuardedEventsStore.getState().events;
     expect(events).toHaveLength(1);
     expect(events[0]?.summary).toContain('14d');
+  });
+
+  test('excludes auth and outage detectors (oauth_org_not_allowed, HTTP 401/403) from auto-shadowing', () => {
+    const t0 = Date.parse('2026-12-30T00:00:00.000Z');
+    expect(isAuthOrOutageDetector('oauth_org_not_allowed')).toBe(true);
+    expect(isAuthOrOutageDetector('api_error_401')).toBe(true);
+    expect(isAuthOrOutageDetector('http_403')).toBe(true);
+    expect(isAuthOrOutageDetector('backend_unreachable')).toBe(true);
+    expect(isAuthOrOutageDetector('auth_failed')).toBe(true);
+    expect(isAuthOrOutageDetector('api_error')).toBe(false);
+
+    // Seed a stale shadowed entry for oauth_org_not_allowed to verify it gets dropped.
+    localStorage.setItem(DETECTOR_QUARANTINE_STORAGE_KEY, JSON.stringify({
+      oauth_org_not_allowed: {
+        detectorType: 'oauth_org_not_allowed',
+        fireRate: 0.9,
+        fires: 90,
+        checks: 100,
+        shadowedAtIso: new Date(t0 - 1000).toISOString(),
+        expiresAtIso: new Date(t0 + DAY_MS).toISOString(),
+        ttlDays: 7,
+      },
+    }));
+
+    const result = evaluateDetectorQuarantine({
+      checks: {
+        oauth_org_not_allowed: 100,
+        api_error_401: 40,
+        http_403: 30,
+        api_error: 100,
+      },
+      fires: {
+        oauth_org_not_allowed: 90,
+        api_error_401: 25,
+        http_403: 20,
+        api_error: 75,
+      },
+      falsePositives: {},
+    }, t0);
+
+    expect(result.activeQuarantines.map((e) => e.detectorType)).toEqual(['api_error']);
+    expect(result.unshadowedHighFireDetectors.map((r) => r.detectorType)).toEqual([
+      'oauth_org_not_allowed',
+      'http_403',
+      'api_error_401',
+    ]);
+    expect(result.unshadowedHighFireDetectors.every((r) => r.excludedFromShadow === true)).toBe(true);
+    expect(result.detectorFireRateHigh).toBe(true);
+  });
+
+  test('restore records live-forward baseline timestamp to prevent Inbox backfill storm', () => {
+    const t0 = Date.parse('2026-12-30T00:00:00.000Z');
+    const restoreMs = t0 + 5_000;
+    evaluateDetectorQuarantine({ checks: { api_error: 100 }, fires: { api_error: 50 }, falsePositives: {} }, t0);
+
+    const restored = restoreQuarantinedDetector('api_error', restoreMs);
+    const expectedIso = new Date(restoreMs).toISOString();
+    expect(restored?.liveForwardBaselineIso).toBe(expectedIso);
+    expect(getLiveForwardBaselineIso('api_error')).toBe(expectedIso);
+    // Previously open findings (<= baseline) do not trigger backfill notifications.
+    expect(shouldNotifyInboxLiveForward('api_error', restoreMs - 1)).toBe(false);
+    expect(shouldNotifyInboxLiveForward('api_error', restoreMs)).toBe(false);
+    // New findings after baseline do notify.
+    expect(shouldNotifyInboxLiveForward('api_error', restoreMs + 1)).toBe(true);
   });
 });

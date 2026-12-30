@@ -3,6 +3,10 @@ import {
   generateUuidV7,
   type GuardedEvent,
 } from '../../../shared/contracts/guarded-event.js';
+import {
+  DEFAULT_BACKGROUND_INERT_SELECTOR,
+  useDialogFocus,
+} from '../../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose.js';
 import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
 import { Badge, Button, Icon } from '../ui/index.js';
@@ -92,6 +96,78 @@ function parseCapUsd(raw: string): number | null {
   return parsed;
 }
 
+const MOBILE_SHEET_MEDIA_QUERY = '(max-width: 768px)';
+
+function readIsMobileSheet(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia(MOBILE_SHEET_MEDIA_QUERY).matches;
+}
+
+function useIsMobileSheet(): boolean {
+  const [isMobile, setIsMobile] = useState(readIsMobileSheet);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return undefined;
+    }
+    const query = window.matchMedia(MOBILE_SHEET_MEDIA_QUERY);
+    const update = () => setIsMobile(query.matches);
+    update();
+    if (typeof query.addEventListener === 'function') {
+      query.addEventListener('change', update);
+      return () => query.removeEventListener('change', update);
+    }
+    query.addListener(update);
+    return () => query.removeListener(update);
+  }, []);
+
+  return isMobile;
+}
+
+interface VisualViewportSheetMetrics {
+  maxHeightPx: number;
+  keyboardInsetPx: number;
+}
+
+function useVisualViewportSheetMetrics(active: boolean): VisualViewportSheetMetrics | null {
+  const [metrics, setMetrics] = useState<VisualViewportSheetMetrics | null>(null);
+
+  useEffect(() => {
+    if (!active || typeof window === 'undefined' || !window.visualViewport) {
+      setMetrics(null);
+      return undefined;
+    }
+    const viewport = window.visualViewport;
+    const update = () => {
+      const keyboardInsetPx = Math.max(
+        0,
+        Math.round(window.innerHeight - (viewport.height + viewport.offsetTop)),
+      );
+      if (viewport.height >= window.innerHeight && viewport.offsetTop <= 0) {
+        setMetrics(null);
+        return;
+      }
+      setMetrics({
+        maxHeightPx: Math.max(0, Math.round(viewport.height * 0.92)),
+        keyboardInsetPx,
+      });
+    };
+    update();
+    viewport.addEventListener('resize', update);
+    viewport.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => {
+      viewport.removeEventListener('resize', update);
+      viewport.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [active]);
+
+  return metrics;
+}
+
 function formatUsd(value: number): string {
   return `$${Math.max(0, value).toFixed(2)}`;
 }
@@ -124,7 +200,10 @@ function QuickLaunchDrawerContent({
   const modelId = useId();
   const capId = useId();
   const criteriaId = useId();
+  const drawerRef = useRef<HTMLElement>(null);
   const goalRef = useRef<HTMLTextAreaElement>(null);
+  const isMobileSheet = useIsMobileSheet();
+  const viewportMetrics = useVisualViewportSheetMetrics(isMobileSheet);
 
   const resolvedBatchCount = Math.max(1, Math.floor(batchCount));
   const initialRepo = defaultRepoId ?? repos[0]?.id ?? '';
@@ -144,10 +223,12 @@ function QuickLaunchDrawerContent({
   const [pendingGate, setPendingGate] = useState<PendingBlastLaunch | null>(null);
 
   useEscapeToClose(onClose);
-
-  useEffect(() => {
-    goalRef.current?.focus();
-  }, []);
+  useDialogFocus({
+    dialogRef: drawerRef,
+    initialFocusRef: goalRef,
+    inertTarget: DEFAULT_BACKGROUND_INERT_SELECTOR,
+    inertActive: isMobileSheet,
+  });
 
   const selectedRepo = useMemo(
     () => repos.find((repo) => repo.id === repoId) ?? repos[0],
@@ -289,15 +370,23 @@ function QuickLaunchDrawerContent({
   }
 
   const liveCount = selectedRepo?.liveCount ?? 0;
+  const sheetStyle = viewportMetrics
+    ? ({
+      '--quick-launch-vv-max-height': `${viewportMetrics.maxHeightPx}px`,
+      '--quick-launch-vv-keyboard-inset': `${viewportMetrics.keyboardInsetPx}px`,
+    } as React.CSSProperties)
+    : undefined;
 
   return (
     <>
       <aside
+        ref={drawerRef}
         className="quick-launch-drawer"
         role="dialog"
-        aria-modal="false"
+        aria-modal={isMobileSheet ? 'true' : 'false'}
         aria-labelledby={titleId}
         data-testid="quick-launch-drawer"
+        style={sheetStyle}
         onKeyDown={handleKeyDown}
       >
         <div className="quick-launch-drawer__header">
@@ -309,7 +398,7 @@ function QuickLaunchDrawerContent({
               <kbd className="quick-launch-drawer__kbd">Alt+L</kbd>
             </div>
             <p className="quick-launch-drawer__subtitle">
-              Non-blocking slide-over · keeps live fleet visible · 92dvh sheet on &lt;768px
+              Launch a new task without leaving the dashboard.
             </p>
           </div>
           <div className="quick-launch-drawer__header-actions">
@@ -466,7 +555,7 @@ function QuickLaunchDrawerContent({
 
           <div className="quick-launch-drawer__field quick-launch-drawer__criteria">
             <label htmlFor={criteriaId} className="quick-launch-drawer__label">
-              Completion criteria (always above the fold)
+              Completion criteria
             </label>
             <input
               id={criteriaId}

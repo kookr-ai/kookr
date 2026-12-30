@@ -4,7 +4,7 @@ import React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { Tooltip, computeClampedTooltipPosition } from './Tooltip.js';
+import { Tooltip, computeClampedTooltipPosition, formatTooltipPreview } from './Tooltip.js';
 
 let container: HTMLElement;
 let root: Root;
@@ -246,5 +246,60 @@ describe('Tooltip', () => {
     expect(widePos.left).toBeGreaterThanOrEqual(64);
     expect(widePos.left + 360).toBeLessThanOrEqual(432);
     expect(widePos.maxWidth).toBe(368);
+  });
+
+  test('suppresses automatic hover open on touch/coarse devices without (hover: hover) and (pointer: fine)', () => {
+    const matchMediaSpy = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query === '(hover: hover) and (pointer: fine)' ? false : false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(() => false),
+    }));
+    try {
+      renderTooltip('Hover-only tip');
+      const button = container.querySelector('button')!;
+      act(() => {
+        button.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        vi.advanceTimersByTime(450);
+      });
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    } finally {
+      matchMediaSpy.mockRestore();
+    }
+  });
+
+  test('suppresses focus open immediately after a touch pointerdown while preserving keyboard focus', () => {
+    renderTooltip('Keyboard tip');
+    const button = container.querySelector('button')!;
+
+    act(() => {
+      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }));
+      button.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      vi.advanceTimersByTime(450);
+    });
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+    act(() => {
+      button.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      button.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      vi.advanceTimersByTime(450);
+    });
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Keyboard tip');
+  });
+
+  test('formatTooltipPreview strips markdown heading/inline markers, keeps #1234, and clamps length', () => {
+    expect(formatTooltipPreview(undefined)).toBeUndefined();
+    expect(formatTooltipPreview('##   ')).toBeUndefined();
+    expect(
+      formatTooltipPreview('## Objective\nFix **overlap** on `#1234`.\n- Check *mobile*\n> Quoted note'),
+    ).toBe('Objective\nFix overlap on #1234.\nCheck mobile\nQuoted note');
+    const long = `## Title\n${'x'.repeat(260)}`;
+    const clamped = formatTooltipPreview(long, 50)!;
+    expect(clamped.endsWith('...')).toBe(true);
+    expect(clamped.length).toBeLessThanOrEqual(53);
   });
 });

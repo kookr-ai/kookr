@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import type { AgentState } from '../../shared/protocol.js';
+import React, { useEffect, useId, useState } from 'react';
+import type { AgentState, GitHubPRState } from '../../shared/protocol.js';
 import {
   deriveDeterministicReceipt,
+  humanizeEvidenceSource,
   isReceiptMergeGateBlocked,
+  WAIVED_UNVERIFIED_EVENT,
   type DeriveReceiptCommandInput,
   type DeterministicCompletionReceipt,
   type ReceiptCommandOutcome,
@@ -24,6 +26,100 @@ export interface BuildReceiptFromAgentOptions {
   unverifiedGaps?: readonly string[];
   ciLabel?: string | null;
   reviewerLabel?: string | null;
+  /** Target PR from a queue row so we match canonical `owner/repo#number` instead of `prs[0]`. */
+  targetPr?: GitHubPRState;
+}
+
+export interface ReceiptLineageMismatch {
+  receiptRef: string;
+  expectedRef: string;
+  message: string;
+}
+
+function normalizePrUrlKey(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    const pathname = parsed.pathname
+      .replace(/\/pulls\//i, '/pull/')
+      .replace(/\/+$/, '')
+      .toLowerCase();
+    return `${parsed.host.toLowerCase()}${pathname}`;
+  } catch {
+    return rawUrl.trim().replace(/\/+$/, '').toLowerCase() || null;
+  }
+}
+
+function canonicalKeyFromPr(pr: Pick<GitHubPRState, 'ref'>): string {
+  const owner = pr.ref.owner.trim().toLowerCase();
+  const repo = pr.ref.repo.trim().toLowerCase();
+  if (owner && repo && Number.isFinite(pr.ref.number) && pr.ref.number > 0) {
+    return `${owner}/${repo}#${pr.ref.number}`;
+  }
+  return normalizePrUrlKey(pr.ref.url) ?? `#${pr.ref.number}`;
+}
+
+function canonicalKeyFromPrUrl(url: string | undefined): string | null {
+  if (!url) return null;
+  const match = /github\.com\/([^/\s]+)\/([^/\s]+)\/pulls?\/(\d+)/i.exec(url);
+  if (!match) return null;
+  return `${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}#${Number(match[3])}`;
+}
+
+function selectPrForReceipt(
+  githubState: TaskGithubState | undefined,
+  targetPr: GitHubPRState | undefined,
+): GitHubPRState | undefined {
+  const prs = githubState?.prs;
+  if (!prs || prs.length === 0) return undefined;
+  if (!targetPr) return prs[0];
+
+  const targetKey = canonicalKeyFromPr(targetPr);
+  const targetUrl = normalizePrUrlKey(targetPr.ref.url);
+  const exactMatch = prs.find((candidate) => {
+    if (canonicalKeyFromPr(candidate) === targetKey) return true;
+    const candidateUrl = normalizePrUrlKey(candidate.ref.url);
+    return Boolean(targetUrl && candidateUrl && candidateUrl === targetUrl);
+  });
+  return exactMatch ?? prs[0];
+}
+
+/**
+ * Detect when a receipt's PR identity does not match the queue row's canonical
+ * `owner/repo#number` (e.g. showing `#1478`'s receipt under PR `#1585`).
+ */
+export function detectReceiptLineageMismatch(
+  receipt: DeterministicCompletionReceipt,
+  expectedPr: GitHubPRState | undefined,
+): ReceiptLineageMismatch | null {
+  if (!expectedPr) return null;
+  const { prOwner, prRepo, prNumber, prUrl } = receipt.diffstat;
+  if (prNumber === undefined && !prUrl) return null;
+
+  const expectedKey = canonicalKeyFromPr(expectedPr);
+  const hasFullReceiptRef = Boolean(prOwner?.trim() && prRepo?.trim() && prNumber !== undefined);
+  const receiptKey = hasFullReceiptRef
+    ? `${prOwner!.trim().toLowerCase()}/${prRepo!.trim().toLowerCase()}#${prNumber}`
+    : canonicalKeyFromPrUrl(prUrl);
+
+  if (receiptKey && expectedKey.includes('#')) {
+    if (receiptKey === expectedKey) return null;
+    return {
+      receiptRef: receiptKey,
+      expectedRef: expectedKey,
+      message: `Receipt references ${receiptKey}, but this row is ${expectedKey}.`,
+    };
+  }
+
+  if (prNumber !== undefined && prNumber !== expectedPr.ref.number) {
+    return {
+      receiptRef: `#${prNumber}`,
+      expectedRef: `#${expectedPr.ref.number}`,
+      message: `Receipt references PR #${prNumber}, but this row is PR #${expectedPr.ref.number}.`,
+    };
+  }
+
+  return null;
 }
 
 function parsePrNumberFromUrl(url: string | undefined): number | undefined {
@@ -55,8 +151,7 @@ function deriveActualCostUsd(agent: AgentState): number | null {
   return liveUsage.costUsd;
 }
 
-function deriveCiLabel(githubState: TaskGithubState | undefined): string | null {
-  const pr = githubState?.prs?.[0];
+function deriveCiLabel(pr: GitHubPRState | undefined): string | null {
   if (!pr || pr.checks.length === 0) return null;
   const failed = pr.checks.filter(
     (c) => c.conclusion === 'failure' || c.conclusion === 'timed_out' || c.conclusion === 'cancelled',
@@ -69,8 +164,7 @@ function deriveCiLabel(githubState: TaskGithubState | undefined): string | null 
   return `CI: ${pr.checks.length} recorded`;
 }
 
-function deriveReviewerLabel(githubState: TaskGithubState | undefined): string | null {
-  const pr = githubState?.prs?.[0];
+function deriveReviewerLabel(pr: GitHubPRState | undefined): string | null {
   if (!pr) return null;
   if (pr.reviewDecision === 'approved') return 'Reviewer: approved';
   if (pr.reviewDecision === 'changes_requested') return 'Reviewer: changes requested';
@@ -118,9 +212,20 @@ export function buildReceiptFromAgent(
   options?: BuildReceiptFromAgentOptions,
 ): DeterministicCompletionReceipt {
   const digest = agent.completionDigest;
-  const pr = githubState?.prs?.[0];
-  const fallbackPrUrl = digest?.prUrls?.[0];
+  const pr = selectPrForReceipt(githubState, options?.targetPr);
+  const digestUrls = digest?.prUrls ?? [];
+  const targetUrlKey = options?.targetPr ? normalizePrUrlKey(options.targetPr.ref.url) : null;
+  const targetCanonical = options?.targetPr ? canonicalKeyFromPr(options.targetPr) : null;
+  const matchedDigestUrl = options?.targetPr
+    ? digestUrls.find((url) => (
+      (targetUrlKey && normalizePrUrlKey(url) === targetUrlKey)
+      || (targetCanonical && canonicalKeyFromPrUrl(url) === targetCanonical)
+    ))
+    : undefined;
+  const fallbackPrUrl = matchedDigestUrl ?? digestUrls[0];
   const prNumber = pr?.ref.number ?? parsePrNumberFromUrl(fallbackPrUrl);
+  const prOwner = pr?.ref.owner;
+  const prRepo = pr?.ref.repo;
   const prUrl = pr?.ref.url ?? fallbackPrUrl;
   const prState = pr?.status ?? null;
 
@@ -147,10 +252,12 @@ export function buildReceiptFromAgent(
     additions: options?.additions ?? null,
     deletions: options?.deletions ?? null,
     ...(prNumber !== undefined ? { prNumber } : {}),
+    ...(prOwner !== undefined ? { prOwner } : {}),
+    ...(prRepo !== undefined ? { prRepo } : {}),
     ...(prUrl !== undefined ? { prUrl } : {}),
     ...(prState !== null ? { prState } : {}),
-    ciLabel: options?.ciLabel !== undefined ? options.ciLabel : deriveCiLabel(githubState),
-    reviewerLabel: options?.reviewerLabel !== undefined ? options.reviewerLabel : deriveReviewerLabel(githubState),
+    ciLabel: options?.ciLabel !== undefined ? options.ciLabel : deriveCiLabel(pr),
+    reviewerLabel: options?.reviewerLabel !== undefined ? options.reviewerLabel : deriveReviewerLabel(pr),
     unverifiedGaps,
     operatorVerified: Boolean(options?.operatorVerified),
     actualCostUsd: deriveActualCostUsd(agent),
@@ -295,6 +402,35 @@ export function recordReceiptFeedbackEvent(
   });
 }
 
+/**
+ * Record an idempotent policy {@link GuardedEvent} for waiving an unverified
+ * receipt with a mandatory operator reason (`waived_unverified`).
+ */
+export function recordReceiptWaiveEvent(
+  receipt: DeterministicCompletionReceipt,
+  reason: string,
+  taskId?: string,
+  taskLabel?: string,
+): { event: GuardedEvent; duplicate: boolean } {
+  const trimmedReason = reason.trim();
+  const keyBase = taskId ?? receipt.claimedGoal;
+  const label = taskLabel?.trim() || receipt.claimedGoal;
+  return useGuardedEventsStore.getState().recordEvent({
+    idempotencyKey: `receipt:${WAIVED_UNVERIFIED_EVENT}:${keyBase}:${receipt.status}`,
+    source: 'policy',
+    actor: 'operator',
+    state: 'committed',
+    summary: `Waived unverified receipt for ${label}: ${trimmedReason}`,
+    details: {
+      action: WAIVED_UNVERIFIED_EVENT,
+      eventType: WAIVED_UNVERIFIED_EVENT,
+      taskId: taskId ?? null,
+      status: receipt.status,
+      reason: trimmedReason,
+    },
+  });
+}
+
 export interface CompletionReceiptCardProps {
   receipt: DeterministicCompletionReceipt;
   taskId?: string;
@@ -305,10 +441,17 @@ export interface CompletionReceiptCardProps {
   compact?: boolean;
   /** Optional metadata entries rendered beneath the headline. */
   metaParts?: readonly string[];
+  /** Optional queue-row PR used to flag mismatched PR↔receipt lineage. */
+  expectedPr?: GitHubPRState;
+  /** True when the operator has waived this unverified receipt with a reason. */
+  waived?: boolean;
+  /** Logged reason supplied when waiving this receipt. */
+  waivedReason?: string | null;
   className?: string;
   onVerify?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt) => void;
   onRetry?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt) => void;
   onFlagHallucination?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt) => void;
+  onWaive?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt, reason: string) => void;
   onOpenAuditLog?: (auditRef?: string) => void;
   extraAction?: React.ReactNode;
 }
@@ -326,19 +469,34 @@ export function CompletionReceiptCard({
   openByDefault = false,
   compact = false,
   metaParts = [],
+  expectedPr,
+  waived = false,
+  waivedReason = null,
   className,
   onVerify,
   onRetry,
   onFlagHallucination,
+  onWaive,
   onOpenAuditLog,
   extraAction,
 }: CompletionReceiptCardProps): React.ReactElement {
+  const verifyReasonId = useId();
   const [open, setOpen] = useState(openByDefault);
   const [lastRecordedEvent, setLastRecordedEvent] = useState<GuardedEvent | null>(null);
+  const [waiveFormOpen, setWaiveFormOpen] = useState(false);
+  const [waiveDraftReason, setWaiveDraftReason] = useState('');
 
   useEffect(() => {
     setLastRecordedEvent(null);
+    setWaiveFormOpen(false);
+    setWaiveDraftReason('');
   }, [taskId, receipt.status]);
+
+  const isMissingDigest = receipt.status === 'missing-digest';
+  const verifyBlockedReason = isMissingDigest
+    ? 'Verify disabled: no completion digest recorded. Use Waive (with reason) or Clean-Context Retry.'
+    : null;
+  const lineageMismatch = detectReceiptLineageMismatch(receipt, expectedPr);
 
   const gateBlocked = isReceiptMergeGateBlocked(receipt);
   const statusMeta = receiptStatusBadgeMeta(receipt.status, receipt.diffstat.prState);
@@ -359,7 +517,7 @@ export function CompletionReceiptCard({
       : 'neutral';
 
   const sourceLine = [
-    `source: ${receipt.evidenceSource}`,
+    `source: ${humanizeEvidenceSource(receipt.evidenceSource)}`,
     ...(taskId ? [`task ${taskId.slice(0, 8)}`] : []),
     ...metaParts,
   ].join(' · ');
@@ -373,10 +531,23 @@ export function CompletionReceiptCard({
     .filter(Boolean)
     .join(' ');
 
-  function handleVerifyClick(): void {
-    const { event } = recordReceiptFeedbackEvent('verify', receipt, taskId, taskLabel);
-    setLastRecordedEvent(event);
+  function handleVerifyClick(event: React.MouseEvent<HTMLButtonElement>): void {
+    if (isMissingDigest) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    const { event: recorded } = recordReceiptFeedbackEvent('verify', receipt, taskId, taskLabel);
+    setLastRecordedEvent(recorded);
     onVerify?.(taskId, receipt);
+  }
+
+  function handleVerifyKeyDown(event: React.KeyboardEvent<HTMLButtonElement>): void {
+    if (!isMissingDigest) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      event.stopPropagation();
+    }
   }
 
   function handleRetryClick(): void {
@@ -387,6 +558,17 @@ export function CompletionReceiptCard({
     const { event } = recordReceiptFeedbackEvent('flag-hallucination', receipt, taskId, taskLabel);
     setLastRecordedEvent(event);
     onFlagHallucination?.(taskId, receipt);
+  }
+
+  function handleWaiveSubmit(event: React.FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    const trimmed = waiveDraftReason.trim();
+    if (!trimmed) return;
+    const { event: recorded } = recordReceiptWaiveEvent(receipt, trimmed, taskId, taskLabel);
+    setLastRecordedEvent(recorded);
+    setWaiveFormOpen(false);
+    setWaiveDraftReason('');
+    onWaive?.(taskId, receipt, trimmed);
   }
 
   return (
@@ -414,8 +596,23 @@ export function CompletionReceiptCard({
             >
               {statusMeta.label}
             </Badge>
+            {waived && (
+              <Badge tone="degraded" icon="warning" data-testid="completion-receipt-waived">
+                Waived · Unverified
+              </Badge>
+            )}
+            {lineageMismatch && (
+              <Badge tone="degraded" icon="warning" data-testid="receipt-lineage-mismatch">
+                Receipt lineage mismatch
+              </Badge>
+            )}
           </div>
           <div className="receipt-card__meta">{sourceLine}</div>
+          {lineageMismatch && (
+            <span className="receipt-lineage-warning" role="alert" data-testid="receipt-lineage-mismatch-message">
+              {`Receipt lineage mismatch: ${lineageMismatch.message}`}
+            </span>
+          )}
         </div>
 
         <div className="receipt-card__cost" data-testid="completion-receipt-cost">
@@ -586,11 +783,26 @@ export function CompletionReceiptCard({
               size="sm"
               iconLeft="check"
               data-testid="receipt-action-verify"
+              aria-disabled={isMissingDigest ? 'true' : undefined}
+              aria-describedby={verifyBlockedReason ? verifyReasonId : undefined}
+              title={verifyBlockedReason ?? undefined}
               onClick={handleVerifyClick}
+              onKeyDown={handleVerifyKeyDown}
             >
               <span>Verify &amp; Sign Off</span>
               <kbd className="receipt-kbd">v</kbd>
             </Button>
+            {receipt.status !== 'verified' && !waived && (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="receipt-action-waive"
+                aria-expanded={waiveFormOpen}
+                onClick={() => setWaiveFormOpen((prev) => !prev)}
+              >
+                Waive
+              </Button>
+            )}
             {extraAction}
             <Button
               variant="secondary"
@@ -612,6 +824,65 @@ export function CompletionReceiptCard({
               <kbd className="receipt-kbd">f</kbd>
             </Button>
           </div>
+
+          {verifyBlockedReason && (
+            <p
+              id={verifyReasonId}
+              className="receipt-verify-blocked-reason"
+              data-testid="receipt-verify-blocked-reason"
+            >
+              {verifyBlockedReason}
+            </p>
+          )}
+
+          {waived && (
+            <p className="receipt-waived-note" data-testid="receipt-waived-note">
+              {`Waived without verification (excluded from Verified rate)${waivedReason ? `: ${waivedReason}` : '.'}`}
+            </p>
+          )}
+
+          {waiveFormOpen && (
+            <form
+              className="receipt-waive-form"
+              data-testid="receipt-waive-form"
+              onSubmit={handleWaiveSubmit}
+            >
+              <label className="receipt-waive-form__label">
+                <span>Waive reason (required, logged to Audit Log)</span>
+                <input
+                  type="text"
+                  className="receipt-waive-form__input"
+                  data-testid="receipt-waive-reason-input"
+                  value={waiveDraftReason}
+                  onChange={(event) => setWaiveDraftReason(event.target.value)}
+                  placeholder="Why is this safe to waive without verification?"
+                  aria-label="Reason for waiving unverified receipt"
+                />
+              </label>
+              <div className="receipt-waive-form__buttons">
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="receipt-waive-confirm"
+                  disabled={waiveDraftReason.trim().length === 0}
+                >
+                  Confirm Waive
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="receipt-waive-cancel"
+                  onClick={() => {
+                    setWaiveFormOpen(false);
+                    setWaiveDraftReason('');
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          )}
 
           <div className="receipt-audit-meta">
             {lastRecordedEvent && (
@@ -641,13 +912,18 @@ export function CompletionReceiptCard({
 export interface CompletionReceiptSlotProps {
   agent: AgentState;
   githubState?: TaskGithubState;
+  /** Optional queue-row PR used for canonical `owner/repo#number` matching & mismatch warnings. */
+  expectedPr?: GitHubPRState;
   receipt?: DeterministicCompletionReceipt;
   options?: BuildReceiptFromAgentOptions;
   openByDefault?: boolean;
+  waived?: boolean;
+  waivedReason?: string | null;
   className?: string;
   onVerify?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt) => void;
   onRetry?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt) => void;
   onFlagHallucination?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt) => void;
+  onWaive?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt, reason: string) => void;
   onOpenAuditLog?: (auditRef?: string) => void;
 }
 
@@ -657,16 +933,24 @@ export interface CompletionReceiptSlotProps {
 export function CompletionReceiptSlot({
   agent,
   githubState,
+  expectedPr,
   receipt,
   options,
   openByDefault = false,
+  waived = false,
+  waivedReason = null,
   className,
   onVerify,
   onRetry,
   onFlagHallucination,
+  onWaive,
   onOpenAuditLog,
 }: CompletionReceiptSlotProps): React.ReactElement {
-  const resolvedReceipt = receipt ?? buildReceiptFromAgent(agent, githubState, options);
+  const resolvedReceipt = receipt ?? buildReceiptFromAgent(
+    agent,
+    githubState,
+    expectedPr ? { ...options, targetPr: expectedPr } : options,
+  );
   return (
     <CompletionReceiptCard
       receipt={resolvedReceipt}
@@ -674,10 +958,14 @@ export function CompletionReceiptSlot({
       taskLabel={agent.taskName ?? agent.agentId}
       openByDefault={openByDefault}
       compact
+      expectedPr={expectedPr}
+      waived={waived}
+      waivedReason={waivedReason}
       className={className}
       onVerify={onVerify}
       onRetry={onRetry}
       onFlagHallucination={onFlagHallucination}
+      onWaive={onWaive}
       onOpenAuditLog={onOpenAuditLog}
     />
   );

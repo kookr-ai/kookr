@@ -24,6 +24,7 @@ import {
   type NormalizedCommandProject,
 } from './command-palette-model.js';
 import { formatCost, taskStatusLabel } from '../presentation.js';
+import { ScrollPanel, ScrollPanelBody, ScrollPanelFoot } from './ui/ScrollPanel.js';
 
 interface CommandPaletteProps {
   actions: CommandAction[];
@@ -401,8 +402,8 @@ export function CommandPalette({
         </div>
 
         <div className="cmd-workspace">
-          <div className="cmd-left-pane">
-            <div
+          <ScrollPanel className="cmd-left-pane">
+            <ScrollPanelBody
               className="cmd-body"
               ref={listRef}
               id={listId}
@@ -434,9 +435,9 @@ export function CommandPalette({
                   ),
                 )
               )}
-            </div>
+            </ScrollPanelBody>
 
-            <div className="cmd-chords-footer" data-testid="cmd-route-chords">
+            <ScrollPanelFoot className="cmd-chords-footer" data-testid="cmd-route-chords">
               <div className="cmd-chords-heading">Global route chords</div>
               <div className="cmd-chords-grid">
                 {COMMAND_BUS_CHORD_GRID.map((chord) => (
@@ -446,8 +447,8 @@ export function CommandPalette({
                   </span>
                 ))}
               </div>
-            </div>
-          </div>
+            </ScrollPanelFoot>
+          </ScrollPanel>
 
           <aside
             className={`cmd-peek-pane${peekOpen ? ' cmd-peek-pane--open' : ''}`}

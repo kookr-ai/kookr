@@ -7,6 +7,7 @@ import React, {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { supportsHoverTooltip } from '../Tooltip.js';
 
 export type TooltipPlacement = 'top' | 'bottom' | 'left' | 'right';
 
@@ -121,6 +122,7 @@ export function Tooltip({
   const triggerRef = useRef<HTMLSpanElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | null>(null);
+  const suppressFocusUntilRef = useRef<number>(0);
   const [visible, setVisible] = useState(false);
   const [position, setPosition] = useState<TooltipPosition>({ left: -9999, top: -9999 });
 
@@ -176,10 +178,33 @@ export function Tooltip({
         ref={triggerRef}
         className="ui-tooltip-trigger"
         aria-describedby={visible ? tooltipId : undefined}
-        onMouseEnter={showWithDelay}
+        onPointerDown={(event) => {
+          suppressFocusUntilRef.current =
+            event.pointerType === 'touch' || event.pointerType === 'pen'
+              ? Date.now() + 500
+              : 0;
+        }}
+        onMouseEnter={() => {
+          if (!supportsHoverTooltip()) return;
+          showWithDelay();
+        }}
         onMouseLeave={hide}
-        onFocus={() => setVisible(true)}
-        onBlur={hide}
+        onPointerLeave={hide}
+        onFocus={() => {
+          if (suppressFocusUntilRef.current > Date.now()) {
+            suppressFocusUntilRef.current = 0;
+            return;
+          }
+          suppressFocusUntilRef.current = 0;
+          setVisible(true);
+        }}
+        onBlur={() => {
+          suppressFocusUntilRef.current = 0;
+          hide();
+        }}
+        onKeyDown={() => {
+          suppressFocusUntilRef.current = 0;
+        }}
       >
         {children}
       </span>

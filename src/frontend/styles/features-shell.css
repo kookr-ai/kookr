@@ -10,6 +10,27 @@
 @layer layouts, features;
 
 @layer layouts {
+  /* Reusable scroll-clipping shell (I-07): bounded flex body above an opaque footer. */
+  .scroll-pane-shell {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .scroll-pane-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .scroll-pane-foot {
+    flex-shrink: 0;
+    background: var(--bg-panel);
+    border-top: 1px solid var(--border-dim);
+  }
+
   /* Frame-0 geometry locks so lazy legacy styles.css never causes CLS on load. */
   .findings-panel {
     flex: 0 0 var(--findings-panel-width, 340px);
@@ -96,6 +117,23 @@
     align-items: center;
     gap: 20px;
     width: min(520px, 100%);
+    contain: layout;
+  }
+
+  .findings-panel {
+    contain: layout;
+  }
+
+  .detail-panel {
+    contain: layout;
+  }
+
+  .footer-status-bar {
+    contain: layout;
+  }
+
+  .cli-install-banner {
+    min-height: 54px;
   }
 
   .overview-counts {
@@ -218,18 +256,66 @@
     min-height: 38px;
   }
 
+  @media (min-width: 769px) {
+    .project-sidebar.scroll-pane-shell {
+      min-height: 0;
+      overflow: hidden;
+      padding: 0;
+      gap: 0;
+    }
+
+    .project-sidebar.scroll-pane-shell .project-sidebar-body {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 4px;
+      width: 100%;
+    }
+
+    .project-sidebar.scroll-pane-shell > .project-sidebar-spacer {
+      display: none;
+    }
+
+    .project-sidebar.scroll-pane-shell > .project-sidebar-organizer {
+      flex-shrink: 0;
+      margin: 4px auto 6px;
+    }
+
+    .project-sidebar.scroll-pane-shell > .usage-summary--nav {
+      position: static;
+      bottom: auto;
+      margin: 0;
+      flex-shrink: 0;
+      align-self: stretch;
+      background: var(--bg-panel);
+      border-top: 1px solid var(--border-dim);
+    }
+  }
+
   @media (min-width: 1280px) {
+    .project-sidebar.labelled.scroll-pane-shell .project-sidebar-body {
+      align-items: stretch;
+      gap: 2px;
+      padding: 8px;
+    }
+
+    .project-sidebar.labelled.scroll-pane-shell > .project-sidebar-organizer {
+      align-self: flex-start;
+      margin: 4px 8px 8px;
+    }
+
     .project-sidebar.labelled .usage-summary--nav {
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
       align-self: stretch;
-      min-height: 63px;
-      margin: 0 -8px -8px;
+      min-height: 159px;
+      margin: 0;
       padding: 12px 18px 8px;
       gap: 8px;
-      background: var(--bg, #0d0f14);
-      border-top: 1px solid var(--border-dim, #232a40);
+      background: var(--bg-panel);
+      border-top: 1px solid var(--border-dim);
     }
   }
 
@@ -286,10 +372,30 @@
   }
 
   .topbar.compact .system-indicator {
-    min-width: 96px;
+    min-width: 44px;
+    max-width: 124px;
   }
 
   @media (max-width: 768px) {
+    .project-sidebar.scroll-pane-shell {
+      flex-direction: row;
+      align-items: center;
+      overflow-x: auto;
+      overflow-y: hidden;
+    }
+
+    .project-sidebar.scroll-pane-shell .project-sidebar-body {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 8px;
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 0;
+    }
+
     .findings-panel {
       flex: 1 1 auto;
       width: 100%;
@@ -485,8 +591,8 @@
     flex-direction: row;
     width: 100%;
     height: auto;
-    min-height: 56px;
-    padding: 4px 8px calc(4px + env(safe-area-inset-bottom, 0px));
+    min-height: 52px;
+    padding: 3px 8px calc(3px + env(safe-area-inset-bottom, 0px));
     border-right: 0;
     border-top: 1px solid var(--border-dim, #232a40);
     justify-content: space-around;
@@ -497,8 +603,8 @@
       flex-direction: row;
       width: 100%;
       height: auto;
-      min-height: 56px;
-      padding: 4px 8px calc(4px + env(safe-area-inset-bottom, 0px));
+      min-height: 52px;
+      padding: 3px 8px calc(3px + env(safe-area-inset-bottom, 0px));
       border-right: 0;
       border-top: 1px solid var(--border-dim, #232a40);
       justify-content: space-around;
@@ -529,7 +635,7 @@
     .primary-rail__btn--active::before {
       left: 10px;
       right: 10px;
-      top: -5px;
+      top: -4px;
       bottom: auto;
       width: auto;
       height: 3px;
@@ -640,7 +746,7 @@
 
   @media (min-width: 1440px) {
     .topbar {
-      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) minmax(360px, auto) auto;
+      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) minmax(648px, auto) auto;
     }
 
     .topbar-zone-left {
@@ -650,7 +756,7 @@
 
   @media (min-width: 1920px) {
     .topbar {
-      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) minmax(360px, auto) auto;
+      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) minmax(648px, auto) auto;
     }
   }
 
@@ -781,7 +887,7 @@
     background: var(--bg-card, #1b1f2e);
     color: var(--text, #b2bace);
     font-family: var(--font-mono, monospace);
-    font-size: 12px;
+    font-size: var(--fs-meta, 12px);
     line-height: 1.25;
   }
 
@@ -806,6 +912,7 @@
   .system-indicator-wrap {
     position: relative;
     display: inline-flex;
+    width: 168px;
     flex: 0 1 168px;
     min-width: 88px;
     max-width: 168px;
@@ -827,7 +934,7 @@
     background: var(--bg-card, #1b1f2e);
     color: var(--text, #b2bace);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--fs-meta, 12px);
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
@@ -934,7 +1041,7 @@
     background: rgba(248, 113, 113, 0.12);
     color: #fca5a5;
     font: inherit;
-    font-size: 12px;
+    font-size: var(--fs-meta, 12px);
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
@@ -1012,7 +1119,7 @@
     background: var(--bg-card, #1b1f2e);
     color: var(--text-bright, #dfe4f0);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--fs-meta, 12px);
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
@@ -1135,13 +1242,13 @@
   @media (max-width: 767px) {
     .topbar {
       grid-template-columns: minmax(0, 1fr) auto auto auto;
-      gap: 6px;
-      padding: 0 8px;
+      gap: 4px;
+      padding: 0 6px;
     }
 
     .topbar-zone-left {
       max-width: none;
-      gap: 6px;
+      gap: 4px;
     }
 
     .topbar-breadcrumb {
@@ -1175,7 +1282,7 @@
 
     .topbar .system-indicator {
       min-width: 44px;
-      max-width: 96px;
+      max-width: 124px;
       padding: 0 8px;
       gap: 4px;
     }
@@ -1256,6 +1363,7 @@
     padding: 12px 14px;
     border-bottom: 1px solid var(--border-dim, #232a40);
     flex-wrap: wrap;
+    flex-shrink: 0;
   }
 
   .cmd-input-row {
@@ -1306,7 +1414,7 @@
     background: var(--bg-card, #1b1f2e);
     color: var(--text-secondary, #959fb7);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--fs-meta, 12px);
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
@@ -1327,7 +1435,7 @@
   .cmd-workspace {
     display: grid;
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-    min-height: 360px;
+    min-height: 0;
     flex: 1 1 auto;
     overflow: hidden;
   }
@@ -1405,7 +1513,7 @@
   }
 
   .cmd-row-primary {
-    font-size: 14px;
+    font-size: var(--fs-body, 14px);
     font-weight: 500;
     color: var(--text-bright, #dfe4f0);
     white-space: nowrap;
@@ -1438,7 +1546,7 @@
     background: var(--bg-card, #1b1f2e);
     color: var(--text, #b2bace);
     font-family: var(--font-mono, monospace);
-    font-size: 12px;
+    font-size: var(--fs-meta, 12px);
   }
 
   .cmd-row-keycap {
@@ -1452,7 +1560,7 @@
     background: var(--bg-card, #1b1f2e);
     color: var(--text-secondary, #959fb7);
     font-family: var(--font-mono, monospace);
-    font-size: 12px;
+    font-size: var(--fs-meta, 12px);
     flex-shrink: 0;
   }
 
@@ -1488,11 +1596,11 @@
   .cmd-chords-footer {
     padding: 10px 12px;
     border-top: 1px solid var(--border-dim, #232a40);
-    background: rgba(15, 17, 23, 0.55);
+    background: var(--bg-panel, #151820);
   }
 
   .cmd-chords-heading {
-    font-size: 12px;
+    font-size: var(--fs-meta, 12px);
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -1510,7 +1618,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: var(--fs-meta, 12px);
     color: var(--text, #b2bace);
     white-space: nowrap;
   }
@@ -1557,7 +1665,7 @@
     border: 1px solid rgba(45, 212, 191, 0.45);
     background: rgba(45, 212, 191, 0.12);
     color: var(--teal, #2dd4bf);
-    font-size: 12px;
+    font-size: var(--fs-meta, 12px);
     font-weight: 500;
     white-space: nowrap;
     flex-shrink: 0;
@@ -1619,12 +1727,12 @@
     border-radius: 8px;
     border: 1px solid var(--border-dim, #232a40);
     background: var(--bg-card, #1b1f2e);
-    font-size: 13px;
+    font-size: var(--fs-body, 14px);
     color: var(--text-bright, #dfe4f0);
   }
 
   .cmd-peek-desc {
-    font-size: 13px;
+    font-size: var(--fs-body, 14px);
     line-height: 1.5;
     color: var(--text, #b2bace);
   }
@@ -1682,9 +1790,10 @@
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
+    flex-shrink: 0;
     padding: 8px 14px;
     border-top: 1px solid var(--border-dim, #232a40);
-    font-size: 12px;
+    font-size: var(--fs-meta, 12px);
     color: var(--text-secondary, #959fb7);
   }
 
@@ -1734,7 +1843,7 @@
     width: 100%;
     margin: 0 auto;
     box-sizing: border-box;
-    font-size: 14px;
+    font-size: var(--fs-body, 14px);
   }
 
   .route-view__header {
@@ -1873,7 +1982,7 @@
   }
 
   .route-view__item-summary {
-    font-size: 13px;
+    font-size: var(--fs-body, 14px);
     color: var(--text-secondary, #959fb7);
   }
 

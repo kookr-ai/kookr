@@ -81,6 +81,7 @@ import { UnverifiedQueueView } from './components/UnverifiedQueueView.js';
 import { CompletionReceiptSlot } from './components/CompletionReceiptCard.js';
 import { FleetPrQueue, type FleetPrQueueEntry } from './components/workbench/FleetPrQueue.js';
 import { UnifiedInboxView } from './components/inbox/UnifiedInboxView.js';
+import { buildUnifiedInboxItems } from './components/inbox/inbox-model.js';
 import type { AuditLogSourceFilter } from './components/authoring/AuditLogMiniView.js';
 import type { QuickLaunchRepoOption, QuickLaunchSubmission } from './components/authoring/QuickLaunchDrawer.js';
 import type { Playbook } from '../shared/protocol.js';
@@ -530,6 +531,16 @@ export function App() {
       return next;
     });
   }, []);
+  const [waivedTaskIds, setWaivedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
+  const markTaskWaived = useCallback((taskId: string | undefined) => {
+    if (!taskId) return;
+    setWaivedTaskIds((prev) => {
+      if (prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.add(taskId);
+      return next;
+    });
+  }, []);
   const openAuditLog = useCallback((auditRef?: string, source: AuditLogSourceFilter = 'all') => {
     setSystemAuditSource(source);
     setSystemAuditRef(auditRef ?? null);
@@ -571,6 +582,10 @@ export function App() {
   }, []);
   const openDiagnostics = useCallback(() => {
     setShowOperations(true);
+  }, []);
+  const openOutcomeScoreboard = useCallback(() => {
+    setShowOperations(false);
+    setActiveRoute('insights');
   }, []);
   const toggleOperations = useCallback(() => {
     setShowOperations((open) => {
@@ -1647,6 +1662,31 @@ export function App() {
   // Findings, questions and permission prompts: the one list behind the sidebar queue and Lucy's badge.
   // Scope asks and permission cards to the active project so they match project-filtered findings and Lucy's Desk.
   const needsYou = useNeedsYou(findings, { selectedProject, agents });
+  const unifiedInbox = useMemo(
+    () =>
+      buildUnifiedInboxItems({
+        agents,
+        asks: operatorAsks.asks,
+        permissionCards: lucyPermission.cards,
+        coordinator,
+        pausedSchedules,
+        circuitBreakers,
+        githubState,
+        relayStatus,
+        relayErrorDetail,
+      }),
+    [
+      agents,
+      operatorAsks.asks,
+      lucyPermission.cards,
+      coordinator,
+      pausedSchedules,
+      circuitBreakers,
+      githubState,
+      relayStatus,
+      relayErrorDetail,
+    ],
+  );
   const clearProjectFilter = useCallback(() => selectProject(null), [selectProject]);
   const commandPaletteFindings = useMemo(
     () => buildAgentBuckets(agents, null, coordinator, projectPriorityRanks).findings,
@@ -1905,7 +1945,7 @@ export function App() {
       completedLast24h={completedLast24h}
       launchedLast24h={launchedLast24h}
       onOpenCostComparison={() => openModal('costComparison')}
-      onOpenDiagnostics={openDiagnostics}
+      onOpenDiagnostics={openOutcomeScoreboard}
       onExpandCompleted={expandCompletedRail}
       onOpenQuotaSettings={openSettingsAtQuotaHeadroom}
       onOpenAccountSettings={openSettingsAtAccounts}
@@ -1978,7 +2018,7 @@ export function App() {
     // Operators type "scoreboard" or "outcome" expecting a jump. Diagnostics
     // keywords don't include those, so this dedicated global action reuses the
     // Diagnostics open path instead of adding a panel (issue #3281).
-    { id: 'outcome-scoreboard', label: 'Outcome Scoreboard', section: 'view', keywords: ['scoreboard', 'outcome'], run: openDiagnostics },
+    { id: 'outcome-scoreboard', label: 'Outcome Scoreboard', section: 'view', keywords: ['scoreboard', 'outcome'], run: openOutcomeScoreboard },
     { id: 'coordinator-findings', label: 'Coordinator findings', section: 'view', keywords: ['chain', 'blocked', 'prior'], run: () => {
       setCoordinatorExplicitlyOpened(true);
       setShowCoordinatorFindings((value) => !value);
@@ -2228,7 +2268,8 @@ export function App() {
       activeRoute={activeRoute}
       onSelectRoute={handleSelectRoute}
       onOpenSettings={() => { setSettingsFocus(undefined); openModal('settings'); }}
-      inboxCount={needsYou.total}
+      inboxCount={unifiedInbox.reconciliation.totalCount}
+      inboxBreakdown={unifiedInbox.reconciliation}
       tasksCount={healthy.length}
       compact={isMobileViewport}
     />
@@ -2237,6 +2278,8 @@ export function App() {
     <FinishedView
       agents={finishedViewAgents}
       githubState={githubState}
+      verifiedTaskIds={verifiedTaskIds}
+      waivedTaskIds={waivedTaskIds}
       selectedTaskId={selectedTaskId}
       selectedAgentId={selectedAgentId}
       pendingDeletionTaskIds={pendingDestructiveTaskIdSet}
@@ -2272,8 +2315,10 @@ export function App() {
       agents={finishedViewAgents}
       githubState={githubState}
       verifiedTaskIds={verifiedTaskIds}
+      waivedTaskIds={waivedTaskIds}
       selectedTaskId={selectedTaskId}
       onVerify={(taskId) => markTaskVerified(taskId)}
+      onWaive={(taskId) => markTaskWaived(taskId)}
       onRetry={(_taskId, _receipt, agent) => {
         void relaunchFromAgent(agent, setRelaunchTask);
       }}
@@ -2283,13 +2328,14 @@ export function App() {
   ) : activeRoute === 'prs' ? (
     <FleetPrQueue
       entries={fleetPrEntries}
-      renderReceipt={(taskId) => {
+      renderReceipt={(taskId, item) => {
         const match = agents.find((a) => a.taskId === taskId) ?? finishedViewAgents.find((a) => a.taskId === taskId);
         if (!match) return null;
         return (
           <CompletionReceiptSlot
             agent={match}
             githubState={githubState?.[taskId]}
+            expectedPr={item.pr}
             onRetry={() => void relaunchFromAgent(match, setRelaunchTask)}
             onOpenAuditLog={(ref) => openAuditLog(ref, 'policy')}
           />
@@ -2425,6 +2471,9 @@ export function App() {
       onInspectDetectorTrace={() => openDiagnostics()}
       anomalyStats={anomalyTelemetry.stats}
       liveAgents={agents}
+      outcomeProjects={outcomeScoreboardProjects}
+      outcomeLiveTaskIds={liveTaskIds}
+      onOpenOutcomeTask={openOutcomeTask}
     />
   ) : activeRoute === 'system' ? (
     <SystemRouteView
@@ -2458,7 +2507,7 @@ export function App() {
       onExpandHealthy={() => { setActiveRoute('tasks'); expandHealthyRail(); }}
       onExpandCompleted={expandCompletedRail}
       onOpenCostComparison={() => openModal('costComparison')}
-      onOpenDiagnostics={openDiagnostics}
+      onOpenDiagnostics={openOutcomeScoreboard}
     />
   );
 
@@ -2617,16 +2666,6 @@ export function App() {
                 >
                   Next task
                 </button>
-                {!isViewer && (
-                  <button
-                    type="button"
-                    className="mobile-action-btn mobile-action-btn-primary"
-                    data-testid="mobile-action-launch"
-                    onClick={() => openBlankLaunch('mobile_action')}
-                  >
-                    Launch
-                  </button>
-                )}
               </div>
             )}
             {footerStatusBar}

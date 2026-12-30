@@ -270,7 +270,7 @@ function monogramCandidates(name: string): string[] {
   return candidates;
 }
 
-function assignMonogram(name: string, used: Set<string>): string {
+export function assignMonogram(name: string, used: Set<string>): string {
   for (const candidate of monogramCandidates(name)) {
     if (!used.has(candidate)) {
       used.add(candidate);

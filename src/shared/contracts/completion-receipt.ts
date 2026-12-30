@@ -24,13 +24,83 @@ export interface ReceiptDiffstat {
   deletions: number | null;
   filesChanged: number | null;
   prNumber?: number;
+  prOwner?: string;
+  prRepo?: string;
   prState?: 'open' | 'merged' | 'closed' | 'draft' | null;
   prUrl?: string;
   ciLabel?: string | null;
   reviewerLabel?: string | null;
 }
 
-export type ReceiptFeedbackAction = 'verify' | 'retry' | 'flag-hallucination';
+export type ReceiptFeedbackAction = 'verify' | 'retry' | 'flag-hallucination' | 'waive';
+
+export const WAIVED_UNVERIFIED_EVENT = 'waived_unverified' as const;
+
+export type ReceiptEvidenceSource = 'transcript-exits+diffstat' | 'digest-missing';
+
+const EVIDENCE_SOURCE_LABELS: Record<ReceiptEvidenceSource, string> = {
+  'transcript-exits+diffstat': 'Command exit codes & diffstat',
+  'digest-missing': 'No completion digest recorded',
+};
+
+/** Render a receipt evidence-source enum slug as readable operator prose. */
+export function humanizeEvidenceSource(source: ReceiptEvidenceSource): string {
+  return EVIDENCE_SOURCE_LABELS[source] ?? source;
+}
+
+export interface ReceiptVerificationStats {
+  verified: number;
+  waived: number;
+  unverified: number;
+  missingDigest: number;
+  failed: number;
+  attention: number;
+  /** Verified-rate denominator: strictly excludes waived receipts. */
+  denominator: number;
+  /** Verified share (`verified / denominator`), or null when denominator is 0. */
+  verifiedRate: number | null;
+}
+
+/**
+ * Summarize receipt verification counts across finished tasks.
+ * Waived receipts (`waived: true`) are excluded from both the `verified`
+ * numerator and the verified-rate `denominator` so waivers never inflate quality.
+ */
+export function computeReceiptVerificationStats(
+  entries: ReadonlyArray<{ status: ReceiptStatus; waived?: boolean }>,
+): ReceiptVerificationStats {
+  let verified = 0;
+  let waived = 0;
+  let unverified = 0;
+  let missingDigest = 0;
+  let failed = 0;
+
+  for (const entry of entries) {
+    if (entry.waived) {
+      waived += 1;
+      continue;
+    }
+    switch (entry.status) {
+      case 'verified': verified += 1; break;
+      case 'unverified': unverified += 1; break;
+      case 'missing-digest': missingDigest += 1; break;
+      case 'failed': failed += 1; break;
+    }
+  }
+
+  const attention = unverified + missingDigest + failed;
+  const denominator = verified + attention;
+  return {
+    verified,
+    waived,
+    unverified,
+    missingDigest,
+    failed,
+    attention,
+    denominator,
+    verifiedRate: denominator > 0 ? verified / denominator : null,
+  };
+}
 
 export interface DeterministicCompletionReceipt {
   status: ReceiptStatus;
@@ -51,7 +121,7 @@ export interface DeterministicCompletionReceipt {
   /** Configured hard spend cap in USD (null when no cap was set). */
   capCostUsd: number | null;
   /** Source marker proving how status was derived. */
-  evidenceSource: 'transcript-exits+diffstat' | 'digest-missing';
+  evidenceSource: ReceiptEvidenceSource;
 }
 
 export interface DeriveReceiptCommandInput {
@@ -73,6 +143,8 @@ export interface DeriveReceiptInput {
   additions?: number | null;
   deletions?: number | null;
   prNumber?: number;
+  prOwner?: string;
+  prRepo?: string;
   prState?: 'open' | 'merged' | 'closed' | 'draft' | null;
   prUrl?: string;
   ciLabel?: string | null;
@@ -123,6 +195,8 @@ export function deriveDeterministicReceipt(input: DeriveReceiptInput): Determini
     deletions: input.deletions ?? null,
     filesChanged: input.filesChanged ?? null,
     ...(input.prNumber !== undefined ? { prNumber: input.prNumber } : {}),
+    ...(input.prOwner !== undefined ? { prOwner: input.prOwner } : {}),
+    ...(input.prRepo !== undefined ? { prRepo: input.prRepo } : {}),
     ...(input.prState !== undefined ? { prState: input.prState } : {}),
     ...(input.prUrl !== undefined ? { prUrl: input.prUrl } : {}),
     ...(input.ciLabel !== undefined ? { ciLabel: input.ciLabel } : {}),

@@ -164,19 +164,64 @@ describe('insights-metrics', () => {
       ledgerTotalUsd: null,
       comparisonTotalUsd: 10,
       ledgerCompletedCount: 2,
-    })).toMatchObject({ ok: false, statusLabel: 'Awaiting parity data', costDiffUsd: null });
+    })).toMatchObject({ ok: false, tone: 'critical', statusLabel: 'Awaiting parity data', costDiffUsd: null });
 
     expect(computeParityCheck({
       ledgerTotalUsd: 42.1,
       comparisonTotalUsd: 42.14,
       ledgerCompletedCount: 5,
-    })).toMatchObject({ ok: true, statusLabel: 'Cross-screen parity: OK' });
+    })).toMatchObject({ ok: true, tone: 'ok', statusLabel: 'Cross-screen parity: OK', diffs: [] });
 
-    expect(computeParityCheck({
+    const mismatch = computeParityCheck({
       ledgerTotalUsd: 42.1,
       comparisonTotalUsd: 42.2,
       ledgerCompletedCount: 5,
-    })).toMatchObject({ ok: false, statusLabel: 'Parity mismatch' });
+    });
+    expect(mismatch).toMatchObject({ ok: false, tone: 'critical', statusLabel: 'Parity mismatch' });
+    expect(mismatch.diffs.some((d) => d.field === 'totalKnownCostUsd')).toBe(true);
+  });
+
+  test('computeParityCheck fails closed with field-level diffs on skew and stale/unreachable/degraded health', () => {
+    const nowMs = Date.parse('2026-12-30T02:00:00.000Z');
+    const skewed = computeParityCheck({
+      ledgerTotalUsd: 100,
+      comparisonTotalUsd: 100,
+      ledgerCompletedCount: 5,
+      ledgerGeneratedAt: '2026-12-30T02:00:00.000Z',
+      comparisonScannedAt: '2026-12-30T01:55:00.000Z',
+      nowMs,
+    });
+    expect(skewed.ok).toBe(false);
+    expect(skewed.tone).toBe('critical');
+    expect(skewed.statusLabel).toBe('Snapshot skew');
+    expect(skewed.diffs.map((d) => d.field)).toContain('asOfSnapshot');
+
+    const badHealth = computeParityCheck({
+      ledgerTotalUsd: 100,
+      comparisonTotalUsd: 100,
+      ledgerCompletedCount: 5,
+      health: {
+        controlPlane: {
+          collectionStatus: 'degraded',
+          source: 'last-good',
+          lastGoodAt: '2026-12-30T01:50:00.000Z',
+          lastGoodAgeMs: 600_000,
+          timedOutComponents: ['pipelineStarvation'],
+          erroredComponents: [],
+        },
+        healthCacheAgeMs: 120_000,
+        healthReceivedAtMs: nowMs - 150_000,
+        healthError: 'HTTP 503',
+      },
+      nowMs,
+    });
+    expect(badHealth.ok).toBe(false);
+    expect(badHealth.tone).toBe('critical');
+    expect(badHealth.statusLabel).toBe('Health parity failed');
+    const fields = badHealth.diffs.map((d) => d.field);
+    expect(fields).toContain('healthStatus');
+    expect(fields).toContain('healthCacheAgeMs');
+    expect(fields).toContain('controlPlane');
   });
 
   test('buildInsightsSummary produces honest placeholders with no data', () => {

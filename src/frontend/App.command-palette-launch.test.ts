@@ -246,7 +246,7 @@ describe('App command-palette Outcome Scoreboard', () => {
     return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="command-palette-action"]'));
   }
 
-  test('searching scoreboard or outcome finds the global action and opens the existing Outcome Scoreboard', async () => {
+  test('searching scoreboard or outcome finds the global action and opens the canonical Outcome Scoreboard in Insights', async () => {
     await act(async () => {
       root.render(React.createElement(App));
     });
@@ -258,29 +258,19 @@ describe('App command-palette Outcome Scoreboard', () => {
     await act(async () => {
       scoreboardHits[0].click();
     });
-    await waitForElement(container, '.operations-panel');
+    await waitForElement(container, '[data-testid="insights-view"]');
     const scoreboardTitle = await waitForElement(container, '#outcome-ledger-title');
     expect(scoreboardTitle.textContent).toBe('Outcome Scoreboard');
     expect(container.querySelector('[data-testid="command-palette-input"]')).toBeNull();
+    expect(container.querySelector('.operations-panel')).toBeNull();
 
-    // Palette can open over Diagnostics. Running the action again must keep
-    // the panel open (openDiagnostics, not toggleOperations).
+    // Running the action again keeps Insights open and never opens the retired Diagnostics tab.
     const stillOpenHits = await openPaletteAndSearch('scoreboard');
     await act(async () => {
       stillOpenHits[0].click();
     });
-    expect(container.querySelector('.operations-panel')).not.toBeNull();
+    expect(container.querySelector('[data-testid="insights-view"]')).not.toBeNull();
     expect(container.querySelector('#outcome-ledger-title')?.textContent).toBe('Outcome Scoreboard');
-
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[aria-label="Close diagnostics"]')?.click();
-    });
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < 5_000) {
-      await flush();
-      if (container.querySelector('.operations-panel') === null) break;
-    }
-    expect(container.querySelector('.operations-panel')).toBeNull();
 
     const outcomeHits = await openPaletteAndSearch('outcome');
     expect(outcomeHits.map((row) => row.dataset.actionId)).toEqual(['outcome-scoreboard']);
@@ -288,10 +278,10 @@ describe('App command-palette Outcome Scoreboard', () => {
       outcomeHits[0].click();
     });
     await waitForElement(container, '#outcome-ledger-title');
-    expect(container.querySelector('.operations-panel')).not.toBeNull();
+    expect(container.querySelector('[data-testid="insights-view"]')).not.toBeNull();
   });
 
-  test('searching Diagnostics still finds the existing Diagnostics action', async () => {
+  test('searching Diagnostics still finds the existing Diagnostics action (without retired Outcomes tab)', async () => {
     await act(async () => {
       root.render(React.createElement(App));
     });
@@ -304,6 +294,6 @@ describe('App command-palette Outcome Scoreboard', () => {
       diagnosticsHits[0].click();
     });
     await waitForElement(container, '.operations-panel');
-    expect(container.querySelector('#outcome-ledger-title')?.textContent).toBe('Outcome Scoreboard');
+    expect(container.querySelector('#outcome-ledger-title')).toBeNull();
   });
 });

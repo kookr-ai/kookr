@@ -96,11 +96,33 @@ describe('DetectorQuarantinePanel', () => {
     });
     expect(container.querySelector('[data-testid="quarantine-card-api_error"]')).toBeNull();
     expect(container.textContent).toContain('Restored API Error. Recorded in Audit Log.');
+    const notice = container.querySelector('[data-testid="quarantine-restore-notice"]');
+    expect(notice?.getAttribute('aria-live')).toBe('polite');
+    expect(notice?.textContent).toContain('Live-forward restore active from');
+    expect(notice?.textContent).toContain('no Inbox backfill');
 
     const openAuditBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Open Audit Log')!;
     act(() => {
       openAuditBtn.click();
     });
     expect(onOpenAuditLog).toHaveBeenCalledWith('policy');
+  });
+
+  test('renders auth/outage detectors as unshadowed instead of quarantined', () => {
+    act(() => {
+      root.render(
+        <DetectorQuarantinePanel
+          stats={{
+            checks: { oauth_org_not_allowed: 100, api_error_401: 40 },
+            fires: { oauth_org_not_allowed: 80, api_error_401: 25 },
+            falsePositives: {},
+          }}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="quarantine-card-oauth_org_not_allowed"]')).toBeNull();
+    expect(container.querySelector('[data-testid="quarantine-card-api_error_401"]')).toBeNull();
+    expect(container.textContent).toContain('Auth/Outage · unshadowed');
   });
 });

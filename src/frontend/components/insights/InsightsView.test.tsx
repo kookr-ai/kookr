@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { CostComparisonResponse } from '../../../shared/contracts/cost-comparison.js';
 import type { OutcomeLedgerResponse } from '../../../shared/contracts/outcome-ledger.js';
 import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
+import { useKookrStore } from '../../store/useStore.js';
 import { InsightsView } from './InsightsView.js';
 
 function response(body: unknown, ok = true, status = ok ? 200 : 500): Response {
@@ -113,6 +114,19 @@ describe('InsightsView', () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     localStorage.clear();
     useGuardedEventsStore.getState().clearEvents();
+    useKookrStore.getState().handleOpsHealth({
+      controlPlane: {
+        collectionStatus: 'ok',
+        source: 'live',
+        lastGoodAt: '2026-12-30T01:56:00.000Z',
+        lastGoodAgeMs: 0,
+        timedOutComponents: [],
+        erroredComponents: [],
+      },
+      healthCacheAgeMs: 50,
+      healthReceivedAtMs: Date.now(),
+      healthError: null,
+    });
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
       if (url.startsWith('/api/outcome-ledger')) return Promise.resolve(response(SAMPLE_LEDGER));
@@ -174,5 +188,44 @@ describe('InsightsView', () => {
       ossBtn.click();
     });
     expect(onOpenOss).toHaveBeenCalledOnce();
+  });
+
+  test('fails parity RED (tone="critical") with structured diffs on cost drift, snapshot skew, or stale/unreachable health', async () => {
+    vi.mocked(fetch).mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/outcome-ledger')) return Promise.resolve(response(SAMPLE_LEDGER));
+      if (url.startsWith('/api/cost-comparison')) {
+        return Promise.resolve(response({
+          ...SAMPLE_COST,
+          scannedAt: '2026-12-30T01:50:00.000Z', // 6m skew vs SAMPLE_LEDGER
+          aggregate: {
+            'claude-code': {
+              ...SAMPLE_COST.aggregate['claude-code']!,
+              totalCostUsd: 152.5,
+            },
+          },
+        }));
+      }
+      if (url.startsWith('/api/anomaly-stats')) {
+        return Promise.resolve(response({ checks: {}, fires: {}, falsePositives: {} }));
+      }
+      return Promise.resolve(response({}, false, 404));
+    });
+    useKookrStore.getState().handleOpsHealth({
+      healthError: 'HTTP 503',
+      healthReceivedAtMs: null,
+    });
+
+    act(() => {
+      root.render(<InsightsView />);
+    });
+    await flush();
+
+    const badge = container.querySelector('[data-testid="insights-parity-badge"]')!;
+    expect(badge.getAttribute('data-badge-tone')).toBe('critical');
+    const diffs = container.querySelector('[data-testid="insights-parity-diffs"]')!;
+    expect(diffs.textContent).toContain('totalKnownCostUsd');
+    expect(diffs.textContent).toContain('asOfSnapshot');
+    expect(diffs.textContent).toContain('healthStatus');
   });
 });

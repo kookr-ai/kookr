@@ -137,6 +137,46 @@
     background: rgba(167, 139, 250, 0.2);
   }
 
+  /* Batch Approve safe confirmation bar */
+  .inbox-confirm-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 12px 16px;
+    border-radius: 8px;
+    border: 1px solid var(--truth-degraded-border, rgba(251, 191, 36, 0.35));
+    background: var(--truth-degraded-bg, rgba(251, 191, 36, 0.12));
+    color: var(--text-v2-bright, #e8edf5);
+  }
+
+  .inbox-confirm-bar__copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 240px;
+  }
+
+  .inbox-confirm-bar__title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-v2-bright, #e8edf5);
+  }
+
+  .inbox-confirm-bar__detail {
+    font-size: 12px;
+    color: var(--text-v2-body, #c4cede);
+  }
+
+  .inbox-confirm-bar__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
   /* Guarded 5s client-held action bar */
   .inbox-guarded-bar {
     display: flex;
@@ -480,6 +520,7 @@
     .inbox-card__btn,
     .inbox-quiet-toggle,
     .inbox-policy-link,
+    .inbox-confirm-bar__btn,
     .inbox-guarded-bar__cancel,
     .inbox-undo-bar__btn,
     .topbar.compact button {
@@ -523,7 +564,7 @@
     .topbar.compact .system-indicator {
       width: auto;
       min-width: 44px;
-      max-width: 96px;
+      max-width: 132px;
       padding: 0 8px;
       gap: 4px;
     }
@@ -564,8 +605,8 @@
     }
 
     .primary-rail {
-      min-height: calc(56px + env(safe-area-inset-bottom, 0px));
-      padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px));
+      min-height: calc(52px + env(safe-area-inset-bottom, 0px));
+      padding-bottom: calc(3px + env(safe-area-inset-bottom, 0px));
     }
 
     .inbox-view {
@@ -600,6 +641,7 @@
     }
 
     .inbox-card__btn,
+    .inbox-confirm-bar__btn,
     .inbox-guarded-bar__cancel,
     .inbox-undo-bar__btn,
     .inbox-quiet-toggle,

@@ -25,8 +25,14 @@ export interface PrimaryRailProps {
   activeRoute: AppRoute;
   onSelectRoute: (route: AppRoute) => void;
   onOpenSettings: () => void;
-  /** Amber badge count on Inbox (items needing operator attention). */
+  /** Unified total badge count on Inbox (reconciled with `UnifiedInboxView` `totalCount`). */
   inboxCount?: number;
+  /** Optional reconciliation breakdown (`blockingCount` / `opinionsWantedCount`) for accessible labels. */
+  inboxBreakdown?: {
+    blockingCount: number;
+    opinionsWantedCount: number;
+    totalCount?: number;
+  };
   /** Teal badge count on Tasks (active/working agents). */
   tasksCount?: number;
   /** Forces mobile bottom tab bar layout (also triggered automatically below 768px). */
@@ -95,6 +101,7 @@ export function PrimaryRail({
   onSelectRoute,
   onOpenSettings,
   inboxCount = 0,
+  inboxBreakdown,
   tasksCount = 0,
   compact = false,
   className = '',
@@ -111,13 +118,18 @@ export function PrimaryRail({
           const isActive = item.route === 'tasks'
             ? activeRoute === 'tasks' || activeRoute === 'finished' || activeRoute === 'verify' || activeRoute === 'prs'
             : activeRoute === item.route;
+          const resolvedInboxCount = inboxBreakdown?.totalCount ?? inboxCount;
           const badgeCount = item.route === 'inbox'
-            ? inboxCount
+            ? resolvedInboxCount
             : item.route === 'tasks'
               ? tasksCount
               : 0;
           const badgeTone = item.route === 'inbox' ? 'amber' : 'teal';
-          const countLabel = badgeCount > 0 ? `, ${badgeCount}` : '';
+          const countLabel = item.route === 'inbox' && inboxBreakdown && badgeCount > 0
+            ? `, ${badgeCount} (${inboxBreakdown.blockingCount} blocking, ${inboxBreakdown.opinionsWantedCount} ${inboxBreakdown.opinionsWantedCount === 1 ? 'opinion' : 'opinions'} wanted)`
+            : badgeCount > 0
+              ? `, ${badgeCount}`
+              : '';
           const ariaLabel = `${item.label}${countLabel} (${item.chord})`;
 
           return (

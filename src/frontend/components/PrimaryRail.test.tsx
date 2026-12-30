@@ -97,4 +97,22 @@ describe('PrimaryRail', () => {
     expect(nav.className).toContain('primary-rail--compact');
     expect(nav.getAttribute('data-compact')).toBe('true');
   });
+
+  test('reconciles Inbox badge and accessible label with UnifiedInboxView totalCount breakdown', () => {
+    act(() => {
+      root.render(
+        React.createElement(PrimaryRail, {
+          activeRoute: 'inbox',
+          onSelectRoute: vi.fn(),
+          onOpenSettings: vi.fn(),
+          inboxCount: 1,
+          inboxBreakdown: { blockingCount: 2, opinionsWantedCount: 3, totalCount: 5 },
+        }),
+      );
+    });
+
+    const inboxBtn = container.querySelector<HTMLButtonElement>('[data-testid="rail-route-inbox"]')!;
+    expect(container.querySelector('[data-testid="rail-badge-inbox"]')?.textContent).toBe('5');
+    expect(inboxBtn.getAttribute('aria-label')).toBe('Inbox, 5 (2 blocking, 3 opinions wanted) (g h)');
+  });
 });

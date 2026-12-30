@@ -6,6 +6,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import React from 'react';
 import {
   parseCapacityResidual,
+  parseControlPlane,
+  parseHealthCacheAgeMs,
   parseLaunchDependencies,
   parseLessonYield,
   parsePipelineStarvation,
@@ -712,5 +714,115 @@ describe('parseTaskNamer (issue #3616)', () => {
   test('null times stay null', () => {
     expect(parseTaskNamer({ ...block, silent: false, lastSuccessAt: null, failingSince: null, lastFailureAt: null, failedAttempts: 0 }))
       .toMatchObject({ silent: false, lastSuccessAtMs: null, failingSinceMs: null, lastFailureAtMs: null, failedAttempts: 0 });
+  });
+});
+
+describe('controlPlane and /api/health freshness tracking', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    syncGlobalStore();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+  });
+
+  test('parseControlPlane and parseHealthCacheAgeMs normalize valid and invalid blocks', () => {
+    expect(parseControlPlane({
+      collectionStatus: 'degraded',
+      source: 'last-good',
+      lastGoodAt: '2026-12-30T10:00:00.000Z',
+      lastGoodAgeMs: 12_345.6,
+      timedOutComponents: ['pipelineStarvation', 42, ''],
+      erroredComponents: ['retroVerify'],
+    })).toEqual({
+      collectionStatus: 'degraded',
+      source: 'last-good',
+      lastGoodAt: '2026-12-30T10:00:00.000Z',
+      lastGoodAgeMs: 12_346,
+      timedOutComponents: ['pipelineStarvation'],
+      erroredComponents: ['retroVerify'],
+    });
+    expect(parseControlPlane({ collectionStatus: 'bogus', source: 'live' })).toBeNull();
+    expect(parseHealthCacheAgeMs(250.4)).toBe(250);
+    expect(parseHealthCacheAgeMs(-1)).toBeNull();
+    expect(parseHealthCacheAgeMs('250')).toBeNull();
+  });
+
+  test('stores controlPlane, healthCacheAgeMs, healthReceivedAtMs, and clears/records healthError', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+    });
+    await act(async () => {
+      root.render(React.createElement(PollHarness, { intervalMs: 0 }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(useKookrStore.getState().healthError).toBe('HTTP 503');
+    expect(useKookrStore.getState().healthReceivedAtMs).toBeNull();
+
+    // Now simulate a valid recovery poll.
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        status: 'ok',
+        healthCacheAgeMs: 42,
+        controlPlane: {
+          collectionStatus: 'ok',
+          source: 'live',
+          lastGoodAt: '2026-12-30T10:00:00.000Z',
+          lastGoodAgeMs: 0,
+          timedOutComponents: [],
+          erroredComponents: [],
+        },
+      }),
+    });
+    await act(async () => {
+      root.render(React.createElement(PollHarness, { intervalMs: 0 }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(useKookrStore.getState().healthError).toBeNull();
+    expect(useKookrStore.getState().healthCacheAgeMs).toBe(42);
+    expect(typeof useKookrStore.getState().healthReceivedAtMs).toBe('number');
+    expect(useKookrStore.getState().controlPlane?.collectionStatus).toBe('ok');
+    expect(useKookrStore.getState().controlPlane?.source).toBe('live');
+
+    // Network rejection records healthError without wiping last-known controlPlane.
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    await act(async () => {
+      root.render(React.createElement(PollHarness, { intervalMs: 0 }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(useKookrStore.getState().healthError).toBe('ECONNREFUSED');
+    expect(useKookrStore.getState().controlPlane?.source).toBe('live');
   });
 });

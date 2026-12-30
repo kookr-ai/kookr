@@ -28,10 +28,31 @@ import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
 
 export type { QuarantineEntry, QuarantineTtlDays };
 
+/**
+ * Local quarantine record with an optional live-forward baseline timestamp.
+ * Set on manual `Restore` so previously open findings remain visible without
+ * triggering an Inbox backfill storm.
+ */
+export interface QuarantineRecord extends QuarantineEntry {
+  liveForwardBaselineIso?: string;
+}
+
 export const DETECTOR_QUARANTINE_THRESHOLD = NOISY_DETECTOR_THRESHOLD;
 export const DETECTOR_QUARANTINE_MIN_CHECKS = 20;
 export const DETECTOR_QUARANTINE_STORAGE_KEY = 'kookr:detector-quarantine:v1';
 const QUARANTINE_UPDATED_EVENT = 'kookr:detector-quarantine-updated';
+
+const AUTH_OR_OUTAGE_DETECTOR_RE =
+  /oauth_org_not_allowed|oauth|auth_failed|auth_expired|auth_error|auth_outage|unauthorized|forbidden|invalid_token|token_expired|credential|backend_unreachable|relay_outage|relay_error|service_outage|provider_outage|\boutage\b|(?:^|[_.:/-])(?:401|403)(?:$|[_.:/-])/i;
+
+/**
+ * Returns true for auth/outage detectors (including `oauth_org_not_allowed` and
+ * HTTP `401`/`403` auth errors) that must never be auto-shadowed, because
+ * muting real credential or outage signals hides incidents from operators.
+ */
+export function isAuthOrOutageDetector(detectorType: string): boolean {
+  return AUTH_OR_OUTAGE_DETECTOR_RE.test(detectorType.trim());
+}
 
 function emitQuarantineUpdated(): void {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
@@ -58,13 +79,17 @@ export interface DetectorMetricRow {
   falsePositives: number;
   falseNegatives: number;
   restoredNoisy: boolean;
+  /** True when the detector is an auth/outage signal excluded from auto-shadowing. */
+  excludedFromShadow?: boolean;
+  /** ISO timestamp recorded when an operator performed a live-forward Restore. */
+  liveForwardBaselineIso?: string;
 }
 
 export interface DetectorQuarantineEvaluation {
-  activeQuarantines: QuarantineEntry[];
+  activeQuarantines: QuarantineRecord[];
   healthyDetectors: DetectorMetricRow[];
   unshadowedHighFireDetectors: DetectorMetricRow[];
-  /** True when any detector with `checks >= 20` exceeds the 20% fire-rate ceiling. */
+  /** True when any unshadowed detector with `checks >= 20` exceeds the 20% fire-rate ceiling. */
   detectorFireRateHigh: boolean;
   maxFireRate: number | null;
 }
@@ -87,18 +112,18 @@ function isValidTtlDays(value: unknown): value is QuarantineTtlDays {
   return value === 7 || value === 14;
 }
 
-export function loadQuarantineMap(storage: StorageLike | null = defaultStorage()): Record<string, QuarantineEntry> {
+export function loadQuarantineMap(storage: StorageLike | null = defaultStorage()): Record<string, QuarantineRecord> {
   if (!storage) return {};
   try {
     const raw = storage.getItem(DETECTOR_QUARANTINE_STORAGE_KEY);
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const map: Record<string, QuarantineEntry> = {};
+    const map: Record<string, QuarantineRecord> = {};
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
       if (!isSafeObjectKey(key)) continue;
       if (!value || typeof value !== 'object') continue;
-      const entry = value as Partial<QuarantineEntry>;
+      const entry = value as Partial<QuarantineRecord>;
       if (
         typeof entry.detectorType !== 'string'
         || entry.detectorType !== key
@@ -120,6 +145,9 @@ export function loadQuarantineMap(storage: StorageLike | null = defaultStorage()
         expiresAtIso: entry.expiresAtIso,
         ttlDays: entry.ttlDays,
         ...(typeof entry.restoredAtIso === 'string' ? { restoredAtIso: entry.restoredAtIso } : {}),
+        ...(typeof entry.liveForwardBaselineIso === 'string' && !Number.isNaN(Date.parse(entry.liveForwardBaselineIso))
+          ? { liveForwardBaselineIso: entry.liveForwardBaselineIso }
+          : {}),
       };
     }
     return map;
@@ -129,7 +157,7 @@ export function loadQuarantineMap(storage: StorageLike | null = defaultStorage()
 }
 
 export function saveQuarantineMap(
-  map: Record<string, QuarantineEntry>,
+  map: Record<string, QuarantineRecord>,
   storage: StorageLike | null = defaultStorage(),
 ): void {
   if (!storage) return;
@@ -177,11 +205,15 @@ export function evaluateDetectorQuarantine(
   const defaultTtlDays: QuarantineTtlDays = options.defaultTtlDays ?? 7;
 
   const stored = loadQuarantineMap(storage);
-  const nextMap: Record<string, QuarantineEntry> = {};
+  const nextMap: Record<string, QuarantineRecord> = {};
   let changed = false;
 
-  // Retain only unexpired entries; expired entries drop out and are re-evaluated below.
+  // Retain only unexpired non-auth/outage entries; drop stale or excluded entries.
   for (const [detectorType, entry] of Object.entries(stored)) {
+    if (isAuthOrOutageDetector(detectorType)) {
+      changed = true;
+      continue;
+    }
     const expiresMs = Date.parse(entry.expiresAtIso);
     if (Number.isFinite(expiresMs) && expiresMs > nowMs) {
       nextMap[detectorType] = entry;
@@ -190,7 +222,7 @@ export function evaluateDetectorQuarantine(
     }
   }
 
-  const activeQuarantines: QuarantineEntry[] = [];
+  const activeQuarantines: QuarantineRecord[] = [];
   const healthyDetectors: DetectorMetricRow[] = [];
   const unshadowedHighFireDetectors: DetectorMetricRow[] = [];
   let maxFireRate: number | null = null;
@@ -214,7 +246,25 @@ export function evaluateDetectorQuarantine(
     }
 
     const isNoisy = checks >= DETECTOR_QUARANTINE_MIN_CHECKS && fireRate > DETECTOR_QUARANTINE_THRESHOLD;
+    const excluded = isAuthOrOutageDetector(detectorType);
     const existing = nextMap[detectorType];
+
+    if (isNoisy && excluded) {
+      // Auth and outage detectors (e.g. oauth_org_not_allowed, HTTP 401/403)
+      // stay visible and unshadowed so real outages are never silently muted.
+      unshadowedHighFireDetectors.push({
+        detectorType,
+        label: getDetectorLabel(detectorType),
+        fires,
+        checks,
+        fireRate,
+        falsePositives,
+        falseNegatives,
+        restoredNoisy: false,
+        excludedFromShadow: true,
+      });
+      continue;
+    }
 
     if (isNoisy) {
       if (existing?.restoredAtIso) {
@@ -228,6 +278,7 @@ export function evaluateDetectorQuarantine(
           falsePositives,
           falseNegatives,
           restoredNoisy: true,
+          ...(existing.liveForwardBaselineIso ? { liveForwardBaselineIso: existing.liveForwardBaselineIso } : {}),
         });
         continue;
       }
@@ -240,7 +291,7 @@ export function evaluateDetectorQuarantine(
         }
         activeQuarantines.push(nextMap[detectorType]!);
       } else {
-        const entry: QuarantineEntry = {
+        const entry: QuarantineRecord = {
           detectorType,
           fireRate,
           fires,
@@ -301,16 +352,42 @@ function isDefaultBrowserStorage(storage: StorageLike | null): boolean {
  */
 export async function hydrateDetectorQuarantine(
   storage: StorageLike | null = defaultStorage(),
-): Promise<Record<string, QuarantineEntry>> {
+): Promise<Record<string, QuarantineRecord>> {
   const local = loadQuarantineMap(storage);
   if (typeof window === 'undefined' || typeof fetch !== 'function') return local;
   try {
     const res = await getDetectorQuarantine();
     if (!res?.entries || typeof res.entries !== 'object') return local;
-    const merged: Record<string, QuarantineEntry> = { ...local };
+    const merged: Record<string, QuarantineRecord> = { ...local };
     for (const [key, entry] of Object.entries(res.entries)) {
       if (!isSafeObjectKey(key) || !entry || entry.detectorType !== key) continue;
-      merged[key] = entry;
+      if (isAuthOrOutageDetector(key)) {
+        delete merged[key];
+        continue;
+      }
+      const priorLocal = Object.hasOwn(local, key) ? local[key] : undefined;
+      const localRestoredMs = priorLocal?.restoredAtIso ? Date.parse(priorLocal.restoredAtIso) : NaN;
+      const serverRestoredMs = entry.restoredAtIso ? Date.parse(entry.restoredAtIso) : NaN;
+      const serverShadowedMs = entry.shadowedAtIso ? Date.parse(entry.shadowedAtIso) : NaN;
+      const serverRequarantinedAfterRestore = Number.isFinite(localRestoredMs)
+        && Number.isFinite(serverShadowedMs)
+        && serverShadowedMs > localRestoredMs;
+      const keepLocalRestore = Number.isFinite(localRestoredMs)
+        && !serverRequarantinedAfterRestore
+        && (!Number.isFinite(serverRestoredMs) || localRestoredMs >= serverRestoredMs);
+      const keepBaseline = priorLocal?.liveForwardBaselineIso
+        && (!entry.restoredAtIso || entry.restoredAtIso === priorLocal.restoredAtIso);
+      merged[key] = keepLocalRestore
+        ? {
+          ...entry,
+          restoredAtIso: priorLocal!.restoredAtIso,
+          ...(priorLocal!.liveForwardBaselineIso
+            ? { liveForwardBaselineIso: priorLocal!.liveForwardBaselineIso }
+            : {}),
+        }
+        : keepBaseline
+          ? { ...entry, liveForwardBaselineIso: priorLocal.liveForwardBaselineIso }
+          : entry;
     }
     saveQuarantineMap(merged, storage);
     emitQuarantineUpdated();
@@ -321,23 +398,59 @@ export async function hydrateDetectorQuarantine(
 }
 
 /**
- * Manually restore a quarantined detector and record an idempotent policy
- * `GuardedEvent` so the override appears in the Canonical Audit Log.
+ * Return the recorded live-forward baseline timestamp for a restored detector,
+ * or `null` when none exists.
+ */
+export function getLiveForwardBaselineIso(
+  detectorType: string,
+  storage: StorageLike | null = defaultStorage(),
+): string | null {
+  if (!isSafeObjectKey(detectorType)) return null;
+  const map = loadQuarantineMap(storage);
+  const entry = Object.hasOwn(map, detectorType) ? map[detectorType] : undefined;
+  return entry?.liveForwardBaselineIso ?? null;
+}
+
+/**
+ * Decide whether a finding should trigger a new Inbox notification under a
+ * detector's live-forward restore baseline. Previously open findings stay
+ * visible where they are, while only findings detected strictly after the
+ * baseline timestamp qualify as fresh Inbox notifications.
+ */
+export function shouldNotifyInboxLiveForward(
+  detectorType: string,
+  detectedAtMs: number,
+  storage: StorageLike | null = defaultStorage(),
+): boolean {
+  const baselineIso = getLiveForwardBaselineIso(detectorType, storage);
+  if (!baselineIso) return true;
+  const baselineMs = Date.parse(baselineIso);
+  if (!Number.isFinite(baselineMs)) return true;
+  return detectedAtMs > baselineMs;
+}
+
+/**
+ * Manually restore a quarantined detector with a live-forward baseline
+ * timestamp so previously open findings remain visible without triggering an
+ * Inbox backfill storm, and record an idempotent policy `GuardedEvent` in the
+ * Canonical Audit Log.
  * The detector stays unshadowed until `expiresAtIso` passes, then re-evaluates.
  */
 export function restoreQuarantinedDetector(
   detectorType: string,
   nowMs = Date.now(),
   storage: StorageLike | null = defaultStorage(),
-): QuarantineEntry | null {
+): QuarantineRecord | null {
   if (!isSafeObjectKey(detectorType)) return null;
   const map = loadQuarantineMap(storage);
   const existing = Object.hasOwn(map, detectorType) ? map[detectorType] : undefined;
   if (!existing) return null;
 
-  const updated: QuarantineEntry = {
+  const baselineIso = new Date(nowMs).toISOString();
+  const updated: QuarantineRecord = {
     ...existing,
-    restoredAtIso: new Date(nowMs).toISOString(),
+    restoredAtIso: baselineIso,
+    liveForwardBaselineIso: baselineIso,
   };
   map[detectorType] = updated;
   saveQuarantineMap(map, storage);
@@ -350,13 +463,14 @@ export function restoreQuarantinedDetector(
     source: 'policy',
     actor: 'operator',
     state: 'committed',
-    summary: `Restored quarantined detector ${label} (${pct}% fire rate)`,
+    summary: `Restored quarantined detector ${label} (${pct}% fire rate; live-forward baseline ${baselineIso})`,
     nowMs,
     details: {
       detectorType,
       fires: existing.fires,
       checks: existing.checks,
       ttlDays: existing.ttlDays,
+      liveForwardBaselineIso: baselineIso,
     },
   });
 

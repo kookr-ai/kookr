@@ -49,7 +49,7 @@ export function DetectorQuarantinePanel({
   const telemetry = useAnomalyTelemetry(30_000, shouldPoll);
   const breakers = useKookrStore((state) => state.circuitBreakers);
   const [policyRevision, setPolicyRevision] = useState(0);
-  const [lastRestoredLabel, setLastRestoredLabel] = useState<string | null>(null);
+  const [lastRestoredNotice, setLastRestoredNotice] = useState<{ label: string; baselineIso: string } | null>(null);
 
   const effectiveStats = shouldPoll ? telemetry.stats : statsProp;
 
@@ -67,7 +67,10 @@ export function DetectorQuarantinePanel({
   function handleRestore(detectorType: string): void {
     const updated = restoreQuarantinedDetector(detectorType, Date.now());
     if (updated) {
-      setLastRestoredLabel(getDetectorLabel(detectorType));
+      setLastRestoredNotice({
+        label: getDetectorLabel(detectorType),
+        baselineIso: updated.liveForwardBaselineIso ?? updated.restoredAtIso ?? new Date().toISOString(),
+      });
       setPolicyRevision((rev) => rev + 1);
     }
   }
@@ -94,9 +97,17 @@ export function DetectorQuarantinePanel({
         </div>
       )}
 
-      {lastRestoredLabel && (
-        <div className="quarantine-feedback" role="status">
-          <span>{`Restored ${lastRestoredLabel}. Recorded in Audit Log.`}</span>
+      {lastRestoredNotice && (
+        <div
+          className="quarantine-feedback"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="quarantine-restore-notice"
+        >
+          <span>
+            {`Restored ${lastRestoredNotice.label}. Recorded in Audit Log. Live-forward restore active from ${lastRestoredNotice.baselineIso} (existing findings stay visible; no Inbox backfill).`}
+          </span>
           {onOpenAuditLog && (
             <button
               type="button"
@@ -180,7 +191,20 @@ export function DetectorQuarantinePanel({
           {evaluation.unshadowedHighFireDetectors.map((row) => (
             <div key={row.detectorType} className="quarantine-row">
               <span className="quarantine-row__name">{row.label}</span>
-              <Badge tone="degraded" icon={false}>Restored · noisy</Badge>
+              {row.excludedFromShadow ? (
+                <Badge tone="critical" icon="lock">
+                  Auth/Outage · unshadowed
+                </Badge>
+              ) : (
+                <Badge
+                  tone="degraded"
+                  icon={false}
+                >
+                  {row.liveForwardBaselineIso
+                    ? 'Restored · live-forward'
+                    : 'Restored · noisy'}
+                </Badge>
+              )}
               <span className="quarantine-row__rate quarantine-row__rate--noisy">
                 {formatRate(row.fireRate)}
               </span>

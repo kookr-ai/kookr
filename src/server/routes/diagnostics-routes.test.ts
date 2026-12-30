@@ -7743,4 +7743,144 @@ describe('diagnostics routes', () => {
     });
   });
 
+  describe('GET /api/health rollup (I-08)', () => {
+    test('returns HTTP 200 with rollup ok when no faults are seeded', async () => {
+      const taskStore = new TaskStore();
+      const backend = new FakeTerminalBackend();
+      const scheduleService = {
+        getStatusSnapshot: () => ({
+          timezone: 'UTC',
+          catchUpMode: 'auto' as const,
+          catchUpEnabled: true,
+          schedulerHealthy: true,
+          schedulesPausedByFailure: [],
+        }),
+      } as unknown as RouteDeps['scheduleService'];
+
+      const res = await mkApp({
+        taskStore,
+        queue: new AttentionQueue(),
+        buildInfo: {} as never,
+        terminalBackend: backend,
+        getQuotaPollerHealth: () => ({
+          state: 'healthy',
+          lastError: null,
+          currentIntervalMs: 60_000,
+          consecutiveFailures: 0,
+        }),
+        scheduleService,
+      }).request('/api/health');
+
+      expect(res.status).toBe(200);
+      const body = await res.json() as {
+        status: string;
+        rollup: { status: string; reasons: string[] };
+        schedules: { pausedByFailureCount: number; timeoutPausedCount: number };
+      };
+      expect(body.status).toBe('ok');
+      expect(body.rollup).toEqual({ status: 'ok', reasons: [] });
+      expect(body.schedules.pausedByFailureCount).toBe(0);
+      expect(body.schedules.timeoutPausedCount).toBe(0);
+    });
+
+    test('returns HTTP 200 with rollup degraded when seeded faults are present and distinguishes timeout-paused counts', async () => {
+      const taskStore = new TaskStore();
+      const queue = new AttentionQueue();
+      const hung = taskStore.createTask('Hung task', '/repo');
+      taskStore.addSession(hung.id, {
+        tmuxSession: 'kookr-hung', agentType: 'claude-code', cwd: '/repo', createdAt: new Date(),
+      });
+      queue.enqueue('kookr-hung', anomaly({
+        agentId: 'kookr-hung',
+        type: 'stale_agent',
+      }));
+      const backend = new FakeTerminalBackend();
+      const origStats = backend.getStats.bind(backend);
+      backend.getStats = () => ({
+        ...origStats(),
+        errorCount: 2,
+      });
+      const scheduleService = {
+        getStatusSnapshot: () => ({
+          timezone: 'UTC',
+          catchUpMode: 'auto' as const,
+          catchUpEnabled: true,
+          schedulerHealthy: true,
+          schedulesPausedByFailure: [
+            {
+              id: 'sched-t1',
+              name: 'Timeout Sweep 1',
+              consecutiveFailures: 3,
+              lastTerminalReason: {
+                reasonCode: 'timeout' as const,
+                source: 'watchdog' as const,
+                at: '2026-12-30T10:00:00.000Z',
+              },
+            },
+            {
+              id: 'sched-f1',
+              name: 'Other Failure Sweep',
+              consecutiveFailures: 3,
+            },
+          ],
+        }),
+      } as unknown as RouteDeps['scheduleService'];
+
+      const res = await mkApp({
+        taskStore,
+        queue,
+        buildInfo: {} as never,
+        terminalBackend: backend,
+        getQuotaPollerHealth: () => ({
+          state: 'auth_failed',
+          lastError: 'token rejected',
+          currentIntervalMs: 300_000,
+          consecutiveFailures: 4,
+        }),
+        scheduleService,
+      }).request('/api/health');
+
+      expect(res.status).toBe(200);
+      const body = await res.json() as {
+        status: string;
+        rollup: { status: string; reasons: string[] };
+        schedules: { pausedByFailureCount: number; timeoutPausedCount: number };
+      };
+      expect(body.status).toBe('ok');
+      expect(body.rollup.status).toBe('degraded');
+      expect(body.rollup.reasons).toContain('terminal_backend_errors:2');
+      expect(body.rollup.reasons).toContain('quota_poller:auth_failed');
+      expect(body.rollup.reasons).toContain('schedules_paused_by_failure:2 (1 timeout-paused)');
+      expect(body.rollup.reasons).toContain('hung_suspect:1');
+      expect(body.schedules.pausedByFailureCount).toBe(2);
+      expect(body.schedules.timeoutPausedCount).toBe(1);
+    });
+
+    test('marks rollup outage on fatal terminalBackend error while keeping HTTP 200 liveness', async () => {
+      const taskStore = new TaskStore();
+      const backend = new FakeTerminalBackend();
+      const origStats = backend.getStats.bind(backend);
+      backend.getStats = () => ({
+        ...origStats(),
+        lastError: { kind: 'manifest-corrupt', message: 'corrupt', at: Date.now() },
+      });
+
+      const res = await mkApp({
+        taskStore,
+        queue: new AttentionQueue(),
+        buildInfo: {} as never,
+        terminalBackend: backend,
+      }).request('/api/health');
+
+      expect(res.status).toBe(200);
+      const body = await res.json() as {
+        status: string;
+        rollup: { status: string; reasons: string[] };
+      };
+      expect(body.status).toBe('ok');
+      expect(body.rollup.status).toBe('outage');
+      expect(body.rollup.reasons).toContain('terminal_backend_error');
+    });
+  });
+
 });

@@ -13,7 +13,7 @@ import {
 } from '../../presentation.js';
 import { useKookrStore } from '../../store/useStore.js';
 import type { SchedulePrefill } from '../SchedulesDialog.js';
-import { Tooltip } from '../Tooltip.js';
+import { Tooltip, formatTooltipPreview } from '../Tooltip.js';
 import { CoordinatorTaskChipView, coordinatorChipForTask } from '../CoordinatorSurfaces.js';
 import { ChildRollupPill } from '../RelatedTasksSection.js';
 import { agentProjectLabel, agentProjectColor, type QueueDeleteTaskHandler } from './shared.js';
@@ -395,7 +395,7 @@ export function CompletedRow({ agent, selected, send, pendingDeletion, onQueueDe
   const hasFooterExtras = Boolean(agent.ralphLoop || agent.chain || coordinatorChip);
 
   return (
-    <Tooltip text={agent.description}>
+    <Tooltip text={formatTooltipPreview(agent.description)}>
       <div
         className={`completed-row signal-card-container${selected ? ' selected' : ''} ${rowVariant}${deliveredThenHungClass}${pendingDeletion ? ' pending-deletion' : ''}`}
         onClick={selectCompletedAgent}

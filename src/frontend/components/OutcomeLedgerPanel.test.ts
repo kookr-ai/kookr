@@ -275,7 +275,56 @@ describe('OutcomeLedgerPanel', () => {
     expect(feedback).toBeTruthy();
     expect(feedback?.querySelector('strong')?.textContent).toBe('80%');
     expect(feedback?.querySelector('.outcome-metric-detail')?.textContent)
-      .toBe('👍 12 / 👎 3 · n=15 · 50% coverage');
+      .toBe('12 up / 3 down · n=15 · 50% coverage');
+    expect(el.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
+  });
+
+  test('feedback tile guards low-sample rates (n < 5) and never coerces unpriced/agy-cli/0-coverage cost to $0.00', async () => {
+    vi.mocked(fetch).mockImplementation(() => Promise.resolve(fetchResponse(response({
+      summary: {
+        ...response().summary,
+        taskCount: 4,
+        thumbsUp: 2,
+        thumbsDown: 1,
+        thumbsUpRate: 2 / 3,
+        feedbackCoverage: 0.75,
+        totalKnownCostUsd: 0,
+      },
+      quality: {
+        ...response().quality,
+        costKnownTasks: 0,
+        zeroCostTasks: 0,
+        missingCostTasks: 4,
+        costCoverage: 0,
+      },
+      byAgent: [{
+        agentType: 'agy-cli',
+        taskCount: 3,
+        completedTaskCount: 3,
+        terminalTaskCount: 3,
+        completionRate: 1,
+        totalKnownCostUsd: 0,
+        costCoverage: 0,
+        medianDurationMs: 1000,
+        p95DurationMs: 2000,
+        thumbsUpRate: 1,
+      }],
+    }))));
+    const el = mount();
+
+    await flush();
+
+    const metricFor = (label: string) => Array.from(el.querySelectorAll('.outcome-metric')).find(
+      (metric) => metric.querySelector('.outcome-metric-label')?.textContent === label,
+    );
+    expect(metricFor('feedback')?.querySelector('strong')?.textContent).toBe('2/3 (low sample)');
+    expect(metricFor('feedback')?.querySelector('.outcome-metric-detail')?.textContent)
+      .toBe('2 up / 1 down · n=3 · 75% coverage');
+    expect(metricFor('known cost')?.querySelector('strong')?.textContent).toBe('Unpriced (4 runs)');
+    expect(metricFor('known cost')?.querySelector('strong')?.textContent).not.toBe('$0.00');
+    expect(el.querySelector('.outcome-agent-table tbody tr')?.textContent).toContain('Unpriced (3 runs)');
+    expect(el.querySelector('.outcome-agent-table thead')?.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
+    expect(el.querySelector('.outcome-metrics-grid')?.getAttribute('data-metric-count')).toBe('9');
   });
 
   test('feedback tile with zero votes shows unknown, not a 100% rate (issue #3298)', async () => {
@@ -1161,14 +1210,13 @@ describe('OutcomeLedgerPanel', () => {
     const verified = metricFor('verified')?.querySelector('.outcome-delta');
     expect(verified?.classList.contains('flat')).toBe(true);
     expect(verified?.getAttribute('aria-label')).toBe('no change vs previous 7d');
-    // costCoverage delta +0.15 → up 15pp, with a symmetric accessible label.
-    const cost = metricFor('known cost')?.querySelector('.outcome-delta');
-    expect(cost?.classList.contains('up')).toBe(true);
-    expect(cost?.textContent).toContain('15pp');
-    expect(cost?.getAttribute('aria-label')).toBe('up 15 percentage points vs previous 7d');
+    // costCoverage is omitted from the currency `known cost` tile (never attach a pp badge to $).
+    const costDelta = metricFor('known cost')?.querySelector('.outcome-delta');
+    expect(costDelta).toBeNull();
     // role="img" must be present or the aria-label is dropped on a generic span.
-    expect(cost?.getAttribute('role')).toBe('img');
     expect(completedDelta?.getAttribute('role')).toBe('img');
+    // Fixture has costKnownTasks=1, costCoverage=0.25, completedTaskCount=2 so $/completed renders (10 tiles).
+    expect(el.querySelector('.outcome-metrics-grid')?.getAttribute('data-metric-count')).toBe('10');
     // The comparison note explains the baseline.
     expect(el.querySelector('.outcome-comparison-note')?.textContent).toContain('vs previous 7d');
     expect(el.querySelector('.outcome-comparison-note')?.textContent).toContain('5 prior tasks');
@@ -1203,6 +1251,10 @@ describe('OutcomeLedgerPanel', () => {
   });
 
   test('renders a null metric delta as unavailable rather than a zero change (issue #2784)', async () => {
+    const base = response();
+    vi.mocked(fetch).mockImplementation(() => Promise.resolve(fetchResponse(response({
+      summary: { ...base.summary, thumbsUp: 4, thumbsDown: 2, thumbsUpRate: 4 / 6 },
+    }))));
     const el = mount();
 
     await flush();

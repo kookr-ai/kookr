@@ -3,9 +3,13 @@ import type { ScheduleResponse } from '../../../shared/protocol.js';
 import {
   DORMANT_THRESHOLD_MS,
   classifySchedule,
+  computePausedScheduleBreakdown,
   formatDedupedLastRun,
   formatHumanCadence,
+  getAuthOutageResumeReason,
+  getSchedulePauseBadgeMeta,
   getSchedulePauseReason,
+  isAuthOutageSchedule,
   partitionSchedules,
 } from './schedule-lifecycle.js';
 
@@ -94,5 +98,73 @@ describe('schedule-lifecycle', () => {
     });
     expect(formatDedupedLastRun(checkOnly, NOW)).toBe('checked 2h ago');
     expect(formatDedupedLastRun(makeSchedule({ lastRunAt: undefined, lastCronEvaluatedAt: undefined }), NOW)).toBe('never run');
+  });
+
+  test('maps oauth_org_not_allowed, timeout-paused, and user-paused badges distinctly and computes honest breakdown', () => {
+    const oauthSched = makeSchedule({
+      id: 'sched-oauth',
+      enabled: false,
+      latestExecution: {
+        executionToken: 'tok-oauth',
+        evaluatedAt: new Date(NOW).toISOString(),
+        trigger: 'cron',
+        outcome: 'dispatch_failed',
+        reasonCode: 'auth_expired',
+        message: 'Relay rejected credentials: oauth_org_not_allowed',
+      },
+    });
+    expect(isAuthOutageSchedule(oauthSched)).toBe(true);
+    expect(getSchedulePauseReason(oauthSched)).toBe('PAUSED: Auth Outage (oauth_org_not_allowed)');
+    expect(getAuthOutageResumeReason(oauthSched)).toContain('oauth_org_not_allowed');
+    expect(getSchedulePauseBadgeMeta(oauthSched)).toMatchObject({
+      category: 'auth_outage',
+      icon: 'lock',
+      tone: 'critical',
+    });
+
+    const timeoutPaused = Array.from({ length: 8 }, (_, idx) => makeSchedule({
+      id: `sched-timeout-${idx}`,
+      enabled: false,
+      operatorHold: true,
+      holdSource: 'daemon',
+      stopReason: 'consecutive_failures',
+      consecutiveFailures: 3,
+      latestExecution: {
+        executionToken: `tok-t-${idx}`,
+        evaluatedAt: new Date(NOW).toISOString(),
+        trigger: 'cron',
+        outcome: 'cancelled',
+        terminalReason: {
+          reasonCode: 'timeout',
+          source: 'watchdog',
+          at: new Date(NOW).toISOString(),
+        },
+      },
+    }));
+    const userPaused = Array.from({ length: 48 }, (_, idx) => makeSchedule({
+      id: `sched-user-${idx}`,
+      enabled: false,
+      operatorHold: true,
+      holdSource: 'operator',
+    }));
+
+    expect(getSchedulePauseReason(timeoutPaused[0]!)).toBe('PAUSED: timeout-paused');
+    expect(getSchedulePauseBadgeMeta(timeoutPaused[0]!)).toMatchObject({
+      category: 'timeout_paused',
+      icon: 'clock',
+      tone: 'degraded',
+    });
+    expect(getSchedulePauseBadgeMeta(userPaused[0]!)).toMatchObject({
+      category: 'user_paused',
+      icon: 'pin',
+      status: 'neutral',
+    });
+
+    const breakdown = computePausedScheduleBreakdown([...userPaused, ...timeoutPaused]);
+    expect(breakdown.userPaused).toBe(48);
+    expect(breakdown.timeoutPaused).toBe(8);
+    expect(breakdown.totalPaused).toBe(56);
+    expect(breakdown.label).toBe('48 user-paused + 8 timeout-paused');
+    expect(breakdown.summary).toBe('8 timeout-paused of 56 paused');
   });
 });

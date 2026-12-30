@@ -284,4 +284,116 @@ describe('SchedulesLifecycleView', () => {
     });
     expect(onLaunch).not.toHaveBeenCalled();
   });
+
+  test('defaults to Paused tab when active is empty, separates counts honestly, gates +$5 cap, and blocks OAuth resume via aria-disabled', async () => {
+    const oauthSchedule = makeSchedule({
+      id: 'sched-oauth',
+      name: 'OAuth Relay Job',
+      enabled: false,
+      operatorHold: true,
+      holdSource: 'daemon',
+      latestExecution: {
+        executionToken: 'tok-oauth',
+        evaluatedAt: new Date(NOW).toISOString(),
+        trigger: 'cron',
+        outcome: 'dispatch_failed',
+        reasonCode: 'auth_expired',
+        message: 'Relay rejected credentials: oauth_org_not_allowed',
+      },
+    });
+    const timeoutSchedule = makeSchedule({
+      id: 'sched-timeout',
+      name: 'Timeout Sweep',
+      enabled: false,
+      operatorHold: true,
+      holdSource: 'daemon',
+      stopReason: 'consecutive_failures',
+      consecutiveFailures: 3,
+      latestExecution: {
+        executionToken: 'tok-timeout',
+        evaluatedAt: new Date(NOW).toISOString(),
+        trigger: 'cron',
+        outcome: 'cancelled',
+        terminalReason: {
+          reasonCode: 'timeout',
+          source: 'watchdog',
+          at: new Date(NOW).toISOString(),
+        },
+      },
+    });
+    const userPausedSchedule = makeSchedule({
+      id: 'sched-user',
+      name: 'Manual Pause',
+      enabled: false,
+      operatorHold: true,
+      holdSource: 'operator',
+    });
+
+    act(() => {
+      root.render(
+        <SchedulesLifecycleView
+          schedules={[oauthSchedule, timeoutSchedule, userPausedSchedule]}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    // Defaults to Paused tab when paused > 0 and active === 0.
+    expect(container.querySelector('[data-testid="tab-paused"]')?.getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('[data-testid="paused-breakdown-badge"]')?.textContent).toBe(
+      '1 user-paused + 1 timeout-paused + 1 auth outage',
+    );
+    expect(container.querySelector('[data-testid="paused-tab-summary"]')?.textContent).toContain(
+      '1 timeout-paused of 3 paused',
+    );
+
+    // Clear separation via non-color badge categories.
+    expect(container.querySelector('[data-testid="schedule-card-sched-oauth"]')?.getAttribute('data-pause-category')).toBe('auth_outage');
+    expect(container.querySelector('[data-testid="schedule-card-sched-timeout"]')?.getAttribute('data-pause-category')).toBe('timeout_paused');
+    expect(container.querySelector('[data-testid="schedule-card-sched-user"]')?.getAttribute('data-pause-category')).toBe('user_paused');
+
+    // Never show +$5 cap on non-budget-cap or OAuth pauses.
+    expect(container.querySelector('[data-testid="breaker-resume-btn"]')?.textContent).toBe('Resume');
+    expect(container.textContent).not.toContain('+$5 cap');
+
+    // OAuth Resume uses aria-disabled="true" + inline reason and never calls setScheduleEnabled.
+    const oauthResumeBtn = container.querySelector('[data-testid="schedule-resume-sched-oauth"]') as HTMLButtonElement;
+    expect(oauthResumeBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(oauthResumeBtn.disabled).toBe(false);
+    expect(container.querySelector('[data-testid="schedule-oauth-reason-sched-oauth"]')?.textContent).toContain(
+      'oauth_org_not_allowed',
+    );
+    await act(async () => {
+      oauthResumeBtn.click();
+    });
+    expect(setScheduleEnabled).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="automation-status-notice"]')?.textContent).toContain(
+      'oauth_org_not_allowed',
+    );
+  });
+
+  test('does not display +$5 cap on non-budget error_loop breaker trips', () => {
+    useRuntimeBreakerStore.getState().setDryRun(false);
+    useRuntimeBreakerStore.getState().recordIncident({
+      id: 'sched-loop',
+      name: 'Looping Sweep',
+      spendUsd: 1,
+      hardCapUsd: 20,
+      identicalErrorCount: 3,
+      cpuPercent: 20,
+      nowMs: NOW,
+    });
+
+    act(() => {
+      root.render(
+        <SchedulesLifecycleView
+          schedules={[makeSchedule({ id: 'sched-loop', name: 'Looping Sweep', enabled: false })]}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="breaker-resume-btn"]')?.textContent).toBe('Resume');
+    expect(container.textContent).not.toContain('+$5 cap');
+  });
 });

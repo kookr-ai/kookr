@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import {
+  computeReceiptVerificationStats,
   deriveDeterministicReceipt,
+  humanizeEvidenceSource,
   isReceiptMergeGateBlocked,
 } from './completion-receipt.js';
 
@@ -72,5 +74,28 @@ describe('deterministic completion receipt (I-07)', () => {
     });
     expect(withGap.status).toBe('unverified');
     expect(withGap.gateBlocked).toBe(true);
+  });
+
+  test('humanizes evidenceSource enum slugs and excludes waived receipts from verified numerator and denominator', () => {
+    expect(humanizeEvidenceSource('transcript-exits+diffstat')).toBe('Command exit codes & diffstat');
+    expect(humanizeEvidenceSource('digest-missing')).toBe('No completion digest recorded');
+
+    const stats = computeReceiptVerificationStats([
+      { status: 'verified' },
+      { status: 'unverified' },
+      { status: 'missing-digest' },
+      { status: 'failed' },
+      { status: 'missing-digest', waived: true },
+    ]);
+    expect(stats).toEqual({
+      verified: 1,
+      waived: 1,
+      unverified: 1,
+      missingDigest: 1,
+      failed: 1,
+      attention: 3,
+      denominator: 4,
+      verifiedRate: 0.25,
+    });
   });
 });

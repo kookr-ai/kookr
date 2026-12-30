@@ -33,6 +33,7 @@
 
   @media (min-width: 1440px) {
     .topbar .quota-pill {
+      width: 230px;
       max-width: 230px;
       flex: 0 1 230px;
     }
@@ -40,6 +41,7 @@
 
   @media (min-width: 768px) and (max-width: 1439px) {
     .topbar .quota-pill {
+      width: 164px;
       max-width: 164px;
       flex: 0 1 164px;
     }
@@ -208,6 +210,82 @@
     border-color: var(--truth-critical-border, rgba(248, 113, 113, 0.4));
     background: var(--truth-critical-bg, rgba(248, 113, 113, 0.12));
     color: var(--truth-critical-fg, #f87171);
+  }
+
+  .insights-parity-diffs {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--truth-critical-border, rgba(248, 113, 113, 0.4));
+    border-radius: 8px;
+    background: var(--truth-critical-bg, rgba(248, 113, 113, 0.12));
+    color: var(--truth-critical-fg, #f87171);
+    font-size: 12px;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .insights-parity-diffs__title {
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .insights-parity-diffs__list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding-left: 16px;
+  }
+
+  .insights-parity-diffs__item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    color: var(--text-v2-bright, #e8edf5);
+  }
+
+  .insights-parity-diffs__field {
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--truth-critical-border, rgba(248, 113, 113, 0.4));
+    background: var(--surface-panel, #10151f);
+    color: var(--truth-critical-fg, #f87171);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+  }
+
+  /* Balanced OutcomeLedgerPanel grid: prevents orphan KPI #10 in 3-col layout. */
+  .outcome-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .outcome-metrics-grid > .outcome-metric:last-child:nth-child(3n + 1) {
+    grid-column: 1 / -1;
+  }
+
+  @media (max-width: 640px) {
+    .outcome-metrics-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .outcome-metrics-grid > .outcome-metric:last-child:nth-child(3n + 1) {
+      grid-column: auto;
+    }
+
+    .outcome-metrics-grid > .outcome-metric:last-child:nth-child(2n + 1) {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .outcome-inline-icon {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
 
   /* --- 4-card unit-locked KPI grid --- */
@@ -735,7 +813,7 @@
     gap: 12px;
   }
 
-  /* --- OperationsPanel 4-tab layout --- */
+  /* --- OperationsPanel 3-tab layout --- */
   .operations-panel__tabs {
     display: flex;
     align-items: center;

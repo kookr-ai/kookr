@@ -218,7 +218,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function clickTab(el: HTMLElement, tabId: 'outcomes' | 'health' | 'audit' | 'maintenance') {
+async function clickTab(el: HTMLElement, tabId: 'health' | 'audit' | 'maintenance') {
   const tab = el.querySelector<HTMLButtonElement>(`#operations-tab-${tabId}`);
   expect(tab).toBeTruthy();
   await act(async () => {
@@ -235,16 +235,16 @@ describe('OperationsPanel', () => {
     const title = el.querySelector<HTMLElement>('#operations-panel-title');
 
     expect(el.textContent).toContain('Diagnostics');
-    expect(el.querySelector('#operations-tab-outcomes')?.getAttribute('aria-selected')).toBe('true');
-    expect(el.textContent).toContain('Outcome Scoreboard');
-    expect(el.textContent).toContain('zero-cost');
+    expect(el.querySelector('#operations-tab-outcomes')).toBeNull();
+    expect(el.textContent).not.toContain('Outcomes & Cost');
+    expect(el.textContent).not.toContain('Outcome Scoreboard');
+    expect(el.querySelector('#operations-tab-health')?.getAttribute('aria-selected')).toBe('true');
     expect(dialog?.getAttribute('role')).toBe('dialog');
     expect(dialog?.getAttribute('aria-modal')).toBe('true');
     expect(dialog?.getAttribute('aria-labelledby')).toBe(title?.id);
     expect(title?.textContent).toBe('Diagnostics');
     expect(document.activeElement).toBe(el.querySelector('.operations-panel-close'));
 
-    await clickTab(el, 'health');
     expect(el.textContent).toContain('No detection checks recorded yet');
     expect(el.textContent).toContain('Friction Calibration');
     expect(el.textContent).toContain('Finding Evidence');

@@ -1018,8 +1018,34 @@ export function registerDiagnosticsRoutes(app: Hono, deps: RouteDeps): void {
       hookLag: hookLagFreshnessFromSnapshot(hookIngestionSnapshot, controlPlaneNowMs),
     });
 
+    const scheduleStatusSnapshot = deps.scheduleService?.getStatusSnapshot();
+    const schedulesPausedByFailureRows = scheduleStatusSnapshot?.schedulesPausedByFailure ?? [];
+    const schedulesPausedByFailureCount = schedulesPausedByFailureRows.length;
+    const schedulesTimeoutPausedCount = schedulesPausedByFailureRows.filter(
+      (row) => row.lastTerminalReason?.reasonCode === 'timeout',
+    ).length;
+    const schedulesHealthBlock = scheduleStatusSnapshot
+      ? {
+          ...scheduleStatusSnapshot,
+          pausedByFailureCount: schedulesPausedByFailureCount,
+          timeoutPausedCount: schedulesTimeoutPausedCount,
+        }
+      : undefined;
+    const terminalBackendStatus = backendWriteStats
+      ? deriveTerminalBackendStatus(backendWriteStats)
+      : undefined;
+    const healthRollup = computeHealthRollup({
+      terminalBackendStatus,
+      terminalBackendErrorCount: backendWriteStats?.errorCount,
+      quotaPoller: quotaPollerBlock,
+      schedulesPausedByFailureCount,
+      schedulesTimeoutPausedCount,
+      hungSuspectCount: capacity.byClass.hungSuspect,
+    });
+
     return {
       status: 'ok',
+      rollup: healthRollup,
       agents: tasks.length,
       build: buildInfo,
       ...(servingSha ? { sha: servingSha, gitSha: servingSha } : {}),
@@ -1084,7 +1110,7 @@ export function registerDiagnosticsRoutes(app: Hono, deps: RouteDeps): void {
       // state only — externalUnitStatus is always "unknown" (no systemctl probe).
       ...(systemdNotifierBlock ? { systemdNotifier: systemdNotifierBlock } : {}),
       ...(viewerBroadcasterBlock ? { viewerBroadcaster: viewerBroadcasterBlock } : {}),
-      ...(deps.scheduleService ? { schedules: deps.scheduleService.getStatusSnapshot() } : {}),
+      ...(schedulesHealthBlock ? { schedules: schedulesHealthBlock } : {}),
       ...(deps.umbrellaChainAdvancer
         ? { umbrellaChains: deps.umbrellaChainAdvancer.getHealthSnapshot() }
         : {}),
@@ -1336,6 +1362,11 @@ export function registerDiagnosticsRoutes(app: Hono, deps: RouteDeps): void {
     const mirror = deps.kookrDir ? readLastGoodHealth(deps.kookrDir, { now: nowMs }) : null;
     if (mirror) {
       const body: Record<string, unknown> = { ...mirror.snapshot.health };
+      const mirrorRollup = body.rollup as HealthRollup | undefined;
+      body.rollup = {
+        status: mirrorRollup?.status === 'outage' ? 'outage' : 'degraded',
+        reasons: Array.from(new Set([...(mirrorRollup?.reasons ?? []), 'health_assembly_timeout'])),
+      } satisfies HealthRollup;
       body.controlPlane = buildControlPlaneCollectionBlock({
         source: 'last-good',
         collectedAtMs: mirror.mtimeMs,
@@ -1348,6 +1379,10 @@ export function registerDiagnosticsRoutes(app: Hono, deps: RouteDeps): void {
     }
     return {
       status: 'ok',
+      rollup: {
+        status: 'degraded',
+        reasons: ['health_assembly_timeout'],
+      } satisfies HealthRollup,
       controlPlane: buildControlPlaneCollectionBlock({
         source: 'unavailable',
         collectedAtMs: null,
@@ -2240,6 +2275,80 @@ function parseTerminalOutcomeWindowMs(windowMsRaw?: string, hoursRaw?: string): 
     if (Number.isFinite(parsed) && parsed > 0) ms = parsed * 60 * 60 * 1000;
   }
   return Math.min(Math.max(ms, 60 * 1000), TERMINAL_OUTCOME_MAX_WINDOW_MS);
+}
+
+/**
+ * Additive aggregate status rollup published on `GET /api/health.rollup`
+ * while keeping top-level HTTP 200 and `status: "ok"` strictly as liveness.
+ *
+ * Surfaces non-fatal operational faults (terminal backend errors, quota poller
+ * backoff/auth failures, failure-paused schedules including timeout-paused
+ * counts, and hung-suspect capacity slots) without breaking liveness probes.
+ */
+export interface HealthRollup {
+  status: 'ok' | 'degraded' | 'outage';
+  reasons: string[];
+}
+
+export interface HealthRollupInput {
+  terminalBackendStatus?: 'ok' | 'degraded' | 'error';
+  terminalBackendErrorCount?: number;
+  quotaPoller?: {
+    state: string;
+    lastError: string | null;
+    consecutiveFailures: number;
+  };
+  schedulesPausedByFailureCount?: number;
+  schedulesTimeoutPausedCount?: number;
+  hungSuspectCount?: number;
+}
+
+export function computeHealthRollup(input: HealthRollupInput): HealthRollup {
+  const reasons: string[] = [];
+  let status: HealthRollup['status'] = 'ok';
+
+  const markDegraded = (reason: string): void => {
+    reasons.push(reason);
+    if (status === 'ok') status = 'degraded';
+  };
+  const markOutage = (reason: string): void => {
+    reasons.push(reason);
+    status = 'outage';
+  };
+
+  if (input.terminalBackendStatus === 'error') {
+    markOutage('terminal_backend_error');
+  } else if ((input.terminalBackendErrorCount ?? 0) > 0) {
+    markDegraded(`terminal_backend_errors:${input.terminalBackendErrorCount}`);
+  }
+
+  const quotaPoller = input.quotaPoller;
+  if (quotaPoller) {
+    if (quotaPoller.state === 'auth_failed') {
+      markDegraded('quota_poller:auth_failed');
+    } else if (quotaPoller.state === 'backoff') {
+      markDegraded('quota_poller:backoff');
+    } else if (quotaPoller.lastError !== null || quotaPoller.consecutiveFailures > 0) {
+      markDegraded(`quota_poller:${quotaPoller.state}`);
+    }
+  }
+
+  const pausedByFailureCount = input.schedulesPausedByFailureCount ?? 0;
+  const timeoutPausedCount = input.schedulesTimeoutPausedCount ?? 0;
+  if (pausedByFailureCount > 0) {
+    markDegraded(
+      timeoutPausedCount > 0
+        ? `schedules_paused_by_failure:${pausedByFailureCount} (${timeoutPausedCount} timeout-paused)`
+        : `schedules_paused_by_failure:${pausedByFailureCount}`,
+    );
+  }
+
+  const hungSuspectCount = input.hungSuspectCount ?? 0;
+  if (hungSuspectCount > 0) {
+    markDegraded(`hung_suspect:${hungSuspectCount}`);
+  }
+
+  return { status, reasons };
 }
 
 /**

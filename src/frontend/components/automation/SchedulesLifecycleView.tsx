@@ -48,9 +48,12 @@ import {
   type IncidentTimelineStep,
 } from './runtime-circuit-breakers.js';
 import {
+  computePausedScheduleBreakdown,
   formatDedupedLastRun,
   formatHumanCadence,
-  getSchedulePauseReason,
+  getAuthOutageResumeReason,
+  getSchedulePauseBadgeMeta,
+  isAuthOutageSchedule,
   partitionSchedules,
 } from './schedule-lifecycle.js';
 
@@ -377,7 +380,7 @@ export function SchedulesLifecycleView({
   resourceStatus = null,
   agents = [],
   nowMs: nowMsProp,
-  initialTab = 'active',
+  initialTab,
   onOpenSchedules,
   onOpenAuditLog,
   onLaunchPlaybookInDrawer,
@@ -403,7 +406,28 @@ export function SchedulesLifecycleView({
   const markDryRunPreviewed = useRuntimeBreakerStore((s) => s.markDryRunPreviewed);
   const resumeTarget = useRuntimeBreakerStore((s) => s.resumeTarget);
 
-  const [tab, setTab] = useState<ScheduleLifecycleTab>(initialTab);
+  const partition = useMemo(
+    () => partitionSchedules(schedules, nowMs, pausedScheduleIds),
+    [schedules, nowMs, pausedScheduleIds],
+  );
+  const pausedBreakdown = useMemo(
+    () => computePausedScheduleBreakdown(partition.paused, pausedScheduleIds),
+    [partition.paused, pausedScheduleIds],
+  );
+
+  const userPickedTabRef = useRef(initialTab !== undefined);
+  const [tab, setTab] = useState<ScheduleLifecycleTab>(() => (
+    initialTab ?? (partition.paused.length > 0 && partition.active.length === 0 ? 'paused' : 'active')
+  ));
+  const selectTab = useCallback((nextTab: ScheduleLifecycleTab) => {
+    userPickedTabRef.current = true;
+    setTab(nextTab);
+  }, []);
+  useEffect(() => {
+    if (!userPickedTabRef.current && tab === 'active' && partition.paused.length > 0 && partition.active.length === 0) {
+      setTab('paused');
+    }
+  }, [partition.active.length, partition.paused.length, tab]);
   const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
   const [previewResult, setPreviewResult] = useState<DryRunResumePreview | null>(null);
   const [statusNotice, setStatusNotice] = useState<{ tone: 'info' | 'ok' | 'warning' | 'critical'; text: string } | null>(null);
@@ -447,11 +471,6 @@ export function SchedulesLifecycleView({
   const effectivePinned = pinnedProp ?? localPinned;
   const effectiveRecent = recentProp ?? localRecent;
 
-  const partition = useMemo(
-    () => partitionSchedules(schedules, nowMs, pausedScheduleIds),
-    [schedules, nowMs, pausedScheduleIds],
-  );
-
   const playbookHygiene = useMemo(
     () => partitionPlaybooksByHygiene(playbooks, nowMs),
     [playbooks, nowMs],
@@ -494,6 +513,13 @@ export function SchedulesLifecycleView({
   const activeAuditRef = selectedIncident?.auditRef ?? null;
 
   const selectedIncidentTripped = Boolean(selectedIncident && selectedIncident.reason !== null);
+  const selectedIncidentSchedule = selectedIncident
+    ? schedules.find((item) => item.id === selectedIncident.targetId)
+    : undefined;
+  const selectedIncidentAuthOutageReason = selectedIncidentSchedule
+    ? getAuthOutageResumeReason(selectedIncidentSchedule)
+    : null;
+  const isBudgetCapTrip = selectedIncident?.reason === 'hard_cap_usd' && !selectedIncidentAuthOutageReason;
   const selectedPreviewUnlocked = selectedIncident
     ? Object.hasOwn(dryRunPreviewedIds, selectedIncident.id) && Boolean(dryRunPreviewedIds[selectedIncident.id])
     : false;
@@ -564,6 +590,14 @@ export function SchedulesLifecycleView({
   }, [dryRun, handleScheduleDryRun, onRefreshSchedules]);
 
   const handleScheduleResume = useCallback(async (schedule: ScheduleResponse) => {
+    const authOutageReason = getAuthOutageResumeReason(schedule);
+    if (authOutageReason) {
+      setStatusNotice({
+        tone: 'warning',
+        text: authOutageReason,
+      });
+      return;
+    }
     const breakerRecord = Object.hasOwn(pausedScheduleIds, schedule.id) ? pausedScheduleIds[schedule.id] : undefined;
     const matchingIncident = incidents.find((item) => item.targetId === schedule.id && item.reason !== null);
     if (breakerRecord) {
@@ -610,17 +644,18 @@ export function SchedulesLifecycleView({
 
   const handleDryRunPreviewButton = useCallback(() => {
     if (selectedIncident) {
-      const priorOverrideUsd = Object.hasOwn(capOverridesUsd, selectedIncident.targetId)
+      const capBumpUsd = isBudgetCapTrip ? RESUME_CAP_BUMP_USD : 0;
+      const priorOverrideUsd = isBudgetCapTrip && Object.hasOwn(capOverridesUsd, selectedIncident.targetId)
         ? (capOverridesUsd[selectedIncident.targetId] ?? 0)
         : 0;
       const effectiveIncident = priorOverrideUsd > 0 && selectedIncident.hardCapUsd !== null
         ? { ...selectedIncident, hardCapUsd: selectedIncident.hardCapUsd + priorOverrideUsd }
         : selectedIncident;
-      const preview = buildDryRunResumePreview(effectiveIncident, RESUME_CAP_BUMP_USD);
+      const preview = buildDryRunResumePreview(effectiveIncident, capBumpUsd);
       setPreviewResult(preview);
       if (preview.readyToResume) {
         const { auditRef } = markDryRunPreviewed(selectedIncident.id, {
-          capBumpUsd: RESUME_CAP_BUMP_USD,
+          capBumpUsd,
           label: selectedIncident.targetName,
         });
         setStatusNotice({
@@ -646,19 +681,27 @@ export function SchedulesLifecycleView({
       nowMs: Date.now(),
     });
     markDryRunPreviewed(incident.id, {
-      capBumpUsd: RESUME_CAP_BUMP_USD,
+      capBumpUsd: 0,
       label: incident.targetName,
     });
     setSelectedIncidentId(incident.id);
-    setPreviewResult(buildDryRunResumePreview(incident, RESUME_CAP_BUMP_USD));
+    setPreviewResult(buildDryRunResumePreview(incident, 0));
     setStatusNotice({
       tone: 'info',
       text: `Live host dry-run snapshot recorded (audit #${auditRef}).`,
     });
-  }, [capOverridesUsd, liveHost, markDryRunPreviewed, recordIncident, selectedIncident]);
+  }, [capOverridesUsd, isBudgetCapTrip, liveHost, markDryRunPreviewed, recordIncident, selectedIncident]);
 
   const handleResumeWithCapBump = useCallback(async () => {
     if (!selectedIncident || !selectedPreviewUnlocked) return;
+    if (selectedIncidentAuthOutageReason) {
+      setStatusNotice({
+        tone: 'warning',
+        text: selectedIncidentAuthOutageReason,
+      });
+      return;
+    }
+    const capBumpUsd = isBudgetCapTrip ? RESUME_CAP_BUMP_USD : 0;
     const schedule = schedules.find((item) => item.id === selectedIncident.targetId);
     setBusyScheduleId(selectedIncident.targetId);
     try {
@@ -668,7 +711,7 @@ export function SchedulesLifecycleView({
       }
       const { auditRef } = resumeTarget(
         selectedIncident.targetId,
-        RESUME_CAP_BUMP_USD,
+        capBumpUsd,
         selectedIncident.targetName,
         {
           onServerError: (message) => setStatusNotice({
@@ -679,7 +722,9 @@ export function SchedulesLifecycleView({
       );
       setStatusNotice({
         tone: 'ok',
-        text: `Resumed "${selectedIncident.targetName}" with +$${RESUME_CAP_BUMP_USD} cap (audit #${auditRef}).`,
+        text: capBumpUsd > 0
+          ? `Resumed "${selectedIncident.targetName}" with +$${capBumpUsd} cap (audit #${auditRef}).`
+          : `Resumed "${selectedIncident.targetName}" (audit #${auditRef}).`,
       });
       await onRefreshSchedules?.();
     } catch (err) {
@@ -690,7 +735,7 @@ export function SchedulesLifecycleView({
     } finally {
       setBusyScheduleId(null);
     }
-  }, [onRefreshSchedules, onScheduleMutated, resumeTarget, schedules, selectedIncident, selectedPreviewUnlocked]);
+  }, [isBudgetCapTrip, onRefreshSchedules, onScheduleMutated, resumeTarget, schedules, selectedIncident, selectedIncidentAuthOutageReason, selectedPreviewUnlocked]);
 
   const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     if (tab !== 'playbooks') return;
@@ -744,13 +789,15 @@ export function SchedulesLifecycleView({
     ? `Playbooks · ${archivedCount} archived (expired)`
     : 'Playbooks';
 
-  const resumeDisabledReason = !selectedIncident
-    ? 'Select or dry-run a tripped target first'
-    : !selectedIncidentTripped
-      ? 'No breaker trip active on selected evaluation'
-      : !selectedPreviewUnlocked
-        ? 'Run Dry-Run Preview first to unlock resume'
-        : null;
+  const resumeDisabledReason = selectedIncidentAuthOutageReason
+    ? selectedIncidentAuthOutageReason
+    : !selectedIncident
+      ? 'Select or dry-run a tripped target first'
+      : !selectedIncidentTripped
+        ? 'No breaker trip active on selected evaluation'
+        : !selectedPreviewUnlocked
+          ? 'Run Dry-Run Preview first to unlock resume'
+          : null;
 
   return (
     <div
@@ -803,7 +850,7 @@ export function SchedulesLifecycleView({
             role="tab"
             aria-selected={tab === 'active'}
             className={['w3-auto-tab', tab === 'active' ? 'w3-auto-tab--active-ok' : ''].filter(Boolean).join(' ')}
-            onClick={() => setTab('active')}
+            onClick={() => selectTab('active')}
             data-testid="tab-active"
           >
             Active (<span className="tnum">{partition.active.length}</span>)
@@ -813,7 +860,7 @@ export function SchedulesLifecycleView({
             role="tab"
             aria-selected={tab === 'paused'}
             className={['w3-auto-tab', tab === 'paused' ? 'w3-auto-tab--active-warn' : ''].filter(Boolean).join(' ')}
-            onClick={() => setTab('paused')}
+            onClick={() => selectTab('paused')}
             data-testid="tab-paused"
           >
             Paused (<span className="tnum">{partition.paused.length}</span>)
@@ -823,7 +870,7 @@ export function SchedulesLifecycleView({
             role="tab"
             aria-selected={tab === 'dormant'}
             className={['w3-auto-tab', tab === 'dormant' ? 'w3-auto-tab--active-muted' : ''].filter(Boolean).join(' ')}
-            onClick={() => setTab('dormant')}
+            onClick={() => selectTab('dormant')}
             data-testid="tab-dormant"
           >
             Dormant (<span className="tnum">{partition.dormant.length}</span>)
@@ -834,7 +881,7 @@ export function SchedulesLifecycleView({
             role="tab"
             aria-selected={tab === 'playbooks'}
             className={['w3-auto-tab', tab === 'playbooks' ? 'w3-auto-tab--active-info' : ''].filter(Boolean).join(' ')}
-            onClick={() => setTab('playbooks')}
+            onClick={() => selectTab('playbooks')}
             data-testid="tab-playbooks"
           >
             {playbooksTabLabel}
@@ -844,6 +891,11 @@ export function SchedulesLifecycleView({
         <div className="w3-auto-exact-count tnum" data-testid="exact-count-badge">
           {partition.exactCountLabel}
         </div>
+        {partition.paused.length > 0 && (
+          <div className="w3-auto-exact-count tnum" data-testid="paused-breakdown-badge">
+            {pausedBreakdown.label}
+          </div>
+        )}
       </div>
 
       {statusNotice && (
@@ -892,111 +944,147 @@ export function SchedulesLifecycleView({
                   </p>
                 </div>
               ) : (
-                <ul className="w3-auto-card-list">
-                  {visibleSchedules.map((schedule) => {
-                    const breakerRecord = Object.hasOwn(pausedScheduleIds, schedule.id) ? pausedScheduleIds[schedule.id] : undefined;
-                    const capOverrideUsd = Object.hasOwn(capOverridesUsd, schedule.id) ? (capOverridesUsd[schedule.id] ?? 0) : 0;
-                    const pauseReason = getSchedulePauseReason(schedule, breakerRecord?.reason ?? null);
-                    const rollup = lookupRollup(effectiveRollups, schedule.id);
-                    const rollupLine = rollup ? formatScheduleRollupLine(rollup) : null;
-                    const cadence = formatHumanCadence(schedule);
-                    const lastRun = formatDedupedLastRun(schedule, nowMs);
-                    const nextLabel = scheduleNextRunLabel(schedule, nowMs);
-                    const isPaused = tab === 'paused' || Boolean(pauseReason);
-                    const isSelected = selectedIncident?.targetId === schedule.id;
-                    const cardTone = isPaused ? 'warn' : tab === 'active' ? 'ok' : 'muted';
-                    const isBusy = busyScheduleId === schedule.id;
+                <>
+                  {tab === 'paused' && partition.paused.length > 0 && (
+                    <p className="w3-auto-kbd-hint tnum" data-testid="paused-tab-summary">
+                      {`${pausedBreakdown.summary} (${pausedBreakdown.label})`}
+                    </p>
+                  )}
+                  <ul className="w3-auto-card-list">
+                    {visibleSchedules.map((schedule) => {
+                      const breakerRecord = Object.hasOwn(pausedScheduleIds, schedule.id) ? pausedScheduleIds[schedule.id] : undefined;
+                      const capOverrideUsd = Object.hasOwn(capOverridesUsd, schedule.id) ? (capOverridesUsd[schedule.id] ?? 0) : 0;
+                      const pauseMeta = getSchedulePauseBadgeMeta(schedule, breakerRecord?.reason ?? null);
+                      const authOutageReason = getAuthOutageResumeReason(schedule);
+                      const isAuthOutage = isAuthOutageSchedule(schedule);
+                      const rollup = lookupRollup(effectiveRollups, schedule.id);
+                      const rollupLine = rollup ? formatScheduleRollupLine(rollup) : null;
+                      const cadence = formatHumanCadence(schedule);
+                      const lastRun = formatDedupedLastRun(schedule, nowMs);
+                      const nextLabel = scheduleNextRunLabel(schedule, nowMs);
+                      const isPaused = tab === 'paused' || Boolean(pauseMeta);
+                      const isSelected = selectedIncident?.targetId === schedule.id;
+                      const cardTone = pauseMeta?.category === 'auth_outage'
+                        ? 'critical'
+                        : isPaused
+                          ? 'warn'
+                          : tab === 'active'
+                            ? 'ok'
+                            : 'muted';
+                      const isBusy = busyScheduleId === schedule.id;
 
-                    return (
-                      <li
-                        key={schedule.id}
-                        className={[
-                          'w3-auto-card',
-                          `w3-auto-card--${cardTone}`,
-                          isSelected ? 'w3-auto-card--selected' : '',
-                        ].filter(Boolean).join(' ')}
-                        data-testid={`schedule-card-${schedule.id}`}
-                      >
-                        <div className="w3-auto-card__top">
-                          <div className="w3-auto-card__badge-row">
-                            {pauseReason ? (
-                              <Badge tone="degraded" icon={false} shape="triangle">{pauseReason}</Badge>
-                            ) : tab === 'active' ? (
-                              <Badge tone="ok" icon={false} shape="dot">{`ACTIVE · ${nextLabel}`}</Badge>
-                            ) : (
-                              <Badge status="neutral" icon={false} shape="ring">DORMANT</Badge>
-                            )}
-                            {breakerRecord && (
-                              <span className="w3-auto-card__audit-tag tnum">#{breakerRecord.auditRef}</span>
-                            )}
+                      return (
+                        <li
+                          key={schedule.id}
+                          className={[
+                            'w3-auto-card',
+                            `w3-auto-card--${cardTone}`,
+                            isSelected ? 'w3-auto-card--selected' : '',
+                          ].filter(Boolean).join(' ')}
+                          data-testid={`schedule-card-${schedule.id}`}
+                          data-pause-category={pauseMeta?.category}
+                        >
+                          <div className="w3-auto-card__top">
+                            <div className="w3-auto-card__badge-row">
+                              {pauseMeta ? (
+                                <Badge
+                                  tone={pauseMeta.tone}
+                                  status={pauseMeta.status}
+                                  icon={pauseMeta.icon}
+                                  shape={pauseMeta.shape}
+                                >
+                                  {pauseMeta.label}
+                                </Badge>
+                              ) : tab === 'active' ? (
+                                <Badge tone="ok" icon={false} shape="dot">{`ACTIVE · ${nextLabel}`}</Badge>
+                              ) : (
+                                <Badge status="neutral" icon={false} shape="ring">DORMANT</Badge>
+                              )}
+                              {breakerRecord && (
+                                <span className="w3-auto-card__audit-tag tnum">#{breakerRecord.auditRef}</span>
+                              )}
+                            </div>
+                            <div className="w3-auto-card__actions">
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => handleScheduleDryRun(schedule)}
+                                data-testid={`schedule-dryrun-${schedule.id}`}
+                              >
+                                Dry-run
+                              </Button>
+                              {isPaused ? (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={isBusy && !isAuthOutage}
+                                  aria-disabled={isAuthOutage ? 'true' : undefined}
+                                  aria-describedby={authOutageReason ? `schedule-oauth-reason-${schedule.id}` : undefined}
+                                  onClick={() => {
+                                    void handleScheduleResume(schedule);
+                                  }}
+                                  data-testid={`schedule-resume-${schedule.id}`}
+                                >
+                                  Resume
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    void handleScheduleRun(schedule);
+                                  }}
+                                  data-testid={`schedule-run-${schedule.id}`}
+                                >
+                                  Run
+                                </Button>
+                              )}
+                            </div>
                           </div>
-                          <div className="w3-auto-card__actions">
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => handleScheduleDryRun(schedule)}
-                              data-testid={`schedule-dryrun-${schedule.id}`}
+
+                          <h3 className="w3-auto-card__title">{schedule.name}</h3>
+                          <p className="w3-auto-card__meta tnum">
+                            <span>{cadence}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{lastRun}</span>
+                            {rollupLine && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{rollupLine}</span>
+                              </>
+                            )}
+                          </p>
+                          <p className="w3-auto-card__submeta">
+                            {breakerRecord
+                              ? `Breaker paused (${breakerRecord.label}) · dry-run preview required to resume`
+                              : pauseMeta?.category === 'timeout_paused'
+                                ? `Timeout-paused after ${schedule.consecutiveFailures ?? 0} consecutive failure${schedule.consecutiveFailures === 1 ? '' : 's'}`
+                                : schedule.consecutiveFailures && schedule.consecutiveFailures > 0
+                                  ? `${schedule.consecutiveFailures} consecutive failure${schedule.consecutiveFailures === 1 ? '' : 's'} · loop cap ${IDENTICAL_ERROR_LOOP_THRESHOLD}`
+                                  : schedule.maxTriggers !== undefined
+                                    ? `Trigger budget: ${schedule.remainingTriggers ?? 0} of ${schedule.maxTriggers} left`
+                                    : `Guardrail: ${IDENTICAL_ERROR_LOOP_THRESHOLD}× error loop · CPU cooldown >= ${CPU_COOLDOWN_THRESHOLD_PERCENT}%`}
+                            {capOverrideUsd > 0 && (
+                              <span data-testid={`schedule-cap-override-${schedule.id}`}>
+                                {` · Advisory cap override: +$${capOverrideUsd.toFixed(2)}`}
+                              </span>
+                            )}
+                          </p>
+                          {authOutageReason && (
+                            <p
+                              id={`schedule-oauth-reason-${schedule.id}`}
+                              className="w3-auto-card__submeta"
+                              data-testid={`schedule-oauth-reason-${schedule.id}`}
                             >
-                              Dry-run
-                            </Button>
-                            {isPaused ? (
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  void handleScheduleResume(schedule);
-                                }}
-                                data-testid={`schedule-resume-${schedule.id}`}
-                              >
-                                Resume
-                              </Button>
-                            ) : (
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  void handleScheduleRun(schedule);
-                                }}
-                                data-testid={`schedule-run-${schedule.id}`}
-                              >
-                                Run
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-
-                        <h3 className="w3-auto-card__title">{schedule.name}</h3>
-                        <p className="w3-auto-card__meta tnum">
-                          <span>{cadence}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{lastRun}</span>
-                          {rollupLine && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>{rollupLine}</span>
-                            </>
+                              {authOutageReason}
+                            </p>
                           )}
-                        </p>
-                        <p className="w3-auto-card__submeta">
-                          {breakerRecord
-                            ? `Breaker paused (${breakerRecord.label}) · dry-run preview required to resume`
-                            : schedule.consecutiveFailures && schedule.consecutiveFailures > 0
-                              ? `${schedule.consecutiveFailures} consecutive failure${schedule.consecutiveFailures === 1 ? '' : 's'} · loop cap ${IDENTICAL_ERROR_LOOP_THRESHOLD}`
-                              : schedule.maxTriggers !== undefined
-                                ? `Trigger budget: ${schedule.remainingTriggers ?? 0} of ${schedule.maxTriggers} left`
-                                : `Guardrail: ${IDENTICAL_ERROR_LOOP_THRESHOLD}× error loop · CPU cooldown >= ${CPU_COOLDOWN_THRESHOLD_PERCENT}%`}
-                          {capOverrideUsd > 0 && (
-                            <span data-testid={`schedule-cap-override-${schedule.id}`}>
-                              {` · Advisory cap override: +$${capOverrideUsd.toFixed(2)}`}
-                            </span>
-                          )}
-                        </p>
-                      </li>
-                    );
-                  })}
-                </ul>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
               )}
             </>
           ) : (
@@ -1278,14 +1366,21 @@ export function SchedulesLifecycleView({
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={resumeDisabledReason !== null || busyScheduleId !== null}
-                title={resumeDisabledReason ?? `Resume with +$${RESUME_CAP_BUMP_USD} cap bump`}
+                disabled={!selectedIncidentAuthOutageReason && (resumeDisabledReason !== null || busyScheduleId !== null)}
+                aria-disabled={selectedIncidentAuthOutageReason ? 'true' : undefined}
+                aria-describedby={selectedIncidentAuthOutageReason ? 'breaker-resume-hint' : undefined}
+                title={
+                  resumeDisabledReason
+                  ?? (isBudgetCapTrip
+                    ? `Resume with +$${RESUME_CAP_BUMP_USD} cap bump`
+                    : 'Resume target')
+                }
                 onClick={() => {
                   void handleResumeWithCapBump();
                 }}
                 data-testid="breaker-resume-btn"
               >
-                Resume (+${RESUME_CAP_BUMP_USD} cap)
+                {isBudgetCapTrip ? `Resume (+$${RESUME_CAP_BUMP_USD} cap)` : 'Resume'}
               </Button>
             </div>
             {activeAuditRef && (
@@ -1301,8 +1396,8 @@ export function SchedulesLifecycleView({
             )}
           </div>
 
-          {resumeDisabledReason && selectedIncidentTripped && (
-            <p className="w3-auto-breaker-hint" data-testid="resume-disabled-hint">
+          {resumeDisabledReason && (selectedIncidentTripped || Boolean(selectedIncidentAuthOutageReason)) && (
+            <p id="breaker-resume-hint" className="w3-auto-breaker-hint" data-testid="resume-disabled-hint">
               {resumeDisabledReason}
             </p>
           )}

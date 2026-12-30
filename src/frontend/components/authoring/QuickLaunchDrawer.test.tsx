@@ -331,4 +331,94 @@ describe('QuickLaunchDrawer', () => {
     expect(onLaunch.mock.calls[0][0].hardCapUsd).toBeNull();
     expect(onLaunch.mock.calls[0][0].newWorktree).toBe(true);
   });
+
+  test('uses plain user-facing copy with no leaked layout specs', () => {
+    act(() => {
+      root.render(<QuickLaunchDrawer open onClose={vi.fn()} onLaunch={vi.fn()} />);
+    });
+    const drawer = container.querySelector('[data-testid="quick-launch-drawer"]')!;
+    expect(drawer.textContent).toContain('Launch a new task without leaving the dashboard.');
+    expect(drawer.textContent).not.toContain('92dvh');
+    expect(drawer.textContent).not.toContain('Non-blocking slide-over');
+    expect(drawer.textContent).not.toContain('always above the fold');
+  });
+
+  test('mobile sheet marks dashboard inert via useDialogFocus and tracks visualViewport with cleanup', () => {
+    const dashboard = document.createElement('div');
+    dashboard.setAttribute('data-testid', 'app-dashboard');
+    document.body.appendChild(dashboard);
+
+    const opener = document.createElement('button');
+    opener.type = 'button';
+    dashboard.appendChild(opener);
+    opener.focus();
+
+    const originalInnerHeight = window.innerHeight;
+    const originalVisualViewport = window.visualViewport;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
+
+    const vvListeners = new Map<string, Set<EventListener>>();
+    const mockVisualViewport = {
+      height: 844,
+      offsetTop: 0,
+      addEventListener: vi.fn((type: string, listener: EventListener) => {
+        if (!vvListeners.has(type)) vvListeners.set(type, new Set());
+        vvListeners.get(type)!.add(listener);
+      }),
+      removeEventListener: vi.fn((type: string, listener: EventListener) => {
+        vvListeners.get(type)?.delete(listener);
+      }),
+    };
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: mockVisualViewport });
+
+    const matchMediaSpy = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query === '(max-width: 768px)',
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(() => false),
+    }));
+
+    try {
+      act(() => {
+        root.render(<QuickLaunchDrawer open onClose={vi.fn()} onLaunch={vi.fn()} />);
+      });
+      const drawer = container.querySelector<HTMLElement>('[data-testid="quick-launch-drawer"]')!;
+      expect(drawer.getAttribute('aria-modal')).toBe('true');
+      expect(dashboard.inert).toBe(true);
+      expect(drawer.style.getPropertyValue('--quick-launch-vv-keyboard-inset')).toBe('');
+
+      // Simulate virtual keyboard opening (344px tall -> 500px visual viewport).
+      mockVisualViewport.height = 500;
+      act(() => {
+        vvListeners.get('resize')?.forEach((fn) => fn(new Event('resize')));
+      });
+      expect(drawer.style.getPropertyValue('--quick-launch-vv-keyboard-inset')).toBe('344px');
+      expect(drawer.style.getPropertyValue('--quick-launch-vv-max-height')).toBe('460px');
+
+      // Simulate keyboard closing.
+      mockVisualViewport.height = 844;
+      act(() => {
+        vvListeners.get('scroll')?.forEach((fn) => fn(new Event('scroll')));
+      });
+      expect(drawer.style.getPropertyValue('--quick-launch-vv-keyboard-inset')).toBe('');
+      expect(drawer.style.getPropertyValue('--quick-launch-vv-max-height')).toBe('');
+
+      act(() => {
+        root.render(<QuickLaunchDrawer open={false} onClose={vi.fn()} onLaunch={vi.fn()} />);
+      });
+      expect(dashboard.inert).toBe(false);
+      expect(document.activeElement).toBe(opener);
+      expect(mockVisualViewport.removeEventListener).toHaveBeenCalledWith('resize', expect.any(Function));
+      expect(mockVisualViewport.removeEventListener).toHaveBeenCalledWith('scroll', expect.any(Function));
+    } finally {
+      matchMediaSpy.mockRestore();
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: originalVisualViewport });
+      dashboard.remove();
+    }
+  });
 });
