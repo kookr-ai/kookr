@@ -439,11 +439,14 @@ describe('filterTempLocalProjects with a starting task', () => {
       mk('local/ps-root', '/home/user/.kookr/playbook-state'),
       mk('local/ps-run', '/home/user/.kookr/playbook-state/run-42'),
       mk('local/ps-win', 'C:\\Users\\user\\.kookr\\playbook-state\\run-9'),
+      mk('local/ps-dot', '/home/user/.kookr/./playbook-state'),
+      mk('local/ps-double-slash', '/home/user/.kookr//playbook-state/run-2'),
+      mk('local/ps-escape', '/home/user/.kookr/playbook-state/../real-repo'),
       mk('local/ps-active', '/home/user/.kookr/playbook-state/live', true),
       mk('local/ps-sibling', '/home/user/.kookr/playbook-state-backup'),
       mk('github.com/org/ps', '/home/user/.kookr/playbook-state/run-1'),
     ]).map((s) => s.project);
 
-    expect(out).toEqual(['local/ps-active', 'local/ps-sibling', 'github.com/org/ps']);
+    expect(out).toEqual(['local/ps-escape', 'local/ps-active', 'local/ps-sibling', 'github.com/org/ps']);
   });
 });

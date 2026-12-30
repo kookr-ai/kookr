@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { resolve, sep } from 'node:path';
+import { posix, resolve, sep } from 'node:path';
 import { ProjectConfigLimitError, type ProjectConfig } from '../../core/project-config-store.js';
 import { configSeedsMembership, type ProjectSummary } from '../../core/project-summary.js';
 import { getProjectSummaries } from '../use-cases/get-snapshot.js';
@@ -260,7 +260,7 @@ function isTempPath(path: string): boolean {
  * slash-delimited segments so siblings like `playbook-state-backup` survive.
  */
 function isPlaybookStatePath(path: string): boolean {
-  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  const normalized = posix.normalize(path.replace(/\\/g, '/')).replace(/\/+$/, '');
   return normalized.endsWith('/.kookr/playbook-state')
     || normalized.includes('/.kookr/playbook-state/');
 }

@@ -70,14 +70,27 @@ export function QuotaPill({
   }, [open]);
 
   const segments: string[] = [];
-  const hasQuotaWindows = Boolean(quotaStatus?.fiveHour || quotaStatus?.sevenDay);
+  const finiteFiveHour = quotaStatus?.fiveHour && Number.isFinite(quotaStatus.fiveHour.utilization)
+    ? quotaStatus.fiveHour
+    : null;
+  const finiteSevenDay = quotaStatus?.sevenDay && Number.isFinite(quotaStatus.sevenDay.utilization)
+    ? quotaStatus.sevenDay
+    : null;
+  const hasQuotaWindows = Boolean(finiteFiveHour || finiteSevenDay);
+  const finiteQuotaStatus: QuotaStatus | null = hasQuotaWindows && quotaStatus
+    ? {
+        updatedAt: quotaStatus.updatedAt,
+        fiveHour: finiteFiveHour,
+        sevenDay: finiteSevenDay,
+      }
+    : null;
   const hasCost24h = cost24hUsd !== null && Number.isFinite(cost24hUsd) && cost24hUsd >= 0;
   const hasUnpricedAgy = Number.isFinite(unpricedAgyCount) && unpricedAgyCount > 0;
 
-  if (quotaStatus?.sevenDay && Number.isFinite(quotaStatus.sevenDay.utilization)) {
-    segments.push(`Claude ${formatQuotaPercent(quotaStatus.sevenDay.utilization)} (7d)`);
-  } else if (quotaStatus?.fiveHour && Number.isFinite(quotaStatus.fiveHour.utilization)) {
-    segments.push(`Claude ${formatQuotaPercent(quotaStatus.fiveHour.utilization)} (5h)`);
+  if (finiteSevenDay) {
+    segments.push(`Claude ${formatQuotaPercent(finiteSevenDay.utilization)} (7d)`);
+  } else if (finiteFiveHour) {
+    segments.push(`Claude ${formatQuotaPercent(finiteFiveHour.utilization)} (5h)`);
   }
 
   if (hasCost24h) {
@@ -118,7 +131,7 @@ export function QuotaPill({
           aria-label="Quota and spend preview"
           data-testid="quota-popover"
         >
-          {hasQuotaWindows && <QuotaRows quota={quotaStatus!} />}
+          {hasQuotaWindows && finiteQuotaStatus && <QuotaRows quota={finiteQuotaStatus} />}
           {(hasCost24h || hasUnpricedAgy) && (
             <div className="quota-popover__stats">
               {hasCost24h && (
