@@ -126,7 +126,7 @@ export interface RuntimeBreakerMutationResponse extends PersistedRuntimeBreakerS
 }
 
 export interface RuntimeBreakerIncidentResponse extends RuntimeBreakerMutationResponse {
-  incident: BreakerIncident;
+  incident: BreakerIncident | null;
 }
 
 export function getRuntimeBreakers(): Promise<PersistedRuntimeBreakerState> {

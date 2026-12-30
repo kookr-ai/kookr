@@ -56,7 +56,7 @@ export interface RuntimeBreakersStore {
   ): Promise<{ state: PersistedRuntimeBreakerState; event: GuardedEvent | null; duplicate: boolean }>;
   recordIncident(
     input: RecordBreakerIncidentStoreInput,
-  ): Promise<{ incident: BreakerIncident; duplicate: boolean; state: PersistedRuntimeBreakerState; event: GuardedEvent | null }>;
+  ): Promise<{ incident: BreakerIncident | null; duplicate: boolean; state: PersistedRuntimeBreakerState; event: GuardedEvent | null }>;
   previewIncident(
     incidentId: string,
     opts?: { capBumpUsd?: number; label?: string; idempotencyKey?: string },
@@ -120,7 +120,7 @@ function sanitizeIncident(raw: unknown): BreakerIncident | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const item = raw as Partial<BreakerIncident>;
   if (
-    typeof item.id !== 'string' || !item.id
+    typeof item.id !== 'string' || !isSafeObjectKey(item.id)
     || typeof item.targetId !== 'string' || !isSafeObjectKey(item.targetId)
     || typeof item.targetName !== 'string'
     || typeof item.trippedAtIso !== 'string' || !item.trippedAtIso
@@ -366,16 +366,17 @@ export function createRuntimeBreakersStore(options: {
 
       if (duplicate) {
         const existing = data.incidents.find(
-          (item) => (event?.auditRef && item.auditRef === event.auditRef) || item.id === clean.id,
+          (item) => (
+            item.id === clean.id
+            || (Boolean(event?.auditRef) && item.auditRef === event?.auditRef && item.targetId === clean.targetId)
+          ),
         );
-        if (existing) {
-          return {
-            incident: { ...existing, timeline: existing.timeline.map((s) => ({ ...s })) },
-            duplicate: true,
-            state: cloneState(data),
-            event,
-          };
-        }
+        return {
+          incident: existing ? { ...existing, timeline: existing.timeline.map((s) => ({ ...s })) } : null,
+          duplicate: true,
+          state: cloneState(data),
+          event,
+        };
       }
 
       const resolvedAuditRef = event?.auditRef || clean.auditRef;
@@ -439,13 +440,23 @@ export function createRuntimeBreakersStore(options: {
       if (!isSafeObjectKey(targetId)) {
         return { ok: false, reason: 'preview_required' } as const;
       }
-      const pausedRecord = data.pausedScheduleIds[targetId];
+      const pausedRecord = Object.hasOwn(data.pausedScheduleIds, targetId)
+        ? data.pausedScheduleIds[targetId]
+        : undefined;
       if (pausedRecord) {
+        if (opts?.incidentId !== undefined && !isSafeObjectKey(opts.incidentId)) {
+          return { ok: false, reason: 'preview_required' } as const;
+        }
         // Fail closed even if the original incident rotated out of the 50-item ring buffer.
         const matchingIncident = opts?.incidentId
           ? data.incidents.find((item) => item.id === opts.incidentId && item.targetId === targetId && item.reason !== null)
           : data.incidents.find((item) => item.targetId === targetId && item.reason !== null);
-        if (!matchingIncident || !data.dryRunPreviewedIds[matchingIncident.id]) {
+        if (
+          !matchingIncident
+          || !isSafeObjectKey(matchingIncident.id)
+          || !Object.hasOwn(data.dryRunPreviewedIds, matchingIncident.id)
+          || !data.dryRunPreviewedIds[matchingIncident.id]
+        ) {
           return { ok: false, reason: 'preview_required' } as const;
         }
       }
@@ -457,7 +468,8 @@ export function createRuntimeBreakersStore(options: {
       delete nextPaused[targetId];
       const nextCapOverrides = { ...data.capOverridesUsd };
       if (safeBump > 0) {
-        nextCapOverrides[targetId] = Math.min((nextCapOverrides[targetId] ?? 0) + safeBump, MAX_CAP_OVERRIDE_USD);
+        const priorOverride = Object.hasOwn(nextCapOverrides, targetId) ? nextCapOverrides[targetId]! : 0;
+        nextCapOverrides[targetId] = Math.min(priorOverride + safeBump, MAX_CAP_OVERRIDE_USD);
       }
       await save({ ...data, pausedScheduleIds: nextPaused, capOverridesUsd: nextCapOverrides });
 

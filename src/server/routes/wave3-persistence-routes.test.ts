@@ -1,12 +1,15 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { ScheduleStore } from '../../core/schedule.js';
 import { createApiAuthMiddleware, type ApiAuthConfig } from '../auth.js';
 import { createDetectorQuarantineStore } from '../detector-quarantine-store.js';
 import { createGuardedEventsStore } from '../guarded-events-store.js';
 import { createRuntimeBreakersStore } from '../runtime-breakers-store.js';
+import { ScheduleService } from '../schedule-service.js';
+import { ScheduleValidator } from '../schedule-validator.js';
 import { registerDetectorQuarantineRoutes } from './detector-quarantine-routes.js';
 import { registerGitHubPrRoutes, type ExecGhFn } from './github-pr-routes.js';
 import { registerGuardedEventsRoutes } from './guarded-events-routes.js';
@@ -96,6 +99,9 @@ describe('wave3 persistence routes', () => {
     expect((await req(app, 'PATCH', '/api/detector-quarantine/api_error', { ttlDays: 14 }, ownerNoBrowser)).status).toBe(403);
     expect((await req(app, 'POST', '/api/detector-quarantine/api_error/restore', {}, ownerNoBrowser)).status).toBe(403);
     expect((await req(app, 'PATCH', '/api/runtime-breakers/mode', { dryRun: false }, ownerNoBrowser)).status).toBe(403);
+    expect((await req(app, 'POST', '/api/runtime-breakers/incidents', {}, ownerNoBrowser)).status).toBe(403);
+    expect((await req(app, 'POST', '/api/runtime-breakers/incidents/inc-1/preview', {}, ownerNoBrowser)).status).toBe(403);
+    expect((await req(app, 'POST', '/api/runtime-breakers/targets/s1/resume', {}, ownerNoBrowser)).status).toBe(403);
     expect((await req(app, 'POST', '/api/schedules/pause-all', { dryRun: false }, ownerNoBrowser)).status).toBe(403);
     expect((await req(app, 'POST', '/api/github/pr/close', { owner: 'a', repo: 'b', number: 1, idempotencyKey: 'k' }, ownerNoBrowser)).status).toBe(403);
   });
@@ -152,6 +158,15 @@ describe('wave3 persistence routes', () => {
 
     const audit = await (await req(app, 'GET', '/api/audit-events?source=policy')).json() as { events: unknown[] };
     expect(audit.events).toHaveLength(2);
+
+    // Inherited Object.prototype keys must be rejected cleanly without corrupting JSON or logging NaN%.
+    for (const key of ['toString', 'hasOwnProperty']) {
+      expect((await req(app, 'PATCH', `/api/detector-quarantine/${key}`, { ttlDays: 14, fireRate: 0.5, fires: 5, checks: 10 })).status).toBe(400);
+      expect((await req(app, 'POST', `/api/detector-quarantine/${key}/restore`, {})).status).toBe(400);
+    }
+    const afterProto = await (await req(app, 'GET', '/api/detector-quarantine')).json() as { entries: Record<string, unknown> };
+    expect(Object.keys(afterProto.entries)).toEqual(['api_error']);
+    expect((await (await req(app, 'GET', '/api/audit-events?source=policy')).json() as { events: unknown[] }).events).toHaveLength(2);
   });
 
   test('runtime-breakers routes gate resume behind preview and persist capOverridesUsd', async () => {
@@ -182,6 +197,9 @@ describe('wave3 persistence routes', () => {
     });
     expect(inc.status).toBe(201);
     expect((await req(app, 'POST', '/api/runtime-breakers/targets/sched-r1/resume', { capBumpUsd: 5 })).status).toBe(409);
+    // Prototype-chain incidentId must never bypass the preview gate.
+    expect((await req(app, 'POST', '/api/runtime-breakers/targets/sched-r1/resume', { incidentId: 'toString' })).status).toBe(400);
+    expect((await req(app, 'POST', '/api/runtime-breakers/targets/sched-r1/resume', { incidentId: 'hasOwnProperty' })).status).toBe(400);
     expect((await req(app, 'POST', '/api/runtime-breakers/incidents/inc-r1/preview', { capBumpUsd: 5 })).status).toBe(200);
     const resumed = await req(app, 'POST', '/api/runtime-breakers/targets/sched-r1/resume', { capBumpUsd: 5, incidentId: 'inc-r1' });
     expect(resumed.status).toBe(200);
@@ -192,6 +210,14 @@ describe('wave3 persistence routes', () => {
 
   test('POST /api/schedules/pause-all defaults to dryRun=true and pauses atomically when dryRun=false', async () => {
     const { app, pauseAllEnabled, guardedEventsStore } = buildApp();
+    const malformedRes = await app.request('http://localhost/api/schedules/pause-all', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...DASH },
+      body: '{invalid-json',
+    });
+    expect(malformedRes.status).toBe(400);
+    expect(pauseAllEnabled).not.toHaveBeenCalled();
+
     const dryRes = await req(app, 'POST', '/api/schedules/pause-all', {});
     expect(dryRes.status).toBe(200);
     expect(await dryRes.json()).toMatchObject({ ok: true, dryRun: true, wouldPauseIds: ['s1', 's2'], pausedIds: [] });
@@ -208,9 +234,11 @@ describe('wave3 persistence routes', () => {
     const execGh = vi.fn<ExecGhFn>().mockResolvedValue({ stdout: '', stderr: '' });
     const { app, guardedEventsStore } = buildApp({ execGh });
 
-    // Reject shell/path injection in owner/repo and non-positive PR numbers.
+    // Reject shell/path injection and leading-hyphen flags in owner/repo, and non-positive PR numbers.
     expect((await req(app, 'POST', '/api/github/pr/close', { owner: 'a;rm -rf /', repo: 'r', number: 1, idempotencyKey: 'bad-1' })).status).toBe(400);
     expect((await req(app, 'POST', '/api/github/pr/close', { owner: '..', repo: 'r', number: 1, idempotencyKey: 'bad-2' })).status).toBe(400);
+    expect((await req(app, 'POST', '/api/github/pr/close', { owner: '-bad', repo: 'r', number: 1, idempotencyKey: 'bad-4' })).status).toBe(400);
+    expect((await req(app, 'POST', '/api/github/pr/close', { owner: 'org', repo: '-repo', number: 1, idempotencyKey: 'bad-5' })).status).toBe(400);
     expect((await req(app, 'POST', '/api/github/pr/close', { owner: 'org', repo: 'repo', number: 0, idempotencyKey: 'bad-3' })).status).toBe(400);
     expect(execGh).not.toHaveBeenCalled();
 
@@ -240,7 +268,7 @@ describe('wave3 persistence routes', () => {
 
     expect(execGh).toHaveBeenCalledTimes(1);
     expect(execGh).toHaveBeenCalledWith(
-      ['pr', 'close', '42', '--repo', 'org/repo', '--comment=-not-a-flag'],
+      ['pr', 'close', '42', '--repo=org/repo', '--comment=-not-a-flag'],
       { timeout: 30_000 },
     );
     expect(first.status).toBe(200);
@@ -284,5 +312,34 @@ describe('wave3 persistence routes', () => {
       idempotencyKey: 'pr-close:fail-7',
     });
     expect(execGh).toHaveBeenCalledTimes(1);
+  });
+
+  test('ScheduleService.pauseAllEnabled rolls back in-memory state when persist fails', async () => {
+    const schedDir = join(dir, 'sched-rollback');
+    mkdirSync(join(schedDir, '.kookr', 'playbooks'), { recursive: true });
+    writeFileSync(join(schedDir, '.kookr', 'playbooks', 'daily.md'), '---\nname: Daily\nparameters: []\n---\nRun.\n');
+    const store = new ScheduleStore(schedDir);
+    const service = new ScheduleService({ store, validator: new ScheduleValidator() });
+    const s1 = await service.createDefinition({
+      name: 'S1',
+      cron: '0 9 * * *',
+      cwd: schedDir,
+      enabled: true,
+      playbook: { path: 'daily.md', parameters: {} },
+    });
+    const s2 = await service.createDefinition({
+      name: 'S2',
+      cron: '0 10 * * *',
+      cwd: schedDir,
+      enabled: true,
+      playbook: { path: 'daily.md', parameters: {} },
+    });
+
+    vi.spyOn(store, 'persist').mockRejectedValueOnce(new Error('disk full'));
+    await expect(service.pauseAllEnabled()).rejects.toThrow('disk full');
+    expect(store.get(s1.id)?.enabled).toBe(true);
+    expect(store.get(s2.id)?.enabled).toBe(true);
+    expect(store.get(s1.id)?.operatorHold).toBeUndefined();
+    expect(store.get(s2.id)?.operatorHold).toBeUndefined();
   });
 });

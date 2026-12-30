@@ -69,6 +69,7 @@ function sanitizeEntry(key: string, raw: unknown): QuarantineEntry | null {
   const entry = raw as Partial<QuarantineEntry>;
   if (
     typeof entry.detectorType !== 'string'
+    || entry.detectorType !== key
     || !SAFE_DETECTOR_TYPE_PATTERN.test(entry.detectorType)
     || typeof entry.fireRate !== 'number' || !Number.isFinite(entry.fireRate) || entry.fireRate < 0
     || typeof entry.fires !== 'number' || !Number.isFinite(entry.fires) || entry.fires < 0
@@ -198,7 +199,7 @@ export function createDetectorQuarantineStore(options: {
     list: () => cloneEntries(entries),
 
     get(detectorType) {
-      if (!isSafeObjectKey(detectorType)) return undefined;
+      if (!isSafeObjectKey(detectorType) || !Object.hasOwn(entries, detectorType)) return undefined;
       const entry = entries[detectorType];
       return entry ? { ...entry } : undefined;
     },
@@ -209,7 +210,7 @@ export function createDetectorQuarantineStore(options: {
       }
       refresh();
       const nowMs = now();
-      const existing = entries[detectorType];
+      const existing = Object.hasOwn(entries, detectorType) ? entries[detectorType] : undefined;
       let updated: QuarantineEntry;
       if (existing) {
         const shadowedMs = Date.parse(existing.shadowedAtIso);
@@ -256,7 +257,8 @@ export function createDetectorQuarantineStore(options: {
       }
       refresh();
       const nowMs = now();
-      const existing = entries[detectorType] ?? (seed ? buildSeedEntry(detectorType, seed, 7, nowMs) : undefined);
+      const ownExisting = Object.hasOwn(entries, detectorType) ? entries[detectorType] : undefined;
+      const existing = ownExisting ?? (seed ? buildSeedEntry(detectorType, seed, 7, nowMs) : undefined);
       if (!existing) {
         return { ok: false, reason: 'not_found' } as const;
       }

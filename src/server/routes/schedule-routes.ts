@@ -261,20 +261,29 @@ export function registerScheduleRoutes(app: Hono, deps: RouteDeps): void {
         403,
       );
     }
-    const body = (await c.req.json().catch(() => ({}))) as { dryRun?: unknown; idempotencyKey?: unknown } | null;
-    if (body !== null && (typeof body !== "object" || Array.isArray(body))) {
+    const rawText = await c.req.text();
+    let parsed: unknown = {};
+    if (rawText.trim() !== "") {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return c.json({ error: "Invalid JSON body", code: "validation" }, 400);
+      }
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       return c.json({ error: "Invalid JSON body", code: "validation" }, 400);
     }
-    if (body?.dryRun !== undefined && typeof body.dryRun !== "boolean") {
+    const body = parsed as { dryRun?: unknown; idempotencyKey?: unknown };
+    if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") {
       return c.json({ error: "dryRun must be a boolean", code: "validation" }, 400);
     }
-    if (body?.idempotencyKey !== undefined && (typeof body.idempotencyKey !== "string" || !body.idempotencyKey.trim())) {
+    if (body.idempotencyKey !== undefined && (typeof body.idempotencyKey !== "string" || !body.idempotencyKey.trim())) {
       return c.json({ error: "idempotencyKey must be a non-empty string", code: "validation" }, 400);
     }
 
-    const dryRun = body?.dryRun ?? true;
+    const dryRun = body.dryRun ?? true;
     const nowMs = Date.now();
-    const idempotencyKey = typeof body?.idempotencyKey === "string"
+    const idempotencyKey = typeof body.idempotencyKey === "string"
       ? body.idempotencyKey.trim().slice(0, 200)
       : `global-pause-all:${dryRun ? "dry" : "live"}:${nowMs}`;
 

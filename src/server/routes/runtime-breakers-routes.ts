@@ -40,7 +40,7 @@ const TIMELINE_STEP_SCHEMA = z.object({
 });
 
 const INCIDENT_SCHEMA = z.object({
-  id: z.string().trim().min(1).max(128),
+  id: z.string().trim().min(1).max(128).refine(isSafeObjectKey, 'Invalid incident id'),
   targetId: z.string().trim().min(1).max(128).refine(isSafeObjectKey, 'Invalid targetId'),
   targetName: z.string().min(1).max(400),
   reason: z.enum(['hard_cap_usd', 'error_loop', 'cpu_cooldown']).nullable(),
@@ -67,7 +67,7 @@ const PREVIEW_SCHEMA = z.object({
 const RESUME_SCHEMA = z.object({
   capBumpUsd: z.number().finite().nonnegative().max(MAX_CAP_OVERRIDE_USD).optional(),
   targetName: z.string().max(400).optional(),
-  incidentId: z.string().trim().min(1).max(128).optional(),
+  incidentId: z.string().trim().min(1).max(128).refine(isSafeObjectKey, 'Invalid incidentId').optional(),
   idempotencyKey: z.string().trim().min(1).max(200).optional(),
 }).optional();
 

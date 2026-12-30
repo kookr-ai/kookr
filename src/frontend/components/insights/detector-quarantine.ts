@@ -11,7 +11,11 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { QuarantineEntry, QuarantineTtlDays } from '../../../shared/contracts/detector-quarantine.js';
+import {
+  isSafeObjectKey,
+  type QuarantineEntry,
+  type QuarantineTtlDays,
+} from '../../../shared/contracts/detector-quarantine.js';
 import {
   getAnomalyStats,
   getDetectorQuarantine,
@@ -92,10 +96,12 @@ export function loadQuarantineMap(storage: StorageLike | null = defaultStorage()
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     const map: Record<string, QuarantineEntry> = {};
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!isSafeObjectKey(key)) continue;
       if (!value || typeof value !== 'object') continue;
       const entry = value as Partial<QuarantineEntry>;
       if (
         typeof entry.detectorType !== 'string'
+        || entry.detectorType !== key
         || typeof entry.fireRate !== 'number'
         || typeof entry.fires !== 'number'
         || typeof entry.checks !== 'number'
@@ -301,7 +307,11 @@ export async function hydrateDetectorQuarantine(
   try {
     const res = await getDetectorQuarantine();
     if (!res?.entries || typeof res.entries !== 'object') return local;
-    const merged: Record<string, QuarantineEntry> = { ...local, ...res.entries };
+    const merged: Record<string, QuarantineEntry> = { ...local };
+    for (const [key, entry] of Object.entries(res.entries)) {
+      if (!isSafeObjectKey(key) || !entry || entry.detectorType !== key) continue;
+      merged[key] = entry;
+    }
     saveQuarantineMap(merged, storage);
     emitQuarantineUpdated();
     return merged;
@@ -320,8 +330,9 @@ export function restoreQuarantinedDetector(
   nowMs = Date.now(),
   storage: StorageLike | null = defaultStorage(),
 ): QuarantineEntry | null {
+  if (!isSafeObjectKey(detectorType)) return null;
   const map = loadQuarantineMap(storage);
-  const existing = map[detectorType];
+  const existing = Object.hasOwn(map, detectorType) ? map[detectorType] : undefined;
   if (!existing) return null;
 
   const updated: QuarantineEntry = {
@@ -382,8 +393,9 @@ export function setQuarantineTtl(
   nowMs = Date.now(),
   storage: StorageLike | null = defaultStorage(),
 ): QuarantineEntry | null {
+  if (!isSafeObjectKey(detectorType)) return null;
   const map = loadQuarantineMap(storage);
-  const existing = map[detectorType];
+  const existing = Object.hasOwn(map, detectorType) ? map[detectorType] : undefined;
   if (!existing) return null;
 
   const shadowedMs = Date.parse(existing.shadowedAtIso);

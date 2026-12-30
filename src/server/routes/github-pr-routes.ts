@@ -44,7 +44,7 @@ const NOT_FROM_DASHBOARD_PR_CLOSE = {
 const SAFE_SLUG_SCHEMA = z
   .string()
   .trim()
-  .regex(/^[A-Za-z0-9._-]+$/, 'Must contain only letters, digits, dots, underscores, or hyphens')
+  .regex(/^[A-Za-z0-9._][A-Za-z0-9._-]*$/, 'Must start with an alphanumeric, dot, or underscore and contain only letters, digits, dots, underscores, or hyphens')
   .refine((value) => value !== '.' && value !== '..', 'Invalid repository path segment');
 
 const CLOSE_PR_SCHEMA = z.object({
@@ -143,7 +143,7 @@ export function registerGitHubPrRoutes(app: Hono, deps: GitHubPrRouteDeps): void
         activeEvent = promoted.event;
       }
 
-      const args = ['pr', 'close', String(number), '--repo', repoFull];
+      const args = ['pr', 'close', String(number), `--repo=${repoFull}`];
       if (reason) {
         args.push(`--comment=${reason}`);
       }

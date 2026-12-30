@@ -118,4 +118,40 @@ describe('runtime-breakers-store', () => {
     const badStore = createRuntimeBreakersStore({ filePath: unreadable, warn: () => {} });
     await expect(badStore.setDryRun(false)).rejects.toThrow(/cannot be read/);
   });
+
+  test('rejects prototype keys (toString/hasOwnProperty) from bypassing preview gate and does not re-insert rotated duplicate incidents', async () => {
+    const guardedEvents = createGuardedEventsStore({ filePath: auditFile, warn: () => {} });
+    const store = createRuntimeBreakersStore({ filePath: file, guardedEvents, warn: () => {} });
+
+    await store.recordIncident({
+      incident: makeIncident({ id: 'inc-rot', targetId: 'sched-rot' }),
+      idempotencyKey: 'dup-rotated-key',
+    });
+    expect(await store.resumeTarget('sched-rot', { incidentId: 'toString' })).toEqual({ ok: false, reason: 'preview_required' });
+    expect(await store.resumeTarget('sched-rot', { incidentId: 'hasOwnProperty' })).toEqual({ ok: false, reason: 'preview_required' });
+
+    // Rotate inc-rot out of the 50-item ring buffer.
+    for (let i = 0; i < MAX_BREAKER_INCIDENTS; i += 1) {
+      await store.recordIncident({
+        incident: makeIncident({
+          id: `inc-pad-${i}`,
+          targetId: `sched-pad-${i}`,
+          auditRef: `audit-pad-${i}`,
+          enforcedPause: false,
+          dryRun: true,
+        }),
+        idempotencyKey: `pad-key-${i}`,
+      });
+    }
+    expect(store.getState().incidents.some((item) => item.id === 'inc-rot')).toBe(false);
+
+    // Re-sending the same idempotencyKey must report duplicate: true and NOT re-insert inc-rot.
+    const dupRes = await store.recordIncident({
+      incident: makeIncident({ id: 'inc-rot', targetId: 'sched-rot' }),
+      idempotencyKey: 'dup-rotated-key',
+    });
+    expect(dupRes.duplicate).toBe(true);
+    expect(dupRes.incident).toBeNull();
+    expect(store.getState().incidents.some((item) => item.id === 'inc-rot')).toBe(false);
+  });
 });

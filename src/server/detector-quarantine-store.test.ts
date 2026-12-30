@@ -67,4 +67,34 @@ describe('detector-quarantine-store', () => {
     const badStore = createDetectorQuarantineStore({ filePath: badFile, warn: () => {} });
     await expect(badStore.setTtl('api_error', 7, { fireRate: 0.5, fires: 10, checks: 20 })).rejects.toThrow(/cannot be read/);
   });
+
+  test('rejects inherited Object.prototype keys and mismatched detectorType entries', async () => {
+    const guardedEvents = createGuardedEventsStore({ filePath: auditFile, warn: () => {} });
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        entries: {
+          mismatch: {
+            detectorType: 'api_error',
+            fireRate: 0.5,
+            fires: 10,
+            checks: 20,
+            shadowedAtIso: '2026-12-30T00:00:00.000Z',
+            expiresAtIso: '2027-01-06T00:00:00.000Z',
+            ttlDays: 7,
+          },
+        },
+      }),
+    );
+    const store = createDetectorQuarantineStore({ filePath: file, guardedEvents, warn: () => {} });
+    expect(store.list()).toEqual({});
+
+    for (const key of ['toString', 'hasOwnProperty', 'constructor', 'valueOf']) {
+      expect(store.get(key)).toBeUndefined();
+      expect(await store.setTtl(key, 14, { fireRate: 0.5, fires: 10, checks: 20 })).toEqual({ ok: false, reason: 'invalid_detector' });
+      expect(await store.restore(key)).toEqual({ ok: false, reason: 'invalid_detector' });
+    }
+    expect(guardedEvents.list()).toEqual([]);
+  });
 });

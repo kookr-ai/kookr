@@ -26,5 +26,5 @@ export function isValidQuarantineTtlDays(value: unknown): value is QuarantineTtl
 }
 
 export function isSafeObjectKey(key: string): boolean {
-  return key.length > 0 && !UNSAFE_OBJECT_KEYS.has(key);
+  return key.length > 0 && !UNSAFE_OBJECT_KEYS.has(key) && !(key in Object.prototype);
 }
