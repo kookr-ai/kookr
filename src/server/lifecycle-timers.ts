@@ -18,7 +18,7 @@
 import type { Monitor } from '../core/monitor.js';
 import type { Task, TaskStore } from '../core/tasks.js';
 import { DEFAULT_MAX_COMPLETION_HOLD_MS, isCompletionHoldActive } from '../core/completion-hold.js';
-import type { TerminationReason } from '../core/task-status.js';
+import { isTerminalStatus, type TerminationCause, type TerminationReason } from '../core/task-status.js';
 import { operatorDraftRegistry } from './operator-draft-registry.js';
 import type { AgentActivityMeta, AgentEvent, Anomaly, TokenUsage } from '../core/types.js';
 import type { AttentionQueue } from '../core/attention-queue.js';
@@ -43,7 +43,7 @@ import { cleanupReconciledTaskWorktrees } from '../adapters/git-worktree.js';
 import type { saveTasksWithSnapshotPolicy } from '../core/task-persistence.js';
 import { resetSourceForTask } from './claude-account-reset-source.js';
 import { createClaudeAccountFailover, type ClaudeAccountFailoverDeps } from './claude-account-failover.js';
-import { cleanupSessionResources, flushTaskTokenUsageBestEffort, promotePendingTasks, unregisterTaskTranscripts, type LifecycleDeps, type AgentLifecycleDeps } from './agent-lifecycle.js';
+import { cleanupSessionResources, flushTaskTokenUsageBestEffort, promotePendingTasks, terminateTask, unregisterTaskTranscripts, type LifecycleDeps, type AgentLifecycleDeps } from './agent-lifecycle.js';
 import { createSnapshotMessage } from './use-cases/get-snapshot.js';
 import type { DetectionStats } from '../core/detection-stats.js';
 import type { UserInputDeliverySnapshot } from '../shared/contracts/user-input-delivery.js';
@@ -585,6 +585,11 @@ export interface TimerDeps {
    * levels. Reactive only — may overshoot by one turn.
    */
   budgetChecker?: BudgetChecker;
+  /**
+   * Optional override for stopping a task whose observed cost reached its
+   * per-run `hardCapUsd`. Defaults to `terminateTask(task.id, lifecycleDeps, cause)`.
+   */
+  onHardCapExceeded?: (task: Task, cause: TerminationCause) => Promise<void>;
   /** Per-project budget threshold overrides. Falls back to the checker's global threshold. */
   projectConfigStore?: Pick<ProjectConfigStore, 'getConfig'>;
   /** Diagnostics-only progress-aware budget-burn sampler. Never mutates the attention queue. */
@@ -843,6 +848,91 @@ export function runBudgetCheck(
   if (!anomaly) return false;
   enqueue(activeSession.tmuxSession, anomaly);
   return true;
+}
+
+export interface HardCapCheckOptions {
+  inFlightStops: Set<string>;
+  taskStore: Pick<TaskStore, 'recordHardCapTrigger'>;
+  enqueue: (agentId: string, anomaly: Anomaly) => void;
+  onHardCapExceeded: (task: Task, cause: TerminationCause) => Promise<void>;
+  now?: () => Date;
+}
+
+/**
+ * Validate and synchronously initiate reactive hard-cap enforcement without
+ * awaiting `onHardCapExceeded`, so a slow teardown cannot stall other tasks in
+ * the 5s token-scan loop.
+ */
+export function startHardCapCheck(
+  task: Task,
+  costUsd: number,
+  opts: HardCapCheckOptions,
+): { triggered: boolean; done?: Promise<void> } {
+  const hardCapUsd = task.hardCapUsd;
+  if (typeof hardCapUsd !== 'number' || !Number.isFinite(hardCapUsd) || hardCapUsd <= 0) {
+    return { triggered: false };
+  }
+  if (isTerminalStatus(task.status)) return { triggered: false };
+  if (typeof costUsd !== 'number' || !Number.isFinite(costUsd) || costUsd <= 0) {
+    return { triggered: false };
+  }
+  if (costUsd < hardCapUsd) return { triggered: false };
+  if (opts.inFlightStops.has(task.id)) return { triggered: false };
+
+  opts.inFlightStops.add(task.id);
+  const triggeredAt = (opts.now ?? (() => new Date()))();
+  const detail =
+    `Task cost $${costUsd.toFixed(2)} reached hard cap $${hardCapUsd.toFixed(2)}. `
+    + 'Reactive hard-cap stop triggered — may overshoot by one turn.';
+
+  try {
+    opts.taskStore.recordHardCapTrigger(task.id, costUsd, triggeredAt.toISOString());
+    const activeSession = findFirstActiveSession(task);
+    if (activeSession) {
+      opts.enqueue(activeSession.tmuxSession, {
+        agentId: activeSession.tmuxSession,
+        type: 'budget_exceeded',
+        severity: 'critical',
+        explanation: detail,
+        detectedAt: triggeredAt,
+        costUsd,
+        alertUsd: hardCapUsd,
+      });
+    }
+  } catch (err) {
+    opts.inFlightStops.delete(task.id);
+    console.error(`[hard-cap] failed to record hard-cap trigger for task ${task.id}:`, err);
+    return { triggered: false };
+  }
+
+  const done = (async () => {
+    try {
+      await opts.onHardCapExceeded(task, { reason: 'supervisor', detail });
+    } catch (err) {
+      console.error(`[hard-cap] failed to stop task ${task.id}:`, err);
+    } finally {
+      opts.inFlightStops.delete(task.id);
+    }
+  })();
+  return { triggered: true, done };
+}
+
+/**
+ * Reactive per-run hard-cap enforcer awaiting the stop promise (convenient for
+ * direct tests and callers that want completion ordering).
+ *
+ * Only triggers when both `task.hardCapUsd` and observed `costUsd` are positive
+ * finite numbers (so unpriced agents reporting missing or zero cost never trip a
+ * false stop), the task is not terminal, and no stop is already in flight.
+ */
+export async function runHardCapCheck(
+  task: Task,
+  costUsd: number,
+  opts: HardCapCheckOptions,
+): Promise<boolean> {
+  const result = startHardCapCheck(task, costUsd, opts);
+  if (result.done) await result.done;
+  return result.triggered;
 }
 
 export function findFirstActiveSession(task: Task): SessionInfo | undefined {
@@ -1466,6 +1556,42 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
   // No pane-snapshot polling needed — raw pane diffs produce false positives
   // (multi-frame rendering, cursor changes, scrolling output).
 
+  // Build lifecycleDeps before registering intervals so token-scan hard-cap
+  // enforcement never closes over a later binding.
+  const lifecycleDeps: LifecycleDeps = deps.lifecycleDeps ?? {
+    adapter, monitor, taskStore, hookWatcher, watchdog, shadowRegistry, tokenTracker,
+    queue,
+    suppressionTracker: deps.suppressionTracker,
+    ...(deps.agentLifecycleDeps?.issueClaimRegistry
+      ? { issueClaimRegistry: deps.agentLifecycleDeps.issueClaimRegistry }
+      : {}),
+    ...(deps.agentLifecycleDeps?.onTaskOutcome
+      ? { onTaskOutcome: deps.agentLifecycleDeps.onTaskOutcome }
+      : {}),
+    ...(deps.agentLifecycleDeps?.getCleanupWorktreeOnComplete
+      ? { getCleanupWorktreeOnComplete: deps.agentLifecycleDeps.getCleanupWorktreeOnComplete }
+      : {}),
+    ...(deps.taskTailStore ? { taskTailStore: deps.taskTailStore } : {}),
+    // Silent-failure integrity guard wiring (issue #1712): the auto-close sweep
+    // completes via agent-lifecycle.completeTask, so it must carry the audit
+    // path + retry/alert hooks for the reclassification guard to fire.
+    ...(deps.auditLogPath ? { auditLogPath: deps.auditLogPath } : {}),
+    ...(deps.providerTransientRetry ? { providerTransientRetry: deps.providerTransientRetry } : {}),
+    ...(deps.providerTransientAlert ? { providerTransientAlert: deps.providerTransientAlert } : {}),
+    // Live terminate → schedule consecutiveFailures (issue #2353). The
+    // terminationReason flows through so the single classifier can tell a genuine
+    // hung/crashed run from a deliberate or redeploy stop (issue #2521).
+    ...(deps.scheduleService
+      ? {
+          recordScheduleTaskTerminal: (taskId, status, terminationReason) =>
+            deps.scheduleService!.recordTaskTerminalOutcome(taskId, status, terminationReason),
+        }
+      : {}),
+  };
+  const onHardCapExceeded = deps.onHardCapExceeded
+    ?? ((task: Task, cause: TerminationCause) => terminateTask(task.id, lifecycleDeps, cause));
+  const hardCapStopsInFlight = new Set<string>();
+
   // --- Periodic token usage scan ---
   //
   // Re-entrancy guard (issue #1620, change c — same pattern as the watchdog and
@@ -1548,6 +1674,16 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
             (aid, a) => queue.enqueue(aid, a),
             deps.projectConfigStore,
           )) {
+            changed = true;
+          }
+
+          // Start without awaiting so a slow terminateTask cannot stall other tasks in the 5s scan loop.
+          if (startHardCapCheck(task, usage.costUsd, {
+            inFlightStops: hardCapStopsInFlight,
+            taskStore,
+            enqueue: (aid, a) => queue.enqueue(aid, a),
+            onHardCapExceeded,
+          }).triggered) {
             changed = true;
           }
 
@@ -1949,37 +2085,6 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
   }, 5_000);
 
   // --- Periodic liveness check ---
-  const lifecycleDeps: LifecycleDeps = deps.lifecycleDeps ?? {
-    adapter, monitor, taskStore, hookWatcher, watchdog, shadowRegistry, tokenTracker,
-    queue,
-    suppressionTracker: deps.suppressionTracker,
-    ...(deps.agentLifecycleDeps?.issueClaimRegistry
-      ? { issueClaimRegistry: deps.agentLifecycleDeps.issueClaimRegistry }
-      : {}),
-    ...(deps.agentLifecycleDeps?.onTaskOutcome
-      ? { onTaskOutcome: deps.agentLifecycleDeps.onTaskOutcome }
-      : {}),
-    ...(deps.agentLifecycleDeps?.getCleanupWorktreeOnComplete
-      ? { getCleanupWorktreeOnComplete: deps.agentLifecycleDeps.getCleanupWorktreeOnComplete }
-      : {}),
-    ...(deps.taskTailStore ? { taskTailStore: deps.taskTailStore } : {}),
-    // Silent-failure integrity guard wiring (issue #1712): the auto-close sweep
-    // completes via agent-lifecycle.completeTask, so it must carry the audit
-    // path + retry/alert hooks for the reclassification guard to fire.
-    ...(deps.auditLogPath ? { auditLogPath: deps.auditLogPath } : {}),
-    ...(deps.providerTransientRetry ? { providerTransientRetry: deps.providerTransientRetry } : {}),
-    ...(deps.providerTransientAlert ? { providerTransientAlert: deps.providerTransientAlert } : {}),
-    // Live terminate → schedule consecutiveFailures (issue #2353). The
-    // terminationReason flows through so the single classifier can tell a genuine
-    // hung/crashed run from a deliberate or redeploy stop (issue #2521).
-    ...(deps.scheduleService
-      ? {
-          recordScheduleTaskTerminal: (taskId, status, terminationReason) =>
-            deps.scheduleService!.recordTaskTerminalOutcome(taskId, status, terminationReason),
-        }
-      : {}),
-  };
-
   // Re-entrancy guard (issue #1526 Phase A review fix) — same rationale as
   // the watchdog interval above: reconcile()/the completion-ready sweep/a
   // hung-task reap can all still be mid-flight when the next tick fires.

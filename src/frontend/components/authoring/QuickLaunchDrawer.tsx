@@ -88,7 +88,7 @@ function parseCapUsd(raw: string): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
   return parsed;
 }
 
@@ -385,12 +385,12 @@ function QuickLaunchDrawerContent({
                 className={`quick-launch-drawer__wt-toggle ${effectiveNewWorktree ? 'is-on' : ''}`}
                 aria-pressed={effectiveNewWorktree}
                 disabled={!newWorktreeSupported}
-                title={newWorktreeSupported ? undefined : 'Isolated worktree creation on quick launch lands in Wave 3'}
+                title={newWorktreeSupported ? undefined : 'Isolated worktree creation unavailable'}
                 onClick={() => setNewWorktree((current) => !current)}
               >
                 {newWorktreeSupported
                   ? `+ New worktree (${effectiveNewWorktree ? 'on' : 'off'})`
-                  : '+ New worktree (Wave 3)'}
+                  : '+ New worktree (Unavailable)'}
               </button>
             </div>
           </div>
@@ -455,8 +455,8 @@ function QuickLaunchDrawerContent({
                   value={hardCapSupported ? hardCapInput : ''}
                   disabled={!hardCapSupported}
                   onChange={(event) => setHardCapInput(event.target.value)}
-                  placeholder={hardCapSupported ? 'None' : 'Wave 3'}
-                  title={hardCapSupported ? undefined : 'Server-enforced per-run hard caps land in Wave 3 circuit breakers'}
+                  placeholder={hardCapSupported ? 'None' : 'Unavailable'}
+                  title={hardCapSupported ? undefined : 'Server-enforced per-run hard caps unavailable'}
                   aria-label="Hard cap ($/run)"
                 />
                 <span className="quick-launch-drawer__cap-unit">/ run</span>

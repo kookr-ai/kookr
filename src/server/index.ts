@@ -2231,6 +2231,7 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     // launch-service-mediated reap of a late dtach master leaves a durable
     // `session.reap` row for the same forensic tooling.
     auditLogPath: join(kookrDir, 'audit.jsonl'),
+    kookrDir,
     terminalBackend,
     isAccepting: () => drainController.isAccepting(),
     // Issue #2085: loadError alone is enough to block autonomous launches even

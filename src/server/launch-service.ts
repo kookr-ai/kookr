@@ -67,7 +67,17 @@ import { registerNewAgent, type AgentLifecycleDeps } from './agent-lifecycle.js'
 import { hashPrompt } from './hash-prompt.js';
 import { runLaunchDependencyPreflights } from './launch-dependency-runner.js';
 import { canonicalizeCwd } from './cwd.js';
-import { isAbsolute } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import {
+  LaunchWorktreeError,
+  createLaunchWorktree,
+  isLaunchWorktreeError,
+  rollbackLaunchWorktree,
+  validateLaunchWorktreeEligibility,
+  type CreatedLaunchWorktree,
+  type LaunchWorktreeEligibility,
+} from './launch-worktree.js';
 import { normalizePromptFileReferences } from './prompt-file-paths.js';
 import { applyWorktreeGuardrails, type DeliveryPolicy } from './worktree-guardrails.js';
 import { autoSyncCheckoutForManualLaunch } from './checkout-auto-sync.js';
@@ -125,6 +135,7 @@ export {
   LaunchTimeoutError,
   raceLaunchAgainstTimeout,
 } from './launch-timeout.js';
+export { LaunchWorktreeError, isLaunchWorktreeError } from './launch-worktree.js';
 
 export type { LaunchOpts } from '../shared/contracts/launch.js';
 export type LaunchResult = SharedLaunchResult<Task>;
@@ -287,6 +298,8 @@ export interface LaunchServiceDeps {
    * wiring/tests) ⇒ no audit row (the record + kill still happen).
    */
   auditLogPath?: string;
+  /** Kookr data dir used for server-managed launch worktrees (`<kookrDir>/task-worktrees`). */
+  kookrDir?: string;
   dependencyPreflightRunner?: DependencyPreflightRunner;
   /** Provider-aware circuit that parks launches requiring confirmed-degraded dependencies. */
   launchDependencyAdmission?: LaunchDependencyAdmission;
@@ -948,6 +961,44 @@ export function isCwdValidationError(err: unknown): err is CwdValidationError {
 }
 
 /**
+ * Thrown when `hardCapUsd` is not a positive finite number.
+ * REST maps this to HTTP 400 with `code: 'invalid_hard_cap'`.
+ */
+export class HardCapValidationError extends Error {
+  readonly code = 'invalid_hard_cap';
+  constructor(message = 'hardCapUsd must be a positive finite number') {
+    super(message);
+    this.name = 'HardCapValidationError';
+  }
+}
+
+export function isHardCapValidationError(err: unknown): err is HardCapValidationError {
+  return err instanceof HardCapValidationError;
+}
+
+const AGY_CLI_HARD_CAP_NOTE =
+  'Note: hardCapUsd is configured, but agy-cli does not report token spend in USD by default. '
+  + 'Server-enforced hard-cap stopping only triggers if positive finite costUsd is reported.';
+
+const DIRTY_MAIN_CHECKOUT_NOTE =
+  'Note: the main checkout had uncommitted changes when this isolated worktree was created from the base ref. '
+  + 'Those uncommitted edits are excluded from this worktree.';
+
+const UNKNOWN_MAIN_CHECKOUT_STATUS_NOTE =
+  'Note: Kookr could not check whether the main checkout had uncommitted changes when this isolated worktree '
+  + 'was created from the base ref. Any uncommitted edits in the main checkout are excluded from this worktree.';
+
+function resolveLaunchWorktreesDir(deps: LaunchServiceDeps): string {
+  if (deps.kookrDir) return join(deps.kookrDir, 'task-worktrees');
+  if (deps.auditLogPath) return join(dirname(deps.auditLogPath), 'task-worktrees');
+  return join(homedir(), '.kookr', 'task-worktrees');
+}
+
+function appendLaunchNote(existing: string | undefined, addition: string): string {
+  return existing ? `${existing}\n\n${addition}` : addition;
+}
+
+/**
  * Thrown by {@link launchTask} when a launch would pend at capacity but the
  * pending queue is already at its depth limit (issue #1526 Phase C / C3,
  * FM3). Carries the capacity-ledger snapshot so every surface can render WHY:
@@ -1193,6 +1244,7 @@ export function checkSubmission(
     ralphVerdictEnv?: boolean;
     profile?: string;
     issue?: number;
+    hardCapUsd?: number;
   } = {},
 ): Task | undefined {
   const hash = hashPrompt(prompt);
@@ -1611,11 +1663,23 @@ async function runLaunchPipeline(
       );
     }
   }
+  // Fail fast on an invalid per-run hard cap before any filesystem/git/store work.
+  if (
+    opts.hardCapUsd !== undefined
+    && (typeof opts.hardCapUsd !== 'number' || !Number.isFinite(opts.hardCapUsd) || opts.hardCapUsd <= 0)
+  ) {
+    throw new HardCapValidationError();
+  }
   // Fail fast on a missing working directory (RFC F12) — before dedup, task
   // creation, or any spawn attempt, so the caller gets the actual cause
   // instead of a delayed "dtach socket did not appear" session failure and no
   // cleanup is needed.
   await (deps.validateLaunchCwd ?? assertLaunchCwdExists)(opts.cwd);
+  // Fail fast when `newWorktree: true` targets a non-git or unborn directory,
+  // before running agent selection, dedup, or side effects.
+  const launchWorktreeEligibility: LaunchWorktreeEligibility | undefined = opts.newWorktree
+    ? await validateLaunchWorktreeEligibility(opts.cwd)
+    : undefined;
   const maxActive = deps.getMaxActiveTasks?.() ?? MAX_ACTIVE_TASKS;
   // Resolve the agent for this launch. An explicit per-launch request wins
   // over the configured default; either may be the `round-robin` sentinel,
@@ -1943,7 +2007,9 @@ async function runLaunchPipeline(
   // tell it to open a second worktree and push/open/merge a PR, which defeats the gate and the profile.
   const guardedPrompt = opts.profile !== undefined
     ? opts.prompt
-    : await applyWorktreeGuardrails(opts.prompt, opts.cwd, deliveryAuthorization);
+    : await applyWorktreeGuardrails(opts.prompt, opts.cwd, deliveryAuthorization, {
+        alreadyIsolated: Boolean(opts.newWorktree),
+      });
   const effectivePrompt = normalizePromptFileReferences(guardedPrompt, opts.cwd);
   const bypassAllPermissions = (serverOpts.bypassPermissions ?? deps.bypassAllPermissions) === true;
 
@@ -1968,6 +2034,7 @@ async function runLaunchPipeline(
       ralphVerdictEnv: opts.ralphVerdictEnv,
       ...(opts.profile !== undefined ? { profile: opts.profile } : {}),
       ...(opts.issue !== undefined ? { issue: opts.issue } : {}),
+      ...(opts.hardCapUsd !== undefined ? { hardCapUsd: opts.hardCapUsd } : {}),
     }))) {
       const activeDuplicate = await validateDuplicateCandidate(deps, existing);
       if (activeDuplicate) {
@@ -2386,15 +2453,52 @@ async function runLaunchPipeline(
   // a dependency-park note) rather than overwriting it.
   const autoSyncWarning = await maybeAutoSyncCheckoutForManualLaunch(opts, deps);
   if (autoSyncWarning) {
-    launchNote = launchNote ? `${launchNote}\n\n${autoSyncWarning}` : autoSyncWarning;
+    launchNote = appendLaunchNote(launchNote, autoSyncWarning);
   }
+  // Attach after plan-quota rotation so rotating onto or away from agy-cli matches the final agent.
+  if (opts.hardCapUsd !== undefined && agentType === 'agy-cli') {
+    launchNote = appendLaunchNote(launchNote, AGY_CLI_HARD_CAP_NOTE);
+  }
+
+  // Create the isolated worktree only AFTER every reject-before-create gate
+  // (dedup, quota, burst, host-load, claim pre-check, pending queue) passes so
+  // rejected launches never leak worktrees or branches.
+  let createdWorktree: CreatedLaunchWorktree | undefined;
+  let worktreeRolledBack = false;
+  const rollbackCreatedWorktree = async (): Promise<void> => {
+    if (!createdWorktree || worktreeRolledBack) return;
+    worktreeRolledBack = true;
+    await rollbackLaunchWorktree(createdWorktree);
+  };
+  const rollbackIfTerminalWithoutOwner = async (
+    current: Task | undefined,
+    hasForeignOwner: boolean,
+  ): Promise<void> => {
+    if (hasForeignOwner) return;
+    if (current && !isTerminalStatus(current.status)) return;
+    if (current && current.sessions.length > 0) return;
+    await rollbackCreatedWorktree();
+  };
+  if (opts.newWorktree) {
+    createdWorktree = await createLaunchWorktree({
+      cwd: opts.cwd,
+      worktreesDir: resolveLaunchWorktreesDir(deps),
+      eligibility: launchWorktreeEligibility,
+    });
+    if (createdWorktree.mainRepoDirty) {
+      launchNote = appendLaunchNote(launchNote, DIRTY_MAIN_CHECKOUT_NOTE);
+    } else if (createdWorktree.mainRepoStatusUnknown) {
+      launchNote = appendLaunchNote(launchNote, UNKNOWN_MAIN_CHECKOUT_STATUS_NOTE);
+    }
+  }
+  const effectiveCwd = createdWorktree ? createdWorktree.worktreePath : opts.cwd;
 
   let task: Task;
   try {
     task = taskStore.createTask({
       prompt: effectivePrompt,
       userPrompt,
-      cwd: opts.cwd,
+      cwd: effectiveCwd,
       criteria: opts.criteria,
       parentTaskId: opts.parentTaskId,
       // Launch provenance signals (issue #1583). createTask derives the immutable
@@ -2409,7 +2513,8 @@ async function runLaunchPipeline(
       projectId: opts.projectId,
       playbookParameterValues: opts.playbookParameterValues,
       ...(serverOpts.chain ? { chain: serverOpts.chain } : {}),
-      launchIntent: buildLaunchIntent(opts, {
+      ...(opts.hardCapUsd !== undefined ? { hardCapUsd: opts.hardCapUsd } : {}),
+      launchIntent: buildLaunchIntent({ ...opts, cwd: effectiveCwd }, {
         agentType,
         ...(portableModelTier !== undefined ? { modelTier: portableModelTier } : {}),
         effort: effectiveEffort,
@@ -2451,6 +2556,7 @@ async function runLaunchPipeline(
     // a supplied parent task disappeared). Never strand the circuit in
     // half_open_probe_busy when no task was persisted.
     deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
+    await rollbackCreatedWorktree();
     throw err;
   }
 
@@ -2494,6 +2600,7 @@ async function runLaunchPipeline(
         if (!decision.admit) {
           deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
           taskStore.deleteTask(task.id);
+          await rollbackCreatedWorktree();
           if (decision.reason === 'backoff') {
             throw new RelaunchDeniedError('backoff', key, {
               retryAfterMs: decision.retryAfterMs,
@@ -2509,6 +2616,7 @@ async function runLaunchPipeline(
         if (holder && holder.taskId !== task.id) {
           deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
           taskStore.deleteTask(task.id);
+          await rollbackCreatedWorktree();
           throw new IssueClaimHeldError({
             ...key,
             taskId: holder.taskId,
@@ -2533,6 +2641,7 @@ async function runLaunchPipeline(
         }
         deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
         taskStore.deleteTask(task.id);
+        await rollbackCreatedWorktree();
         if (acquire.reason === 'backoff') {
           throw new RelaunchDeniedError('backoff', key, {
             retryAfterMs: acquire.retryAfterMs,
@@ -2556,6 +2665,7 @@ async function runLaunchPipeline(
         deps.relaunchArbiter?.release(key, task.id);
       }
       taskStore.deleteTask(task.id);
+      await rollbackCreatedWorktree();
       throw new IssueClaimHeldError(claimResult.owner);
     }
   }
@@ -2582,6 +2692,7 @@ async function runLaunchPipeline(
       }
       deps.issueClaimRegistry?.safeReleaseAllFor(task.id, 'released');
       taskStore.deleteTask(task.id);
+      await rollbackCreatedWorktree();
       throw new IssueClaimLeaseRequiredError(missingKey);
     }
   }
@@ -2599,6 +2710,7 @@ async function runLaunchPipeline(
     if (!denialReservationToken) {
       const err = new Error(`Task ${task.id} could not reserve its dependency-denied launch`);
       disposeUnacknowledgedTaskAfterPersistenceFailure(deps, task.id, err, resolvedClaimKeys);
+      await rollbackCreatedWorktree();
       throw err;
     }
     const deniedAdmissionWrittenByOwner = task.launchAdmission;
@@ -2621,16 +2733,20 @@ async function runLaunchPipeline(
           err,
           resolvedClaimKeys,
         );
+        await rollbackCreatedWorktree();
       }
       throw err;
     }
     const current = taskStore.getTask(task.id);
-    const replacedByAnotherOwner = taskStore.hasForeignFreshLaunchReservation(
+    const hasForeignOwner = taskStore.hasForeignFreshLaunchReservation(
       task.id,
       denialReservationToken,
-    ) || !isSameTaskLaunchAdmission(current?.launchAdmission, deniedAdmissionWrittenByOwner);
+    );
+    const replacedByAnotherOwner = hasForeignOwner
+      || !isSameTaskLaunchAdmission(current?.launchAdmission, deniedAdmissionWrittenByOwner);
     taskStore.endLaunch(task.id, denialReservationToken);
     if (!current || isTerminalStatus(current.status)) {
+      await rollbackIfTerminalWithoutOwner(current, hasForeignOwner);
       throw new Error(`Task ${task.id} changed state while its dependency denial was persisted`);
     }
     if (replacedByAnotherOwner) {
@@ -2666,6 +2782,7 @@ async function runLaunchPipeline(
       deps.launchDependencyAdmission?.releaseProbe(probeFromAdmissionDecision(dependencyAdmissionDecision));
       const err = new Error(`Task ${task.id} could not reserve its capacity-wait launch`);
       disposeUnacknowledgedTaskAfterPersistenceFailure(deps, task.id, err, resolvedClaimKeys);
+      await rollbackCreatedWorktree();
       throw err;
     }
     let queuedTask = taskStore.pendTask(task.id);
@@ -2697,16 +2814,20 @@ async function runLaunchPipeline(
             err,
             resolvedClaimKeys,
           );
+          await rollbackCreatedWorktree();
         }
         throw err;
       }
       const current = taskStore.getTask(task.id);
-      const replacedByAnotherOwner = taskStore.hasForeignFreshLaunchReservation(
+      const hasForeignOwner = taskStore.hasForeignFreshLaunchReservation(
         task.id,
         capacityWaitReservationToken!,
-      ) || !isSameTaskLaunchAdmission(current?.launchAdmission, probeWaitAdmission);
+      );
+      const replacedByAnotherOwner = hasForeignOwner
+        || !isSameTaskLaunchAdmission(current?.launchAdmission, probeWaitAdmission);
       taskStore.endLaunch(task.id, capacityWaitReservationToken!);
       if (!current || isTerminalStatus(current.status)) {
+        await rollbackIfTerminalWithoutOwner(current, hasForeignOwner);
         throw new Error(`Task ${task.id} changed state while its capacity wait was persisted`);
       }
       queuedTask = current;
@@ -2764,173 +2885,194 @@ async function runLaunchPipeline(
   }
 
   // Queued and parked launches returned above; this one is about to start.
-  const starting = markStarting(task.id);
+  let adapter!: ReturnType<AdapterRegistry['get']>;
+  let abandon!: LaunchReapGuard;
+  let launchAbort!: AbortController;
+  let linkAndReapAbandonedSession!: (sessionId: string) => void;
+  let probeSessionId: string | undefined;
+  let adapterOpts!: import('../adapters/agent-adapter.js').AdapterLaunchOptions;
+  let launchReservationToken!: string;
+  let acquiredLaunchReservationToken: string | undefined;
+  let admissionMarkerWrittenByOwner: Task['launchAdmission'];
+  try {
+    const starting = markStarting(task.id);
 
-  // PR4: ralph-loop launches need verdict env injected so iteration 0 can
-  // write a verdict. Subsequent iterations get this via `launchFreshRuntime`;
-  // this fills the gap on the first launch.
-  // #681 / #1518: thread per-task effort and model pins through to the adapter.
-  // Per-agent-type effort defaults are resolved inside the adapter; model has
-  // no Kookr-global default for claude-code. When none of these are set,
-  // adapterOpts stays `undefined`; the adapter still selects its CLI defaults.
-  // Always carries the per-phase instrumentation callback (issue #1589) so the
-  // adapter can mark the `session-create`/`agent-boot`/`ack` boundaries that
-  // live inside `adapter.launch()`; the other fields stay conditional so a
-  // launch with none of them is byte-identical to pre-#1589 apart from onPhase.
-  const adapter = adapterRegistry.get(agentType);
-  // Issue #2500: an abandoned launch (top-level launch timeout) that already
-  // brought up a dtach master during `session-create` must LINK that master to
-  // the task and REAP it — otherwise the reaper finds a live master with no
-  // owning task and classifies it `unowned` (reaped only after 24h, or 2h under
-  // dtach pressure), which is exactly what tripped the soft bound. The adapter
-  // reports the master id via `onSessionCreated` the moment it exists; we record
-  // it here and, once (or if already) timed out, link + kill it.
-  const abandon: LaunchReapGuard = {
-    timedOut: false,
-    sessionId: undefined,
-    reaped: false,
-  };
-  const launchAbort = new AbortController();
-  const linkAndReapAbandonedSession = (sessionId: string): void => {
-    reapAbandonedLaunchSession(abandon, adapter, agentType, task.id, sessionId, {
-      // Link first (terminal-safe, idempotent) so the reaper owns the master as
-      // a `terminal-task-leak` (60s) even if the async kill races a sweep, and
-      // so a restart never re-attaches it. Its status stays unknown until
-      // physical stop resolves, then becomes `aborted`.
-      link: () => {
-        taskStore.recordAbandonedLaunchSession(task.id, {
-          tmuxSession: sessionId,
-          agentType,
-          cwd: opts.cwd,
-          createdAt: new Date(),
-        });
-        // `recordAbandonedLaunchSession` defaults to aborted for historical
-        // terminal leaks. This launch still has an in-flight physical stop, so
-        // keep it live-looking until that stop actually resolves.
-        taskStore.updateSession(task.id, sessionId, { lastStatus: undefined });
+    // PR4: ralph-loop launches need verdict env injected so iteration 0 can
+    // write a verdict. Subsequent iterations get this via `launchFreshRuntime`;
+    // this fills the gap on the first launch.
+    // #681 / #1518: thread per-task effort and model pins through to the adapter.
+    // Per-agent-type effort defaults are resolved inside the adapter; model has
+    // no Kookr-global default for claude-code. When none of these are set,
+    // adapterOpts stays `undefined`; the adapter still selects its CLI defaults.
+    // Always carries the per-phase instrumentation callback (issue #1589) so the
+    // adapter can mark the `session-create`/`agent-boot`/`ack` boundaries that
+    // live inside `adapter.launch()`; the other fields stay conditional so a
+    // launch with none of them is byte-identical to pre-#1589 apart from onPhase.
+    adapter = adapterRegistry.get(agentType);
+    // Issue #2500: an abandoned launch (top-level launch timeout) that already
+    // brought up a dtach master during `session-create` must LINK that master to
+    // the task and REAP it — otherwise the reaper finds a live master with no
+    // owning task and classifies it `unowned` (reaped only after 24h, or 2h under
+    // dtach pressure), which is exactly what tripped the soft bound. The adapter
+    // reports the master id via `onSessionCreated` the moment it exists; we record
+    // it here and, once (or if already) timed out, link + kill it.
+    abandon = {
+      timedOut: false,
+      sessionId: undefined,
+      reaped: false,
+    };
+    launchAbort = new AbortController();
+    linkAndReapAbandonedSession = (sessionId: string): void => {
+      reapAbandonedLaunchSession(abandon, adapter, agentType, task.id, sessionId, {
+        // Link first (terminal-safe, idempotent) so the reaper owns the master as
+        // a `terminal-task-leak` (60s) even if the async kill races a sweep, and
+        // so a restart never re-attaches it. Its status stays unknown until
+        // physical stop resolves, then becomes `aborted`.
+        link: () => {
+          taskStore.recordAbandonedLaunchSession(task.id, {
+            tmuxSession: sessionId,
+            agentType,
+            cwd: effectiveCwd,
+            createdAt: new Date(),
+          });
+          // `recordAbandonedLaunchSession` defaults to aborted for historical
+          // terminal leaks. This launch still has an in-flight physical stop, so
+          // keep it live-looking until that stop actually resolves.
+          taskStore.updateSession(task.id, sessionId, { lastStatus: undefined });
+        },
+        onLinkError: (_sid, linkErr) => {
+          console.warn(
+            `[launch] failed to link abandoned session ${sessionId} to task ${task.id}: ` +
+            `${linkErr instanceof Error ? linkErr.message : String(linkErr)}`,
+          );
+        },
+        // Operator signal (issue #2500): the incident that motivated this fix was
+        // diagnosed from `audit.jsonl` `session.reap` rows + the reaper's orphan
+        // counters. This reap runs OUTSIDE the periodic sweep, so mirror the
+        // reaper's evidence here — a positive intent line now, and the durable
+        // `session.reap` row (actor `system:launch-service`) only AFTER
+        // `adapter.stop()` actually resolves. Matching the reaper's contract
+        // (session-reaper.ts: `killSession` then audit row, and NO success row
+        // when the kill throws), a failed kill must never leave a false "reaped"
+        // trail — the session is already recorded on the task, so the next reaper
+        // sweep still reaps it as a terminal-task-leak.
+        beforeReap: () => {
+          console.warn(
+            `[launch] linking + reaping abandoned-launch session ${sessionId} for terminal task ${task.id} ` +
+            `(agent ${agentType}) — owned as terminal-task-leak (60s), not left as a 24h unowned orphan`,
+          );
+        },
+        // TERM -> grace -> KILL + socket removal via the adapter's stop() (issue
+        // #1528 race helper does the same on a late RESOLUTION; this covers the
+        // common case where the launch never resolves at all).
+        markAborted: () => {
+          taskStore.updateSession(task.id, sessionId, { lastStatus: 'aborted' });
+        },
+        onReaped: () => {
+          void appendAuditRow(deps.auditLogPath, {
+            type: 'session.reap',
+            timestamp: nowISO(),
+            actor: 'system:launch-service',
+            sessionId,
+            taskId: task.id,
+            kind: 'terminal-task-leak',
+            signal: 'SIGTERM_then_SIGKILL',
+            reason:
+              'launch abandoned after session-create (top-level launch timeout) — late dtach master linked and reaped',
+          });
+        },
+        onReapFailed: (_sid, stopErr) => {
+          console.warn(
+            `[launch] failed to reap abandoned session ${sessionId} for task ${task.id} ` +
+            '(recorded on the task; the next reaper sweep reaps it as a terminal-task-leak): ' +
+            `${stopErr instanceof Error ? stopErr.message : String(stopErr)}`,
+          );
+        },
+      });
+    };
+    probeSessionId = dependencyAdmissionDecision?.admit
+      && dependencyAdmissionDecision.probe
+      ? allocateLaunchSessionId()
+      : undefined;
+    // Resolve (or replay) the plugin loadout for this spawn (RFC Layer 2 / 2b).
+    // No-op and byte-identical to today when the feature is off / nothing attached.
+    const loadoutFields = await prepareSpawnLoadout(
+      {
+        loadoutStore: deps.loadoutStore,
+        taskStore: deps.taskStore,
+        mutation: deps.pluginMutationService,
+        dirLoadedPluginNames: adapter.dirLoadedPluginNamesForLaunch?.bind(adapter),
       },
-      onLinkError: (_sid, linkErr) => {
-        console.warn(
-          `[launch] failed to link abandoned session ${sessionId} to task ${task.id}: ` +
-          `${linkErr instanceof Error ? linkErr.message : String(linkErr)}`,
-        );
+      task,
+    );
+    // Stamp this Kookr-managed Claude session with the config epoch it starts under
+    // (RFC "Surfacing reload drift"). No-op off the claude adapter / when unwired /
+    // on a resume (already stamped).
+    await stampSessionConfigEpoch(
+      { configEpochStore: deps.configEpochStore, taskStore: deps.taskStore },
+      task,
+    );
+    adapterOpts = {
+      onPhase: (phase) => phaseTracker.enter(phase),
+      signal: launchAbort.signal,
+      ...(serverOpts.bypassPermissions !== undefined ? { bypassPermissions: serverOpts.bypassPermissions } : {}),
+      onSessionCreated: (sessionId) => {
+        starting.sessionId = sessionId;
+        abandon.sessionId = sessionId;
+        // Late creation: the launch was already abandoned when the master came up
+        // ("session socket appears shortly after abandon"). Link + reap it now.
+        if (abandon.timedOut) linkAndReapAbandonedSession(sessionId);
       },
-      // Operator signal (issue #2500): the incident that motivated this fix was
-      // diagnosed from `audit.jsonl` `session.reap` rows + the reaper's orphan
-      // counters. This reap runs OUTSIDE the periodic sweep, so mirror the
-      // reaper's evidence here — a positive intent line now, and the durable
-      // `session.reap` row (actor `system:launch-service`) only AFTER
-      // `adapter.stop()` actually resolves. Matching the reaper's contract
-      // (session-reaper.ts: `killSession` then audit row, and NO success row
-      // when the kill throws), a failed kill must never leave a false "reaped"
-      // trail — the session is already recorded on the task, so the next reaper
-      // sweep still reaps it as a terminal-task-leak.
-      beforeReap: () => {
-        console.warn(
-          `[launch] linking + reaping abandoned-launch session ${sessionId} for terminal task ${task.id} ` +
-          `(agent ${agentType}) — owned as terminal-task-leak (60s), not left as a 24h unowned orphan`,
-        );
-      },
-      // TERM -> grace -> KILL + socket removal via the adapter's stop() (issue
-      // #1528 race helper does the same on a late RESOLUTION; this covers the
-      // common case where the launch never resolves at all).
-      markAborted: () => {
-        taskStore.updateSession(task.id, sessionId, { lastStatus: 'aborted' });
-      },
-      onReaped: () => {
-        void appendAuditRow(deps.auditLogPath, {
-          type: 'session.reap',
-          timestamp: nowISO(),
-          actor: 'system:launch-service',
-          sessionId,
-          taskId: task.id,
-          kind: 'terminal-task-leak',
-          signal: 'SIGTERM_then_SIGKILL',
-          reason:
-            'launch abandoned after session-create (top-level launch timeout) — late dtach master linked and reaped',
-        });
-      },
-      onReapFailed: (_sid, stopErr) => {
-        console.warn(
-          `[launch] failed to reap abandoned session ${sessionId} for task ${task.id} ` +
-          '(recorded on the task; the next reaper sweep reaps it as a terminal-task-leak): ' +
-          `${stopErr instanceof Error ? stopErr.message : String(stopErr)}`,
-        );
-      },
-    });
-  };
-  const probeSessionId = dependencyAdmissionDecision?.admit
-    && dependencyAdmissionDecision.probe
-    ? allocateLaunchSessionId()
-    : undefined;
-  // Resolve (or replay) the plugin loadout for this spawn (RFC Layer 2 / 2b).
-  // No-op and byte-identical to today when the feature is off / nothing attached.
-  const loadoutFields = await prepareSpawnLoadout(
-    {
-      loadoutStore: deps.loadoutStore,
-      taskStore: deps.taskStore,
-      mutation: deps.pluginMutationService,
-      dirLoadedPluginNames: adapter.dirLoadedPluginNamesForLaunch?.bind(adapter),
-    },
-    task,
-  );
-  // Stamp this Kookr-managed Claude session with the config epoch it starts under
-  // (RFC "Surfacing reload drift"). No-op off the claude adapter / when unwired /
-  // on a resume (already stamped).
-  await stampSessionConfigEpoch(
-    { configEpochStore: deps.configEpochStore, taskStore: deps.taskStore },
-    task,
-  );
-  const adapterOpts: import('../adapters/agent-adapter.js').AdapterLaunchOptions = {
-    onPhase: (phase) => phaseTracker.enter(phase),
-    signal: launchAbort.signal,
-    ...(serverOpts.bypassPermissions !== undefined ? { bypassPermissions: serverOpts.bypassPermissions } : {}),
-    onSessionCreated: (sessionId) => {
-      starting.sessionId = sessionId;
-      abandon.sessionId = sessionId;
-      // Late creation: the launch was already abandoned when the master came up
-      // ("session socket appears shortly after abandon"). Link + reap it now.
-      if (abandon.timedOut) linkAndReapAbandonedSession(sessionId);
-    },
-    ...(opts.ralphVerdictEnv
-      ? {
-          extraEnv: {
-            RALPH_VERDICT_FILE: defaultVerdictPath(opts.cwd, task.id),
-            RALPH_ITERATION: '0',
-          },
-        }
-      : {}),
-    ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}),
-    ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
-    ...(opts.profile ? { profile: opts.profile } : {}),
-    ...(opts.issue !== undefined ? { issue: opts.issue } : {}),
-    ...(opts.sandboxProfile ? { sandboxProfile: opts.sandboxProfile } : {}),
-    ...(probeSessionId ? { tmuxName: probeSessionId } : {}),
-    ...loadoutFields,
-  };
+      ...(opts.ralphVerdictEnv
+        ? {
+            extraEnv: {
+              RALPH_VERDICT_FILE: defaultVerdictPath(effectiveCwd, task.id),
+              RALPH_ITERATION: '0',
+            },
+          }
+        : {}),
+      ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}),
+      ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
+      ...(opts.profile ? { profile: opts.profile } : {}),
+      ...(opts.issue !== undefined ? { issue: opts.issue } : {}),
+      ...(opts.sandboxProfile ? { sandboxProfile: opts.sandboxProfile } : {}),
+      ...(probeSessionId ? { tmuxName: probeSessionId } : {}),
+      ...loadoutFields,
+    };
 
-  // #700 defense-in-depth: reserve the just-created task for this launch so a
-  // concurrent promoter can never race it, and so getActiveCount counts the
-  // in-flight launch against the cap (audit item 1, second launch site).
-  phaseTracker.enter('reserve');
-  let launchReservationToken = taskStore.beginLaunchWithToken(task.id);
-  if (!launchReservationToken) {
-    throw new Error(`Task ${task.id} could not reserve its direct launch`);
+    // #700 defense-in-depth: reserve the just-created task for this launch so a
+    // concurrent promoter can never race it, and so getActiveCount counts the
+    // in-flight launch against the cap (audit item 1, second launch site).
+    phaseTracker.enter('reserve');
+    const token = taskStore.beginLaunchWithToken(task.id);
+    if (!token) {
+      throw new Error(`Task ${task.id} could not reserve its direct launch`);
+    }
+    acquiredLaunchReservationToken = token;
+    launchReservationToken = token;
+    if (dependencyAdmissionDecision?.admit && dependencyAdmissionDecision.probe) {
+      const probeAdmission = taskAdmissionForProbe(
+        dependencyAdmissionDecision,
+        nowISO(),
+        probeSessionId,
+      );
+      admissionMarkerWrittenByOwner = probeAdmission;
+      taskStore.setLaunchAdmission(task.id, probeAdmission);
+    }
+  } catch (err) {
+    const hasForeignOwner = acquiredLaunchReservationToken
+      ? taskStore.hasForeignFreshLaunchReservation(task.id, acquiredLaunchReservationToken)
+      : taskStore.hasFreshActiveLaunchReservation(task.id);
+    if (acquiredLaunchReservationToken) {
+      taskStore.endLaunch(task.id, acquiredLaunchReservationToken);
+    }
+    const current = taskStore.getTask(task.id);
+    if (!hasForeignOwner && (!current || current.sessions.length === 0)) {
+      await rollbackCreatedWorktree();
+    }
+    throw err;
   }
   let adapterLaunchStarted = false;
-  let admissionMarkerWrittenByOwner: Task['launchAdmission'];
-  if (dependencyAdmissionDecision?.admit && dependencyAdmissionDecision.probe) {
-    const probeAdmission = taskAdmissionForProbe(
-      dependencyAdmissionDecision,
-      nowISO(),
-      probeSessionId,
-    );
-    admissionMarkerWrittenByOwner = probeAdmission;
-    taskStore.setLaunchAdmission(
-      task.id,
-      probeAdmission,
-    );
-  }
   // The disposition guard wraps ONLY the launch race — the point before which
   // no session has attached. Post-attach bookkeeping (posture stamping, audit
   // append) runs AFTER this block, so a bookkeeping fault can never dispose a
@@ -2943,12 +3085,14 @@ async function runLaunchPipeline(
       await deps.flushTasks();
       const current = taskStore.getTask(task.id);
       if (!current || isTerminalStatus(current.status)) {
+        const hasForeignOwner = taskStore.hasForeignFreshLaunchReservation(task.id, launchReservationToken);
         deps.launchDependencyAdmission?.releaseProbe(dependencyAdmissionDecision.probe);
         if (isSameTaskLaunchAdmission(current?.launchAdmission, admissionMarkerWrittenByOwner)) {
           taskStore.setLaunchAdmission(task.id, undefined);
           taskStore.setLaunchHealthSummary(task.id, undefined);
         }
         taskStore.endLaunch(task.id, launchReservationToken);
+        await rollbackIfTerminalWithoutOwner(current, hasForeignOwner);
         throw new Error(`Task ${task.id} changed state while its probe marker was persisted`);
       }
       if (!taskStore.ownsLaunchReservation(task.id, launchReservationToken)) {
@@ -2996,7 +3140,7 @@ async function runLaunchPipeline(
     adapterLaunchStarted = true;
     recordResolvedLaunchBootHealth();
     await raceLaunchAgainstTimeout(
-      adapter.launch(task.id, promptWithLaunchNote(task), opts.cwd, undefined, adapterOpts),
+      adapter.launch(task.id, promptWithLaunchNote(task), effectiveCwd, undefined, adapterOpts),
       resolveLaunchTimeoutMs(deps),
       { taskId: task.id, agentType, adapter, reapGuard: abandon, abort: launchAbort },
     );
@@ -3031,6 +3175,7 @@ async function runLaunchPipeline(
             err,
             resolvedClaimKeys,
           );
+          await rollbackCreatedWorktree();
         }
         throw err;
       }
@@ -3049,7 +3194,7 @@ async function runLaunchPipeline(
             taskStore.recordAbandonedLaunchSession(task.id, {
               tmuxSession: failedProbeSessionId,
               agentType,
-              cwd: opts.cwd,
+              cwd: effectiveCwd,
               createdAt: new Date(),
             });
             taskStore.updateSession(task.id, failedProbeSessionId, { lastStatus: undefined });
@@ -3154,7 +3299,15 @@ async function runLaunchPipeline(
       // Explicit cancellation/termination wins over a late failed probe. The
       // task stays terminal with no retry marker, and the launch request
       // reports its original failure rather than claiming queued work exists.
-      if (!parked) throw err;
+      if (!parked) {
+        if (!abandon.sessionId) {
+          await rollbackIfTerminalWithoutOwner(
+            taskStore.getTask(task.id),
+            taskStore.hasFreshActiveLaunchReservation(task.id),
+          );
+        }
+        throw err;
+      }
       return {
         task: parked,
         queued: true,
@@ -3236,6 +3389,9 @@ async function runLaunchPipeline(
     deps.recordLaunchBootLatency?.(agentType, phaseTimings);
     attachResolvedAgentType(err, agentType);
     markDisposedTask(err, task.id);
+    if (!abandon.sessionId) {
+      await rollbackCreatedWorktree();
+    }
     throw err;
   }
   // --- Launch succeeded: a session is attached and the agent is live. ---
@@ -3307,7 +3463,7 @@ async function runLaunchPipeline(
     }
   }
   const source = opts.launchSource ?? 'api';
-  console.log(`[launch] source=${source} agent=${agentType} taskId=${task.id} cwd=${opts.cwd}`);
+  console.log(`[launch] source=${source} agent=${agentType} taskId=${task.id} cwd=${effectiveCwd}`);
   const launchedTask = taskStore.getTask(task.id) ?? task;
   await registerNewAgent(launchedTask, lifecycleDeps);
   return {
@@ -3492,6 +3648,7 @@ function buildLaunchIntent(
     ...(opts.idempotencyKey !== undefined ? { idempotencyKey: opts.idempotencyKey } : {}),
     ...(opts.profile !== undefined ? { profile: opts.profile } : {}),
     ...(opts.issue !== undefined ? { issue: opts.issue } : {}),
+    ...(opts.hardCapUsd !== undefined ? { hardCapUsd: opts.hardCapUsd } : {}),
   });
 }
 

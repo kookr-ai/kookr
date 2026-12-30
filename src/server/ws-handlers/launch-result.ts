@@ -1,6 +1,8 @@
 import type { ServerMessage } from '../../shared/contracts/messages.js';
 import {
   isCwdValidationError,
+  isHardCapValidationError,
+  isLaunchWorktreeError,
   isPendingQueueFullError,
   isSpawnBurstLimitError,
   isHostLoadAdmissionError,
@@ -42,6 +44,29 @@ function cwdLaunchRecoveryDetails(message: string): string {
     ? CWD_NOT_DIRECTORY_RECOVERY_DETAILS
     : CWD_LAUNCH_RECOVERY_DETAILS;
 }
+
+function launchWorktreeRecoveryDetails(code: 'new_worktree_requires_git_repo' | 'new_worktree_unborn_repo' | 'new_worktree_failed'): string {
+  switch (code) {
+    case 'new_worktree_requires_git_repo':
+      return [
+        'Isolated worktree creation requires a git repository — nothing was launched.',
+        '- Choose a git checkout or turn off "+ New worktree" before launching.',
+      ].join('\n');
+    case 'new_worktree_unborn_repo':
+      return [
+        'This repository has no commits yet, so Kookr cannot branch an isolated worktree — nothing was launched.',
+        '- Create an initial commit or turn off "+ New worktree" before launching.',
+      ].join('\n');
+    case 'new_worktree_failed':
+      return [
+        'Git failed to create an isolated worktree — nothing was launched.',
+        '- Check repository permissions, disk space, and `git worktree list`, then retry.',
+      ].join('\n');
+  }
+}
+
+const HARD_CAP_VALIDATION_RECOVERY_DETAILS =
+  'Hard cap ($/run) must be a positive finite USD amount — nothing was launched.';
 
 const GROK_AUTH_LAUNCH_RECOVERY_DETAILS = [
   'Grok authentication preflight failed before a terminal session was created.',
@@ -131,6 +156,10 @@ export function handleLaunchResult(
       ? describeBackpressure(err)
       : isCwdValidationError(err)
       ? cwdLaunchRecoveryDetails(message)
+      : isHardCapValidationError(err)
+      ? HARD_CAP_VALIDATION_RECOVERY_DETAILS
+      : isLaunchWorktreeError(err)
+      ? launchWorktreeRecoveryDetails(err.code)
       : isGrokAuthPreflightError(err)
       ? GROK_AUTH_LAUNCH_RECOVERY_DETAILS
       : err instanceof LaunchPreflightError

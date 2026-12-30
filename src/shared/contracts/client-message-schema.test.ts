@@ -846,3 +846,17 @@ test('dictation submission correlation requires a UUID and survives parsing', ()
   expect(ClientMessageSchema.parse(message)).toEqual(message);
   expect(ClientMessageSchema.safeParse({ ...message, dictationSubmissionId: '../other' }).success).toBe(false);
 });
+
+test('launch validates hardCapUsd as positive finite number and newWorktree as boolean', () => {
+  const base = { type: 'launch', prompt: 'run', cwd: '/tmp' };
+  expect(ClientMessageSchema.parse({ ...base, hardCapUsd: 12.5, newWorktree: true })).toEqual({
+    ...base,
+    hardCapUsd: 12.5,
+    newWorktree: true,
+  });
+  expect(ClientMessageSchema.safeParse({ ...base, hardCapUsd: 0 }).success).toBe(false);
+  expect(ClientMessageSchema.safeParse({ ...base, hardCapUsd: -3 }).success).toBe(false);
+  expect(ClientMessageSchema.safeParse({ ...base, hardCapUsd: Number.NaN }).success).toBe(false);
+  expect(ClientMessageSchema.safeParse({ ...base, hardCapUsd: Number.POSITIVE_INFINITY }).success).toBe(false);
+  expect(ClientMessageSchema.safeParse({ ...base, newWorktree: 'yes' }).success).toBe(false);
+});

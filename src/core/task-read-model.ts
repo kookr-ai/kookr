@@ -126,6 +126,8 @@ export interface CreateTaskOptions {
   migratedFromTaskId?: string;
   /** Playbook-chain state for this iteration (RFC rfc-playbook-chains). Set only by the chain service. */
   chain?: TaskChainState;
+  /** Optional per-run hard spend cap in USD (reactive stop when observed costUsd >= hardCapUsd). */
+  hardCapUsd?: number;
 }
 
 export interface TaskLaunchHealthSummary {
@@ -451,4 +453,10 @@ export interface Task {
    * itself when this one ends.
    */
   chain?: TaskChainState;
+  /** Optional per-run hard spend cap in USD enforced reactively by the token scan tick. */
+  hardCapUsd?: number;
+  /** ISO-8601 timestamp when reactive hard-cap enforcement first triggered for this task. */
+  hardCapTriggeredAt?: string;
+  /** Observed `tokenUsage.costUsd` value that triggered reactive hard-cap enforcement. */
+  hardCapObservedUsd?: number;
 }

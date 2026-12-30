@@ -232,4 +232,23 @@ describe('applyWorktreeGuardrails', () => {
       await rm(repoDir, { recursive: true, force: true });
     }
   });
+
+  it('omits nested git worktree add guidance when alreadyIsolated is true while keeping delivery and self-report rules', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'guardrails-isolated-'));
+    try {
+      await initGitRepo(repoDir);
+
+      const prompt = await applyWorktreeGuardrails('Implement it.', repoDir, 'pre-authorized', {
+        alreadyIsolated: true,
+      });
+
+      expect(prompt).not.toMatch(/git\s+worktree\s+add/i);
+      expect(prompt).toContain('dedicated isolated git worktree');
+      expect(prompt).toContain('Delivery is pre-authorized for this task');
+      expect(prompt).toContain('kookr-self-report');
+      expect(prompt).toContain('Implement it.');
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
 });

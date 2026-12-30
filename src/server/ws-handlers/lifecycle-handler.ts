@@ -201,6 +201,8 @@ export class LifecycleHandler {
           ...(msg.effort ? { effort: msg.effort } : {}),
           ...(msg.model ? { model: msg.model } : {}),
           ...(msg.claudeAccount ? { claudeAccount: msg.claudeAccount } : {}),
+          ...(msg.hardCapUsd !== undefined ? { hardCapUsd: msg.hardCapUsd } : {}),
+          ...(msg.newWorktree === true ? { newWorktree: true } : {}),
           disableDedup: msg.parentTaskId !== undefined ? true : msg.disableDedup,
           metadataIntent: msg.metadataIntent,
           parentTaskId: msg.parentTaskId,

@@ -2156,6 +2156,8 @@ export function App() {
         ...(submission.completionCriteria.trim() ? { criteria: submission.completionCriteria.trim() } : {}),
         ...(submission.agentType ? { agentType: submission.agentType as AgentSelection } : {}),
         ...(submission.model ? { model: submission.model } : {}),
+        ...(submission.newWorktree ? { newWorktree: true } : {}),
+        ...(submission.hardCapUsd !== null && submission.hardCapUsd > 0 ? { hardCapUsd: submission.hardCapUsd } : {}),
       });
       if (sent !== false) anySent = true;
     }
@@ -2874,8 +2876,6 @@ export function App() {
             defaultModel={quickLaunchPrefill?.model}
             defaultHardCapUsd={quickLaunchPrefill?.hardCapUsd ?? undefined}
             bypassEnabled={Boolean(bypassAllPermissions)}
-            hardCapSupported={false}
-            newWorktreeSupported={false}
           />
         </Suspense>
       )}

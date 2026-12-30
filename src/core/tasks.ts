@@ -426,6 +426,7 @@ export class TaskStore {
       unattended,
       migratedFromTaskId,
       chain,
+      hardCapUsd,
     } = opts;
 
     // Validate parent exists if specified
@@ -521,6 +522,9 @@ export class TaskStore {
     // chain advancer's exactly-once check relies on that. Iteration 1 carries an
     // empty chainId, which becomes this task's own id.
     if (chain) task.chain = { ...structuredClone(chain), chainId: chain.chainId || task.id };
+    if (typeof hardCapUsd === 'number' && Number.isFinite(hardCapUsd) && hardCapUsd > 0) {
+      task.hardCapUsd = hardCapUsd;
+    }
     this.tasks.set(task.id, task);
     this.markTaskDirty(task.id);
 
@@ -1381,6 +1385,22 @@ export class TaskStore {
     const task = this.tasks.get(id);
     if (!task) throw new Error(`Task not found: ${id}`);
     task.launchHealthSummary = summary ? structuredClone(summary) : undefined;
+    task.updatedAt = new Date();
+    this.markTaskDirty(id);
+    return cloneTask(task);
+  }
+
+  /**
+   * Record that reactive per-run hard-cap enforcement triggered for this task.
+   * Preserves the initial `hardCapTriggeredAt` timestamp on repeated calls.
+   */
+  recordHardCapTrigger(id: string, observedUsd: number, triggeredAt = new Date().toISOString()): Task {
+    const task = this.tasks.get(id);
+    if (!task) throw new Error(`Task not found: ${id}`);
+    if (!task.hardCapTriggeredAt) {
+      task.hardCapTriggeredAt = triggeredAt;
+    }
+    task.hardCapObservedUsd = observedUsd;
     task.updatedAt = new Date();
     this.markTaskDirty(id);
     return cloneTask(task);

@@ -35,6 +35,8 @@ import {
   isProfileValidationError,
   isClaudeAccountValidationError,
   isChromeValidationError,
+  isHardCapValidationError,
+  isLaunchWorktreeError,
   isModelTierValidationError,
   isPendingQueueFullError,
   isSpawnBurstLimitError,
@@ -809,6 +811,8 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
         dependencies?: unknown;
         autoCloseOnSignal?: unknown;
         unattended?: unknown;
+        hardCapUsd?: unknown;
+        newWorktree?: unknown;
         idempotencyKey?: unknown;
         claimIssue?: unknown;
         claimIssues?: unknown;
@@ -904,6 +908,12 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
       }
       if (body.unattended !== undefined && typeof body.unattended !== 'boolean') {
         return c.json({ error: 'unattended must be a boolean' }, 400);
+      }
+      if (body.hardCapUsd !== undefined && (typeof body.hardCapUsd !== 'number' || !Number.isFinite(body.hardCapUsd) || body.hardCapUsd <= 0)) {
+        return c.json({ error: 'hardCapUsd must be a positive finite number', code: 'invalid_hard_cap' }, 400);
+      }
+      if (body.newWorktree !== undefined && typeof body.newWorktree !== 'boolean') {
+        return c.json({ error: 'newWorktree must be a boolean', code: 'invalid_new_worktree' }, 400);
       }
       // issue #1526 Phase B: bounded, opaque idempotency key. Validated here
       // (shape only); reserve/replay semantics live in launchTask's wrapper.
@@ -1058,6 +1068,8 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
           ? body.autoCloseOnSignal
           : preparedPlaybook?.launchOpts.autoCloseOnSignal,
         unattended: typeof body.unattended === 'boolean' ? body.unattended : undefined,
+        ...(typeof body.hardCapUsd === 'number' ? { hardCapUsd: body.hardCapUsd } : {}),
+        ...(body.newWorktree === true ? { newWorktree: true } : {}),
         idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
         ...(claimIssue ? { claimIssue } : {}),
         ...(claimIssues ? { claimIssues } : {}),
@@ -1170,6 +1182,13 @@ export function registerTaskRoutes(app: Hono, deps: TaskRouteDeps): void {
       }
       if (isClaudeAccountValidationError(err) || isChromeValidationError(err)) {
         return c.json({ error: err.message, code: err.code }, 400);
+      }
+      if (isHardCapValidationError(err)) {
+        return c.json({ error: err.message, code: err.code }, 400);
+      }
+      if (isLaunchWorktreeError(err)) {
+        const status = err.code === 'new_worktree_failed' ? 500 : 400;
+        return c.json({ error: err.message, code: err.code }, status);
       }
       if (isModelValidationError(err)) {
         return c.json({ error: err.message, code: err.code }, 400);
