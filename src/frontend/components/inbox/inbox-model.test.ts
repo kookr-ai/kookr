@@ -475,4 +475,61 @@ describe('inbox-model', () => {
     expect(result.items.find((item) => item.id === 'opinion:sys-1')?.isSystem).toBe(true);
     expect(result.items.find((item) => item.id === 'opinion:task-1')?.isSystem).toBeUndefined();
   });
+
+  test('removes dev copy and duplicate Open PR action on PR items, and scopes foreign PRs out', () => {
+    const result = buildUnifiedInboxItems({
+      agents: [
+        makeAgent({ agentId: 'a-kookr', taskId: 't-kookr', projectId: 'github.com/kookr-ai/kookr' }),
+        makeAgent({ agentId: 'a-other', taskId: 't-other', projectId: 'github.com/jeanibarz/tactiswarm-jepa' }),
+      ],
+      pausedSchedules: {
+        schedulesPausedByFailure: [{ id: 's-1', name: 'Nightly', consecutiveFailures: 3 }],
+      } as never,
+      githubState: {
+        't-kookr': {
+          taskId: 't-kookr',
+          issues: [],
+          prs: [{
+            ref: { owner: 'kookr-ai', repo: 'kookr', number: 42, url: 'https://github.com/kookr-ai/kookr/pull/42', taskId: 't-kookr' },
+            title: 'Fix drawer layout',
+            status: 'open',
+            mergeable: 'MERGEABLE',
+            reviewDecision: null,
+            unresolvedThreads: [],
+            totalComments: 0,
+            checks: [{ name: 'vitest', status: 'completed', conclusion: 'failure' }],
+            lastFetchedAt: new Date(NOW - 5_000),
+          }],
+        },
+        't-other': {
+          taskId: 't-other',
+          issues: [],
+          prs: [{
+            ref: { owner: 'jeanibarz', repo: 'tactiswarm-jepa', number: 1552, url: 'https://github.com/jeanibarz/tactiswarm-jepa/pull/1552', taskId: 't-other' },
+            title: 'Foreign PR',
+            status: 'open',
+            mergeable: 'MERGEABLE',
+            reviewDecision: null,
+            unresolvedThreads: [{ id: 'th-1', author: 'rev', body: 'nit', url: '', isResolved: false }],
+            totalComments: 1,
+            checks: [],
+            lastFetchedAt: new Date(NOW - 5_000),
+          }],
+        },
+      },
+      selectedProject: 'github.com/kookr-ai/kookr',
+      nowMs: NOW,
+    });
+
+    const ids = result.items.map((item) => item.id);
+    expect(ids).toContain('pr:kookr-ai/kookr#42');
+    expect(ids).not.toContain('pr:jeanibarz/tactiswarm-jepa#1552');
+    expect(ids).toContain('schedule:paused');
+
+    const kookrPr = result.items.find((item) => item.id === 'pr:kookr-ai/kookr#42')!;
+    expect(kookrPr.summary).not.toContain('inline, no floating toast');
+    expect(kookrPr.primaryActionLabel).toBe('Open PR');
+    expect(kookrPr.secondaryActionLabel).toBeUndefined();
+    expect(result.items.find((item) => item.id === 'schedule:paused')?.isGlobal).toBe(true);
+  });
 });

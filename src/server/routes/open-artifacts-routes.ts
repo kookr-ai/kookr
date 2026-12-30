@@ -4,6 +4,7 @@ import type {
   OpenArtifactsActionResult,
   OpenArtifactsStatus,
 } from '../../shared/contracts/open-artifacts.js';
+import { SingleFlightTtlCache } from '../cache/single-flight-ttl-cache.js';
 import {
   OpenArtifactsBusyError,
   OpenArtifactsCommandError,
@@ -26,10 +27,20 @@ export function registerOpenArtifactsRoutes(
   deps: OpenArtifactsRouteDeps = {},
 ): void {
   const service = deps.openArtifactsService ?? new OpenArtifactsService();
+  // Instantiate per registered app so route tests remain isolated.
+  const statusCache = new SingleFlightTtlCache<OpenArtifactsStatus>({ ttlMs: 30_000 });
+  const cacheKey = 'default';
 
   app.get('/api/open-artifacts/status', async (c) => {
-    const status: OpenArtifactsStatus = await service.detectStatus();
-    return c.json<OpenArtifactsStatus>(status);
+    const bypass = c.req.query('fresh') === '1';
+    const result = await statusCache.getWithMeta(
+      cacheKey,
+      () => service.detectStatus(),
+      { bypass },
+    );
+    c.header('X-Kookr-Cache', bypass ? 'bypass' : result.cached ? 'hit' : 'miss');
+    c.header('X-Kookr-Fetched-At', result.fetchedAt);
+    return c.json<OpenArtifactsStatus>(result.value);
   });
 
   app.post('/api/open-artifacts/action', async (c) => {
@@ -52,12 +63,14 @@ export function registerOpenArtifactsRoutes(
 
     try {
       const result: OpenArtifactsActionResult = await service.runAction(req);
+      statusCache.invalidate(cacheKey);
       return c.json<OpenArtifactsActionResult>(result, 200);
     } catch (err) {
       if (err instanceof OpenArtifactsBusyError) {
         return c.json<OpenArtifactsActionError>({ error: err.message }, 409);
       }
       if (err instanceof OpenArtifactsCommandError) {
+        statusCache.invalidate(cacheKey);
         const latest = await service.detectStatus().catch(() => undefined);
         return c.json<OpenArtifactsActionError>(
           {

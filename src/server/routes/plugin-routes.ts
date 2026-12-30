@@ -4,6 +4,7 @@ import type { Hono } from 'hono';
 import type { DeployRouteDeps } from './shared.js';
 import { resolveToolkitAvailable } from './deploy-routes.js';
 import { PluginMutationService, PluginMutationBusyError } from '../plugin-manager/mutation-service.js';
+import { SingleFlightTtlCache } from '../cache/single-flight-ttl-cache.js';
 import { ClaudePluginCli, execFilePluginCliRunner } from '../plugin-manager/cli.js';
 import { assembleManagedPlugins } from '../plugin-manager/read-model.js';
 import { readInstalledVersionFromRegistry } from '../plugin-manager/registry.js';
@@ -235,25 +236,40 @@ function errorMessage(err: unknown): string {
 export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
   const hookHomeDir = deps.hookHomeDir ?? homedir();
   const pluginMutation = deps.pluginMutationService ?? new PluginMutationService();
+  // Instantiate per registered app so route tests never leak cached state across instances.
+  const pluginsReadCache = new SingleFlightTtlCache<PluginsReadModel>({ ttlMs: 30_000 });
+  const invalidatePluginsRead = () => pluginsReadCache.invalidate(hookHomeDir);
 
   app.get('/api/plugins', async (c) => {
-    // Opening the manager runs the observe half (RFC R10): a version changed
-    // outside Kookr is noticed now rather than at the next interval tick.
-    // A registry read under the lock; never fails the read model.
-    if (deps.pluginFleet?.observeActive()) {
-      await deps.pluginFleet.observeNow().catch((err) => {
-        console.warn(`[plugins] observe on manager open failed: ${errorMessage(err)}`);
-      });
-    }
+    const bypass = c.req.query('fresh') === '1';
     try {
-      const [plugins, toolkit] = await Promise.all([
-        buildReadModel(deps, hookHomeDir, true),
-        buildToolkitProjection(deps, hookHomeDir),
-      ]);
-      return c.json<PluginsReadModel>({ plugins, toolkit });
+      const result = await pluginsReadCache.getWithMeta(
+        hookHomeDir,
+        async () => {
+          // Opening the manager runs the observe half (RFC R10): a version changed
+          // outside Kookr is noticed now rather than at the next interval tick.
+          // A registry read under the lock; never fails the read model.
+          if (deps.pluginFleet?.observeActive()) {
+            await deps.pluginFleet.observeNow().catch((err) => {
+              console.warn(`[plugins] observe on manager open failed: ${errorMessage(err)}`);
+            });
+          }
+          const [plugins, toolkit] = await Promise.all([
+            buildReadModel(deps, hookHomeDir, true),
+            buildToolkitProjection(deps, hookHomeDir),
+          ]);
+          return { plugins, toolkit };
+        },
+        { bypass },
+      );
+      c.header('X-Kookr-Cache', bypass ? 'bypass' : result.cached ? 'hit' : 'miss');
+      c.header('X-Kookr-Fetched-At', result.fetchedAt);
+      return c.json<PluginsReadModel>(result.value);
     } catch (err) {
-      // Degrade, don't 500: an empty fleet is a legible "nothing installed" state.
+      // Degrade without caching the failure: an empty fleet is a legible "nothing installed" state.
       console.error(`[plugins] read model failed home=${hookHomeDir}: ${errorMessage(err)}`);
+      c.header('X-Kookr-Cache', bypass ? 'bypass' : 'miss');
+      c.header('X-Kookr-Fetched-At', new Date().toISOString());
       return c.json<PluginsReadModel>({ plugins: [], toolkit: null });
     }
   });
@@ -298,6 +314,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
           }
           if (installed === null) {
             const restore = await backup.restore();
+            invalidatePluginsRead();
             const note = restore.ok
               ? ''
               : ` Your previous Claude plugin config is preserved at ${restore.backupPath}`;
@@ -312,6 +329,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
             );
           }
           await backup.discard();
+          invalidatePluginsRead();
           const plugin = await buildToolkitProjection(deps, hookHomeDir);
           return c.json<PluginInstallResult>({
             status: 'installed',
@@ -320,6 +338,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
           });
         } catch (err) {
           const restore = await backup.restore();
+          invalidatePluginsRead();
           const note = restore.ok
             ? ''
             : ` Your previous Claude plugin config is preserved at ${restore.backupPath}`;
@@ -371,6 +390,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
         try {
           await cli.update(id);
           await backup.discard();
+          invalidatePluginsRead();
           // Kookr's own update: record it in the observed baseline while the lock
           // is still held, so the observe pass never reports it as external.
           await deps.pluginFleet?.recordKookrChange([id], { previousVersions: new Map([[id, versionBefore]]) }).catch((err) => {
@@ -378,6 +398,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
           });
         } catch (err) {
           const restore = await backup.restore();
+          invalidatePluginsRead();
           const note = restore.ok
             ? ''
             : ` Your previous Claude plugin config is preserved at ${restore.backupPath}`;
@@ -447,7 +468,9 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
       );
     }
     try {
-      return c.json<FleetStatus>(await deps.pluginFleet.setFleet(state.plugins));
+      const status = await deps.pluginFleet.setFleet(state.plugins);
+      invalidatePluginsRead();
+      return c.json<FleetStatus>(status);
     } catch (err) {
       console.error(`[plugins] fleet write failed: ${errorMessage(err)}`);
       return c.json({ error: errorMessage(err) }, 500);
@@ -459,7 +482,9 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
   app.post('/api/plugins/fleet/check', async (c) => {
     if (!deps.pluginFleet) return c.json({ error: 'Fleet set is not available on this server' }, 503);
     try {
-      return c.json<FleetCheckResult>(await deps.pluginFleet.check.run('manual'));
+      const result = await deps.pluginFleet.check.run('manual');
+      invalidatePluginsRead();
+      return c.json<FleetCheckResult>(result);
     } catch (err) {
       console.error(`[plugins] fleet check failed: ${errorMessage(err)}`);
       return c.json({ error: errorMessage(err) }, 500);
@@ -510,6 +535,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
     }
     try {
       const data = await loadoutStoreFor(deps).setLevelState(level, key, state);
+      invalidatePluginsRead();
       return c.json(data);
     } catch (err) {
       console.error(`[plugins] loadout write failed level=${level} key=${key}: ${errorMessage(err)}`);
@@ -578,6 +604,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
     try {
       const value = body.value === null ? undefined : body.value;
       const res = await assist.setEnablement(pluginId, value, scope);
+      invalidatePluginsRead();
       const enablement: PluginEnablement = value === undefined ? 'default' : value ? 'enabled' : 'disabled';
       return c.json<OwnSessionEnablementResult>({
         status: 'applied',
@@ -589,6 +616,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
         epoch: res.epoch,
       });
     } catch (err) {
+      if (err instanceof OwnSessionMutationError) invalidatePluginsRead();
       console.error(`[plugins] own-session enablement failed id=${pluginId}: ${errorMessage(err)}`);
       return ownSessionErrorResponse(c, err);
     }
@@ -609,8 +637,10 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
     const assist = ownSessionAssistFor(deps, hookHomeDir, pluginMutation);
     try {
       const { epoch } = await assist.addMarketplace(source);
+      invalidatePluginsRead();
       return c.json<OwnSessionActionResult>({ status: 'applied', epoch, note: OWN_SESSION_BLAST_RADIUS });
     } catch (err) {
+      if (err instanceof OwnSessionMutationError) invalidatePluginsRead();
       console.error(`[plugins] own-session add-marketplace failed source=${source}: ${errorMessage(err)}`);
       return ownSessionErrorResponse(c, err);
     }
@@ -654,8 +684,10 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
         enableAfterInstall: body.enableAfterInstall === true,
         scope,
       });
+      invalidatePluginsRead();
       return c.json<OwnSessionActionResult>({ status: 'applied', epoch, note: OWN_SESSION_BLAST_RADIUS });
     } catch (err) {
+      if (err instanceof OwnSessionMutationError) invalidatePluginsRead();
       console.error(`[plugins] own-session install failed id=${pluginId}: ${errorMessage(err)}`);
       return ownSessionErrorResponse(c, err);
     }

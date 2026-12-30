@@ -851,4 +851,95 @@ describe('UnifiedInboxView', () => {
     });
     expect(onOpenAskTask).toHaveBeenCalledWith('task-ended-1');
   });
+
+  test('shows Global badge on fleet-wide items when scoped and requires confirmation before Close PR hold', () => {
+    const onClearProjectScope = vi.fn();
+    const onCommitClosePr = vi.fn();
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[
+            {
+              agentId: 'a-kookr',
+              taskId: 't-kookr',
+              projectId: 'github.com/kookr-ai/kookr',
+              events: [],
+              anomaly: null,
+              taskStatus: 'inProgress',
+            } as AgentState,
+            {
+              agentId: 'a-other',
+              taskId: 't-other',
+              projectId: 'github.com/jeanibarz/tactiswarm-jepa',
+              events: [],
+              anomaly: null,
+              taskStatus: 'inProgress',
+            } as AgentState,
+          ]}
+          pausedSchedules={{
+            schedulesPausedByFailure: [{ id: 's-1', name: 'Nightly', consecutiveFailures: 3 }],
+          } as never}
+          githubState={{
+            't-kookr': {
+              taskId: 't-kookr',
+              issues: [],
+              prs: [{
+                ref: { owner: 'kookr-ai', repo: 'kookr', number: 42, url: 'https://github.com/kookr-ai/kookr/pull/42', taskId: 't-kookr' },
+                title: 'Scoped PR',
+                status: 'open',
+                mergeable: 'MERGEABLE',
+                reviewDecision: null,
+                unresolvedThreads: [],
+                totalComments: 0,
+                checks: [{ name: 'vitest', status: 'completed', conclusion: 'failure' }],
+                lastFetchedAt: new Date(NOW - 5_000),
+              }],
+            },
+            't-other': {
+              taskId: 't-other',
+              issues: [],
+              prs: [{
+                ref: { owner: 'jeanibarz', repo: 'tactiswarm-jepa', number: 1552, url: 'https://github.com/jeanibarz/tactiswarm-jepa/pull/1552', taskId: 't-other' },
+                title: 'Foreign PR',
+                status: 'open',
+                mergeable: 'MERGEABLE',
+                reviewDecision: null,
+                unresolvedThreads: [],
+                totalComments: 0,
+                checks: [{ name: 'vitest', status: 'completed', conclusion: 'failure' }],
+                lastFetchedAt: new Date(NOW - 5_000),
+              }],
+            },
+          }}
+          selectedProject="github.com/kookr-ai/kookr"
+          selectedProjectLabel="kookr-ai/kookr"
+          onClearProjectScope={onClearProjectScope}
+          onCommitClosePr={onCommitClosePr}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="inbox-scope-chip"]')?.textContent).toContain('Scoped to kookr-ai/kookr');
+    expect(container.textContent).not.toContain('tactiswarm-jepa #1552');
+    expect(container.querySelectorAll('[data-testid="inbox-card-global-badge"]')).toHaveLength(1);
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-card-guarded-close-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="inbox-close-pr-confirm"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-guarded-bar"]')).toBeNull();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-close-pr-confirm-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="inbox-close-pr-confirm"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-guarded-bar"]')).not.toBeNull();
+    expect(onCommitClosePr).not.toHaveBeenCalled();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-scope-clear-btn"]')!.click();
+    });
+    expect(onClearProjectScope).toHaveBeenCalledTimes(1);
+  });
 });

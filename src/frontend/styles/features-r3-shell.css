@@ -1,0 +1,318 @@
+/* Round 3 Wave 1 — Unified 3-pane shell, drawer fixes, toast arbitration & hit targets (I-01, I-06).
+ *
+ * Strictly wrapped in `@layer features` with:
+ *   - 0 `!important`
+ *   - 0 raw numeric `z-index > 5`
+ *   - `font-size` strictly in {12px, 13px, 14px, 16px, 20px, 24px}
+ *   - `border-radius` strictly in {0, 0px, 4px, 8px, 999px, 50%, inherit}
+ */
+@layer features {
+  /* --- I-06: Reserve fixed chrome heights to prevent cold-load CLS --- */
+  .topbar {
+    height: var(--topbar-h, 48px);
+    min-height: var(--topbar-h, 48px);
+  }
+
+  .topbar-zone-left .topbar-breadcrumb {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .topbar-zone-left .topbar-breadcrumb-route {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .topbar-zone-left .queue-info {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  @media (min-width: 1200px) and (max-width: 1439px) {
+    .topbar-zone-left {
+      max-width: 340px;
+    }
+  }
+
+  .footer-status-bar {
+    height: var(--footer-h, 30px);
+    min-height: var(--footer-h, 30px);
+    flex: 0 0 var(--footer-h, 30px);
+  }
+
+  /* --- I-06: Bottom-dock dashboard toasts above FooterStatusBar & composer --- */
+  .toasts:not(.toasts-in-desk) {
+    top: auto;
+    bottom: calc(var(--footer-h, 30px) + 56px + env(safe-area-inset-bottom, 0px));
+    right: calc(16px + var(--lucy-column-width, 0px));
+    left: auto;
+    max-width: min(420px, calc(100vw - 32px));
+  }
+
+  @media (max-width: 768px) {
+    .toasts:not(.toasts-in-desk) {
+      bottom: calc(var(--footer-h, 30px) + 96px + env(safe-area-inset-bottom, 0px));
+      right: 12px;
+      max-width: calc(100vw - 24px);
+    }
+  }
+
+  /* --- I-01: Project & Fleet drawer visual polish --- */
+  .project-drawer-subtitle {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-muted);
+  }
+
+  .project-drawer-link-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 8px;
+    min-height: 24px;
+    border-radius: 999px;
+    border: 1px solid var(--border-dim);
+    background: var(--bg-card);
+    color: var(--text-bright);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .project-drawer-link-chip:hover {
+    border-color: var(--teal);
+    background: var(--bg-card-hover);
+  }
+
+  .project-drawer-link-chip:focus-visible {
+    outline: 2px solid var(--teal);
+    outline-offset: 2px;
+  }
+
+  button.fleet-attention-card {
+    width: 100%;
+    text-align: left;
+    font: inherit;
+    cursor: pointer;
+    border: 1px solid var(--border-dim);
+  }
+
+  /* Stack drawer setting labels above full-width inputs so placeholders never clip. */
+  .project-drawer-setting:not(.project-drawer-automation) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .project-drawer-setting:not(.project-drawer-automation) label {
+    white-space: normal;
+  }
+
+  .project-drawer-setting:not(.project-drawer-automation) .project-drawer-input {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 30px;
+  }
+
+  /* Collapsible Settings / Fleet Settings disclosure. */
+  .project-drawer-settings-disclosure {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    border-top: 1px solid var(--border-dim);
+    padding-top: 8px;
+  }
+
+  .project-drawer-section-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    list-style: none;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    min-height: 28px;
+    border-radius: 4px;
+    user-select: none;
+  }
+
+  .project-drawer-section-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .project-drawer-section-summary::after {
+    content: '\25B8';
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .project-drawer-settings-disclosure[open] > .project-drawer-section-summary::after {
+    content: '\25BE';
+  }
+
+  .project-drawer-section-summary:focus-visible {
+    outline: 2px solid var(--teal);
+    outline-offset: 2px;
+  }
+
+  .project-drawer-section-summary h4 {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
+  .project-drawer-settings-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* --- I-01: Scoped Inbox badges & scope bar --- */
+  .inbox-scope-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    min-height: 24px;
+    border-radius: 999px;
+    border: 1px solid var(--border-dim);
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  .inbox-scope-clear {
+    background: transparent;
+    border: 0;
+    color: var(--teal);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    padding: 0 2px;
+    text-decoration: underline;
+  }
+
+  .inbox-scope-clear:focus-visible {
+    outline: 2px solid var(--teal);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  /* --- I-01: Keep sidebar tooltip compact, adjacent, and non-blocking --- */
+  .tooltip-portal {
+    pointer-events: none;
+    max-width: min(260px, calc(100vw - 76px));
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  /* --- I-01: Prevent Organize projects button colliding with mobile icon tiles --- */
+  @media (max-width: 768px) {
+    .project-sidebar.scroll-pane-shell {
+      gap: 8px;
+      padding: 6px 10px;
+      overflow: hidden;
+    }
+
+    .project-sidebar.scroll-pane-shell > .project-sidebar-body {
+      flex: 1 1 0%;
+      min-width: 0;
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 6px 6px;
+      gap: 10px;
+    }
+
+    .project-sidebar.scroll-pane-shell .project-nav-heading {
+      display: none;
+    }
+
+    .project-sidebar.scroll-pane-shell .project-sidebar-section {
+      flex: 0 0 auto;
+      flex-direction: row;
+      width: max-content;
+      gap: 10px;
+    }
+
+    .project-sidebar.scroll-pane-shell .project-icon {
+      flex-shrink: 0;
+    }
+
+    .project-sidebar.scroll-pane-shell > .project-sidebar-organizer {
+      flex: 0 0 36px;
+      min-width: 36px;
+      min-height: 36px;
+      margin: 0 0 0 4px;
+      position: relative;
+      z-index: 1;
+      background: var(--bg);
+    }
+
+    .main-mobile .project-drawer,
+    .main-mobile .project-drawer.compact {
+      width: 100%;
+      min-width: 0;
+      border-right: none;
+      border-bottom: 1px solid var(--border);
+    }
+  }
+
+  /* --- I-06: Sibling flex slots & hit-target floors for task quick actions --- */
+  .healthy-row-controls,
+  .finding-actions,
+  .finding-quick-actions,
+  .task-actions-mini {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    position: static;
+    flex-wrap: wrap;
+  }
+
+  .healthy-row-controls .btn-icon,
+  .healthy-row-controls .btn-xs,
+  .finding-quick-actions .btn-quick-action,
+  .finding-actions button,
+  .task-actions-mini button,
+  .btn-reply,
+  .btn-task-mini,
+  .task-id-copy.icon-only {
+    min-width: 28px;
+    min-height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  @media (pointer: coarse) {
+    .healthy-row-controls .btn-icon,
+    .healthy-row-controls .btn-xs,
+    .finding-quick-actions .btn-quick-action,
+    .finding-actions button,
+    .task-actions-mini button,
+    .btn-reply,
+    .btn-task-mini,
+    .task-id-copy.icon-only,
+    .project-sidebar.scroll-pane-shell > .project-sidebar-organizer,
+    .project-drawer-action,
+    .project-drawer-close,
+    .project-drawer-link-chip,
+    .project-drawer-task-selectable {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+}

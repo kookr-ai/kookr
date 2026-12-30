@@ -14,6 +14,8 @@
  *      - `styles.css` raw numeric `z-index > 5` count never exceeds baseline (0)
  *   3. Primitive components under `src/frontend/components/ui/`:
  *      - Zero OS emojis (`\p{Extended_Pictographic}`) in non-test source files
+ *   4. Non-test TypeScript/TSX files under `src/frontend/`:
+ *      - Zero inline Tailwind arbitrary z-index classes (`z-[...]`)
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -82,6 +84,7 @@ function findRadiusViolations(fileLabel, rawCss) {
 }
 
 const EMOJI_RE = /\p{Extended_Pictographic}/u;
+const INLINE_TAILWIND_Z_RE = /\bz-\[[^\]]+\]/g;
 
 function findEmojiViolations(fileLabel, source) {
   const violations = [];
@@ -93,6 +96,29 @@ function findEmojiViolations(fileLabel, source) {
     }
   }
   return violations;
+}
+
+function findInlineTailwindZViolations(fileLabel, source) {
+  const violations = [];
+  for (const match of source.matchAll(INLINE_TAILWIND_Z_RE)) {
+    violations.push(`${fileLabel}:${lineNumberAt(source, match.index)} forbids inline "${match[0]}"`);
+  }
+  return violations;
+}
+
+function listFrontendSourceFiles(dir, basePrefix = 'src/frontend') {
+  const files = [];
+  if (!existsSync(dir)) return files;
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const abs = join(dir, entry.name);
+    const rel = `${basePrefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      files.push(...listFrontendSourceFiles(abs, rel));
+    } else if (/\.(ts|tsx)$/.test(entry.name) && !/\.test\.(ts|tsx)$/.test(entry.name)) {
+      files.push({ abs, rel });
+    }
+  }
+  return files;
 }
 
 /**
@@ -108,6 +134,7 @@ export function runCssRatchet(rootDir = process.cwd()) {
     legacyImportantCount: 0,
     legacyRawZCount: 0,
     uiFilesChecked: 0,
+    inlineTailwindZCount: 0,
   };
 
   // 1. V2 stylesheets under src/frontend/styles/*.css
@@ -183,6 +210,14 @@ export function runCssRatchet(rootDir = process.cwd()) {
     }
   }
 
+  // 4. Non-test frontend TS/TSX: zero inline Tailwind arbitrary z-[...] classes
+  for (const { abs, rel } of listFrontendSourceFiles(frontendDir)) {
+    const src = readFileSync(abs, 'utf8');
+    const inlineZ = findInlineTailwindZViolations(rel, src);
+    metrics.inlineTailwindZCount += inlineZ.length;
+    violations.push(...inlineZ);
+  }
+
   return {
     ok: violations.length === 0,
     metrics,
@@ -205,6 +240,7 @@ if (isCliEntry) {
         `v2 raw z>5: ${result.metrics.v2RawZCount}, ` +
         `legacy !important: ${result.metrics.legacyImportantCount}/${LEGACY_IMPORTANT_BASELINE}, ` +
         `legacy raw z>5: ${result.metrics.legacyRawZCount}/${LEGACY_RAW_Z_BASELINE}, ` +
+        `inline z-[...]: ${result.metrics.inlineTailwindZCount}, ` +
         `ui files checked: ${result.metrics.uiFilesChecked})`,
     );
   } else {

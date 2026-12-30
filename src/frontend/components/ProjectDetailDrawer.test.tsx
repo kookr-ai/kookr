@@ -273,12 +273,22 @@ describe('ProjectDetailDrawer — project automation toggle', () => {
     }]);
   });
 
-  test('shows paused since when automation is off', () => {
+  test('shows human-readable paused timestamp when automation is off and keeps ISO in title', () => {
     renderDrawer(baseProject({
       automationEnabled: false,
       automationPausedSince: '2026-09-03T00:00:00.000Z',
     }));
-    expect(container.textContent).toContain('Paused since 2026-09-03T00:00:00.000Z');
+    const hint = container.querySelector('.project-drawer-automation-copy .project-drawer-setting-hint');
+    expect(hint?.textContent).toMatch(/Paused .+ · 3 Sep 2026\./);
+    expect(hint?.textContent).not.toContain('2026-09-03T00:00:00.000Z');
+    expect(hint?.getAttribute('title')).toBe('Paused since 2026-09-03T00:00:00.000Z');
+  });
+
+  test('wraps settings inside a collapsible disclosure open by default', () => {
+    renderDrawer(baseProject({}));
+    const disclosure = container.querySelector<HTMLDetailsElement>('[data-testid="project-settings-disclosure"]');
+    expect(disclosure).not.toBeNull();
+    expect(disclosure?.open).toBe(true);
   });
 });
 

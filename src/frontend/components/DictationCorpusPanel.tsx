@@ -352,17 +352,47 @@ export function DictationCorpusPanel() {
   }
 
   const selected = records.find((record) => record.id === selectedId);
+  const corpusUnavailable = capabilities !== null && !capabilities.supported;
   return (
     <section className="settings-section dictation-corpus" aria-label="Dictation corpus">
       <h4 className="settings-section-title">Dictation corpus</h4>
       <p className="corpus-help">Review recordings, automatic predictions and launch edits. Only a faithful transcript confirmed after listening becomes a verified reference. Nothing is uploaded or used for training.</p>
       <DictationCorpusStatus />
-      <div className="corpus-actions"><button type="button" className="btn-secondary" disabled={loading} onClick={() => void load(offset)}>Refresh corpus</button></div>
+      <div className="corpus-actions">
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={loading || corpusUnavailable}
+          title={corpusUnavailable ? 'Unavailable until the speech service supports corpus review' : undefined}
+          onClick={() => void load(offset)}
+        >
+          Refresh corpus
+        </button>
+      </div>
       {loading && <p role="status">Loading corpus…</p>}
       {error && <p role="alert" className="corpus-error">{error}</p>}
-      {capabilities && !capabilities.supported && <p className="corpus-warning">{capabilities.reason === 'disabled'
-        ? 'The speech service is disabled. Corpus review is unavailable here.'
-        : 'This speech service does not support corpus review. Its recordings and annotations are not available here; dictation remains usable.'}</p>}
+      {capabilities && !capabilities.supported && (
+        capabilities.reason === 'disabled' ? (
+          <div className="corpus-disabled-card" role="status" data-testid="corpus-disabled-card">
+            <h5 className="corpus-disabled-card__heading">
+              <Icon name="settings" size={16} className="corpus-disabled-card__icon" />
+              <span>Speech service disabled</span>
+            </h5>
+            <p className="corpus-disabled-card__desc">
+              The speech service is disabled (<code>KOOKR_STT=false</code>). Corpus review is unavailable here until speech transcription is enabled.
+            </p>
+            <ol className="corpus-disabled-card__steps">
+              <li>Set <code>KOOKR_STT=true</code> in your local <code>.env</code> configuration.</li>
+              <li>Restart Kookr so the local speech service connects.</li>
+              <li>Reopen this tab to review recordings and confirm faithful transcripts.</li>
+            </ol>
+          </div>
+        ) : (
+          <p className="corpus-warning">
+            This speech service does not support corpus review. Its recordings and annotations are not available here; dictation remains usable.
+          </p>
+        )
+      )}
       {capabilities?.supported && <>
         {!capabilities.enabled && <p className="corpus-warning">Collection is disabled. Existing recordings remain available for playback, export and deletion; saving reviews is disabled.</p>}
         <div className="corpus-export">

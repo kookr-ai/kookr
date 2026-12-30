@@ -166,7 +166,7 @@ test.describe('R2 UI overhaul gate — Wave 1 active checks', () => {
     await expect(page.locator('#settings-panel-sharing')).toBeVisible();
 
     const forgetBtn = settingsDialog.getByRole('button', { name: 'Forget', exact: true });
-    const cancelBtn = settingsDialog.getByTestId('settings-dialog-footer').getByRole('button', { name: 'Cancel' });
+    const cancelBtn = settingsDialog.getByTestId('settings-dialog-footer').getByRole('button', { name: 'Close' });
     await forgetBtn.scrollIntoViewIfNeeded();
     await expect(forgetBtn).toBeVisible();
     await expect(cancelBtn).toBeVisible();

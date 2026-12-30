@@ -119,7 +119,11 @@ describe('ProjectSidebar labelled navigation (#3561 slice 5a)', () => {
     const live = byTestId('project-icon-github.com/org/live');
     expect(live?.querySelector('.project-nav-name')?.textContent).toBe('live');
     expect(live?.getAttribute('aria-label')).toContain('org/live');
-    expect(byTestId('project-icon-all')?.querySelector('.project-nav-name')?.textContent).toBe('All projects');
+    expect(live?.querySelector('.project-icon-letter')?.getAttribute('aria-hidden')).toBe('true');
+    const allBtn = byTestId('project-icon-all');
+    expect(allBtn?.querySelector('.project-nav-name')?.textContent).toBe('All projects');
+    expect(allBtn?.getAttribute('aria-label')).toContain('All projects');
+    expect(allBtn?.querySelector('.project-icon-letter')?.getAttribute('aria-hidden')).toBe('true');
   });
 
   test('disambiguates duplicate stripped project names by local vs remote owner without collapsing rows', async () => {

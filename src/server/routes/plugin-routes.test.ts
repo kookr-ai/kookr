@@ -132,6 +132,43 @@ describe('GET /api/plugins', () => {
     expect(byId[TOOLKIT].alwaysOnTokens).toBe(100);
     expect(byId[TOOLKIT].uninstallGuard).toBe(true);
   });
+
+  it('caches reads with X-Kookr-Cache headers, supports ?fresh=1 bypass, and invalidates on mutation', async () => {
+    env = await setup([
+      { id: 'stripe@anthropic-plugin-directory', version: '0.11.40', scope: 'user', enabled: true },
+    ]);
+    const app = makeApp(env);
+
+    const first = await app.request('/api/plugins');
+    expect(first.status).toBe(200);
+    expect(first.headers.get('X-Kookr-Cache')).toBe('miss');
+    const firstFetchedAt = first.headers.get('X-Kookr-Fetched-At');
+    expect(firstFetchedAt).toBeTruthy();
+
+    const second = await app.request('/api/plugins');
+    expect(second.status).toBe(200);
+    expect(second.headers.get('X-Kookr-Cache')).toBe('hit');
+    expect(second.headers.get('X-Kookr-Fetched-At')).toBe(firstFetchedAt);
+
+    const bypassed = await app.request('/api/plugins?fresh=1');
+    expect(bypassed.status).toBe(200);
+    expect(bypassed.headers.get('X-Kookr-Cache')).toBe('bypass');
+    expect(bypassed.headers.get('X-Kookr-Fetched-At')).toBeTruthy();
+
+    // Mutate enablement and verify the next GET misses and reflects the change.
+    const mutate = await app.request('/api/plugins/own-session/enablement', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pluginId: 'stripe@anthropic-plugin-directory', value: false }),
+    });
+    expect(mutate.status).toBe(200);
+
+    const afterMutate = await app.request('/api/plugins');
+    expect(afterMutate.status).toBe(200);
+    expect(afterMutate.headers.get('X-Kookr-Cache')).toBe('miss');
+    const body = (await afterMutate.json()) as PluginsReadModel;
+    expect(body.plugins.find((p) => p.id === 'stripe@anthropic-plugin-directory')?.enablement).toBe('disabled');
+  });
 });
 
 describe('POST /api/plugins/:id/update', () => {

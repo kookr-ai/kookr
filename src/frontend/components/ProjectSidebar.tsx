@@ -189,13 +189,12 @@ function ProjectIcon({
 
   const tooltipText = [
     summary.displayName,
-    pinned ? 'Pinned' : 'In sidebar',
-    muted ? 'Notifications muted' : null,
-    summary.automationEnabled === false ? 'Automation paused' : null,
-    `${summary.activeAgents} active agent${summary.activeAgents !== 1 ? 's' : ''}`,
-    isActive
-      ? `${taskLoad.runningAgents} running · ${taskLoad.stalledAgents} stalled`
-      : '0 running · 0 stalled',
+    [
+      pinned ? 'Pinned' : 'In sidebar',
+      muted ? 'Muted' : null,
+      summary.automationEnabled === false ? 'Paused' : null,
+    ].filter(Boolean).join(' · '),
+    `${summary.activeAgents} active (${taskLoad.runningAgents} running, ${taskLoad.stalledAgents} stalled)`,
     `${summary.findingCount} finding${summary.findingCount !== 1 ? 's' : ''}`,
     summary.dailyLimit !== undefined
       ? `PRs today: ${summary.todayPrCount}/${summary.dailyLimit}`
@@ -205,20 +204,29 @@ function ProjectIcon({
         ? `Spend: ${spendText}/${formatCost(summary.budgetWarnUsd)}`
         : `Spend: ${spendText}`)
       : null,
-  ].filter((part): part is string => Boolean(part)).join(' · ');
+  ].filter((part): part is string => Boolean(part)).join('\n');
+
+  const ariaLabel = [
+    summary.displayName,
+    !summary.displayName.toLowerCase().includes(displayLabel.toLowerCase()) ? displayLabel : null,
+    hasFindings ? `${summary.findingCount} finding${summary.findingCount !== 1 ? 's' : ''}` : null,
+    isActive ? `${taskLoad.activeAgents} active` : null,
+    muted ? 'notifications muted' : null,
+    summary.automationEnabled === false ? 'automation paused' : null,
+  ].filter(Boolean).join(', ');
 
   return (
     <Tooltip text={tooltipText}>
       <button
-        aria-label={[
-          summary.displayName,
-          muted ? 'notifications muted' : null,
-          summary.automationEnabled === false ? 'automation paused' : null,
-        ].filter(Boolean).join(', ')}
+        aria-label={ariaLabel}
         className={`project-icon color-${summary.color}${selected ? ' selected' : ''}${!isActive && !hasFindings ? ' inactive' : ''}${dragActive ? ' drag-active' : ''}`}
         data-testid={`project-icon-${summary.project}`}
         draggable
-        onClick={onClick}
+        onClick={(event) => {
+          // Dismiss pointer-clicked tooltip so it never lingers across prose.
+          if (event.detail > 0) event.currentTarget.blur();
+          onClick();
+        }}
         onContextMenu={onContextMenu}
         onDragEnd={onDragEnd}
         onDragOver={onDragOver}
@@ -227,11 +235,11 @@ function ProjectIcon({
         onKeyDown={onKeyDown}
         type="button"
       >
-        <span className="project-icon-letter">{monogram}</span>
+        <span className="project-icon-letter" aria-hidden="true">{monogram}</span>
         <span className={`project-nav-dot color-${summary.color}`} aria-hidden="true" />
         <span className="project-nav-name">{displayLabel}</span>
         {hasFindings && (
-          <span className="project-icon-badge anomaly">{summary.findingCount}</span>
+          <span className="project-icon-badge anomaly" aria-hidden="true">{summary.findingCount}</span>
         )}
         {isActive && (
           <TaskCountBadge taskLoad={taskLoad} />
@@ -275,7 +283,7 @@ function TaskCountBadge({ taskLoad, pendingCount = 0 }: { taskLoad: TaskLoad; pe
     pendingCount > 0 ? 'has-pending' : '',
   ].filter(Boolean).join(' ');
   return (
-    <span className={className}>
+    <span className={className} aria-hidden="true">
       {taskLoad.activeAgents > 0 && taskLoad.label}
       {pendingCount > 0 && (
         <span className="project-icon-task-pending">
@@ -416,7 +424,10 @@ function OrganizerButton({ onManage }: { onManage: () => void }) {
         aria-label="Organize projects"
         className="project-sidebar-organizer"
         data-testid="project-sidebar-organizer"
-        onClick={onManage}
+        onClick={(event) => {
+          if (event.detail > 0) event.currentTarget.blur();
+          onManage();
+        }}
         type="button"
       >
         ⋮
@@ -678,18 +689,17 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
   const adjustHint = canAdjustCap ? 'Right-click or Shift+F10 to adjust cap' : null;
   const allTooltipText = [
     'All Projects',
-    `${allTaskLoad.activeAgents} active agent${allTaskLoad.activeAgents !== 1 ? 's' : ''}`,
-    `${allTaskLoad.runningAgents} running · ${allTaskLoad.stalledAgents} stalled`,
+    `${allTaskLoad.activeAgents} active (${allTaskLoad.runningAgents} running, ${allTaskLoad.stalledAgents} stalled)`,
     capLabel,
     capacityBreakdownSegment,
     queueSegment,
     adjustHint,
-  ].filter((s): s is string => Boolean(s)).join(' · ');
+  ].filter((s): s is string => Boolean(s)).join('\n');
   // Surface the at-cap / queued state in the accessible name so SR users
   // get the same information mouse users get from the red ring + badge.
   const allAriaLabel = [
-    'All Projects',
-    hasLimit ? capLabel : null,
+    'All projects',
+    hasLimit ? capLabel : `${allTaskLoad.activeAgents} active`,
     capacityBreakdownSegment,
     hasPending ? `${pendingCount} queued` : null,
     atCap ? 'at capacity' : null,
@@ -919,12 +929,15 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
               atCap ? 'at-cap' : '',
             ].filter(Boolean).join(' ')}
             data-testid="project-icon-all"
-            onClick={() => selectProject(null)}
+            onClick={(event) => {
+              if (event.detail > 0) event.currentTarget.blur();
+              selectProject(null);
+            }}
             onContextMenu={canAdjustCap ? handleAllProjectsAdjust : undefined}
             onKeyDown={canAdjustCap ? handleAllProjectsKeyDown : undefined}
             type="button"
           >
-            <span className="project-icon-letter">*</span>
+            <span className="project-icon-letter" aria-hidden="true">*</span>
             <span className="project-nav-name">All projects</span>
             <TaskCountBadge taskLoad={allTaskLoad} pendingCount={pendingCount} />
           </button>

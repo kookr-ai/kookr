@@ -284,6 +284,8 @@ describe('R19.5 later dictation review', () => {
     vi.mocked(fetch).mockImplementation(async () => json({ schemaVersion: 1, supported: false, enabled: false, reason: 'external_service_unsupported' }));
     await render();
     expect(container.textContent).toContain('does not support corpus review');
+    expect(container.querySelector('[data-testid="corpus-disabled-card"]')).toBeNull();
+    expect(button('Refresh corpus').disabled).toBe(true);
     expect(container.querySelector('audio')).toBeNull();
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
   });
@@ -291,7 +293,12 @@ describe('R19.5 later dictation review', () => {
   test('distinguishes disabled speech from an unsupported external service', async () => {
     vi.mocked(fetch).mockImplementation(async () => json({ schemaVersion: 1, supported: false, enabled: false, reason: 'disabled' }));
     await render();
-    expect(container.textContent).toContain('speech service is disabled');
+    const disabledCard = container.querySelector('[data-testid="corpus-disabled-card"]');
+    expect(disabledCard).not.toBeNull();
+    expect(disabledCard!.textContent).toContain('speech service is disabled');
+    expect(disabledCard!.textContent).toContain('KOOKR_STT=false');
+    expect(disabledCard!.textContent).toContain('KOOKR_STT=true');
+    expect(button('Refresh corpus').disabled).toBe(true);
     expect(container.textContent).not.toContain('does not support corpus review');
   });
 

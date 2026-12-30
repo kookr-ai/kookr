@@ -63,6 +63,8 @@ import { getRelayConnection,
 } from '../api/index.js';
 import { generateUuidV7 } from '../../shared/contracts/guarded-event.js';
 import { useGuardedEventsStore } from '../store/guarded-events-store.js';
+import { Icon } from './ui/index.js';
+import '../styles/features-r3-settings.css';
 
 interface ServerSettings {
   githubPollingEnabled: boolean;
@@ -397,6 +399,13 @@ function RelayConnectionSection({ onErrorChange }: { onErrorChange?: (hasError: 
   const envManaged = status?.source === 'env';
   const hostedReady = status?.hostedRelay?.configured && status.hostedRelay.mode === 'available';
   const hostedBlocked = status?.hostedRelay?.defaultEnabled && !hostedReady;
+  const showDisabledPreflight = Boolean(
+    status
+    && !status.configured
+    && status.connectionState === 'localOnly'
+    && !hostedReady
+    && !hostedBlocked,
+  );
   const canConnect = Boolean(relayUrl.trim() && nodeId.trim() && relayToken.trim() && csrfToken && !busy);
   const canPair = Boolean(relayUrl.trim() && relayAdminToken.trim() && csrfToken && !busy);
   const canPairHosted = Boolean(hostedReady && accountToken.trim() && csrfToken && !busy);
@@ -406,6 +415,17 @@ function RelayConnectionSection({ onErrorChange }: { onErrorChange?: (hasError: 
   return (
     <div className="settings-section">
       <div className="settings-section-title">Relay Connection</div>
+      {showDisabledPreflight && (
+        <div className="relay-preflight-banner" role="status" data-testid="relay-disabled-preflight">
+          <span className="relay-preflight-banner__title">Relay sharing is off (local-only mode)</span>
+          <span className="relay-preflight-banner__desc">
+            Sessions stay on this machine until a relay URL and credentials are configured below.
+            {status?.setupDiagnosis?.envState === 'missing-env'
+              ? ' Set KOOKR_RELAY_ADMIN_TOKEN in .env to enable local pairing, or paste an existing node token.'
+              : ' Enter a relay URL with an admin token to Pair, or use Connect if you already have node credentials.'}
+          </span>
+        </div>
+      )}
       <div className="relay-status-strip">
         <div>
           <span className="settings-label">{relayStateLabel(status)}</span>
@@ -582,61 +602,6 @@ function RelayConnectionSection({ onErrorChange }: { onErrorChange?: (hasError: 
         </button>
         <button
           type="button"
-          className="btn-secondary danger"
-          onClick={() => mutate('/api/relay-connection/credentials', { method: 'DELETE', body: '{}' })}
-          disabled={busy || !status?.configured || envManaged}
-        >
-          Forget
-        </button>
-      </div>
-      <p className="settings-desc">
-        Use Pair with a relay admin token to create this node ID and token. Use Connect only when you already have both.
-      </p>
-
-      <div className="settings-section-title">Session Sharing Recovery</div>
-      <div className="settings-warning">
-        <strong>Recovery controls</strong>
-        <span>These actions affect active browser collaborators, node credentials, or local relay state. Destructive actions require confirmation and write an audit record.</span>
-      </div>
-      <div className="settings-action-row">
-        <button
-          type="button"
-          className="btn-secondary danger"
-          onClick={() => runRecovery(
-            'revokeAllShares',
-            { confirmation: 'revoke all shares' },
-            'Revoke every active task share owned by this node?',
-          )}
-          disabled={busy || !status?.configured}
-        >
-          Revoke all shares
-        </button>
-        <button
-          type="button"
-          className="btn-secondary danger"
-          onClick={() => runRecovery(
-            'disableTerminalSharing',
-            { confirmation: 'disable terminal sharing' },
-            'Disable terminal sharing in .env and disconnect the current relay runtime?',
-          )}
-          disabled={busy}
-        >
-          Disable terminal sharing
-        </button>
-        <button
-          type="button"
-          className="btn-secondary danger"
-          onClick={() => runRecovery(
-            'rotateNodeCredential',
-            { confirmation: 'rotate node credential', relayAdminToken },
-            'Rotate this node credential and invalidate the current token?',
-          )}
-          disabled={!canRotate || envManaged}
-        >
-          Rotate credential
-        </button>
-        <button
-          type="button"
           className="btn-secondary"
           onClick={() => runRecovery('repairRelayPairing', {
             relayUrl,
@@ -658,15 +623,74 @@ function RelayConnectionSection({ onErrorChange }: { onErrorChange?: (hasError: 
         <button
           type="button"
           className="btn-secondary danger"
-          onClick={() => runRecovery(
-            'resetRelayState',
-            { confirmation: 'reset local relay state' },
-            'Stop the owned local relay, back up SQLite state, and reset local relay state?',
-          )}
-          disabled={busy}
+          onClick={() => mutate('/api/relay-connection/credentials', { method: 'DELETE', body: '{}' })}
+          disabled={busy || !status?.configured || envManaged}
         >
-          Reset relay state
+          Forget
         </button>
+      </div>
+      <p className="settings-desc">
+        Use Pair with a relay admin token to create this node ID and token. Use Connect only when you already have both. Relay logs is read-only.
+      </p>
+
+      <div className="settings-danger-zone" role="region" aria-label="Danger Zone" data-testid="sharing-danger-zone">
+        <div className="settings-danger-zone__header">
+          <Icon name="warning" size={16} />
+          <span>Danger Zone</span>
+        </div>
+        <p className="settings-danger-zone__desc">
+          <strong>Recovery controls</strong> — these actions affect active browser collaborators, node credentials, or local relay state. Destructive actions require confirmation and write an audit record.
+        </p>
+        <div className="settings-action-row">
+          <button
+            type="button"
+            className="btn-secondary danger"
+            onClick={() => runRecovery(
+              'revokeAllShares',
+              { confirmation: 'revoke all shares' },
+              'Revoke every active task share owned by this node?',
+            )}
+            disabled={busy || !status?.configured}
+          >
+            Revoke all shares
+          </button>
+          <button
+            type="button"
+            className="btn-secondary danger"
+            onClick={() => runRecovery(
+              'disableTerminalSharing',
+              { confirmation: 'disable terminal sharing' },
+              'Disable terminal sharing in .env and disconnect the current relay runtime?',
+            )}
+            disabled={busy}
+          >
+            Disable terminal sharing
+          </button>
+          <button
+            type="button"
+            className="btn-secondary danger"
+            onClick={() => runRecovery(
+              'rotateNodeCredential',
+              { confirmation: 'rotate node credential', relayAdminToken },
+              'Rotate this node credential and invalidate the current token?',
+            )}
+            disabled={!canRotate || envManaged}
+          >
+            Rotate credential
+          </button>
+          <button
+            type="button"
+            className="btn-secondary danger"
+            onClick={() => runRecovery(
+              'resetRelayState',
+              { confirmation: 'reset local relay state' },
+              'Stop the owned local relay, back up SQLite state, and reset local relay state?',
+            )}
+            disabled={busy}
+          >
+            Reset relay state
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -722,6 +746,7 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+  const [targetedAnchor, setTargetedAnchor] = useState<'notifications' | 'maintenance' | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [noSearchResults, setNoSearchResults] = useState(false);
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | null>(
@@ -747,8 +772,11 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
   const maxActiveTasksInputRef = useRef<HTMLInputElement>(null);
   const quotaHeadroomInputRef = useRef<HTMLInputElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const notificationsRef = useRef<HTMLDivElement>(null);
   const audioAlertsRef = useRef<HTMLDivElement>(null);
   const maintenanceRef = useRef<HTMLDivElement>(null);
+  const pendingAnchorRef = useRef<'notifications' | 'maintenance' | null>(null);
+  const didHashAnchorRef = useRef(false);
   const didFocusRef = useRef(false);
   const saveQueueRef = useRef(Promise.resolve());
   const latestSaveIdRef = useRef(0);
@@ -1270,12 +1298,60 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
     void saveSettings(updated);
   }
 
+  const scrollToAnchor = useCallback((anchor: 'notifications' | 'maintenance') => {
+    const node = anchor === 'notifications' ? notificationsRef.current : maintenanceRef.current;
+    node?.scrollIntoView?.({ block: 'start' });
+    setTargetedAnchor(anchor);
+  }, []);
+
+  const handleAnchorJump = useCallback((anchor: 'notifications' | 'maintenance') => {
+    if (activeTab !== 'general') {
+      pendingAnchorRef.current = anchor;
+      setActiveTab('general');
+      return;
+    }
+    scrollToAnchor(anchor);
+  }, [activeTab, scrollToAnchor]);
+
+  useEffect(() => {
+    if (activeTab !== 'general' || !settings || !pendingAnchorRef.current) return;
+    const target = pendingAnchorRef.current;
+    pendingAnchorRef.current = null;
+    scrollToAnchor(target);
+  }, [activeTab, settings, scrollToAnchor]);
+
+  useEffect(() => {
+    if (!settings || didHashAnchorRef.current || focusField) return;
+    didHashAnchorRef.current = true;
+    const hash = typeof window !== 'undefined' ? window.location.hash : '';
+    if (hash === '#notifications' || hash === '#maintenance') {
+      const target = hash.slice(1) as 'notifications' | 'maintenance';
+      if (activeTab !== 'general') {
+        pendingAnchorRef.current = target;
+        setActiveTab('general');
+      } else {
+        scrollToAnchor(target);
+      }
+    }
+  }, [settings, focusField, activeTab, scrollToAnchor]);
+
+  useEffect(() => {
+    if (!targetedAnchor) return;
+    const timer = window.setTimeout(() => setTargetedAnchor(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [targetedAnchor]);
+
   function handleTabKeyDown(tab: SettingsTab, event: React.KeyboardEvent<HTMLButtonElement>) {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    if (
+      event.key !== 'ArrowLeft'
+      && event.key !== 'ArrowRight'
+      && event.key !== 'ArrowUp'
+      && event.key !== 'ArrowDown'
+    ) return;
     event.preventDefault();
 
     const currentIndex = SETTINGS_TABS.indexOf(tab);
-    const delta = event.key === 'ArrowRight' ? 1 : -1;
+    const delta = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
     const nextTab = SETTINGS_TABS[(currentIndex + delta + SETTINGS_TABS.length) % SETTINGS_TABS.length];
     setActiveTab(nextTab);
     tabRefs.current[nextTab]?.focus();
@@ -1284,6 +1360,17 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
   useEscapeToClose(onClose);
   const changedFields = getChangedSettingsKeys(savedBaseline, settings);
   const dirtyCount = changedFields.length;
+  const isDirectActionTab = activeTab !== 'general';
+  const showDirtyActions = !isDirectActionTab && dirtyCount > 0;
+  const footerStatusText = showDirtyActions
+    ? `• ${dirtyCount} unsaved change${dirtyCount === 1 ? '' : 's'} · writes to System > Audit Log`
+    : activeTab === 'hooks'
+      ? 'Read-only — injected into launched agents'
+      : isDirectActionTab
+        ? dirtyCount > 0
+          ? `Direct actions — changes apply immediately · ${dirtyCount} unsaved on General`
+          : 'Direct actions — changes apply immediately'
+        : 'Auto-saved';
 
   function handleCancel() {
     if (debounceRef.current) {
@@ -1328,57 +1415,77 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
           <h3 id="settings-dialog-title">Settings</h3>
           <button ref={closeButtonRef} className="dialog-close" onClick={onClose} aria-label="Close">&times;</button>
         </div>
-        <div className="settings-search">
-          <input
-            type="search"
-            className="settings-search-input"
-            placeholder="Search settings…"
-            aria-label="Search settings"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-        </div>
-        <div className="dialog-tabs settings-dialog-tabs" role="tablist" aria-label="Settings sections">
-          {SETTINGS_TABS.map((tab) => {
-            const isActive = activeTab === tab;
-            const label = SETTINGS_TAB_LABELS[tab];
-            return (
+        <div className="settings-dialog-shell">
+          <nav className="settings-dialog-nav" aria-label="Settings navigation">
+            <div className="settings-search">
+              <input
+                type="search"
+                className="settings-search-input"
+                placeholder="Search settings…"
+                aria-label="Search settings"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+            <div className="dialog-tabs settings-dialog-tabs" role="tablist" aria-label="Settings sections">
+              {SETTINGS_TABS.map((tab) => {
+                const isActive = activeTab === tab;
+                const label = SETTINGS_TAB_LABELS[tab];
+                return (
+                  <button
+                    key={tab}
+                    ref={(node) => {
+                      tabRefs.current[tab] = node;
+                    }}
+                    type="button"
+                    role="tab"
+                    id={`settings-tab-${tab}`}
+                    aria-selected={isActive}
+                    aria-controls={`settings-panel-${tab}`}
+                    tabIndex={isActive ? 0 : -1}
+                    className={`dialog-tab ${isActive ? 'active' : ''}`}
+                    onClick={() => setActiveTab(tab)}
+                    onKeyDown={(event) => handleTabKeyDown(tab, event)}
+                  >
+                    {label}
+                    {tab === 'sharing' && relayHasError && (
+                      <span
+                        className="settings-tab-error-dot"
+                        data-testid="sharing-tab-error-dot"
+                        title="Relay error"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="settings-nav-anchors" role="group" aria-label="General sections">
+              <span className="settings-nav-anchors__label">In General</span>
               <button
-                key={tab}
-                ref={(node) => {
-                  tabRefs.current[tab] = node;
-                }}
                 type="button"
-                role="tab"
-                id={`settings-tab-${tab}`}
-                aria-selected={isActive}
-                aria-controls={`settings-panel-${tab}`}
-                tabIndex={isActive ? 0 : -1}
-                className={`dialog-tab ${isActive ? 'active' : ''}`}
-                onClick={() => setActiveTab(tab)}
-                onKeyDown={(event) => handleTabKeyDown(tab, event)}
+                className={`settings-nav-anchors__btn ${targetedAnchor === 'notifications' ? 'is-active' : ''}`}
+                onClick={() => handleAnchorJump('notifications')}
               >
-                {label}
-                {tab === 'sharing' && relayHasError && (
-                  <span
-                    className="settings-tab-error-dot"
-                    data-testid="sharing-tab-error-dot"
-                    title="Relay error"
-                    aria-hidden="true"
-                  />
-                )}
+                Notifications
               </button>
-            );
-          })}
-        </div>
+              <button
+                type="button"
+                className={`settings-nav-anchors__btn ${targetedAnchor === 'maintenance' ? 'is-active' : ''}`}
+                onClick={() => handleAnchorJump('maintenance')}
+              >
+                Maintenance
+              </button>
+            </div>
+          </nav>
 
-        <div
-          className="settings-dialog-body settings-dialog-body--scroll-fade"
-          ref={bodyRef}
-          tabIndex={0}
-          role="region"
-          aria-label="Settings content"
-        >
+          <div
+            className="settings-dialog-body settings-dialog-body--scroll-fade"
+            ref={bodyRef}
+            tabIndex={0}
+            role="region"
+            aria-label="Settings content"
+          >
           {/* Always-mounted live region so screen readers reliably announce the
               no-results state when it appears (text is toggled, not the node). */}
           <div className="settings-search-empty" role="status" aria-live="polite">
@@ -1419,7 +1526,12 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
                     </button>
                   </nav>
                   {/* Notifications & Alerts */}
-                  <div className="settings-section">
+                  <div
+                    className={`settings-section ${targetedAnchor === 'notifications' ? 'settings-anchor--targeted' : ''}`}
+                    ref={notificationsRef}
+                    id="notifications"
+                    data-settings-anchor="notifications"
+                  >
                     <div className="settings-section-title">Notifications & Alerts</div>
                     {settings.alertDestination && (
                       <div className="settings-row" data-testid="alert-destination">
@@ -1910,7 +2022,12 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
                         <span className="settings-unit">%</span>
                       </div>
                     </div>
-                    <div className="settings-row" ref={maintenanceRef} id="settings-task-maintenance">
+                    <div
+                      className={`settings-row ${targetedAnchor === 'maintenance' ? 'settings-anchor--targeted' : ''}`}
+                      ref={maintenanceRef}
+                      id="maintenance"
+                      data-settings-anchor="maintenance"
+                    >
                       <div className="settings-row-info">
                         <span className="settings-label">Automation kill-switch</span>
                         <span className="settings-desc">
@@ -2357,32 +2474,39 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
               <RelayConnectionSection onErrorChange={setRelayHasError} />
             </div>
           )}
+          </div>
         </div>
 
         <div
-          className={`dialog-actions settings-dialog-footer ${dirtyCount > 0 ? 'settings-dialog-footer--dirty' : ''}`}
+          className={`dialog-actions settings-dialog-footer ${showDirtyActions ? 'settings-dialog-footer--dirty' : ''}`}
           data-testid="settings-dialog-footer"
         >
           <span
-            className={`settings-dialog-footer__status ${dirtyCount > 0 ? 'settings-dialog-footer__status--dirty' : ''}`}
+            className={`settings-dialog-footer__status ${showDirtyActions ? 'settings-dialog-footer__status--dirty' : ''}`}
             role="status"
           >
-            {dirtyCount > 0
-              ? `• ${dirtyCount} unsaved change${dirtyCount === 1 ? '' : 's'} · writes to System > Audit Log`
-              : 'All changes saved'}
+            {footerStatusText}
           </span>
           <div className="settings-dialog-footer__actions">
-            <button type="button" className="btn-secondary" onClick={handleCancel}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={dirtyCount === 0 || !settings}
-              onClick={handleSaveChanges}
-            >
-              Save changes
-            </button>
+            {showDirtyActions ? (
+              <>
+                <button type="button" className="btn-secondary" onClick={handleCancel}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={!settings}
+                  onClick={handleSaveChanges}
+                >
+                  Save changes
+                </button>
+              </>
+            ) : (
+              <button type="button" className="btn-secondary" onClick={onClose}>
+                Close
+              </button>
+            )}
           </div>
         </div>
       </div>

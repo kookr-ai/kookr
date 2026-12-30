@@ -77,6 +77,8 @@ export interface FleetPrQueueProps {
   className?: string;
 }
 
+export const DEFAULT_VISIBLE_PR_CAP = 50;
+
 const BUCKET_ORDER: Record<FleetPrQueueBucket, number> = {
   test_fail: 0,
   conflict: 1,
@@ -404,11 +406,14 @@ export function FleetPrQueue({
   className,
 }: FleetPrQueueProps) {
   const items = useMemo(() => reconcileAndRankPrQueue(entries), [entries]);
+  const [visibleCap, setVisibleCap] = useState(DEFAULT_VISIBLE_PR_CAP);
   const [focusedIndexState, setFocusedIndexState] = useState(0);
   const [copyStatus, setCopyStatus] = useState<Readonly<Record<string, 'copied' | 'failed'>>>({});
   const cardRefs = useRef(new Map<string, HTMLElement>());
 
-  const focusedIndex = items.length === 0 ? 0 : Math.min(focusedIndexState, items.length - 1);
+  const visibleItems = useMemo(() => items.slice(0, visibleCap), [items, visibleCap]);
+  const hasMoreItems = items.length > visibleItems.length;
+  const focusedIndex = visibleItems.length === 0 ? 0 : Math.min(focusedIndexState, visibleItems.length - 1);
 
   const copyPrUrl = useCallback(async (item: RankedFleetPrItem): Promise<void> => {
     const url = item.pr.ref.url;
@@ -438,7 +443,7 @@ export function FleetPrQueue({
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (isEditableKeyboardTarget(event.target)) return;
 
-    const current = items[focusedIndex];
+    const current = visibleItems[focusedIndex];
     const key = event.key;
 
     if (key === 'Escape') {
@@ -449,15 +454,15 @@ export function FleetPrQueue({
       return;
     }
 
-    if (items.length === 0 || !current) return;
+    if (visibleItems.length === 0 || !current) return;
 
     switch (key) {
       case 'j':
       case 'ArrowDown': {
         event.preventDefault();
-        const nextIdx = Math.min(focusedIndex + 1, items.length - 1);
+        const nextIdx = Math.min(focusedIndex + 1, visibleItems.length - 1);
         setFocusedIndexState(nextIdx);
-        cardRefs.current.get(items[nextIdx]!.key)?.focus();
+        cardRefs.current.get(visibleItems[nextIdx]!.key)?.focus();
         break;
       }
       case 'k':
@@ -465,7 +470,7 @@ export function FleetPrQueue({
         event.preventDefault();
         const prevIdx = Math.max(focusedIndex - 1, 0);
         setFocusedIndexState(prevIdx);
-        cardRefs.current.get(items[prevIdx]!.key)?.focus();
+        cardRefs.current.get(visibleItems[prevIdx]!.key)?.focus();
         break;
       }
       case 'o': {
@@ -509,7 +514,7 @@ export function FleetPrQueue({
       default:
         break;
     }
-  }, [items, focusedIndex, onClose, openPrItem, onMergePr, onClosePr, copyPrUrl, onRetryChecks, onReplyTask, onWatchPr]);
+  }, [visibleItems, focusedIndex, onClose, openPrItem, onMergePr, onClosePr, copyPrUrl, onRetryChecks, onReplyTask, onWatchPr]);
 
   useEffect(() => {
     if (!enableGlobalShortcuts) return;
@@ -539,8 +544,9 @@ export function FleetPrQueue({
           No pull requests tracked in this view.
         </div>
       ) : (
-        <div className="pr-queue__list" role="list">
-          {items.map((item, idx) => {
+        <>
+          <div className="pr-queue__list" role="list">
+            {visibleItems.map((item, idx) => {
             const isFocused = idx === focusedIndex;
             const badge = badgeMetaForItem(item);
             const diffstat = formatDiffstat(item.additions, item.deletions);
@@ -654,7 +660,24 @@ export function FleetPrQueue({
               </article>
             );
           })}
-        </div>
+          </div>
+          {items.length > DEFAULT_VISIBLE_PR_CAP && (
+            <footer className="pr-queue__footer" data-testid="fleet-pr-queue-pagination">
+              <span className="pr-queue__summary tnum">
+                Showing {visibleItems.length} of {items.length} PRs
+              </span>
+              {hasMoreItems && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setVisibleCap((prev) => prev + DEFAULT_VISIBLE_PR_CAP)}
+                >
+                  Show next 50
+                </Button>
+              )}
+            </footer>
+          )}
+        </>
       )}
     </section>
   );

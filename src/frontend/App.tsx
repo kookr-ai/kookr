@@ -70,6 +70,7 @@ import { SweepReport } from './components/SweepReport.js';
 import { ProjectSidebar } from './components/ProjectSidebar.js';
 import { NavResizer } from './components/NavResizer.js';
 import { ProjectDetailDrawer } from './components/ProjectDetailDrawer.js';
+import { FleetOverviewDrawer } from './components/FleetOverviewDrawer.js';
 import type { SettingsFocusField } from './components/SettingsDialog.js';
 import { OnboardingTour } from './components/OnboardingTour.js';
 import { CoordinatorFindingsPane } from './components/CoordinatorSurfaces.js';
@@ -160,6 +161,7 @@ import './styles/features-wave2-inbox.css';
 import './styles/features-wave2-authoring.css';
 import './styles/features-wave3-insights.css';
 import './styles/features-wave3-automation.css';
+import './styles/features-r3-shell.css';
 
 type LazyModule = Record<string, unknown> & { default?: Record<string, unknown> };
 
@@ -759,6 +761,7 @@ export function App() {
     githubState,
     schedules,
     pausedSchedules,
+    maxActiveTasks,
     playbooks,
     playbooksCheckoutMissing,
     circuitBreakers,
@@ -812,6 +815,7 @@ export function App() {
     githubState: state.githubState,
     schedules: state.schedules,
     pausedSchedules: state.pausedSchedules,
+    maxActiveTasks: state.maxActiveTasks,
     playbooks: state.playbooks,
     playbooksCheckoutMissing: state.playbooksCheckoutMissing,
     circuitBreakers: state.circuitBreakers,
@@ -1718,6 +1722,7 @@ export function App() {
         githubState,
         relayStatus,
         relayErrorDetail,
+        selectedProject,
       }),
     [
       agents,
@@ -1729,6 +1734,7 @@ export function App() {
       githubState,
       relayStatus,
       relayErrorDetail,
+      selectedProject,
     ],
   );
   const visibleInboxReconciliation = useMemo(() => {
@@ -2005,7 +2011,7 @@ export function App() {
     <ProjectSidebar
       onManage={() => openModal('projectSidebarManager')}
       onAdjustCap={openSettingsAtMaxActiveTasks}
-      labelled={!selectedProjectSummary}
+      labelled={false}
       footer={renderUsage('nav')}
       queues={{
         needsYou: needsYou.total,
@@ -2019,21 +2025,48 @@ export function App() {
     />
   );
 
-  const projectDetailDrawer = !terminalFocusActive && selectedProjectSummary && (
-    <ProjectDetailDrawer
-      key={selectedProjectSummary.project}
-      project={selectedProjectSummary}
-      onClose={() => selectProject(null)}
-      send={send}
-      onOpenWorkspace={workspaceEnabled ? () => {
-        openModal('workspace');
-      } : undefined}
-      onLaunchManual={handleLaunchManualTask}
-      onRunPlaybook={handleRunPlaybook}
-      onSelectTask={selectRecentTask}
-      selectableTaskIds={liveTaskIds}
-      compact={isMobileViewport}
-    />
+  const enabledScheduleCount = useMemo(
+    () => schedules.filter((schedule) => schedule.enabled).length,
+    [schedules],
+  );
+  const pausedSchedulesCount = pausedSchedules?.schedulesPausedByFailure?.length ?? 0;
+
+  const projectDetailDrawer = !terminalFocusActive && (
+    selectedProjectSummary ? (
+      <ProjectDetailDrawer
+        key={selectedProjectSummary.project}
+        project={selectedProjectSummary}
+        onClose={() => selectProject(null)}
+        send={send}
+        onOpenWorkspace={workspaceEnabled ? () => {
+          openModal('workspace');
+        } : undefined}
+        onLaunchManual={handleLaunchManualTask}
+        onRunPlaybook={handleRunPlaybook}
+        onSelectTask={selectRecentTask}
+        selectableTaskIds={liveTaskIds}
+        compact={isMobileViewport}
+      />
+    ) : activeRoute === 'tasks' ? (
+      <FleetOverviewDrawer
+        projectSummaries={projectSummaries}
+        agents={agents}
+        schedulesCount={schedules.length}
+        enabledSchedulesCount={enabledScheduleCount}
+        pausedSchedulesCount={pausedSchedulesCount}
+        needsYouCount={needsYou.total}
+        findingsCount={findings.length}
+        maxActiveTasks={maxActiveTasks}
+        onLaunchManual={() => openLaunchFromPalette('manual', 'fleet_drawer_manual')}
+        onRunPlaybook={() => openLaunchFromPalette('playbooks', 'fleet_drawer_playbook')}
+        onOpenSchedules={() => setActiveRoute('schedules')}
+        onOpenInbox={() => setActiveRoute('inbox')}
+        onOpenSettings={() => { setSettingsFocus(undefined); openModal('settings'); }}
+        onSelectTask={selectRecentTask}
+        selectableTaskIds={liveTaskIds}
+        compact={isMobileViewport}
+      />
+    ) : null
   );
 
   // Command-palette action registry — the single home for the actions that used
@@ -2463,6 +2496,9 @@ export function App() {
       githubState={githubState}
       relayStatus={relayStatus}
       relayErrorDetail={relayErrorDetail}
+      selectedProject={selectedProject}
+      selectedProjectLabel={selectedProjectSummary?.displayName ?? selectedProject}
+      onClearProjectScope={clearProjectFilter}
       connected={connected}
       attentionReasons={systemAttentionReasons}
       detectorFireRateHigh={detectorFireRateHigh}
@@ -3134,7 +3170,13 @@ export function App() {
         />
       )}
       {activeModal === 'shareViewer' && (
-        <ShareViewerDialog onClose={closeModal} />
+        <ShareViewerDialog
+          onClose={closeModal}
+          onOpenSharingSettings={() => {
+            setSettingsFocus('relayConnection');
+            openModal('settings');
+          }}
+        />
       )}
       {ossShowView && (
         <Suspense fallback={null}>

@@ -270,7 +270,11 @@ export function HermesFleetObservedLane({ docked = false }: HermesFleetObservedL
         className={`hermes-pill${docked ? ' hermes-pill--docked' : ''}${open ? ' hermes-pill--open' : ''}`}
         onClick={toggle}
         aria-expanded={open}
-        aria-label={`Hermes Fleet observed activity: ${summary}. ${open ? 'Collapse' : 'Expand'} lane.`}
+        aria-label={
+          docked
+            ? `Hermes Fleet · ${dockedStatusText} · ${bridgeErr ? 'bridge rejecting' : 'bridge ok'} — ${open ? 'Collapse' : 'Expand'} observed activity lane.`
+            : `${summary}. ${open ? 'Collapse' : 'Expand'} Hermes Fleet observed activity lane.`
+        }
         data-testid="hermes-pill"
       >
         {docked ? (
