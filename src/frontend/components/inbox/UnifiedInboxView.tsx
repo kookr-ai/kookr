@@ -237,6 +237,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
     const undoBarRef = useRef<HTMLDivElement>(null);
     const undoRemainingRef = useRef<number>(0);
     const undoBarLatestRef = useRef<PendingBatchUndo | null>(null);
+    const commitPendingUndoRef = useRef<(pending: PendingBatchUndo) => void>(() => {});
 
     const [heldActions, setHeldActions] = useState<HeldGuardedAction[]>([]);
     const heldTimersRef = useRef<Map<string, number>>(new Map());
@@ -398,6 +399,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       },
       [clearUndoTimer, onApproveSafe, onDismissItems, onSnoozeItems],
     );
+    commitPendingUndoRef.current = commitPendingUndo;
 
     const scheduleUndoTimer = useCallback(
       (remainingMs: number) => {
@@ -406,10 +408,11 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
         undoTickStartedAtRef.current = Date.now();
         undoTimerRef.current = window.setTimeout(() => {
           const latest = undoBarLatestRef.current;
-          if (latest) commitPendingUndo(latest);
+          // Invoke via ref so a parent callback update during the undo window is never lost.
+          if (latest) commitPendingUndoRef.current(latest);
         }, Math.max(0, remainingMs));
       },
-      [clearUndoTimer, commitPendingUndo],
+      [clearUndoTimer],
     );
 
     // Update countdown label every 250ms while an unpaused undo bar or held action is active.
@@ -1062,6 +1065,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                         className="inbox-card__ask-embed"
                         role="list"
                         data-testid="inbox-card-ask-panel"
+                        data-ask-id={item.askId}
                         onClick={(event) => event.stopPropagation()}
                       >
                         <AskCard
@@ -1097,7 +1101,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                         onOpenItem?.(item);
                       }}
                     >
-                      {item.askId && onAnswerAsk && expandedAskIds.has(item.askId)
+                      {item.askId && onAnswerAsk && askById.has(item.askId) && expandedAskIds.has(item.askId)
                         ? 'Hide'
                         : item.primaryActionLabel}
                     </Button>
@@ -1119,7 +1123,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                           </Button>
                         )
                         : item.secondaryActionLabel === 'Skip'
-                          ? Boolean(onDismissItems) && (
+                          ? Boolean(onDismissItems) && !item.isSystem && (
                             <Button
                               variant="ghost"
                               size="sm"

@@ -771,4 +771,69 @@ describe('UnifiedInboxView', () => {
     });
     expect(onRestoreIgnored).toHaveBeenCalledTimes(1);
   });
+
+  test('sequential Skip invokes latest onDismissItems callback via ref and Enter expands asks', () => {
+    const firstDismiss = vi.fn();
+    const secondDismiss = vi.fn();
+    const onAnswerAsk = vi.fn(() => true);
+    const onOpenAskTask = vi.fn(() => true);
+
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          lucyNotices={[
+            { id: 'n-1', summary: 'First notice', riskLevel: 'low' },
+            { id: 'n-2', summary: 'Second notice', riskLevel: 'low' },
+          ]}
+          asks={[makeAsk({ id: 'ask-enter', taskEnded: true })]}
+          onDismissItems={firstDismiss}
+          onAnswerAsk={onAnswerAsk}
+          onOpenAskTask={onOpenAskTask}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    const skipBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="inbox-card-skip-btn"]'));
+    act(() => {
+      skipBtns[1].click(); // Skip first notice
+    });
+
+    // Parent updates onDismissItems while the 10s undo window is open.
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          lucyNotices={[
+            { id: 'n-1', summary: 'First notice', riskLevel: 'low' },
+            { id: 'n-2', summary: 'Second notice', riskLevel: 'low' },
+          ]}
+          asks={[makeAsk({ id: 'ask-enter', taskEnded: true })]}
+          onDismissItems={secondDismiss}
+          onAnswerAsk={onAnswerAsk}
+          onOpenAskTask={onOpenAskTask}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(10_500);
+    });
+    expect(firstDismiss).not.toHaveBeenCalled();
+    expect(secondDismiss).toHaveBeenCalledTimes(1);
+
+    // Pressing Enter on the focused opinion row expands the inline AskCard and Open task works.
+    const view = container.querySelector<HTMLElement>('[data-testid="unified-inbox-view"]')!;
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    const panel = container.querySelector<HTMLElement>('[data-testid="inbox-card-ask-panel"][data-ask-id="ask-enter"]');
+    expect(panel).not.toBeNull();
+    act(() => {
+      panel!.querySelector<HTMLButtonElement>('[data-testid="avatar-ask-open-task"]')!.click();
+    });
+    expect(onOpenAskTask).toHaveBeenCalledWith('task-ended-1');
+  });
 });

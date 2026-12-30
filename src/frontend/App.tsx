@@ -81,7 +81,7 @@ import { UnverifiedQueueView } from './components/UnverifiedQueueView.js';
 import { CompletionReceiptSlot } from './components/CompletionReceiptCard.js';
 import { FleetPrQueue, type FleetPrQueueEntry } from './components/workbench/FleetPrQueue.js';
 import { UnifiedInboxView } from './components/inbox/UnifiedInboxView.js';
-import { buildUnifiedInboxItems } from './components/inbox/inbox-model.js';
+import { buildUnifiedInboxItems, computeReconciliationCounts } from './components/inbox/inbox-model.js';
 import type { AuditLogSourceFilter } from './components/authoring/AuditLogMiniView.js';
 import {
   isLegacyLaunchDialogEnabled,
@@ -438,26 +438,26 @@ export function App() {
       return new Set();
     }
   });
-  const persistIgnoredInboxIds = useCallback((next: Set<string>) => {
-    setIgnoredInboxIds(next);
+  useEffect(() => {
     try {
-      if (next.size === 0) localStorage.removeItem('kookr-inbox-ignored-ids');
-      else localStorage.setItem('kookr-inbox-ignored-ids', JSON.stringify([...next]));
+      if (ignoredInboxIds.size === 0) localStorage.removeItem('kookr-inbox-ignored-ids');
+      else localStorage.setItem('kookr-inbox-ignored-ids', JSON.stringify([...ignoredInboxIds]));
     } catch {
       // Ignore storage quota/privacy failures; in-memory state still updates.
     }
-  }, []);
+  }, [ignoredInboxIds]);
   const answerOperatorAsk = useCallback(
     (askId: string, choice: AskAnswerChoice): boolean => send(buildAnswerAskMessage(askId, choice)),
     [send],
   );
   const answerOperatorAskWithStatus = useCallback(
     (askId: string, choice: AskAnswerChoice): boolean => {
+      if (isViewer) return answerOperatorAsk(askId, choice);
       const sent = answerOperatorAsk(askId, choice);
       markAskSubmitting(askId, sent);
       return sent;
     },
-    [answerOperatorAsk],
+    [answerOperatorAsk, isViewer],
   );
   useEffect(() => {
     installReadOnlyNoticeListener();
@@ -1731,6 +1731,12 @@ export function App() {
       relayErrorDetail,
     ],
   );
+  const visibleInboxReconciliation = useMemo(() => {
+    if (ignoredInboxIds.size === 0) return unifiedInbox.reconciliation;
+    return computeReconciliationCounts(
+      unifiedInbox.items.filter((item) => Boolean(item.askId) || !ignoredInboxIds.has(item.id)),
+    );
+  }, [ignoredInboxIds, unifiedInbox.items, unifiedInbox.reconciliation]);
   const clearProjectFilter = useCallback(() => selectProject(null), [selectProject]);
   const commandPaletteFindings = useMemo(
     () => buildAgentBuckets(agents, null, coordinator, projectPriorityRanks).findings,
@@ -2355,8 +2361,8 @@ export function App() {
       activeRoute={activeRoute}
       onSelectRoute={handleSelectRoute}
       onOpenSettings={() => { setSettingsFocus(undefined); openModal('settings'); }}
-      inboxCount={unifiedInbox.reconciliation.totalCount}
-      inboxBreakdown={unifiedInbox.reconciliation}
+      inboxCount={visibleInboxReconciliation.totalCount}
+      inboxBreakdown={visibleInboxReconciliation}
       tasksCount={healthy.length}
       compact={isMobileViewport}
     />
@@ -2493,7 +2499,7 @@ export function App() {
       }}
       canSnoozeItem={(item) => Boolean(item.agentId && agents.some((a) => a.agentId === item.agentId))}
       ignoredIds={ignoredInboxIds}
-      onRestoreIgnored={() => persistIgnoredInboxIds(new Set())}
+      onRestoreIgnored={() => setIgnoredInboxIds(new Set())}
       askSubmit={operatorAsks.submit}
       onAnswerAsk={answerOperatorAskWithStatus}
       onOpenAskTask={(taskId) => {
@@ -2504,7 +2510,7 @@ export function App() {
         return true;
       }}
       onDismissItems={(items) => {
-        let nextIgnored: Set<string> | null = null;
+        const toIgnore: string[] = [];
         for (const item of items) {
           if (item.askId) {
             // System asks are non-declinable on the server; only task asks/opinions accept decline.
@@ -2513,10 +2519,15 @@ export function App() {
             }
             continue;
           }
-          nextIgnored ??= new Set(ignoredInboxIds);
-          nextIgnored.add(item.id);
+          toIgnore.push(item.id);
         }
-        if (nextIgnored) persistIgnoredInboxIds(nextIgnored);
+        if (toIgnore.length > 0) {
+          setIgnoredInboxIds((prev) => {
+            const next = new Set(prev);
+            for (const id of toIgnore) next.add(id);
+            return next;
+          });
+        }
       }}
       onSnoozeItems={(items, durationMs) => {
         for (const item of items) {
