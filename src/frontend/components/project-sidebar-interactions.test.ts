@@ -335,7 +335,7 @@ describe('ProjectSidebar interactions', () => {
       await flush();
 
       const allIcon = container.querySelector('[data-testid="project-icon-all"]');
-      expect(allIcon?.getAttribute('aria-label')).toBe('All Projects, 3/10 of cap');
+      expect(allIcon?.getAttribute('aria-label')).toBe('All projects, 3/10 of cap');
     });
 
     test('surfaces finished-awaiting-ack and hung-suspect counts instead of a flat running count — the incident case', async () => {
@@ -357,7 +357,7 @@ describe('ProjectSidebar interactions', () => {
       const allIcon = container.querySelector('[data-testid="project-icon-all"]');
       // cappedCount stays 4/10 (unchanged, matches the server's `active` count)
       // but the breakdown now says WHY, instead of implying 4 tasks are working.
-      expect(allIcon?.getAttribute('aria-label')).toBe('All Projects, 4/10 of cap, 2 awaiting ack, 1 hung?');
+      expect(allIcon?.getAttribute('aria-label')).toBe('All projects, 4/10 of cap, 2 awaiting ack, 1 hung?');
     });
   });
 
