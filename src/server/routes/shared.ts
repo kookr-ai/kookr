@@ -571,6 +571,14 @@ export interface RouteDeps {
    */
   /** The operator's standing orders to Lucy, read into her instructions each turn (issue #4394). */
   lucyStandingOrders?: import('../lucy-operator/standing-orders-store.js').LucyStandingOrdersStore;
+  /** Durable canonical `GuardedEvent` audit log (Wave 3, I-06). */
+  guardedEventsStore?: import('../guarded-events-store.js').GuardedEventsStore;
+  /** Durable noisy anomaly-detector quarantine overrides (Wave 3, I-06). */
+  detectorQuarantineStore?: import('../detector-quarantine-store.js').DetectorQuarantineStore;
+  /** Durable runtime spend/loop/CPU circuit breakers (Wave 3, I-02). */
+  runtimeBreakersStore?: import('../runtime-breakers-store.js').RuntimeBreakersStore;
+  /** Optional `gh` subprocess seam for `POST /api/github/pr/close` tests. */
+  execGh?: import('./github-pr-routes.js').ExecGhFn;
   lucyOperatorConfig?: import('../lucy-operator/config.js').LucyOperatorConfigResult;
   /**
    * How Lucy's language model is doing (its circuit breaker and last success and failure), shared by every

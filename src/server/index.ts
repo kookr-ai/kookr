@@ -134,6 +134,9 @@ import {
 import { DrainController } from './drain-state.js';
 import { handleWsConnection, type WsConnectionDeps } from './ws-connection-handler.js';
 import { createStandingOrdersStore, defaultStandingOrdersPath } from './lucy-operator/standing-orders-store.js';
+import { createGuardedEventsStore, defaultGuardedEventsPath } from './guarded-events-store.js';
+import { createDetectorQuarantineStore, defaultDetectorQuarantinePath } from './detector-quarantine-store.js';
+import { createRuntimeBreakersStore, defaultRuntimeBreakersPath } from './runtime-breakers-store.js';
 import { createLucyStateStore, defaultLucyStatePath } from './lucy-operator/lucy-state-store.js';
 import { CONVERSATION_TTL_MS } from './lucy-operator/service.js';
 import { attachLucySpendLedger } from '../core/lucy-operator/diagnostics.js';
@@ -3471,6 +3474,15 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
   // Her remembered conversation and the maps that tie a launched task to who asked: kept across a restart (issue #4394).
   // What the operator told her to always do (issue #4394): read into her instructions each turn.
   const lucyStandingOrders = createStandingOrdersStore({ filePath: defaultStandingOrdersPath(kookrDir) });
+  const guardedEventsStore = createGuardedEventsStore({ filePath: defaultGuardedEventsPath(kookrDir) });
+  const detectorQuarantineStore = createDetectorQuarantineStore({
+    filePath: defaultDetectorQuarantinePath(kookrDir),
+    guardedEvents: guardedEventsStore,
+  });
+  const runtimeBreakersStore = createRuntimeBreakersStore({
+    filePath: defaultRuntimeBreakersPath(kookrDir),
+    guardedEvents: guardedEventsStore,
+  });
   const lucyStateStore = createLucyStateStore({ filePath: defaultLucyStatePath(kookrDir), retentionMs: CONVERSATION_TTL_MS });
   // Durable 30-day DeepSeek Flash spend ledger (issue #4390). Independent of `lucyInteractionLog`;
   // stays in memory under Vitest so tests never leave files behind.
@@ -3554,6 +3566,9 @@ export async function createKookrServerInternal(config: KookrConfig): Promise<Ko
     lucyInteractionLogPath,
     lucyStateStore,
     lucyStandingOrders,
+    guardedEventsStore,
+    detectorQuarantineStore,
+    runtimeBreakersStore,
     lucyOperatorConfig,
     lucyOperatorHolder,
     // Her launch cards carry the operator's words and the whole task description: owner connections only, like `kookr ask` questions.

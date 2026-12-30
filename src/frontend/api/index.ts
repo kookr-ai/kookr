@@ -29,3 +29,4 @@ export * from './panels.js';
 export * from './files.js';
 export * from './sessions.js';
 export * from './claude-accounts.js';
+export * from './persistence.js';

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { beforeEach, describe, expect, test } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
 import {
   CPU_COOLDOWN_THRESHOLD_PERCENT,
@@ -165,8 +165,8 @@ describe('runtime-circuit-breakers', () => {
 
     const policyEvents = useGuardedEventsStore.getState().queryEvents({ source: 'policy' });
     const breakerEvents = useGuardedEventsStore.getState().queryEvents({ source: 'breaker' });
-    expect(policyEvents).toHaveLength(1);
-    expect(breakerEvents).toHaveLength(3);
+    expect(policyEvents).toHaveLength(0);
+    expect(breakerEvents).toHaveLength(4);
 
     // Bounded ring of 50 incidents
     for (let i = 0; i < 60; i += 1) {
@@ -183,5 +183,45 @@ describe('runtime-circuit-breakers', () => {
     const raw = window.localStorage.getItem(RUNTIME_BREAKER_STORAGE_KEY);
     expect(raw).toBeTruthy();
     expect(JSON.parse(raw!).incidents).toHaveLength(MAX_BREAKER_INCIDENTS);
+  });
+
+  test('resumeTarget rolls back pausedScheduleIds and capOverridesUsd on 409 server refusal', async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () => new Response(JSON.stringify({
+        error: 'preview_required',
+        message: 'Dry-run preview required',
+      }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+
+      useRuntimeBreakerStore.getState().setDryRun(false);
+      useRuntimeBreakerStore.getState().recordIncident({
+        id: 'sched-rb',
+        name: 'Rollback Target',
+        spendUsd: 20,
+        hardCapUsd: 10,
+        identicalErrorCount: 0,
+        cpuPercent: 20,
+        nowMs: NOW,
+      });
+
+      let serverErr: string | null = null;
+      useRuntimeBreakerStore.getState().resumeTarget('sched-rb', 5, 'Rollback Target', {
+        onServerError: (msg) => { serverErr = msg; },
+      });
+
+      await vi.waitFor(() => {
+        expect(serverErr).toBe('Dry-run preview required');
+      });
+      expect(useRuntimeBreakerStore.getState().pausedScheduleIds['sched-rb']).toBeTruthy();
+      expect(useRuntimeBreakerStore.getState().capOverridesUsd['sched-rb']).toBeUndefined();
+      const persisted = JSON.parse(window.localStorage.getItem(RUNTIME_BREAKER_STORAGE_KEY)!) as {
+        pausedScheduleIds: Record<string, unknown>;
+        capOverridesUsd: Record<string, number>;
+      };
+      expect(persisted.pausedScheduleIds['sched-rb']).toBeTruthy();
+      expect(persisted.capOverridesUsd['sched-rb']).toBeUndefined();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

@@ -109,7 +109,7 @@ describe('SchedulesLifecycleView', () => {
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     act(() => toggle.click());
     expect(useRuntimeBreakerStore.getState().dryRun).toBe(false);
-    expect(useGuardedEventsStore.getState().queryEvents({ source: 'policy' })).toHaveLength(1);
+    expect(useGuardedEventsStore.getState().queryEvents({ source: 'breaker' })).toHaveLength(1);
   });
 
   test('gates Resume (+$5 cap) behind Dry-Run Preview and links straight to Audit Log', async () => {
@@ -189,6 +189,33 @@ describe('SchedulesLifecycleView', () => {
     });
     expect(setScheduleEnabled).toHaveBeenCalledWith('a1', false);
     expect(pausedResult).toHaveBeenLastCalledWith(expect.objectContaining({ dryRun: false, pausedIds: ['a1'], failedIds: [] }));
+  });
+
+  test('GlobalPauseAllButton falls back on 404/405 but refuses fallback on 403/400', async () => {
+    const active = makeSchedule({ id: 'a2' });
+    const pausedResult = vi.fn();
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'Not Found' }), { status: 404 })) as typeof fetch;
+      vi.mocked(setScheduleEnabled).mockResolvedValueOnce(makeSchedule({ id: 'a2', enabled: false }));
+      act(() => {
+        root.render(<GlobalPauseAllButton schedules={[active]} dryRun={false} onPaused={pausedResult} />);
+      });
+      await act(async () => {
+        (container.querySelector('[data-testid="global-pause-all-btn"]') as HTMLButtonElement).click();
+      });
+      expect(setScheduleEnabled).toHaveBeenCalledWith('a2', false);
+
+      vi.mocked(setScheduleEnabled).mockReset();
+      globalThis.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'dashboard_only' }), { status: 403 })) as typeof fetch;
+      await act(async () => {
+        (container.querySelector('[data-testid="global-pause-all-btn"]') as HTMLButtonElement).click();
+      });
+      expect(setScheduleEnabled).not.toHaveBeenCalled();
+      expect(pausedResult).toHaveBeenLastCalledWith(expect.objectContaining({ dryRun: false, pausedIds: [], failedIds: ['a2'] }));
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   test('Playbooks tab enforces drift chip, expired archive, max-2 tags, canonical order, and j/k/p/Shift+Enter shortcuts', () => {

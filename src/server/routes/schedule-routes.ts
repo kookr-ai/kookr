@@ -12,6 +12,7 @@ import type { PlaybookScope } from "../../core/playbook.js";
 import { assessScheduleYield, LOW_YIELD_HINT, type ScheduleRollup } from "../../core/schedule-rollup.js";
 import type { RouteDeps } from "./shared.js";
 import { parseJsonObject } from "./shared.js";
+import { fromDashboard } from "./lucy-standing-orders-routes.js";
 
 function fieldErrorsFrom(err: unknown): Record<string, string> | undefined {
   if (err instanceof Error && "fieldErrors" in err) {
@@ -248,6 +249,92 @@ export function registerScheduleRoutes(app: Hono, deps: RouteDeps): void {
       heldBefore ? { heldBefore } : undefined,
     );
     return c.json({ ok: true, ...result });
+  });
+
+  // Dashboard-only atomic pause-all (Wave 3, I-02). Defaults to dryRun=true so
+  // an omitted body previews without mutating live schedules.
+  app.post("/api/schedules/pause-all", async (c) => {
+    if (!deps.scheduleService) return c.json({ error: "Scheduling not configured" }, 500);
+    if (!fromDashboard(c)) {
+      return c.json(
+        { error: "dashboard_only", message: "Pause All is triggered from the dashboard in a browser." },
+        403,
+      );
+    }
+    const rawText = await c.req.text();
+    let parsed: unknown = {};
+    if (rawText.trim() !== "") {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return c.json({ error: "Invalid JSON body", code: "validation" }, 400);
+      }
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return c.json({ error: "Invalid JSON body", code: "validation" }, 400);
+    }
+    const body = parsed as { dryRun?: unknown; idempotencyKey?: unknown };
+    if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") {
+      return c.json({ error: "dryRun must be a boolean", code: "validation" }, 400);
+    }
+    if (body.idempotencyKey !== undefined && (typeof body.idempotencyKey !== "string" || !body.idempotencyKey.trim())) {
+      return c.json({ error: "idempotencyKey must be a non-empty string", code: "validation" }, 400);
+    }
+
+    const dryRun = body.dryRun ?? true;
+    const nowMs = Date.now();
+    const idempotencyKey = typeof body.idempotencyKey === "string"
+      ? body.idempotencyKey.trim().slice(0, 200)
+      : `global-pause-all:${dryRun ? "dry" : "live"}:${nowMs}`;
+
+    if (dryRun) {
+      const wouldPauseIds = deps.scheduleService
+        .listResponse()
+        .schedules.filter((s) => s.enabled)
+        .map((s) => s.id);
+      const recorded = deps.guardedEventsStore
+        ? await deps.guardedEventsStore.append({
+            idempotencyKey,
+            source: "breaker",
+            actor: "operator",
+            state: "committed",
+            summary: `Dry-run: Global Pause All would pause ${wouldPauseIds.length} active schedule${wouldPauseIds.length === 1 ? "" : "s"}`,
+            details: { dryRun: true, activeCount: wouldPauseIds.length },
+            nowMs,
+          })
+        : null;
+      return c.json({
+        ok: true,
+        dryRun: true,
+        wouldPauseIds,
+        pausedIds: [] as string[],
+        failedIds: [] as string[],
+        auditRef: recorded?.event.auditRef ?? null,
+        event: recorded?.event ?? null,
+      });
+    }
+
+    const result = await deps.scheduleService.pauseAllEnabled();
+    const recorded = deps.guardedEventsStore
+      ? await deps.guardedEventsStore.append({
+          idempotencyKey,
+          source: "breaker",
+          actor: "operator",
+          state: "committed",
+          summary: `Global Pause All paused ${result.pausedIds.length} active schedule${result.pausedIds.length === 1 ? "" : "s"}`,
+          details: { dryRun: false, pausedCount: result.pausedIds.length, failedCount: result.failedIds.length },
+          nowMs,
+        })
+      : null;
+    return c.json({
+      ok: true,
+      dryRun: false,
+      wouldPauseIds: result.pausedIds,
+      pausedIds: result.pausedIds,
+      failedIds: result.failedIds,
+      auditRef: recorded?.event.auditRef ?? null,
+      event: recorded?.event ?? null,
+    });
   });
 
   app.delete("/api/schedules/:id", async (c) => {

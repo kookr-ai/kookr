@@ -61,6 +61,10 @@ import { registerLucyOperatorRoutes } from './routes/lucy-operator-routes.js';
 import { registerLucyPermissionRoutes } from './routes/lucy-permission-routes.js';
 import { registerLucySaysMuteRoutes } from './routes/lucy-says-mute-routes.js';
 import { registerLucyStandingOrdersRoutes } from './routes/lucy-standing-orders-routes.js';
+import { registerGuardedEventsRoutes } from './routes/guarded-events-routes.js';
+import { registerDetectorQuarantineRoutes } from './routes/detector-quarantine-routes.js';
+import { registerRuntimeBreakersRoutes } from './routes/runtime-breakers-routes.js';
+import { registerGitHubPrRoutes } from './routes/github-pr-routes.js';
 import { registerLucyBriefingRoutes } from './routes/lucy-briefing-routes.js';
 import { mergedPrsIn, operatorBriefingInput } from './lucy-operator/briefing-source.js';
 import { createLucyModelHealth } from '../core/lucy-operator/model-health.js';
@@ -322,6 +326,13 @@ export function createRoutes(deps: RouteDeps): Hono {
   const lucyOperator = buildLucyOperator(sharedDeps, { lifecycleCommands: taskLifecycleCommands }, sharedDeps.pullRequestChanges);
   registerLucyOperatorRoutes(app, { lucyOperator, speech: sharedDeps.asks?.speech });
   registerLucyStandingOrdersRoutes(app, { store: sharedDeps.lucyStandingOrders });
+  registerGuardedEventsRoutes(app, { store: sharedDeps.guardedEventsStore });
+  registerDetectorQuarantineRoutes(app, { store: sharedDeps.detectorQuarantineStore });
+  registerRuntimeBreakersRoutes(app, { store: sharedDeps.runtimeBreakersStore });
+  registerGitHubPrRoutes(app, {
+    guardedEventsStore: sharedDeps.guardedEventsStore,
+    execGh: sharedDeps.execGh,
+  });
   registerLucyBriefingRoutes(app, {
     lucyOperator,
     // The same task list, findings and questions her board reads, so the briefing and her answers agree.

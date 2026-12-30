@@ -1006,6 +1006,34 @@ export class ScheduleService {
     return this.store.getWithComputed(id)!;
   }
 
+  /**
+   * Atomically pause every currently enabled (non-archived) schedule with an
+   * explicit operator hold, persisting once so callers never see a torn
+   * partial pause. Restores prior in-memory snapshots if the persist fails.
+   */
+  async pauseAllEnabled(): Promise<{ pausedIds: string[]; failedIds: string[] }> {
+    const enabled = this.store.list().filter((s) => s.enabled);
+    if (enabled.length === 0) {
+      return { pausedIds: [], failedIds: [] };
+    }
+    const snapshots = enabled.map((schedule) => ({ ...schedule }));
+    const pausedIds: string[] = [];
+    for (const schedule of enabled) {
+      this.store.setEnabled(schedule.id, false, { operatorHold: true });
+      pausedIds.push(schedule.id);
+    }
+    try {
+      await this.store.persist();
+    } catch (err) {
+      for (const prior of snapshots) {
+        this.store.replace(prior);
+      }
+      throw err;
+    }
+    this.broadcastSchedules();
+    return { pausedIds, failedIds: [] };
+  }
+
   async delete(id: string): Promise<void> {
     if (!this.store.delete(id)) {
       throw new ScheduleValidationError('Schedule not found');

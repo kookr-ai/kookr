@@ -11,10 +11,22 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getAnomalyStats } from '../../api/index.js';
+import {
+  isSafeObjectKey,
+  type QuarantineEntry,
+  type QuarantineTtlDays,
+} from '../../../shared/contracts/detector-quarantine.js';
+import {
+  getAnomalyStats,
+  getDetectorQuarantine,
+  patchDetectorQuarantineTtl,
+  restoreDetectorQuarantine,
+} from '../../api/index.js';
 import { NOISY_DETECTOR_THRESHOLD } from '../../design-system/truth-contract.js';
 import { anomalyTypeLabel } from '../../presentation.js';
 import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
+
+export type { QuarantineEntry, QuarantineTtlDays };
 
 export const DETECTOR_QUARANTINE_THRESHOLD = NOISY_DETECTOR_THRESHOLD;
 export const DETECTOR_QUARANTINE_MIN_CHECKS = 20;
@@ -30,25 +42,11 @@ function emitQuarantineUpdated(): void {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
-export type QuarantineTtlDays = 7 | 14;
-
 export interface DetectionStats {
   checks: Record<string, number>;
   fires: Record<string, number>;
   falsePositives: Record<string, number>;
   falseNegatives?: Record<string, number>;
-}
-
-export interface QuarantineEntry {
-  detectorType: string;
-  fireRate: number;
-  fires: number;
-  checks: number;
-  shadowedAtIso: string;
-  expiresAtIso: string;
-  ttlDays: QuarantineTtlDays;
-  /** Set when an operator manually restored this detector until `expiresAtIso`. */
-  restoredAtIso?: string;
 }
 
 export interface DetectorMetricRow {
@@ -98,10 +96,12 @@ export function loadQuarantineMap(storage: StorageLike | null = defaultStorage()
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     const map: Record<string, QuarantineEntry> = {};
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!isSafeObjectKey(key)) continue;
       if (!value || typeof value !== 'object') continue;
       const entry = value as Partial<QuarantineEntry>;
       if (
         typeof entry.detectorType !== 'string'
+        || entry.detectorType !== key
         || typeof entry.fireRate !== 'number'
         || typeof entry.fires !== 'number'
         || typeof entry.checks !== 'number'
@@ -291,6 +291,35 @@ export function evaluateDetectorQuarantine(
   };
 }
 
+function isDefaultBrowserStorage(storage: StorageLike | null): boolean {
+  return typeof window !== 'undefined' && typeof fetch === 'function' && storage === window.localStorage;
+}
+
+/**
+ * Hydrate persisted detector quarantine overrides from `GET /api/detector-quarantine`,
+ * keeping local-only active entries while letting server entries win per detector.
+ */
+export async function hydrateDetectorQuarantine(
+  storage: StorageLike | null = defaultStorage(),
+): Promise<Record<string, QuarantineEntry>> {
+  const local = loadQuarantineMap(storage);
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return local;
+  try {
+    const res = await getDetectorQuarantine();
+    if (!res?.entries || typeof res.entries !== 'object') return local;
+    const merged: Record<string, QuarantineEntry> = { ...local };
+    for (const [key, entry] of Object.entries(res.entries)) {
+      if (!isSafeObjectKey(key) || !entry || entry.detectorType !== key) continue;
+      merged[key] = entry;
+    }
+    saveQuarantineMap(merged, storage);
+    emitQuarantineUpdated();
+    return merged;
+  } catch {
+    return local;
+  }
+}
+
 /**
  * Manually restore a quarantined detector and record an idempotent policy
  * `GuardedEvent` so the override appears in the Canonical Audit Log.
@@ -301,8 +330,9 @@ export function restoreQuarantinedDetector(
   nowMs = Date.now(),
   storage: StorageLike | null = defaultStorage(),
 ): QuarantineEntry | null {
+  if (!isSafeObjectKey(detectorType)) return null;
   const map = loadQuarantineMap(storage);
-  const existing = map[detectorType];
+  const existing = Object.hasOwn(map, detectorType) ? map[detectorType] : undefined;
   if (!existing) return null;
 
   const updated: QuarantineEntry = {
@@ -330,6 +360,25 @@ export function restoreQuarantinedDetector(
     },
   });
 
+  if (isDefaultBrowserStorage(storage)) {
+    try {
+      void restoreDetectorQuarantine(detectorType, {
+        fireRate: existing.fireRate,
+        fires: existing.fires,
+        checks: existing.checks,
+        shadowedAtIso: existing.shadowedAtIso,
+      })
+        .then((res) => {
+          if (res.ok && res.body?.event) {
+            useGuardedEventsStore.getState().upsertServerEvent(res.body.event);
+          }
+        })
+        .catch(() => undefined);
+    } catch {
+      // Offline / stripped test host: keep local override intact.
+    }
+  }
+
   return updated;
 }
 
@@ -344,8 +393,9 @@ export function setQuarantineTtl(
   nowMs = Date.now(),
   storage: StorageLike | null = defaultStorage(),
 ): QuarantineEntry | null {
+  if (!isSafeObjectKey(detectorType)) return null;
   const map = loadQuarantineMap(storage);
-  const existing = map[detectorType];
+  const existing = Object.hasOwn(map, detectorType) ? map[detectorType] : undefined;
   if (!existing) return null;
 
   const shadowedMs = Date.parse(existing.shadowedAtIso);
@@ -375,6 +425,26 @@ export function setQuarantineTtl(
       ttlDays,
     },
   });
+
+  if (isDefaultBrowserStorage(storage)) {
+    try {
+      void patchDetectorQuarantineTtl(detectorType, {
+        ttlDays,
+        fireRate: existing.fireRate,
+        fires: existing.fires,
+        checks: existing.checks,
+        shadowedAtIso: existing.shadowedAtIso,
+      })
+        .then((res) => {
+          if (res.ok && res.body?.event) {
+            useGuardedEventsStore.getState().upsertServerEvent(res.body.event);
+          }
+        })
+        .catch(() => undefined);
+    } catch {
+      // Offline / stripped test host: keep local override intact.
+    }
+  }
 
   return updated;
 }
