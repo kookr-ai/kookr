@@ -229,6 +229,11 @@ export function useBubbleDecision({
     }
     const card = cards.find((c) => permissionKey(c) === shownKey);
     if (!card) {
+      // Dropped by a caller filter (such as switching projects) while still present in the store:
+      // hide immediately instead of claiming it was answered.
+      if (permissionCardsProp !== undefined && storeCards.some((c) => permissionKey(c) === shownKey)) {
+        return { item: null, outcome: null, gone: true };
+      }
       const chosen = pressedChoiceRef.current.get(shownKey);
       const last = lastPermissionRef.current;
       if (!last || last.key !== shownKey) return { item: null, outcome: null, gone: true };
@@ -241,7 +246,7 @@ export function useBubbleDecision({
     // The buttons timed out while the card was up: it is not an outcome, the prompt still waits in the task.
     if (!permissionIsLive(card, now) && !pressed.has(card.promptId)) return { item: null, outcome: null, gone: true };
     return { item: { kind: 'permission', key: shownKey, card }, outcome: null, gone: false };
-  }, [shownKey, asks, cards, pressed, now]);
+  }, [shownKey, asks, cards, permissionCardsProp, storeCards, pressed, now]);
   if (current.item?.kind === 'permission' && current.outcome === null) lastPermissionRef.current = current.item;
 
   const canShow = minimized && !dnd && tabVisible && quiet && !blocked;

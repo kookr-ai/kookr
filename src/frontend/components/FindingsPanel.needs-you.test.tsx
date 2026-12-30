@@ -493,7 +493,8 @@ describe('Needs you with questions and permission prompts', () => {
         expect(container.querySelector('[data-testid="lucy-bubble-card"]')?.textContent).toContain('Alpha ask asks');
         expect(container.querySelector('[data-testid="lucy-bubble-card-more"]')).toBeNull();
 
-        // Dismissing Alpha's ask (after the arming guard) and adding a live Alpha permission prompt grows it with no hidden queue.
+        // Dismissing Alpha's ask (after the arming guard) and adding a live Alpha permission prompt grows it;
+        // only Alpha's still-pending ask remains queued (+1 more waiting).
         act(() => { vi.advanceTimersByTime(ARMING_MS + 10); });
         act(() => {
           container.querySelector<HTMLButtonElement>('[data-testid="lucy-bubble-card-later"]')!.click();
@@ -506,6 +507,12 @@ describe('Needs you with questions and permission prompts', () => {
         // Only Alpha's still-pending ask remains queued; Beta ask, system ask, and Beta perm stay excluded.
         expect(container.querySelector('[data-testid="lucy-bubble-card-more"]')?.textContent).toBe('+1 more waiting');
         expect(JSON.parse(sessionStorage.getItem(BUBBLE_GROWN_KEY)!)).toEqual(['a:ask-alpha', 'p:p-alpha']);
+
+        // Switching back to an empty project while p-alpha is still live in the store hides the card
+        // immediately rather than showing a false "Answered in the task" outcome for 4 seconds.
+        act(() => root.render(<AvatarDock attentionCount={0} selectedProject={GAMMA} />));
+        expect(container.querySelector('[data-testid="lucy-bubble-card"]')).toBeNull();
+        expect(container.querySelector('[data-testid="lucy-bubble-card-outcome"]')).toBeNull();
       } finally {
         vi.useRealTimers();
       }
