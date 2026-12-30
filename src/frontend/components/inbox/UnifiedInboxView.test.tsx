@@ -1,0 +1,452 @@
+// @vitest-environment happy-dom
+
+import React, { act, createRef } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { OperatorAskView } from '../../../shared/contracts/asks.js';
+import type { AgentState, CircuitBreakerSnapshot } from '../../../shared/protocol.js';
+import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
+import { UnifiedInboxView, type UnifiedInboxHandle } from './UnifiedInboxView.js';
+
+const NOW = Date.UTC(2026, 11, 30, 12, 0, 0);
+
+function makeAsk(overrides: Partial<OperatorAskView> = {}): OperatorAskView {
+  return {
+    id: 'ask-op-1',
+    taskId: 'task-ended-1',
+    taskName: 'tactiswarm-jepa',
+    question: 'Promote Wave 0 default lr_mult?',
+    options: ['A', 'B'],
+    allowText: true,
+    state: 'pending',
+    taskEnded: true,
+    createdAt: NOW - 60_000,
+    expiresAt: NOW + 10 * 60 * 60_000,
+    ...overrides,
+  };
+}
+
+function makeBreaker(): CircuitBreakerSnapshot {
+  return {
+    name: 'spend-cap',
+    state: 'open',
+    failureCount: 3,
+    successCount: 0,
+    rejectedCalls: 5,
+    tripCount: 1,
+    lastFailureTime: NOW - 60_000,
+    lastStateChange: NOW - 120_000,
+    resetTimeoutMs: 60_000,
+  };
+}
+
+describe('UnifiedInboxView', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    document.body.innerHTML = '';
+    useGuardedEventsStore.getState().clearEvents();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    vi.useRealTimers();
+    useGuardedEventsStore.getState().clearEvents();
+    document.body.innerHTML = '';
+  });
+
+  test('renders reconciled opinion counts, text-only Lucy Policy link, and never renders red for opinions', () => {
+    const onOpenLucyPolicy = vi.fn();
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          asks={[
+            makeAsk({ id: 'op-1' }),
+            makeAsk({ id: 'op-2', taskName: 'second-task', expiresAt: NOW + 4 * 60 * 60_000 }),
+          ]}
+          nowMs={NOW}
+          onOpenLucyPolicy={onOpenLucyPolicy}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="inbox-total-count"]')?.textContent).toBe('(2)');
+    expect(container.querySelector('[data-testid="inbox-reconciliation"]')?.textContent).toContain(
+      '0 blocking + 2 opinions wanted',
+    );
+
+    const cards = container.querySelectorAll('[data-testid="inbox-card"]');
+    expect(cards).toHaveLength(2);
+    expect(cards[0].getAttribute('data-severity')).toBe('warning');
+    expect(cards[0].querySelector('[data-badge-tone="critical"]')).toBeNull();
+
+    const policyBtn = container.querySelector<HTMLButtonElement>('[data-testid="inbox-lucy-policy-link"]');
+    expect(policyBtn?.textContent).toContain('Lucy Policy');
+    act(() => {
+      policyBtn?.click();
+    });
+    expect(onOpenLucyPolicy).toHaveBeenCalledTimes(1);
+  });
+
+  test('keyboard navigation supports j/k, x, Shift+J/Shift+K selection, and Escape clears selection first', () => {
+    const agents: AgentState[] = [
+      {
+        agentId: 'a1',
+        taskId: 't1',
+        taskName: 'First task',
+        events: [],
+        anomaly: {
+          agentId: 'a1',
+          type: 'api_error',
+          severity: 'warning',
+          explanation: 'Rate limit hit',
+          detectedAt: new Date(NOW - 30_000),
+        },
+      },
+      {
+        agentId: 'a2',
+        taskId: 't2',
+        taskName: 'Second task',
+        events: [],
+        anomaly: {
+          agentId: 'a2',
+          type: 'stale_agent',
+          severity: 'warning',
+          explanation: 'No output for 20m',
+          detectedAt: new Date(NOW - 20_000),
+        },
+      },
+      {
+        agentId: 'a3',
+        taskId: 't3',
+        taskName: 'Third task',
+        events: [],
+        anomaly: {
+          agentId: 'a3',
+          type: 'stale_agent',
+          severity: 'info',
+          explanation: 'Check-in ready',
+          detectedAt: new Date(NOW - 10_000),
+        },
+      },
+    ];
+
+    act(() => {
+      root.render(<UnifiedInboxView agents={agents} onSnoozeItems={vi.fn()} nowMs={NOW} />);
+    });
+
+    const view = container.querySelector<HTMLElement>('[data-testid="unified-inbox-view"]')!;
+    const dispatch = (key: string, shiftKey = false) => {
+      act(() => {
+        view.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true }));
+      });
+    };
+
+    // Toggle first item with `x`
+    dispatch('x');
+    expect(container.querySelectorAll('[data-selected="true"]')).toHaveLength(1);
+
+    // Extend selection down with `Shift+J`
+    dispatch('J', true);
+    expect(container.querySelectorAll('[data-selected="true"]')).toHaveLength(2);
+    expect(container.querySelector('[data-testid="inbox-snooze-batch-btn"]')?.textContent).toContain('(2)');
+
+    // Move down with `j`, then extend up with `Shift+K`
+    dispatch('j');
+    dispatch('K', true);
+    expect(container.querySelectorAll('[data-selected="true"]')).toHaveLength(3);
+
+    // Escape clears selection first
+    dispatch('Escape');
+    expect(container.querySelectorAll('[data-selected="true"]')).toHaveLength(0);
+    expect(container.querySelector('[data-testid="inbox-snooze-batch-btn"]')).toBeNull();
+  });
+
+  test('WCAG 2.2.1 10s Undo bar pauses on hover and focus, resumes on leave/blur, and supports Cmd+Z', () => {
+    const onApproveSafe = vi.fn();
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          lucyNotices={[
+            { id: 'n1', summary: 'Read-only status summary A', riskLevel: 'low' },
+            { id: 'n2', summary: 'Read-only status summary B', riskLevel: 'low' },
+          ]}
+          nowMs={NOW}
+          onApproveSafe={onApproveSafe}
+          undoDurationMs={10_000}
+        />,
+      );
+    });
+
+    const approveBtn = container.querySelector<HTMLButtonElement>('[data-testid="inbox-approve-safe-btn"]')!;
+    expect(approveBtn.textContent).toBe('Approve safe (2)');
+
+    act(() => {
+      approveBtn.click();
+    });
+
+    const undoBar = container.querySelector<HTMLElement>('[data-testid="inbox-undo-bar"]')!;
+    expect(undoBar).not.toBeNull();
+
+    // Advance 4s -> 6s remaining
+    act(() => {
+      vi.advanceTimersByTime(4_000);
+    });
+    expect(onApproveSafe).not.toHaveBeenCalled();
+
+    // Hover pauses timer
+    act(() => {
+      undoBar.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(undoBar.getAttribute('data-paused')).toBe('true');
+    expect(container.querySelector('[data-testid="inbox-undo-timer"]')?.textContent).toContain('Paused');
+
+    // Waiting 20s while hovered must NOT commit!
+    act(() => {
+      vi.advanceTimersByTime(20_000);
+    });
+    expect(onApproveSafe).not.toHaveBeenCalled();
+
+    // Focus inside undo bar keeps it paused even after mouse leaves
+    const undoBtn = container.querySelector<HTMLButtonElement>('[data-testid="inbox-undo-btn"]')!;
+    act(() => {
+      undoBtn.focus();
+      undoBar.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+    });
+    expect(undoBar.getAttribute('data-paused')).toBe('true');
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(onApproveSafe).not.toHaveBeenCalled();
+
+    // Blurring outside resumes remaining ~6s
+    act(() => {
+      undoBtn.blur();
+    });
+    expect(undoBar.getAttribute('data-paused')).toBe('false');
+
+    act(() => {
+      vi.advanceTimersByTime(5_500);
+    });
+    expect(onApproveSafe).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(onApproveSafe).toHaveBeenCalledTimes(1);
+    expect(onApproveSafe.mock.calls[0][0]).toHaveLength(2);
+
+    // Re-trigger via Snooze and cancel with Cmd+Z
+    const onSnoozeItems = vi.fn();
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          lucyNotices={[{ id: 'n3', summary: 'Read-only status summary C', riskLevel: 'low' }]}
+          nowMs={NOW}
+          onSnoozeItems={onSnoozeItems}
+          undoDurationMs={10_000}
+        />,
+      );
+    });
+
+    const secondaryBtn = container.querySelector<HTMLButtonElement>('[data-testid="inbox-card-secondary-btn"]');
+    expect(secondaryBtn).toBeNull();
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-card-checkbox"]')!.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-snooze-batch-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="inbox-undo-bar"]')).not.toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('[data-testid="inbox-undo-bar"]')).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(onSnoozeItems).not.toHaveBeenCalled();
+  });
+
+  test('5s guarded action records held GuardedEvent, supports Cancel abort, commits on expiry, and refuses to fake success without onCommit', async () => {
+    const ref = createRef<UnifiedInboxHandle>();
+    const onCommit = vi.fn();
+
+    act(() => {
+      root.render(<UnifiedInboxView ref={ref} agents={[]} nowMs={NOW} />);
+    });
+
+    // Case 1: Cancelled before 5s
+    act(() => {
+      ref.current!.enqueueGuardedAction({
+        idempotencyKey: 'idem-cancel-1',
+        source: 'pr',
+        summary: 'PR #1510 merge queued',
+        onCommit,
+      });
+    });
+
+    let stored = useGuardedEventsStore.getState().queryEvents({ source: 'pr' });
+    expect(stored).toHaveLength(1);
+    expect(stored[0].state).toBe('held');
+    expect(stored[0].commitAt).toBeTruthy();
+    expect(stored[0].reversibleUntil).toBeTruthy();
+    expect(container.querySelector('[data-testid="inbox-guarded-cancel-btn"]')?.textContent).toContain('Cancel (5s)');
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-guarded-cancel-btn"]')!.click();
+    });
+    stored = useGuardedEventsStore.getState().queryEvents({ source: 'pr' });
+    expect(stored[0].state).toBe('cancelled');
+
+    act(() => {
+      vi.advanceTimersByTime(6_000);
+    });
+    expect(onCommit).not.toHaveBeenCalled();
+
+    // Case 2: Commits with idempotencyKey after 5s
+    act(() => {
+      ref.current!.enqueueGuardedAction({
+        idempotencyKey: 'idem-commit-2',
+        source: 'pr',
+        summary: 'PR #1512 merge queued',
+        onCommit,
+      });
+      // Duplicate key does not schedule a second action.
+      ref.current!.enqueueGuardedAction({
+        idempotencyKey: 'idem-commit-2',
+        source: 'pr',
+        summary: 'PR #1512 duplicate ignored',
+        onCommit,
+      });
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+      await Promise.resolve();
+    });
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith('idem-commit-2');
+    const committed = useGuardedEventsStore.getState().events.find((e) => e.idempotencyKey === 'idem-commit-2');
+    expect(committed?.state).toBe('committed');
+
+    // Case 3: Missing onCommit honestly blocks instead of faking success
+    act(() => {
+      ref.current!.enqueueGuardedAction({
+        idempotencyKey: 'idem-nocallback-3',
+        source: 'pr',
+        summary: 'PR #1515 close queued',
+      });
+    });
+    expect(container.querySelector('[data-testid="inbox-guarded-no-callback"]')).not.toBeNull();
+
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+      await Promise.resolve();
+    });
+
+    const failed = useGuardedEventsStore.getState().events.find((e) => e.idempotencyKey === 'idem-nocallback-3');
+    expect(failed?.state).toBe('failed');
+    expect(container.querySelector('[data-testid="inbox-guarded-error"]')?.textContent).toContain('onCommit');
+  });
+
+  test('empty state never claims All clear when disconnected, Relay errors, CPU >= 90%, or breakers are open', () => {
+    // Disconnected and CPU >= 90% keep the list empty and surface honest degraded/critical empty states.
+    const emptyCases: Array<{ name: string; props: Partial<React.ComponentProps<typeof UnifiedInboxView>>; expected: string }> = [
+      { name: 'disconnected', props: { connected: false }, expected: 'Disconnected' },
+      { name: 'cpu >= 90%', props: { connected: true, cpuPercent: 95 }, expected: 'CPU 95%' },
+      { name: 'watchdog pressure', props: { connected: true, watchdogPressure: true }, expected: 'Watchdog pressure' },
+    ];
+
+    for (const testCase of emptyCases) {
+      act(() => {
+        root.render(<UnifiedInboxView agents={[]} nowMs={NOW} {...testCase.props} />);
+      });
+      const empty = container.querySelector('[data-testid="inbox-empty-state"]')!;
+      expect(empty.textContent, testCase.name).not.toContain('All clear');
+      expect(empty.textContent, testCase.name).toContain(testCase.expected);
+    }
+
+    // Relay errors and open breakers populate the inbox queue itself and never show "All clear".
+    const activeFaultCases: Array<{ name: string; props: Partial<React.ComponentProps<typeof UnifiedInboxView>>; expected: string }> = [
+      { name: 'relay error', props: { connected: true, relayStatus: 'error' }, expected: 'Relay' },
+      { name: 'open breaker', props: { connected: true, circuitBreakers: [makeBreaker()] }, expected: 'spend-cap breaker is open' },
+    ];
+
+    for (const testCase of activeFaultCases) {
+      act(() => {
+        root.render(<UnifiedInboxView agents={[]} nowMs={NOW} {...testCase.props} />);
+      });
+      expect(container.querySelector('[data-testid="inbox-empty-state"]'), testCase.name).toBeNull();
+      expect(container.textContent, testCase.name).not.toContain('All clear');
+      expect(container.textContent, testCase.name).toContain(testCase.expected);
+    }
+
+    // Honest All clear only when healthy.
+    act(() => {
+      root.render(<UnifiedInboxView agents={[]} connected cpuPercent={20} relayStatus="ok" nowMs={NOW} />);
+    });
+    expect(container.querySelector('[data-testid="inbox-empty-state"]')?.textContent).toContain('All clear');
+  });
+
+  test('hides fake-commit Close PR, Snooze, and Approve safe actions when callbacks are unwired', () => {
+    const agent: AgentState = {
+      agentId: 'a-pr',
+      taskId: 't-pr',
+      taskName: 'PR review task',
+      events: [],
+      anomaly: {
+        type: 'needs_input',
+        severity: 'info',
+        explanation: 'Review ready',
+        detectedAt: new Date(NOW - 5_000),
+      },
+    };
+    const githubState = {
+      't-pr': {
+        prs: [
+          {
+            ref: { owner: 'kookr-ai', repo: 'kookr', number: 99, url: 'https://github.com/kookr-ai/kookr/pull/99' },
+            status: 'open' as const,
+            title: 'Test PR',
+            mergeable: 'CONFLICTING' as const,
+            checks: [],
+            reviewDecision: null,
+            unresolvedThreads: [],
+          },
+        ],
+        issues: [],
+      },
+    };
+
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[agent]}
+          githubState={githubState as never}
+          onCommitGuardedAction={vi.fn()}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="inbox-card-guarded-close-btn"]')).toBeNull();
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="inbox-approve-safe-btn"]')!.disabled).toBe(true);
+    const secondaryButtons = Array.from(container.querySelectorAll('[data-testid="inbox-card-secondary-btn"]'));
+    expect(secondaryButtons.some((btn) => btn.textContent?.includes('Snooze'))).toBe(false);
+  });
+});

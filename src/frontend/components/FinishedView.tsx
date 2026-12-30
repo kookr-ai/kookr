@@ -29,6 +29,8 @@ export interface FinishedViewProps {
   loading?: boolean;
   /** Task IDs currently pending deletion. */
   pendingDeletionTaskIds?: ReadonlySet<string>;
+  /** Optional live task ID set gating live-only actions (`Reopen`, `Delete`). */
+  liveTaskIds?: ReadonlySet<string>;
   /** Invoked when the operator clicks a card or clicks `Open task`. */
   onOpenTask?: (agent: AgentState) => void;
   /** Invoked when the operator clicks `Reopen` on a task. */
@@ -37,6 +39,10 @@ export interface FinishedViewProps {
   onRetryTask?: (agent: AgentState) => void;
   /** Invoked to open a confirmation dialog before deleting/killing 1+ tasks. */
   onRequestDeleteSelected?: (taskIds: string[]) => void;
+  /** Invoked when deleting 2+ selected live tasks so parent can emit ONE batched undo toast. */
+  onRequestDeleteBatch?: (taskIds: string[]) => void;
+  /** Optional handler to open the `g v` Unverified Receipt Queue view. */
+  onOpenUnverifiedQueue?: () => void;
   /** Optional clock override (ms since epoch) for deterministic rendering/tests. */
   nowMs?: number;
   /** Optional extra class name on the outer view wrapper. */
@@ -133,10 +139,13 @@ export function FinishedView({
   selectedAgentId = null,
   loading = false,
   pendingDeletionTaskIds,
+  liveTaskIds,
   onOpenTask,
   onReopenTask,
   onRetryTask,
   onRequestDeleteSelected,
+  onRequestDeleteBatch,
+  onOpenUnverifiedQueue,
   nowMs,
   className,
 }: FinishedViewProps): React.ReactElement {
@@ -213,17 +222,44 @@ export function FinishedView({
     return ids;
   }, [orderedAgents, githubState]);
 
+  const isLiveTaskId = (taskId: string | undefined): boolean => {
+    if (!taskId) return false;
+    return liveTaskIds ? liveTaskIds.has(taskId) : true;
+  };
+
+  const isLiveAgent = (agent: AgentState): boolean => {
+    return liveTaskIds ? Boolean(agent.taskId && liveTaskIds.has(agent.taskId)) : true;
+  };
+
   const unverifiedCount = useMemo(() => {
     let count = 0;
     for (const agent of orderedAgents) {
       const gh = agent.taskId ? githubState?.[agent.taskId] : undefined;
       const badges = deriveSignalBadges(agent, gh, nowMs);
-      if (badges.some((badge) => badge.id === 'receipt' && badge.label === 'unverified')) {
+      if (badges.some((badge) => badge.id === 'receipt' && (badge.label === 'unverified' || badge.label === 'missing-digest'))) {
         count += 1;
       }
     }
     return count;
   }, [orderedAgents, githubState, nowMs]);
+
+  const liveSelectedIds = useMemo(() => {
+    const candidateIds = selectedIds.size > 0
+      ? [...selectedIds]
+      : peekedAgent && peekedAgent.taskId
+        ? [peekedAgent.taskId]
+        : [];
+    return liveTaskIds ? candidateIds.filter((id) => liveTaskIds.has(id)) : candidateIds;
+  }, [selectedIds, peekedAgent, liveTaskIds]);
+
+  function dispatchDeleteIds(liveIds: string[]): void {
+    if (liveIds.length === 0) return;
+    if (liveIds.length >= 2 && onRequestDeleteBatch) {
+      onRequestDeleteBatch(liveIds);
+      return;
+    }
+    onRequestDeleteSelected?.(liveIds);
+  }
 
   function handleToggleCheck(taskId: string): void {
     setSelectedIds((prev) => toggleMultiSelectId(prev, taskId));
@@ -244,23 +280,21 @@ export function FinishedView({
   }
 
   function handleDeleteSelected(): void {
-    const ids = selectedIds.size > 0
-      ? [...selectedIds]
-      : peekedAgent
-        ? [finishedTaskKey(peekedAgent)]
-        : [];
-    if (ids.length === 0) return;
+    if (liveSelectedIds.length === 0) return;
     setHeaderMenuOpen(false);
-    onRequestDeleteSelected?.(ids);
+    dispatchDeleteIds(liveSelectedIds);
   }
 
   function handleCardRequestKill(killTarget: AgentState): void {
     if (selectedIds.size > 0) {
-      onRequestDeleteSelected?.([...selectedIds]);
+      const ids = liveTaskIds
+        ? [...selectedIds].filter((id) => liveTaskIds.has(id))
+        : [...selectedIds];
+      dispatchDeleteIds(ids);
       return;
     }
-    if (killTarget.taskId) {
-      onRequestDeleteSelected?.([killTarget.taskId]);
+    if (killTarget.taskId && isLiveTaskId(killTarget.taskId)) {
+      dispatchDeleteIds([killTarget.taskId]);
     }
   }
 
@@ -419,7 +453,8 @@ export function FinishedView({
                   type="button"
                   role="menuitem"
                   className="signal-card__menu-item signal-card__menu-item--danger"
-                  disabled={selectedIds.size === 0}
+                  disabled={selectedIds.size === 0 || liveSelectedIds.length === 0}
+                  title={selectedIds.size > 0 && liveSelectedIds.length === 0 ? 'Selected tasks are archive-only' : undefined}
                   onClick={handleDeleteSelected}
                 >
                   <span>Delete selected</span>
@@ -451,6 +486,8 @@ export function FinishedView({
                 type="button"
                 className="signal-card__action-btn signal-card__action-btn--danger"
                 data-testid="finished-delete-selected"
+                disabled={liveSelectedIds.length === 0}
+                title={liveSelectedIds.length === 0 ? 'Selected tasks are archive-only' : undefined}
                 onClick={handleDeleteSelected}
               >
                 Stop/Delete
@@ -486,8 +523,9 @@ export function FinishedView({
                     const isPendingDelete = Boolean(
                       agent.taskId && pendingDeletionTaskIds?.has(agent.taskId),
                     );
+                    const isLive = isLiveAgent(agent);
                     const showFreshness = deriveSignalBadges(agent, gh, nowMs)
-                      .some((badge) => badge.id === 'receipt' && badge.label === 'unverified');
+                      .some((badge) => badge.id === 'receipt' && (badge.label === 'unverified' || badge.label === 'missing-digest'));
 
                     return (
                       <li key={key} className="finished-bucket__item">
@@ -505,7 +543,11 @@ export function FinishedView({
                               ? {
                                 id: 'reopen',
                                 label: 'Reopen',
-                                onSelect: () => onReopenTask(agent.taskId!),
+                                disabled: !isLive,
+                                title: isLive ? undefined : 'Archive-only task — reopen unavailable',
+                                onSelect: () => {
+                                  if (isLive) onReopenTask(agent.taskId!);
+                                },
                               }
                               : undefined
                           }
@@ -525,12 +567,16 @@ export function FinishedView({
                                 onSelect: () => onRetryTask(agent),
                               }]
                               : []),
-                            ...(onRequestDeleteSelected && agent.taskId
+                            ...((onRequestDeleteSelected || onRequestDeleteBatch) && agent.taskId
                               ? [{
                                 id: 'delete',
                                 label: 'Delete',
                                 danger: true,
-                                onSelect: () => onRequestDeleteSelected([agent.taskId!]),
+                                disabled: !isLive,
+                                title: isLive ? undefined : 'Archive-only task — delete unavailable',
+                                onSelect: () => {
+                                  if (isLive) dispatchDeleteIds([agent.taskId!]);
+                                },
                               }]
                               : []),
                           ]}
@@ -624,7 +670,12 @@ export function FinishedView({
                     <button
                       type="button"
                       className="signal-card__action-btn"
-                      onClick={() => onReopenTask(peekedAgent.taskId!)}
+                      data-testid="finished-peek-reopen"
+                      disabled={!isLiveAgent(peekedAgent)}
+                      title={isLiveAgent(peekedAgent) ? undefined : 'Archive-only task — reopen unavailable'}
+                      onClick={() => {
+                        if (isLiveAgent(peekedAgent)) onReopenTask(peekedAgent.taskId!);
+                      }}
                     >
                       Reopen
                     </button>
@@ -693,6 +744,16 @@ export function FinishedView({
             <span className="finished-kpi__sub">
               {unverifiedCount} unverified · 0.00 CLS skeletons
             </span>
+            {unverifiedCount > 0 && onOpenUnverifiedQueue && (
+              <button
+                type="button"
+                className="finished-kpi__action"
+                data-testid="finished-open-unverified-queue"
+                onClick={onOpenUnverifiedQueue}
+              >
+                Unverified queue (g v)
+              </button>
+            )}
           </div>
         </div>
       </div>

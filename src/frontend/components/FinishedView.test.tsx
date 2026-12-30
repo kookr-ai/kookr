@@ -241,4 +241,70 @@ describe('FinishedView', () => {
     expect(onRetryTask).toHaveBeenCalledTimes(1);
     input.remove();
   });
+
+  test('gates Reopen and Delete on liveTaskIds for archive-only rows and batches multi-delete via onRequestDeleteBatch', () => {
+    const onReopenTask = vi.fn();
+    const onRequestDeleteSelected = vi.fn();
+    const onRequestDeleteBatch = vi.fn();
+    const onOpenUnverifiedQueue = vi.fn();
+
+    const agents = [
+      makeAgent({ taskId: 'live-1', agentId: 'a-1', taskName: 'Live task 1', finishedAt: '2026-12-30T01:41:00.000Z' }),
+      makeAgent({ taskId: 'live-2', agentId: 'a-2', taskName: 'Live task 2', finishedAt: '2026-12-30T01:40:00.000Z' }),
+      makeAgent({
+        taskId: 'arch-1',
+        agentId: 'a-3',
+        taskName: 'Archived task',
+        finishedAt: '2026-12-30T01:39:00.000Z',
+        completionDigest: undefined,
+      }),
+    ];
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <FinishedView
+          agents={agents}
+          liveTaskIds={new Set(['live-1', 'live-2'])}
+          onReopenTask={onReopenTask}
+          onRequestDeleteSelected={onRequestDeleteSelected}
+          onRequestDeleteBatch={onRequestDeleteBatch}
+          onOpenUnverifiedQueue={onOpenUnverifiedQueue}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    // Unverified queue CTA appears because arch-1 has a missing digest.
+    const queueBtn = container.querySelector<HTMLButtonElement>('[data-testid="finished-open-unverified-queue"]');
+    expect(queueBtn?.textContent).toContain('Unverified queue (g v)');
+    act(() => {
+      queueBtn!.click();
+    });
+    expect(onOpenUnverifiedQueue).toHaveBeenCalledTimes(1);
+
+    // Archive-only row disables Reopen button in the card.
+    const cards = container.querySelectorAll<HTMLElement>('[data-testid="signal-card"]');
+    const archReopen = Array.from(cards[2]!.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Reopen');
+    expect(archReopen?.disabled).toBe(true);
+    act(() => {
+      archReopen!.click();
+    });
+    expect(onReopenTask).not.toHaveBeenCalled();
+
+    // Select all 3 (2 live + 1 archived) and delete -> calls onRequestDeleteBatch with ONLY live IDs!
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="finished-header-overflow"]')!.click();
+    });
+    act(() => {
+      const selectAll = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+        .find((b) => b.textContent?.includes('Select all'))!;
+      selectAll.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="finished-delete-selected"]')!.click();
+    });
+    expect(onRequestDeleteBatch).toHaveBeenCalledWith(['live-1', 'live-2']);
+    expect(onRequestDeleteSelected).not.toHaveBeenCalled();
+  });
 });

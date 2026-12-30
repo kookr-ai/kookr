@@ -50,6 +50,10 @@ import { useTerminalEmptyEnterAdvance } from '../store/terminal-empty-enter-pref
 import { TaskCompletionDigest } from './TaskCompletionDigest.js';
 import { TranscriptView, TranscriptToggle } from './TranscriptView.js';
 import { hasOpenEscapeLayer } from '../hooks/useEscapeToClose.js';
+import { SubagentTree } from './workbench/SubagentTree.js';
+import { QueuedComposer } from './workbench/QueuedComposer.js';
+import { deriveWorktreeDiffItems } from './workbench/WorktreeDiffSwitcher.js';
+import { isEditableTarget } from '../design-system/keyboard-chords.js';
 
 type LazyModule = Record<string, unknown> & { default?: Record<string, unknown> };
 
@@ -167,6 +171,76 @@ interface Props {
 
 function defaultShortcutBindings(): ShortcutBindingMap {
   return getDefaultShortcutBindings(detectShortcutPlatform());
+}
+
+/**
+ * Isolated wrapper so subscribing to `state.agents` for sibling worktree diff
+ * pills never forces `DetailPanel` or `TerminalPanel` to re-render on unrelated
+ * agent updates (FR-TERM-005).
+ */
+function DetailChangesWithSiblings({
+  agent,
+  edit,
+  onCloseEdit,
+  onSelectAgent,
+}: {
+  agent: AgentState;
+  edit: ChangesEdit | null;
+  onCloseEdit: () => void;
+  onSelectAgent: (agentId: string, taskId?: string | null) => void;
+}) {
+  const allAgents = useKookrStore((state) => state.agents);
+  return (
+    <ChangesPanel
+      key={agent.taskId ?? agent.agentId}
+      taskId={agent.taskId}
+      edit={edit}
+      onCloseEdit={onCloseEdit}
+      siblingWorktrees={deriveWorktreeDiffItems(allAgents, agent.projectId)}
+      onSelectWorktreeTask={(targetTaskId) => {
+        const match = allAgents.find((candidate) => candidate.taskId === targetTaskId);
+        if (match) onSelectAgent(match.agentId, match.taskId);
+      }}
+    />
+  );
+}
+
+/**
+ * Isolated wrapper so subscribing to `state.agents` / `state.taskRelations` for
+ * the subagent tree never re-renders `DetailPanel` or `TerminalPanel` on
+ * unrelated agent updates (FR-TERM-005).
+ */
+function DetailSubagentTree({
+  agent,
+  onSelectAgent,
+}: {
+  agent: AgentState;
+  onSelectAgent: (agentId: string, taskId?: string | null) => void;
+}) {
+  const { allAgents, taskRelations } = useKookrStore(useShallow((state) => ({
+    allAgents: state.agents,
+    taskRelations: state.taskRelations,
+  })));
+  let root = agent;
+  const visited = new Set<string>([root.taskId ?? root.agentId]);
+  while (root.parentTaskId) {
+    const parent = allAgents.find((candidate) => candidate.taskId === root.parentTaskId);
+    if (!parent) break;
+    const parentKey = parent.taskId ?? parent.agentId;
+    if (visited.has(parentKey)) break;
+    visited.add(parentKey);
+    root = parent;
+  }
+  return (
+    <SubagentTree
+      rootAgent={root}
+      allAgents={allAgents}
+      taskRelations={taskRelations}
+      selectedAgentId={agent.agentId}
+      selectedTaskId={agent.taskId ?? null}
+      onSelectTask={(targetAgentId, targetTaskId) => onSelectAgent(targetAgentId, targetTaskId)}
+    />
+  );
 }
 
 function EditableHeading({ agent, send }: { agent: AgentState; send: (msg: ClientMessage) => boolean }) {
@@ -337,6 +411,8 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     shortcutsArmed: state.shortcutsArmed,
     armShortcuts: state.armShortcuts,
   })));
+  const [showQueuedComposer, setShowQueuedComposer] = useState(false);
+  const [latchedComposerKeys, setLatchedComposerKeys] = useState<ReadonlySet<string>>(() => new Set());
   const hasAgent = agent !== null;
   // #3561 4a: split view and terminal focus need a wide window; everything
   // else, and every narrow window, renders one tab at a time.
@@ -807,6 +883,31 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   // The operator can turn off the terminal's empty-Enter advance in Settings;
   // the terminal then sends every Enter to the agent (#3568).
   const terminalEmptyEnterAdvance = useTerminalEmptyEnterAdvance();
+
+  useEffect(() => {
+    function handleSplitKey(e: KeyboardEvent) {
+      if (!agent) return;
+      if (e.key !== '\\' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (!wideDetailActive || typeof window === 'undefined' || window.innerWidth < 1440) return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+      if (hasOpenEscapeLayer()) return;
+      e.preventDefault();
+      setDetailPaneMode(layout === 'split' ? 'tabs' : 'split');
+    }
+    window.addEventListener('keydown', handleSplitKey);
+    return () => window.removeEventListener('keydown', handleSplitKey);
+  }, [agent, wideDetailActive, layout, setDetailPaneMode]);
+
+  useEffect(() => {
+    if (!agent?.operatorNeeded) return;
+    const key = agent.taskId ?? agent.agentId;
+    setLatchedComposerKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, [agent?.agentId, agent?.operatorNeeded, agent?.taskId]);
 
   if (!agent) {
     return (
@@ -1408,7 +1509,13 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
         if (isCompleted && agent.completionDigest) {
           return (
             <>
-              <TaskCompletionDigest agent={agent} />
+              <TaskCompletionDigest
+                agent={agent}
+                githubState={taskGitHubState}
+                onRetry={() => {
+                  void relaunchFromAgent(agent, setRelaunchTask);
+                }}
+              />
               {agent.taskId && <TranscriptToggle key={agent.taskId} taskId={agent.taskId} />}
             </>
           );
@@ -1493,11 +1600,11 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
                   <>
                     {selectedTab === 'changes' && changesAvailable && (
                       <Suspense fallback={null}>
-                        <ChangesPanel
-                          key={agent.taskId ?? agent.agentId}
-                          taskId={agent.taskId}
+                        <DetailChangesWithSiblings
+                          agent={agent}
                           edit={changesEdit}
                           onCloseEdit={handleCloseEdit}
+                          onSelectAgent={selectAgent}
                         />
                       </Suspense>
                     )}
@@ -1730,6 +1837,54 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
           )}
           {!isDirectReply && !findingCardAllowed && findingTriageButtons}
         </div>
+        {(() => {
+          const composerKey = agent.taskId ?? agent.agentId;
+          const composerVisible = showQueuedComposer || Boolean(agent.operatorNeeded) || latchedComposerKeys.has(composerKey);
+          return (
+            <>
+              {composerVisible && (
+                <QueuedComposer
+                  key={composerKey}
+                  permissionBlocked={Boolean(agent.operatorNeeded) || agent.anomaly?.type === 'permission_blocked'}
+                  compacting={false}
+                  connected={connected}
+                  onSend={(clientMsgId, text) => send({
+                    type: isDirectReply ? 'directReply' : 'respond',
+                    agentId: agent.agentId,
+                    input: text,
+                    clientMsgId,
+                  })}
+                />
+              )}
+              <div className="detail-workbench-extras">
+                <button
+                  type="button"
+                  className="detail-tab"
+                  aria-expanded={composerVisible}
+                  data-testid="toggle-queued-composer"
+                  onClick={() => {
+                    if (composerVisible) {
+                      setShowQueuedComposer(false);
+                      setLatchedComposerKeys((prev) => {
+                        if (!prev.has(composerKey)) return prev;
+                        const next = new Set(prev);
+                        next.delete(composerKey);
+                        return next;
+                      });
+                    } else {
+                      setShowQueuedComposer(true);
+                    }
+                  }}
+                >
+                  {composerVisible ? 'Hide steering queue' : 'Queue steering'}
+                </button>
+                {(agent.parentTaskId || (agent.childTaskIds && agent.childTaskIds.length > 0)) && (
+                  <DetailSubagentTree agent={agent} onSelectAgent={selectAgent} />
+                )}
+              </div>
+            </>
+          );
+        })()}
         {showSnooze && agent && (
           <SnoozeDialog
             agentId={agent.agentId}

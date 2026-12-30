@@ -1,5 +1,6 @@
 import React from 'react';
 import { HOOK_EVENTS, LOAD_BEARING_HOOKS, HOOK_DESCRIPTIONS } from '../../shared/contracts/hook-spec.js';
+import { Badge, Icon } from './ui/index.js';
 
 /**
  * Read-only list of hooks Kookr injects into every agent it launches.
@@ -19,15 +20,20 @@ export function HookInventorySection(): React.ReactElement {
           return (
             <li key={event} className="hook-inventory-row">
               <span className="hook-inventory-event">
-                {loadBearing && (
-                  <span className="hook-inventory-lock" aria-hidden="true">
-                    {'\u{1F512}'}
-                  </span>
-                )}
-                <code>{event}</code>
-                <span className={`hook-inventory-tag ${loadBearing ? 'required' : 'optional'}`}>
-                  {loadBearing ? 'required' : 'non-critical'}
+                <span
+                  className={`hook-inventory-icon-gutter ${loadBearing ? 'hook-inventory-icon-gutter--required' : ''}`}
+                  aria-hidden="true"
+                >
+                  <Icon name={loadBearing ? 'lock' : 'activity'} size={16} />
                 </span>
+                <code>{event}</code>
+                <Badge
+                  status={loadBearing ? 'required' : 'optional'}
+                  icon={false}
+                  className="hook-inventory-badge"
+                >
+                  {loadBearing ? 'Required' : 'Optional'}
+                </Badge>
               </span>
               <span className="hook-inventory-desc">{HOOK_DESCRIPTIONS[event]}</span>
             </li>

@@ -16,6 +16,7 @@ import {
   discardDictationReviewDraft, forgetDictationReviewDrafts,
   type DictationReviewDraft, type DictationReviewRequest,
 } from '../store/dictation-review-drafts.js';
+import { Icon } from './ui/index.js';
 import './DictationCorpusPanel.css';
 
 const PAGE_SIZE = 20;
@@ -375,7 +376,26 @@ export function DictationCorpusPanel() {
         </div>
         <p className="corpus-help">The manifest retains hashes, predictions and provenance. Candidates are separate from verified pairs; excluded examples are omitted. Audio stays in the local archive.</p>
         <p role="status" className="corpus-help">{exportNotice}</p>
-        {!loading && records.length === 0 && <p>No retained recordings on this page.</p>}
+        {!loading && records.length === 0 && (
+          offset > 0 ? (
+            <p>No retained recordings on this page.</p>
+          ) : (
+            <div className="corpus-empty-state" role="status" data-testid="corpus-empty-state">
+              <h5 className="corpus-empty-state__heading">
+                <Icon name="activity" size={16} className="corpus-empty-state__icon" />
+                <span>No retained recordings yet</span>
+              </h5>
+              <p className="corpus-help">
+                Dictation clips stay in your local archive only. To capture your first entry:
+              </p>
+              <ol className="corpus-empty-state__steps">
+                <li>Open Launch or Quick-Launch (Alt+L) and use voice input to dictate a task prompt.</li>
+                <li>Confirm speech collection is enabled in your local speech service settings.</li>
+                <li>Return here and press Refresh corpus to listen back, verify transcripts, and export pairs.</li>
+              </ol>
+            </div>
+          )
+        )}
         {records.length > 0 && <label className="corpus-field"><span>Recording</span>
           <select aria-label="Recording" value={selectedId} onChange={(event) => setSelectedId(event.target.value)}>
             {records.map((record) => <option key={record.id} value={record.id}>

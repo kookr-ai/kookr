@@ -7,6 +7,7 @@ import type {
   TaskChangesUnavailableReason,
 } from '../../shared/contracts/task-changes.js';
 import { DiffHunks, DiffPane } from './DiffPane.js';
+import { WorktreeDiffSwitcher, type WorktreeDiffItem } from './workbench/WorktreeDiffSwitcher.js';
 
 /**
  * The reading pane's Changes tab (#4024 item 4, variant A "inline accordion";
@@ -70,9 +71,18 @@ interface ChangesPanelProps {
   taskId?: string;
   edit?: ChangesEdit | null;
   onCloseEdit?: () => void;
+  /** Optional sibling worktrees sharing the same project; renders a switcher strip when 2+ exist. */
+  siblingWorktrees?: readonly WorktreeDiffItem[];
+  onSelectWorktreeTask?: (taskId: string) => void;
 }
 
-export function ChangesPanel({ taskId, edit = null, onCloseEdit }: ChangesPanelProps) {
+export function ChangesPanel({
+  taskId,
+  edit = null,
+  onCloseEdit,
+  siblingWorktrees,
+  onSelectWorktreeTask,
+}: ChangesPanelProps) {
   const editCard = edit ? (
     <div className="changes-edit" data-testid="changes-edit">
       <DiffPane
@@ -84,13 +94,41 @@ export function ChangesPanel({ taskId, edit = null, onCloseEdit }: ChangesPanelP
       />
     </div>
   ) : null;
+  const switcher = siblingWorktrees && onSelectWorktreeTask ? (
+    <WorktreeDiffSwitcher
+      items={siblingWorktrees}
+      activeTaskId={taskId}
+      onSelectTask={onSelectWorktreeTask}
+    />
+  ) : null;
   if (!taskId) {
-    return <div className="changes-panel" data-testid="changes-panel">{editCard}</div>;
+    return <div className="changes-panel" data-testid="changes-panel">{switcher}{editCard}</div>;
   }
-  return <TaskChangeList key={taskId} taskId={taskId} edit={edit} editCard={editCard} />;
+  return (
+    <TaskChangeList
+      key={taskId}
+      taskId={taskId}
+      edit={edit}
+      editCard={editCard}
+      switcher={switcher}
+      siblingWorktrees={siblingWorktrees}
+    />
+  );
 }
 
-function TaskChangeList({ taskId, edit, editCard }: { taskId: string; edit: ChangesEdit | null; editCard: React.ReactNode }) {
+function TaskChangeList({
+  taskId,
+  edit,
+  editCard,
+  switcher,
+  siblingWorktrees,
+}: {
+  taskId: string;
+  edit: ChangesEdit | null;
+  editCard: React.ReactNode;
+  switcher: React.ReactNode;
+  siblingWorktrees?: readonly WorktreeDiffItem[];
+}) {
   const [list, setList] = useState<ListState>({ kind: 'loading' });
   const [refreshKey, setRefreshKey] = useState(0);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
@@ -132,11 +170,12 @@ function TaskChangeList({ taskId, edit, editCard }: { taskId: string; edit: Chan
   );
 
   if (list.kind === 'loading') {
-    return <div className="changes-panel" data-testid="changes-panel">{editCard}<div className="changes-note">Loading changes…</div></div>;
+    return <div className="changes-panel" data-testid="changes-panel">{switcher}{editCard}<div className="changes-note">Loading changes…</div></div>;
   }
   if (list.kind === 'err' || list.kind === 'unavailable') {
     return (
       <div className="changes-panel" data-testid="changes-panel">
+        {switcher}
         {editCard}
         <div className="changes-head">
           <span className="changes-note" data-testid="changes-empty">
@@ -152,9 +191,16 @@ function TaskChangeList({ taskId, edit, editCard }: { taskId: string; edit: Chan
   const editPath = edit && repoRoot ? editPathInRepo(edit.filePath, repoRoot) : null;
   const totalAdded = files.reduce((n, f) => n + (f.added ?? 0), 0);
   const totalRemoved = files.reduce((n, f) => n + (f.removed ?? 0), 0);
+  const activeSibling = files.length === 0
+    ? siblingWorktrees?.find((item) => (
+      item.taskId !== taskId
+      && (item.active === true || (item.additions ?? 0) > 0 || (item.deletions ?? 0) > 0)
+    ))
+    : undefined;
 
   return (
     <div className="changes-panel" data-testid="changes-panel">
+      {switcher}
       {editCard}
       <div className="changes-head">
         <span className="changes-summary" data-testid="changes-summary">
@@ -177,6 +223,11 @@ function TaskChangeList({ taskId, edit, editCard }: { taskId: string; edit: Chan
         )}
         {refreshButton}
       </div>
+      {activeSibling && (
+        <div className="changes-note changes-sibling-hint" data-testid="changes-sibling-hint">
+          No changes here — select sibling worktree <code>{activeSibling.label}</code> in the switcher above to inspect active edits.
+        </div>
+      )}
       {truncated && <div className="changes-note">Only the first {files.length} files are listed.</div>}
       <ul className="changes-list">
         {files.map((file) => {

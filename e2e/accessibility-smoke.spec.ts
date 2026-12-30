@@ -117,10 +117,10 @@ test.describe('Accessibility smoke scans', () => {
 
     await expectNoA11yViolations(page, 'settings dialog', '[role="dialog"]');
 
-    const footerCloseButton = dialog.getByRole('button', { name: 'Close' }).last();
+    const footerCancelButton = dialog.getByTestId('settings-dialog-footer').getByRole('button', { name: 'Cancel' });
     await closeButton.focus();
     await page.keyboard.press('Shift+Tab');
-    await expect(footerCloseButton).toBeFocused();
+    await expect(footerCancelButton).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(closeButton).toBeFocused();
 

@@ -86,7 +86,7 @@ export class AnomalyHandler {
         // Capture anomaly from the queue (persisted detectedAt) before clearing
         const preAnomaly = this.deps.queue.getAnomaly(msg.agentId);
         if (this.deps.userInputDeliveries) {
-          await this.deps.userInputDeliveries.submitMessage(msg.agentId, msg.input, 'respond');
+          await this.deps.userInputDeliveries.submitMessage(msg.agentId, msg.input, 'respond', msg.clientMsgId);
         } else {
           await this.deps.adapter.sendInput(msg.agentId, msg.input);
         }
@@ -144,7 +144,7 @@ export class AnomalyHandler {
 
       case 'directReply': {
         if (this.deps.userInputDeliveries) {
-          await this.deps.userInputDeliveries.submitMessage(msg.agentId, msg.input, 'directReply');
+          await this.deps.userInputDeliveries.submitMessage(msg.agentId, msg.input, 'directReply', msg.clientMsgId);
         } else {
           await sendDirectAgentInput({
             adapter: this.deps.adapter,

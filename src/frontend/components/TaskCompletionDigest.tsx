@@ -1,8 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import type { AgentState } from '../../shared/protocol.js';
+import type { DeterministicCompletionReceipt } from '../../shared/contracts/completion-receipt.js';
 import { prLinkLabel } from '../presentation.js';
 import { copyText } from '../clipboard.js';
 import { getTaskVerificationCommands } from '../api/tasks.js';
+import { buildReceiptFromAgent, CompletionReceiptCard } from './CompletionReceiptCard.js';
+import type { TaskGithubState } from './FindingsPanel/finished-buckets.js';
 
 function criterionCountLabel(count: number, suffix: string): string {
   return `${count} ${count === 1 ? 'criterion' : 'criteria'} ${suffix}`;
@@ -107,32 +110,11 @@ function VerifyCommandCopyButton({ command }: { command: string }) {
 }
 
 /**
- * "How to verify" list for a completed task. The terminal snapshot sheds
- * `verificationCommands` for payload size (see event-projection.ts), so this
- * hydrates the full digest from `GET /api/tasks/:id` on open and renders the
- * commands read-only (display + copy — never executed). Renders nothing while
- * the fetch is in flight, on failure, or when there are no commands, so a
- * slow/failed fetch never breaks the already-rendered digest.
+ * "How to verify" list for a completed task. Renders hydrated commands
+ * read-only (display + copy — never executed). Renders nothing when there are
+ * no commands so a slow/failed detail fetch never breaks the digest.
  */
-function VerificationCommandsBlock({ taskId }: { taskId: string }) {
-  const [commands, setCommands] = useState<string[]>([]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setCommands([]);
-    getTaskVerificationCommands(taskId, controller.signal)
-      .then((cmds) => {
-        // A prior task's response can still resolve after taskId changed and the
-        // effect was cleaned up; drop it so task A's commands never land on B.
-        if (controller.signal.aborted) return;
-        if (cmds.length > 0) setCommands(cmds);
-      })
-      .catch(() => {
-        /* slow/failed detail fetch must not break the pane — leave the list empty */
-      });
-    return () => controller.abort();
-  }, [taskId]);
-
+function VerificationCommandsBlock({ commands }: { commands: readonly string[] }) {
   if (commands.length === 0) return null;
 
   return (
@@ -150,24 +132,62 @@ function VerificationCommandsBlock({ taskId }: { taskId: string }) {
   );
 }
 
-/**
- * Terminal-task completion digest. Renders the completed/cancelled/terminated
- * summary (bullets, files changed, tests, PR links, criteria verdict, and the
- * hydrated verification commands) that replaces both detail panes.
- *
- * Pane selection stays in {@link DetailPanel}: it decides *when* a terminal
- * task with a digest shows this instead of the Activity/Terminal split. This
- * component owns only the digest rendering and its verification hydration.
- */
-export function TaskCompletionDigest({ agent }: { agent: AgentState }) {
-  const digest = agent.completionDigest;
-  if (!digest) return null;
+export interface TaskCompletionDigestProps {
+  agent: AgentState;
+  githubState?: TaskGithubState;
+  operatorVerified?: boolean;
+  capCostUsd?: number | null;
+  onVerify?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt) => void;
+  onRetry?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt) => void;
+  onFlagHallucination?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt) => void;
+  onOpenAuditLog?: (auditRef?: string) => void;
+}
+
+function TaskCompletionDigestBody({
+  agent,
+  digest,
+  githubState,
+  operatorVerified,
+  capCostUsd,
+  onVerify,
+  onRetry,
+  onFlagHallucination,
+  onOpenAuditLog,
+}: TaskCompletionDigestProps & { digest: NonNullable<AgentState['completionDigest']> }) {
+  const [hydratedCommands, setHydratedCommands] = useState<string[]>([]);
+  const taskId = agent.taskId;
+
+  useEffect(() => {
+    if (!taskId) {
+      setHydratedCommands([]);
+      return;
+    }
+    const controller = new AbortController();
+    setHydratedCommands([]);
+    getTaskVerificationCommands(taskId, controller.signal)
+      .then((cmds) => {
+        // A prior task's response can still resolve after taskId changed and the
+        // effect was cleaned up; drop it so task A's commands never land on B.
+        if (controller.signal.aborted) return;
+        if (cmds.length > 0) setHydratedCommands(cmds);
+      })
+      .catch(() => {
+        /* slow/failed detail fetch must not break the pane — leave the list empty */
+      });
+    return () => controller.abort();
+  }, [taskId]);
 
   const digestHeading = agent.taskStatus === 'cancelled'
     ? 'Cancelled'
     : agent.taskStatus === 'terminated'
       ? 'Terminated'
       : 'Completed';
+
+  const receipt = buildReceiptFromAgent(agent, githubState, {
+    ...(hydratedCommands.length > 0 ? { verificationCommands: hydratedCommands } : {}),
+    operatorVerified,
+    capCostUsd,
+  });
 
   return (
     <div className="detail-content">
@@ -190,10 +210,46 @@ export function TaskCompletionDigest({ agent }: { agent: AgentState }) {
         )}
         <PrLinksBlock digest={digest} />
         <CriteriaVerdictBlock digest={digest} />
-        {/* key by taskId so switching tasks remounts with empty state —
-            never paints task A's commands for a frame on task B's pane. */}
-        {agent.taskId && <VerificationCommandsBlock key={agent.taskId} taskId={agent.taskId} />}
+        <VerificationCommandsBlock commands={hydratedCommands} />
+        <div className="digest-receipt-slot">
+          <CompletionReceiptCard
+            receipt={receipt}
+            taskId={agent.taskId}
+            taskLabel={agent.taskName ?? agent.agentId}
+            openByDefault={false}
+            compact
+            onVerify={onVerify}
+            onRetry={onRetry}
+            onFlagHallucination={onFlagHallucination}
+            onOpenAuditLog={onOpenAuditLog}
+          />
+        </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Terminal-task completion digest. Renders the completed/cancelled/terminated
+ * summary (bullets, files changed, tests, PR links, criteria verdict, the
+ * hydrated verification commands, and a collapsed deterministic completion
+ * receipt summary) that replaces both detail panes.
+ *
+ * Pane selection stays in {@link DetailPanel}: it decides *when* a terminal
+ * task with a digest shows this instead of the Activity/Terminal split. This
+ * component owns only the digest rendering and its verification hydration.
+ */
+export function TaskCompletionDigest(props: TaskCompletionDigestProps) {
+  const digest = props.agent.completionDigest;
+  if (!digest) return null;
+
+  // Key by taskId so switching tasks remounts with empty hydrated commands —
+  // never paints task A's commands for a frame on task B's pane.
+  return (
+    <TaskCompletionDigestBody
+      key={props.agent.taskId ?? props.agent.agentId}
+      {...props}
+      digest={digest}
+    />
   );
 }

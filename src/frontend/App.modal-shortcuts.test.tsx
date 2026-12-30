@@ -31,8 +31,9 @@ vi.mock('./components/ShortcutsHelp.js', () => ({
   ShortcutsHelp: ({ onClose }: { onClose: () => void }) =>
     React.createElement('div', { 'data-testid': 'shortcuts-help', className: 'dialog-overlay', onClick: onClose }),
 }));
-vi.mock('./components/QuickLaunch.js', () => ({
-  QuickLaunch: () => React.createElement('div', { 'data-testid': 'quick-launch', className: 'dialog-overlay' }),
+vi.mock('./components/authoring/QuickLaunchDrawer.js', () => ({
+  QuickLaunchDrawer: ({ open }: { open: boolean }) =>
+    open ? React.createElement('div', { 'data-testid': 'quick-launch', className: 'dialog-overlay' }) : null,
 }));
 
 function syncGlobalStore() {

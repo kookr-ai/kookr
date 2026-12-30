@@ -4,7 +4,7 @@ import React, { Suspense, useState, useEffect, useLayoutEffect, useMemo, useCall
 import { isLiveChainTip } from '../shared/contracts/playbook-chain.js';
 import { lazyWithReload } from './lazy-with-reload.js';
 import { useShallow } from 'zustand/react/shallow';
-import type { AgentState, ClientMessage, ProjectSummary } from '../shared/protocol.js';
+import type { AgentSelection, AgentState, ClientMessage, ProjectSummary } from '../shared/protocol.js';
 import type { OutcomeLedgerProjectOption } from './components/OutcomeLedgerPanel.js';
 import { resolveCleanupOverride } from './cleanup-override.js';
 import { deriveLaunchProjectCwd } from './derive-project-cwd.js';
@@ -23,7 +23,7 @@ import { globalEnterShouldNavigate } from './global-enter-nav.js';
 import { track } from './telemetry.js';
 import { buildAgentBuckets, countCompletedInWindow, countLaunchedInWindow } from './agent-buckets.js';
 import { activeFindingIndex, queueFocusTarget } from './queue-focus.js';
-import { getSettings, getReflectionRecommendation } from './api/index.js';
+import { getSettings, getReflectionRecommendation, getRelayConnection } from './api/index.js';
 import { computeChainMembership, computeDescendants } from './components/related-tasks-model.js';
 import { deriveProjectPriorityRanks } from '../shared/project-sidebar.js';
 import { TopBar } from './components/TopBar.js';
@@ -74,7 +74,15 @@ import { CoordinatorFindingsPane } from './components/CoordinatorSurfaces.js';
 import { FooterStatusBar } from './components/FooterStatusBar.js';
 import { PrimaryRail, type AppRoute } from './components/PrimaryRail.js';
 import { FinishedView } from './components/FinishedView.js';
-import { InboxRouteView, InsightsRouteView, SchedulesRouteView, SystemRouteView, type InboxAttentionItem } from './components/RouteViews.js';
+import { InsightsRouteView, SchedulesRouteView, SystemRouteView } from './components/RouteViews.js';
+import { UnverifiedQueueView } from './components/UnverifiedQueueView.js';
+import { CompletionReceiptSlot } from './components/CompletionReceiptCard.js';
+import { FleetPrQueue, type FleetPrQueueEntry } from './components/workbench/FleetPrQueue.js';
+import { UnifiedInboxView } from './components/inbox/UnifiedInboxView.js';
+import type { AuditLogSourceFilter } from './components/authoring/AuditLogMiniView.js';
+import type { QuickLaunchRepoOption, QuickLaunchSubmission } from './components/authoring/QuickLaunchDrawer.js';
+import { useOperatorAsks } from './store/operator-asks.js';
+import { useLucyPermission } from './store/lucy-permission.js';
 import { useSystemAttentionReasons } from './components/SystemStatusDetails.js';
 import {
   createGChordController,
@@ -130,6 +138,10 @@ import './styles/primitives.css';
 import './styles/features-overlays.css';
 import './styles/features-cards.css';
 import './styles/features-shell.css';
+import './styles/features-wave2-receipts.css';
+import './styles/features-wave2-workbench.css';
+import './styles/features-wave2-inbox.css';
+import './styles/features-wave2-authoring.css';
 
 type LazyModule = Record<string, unknown> & { default?: Record<string, unknown> };
 
@@ -139,7 +151,7 @@ function pickLazyExport<T>(module: unknown, exportName: string): T {
 }
 
 const LaunchTaskDialog = lazyWithReload(() => import('./components/LaunchTaskDialog.js').then((m) => ({ default: pickLazyExport<typeof m.LaunchTaskDialog>(m, 'LaunchTaskDialog') })));
-const QuickLaunch = lazyWithReload(() => import('./components/QuickLaunch.js').then((m) => ({ default: pickLazyExport<typeof m.QuickLaunch>(m, 'QuickLaunch') })));
+const QuickLaunchDrawer = lazyWithReload(() => import('./components/authoring/QuickLaunchDrawer.js').then((m) => ({ default: pickLazyExport<typeof m.QuickLaunchDrawer>(m, 'QuickLaunchDrawer') })));
 const ShortcutsHelp = lazyWithReload(() => import('./components/ShortcutsHelp.js').then((m) => ({ default: pickLazyExport<typeof m.ShortcutsHelp>(m, 'ShortcutsHelp') })));
 const AchievementsPanel = lazyWithReload(() => import('./components/AchievementsPanel.js').then((m) => ({ default: pickLazyExport<typeof m.AchievementsPanel>(m, 'AchievementsPanel') })));
 const ProjectSidebarManager = lazyWithReload(() => import('./components/ProjectSidebarManager.js').then((m) => ({ default: pickLazyExport<typeof m.ProjectSidebarManager>(m, 'ProjectSidebarManager') })));
@@ -484,6 +496,26 @@ export function App() {
   // mobile the Task tab unmounts FindingsPanel — without that, the nonce
   // bump would land on a missing rail.
   const [activeRoute, setActiveRoute] = useState<AppRoute>('tasks');
+  const [relayStatus, setRelayStatus] = useState<'ok' | 'error' | 'unknown' | 'disabled'>('unknown');
+  const [relayErrorDetail, setRelayErrorDetail] = useState<string | undefined>(undefined);
+  const [systemAuditSource, setSystemAuditSource] = useState<AuditLogSourceFilter | undefined>(undefined);
+  const [systemAuditRef, setSystemAuditRef] = useState<string | null>(null);
+  const [quietMode, setQuietMode] = useState(false);
+  const [verifiedTaskIds, setVerifiedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
+  const markTaskVerified = useCallback((taskId: string | undefined) => {
+    if (!taskId) return;
+    setVerifiedTaskIds((prev) => {
+      if (prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.add(taskId);
+      return next;
+    });
+  }, []);
+  const openAuditLog = useCallback((auditRef?: string, source: AuditLogSourceFilter = 'all') => {
+    setSystemAuditSource(source);
+    setSystemAuditRef(auditRef ?? null);
+    setActiveRoute('system');
+  }, []);
   const gChordRef = useRef<ReturnType<typeof createGChordController> | null>(null);
   if (!gChordRef.current) gChordRef.current = createGChordController();
   const [expandCompletedNonce, setExpandCompletedNonce] = useState(0);
@@ -594,7 +626,7 @@ export function App() {
   const [pendingDestructiveActions, setPendingDestructiveActions] = useState<PendingDestructiveAction[]>([]);
   const operationsPopoverRef = useRef<HTMLDivElement>(null);
   const terminalFocusTriggerRef = useRef<HTMLButtonElement>(null);
-  const destructiveTimersRef = useRef<Map<string, number>>(new Map());
+  const destructiveTimersRef = useRef<Map<string, { timer: number | null; remainingMs: number; startedAt: number; paused: boolean; pendingAction: PendingDestructiveAction }>>(new Map());
   const destructiveActionSeqRef = useRef(0);
   const sendRef = useRef(send);
   // Restart action for the Plugin Manager's reload-drift surface: reuse the
@@ -649,6 +681,10 @@ export function App() {
     archivedAgents,
     githubState,
     schedules,
+    pausedSchedules,
+    circuitBreakers,
+    bypassAllPermissions,
+    serverCwd,
     connected,
   } = useKookrStore(useShallow((state) => ({
     agents: state.agents,
@@ -694,9 +730,56 @@ export function App() {
     archivedAgents: state.archivedAgents,
     githubState: state.githubState,
     schedules: state.schedules,
+    pausedSchedules: state.pausedSchedules,
+    circuitBreakers: state.circuitBreakers,
+    bypassAllPermissions: state.bypassAllPermissions,
+    serverCwd: state.serverCwd,
     connected: state.connected,
   })));
+  const operatorAsks = useOperatorAsks();
+  const lucyPermission = useLucyPermission();
   const systemAttentionReasons = useSystemAttentionReasons();
+
+  useEffect(() => {
+    let cancelled = false;
+    async function pollRelay() {
+      try {
+        const res = await getRelayConnection();
+        if (cancelled) return;
+        const st = res?.status;
+        if (!st) {
+          setRelayStatus('unknown');
+          setRelayErrorDetail(undefined);
+          return;
+        }
+        if (st.connectionState === 'authFailed' || st.connectionState === 'error' || Boolean(st.lastError)) {
+          setRelayStatus('error');
+          setRelayErrorDetail(st.lastError?.message ?? `Relay state: ${st.connectionState}`);
+        } else if (!st.configured || st.connectionState === 'localOnly') {
+          setRelayStatus('disabled');
+          setRelayErrorDetail(undefined);
+        } else if (st.relayConnected) {
+          setRelayStatus('ok');
+          setRelayErrorDetail(undefined);
+        } else {
+          setRelayStatus('unknown');
+          setRelayErrorDetail(undefined);
+        }
+      } catch {
+        if (!cancelled) {
+          setRelayStatus('unknown');
+          setRelayErrorDetail(undefined);
+        }
+      }
+    }
+    void pollRelay();
+    const onSettingsUpdated = () => { void pollRelay(); };
+    window.addEventListener('kookr:settings-updated', onSettingsUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('kookr:settings-updated', onSettingsUpdated);
+    };
+  }, [activeRoute]);
 
   useEffect(() => {
     sendRef.current = send;
@@ -747,40 +830,62 @@ export function App() {
     clearWorktreeCleanupVerdicts();
   }, [resetComplete, clearWorktreeCleanupVerdicts]);
 
-  const removePendingDestructiveAction = useCallback((id: string) => {
-    const timer = destructiveTimersRef.current.get(id);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      destructiveTimersRef.current.delete(id);
+  const firePendingDestructiveAction = useCallback((id: string) => {
+    const entry = destructiveTimersRef.current.get(id);
+    if (!entry) return;
+    destructiveTimersRef.current.delete(id);
+    const { pendingAction } = entry;
+    setPendingDestructiveActions((actions) => actions.filter((candidate) => candidate.id !== id));
+    for (const message of pendingAction.messages) {
+      const sent = sendRef.current(message);
+      if (!sent) {
+        useKookrStore.getState().handleAlert(
+          '',
+          `${pendingAction.summary} was not sent because the connection is down.`,
+          'error',
+        );
+        break;
+      }
     }
+  }, []);
+
+  const removePendingDestructiveAction = useCallback((id: string) => {
+    const entry = destructiveTimersRef.current.get(id);
+    if (entry?.timer !== null && entry?.timer !== undefined) {
+      window.clearTimeout(entry.timer);
+    }
+    destructiveTimersRef.current.delete(id);
     setPendingDestructiveActions((actions) => actions.filter((action) => action.id !== id));
   }, []);
+
+  const pausePendingDestructiveAction = useCallback((id: string, paused: boolean) => {
+    const entry = destructiveTimersRef.current.get(id);
+    if (!entry || entry.paused === paused) return;
+    if (paused) {
+      if (entry.timer !== null) {
+        window.clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+      entry.remainingMs = Math.max(250, entry.remainingMs - (Date.now() - entry.startedAt));
+      entry.paused = true;
+      return;
+    }
+    entry.paused = false;
+    entry.startedAt = Date.now();
+    entry.timer = window.setTimeout(() => firePendingDestructiveAction(id), entry.remainingMs);
+  }, [firePendingDestructiveAction]);
 
   const queueDestructiveAction = useCallback((action: Omit<PendingDestructiveAction, 'id' | 'expiresAt'>) => {
     const delay = DEFAULT_DESTRUCTIVE_ACTION_UNDO_MS;
     const id = `${action.kind}-${Date.now()}-${destructiveActionSeqRef.current++}`;
-    const expiresAt = Date.now() + delay;
+    const startedAt = Date.now();
+    const expiresAt = startedAt + delay;
     const pendingAction: PendingDestructiveAction = { ...action, id, expiresAt };
 
-    const timer = window.setTimeout(() => {
-      destructiveTimersRef.current.delete(id);
-      setPendingDestructiveActions((actions) => actions.filter((candidate) => candidate.id !== id));
-      for (const message of pendingAction.messages) {
-        const sent = sendRef.current(message);
-        if (!sent) {
-          useKookrStore.getState().handleAlert(
-            '',
-            `${pendingAction.summary} was not sent because the connection is down.`,
-            'error',
-          );
-          break;
-        }
-      }
-    }, delay);
-
-    destructiveTimersRef.current.set(id, timer);
+    const timer = window.setTimeout(() => firePendingDestructiveAction(id), delay);
+    destructiveTimersRef.current.set(id, { timer, remainingMs: delay, startedAt, paused: false, pendingAction });
     setPendingDestructiveActions((actions) => [...actions, pendingAction]);
-  }, []);
+  }, [firePendingDestructiveAction]);
 
   const queueDeleteTask = useCallback(({ taskId, label }: QueueDeleteTaskArgs) => {
     queueDestructiveAction({
@@ -803,8 +908,8 @@ export function App() {
 
   useEffect(() => {
     return () => {
-      for (const timer of destructiveTimersRef.current.values()) {
-        window.clearTimeout(timer);
+      for (const entry of destructiveTimersRef.current.values()) {
+        if (entry.timer !== null) window.clearTimeout(entry.timer);
       }
       destructiveTimersRef.current.clear();
     };
@@ -1244,8 +1349,9 @@ export function App() {
         if (target) {
           e.preventDefault();
           if (target === 'inbox') setActiveRoute('inbox');
-          else if (target === 'tasks' || target === 'prs') setActiveRoute('tasks');
-          else if (target === 'verify') setActiveRoute('finished');
+          else if (target === 'tasks') setActiveRoute('tasks');
+          else if (target === 'prs') setActiveRoute('prs');
+          else if (target === 'verify') setActiveRoute('verify');
           else if (target === 'schedules') setActiveRoute('schedules');
           else if (target === 'insights') setActiveRoute('insights');
           else if (target === 'system') setActiveRoute('system');
@@ -1969,43 +2075,73 @@ export function App() {
         ? 'Insights'
         : activeRoute === 'system'
           ? 'System'
-          : activeRoute === 'finished'
-            ? 'Tasks · Finished'
-            : 'Tasks';
+          : activeRoute === 'verify'
+            ? 'Tasks · Unverified Receipts'
+            : activeRoute === 'prs'
+              ? 'Tasks · Fleet PR Queue'
+              : activeRoute === 'finished'
+                ? 'Tasks · Finished'
+                : 'Tasks';
   const finishedViewAgents = useMemo(
     () => mergeCompletedHistory(completed, scopeArchivedAgents(archivedAgents, selectedProject)),
     [archivedAgents, completed, selectedProject],
   );
-  const inboxItems: InboxAttentionItem[] = useMemo(() => {
-    const items: InboxAttentionItem[] = [];
-    for (const agent of findings) {
-      items.push({
-        id: `finding-${agent.agentId}`,
-        title: agent.taskName ?? agent.agentId,
-        summary: agent.anomaly?.explanation ?? agent.description ?? 'Waiting for operator input',
-        severity: agent.anomaly?.severity === 'critical' ? 'critical' : 'warning',
-        source: 'finding',
-        agentId: agent.agentId,
-        taskId: agent.taskId,
-      });
-    }
-    for (const cf of coordinator?.findings ?? []) {
-      const linkedTaskId = cf.taskIds[0] ?? null;
-      const linkedAgent = linkedTaskId ? agents.find((a) => a.taskId === linkedTaskId) : undefined;
-      if (linkedAgent) {
-        items.push({
-          id: `coord-${cf.id}`,
-          title: cf.title,
-          summary: `${cf.evidenceCount} evidence item${cf.evidenceCount === 1 ? '' : 's'}`,
-          severity: 'warning',
-          source: 'coordinator',
-          agentId: linkedAgent.agentId,
-          taskId: linkedTaskId,
+  const fleetPrEntries: FleetPrQueueEntry[] = useMemo(() => {
+    const entries: FleetPrQueueEntry[] = [];
+    for (const [taskId, taskGh] of Object.entries(githubState ?? {})) {
+      const owner = agents.find((a) => a.taskId === taskId) ?? finishedViewAgents.find((a) => a.taskId === taskId);
+      for (const pr of taskGh?.prs ?? []) {
+        entries.push({
+          pr,
+          taskId,
+          agentId: owner?.agentId,
+          taskBranch: owner?.gitBranch ?? null,
+          taskCreatedAt: owner?.startedAt ?? null,
+          excerpt: owner?.taskName ?? pr.title,
         });
       }
     }
-    return items;
-  }, [agents, coordinator?.findings, findings]);
+    return entries;
+  }, [agents, finishedViewAgents, githubState]);
+  const quickLaunchRepos: QuickLaunchRepoOption[] = useMemo(() => {
+    const options = projectSummaries
+      .filter((p) => Boolean(p.localPath))
+      .map((p) => ({
+        id: p.localPath!,
+        label: p.displayName,
+        liveCount: p.activeAgents,
+      }));
+    if (options.length === 0 && serverCwd) {
+      options.push({ id: serverCwd, label: serverCwd, liveCount: agents.length });
+    }
+    return options;
+  }, [agents.length, projectSummaries, serverCwd]);
+  const handleQuickLaunchSubmit = useCallback((submission: QuickLaunchSubmission): boolean => {
+    const count = Math.max(1, submission.batchCount);
+    const cwd = submission.repoId.trim() || selectedProjectSummary?.localPath || agents[0]?.cwd || serverCwd || '';
+    if (!cwd) {
+      handleAlert('', 'Choose a repository directory before launching.', 'error');
+      return false;
+    }
+    let anySent = false;
+    for (let i = 0; i < count; i += 1) {
+      const sent = send({
+        type: 'launch',
+        cwd,
+        prompt: submission.goal,
+        ...(submission.completionCriteria.trim() ? { criteria: submission.completionCriteria.trim() } : {}),
+        ...(submission.agentType ? { agentType: submission.agentType as AgentSelection } : {}),
+        ...(submission.model ? { model: submission.model } : {}),
+      });
+      if (sent !== false) anySent = true;
+    }
+    if (!anySent) {
+      handleAlert('', 'Launch failed — dashboard is disconnected.', 'error');
+      return false;
+    }
+    track({ type: 'launch_submitted', method: 'quick_launch_drawer' });
+    return true;
+  }, [agents, handleAlert, selectedProjectSummary?.localPath, send, serverCwd]);
   // Real detector fire-rate telemetry lands in Wave 3 (I-06); never conflate
   // circuit-breaker state with a fabricated "Detector >20%" health cause.
   const detectorFireRateHigh = false;
@@ -2032,6 +2168,7 @@ export function App() {
       selectedTaskId={selectedTaskId}
       selectedAgentId={selectedAgentId}
       pendingDeletionTaskIds={pendingDestructiveTaskIdSet}
+      liveTaskIds={liveTaskIds}
       onOpenTask={(agent) => {
         selectAgent(agent.agentId, agent.taskId);
         setActiveRoute('tasks');
@@ -2040,25 +2177,130 @@ export function App() {
       onRetryTask={(agent) => {
         void relaunchFromAgent(agent, setRelaunchTask);
       }}
+      onOpenUnverifiedQueue={() => setActiveRoute('verify')}
+      onRequestDeleteBatch={(taskIds) => {
+        const liveIds = taskIds.filter((taskId) => liveTaskIds.has(taskId));
+        if (liveIds.length === 0) return;
+        queueClearCompleted({ includeTerminated: true, taskIds: liveIds, count: liveIds.length });
+      }}
       onRequestDeleteSelected={(taskIds) => {
-        for (const taskId of taskIds) {
-          if (!liveTaskIds.has(taskId)) continue;
-          const target = finishedViewAgents.find((a) => a.taskId === taskId);
-          queueDeleteTask({ taskId, label: target?.taskName ?? taskId });
+        const liveIds = taskIds.filter((taskId) => liveTaskIds.has(taskId));
+        if (liveIds.length > 1) {
+          queueClearCompleted({ includeTerminated: true, taskIds: liveIds, count: liveIds.length });
+          return;
         }
+        const taskId = liveIds[0];
+        if (!taskId) return;
+        const target = finishedViewAgents.find((a) => a.taskId === taskId);
+        queueDeleteTask({ taskId, label: target?.taskName ?? taskId });
       }}
     />
-  ) : activeRoute === 'inbox' ? (
-    <InboxRouteView
-      items={inboxItems}
-      onOpenTask={(agentId, taskId) => {
-        selectAgent(agentId, taskId);
-        setActiveRoute('tasks');
+  ) : activeRoute === 'verify' ? (
+    <UnverifiedQueueView
+      agents={finishedViewAgents}
+      githubState={githubState}
+      verifiedTaskIds={verifiedTaskIds}
+      selectedTaskId={selectedTaskId}
+      onVerify={(taskId) => markTaskVerified(taskId)}
+      onRetry={(_taskId, _receipt, agent) => {
+        void relaunchFromAgent(agent, setRelaunchTask);
       }}
-      onGoToTasks={() => setActiveRoute('tasks')}
-      onOpenSystem={() => setActiveRoute('system')}
-      systemAttentionReasons={systemAttentionReasons}
-      relayStatus="unknown"
+      onOpenAuditLog={(ref) => openAuditLog(ref, 'policy')}
+      onClose={() => setActiveRoute('finished')}
+    />
+  ) : activeRoute === 'prs' ? (
+    <FleetPrQueue
+      entries={fleetPrEntries}
+      renderReceipt={(taskId) => {
+        const match = agents.find((a) => a.taskId === taskId) ?? finishedViewAgents.find((a) => a.taskId === taskId);
+        if (!match) return null;
+        return (
+          <CompletionReceiptSlot
+            agent={match}
+            githubState={githubState?.[taskId]}
+            onRetry={() => void relaunchFromAgent(match, setRelaunchTask)}
+            onOpenAuditLog={(ref) => openAuditLog(ref, 'policy')}
+          />
+        );
+      }}
+      onInspectTask={(taskId, item) => {
+        const match = agents.find((a) => a.taskId === taskId);
+        if (match) {
+          selectAgent(match.agentId, taskId);
+          setActiveRoute('tasks');
+        } else if (item.pr.ref.url && /^https?:\/\//i.test(item.pr.ref.url)) {
+          window.open(item.pr.ref.url, '_blank', 'noopener,noreferrer');
+        }
+      }}
+      onReplyTask={(agentId, taskId) => {
+        if (agentId) {
+          selectAgent(agentId, taskId);
+          setActiveRoute('tasks');
+        }
+      }}
+      onClose={() => setActiveRoute('tasks')}
+    />
+  ) : activeRoute === 'inbox' ? (
+    <UnifiedInboxView
+      agents={agents}
+      asks={operatorAsks.asks}
+      permissionCards={lucyPermission.cards}
+      needsYou={needsYou}
+      coordinator={coordinator}
+      pausedSchedules={pausedSchedules}
+      circuitBreakers={circuitBreakers}
+      githubState={githubState}
+      relayStatus={relayStatus}
+      relayErrorDetail={relayErrorDetail}
+      connected={connected}
+      attentionReasons={systemAttentionReasons}
+      detectorFireRateHigh={detectorFireRateHigh}
+      quietMode={quietMode}
+      onToggleQuietMode={setQuietMode}
+      onOpenLucyPolicy={() => { setSettingsFocus(undefined); openModal('settings'); }}
+      onOpenAuditLog={(ref) => openAuditLog(ref, 'all')}
+      onOpenItem={(item) => {
+        if (item.source === 'relay') {
+          setSettingsFocus('relayConnection');
+          openModal('settings');
+          return;
+        }
+        if (item.source === 'breaker') {
+          setActiveRoute('system');
+          return;
+        }
+        if (item.source === 'schedule') {
+          setActiveRoute('schedules');
+          return;
+        }
+        if (item.agentId && agents.some((a) => a.agentId === item.agentId)) {
+          selectAgent(item.agentId, item.taskId);
+          setActiveRoute('tasks');
+          return;
+        }
+        if (item.taskId) {
+          const match = agents.find((a) => a.taskId === item.taskId);
+          if (match) {
+            selectAgent(match.agentId, match.taskId);
+            setActiveRoute('tasks');
+          }
+        }
+      }}
+      canSnoozeItem={(item) => Boolean(item.agentId && agents.some((a) => a.agentId === item.agentId))}
+      onSnoozeItems={(items, durationMs) => {
+        for (const item of items) {
+          if (item.agentId && agents.some((a) => a.agentId === item.agentId)) {
+            send({ type: 'snooze', agentId: item.agentId, taskId: item.taskId ?? undefined, durationMs });
+          }
+        }
+      }}
+      onCommitGuardedAction={({ item, action }) => {
+        if (action === 'cancel' && item.taskId && liveTaskIds.has(item.taskId)) {
+          send({ type: 'cancelTask', taskId: item.taskId });
+          return;
+        }
+        throw new Error(`Action "${action}" is not supported by the current server API.`);
+      }}
     />
   ) : activeRoute === 'schedules' ? (
     <SchedulesRouteView
@@ -2080,9 +2322,12 @@ export function App() {
   ) : activeRoute === 'system' ? (
     <SystemRouteView
       connected={connected}
-      relayStatus="unknown"
+      relayStatus={relayStatus}
+      relayDetail={relayErrorDetail}
       detectorFireRateHigh={detectorFireRateHigh}
       attentionReasons={systemAttentionReasons}
+      auditSource={systemAuditSource}
+      auditRef={systemAuditRef}
       onOpenDiagnostics={openDiagnostics}
       onOpenSettings={() => { setSettingsFocus(undefined); openModal('settings'); }}
     />
@@ -2148,6 +2393,7 @@ export function App() {
           }}
           coordinatorFindingsOpen={showCoordinatorFindings}
           detectorFireRateHigh={detectorFireRateHigh}
+          relayStatus={relayStatus}
           terminalFocusMode={terminalFocusMode}
           terminalFocusAvailable={wideDetailActive}
           terminalFocusTriggerRef={terminalFocusTriggerRef}
@@ -2332,6 +2578,8 @@ export function App() {
       <DestructiveUndoToasts
         actions={pendingDestructiveActions}
         onUndo={removePendingDestructiveAction}
+        onPauseChange={pausePendingDestructiveAction}
+        shortcutHint="Cmd+Z"
       />
       {debugTimelineEnabled && (
         <Suspense fallback={null}>
@@ -2498,7 +2746,17 @@ export function App() {
       )}
       {activeModal === 'quickLaunch' && (
         <Suspense fallback={null}>
-          <QuickLaunch send={send} onClose={closeModal} sttShortcutBinding={shortcutBindings.stt_toggle} />
+          <QuickLaunchDrawer
+            open
+            onClose={closeModal}
+            onLaunch={handleQuickLaunchSubmit}
+            onOpenFullDialog={() => openBlankLaunch('quick_launch_full')}
+            repos={quickLaunchRepos}
+            defaultRepoId={selectedProjectSummary?.localPath ?? quickLaunchRepos[0]?.id}
+            bypassEnabled={Boolean(bypassAllPermissions)}
+            hardCapSupported={false}
+            newWorktreeSupported={false}
+          />
         </Suspense>
       )}
       {activeModal === 'schedules' && (
