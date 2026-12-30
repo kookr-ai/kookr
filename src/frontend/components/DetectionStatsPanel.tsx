@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useKookrStore } from '../store/useStore.js';
 import type { DiagnosticFinding, DiagnosticReport } from '../store/store-types.js';
 import { formatDetectionStatsSummary } from './detection-stats-format.js';
 import { getAnomalyStats, runDiagnostic } from '../api/index.js';
+import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
 
 interface DetectionStats {
   checks: Record<string, number>;
@@ -37,19 +38,23 @@ const LABEL: Record<string, string> = {
 
 function useDetectionStats(intervalMs = 30_000): DetectionStats | null {
   const [stats, setStats] = useState<DetectionStats | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    let cancelled = false;
-    async function fetch_() {
-      try {
-        const stats = await getAnomalyStats<DetectionStats>();
-        if (!cancelled) setStats(stats);
-      } catch { /* ignore network errors */ }
-    }
-    fetch_();
-    const id = setInterval(fetch_, intervalMs);
-    return () => { cancelled = true; clearInterval(id); };
-  }, [intervalMs]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const fetchStats = useCallback(async () => {
+    try {
+      const next = await getAnomalyStats<DetectionStats>();
+      if (mountedRef.current) setStats(next);
+    } catch { /* ignore network errors */ }
+  }, []);
+
+  useVisibleInterval(() => { void fetchStats(); }, intervalMs);
 
   return stats;
 }

@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import type { AgentState, ClientMessage } from '../../../shared/protocol.js';
 import { track } from '../../telemetry.js';
 import { useKookrStore } from '../../store/useStore.js';
+import { useVisibleInterval } from '../../hooks/useVisibleInterval.js';
 import { Tooltip } from '../Tooltip.js';
 import { TaskIdCopyButton } from '../TaskIdCopyButton.js';
 import { ChildRollupPill } from '../RelatedTasksSection.js';
@@ -39,11 +40,8 @@ export function SnoozedRow({ agent, selected, send }: {
   const projectLabelText = agentProjectLabel(agent);
   const colorIdx = projectLabelText ? agentProjectColor(agent) : -1;
 
-  // Update countdown every second
-  useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 1000);
-    return () => clearInterval(id);
-  }, []);
+  // Update countdown every second while the tab is visible
+  useVisibleInterval(() => setTick((t) => t + 1), 1000, { immediate: false });
 
   function selectSnoozedAgent() {
     track({ type: 'agent_clicked', agentId: agent.agentId, source: 'snoozed_row', anomalyType: agent.anomaly?.type ?? null });

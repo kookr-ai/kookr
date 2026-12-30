@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatDiagnosticIdentifier } from './diagnostics-format.js';
 import { getFindingEvidenceOperationsDiagnostics } from '../api/index.js';
+import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
 
 interface FindingEvidenceReviewSamplerStatus {
   enabled?: boolean;
@@ -128,36 +129,45 @@ export function FindingEvidenceDiagnosticsPanel() {
   const [loading, setLoading] = useState(true);
   const [state, setState] = useState<FindingEvidenceDiagnosticsState>(EMPTY_STATE);
 
+  const hasLoadedRef = useRef(false);
+  const controllerRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     const controller = new AbortController();
-    async function load(showLoading: boolean) {
-      if (showLoading) setLoading(true);
+    controllerRef.current = controller;
+    return () => {
+      controller.abort();
+      controllerRef.current = null;
+    };
+  }, []);
+
+  const load = useCallback(async () => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    const isInitial = !hasLoadedRef.current;
+    if (isInitial) setLoading(true);
+    try {
       const diagnostics = await getFindingEvidenceOperationsDiagnostics<FindingEvidenceOperationsDiagnosticsResponse>(
         controller.signal,
       );
+      if (controller.signal.aborted) return;
+      hasLoadedRef.current = true;
       setState({ diagnostics, errors: [] });
       setLoading(false);
+    } catch (err: unknown) {
+      if (isAbortError(err) || controller.signal.aborted) return;
+      const message = `Finding evidence diagnostics returned ${err instanceof Error ? err.message : String(err)}`;
+      if (isInitial) {
+        hasLoadedRef.current = true;
+        setState({ ...EMPTY_STATE, errors: [message] });
+        setLoading(false);
+      } else {
+        setState((current) => ({ ...current, errors: [message] }));
+      }
     }
-
-    load(true).catch((err: unknown) => {
-      if (isAbortError(err)) return;
-      setState({ ...EMPTY_STATE, errors: [`Finding evidence diagnostics returned ${err instanceof Error ? err.message : String(err)}`] });
-      setLoading(false);
-    });
-    const id = setInterval(() => {
-      void load(false).catch((err: unknown) => {
-        if (isAbortError(err)) return;
-        setState((current) => ({
-          ...current,
-          errors: [`Finding evidence diagnostics returned ${err instanceof Error ? err.message : String(err)}`],
-        }));
-      });
-    }, 30_000);
-    return () => {
-      controller.abort();
-      clearInterval(id);
-    };
   }, []);
+
+  useVisibleInterval(() => { void load(); }, 30_000);
 
   const summary = useMemo(() => buildSummary(state), [state]);
   const sampler = state.diagnostics?.sampler?.status === 'available'

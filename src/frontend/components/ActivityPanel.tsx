@@ -445,6 +445,9 @@ function LiveToolRow({ inFlight }: { inFlight: InFlightTool | null }) {
   );
 }
 
+/** Initial number of newest filtered activity items mounted in the DOM. */
+export const ACTIVITY_INITIAL_RENDER_LIMIT = 120;
+
 export function ActivityPanel({
   agentId = '',
   events,
@@ -485,6 +488,16 @@ export function ActivityPanel({
     () => filterActivityItems(items, roleFilter),
     [items, roleFilter],
   );
+  const [renderLimit, setRenderLimit] = useState(ACTIVITY_INITIAL_RENDER_LIMIT);
+  useEffect(() => {
+    setRenderLimit(ACTIVITY_INITIAL_RENDER_LIMIT);
+  }, [agentId, taskId]);
+  const startIndex = Math.max(0, visibleItems.length - renderLimit);
+  const hiddenCount = startIndex;
+  const renderedItems = useMemo(
+    () => (startIndex > 0 ? visibleItems.slice(startIndex) : visibleItems),
+    [visibleItems, startIndex],
+  );
   const showFilterEmpty = shouldShowActivityFilterEmptyState({
     filter: roleFilter,
     matchedCount: visibleItems.length,
@@ -496,11 +509,20 @@ export function ActivityPanel({
   );
   const scrollRef = useRef<HTMLDivElement>(null);
   const autoScrollLockedRef = useRef(true);
+  const pendingScrollAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    const anchor = pendingScrollAnchorRef.current;
+    if (anchor) {
+      pendingScrollAnchorRef.current = null;
+      el.scrollTop = anchor.scrollTop + (el.scrollHeight - anchor.scrollHeight);
+      const distance = el.scrollHeight - (el.scrollTop + el.clientHeight);
+      setHasUnreadBelow(distance > 8);
+      return;
+    }
     if (autoScrollLockedRef.current) {
       el.scrollTop = el.scrollHeight;
       setHasUnreadBelow(false);
@@ -508,7 +530,16 @@ export function ActivityPanel({
     }
     const distance = el.scrollHeight - (el.scrollTop + el.clientHeight);
     setHasUnreadBelow(distance > 8);
-  }, [visibleItems, showFilterEmpty, inFlight, isActive]);
+  }, [renderedItems, showFilterEmpty, inFlight, isActive]);
+
+  function showEarlier() {
+    const el = scrollRef.current;
+    if (el) {
+      pendingScrollAnchorRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop };
+    }
+    autoScrollLockedRef.current = false;
+    setRenderLimit((current) => current + ACTIVITY_INITIAL_RENDER_LIMIT);
+  }
 
   function handleScroll(e: React.UIEvent<HTMLDivElement>) {
     const el = e.currentTarget;
@@ -556,8 +587,18 @@ export function ActivityPanel({
             </button>
           </div>
         )}
-        {visibleItems.map((item, i) => (
-          <ActivityItemView key={i} item={item} onOpenDiff={onOpenDiff} />
+        {hiddenCount > 0 && (
+          <button
+            type="button"
+            className="act-show-earlier"
+            data-testid="act-show-earlier"
+            onClick={showEarlier}
+          >
+            Show earlier ({hiddenCount} more)
+          </button>
+        )}
+        {renderedItems.map((item, i) => (
+          <ActivityItemView key={startIndex + i} item={item} onOpenDiff={onOpenDiff} />
         ))}
         {isActive && <LiveToolRow inFlight={inFlight} />}
       </div>

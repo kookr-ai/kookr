@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { formatDiagnosticIdentifier } from './diagnostics-format.js';
 import { getLiveFrictionCalibration } from '../api/index.js';
+import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
 
 interface LiveCalibrationSignal {
   kind:
@@ -80,37 +81,37 @@ export function LiveFrictionCalibrationPanel({
     setExpanded(true);
   }, [defaultExpanded]);
 
+  const mountedRef = useRef(true);
+
   useEffect(() => {
-    let cancelled = false;
-
-    async function fetchSnapshot() {
-      if (!hasLoadedRef.current) setLoading(true);
-      try {
-        const snapshot = await getLiveFrictionCalibration<LiveFrictionCalibrationSnapshot>();
-        if (!cancelled) {
-          hasLoadedRef.current = true;
-          setState({ snapshot, error: null });
-        }
-      } catch (err) {
-        if (!cancelled) {
-          hasLoadedRef.current = true;
-          setState({
-            snapshot: null,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-
-    fetchSnapshot();
-    const interval = setInterval(fetchSnapshot, 30_000);
+    mountedRef.current = true;
     return () => {
-      cancelled = true;
-      clearInterval(interval);
+      mountedRef.current = false;
     };
   }, []);
+
+  const fetchSnapshot = useCallback(async () => {
+    if (!hasLoadedRef.current) setLoading(true);
+    try {
+      const snapshot = await getLiveFrictionCalibration<LiveFrictionCalibrationSnapshot>();
+      if (mountedRef.current) {
+        hasLoadedRef.current = true;
+        setState({ snapshot, error: null });
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        hasLoadedRef.current = true;
+        setState({
+          snapshot: null,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    } finally {
+      if (mountedRef.current) setLoading(false);
+    }
+  }, []);
+
+  useVisibleInterval(() => { void fetchSnapshot(); }, 30_000);
 
   const snapshot = state.snapshot;
   const recommendations = snapshot?.recommendations ?? [];

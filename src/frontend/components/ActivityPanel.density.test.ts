@@ -5,7 +5,16 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import type { AgentEvent } from '../../shared/protocol.js';
-import { ActivityPanel } from './ActivityPanel.js';
+import { ACTIVITY_INITIAL_RENDER_LIMIT, ActivityPanel } from './ActivityPanel.js';
+
+function makeAlternatingEvents(pairCount: number): AgentEvent[] {
+  const events: AgentEvent[] = [];
+  for (let i = 0; i < pairCount; i++) {
+    events.push({ type: 'user_prompt', sessionId: 's1', prompt: `user-msg-${i}` });
+    events.push({ type: 'stop', sessionId: 's1', lastMessage: `agent-msg-${i}` });
+  }
+  return events;
+}
 
 function renderActivity(
   container: HTMLElement,
@@ -139,5 +148,96 @@ describe('ActivityPanel density', () => {
 
     expect(panel.scrollTop).toBe(620);
     expect(container.querySelector('.act-jump-bottom')).toBeNull();
+  });
+
+  test('caps initial DOM rows to the newest 120 items and expands in chunks via Show earlier', () => {
+    // 130 pairs => 260 alternating items (user + agent).
+    const events = makeAlternatingEvents(130);
+    root = renderActivity(container, events, { agentId: 'a1', taskId: 't1' });
+
+    expect(container.querySelectorAll('.act-msg')).toHaveLength(ACTIVITY_INITIAL_RENDER_LIMIT);
+    expect(container.textContent).not.toContain('user-msg-0');
+    expect(container.textContent).toContain('agent-msg-129');
+
+    let showEarlier = container.querySelector<HTMLButtonElement>('[data-testid="act-show-earlier"]')!;
+    expect(showEarlier).not.toBeNull();
+    expect(showEarlier.textContent).toBe('Show earlier (140 more)');
+
+    act(() => {
+      showEarlier.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(container.querySelectorAll('.act-msg')).toHaveLength(ACTIVITY_INITIAL_RENDER_LIMIT * 2);
+    showEarlier = container.querySelector<HTMLButtonElement>('[data-testid="act-show-earlier"]')!;
+    expect(showEarlier.textContent).toBe('Show earlier (20 more)');
+
+    act(() => {
+      showEarlier.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(container.querySelectorAll('.act-msg')).toHaveLength(260);
+    expect(container.textContent).toContain('user-msg-0');
+    expect(container.querySelector('[data-testid="act-show-earlier"]')).toBeNull();
+  });
+
+  test('filters across all items including older rows outside the render cap', () => {
+    const events: AgentEvent[] = [
+      { type: 'tool_use', sessionId: 's1', toolName: 'Bash', toolInput: { command: 'echo older-tool' }, toolUseId: 'old-1' },
+      { type: 'tool_result', sessionId: 's1', toolName: 'Bash', toolUseId: 'old-1' },
+      ...makeAlternatingEvents(130),
+    ];
+    root = renderActivity(container, events, { agentId: 'a1', taskId: 't1' });
+
+    expect(container.querySelector('.act-tool-group')).toBeNull();
+    expect(container.querySelector('[data-testid="act-show-earlier"]')?.textContent).toBe('Show earlier (141 more)');
+
+    const toolsChip = container.querySelector<HTMLButtonElement>('[data-testid="activity-role-chip-tools"]')!;
+    act(() => {
+      toolsChip.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+    expect(container.querySelectorAll('.act-tool-group')).toHaveLength(1);
+    expect(container.querySelector('[data-testid="act-show-earlier"]')).toBeNull();
+  });
+
+  test('resets expanded render limit when switching to another task', () => {
+    const events = makeAlternatingEvents(100);
+    root = renderActivity(container, events, { agentId: 'a1', taskId: 't1' });
+
+    const showEarlier = container.querySelector<HTMLButtonElement>('[data-testid="act-show-earlier"]')!;
+    act(() => {
+      showEarlier.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(container.querySelectorAll('.act-msg')).toHaveLength(200);
+
+    act(() => {
+      root!.render(React.createElement(ActivityPanel, { events, agentId: 'a2', taskId: 't2' }));
+    });
+    expect(container.querySelectorAll('.act-msg')).toHaveLength(ACTIVITY_INITIAL_RENDER_LIMIT);
+    expect(container.querySelector('[data-testid="act-show-earlier"]')?.textContent).toBe('Show earlier (80 more)');
+  });
+
+  test('anchors scrollTop and unlocks auto-scroll when clicking Show earlier', () => {
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 200 });
+
+    const events = makeAlternatingEvents(100);
+    root = renderActivity(container, events, { agentId: 'a1', taskId: 't1' });
+    const panel = container.querySelector<HTMLDivElement>('.activity-panel')!;
+    // Mirror real DOM layout growth: scrollHeight increases only after the extra rows mount.
+    Object.defineProperty(panel, 'scrollHeight', {
+      configurable: true,
+      get: () => (panel.querySelectorAll('.act-msg').length > ACTIVITY_INITIAL_RENDER_LIMIT ? 1600 : 1000),
+    });
+
+    act(() => {
+      panel.scrollTop = 10;
+      panel.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+
+    const showEarlier = container.querySelector<HTMLButtonElement>('[data-testid="act-show-earlier"]')!;
+    act(() => {
+      showEarlier.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+    expect(panel.scrollTop).toBe(610);
+    expect(container.querySelector('.act-jump-bottom')).not.toBeNull();
   });
 });

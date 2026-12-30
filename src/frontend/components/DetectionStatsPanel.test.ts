@@ -108,4 +108,38 @@ describe('DetectionStatsPanel per-type check count', () => {
     expect(checks).not.toBeNull();
     expect(checks.textContent).toContain('0 checks');
   });
+
+  test('skips 30s polling while hidden and catches up once when visible again', async () => {
+    vi.useFakeTimers();
+    const setHidden = (hidden: boolean) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    setHidden(false);
+    getAnomalyStats.mockResolvedValue({
+      checks: { stale_agent: 10 },
+      fires: { stale_agent: 1 },
+      falsePositives: {},
+      falseNegatives: {},
+    });
+
+    try {
+      await mount();
+      expect(getAnomalyStats).toHaveBeenCalledTimes(1);
+
+      setHidden(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90_000);
+      });
+      expect(getAnomalyStats).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        setHidden(false);
+      });
+      expect(getAnomalyStats).toHaveBeenCalledTimes(2);
+    } finally {
+      setHidden(false);
+      vi.useRealTimers();
+    }
+  });
 });

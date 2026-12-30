@@ -103,4 +103,44 @@ describe('SessionHealthPanel', () => {
 
     expect(container.textContent).toContain('Session health is unavailable.');
   });
+
+  test('skips 30s polling while hidden and catches up once when visible again', async () => {
+    vi.useFakeTimers();
+    const setHidden = (hidden: boolean) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    setHidden(false);
+    const load = vi.fn(() => Promise.resolve({
+      schemaVersion: 'session-health.v1' as const,
+      generatedAt: new Date('2026-05-24T10:00:00Z').toISOString(),
+      restartEpoch: new Date('2026-05-24T09:59:00Z').toISOString(),
+      sessions: [],
+      coordinatedStall: null,
+    }));
+
+    try {
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      await act(async () => {
+        root = createRoot(container);
+        root.render(React.createElement(SessionHealthPanel, { load }));
+      });
+      expect(load).toHaveBeenCalledTimes(1);
+
+      setHidden(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90_000);
+      });
+      expect(load).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        setHidden(false);
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      setHidden(false);
+      vi.useRealTimers();
+    }
+  });
 });

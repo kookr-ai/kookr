@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   COORDINATED_STALL_ROOT_CAUSES,
   SESSION_HEALTH_CLASSIFICATIONS,
@@ -8,6 +8,7 @@ import {
 } from '../../shared/protocol.js';
 import { formatDiagnosticIdentifier } from './diagnostics-format.js';
 import { getSessionHealth } from '../api/index.js';
+import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
 
 const SESSION_HEALTH_CLASSIFICATION_SET = new Set<string>(SESSION_HEALTH_CLASSIFICATIONS);
 const SESSION_HEALTH_SIGNAL_STATES = new Set(['fresh', 'stale', 'missing', 'unknown']);
@@ -23,30 +24,35 @@ interface SessionHealthPanelProps {
 export function SessionHealthPanel({ load = fetchSessionHealth }: SessionHealthPanelProps) {
   const [report, setReport] = useState<SessionHealthDiagnostics | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
 
   useEffect(() => {
-    let cancelled = false;
-    const refresh = async () => {
-      try {
-        const next = await load();
-        if (!cancelled) {
-          setReport(next);
-          setError(null);
-        }
-      } catch {
-        if (!cancelled) {
-          setReport(null);
-          setError('Session health is unavailable.');
-        }
-      }
-    };
-    void refresh();
-    const interval = setInterval(refresh, 30_000);
     return () => {
-      cancelled = true;
-      clearInterval(interval);
+      requestSeqRef.current += 1;
     };
+  }, []);
+
+  const refresh = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    try {
+      const next = await load();
+      if (requestSeqRef.current === seq) {
+        setReport(next);
+        setError(null);
+      }
+    } catch {
+      if (requestSeqRef.current === seq) {
+        setReport(null);
+        setError('Session health is unavailable.');
+      }
+    }
   }, [load]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useVisibleInterval(() => { void refresh(); }, 30_000, { immediate: false });
 
   return (
     <section className="detection-stats-section session-health-section" aria-label="Session Health">
