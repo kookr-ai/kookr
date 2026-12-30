@@ -631,7 +631,7 @@ function RelayConnectionSection({ onErrorChange }: { onErrorChange?: (hasError: 
           <span>Danger Zone</span>
         </div>
         <p className="settings-danger-zone__desc">
-          <strong>Recovery controls</strong> — these actions affect active browser collaborators, node credentials, or local relay state. Destructive actions require confirmation and write an audit record.
+          <strong>Recovery controls</strong> — these actions affect active browser collaborators, node credentials, or local relay state. Destructive actions require confirmation. Recovery actions write an audit record; Forget clears local credentials without writing one.
         </p>
         <div className="settings-action-row">
           <button
@@ -685,7 +685,10 @@ function RelayConnectionSection({ onErrorChange }: { onErrorChange?: (hasError: 
           <button
             type="button"
             className="btn-secondary danger"
-            onClick={() => mutate('/api/relay-connection/credentials', { method: 'DELETE', body: '{}' })}
+            onClick={() => {
+              if (!window.confirm('Stop the relay runtime and delete stored relay credentials for this node?')) return;
+              void mutate('/api/relay-connection/credentials', { method: 'DELETE', body: '{}' });
+            }}
             disabled={busy || !status?.configured || envManaged}
           >
             Forget
