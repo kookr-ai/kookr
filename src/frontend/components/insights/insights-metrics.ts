@@ -11,6 +11,7 @@
  */
 
 import type {
+  CostAgent,
   CostComparisonResponse,
   PerTaskRow,
   TimeWindow,
@@ -25,6 +26,17 @@ export const PARITY_COST_TOLERANCE_USD = 0.05;
 export const PARITY_SNAPSHOT_SKEW_MS = 60_000;
 export const PARITY_HEALTH_STALE_MS = 90_000;
 export const OUTLIER_P90_MULTIPLIER = 2;
+
+/**
+ * Agents whose billed spend appears in `/api/cost-comparison`. Outcome Ledger
+ * also includes subscription / unpriced agents (`agy-cli`, `grok-build`) that
+ * record honest `$0` costs; scoping parity and priced-cohort KPIs to this set
+ * prevents unpriced runs from inflating priced counts or diluting unit costs.
+ */
+const COST_COMPARISON_AGENTS: ReadonlySet<string> = new Set<CostAgent>([
+  'claude-code',
+  'codex-cli',
+]);
 
 export type MetricKind = 'rate' | 'currency' | 'count';
 export type DeltaTone = 'ok' | 'degraded' | 'neutral';
@@ -663,10 +675,12 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
     : null;
   const unpricedAgents = countUnpricedLiveAgents(liveAgents);
   const outliers = computeP90AndOutliers(costComparison?.perTask ?? []);
+  const ledgerTasks = ledger && Array.isArray(ledger.tasks) ? ledger.tasks : [];
+  const ledgerByAgent = ledger ? ledger.byAgent : [];
 
   const claudeAgg = costComparison?.aggregate['claude-code'];
   const codexAgg = costComparison?.aggregate['codex-cli'];
-  const codexLedgerRow = ledger?.byAgent.find((row) => row.agentType === 'codex-cli');
+  const codexLedgerRow = ledgerByAgent.find((row) => row.agentType === 'codex-cli');
   const codexTaskCount = codexAgg?.taskCount ?? codexLedgerRow?.taskCount ?? 0;
   const hideEmptyCodex = (ledger !== null || costComparison !== null)
     && shouldHideEmptyAgentRow('codex-cli', codexTaskCount);
@@ -698,11 +712,40 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
     )
     : null;
 
-  const ledgerTotalUsd = ledger && ledger.quality.costKnownTasks > 0
-    ? ledger.summary.totalKnownCostUsd
-    : ledger !== null && ledger.summary.taskCount === 0
+  // Scope the ledger's priced-task count to the same agent cohort reported by
+  // Cost Comparison so honest-zero AGY/Grok rows do not trigger false parity
+  // mismatches or inflate priced counts (R10-F1). Fall back to
+  // `quality.costKnownTasks` only for empty or summary-only payloads.
+  const ledgerPricedCount: number | null = ledger === null
+    ? null
+    : ledgerTasks.length > 0
+      ? ledgerTasks.filter(
+        (row) => COST_COMPARISON_AGENTS.has(row.agentType)
+          && row.knownCostUsd != null
+          && Number.isFinite(row.knownCostUsd),
+      ).length
+      : ledgerByAgent.length > 0
+        ? ledgerByAgent.reduce((sum, row) => {
+          if (
+            !COST_COMPARISON_AGENTS.has(row.agentType)
+            || row.costCoverage == null
+            || !Number.isFinite(row.costCoverage)
+          ) {
+            return sum;
+          }
+          return sum + Math.round(row.costCoverage * row.taskCount);
+        }, 0)
+        : ledger.quality.costKnownTasks;
+
+  // Windows that contain only honest-zero AGY/Grok rows have no billed cohort,
+  // so return `null` (rendered as `—`) rather than fabricating `$0.00`.
+  const ledgerTotalUsd = ledger === null
+    ? null
+    : ledger.summary.taskCount === 0
       ? 0
-      : null;
+      : ledgerPricedCount !== null && ledgerPricedCount > 0
+        ? ledger.summary.totalKnownCostUsd
+        : null;
 
   const pricedSpendUsd = costComparison !== null
     ? (comparisonPricedCount > 0 ? comparisonTotalUsd : null)
@@ -710,7 +753,48 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
 
   const pricedTaskCount = costComparison !== null
     ? comparisonPricedCount
-    : (ledger?.quality.costKnownTasks ?? 0);
+    : (ledgerPricedCount ?? 0);
+
+  // Count completed tasks from the same priced cohort as `pricedSpendUsd` so
+  // `$ / COMPLETED (PRICED)` never divides Claude/Codex dollars by unpriced
+  // AGY/Grok completions or counts active/cancelled runs in `n=` (R10-F2).
+  const pricedCompletedCount: number | null = costComparison !== null && costComparison.perTask.length > 0
+    ? costComparison.perTask.filter(
+      (row) => row.dataQuality === 'complete'
+        && row.status === 'completed'
+        && typeof row.estimatedCostUsd === 'number'
+        && Number.isFinite(row.estimatedCostUsd),
+    ).length
+    : ledger !== null && ledgerTasks.length > 0
+      ? ledgerTasks.filter(
+        (row) => COST_COMPARISON_AGENTS.has(row.agentType)
+          && row.status === 'completed'
+          && row.knownCostUsd != null
+          && Number.isFinite(row.knownCostUsd),
+      ).length
+      : ledger !== null && ledgerByAgent.length > 0
+        ? ledgerByAgent.reduce(
+          (sum, row) => (COST_COMPARISON_AGENTS.has(row.agentType) ? sum + row.completedTaskCount : sum),
+          0,
+        )
+        : (ledger?.summary.completedTaskCount ?? null);
+
+  // Scope the AGY unpriced footnote to the active ledger window instead of the
+  // live-agent sidebar snapshot; fall back to `liveAgents` only when no ledger
+  // response is loaded (R10-F3).
+  const windowAgyUnpriced = ledger === null
+    ? unpricedAgents.agyUnpriced
+    : ledgerTasks.length > 0
+      ? ledgerTasks.filter(
+        (row) => row.agentType === 'agy-cli'
+          && !(typeof row.knownCostUsd === 'number' && Number.isFinite(row.knownCostUsd) && row.knownCostUsd > 0),
+      ).length
+      : (() => {
+        const agyRow = ledgerByAgent.find((row) => row.agentType === 'agy-cli');
+        return agyRow && !(Number.isFinite(agyRow.totalKnownCostUsd) && agyRow.totalKnownCostUsd > 0)
+          ? agyRow.taskCount
+          : 0;
+      })();
 
   const completedCount = ledger?.summary.completedTaskCount ?? null;
   const terminalCount = ledger?.summary.terminalTaskCount ?? null;
@@ -733,9 +817,9 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
     : 'PRICED SPEND';
 
   const spendFootnoteParts: string[] = [];
-  if (unpricedAgents.agyUnpriced > 0) {
+  if (windowAgyUnpriced > 0) {
     spendFootnoteParts.push(
-      `${unpricedAgents.agyUnpriced} AGY run${unpricedAgents.agyUnpriced === 1 ? '' : 's'} marked Unpriced (\u2260 $0.00)`,
+      `${windowAgyUnpriced} AGY run${windowAgyUnpriced === 1 ? '' : 's'} marked Unpriced (\u2260 $0.00)`,
     );
   }
   if (outliers.excluded.length > 0) {
@@ -749,9 +833,12 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
       ? `${pricedTaskCount} priced task${pricedTaskCount === 1 ? '' : 's'} complete`
       : 'No priced tasks in this window';
 
-  const costPerCompleted = pricedSpendUsd !== null && pricedTaskCount > 0 && completedCount !== null && completedCount > 0
-    ? `$${(pricedSpendUsd / completedCount).toFixed(2)}`
+  const costPerCompleted = pricedSpendUsd !== null
+    && pricedCompletedCount !== null
+    && pricedCompletedCount > 0
+    ? `$${(pricedSpendUsd / pricedCompletedCount).toFixed(2)}`
     : '\u2014';
+  const pricedCompletedBadgeCount = pricedCompletedCount ?? 0;
 
   const tokenFootnote = comparisonInputTokens !== null && comparisonCacheReadTokens !== null
     ? formatCanonicalTokens(comparisonInputTokens, comparisonCacheReadTokens)
@@ -780,7 +867,7 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
     ledgerTotalUsd,
     comparisonTotalUsd: parityComparisonUsd,
     ledgerCompletedCount: completedCount,
-    ledgerPricedCount: ledger?.quality.costKnownTasks ?? null,
+    ledgerPricedCount,
     comparisonPricedCount: costComparison !== null ? comparisonPricedCount : null,
     ledgerGeneratedAt: ledger !== null && costComparison !== null ? ledger.generatedAt : undefined,
     comparisonScannedAt: ledger !== null && costComparison !== null ? costComparison.scannedAt : undefined,
@@ -816,9 +903,9 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
       value: costPerCompleted,
       footnote: tokenFootnote,
       badge: {
-        text: `n=${pricedTaskCount}`,
-        tone: pricedTaskCount > 0 ? 'info' : 'neutral',
-        ariaLabel: `Sample size ${pricedTaskCount} priced tasks.`,
+        text: `n=${pricedCompletedBadgeCount}`,
+        tone: pricedCompletedBadgeCount > 0 ? 'info' : 'neutral',
+        ariaLabel: `Sample size ${pricedCompletedBadgeCount} completed priced task${pricedCompletedBadgeCount === 1 ? '' : 's'}.`,
       },
       badgeKind: 'sample',
     },

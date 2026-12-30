@@ -27,6 +27,15 @@ import { Icon } from './ui/index.js';
  */
 const MIN_AGENT_SAMPLE = 5;
 
+/**
+ * Subscription / unpriced agents that record honest `$0` costs rather than
+ * fabricated per-token prices (matches `src/core/outcome-ledger.ts`).
+ */
+const HONEST_ZERO_BILLING_AGENTS: ReadonlySet<OutcomeLedgerByAgentRow['agentType']> = new Set([
+  'agy-cli',
+  'grok-build',
+]);
+
 const AGENT_LABELS = new Map(AVAILABLE_AGENT_TYPES.map((entry) => [entry.type, entry.label]));
 
 const WINDOWS: { value: TimeWindow; label: string }[] = [
@@ -181,10 +190,11 @@ export function OutcomeLedgerPanel({
   const byAgent = Array.isArray(data?.byAgent) ? data.byAgent : [];
   const visibleFindings = useMemo(() => findings.slice(0, 5), [findings]);
   const visibleTasks = useMemo(() => tasks.filter((task) => task.flags.length > 0).slice(0, 5), [tasks]);
+  const pricedCompletedCount = data == null ? 0 : resolvePricedCompletedCount(data);
   const costPerCompleted = data == null
     ? null
     : costPerCompletedUsd(
-        data.summary.completedTaskCount,
+        pricedCompletedCount,
         data.summary.totalKnownCostUsd,
         data.quality.costKnownTasks,
         data.quality.costCoverage,
@@ -284,7 +294,7 @@ export function OutcomeLedgerPanel({
                   <Metric
                     label="$ / completed"
                     value={formatMoney(costPerCompleted)}
-                    detail={`${formatMoney(data.summary.totalKnownCostUsd)} / ${data.summary.completedTaskCount}`}
+                    detail={`${formatMoney(data.summary.totalKnownCostUsd)} / ${pricedCompletedCount}`}
                   />
                 )}
                 <Metric label="tokens" value={formatTokens(data.summary.totalInputTokens + data.summary.totalOutputTokens)} detail={`${formatTokens(data.summary.totalInputTokens)} in / ${formatTokens(data.summary.totalOutputTokens)} out`} />
@@ -785,18 +795,47 @@ function formatAgentKnownCost(row: OutcomeLedgerByAgentRow): string {
     || !Number.isFinite(row.totalKnownCostUsd)
     || row.costCoverage === 0
     || row.costCoverage === null
-    || (row.agentType === 'agy-cli' && row.totalKnownCostUsd <= 0);
+    || (HONEST_ZERO_BILLING_AGENTS.has(row.agentType) && row.totalKnownCostUsd <= 0);
   if (unpriced) return formatUnpricedCount(row.taskCount);
   return formatMoney(row.totalKnownCostUsd);
 }
 
 /**
- * Known spend divided by completed-task count for the Scoreboard yield tile.
+ * Count completed tasks attributable to billed agents so the Scoreboard
+ * `$ / completed` tile never divides Claude/Codex spend by unpriced
+ * honest-zero AGY or Grok completions.
  *
- * Returns null when the tile must be omitted: nothing finished, no task has a
- * known cost (a missing total is 0 in the summary — do not treat that as $0
- * spend), cost coverage is zero/unknown, or the inputs are non-finite. Callers
- * must not render a $0 placeholder for those cases.
+ * When `tasks` covers the whole window (`tasks.length === summary.taskCount`),
+ * exclude completed AGY/Grok rows that lack a positive finite cost. Otherwise
+ * fall back to subtracting honest-zero `byAgent` rows whose total cost is `<= 0`
+ * (keeping summary-only and partial fixtures intact).
+ */
+function resolvePricedCompletedCount(data: OutcomeLedgerResponse): number {
+  const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+  if (tasks.length > 0 && tasks.length === data.summary.taskCount) {
+    const unpricedCompleted = tasks.filter(
+      (task) => task.status === 'completed'
+        && HONEST_ZERO_BILLING_AGENTS.has(task.agentType)
+        && !(typeof task.knownCostUsd === 'number' && Number.isFinite(task.knownCostUsd) && task.knownCostUsd > 0),
+    ).length;
+    return Math.max(0, data.summary.completedTaskCount - unpricedCompleted);
+  }
+  const byAgent = Array.isArray(data.byAgent) ? data.byAgent : [];
+  const unpricedCompleted = byAgent.reduce((sum, row) => {
+    const isUnpricedHonestZero = HONEST_ZERO_BILLING_AGENTS.has(row.agentType)
+      && !(Number.isFinite(row.totalKnownCostUsd) && row.totalKnownCostUsd > 0);
+    return isUnpricedHonestZero ? sum + row.completedTaskCount : sum;
+  }, 0);
+  return Math.max(0, data.summary.completedTaskCount - unpricedCompleted);
+}
+
+/**
+ * Known spend divided by billed completed-task count for the Scoreboard yield tile.
+ *
+ * Returns null when the tile must be omitted: no billed tasks finished, no task
+ * has a known cost (a missing total is 0 in the summary — do not treat that as
+ * $0 spend), cost coverage is zero/unknown, or the inputs are non-finite.
+ * Callers must not render a $0 placeholder for those cases.
  */
 function costPerCompletedUsd(
   completedTaskCount: number,
