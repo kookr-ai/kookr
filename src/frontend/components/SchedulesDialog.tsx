@@ -672,8 +672,8 @@ export function SchedulesDialog({
                     className="btn-primary"
                     data-testid="schedules-dialog-open-route-btn"
                     onClick={() => {
+                      dismissActionNewQuery();
                       onOpenSchedulesRoute();
-                      handleClose();
                     }}
                   >
                     Open Schedules view

@@ -406,13 +406,297 @@ describe('PluginManagerDialog', () => {
     expect(switchByLabel('Enable x').getAttribute('aria-checked')).toBe('false');
   });
 
-  test('uninstall-guarded plugin adds an extra confirmation note (never one-click)', async () => {
+  test('uninstall-guarded plugin tailors extra confirmation note for disable, reset, and enable', async () => {
     const fetchMock = routingFetch({
       plugins: { plugins: [plugin({ id: 'kookr-toolkit@kookr', enablement: 'enabled', uninstallGuard: true })], toolkit: null },
     });
     await renderWith({ plugins: [], toolkit: null }, fetchMock);
+
     await act(async () => switchByLabel('Disable kookr-toolkit').click());
-    expect(text()).toContain('Kookr depends on');
+    expect(text()).toContain('Kookr depends on kookr-toolkit. Disabling it removes capabilities Kookr relies on');
+    await act(async () => buttonByText('Cancel').click());
+
+    await act(async () => buttonByText('Reset').click());
+    expect(text()).toContain('Kookr depends on kookr-toolkit. Resetting it to the native default may change capabilities Kookr relies on');
+    expect(text()).not.toContain('Disabling it removes capabilities');
+    await act(async () => buttonByText('Cancel').click());
+
+    // Disabled uninstall-guarded plugin omits the disabling warning when enabling.
+    act(() => root.unmount());
+    root = createRoot(container);
+    __resetPluginsClientCacheForTests();
+    const disabledFetch = routingFetch({
+      plugins: { plugins: [plugin({ id: 'kookr-toolkit@kookr', enablement: 'disabled', uninstallGuard: true })], toolkit: null },
+    });
+    await renderWith({ plugins: [], toolkit: null }, disabledFetch);
+    await act(async () => switchByLabel('Enable kookr-toolkit').click());
+    expect(text()).toContain('Enable kookr-toolkit for your own sessions');
+    expect(text()).not.toContain('Disabling it removes capabilities');
+    expect(text()).not.toContain('Resetting it to the native default');
+  });
+
+  test('default-enablement plugin exposes a direct Disable button that stages value: false without enabling first', async () => {
+    const calls: Array<{ url: string; body?: string }> = [];
+    const fetchMock = routingFetch({
+      plugins: { plugins: [plugin({ id: 'x@m', enablement: 'default', uninstallGuard: false })], toolkit: null },
+      onPost: (url, init) => {
+        calls.push({ url, body: typeof init?.body === 'string' ? init.body : undefined });
+        return jsonResponse({
+          status: 'applied',
+          pluginId: 'x@m',
+          scope: 'user',
+          enablement: 'disabled',
+          previousValue: null,
+          backupPath: null,
+          epoch: 2,
+        });
+      },
+    });
+    await renderWith({ plugins: [], toolkit: null }, fetchMock);
+
+    expect(switchByLabel('Enable x explicitly').getAttribute('aria-checked')).toBe('false');
+    await act(async () => buttonByText('Disable').click());
+    expect(text()).toContain('Disable x for your own sessions');
+    expect(calls).toHaveLength(0);
+
+    await act(async () => buttonByText('Apply').click());
+    await act(async () => {});
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('/api/plugins/own-session/enablement');
+    expect(JSON.parse(calls[0].body ?? '{}')).toEqual({ pluginId: 'x@m', value: false, scope: 'user' });
+    expect(text()).toContain('Disabled');
+  });
+
+  test('keeps marketplace plugins with unknown or null versions in Marketplace with "version unknown"', async () => {
+    await renderWith({
+      plugins: [
+        plugin({
+          id: 'foo@some-marketplace',
+          installedVersion: 'unknown',
+          availableVersion: null,
+          alwaysOnTokens: 0,
+          uninstallGuard: false,
+        }),
+        plugin({
+          id: 'bar@some-marketplace',
+          installedVersion: null,
+          availableVersion: null,
+          alwaysOnTokens: null,
+          uninstallGuard: false,
+        }),
+        plugin({
+          id: 'core-tools@builtin',
+          installedVersion: 'unknown',
+          availableVersion: 'unknown',
+          alwaysOnTokens: 0,
+          uninstallGuard: false,
+        }),
+      ],
+      toolkit: null,
+    });
+
+    const primarySection = container.querySelector('[aria-labelledby="pm-group-primary-title"]')!;
+    const builtinSection = container.querySelector('[aria-label="Built-in Claude Code Plugins"]')!;
+
+    expect(primarySection.textContent).toContain('foo');
+    expect(primarySection.textContent).toContain('bar');
+    expect(primarySection.textContent).toContain('version unknown');
+    expect(primarySection.textContent).not.toContain('bundled (no version)');
+    expect(primarySection.textContent).not.toContain('core-tools');
+
+    expect(builtinSection.textContent).toContain('core-tools');
+    expect(builtinSection.textContent).toContain('bundled (no version)');
+    expect(builtinSection.textContent).not.toContain('foo');
+    expect(builtinSection.textContent).not.toContain('bar');
+  });
+
+  test('discards stale in-flight load, drift, and auto-update responses after a mutation invalidates cache', async () => {
+    const auViewLocal = (policy: string) => ({
+      pluginId: 'x@m',
+      policy,
+      lastDecision: null,
+      banner: null,
+      rollbackAvailable: false,
+      nativeAutoUpdate: false,
+    });
+
+    // Seed SWR cache with v1 so reopening starts with visible rows and background revalidation.
+    const seedFetch = routingFetch({
+      plugins: { plugins: [plugin({ id: 'x@m', installedVersion: '1.0.0', availableVersion: '2.0.0', staleness: { state: 'behind', source: 'git', observedAt: 'x' }, uninstallGuard: false })], toolkit: null },
+      drift: { currentEpoch: 1, staleSessions: [], staleCount: 0, externalCoverageNote: 'n/a' },
+      autoUpdate: { plugins: [auViewLocal('off')], recentDecisions: [], applyEnabled: true },
+    });
+    await renderWith({ plugins: [], toolkit: null }, seedFetch);
+    expect(text()).toContain('v1.0.0');
+
+    // Reopen with deferred responses for initial background load, drift, and auto-update.
+    let resolveStalePlugins!: (res: Response) => void;
+    let resolveStaleDrift!: (res: Response) => void;
+    let resolveStaleAutoUpdate!: (res: Response) => void;
+    let driftCallCount = 0;
+
+    const reopenFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.includes('/update')) {
+        return jsonResponse({
+          status: 'updated',
+          plugin: plugin({ id: 'x@m', installedVersion: '2.0.0', availableVersion: '2.0.0', staleness: { state: 'current', source: 'git', observedAt: 'y' }, uninstallGuard: false }),
+        });
+      }
+      if (init?.method === 'PUT' && url.includes('/auto-update')) {
+        return jsonResponse({ status: 'ok', plugin: auViewLocal('apply-when-idle') });
+      }
+      if (url.includes('/api/plugins/config-drift')) {
+        driftCallCount += 1;
+        if (driftCallCount === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveStaleDrift = resolve;
+          });
+        }
+        return jsonResponse({
+          currentEpoch: 2,
+          staleSessions: [{ taskId: 't-new', startedEpoch: 1, startedAt: '2026-11-07T10:00:00.000Z', title: 'Fresh drift session' }],
+          staleCount: 1,
+          externalCoverageNote: 'n/a',
+        });
+      }
+      if (url.includes('/api/plugins/auto-update')) {
+        return new Promise<Response>((resolve) => {
+          resolveStaleAutoUpdate = resolve;
+        });
+      }
+      return new Promise<Response>((resolve) => {
+        resolveStalePlugins = resolve;
+      });
+    });
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    vi.stubGlobal('fetch', reopenFetch);
+    await act(async () => {
+      root.render(React.createElement(PluginManagerDialog, { isOpen: true, onClose: vi.fn() }));
+    });
+
+    // Complete update + auto-update policy mutations while initial loads are still in flight.
+    await act(async () => buttonByText('Update').click());
+    await act(async () => {});
+    const select = container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(select, 'apply-when-idle');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => {});
+
+    expect(text()).toContain('v2.0.0');
+    expect(text()).toContain('Fresh drift session');
+    expect((container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
+
+    // Now resolve all three stale pre-mutation requests.
+    await act(async () => {
+      resolveStalePlugins(jsonResponse({ plugins: [plugin({ id: 'x@m', installedVersion: '1.0.0', availableVersion: '2.0.0', uninstallGuard: false })], toolkit: null }));
+      resolveStaleDrift(jsonResponse({ currentEpoch: 1, staleSessions: [], staleCount: 0, externalCoverageNote: 'stale' }));
+      resolveStaleAutoUpdate(jsonResponse({ plugins: [auViewLocal('notify')], recentDecisions: [], applyEnabled: true }));
+    });
+    await act(async () => {});
+
+    expect(text()).toContain('v2.0.0');
+    expect(text()).not.toContain('v1.0.0');
+    expect(text()).toContain('Fresh drift session');
+    expect((container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
+    // Refresh must not stay wedged after stale load settles.
+    expect(buttonByText('Refresh').disabled).toBe(false);
+
+    // Module cache must remain empty (not reopened with stale v1/drift/auto-update).
+    let resolveNextLoad!: (res: Response) => void;
+    const nextOpenFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/plugins/config-drift')) {
+        return new Promise<Response>(() => {});
+      }
+      if (url.includes('/api/plugins/auto-update')) {
+        return new Promise<Response>(() => {});
+      }
+      return new Promise<Response>((resolve) => {
+        resolveNextLoad = resolve;
+      });
+    });
+    act(() => root.unmount());
+    root = createRoot(container);
+    vi.stubGlobal('fetch', nextOpenFetch);
+    await act(async () => {
+      root.render(React.createElement(PluginManagerDialog, { isOpen: true, onClose: vi.fn() }));
+    });
+
+    expect(container.querySelector('[data-testid="plugins-loading-skeleton"]')).not.toBeNull();
+    expect(text()).not.toContain('v1.0.0');
+    expect(text()).not.toContain('Fresh drift session');
+    await act(async () => {
+      resolveNextLoad(jsonResponse({ plugins: [plugin({ id: 'x@m', installedVersion: '2.0.0', uninstallGuard: false })], toolkit: null }));
+    });
+    await act(async () => {});
+    expect(text()).toContain('v2.0.0');
+  });
+
+  test('Refresh invalidates in-flight drift and auto-update requests so stale responses cannot overwrite fresh data', async () => {
+    const auViewLocal = (policy: string) => ({
+      pluginId: 'x@m',
+      policy,
+      lastDecision: null,
+      banner: null,
+      rollbackAvailable: false,
+      nativeAutoUpdate: false,
+    });
+
+    let resolveStaleDrift!: (res: Response) => void;
+    let resolveStaleAutoUpdate!: (res: Response) => void;
+    let driftCalls = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/plugins/config-drift')) {
+        driftCalls += 1;
+        if (driftCalls === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveStaleDrift = resolve;
+          });
+        }
+        return jsonResponse({
+          currentEpoch: 5,
+          staleSessions: [{ taskId: 't-refreshed', startedEpoch: 2, startedAt: '2026-11-07T10:00:00.000Z', title: 'Refreshed drift' }],
+          staleCount: 1,
+          externalCoverageNote: 'n/a',
+        });
+      }
+      if (url.includes('/api/plugins/auto-update?fresh=1')) {
+        return jsonResponse({ plugins: [auViewLocal('apply-when-idle')], recentDecisions: [], applyEnabled: true });
+      }
+      if (url.includes('/api/plugins/auto-update')) {
+        return new Promise<Response>((resolve) => {
+          resolveStaleAutoUpdate = resolve;
+        });
+      }
+      return jsonResponse({ plugins: [plugin({ id: 'x@m', installedVersion: '1.0.0', uninstallGuard: false })], toolkit: null });
+    });
+
+    await renderWith({ plugins: [], toolkit: null }, fetchMock);
+    expect(buttonByText('Refresh').disabled).toBe(false);
+
+    await act(async () => buttonByText('Refresh').click());
+    await act(async () => {});
+
+    expect(text()).toContain('Refreshed drift');
+    expect((container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
+
+    // Late-arriving responses from before Refresh must be discarded.
+    await act(async () => {
+      resolveStaleDrift(jsonResponse({ currentEpoch: 1, staleSessions: [], staleCount: 0, externalCoverageNote: 'stale' }));
+      resolveStaleAutoUpdate(jsonResponse({ plugins: [auViewLocal('notify')], recentDecisions: [], applyEnabled: true }));
+    });
+    await act(async () => {});
+
+    expect(text()).toContain('Refreshed drift');
+    expect((container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
   });
 
   test('degrades marketplace-scoped action to "open in /plugin" when the marketplace is unregistered', async () => {

@@ -766,7 +766,26 @@ describe('I-10: SchedulesDialog consolidation, bounds, double-ago fix, ?action=n
     const openRouteBtn = container.querySelector('[data-testid="schedules-dialog-open-route-btn"]') as HTMLButtonElement;
     act(() => openRouteBtn.click());
     expect(onOpenSchedulesRoute).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  test('clears ?action=new without double-calling onClose when jumping to Schedules view', async () => {
+    window.history.replaceState(null, '', '/schedules?status=paused&action=new#top');
+    const onOpenSchedulesRoute = vi.fn();
+    const onClose = vi.fn();
+    act(() => {
+      useKookrStore.setState({ schedules: [makeSchedule()], serverCwd: '/repo' });
+    });
+    await act(async () => {
+      root.render(<SchedulesDialog onClose={onClose} onOpenSchedulesRoute={onOpenSchedulesRoute} />);
+    });
+
+    const openRouteBtn = container.querySelector('[data-testid="schedules-dialog-open-route-btn"]') as HTMLButtonElement;
+    act(() => openRouteBtn.click());
+    expect(onOpenSchedulesRoute).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?status=paused');
+    expect(window.location.hash).toBe('#top');
   });
 
   test('opens create form for ?action=new and clears ?action=new via replaceState on close', async () => {

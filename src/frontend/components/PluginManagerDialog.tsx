@@ -65,6 +65,7 @@ let pluginsClientCache: CachedPluginsSnapshot | null = null;
 let autoUpdateClientCache: AutoUpdateSurface | null = null;
 let driftClientCache: ConfigDriftSurface | null = null;
 let inFlightPluginsRequest: Promise<PluginsFetchResult> | null = null;
+let cacheEpoch = 0;
 
 /**
  * Clear the dialog's module-level SWR cache and any shared in-flight request.
@@ -75,9 +76,11 @@ export function __resetPluginsClientCacheForTests(): void {
   autoUpdateClientCache = null;
   driftClientCache = null;
   inFlightPluginsRequest = null;
+  cacheEpoch = 0;
 }
 
 function invalidatePluginsClientCache(): void {
+  cacheEpoch += 1;
   pluginsClientCache = null;
   autoUpdateClientCache = null;
   driftClientCache = null;
@@ -147,7 +150,7 @@ function classifyPlugin(p: ManagedPlugin): PluginCategory {
   if (p.uninstallGuard || name === 'kookr-toolkit' || marketplace === 'kookr') {
     return 'toolkit';
   }
-  if ((marketplace !== null && BUILTIN_MARKETPLACES.has(marketplace)) || isUnknownVersion(p.installedVersion)) {
+  if (marketplace !== null && BUILTIN_MARKETPLACES.has(marketplace)) {
     return 'builtin';
   }
   return 'marketplace';
@@ -286,6 +289,8 @@ function PluginManagerDialogBody({
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(true);
   const pluginsSeqRef = useRef(0);
+  const driftSeqRef = useRef(0);
+  const autoUpdateSeqRef = useRef(0);
   const hasPluginsRef = useRef(pluginsClientCache !== null);
 
   useEscapeToClose(onClose);
@@ -310,6 +315,7 @@ function PluginManagerDialogBody({
   const load = useCallback(async (opts?: { fresh?: boolean }) => {
     const fresh = Boolean(opts?.fresh);
     const seq = ++pluginsSeqRef.current;
+    const epoch = cacheEpoch;
     const hasRows = hasPluginsRef.current || pluginsClientCache !== null;
     if (hasRows) {
       setRevalidating(true);
@@ -319,7 +325,7 @@ function PluginManagerDialogBody({
     setLoadError(null);
     try {
       const result = await fetchPluginsWithMeta(fresh);
-      if (!mountedRef.current || seq !== pluginsSeqRef.current) return;
+      if (!mountedRef.current || seq !== pluginsSeqRef.current || epoch !== cacheEpoch) return;
       if (!result.ok) {
         setLoadError('Could not load plugins.');
         return;
@@ -330,7 +336,7 @@ function PluginManagerDialogBody({
       setPlugins(nextPlugins);
       setFetchedAt(result.fetchedAt);
     } catch (err) {
-      if (!mountedRef.current || seq !== pluginsSeqRef.current) return;
+      if (!mountedRef.current || seq !== pluginsSeqRef.current || epoch !== cacheEpoch) return;
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
       if (mountedRef.current && seq === pluginsSeqRef.current) {
@@ -341,24 +347,28 @@ function PluginManagerDialogBody({
   }, []);
 
   const loadDrift = useCallback(async () => {
+    const seq = ++driftSeqRef.current;
+    const epoch = cacheEpoch;
     try {
       const surface = await getConfigDrift();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== driftSeqRef.current || epoch !== cacheEpoch) return;
       driftClientCache = surface;
       setDrift(surface);
     } catch {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== driftSeqRef.current || epoch !== cacheEpoch) return;
       driftClientCache = null;
       setDrift(null); // drift is advisory — never block the dialog on it
     }
   }, []);
 
   const loadAutoUpdate = useCallback(async (opts?: { fresh?: boolean }) => {
+    const seq = ++autoUpdateSeqRef.current;
+    const epoch = cacheEpoch;
     try {
       const surface = opts?.fresh
         ? await getJson<AutoUpdateSurface>('/api/plugins/auto-update?fresh=1')
         : await getAutoUpdateSurface();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== autoUpdateSeqRef.current || epoch !== cacheEpoch) return;
       const normalized: AutoUpdateSurface = {
         plugins: Array.isArray(surface?.plugins) ? surface.plugins : [],
         recentDecisions: Array.isArray(surface?.recentDecisions) ? surface.recentDecisions : [],
@@ -367,7 +377,7 @@ function PluginManagerDialogBody({
       autoUpdateClientCache = normalized;
       setAutoUpdate(normalized);
     } catch {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== autoUpdateSeqRef.current || epoch !== cacheEpoch) return;
       autoUpdateClientCache = null;
       setAutoUpdate(null); // advisory — never block the dialog on it
     }
@@ -381,6 +391,8 @@ function PluginManagerDialogBody({
     return () => {
       mountedRef.current = false;
       pluginsSeqRef.current += 1;
+      driftSeqRef.current += 1;
+      autoUpdateSeqRef.current += 1;
     };
   }, [load, loadDrift, loadAutoUpdate]);
 
@@ -481,11 +493,16 @@ function PluginManagerDialogBody({
   function stageEnablement(p: ManagedPlugin, value: boolean | null) {
     const name = pluginNameFromId(p.id);
     const verb = value === null ? 'Reset to default' : value ? 'Enable' : 'Disable';
+    const extraNote = !p.uninstallGuard
+      ? undefined
+      : value === false
+        ? `Kookr depends on ${name}. Disabling it removes capabilities Kookr relies on — confirm you intend this.`
+        : value === null
+          ? `Kookr depends on ${name}. Resetting it to the native default may change capabilities Kookr relies on — confirm you intend this.`
+          : undefined;
     setPending({
       title: `${verb} ${name} for your own sessions`,
-      ...(p.uninstallGuard
-        ? { extraNote: `Kookr depends on ${name}. Disabling it removes capabilities Kookr relies on — confirm you intend this.` }
-        : {}),
+      ...(extraNote ? { extraNote } : {}),
       run: async () => {
         clearRowError(p.id);
         const scope: OwnSessionScope = 'user';
@@ -808,16 +825,30 @@ function PluginManagerDialogBody({
         </div>
 
         <div className="pm-row__actions">
-          {/* Single accessible switch replacing simultaneous Enable + Disable buttons. */}
+          {/* Accessible switch; default-state plugins also expose a direct Disable button. */}
           <div className="pm-switch-group">
             <Switch
               checked={isEnabled}
-              ariaLabel={`${isEnabled ? 'Disable' : 'Enable'} ${name}`}
+              ariaLabel={
+                p.enablement === 'default'
+                  ? `Enable ${name} explicitly`
+                  : `${isEnabled ? 'Disable' : 'Enable'} ${name}`
+              }
               disabled={Boolean(busyId) || Boolean(pending)}
               className={p.enablement === 'default' ? 'pm-switch--default' : undefined}
               onChange={(nextChecked) => stageEnablement(p, nextChecked)}
             />
-            {p.enablement !== 'default' && (
+            {p.enablement === 'default' ? (
+              <button
+                type="button"
+                className="pm-link-btn"
+                disabled={Boolean(busyId) || Boolean(pending)}
+                onClick={() => stageEnablement(p, false)}
+                title="Explicitly disable this plugin in your Claude settings"
+              >
+                Disable
+              </button>
+            ) : (
               <button
                 type="button"
                 className="pm-link-btn"

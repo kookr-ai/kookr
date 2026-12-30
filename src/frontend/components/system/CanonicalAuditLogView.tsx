@@ -136,9 +136,9 @@ export interface CanonicalAuditLogViewProps {
   onOpenFullAuditLog?: () => void;
   /** Subtitle text override. */
   subtitle?: string;
-  /** Explicit backing-store readiness status (defaults to `'ready'`). */
+  /** Explicit backing-store readiness status (defaults to `useGuardedEventsStore.hydrationStatus`, mapping `'idle'` to `'ready'`). */
   storeStatus?: AuditLogStoreStatus;
-  /** Optional error detail when `storeStatus` is `'error'` or `'unavailable'`. */
+  /** Optional error detail when `storeStatus` is `'error'` or `'unavailable'` (defaults to `useGuardedEventsStore.hydrationError`). */
   storeError?: string | null;
   /** Optional retry callback for `'error'` or `'unavailable'` states. */
   onRetry?: () => void;
@@ -158,13 +158,22 @@ export function CanonicalAuditLogView({
   syncUrl = true,
   onOpenFullAuditLog,
   subtitle = 'single canonical timeline',
-  storeStatus = 'ready',
-  storeError = null,
+  storeStatus,
+  storeError,
   onRetry,
   className,
 }: CanonicalAuditLogViewProps): React.ReactElement {
   const events = useGuardedEventsStore((state) => state.events);
+  const hydrationStatus = useGuardedEventsStore((state) => state.hydrationStatus);
+  const hydrationError = useGuardedEventsStore((state) => state.hydrationError);
   const hydrateFromServer = useGuardedEventsStore((state) => state.hydrateFromServer);
+  const resolvedStoreStatus: AuditLogStoreStatus = storeStatus
+    ?? (hydrationStatus === 'idle' ? 'ready' : hydrationStatus);
+  const resolvedStoreError = storeError !== undefined
+    ? storeError
+    : (resolvedStoreStatus === 'error' || resolvedStoreStatus === 'unavailable'
+      ? hydrationError
+      : null);
   const [urlDefaults] = useState(() => readInitialFiltersFromUrl());
   const [sourceFilter, setSourceFilter] = useState<AuditLogSourceFilter>(
     initialSource ?? urlDefaults.source,
@@ -234,7 +243,7 @@ export function CanonicalAuditLogView({
   }
 
   const classes = ['canonical-audit', className].filter(Boolean).join(' ');
-  const isStoreFailure = storeStatus === 'unavailable' || storeStatus === 'error';
+  const isStoreFailure = resolvedStoreStatus === 'unavailable' || resolvedStoreStatus === 'error';
   const hasActiveFilter = sourceFilter !== 'all' || auditQuery.trim().length > 0;
 
   return (
@@ -282,14 +291,14 @@ export function CanonicalAuditLogView({
           <span className="canonical-audit__empty-title">
             <Icon name="error" size={16} />
             <span>
-              {storeStatus === 'unavailable'
+              {resolvedStoreStatus === 'unavailable'
                 ? 'Audit store unavailable'
                 : 'Unable to load audit events'}
             </span>
           </span>
           <p className="canonical-audit__empty-copy">
-            {storeError
-              || (storeStatus === 'unavailable'
+            {resolvedStoreError
+              || (resolvedStoreStatus === 'unavailable'
                 ? 'The guarded-events audit store could not be reached. Local entries remain cached when available.'
                 : 'An error occurred while reading the canonical audit timeline.')}
           </p>
@@ -297,7 +306,7 @@ export function CanonicalAuditLogView({
             Retry
           </Button>
         </div>
-      ) : storeStatus === 'loading' && visibleEvents.length === 0 ? (
+      ) : resolvedStoreStatus === 'loading' && visibleEvents.length === 0 ? (
         <div
           className="canonical-audit__empty"
           data-testid="canonical-audit-empty-loading"

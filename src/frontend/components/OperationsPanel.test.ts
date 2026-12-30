@@ -793,4 +793,88 @@ describe('OperationsPanel', () => {
     act(() => link?.click());
     expect(onOpenAudioSettings).toHaveBeenCalledOnce();
   });
+
+  test('does not report healthy when anomaly telemetry fails or is still loading', async () => {
+    const erroredRollup = computeDiagnosticsHealthRollup({
+      connected: true,
+      attentionReasons: [],
+      circuitBreakers: [],
+      watchdogPressure: false,
+      cpuPercent: 20,
+      vramPercent: 30,
+      activeQuarantines: [],
+      unshadowedHighFireDetectors: [],
+      anomalyTelemetryError: 'HTTP 500',
+      anomalyTelemetryLoading: false,
+      diagnosticFindings: [],
+      controlPlane: null,
+      healthError: null,
+    });
+    expect(erroredRollup.level).toBe('degraded');
+    expect(erroredRollup.reasons.map((r) => r.label)).toEqual([
+      'Anomaly telemetry unavailable: HTTP 500',
+    ]);
+
+    const loadingRollup = computeDiagnosticsHealthRollup({
+      connected: true,
+      attentionReasons: [],
+      circuitBreakers: [],
+      watchdogPressure: false,
+      cpuPercent: 20,
+      vramPercent: 30,
+      activeQuarantines: [],
+      unshadowedHighFireDetectors: [],
+      anomalyTelemetryError: null,
+      anomalyTelemetryLoading: true,
+      diagnosticFindings: [],
+      controlPlane: null,
+      healthError: null,
+    });
+    expect(loadingRollup.level).toBe('awaiting');
+    expect(loadingRollup.reasons.map((r) => r.label)).toEqual([
+      'Awaiting anomaly telemetry from /api/anomaly-stats',
+    ]);
+
+    let resolveStats: ((res: Response) => void) | null = null;
+    vi.mocked(fetch).mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/anomaly-stats')) {
+        return new Promise<Response>((resolve) => {
+          resolveStats = resolve;
+        });
+      }
+      if (url.startsWith('/api/live-friction-calibration')) {
+        return Promise.resolve(fetchResponse(liveFrictionCalibration()));
+      }
+      if (url.startsWith('/api/outcome-ledger')) {
+        return Promise.resolve(fetchResponse(outcomeLedger()));
+      }
+      if (url.startsWith('/api/finding-evidence-operations-diagnostics')) {
+        return Promise.resolve(fetchResponse(findingEvidenceOperationsDiagnostics()));
+      }
+      return Promise.resolve(fetchResponse({}, false, 404));
+    });
+
+    const { el } = mount();
+    await flush();
+
+    const summary = el.querySelector<HTMLElement>('[data-testid="operations-health-summary"]');
+    expect(summary?.getAttribute('data-health-level')).toBe('awaiting');
+    expect(summary?.textContent).not.toContain('System healthy');
+    expect(summary?.textContent).not.toContain('All tracked signals nominal');
+    expect(summary?.textContent).toContain('Awaiting');
+
+    // Now fail the pending /api/anomaly-stats response with HTTP 500.
+    await act(async () => {
+      resolveStats?.(fetchResponse({ error: 'boom' }, false, 500));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(summary?.getAttribute('data-health-level')).toBe('degraded');
+    expect(summary?.textContent).not.toContain('System healthy');
+    expect(summary?.textContent).not.toContain('All tracked signals nominal');
+    expect(summary?.textContent).toContain('Anomaly telemetry unavailable: HTTP 500');
+  });
 });

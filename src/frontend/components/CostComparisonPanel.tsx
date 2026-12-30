@@ -76,6 +76,25 @@ const EXTRA_PROVIDERS: ReadonlyArray<{ id: ExtraProviderId; label: string }> = [
 
 const NO_PLAYBOOK_LABEL = 'Ad-hoc / no playbook';
 
+function formatAgentLabel(agent: string): string {
+  switch (agent) {
+    case 'claude-code': return 'Claude';
+    case 'codex-cli':   return 'Codex';
+    case 'agy-cli':     return 'AGY';
+    case 'grok-build':  return 'Grok';
+    case 'opencode':    return 'OpenCode';
+    default:            return agent;
+  }
+}
+
+function isIncludedPriced(row: PerTaskRow): boolean {
+  return (
+    row.dataQuality === 'complete'
+    && typeof row.estimatedCostUsd === 'number'
+    && Number.isFinite(row.estimatedCostUsd)
+  );
+}
+
 function formatPlaybookLabel(id: string | null | undefined, name?: string | null): string {
   if (id == null || id.trim() === '' || name === '<no-playbook>') return NO_PLAYBOOK_LABEL;
   const trimmed = (name ?? id).trim();
@@ -255,19 +274,18 @@ export function CostComparisonPanel({ onClose, liveTaskIds, onOpenTask }: Props)
               <AgentChip label="Codex"  value="codex-cli"    current={agentFilter} onClick={chooseAgent} />
               {EXTRA_PROVIDERS.map((p) => {
                 const count = extraProviderCounts[p.id];
+                const runWord = count === 1 ? 'run' : 'runs';
+                const label = count === 0
+                  ? `${p.label} (n=0 — no billed telemetry in window)`
+                  : `${p.label} (${count} ${runWord}) — read-only count; agent filter applies to All / Claude / Codex`;
                 return (
                   <button
                     key={p.id}
                     type="button"
                     className={`cost-agent-chip${count === 0 ? ' cost-agent-chip--empty' : ''}`}
-                    aria-pressed={false}
-                    aria-label={count === 0
-                      ? `${p.label} (n=0 — no billed telemetry in window)`
-                      : `${p.label} (${count} rows in window)`}
-                    title={count === 0
-                      ? `${p.label} has no billed cost-comparison telemetry in this window (n=0)`
-                      : `${p.label}: ${count} observed rows`}
-                    disabled={count === 0}
+                    aria-label={label}
+                    title={label}
+                    disabled
                   >
                     {p.label}
                   </button>
@@ -403,14 +421,10 @@ function deriveReconciliation(data: CostComparisonResponse): CostComparisonRecon
   const liveIds: string[] = [];
 
   for (const row of data.perTask) {
-    if (
-      row.dataQuality !== 'complete'
-      || typeof row.estimatedCostUsd !== 'number'
-      || !Number.isFinite(row.estimatedCostUsd)
-    ) {
+    if (!isIncludedPriced(row)) {
       continue;
     }
-    const cents = Math.round(row.estimatedCostUsd * 100);
+    const cents = Math.round((row.estimatedCostUsd as number) * 100);
     if (row.isTerminal) {
       settledCents += cents;
       settledTaskCount += 1;
@@ -821,7 +835,7 @@ function AggregateSection({ data }: {
   const totalPriced = recon.settledTaskCount + recon.liveTaskCount;
   const excludedCount = data.coverage
     ? data.coverage.excludedTaskCount
-    : data.perTask.filter((r) => r.dataQuality !== 'complete').length;
+    : data.perTask.filter((r) => !isIncludedPriced(r)).length;
   const runningTotal = data.coverage?.runningTaskCount ?? recon.liveTaskCount;
 
   const liveSubParts = [`${recon.liveTaskCount} live priced`];
@@ -983,16 +997,16 @@ type SortDir = 'asc' | 'desc';
 type CohortFilter = 'all' | 'settled' | 'live' | 'excluded';
 
 function rowMatchesCohort(row: PerTaskRow, cohort: CohortFilter): boolean {
-  const info = pricingTierInfo(row);
+  const included = isIncludedPriced(row);
   switch (cohort) {
     case 'all':
       return true;
     case 'settled':
-      return info.tier === 'settled';
+      return included && row.isTerminal;
     case 'live':
-      return !row.isTerminal;
+      return included && !row.isTerminal;
     case 'excluded':
-      return row.dataQuality !== 'complete' || info.tier === 'zero-tok';
+      return !included;
   }
 }
 
@@ -1176,7 +1190,7 @@ function PerTaskSection({
                 <dt>Started</dt>
                 <dd title={r.startedAt}>{formatConciseTimestamp(r.startedAt)}</dd>
                 <dt>Agent</dt>
-                <dd>{r.agent === 'claude-code' ? 'Claude' : 'Codex'}</dd>
+                <dd>{formatAgentLabel(r.agent)}</dd>
                 <dt>Model</dt>
                 <dd>{r.model ? <span className="cost-model-badge">{r.model}</span> : '—'}</dd>
                 <dt>Playbook</dt>
@@ -1226,7 +1240,7 @@ function PerTaskSection({
                   <td className="cost-timestamp" title={new Date(r.startedAt).toLocaleString()}>
                     {formatConciseTimestamp(r.startedAt)}
                   </td>
-                  <td>{r.agent === 'claude-code' ? 'Claude' : 'Codex'}</td>
+                  <td>{formatAgentLabel(r.agent)}</td>
                   <td>{r.model ? <span className="cost-model-badge">{r.model}</span> : '—'}</td>
                   <td>{formatPlaybookLabel(r.playbookId)}</td>
                   <td className="cost-numeric">{formatRowDur(r)}</td>
@@ -1576,11 +1590,11 @@ export function buildCostComparisonCsv(
       ctx.agent,
       ctx.search,
       'task',
-      r.playbookId ?? '',
+      formatPlaybookLabel(r.playbookId),
       r.taskName ?? r.taskId,
       r.taskId,
       csvIsoDate(r.startedAt),
-      r.agent === 'claude-code' ? 'Claude' : 'Codex',
+      formatAgentLabel(r.agent),
       r.model ?? '',
       formatRowDur(r),
       r.estimatedCostUsd == null ? '' : r.estimatedCostUsd.toFixed(4),

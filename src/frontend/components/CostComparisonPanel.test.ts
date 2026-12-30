@@ -1098,7 +1098,7 @@ describe('CostComparisonPanel', () => {
     expect(lines.map((line, i) => (i === 0 ? line.replace(/^\uFEFF/, '') : line))).toEqual([COST_COMPARISON_CSV_HEADERS.join(','), '']);
   });
 
-  test('exports empty cells for null cost / model / playbook', async () => {
+  test('exports empty cells for null cost / model and unified label for null playbook', async () => {
     const csv = buildCostComparisonCsv(
       makeResponse({
         perTask: [taskRow({
@@ -1108,7 +1108,122 @@ describe('CostComparisonPanel', () => {
       }),
       { window: '7d', agent: 'all', search: '' },
     );
-    expect(csv).toContain(',task,,Fix login,t1,2026-05-08T11:00:00.000Z,Claude,,1m05s,,,,,,,,missing usage');
+    expect(csv).toContain(',task,Ad-hoc / no playbook,Fix login,t1,2026-05-08T11:00:00.000Z,Claude,,1m05s,,,,,,,,missing usage');
+  });
+
+  test('keeps extra-provider chips disabled when rows exist and formats agent labels exhaustively', async () => {
+    const extraRows: PerTaskRow[] = [
+      taskRow({ taskId: 'agy-1', taskName: 'AGY run', agent: 'agy-cli' as PerTaskRow['agent'], playbookId: null }),
+      taskRow({ taskId: 'grok-1', taskName: 'Grok run', agent: 'grok-build' as PerTaskRow['agent'], playbookId: '' }),
+      taskRow({ taskId: 'oc-1', taskName: 'OpenCode run', agent: 'opencode' as PerTaskRow['agent'], playbookId: 'oss-pr' }),
+      taskRow({ taskId: 'unk-1', taskName: 'Unknown run', agent: 'custom-agent' as PerTaskRow['agent'], playbookId: 'oss-pr' }),
+    ];
+    mockFetchSequential([{ body: makeResponse({ perTask: extraRows }) }]);
+    const el = mount();
+    await flush();
+
+    // Extra provider chips stay explicitly disabled with read-only count labels even when n > 0.
+    const chips = Array.from(el.querySelectorAll<HTMLButtonElement>('.cost-agent-chip'));
+    for (const label of ['AGY', 'Grok', 'OpenCode']) {
+      const chip = chips.find((c) => c.textContent === label)!;
+      expect(chip.disabled).toBe(true);
+      expect(chip.hasAttribute('aria-pressed')).toBe(false);
+      expect(chip.getAttribute('title')).toContain('1 run');
+      expect(chip.getAttribute('title')).toContain('read-only count');
+    }
+
+    // Desktop table cells never misattribute extra/unknown agents to Codex.
+    const desktopAgents = Array.from(el.querySelectorAll('.cost-per-task-table tbody tr'), (tr) =>
+      tr.querySelectorAll('td')[2]?.textContent);
+    expect(desktopAgents).toEqual(['AGY', 'Grok', 'OpenCode', 'custom-agent']);
+
+    // CSV export uses the same exhaustive labels and unified Ad-hoc / no playbook fallback.
+    const { lines } = await clickExportAndRead(el);
+    expect(lines[1]).toContain(',task,Ad-hoc / no playbook,AGY run,agy-1,2026-05-08T11:00:00.000Z,AGY,');
+    expect(lines[2]).toContain(',task,Ad-hoc / no playbook,Grok run,grok-1,2026-05-08T11:00:00.000Z,Grok,');
+    expect(lines[3]).toContain(',task,oss-pr,OpenCode run,oc-1,2026-05-08T11:00:00.000Z,OpenCode,');
+    expect(lines[4]).toContain(',task,oss-pr,Unknown run,unk-1,2026-05-08T11:00:00.000Z,custom-agent,');
+
+    // Mobile cards also use formatAgentLabel.
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 639px'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    try {
+      act(() => root.unmount());
+      const mobileEl = mount();
+      await flush();
+      const mobileAgents = Array.from(mobileEl.querySelectorAll('.cost-mobile-kv')).map((dl) => {
+        const dts = Array.from(dl.querySelectorAll('dt'));
+        const idx = dts.findIndex((dt) => dt.textContent === 'Agent');
+        return dl.querySelectorAll('dd')[idx]?.textContent;
+      });
+      expect(mobileAgents).toEqual(['AGY', 'Grok', 'OpenCode', 'custom-agent']);
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+
+  test('cohort pills strictly partition perTask and match KPI reconciliation counts', async () => {
+    const rows: PerTaskRow[] = [
+      taskRow({ taskId: 'settled-1', taskName: 'settled-1', status: 'completed', isTerminal: true, dataQuality: 'complete', estimatedCostUsd: 1.50 }),
+      // Terminal zero-token row with complete dataQuality and finite cost stays in Settled (still shows Zero tok badge).
+      taskRow({
+        taskId: 'zero-settled',
+        taskName: 'zero-settled',
+        status: 'completed',
+        isTerminal: true,
+        dataQuality: 'complete',
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        estimatedCostUsd: 0,
+      }),
+      taskRow({ taskId: 'live-priced', taskName: 'live-priced', status: 'inProgress', isTerminal: false, dataQuality: 'complete', estimatedCostUsd: 0.75 }),
+      // Non-terminal incomplete row counts ONLY in Excluded, never in Live.
+      taskRow({ taskId: 'live-incomplete', taskName: 'live-incomplete', status: 'inProgress', isTerminal: false, dataQuality: 'missing-usage', estimatedCostUsd: null }),
+      // Complete row with non-finite/null cost is excluded from reconciliation and Settled/Live.
+      taskRow({ taskId: 'complete-null-cost', taskName: 'complete-null-cost', status: 'completed', isTerminal: true, dataQuality: 'complete', estimatedCostUsd: null }),
+      taskRow({ taskId: 'abandoned', taskName: 'abandoned', status: 'completed', isTerminal: true, dataQuality: 'codex-rollout-abandoned', agent: 'codex-cli', estimatedCostUsd: null }),
+    ];
+    mockFetchSequential([{ body: makeResponse({ perTask: rows }) }]);
+    const el = mount();
+    await flush();
+
+    const cohortLabels = Array.from(el.querySelectorAll<HTMLButtonElement>('.cost-cohort-chip'), (b) => b.textContent);
+    expect(cohortLabels).toEqual(['All (6)', 'Settled (2)', 'Live (1)', 'Excluded (3)']);
+
+    // KPI reconciliation cards agree with cohort pill counts.
+    expect(el.querySelector('[data-testid="cost-kpi-settled"]')?.textContent).toContain('2 settled runs');
+    expect(el.querySelector('[data-testid="cost-kpi-live"]')?.textContent).toContain('1 live priced');
+    expect(el.querySelector('[data-testid="cost-kpi-excluded"] .cost-kpi-value')?.textContent).toBe('3');
+
+    const getCohortBtn = (prefix: string) =>
+      Array.from(el.querySelectorAll<HTMLButtonElement>('.cost-cohort-chip')).find((b) => (b.textContent ?? '').startsWith(prefix))!;
+    const rowIds = () =>
+      Array.from(el.querySelectorAll('.cost-per-task-table tbody tr'), (tr) => tr.querySelector('td')?.textContent);
+
+    // Settled includes zero-settled, and zero-settled still displays its Zero tok badge.
+    act(() => getCohortBtn('Settled (').click());
+    expect(rowIds()).toEqual(['settled-1', 'zero-settled']);
+    const settledBadges = Array.from(el.querySelectorAll('.cost-per-task-table .cost-quality-badge'), (b) => b.textContent);
+    expect(settledBadges).toEqual(['Settled', 'Zero tok']);
+
+    // Live excludes non-terminal incomplete rows.
+    act(() => getCohortBtn('Live (').click());
+    expect(rowIds()).toEqual(['live-priced']);
+
+    // Excluded contains incomplete, non-terminal incomplete, and complete-with-null-cost rows.
+    act(() => getCohortBtn('Excluded (').click());
+    expect(rowIds()).toEqual(['live-incomplete', 'complete-null-cost', 'abandoned']);
   });
 
   test('exports the ID as Task for unnamed and legacy rows', async () => {

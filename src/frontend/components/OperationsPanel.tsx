@@ -53,6 +53,8 @@ export interface DiagnosticsHealthRollupInput {
   vramPercent: number | null;
   activeQuarantines: readonly QuarantineRecord[];
   unshadowedHighFireDetectors: readonly DetectorMetricRow[];
+  anomalyTelemetryError?: string | null;
+  anomalyTelemetryLoading?: boolean;
   diagnosticFindings: ReadonlyArray<{ title: string; severity: string }>;
   controlPlane: ControlPlaneHealthStatus | null;
   healthError: string | null;
@@ -170,6 +172,19 @@ export function computeDiagnosticsHealthRollup(
       'shadowed',
       `detector_shadowed:${entry.detectorType}`,
       `Shadowed · ${getDetectorLabel(entry.detectorType)} · ${pct}%`,
+    );
+  }
+  if (input.anomalyTelemetryError) {
+    pushReason(
+      'degraded',
+      'anomaly_telemetry_error',
+      `Anomaly telemetry unavailable: ${input.anomalyTelemetryError}`,
+    );
+  } else if (input.anomalyTelemetryLoading) {
+    pushReason(
+      'awaiting',
+      'anomaly_telemetry_loading',
+      'Awaiting anomaly telemetry from /api/anomaly-stats',
     );
   }
   for (const reason of input.attentionReasons) {
@@ -290,6 +305,8 @@ export function OperationsPanel({
       vramPercent,
       activeQuarantines: anomalyTelemetry.quarantine.activeQuarantines,
       unshadowedHighFireDetectors: anomalyTelemetry.quarantine.unshadowedHighFireDetectors,
+      anomalyTelemetryError: anomalyTelemetry.error,
+      anomalyTelemetryLoading: anomalyTelemetry.loading,
       diagnosticFindings: diagnosticReport?.findings ?? [],
       controlPlane,
       healthError,
@@ -305,6 +322,8 @@ export function OperationsPanel({
       vramPercent,
       anomalyTelemetry.quarantine.activeQuarantines,
       anomalyTelemetry.quarantine.unshadowedHighFireDetectors,
+      anomalyTelemetry.error,
+      anomalyTelemetry.loading,
       diagnosticReport,
       controlPlane,
       healthError,
@@ -373,7 +392,9 @@ export function OperationsPanel({
             <span className="ops-health-summary__meta">
               {healthRollup.reasons.length === 0
                 ? 'All tracked signals nominal'
-                : `${healthRollup.reasons.length} active reason${healthRollup.reasons.length === 1 ? '' : 's'}`}
+                : healthRollup.level === 'awaiting'
+                  ? 'Checking tracked signals\u2026'
+                  : `${healthRollup.reasons.length} active reason${healthRollup.reasons.length === 1 ? '' : 's'}`}
             </span>
           </div>
           {healthRollup.reasons.length > 0 && (

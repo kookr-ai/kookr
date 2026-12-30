@@ -24,6 +24,7 @@ describe('CanonicalAuditLogView', () => {
     act(() => root.unmount());
     container.remove();
     useGuardedEventsStore.getState().clearEvents();
+    vi.restoreAllMocks();
     window.history.replaceState({}, '', '/');
   });
 
@@ -171,5 +172,59 @@ describe('CanonicalAuditLogView', () => {
     });
     expect(container.querySelectorAll('tbody tr')).toHaveLength(1);
     expect(window.location.search).toContain('audit=policy%3Az%3A1');
+  });
+
+  test('surfaces store hydration errors and unavailable states by default and recovers on Retry', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    fetchMock.mockRejectedValueOnce(new Error('audit backend down'));
+
+    await act(async () => {
+      await useGuardedEventsStore.getState().hydrateFromServer();
+    });
+    expect(useGuardedEventsStore.getState().hydrationStatus).toBe('error');
+    expect(useGuardedEventsStore.getState().hydrationError).toBe('audit backend down');
+
+    act(() => {
+      root.render(<CanonicalAuditLogView />);
+    });
+
+    const errBanner = container.querySelector('[data-testid="canonical-audit-empty-error"]');
+    expect(errBanner).not.toBeNull();
+    expect(errBanner?.textContent).toContain('Unable to load audit events');
+    expect(errBanner?.textContent).toContain('audit backend down');
+    expect(container.querySelector('[data-testid="canonical-audit-empty-ready"]')).toBeNull();
+    expect(container.textContent).not.toContain('Audit store ready — 0 guarded events recorded yet');
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ events: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    const retryBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Retry')!;
+    await act(async () => {
+      retryBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(useGuardedEventsStore.getState().hydrationStatus).toBe('ready');
+    expect(useGuardedEventsStore.getState().hydrationError).toBeNull();
+    expect(container.querySelector('[data-testid="canonical-audit-empty-ready"]')).not.toBeNull();
+    expect(container.textContent).toContain('Audit store ready — 0 guarded events recorded yet');
+
+    // HTTP 404 with audit_events_unavailable surfaces as unavailable, not ready.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'audit_events_unavailable' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    await act(async () => {
+      await useGuardedEventsStore.getState().hydrateFromServer();
+    });
+    expect(useGuardedEventsStore.getState().hydrationStatus).toBe('unavailable');
+    expect(container.textContent).toContain('Audit store unavailable');
   });
 });
