@@ -33,13 +33,19 @@ describe('playbook-hygiene', () => {
       description: 'One-time cleanup (24 Nov 2026)',
     });
     const parsedText = parseExpiredOneTimeDate(expiredText);
-    expect(parsedText?.toISOString()).toBe('2026-11-24T00:00:00.000Z');
+    expect(parsedText?.toISOString()).toBe('2026-11-24T23:59:59.999Z');
 
     const expiredIso = makePlaybook({
       id: 'tmp.md',
       body: 'Note: normal line\nexpires: 2026-10-01\n',
     });
-    expect(parseExpiredOneTimeDate(expiredIso)?.toISOString()).toBe('2026-10-01T00:00:00.000Z');
+    expect(parseExpiredOneTimeDate(expiredIso)?.toISOString()).toBe('2026-10-01T23:59:59.999Z');
+
+    const createdBeforeExpiry = makePlaybook({
+      id: 'future-expiry.md',
+      description: 'Created 2025-01-01 (expires: 2027-06-15)',
+    });
+    expect(parseExpiredOneTimeDate(createdBeforeExpiry)?.toISOString()).toBe('2027-06-15T23:59:59.999Z');
 
     const invalidDate = makePlaybook({ description: 'expires: 2026-02-31' });
     expect(parseExpiredOneTimeDate(invalidDate)).toBeNull();

@@ -59,7 +59,7 @@ describe('CanonicalAuditLogView', () => {
     });
 
     expect(container.querySelectorAll('tbody tr')).toHaveLength(2);
-    const region = container.querySelector('[role="region"][aria-label="Canonical audit log"]');
+    const region = container.querySelector('[role="region"][aria-label="Canonical audit log table"]');
     expect(region).not.toBeNull();
 
     // Sort by summary ascending

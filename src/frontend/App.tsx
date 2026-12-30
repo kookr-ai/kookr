@@ -82,6 +82,7 @@ import { UnifiedInboxView } from './components/inbox/UnifiedInboxView.js';
 import type { AuditLogSourceFilter } from './components/authoring/AuditLogMiniView.js';
 import type { QuickLaunchRepoOption, QuickLaunchSubmission } from './components/authoring/QuickLaunchDrawer.js';
 import type { Playbook } from '../shared/protocol.js';
+import { listSchedules } from './schedule-api.js';
 import { GlobalPauseAllButton } from './components/automation/SchedulesLifecycleView.js';
 import { QuotaPill } from './components/insights/QuotaPill.js';
 import { useAnomalyTelemetry } from './components/insights/detector-quarantine.js';
@@ -2193,6 +2194,11 @@ export function App() {
     openModal('quickLaunch');
   }, [openModal]);
   const handleSelectRoute = useCallback((route: AppRoute) => {
+    if (route === 'system') {
+      // Direct route navigation resets stale deep-link Audit Log filters.
+      setSystemAuditSource(undefined);
+      setSystemAuditRef(null);
+    }
     setActiveRoute(route);
     if (route === 'finished') {
       setMobileTab('findings');
@@ -2376,6 +2382,7 @@ export function App() {
       onOpenCostComparison={() => openModal('costComparison')}
       onOpenOutcomes={openDiagnostics}
       onInspectDetectorTrace={() => openDiagnostics()}
+      anomalyStats={anomalyTelemetry.stats}
       liveAgents={agents}
     />
   ) : activeRoute === 'system' ? (
@@ -2472,7 +2479,37 @@ export function App() {
             />
           }
           routeActions={
-            activeRoute === 'schedules' ? <GlobalPauseAllButton schedules={schedules} /> : undefined
+            activeRoute === 'schedules' ? (
+              <GlobalPauseAllButton
+                schedules={schedules}
+                onScheduleMutated={() => {
+                  void listSchedules()
+                    .then((res) => useKookrStore.getState().handleSchedules(res))
+                    .catch(() => {});
+                }}
+                onPaused={(result) => {
+                  if (result.dryRun) {
+                    handleAlert(
+                      '',
+                      `Dry-run: Global Pause All would pause ${result.pausedIds.length} active schedule(s) (audit #${result.auditRef}).`,
+                      'info',
+                    );
+                  } else if (result.failedIds.length > 0) {
+                    handleAlert(
+                      '',
+                      `Global Pause All paused ${result.pausedIds.length} schedule(s); ${result.failedIds.length} failed (audit #${result.auditRef}).`,
+                      'error',
+                    );
+                  } else {
+                    handleAlert(
+                      '',
+                      `Global Pause All paused ${result.pausedIds.length} schedule(s) (audit #${result.auditRef}).`,
+                      'info',
+                    );
+                  }
+                }}
+              />
+            ) : undefined
           }
           terminalFocusMode={terminalFocusMode}
           terminalFocusAvailable={wideDetailActive}

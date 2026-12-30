@@ -492,17 +492,13 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
       ? 0
       : null;
 
-  const pricedSpendUsd = claudeAgg
-    ? claudeAgg.totalCostUsd
-    : comparisonTotalUsd !== null && comparisonPricedCount > 0
-      ? comparisonTotalUsd
-      : ledgerTotalUsd;
+  const pricedSpendUsd = costComparison !== null
+    ? (comparisonPricedCount > 0 ? comparisonTotalUsd : null)
+    : ledgerTotalUsd;
 
-  const pricedTaskCount = claudeAgg
-    ? claudeAgg.pricedTaskCount
-    : comparisonPricedCount > 0
-      ? comparisonPricedCount
-      : (ledger?.quality.costKnownTasks ?? 0);
+  const pricedTaskCount = costComparison !== null
+    ? comparisonPricedCount
+    : (ledger?.quality.costKnownTasks ?? 0);
 
   const completedCount = ledger?.summary.completedTaskCount ?? null;
   const terminalCount = ledger?.summary.terminalTaskCount ?? null;
@@ -548,7 +544,7 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
   const tokenFootnote = comparisonInputTokens !== null && comparisonCacheReadTokens !== null
     ? formatCanonicalTokens(comparisonInputTokens, comparisonCacheReadTokens)
     : ledger !== null
-      ? formatCanonicalTokens(ledger.summary.totalInputTokens, 0)
+      ? `${formatTokens(Math.max(0, ledger.summary.totalInputTokens))} in \u00B7 cache rd unavailable`
       : 'No token breakdown yet';
 
   const feedback = ledger
@@ -563,10 +559,14 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
     .filter(Boolean)
     .join(' \u00B7 ');
 
+  const parityComparisonUsd = costComparison !== null
+    && (comparisonPricedCount > 0 || costComparison.perTask.length === 0)
+    ? comparisonTotalUsd
+    : null;
   const liveCompletedCount = liveAgents.filter((agent) => agent.taskStatus === 'completed').length;
   const parity = computeParityCheck({
-    ledgerTotalUsd: ledger ? ledger.summary.totalKnownCostUsd : null,
-    comparisonTotalUsd,
+    ledgerTotalUsd,
+    comparisonTotalUsd: parityComparisonUsd,
     ledgerCompletedCount: completedCount,
     liveCompletedCount: liveAgents.length > 0 ? liveCompletedCount : null,
   });

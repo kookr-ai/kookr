@@ -335,6 +335,7 @@ export interface InsightsRouteViewProps {
   onOpenCostComparison?: () => void;
   onOpenOutcomes?: () => void;
   onInspectDetectorTrace?: (detectorType: string) => void;
+  anomalyStats?: DetectionStats | null;
   liveAgents?: readonly AgentState[];
   children?: React.ReactNode;
 }
@@ -359,6 +360,7 @@ export function InsightsRouteView({
   onOpenCostComparison,
   onOpenOutcomes,
   onInspectDetectorTrace,
+  anomalyStats,
   liveAgents,
   children,
 }: InsightsRouteViewProps): React.ReactElement {
@@ -381,6 +383,7 @@ export function InsightsRouteView({
           onOpenCostComparison={onOpenCostComparison}
           onOpenDiagnostics={onOpenOutcomes}
           onInspectDetectorTrace={onInspectDetectorTrace}
+          anomalyStats={anomalyStats}
           liveAgents={liveAgents ?? agents}
         />
       </section>
@@ -633,7 +636,7 @@ export function SystemRouteView({
         stats={anomalyStats}
         send={send}
         onInspectTrace={onOpenDiagnostics ? () => onOpenDiagnostics() : undefined}
-        onOpenAuditLog={onOpenAuditLog ? (ref) => onOpenAuditLog(ref, 'policy') : undefined}
+        onOpenAuditLog={onOpenAuditLog ? (source) => onOpenAuditLog(undefined, source) : undefined}
       />
 
       <div data-testid="audit-log-mini-view">

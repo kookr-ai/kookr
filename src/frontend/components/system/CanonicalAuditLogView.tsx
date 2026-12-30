@@ -238,7 +238,7 @@ export function CanonicalAuditLogView({
           verification sign-offs, and guarded PR actions appear here.
         </div>
       ) : (
-        <div className="insights-table-region" role="region" aria-label="Canonical audit log">
+        <div className="insights-table-region" role="region" aria-label="Canonical audit log table">
           <table className="insights-table">
             <thead>
               <tr>

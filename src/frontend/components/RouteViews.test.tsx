@@ -210,4 +210,24 @@ describe('RouteViews', () => {
     expect(container.textContent).toContain('99%');
     expect(container.textContent).toContain('502 Bad Gateway');
   });
+
+  test('SystemRouteView forwards DetectorQuarantinePanel source without polluting auditRef', () => {
+    localStorage.clear();
+    const onOpenAuditLog = vi.fn();
+    act(() => {
+      root.render(
+        React.createElement(SystemRouteView, {
+          anomalyStats: { checks: { api_error: 100 }, fires: { api_error: 75 }, falsePositives: {} },
+          onOpenAuditLog,
+        }),
+      );
+    });
+    const restoreBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Restore');
+    expect(restoreBtn).toBeDefined();
+    act(() => restoreBtn!.click());
+    const openAuditBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Open Audit Log');
+    expect(openAuditBtn).toBeDefined();
+    act(() => openAuditBtn!.click());
+    expect(onOpenAuditLog).toHaveBeenCalledWith(undefined, 'policy');
+  });
 });

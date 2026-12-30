@@ -61,7 +61,7 @@ const DMY_TEXT_DATE_RE = /\b(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|A
 
 function buildValidUtcDate(year: number, monthIndex: number, day: number): Date | null {
   if (monthIndex < 0 || monthIndex > 11 || day < 1 || day > 31) return null;
-  const candidate = new Date(Date.UTC(year, monthIndex, day));
+  const candidate = new Date(Date.UTC(year, monthIndex, day, 23, 59, 59, 999));
   if (
     candidate.getUTCFullYear() !== year
     || candidate.getUTCMonth() !== monthIndex
@@ -73,15 +73,19 @@ function buildValidUtcDate(year: number, monthIndex: number, day: number): Date 
 }
 
 function parseDateFromMarkedLine(line: string): Date | null {
-  if (!EXPIRY_MARKER_RE.test(line)) return null;
+  const markerMatch = line.match(EXPIRY_MARKER_RE);
+  if (!markerMatch || markerMatch.index === undefined) return null;
+  // Inspect only text after the expiry marker so unrelated earlier dates
+  // (e.g. "Created 2025-01-01 (expires: 2027-01-01)") cannot trigger early archival.
+  const tail = line.slice(markerMatch.index + markerMatch[0].length);
 
-  const isoMatch = line.match(ISO_DATE_RE);
+  const isoMatch = tail.match(ISO_DATE_RE);
   if (isoMatch) {
     const date = buildValidUtcDate(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
     if (date) return date;
   }
 
-  const dmyMatch = line.match(DMY_TEXT_DATE_RE);
+  const dmyMatch = tail.match(DMY_TEXT_DATE_RE);
   if (dmyMatch) {
     const monthIndex = MONTH_INDEX[dmyMatch[2]!.toLowerCase()];
     if (monthIndex !== undefined) {

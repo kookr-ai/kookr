@@ -298,4 +298,113 @@ describe('insights-metrics', () => {
     expect(summary.kpis[3]?.value).toBe('2 / 2');
     expect(summary.kpis[3]?.footnote).toContain('Codex n=0 hidden');
   });
+
+  test('includes codex-cli spend when both agents have priced runs and avoids false $0 parity', () => {
+    const ledger = {
+      schemaVersion: 'outcome-ledger.v1',
+      generatedAt: '2026-12-30T01:56:00.000Z',
+      window: { value: '7d', start: '2026-12-23T00:00:00.000Z', end: '2026-12-30T01:56:00.000Z' },
+      scope: { kind: 'all' },
+      readiness: 'ready',
+      summary: {
+        taskCount: 7,
+        terminalTaskCount: 7,
+        completedTaskCount: 7,
+        cancelledTaskCount: 0,
+        terminatedTaskCount: 0,
+        activeTaskCount: 0,
+        completionRate: 1,
+        prTaskCount: 2,
+        verifiedTaskCount: 3,
+        thumbsUp: 0,
+        thumbsDown: 0,
+        feedbackCoverage: 0,
+        thumbsUpRate: null,
+        totalKnownCostUsd: 70,
+        totalInputTokens: 3000,
+        totalOutputTokens: 1000,
+      },
+      launchSourceMix: { total: 7, counts: { manual: 7, scheduled: 0, parent: 0, unknown: 0 }, shares: null },
+      comparison: { available: false, reason: 'no_previous_data' },
+      quality: {
+        costKnownTasks: 7,
+        zeroCostTasks: 0,
+        missingCostTasks: 0,
+        costCoverage: 1,
+        durationKnownTasks: 7,
+        durationCoverage: 1,
+        digestKnownCompletedTasks: 3,
+        digestCoverage: 3 / 7,
+        verificationKnownCompletedTasks: 3,
+        verificationCoverage: 3 / 7,
+        interventionKnownTasks: 7,
+        interventionCoverage: 1,
+        invalidTimestampTasks: 0,
+        noSessionTasks: 0,
+      },
+      byAgent: [],
+      findings: [],
+      tasks: [],
+      notes: [],
+    } satisfies OutcomeLedgerResponse;
+
+    const costComparison = {
+      scannedAt: '2026-12-30T01:56:00.000Z',
+      scanDurationMs: 12,
+      perPlaybook: [],
+      aggregate: {
+        'claude-code': {
+          agent: 'claude-code',
+          taskCount: 5,
+          pricedTaskCount: 5,
+          totalCostUsd: 50,
+          inputTokens: 2000,
+          outputTokens: 600,
+          cacheReadTokens: 100_000,
+          cacheWriteTokens: 0,
+          medianDurationMs: 1000,
+          p95DurationMs: 2000,
+          maxDurationMs: 3000,
+          thumbsUpRate: null,
+          thumbsCount: { up: 0, down: 0, none: 5 },
+        },
+        'codex-cli': {
+          agent: 'codex-cli',
+          taskCount: 2,
+          pricedTaskCount: 2,
+          totalCostUsd: 20,
+          inputTokens: 1000,
+          outputTokens: 400,
+          cacheReadTokens: 50_000,
+          cacheWriteTokens: 0,
+          medianDurationMs: 1000,
+          p95DurationMs: 2000,
+          maxDurationMs: 3000,
+          thumbsUpRate: null,
+          thumbsCount: { up: 0, down: 0, none: 2 },
+        },
+      },
+      perTask: [],
+      notes: [],
+    } satisfies CostComparisonResponse;
+
+    const combined = buildInsightsSummary({ window: '7d', ledger, costComparison });
+    expect(combined.kpis[1]?.label).toBe('PRICED SPEND');
+    expect(combined.kpis[1]?.value).toBe('$70.00');
+    expect(combined.kpis[2]?.badge.text).toBe('n=7');
+    expect(combined.parity.ok).toBe(true);
+
+    // Zero priced tasks with non-empty population must stay Awaiting parity data,
+    // and ledger-only token fallback must not fabricate cache rd 0.
+    const unpricedLedger: OutcomeLedgerResponse = {
+      ...ledger,
+      summary: { ...ledger.summary, totalKnownCostUsd: 0 },
+      quality: { ...ledger.quality, costKnownTasks: 0, missingCostTasks: 7, costCoverage: 0 },
+    };
+    const ledgerOnly = buildInsightsSummary({ window: '7d', ledger: unpricedLedger, costComparison: null });
+    expect(ledgerOnly.parity.statusLabel).toBe('Awaiting parity data');
+    expect(ledgerOnly.kpis[1]?.value).toBe('\u2014');
+    expect(ledgerOnly.kpis[2]?.footnote).toContain('cache rd unavailable');
+    expect(ledgerOnly.kpis[2]?.footnote).not.toContain('cache rd 0');
+  });
 });

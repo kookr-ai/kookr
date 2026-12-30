@@ -37,7 +37,8 @@ describe('detector-quarantine', () => {
     const result = evaluateDetectorQuarantine(stats, nowMs);
     expect(DETECTOR_QUARANTINE_THRESHOLD).toBe(0.2);
     expect(DETECTOR_QUARANTINE_MIN_CHECKS).toBe(20);
-    expect(result.detectorFireRateHigh).toBe(true);
+    // Auto-shadowed detector is muted from the TopBar health pill until TTL expiry or Restore.
+    expect(result.detectorFireRateHigh).toBe(false);
     expect(result.activeQuarantines.map((e) => e.detectorType)).toEqual(['api_error']);
     expect(result.activeQuarantines[0]?.ttlDays).toBe(7);
     expect(result.healthyDetectors.map((r) => r.detectorType)).toContain('needs_input');
@@ -87,10 +88,12 @@ describe('detector-quarantine', () => {
     expect(events[0]?.source).toBe('policy');
     expect(events[0]?.actor).toBe('operator');
 
-    // Still within cooldown -> stays unshadowed, flagged in unshadowedHighFireDetectors.
+    // Still within cooldown -> stays unshadowed, flagged in unshadowedHighFireDetectors,
+    // and re-raises detectorFireRateHigh so the health pill reflects the restored detector.
     const duringCooldown = evaluateDetectorQuarantine(noisyStats, t0 + 2 * DAY_MS);
     expect(duringCooldown.activeQuarantines).toEqual([]);
     expect(duringCooldown.unshadowedHighFireDetectors.map((r) => r.detectorType)).toEqual(['api_error']);
+    expect(duringCooldown.detectorFireRateHigh).toBe(true);
 
     // Past 7d TTL -> re-evaluated and shadowed again if still > 20%.
     const afterExpiry = evaluateDetectorQuarantine(noisyStats, t0 + 8 * DAY_MS);

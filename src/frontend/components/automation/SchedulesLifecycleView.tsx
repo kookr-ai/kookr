@@ -27,6 +27,7 @@ import { formatScheduleRollupLine, scheduleNextRunLabel } from '../../schedule-f
 import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
 import { PlaybookUsageTracker, matchesUsageKey } from '../../store/playbook-usage.js';
 import { Badge, Button, Icon, Switch } from '../ui/index.js';
+import { countUnpricedLiveAgents } from '../insights/insights-metrics.js';
 import {
   formatBranchDriftChip,
   partitionPlaybooksByHygiene,
@@ -320,7 +321,8 @@ export function SchedulesLifecycleView({
   recentPlaybookIds: recentProp,
   hideHeaderPauseAll = false,
 }: SchedulesLifecycleViewProps) {
-  const nowMs = nowMsProp ?? Date.now();
+  const [mountNowMs] = useState(() => Date.now());
+  const nowMs = nowMsProp ?? mountNowMs;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const playbookCardRefs = useRef<Array<HTMLElement | null>>([]);
 
@@ -494,13 +496,18 @@ export function SchedulesLifecycleView({
   const handleScheduleResume = useCallback(async (schedule: ScheduleResponse) => {
     const breakerRecord = pausedScheduleIds[schedule.id];
     const matchingIncident = incidents.find((item) => item.targetId === schedule.id && item.reason !== null);
-    if (breakerRecord && matchingIncident && !dryRunPreviewedIds[matchingIncident.id]) {
-      setSelectedIncidentId(matchingIncident.id);
-      setStatusNotice({
-        tone: 'warning',
-        text: `Run Dry-Run Preview in the timeline panel before resuming "${schedule.name}".`,
-      });
-      return;
+    if (breakerRecord) {
+      // Fail closed even if the original incident rotated out of the 50-item ring buffer.
+      if (!matchingIncident || !dryRunPreviewedIds[matchingIncident.id]) {
+        if (matchingIncident) setSelectedIncidentId(matchingIncident.id);
+        setStatusNotice({
+          tone: 'warning',
+          text: matchingIncident
+            ? `Run Dry-Run Preview in the timeline panel before resuming "${schedule.name}".`
+            : `Original breaker incident rotated out — review live host telemetry and run Dry-Run Preview before resuming "${schedule.name}".`,
+        });
+        return;
+      }
     }
 
     setBusyScheduleId(schedule.id);
@@ -529,15 +536,22 @@ export function SchedulesLifecycleView({
   const handleDryRunPreviewButton = useCallback(() => {
     if (selectedIncident) {
       const preview = buildDryRunResumePreview(selectedIncident, RESUME_CAP_BUMP_USD);
-      const { auditRef } = markDryRunPreviewed(selectedIncident.id, {
-        capBumpUsd: RESUME_CAP_BUMP_USD,
-        label: selectedIncident.targetName,
-      });
       setPreviewResult(preview);
-      setStatusNotice({
-        tone: preview.readyToResume ? 'ok' : 'warning',
-        text: `Dry-Run Preview recorded (audit #${auditRef}). ${preview.readyToResume ? 'Resume unlocked.' : 'Review flagged checks before resuming.'}`,
-      });
+      if (preview.readyToResume) {
+        const { auditRef } = markDryRunPreviewed(selectedIncident.id, {
+          capBumpUsd: RESUME_CAP_BUMP_USD,
+          label: selectedIncident.targetName,
+        });
+        setStatusNotice({
+          tone: 'ok',
+          text: `Dry-Run Preview clear (audit #${auditRef}). Resume unlocked.`,
+        });
+      } else {
+        setStatusNotice({
+          tone: 'warning',
+          text: 'Dry-Run Preview flagged blocking checks; Resume remains locked until conditions clear.',
+        });
+      }
       return;
     }
 
@@ -694,8 +708,8 @@ export function SchedulesLifecycleView({
         </div>
       </header>
 
-      <div className="w3-auto-tabbar" role="tablist" aria-label="Automation lifecycle views">
-        <div className="w3-auto-tabs">
+      <div className="w3-auto-tabbar">
+        <div className="w3-auto-tabs" role="tablist" aria-label="Automation lifecycle views">
           <button
             type="button"
             role="tab"
@@ -726,7 +740,7 @@ export function SchedulesLifecycleView({
           >
             Dormant (<span className="tnum">{partition.dormant.length}</span>)
           </button>
-          <span className="w3-auto-tab-divider" aria-hidden="true" />
+          <span className="w3-auto-tab-divider" role="presentation" aria-hidden="true" />
           <button
             type="button"
             role="tab"
@@ -1092,6 +1106,9 @@ export function SchedulesLifecycleView({
               <span aria-hidden="true">·</span>
               <span>
                 Live spend: <strong>{`$${Math.max(0, liveHost.totalAgentSpendUsd).toFixed(2)}`}</strong>
+                {countUnpricedLiveAgents(agents).agyUnpriced > 0
+                  ? ' (+ unpriced AGY)'
+                  : ''}
               </span>
             </div>
           )}

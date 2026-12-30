@@ -15,6 +15,7 @@ import { PipelineStarvationPanel } from '../PipelineStarvationPanel.js';
 import { SessionHealthPanel } from '../SessionHealthPanel.js';
 import { CanonicalAuditLogView } from '../system/CanonicalAuditLogView.js';
 import { DetectorQuarantinePanel } from '../system/DetectorQuarantinePanel.js';
+import type { DetectionStats } from './detector-quarantine.js';
 import { Badge, Button } from '../ui/index.js';
 import { buildInsightsSummary, type DeltaTone } from './insights-metrics.js';
 
@@ -35,6 +36,8 @@ export interface InsightsViewProps {
   onOpenDiagnostics?: () => void;
   /** Optional callback when operator clicks `Inspect trace` on a quarantined detector. */
   onInspectDetectorTrace?: (detectorType: string) => void;
+  /** Optional shared detector telemetry to avoid duplicate polling. */
+  anomalyStats?: DetectionStats | null;
   /** Live agents used to count unpriced AGY runs honestly (never `$0.00`). */
   liveAgents?: readonly AgentState[];
   className?: string;
@@ -400,6 +403,7 @@ export function InsightsView({
   onOpenCostComparison,
   onOpenDiagnostics,
   onInspectDetectorTrace,
+  anomalyStats,
   liveAgents = [],
   className,
 }: InsightsViewProps): React.ReactElement {
@@ -506,16 +510,16 @@ export function InsightsView({
           >
             Audit Log (canonical)
           </button>
-          {onOpenOss && (
-            <button
-              type="button"
-              className="insights-subnav__tab"
-              onClick={onOpenOss}
-            >
-              OSS
-            </button>
-          )}
         </div>
+        {onOpenOss && (
+          <button
+            type="button"
+            className="insights-subnav__tab"
+            onClick={onOpenOss}
+          >
+            OSS
+          </button>
+        )}
 
         <div className="insights-subnav__meta">
           <Badge
@@ -618,6 +622,7 @@ export function InsightsView({
               </div>
               <DetectorQuarantinePanel
                 compact
+                stats={anomalyStats}
                 send={send}
                 onInspectTrace={onInspectDetectorTrace}
                 onOpenAuditLog={() => selectTab('audit')}
@@ -645,6 +650,7 @@ export function InsightsView({
               )}
             </div>
             <DetectorQuarantinePanel
+              stats={anomalyStats}
               send={send}
               onInspectTrace={onInspectDetectorTrace}
               onOpenAuditLog={() => selectTab('audit')}

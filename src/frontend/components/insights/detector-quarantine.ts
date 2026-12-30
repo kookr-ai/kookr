@@ -19,6 +19,13 @@ import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
 export const DETECTOR_QUARANTINE_THRESHOLD = NOISY_DETECTOR_THRESHOLD;
 export const DETECTOR_QUARANTINE_MIN_CHECKS = 20;
 export const DETECTOR_QUARANTINE_STORAGE_KEY = 'kookr:detector-quarantine:v1';
+const QUARANTINE_UPDATED_EVENT = 'kookr:detector-quarantine-updated';
+
+function emitQuarantineUpdated(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event(QUARANTINE_UPDATED_EVENT));
+  }
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -277,7 +284,9 @@ export function evaluateDetectorQuarantine(
     activeQuarantines,
     healthyDetectors,
     unshadowedHighFireDetectors,
-    detectorFireRateHigh: activeQuarantines.length > 0 || unshadowedHighFireDetectors.length > 0,
+    // Auto-shadowed detectors mute the TopBar health pill until TTL expiry or
+    // manual Restore; restored-but-still-noisy detectors keep the pill degraded.
+    detectorFireRateHigh: unshadowedHighFireDetectors.length > 0,
     maxFireRate,
   };
 }
@@ -302,6 +311,7 @@ export function restoreQuarantinedDetector(
   };
   map[detectorType] = updated;
   saveQuarantineMap(map, storage);
+  emitQuarantineUpdated();
 
   const label = getDetectorLabel(detectorType);
   const pct = (existing.fireRate * 100).toFixed(1);
@@ -350,6 +360,7 @@ export function setQuarantineTtl(
   };
   map[detectorType] = updated;
   saveQuarantineMap(map, storage);
+  emitQuarantineUpdated();
 
   const label = getDetectorLabel(detectorType);
   useGuardedEventsStore.getState().recordEvent({
@@ -439,8 +450,14 @@ export function useAnomalyTelemetry(
         void load();
       }
     };
+    const handleQuarantineUpdated = () => {
+      setVersion((v) => v + 1);
+    };
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibility);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener(QUARANTINE_UPDATED_EVENT, handleQuarantineUpdated);
     }
 
     return () => {
@@ -449,12 +466,21 @@ export function useAnomalyTelemetry(
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibility);
       }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(QUARANTINE_UPDATED_EVENT, handleQuarantineUpdated);
+      }
     };
   }, [intervalMs, enabled, version]);
 
   const quarantine = evaluateDetectorQuarantine(stats, Date.now(), {
-    persist: stats !== null,
+    persist: false,
   });
+
+  useEffect(() => {
+    if (stats !== null) {
+      evaluateDetectorQuarantine(stats, Date.now(), { persist: true });
+    }
+  }, [stats, version]);
 
   return {
     stats,
