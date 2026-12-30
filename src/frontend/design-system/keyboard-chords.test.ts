@@ -6,8 +6,10 @@ import {
   ESCAPE_PRIORITY_ORDER,
   G_CHORD_TIMEOUT_MS,
   G_NAV_CHORDS,
+  SCOPED_CHORD_REGISTRY,
   createGChordController,
   findCanonicalChordConflicts,
+  findScopedChordConflicts,
   getGNavChordForTarget,
   isAnyGChordArmed,
   isBannedKillChord,
@@ -26,6 +28,31 @@ import {
 describe('canonical keyboard chord map', () => {
   test('has zero collisions across g-nav and global chords', () => {
     expect(findCanonicalChordConflicts()).toEqual([]);
+  });
+
+  test('exports a conflict-free SCOPED_CHORD_REGISTRY derived from canonical maps', () => {
+    expect(findScopedChordConflicts()).toEqual([]);
+    const ids = new Set(SCOPED_CHORD_REGISTRY.map((entry) => entry.id));
+    for (const nav of G_NAV_CHORDS) {
+      expect(ids.has(`g-nav-${nav.key}`)).toBe(true);
+    }
+    expect(ids.has('command-bus')).toBe(true);
+    expect(ids.has('stop-kill')).toBe(true);
+    expect(ids.has('modal-escape')).toBe(true);
+    expect(ids.has('terminal-escape-passthrough')).toBe(true);
+
+    // Detector rejects duplicate (scope, chord), banned Shift+X, and plain single-key input/terminal chords.
+    expect(findScopedChordConflicts([
+      { id: 'a', scope: 'list', chord: 'r', label: 'A', action: 'A', priority: 1, suppressedInEditable: true },
+      { id: 'b', scope: 'list', chord: 'R', label: 'B', action: 'B', priority: 1, suppressedInEditable: true },
+    ])).toHaveLength(1);
+    expect(findScopedChordConflicts([
+      { id: 'ban', scope: 'global', chord: 'Shift+X', label: 'Kill', action: 'Kill', priority: 1, suppressedInEditable: true },
+    ])).toHaveLength(1);
+    expect(findScopedChordConflicts([
+      { id: 'inp', scope: 'input', chord: 'j', label: 'Down', action: 'Down', priority: 1, suppressedInEditable: false },
+      { id: 'term', scope: 'terminal', chord: 'Space', label: 'Peek', action: 'Peek', priority: 1, suppressedInEditable: false },
+    ])).toHaveLength(2);
   });
 
   test('covers every canonical g-nav chord and exposes all 8 in the Command Bus grid', () => {
@@ -176,6 +203,33 @@ describe('createGChordController', () => {
     expect(ctrl.handleKeyDown({ key: 'g' }, 5000)).toBeNull();
     expect(ctrl.handleKeyDown({ key: 'X', shiftKey: true }, 5100)).toBeNull();
     expect(ctrl.isArmed(5150)).toBe(false);
+  });
+
+  test('suppresses g-leader and follow-up chords across every editable and terminal target kind', () => {
+    const editableTargets: Array<[string, EventTarget]> = [
+      ['input', { tagName: 'INPUT' } as unknown as EventTarget],
+      ['textarea', { tagName: 'TEXTAREA' } as unknown as EventTarget],
+      ['select', { tagName: 'SELECT' } as unknown as EventTarget],
+      ['role=combobox', { tagName: 'DIV', getAttribute: (n: string) => (n === 'role' ? 'combobox' : null) } as unknown as EventTarget],
+      ['role=textbox', { tagName: 'DIV', getAttribute: (n: string) => (n === 'role' ? 'textbox' : null) } as unknown as EventTarget],
+      ['contenteditable', { tagName: 'DIV', getAttribute: (n: string) => (n === 'contenteditable' ? 'true' : null) } as unknown as EventTarget],
+      ['.xterm', { tagName: 'DIV', classList: { contains: (c: string) => c === 'xterm' } } as unknown as EventTarget],
+      ['.terminal-xterm', { tagName: 'DIV', classList: { contains: (c: string) => c === 'terminal-xterm' } } as unknown as EventTarget],
+    ];
+
+    const ctrl = createGChordController(G_CHORD_TIMEOUT_MS);
+    for (const [, target] of editableTargets) {
+      // Pressing `g` inside an editable target never arms the leader.
+      expect(ctrl.handleKeyDown({ key: 'g', target }, 1000)).toBeNull();
+      expect(ctrl.isArmed(1050)).toBe(false);
+      expect(isAnyGChordArmed(1050)).toBe(false);
+
+      // Arming outside and pressing the follow-up key inside disarms without navigating.
+      expect(ctrl.handleKeyDown({ key: 'g' }, 2000)).toBeNull();
+      expect(ctrl.isArmed(2050)).toBe(true);
+      expect(ctrl.handleKeyDown({ key: 'r', target }, 2100)).toBeNull();
+      expect(ctrl.isArmed(2150)).toBe(false);
+    }
   });
 });
 

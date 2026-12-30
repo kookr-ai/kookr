@@ -572,4 +572,35 @@ describe('inbox-model', () => {
     expect(ids).toContain('coordinator:cf-unlinked');
     expect(result.items.find((item) => item.id === 'coordinator:cf-unlinked')?.isGlobal).toBe(true);
   });
+
+  test('links multi-task coordinator findings to the matched project task rather than taskIds[0]', () => {
+    const result = buildUnifiedInboxItems({
+      findings: [],
+      agents: [
+        makeAgent({
+          agentId: 'kookr-agent',
+          taskId: 'task-kookr',
+          projectId: 'github.com/kookr-ai/kookr',
+          projectDisplayLabel: 'kookr',
+        }),
+      ],
+      coordinator: {
+        findings: [
+          {
+            id: 'cf-multi',
+            kind: 'duplicate_cluster',
+            title: 'Cluster with ended first task and live kookr task',
+            taskIds: ['task-other-ended', 'task-kookr'],
+            evidenceCount: 2,
+          },
+        ],
+        summary: { activeFindings: 1 },
+      } as unknown as Parameters<typeof buildUnifiedInboxItems>[0]['coordinator'],
+      selectedProject: 'github.com/kookr-ai/kookr',
+      nowMs: NOW,
+    });
+
+    const coord = result.items.find((item) => item.id === 'coordinator:cf-multi');
+    expect(coord?.taskId).toBe('task-kookr');
+  });
 });

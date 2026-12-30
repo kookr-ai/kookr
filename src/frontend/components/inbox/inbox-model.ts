@@ -682,10 +682,10 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
     if (selectedProject && resolvedProjectIds.length > 0 && !matchesSelectedProject(selectedProject, resolvedProjectIds)) {
       continue;
     }
-    const linkedTaskId = finding.taskIds[0];
     const matchedAgent = resolvedAgents.find((agent) =>
       selectedProject ? Boolean(agent.projectId && matchesSelectedProject(selectedProject, [agent.projectId])) : true,
     ) ?? resolvedAgents[0];
+    const linkedTaskId = matchedAgent?.taskId ?? finding.taskIds[0];
     const humanizedTitle = humanizeInboxSummary(finding.title);
     const missingLiveAgent = !matchedAgent;
     const kindLabel = finding.kind === 'duplicate_cluster' ? 'Duplicates' : 'Orphan Blocker';

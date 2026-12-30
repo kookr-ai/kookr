@@ -77,12 +77,13 @@ describe('OssProductivityView empty-state first-contribution CTA', () => {
     document.body.innerHTML = '';
   });
 
-  function render() {
+  function render(overrides: Partial<React.ComponentProps<typeof OssProductivityView>> = {}) {
     act(() => {
       root.render(
         React.createElement(OssProductivityView, {
           onClose,
           onBrowsePlaybooks,
+          ...overrides,
         }),
       );
     });
@@ -140,5 +141,86 @@ describe('OssProductivityView empty-state first-contribution CTA', () => {
     expect(container.querySelector('.oss-repo-table')).toBeTruthy();
     expect(container.textContent).not.toContain('Browse playbooks');
     expect(container.querySelector('a.oss-productivity-empty-docs-link')).toBeNull();
+  });
+
+  test('embedded mode renders inline without modal overlay, close button, or Escape handler', () => {
+    render({ embedded: true });
+
+    const panel = container.querySelector('[data-testid="oss-embedded-panel"]');
+    expect(panel).toBeTruthy();
+    expect(panel?.tagName).toBe('SECTION');
+    expect(panel?.getAttribute('aria-label')).toBe('OSS Contribution Productivity');
+    expect(container.querySelector('.dialog-overlay')).toBeNull();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector('[aria-modal]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Close"]')).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    const browse = Array.from(container.querySelectorAll('button'))
+      .find((button) => button.textContent?.trim() === 'Browse playbooks');
+    act(() => {
+      browse!.click();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onBrowsePlaybooks).toHaveBeenCalledTimes(1);
+  });
+
+  test('hide zero-activity repos toggle filters rows and wraps table in focusable scroll region', () => {
+    const recentAt = new Date().toISOString();
+    useKookrStore.setState({
+      ossAttempts: [
+        {
+          ...mkPr({ repo: 'active/repo', prNumber: 7, state: 'merged' }),
+          createdAt: recentAt,
+          updatedAt: recentAt,
+          history: [mkObs('merged', recentAt)],
+        },
+      ],
+      ossRegistryActiveRepos: ['active/repo', 'quiet/repo-a', 'quiet/repo-b'],
+    });
+    render({ embedded: true });
+
+    const tableRegion = container.querySelector<HTMLElement>('[role="region"][aria-label="Per-repo OSS breakdown"]');
+    expect(tableRegion).toBeTruthy();
+    expect(tableRegion!.tabIndex).toBe(0);
+
+    const rowsBefore = container.querySelectorAll('.oss-repo-table tbody tr');
+    expect(rowsBefore).toHaveLength(3);
+    expect(container.querySelector('[data-testid="oss-hidden-zero-note"]')).toBeNull();
+
+    const toggle = container.querySelector<HTMLInputElement>('[data-testid="oss-hide-zero-toggle"]')!;
+    act(() => {
+      toggle.click();
+    });
+
+    const rowsAfter = Array.from(container.querySelectorAll('.oss-repo-table tbody tr'));
+    expect(rowsAfter).toHaveLength(1);
+    expect(rowsAfter[0]!.textContent).toContain('active/repo');
+    expect(container.querySelector('[data-testid="oss-hidden-zero-note"]')?.textContent).toBe(
+      'Hiding 2 zero-activity repos',
+    );
+  });
+
+  test('hide zero-activity repos toggle shows clear message when all repos have zero activity', () => {
+    useKookrStore.setState({
+      ossRegistryActiveRepos: ['quiet/repo-a'],
+    });
+    render({ embedded: true });
+
+    const toggle = container.querySelector<HTMLInputElement>('[data-testid="oss-hide-zero-toggle"]')!;
+    act(() => {
+      toggle.click();
+    });
+
+    expect(container.querySelector('[data-testid="oss-hidden-zero-note"]')?.textContent).toBe(
+      'Hiding 1 zero-activity repo',
+    );
+    expect(container.querySelector('.oss-repo-table tbody')?.textContent).toContain(
+      'All repos in this window have zero activity.',
+    );
   });
 });

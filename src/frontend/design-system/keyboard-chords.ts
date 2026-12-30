@@ -485,6 +485,229 @@ export function findCanonicalChordConflicts(): string[] {
   return conflicts;
 }
 
+export type ChordScope = 'global' | 'list' | 'terminal' | 'modal' | 'input';
+
+export interface ScopedChordEntry {
+  id: string;
+  scope: ChordScope;
+  chord: string;
+  label: string;
+  action: string;
+  priority: number;
+  when?: string;
+  suppressedInEditable: boolean;
+}
+
+const GLOBAL_CHORD_SCOPE_META: Record<
+  GlobalChordDef['id'],
+  { scope: ChordScope; priority: number; when?: string; suppressedInEditable: boolean }
+> = {
+  'command-bus': { scope: 'global', priority: 100, suppressedInEditable: false },
+  'launch-drawer': { scope: 'global', priority: 90, suppressedInEditable: true },
+  'zen-focus': { scope: 'global', priority: 80, suppressedInEditable: true },
+  'next-task': { scope: 'global', priority: 80, suppressedInEditable: true },
+  'prev-task': { scope: 'global', priority: 80, suppressedInEditable: true },
+  'stop-kill': { scope: 'global', priority: 90, suppressedInEditable: true },
+  'quick-peek': {
+    scope: 'list',
+    priority: 50,
+    when: 'focused card or empty Command Bus input',
+    suppressedInEditable: true,
+  },
+  'multi-select': {
+    scope: 'list',
+    priority: 50,
+    when: 'focused card',
+    suppressedInEditable: true,
+  },
+  submit: {
+    scope: 'input',
+    priority: 70,
+    when: 'active form or launch drawer',
+    suppressedInEditable: false,
+  },
+  'launch-keep-open': {
+    scope: 'input',
+    priority: 70,
+    when: 'launch drawer',
+    suppressedInEditable: false,
+  },
+};
+
+function deriveConflictLabel(entry: ChordConflictEntry): string {
+  return entry.action.split(' (')[0] ?? entry.action;
+}
+
+function buildContextualListEntries(): ScopedChordEntry[] {
+  const entries: ScopedChordEntry[] = [];
+  for (const conflict of CHORD_CONFLICT_MAP) {
+    if (conflict.scope === 'Global') continue;
+    // Plain `x` is already registered from GLOBAL_CHORDS ('multi-select').
+    if (conflict.chord.toLowerCase() === 'x') continue;
+    if (conflict.chord === 'j / k') {
+      entries.push(
+        {
+          id: `${conflict.id}-down`,
+          scope: 'list',
+          chord: 'j',
+          label: 'Move focus down',
+          action: 'Move focus down (Shift+J extends selection)',
+          priority: 40,
+          when: conflict.scope,
+          suppressedInEditable: true,
+        },
+        {
+          id: `${conflict.id}-up`,
+          scope: 'list',
+          chord: 'k',
+          label: 'Move focus up',
+          action: 'Move focus up (Shift+K extends selection)',
+          priority: 40,
+          when: conflict.scope,
+          suppressedInEditable: true,
+        },
+      );
+      continue;
+    }
+    entries.push({
+      id: conflict.id,
+      scope: 'list',
+      chord: conflict.chord,
+      label: deriveConflictLabel(conflict),
+      action: conflict.action,
+      priority: 40,
+      when: conflict.scope,
+      suppressedInEditable: true,
+    });
+  }
+  return entries;
+}
+
+const ZEN_FOCUS_CHORD = GLOBAL_CHORDS.find((entry) => entry.id === 'zen-focus');
+
+/**
+ * Single-source-of-truth scoped chord registry derived live from
+ * `G_NAV_CHORDS`, `GLOBAL_CHORDS`, `CHORD_CONFLICT_MAP`, and `ESCAPE_PRIORITY_ORDER`.
+ */
+export const SCOPED_CHORD_REGISTRY: readonly ScopedChordEntry[] = [
+  ...GLOBAL_CHORDS.map((entry): ScopedChordEntry => {
+    const meta = GLOBAL_CHORD_SCOPE_META[entry.id];
+    return {
+      id: entry.id,
+      scope: meta.scope,
+      chord: entry.chord,
+      label: entry.label,
+      action: entry.description,
+      priority: meta.priority,
+      ...(meta.when ? { when: meta.when } : {}),
+      suppressedInEditable: meta.suppressedInEditable,
+    };
+  }),
+  ...G_NAV_CHORDS.map((entry): ScopedChordEntry => ({
+    id: `g-nav-${entry.key}`,
+    scope: 'global',
+    chord: entry.chord,
+    label: entry.label,
+    action: `Navigate to ${entry.label}`,
+    priority: 70,
+    suppressedInEditable: true,
+  })),
+  ...buildContextualListEntries(),
+  {
+    id: 'modal-escape',
+    scope: 'modal',
+    chord: 'Esc',
+    label: 'Close dialog',
+    action: `Unwind highest active layer (${ESCAPE_PRIORITY_ORDER[0]})`,
+    priority: 100,
+    when: 'modal open',
+    suppressedInEditable: false,
+  },
+  {
+    id: 'modal-confirm',
+    scope: 'modal',
+    chord: 'Enter',
+    label: 'Confirm dialog',
+    action: 'Confirm or submit active dialog',
+    priority: 60,
+    when: 'modal open',
+    suppressedInEditable: false,
+  },
+  {
+    id: 'terminal-escape-passthrough',
+    scope: 'terminal',
+    chord: 'Esc',
+    label: 'Terminal Escape passthrough',
+    action: `Fallback layer (${ESCAPE_PRIORITY_ORDER[ESCAPE_PRIORITY_ORDER.length - 1]}) passes Escape to xterm`,
+    priority: 10,
+    when: 'xterm focused and no higher layer open',
+    suppressedInEditable: false,
+  },
+  ...(ZEN_FOCUS_CHORD
+    ? [
+        {
+          id: 'terminal-zen-focus',
+          scope: 'terminal' as const,
+          chord: ZEN_FOCUS_CHORD.chord,
+          label: ZEN_FOCUS_CHORD.label,
+          action: ZEN_FOCUS_CHORD.description,
+          priority: 80,
+          when: 'xterm focused',
+          suppressedInEditable: false,
+        },
+      ]
+    : []),
+] as const;
+
+function normalizeScopedChord(chord: string): string {
+  return chord.trim().toLowerCase().replace(/\s*\+\s*/g, '+').replace(/\s+/g, ' ');
+}
+
+function isPlainSingleKeyChord(rawChord: string, normalizedChord: string): boolean {
+  if (rawChord === ' ' || normalizedChord === 'space') return true;
+  return normalizedChord.length === 1;
+}
+
+/**
+ * Validate a scoped chord registry for:
+ *   1. Duplicate normalized `(scope, chord)` bindings.
+ *   2. Banned `Shift+X` kill chords.
+ *   3. Plain single-key chords left active (`suppressedInEditable: false`)
+ *      in `input` or `terminal` scopes.
+ */
+export function findScopedChordConflicts(
+  registry: readonly ScopedChordEntry[] = SCOPED_CHORD_REGISTRY,
+): string[] {
+  const conflicts: string[] = [];
+  const seen = new Map<string, string>();
+
+  for (const entry of registry) {
+    const normalized = normalizeScopedChord(entry.chord);
+    if (normalized === 'shift+x' || entry.chord.trim() === 'X') {
+      conflicts.push(`Banned kill chord "${entry.chord}" registered on "${entry.id}"`);
+    }
+    if (
+      (entry.scope === 'input' || entry.scope === 'terminal')
+      && !entry.suppressedInEditable
+      && isPlainSingleKeyChord(entry.chord, normalized)
+    ) {
+      conflicts.push(
+        `Plain single-key chord "${entry.chord}" in scope "${entry.scope}" must set suppressedInEditable: true ("${entry.id}")`,
+      );
+    }
+    const key = `${entry.scope}::${normalized}`;
+    if (seen.has(key)) {
+      conflicts.push(
+        `Duplicate (${entry.scope}, "${entry.chord}") chord (${seen.get(key)} vs ${entry.id})`,
+      );
+    } else {
+      seen.set(key, entry.id);
+    }
+  }
+
+  return conflicts;
+}
+
 export interface GChordController {
   /** Feed a keydown event; returns the matched target when a chord completes. */
   handleKeyDown: (event: KeyboardEventLike & { target?: EventTarget | null }, nowMs?: number) => NavChordTarget | null;

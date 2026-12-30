@@ -316,5 +316,11 @@
       min-width: 44px;
       min-height: 44px;
     }
+
+    /* Hide desktop keyboard hints on coarse-pointer mobile devices (I-08). */
+    .footer-status-bar__hints,
+    .footer-status-bar__sep--hints {
+      display: none;
+    }
   }
 }

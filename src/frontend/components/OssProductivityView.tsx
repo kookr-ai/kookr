@@ -20,11 +20,14 @@ import {
 } from '../oss-trends.js';
 import { OssWeeklyBars } from './OssWeeklyBars.js';
 import { OssTrendsErrorBoundary } from './OssTrendsErrorBoundary.js';
+import '../styles/features-r3-oss-achievements.css';
 
 interface Props {
   onClose: () => void;
   /** Close this panel and open Launch on the Playbooks tab. */
-  onBrowsePlaybooks: () => void;
+  onBrowsePlaybooks?: () => void;
+  /** Render inline inside a route tabpanel without modal dialog chrome or focus traps. */
+  embedded?: boolean;
 }
 
 /** OSS-extension / tracking setup in the published hooks guide. */
@@ -202,12 +205,80 @@ function formatDateTime(iso: string): string {
   }
 }
 
-export function OssProductivityView({ onClose, onBrowsePlaybooks }: Props) {
-  const dialogRef = useRef<HTMLDivElement>(null);
+export function OssProductivityView({ onClose, onBrowsePlaybooks, embedded = false }: Props) {
   const titleId = useId();
+
+  if (embedded) {
+    return (
+      <section
+        className="oss-embedded-panel"
+        data-testid="oss-embedded-panel"
+        aria-label="OSS Contribution Productivity"
+      >
+        <OssProductivityContent
+          onClose={onClose}
+          onBrowsePlaybooks={onBrowsePlaybooks}
+          embedded
+          titleId={titleId}
+        />
+      </section>
+    );
+  }
+
+  return (
+    <OssProductivityModal
+      onClose={onClose}
+      onBrowsePlaybooks={onBrowsePlaybooks}
+      titleId={titleId}
+    />
+  );
+}
+
+function OssProductivityModal({
+  onClose,
+  onBrowsePlaybooks,
+  titleId,
+}: {
+  onClose: () => void;
+  onBrowsePlaybooks?: () => void;
+  titleId: string;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
   useEscapeToClose(onClose);
   useDialogFocus({ dialogRef });
 
+  return (
+    <div className="dialog-overlay" onClick={onClose}>
+      <div
+        className="dialog oss-productivity-dialog"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        ref={dialogRef}
+      >
+        <OssProductivityContent
+          onClose={onClose}
+          onBrowsePlaybooks={onBrowsePlaybooks}
+          embedded={false}
+          titleId={titleId}
+        />
+      </div>
+    </div>
+  );
+}
+
+function OssProductivityContent({
+  onClose,
+  onBrowsePlaybooks,
+  embedded,
+  titleId,
+}: {
+  onClose: () => void;
+  onBrowsePlaybooks?: () => void;
+  embedded: boolean;
+  titleId: string;
+}) {
   const {
     ossAttempts,
     ossRegistryActiveRepos,
@@ -231,6 +302,7 @@ export function OssProductivityView({ onClose, onBrowsePlaybooks }: Props) {
   })));
 
   const [timeWindow, setTimeWindow] = useState<TimeWindow>('30d');
+  const [hideZeroRepos, setHideZeroRepos] = useState(false);
 
   useEffect(() => {
     void fetchOssAttempts();
@@ -241,8 +313,6 @@ export function OssProductivityView({ onClose, onBrowsePlaybooks }: Props) {
     () => filterByWindow(ossAttempts, timeWindow),
     [ossAttempts, timeWindow],
   );
-
-  const prs = useMemo(() => prRecords(windowed), [windowed]);
 
   const trends = useMemo(
     () => computeOssTrends(ossAttempts, timeWindow, Date.now()),
@@ -259,18 +329,20 @@ export function OssProductivityView({ onClose, onBrowsePlaybooks }: Props) {
     [windowed, ossTruncatedRepos, ossRegistryActiveRepos],
   );
 
+  const hiddenZeroCount = useMemo(
+    () => repoRows.filter((row) => row.opened === 0).length,
+    [repoRows],
+  );
+
+  const visibleRepoRows = useMemo(
+    () => (hideZeroRepos ? repoRows.filter((row) => row.opened > 0) : repoRows),
+    [repoRows, hideZeroRepos],
+  );
+
   const feed = useMemo(() => computeLifecycleFeed(windowed), [windowed]);
 
   return (
-    <div className="dialog-overlay" onClick={onClose}>
-      <div
-        className="dialog oss-productivity-dialog"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        ref={dialogRef}
-      >
+    <>
         <div className="oss-productivity-header">
           <div>
             <h2 id={titleId} className="oss-productivity-title">OSS Contribution Productivity</h2>
@@ -300,7 +372,9 @@ export function OssProductivityView({ onClose, onBrowsePlaybooks }: Props) {
             >
               {ossRefreshLoading ? 'Refreshing…' : 'Refresh'}
             </button>
-            <button className="dialog-close" onClick={onClose} aria-label="Close">&times;</button>
+            {!embedded && (
+              <button className="dialog-close" onClick={onClose} aria-label="Close">&times;</button>
+            )}
           </div>
         </div>
 
@@ -344,8 +418,8 @@ export function OssProductivityView({ onClose, onBrowsePlaybooks }: Props) {
                 type="button"
                 className="btn-primary"
                 onClick={() => {
-                  onClose();
-                  onBrowsePlaybooks();
+                  if (!embedded) onClose();
+                  onBrowsePlaybooks?.();
                 }}
               >
                 Browse playbooks
@@ -434,50 +508,81 @@ export function OssProductivityView({ onClose, onBrowsePlaybooks }: Props) {
             </OssTrendsErrorBoundary>
 
             <section className="oss-per-repo">
-              <h3>Per-repo breakdown</h3>
-              <table className="oss-repo-table">
-                <thead>
-                  <tr>
-                    <th>Repo</th>
-                    <th className="num">Opened</th>
-                    <th className="num">Merged</th>
-                    <th className="num">Closed</th>
-                    <th className="num">Open</th>
-                    <th className="num">Stale</th>
-                    <th className="num">Merge rate</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {repoRows.length === 0 ? (
-                    <tr><td colSpan={7} className="oss-empty-row">No PR records in this window.</td></tr>
-                  ) : (
-                    repoRows.map((row) => (
-                      <tr key={row.repo}>
-                        <td>
-                          {row.repo}
-                          {row.truncated && (
-                            <span className="oss-truncation-warning" title="gh pr list returned exactly 100 items — older PRs may not be visible">
-                              {' '}⚠ possibly truncated
-                            </span>
-                          )}
-                        </td>
-                        <td className="num">{row.opened}</td>
-                        <td className="num">{row.merged}</td>
-                        <td className="num">{row.closed}</td>
-                        <td className="num">{row.open}</td>
-                        <td className="num">
-                          {row.stale > 0 ? (
-                            <span className="oss-stale-count">{row.stale}</span>
-                          ) : (
-                            row.stale
-                          )}
-                        </td>
-                        <td className="num">{formatPercent(row.mergeRate)}</td>
-                      </tr>
-                    ))
+              <div className="oss-per-repo-header">
+                <h3>Per-repo breakdown</h3>
+                <div className="oss-per-repo-controls">
+                  {hideZeroRepos && hiddenZeroCount > 0 && (
+                    <span className="oss-filter-note" data-testid="oss-hidden-zero-note">
+                      Hiding {hiddenZeroCount} zero-activity repo{hiddenZeroCount === 1 ? '' : 's'}
+                    </span>
                   )}
-                </tbody>
-              </table>
+                  <label className="oss-filter-toggle">
+                    <input
+                      type="checkbox"
+                      data-testid="oss-hide-zero-toggle"
+                      checked={hideZeroRepos}
+                      onChange={(e) => setHideZeroRepos(e.target.checked)}
+                    />
+                    <span>Hide zero-activity repos</span>
+                  </label>
+                </div>
+              </div>
+              <div
+                className="oss-repo-table-scroll"
+                tabIndex={0}
+                role="region"
+                aria-label="Per-repo OSS breakdown"
+              >
+                <table className="oss-repo-table">
+                  <thead>
+                    <tr>
+                      <th>Repo</th>
+                      <th className="num">Opened</th>
+                      <th className="num">Merged</th>
+                      <th className="num">Closed</th>
+                      <th className="num">Open</th>
+                      <th className="num">Stale</th>
+                      <th className="num">Merge rate</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleRepoRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="oss-empty-row">
+                          {repoRows.length > 0 && hideZeroRepos
+                            ? 'All repos in this window have zero activity.'
+                            : 'No PR records in this window.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleRepoRows.map((row) => (
+                        <tr key={row.repo}>
+                          <td>
+                            {row.repo}
+                            {row.truncated && (
+                              <span className="oss-truncation-warning" title="gh pr list returned exactly 100 items — older PRs may not be visible">
+                                {' '}⚠ possibly truncated
+                              </span>
+                            )}
+                          </td>
+                          <td className="num">{row.opened}</td>
+                          <td className="num">{row.merged}</td>
+                          <td className="num">{row.closed}</td>
+                          <td className="num">{row.open}</td>
+                          <td className="num">
+                            {row.stale > 0 ? (
+                              <span className="oss-stale-count">{row.stale}</span>
+                            ) : (
+                              row.stale
+                            )}
+                          </td>
+                          <td className="num">{formatPercent(row.mergeRate)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </section>
 
             <section className="oss-feed">
@@ -541,8 +646,7 @@ export function OssProductivityView({ onClose, onBrowsePlaybooks }: Props) {
             </section>
           </>
         )}
-      </div>
-    </div>
+    </>
   );
 }
 

@@ -546,6 +546,34 @@ export function App() {
   // mobile the Task tab unmounts FindingsPanel — without that, the nonce
   // bump would land on a missing rail.
   const [activeRoute, setActiveRoute] = useState<AppRoute>('tasks');
+  const [insightsSubTab, setInsightsSubTab] = useState<'insights' | 'oss'>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('tab') === 'oss' ? 'oss' : 'insights';
+    } catch {
+      return 'insights';
+    }
+  });
+  const syncInsightsTabQuery = useCallback((tab: 'insights' | 'oss') => {
+    try {
+      const url = new URL(window.location.href);
+      if (tab === 'oss') {
+        url.searchParams.set('tab', 'oss');
+      } else if (url.searchParams.get('tab') === 'oss') {
+        url.searchParams.delete('tab');
+      } else {
+        return;
+      }
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // Ignore unavailable history APIs in minimal test hosts.
+    }
+  }, []);
+  const openOssTab = useCallback(() => {
+    setInsightsSubTab('oss');
+    setActiveRoute('insights');
+    syncInsightsTabQuery('oss');
+  }, [syncInsightsTabQuery]);
   const [relayStatus, setRelayStatus] = useState<'ok' | 'error' | 'unknown' | 'disabled'>('unknown');
   const [relayErrorDetail, setRelayErrorDetail] = useState<string | undefined>(undefined);
   const [systemAuditSource, setSystemAuditSource] = useState<AuditLogSourceFilter | undefined>(undefined);
@@ -2106,7 +2134,7 @@ export function App() {
       setCoordinatorExplicitlyOpened(true);
       setShowCoordinatorFindings((value) => !value);
     } },
-    { id: 'oss', label: 'OSS contribution productivity', section: 'view', keywords: ['open source', 'contributions'], run: toggleOssView },
+    { id: 'oss', label: 'OSS contribution productivity', section: 'view', keywords: ['open source', 'contributions'], run: openOssTab },
     { id: 'launch', label: 'Launch task', section: 'tools', keywords: ['spawn', 'new task'], run: () => {
       openLaunchFromPalette('manual', 'command_palette');
     } },
@@ -2619,13 +2647,25 @@ export function App() {
   ) : activeRoute === 'insights' ? (
     <InsightsRouteView
       send={send}
-      activeTab="insights"
+      activeTab={insightsSubTab}
       onTabChange={(tab) => {
-        if (tab === 'system') setActiveRoute('system');
-        else if (tab === 'audit') openAuditLog(undefined, 'all');
-        else setActiveRoute('insights');
+        if (tab === 'system') {
+          syncInsightsTabQuery('insights');
+          setActiveRoute('system');
+        } else if (tab === 'audit') {
+          syncInsightsTabQuery('insights');
+          openAuditLog(undefined, 'all');
+        } else if (tab === 'oss') {
+          setInsightsSubTab('oss');
+          setActiveRoute('insights');
+          syncInsightsTabQuery('oss');
+        } else {
+          setInsightsSubTab('insights');
+          setActiveRoute('insights');
+          syncInsightsTabQuery('insights');
+        }
       }}
-      onOpenOss={toggleOssView}
+      onBrowsePlaybooks={() => openLaunchFromPalette('playbooks', 'oss_empty_cta')}
       onOpenCostComparison={() => openModal('costComparison')}
       onOpenOutcomes={openDiagnostics}
       onInspectDetectorTrace={() => openDiagnostics()}

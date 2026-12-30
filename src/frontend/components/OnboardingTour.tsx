@@ -53,7 +53,7 @@ export const ONBOARDING_CARDS: Card[] = [
           </a>
         </p>
         <p className="onboarding-card-footer-hint">
-          You can re-open this tour from the <strong>?</strong> Help button at the top right anytime.
+          You can re-open this tour anytime by pressing <strong>?</strong> or searching Help &amp; shortcuts in <strong>Ctrl+K</strong>.
         </p>
       </>
     ),

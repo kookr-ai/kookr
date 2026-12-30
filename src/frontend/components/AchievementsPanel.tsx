@@ -13,6 +13,7 @@ import {
   type ShortcutBindingMap,
 } from '../../shared/contracts/shortcut-bindings.js';
 import { ShortcutKeys } from './ShortcutKeys.js';
+import '../styles/features-r3-oss-achievements.css';
 
 interface Props {
   onClose: () => void;
@@ -41,6 +42,65 @@ function formatDate(iso: string): string {
 
 function defaultShortcutBindings(): ShortcutBindingMap {
   return getDefaultShortcutBindings(detectShortcutPlatform());
+}
+
+function CategoryIcon({ category }: { category: AchievementDefinition['category'] }) {
+  switch (category) {
+    case 'first-steps':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+        </svg>
+      );
+    case 'feature-discovery':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+        </svg>
+      );
+    case 'multi-agent':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="8" r="6" />
+          <path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11" />
+        </svg>
+      );
+    case 'easter-egg':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
+          <path d="M5 3v4" />
+          <path d="M3 5h4" />
+        </svg>
+      );
+  }
+}
+
+function StreakIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z" />
+    </svg>
+  );
+}
+
+function CheckCircleIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="m9 12 2 2 4-4" />
+    </svg>
+  );
+}
+
+function LockIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
+  );
 }
 
 export function AchievementsPanel({ onClose, send, shortcutBindings = defaultShortcutBindings() }: Props) {
@@ -183,58 +243,71 @@ export function AchievementsPanel({ onClose, send, shortcutBindings = defaultSho
           </div>
         )}
 
-        <div className="achievements-body">
+        <div
+          className="achievements-body"
+          tabIndex={0}
+          role="region"
+          aria-label="Achievements list"
+        >
           {CATEGORY_ORDER.map((cat) => {
             const items = grouped.get(cat)!;
             if (items.length === 0) return null;
             return (
               <div key={cat} className="achievements-category">
                 <h4>{CATEGORY_LABELS[cat]}</h4>
-                {items.map((a) => {
-                  const unlocked = a.id in achievements;
-                  const isEasterEgg = a.category === 'easter-egg';
-                  return (
-                    <div key={a.id} className={`achievement-item ${unlocked ? 'unlocked' : 'locked'}`}>
-                      <span className="achievement-emoji">{a.emoji}</span>
-                      <div className="achievement-info">
-                        <span className="achievement-name">
-                          {a.name}
-                          {a.id === 'iron-streak' && streak.currentStreak > 0 && !unlocked && (
-                            <span className="achievement-streak"> \ud83d\udd25 {streak.currentStreak} day{streak.currentStreak === 1 ? '' : 's'}</span>
+                <div className="achievements-grid">
+                  {items.map((a) => {
+                    const unlocked = a.id in achievements;
+                    const isEasterEgg = a.category === 'easter-egg';
+                    return (
+                      <div key={a.id} className={`achievement-item ${unlocked ? 'unlocked' : 'locked'}`}>
+                        <span className="achievement-emoji achievement-icon">
+                          <CategoryIcon category={a.category} />
+                        </span>
+                        <div className="achievement-info">
+                          <span className="achievement-name">
+                            {a.name}
+                            {a.id === 'iron-streak' && streak.currentStreak > 0 && !unlocked && (
+                              <span className="achievement-streak">
+                                <StreakIcon />
+                                <span>{streak.currentStreak} day{streak.currentStreak === 1 ? '' : 's'}</span>
+                              </span>
+                            )}
+                          </span>
+                          <span className="achievement-desc">
+                            {unlocked || !isEasterEgg ? a.description : 'A surprise awaits...'}
+                          </span>
+                          {!unlocked && a.tier && (
+                            <span className="achievement-tier-progress">
+                              {Math.min(counters[a.tier.counterKey] ?? 0, a.tier.target)} / {a.tier.target}
+                              <span className="achievement-tier-bar">
+                                <span
+                                  className="achievement-tier-bar-fill"
+                                  style={{ width: `${Math.min(100, ((counters[a.tier.counterKey] ?? 0) / a.tier.target) * 100)}%` }}
+                                />
+                              </span>
+                            </span>
                           )}
-                        </span>
-                        <span className="achievement-desc">
-                          {unlocked || !isEasterEgg ? a.description : 'A surprise awaits...'}
-                        </span>
-                        {!unlocked && a.tier && (
-                          <span className="achievement-tier-progress">
-                            {Math.min(counters[a.tier.counterKey] ?? 0, a.tier.target)} / {a.tier.target}
-                            <span className="achievement-tier-bar">
-                              <span
-                                className="achievement-tier-bar-fill"
-                                style={{ width: `${Math.min(100, ((counters[a.tier.counterKey] ?? 0) / a.tier.target) * 100)}%` }}
-                              />
+                          {unlocked ? (
+                            <span className="achievement-meta earned">
+                              Earned {formatDate(achievements[a.id])}
                             </span>
-                          </span>
-                        )}
-                        {unlocked ? (
-                          <span className="achievement-meta earned">
-                            Earned {formatDate(achievements[a.id])}
-                          </span>
-                        ) : (
-                          a.hint && (
-                            <span className="achievement-meta hint">
-                              Hint: {a.hint}
-                            </span>
-                          )
-                        )}
+                          ) : (
+                            a.hint && (
+                              <span className="achievement-meta hint">
+                                Hint: {a.hint}
+                              </span>
+                            )
+                          )}
+                        </div>
+                        <span className="achievement-status">
+                          {unlocked ? <CheckCircleIcon /> : <LockIcon />}
+                          <span className="sr-only">{unlocked ? 'Unlocked' : 'Locked'}</span>
+                        </span>
                       </div>
-                      <span className="achievement-status">
-                        {unlocked ? '\u2713' : '\u{1F512}'}
-                      </span>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             );
           })}
