@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
 import {
   DETECTOR_QUARANTINE_MIN_CHECKS,
@@ -9,10 +11,13 @@ import {
   evaluateDetectorQuarantine,
   formatTtlRemaining,
   getLiveForwardBaselineIso,
+  hydrateDetectorQuarantine,
   isAuthOrOutageDetector,
   restoreQuarantinedDetector,
   setQuarantineTtl,
   shouldNotifyInboxLiveForward,
+  useAnomalyTelemetry,
+  type AnomalyTelemetryResult,
   type DetectionStats,
 } from './detector-quarantine.js';
 
@@ -178,5 +183,89 @@ describe('detector-quarantine', () => {
     expect(shouldNotifyInboxLiveForward('api_error', restoreMs)).toBe(false);
     // New findings after baseline do notify.
     expect(shouldNotifyInboxLiveForward('api_error', restoreMs + 1)).toBe(true);
+  });
+
+  test('hydrateDetectorQuarantine re-evaluates locally without re-fetching /api/anomaly-stats', async () => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    let latest: AnomalyTelemetryResult | null = null;
+    const statsPayload: DetectionStats = {
+      checks: { api_error: 100 },
+      fires: { api_error: 50 },
+      falsePositives: {},
+    };
+    const now = Date.now();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/anomaly-stats') {
+        return new Response(JSON.stringify(statsPayload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/detector-quarantine') {
+        return new Response(JSON.stringify({
+          entries: {
+            api_error: {
+              detectorType: 'api_error',
+              fireRate: 0.5,
+              fires: 50,
+              checks: 100,
+              shadowedAtIso: new Date(now - 60_000).toISOString(),
+              expiresAtIso: new Date(now + 7 * DAY_MS).toISOString(),
+              ttlDays: 7,
+              restoredAtIso: new Date(now - 30_000).toISOString(),
+            },
+          },
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    function Harness() {
+      latest = useAnomalyTelemetry(60_000, true);
+      return null;
+    }
+
+    try {
+      await act(async () => {
+        root.render(React.createElement(Harness));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const statsCallsBefore = () =>
+        fetchMock.mock.calls.filter(([url]) => String(url) === '/api/anomaly-stats').length;
+      expect(statsCallsBefore()).toBe(1);
+      expect(latest!.detectorFireRateHigh).toBe(false);
+
+      await act(async () => {
+        await hydrateDetectorQuarantine();
+        await Promise.resolve();
+      });
+
+      // Local quarantine update re-evaluates the cached stats (raising the
+      // restored noisy detector) without aborting or repeating /api/anomaly-stats.
+      expect(statsCallsBefore()).toBe(1);
+      expect(latest!.detectorFireRateHigh).toBe(true);
+
+      // Explicit refresh still fetches /api/anomaly-stats again.
+      await act(async () => {
+        latest!.refresh();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(statsCallsBefore()).toBe(2);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
   });
 });

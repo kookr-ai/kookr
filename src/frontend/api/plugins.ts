@@ -21,23 +21,58 @@ import type {
   PluginVersionStatus,
 } from '../../shared/contracts/plugin-version.js';
 
+let inFlightPlugins: Promise<ApiResult<PluginsReadModel>> | null = null;
+
+function clearInFlightPlugins(): void {
+  inFlightPlugins = null;
+}
+
+/**
+ * Drop any shared in-flight `GET /api/plugins` promise so the next read hits
+ * the server. Exported for test isolation.
+ */
+export function resetPluginsFetchCacheForTests(): void {
+  clearInFlightPlugins();
+}
+
+function mutateAndInvalidate<T>(request: Promise<T>): Promise<T> {
+  clearInFlightPlugins();
+  return request.finally(clearInFlightPlugins);
+}
+
 /**
  * Fleet Plugin Manager API client (RFC Layer 1). Parses the body before
  * inspecting `ok` so an error payload can accompany a non-2xx response.
+ *
+ * Concurrent callers share one in-flight request (for example TopBar and
+ * PluginInstallBanner mounting together). The slot clears as soon as the
+ * request settles or a plugin mutation runs, so later refreshes always fetch
+ * fresh server state.
  */
-export async function getPlugins(): Promise<ApiResult<PluginsReadModel>> {
-  const res = await apiFetch('/api/plugins');
-  const body = (await res.json()) as PluginsReadModel;
-  return { ok: res.ok, status: res.status, body };
+export function getPlugins(): Promise<ApiResult<PluginsReadModel>> {
+  if (inFlightPlugins) return inFlightPlugins;
+  const promise = (async () => {
+    const res = await apiFetch('/api/plugins');
+    const body = (await res.json()) as PluginsReadModel;
+    return { ok: res.ok, status: res.status, body };
+  })().finally(() => {
+    if (inFlightPlugins === promise) {
+      inFlightPlugins = null;
+    }
+  });
+  inFlightPlugins = promise;
+  return promise;
 }
 
 /** Update one plugin via `POST /api/plugins/:id/update`. */
 export function updatePlugin(
   id: string,
 ): Promise<ApiResult<PluginUpdateOutcome | PluginActionError | null>> {
-  return fetchResult<PluginUpdateOutcome | PluginActionError>(
-    `/api/plugins/${encodeURIComponent(id)}/update`,
-    { method: 'POST' },
+  return mutateAndInvalidate(
+    fetchResult<PluginUpdateOutcome | PluginActionError>(
+      `/api/plugins/${encodeURIComponent(id)}/update`,
+      { method: 'POST' },
+    ),
   );
 }
 
@@ -51,9 +86,11 @@ const JSON_HEADERS = { 'content-type': 'application/json' } as const;
 export function ownSessionSetEnablement(
   req: OwnSessionEnablementRequest,
 ): Promise<ApiResult<OwnSessionEnablementResult | OwnSessionActionError | null>> {
-  return fetchResult<OwnSessionEnablementResult | OwnSessionActionError>(
-    '/api/plugins/own-session/enablement',
-    { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(req) },
+  return mutateAndInvalidate(
+    fetchResult<OwnSessionEnablementResult | OwnSessionActionError>(
+      '/api/plugins/own-session/enablement',
+      { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(req) },
+    ),
   );
 }
 
@@ -61,9 +98,11 @@ export function ownSessionSetEnablement(
 export function ownSessionInstall(
   req: OwnSessionInstallRequest,
 ): Promise<ApiResult<OwnSessionActionResult | OwnSessionActionError | null>> {
-  return fetchResult<OwnSessionActionResult | OwnSessionActionError>(
-    '/api/plugins/own-session/install',
-    { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(req) },
+  return mutateAndInvalidate(
+    fetchResult<OwnSessionActionResult | OwnSessionActionError>(
+      '/api/plugins/own-session/install',
+      { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(req) },
+    ),
   );
 }
 
@@ -104,9 +143,11 @@ export function setAutoUpdatePolicy(
   pluginId: string,
   policy: AutoUpdatePolicy,
 ): Promise<ApiResult<AutoUpdateActionResult | AutoUpdateActionError | null>> {
-  return fetchResult<AutoUpdateActionResult | AutoUpdateActionError>(
-    `/api/plugins/${encodeURIComponent(pluginId)}/auto-update`,
-    { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ policy }) },
+  return mutateAndInvalidate(
+    fetchResult<AutoUpdateActionResult | AutoUpdateActionError>(
+      `/api/plugins/${encodeURIComponent(pluginId)}/auto-update`,
+      { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ policy }) },
+    ),
   );
 }
 
@@ -114,9 +155,11 @@ export function setAutoUpdatePolicy(
 export function evaluateAutoUpdate(
   pluginId: string,
 ): Promise<ApiResult<AutoUpdateActionResult | AutoUpdateActionError | null>> {
-  return fetchResult<AutoUpdateActionResult | AutoUpdateActionError>(
-    `/api/plugins/${encodeURIComponent(pluginId)}/auto-update/evaluate`,
-    { method: 'POST' },
+  return mutateAndInvalidate(
+    fetchResult<AutoUpdateActionResult | AutoUpdateActionError>(
+      `/api/plugins/${encodeURIComponent(pluginId)}/auto-update/evaluate`,
+      { method: 'POST' },
+    ),
   );
 }
 
@@ -124,9 +167,11 @@ export function evaluateAutoUpdate(
 export function rollbackAutoUpdate(
   pluginId: string,
 ): Promise<ApiResult<AutoUpdateActionResult | AutoUpdateActionError | null>> {
-  return fetchResult<AutoUpdateActionResult | AutoUpdateActionError>(
-    `/api/plugins/${encodeURIComponent(pluginId)}/auto-update/rollback`,
-    { method: 'POST' },
+  return mutateAndInvalidate(
+    fetchResult<AutoUpdateActionResult | AutoUpdateActionError>(
+      `/api/plugins/${encodeURIComponent(pluginId)}/auto-update/rollback`,
+      { method: 'POST' },
+    ),
   );
 }
 
@@ -134,15 +179,19 @@ export function rollbackAutoUpdate(
 export function dismissAutoUpdateBanner(
   pluginId: string,
 ): Promise<ApiResult<AutoUpdateActionResult | AutoUpdateActionError | null>> {
-  return fetchResult<AutoUpdateActionResult | AutoUpdateActionError>(
-    `/api/plugins/${encodeURIComponent(pluginId)}/auto-update/dismiss-banner`,
-    { method: 'POST' },
+  return mutateAndInvalidate(
+    fetchResult<AutoUpdateActionResult | AutoUpdateActionError>(
+      `/api/plugins/${encodeURIComponent(pluginId)}/auto-update/dismiss-banner`,
+      { method: 'POST' },
+    ),
   );
 }
 
 /** Install the kookr-toolkit plugin via `POST /api/plugins/install` (slice 1d). */
 export function installToolkitPlugin(): Promise<ApiResult<PluginInstallResult | PluginUpdateError | null>> {
-  return fetchResult<PluginInstallResult | PluginUpdateError>('/api/plugins/install', { method: 'POST' });
+  return mutateAndInvalidate(
+    fetchResult<PluginInstallResult | PluginUpdateError>('/api/plugins/install', { method: 'POST' }),
+  );
 }
 
 /**

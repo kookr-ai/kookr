@@ -1,21 +1,70 @@
 import { apiFetch, fetchJson, fetchResult, type ApiResult } from './client.js';
 
+interface RawSettingsResponse {
+  ok: boolean;
+  status: number;
+  body: unknown;
+  hasParseError: boolean;
+  parseError: unknown;
+}
+
+let inFlightSettings: Promise<RawSettingsResponse> | null = null;
+
+function clearInFlightSettings(): void {
+  inFlightSettings = null;
+}
+
+/**
+ * Drop any shared in-flight `GET /api/settings` promise so the next read hits
+ * the server. Exported for test isolation.
+ */
+export function resetSettingsFetchCacheForTests(): void {
+  clearInFlightSettings();
+}
+
+// Share one in-flight GET across concurrent mount readers (App, DetailPanel,
+// LucyTypedInput) while preserving each wrapper's JSON parse semantics.
+function loadSettingsRaw(): Promise<RawSettingsResponse> {
+  if (inFlightSettings) return inFlightSettings;
+  const promise = (async (): Promise<RawSettingsResponse> => {
+    const res = await apiFetch('/api/settings');
+    try {
+      const body = (await res.json()) as unknown;
+      return { ok: res.ok, status: res.status, body, hasParseError: false, parseError: undefined };
+    } catch (parseError) {
+      return { ok: res.ok, status: res.status, body: null, hasParseError: true, parseError };
+    }
+  })().finally(() => {
+    if (inFlightSettings === promise) {
+      inFlightSettings = null;
+    }
+  });
+  inFlightSettings = promise;
+  return promise;
+}
+
 /**
  * GET server settings, parsing the body regardless of status (matching the
  * settings dialog's `fetch().then(r => r.json())`). Callers that must react to
  * a failure use {@link getSettingsSnapshot} instead.
  */
 export async function getSettings<T>(): Promise<T> {
-  const res = await apiFetch('/api/settings');
-  return (await res.json()) as T;
+  const result = await loadSettingsRaw();
+  if (result.hasParseError) throw result.parseError;
+  return result.body as T;
 }
 
 /**
  * GET server settings as a status envelope for best-effort readers (e.g. the
  * detail panel's reply-snippet hydration) that skip the body on a non-2xx.
  */
-export function getSettingsSnapshot<T>(): Promise<ApiResult<T | null>> {
-  return fetchResult<T>('/api/settings');
+export async function getSettingsSnapshot<T>(): Promise<ApiResult<T | null>> {
+  const result = await loadSettingsRaw();
+  return {
+    ok: result.ok,
+    status: result.status,
+    body: result.hasParseError ? null : (result.body as T | null),
+  };
 }
 
 /**
@@ -40,9 +89,10 @@ export async function getSpeechServiceKokoroVoices(): Promise<string[]> {
  * settings on success.
  */
 export function saveSettings<T>(updated: unknown): Promise<ApiResult<T>> {
+  clearInFlightSettings();
   return fetchJson<T>('/api/settings', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(updated),
-  });
+  }).finally(clearInFlightSettings);
 }

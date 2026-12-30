@@ -5,10 +5,12 @@ import {
   type RecentPromptEntry,
 } from '../shared/contracts/recent-prompts.js';
 
+const PLAYBOOK_CONTEXT_HEADER_PREFIX = '> _Kookr playbook context — ';
+
 /** The task fields the projection reads. Keeps callers from passing whole stores. */
 export type RecentPromptTask = Pick<
   Task,
-  'prompt' | 'userPrompt' | 'cwd' | 'createdAt' | 'provenance'
+  'prompt' | 'userPrompt' | 'cwd' | 'createdAt' | 'provenance' | 'playbookId' | 'playbookSource'
 >;
 
 export interface SelectRecentManualPromptsOptions {
@@ -28,6 +30,24 @@ export interface SelectRecentManualPromptsOptions {
 /** Default cwd normalizer: trim and drop trailing slashes. No filesystem access. */
 function defaultNormalizeCwd(cwd: string): string {
   return cwd.trim().replace(/\/+$/, '');
+}
+
+/**
+ * Returns true when a task's display prompt is a rendered playbook body rather
+ * than text the operator typed. UI playbook launches still get
+ * `provenance.kind === 'manual'`, and launch copies the full rendered playbook
+ * (often 100+ KB) into `userPrompt`. Keep a playbook-linked task only when it
+ * carries a distinct `userPrompt` that differs from the rendered `prompt` and
+ * does not begin with Kookr's playbook context header.
+ */
+function isRenderedPlaybookPrompt(task: RecentPromptTask): boolean {
+  if (!task.playbookId && !task.playbookSource) return false;
+  const rawUserPrompt = task.userPrompt?.trim();
+  if (!rawUserPrompt) return true;
+  const userDisplay = displayPromptForTask({ prompt: '', userPrompt: rawUserPrompt }).trim();
+  if (userDisplay.startsWith(PLAYBOOK_CONTEXT_HEADER_PREFIX)) return true;
+  const promptDisplay = displayPromptForTask({ prompt: task.prompt }).trim();
+  return userDisplay === promptDisplay;
 }
 
 interface PromptGroup {
@@ -50,6 +70,8 @@ interface PromptGroup {
  * still ranked into repo A's group when A is the query cwd, rather than being
  * homed at B and evicted):
  *  1. keep `provenance.kind === 'manual'` tasks with a non-empty display prompt,
+ *     excluding rendered playbook bodies (playbook-linked tasks with no distinct
+ *     `userPrompt`),
  *  2. sort by `createdAt` descending,
  *  3. group by display text; per group keep the most-recent occurrence for
  *     `cwd`/`at`, and set `cwdMatch` if ANY occurrence's canonical cwd equals the
@@ -68,7 +90,7 @@ export function selectRecentManualPrompts(
   const queryCwd = options.cwd?.trim() ? normalize(options.cwd) : undefined;
 
   const manual = tasks
-    .filter((t) => t.provenance?.kind === 'manual')
+    .filter((t) => t.provenance?.kind === 'manual' && !isRenderedPlaybookPrompt(t))
     .map((t) => ({ task: t, prompt: displayPromptForTask(t).trim() }))
     .filter((entry) => entry.prompt.length > 0);
 

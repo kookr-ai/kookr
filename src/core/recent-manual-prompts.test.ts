@@ -8,6 +8,8 @@ interface TaskParts {
   cwd?: string;
   createdAt: number; // epoch ms, for readable fixtures
   kind?: TaskProvenanceKind;
+  playbookId?: string;
+  playbookSource?: RecentPromptTask['playbookSource'];
 }
 
 function task(parts: TaskParts): RecentPromptTask {
@@ -17,6 +19,8 @@ function task(parts: TaskParts): RecentPromptTask {
     cwd: parts.cwd ?? '/repo',
     createdAt: new Date(parts.createdAt),
     ...(parts.kind !== undefined ? { provenance: { kind: parts.kind } } : {}),
+    ...(parts.playbookId !== undefined ? { playbookId: parts.playbookId } : {}),
+    ...(parts.playbookSource !== undefined ? { playbookSource: parts.playbookSource } : {}),
   } as RecentPromptTask;
 }
 
@@ -144,5 +148,50 @@ describe('selectRecentManualPrompts', () => {
 
   test('empty input returns empty', () => {
     expect(selectRecentManualPrompts([], { limit: 20 })).toEqual([]);
+  });
+
+  test('excludes rendered playbook bodies while keeping distinct user prompts', () => {
+    const renderedBody = '> _Kookr playbook context — you are executing the **big** playbook._\n\n' + 'x'.repeat(121_000);
+    const guardedRenderedBody =
+      'You are currently in the git worktree `/repo`.\n' +
+      '- Do NOT commit to main.\n\n' +
+      renderedBody;
+    const tasks = [
+      // Missing userPrompt on a playbook task -> excluded.
+      task({ prompt: renderedBody, createdAt: 10, kind: 'manual', playbookId: 'big.md' }),
+      // userPrompt matches the rendered playbook prompt (after guardrail stripping) -> excluded.
+      task({
+        prompt: guardedRenderedBody,
+        userPrompt: renderedBody,
+        createdAt: 9,
+        kind: 'manual',
+        playbookId: 'big.md',
+      }),
+      // Playbook-linked via playbookSource alone with context header -> excluded.
+      task({
+        prompt: renderedBody,
+        userPrompt: renderedBody,
+        createdAt: 8,
+        kind: 'manual',
+        playbookSource: {
+          id: 'big.md',
+          scope: 'plugin',
+          sourceCwd: '/plugin/playbooks',
+          sourceDigest: 'abc123',
+        },
+      }),
+      // Playbook-linked task with a distinct concise userPrompt -> kept.
+      task({
+        prompt: renderedBody,
+        userPrompt: 'fix login redirect bug',
+        createdAt: 7,
+        kind: 'manual',
+        playbookId: 'wrapper.md',
+      }),
+      // Regular manual prompt -> kept.
+      task({ userPrompt: 'write regression test', createdAt: 6, kind: 'manual' }),
+    ];
+    const out = selectRecentManualPrompts(tasks, { limit: 20 });
+    expect(out.map((e) => e.prompt)).toEqual(['fix login redirect bug', 'write regression test']);
   });
 });
