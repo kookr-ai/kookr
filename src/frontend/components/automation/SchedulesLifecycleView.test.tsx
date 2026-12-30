@@ -1,0 +1,260 @@
+// @vitest-environment happy-dom
+
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { Playbook, ScheduleResponse } from '../../../shared/protocol.js';
+import { setScheduleEnabled } from '../../schedule-api.js';
+import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
+import { useRuntimeBreakerStore } from './runtime-circuit-breakers.js';
+import { GlobalPauseAllButton, SchedulesLifecycleView } from './SchedulesLifecycleView.js';
+
+vi.mock('../../schedule-api.js', () => ({
+  listScheduleRollups: vi.fn().mockResolvedValue([]),
+  runScheduleNow: vi.fn().mockResolvedValue(undefined),
+  setScheduleEnabled: vi.fn(),
+}));
+
+const NOW = Date.UTC(2026, 11, 30, 12, 0, 0);
+
+function makeSchedule(overrides: Partial<ScheduleResponse> = {}): ScheduleResponse {
+  return {
+    id: 'sched-active',
+    name: 'Active Sentinel',
+    enabled: true,
+    cron: '0 */2 * * *',
+    cronDescription: 'every 2 hours',
+    nextRunAt: new Date(NOW + 420_000).toISOString(),
+    playbook: { path: 'sentinel.md', parameters: {} },
+    cwd: '/repo',
+    executionLedger: [],
+    createdAt: new Date(NOW - 5 * 86_400_000).toISOString(),
+    updatedAt: new Date(NOW - 3_600_000).toISOString(),
+    lastRunAt: new Date(NOW - 3_600_000).toISOString(),
+    ...overrides,
+  };
+}
+
+function makePlaybook(overrides: Partial<Playbook> = {}): Playbook {
+  return {
+    id: 'arch-check.md',
+    scope: 'project',
+    name: 'Architecture Health Check',
+    description: 'Check boundaries',
+    parameters: [],
+    checklist: [],
+    tags: ['architecture', 'ops', 'extra-tag'],
+    body: '',
+    sourceCwd: '/repo',
+    ...overrides,
+  };
+}
+
+describe('SchedulesLifecycleView', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    window.localStorage.clear();
+    useGuardedEventsStore.getState().clearEvents();
+    useRuntimeBreakerStore.getState().clearForTests();
+    vi.mocked(setScheduleEnabled).mockReset();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    document.body.innerHTML = '';
+  });
+
+  test('renders exact reconciliation badge, honest empty state, and live dryRun toggle audit', () => {
+    act(() => {
+      root.render(
+        <SchedulesLifecycleView
+          schedules={[]}
+          nowMs={NOW}
+          resourceStatus={{
+            source: { kind: 'server-host' },
+            sampledAt: new Date(NOW).toISOString(),
+            sampleGapMs: 5000,
+            timerDriftMs: 0,
+            host: {
+              cpuUsagePercent: 28,
+              memoryUsedPercent: 40,
+              memoryFreeBytes: 1000,
+              memoryTotalBytes: 2000,
+              dataDirectory: { path: '/data', diskFreeBytes: 500, diskTotalBytes: 1000, diskFreePercent: 50 },
+            },
+            server: {
+              eventLoopDelayP95Ms: 2,
+              processRssBytes: 100,
+              processHeapUsedBytes: 50,
+              processHeapTotalBytes: 80,
+            },
+            unavailable: [],
+          }}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="exact-count-badge"]')?.textContent).toBe('Exact count: 0 + 0 + 0 = 0');
+    expect(container.querySelector('[data-testid="empty-active"]')?.textContent).toContain('No active schedules');
+    expect(container.querySelector('[data-testid="breaker-live-summary"]')?.textContent).toContain('28%');
+    expect(container.querySelector('[data-testid="breaker-live-summary"]')?.textContent).toContain('$0.00');
+
+    const toggle = container.querySelector('[data-testid="breaker-dryrun-switch"]') as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    act(() => toggle.click());
+    expect(useRuntimeBreakerStore.getState().dryRun).toBe(false);
+    expect(useGuardedEventsStore.getState().queryEvents({ source: 'policy' })).toHaveLength(1);
+  });
+
+  test('gates Resume (+$5 cap) behind Dry-Run Preview and links straight to Audit Log', async () => {
+    const onOpenAuditLog = vi.fn();
+    useRuntimeBreakerStore.getState().setDryRun(false);
+    const tripped = useRuntimeBreakerStore.getState().recordIncident({
+      id: 'sched-cap',
+      name: 'Nightly Scout token=secret99',
+      spendUsd: 15,
+      hardCapUsd: 15,
+      identicalErrorCount: 0,
+      cpuPercent: 32,
+      nowMs: NOW,
+    });
+    vi.mocked(setScheduleEnabled).mockResolvedValueOnce(makeSchedule({ id: 'sched-cap', enabled: true }));
+
+    act(() => {
+      root.render(
+        <SchedulesLifecycleView
+          schedules={[
+            makeSchedule({ id: 'sched-cap', name: 'Nightly Scout', enabled: false }),
+            makeSchedule({ id: 'sched-ok', name: 'Healthy' }),
+            makeSchedule({ id: 'sched-old', name: 'Old One', lastRunAt: new Date(NOW - 90 * 86_400_000).toISOString() }),
+          ]}
+          nowMs={NOW}
+          onOpenAuditLog={onOpenAuditLog}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="exact-count-badge"]')?.textContent).toBe('Exact count: 1 + 1 + 1 = 3');
+    // Secret scrubbed before rendering
+    expect(container.textContent).not.toContain('secret99');
+    expect(container.textContent).toContain('token=[REDACTED]');
+
+    const resumeBtn = container.querySelector('[data-testid="breaker-resume-btn"]') as HTMLButtonElement;
+    expect(resumeBtn.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="resume-disabled-hint"]')?.textContent).toContain('Dry-Run Preview');
+
+    const previewBtn = container.querySelector('[data-testid="breaker-dryrun-preview-btn"]') as HTMLButtonElement;
+    act(() => previewBtn.click());
+    expect(container.querySelector('[data-testid="dry-run-preview-box"]')?.textContent).toContain('Preview Clear');
+    expect(resumeBtn.disabled).toBe(false);
+
+    const auditLink = container.querySelector('[data-testid="open-audit-link"]') as HTMLButtonElement;
+    act(() => auditLink.click());
+    expect(onOpenAuditLog).toHaveBeenCalledWith(tripped.auditRef, 'breaker');
+
+    await act(async () => {
+      resumeBtn.click();
+    });
+    expect(setScheduleEnabled).toHaveBeenCalledWith('sched-cap', true);
+    expect(useRuntimeBreakerStore.getState().pausedScheduleIds['sched-cap']).toBeUndefined();
+  });
+
+  test('GlobalPauseAllButton dry-runs safely by default and calls API when live', async () => {
+    const active = makeSchedule({ id: 'a1' });
+    const pausedResult = vi.fn();
+    vi.mocked(setScheduleEnabled).mockResolvedValueOnce(makeSchedule({ id: 'a1', enabled: false }));
+
+    act(() => {
+      root.render(<GlobalPauseAllButton schedules={[active]} onPaused={pausedResult} />);
+    });
+
+    const btn = container.querySelector('[data-testid="global-pause-all-btn"]') as HTMLButtonElement;
+    await act(async () => {
+      btn.click();
+    });
+    expect(setScheduleEnabled).not.toHaveBeenCalled();
+    expect(pausedResult).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true, pausedIds: ['a1'], failedIds: [] }));
+
+    act(() => {
+      root.render(<GlobalPauseAllButton schedules={[active]} dryRun={false} onPaused={pausedResult} />);
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="global-pause-all-btn"]') as HTMLButtonElement).click();
+    });
+    expect(setScheduleEnabled).toHaveBeenCalledWith('a1', false);
+    expect(pausedResult).toHaveBeenLastCalledWith(expect.objectContaining({ dryRun: false, pausedIds: ['a1'], failedIds: [] }));
+  });
+
+  test('Playbooks tab enforces drift chip, expired archive, max-2 tags, canonical order, and j/k/p/Shift+Enter shortcuts', () => {
+    const onLaunch = vi.fn();
+    const onTogglePin = vi.fn();
+    const pbAlpha = makePlaybook({ id: 'alpha.md', name: 'Alpha Check' });
+    const pbZebra = makePlaybook({ id: 'zebra.md', name: 'Zebra Pinned' });
+    const pbExpired = makePlaybook({
+      id: 'expired.md',
+      name: 'agent-notebook follow-up',
+      description: 'one-time 24 Nov 2026',
+    });
+
+    act(() => {
+      root.render(
+        <SchedulesLifecycleView
+          schedules={[]}
+          playbooks={[pbAlpha, pbZebra, pbExpired]}
+          pinnedPlaybookIds={new Set(['/repo::zebra.md'])}
+          recentPlaybookIds={[]}
+          checkoutMissingPlaybooks={{
+            defaultBranchRef: 'origin/main',
+            checkoutBranch: 'feat-old',
+            missing: ['new-pb.md'],
+          }}
+          nowMs={NOW}
+          initialTab="playbooks"
+          onLaunchPlaybookInDrawer={onLaunch}
+          onTogglePin={onTogglePin}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="tab-playbooks"]')?.textContent).toContain('1 archived (expired)');
+    expect(container.querySelector('[data-testid="branch-drift-chip"]')?.textContent).toContain('origin/main +1');
+    expect(container.querySelectorAll('[data-testid="playbook-tag-zebra.md"]')).toHaveLength(2);
+
+    const cards = Array.from(container.querySelectorAll('[data-playbook-order-index]'));
+    expect(cards[0]?.getAttribute('data-testid')).toBe('playbook-card-zebra.md');
+    expect(cards[1]?.getAttribute('data-testid')).toBe('playbook-card-alpha.md');
+
+    const toggleArchive = container.querySelector('[data-testid="toggle-archive-btn"]') as HTMLButtonElement;
+    act(() => toggleArchive.click());
+    expect(container.querySelector('[data-testid="archived-playbooks-list"]')?.textContent).toContain('agent-notebook follow-up');
+
+    const view = container.querySelector('[data-testid="schedules-lifecycle-view"]') as HTMLDivElement;
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+    });
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true }));
+    });
+    expect(onTogglePin).toHaveBeenCalledWith(pbAlpha, true);
+
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }));
+    });
+    expect(onLaunch).toHaveBeenCalledWith(pbAlpha);
+
+    // Shortcuts ignored inside editable elements
+    const input = document.createElement('input');
+    view.appendChild(input);
+    onLaunch.mockClear();
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }));
+    });
+    expect(onLaunch).not.toHaveBeenCalled();
+  });
+});

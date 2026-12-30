@@ -294,4 +294,52 @@ test.describe('UI overhaul gate (I-08)', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('quick-launch-drawer')).toBeHidden();
   });
+
+  test('Wave 3 routes: Insights (g i), System + Canonical Audit Log + Quarantine (g d), Schedules Lifecycle (g s)', async ({ page }) => {
+    const screenshotDir = process.env.KOOKR_WAVE3_SHOTS;
+    for (const vp of VIEWPORTS) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.goto('/');
+      await expect(page.locator('.logo')).toHaveText('KOOKR');
+      await expect(page.locator('.health-dot-connected')).toBeVisible();
+
+      // g i -> Insights (I-06)
+      await page.keyboard.press('g');
+      await page.keyboard.press('i');
+      await expect(page.getByTestId('insights-view')).toBeVisible();
+      let overflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      expect(overflow.scrollWidth, `insights overflow ${vp.name}`).toBeLessThanOrEqual(overflow.clientWidth);
+      if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/insights-${vp.width}.png` });
+
+      // g d -> System + Detector Quarantine + Canonical Audit Log (I-06)
+      await page.keyboard.press('g');
+      await page.keyboard.press('d');
+      await expect(page.getByTestId('route-view-system')).toBeVisible();
+      await expect(page.getByTestId('detector-quarantine-panel')).toBeVisible();
+      await expect(page.getByTestId('canonical-audit-log')).toBeVisible();
+      await expect(page.getByTestId('audit-log-mini-view')).toBeVisible();
+      overflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      expect(overflow.scrollWidth, `system overflow ${vp.name}`).toBeLessThanOrEqual(overflow.clientWidth);
+      if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/system-${vp.width}.png` });
+
+      // g s -> Schedules Lifecycle + Playbooks Hygiene + Breaker Timeline (I-02)
+      await page.keyboard.press('g');
+      await page.keyboard.press('s');
+      await expect(page.getByTestId('schedules-lifecycle-view')).toBeVisible();
+      await expect(page.getByTestId('exact-count-badge')).toBeVisible();
+      await expect(page.getByTestId('breaker-timeline-panel')).toBeVisible();
+      overflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      expect(overflow.scrollWidth, `schedules overflow ${vp.name}`).toBeLessThanOrEqual(overflow.clientWidth);
+      if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/schedules-${vp.width}.png` });
+    }
+  });
 });

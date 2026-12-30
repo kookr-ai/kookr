@@ -1,0 +1,638 @@
+/**
+ * Pure, unit-locked KPI and cross-screen parity helpers shared across Insights,
+ * TopBar QuotaPill, FooterStatusBar, and parity contract tests (Wave 3, I-06).
+ *
+ * Every formatter enforces the "zero-lie" rules:
+ * - Never fabricate fallback costs, counts, or percentages (`—` when unknown).
+ * - Never attach percentage-point (`pp`) deltas to currency or count KPIs.
+ * - Never equate unpriced AGY runs with `$0.00`.
+ * - Flag samples below `n = 5` and suppress misleading `100%` feedback headlines.
+ * - Format commit SHAs to exactly 7 characters (or `'dev'` when unavailable).
+ */
+
+import type {
+  CostComparisonResponse,
+  PerTaskRow,
+  TimeWindow,
+} from '../../../shared/contracts/cost-comparison.js';
+import type { OutcomeLedgerResponse } from '../../../shared/contracts/outcome-ledger.js';
+import type { AgentState } from '../../../shared/protocol.js';
+import { formatCost, formatTokens } from '../../presentation.js';
+
+export const LOW_SAMPLE_THRESHOLD = 5;
+export const PARITY_COST_TOLERANCE_USD = 0.05;
+export const OUTLIER_P90_MULTIPLIER = 2;
+
+export type MetricKind = 'rate' | 'currency' | 'count';
+export type DeltaTone = 'ok' | 'degraded' | 'neutral';
+
+export interface DeltaBadgeView {
+  text: string;
+  tone: DeltaTone;
+  ariaLabel: string;
+}
+
+export interface FeedbackKpiView {
+  valueText: string;
+  badgeText: string;
+  badgeTone: DeltaTone;
+  lowSample: boolean;
+  coverageText: string;
+  sampleCount: number;
+}
+
+export interface OutliersResult {
+  /** 90th-percentile spend across priced (`dataQuality === 'complete'`) tasks, or `null`. */
+  p90Usd: number | null;
+  /** Threshold above which a priced task is flagged as runaway (`2 * p90Usd`), or `null` when sample is insufficient. */
+  thresholdUsd: number | null;
+  /** Priced tasks strictly exceeding `2 * p90Usd` (empty when `pricedCount < 5` or `p90Usd <= 0`). */
+  outliers: PerTaskRow[];
+  /** Tasks excluded from pricing because `dataQuality !== 'complete'` or cost is missing/non-finite. */
+  excluded: PerTaskRow[];
+  /** Priced tasks usable for cost distribution plotting and p90 calculation. */
+  pricedTasks: PerTaskRow[];
+  pricedCount: number;
+}
+
+export interface UnpricedLiveAgentsResult {
+  total: number;
+  agyUnpriced: number;
+  byType: Record<string, number>;
+}
+
+export interface ParityCheckResult {
+  ok: boolean;
+  statusLabel: string;
+  detail: string;
+  costDiffUsd: number | null;
+}
+
+export interface InsightsKpiCard {
+  id: 'completed' | 'priced-spend' | 'cost-per-completed' | 'feedback';
+  label: string;
+  value: string;
+  footnote: string;
+  badge: {
+    text: string;
+    tone: DeltaTone | 'info';
+    ariaLabel: string;
+  };
+  badgeKind: 'delta' | 'sample' | 'low-sample' | 'unit-note';
+}
+
+export interface InsightsSummary {
+  kpis: InsightsKpiCard[];
+  parity: ParityCheckResult;
+  outliers: OutliersResult;
+  hiddenAgentsNote: string | null;
+  unpricedAgents: UnpricedLiveAgentsResult;
+  asOfLabel: string;
+  totalSampleCount: number;
+  windowLabel: TimeWindow;
+  pricedSpendUsd: number | null;
+  pricedTaskCount: number;
+}
+
+/**
+ * Truncate a commit hash to its canonical 7-character short SHA.
+ * Returns `'dev'` when missing, blank, or already `'dev'`.
+ */
+export function formatShortSha(sha: string | null | undefined): string {
+  if (typeof sha !== 'string') return 'dev';
+  const trimmed = sha.trim();
+  if (trimmed.length === 0 || trimmed.toLowerCase() === 'dev') return 'dev';
+  return trimmed.slice(0, 7);
+}
+
+/** True when a sample size is too small for confident headline percentages (`n < 5`). */
+export function isLowSample(n: number): boolean {
+  return !Number.isFinite(n) || n < LOW_SAMPLE_THRESHOLD;
+}
+
+/**
+ * Guard ensuring percentage-point (`pp`) delta badges are only attached to
+ * bounded rate metrics — never to currency or raw counts.
+ */
+export function isValidRateDeltaMetric(metricKind: MetricKind): boolean {
+  return metricKind === 'rate';
+}
+
+function formatSignedCurrency(delta: number): string {
+  const abs = Math.abs(delta);
+  const sign = delta > 0 ? '+' : delta < 0 ? '-' : '';
+  return `${sign}${formatCost(abs)}`;
+}
+
+/**
+ * Format a unit-safe KPI delta pill.
+ *
+ * - For `'currency'`, never emits a `pp` delta; returns `$ delta, not pp` copy
+ *   when no prior dollar delta is available, or signed dollars without `pp`.
+ * - For `'rate'`, expects a fractional delta (e.g. `0.27` -> `▲ +27pp`).
+ * - For `'count'`, formats a signed integer count delta.
+ */
+export function formatDeltaBadge(
+  delta: number | null,
+  metricKind: MetricKind,
+): DeltaBadgeView {
+  if (metricKind === 'currency') {
+    if (delta === null || !Number.isFinite(delta)) {
+      return {
+        text: '$ delta, not pp',
+        tone: 'neutral',
+        ariaLabel: 'Spend change is reported in dollars, not percentage points.',
+      };
+    }
+    const formatted = formatSignedCurrency(delta);
+    return {
+      text: `${formatted} ($)`,
+      tone: 'neutral',
+      ariaLabel: `Spend delta ${formatted} in dollars, not percentage points.`,
+    };
+  }
+
+  if (metricKind === 'count') {
+    if (delta === null || !Number.isFinite(delta)) {
+      return {
+        text: 'count',
+        tone: 'neutral',
+        ariaLabel: 'Count metric with no prior-window comparison.',
+      };
+    }
+    const rounded = Math.round(delta);
+    const signed = rounded > 0 ? `+${rounded}` : String(rounded);
+    return {
+      text: signed,
+      tone: 'neutral',
+      ariaLabel: `Count delta ${signed}.`,
+    };
+  }
+
+  // metricKind === 'rate'
+  if (delta === null || !Number.isFinite(delta)) {
+    return {
+      text: 'no prior',
+      tone: 'neutral',
+      ariaLabel: 'No prior window available for rate comparison.',
+    };
+  }
+  const pp = Math.round(delta * 100);
+  if (pp > 0) {
+    return {
+      text: `\u25B2 +${pp}pp`,
+      tone: 'ok',
+      ariaLabel: `Up ${pp} percentage points versus previous window.`,
+    };
+  }
+  if (pp < 0) {
+    return {
+      text: `\u25BC ${pp}pp`,
+      tone: 'degraded',
+      ariaLabel: `Down ${Math.abs(pp)} percentage points versus previous window.`,
+    };
+  }
+  return {
+    text: '0pp',
+    tone: 'neutral',
+    ariaLabel: 'No percentage-point change versus previous window.',
+  };
+}
+
+function safeNonNegativeInt(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.round(value);
+}
+
+/**
+ * Format input and cache-read tokens canonically so uncached prompt input and
+ * cached reads are never conflated into a misleading single sum.
+ */
+export function formatCanonicalTokens(
+  inputTokens: number,
+  cacheReadTokens: number,
+): string {
+  const uncached = formatTokens(safeNonNegativeInt(inputTokens));
+  const cacheRd = formatTokens(safeNonNegativeInt(cacheReadTokens));
+  return `uncached ${uncached} \u00B7 cache rd ${cacheRd}`;
+}
+
+/**
+ * Format operator feedback KPI honestly:
+ * - `n === 0` returns `—` (never `0%` or `100%`).
+ * - `1 <= n < 5` withholds a misleading percentage headline and surfaces `n=X · low sample`.
+ * - `n >= 5` renders the rounded thumbs-up percentage alongside `n=X`.
+ */
+export function formatFeedbackKpi(
+  thumbsUp: number,
+  thumbsDown: number,
+  coverage: number | null,
+): FeedbackKpiView {
+  const up = safeNonNegativeInt(thumbsUp);
+  const down = safeNonNegativeInt(thumbsDown);
+  const n = up + down;
+  const coverageText = coverage !== null && Number.isFinite(coverage)
+    ? `${Math.round(Math.max(0, Math.min(1, coverage)) * 100)}% coverage`
+    : 'coverage \u2014';
+
+  if (n === 0) {
+    return {
+      valueText: '\u2014',
+      badgeText: 'n=0 \u00B7 no feedback',
+      badgeTone: 'neutral',
+      lowSample: true,
+      coverageText,
+      sampleCount: 0,
+    };
+  }
+
+  if (isLowSample(n)) {
+    return {
+      valueText: `${up} / ${n}`,
+      badgeText: `n=${n} \u00B7 low sample`,
+      badgeTone: 'degraded',
+      lowSample: true,
+      coverageText,
+      sampleCount: n,
+    };
+  }
+
+  const pct = Math.round((up / n) * 100);
+  return {
+    valueText: `${pct}%`,
+    badgeText: `n=${n}`,
+    badgeTone: 'neutral',
+    lowSample: false,
+    coverageText,
+    sampleCount: n,
+  };
+}
+
+/**
+ * Hide empty `codex-cli` rows (`n === 0`) so comparison views stay focused
+ * while recording an explicit `Codex n=0 hidden` footnote.
+ */
+export function shouldHideEmptyAgentRow(agent: string, taskCount: number): boolean {
+  return agent === 'codex-cli' && safeNonNegativeInt(taskCount) === 0;
+}
+
+/**
+ * Partition cost-comparison task rows into priced (`dataQuality === 'complete'`)
+ * and excluded rows, compute nearest-rank p90 spend, and identify runaway
+ * outliers strictly exceeding `2 * p90Usd` when sample size is sufficient (`n >= 5`).
+ */
+export function computeP90AndOutliers(tasks: readonly PerTaskRow[]): OutliersResult {
+  const pricedTasks: PerTaskRow[] = [];
+  const excluded: PerTaskRow[] = [];
+
+  for (const row of tasks) {
+    if (
+      row.dataQuality === 'complete'
+      && row.estimatedCostUsd !== null
+      && Number.isFinite(row.estimatedCostUsd)
+      && row.estimatedCostUsd >= 0
+    ) {
+      pricedTasks.push(row);
+    } else {
+      excluded.push(row);
+    }
+  }
+
+  const pricedCount = pricedTasks.length;
+  if (pricedCount === 0) {
+    return {
+      p90Usd: null,
+      thresholdUsd: null,
+      outliers: [],
+      excluded,
+      pricedTasks,
+      pricedCount: 0,
+    };
+  }
+
+  const sortedCosts = pricedTasks
+    .map((row) => row.estimatedCostUsd as number)
+    .sort((a, b) => a - b);
+  const p90Index = Math.min(
+    sortedCosts.length - 1,
+    Math.max(0, Math.ceil(0.9 * sortedCosts.length) - 1),
+  );
+  const p90Usd = sortedCosts[p90Index] ?? null;
+
+  if (p90Usd === null || p90Usd <= 0 || isLowSample(pricedCount)) {
+    return {
+      p90Usd,
+      thresholdUsd: null,
+      outliers: [],
+      excluded,
+      pricedTasks,
+      pricedCount,
+    };
+  }
+
+  const thresholdUsd = p90Usd * OUTLIER_P90_MULTIPLIER;
+  const outliers = pricedTasks
+    .filter((row) => (row.estimatedCostUsd ?? 0) > thresholdUsd)
+    .sort((a, b) => (b.estimatedCostUsd ?? 0) - (a.estimatedCostUsd ?? 0));
+
+  return {
+    p90Usd,
+    thresholdUsd,
+    outliers,
+    excluded,
+    pricedTasks,
+    pricedCount,
+  };
+}
+
+/**
+ * Count live agents whose spend is unpriced rather than `$0.00`.
+ * AGY CLI runs do not emit billed API cost, so any AGY agent without a positive
+ * finite `tokenUsage.costUsd` is counted honestly under `agyUnpriced`.
+ */
+export function countUnpricedLiveAgents(
+  agents: readonly AgentState[],
+): UnpricedLiveAgentsResult {
+  let total = 0;
+  let agyUnpriced = 0;
+  const byType: Record<string, number> = {};
+
+  for (const agent of agents) {
+    const cost = agent.tokenUsage?.costUsd;
+    const hasPositiveFiniteCost = typeof cost === 'number' && Number.isFinite(cost) && cost > 0;
+    const isAgyUnpriced = agent.agentType === 'agy-cli' && !hasPositiveFiniteCost;
+    const isInvalidCost = agent.tokenUsage != null
+      && (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0);
+
+    if (isAgyUnpriced || isInvalidCost) {
+      total += 1;
+      const key = agent.agentType ?? 'unknown';
+      byType[key] = (byType[key] ?? 0) + 1;
+      if (isAgyUnpriced) {
+        agyUnpriced += 1;
+      }
+    }
+  }
+
+  return { total, agyUnpriced, byType };
+}
+
+/**
+ * Verify cross-screen spend parity between the Outcome Ledger and Cost
+ * Comparison responses (tolerance `$0.05`). Returns an explicit awaiting state
+ * when either total is unavailable rather than claiming green parity.
+ */
+export function computeParityCheck(input: {
+  ledgerTotalUsd: number | null;
+  comparisonTotalUsd: number | null;
+  ledgerCompletedCount: number | null;
+  liveCompletedCount?: number | null;
+}): ParityCheckResult {
+  const { ledgerTotalUsd, comparisonTotalUsd, ledgerCompletedCount, liveCompletedCount } = input;
+  if (
+    ledgerTotalUsd === null
+    || comparisonTotalUsd === null
+    || !Number.isFinite(ledgerTotalUsd)
+    || !Number.isFinite(comparisonTotalUsd)
+  ) {
+    return {
+      ok: false,
+      statusLabel: 'Awaiting parity data',
+      detail: 'Requires both Outcome Ledger and Cost Comparison totals before parity can be verified.',
+      costDiffUsd: null,
+    };
+  }
+
+  const costDiffUsd = Math.abs(ledgerTotalUsd - comparisonTotalUsd);
+  // Small epsilon keeps exact $0.05 boundary values like |10.05 - 10| passing under IEEE-754.
+  const ok = costDiffUsd <= PARITY_COST_TOLERANCE_USD + 1e-9;
+  const countNote = liveCompletedCount != null && ledgerCompletedCount != null
+    ? ` Completed: ledger ${ledgerCompletedCount}, live ${liveCompletedCount}.`
+    : '';
+
+  if (ok) {
+    return {
+      ok: true,
+      statusLabel: 'Cross-screen parity: OK',
+      detail: `Ledger ${formatCost(ledgerTotalUsd)} vs Cost ${formatCost(comparisonTotalUsd)} (diff $${costDiffUsd.toFixed(2)} <= $${PARITY_COST_TOLERANCE_USD.toFixed(2)}).${countNote}`,
+      costDiffUsd,
+    };
+  }
+
+  return {
+    ok: false,
+    statusLabel: 'Parity mismatch',
+    detail: `Ledger ${formatCost(ledgerTotalUsd)} vs Cost ${formatCost(comparisonTotalUsd)} (diff $${costDiffUsd.toFixed(2)} > $${PARITY_COST_TOLERANCE_USD.toFixed(2)}).${countNote}`,
+    costDiffUsd,
+  };
+}
+
+function formatAsOfTime(iso: string | null | undefined, nowMs?: number): string {
+  const source = iso ? new Date(iso) : nowMs !== undefined ? new Date(nowMs) : null;
+  if (!source || Number.isNaN(source.getTime())) return '\u2014';
+  const hh = String(source.getHours()).padStart(2, '0');
+  const mm = String(source.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export interface BuildInsightsSummaryParams {
+  window: TimeWindow;
+  ledger: OutcomeLedgerResponse | null;
+  costComparison: CostComparisonResponse | null;
+  liveAgents?: readonly AgentState[];
+  nowMs?: number;
+}
+
+/**
+ * Assemble the 4 unit-locked KPI card view-models, cross-screen parity check,
+ * outlier analysis, and honest footnotes for `InsightsView`.
+ */
+export function buildInsightsSummary(params: BuildInsightsSummaryParams): InsightsSummary {
+  const { window: windowLabel, ledger, costComparison, liveAgents = [], nowMs } = params;
+  const unpricedAgents = countUnpricedLiveAgents(liveAgents);
+  const outliers = computeP90AndOutliers(costComparison?.perTask ?? []);
+
+  const claudeAgg = costComparison?.aggregate['claude-code'];
+  const codexAgg = costComparison?.aggregate['codex-cli'];
+  const codexLedgerRow = ledger?.byAgent.find((row) => row.agentType === 'codex-cli');
+  const codexTaskCount = codexAgg?.taskCount ?? codexLedgerRow?.taskCount ?? 0;
+  const hideEmptyCodex = (ledger !== null || costComparison !== null)
+    && shouldHideEmptyAgentRow('codex-cli', codexTaskCount);
+  const hiddenAgentsNote = hideEmptyCodex ? 'Codex n=0 hidden' : null;
+
+  // Aggregate spend & tokens strictly from real API responses.
+  const comparisonTotalUsd = costComparison
+    ? Object.values(costComparison.aggregate).reduce(
+      (sum, entry) => sum + (entry && Number.isFinite(entry.totalCostUsd) ? entry.totalCostUsd : 0),
+      0,
+    )
+    : null;
+  const comparisonPricedCount = costComparison
+    ? Object.values(costComparison.aggregate).reduce(
+      (sum, entry) => sum + (entry ? entry.pricedTaskCount : 0),
+      0,
+    )
+    : 0;
+  const comparisonInputTokens = costComparison
+    ? Object.values(costComparison.aggregate).reduce(
+      (sum, entry) => sum + (entry ? entry.inputTokens : 0),
+      0,
+    )
+    : null;
+  const comparisonCacheReadTokens = costComparison
+    ? Object.values(costComparison.aggregate).reduce(
+      (sum, entry) => sum + (entry ? entry.cacheReadTokens : 0),
+      0,
+    )
+    : null;
+
+  const ledgerTotalUsd = ledger && ledger.quality.costKnownTasks > 0
+    ? ledger.summary.totalKnownCostUsd
+    : ledger !== null && ledger.summary.taskCount === 0
+      ? 0
+      : null;
+
+  const pricedSpendUsd = claudeAgg
+    ? claudeAgg.totalCostUsd
+    : comparisonTotalUsd !== null && comparisonPricedCount > 0
+      ? comparisonTotalUsd
+      : ledgerTotalUsd;
+
+  const pricedTaskCount = claudeAgg
+    ? claudeAgg.pricedTaskCount
+    : comparisonPricedCount > 0
+      ? comparisonPricedCount
+      : (ledger?.quality.costKnownTasks ?? 0);
+
+  const completedCount = ledger?.summary.completedTaskCount ?? null;
+  const terminalCount = ledger?.summary.terminalTaskCount ?? null;
+  const verifiedCount = ledger?.summary.verifiedTaskCount ?? null;
+  const completionRate = ledger?.summary.completionRate ?? null;
+  const completionDelta = ledger?.comparison.available
+    ? ledger.comparison.completionRate.delta
+    : null;
+
+  const verifiedPct = completedCount !== null && completedCount > 0 && verifiedCount !== null
+    ? `${Math.round((verifiedCount / completedCount) * 100)}%`
+    : '\u2014';
+
+  const completedFootnote = completedCount !== null && terminalCount !== null
+    ? `${completedCount} / ${terminalCount} \u00B7 verified ${verifiedCount ?? 0} (${verifiedPct})`
+    : 'No terminal task telemetry yet';
+
+  const spendLabel = claudeAgg && (!codexAgg || hideEmptyCodex)
+    ? 'PRICED SPEND (CLAUDE)'
+    : 'PRICED SPEND';
+
+  const spendFootnoteParts: string[] = [];
+  if (unpricedAgents.agyUnpriced > 0) {
+    spendFootnoteParts.push(
+      `${unpricedAgents.agyUnpriced} AGY run${unpricedAgents.agyUnpriced === 1 ? '' : 's'} marked Unpriced (\u2260 $0.00)`,
+    );
+  }
+  if (outliers.excluded.length > 0) {
+    spendFootnoteParts.push(
+      `${outliers.excluded.length} excluded (incomplete pricing)`,
+    );
+  }
+  const spendFootnote = spendFootnoteParts.length > 0
+    ? spendFootnoteParts.join(' \u00B7 ')
+    : pricedTaskCount > 0
+      ? `${pricedTaskCount} priced task${pricedTaskCount === 1 ? '' : 's'} complete`
+      : 'No priced tasks in this window';
+
+  const costPerCompleted = pricedSpendUsd !== null && pricedTaskCount > 0 && completedCount !== null && completedCount > 0
+    ? `$${(pricedSpendUsd / completedCount).toFixed(2)}`
+    : '\u2014';
+
+  const tokenFootnote = comparisonInputTokens !== null && comparisonCacheReadTokens !== null
+    ? formatCanonicalTokens(comparisonInputTokens, comparisonCacheReadTokens)
+    : ledger !== null
+      ? formatCanonicalTokens(ledger.summary.totalInputTokens, 0)
+      : 'No token breakdown yet';
+
+  const feedback = ledger
+    ? formatFeedbackKpi(
+      ledger.summary.thumbsUp,
+      ledger.summary.thumbsDown,
+      ledger.summary.feedbackCoverage,
+    )
+    : formatFeedbackKpi(0, 0, null);
+
+  const feedbackFootnote = [feedback.coverageText, hiddenAgentsNote]
+    .filter(Boolean)
+    .join(' \u00B7 ');
+
+  const liveCompletedCount = liveAgents.filter((agent) => agent.taskStatus === 'completed').length;
+  const parity = computeParityCheck({
+    ledgerTotalUsd: ledger ? ledger.summary.totalKnownCostUsd : null,
+    comparisonTotalUsd,
+    ledgerCompletedCount: completedCount,
+    liveCompletedCount: liveAgents.length > 0 ? liveCompletedCount : null,
+  });
+
+  const kpis: InsightsKpiCard[] = [
+    {
+      id: 'completed',
+      label: `COMPLETED (${windowLabel.toUpperCase()})`,
+      value: completionRate !== null && Number.isFinite(completionRate)
+        ? `${Math.round(completionRate * 100)}%`
+        : '\u2014',
+      footnote: completedFootnote,
+      badge: formatDeltaBadge(completionDelta, 'rate'),
+      badgeKind: 'delta',
+    },
+    {
+      id: 'priced-spend',
+      label: spendLabel,
+      value: pricedTaskCount > 0 && pricedSpendUsd !== null && Number.isFinite(pricedSpendUsd)
+        ? `$${pricedSpendUsd.toFixed(2)}`
+        : '\u2014',
+      footnote: spendFootnote,
+      badge: formatDeltaBadge(null, 'currency'),
+      badgeKind: 'unit-note',
+    },
+    {
+      id: 'cost-per-completed',
+      label: '$ / COMPLETED (PRICED)',
+      value: costPerCompleted,
+      footnote: tokenFootnote,
+      badge: {
+        text: `n=${pricedTaskCount}`,
+        tone: pricedTaskCount > 0 ? 'info' : 'neutral',
+        ariaLabel: `Sample size ${pricedTaskCount} priced tasks.`,
+      },
+      badgeKind: 'sample',
+    },
+    {
+      id: 'feedback',
+      label: 'OPERATOR FEEDBACK',
+      value: feedback.valueText,
+      footnote: feedbackFootnote,
+      badge: {
+        text: feedback.badgeText,
+        tone: feedback.badgeTone,
+        ariaLabel: feedback.lowSample
+          ? `Low sample feedback (${feedback.sampleCount} rated).`
+          : `Operator feedback across ${feedback.sampleCount} rated tasks.`,
+      },
+      badgeKind: feedback.lowSample ? 'low-sample' : 'sample',
+    },
+  ];
+
+  const totalSampleCount = ledger?.summary.taskCount ?? costComparison?.perTask.length ?? 0;
+  const asOfLabel = formatAsOfTime(ledger?.generatedAt ?? costComparison?.scannedAt, nowMs);
+
+  return {
+    kpis,
+    parity,
+    outliers,
+    hiddenAgentsNote,
+    unpricedAgents,
+    asOfLabel,
+    totalSampleCount,
+    windowLabel,
+    pricedSpendUsd,
+    pricedTaskCount,
+  };
+}

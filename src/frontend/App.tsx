@@ -81,6 +81,12 @@ import { FleetPrQueue, type FleetPrQueueEntry } from './components/workbench/Fle
 import { UnifiedInboxView } from './components/inbox/UnifiedInboxView.js';
 import type { AuditLogSourceFilter } from './components/authoring/AuditLogMiniView.js';
 import type { QuickLaunchRepoOption, QuickLaunchSubmission } from './components/authoring/QuickLaunchDrawer.js';
+import type { Playbook } from '../shared/protocol.js';
+import { GlobalPauseAllButton } from './components/automation/SchedulesLifecycleView.js';
+import { QuotaPill } from './components/insights/QuotaPill.js';
+import { useAnomalyTelemetry } from './components/insights/detector-quarantine.js';
+import { countUnpricedLiveAgents } from './components/insights/insights-metrics.js';
+import { formatResetTime } from './components/QuotaRows.js';
 import { useOperatorAsks } from './store/operator-asks.js';
 import { useLucyPermission } from './store/lucy-permission.js';
 import { useSystemAttentionReasons } from './components/SystemStatusDetails.js';
@@ -142,6 +148,8 @@ import './styles/features-wave2-receipts.css';
 import './styles/features-wave2-workbench.css';
 import './styles/features-wave2-inbox.css';
 import './styles/features-wave2-authoring.css';
+import './styles/features-wave3-insights.css';
+import './styles/features-wave3-automation.css';
 
 type LazyModule = Record<string, unknown> & { default?: Record<string, unknown> };
 
@@ -500,6 +508,13 @@ export function App() {
   const [relayErrorDetail, setRelayErrorDetail] = useState<string | undefined>(undefined);
   const [systemAuditSource, setSystemAuditSource] = useState<AuditLogSourceFilter | undefined>(undefined);
   const [systemAuditRef, setSystemAuditRef] = useState<string | null>(null);
+  const [quickLaunchPrefill, setQuickLaunchPrefill] = useState<{
+    repoId?: string;
+    completionCriteria?: string;
+    agentType?: string;
+    model?: string;
+    hardCapUsd?: number | null;
+  } | null>(null);
   const [quietMode, setQuietMode] = useState(false);
   const [verifiedTaskIds, setVerifiedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const markTaskVerified = useCallback((taskId: string | undefined) => {
@@ -682,7 +697,11 @@ export function App() {
     githubState,
     schedules,
     pausedSchedules,
+    playbooks,
+    playbooksCheckoutMissing,
     circuitBreakers,
+    resourceStatus,
+    quotaStatus,
     bypassAllPermissions,
     serverCwd,
     connected,
@@ -731,7 +750,11 @@ export function App() {
     githubState: state.githubState,
     schedules: state.schedules,
     pausedSchedules: state.pausedSchedules,
+    playbooks: state.playbooks,
+    playbooksCheckoutMissing: state.playbooksCheckoutMissing,
     circuitBreakers: state.circuitBreakers,
+    resourceStatus: state.resourceStatus,
+    quotaStatus: state.quotaStatus,
     bypassAllPermissions: state.bypassAllPermissions,
     serverCwd: state.serverCwd,
     connected: state.connected,
@@ -2142,9 +2165,33 @@ export function App() {
     track({ type: 'launch_submitted', method: 'quick_launch_drawer' });
     return true;
   }, [agents, handleAlert, selectedProjectSummary?.localPath, send, serverCwd]);
-  // Real detector fire-rate telemetry lands in Wave 3 (I-06); never conflate
-  // circuit-breaker state with a fabricated "Detector >20%" health cause.
-  const detectorFireRateHigh = false;
+  // Wire real /api/anomaly-stats telemetry into worst-of health arbitration (I-06).
+  const anomalyTelemetry = useAnomalyTelemetry(30_000, true);
+  const detectorFireRateHigh = anomalyTelemetry.detectorFireRateHigh;
+  const unpricedLiveAgents = useMemo(() => countUnpricedLiveAgents(agents), [agents]);
+  const footerQuotaSummary = useMemo(() => {
+    if (quotaStatus?.sevenDay && Number.isFinite(quotaStatus.sevenDay.utilization)) {
+      const pct = Math.round(Math.max(0, Math.min(100, quotaStatus.sevenDay.utilization)));
+      const reset = formatResetTime(quotaStatus.sevenDay.resetsAt);
+      return `7d Claude quota: ${pct}% \u00B7 ${reset} left`;
+    }
+    if (quotaStatus?.fiveHour && Number.isFinite(quotaStatus.fiveHour.utilization)) {
+      const pct = Math.round(Math.max(0, Math.min(100, quotaStatus.fiveHour.utilization)));
+      const reset = formatResetTime(quotaStatus.fiveHour.resetsAt);
+      return `5h Claude quota: ${pct}% \u00B7 ${reset} left`;
+    }
+    return undefined;
+  }, [quotaStatus]);
+  const handleLaunchPlaybookInDrawer = useCallback((playbook: Playbook) => {
+    setQuickLaunchPrefill({
+      repoId: playbook.cwd || playbook.sourceCwd || undefined,
+      completionCriteria: playbook.checklist.join('\n'),
+      agentType: undefined,
+      model: playbook.model,
+      hardCapUsd: playbook.effectiveLoop?.costCapUsd ?? playbook.loop?.costCapUsd ?? null,
+    });
+    openModal('quickLaunch');
+  }, [openModal]);
   const handleSelectRoute = useCallback((route: AppRoute) => {
     setActiveRoute(route);
     if (route === 'finished') {
@@ -2305,19 +2352,31 @@ export function App() {
   ) : activeRoute === 'schedules' ? (
     <SchedulesRouteView
       schedules={schedules}
+      autoFetchRollups
+      playbooks={playbooks}
+      checkoutMissingPlaybooks={playbooksCheckoutMissing}
+      circuitBreakers={circuitBreakers}
+      resourceStatus={resourceStatus}
+      agents={agents}
       onOpenSchedules={() => openModal('schedules')}
+      onOpenAuditLog={openAuditLog}
+      onLaunchPlaybookInDrawer={handleLaunchPlaybookInDrawer}
+      hideHeaderPauseAll={!isMobileViewport}
     />
   ) : activeRoute === 'insights' ? (
     <InsightsRouteView
-      kpis={[
-        { label: '24h Spend', value: cost24h ? `$${cost24h.costUsd.toFixed(2)}` : '—' },
-        { label: 'Completed 24h', value: String(completedLast24h) },
-        { label: 'Launched 24h', value: String(launchedLast24h) },
-        { label: 'Running now', value: String(healthy.length) },
-      ]}
-      asOfLabel={new Date(windowNowMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+      send={send}
+      activeTab="insights"
+      onTabChange={(tab) => {
+        if (tab === 'system') setActiveRoute('system');
+        else if (tab === 'audit') openAuditLog(undefined, 'all');
+        else setActiveRoute('insights');
+      }}
+      onOpenOss={toggleOssView}
       onOpenCostComparison={() => openModal('costComparison')}
       onOpenOutcomes={openDiagnostics}
+      onInspectDetectorTrace={() => openDiagnostics()}
+      liveAgents={agents}
     />
   ) : activeRoute === 'system' ? (
     <SystemRouteView
@@ -2325,9 +2384,17 @@ export function App() {
       relayStatus={relayStatus}
       relayDetail={relayErrorDetail}
       detectorFireRateHigh={detectorFireRateHigh}
+      detectorSummary={
+        anomalyTelemetry.quarantine && anomalyTelemetry.quarantine.activeQuarantines.length > 0
+          ? `${anomalyTelemetry.quarantine.activeQuarantines.length} shadowed (>20% fire rate)`
+          : undefined
+      }
       attentionReasons={systemAttentionReasons}
+      anomalyStats={anomalyTelemetry.stats}
+      send={send}
       auditSource={systemAuditSource}
       auditRef={systemAuditRef}
+      onOpenAuditLog={openAuditLog}
       onOpenDiagnostics={openDiagnostics}
       onOpenSettings={() => { setSettingsFocus(undefined); openModal('settings'); }}
     />
@@ -2338,6 +2405,8 @@ export function App() {
       completedLast24h={completedLast24h}
       launchedLast24h={launchedLast24h}
       cost24hUsd={cost24h?.costUsd ?? null}
+      commitShort={buildInfo?.commitHash ?? buildInfo?.commitShort ?? null}
+      quotaSummary={footerQuotaSummary}
       onExpandHealthy={() => { setActiveRoute('tasks'); expandHealthyRail(); }}
       onExpandCompleted={expandCompletedRail}
       onOpenCostComparison={() => openModal('costComparison')}
@@ -2394,6 +2463,17 @@ export function App() {
           coordinatorFindingsOpen={showCoordinatorFindings}
           detectorFireRateHigh={detectorFireRateHigh}
           relayStatus={relayStatus}
+          quotaPill={
+            <QuotaPill
+              quotaStatus={quotaStatus}
+              cost24hUsd={cost24h?.costUsd ?? null}
+              unpricedAgyCount={unpricedLiveAgents.agyUnpriced}
+              onClick={() => setActiveRoute('insights')}
+            />
+          }
+          routeActions={
+            activeRoute === 'schedules' ? <GlobalPauseAllButton schedules={schedules} /> : undefined
+          }
           terminalFocusMode={terminalFocusMode}
           terminalFocusAvailable={wideDetailActive}
           terminalFocusTriggerRef={terminalFocusTriggerRef}
@@ -2748,11 +2828,14 @@ export function App() {
         <Suspense fallback={null}>
           <QuickLaunchDrawer
             open
-            onClose={closeModal}
+            onClose={() => { setQuickLaunchPrefill(null); closeModal(); }}
             onLaunch={handleQuickLaunchSubmit}
-            onOpenFullDialog={() => openBlankLaunch('quick_launch_full')}
+            onOpenFullDialog={() => { setQuickLaunchPrefill(null); openBlankLaunch('quick_launch_full'); }}
             repos={quickLaunchRepos}
-            defaultRepoId={selectedProjectSummary?.localPath ?? quickLaunchRepos[0]?.id}
+            defaultRepoId={quickLaunchPrefill?.repoId ?? selectedProjectSummary?.localPath ?? quickLaunchRepos[0]?.id}
+            defaultCompletionCriteria={quickLaunchPrefill?.completionCriteria}
+            defaultModel={quickLaunchPrefill?.model}
+            defaultHardCapUsd={quickLaunchPrefill?.hardCapUsd ?? undefined}
             bypassEnabled={Boolean(bypassAllPermissions)}
             hardCapSupported={false}
             newWorktreeSupported={false}

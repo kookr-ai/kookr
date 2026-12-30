@@ -1,0 +1,1209 @@
+/**
+ * Wave 3 Slice B (I-02): Automation Lifecycle, Playbooks Hygiene & Runtime
+ * Spend/Loop Circuit Breakers.
+ *
+ * Unifies the Schedules & Playbooks view around three concrete guarantees:
+ * 1. Exact reconciliation — every schedule lands in exactly one bucket
+ *    (`active`, `paused`, or `dormant`) so `A + P + D = T` always holds.
+ * 2. Honest runtime protection — live spend, repeated error loops, and host
+ *    CPU cooldowns feed the Incident Timeline panel with `dryRun: true` as the
+ *    default rollback-safe posture. Nothing fakes dollars, trips, or runs.
+ * 3. Audit traceability — Global Pause All, breaker trips, dry-run previews,
+ *    and resumes each record an idempotent `GuardedEvent` in
+ *    `useGuardedEventsStore`, linking straight into `System > Audit Log`.
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  AgentState,
+  CheckoutMissingPlaybooks,
+  CircuitBreakerSnapshot,
+  Playbook,
+  ScheduleResponse,
+  ScheduleRollup,
+  SystemResourceStatus,
+} from '../../../shared/protocol.js';
+import { listScheduleRollups, runScheduleNow, setScheduleEnabled } from '../../schedule-api.js';
+import { formatScheduleRollupLine, scheduleNextRunLabel } from '../../schedule-format.js';
+import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
+import { PlaybookUsageTracker, matchesUsageKey } from '../../store/playbook-usage.js';
+import { Badge, Button, Icon, Switch } from '../ui/index.js';
+import {
+  formatBranchDriftChip,
+  partitionPlaybooksByHygiene,
+  sortPlaybooksCanonical,
+  visiblePlaybookTags,
+} from './playbook-hygiene.js';
+import {
+  CPU_COOLDOWN_THRESHOLD_PERCENT,
+  IDENTICAL_ERROR_LOOP_THRESHOLD,
+  RESUME_CAP_BUMP_USD,
+  buildDryRunResumePreview,
+  evaluateLiveHostState,
+  scrubIncidentText,
+  useRuntimeBreakerStore,
+  type BreakerIncident,
+  type DryRunResumePreview,
+  type IncidentTimelineStep,
+} from './runtime-circuit-breakers.js';
+import {
+  formatDedupedLastRun,
+  formatHumanCadence,
+  getSchedulePauseReason,
+  partitionSchedules,
+} from './schedule-lifecycle.js';
+
+export type ScheduleLifecycleTab = 'active' | 'paused' | 'dormant' | 'playbooks';
+
+export interface GlobalPauseAllResult {
+  pausedIds: string[];
+  failedIds: string[];
+  auditRef: string;
+  dryRun: boolean;
+}
+
+export interface GlobalPauseAllButtonProps {
+  schedules: readonly ScheduleResponse[];
+  /** Override store `dryRun` flag (used by TopBar or tests). */
+  dryRun?: boolean;
+  onPaused?: (result: GlobalPauseAllResult) => void;
+  onScheduleMutated?: (schedule: ScheduleResponse) => void;
+  className?: string;
+}
+
+export interface SchedulesLifecycleViewProps {
+  schedules: ScheduleResponse[];
+  rollupsById?: Readonly<Record<string, ScheduleRollup>> | ReadonlyMap<string, ScheduleRollup>;
+  /** Opt in to loading `/api/schedules/rollups` when `rollupsById` is omitted. */
+  autoFetchRollups?: boolean;
+  playbooks?: Playbook[];
+  checkoutMissingPlaybooks?: CheckoutMissingPlaybooks | null;
+  circuitBreakers?: CircuitBreakerSnapshot[];
+  resourceStatus?: SystemResourceStatus | null;
+  agents?: AgentState[];
+  nowMs?: number;
+  initialTab?: ScheduleLifecycleTab;
+  onOpenSchedules?: () => void;
+  onOpenAuditLog?: (auditRef: string, source?: 'breaker' | 'policy') => void;
+  onLaunchPlaybookInDrawer?: (playbook: Playbook) => void;
+  onScheduleMutated?: (schedule: ScheduleResponse) => void;
+  onRefreshSchedules?: () => void | Promise<void>;
+  onTogglePin?: (playbook: Playbook, nextPinned: boolean) => void;
+  pinnedPlaybookIds?: ReadonlySet<string> | readonly string[];
+  recentPlaybookIds?: readonly string[];
+  /** Hide the inline Global Pause All button when TopBar hosts it on desktop. */
+  hideHeaderPauseAll?: boolean;
+}
+
+function PauseBarsIcon() {
+  return (
+    <svg className="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <path d="M8 5v14" />
+      <path d="M16 5v14" />
+    </svg>
+  );
+}
+
+function PlayTriangleIcon() {
+  return (
+    <svg className="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7 5.5 18.5 12 7 18.5V5.5Z" />
+    </svg>
+  );
+}
+
+function ExternalArrowIcon() {
+  return (
+    <svg className="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7 17 17 7" />
+      <path d="M9 7h8v8" />
+    </svg>
+  );
+}
+
+function lookupRollup(
+  rollupsById: SchedulesLifecycleViewProps['rollupsById'],
+  scheduleId: string,
+): ScheduleRollup | undefined {
+  if (!rollupsById) return undefined;
+  if (rollupsById instanceof Map) return rollupsById.get(scheduleId);
+  return (rollupsById as Readonly<Record<string, ScheduleRollup>>)[scheduleId];
+}
+
+function formatTimelineClock(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '--:--:--';
+  const date = new Date(ms);
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  const ss = String(date.getUTCSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function formatExpiredDate(date: Date): string {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `${date.getUTCDate()} ${months[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+}
+
+function extractErrorMessage(err: unknown): string {
+  if (err && typeof err === 'object' && 'error' in err && typeof (err as { error?: unknown }).error === 'string') {
+    return scrubIncidentText((err as { error: string }).error);
+  }
+  if (err instanceof Error && err.message) {
+    return scrubIncidentText(err.message);
+  }
+  return 'Request failed';
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+  return target.isContentEditable || target.getAttribute('contenteditable') === 'true';
+}
+
+function safeCreateUsageTracker(): PlaybookUsageTracker | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    return new PlaybookUsageTracker(window.localStorage);
+  } catch {
+    return null;
+  }
+}
+
+let pauseAllSequence = 0;
+
+/**
+ * Reusable `Global Pause All` control (exportable for TopBar placement on `/schedules`).
+ *
+ * When `dryRun` is enabled (the default rollback-safe posture), clicking logs a
+ * simulated policy `GuardedEvent` without mutating backend schedules. When
+ * `dryRun` is false, it pauses every active enabled schedule via
+ * `setScheduleEnabled(id, false)` and reports both successes and failures.
+ */
+export function GlobalPauseAllButton({
+  schedules,
+  dryRun: dryRunProp,
+  onPaused,
+  onScheduleMutated,
+  className,
+}: GlobalPauseAllButtonProps) {
+  const storeDryRun = useRuntimeBreakerStore((s) => s.dryRun);
+  const pausedScheduleIds = useRuntimeBreakerStore((s) => s.pausedScheduleIds);
+  const [busy, setBusy] = useState(false);
+
+  const effectiveDryRun = dryRunProp ?? storeDryRun;
+  const activeSchedules = useMemo(
+    () => partitionSchedules(schedules, Date.now(), pausedScheduleIds).active,
+    [schedules, pausedScheduleIds],
+  );
+
+  const handleClick = useCallback(async () => {
+    if (busy) return;
+    const nowMs = Date.now();
+    const activeIds = activeSchedules.map((s) => s.id);
+    pauseAllSequence += 1;
+
+    if (effectiveDryRun) {
+      const { event } = useGuardedEventsStore.getState().recordEvent({
+        idempotencyKey: `global-pause-all:dry:${activeIds.length}:${nowMs}:${pauseAllSequence}`,
+        source: 'policy',
+        actor: 'operator',
+        state: 'committed',
+        summary: `Dry-run: Global Pause All would pause ${activeIds.length} active schedule${activeIds.length === 1 ? '' : 's'}`,
+        details: {
+          dryRun: true,
+          activeCount: activeIds.length,
+        },
+        nowMs,
+      });
+      onPaused?.({
+        pausedIds: activeIds,
+        failedIds: [],
+        auditRef: event.auditRef,
+        dryRun: true,
+      });
+      return;
+    }
+
+    if (activeIds.length === 0) return;
+
+    setBusy(true);
+    try {
+      const results = await Promise.allSettled(
+        activeSchedules.map((schedule) => setScheduleEnabled(schedule.id, false)),
+      );
+      const pausedIds: string[] = [];
+      const failedIds: string[] = [];
+      results.forEach((result, idx) => {
+        const target = activeSchedules[idx]!;
+        if (result.status === 'fulfilled') {
+          pausedIds.push(target.id);
+          onScheduleMutated?.(result.value);
+        } else {
+          failedIds.push(target.id);
+        }
+      });
+
+      const { event } = useGuardedEventsStore.getState().recordEvent({
+        idempotencyKey: `global-pause-all:live:${pausedIds.length}:${failedIds.length}:${nowMs}:${pauseAllSequence}`,
+        source: 'policy',
+        actor: 'operator',
+        state: failedIds.length > 0 && pausedIds.length === 0 ? 'failed' : 'committed',
+        summary: failedIds.length > 0
+          ? `Global Pause All paused ${pausedIds.length} schedule(s); ${failedIds.length} failed`
+          : `Global Pause All paused ${pausedIds.length} active schedule${pausedIds.length === 1 ? '' : 's'}`,
+        details: {
+          dryRun: false,
+          pausedCount: pausedIds.length,
+          failedCount: failedIds.length,
+        },
+        nowMs,
+      });
+      onPaused?.({
+        pausedIds,
+        failedIds,
+        auditRef: event.auditRef,
+        dryRun: false,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }, [activeSchedules, busy, effectiveDryRun, onPaused, onScheduleMutated]);
+
+  const disabled = busy || (!effectiveDryRun && activeSchedules.length === 0);
+
+  return (
+    <Button
+      variant="destructive"
+      size="sm"
+      disabled={disabled}
+      onClick={() => {
+        void handleClick();
+      }}
+      className={['w3-global-pause-btn', className].filter(Boolean).join(' ')}
+      data-testid="global-pause-all-btn"
+      title={
+        effectiveDryRun
+          ? `Dry-run mode: previews pausing ${activeSchedules.length} active schedule(s)`
+          : activeSchedules.length === 0
+            ? 'No active schedules to pause'
+            : `Pause ${activeSchedules.length} active schedule(s)`
+      }
+    >
+      <PauseBarsIcon />
+      <span>{busy ? 'Pausing…' : 'Global Pause All'}</span>
+    </Button>
+  );
+}
+
+/**
+ * Unified Schedules & Playbooks lifecycle view (I-02).
+ */
+export function SchedulesLifecycleView({
+  schedules,
+  rollupsById: rollupsByIdProp,
+  autoFetchRollups = false,
+  playbooks = [],
+  checkoutMissingPlaybooks = null,
+  circuitBreakers = [],
+  resourceStatus = null,
+  agents = [],
+  nowMs: nowMsProp,
+  initialTab = 'active',
+  onOpenSchedules,
+  onOpenAuditLog,
+  onLaunchPlaybookInDrawer,
+  onScheduleMutated,
+  onRefreshSchedules,
+  onTogglePin,
+  pinnedPlaybookIds: pinnedProp,
+  recentPlaybookIds: recentProp,
+  hideHeaderPauseAll = false,
+}: SchedulesLifecycleViewProps) {
+  const nowMs = nowMsProp ?? Date.now();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const playbookCardRefs = useRef<Array<HTMLElement | null>>([]);
+
+  const dryRun = useRuntimeBreakerStore((s) => s.dryRun);
+  const setDryRun = useRuntimeBreakerStore((s) => s.setDryRun);
+  const incidents = useRuntimeBreakerStore((s) => s.incidents);
+  const pausedScheduleIds = useRuntimeBreakerStore((s) => s.pausedScheduleIds);
+  const dryRunPreviewedIds = useRuntimeBreakerStore((s) => s.dryRunPreviewedIds);
+  const recordIncident = useRuntimeBreakerStore((s) => s.recordIncident);
+  const markDryRunPreviewed = useRuntimeBreakerStore((s) => s.markDryRunPreviewed);
+  const resumeTarget = useRuntimeBreakerStore((s) => s.resumeTarget);
+
+  const [tab, setTab] = useState<ScheduleLifecycleTab>(initialTab);
+  const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
+  const [previewResult, setPreviewResult] = useState<DryRunResumePreview | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{ tone: 'info' | 'ok' | 'warning' | 'critical'; text: string } | null>(null);
+  const [busyScheduleId, setBusyScheduleId] = useState<string | null>(null);
+  const [driftExpanded, setDriftExpanded] = useState(false);
+  const [archiveExpanded, setArchiveExpanded] = useState(false);
+  const [focusedPlaybookIdx, setFocusedPlaybookIdx] = useState(0);
+  const [fetchedRollups, setFetchedRollups] = useState<Map<string, ScheduleRollup> | null>(null);
+
+  // Local tracker fallback when caller does not supply pinned/recent lists.
+  const trackerRef = useRef<PlaybookUsageTracker | null>(null);
+  if (trackerRef.current === null) {
+    trackerRef.current = safeCreateUsageTracker();
+  }
+  const [localPinned, setLocalPinned] = useState<string[]>(() => (
+    trackerRef.current ? [...trackerRef.current.getPinned()] : []
+  ));
+  const [localRecent] = useState<string[]>(() => (
+    trackerRef.current ? trackerRef.current.getRecent() : []
+  ));
+
+  useEffect(() => {
+    if (!autoFetchRollups || rollupsByIdProp !== undefined) return;
+    let cancelled = false;
+    void listScheduleRollups()
+      .then((rows) => {
+        if (cancelled) return;
+        const map = new Map<string, ScheduleRollup>();
+        for (const row of rows) map.set(row.scheduleId, row);
+        setFetchedRollups(map);
+      })
+      .catch(() => {
+        if (!cancelled) setFetchedRollups(new Map());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [autoFetchRollups, rollupsByIdProp]);
+
+  const effectiveRollups = rollupsByIdProp ?? fetchedRollups ?? undefined;
+  const effectivePinned = pinnedProp ?? localPinned;
+  const effectiveRecent = recentProp ?? localRecent;
+
+  const partition = useMemo(
+    () => partitionSchedules(schedules, nowMs, pausedScheduleIds),
+    [schedules, nowMs, pausedScheduleIds],
+  );
+
+  const playbookHygiene = useMemo(
+    () => partitionPlaybooksByHygiene(playbooks, nowMs),
+    [playbooks, nowMs],
+  );
+
+  const sortedActivePlaybooks = useMemo(
+    () => sortPlaybooksCanonical(playbookHygiene.active, effectivePinned, effectiveRecent),
+    [playbookHygiene.active, effectivePinned, effectiveRecent],
+  );
+
+  const branchDrift = useMemo(
+    () => formatBranchDriftChip(checkoutMissingPlaybooks),
+    [checkoutMissingPlaybooks],
+  );
+
+  const liveHost = useMemo(
+    () => evaluateLiveHostState({
+      resourceStatus,
+      circuitBreakers,
+      agents,
+      dryRun,
+      nowMs,
+    }),
+    [resourceStatus, circuitBreakers, agents, dryRun, nowMs],
+  );
+
+  const selectedIncident: BreakerIncident | null = useMemo(() => {
+    if (selectedIncidentId) {
+      return incidents.find((item) => item.id === selectedIncidentId) ?? incidents[0] ?? null;
+    }
+    return incidents[0] ?? null;
+  }, [incidents, selectedIncidentId]);
+
+  const activeTimelineSteps: IncidentTimelineStep[] = selectedIncident
+    ? selectedIncident.timeline
+    : liveHost.evaluation.timeline;
+  const activePanelTitle = selectedIncident
+    ? `${selectedIncident.targetName}${selectedIncident.reason ? ` — ${selectedIncident.enforcedPause ? 'Breaker Trip' : 'Dry-Run Evaluation'}` : ' — Check'}`
+    : liveHost.evaluation.name;
+  const activeAuditRef = selectedIncident?.auditRef ?? null;
+
+  const selectedIncidentTripped = Boolean(selectedIncident && selectedIncident.reason !== null);
+  const selectedPreviewUnlocked = selectedIncident ? Boolean(dryRunPreviewedIds[selectedIncident.id]) : false;
+
+  const isPinnedPlaybook = useCallback((playbook: Playbook) => {
+    if (Array.isArray(effectivePinned)) {
+      return effectivePinned.some((stored) => matchesUsageKey(stored, playbook.id, playbook.sourceCwd));
+    }
+    for (const stored of effectivePinned) {
+      if (matchesUsageKey(stored, playbook.id, playbook.sourceCwd)) return true;
+    }
+    return false;
+  }, [effectivePinned]);
+
+  const handleTogglePin = useCallback((playbook: Playbook) => {
+    const currentlyPinned = isPinnedPlaybook(playbook);
+    if (onTogglePin) {
+      onTogglePin(playbook, !currentlyPinned);
+      return;
+    }
+    if (trackerRef.current) {
+      trackerRef.current.togglePin(playbook.id, playbook.sourceCwd);
+      setLocalPinned([...trackerRef.current.getPinned()]);
+    }
+  }, [isPinnedPlaybook, onTogglePin]);
+
+  const handleScheduleDryRun = useCallback((schedule: ScheduleResponse) => {
+    const rollup = lookupRollup(effectiveRollups, schedule.id);
+    const spendUsd = rollup && rollup.measuredFires > 0 ? rollup.costUsd : 0;
+    const { incident, auditRef } = recordIncident({
+      id: schedule.id,
+      name: schedule.name,
+      spendUsd,
+      identicalErrorCount: schedule.consecutiveFailures ?? 0,
+      cpuPercent: resourceStatus?.host.cpuUsagePercent ?? null,
+      dryRun: true,
+      nowMs: Date.now(),
+    });
+    setSelectedIncidentId(incident.id);
+    setPreviewResult(buildDryRunResumePreview(incident, 0));
+    setStatusNotice({
+      tone: 'info',
+      text: `Dry-run evaluated "${schedule.name}" (audit #${auditRef}). No live schedule was changed.`,
+    });
+  }, [effectiveRollups, recordIncident, resourceStatus]);
+
+  const handleScheduleRun = useCallback(async (schedule: ScheduleResponse) => {
+    if (dryRun) {
+      handleScheduleDryRun(schedule);
+      return;
+    }
+    setBusyScheduleId(schedule.id);
+    try {
+      await runScheduleNow(schedule.id);
+      setStatusNotice({
+        tone: 'ok',
+        text: `Triggered "${schedule.name}" now.`,
+      });
+      await onRefreshSchedules?.();
+    } catch (err) {
+      setStatusNotice({
+        tone: 'critical',
+        text: `Failed to run "${schedule.name}": ${extractErrorMessage(err)}`,
+      });
+    } finally {
+      setBusyScheduleId(null);
+    }
+  }, [dryRun, handleScheduleDryRun, onRefreshSchedules]);
+
+  const handleScheduleResume = useCallback(async (schedule: ScheduleResponse) => {
+    const breakerRecord = pausedScheduleIds[schedule.id];
+    const matchingIncident = incidents.find((item) => item.targetId === schedule.id && item.reason !== null);
+    if (breakerRecord && matchingIncident && !dryRunPreviewedIds[matchingIncident.id]) {
+      setSelectedIncidentId(matchingIncident.id);
+      setStatusNotice({
+        tone: 'warning',
+        text: `Run Dry-Run Preview in the timeline panel before resuming "${schedule.name}".`,
+      });
+      return;
+    }
+
+    setBusyScheduleId(schedule.id);
+    try {
+      let updated: ScheduleResponse | null = null;
+      if (!schedule.enabled) {
+        updated = await setScheduleEnabled(schedule.id, true);
+        onScheduleMutated?.(updated);
+      }
+      const { auditRef } = resumeTarget(schedule.id, 0, schedule.name);
+      setStatusNotice({
+        tone: 'ok',
+        text: `Resumed "${schedule.name}" (audit #${auditRef}).`,
+      });
+      await onRefreshSchedules?.();
+    } catch (err) {
+      setStatusNotice({
+        tone: 'critical',
+        text: `Failed to resume "${schedule.name}": ${extractErrorMessage(err)}`,
+      });
+    } finally {
+      setBusyScheduleId(null);
+    }
+  }, [dryRunPreviewedIds, incidents, onRefreshSchedules, onScheduleMutated, pausedScheduleIds, resumeTarget]);
+
+  const handleDryRunPreviewButton = useCallback(() => {
+    if (selectedIncident) {
+      const preview = buildDryRunResumePreview(selectedIncident, RESUME_CAP_BUMP_USD);
+      const { auditRef } = markDryRunPreviewed(selectedIncident.id, {
+        capBumpUsd: RESUME_CAP_BUMP_USD,
+        label: selectedIncident.targetName,
+      });
+      setPreviewResult(preview);
+      setStatusNotice({
+        tone: preview.readyToResume ? 'ok' : 'warning',
+        text: `Dry-Run Preview recorded (audit #${auditRef}). ${preview.readyToResume ? 'Resume unlocked.' : 'Review flagged checks before resuming.'}`,
+      });
+      return;
+    }
+
+    const { incident, auditRef } = recordIncident({
+      id: 'live-host',
+      name: 'Live Host Evaluation',
+      spendUsd: liveHost.totalAgentSpendUsd,
+      identicalErrorCount: liveHost.maxErrorStreak,
+      cpuPercent: liveHost.cpuPercent,
+      dryRun: true,
+      nowMs: Date.now(),
+    });
+    markDryRunPreviewed(incident.id, {
+      capBumpUsd: RESUME_CAP_BUMP_USD,
+      label: incident.targetName,
+    });
+    setSelectedIncidentId(incident.id);
+    setPreviewResult(buildDryRunResumePreview(incident, RESUME_CAP_BUMP_USD));
+    setStatusNotice({
+      tone: 'info',
+      text: `Live host dry-run snapshot recorded (audit #${auditRef}).`,
+    });
+  }, [liveHost, markDryRunPreviewed, recordIncident, selectedIncident]);
+
+  const handleResumeWithCapBump = useCallback(async () => {
+    if (!selectedIncident || !selectedPreviewUnlocked) return;
+    const schedule = schedules.find((item) => item.id === selectedIncident.targetId);
+    setBusyScheduleId(selectedIncident.targetId);
+    try {
+      if (schedule && !schedule.enabled) {
+        const updated = await setScheduleEnabled(schedule.id, true);
+        onScheduleMutated?.(updated);
+      }
+      const { auditRef } = resumeTarget(
+        selectedIncident.targetId,
+        RESUME_CAP_BUMP_USD,
+        selectedIncident.targetName,
+      );
+      setStatusNotice({
+        tone: 'ok',
+        text: `Resumed "${selectedIncident.targetName}" with +$${RESUME_CAP_BUMP_USD} cap (audit #${auditRef}).`,
+      });
+      await onRefreshSchedules?.();
+    } catch (err) {
+      setStatusNotice({
+        tone: 'critical',
+        text: `Failed to resume "${selectedIncident.targetName}": ${extractErrorMessage(err)}`,
+      });
+    } finally {
+      setBusyScheduleId(null);
+    }
+  }, [onRefreshSchedules, onScheduleMutated, resumeTarget, schedules, selectedIncident, selectedPreviewUnlocked]);
+
+  const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (tab !== 'playbooks') return;
+    if (isEditableTarget(event.target)) return;
+    if (sortedActivePlaybooks.length === 0) return;
+
+    if (event.key === 'j' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      setFocusedPlaybookIdx((prev) => {
+        const next = Math.min(sortedActivePlaybooks.length - 1, prev + 1);
+        playbookCardRefs.current[next]?.focus();
+        return next;
+      });
+      return;
+    }
+
+    if (event.key === 'k' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      setFocusedPlaybookIdx((prev) => {
+        const next = Math.max(0, prev - 1);
+        playbookCardRefs.current[next]?.focus();
+        return next;
+      });
+      return;
+    }
+
+    if (event.key === 'p' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      const target = sortedActivePlaybooks[Math.min(focusedPlaybookIdx, sortedActivePlaybooks.length - 1)];
+      if (target) handleTogglePin(target);
+      return;
+    }
+
+    if (event.key === 'Enter' && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      const target = sortedActivePlaybooks[Math.min(focusedPlaybookIdx, sortedActivePlaybooks.length - 1)];
+      if (target && onLaunchPlaybookInDrawer) {
+        onLaunchPlaybookInDrawer(target);
+      }
+    }
+  }, [focusedPlaybookIdx, handleTogglePin, onLaunchPlaybookInDrawer, sortedActivePlaybooks, tab]);
+
+  const visibleSchedules = tab === 'active'
+    ? partition.active
+    : tab === 'paused'
+      ? partition.paused
+      : partition.dormant;
+
+  const archivedCount = playbookHygiene.archived.length;
+  const playbooksTabLabel = archivedCount > 0
+    ? `Playbooks · ${archivedCount} archived (expired)`
+    : 'Playbooks';
+
+  const resumeDisabledReason = !selectedIncident
+    ? 'Select or dry-run a tripped target first'
+    : !selectedIncidentTripped
+      ? 'No breaker trip active on selected evaluation'
+      : !selectedPreviewUnlocked
+        ? 'Run Dry-Run Preview first to unlock resume'
+        : null;
+
+  return (
+    <div
+      ref={rootRef}
+      className="w3-auto-view"
+      onKeyDown={handleKeyDown}
+      data-testid="schedules-lifecycle-view"
+    >
+      <header className="w3-auto-header">
+        <div className="w3-auto-header__titles">
+          <h2 className="w3-auto-header__heading">Schedules &amp; Playbooks</h2>
+          <p className="w3-auto-header__sub">
+            Automation safety, exact lifecycle reconciliation, and runtime circuit breakers
+          </p>
+        </div>
+        <div className="w3-auto-header__actions">
+          {!hideHeaderPauseAll && (
+            <GlobalPauseAllButton
+              schedules={schedules}
+              onScheduleMutated={onScheduleMutated}
+              onPaused={(result) => {
+                setStatusNotice({
+                  tone: result.failedIds.length > 0 ? 'warning' : 'info',
+                  text: result.dryRun
+                    ? `Dry-run: Global Pause All would pause ${result.pausedIds.length} active schedule(s) (audit #${result.auditRef}).`
+                    : `Global Pause All paused ${result.pausedIds.length} schedule(s)${result.failedIds.length > 0 ? `, ${result.failedIds.length} failed` : ''} (audit #${result.auditRef}).`,
+                });
+              }}
+            />
+          )}
+          {onOpenSchedules && (
+            <Button
+              variant="secondary"
+              size="sm"
+              iconLeft="settings"
+              onClick={onOpenSchedules}
+              data-testid="manage-schedules-btn"
+            >
+              Manage schedules
+            </Button>
+          )}
+        </div>
+      </header>
+
+      <div className="w3-auto-tabbar" role="tablist" aria-label="Automation lifecycle views">
+        <div className="w3-auto-tabs">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'active'}
+            className={['w3-auto-tab', tab === 'active' ? 'w3-auto-tab--active-ok' : ''].filter(Boolean).join(' ')}
+            onClick={() => setTab('active')}
+            data-testid="tab-active"
+          >
+            Active (<span className="tnum">{partition.active.length}</span>)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'paused'}
+            className={['w3-auto-tab', tab === 'paused' ? 'w3-auto-tab--active-warn' : ''].filter(Boolean).join(' ')}
+            onClick={() => setTab('paused')}
+            data-testid="tab-paused"
+          >
+            Paused (<span className="tnum">{partition.paused.length}</span>)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'dormant'}
+            className={['w3-auto-tab', tab === 'dormant' ? 'w3-auto-tab--active-muted' : ''].filter(Boolean).join(' ')}
+            onClick={() => setTab('dormant')}
+            data-testid="tab-dormant"
+          >
+            Dormant (<span className="tnum">{partition.dormant.length}</span>)
+          </button>
+          <span className="w3-auto-tab-divider" aria-hidden="true" />
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'playbooks'}
+            className={['w3-auto-tab', tab === 'playbooks' ? 'w3-auto-tab--active-info' : ''].filter(Boolean).join(' ')}
+            onClick={() => setTab('playbooks')}
+            data-testid="tab-playbooks"
+          >
+            {playbooksTabLabel}
+          </button>
+        </div>
+
+        <div className="w3-auto-exact-count tnum" data-testid="exact-count-badge">
+          {partition.exactCountLabel}
+        </div>
+      </div>
+
+      {statusNotice && (
+        <div
+          className={`w3-auto-notice w3-auto-notice--${statusNotice.tone}`}
+          role="status"
+          aria-live="polite"
+          data-testid="automation-status-notice"
+        >
+          <Icon
+            name={
+              statusNotice.tone === 'critical'
+                ? 'error'
+                : statusNotice.tone === 'warning'
+                  ? 'warning'
+                  : statusNotice.tone === 'ok'
+                    ? 'check'
+                    : 'clock'
+            }
+            size={16}
+          />
+          <span>{statusNotice.text}</span>
+          <button
+            type="button"
+            className="w3-auto-notice__dismiss"
+            onClick={() => setStatusNotice(null)}
+            aria-label="Dismiss notice"
+          >
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+      )}
+
+      <div className="w3-auto-grid">
+        <section className="w3-auto-main" role="tabpanel" aria-label={tab === 'playbooks' ? 'Playbooks hygiene list' : `${tab} schedules`}>
+          {tab !== 'playbooks' ? (
+            <>
+              {visibleSchedules.length === 0 ? (
+                <div className="w3-auto-empty" data-testid={`empty-${tab}`}>
+                  <Icon name="calendar" size={20} />
+                  <p className="w3-auto-empty__title">No {tab} schedules</p>
+                  <p className="w3-auto-empty__desc">
+                    {schedules.length === 0
+                      ? 'No schedules are configured yet. Use Manage schedules to add one.'
+                      : `${partition.exactCountLabel}. Switch tabs to inspect ${partition.active.length} active, ${partition.paused.length} paused, or ${partition.dormant.length} dormant schedules.`}
+                  </p>
+                </div>
+              ) : (
+                <ul className="w3-auto-card-list">
+                  {visibleSchedules.map((schedule) => {
+                    const breakerRecord = pausedScheduleIds[schedule.id];
+                    const pauseReason = getSchedulePauseReason(schedule, breakerRecord?.reason ?? null);
+                    const rollup = lookupRollup(effectiveRollups, schedule.id);
+                    const rollupLine = rollup ? formatScheduleRollupLine(rollup) : null;
+                    const cadence = formatHumanCadence(schedule);
+                    const lastRun = formatDedupedLastRun(schedule, nowMs);
+                    const nextLabel = scheduleNextRunLabel(schedule, nowMs);
+                    const isPaused = tab === 'paused' || Boolean(pauseReason);
+                    const isSelected = selectedIncident?.targetId === schedule.id;
+                    const cardTone = isPaused ? 'warn' : tab === 'active' ? 'ok' : 'muted';
+                    const isBusy = busyScheduleId === schedule.id;
+
+                    return (
+                      <li
+                        key={schedule.id}
+                        className={[
+                          'w3-auto-card',
+                          `w3-auto-card--${cardTone}`,
+                          isSelected ? 'w3-auto-card--selected' : '',
+                        ].filter(Boolean).join(' ')}
+                        data-testid={`schedule-card-${schedule.id}`}
+                      >
+                        <div className="w3-auto-card__top">
+                          <div className="w3-auto-card__badge-row">
+                            {pauseReason ? (
+                              <Badge tone="degraded" icon={false} shape="triangle">{pauseReason}</Badge>
+                            ) : tab === 'active' ? (
+                              <Badge tone="ok" icon={false} shape="dot">{`ACTIVE · ${nextLabel}`}</Badge>
+                            ) : (
+                              <Badge status="neutral" icon={false} shape="ring">DORMANT</Badge>
+                            )}
+                            {breakerRecord && (
+                              <span className="w3-auto-card__audit-tag tnum">#{breakerRecord.auditRef}</span>
+                            )}
+                          </div>
+                          <div className="w3-auto-card__actions">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => handleScheduleDryRun(schedule)}
+                              data-testid={`schedule-dryrun-${schedule.id}`}
+                            >
+                              Dry-run
+                            </Button>
+                            {isPaused ? (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  void handleScheduleResume(schedule);
+                                }}
+                                data-testid={`schedule-resume-${schedule.id}`}
+                              >
+                                Resume
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  void handleScheduleRun(schedule);
+                                }}
+                                data-testid={`schedule-run-${schedule.id}`}
+                              >
+                                Run
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+
+                        <h3 className="w3-auto-card__title">{schedule.name}</h3>
+                        <p className="w3-auto-card__meta tnum">
+                          <span>{cadence}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{lastRun}</span>
+                          {rollupLine && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{rollupLine}</span>
+                            </>
+                          )}
+                        </p>
+                        <p className="w3-auto-card__submeta">
+                          {breakerRecord
+                            ? `Breaker paused (${breakerRecord.label}) · dry-run preview required to resume`
+                            : schedule.consecutiveFailures && schedule.consecutiveFailures > 0
+                              ? `${schedule.consecutiveFailures} consecutive failure${schedule.consecutiveFailures === 1 ? '' : 's'} · loop cap ${IDENTICAL_ERROR_LOOP_THRESHOLD}`
+                              : schedule.maxTriggers !== undefined
+                                ? `Trigger budget: ${schedule.remainingTriggers ?? 0} of ${schedule.maxTriggers} left`
+                                : `Guardrail: ${IDENTICAL_ERROR_LOOP_THRESHOLD}× error loop · CPU cooldown >= ${CPU_COOLDOWN_THRESHOLD_PERCENT}%`}
+                        </p>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </>
+          ) : (
+            <div className="w3-auto-playbooks" data-testid="playbooks-hygiene-panel">
+              {branchDrift && (
+                <div className="w3-auto-drift-bar" data-testid="branch-drift-chip">
+                  <button
+                    type="button"
+                    className="w3-auto-drift-chip"
+                    aria-expanded={driftExpanded}
+                    onClick={() => setDriftExpanded((prev) => !prev)}
+                  >
+                    <Icon name="git-branch" size={16} />
+                    <span className="tnum">{branchDrift.label}</span>
+                    <span className="w3-auto-drift-chip__hint">Read {branchDrift.ref}</span>
+                    <Icon name={driftExpanded ? 'chevron-down' : 'chevron-right'} size={16} />
+                  </button>
+                  {driftExpanded && (
+                    <div className="w3-auto-drift-files">
+                      {branchDrift.checkoutBranch && (
+                        <p className="w3-auto-drift-files__note">
+                          Local branch <code>{branchDrift.checkoutBranch}</code> is missing {branchDrift.count} remote playbook{branchDrift.count === 1 ? '' : 's'}:
+                        </p>
+                      )}
+                      <ul className="w3-auto-drift-files__list">
+                        {branchDrift.files.map((file) => (
+                          <li key={file}><code>{file}</code></li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {sortedActivePlaybooks.length === 0 ? (
+                <div className="w3-auto-empty" data-testid="empty-playbooks">
+                  <Icon name="sparkles" size={20} />
+                  <p className="w3-auto-empty__title">No active playbooks</p>
+                  <p className="w3-auto-empty__desc">
+                    {archivedCount > 0
+                      ? `All ${archivedCount} playbook(s) are expired one-time entries archived below.`
+                      : 'No playbooks have been discovered for this workspace yet.'}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <p className="w3-auto-kbd-hint">
+                    Order: Pinned → Recent → Alpha · Keys: <code>j</code>/<code>k</code> navigate · <code>p</code> pin · <code>Shift+Enter</code> launch
+                  </p>
+                  <ul className="w3-auto-card-list">
+                    {sortedActivePlaybooks.map((playbook, index) => {
+                      const pinned = isPinnedPlaybook(playbook);
+                      const tags = visiblePlaybookTags(playbook.tags, 2);
+                      const isFocused = index === focusedPlaybookIdx;
+
+                      return (
+                        <li
+                          key={`${playbook.sourceCwd}::${playbook.id}`}
+                          ref={(node) => {
+                            playbookCardRefs.current[index] = node;
+                          }}
+                          tabIndex={isFocused ? 0 : -1}
+                          onFocus={() => setFocusedPlaybookIdx(index)}
+                          className={[
+                            'w3-auto-card',
+                            'w3-auto-card--info',
+                            isFocused ? 'w3-auto-card--selected' : '',
+                          ].filter(Boolean).join(' ')}
+                          data-testid={`playbook-card-${playbook.id}`}
+                          data-playbook-order-index={index}
+                        >
+                          <div className="w3-auto-card__top">
+                            <div className="w3-auto-card__badge-row">
+                              <Badge tone="info" icon={false} shape="diamond">
+                                {pinned ? `PLAYBOOK · pinned` : `PLAYBOOK · ${playbook.scope}`}
+                              </Badge>
+                              {tags.visible.map((tag) => (
+                                <span key={tag} className="w3-auto-tag" data-testid={`playbook-tag-${playbook.id}`}>
+                                  {tag}
+                                </span>
+                              ))}
+                              {tags.hiddenCount > 0 && (
+                                <span className="w3-auto-tag w3-auto-tag--more tnum" title={playbook.tags.join(', ')}>
+                                  +{tags.hiddenCount}
+                                </span>
+                              )}
+                            </div>
+                            <div className="w3-auto-card__actions">
+                              <Button
+                                variant={pinned ? 'secondary' : 'ghost'}
+                                size="sm"
+                                iconLeft="pin"
+                                aria-pressed={pinned}
+                                onClick={() => handleTogglePin(playbook)}
+                                data-testid={`playbook-pin-${playbook.id}`}
+                              >
+                                {pinned ? 'Pinned' : 'Pin'}
+                              </Button>
+                              {onLaunchPlaybookInDrawer && (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => onLaunchPlaybookInDrawer(playbook)}
+                                  data-testid={`playbook-launch-${playbook.id}`}
+                                >
+                                  Launch
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+
+                          <h3 className="w3-auto-card__title">{playbook.name || playbook.id}</h3>
+                          <p className="w3-auto-card__meta tnum">
+                            <span>{playbook.parameters.length} param{playbook.parameters.length === 1 ? '' : 's'}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{playbook.id}</span>
+                          </p>
+                          {playbook.description && (
+                            <p className="w3-auto-card__submeta">{playbook.description}</p>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
+              )}
+
+              {archivedCount > 0 && (
+                <div className="w3-auto-archive-banner" data-testid="expired-playbooks-banner">
+                  <div className="w3-auto-archive-banner__row">
+                    <span className="w3-auto-archive-banner__text">
+                      Auto-archived expired one-time playbook{archivedCount === 1 ? '' : 's'}:{' '}
+                      <strong>{playbookHygiene.archived[0]!.playbook.name}</strong>{' '}
+                      ({formatExpiredDate(playbookHygiene.archived[0]!.expiredAt)})
+                      {archivedCount > 1 ? ` +${archivedCount - 1} more` : ''}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setArchiveExpanded((prev) => !prev)}
+                      data-testid="toggle-archive-btn"
+                    >
+                      {archiveExpanded ? 'Hide archive' : 'View archive'}
+                    </Button>
+                  </div>
+                  {archiveExpanded && (
+                    <ul className="w3-auto-archive-list" data-testid="archived-playbooks-list">
+                      {playbookHygiene.archived.map(({ playbook, expiredAt }) => (
+                        <li key={`archived-${playbook.sourceCwd}::${playbook.id}`} className="w3-auto-archive-list__item">
+                          <span className="w3-auto-archive-list__name">{playbook.name}</span>
+                          <span className="w3-auto-archive-list__date tnum">
+                            expired {formatExpiredDate(expiredAt)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        <aside className="w3-auto-breaker-panel" aria-label="Runtime circuit breaker incident timeline" data-testid="breaker-timeline-panel">
+          <div className="w3-auto-breaker-panel__header">
+            <div className="w3-auto-breaker-panel__headings">
+              <span className="w3-auto-eyebrow">RUNTIME CIRCUIT BREAKER · INCIDENT TIMELINE</span>
+              <h3 className="w3-auto-breaker-panel__title">{activePanelTitle}</h3>
+            </div>
+            <div className={['w3-auto-dryrun-pill', dryRun ? 'w3-auto-dryrun-pill--safe' : 'w3-auto-dryrun-pill--live'].join(' ')}>
+              <Switch
+                checked={dryRun}
+                onChange={(next) => {
+                  const { auditRef } = setDryRun(next);
+                  setStatusNotice({
+                    tone: next ? 'info' : 'warning',
+                    text: next
+                      ? `Switched to dryRun=true safe mode${auditRef ? ` (audit #${auditRef})` : ''}.`
+                      : `Live breaker enforcement enabled${auditRef ? ` (audit #${auditRef})` : ''}.`,
+                  });
+                }}
+                ariaLabel="Toggle dryRun safe mode"
+                data-testid="breaker-dryrun-switch"
+              />
+              <span className="w3-auto-dryrun-pill__label">
+                {dryRun ? 'dryRun toggle safe' : 'Live enforcement'}
+              </span>
+            </div>
+          </div>
+
+          {!selectedIncident && incidents.length === 0 && (
+            <div className="w3-auto-breaker-summary tnum" data-testid="breaker-live-summary">
+              <span>
+                CPU:{' '}
+                <strong>{liveHost.cpuPercent !== null ? `${Math.round(liveHost.cpuPercent)}%` : 'unavailable'}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Open breakers: <strong>{liveHost.openBreakers.length}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Live spend: <strong>{`$${Math.max(0, liveHost.totalAgentSpendUsd).toFixed(2)}`}</strong>
+              </span>
+            </div>
+          )}
+
+          {incidents.length > 1 && (
+            <div className="w3-auto-incident-picker">
+              {incidents.slice(0, 4).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={[
+                    'w3-auto-incident-chip',
+                    selectedIncident?.id === item.id ? 'w3-auto-incident-chip--active' : '',
+                  ].filter(Boolean).join(' ')}
+                  onClick={() => {
+                    setSelectedIncidentId(item.id);
+                    setPreviewResult(null);
+                  }}
+                >
+                  {item.targetName}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <ol className="w3-auto-timeline" data-testid="incident-timeline-list">
+            {activeTimelineSteps.map((step) => (
+              <li key={step.id} className={`w3-auto-timeline__item w3-auto-timeline__item--${step.severity}`}>
+                <span className={`w3-auto-timeline__dot w3-auto-timeline__dot--${step.severity}`} aria-hidden="true" />
+                <div className="w3-auto-timeline__content">
+                  <div className="w3-auto-timeline__title">
+                    <span className="w3-auto-timeline__time tnum">{formatTimelineClock(step.timestampIso)}</span>
+                    <strong>{scrubIncidentText(step.label)}</strong>
+                  </div>
+                  <p className="w3-auto-timeline__detail">{scrubIncidentText(step.detail)}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+
+          {previewResult && (
+            <div className="w3-auto-preview-box" data-testid="dry-run-preview-box">
+              <div className="w3-auto-preview-box__head">
+                <Badge tone={previewResult.readyToResume ? 'ok' : 'degraded'}>
+                  {previewResult.readyToResume ? 'Preview Clear' : 'Checks Flagged'}
+                </Badge>
+                <span className="w3-auto-preview-box__summary">{previewResult.summary}</span>
+              </div>
+              <ul className="w3-auto-preview-checks">
+                {previewResult.checks.map((check) => (
+                  <li key={check.label} className={check.ok ? 'w3-auto-preview-check--ok' : 'w3-auto-preview-check--warn'}>
+                    <Icon name={check.ok ? 'check' : 'warning'} size={16} />
+                    <span>
+                      <strong>{check.label}:</strong> {check.detail}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="w3-auto-breaker-footer">
+            <div className="w3-auto-breaker-footer__buttons">
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleDryRunPreviewButton}
+                data-testid="breaker-dryrun-preview-btn"
+              >
+                <PlayTriangleIcon />
+                <span>Dry-Run Preview</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={resumeDisabledReason !== null || busyScheduleId !== null}
+                title={resumeDisabledReason ?? `Resume with +$${RESUME_CAP_BUMP_USD} cap bump`}
+                onClick={() => {
+                  void handleResumeWithCapBump();
+                }}
+                data-testid="breaker-resume-btn"
+              >
+                Resume (+${RESUME_CAP_BUMP_USD} cap)
+              </Button>
+            </div>
+            {activeAuditRef && (
+              <button
+                type="button"
+                className="w3-auto-audit-link tnum"
+                onClick={() => onOpenAuditLog?.(activeAuditRef, 'breaker')}
+                data-testid="open-audit-link"
+              >
+                <span>Open Audit #{activeAuditRef}</span>
+                <ExternalArrowIcon />
+              </button>
+            )}
+          </div>
+
+          {resumeDisabledReason && selectedIncidentTripped && (
+            <p className="w3-auto-breaker-hint" data-testid="resume-disabled-hint">
+              {resumeDisabledReason}
+            </p>
+          )}
+        </aside>
+      </div>
+
+      <footer className="w3-auto-safety-footer">
+        <span className="w3-auto-safety-dot" aria-hidden="true" />
+        <span>
+          Live enforcement guards ad-hoc &amp; cron overruns · rollback: <code>dryRun=true</code>
+        </span>
+      </footer>
+    </div>
+  );
+}
