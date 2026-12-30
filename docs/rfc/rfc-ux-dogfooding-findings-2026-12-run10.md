@@ -73,7 +73,7 @@ Screenshot: `/tmp/kookr-ux-shots/04-launch-dialog.png`. DOM measurement: `/tmp/k
 **What the operator sees.** Clicking the `Degraded · sche...` pill in the topbar opens the vitals popover (`Machine comfortable`), but the entire right column of the popover is cut off: `Tightest: CP`, `≥165 tok/s  pe`, `≥19.9k tok/s  peak`, `23 /min  p`, `Pin to t`.
 Screenshot: `/tmp/kookr-ux-shots/pop-system.png`.
 
-**Root cause.** Popover container width / overflow clipping on the vitals header/rows (to be pinpointed in Phase 4 map under `src/frontend/components/FleetVitals*` / `SystemStatusDetails.tsx` / `styles/`).
+**Root cause.** `src/frontend/styles/features-shell.css:979-993` (`@layer features`) narrowed `.system-popover` to `width: min(380px, calc(100vw - 24px))` (`354px` inner content box), while unlayered `src/frontend/components/FleetVitals.css:17-31` hardcoded `.vitals { width: 392px; }` — `38px` wider than the popover content box. `.ops-health-pills` (`src/frontend/styles.css:9837`) also lacked `flex-wrap: wrap;`.
 
 **Suggested fix.** Ensure the popover has sufficient `min-width` / responsive `max-width: calc(100vw - 24px)` and no child overflows its box (allow wrapping or `flex-wrap`/`min-width: 0` cleanly).
 
@@ -82,7 +82,7 @@ Screenshot: `/tmp/kookr-ux-shots/pop-system.png`.
 **What the operator sees.** Opening `Ctrl+K` and typing `:` (`: PRs (14)`) renders long PR titles straight across the `Merged`/`Open` badge on the right side of the row with zero gap (`#158`+`Merged`, `8.77.0`+`Open`, `#1605`+`Merged`). The bottom visible row is also sliced mid-line behind `GLOBAL ROUTE CHORDS`.
 Screenshot: `/tmp/kookr-ux-shots/ctrlk-prs.png`.
 
-**Root cause.** Left-pane palette rows in `src/frontend/styles/features-shell.css` (`.command-palette*`) need proper flex truncation (`min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;`) on the title span and `flex-shrink: 0;` + gap on the status badge.
+**Root cause.** Two legacy-to-features CSS leaks: (1) `src/frontend/styles/features-shell.css:1500-1506` overrode `.cmd-row-label` to `display: flex; flex-direction: column;` without resetting `align-items: baseline` from legacy `src/frontend/styles.css:17242`, allowing `.cmd-row-primary`/`.cmd-row-sub` to expand past `.cmd-row-label` onto `.cmd-row-meta`; (2) `features-shell.css:1346-1357` did not reset legacy `margin-top: 11vh` (`styles.css:17177`), crowding vertical height above `GLOBAL ROUTE CHORDS`.
 
 ### R10-F7. `kookr status` omits `completionHeld` from `Capacity:` breakdown (arithmetic mismatch) — severity: medium
 
@@ -130,13 +130,15 @@ When zero schedules are fireable, it deliberately falls back to paused schedules
 
 **Suggested fix.** Return `null` from `pickNextOverviewSchedule` when `fireable.length === 0` (so the `Next scheduled` block hides cleanly, or show a distinct muted "All 56 schedules paused" link to Schedules instead).
 
-### R10-F11. `Inbox` renders `"Reconciled: 1 blocking + opinion wanted"` (missing `1`?) and `"Untitled task"` — severity: low
+### R10-F11. `Inbox` opinion card renders `"Untitled task"` placeholder badge (and singular reconciliation test gap) — severity: low
 
 **What the operator sees.** On **Inbox** (`route-inbox.png`):
-- Subtitle reads `Reconciled: 1 blocking + opinion wanted` (actually missing the numeral `1` before `opinion wanted`? Screenshot visually shows `"Reconciled: 1 blocking + opinion wanted"` — double-check in Phase 4 because `formatReconciliationLine` at `src/frontend/components/inbox/inbox-model.ts:384-390` does interpolate `${counts.opinionsWantedCount}`, so `UnifiedInboxView.tsx` may have its own string formatter!).
-- Card 1 reads `Opinion · 89h left · Untitled task · Finished task asks: Fleet reflection, 27 Dec... · reconciled from ended-task opinion queue` — missing project name / real task title.
+- Subtitle reads `Reconciled: 1 blocking + 1 opinion wanted` (initially misread as missing `1` during visual scan — **verified in code** that `formatReconciliationLine` at `src/frontend/components/inbox/inbox-model.ts:384-390` always emits `${counts.opinionsWantedCount}` and `UnifiedInboxView.tsx:717-719` passes it verbatim; no existing test covered singular `opinionsWantedCount === 1`).
+- Card 1 reads `Opinion · 89h left · Untitled task · Finished task asks: Fleet reflection, 27 Dec... · reconciled from ended-task opinion queue` — duplicating `Untitled task` as a placeholder badge.
 
-**Suggested fix.** Audit `UnifiedInboxView.tsx` reconciliation subtitle so it uses `formatReconciliationLine` consistently and always shows the numeric count, and surface project/context or friendly fallback instead of bare `Untitled task` when `ask.taskName` is absent.
+**Root cause.** `OperatorAskView` (`src/shared/contracts/asks.ts:403-436`) carries no `projectId`/`cwd`, and `inbox-model.ts:524` did not consult `agentByTaskId` (`:413-417`) when `ask.taskName` was absent or a raw ID, while always assigning `projectLabel: taskLabel` (`:542`).
+
+**Fix (implemented locally in Cluster D).** Consult `agentByTaskId` when `ask.taskName` is absent/raw; omit `projectLabel` (or use the matched agent's project label) instead of repeating `"Untitled task"` as a badge; add a unit test covering singular `"1 blocking + 1 opinion wanted"`.
 
 ### R10-F12. `Schedules` page duplicates the pause breakdown string verbatim — severity: low
 
@@ -152,7 +154,7 @@ When zero schedules are fireable, it deliberately falls back to paused schedules
 
 **What the operator sees.** In **System** (`route-system.png`), detector rows read `Needs Input`, `Permission`, `Stale Agent`, `Merge Conflict`, `Hook Disconnected`, `Repeated Error`, followed by bare lowercase `llm`.
 
-**Root cause.** Missing friendly label mapping for `llm` in the System detector/circuit-breaker display map.
+**Root cause.** `llm` is a circuit-breaker name (`src/server/bootstrap/create-core-stores.ts:133-140`: `'llm'`, `'github'`, `'hook-watcher'`, `'stt'`, `'tts'`), rendered directly beneath detector rows in `src/frontend/components/system/DetectorQuarantinePanel.tsx:233-270` using the same `.quarantine-row__name` styling with no label formatter and no `"Circuit Breakers"` section heading when expanded.
 
 **Suggested fix.** Map `llm` (and verify other breaker IDs) to a human Title Case label (e.g., `Helper LLM`).
 
@@ -211,3 +213,10 @@ When zero schedules are fireable, it deliberately falls back to paused schedules
 - 17:12–17:15 — Read-only headed Playwright tour under `xvfb-run` (desktop `1440×900` + mobile `390×844`) across Home, `Ctrl+K` (+ `: PRs`), Launch (`Manual` + `Playbooks`), Inbox, Schedules, Insights, System, Settings, and topbar popovers. Captured screenshots to `/tmp/kookr-ux-shots/`, confirmed zero console errors / failed requests / horizontal overflow, and deleted all temporary probe scripts.
 - 17:15–17:16 — Root-caused `R10-F1`–`R10-F14` against `origin/main` source. Confirmed red `Parity mismatch` (`203` vs `23`), `$1.71` cohort bug, `194px` cwd input, clipped System popover, `Ctrl+K` PR badge overlap, `quota_poller:backoff` omission, paused `NEXT SCHEDULED`, duplicate Schedules breakdown, and lowercase `llm` label.
 - 17:17 — Committed RFC locally in `../kookr-dogfood-202612-run10`; proceeding to Phase 4 (parallel Explore mapping, fresh worktree per cluster, parallel local implementation subagents — no push/PR without explicit go-ahead).
+- 17:18–17:22 — Mapped all four clusters in parallel, created four isolated worktrees from `origin/main` (`8da59fd6a`), implemented all four clusters in parallel, and committed each locally (nothing pushed, no PRs opened):
+  - **Cluster A (`R10-F1..F3`)**: `../kookr-r10-f1-insights-parity` (`fix/r10-insights-cost-parity`, `7b3ca819a`) — 4 files / 97 tests + `pnpm typecheck` green.
+  - **Cluster B (`R10-F4..F6`)**: `../kookr-r10-f4-layout-clips` (`fix/r10-cwd-popover-ctrlk-layout`, `3ccd55aa9`) — 7 files / 151 tests (incl. `design-tokens`, `css-ratchet`) + `pnpm typecheck` + headless Chromium geometry check green.
+  - **Cluster C (`R10-F7..F10`)**: `../kookr-r10-f7-status-health` (`fix/r10-status-health-rollups`, `364b82bd0`) — 8 files / 587 tests + `pnpm typecheck` green.
+  - **Cluster D (`R10-F11..F14`)**: `../kookr-r10-f11-copy-polish` (`fix/r10-inbox-schedules-copy-polish`, `89b254cbd`) — final review caught an off-scale `font-size: 11px` in `features-wave3-insights.css` via `css-ratchet.test.ts`; fixed to `12px`, amended commit, and verified `css-ratchet.test.ts` (2/2) + `design-tokens.test.ts` (65/65) + 5 component suites (41/41) + `pnpm typecheck` green.
+- 17:23 — Note for playbook: parallel `pnpm install` across fresh worktrees raced in `.prepare` (`git config core.hooksPath .hooks` hitting the shared `.git/config` lock); running `pnpm install --ignore-scripts` or retrying `pnpm build:dtach && pnpm fix:native-perms` after the first install avoids the race.
+- 17:23 — Status: all 5 branches committed locally, zero branches pushed, awaiting user go-ahead on which branches to push/PR (note UI-proposal rule applies to UI clusters B and D, plus UI portions of A/C).
