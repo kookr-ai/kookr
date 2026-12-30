@@ -896,11 +896,22 @@ describe('OverviewEmptyState', () => {
 
     const section = container.querySelector('[data-testid="overview-next-schedule"]');
     expect(section).not.toBeNull();
+    expect(section?.querySelector('h3')?.textContent).toBe('Next scheduled');
     expect(section?.textContent).toContain('Nightly sweep');
     expect(section?.textContent).toContain('in 12m');
     expect(section?.textContent).not.toContain('Next:');
     expect(container.querySelector('[data-testid="overview-next-schedule-row"]')?.getAttribute('aria-label'))
       .toBe('Open schedules: Nightly sweep, in 12m');
+  });
+
+  test('renders Schedules inactive when an enabled schedule has no nextRunAt', () => {
+    useKookrStore.setState({
+      schedules: [makeSchedule({ name: 'Unscheduled job', enabled: true, nextRunAt: null })],
+    });
+    render();
+
+    const section = container.querySelector('[data-testid="overview-next-schedule"]');
+    expect(section?.querySelector('h3')?.textContent).toBe('Schedules inactive');
   });
 
   test('hides the next-schedule row when the store has no schedules', () => {

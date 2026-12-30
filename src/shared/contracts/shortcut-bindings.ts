@@ -344,9 +344,10 @@ export function parseShortcutBinding(raw: string): ShortcutBinding | null {
 
 export function matchesShortcutBinding(event: KeyboardShortcutEventLike, binding: ShortcutBinding): boolean {
   const eventKey = canonicalKey(getPhysicalShortcutKey(event));
-  // Synthetic dispatches and non-US layouts can emit `key: '/'` with
-  // `code: 'Slash'` and `shiftKey: true` when pressing Shift+/. Match that
-  // strictly for the `?` help chord so unmodified `/` never triggers it.
+  // Synthetic dispatches that leave `key` unshifted can emit `key: '/'` with
+  // `code: 'Slash'` and `shiftKey: true` for Shift+/. Match that strictly for
+  // the `?` help chord so unmodified `/` never triggers it. Note the trade-off:
+  // on French AZERTY, Shift+: shares physical `code: 'Slash'` and matches too.
   const isShiftedSlashQuestionMark =
     binding.key === '?' &&
     event.code === 'Slash' &&

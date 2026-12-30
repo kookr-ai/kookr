@@ -286,8 +286,9 @@ Screenshot/automation notes that save an hour:
 - **Create worktrees one after the other, and skip `prepare` when installing in parallel.** Several
   `git worktree add` at once collide on the lock of `.git/config`: the branch is created and the
   worktree is not. Parallel `pnpm install` runs also collide on `.git/config.lock` inside `prepare`
-  (leaving `vendor/dtach` unbuilt): pass `--ignore-scripts` for parallel installs and then run
-  `pnpm build:dtach && pnpm fix:native-perms` (once `core.hooksPath` is already set).
+  (leaving `vendor/dtach` and native addons like `node-pty` unbuilt): pass `--ignore-scripts`
+  for parallel installs, then run `pnpm rebuild node-pty && pnpm build:dtach && pnpm fix:native-perms`
+  sequentially (once `core.hooksPath` is already set) and verify `node -e "require('node-pty')"`.
 - **The playbook text a task receives comes from the checkout it was launched in.** A
   task launched in a parked `~/git/kookr` gets that checkout's older copy of this file.
   Read the current one with `git show origin/main:.kookr/playbooks/ux-dogfood-loop.md`

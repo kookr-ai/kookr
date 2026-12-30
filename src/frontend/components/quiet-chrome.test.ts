@@ -332,6 +332,7 @@ describe('systemAttentionReasons', () => {
     ['quota poller auth failed', { quotaPoller: { state: 'auth_failed', lastError: 'OAuth token expired', currentIntervalMs: 120_000, consecutiveFailures: 1 } }],
     ['quota poller degraded', { quotaPoller: { state: 'healthy', lastError: 'transient error', currentIntervalMs: 120_000, consecutiveFailures: 0 } }],
     ['quota poller degraded', { quotaPoller: { state: 'idle', lastError: null, currentIntervalMs: 120_000, consecutiveFailures: 1 } }],
+    ['quota poller degraded', { quotaPoller: { state: 'disabled', lastError: 'stale credential error', currentIntervalMs: 120_000, consecutiveFailures: 0 } }],
     ['task namer failing', { taskNamer: { silent: true, thresholdMs: 21_600_000, failingSinceMs: 0, lastFailureAtMs: 25_200_000, lastSuccessAtMs: null, failedAttempts: 9 } }],
     ['CPU high', { resourceStatus: resources({ cpu: 90 }) }],
     ['server event loop slow', { resourceStatus: resources({ loopMs: 200 }) }],

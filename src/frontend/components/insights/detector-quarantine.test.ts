@@ -186,7 +186,9 @@ describe('detector-quarantine', () => {
   });
 
   test('hydrateDetectorQuarantine re-evaluates locally without re-fetching /api/anomaly-stats', async () => {
-    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const actEnv = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const prevActEnv = actEnv.IS_REACT_ACT_ENVIRONMENT;
+    actEnv.IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -266,6 +268,7 @@ describe('detector-quarantine', () => {
       act(() => root.unmount());
       container.remove();
       vi.unstubAllGlobals();
+      actEnv.IS_REACT_ACT_ENVIRONMENT = prevActEnv;
     }
   });
 });

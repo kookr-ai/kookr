@@ -42,6 +42,7 @@ export class PlaybookHandler {
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
+          console.error(`[playbook-handler] listPlaybooks failed for ${msg.cwd}: ${message}`);
           this.deps.send({
             type: 'playbooks',
             cwd: msg.cwd,

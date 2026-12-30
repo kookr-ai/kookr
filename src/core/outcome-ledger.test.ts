@@ -397,6 +397,23 @@ describe('buildOutcomeLedger', () => {
     expect(withLiveSet.summary.terminalTaskCount + withLiveSet.summary.activeTaskCount).toBe(withLiveSet.summary.taskCount);
     // Stale non-terminal historical rows are excluded from the previous-window baseline too.
     expect(withLiveSet.comparison).toEqual({ available: false, reason: 'no_previous_data' });
+    expect(withLiveSet.quality.costCoverage).toBe(0.5);
+
+    // Mixed previous window retains terminal rows while excluding stale active snapshots.
+    const prevTerminal = ledgerTask({ id: 'prev-done', status: 'completed', createdAt: new Date(NOW - 9 * DAY), tokenUsage: usage() });
+    const withMixedPrev = buildOutcomeLedger({
+      tasks: [liveActive, historicalTerminal, staleHistoricalActive, prevTerminal, prevStaleHistoricalActive],
+      window: '7d',
+      windowStartMs: NOW - 7 * DAY,
+      windowEndMs: NOW,
+      liveTaskIds: new Set(),
+    });
+    expect(withMixedPrev.summary.taskCount).toBe(1);
+    expect(withMixedPrev.quality.costCoverage).toBe(1);
+    expect(withMixedPrev.comparison.available).toBe(true);
+    if (withMixedPrev.comparison.available) {
+      expect(withMixedPrev.comparison.previousTaskCount).toBe(1);
+    }
 
     // Direct callers that omit liveTaskIds retain the previous behavior.
     const withoutLiveSet = buildOutcomeLedger({

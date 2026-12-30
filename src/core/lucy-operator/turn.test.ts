@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import type { LucyTurnEvent } from '../../shared/contracts/lucy-turn.js';
 import { boardTask, fakeSource, NOW, scriptedModel, type ScriptedStep } from './__fixtures__/scripted.js';
 import { LucyModelError } from './model-port.js';
-import { LUCY_CAP_SENTENCES } from './prompt.js';
+import { LUCY_CAP_SENTENCES, LUCY_ECO_CAP_SENTENCES } from './prompt.js';
 import type { OperatorBriefingInput } from './operator-briefing.js';
 import { DEFAULT_LUCY_TURN_LIMITS, runLucyTurn, type LucyTurnDeps, type LucyTurnInput, type LucyTurnSummary } from './turn.js';
 import type { OperatorAskView } from '../../shared/contracts/asks.js';
@@ -237,7 +237,9 @@ describe('runLucyTurn', () => {
   });
 
   test('each cap sentence is one complete sentence', () => {
-    for (const sentence of Object.values(LUCY_CAP_SENTENCES)) expect(sentence).toMatch(/^[A-Z][^.!?]*(?:\. [A-Z][^.!?]*)?\.$/);
+    for (const sentence of [...Object.values(LUCY_CAP_SENTENCES), ...Object.values(LUCY_ECO_CAP_SENTENCES)]) {
+      expect(sentence).toMatch(/^[A-Z][^.!?]*(?:\. [A-Z][^.!?]*)?\.$/);
+    }
   });
 
   test('text a task wrote that carries an instruction: a changing tool is refused, nothing is called, and she reports it', async () => {

@@ -594,7 +594,7 @@ function summarizeCapacity(health) {
   // waiting for completion closeout remain visible without rejecting 4-key
   // payloads from older servers.
   const completionHeldRaw = /** @type {Record<string, unknown>} */ (byClassRaw).completionHeld;
-  if (typeof completionHeldRaw === 'number' && Number.isFinite(completionHeldRaw)) {
+  if (typeof completionHeldRaw === 'number' && Number.isFinite(completionHeldRaw) && completionHeldRaw >= 0) {
     byClass.completionHeld = Math.floor(completionHeldRaw);
   }
 

@@ -380,7 +380,6 @@ function OpsHealthPills({
   const capacityResidual = useKookrStore((s) => s.capacityResidual);
   const launchDependencies = useKookrStore((s) => s.launchDependencies);
   const pausedSchedules = useKookrStore((s) => s.pausedSchedules);
-  const quotaPoller = useKookrStore((s) => s.quotaPoller);
   const timerHealth = useKookrStore((s) => s.timerHealth);
   const taskNamer = useKookrStore((s) => s.taskNamer);
   const unavailableAgents = useKookrStore((s) => s.unavailableAgents);

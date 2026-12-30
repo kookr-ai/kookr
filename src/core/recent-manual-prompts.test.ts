@@ -180,6 +180,21 @@ describe('selectRecentManualPrompts', () => {
           sourceDigest: 'abc123',
         },
       }),
+      // Playbook-linked task without the context header whose userPrompt matches stripped prompt -> excluded.
+      task({
+        prompt: 'You are currently in the git worktree `/repo`.\n- Do NOT commit to main.\n\naudit flaky tests',
+        userPrompt: 'audit flaky tests',
+        createdAt: 8.5,
+        kind: 'manual',
+        playbookId: 'audit.md',
+      }),
+      // Non-playbook manual prompt that happens to quote the header prefix -> kept.
+      task({
+        prompt: renderedBody,
+        userPrompt: '> _Kookr playbook context — explaining this prefix in a question',
+        createdAt: 7.5,
+        kind: 'manual',
+      }),
       // Playbook-linked task with a distinct concise userPrompt -> kept.
       task({
         prompt: renderedBody,
@@ -192,6 +207,10 @@ describe('selectRecentManualPrompts', () => {
       task({ userPrompt: 'write regression test', createdAt: 6, kind: 'manual' }),
     ];
     const out = selectRecentManualPrompts(tasks, { limit: 20 });
-    expect(out.map((e) => e.prompt)).toEqual(['fix login redirect bug', 'write regression test']);
+    expect(out.map((e) => e.prompt)).toEqual([
+      '> _Kookr playbook context — explaining this prefix in a question',
+      'fix login redirect bug',
+      'write regression test',
+    ]);
   });
 });

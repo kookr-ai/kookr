@@ -1958,7 +1958,7 @@ Runs one setup action (`OpenArtifactsActionRequest`):
 - `{ "action": "start-daemon" }`
 - `{ "action": "restart-daemon" }`
 
-Returns `200` with `OpenArtifactsActionResult` (`status: "ok" | "blocked"`, `action`, `message`, optional `manualCommands`, and refreshed `openArtifacts` status), `400` on invalid JSON or validation error, `409` when another setup action is already running (`OpenArtifactsBusyError`), or `500` with `OpenArtifactsActionError` (including `manualCommands` and best-effort refreshed `openArtifacts` status on command failure).
+Returns `200` with `OpenArtifactsActionResult` (`status: "ok" | "warn" | "blocked"`, `action`, `message`, optional `manualCommands`, and refreshed `openArtifacts` status; `warn` indicates an update action completed but the harness plugin remained outdated or unverified afterwards), `400` on invalid JSON or validation error, `409` when another setup action is already running (`OpenArtifactsBusyError`), or `500` with `OpenArtifactsActionError` (including `manualCommands` and best-effort refreshed `openArtifacts` status on command failure).
 
 ## Dictation corpus
 
