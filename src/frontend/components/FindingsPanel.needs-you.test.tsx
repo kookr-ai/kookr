@@ -37,7 +37,8 @@ import { createKookrStore, useKookrStore } from '../store/useStore.js';
 import { useNeedsYou } from '../store/needs-you.js';
 import { __resetOperatorAsksForTests, handleOperatorAsks } from '../store/operator-asks.js';
 import { __resetLucyPermissionForTests, handleLucyPermissionCards } from '../store/lucy-permission.js';
-import { BUBBLE_GROWN_KEY } from '../avatar/bubble-decision.js';
+import { ARMING_MS } from '../avatar/BubbleDecisionCard.js';
+import { BUBBLE_GROWN_KEY, __resetBubbleDecisionForTests } from '../avatar/bubble-decision.js';
 import {
   AVATAR_PANEL_KEY,
   AVATAR_TRAY_EXPANDED_KEY,
@@ -439,7 +440,75 @@ describe('Needs you with questions and permission prompts', () => {
       expect(trayText).not.toContain('Beta ask');
       expect(trayText).not.toContain('Beta perm');
       expect(trayText).not.toContain('Clean up?');
-      expect(trayText).not.toContain('Beta opinion');
+      expect(container.querySelector('[data-testid="avatar-tray-opinions"]')).toBeNull();
+      expect(container.querySelector('[data-testid="avatar-opinions"]')).toBeNull();
+    });
+
+    test('AvatarDock minimised bubble does not grow a decision card for unseen cross-project or system prompts (#4730)', () => {
+      vi.useFakeTimers();
+      try {
+        localStorage.setItem(AVATAR_PANEL_KEY, JSON.stringify({ enabled: true, minimized: true }));
+        __resetAvatarPanelPrefsForTests();
+        __resetBubbleDecisionForTests();
+        const now = Date.now();
+        const livePermissionCard = (promptId: string, taskId: string, agentId: string, taskName: string) => ({
+          promptId,
+          taskId,
+          agentId,
+          taskName,
+          toolName: 'Bash',
+          command: `echo ${promptId}`,
+          since: now,
+          approveKey: '1',
+          denyKey: '3',
+          permissionRequest: {
+            requestId: promptId,
+            toolName: 'Bash',
+            toolInputHash: 'h',
+            detectedAt: new Date(now).toISOString(),
+            ttlMs: 5 * 60_000,
+          },
+        });
+        const betaPerm = livePermissionCard('p-beta', 'task-beta', 'ag-beta', 'Beta perm');
+        const alphaPerm = livePermissionCard('p-alpha', 'task-alpha', 'ag-alpha', 'Alpha perm');
+
+        act(() => {
+          useKookrStore.setState({ agents: [alphaAgent, betaAgent], selectedProject: GAMMA });
+          handleOperatorAsks([
+            ask({ id: 'ask-alpha', taskId: 'task-alpha', taskName: 'Alpha ask', question: 'Ship alpha?', expiresAt: now + 10 * 60_000 }),
+            ask({ id: 'ask-beta', taskId: 'task-beta', taskName: 'Beta ask', question: 'Ship beta?', expiresAt: now + 20 * 60_000 }),
+            ask({ id: 'ask-sys', taskId: 'system:janitor', system: 'janitor', taskName: undefined, question: 'Clean up?', expiresAt: now + 25 * 60_000 }),
+          ]);
+          handleLucyPermissionCards({ type: 'lucyPermissionCards', serverNow: now, cards: [betaPerm] });
+        });
+        // Do NOT pre-seed BUBBLE_GROWN_KEY: every prompt above is unseen.
+        expect(sessionStorage.getItem(BUBBLE_GROWN_KEY)).toBeNull();
+        act(() => root.render(<AvatarDock attentionCount={0} selectedProject={GAMMA} />));
+
+        expect(container.querySelector('[data-testid="lucy-bubble-card"]')).toBeNull();
+        expect(sessionStorage.getItem(BUBBLE_GROWN_KEY)).toBeNull();
+
+        // Switching to Alpha grows only Alpha's ask; cross-project and system prompts stay hidden.
+        act(() => root.render(<AvatarDock attentionCount={0} selectedProject={ALPHA} />));
+        expect(container.querySelector('[data-testid="lucy-bubble-card"]')?.textContent).toContain('Alpha ask asks');
+        expect(container.querySelector('[data-testid="lucy-bubble-card-more"]')).toBeNull();
+
+        // Dismissing Alpha's ask (after the arming guard) and adding a live Alpha permission prompt grows it with no hidden queue.
+        act(() => { vi.advanceTimersByTime(ARMING_MS + 10); });
+        act(() => {
+          container.querySelector<HTMLButtonElement>('[data-testid="lucy-bubble-card-later"]')!.click();
+        });
+        expect(container.querySelector('[data-testid="lucy-bubble-card"]')).toBeNull();
+        act(() => {
+          handleLucyPermissionCards({ type: 'lucyPermissionCards', serverNow: now, cards: [betaPerm, alphaPerm] });
+        });
+        expect(container.querySelector('[data-testid="lucy-bubble-card-permission"]')?.textContent).toContain('Alpha perm asks permission');
+        // Only Alpha's still-pending ask remains queued; Beta ask, system ask, and Beta perm stay excluded.
+        expect(container.querySelector('[data-testid="lucy-bubble-card-more"]')?.textContent).toBe('+1 more waiting');
+        expect(JSON.parse(sessionStorage.getItem(BUBBLE_GROWN_KEY)!)).toEqual(['a:ask-alpha', 'p:p-alpha']);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

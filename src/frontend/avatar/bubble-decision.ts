@@ -119,6 +119,11 @@ export interface UseBubbleDecisionOptions {
   minimized: boolean;
   /** Every question the panel knows, closed ones included (the closed one on screen says how it ended). */
   asks: readonly OperatorAskView[];
+  /**
+   * Optional pre-scoped permission cards (for example while a project filter is active).
+   * When omitted, reads every permission card from the permission store.
+   */
+  permissionCards?: readonly LucyPermissionCardView[];
   /** A modal dialog is open over the page: the card does not appear then (the Dock hides one already up). */
   blocked?: boolean;
   /** Called once when an item first appears, for the announcement and the log. */
@@ -140,8 +145,15 @@ export interface BubbleDecision {
   dismiss: () => void;
 }
 
-export function useBubbleDecision({ minimized, asks, blocked = false, onShown }: UseBubbleDecisionOptions): BubbleDecision {
-  const { cards, pressed } = useLucyPermission();
+export function useBubbleDecision({
+  minimized,
+  asks,
+  permissionCards: permissionCardsProp,
+  blocked = false,
+  onShown,
+}: UseBubbleDecisionOptions): BubbleDecision {
+  const { cards: storeCards, pressed } = useLucyPermission();
+  const cards = permissionCardsProp ?? storeCards;
   const dnd = useDnd().enabled;
   const [shownKey, setShownKey] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
