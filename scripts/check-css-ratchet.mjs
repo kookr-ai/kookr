@@ -21,6 +21,7 @@ import { pathToFileURL } from 'node:url';
 
 export const LAYER_ORDER_DECLARATION = '@layer reset, legacy, tokens, primitives, layouts, features;';
 export const ALLOWED_FONT_SIZES = new Set(['12px', '13px', '14px', '16px', '20px', '24px']);
+export const ALLOWED_RADII = new Set(['0', '0px', '4px', '8px', '999px', '50%', 'inherit']);
 export const LEGACY_IMPORTANT_BASELINE = 3;
 export const LEGACY_RAW_Z_BASELINE = 0;
 
@@ -61,6 +62,20 @@ function findFontSizeViolations(fileLabel, rawCss) {
     if (value === 'inherit' || value.startsWith('var(')) continue;
     if (!ALLOWED_FONT_SIZES.has(value)) {
       violations.push(`${fileLabel}:${lineNumberAt(css, match.index)} off-scale font-size "${value}"`);
+    }
+  }
+  return violations;
+}
+
+function findRadiusViolations(fileLabel, rawCss) {
+  const css = stripComments(rawCss);
+  const violations = [];
+  for (const match of css.matchAll(/(?:^|[;{\s])border-radius\s*:\s*([^;}]+)/g)) {
+    const rawValue = match[1].replace(/!important/g, '').trim();
+    const parts = rawValue.split(/\s+/);
+    const badPart = parts.find((part) => !part.startsWith('var(') && !ALLOWED_RADII.has(part));
+    if (badPart) {
+      violations.push(`${fileLabel}:${lineNumberAt(css, match.index)} off-scale border-radius "${rawValue}"`);
     }
   }
   return violations;
@@ -107,9 +122,10 @@ export function runCssRatchet(rootDir = process.cwd()) {
       const important = findImportantViolations(rel, raw);
       const rawZ = findRawZIndexViolations(rel, raw);
       const fontSize = findFontSizeViolations(rel, raw);
+      const radii = findRadiusViolations(rel, raw);
       metrics.v2ImportantCount += important.length;
       metrics.v2RawZCount += rawZ.length;
-      violations.push(...important, ...rawZ, ...fontSize);
+      violations.push(...important, ...rawZ, ...fontSize, ...radii);
     }
   }
 

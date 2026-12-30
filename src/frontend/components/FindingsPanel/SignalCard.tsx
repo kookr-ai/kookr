@@ -6,6 +6,7 @@ import {
   formatTokens,
 } from '../../presentation.js';
 import { agentProjectLabel } from './shared.js';
+import { deriveDeterministicReceipt } from '../../../shared/contracts/completion-receipt.js';
 import {
   computeFreshnessCue,
   formatShortClockTime,
@@ -181,10 +182,13 @@ export function renderBadgeIcon(icon: SignalBadgeIcon | undefined): React.ReactE
 }
 
 /**
- * Derive semantic status pills matching the I-03 truth contract:
+ * Derive semantic status pills matching the I-03 / I-07 truth contract:
  * - Merged pills use teal/amber/neutral ONLY (never red).
- * - Verification state comes strictly from `criteriaVerdict` summary.
- * - Failed / terminated tasks use red only for genuine failures.
+ * - Verification state aligns strictly with `deriveDeterministicReceipt`
+ *   (command exit codes, structured `criteriaVerdict`, and test summary
+ *   failures — never raw agent prose).
+ * - Missing digests surface distinctly as `missing-digest` rather than silent pass.
+ * - Failed / terminated tasks use red only for genuine non-merged failures.
  */
 export function deriveSignalBadges(
   agent: AgentState,
@@ -196,7 +200,7 @@ export function deriveSignalBadges(
   const merged = isMergedTask(agent, githubState);
   const pr = githubState?.prs?.[0];
   const hasFailedCheck = githubState?.prs?.some((p) => p.checks.some((c) => c.conclusion === 'failure')) ?? false;
-  const verdict = agent.completionDigest?.criteriaVerdict?.summary;
+  const digest = agent.completionDigest;
 
   if (merged) {
     if (agent.reapOutcome === 'delivered_then_hung') {
@@ -248,35 +252,53 @@ export function deriveSignalBadges(
     });
   }
 
-  if (verdict) {
-    if (verdict.fail > 0) {
+  const receipt = deriveDeterministicReceipt({
+    claimedGoal: agent.taskName ?? agent.agentId,
+    hasDigest: Boolean(digest),
+    commands: (digest?.verificationCommands ?? []).map((command) => ({
+      command,
+      exitCode: null,
+      summary: 'exit code not recorded',
+    })),
+    criteriaSummary: digest?.criteriaVerdict?.summary ?? null,
+    testSummary: digest?.testSummary ?? null,
+    filesChanged: digest ? digest.filesChanged.length : null,
+  });
+
+  if (receipt.status === 'failed') {
+    badges.push({
+      id: 'receipt',
+      label: 'failed',
+      // Never render red on merged PR cards — keep non-blocking post-merge failures amber.
+      tone: merged ? 'amber' : 'red',
+      icon: merged ? 'warn' : 'error',
+      title: receipt.gateReason,
+    });
+  } else if (receipt.status === 'verified') {
+    badges.push({
+      id: 'receipt',
+      label: 'verified',
+      tone: 'green',
+      icon: 'check',
+      title: receipt.gateReason,
+    });
+  } else if (receipt.status === 'missing-digest') {
+    if (agent.taskStatus === 'completed') {
       badges.push({
         id: 'receipt',
-        label: 'failed',
-        tone: 'red',
-        icon: 'error',
-      });
-    } else if (verdict.pass > 0 && verdict.unknown === 0) {
-      badges.push({
-        id: 'receipt',
-        label: 'verified',
-        tone: 'green',
-        icon: 'check',
-      });
-    } else {
-      badges.push({
-        id: 'receipt',
-        label: 'unverified',
+        label: 'missing-digest',
         tone: 'amber',
         icon: 'warn',
+        title: receipt.gateReason,
       });
     }
-  } else if (agent.taskStatus === 'completed' && !merged) {
+  } else {
     badges.push({
       id: 'receipt',
       label: 'unverified',
       tone: 'amber',
       icon: 'warn',
+      title: receipt.gateReason,
     });
   }
 

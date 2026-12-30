@@ -44,6 +44,7 @@ describe('CSS ratchet (I-08)', () => {
           '.x { color: red !important; }',
           '.y { z-index: 42; }',
           '.z { font-size: 11px; }',
+          '.r { border-radius: 10px; }',
         ].join('\n'),
         'src/frontend/components/ui/Bad.tsx': 'export const Bad = () => <span>🔍</span>;\n',
       });
@@ -53,6 +54,7 @@ describe('CSS ratchet (I-08)', () => {
       expect(result.violations.some((v) => v.includes('bad.css:1 forbids !important'))).toBe(true);
       expect(result.violations.some((v) => v.includes('bad.css:2 raw z-index 42 > 5'))).toBe(true);
       expect(result.violations.some((v) => v.includes('bad.css:3 off-scale font-size "11px"'))).toBe(true);
+      expect(result.violations.some((v) => v.includes('bad.css:4 off-scale border-radius "10px"'))).toBe(true);
       expect(result.violations.some((v) => v.includes('critical.css missing'))).toBe(true);
       expect(result.violations.some((v) => v.includes('must wrap legacy rules inside @layer legacy'))).toBe(true);
       expect(result.violations.some((v) => v.includes('exceeds baseline'))).toBe(true);

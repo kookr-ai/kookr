@@ -670,7 +670,7 @@ export type ServerMessage =
     };
 
 export type ClientMessage =
-  | { type: 'respond'; agentId: string; input: string }
+  | { type: 'respond'; agentId: string; input: string; clientMsgId?: string }
   | {
       /**
        * Delta-protocol resync escape hatch (issue #1754, Stage 1). Sent by a
@@ -685,7 +685,7 @@ export type ClientMessage =
       haveSeq: number;
     }
   | { type: 'respondAll'; agentIds: string[]; input: string }
-  | { type: 'directReply'; agentId: string; input: string }
+  | { type: 'directReply'; agentId: string; input: string; clientMsgId?: string }
   | { type: 'navigate'; agentId: string }
   | { type: 'getNext' }
   | {

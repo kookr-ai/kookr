@@ -46,6 +46,7 @@ export interface UserInputDeliveryRetryDeps {
 
 const DEFAULT_SUBMIT_CONFIRM_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_ENTER_RETRIES = 2;
+const MAX_CLIENT_MSG_IDS_PER_SESSION = 256;
 const PASTED_TEXT_PLACEHOLDER = '[Pasted text';
 const PANE_EVIDENCE_FRAGMENT_CHARS = 48;
 const COMPOSER_DRAFT_LINE_RE = /^\s*[❯›]\s+\S/;
@@ -149,6 +150,8 @@ export class UserInputDeliveryService {
   private readonly observedHookIds = new Set<string>();
   /** Server-internal delivered text (with optional prepended Kookr note), never projected to clients. */
   private readonly wireTextByDeliveryId = new Map<string, string>();
+  /** Bounded per-session dedupe cache keyed by caller-supplied `clientMsgId` (last 256 accepted IDs). */
+  private readonly dedupeBySession = new Map<string, Map<string, UserInputDeliverySnapshot>>();
   private readonly sessionLocks = new Map<string, Promise<unknown>>();
 
   constructor(private readonly deps: UserInputDeliveryServiceDeps) {}
@@ -157,14 +160,15 @@ export class UserInputDeliveryService {
     sessionId: string,
     text: string,
     source: UserInputDeliverySource,
+    clientMsgId?: string,
   ): Promise<UserInputDeliverySnapshot> {
     const prior = this.sessionLocks.get(sessionId);
     // Start immediately (synchronously up to sendInput) when uncontended so
     // callers and tests observe sendInput before awaiting; chain behind any
     // in-flight submission on the same session to serialize markDelivered.
     const run = prior
-      ? prior.catch(() => undefined).then(() => this.submitMessageInner(sessionId, text, source))
-      : this.submitMessageInner(sessionId, text, source);
+      ? prior.catch(() => undefined).then(() => this.submitMessageInner(sessionId, text, source, clientMsgId))
+      : this.submitMessageInner(sessionId, text, source, clientMsgId);
     this.sessionLocks.set(sessionId, run);
     try {
       return await run;
@@ -179,7 +183,15 @@ export class UserInputDeliveryService {
     sessionId: string,
     text: string,
     source: UserInputDeliverySource,
+    clientMsgId?: string,
   ): Promise<UserInputDeliverySnapshot> {
+    const normalizedClientMsgId = clientMsgId && clientMsgId.length > 0 ? clientMsgId : undefined;
+    if (normalizedClientMsgId) {
+      const existing = this.lookupClientMsgId(sessionId, normalizedClientMsgId);
+      if (existing) {
+        return existing;
+      }
+    }
     // Throws AgentInputRefusedError before anything is recorded or typed.
     const sendOpts = guardChoiceDialog(sessionId, this.deps.isAwaitingChoice);
     // Prepend one-shot advisory note on operator messages only; never corrupt slash commands.
@@ -207,6 +219,9 @@ export class UserInputDeliveryService {
       const acceptedAt = this.nowIso();
       const current = this.getDelivery(sessionId, delivery.deliveryId);
       if (current.status !== 'queued' || current.terminalReason) {
+        if (normalizedClientMsgId) {
+          this.recordClientMsgId(sessionId, normalizedClientMsgId, current);
+        }
         return current;
       }
       this.replaceDelivery(sessionId, delivery.deliveryId, {
@@ -226,7 +241,11 @@ export class UserInputDeliveryService {
       } catch (error) {
         console.warn('[user-input-delivery] Failed to write user_input interaction log', error);
       }
-      return this.getDelivery(sessionId, delivery.deliveryId);
+      const snapshot = this.getDelivery(sessionId, delivery.deliveryId);
+      if (normalizedClientMsgId) {
+        this.recordClientMsgId(sessionId, normalizedClientMsgId, snapshot);
+      }
+      return snapshot;
     } catch (error) {
       this.wireTextByDeliveryId.delete(delivery.deliveryId);
       const failedAt = this.nowIso();
@@ -417,6 +436,37 @@ export class UserInputDeliveryService {
       throw new Error(`User input delivery ${deliveryId} disappeared for ${sessionId}`);
     }
     return { ...delivery };
+  }
+
+  private lookupClientMsgId(
+    sessionId: string,
+    clientMsgId: string,
+  ): UserInputDeliverySnapshot | undefined {
+    const sessionMap = this.dedupeBySession.get(sessionId);
+    const cached = sessionMap?.get(clientMsgId);
+    if (!cached) return undefined;
+    const live = (this.deliveriesBySession.get(sessionId) ?? [])
+      .find((candidate) => candidate.deliveryId === cached.deliveryId);
+    return { ...(live ?? cached) };
+  }
+
+  private recordClientMsgId(
+    sessionId: string,
+    clientMsgId: string,
+    snapshot: UserInputDeliverySnapshot,
+  ): void {
+    let sessionMap = this.dedupeBySession.get(sessionId);
+    if (!sessionMap) {
+      sessionMap = new Map<string, UserInputDeliverySnapshot>();
+      this.dedupeBySession.set(sessionId, sessionMap);
+    }
+    if (!sessionMap.has(clientMsgId) && sessionMap.size >= MAX_CLIENT_MSG_IDS_PER_SESSION) {
+      const oldestKey = sessionMap.keys().next().value;
+      if (oldestKey !== undefined) {
+        sessionMap.delete(oldestKey);
+      }
+    }
+    sessionMap.set(clientMsgId, { ...snapshot });
   }
 
   private nowIso(): string {

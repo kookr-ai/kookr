@@ -239,13 +239,13 @@
 
   .hermes-pill-docked-dot--stale {
     background: var(--amber, #fbbf24);
-    border-radius: 2px;
+    border-radius: 0;
     transform: rotate(45deg);
   }
 
   .hermes-pill-docked-dot--error {
     background: var(--red, #f87171);
-    border-radius: 1px;
+    border-radius: 0;
   }
 
   .hermes-pill-docked-dot--idle {
@@ -344,7 +344,7 @@
     height: 28px;
     padding: 0 10px;
     border: 1px solid var(--border, #2d3550);
-    border-radius: 6px;
+    border-radius: 4px;
     background: var(--bg-card, #1b1f2e);
     color: var(--text-bright, #dfe4f0);
     font: inherit;

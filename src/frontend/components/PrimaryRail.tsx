@@ -1,11 +1,11 @@
 import React from 'react';
 import { getGNavChordForTarget, type NavChordTarget } from '../design-system/keyboard-chords.js';
 
-/** Top-level shell routes for the Kookr Wave 1 workspace (I-04). */
-export type AppRoute = 'inbox' | 'tasks' | 'schedules' | 'insights' | 'system' | 'finished';
+/** Top-level shell routes for the Kookr workspace (I-04, I-05, I-07). */
+export type AppRoute = 'inbox' | 'tasks' | 'schedules' | 'insights' | 'system' | 'finished' | 'verify' | 'prs';
 
 export interface PrimaryRailRouteDef {
-  route: Exclude<AppRoute, 'finished'>;
+  route: Exclude<AppRoute, 'finished' | 'verify' | 'prs'>;
   label: string;
   href: string;
   chordTarget: NavChordTarget;
@@ -109,7 +109,7 @@ export function PrimaryRail({
       <div className="primary-rail__routes">
         {PRIMARY_RAIL_ROUTES.map((item) => {
           const isActive = item.route === 'tasks'
-            ? activeRoute === 'tasks' || activeRoute === 'finished'
+            ? activeRoute === 'tasks' || activeRoute === 'finished' || activeRoute === 'verify' || activeRoute === 'prs'
             : activeRoute === item.route;
           const badgeCount = item.route === 'inbox'
             ? inboxCount

@@ -7,6 +7,7 @@ import { useFleetVitalsStale } from './FleetVitals.js';
 import { computeWorstOfHealth } from './TopBar.js';
 import { formatScheduleRelativeTime, scheduleNextRunLabel } from '../schedule-format.js';
 import { formatCost, projectLabel } from '../presentation.js';
+import { AuditLogMiniView, type AuditLogSourceFilter } from './authoring/AuditLogMiniView.js';
 
 export interface InboxAttentionItem {
   id: string;
@@ -299,14 +300,21 @@ export function SchedulesRouteView({
           </div>
         ) : (
           <ul className="route-view__list" aria-label="Schedule preview">
-            {schedules.slice(0, 12).map((schedule) => (
+            {schedules.slice(0, 12).map((schedule) => {
+              const isScheduleActive = schedule.enabled && schedule.stopReason !== 'trigger_limit_reached';
+              const badgeLabel = isScheduleActive
+                ? 'Active'
+                : schedule.stopReason === 'trigger_limit_reached'
+                  ? 'Exhausted'
+                  : 'Paused';
+              return (
               <li key={schedule.id}>
                 <article className="route-view__item" data-testid="schedule-preview-item">
                   <div className="route-view__item-body">
                     <div className="route-view__item-title">
                       <span>{schedule.name}</span>
-                      <span className={`cmd-peek-pill${schedule.enabled ? '' : ' cmd-peek-pill--amber'}`}>
-                        {schedule.enabled ? 'Active' : 'Paused'}
+                      <span className={`cmd-peek-pill${isScheduleActive ? '' : ' cmd-peek-pill--amber'}`}>
+                        {badgeLabel}
                       </span>
                     </div>
                     <div className="route-view__item-summary">
@@ -318,7 +326,8 @@ export function SchedulesRouteView({
                   </div>
                 </article>
               </li>
-            ))}
+              );
+            })}
           </ul>
         )
       )}
@@ -446,6 +455,9 @@ export interface SystemRouteViewProps {
   attentionReasons?: string[];
   onOpenDiagnostics?: () => void;
   onOpenSettings?: () => void;
+  /** Optional initial filter for the embedded System > Audit Log view. */
+  auditSource?: AuditLogSourceFilter;
+  auditRef?: string | null;
   children?: React.ReactNode;
 }
 
@@ -463,6 +475,8 @@ export function SystemRouteView({
   attentionReasons: propAttentionReasons,
   onOpenDiagnostics,
   onOpenSettings,
+  auditSource,
+  auditRef,
   children,
 }: SystemRouteViewProps): React.ReactElement {
   const {
@@ -602,6 +616,12 @@ export function SystemRouteView({
           )}
         </div>
       </div>
+
+      <AuditLogMiniView
+        key={`${auditSource ?? 'url'}:${auditRef ?? ''}`}
+        initialSource={auditSource}
+        initialAuditRef={auditRef ?? undefined}
+      />
 
       {children}
     </section>

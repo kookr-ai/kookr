@@ -50,6 +50,10 @@ import { useTerminalEmptyEnterAdvance } from '../store/terminal-empty-enter-pref
 import { TaskCompletionDigest } from './TaskCompletionDigest.js';
 import { TranscriptView, TranscriptToggle } from './TranscriptView.js';
 import { hasOpenEscapeLayer } from '../hooks/useEscapeToClose.js';
+import { SubagentTree } from './workbench/SubagentTree.js';
+import { QueuedComposer } from './workbench/QueuedComposer.js';
+import { deriveWorktreeDiffItems } from './workbench/WorktreeDiffSwitcher.js';
+import { isEditableTarget } from '../design-system/keyboard-chords.js';
 
 type LazyModule = Record<string, unknown> & { default?: Record<string, unknown> };
 
@@ -311,7 +315,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   useEffect(() => { setFactsOpen(false); }, [agent?.agentId]);
   const [permissionButtonsDisabled, setPermissionButtonsDisabled] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const { selectAgent, nextBottleneck, advanceEmptyEnter, snoozeAgent, setRelaunchTask, showSentOverlay, githubState, leftPane, setLeftPane, narrowTab, setNarrowTab, detailPaneMode: storedDetailPaneMode, setDetailPaneMode, setTerminalFocusMode, handleAlert, suggestions, clearSuggestion, setFocusZone, focusZone, sttUrl, respondAllAgentIds, setRespondAllAgentIds, shortcutsArmed, armShortcuts } = useKookrStore(useShallow((state) => ({
+  const { selectAgent, nextBottleneck, advanceEmptyEnter, snoozeAgent, setRelaunchTask, showSentOverlay, githubState, leftPane, setLeftPane, narrowTab, setNarrowTab, detailPaneMode: storedDetailPaneMode, setDetailPaneMode, setTerminalFocusMode, handleAlert, suggestions, clearSuggestion, setFocusZone, focusZone, sttUrl, respondAllAgentIds, setRespondAllAgentIds, shortcutsArmed, armShortcuts, allAgents, taskRelations } = useKookrStore(useShallow((state) => ({
     selectAgent: state.selectAgent,
     nextBottleneck: state.nextBottleneck,
     advanceEmptyEnter: state.advanceEmptyEnter,
@@ -336,7 +340,10 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     setRespondAllAgentIds: state.setRespondAllAgentIds,
     shortcutsArmed: state.shortcutsArmed,
     armShortcuts: state.armShortcuts,
+    allAgents: state.agents,
+    taskRelations: state.taskRelations,
   })));
+  const [showQueuedComposer, setShowQueuedComposer] = useState(false);
   const hasAgent = agent !== null;
   // #3561 4a: split view and terminal focus need a wide window; everything
   // else, and every narrow window, renders one tab at a time.
@@ -807,6 +814,20 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   // The operator can turn off the terminal's empty-Enter advance in Settings;
   // the terminal then sends every Enter to the agent (#3568).
   const terminalEmptyEnterAdvance = useTerminalEmptyEnterAdvance();
+
+  useEffect(() => {
+    function handleSplitKey(e: KeyboardEvent) {
+      if (!agent) return;
+      if (e.key !== '\\' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (!wideDetailActive || typeof window === 'undefined' || window.innerWidth < 1440) return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+      if (hasOpenEscapeLayer()) return;
+      e.preventDefault();
+      setDetailPaneMode(layout === 'split' ? 'tabs' : 'split');
+    }
+    window.addEventListener('keydown', handleSplitKey);
+    return () => window.removeEventListener('keydown', handleSplitKey);
+  }, [agent, wideDetailActive, layout, setDetailPaneMode]);
 
   if (!agent) {
     return (
@@ -1408,7 +1429,13 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
         if (isCompleted && agent.completionDigest) {
           return (
             <>
-              <TaskCompletionDigest agent={agent} />
+              <TaskCompletionDigest
+                agent={agent}
+                githubState={taskGitHubState}
+                onRetry={() => {
+                  void relaunchFromAgent(agent, setRelaunchTask);
+                }}
+              />
               {agent.taskId && <TranscriptToggle key={agent.taskId} taskId={agent.taskId} />}
             </>
           );
@@ -1498,6 +1525,11 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
                           taskId={agent.taskId}
                           edit={changesEdit}
                           onCloseEdit={handleCloseEdit}
+                          siblingWorktrees={deriveWorktreeDiffItems(allAgents, agent.projectId)}
+                          onSelectWorktreeTask={(targetTaskId) => {
+                            const match = allAgents.find((candidate) => candidate.taskId === targetTaskId);
+                            if (match) selectAgent(match.agentId, match.taskId);
+                          }}
                         />
                       </Suspense>
                     )}
@@ -1729,6 +1761,42 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
             </button>
           )}
           {!isDirectReply && !findingCardAllowed && findingTriageButtons}
+        </div>
+        {(showQueuedComposer || Boolean(agent.operatorNeeded)) && (
+          <QueuedComposer
+            permissionBlocked={Boolean(agent.operatorNeeded) || agent.anomaly?.type === 'permission_blocked'}
+            compacting={false}
+            connected={connected}
+            onSend={(clientMsgId, text) => send({
+              type: isDirectReply ? 'directReply' : 'respond',
+              agentId: agent.agentId,
+              input: text,
+              clientMsgId,
+            })}
+          />
+        )}
+        <div className="detail-workbench-extras">
+          <button
+            type="button"
+            className="detail-tab"
+            aria-expanded={showQueuedComposer || Boolean(agent.operatorNeeded)}
+            data-testid="toggle-queued-composer"
+            onClick={() => setShowQueuedComposer((prev) => !prev)}
+          >
+            {showQueuedComposer ? 'Hide steering queue' : 'Queue steering'}
+          </button>
+          {(agent.parentTaskId || (agent.childTaskIds && agent.childTaskIds.length > 0)) && (
+            <SubagentTree
+              rootAgent={agent.parentTaskId
+                ? (allAgents.find((candidate) => candidate.taskId === agent.parentTaskId) ?? agent)
+                : agent}
+              allAgents={allAgents}
+              taskRelations={taskRelations}
+              selectedAgentId={agent.agentId}
+              selectedTaskId={agent.taskId ?? null}
+              onSelectTask={(targetAgentId, targetTaskId) => selectAgent(targetAgentId, targetTaskId)}
+            />
+          )}
         </div>
         {showSnooze && agent && (
           <SnoozeDialog

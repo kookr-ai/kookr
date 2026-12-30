@@ -635,3 +635,51 @@ describe('UserInputDeliveryService multi-line draft & prepended note retry (#471
     expect(cleared.sendEnter).not.toHaveBeenCalled();
   });
 });
+
+describe('UserInputDeliveryService clientMsgId deduplication (I-05)', () => {
+  it('returns the existing delivery snapshot without re-submitting duplicate clientMsgId', async () => {
+    let seq = 0;
+    const sendInput = vi.fn(async () => undefined);
+    const append = vi.fn(async () => undefined);
+    const service = new UserInputDeliveryService({
+      adapter: { sendInput },
+      interactionLog: { append } as any,
+      idGenerator: () => `delivery-${++seq}`,
+      now: () => new Date('2026-12-30T00:00:00.000Z'),
+    });
+
+    const first = await service.submitMessage('s1', 'run tests', 'respond', '01950000-0000-7000-8000-000000000001');
+    const duplicate = await service.submitMessage('s1', 'run tests', 'respond', '01950000-0000-7000-8000-000000000001');
+    const otherSession = await service.submitMessage('s2', 'run tests', 'respond', '01950000-0000-7000-8000-000000000001');
+
+    expect(duplicate).toEqual(first);
+    expect(otherSession.deliveryId).toBe('delivery-2');
+    expect(sendInput).toHaveBeenCalledTimes(2);
+    expect(append).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds the per-session dedupe cache to the last 256 accepted clientMsgIds', async () => {
+    let seq = 0;
+    const sendInput = vi.fn(async () => undefined);
+    const service = new UserInputDeliveryService({
+      adapter: { sendInput },
+      idGenerator: () => `delivery-${++seq}`,
+      now: () => new Date('2026-12-30T00:00:00.000Z'),
+    });
+
+    for (let i = 0; i < 257; i += 1) {
+      await service.submitMessage('s1', `msg-${i}`, 'directReply', `cid-${i}`);
+    }
+    expect(sendInput).toHaveBeenCalledTimes(257);
+
+    // Most recent ID is still deduped
+    const latestDup = await service.submitMessage('s1', 'msg-256', 'directReply', 'cid-256');
+    expect(latestDup.deliveryId).toBe('delivery-257');
+    expect(sendInput).toHaveBeenCalledTimes(257);
+
+    // Oldest ID (cid-0) was evicted after 256 newer IDs and submits again
+    const evicted = await service.submitMessage('s1', 'msg-0', 'directReply', 'cid-0');
+    expect(evicted.deliveryId).toBe('delivery-258');
+    expect(sendInput).toHaveBeenCalledTimes(258);
+  });
+});

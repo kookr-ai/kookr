@@ -53,8 +53,7 @@ import type {
 import type {
   SessionSharingRecoveryAction,
 } from '../../shared/contracts/session-sharing-recovery.js';
-import {
-  getRelayConnection,
+import { getRelayConnection,
   getSettings,
   getShareCsrfToken,
   getSpeechServiceKokoroVoices,
@@ -62,6 +61,8 @@ import {
   runSessionSharingRecovery,
   saveSettings as saveSettingsRequest,
 } from '../api/index.js';
+import { generateUuidV7 } from '../../shared/contracts/guarded-event.js';
+import { useGuardedEventsStore } from '../store/guarded-events-store.js';
 
 interface ServerSettings {
   githubPollingEnabled: boolean;
@@ -281,7 +282,7 @@ function relaySetupActionLabel(kind: RelayConnectionStatus['setupDiagnosis']['re
   }
 }
 
-function RelayConnectionSection() {
+function RelayConnectionSection({ onErrorChange }: { onErrorChange?: (hasError: boolean) => void }) {
   const [status, setStatus] = useState<RelayConnectionStatus | null>(null);
   const [relayUrl, setRelayUrl] = useState('');
   const [nodeId, setNodeId] = useState('');
@@ -382,6 +383,17 @@ function RelayConnectionSection() {
     }
   }
 
+  const hasRelayError = Boolean(
+    error
+    || status?.lastError
+    || status?.connectionState === 'authFailed'
+    || status?.connectionState === 'error',
+  );
+
+  useEffect(() => {
+    onErrorChange?.(hasRelayError);
+  }, [hasRelayError, onErrorChange]);
+
   const envManaged = status?.source === 'env';
   const hostedReady = status?.hostedRelay?.configured && status.hostedRelay.mode === 'available';
   const hostedBlocked = status?.hostedRelay?.defaultEnabled && !hostedReady;
@@ -402,7 +414,10 @@ function RelayConnectionSection() {
             {sourceLabel ? ` · ${sourceLabel}` : ''}
           </span>
         </div>
-        <span className={`relay-status-dot ${status?.relayConnected ? 'connected' : ''}`} aria-hidden="true" />
+        <span
+          className={`relay-status-dot ${hasRelayError ? 'error' : status?.relayConnected ? 'connected' : ''}`}
+          aria-hidden="true"
+        />
       </div>
       {status?.lastError && <div className="settings-error">{status.lastError.message}</div>}
       {status?.setupDiagnosis?.recommendedAction.kind !== 'none' && status?.setupDiagnosis && (
@@ -669,11 +684,38 @@ function readNotificationPermission(): NotificationPermission | null {
   return ctor.permission;
 }
 
+const SETTINGS_READONLY_KEYS: ReadonlySet<string> = new Set([
+  'loadedFromDefaults',
+  'warnings',
+  'alertDestination',
+  'safeModeSince',
+]);
+
+function getChangedSettingsKeys(
+  baseline: ServerSettings | null,
+  current: ServerSettings | null,
+): string[] {
+  if (!baseline || !current || baseline === current) return [];
+  const keys = new Set([...Object.keys(baseline), ...Object.keys(current)]);
+  const changed: string[] = [];
+  for (const key of keys) {
+    if (SETTINGS_READONLY_KEYS.has(key)) continue;
+    const prevVal = (baseline as unknown as Record<string, unknown>)[key];
+    const nextVal = (current as unknown as Record<string, unknown>)[key];
+    if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
+      changed.push(key);
+    }
+  }
+  return changed;
+}
+
 export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) {
   const avatarPanel = useAvatarPanelPrefs();
   const availableAgentTypes = useKookrStore((s) => s.availableAgentTypes);
   const serverDefaultAgentType = useKookrStore((s) => s.defaultAgentType);
   const [settings, setSettings] = useState<ServerSettings | null>(null);
+  const [savedBaseline, setSavedBaseline] = useState<ServerSettings | null>(null);
+  const [relayHasError, setRelayHasError] = useState(false);
   // Kokoro voices the speech service in use can speak; none until it says so.
   const [kokoroVoices, setKokoroVoices] = useState<ReadonlySet<string>>(() => new Set());
   const [loading, setLoading] = useState(true);
@@ -705,16 +747,24 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
   const maxActiveTasksInputRef = useRef<HTMLInputElement>(null);
   const quotaHeadroomInputRef = useRef<HTMLInputElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const audioAlertsRef = useRef<HTMLDivElement>(null);
+  const maintenanceRef = useRef<HTMLDivElement>(null);
   const didFocusRef = useRef(false);
   const saveQueueRef = useRef(Promise.resolve());
   const latestSaveIdRef = useRef(0);
   const latestSettingsRef = useRef<ServerSettings | null>(null);
+  const savedBaselineRef = useRef<ServerSettings | null>(null);
+  const settingsSessionIdRef = useRef<string>(generateUuidV7());
 
   useDialogFocus({ dialogRef, initialFocusRef: closeButtonRef });
 
   useEffect(() => {
     latestSettingsRef.current = settings;
   }, [settings]);
+
+  useEffect(() => {
+    savedBaselineRef.current = savedBaseline;
+  }, [savedBaseline]);
 
   // Re-read the notification permission when the tab regains focus. The `denied`
   // guidance sends the user to the browser's site settings; without this, the
@@ -746,6 +796,8 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
     getSettings<ServerSettings>()
       .then((data) => {
         setSettings(data);
+        setSavedBaseline(data);
+        savedBaselineRef.current = data;
         setWarnings(data.warnings ?? []);
         // Mirror the saved schedule into the live DND gate so quiet hours take
         // effect immediately, even before the operator edits anything.
@@ -869,10 +921,32 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
           throw new Error(body.error || `HTTP ${status}`);
         }
         const saved = body;
+        const changedFields = getChangedSettingsKeys(savedBaselineRef.current, saved);
+        useGuardedEventsStore.getState().recordEvent({
+          idempotencyKey: `settings-save:${settingsSessionIdRef.current}:${saveId}`,
+          source: 'policy',
+          actor: 'operator',
+          state: 'committed',
+          summary: changedFields.length > 0
+            ? `Saved settings (${changedFields.join(', ')})`
+            : 'Saved settings',
+          details: {
+            changedCount: changedFields.length,
+            changedFields: changedFields.join(',') || null,
+            defaultAgentType: saved.defaultAgentType ?? null,
+            maxActiveTasks: saved.maxActiveTasks ?? null,
+            automationKillSwitch: Boolean(saved.automationKillSwitch),
+          },
+        });
         if (saveId !== latestSaveIdRef.current) return;
         setWarnings(saved.warnings ?? []);
         // alertDestination is read-only and fixed for the server's lifetime
         // (issue #3924); keep the loaded value if a save response lacks it.
+        const mergedSaved = saved.alertDestination || !latestSettingsRef.current?.alertDestination
+          ? saved
+          : { ...saved, alertDestination: latestSettingsRef.current.alertDestination };
+        setSavedBaseline(mergedSaved);
+        savedBaselineRef.current = mergedSaved;
         setSettings((prev) => (
           saved.alertDestination || !prev?.alertDestination
             ? saved
@@ -902,6 +976,13 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
       const { claudeAccountFailoverOrder: _old, ...rest } = prev;
       const next: ServerSettings = order.length > 0 ? { ...rest, claudeAccountFailoverOrder: order } : rest;
       latestSettingsRef.current = next;
+      setSavedBaseline((base) => {
+        if (!base) return base;
+        const { claudeAccountFailoverOrder: _oldBase, ...restBase } = base;
+        const nextBase: ServerSettings = order.length > 0 ? { ...restBase, claudeAccountFailoverOrder: order } : restBase;
+        savedBaselineRef.current = nextBase;
+        return nextBase;
+      });
       return next;
     });
   }, []);
@@ -1201,6 +1282,31 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
   }
 
   useEscapeToClose(onClose);
+  const changedFields = getChangedSettingsKeys(savedBaseline, settings);
+  const dirtyCount = changedFields.length;
+
+  function handleCancel() {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    if (dirtyCount > 0 && savedBaseline) {
+      setSettings(savedBaseline);
+      latestSettingsRef.current = savedBaseline;
+    }
+    onClose();
+  }
+
+  function handleSaveChanges() {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    const target = latestSettingsRef.current ?? settings;
+    if (!target) return;
+    void saveSettings(target);
+  }
+
   const shortcutOverrides = settings?.shortcutBindings?.[SHORTCUT_PLATFORM] ?? {};
   const resolvedShortcuts = settings
     ? resolveShortcutBindings(SHORTCUT_PLATFORM, settings.shortcutBindings)
@@ -1253,12 +1359,20 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
                 onKeyDown={(event) => handleTabKeyDown(tab, event)}
               >
                 {label}
+                {tab === 'sharing' && relayHasError && (
+                  <span
+                    className="settings-tab-error-dot"
+                    data-testid="sharing-tab-error-dot"
+                    title="Relay error"
+                    aria-hidden="true"
+                  />
+                )}
               </button>
             );
           })}
         </div>
 
-        <div className="settings-dialog-body" ref={bodyRef}>
+        <div className="settings-dialog-body settings-dialog-body--scroll-fade" ref={bodyRef}>
           {/* Always-mounted live region so screen readers reliably announce the
               no-results state when it appears (text is toggled, not the node). */}
           <div className="settings-search-empty" role="status" aria-live="polite">
@@ -1281,6 +1395,23 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
             <div role="tabpanel" id="settings-panel-general" aria-labelledby="settings-tab-general">
               {settings && (
                 <>
+                  <nav className="settings-quick-links" aria-label="General quick links">
+                    <span className="settings-quick-links__label">Jump to:</span>
+                    <button
+                      type="button"
+                      className="settings-quick-links__btn"
+                      onClick={() => audioAlertsRef.current?.scrollIntoView?.({ block: 'start' })}
+                    >
+                      Audio alerts
+                    </button>
+                    <button
+                      type="button"
+                      className="settings-quick-links__btn"
+                      onClick={() => maintenanceRef.current?.scrollIntoView?.({ block: 'start' })}
+                    >
+                      Maintenance
+                    </button>
+                  </nav>
                   {/* Notifications & Alerts */}
                   <div className="settings-section">
                     <div className="settings-section-title">Notifications & Alerts</div>
@@ -1457,7 +1588,7 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
                       </fieldset>
                     </div>
                     <LucyStandingOrdersSection />
-                    <div className="settings-row settings-row-fieldset">
+                    <div className="settings-row settings-row-fieldset" ref={audioAlertsRef} id="settings-audio-controls">
                       <div className="settings-audio-controls">
                         <label className="settings-audio-volume">
                           <span className="settings-label">Alert volume</span>
@@ -1773,7 +1904,7 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
                         <span className="settings-unit">%</span>
                       </div>
                     </div>
-                    <div className="settings-row">
+                    <div className="settings-row" ref={maintenanceRef} id="settings-task-maintenance">
                       <div className="settings-row-info">
                         <span className="settings-label">Automation kill-switch</span>
                         <span className="settings-desc">
@@ -2217,13 +2348,36 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
 
           {activeTab === 'sharing' && (
             <div role="tabpanel" id="settings-panel-sharing" aria-labelledby="settings-tab-sharing">
-              <RelayConnectionSection />
+              <RelayConnectionSection onErrorChange={setRelayHasError} />
             </div>
           )}
         </div>
 
-        <div className="dialog-actions">
-          <button className="btn-secondary" onClick={onClose}>Close</button>
+        <div
+          className={`dialog-actions settings-dialog-footer ${dirtyCount > 0 ? 'settings-dialog-footer--dirty' : ''}`}
+          data-testid="settings-dialog-footer"
+        >
+          <span
+            className={`settings-dialog-footer__status ${dirtyCount > 0 ? 'settings-dialog-footer__status--dirty' : ''}`}
+            role="status"
+          >
+            {dirtyCount > 0
+              ? `• ${dirtyCount} unsaved change${dirtyCount === 1 ? '' : 's'} · writes to System > Audit Log`
+              : 'All changes saved'}
+          </span>
+          <div className="settings-dialog-footer__actions">
+            <button type="button" className="btn-secondary" onClick={handleCancel}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={dirtyCount === 0 || !settings}
+              onClick={handleSaveChanges}
+            >
+              Save changes
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -39,13 +39,6 @@ function syncGlobalStore() {
   useKookrStore.setState(nextData);
 }
 
-async function flush() {
-  await act(async () => {
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-}
-
 describe('App connection banner', () => {
   let container: HTMLDivElement;
   let root: Root;

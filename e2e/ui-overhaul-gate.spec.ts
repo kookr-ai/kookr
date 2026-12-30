@@ -224,4 +224,74 @@ test.describe('UI overhaul gate (I-08)', () => {
       .poll(async () => detailPanel.evaluate((el) => el.classList.contains('terminal-focus')))
       .toBe(hadFocusBefore);
   });
+
+  test('Wave 2 routes: Inbox (g h), Unverified (g v), PR Queue (g r), Launch Drawer (Alt+L), System Audit Log (g d)', async ({ page, request }) => {
+    const screenshotDir = process.env.KOOKR_WAVE2_SHOTS;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await expect(page.locator('.logo')).toHaveText('KOOKR');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+
+    const response = await request.post('/api/tasks', {
+      data: { prompt: 'Wave 2 visual verification task', cwd: '/test/project' },
+    });
+    expect(response.status()).toBe(201);
+    await expect(page.getByTestId('task-counts')).toContainText('1 task');
+
+    // g h -> Unified Inbox
+    await page.keyboard.press('g');
+    await page.keyboard.press('h');
+    await expect(page.getByTestId('unified-inbox-view')).toBeVisible();
+    let overflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/inbox-1440.png` });
+
+    // Mobile 390x844 Inbox check
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator('.app-mobile')).toBeVisible();
+    await expect(page.getByTestId('unified-inbox-view')).toBeVisible();
+    overflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+      offenders: [...document.querySelectorAll('*')]
+        .filter((el) => el.getBoundingClientRect().right > 390.5)
+        .slice(0, 8)
+        .map((el) => `${el.tagName}.${String((el as HTMLElement).className).slice(0, 32)} right=${Math.round(el.getBoundingClientRect().right)}`),
+    }));
+    expect(overflow.scrollWidth, JSON.stringify((overflow as { offenders?: string[] }).offenders)).toBeLessThanOrEqual(overflow.clientWidth);
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/inbox-390.png` });
+
+    // Back to 1440x900 for g v, g r, Alt+L, g d
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(page.locator('.app-mobile')).toHaveCount(0);
+
+    // g v -> Unverified Queue
+    await page.keyboard.press('g');
+    await page.keyboard.press('v');
+    await expect(page.getByTestId('unverified-queue-view')).toBeVisible();
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/verify-1440.png` });
+
+    // g r -> Fleet PR Queue
+    await page.keyboard.press('g');
+    await page.keyboard.press('r');
+    await expect(page.getByTestId('fleet-pr-queue')).toBeVisible();
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/prs-1440.png` });
+
+    // g d -> System + Audit Log Mini View
+    await page.keyboard.press('g');
+    await page.keyboard.press('d');
+    await expect(page.getByTestId('route-view-system')).toBeVisible();
+    await expect(page.getByTestId('audit-log-mini-view')).toBeVisible();
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/system-1440.png` });
+
+    // Alt+L -> non-blocking Quick-Launch Drawer
+    await page.keyboard.press('Alt+l');
+    await expect(page.getByTestId('quick-launch-drawer')).toBeVisible();
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/launch-drawer-1440.png` });
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('quick-launch-drawer')).toBeHidden();
+  });
 });

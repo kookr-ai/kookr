@@ -5,11 +5,12 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { CommandPalette } from './CommandPalette.js';
-import type {
-  CommandAction,
-  CommandFindingItem,
-  CommandProjectItem,
-  CommandTaskItem,
+import {
+  parseCommandQuery,
+  type CommandAction,
+  type CommandFindingItem,
+  type CommandProjectItem,
+  type CommandTaskItem,
 } from './command-palette-model.js';
 
 let container: HTMLDivElement;
@@ -491,5 +492,51 @@ describe('CommandPalette', () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', altKey: true, bubbles: true, cancelable: true }));
     });
     expect(onLaunchProject).toHaveBeenCalledWith('github.com/kookr-ai/kookr');
+  });
+
+  test('keeps trailing-slash playbook queries in / playbooks scope while true multi-segment paths stay global', () => {
+    expect(parseCommandQuery('/foo/')).toEqual({
+      scope: 'playbooks',
+      prefix: '/',
+      term: 'foo',
+      raw: '/foo/',
+    });
+    expect(parseCommandQuery('/work/kookr')).toEqual({
+      scope: 'all',
+      prefix: null,
+      term: '/work/kookr',
+      raw: '/work/kookr',
+    });
+    expect(parseCommandQuery('/home/user/repo/')).toEqual({
+      scope: 'all',
+      prefix: null,
+      term: '/home/user/repo/',
+      raw: '/home/user/repo/',
+    });
+    expect(parseCommandQuery('//')).toEqual({
+      scope: 'all',
+      prefix: null,
+      term: '//',
+      raw: '//',
+    });
+
+    act(() => {
+      root.render(React.createElement(CommandPalette, {
+        actions,
+        tasks,
+        findings,
+        projects,
+        playbooks: [{ id: 'pb-1', label: 'Daily audit', description: 'Check fleet health' }],
+        onSelectTask: vi.fn(),
+        onSelectFinding: vi.fn(),
+        onSelectProject: vi.fn(),
+        onSelectPlaybook: vi.fn(),
+        onClose: vi.fn(),
+      }));
+    });
+
+    const input = container.querySelector<HTMLInputElement>('[data-testid="command-palette-input"]')!;
+    act(() => setInputValue(input, '/daily/'));
+    expect(container.querySelector('[data-testid="command-palette-playbook"]')?.textContent).toContain('Daily audit');
   });
 });

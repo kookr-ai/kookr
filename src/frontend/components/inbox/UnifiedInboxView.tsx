@@ -1,0 +1,1020 @@
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  generateUuidV7,
+  type GuardedEvent,
+  type GuardedEventSource,
+} from '../../../shared/contracts/guarded-event.js';
+import type { OperatorAskView } from '../../../shared/contracts/asks.js';
+import type { LucyPermissionCardView } from '../../../shared/contracts/lucy-permission.js';
+import type {
+  AgentState,
+  CircuitBreakerSnapshot,
+  CoordinatorSnapshotState,
+} from '../../../shared/protocol.js';
+import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
+import type { NeedsYou } from '../../store/needs-you.js';
+import type { PausedSchedulesStatus, TaskGitHub } from '../../store/store-types.js';
+import type { TruthTier } from '../../design-system/truth-contract.js';
+import { computeWorstOfHealth } from '../TopBar.js';
+import { Badge, Button, Icon } from '../ui/index.js';
+import {
+  buildUnifiedInboxItems,
+  computeReconciliationCounts,
+  formatReconciliationLine,
+  isSafeBatchItem,
+  type LucyInboxNotice,
+  type UnifiedInboxItem,
+  type UnifiedInboxSeverity,
+} from './inbox-model.js';
+
+const DEFAULT_UNDO_MS = 10_000;
+const DEFAULT_GUARDED_HOLD_MS = 5_000;
+const DEFAULT_SNOOZE_MS = 30 * 60_000;
+
+export interface GuardedActionRequest {
+  /** Caller-supplied uniqueness key preventing duplicate side effects. */
+  idempotencyKey?: string;
+  source: GuardedEventSource;
+  summary: string;
+  actor?: string;
+  details?: Readonly<Record<string, string | number | boolean | null>>;
+  /**
+   * Callback executed after the 5s client-side hold expires without cancel.
+   * When omitted, the UI refuses to fake success and marks the event `failed`.
+   */
+  onCommit?: (idempotencyKey: string) => void | Promise<void>;
+}
+
+export interface UnifiedInboxHandle {
+  /**
+   * Record a `GuardedEvent` with `state: 'held'` and wait 5s before calling
+   * `onCommit(idempotencyKey)`. Clicking `[Cancel (Ns)]` aborts before commit
+   * and transitions the event to `'cancelled'`.
+   */
+  enqueueGuardedAction: (request: GuardedActionRequest) => GuardedEvent | null;
+}
+
+export interface UnifiedInboxViewProps {
+  agents: readonly AgentState[];
+  asks?: readonly OperatorAskView[];
+  permissionCards?: readonly LucyPermissionCardView[];
+  needsYou?: NeedsYou | null;
+  coordinator?: CoordinatorSnapshotState | null;
+  pausedSchedules?: PausedSchedulesStatus | null;
+  circuitBreakers?: readonly CircuitBreakerSnapshot[];
+  githubState?: Record<string, TaskGitHub>;
+  lucyNotices?: readonly LucyInboxNotice[];
+  relayStatus?: 'ok' | 'error' | 'unknown' | 'disabled';
+  relayErrorDetail?: string;
+  /** Health signals passed into `computeWorstOfHealth` for honest empty state. */
+  connected?: boolean;
+  attentionReasons?: readonly string[];
+  watchdogPressure?: boolean;
+  cpuPercent?: number | null;
+  vramPercent?: number | null;
+  detectorFireRateHigh?: boolean;
+  nowMs?: number;
+  /** Compact text-only Lucy Policy link (zero WebGL / zero AvatarDock). */
+  lucyPolicyLabel?: string;
+  onOpenLucyPolicy?: () => void;
+  onOpenAuditLog?: (auditRef?: string) => void;
+  quietMode?: boolean;
+  onToggleQuietMode?: (next: boolean) => void;
+  onOpenItem?: (item: UnifiedInboxItem) => void;
+  onSecondaryItemAction?: (item: UnifiedInboxItem) => void;
+  onApproveSafe?: (items: UnifiedInboxItem[]) => void | Promise<void>;
+  onSnoozeItems?: (items: UnifiedInboxItem[], durationMs: number) => void | Promise<void>;
+  onDismissItems?: (items: UnifiedInboxItem[]) => void | Promise<void>;
+  onCommitGuardedAction?: (request: {
+    idempotencyKey: string;
+    item: UnifiedInboxItem;
+    action: 'cancel' | 'merge' | 'close';
+  }) => void | Promise<void>;
+  undoDurationMs?: number;
+  guardedHoldMs?: number;
+  className?: string;
+}
+
+interface PendingBatchUndo {
+  id: string;
+  kind: 'approve-safe' | 'snooze' | 'dismiss';
+  label: string;
+  items: UnifiedInboxItem[];
+  itemIds: Set<string>;
+  remainingMs: number;
+  paused: boolean;
+}
+
+interface HeldGuardedAction {
+  eventId: string;
+  idempotencyKey: string;
+  auditRef: string;
+  source: GuardedEventSource;
+  summary: string;
+  commitAtMs: number;
+  hasCallback: boolean;
+  onCommit?: (idempotencyKey: string) => void | Promise<void>;
+}
+
+function severityToTone(severity: UnifiedInboxSeverity): TruthTier {
+  switch (severity) {
+    case 'critical':
+      return 'critical';
+    case 'action-needed':
+      return 'action-needed';
+    case 'warning':
+      return 'degraded';
+    case 'info':
+      return 'info';
+    case 'done':
+      return 'ok';
+  }
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function formatSecondsCeil(ms: number): number {
+  return Math.max(1, Math.ceil(ms / 1000));
+}
+
+/**
+ * Unified Attention Inbox (`/` — I-10).
+ *
+ * Replaces detached alert surfaces with one ranked queue, reconciled opinion
+ * counts, keyboard multi-select (`j`/`k`/`x`/`Shift+J`/`Shift+K`/`Escape`),
+ * mobile 44x44px explicit buttons, WCAG 2.2.1 hover/focus-paused 10s `Cmd+Z`
+ * undo, and 5s client-held `[Cancel (Ns)]` guarded actions backed by
+ * `useGuardedEventsStore`. Contains zero WebGL / zero `AvatarDock` imports.
+ */
+export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewProps>(
+  function UnifiedInboxView(
+    {
+      agents,
+      asks,
+      permissionCards,
+      needsYou,
+      coordinator,
+      pausedSchedules,
+      circuitBreakers,
+      githubState,
+      lucyNotices,
+      relayStatus = 'unknown',
+      relayErrorDetail,
+      connected = true,
+      attentionReasons = [],
+      watchdogPressure = false,
+      cpuPercent = null,
+      vramPercent = null,
+      detectorFireRateHigh = false,
+      nowMs,
+      lucyPolicyLabel = 'Lucy Policy',
+      onOpenLucyPolicy,
+      onOpenAuditLog,
+      quietMode: controlledQuietMode,
+      onToggleQuietMode,
+      onOpenItem,
+      onSecondaryItemAction,
+      onApproveSafe,
+      onSnoozeItems,
+      onDismissItems,
+      onCommitGuardedAction,
+      undoDurationMs = DEFAULT_UNDO_MS,
+      guardedHoldMs = DEFAULT_GUARDED_HOLD_MS,
+      className,
+    },
+    ref,
+  ) {
+    const recordEvent = useGuardedEventsStore((state) => state.recordEvent);
+    const updateEventState = useGuardedEventsStore((state) => state.updateEventState);
+
+    const [internalQuietMode, setInternalQuietMode] = useState(false);
+    const quietMode = controlledQuietMode ?? internalQuietMode;
+
+    const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+    const [focusedIndex, setFocusedIndex] = useState<number>(0);
+    const anchorIndexRef = useRef<number>(0);
+
+    const [undoBar, setUndoBar] = useState<PendingBatchUndo | null>(null);
+    const undoTimerRef = useRef<number | null>(null);
+    const undoTickStartedAtRef = useRef<number>(0);
+    const undoHoverRef = useRef(false);
+    const undoFocusRef = useRef(false);
+    const undoBarRef = useRef<HTMLDivElement>(null);
+    const undoRemainingRef = useRef<number>(0);
+    const undoBarLatestRef = useRef<PendingBatchUndo | null>(null);
+
+    const [heldActions, setHeldActions] = useState<HeldGuardedAction[]>([]);
+    const heldTimersRef = useRef<Map<string, number>>(new Map());
+    const [, setCountdownTick] = useState(0);
+    const [announcement, setAnnouncement] = useState('');
+    const [guardedError, setGuardedError] = useState<string | null>(null);
+
+    undoBarLatestRef.current = undoBar;
+
+    const inboxData = useMemo(
+      () =>
+        buildUnifiedInboxItems({
+          agents,
+          asks,
+          permissionCards,
+          needsYou,
+          coordinator,
+          pausedSchedules,
+          circuitBreakers,
+          githubState,
+          lucyNotices,
+          relayStatus,
+          relayErrorDetail,
+          nowMs,
+        }),
+      [
+        agents,
+        asks,
+        permissionCards,
+        needsYou,
+        coordinator,
+        pausedSchedules,
+        circuitBreakers,
+        githubState,
+        lucyNotices,
+        relayStatus,
+        relayErrorDetail,
+        nowMs,
+      ],
+    );
+
+    const visibleItems = useMemo(() => {
+      if (!undoBar) return inboxData.items;
+      return inboxData.items.filter((item) => !undoBar.itemIds.has(item.id));
+    }, [inboxData.items, undoBar]);
+
+    const visibleReconciliation = useMemo(() => {
+      if (!undoBar) return inboxData.reconciliation;
+      return computeReconciliationCounts(visibleItems);
+    }, [inboxData.reconciliation, undoBar, visibleItems]);
+
+    const safeItems = useMemo(
+      () => visibleItems.filter((item) => isSafeBatchItem(item)),
+      [visibleItems],
+    );
+
+    const worstOfHealth = useMemo(
+      () =>
+        computeWorstOfHealth({
+          connected,
+          attentionReasons,
+          circuitBreakers,
+          watchdogPressure,
+          cpuPercent,
+          vramPercent,
+          relayStatus,
+          detectorFireRateHigh,
+        }),
+      [
+        connected,
+        attentionReasons,
+        circuitBreakers,
+        watchdogPressure,
+        cpuPercent,
+        vramPercent,
+        relayStatus,
+        detectorFireRateHigh,
+      ],
+    );
+
+    // Clamp focused index and drop selections for items that vanished.
+    useEffect(() => {
+      if (visibleItems.length === 0) {
+        setFocusedIndex(0);
+        anchorIndexRef.current = 0;
+      } else if (focusedIndex >= visibleItems.length) {
+        setFocusedIndex(visibleItems.length - 1);
+      }
+      const validIds = new Set(visibleItems.map((item) => item.id));
+      setSelectedIds((prev) => {
+        let changed = false;
+        for (const id of prev) {
+          if (!validIds.has(id)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return prev;
+        const next = new Set<string>();
+        for (const id of prev) {
+          if (validIds.has(id)) next.add(id);
+        }
+        return next;
+      });
+    }, [visibleItems, focusedIndex]);
+
+    const clearUndoTimer = useCallback(() => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
+      }
+    }, []);
+
+    const commitPendingUndo = useCallback(
+      (pending: PendingBatchUndo) => {
+        clearUndoTimer();
+        undoHoverRef.current = false;
+        undoFocusRef.current = false;
+        setUndoBar(null);
+        if (pending.kind === 'approve-safe') {
+          void onApproveSafe?.(pending.items);
+        } else if (pending.kind === 'snooze') {
+          void onSnoozeItems?.(pending.items, DEFAULT_SNOOZE_MS);
+        } else {
+          void onDismissItems?.(pending.items);
+        }
+        setAnnouncement(`Committed: ${pending.label}`);
+      },
+      [clearUndoTimer, onApproveSafe, onDismissItems, onSnoozeItems],
+    );
+
+    const scheduleUndoTimer = useCallback(
+      (remainingMs: number) => {
+        clearUndoTimer();
+        undoRemainingRef.current = remainingMs;
+        undoTickStartedAtRef.current = Date.now();
+        undoTimerRef.current = window.setTimeout(() => {
+          const latest = undoBarLatestRef.current;
+          if (latest) commitPendingUndo(latest);
+        }, Math.max(0, remainingMs));
+      },
+      [clearUndoTimer, commitPendingUndo],
+    );
+
+    // Update countdown label every 250ms while an unpaused undo bar or held action is active.
+    useEffect(() => {
+      const activeUndo = undoBar !== null && !undoBar.paused;
+      const activeHeld = heldActions.length > 0;
+      if (!activeUndo && !activeHeld) return undefined;
+      const interval = window.setInterval(() => {
+        setCountdownTick((n) => n + 1);
+      }, 250);
+      return () => window.clearInterval(interval);
+    }, [undoBar?.id, undoBar?.paused, heldActions.length]);
+
+    // Cleanup timers on unmount so no timer leaks past component lifetime.
+    useEffect(() => {
+      return () => {
+        clearUndoTimer();
+        for (const timerId of heldTimersRef.current.values()) {
+          window.clearTimeout(timerId);
+        }
+        heldTimersRef.current.clear();
+      };
+    }, [clearUndoTimer]);
+
+    const beginBatchUndo = useCallback(
+      (kind: PendingBatchUndo['kind'], items: UnifiedInboxItem[], label: string) => {
+        if (items.length === 0) return;
+        // Flush any existing pending undo immediately so work is never silently dropped.
+        const prev = undoBarLatestRef.current;
+        if (prev) {
+          commitPendingUndo(prev);
+        }
+        const pending: PendingBatchUndo = {
+          id: `undo-${generateUuidV7()}`,
+          kind,
+          label,
+          items,
+          itemIds: new Set(items.map((item) => item.id)),
+          remainingMs: undoDurationMs,
+          paused: false,
+        };
+        undoHoverRef.current = false;
+        undoFocusRef.current = false;
+        setUndoBar(pending);
+        setSelectedIds(new Set());
+        setAnnouncement(`${label}. Press Command Z or click Undo within ${formatSecondsCeil(undoDurationMs)} seconds.`);
+        scheduleUndoTimer(undoDurationMs);
+      },
+      [commitPendingUndo, scheduleUndoTimer, undoDurationMs],
+    );
+
+    const handleUndo = useCallback(() => {
+      const latest = undoBarLatestRef.current;
+      if (!latest) return;
+      clearUndoTimer();
+      undoHoverRef.current = false;
+      undoFocusRef.current = false;
+      setUndoBar(null);
+      setAnnouncement(`Undid: ${latest.label}`);
+    }, [clearUndoTimer]);
+
+    const syncUndoPaused = useCallback(() => {
+      const latest = undoBarLatestRef.current;
+      if (!latest) return;
+      const shouldPause = undoHoverRef.current || undoFocusRef.current;
+      if (shouldPause && !latest.paused) {
+        const elapsed = Math.max(0, Date.now() - undoTickStartedAtRef.current);
+        const remaining = Math.max(0, undoRemainingRef.current - elapsed);
+        undoRemainingRef.current = remaining;
+        clearUndoTimer();
+        setUndoBar((prev) => (prev ? { ...prev, paused: true, remainingMs: remaining } : null));
+      } else if (!shouldPause && latest.paused) {
+        const remaining = Math.max(0, undoRemainingRef.current);
+        setUndoBar((prev) => (prev ? { ...prev, paused: false, remainingMs: remaining } : null));
+        scheduleUndoTimer(remaining);
+      }
+    }, [clearUndoTimer, scheduleUndoTimer]);
+
+    // Guarded 5s client-held action enqueue + cancel.
+    const commitHeldAction = useCallback(
+      async (action: HeldGuardedAction) => {
+        heldTimersRef.current.delete(action.eventId);
+        setHeldActions((prev) => prev.filter((entry) => entry.eventId !== action.eventId));
+
+        if (!action.onCommit) {
+          // Never fake success when no server callback was provided.
+          updateEventState(action.eventId, 'failed', {
+            summary: `${action.summary} (blocked: server callback required)`,
+          });
+          setGuardedError(
+            `Did not execute "${action.summary}": external mutation requires a server callback (onCommit).`,
+          );
+          setAnnouncement(`Action blocked: server callback required for ${action.summary}`);
+          return;
+        }
+
+        try {
+          await action.onCommit(action.idempotencyKey);
+          updateEventState(action.eventId, 'committed');
+          setGuardedError(null);
+          setAnnouncement(`Committed ${action.summary}`);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Mutation failed';
+          updateEventState(action.eventId, 'failed', {
+            summary: `${action.summary} (failed: ${message})`,
+          });
+          setGuardedError(`Failed to commit "${action.summary}": ${message}`);
+          setAnnouncement(`Action failed: ${action.summary}`);
+        }
+      },
+      [updateEventState],
+    );
+
+    const enqueueGuardedAction = useCallback(
+      (request: GuardedActionRequest): GuardedEvent | null => {
+        const now = Date.now();
+        const idempotencyKey = request.idempotencyKey ?? `guarded-${generateUuidV7(now)}`;
+        const commitAtMs = now + guardedHoldMs;
+        const commitAtIso = new Date(commitAtMs).toISOString();
+
+        const { event, duplicate } = recordEvent({
+          idempotencyKey,
+          source: request.source,
+          actor: request.actor ?? 'operator',
+          state: 'held',
+          summary: request.summary,
+          commitAt: commitAtIso,
+          reversibleUntil: commitAtIso,
+          details: request.details,
+          nowMs: now,
+        });
+
+        if (duplicate) {
+          return event;
+        }
+
+        setGuardedError(null);
+        const held: HeldGuardedAction = {
+          eventId: event.eventId,
+          idempotencyKey,
+          auditRef: event.auditRef,
+          source: request.source,
+          summary: request.summary,
+          commitAtMs,
+          hasCallback: Boolean(request.onCommit),
+          onCommit: request.onCommit,
+        };
+
+        setHeldActions((prev) => [held, ...prev]);
+        setAnnouncement(
+          `Queued ${request.summary}. Click Cancel within ${formatSecondsCeil(guardedHoldMs)} seconds to abort.`,
+        );
+
+        const timerId = window.setTimeout(() => {
+          void commitHeldAction(held);
+        }, guardedHoldMs);
+        heldTimersRef.current.set(event.eventId, timerId);
+
+        return event;
+      },
+      [commitHeldAction, guardedHoldMs, recordEvent],
+    );
+
+    useImperativeHandle(ref, () => ({ enqueueGuardedAction }), [enqueueGuardedAction]);
+
+    const handleCancelHeldAction = useCallback(
+      (eventId: string) => {
+        const timerId = heldTimersRef.current.get(eventId);
+        if (timerId !== undefined) {
+          window.clearTimeout(timerId);
+          heldTimersRef.current.delete(eventId);
+        }
+        const target = heldActions.find((entry) => entry.eventId === eventId);
+        setHeldActions((prev) => prev.filter((entry) => entry.eventId !== eventId));
+        updateEventState(eventId, 'cancelled');
+        setAnnouncement(target ? `Cancelled ${target.summary}` : 'Guarded action cancelled');
+      },
+      [heldActions, updateEventState],
+    );
+
+    const handleToggleSelect = useCallback((itemId: string, index: number) => {
+      setFocusedIndex(index);
+      anchorIndexRef.current = index;
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(itemId)) {
+          next.delete(itemId);
+        } else {
+          next.add(itemId);
+        }
+        return next;
+      });
+    }, []);
+
+    const handleToggleQuietMode = useCallback(() => {
+      const next = !quietMode;
+      if (controlledQuietMode === undefined) setInternalQuietMode(next);
+      onToggleQuietMode?.(next);
+    }, [controlledQuietMode, onToggleQuietMode, quietMode]);
+
+    // Cmd/Ctrl+Z undo while active (outside editable targets).
+    useEffect(() => {
+      if (!undoBar) return undefined;
+      const onKeyDown = (event: KeyboardEvent) => {
+        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
+          if (isEditableElement(event.target)) return;
+          event.preventDefault();
+          handleUndo();
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }, [handleUndo, undoBar]);
+
+    const handleListKeyDown = useCallback(
+      (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (isEditableElement(event.target)) return;
+
+        if (event.key === 'Escape') {
+          if (selectedIds.size > 0) {
+            event.preventDefault();
+            event.stopPropagation();
+            setSelectedIds(new Set());
+            setAnnouncement('Selection cleared');
+          }
+          return;
+        }
+
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (visibleItems.length === 0) return;
+
+        const key = event.key;
+        if (key === 'j' || key === 'J' || key === 'ArrowDown') {
+          event.preventDefault();
+          const nextIdx = Math.min(visibleItems.length - 1, focusedIndex + 1);
+          setFocusedIndex(nextIdx);
+          if (event.shiftKey) {
+            const start = Math.min(anchorIndexRef.current, nextIdx);
+            const end = Math.max(anchorIndexRef.current, nextIdx);
+            setSelectedIds((prev) => {
+              const next = new Set(prev);
+              for (let i = start; i <= end; i += 1) {
+                const entry = visibleItems[i];
+                if (entry) next.add(entry.id);
+              }
+              return next;
+            });
+          } else {
+            anchorIndexRef.current = nextIdx;
+          }
+          return;
+        }
+
+        if (key === 'k' || key === 'K' || key === 'ArrowUp') {
+          event.preventDefault();
+          const prevIdx = Math.max(0, focusedIndex - 1);
+          setFocusedIndex(prevIdx);
+          if (event.shiftKey) {
+            const start = Math.min(anchorIndexRef.current, prevIdx);
+            const end = Math.max(anchorIndexRef.current, prevIdx);
+            setSelectedIds((prev) => {
+              const next = new Set(prev);
+              for (let i = start; i <= end; i += 1) {
+                const entry = visibleItems[i];
+                if (entry) next.add(entry.id);
+              }
+              return next;
+            });
+          } else {
+            anchorIndexRef.current = prevIdx;
+          }
+          return;
+        }
+
+        if (key === 'x' || key === 'X') {
+          event.preventDefault();
+          const focused = visibleItems[focusedIndex];
+          if (focused) handleToggleSelect(focused.id, focusedIndex);
+        }
+      },
+      [focusedIndex, handleToggleSelect, selectedIds.size, visibleItems],
+    );
+
+    const selectedItems = useMemo(
+      () => visibleItems.filter((item) => selectedIds.has(item.id)),
+      [selectedIds, visibleItems],
+    );
+
+    const undoDisplayMs = undoBar
+      ? undoBar.paused
+        ? undoRemainingRef.current
+        : Math.max(0, undoRemainingRef.current - (Date.now() - undoTickStartedAtRef.current))
+      : 0;
+
+    return (
+      <section
+        className={['inbox-view', className].filter(Boolean).join(' ')}
+        data-testid="unified-inbox-view"
+        aria-label="Unified Attention Inbox"
+        tabIndex={-1}
+        onKeyDown={handleListKeyDown}
+      >
+        <div
+          className="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="inbox-live-polite"
+        >
+          {announcement}
+        </div>
+
+        {/* Header */}
+        <header className="inbox-header">
+          <div className="inbox-header__titles">
+            <h1 className="inbox-header__heading">
+              <span>Needs Your Attention</span>
+              <span className="inbox-header__count tnum" data-testid="inbox-total-count">
+                ({visibleReconciliation.totalCount})
+              </span>
+            </h1>
+            <p className="inbox-header__reconciliation tnum" data-testid="inbox-reconciliation">
+              Reconciled: {formatReconciliationLine(visibleReconciliation)}
+            </p>
+          </div>
+
+          <div className="inbox-header__actions">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={safeItems.length === 0}
+              data-testid="inbox-approve-safe-btn"
+              onClick={() =>
+                beginBatchUndo(
+                  'approve-safe',
+                  safeItems,
+                  `Approved ${safeItems.length} safe item${safeItems.length === 1 ? '' : 's'}`,
+                )
+              }
+            >
+              Approve safe ({safeItems.length})
+            </Button>
+
+            {selectedItems.length > 0 && (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="inbox-snooze-batch-btn"
+                onClick={() =>
+                  beginBatchUndo(
+                    'snooze',
+                    selectedItems,
+                    `Snoozed ${selectedItems.length} item${selectedItems.length === 1 ? '' : 's'} for 30m`,
+                  )
+                }
+              >
+                Snooze 30m ({selectedItems.length})
+              </Button>
+            )}
+
+            <button
+              type="button"
+              className={`inbox-quiet-toggle${quietMode ? ' inbox-quiet-toggle--active' : ''}`}
+              aria-pressed={quietMode}
+              data-testid="inbox-quiet-toggle"
+              onClick={handleToggleQuietMode}
+            >
+              Quiet mode
+            </button>
+
+            <button
+              type="button"
+              className="inbox-policy-link"
+              data-testid="inbox-lucy-policy-link"
+              onClick={() => {
+                if (onOpenLucyPolicy) {
+                  onOpenLucyPolicy();
+                } else {
+                  onOpenAuditLog?.();
+                }
+              }}
+            >
+              <span>{lucyPolicyLabel}</span>
+              <Icon name="chevron-right" size={16} />
+            </button>
+          </div>
+        </header>
+
+        {/* Guarded 5s client-held action bar(s) */}
+        {heldActions.map((action) => {
+          const secsLeft = formatSecondsCeil(action.commitAtMs - Date.now());
+          return (
+            <div
+              key={action.eventId}
+              className="inbox-guarded-bar"
+              role="region"
+              aria-label={`Guarded action: ${action.summary}`}
+              data-testid="inbox-guarded-bar"
+              data-idempotency-key={action.idempotencyKey}
+            >
+              <div className="inbox-guarded-bar__copy">
+                <strong className="inbox-guarded-bar__title">{action.summary}</strong>
+                <span className="inbox-guarded-bar__meta tnum">
+                  Held {secsLeft}s before commit (Idempotency-Key attached) · Audit {action.auditRef}
+                </span>
+                {!action.hasCallback && (
+                  <span className="inbox-guarded-bar__warning" data-testid="inbox-guarded-no-callback">
+                    External mutation requires a server callback (onCommit); will not fake success.
+                  </span>
+                )}
+              </div>
+              <Button
+                variant="destructive"
+                size="sm"
+                className="inbox-guarded-bar__cancel tnum"
+                data-testid="inbox-guarded-cancel-btn"
+                onClick={() => handleCancelHeldAction(action.eventId)}
+              >
+                Cancel ({secsLeft}s)
+              </Button>
+            </div>
+          );
+        })}
+
+        {guardedError && (
+          <div className="inbox-guarded-error" role="alert" data-testid="inbox-guarded-error">
+            <span>{guardedError}</span>
+            <Button variant="ghost" size="sm" onClick={() => setGuardedError(null)}>
+              Dismiss
+            </Button>
+          </div>
+        )}
+
+        {/* Mobile hint strip */}
+        <div className="inbox-mobile-hint">
+          <span className="tnum">INBOX · {visibleReconciliation.totalCount}</span>
+          <span>Tap or swipe</span>
+        </div>
+
+        {/* Main ranked list or honest empty state */}
+        {visibleItems.length === 0 ? (
+          <div
+            className={`inbox-empty inbox-empty--${worstOfHealth.tier}`}
+            data-testid="inbox-empty-state"
+            data-health-tier={worstOfHealth.tier}
+          >
+            <Badge
+              tone={
+                worstOfHealth.tier === 'critical'
+                  ? 'critical'
+                  : worstOfHealth.tier === 'degraded'
+                    ? 'degraded'
+                    : 'ok'
+              }
+            >
+              {worstOfHealth.label}
+            </Badge>
+            <h2 className="inbox-empty__title">
+              {worstOfHealth.tier === 'ok'
+                ? 'All clear — nothing needs your attention.'
+                : `Queue empty, but system health is ${worstOfHealth.label}`}
+            </h2>
+            <p className="inbox-empty__detail">
+              {worstOfHealth.tier === 'ok'
+                ? 'All tracked findings, asks, schedules, relay checks, and PR signals are clear.'
+                : worstOfHealth.detail}
+            </p>
+          </div>
+        ) : (
+          <ul className="inbox-list" role="list" data-testid="inbox-list">
+            {visibleItems.map((item, index) => {
+              const isSelected = selectedIds.has(item.id);
+              const isFocused = index === focusedIndex;
+              const tone = severityToTone(item.severity);
+
+              return (
+                <li
+                  key={item.id}
+                  className={[
+                    'inbox-card',
+                    `inbox-card--${item.severity}`,
+                    isSelected ? 'inbox-card--selected' : undefined,
+                    isFocused ? 'inbox-card--focused' : undefined,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  data-testid="inbox-card"
+                  data-source={item.source}
+                  data-severity={item.severity}
+                  data-selected={isSelected ? 'true' : 'false'}
+                  data-focused={isFocused ? 'true' : 'false'}
+                  onClick={() => {
+                    setFocusedIndex(index);
+                    anchorIndexRef.current = index;
+                  }}
+                >
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isSelected}
+                    aria-label={`Select ${item.title}`}
+                    className="inbox-card__check"
+                    data-testid="inbox-card-checkbox"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      handleToggleSelect(item.id, index);
+                    }}
+                  >
+                    <span className="inbox-card__check-box" aria-hidden="true">
+                      {isSelected && <Icon name="check" size={16} />}
+                    </span>
+                  </button>
+
+                  <div className="inbox-card__body">
+                    <div className="inbox-card__top">
+                      <Badge tone={tone} data-testid="inbox-card-badge">
+                        {item.sourceLabel}
+                      </Badge>
+                      {item.projectLabel && (
+                        <span className="inbox-card__project">{item.projectLabel}</span>
+                      )}
+                      {item.auditRef && (
+                        <button
+                          type="button"
+                          className="inbox-card__audit-link"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onOpenAuditLog?.(item.auditRef);
+                          }}
+                        >
+                          {item.auditRef}
+                        </button>
+                      )}
+                    </div>
+
+                    <h2 className="inbox-card__title">{item.title}</h2>
+                    <p className="inbox-card__summary">{item.summary}</p>
+                    {item.rawDetail && (
+                      <details className="inbox-card__raw-detail">
+                        <summary>Technical detail</summary>
+                        <code>{item.rawDetail}</code>
+                      </details>
+                    )}
+                  </div>
+
+                  <div className="inbox-card__actions">
+                    <Button
+                      variant={item.severity === 'critical' || item.severity === 'action-needed' ? 'primary' : 'secondary'}
+                      size="sm"
+                      className="inbox-card__btn"
+                      data-testid="inbox-card-primary-btn"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenItem?.(item);
+                      }}
+                    >
+                      {item.primaryActionLabel}
+                    </Button>
+
+                    {item.secondaryActionLabel && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="inbox-card__btn"
+                        data-testid="inbox-card-secondary-btn"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (item.secondaryActionLabel === 'Snooze') {
+                            beginBatchUndo('snooze', [item], `Snoozed "${item.title}" for 30m`);
+                          } else {
+                            onSecondaryItemAction?.(item);
+                          }
+                        }}
+                      >
+                        {item.secondaryActionLabel}
+                      </Button>
+                    )}
+
+                    {item.prRef && onCommitGuardedAction && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="inbox-card__btn"
+                        data-testid="inbox-card-guarded-close-btn"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          const key = `pr-close:${item.prRef!.owner}/${item.prRef!.repo}#${item.prRef!.number}:${generateUuidV7()}`;
+                          enqueueGuardedAction({
+                            idempotencyKey: key,
+                            source: 'pr',
+                            summary: `Close ${item.prRef!.repo} #${item.prRef!.number}`,
+                            details: {
+                              owner: item.prRef!.owner,
+                              repo: item.prRef!.repo,
+                              number: item.prRef!.number,
+                            },
+                            onCommit: (idempotencyKey) =>
+                              onCommitGuardedAction({ idempotencyKey, item, action: 'close' }),
+                          });
+                        }}
+                      >
+                        Close PR
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {/* WCAG 2.2.1 hover/focus-paused 10s Cmd+Z Undo bar */}
+        {undoBar && (
+          <div
+            ref={undoBarRef}
+            className={`inbox-undo-bar${undoBar.paused ? ' inbox-undo-bar--paused' : ''}`}
+            data-testid="inbox-undo-bar"
+            data-paused={undoBar.paused ? 'true' : 'false'}
+            onMouseEnter={() => {
+              undoHoverRef.current = true;
+              syncUndoPaused();
+            }}
+            onMouseLeave={() => {
+              undoHoverRef.current = false;
+              syncUndoPaused();
+            }}
+            onFocus={() => {
+              undoFocusRef.current = true;
+              syncUndoPaused();
+            }}
+            onBlur={(event) => {
+              if (!undoBarRef.current?.contains(event.relatedTarget as Node | null)) {
+                undoFocusRef.current = false;
+                syncUndoPaused();
+              }
+            }}
+          >
+            <div className="inbox-undo-bar__text">
+              <span>{undoBar.label}</span>
+              <span className="inbox-undo-bar__timer tnum" data-testid="inbox-undo-timer">
+                {undoBar.paused
+                  ? `Paused (${formatSecondsCeil(undoDisplayMs)}s left)`
+                  : `Committing in ${formatSecondsCeil(undoDisplayMs)}s`}
+              </span>
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="inbox-undo-bar__btn"
+              data-testid="inbox-undo-btn"
+              onClick={handleUndo}
+            >
+              <span>Undo</span>
+              <kbd className="inbox-kbd" aria-hidden="true">Cmd+Z</kbd>
+            </Button>
+          </div>
+        )}
+      </section>
+    );
+  },
+);
