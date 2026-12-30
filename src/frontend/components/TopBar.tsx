@@ -810,20 +810,24 @@ export function TopBar({
                   Help &amp; shortcuts
                 </button>
               )}
-              <h3 className="system-popover-heading" data-testid="system-about-heading">About</h3>
-              {isDev ? (
-                <div className="version-row">Running in dev mode (no build info)</div>
-              ) : (
-                <>
-                  <div className="version-row version-row-commit"><span className="version-label">Commit</span> <code>{buildInfo.commitHash}</code></div>
-                  <div className="version-row"><span className="version-label">Branch</span> {buildInfo.branch}</div>
-                  <div className="version-row"><span className="version-label">Built</span> {formatDateTime(buildInfo.buildTimestamp)}</div>
-                  <div className="version-row"><span className="version-label">Version</span> {buildInfo.version}</div>
-                  {serverStartedAt && (
-                    <div className="version-row"><span className="version-label">Server up</span> {formatDateTime(serverStartedAt)} ({uptimeLabel})</div>
-                  )}
-                </>
-              )}
+              <details className="system-popover-about-details">
+                <summary className="system-popover-about-summary">
+                  <h3 className="system-popover-heading" data-testid="system-about-heading">About</h3>
+                </summary>
+                {isDev ? (
+                  <div className="version-row">Running in dev mode (no build info)</div>
+                ) : (
+                  <>
+                    <div className="version-row version-row-commit"><span className="version-label">Commit</span> <code>{buildInfo.commitHash}</code></div>
+                    <div className="version-row"><span className="version-label">Branch</span> {buildInfo.branch}</div>
+                    <div className="version-row"><span className="version-label">Built</span> {formatDateTime(buildInfo.buildTimestamp)}</div>
+                    <div className="version-row"><span className="version-label">Version</span> {buildInfo.version}</div>
+                    {serverStartedAt && (
+                      <div className="version-row"><span className="version-label">Server up</span> {formatDateTime(serverStartedAt)} ({uptimeLabel})</div>
+                    )}
+                  </>
+                )}
+              </details>
 
               <div className="deploy-divider" />
               {onNonProdPort ? (

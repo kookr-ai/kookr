@@ -4,7 +4,11 @@ import React from 'react';
 import { describe, expect, test, afterEach, beforeEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { CostComparisonPanel, buildCostComparisonCsv } from './CostComparisonPanel.js';
+import {
+  CostComparisonPanel,
+  COST_COMPARISON_CSV_HEADERS,
+  buildCostComparisonCsv,
+} from './CostComparisonPanel.js';
 import type { CostComparisonResponse, AggregateMetrics, PerPlaybookRow, PerTaskRow } from '../../shared/contracts/cost-comparison.js';
 import { COST_COMPARISON_PREFS_KEY } from '../store/cost-comparison-prefs.js';
 
@@ -458,9 +462,8 @@ describe('CostComparisonPanel', () => {
     expect(perTaskNames(el)).toEqual(['bravo', 'alpha']);
 
     const { lines } = await clickExportAndRead(el);
-    const perTaskIdx = lines.indexOf('Per task');
-    expect(lines[perTaskIdx + 2]).toContain('alpha,a,');
-    expect(lines[perTaskIdx + 3]).toContain('bravo,b,');
+    expect(lines[1]).toContain(',task,oss-pr,alpha,a,');
+    expect(lines[2]).toContain(',task,oss-pr,bravo,b,');
   });
 
   test('renders the "—" cost cell with a dataQuality tooltip when cost is null', async () => {
@@ -482,7 +485,8 @@ describe('CostComparisonPanel', () => {
     // The visible glyph is "—" (in an aria-hidden span); a sibling sr-only span carries the
     // tooltip text for screen readers. Check the visible glyph specifically.
     expect(costCell?.querySelector('[aria-hidden]')?.textContent).toBe('—');
-    expect(el.querySelector('.cost-quality-badge')?.textContent).toBe('missing rollout');
+    expect(el.querySelector('.cost-quality-badge')?.textContent).toBe('Excluded');
+    expect(el.querySelector('.cost-quality-badge')?.getAttribute('aria-label')).toContain('No Codex rollout file matched');
     expect(el.querySelector('.cost-per-task-table tbody td')?.textContent).toBe('Find rollout');
   });
 
@@ -499,7 +503,7 @@ describe('CostComparisonPanel', () => {
     const el = mount();
     await flush();
     expect(el.querySelector('.cost-per-task-table')?.textContent).toContain('running');
-    expect(el.querySelector('.cost-quality-badge')?.textContent).toBe('missing usage');
+    expect(el.querySelector('.cost-quality-badge')?.textContent).toBe('Missing usage');
     expect(el.querySelector('.cost-quality-badge')?.getAttribute('aria-label')).toContain('Usage not available');
     expect(el.querySelector('.cost-per-task-table tbody td')?.textContent).toBe('Track live usage');
   });
@@ -903,48 +907,195 @@ describe('CostComparisonPanel', () => {
     expect((el.querySelector('.cost-export-btn') as HTMLButtonElement).disabled).toBe(false);
   });
 
-  test('Export CSV downloads visible per-playbook and per-task rows', async () => {
+  test('renders 4-column KPI strip reconciling settled vs live spend and residual cents', async () => {
+    mockFetchSequential([{
+      body: makeResponse({
+        scannedAt: '2026-12-30T12:00:00.000Z',
+        coverage: {
+          taskCount: 20,
+          pricedTaskCount: 19,
+          excludedTaskCount: 1,
+          unboundCodexThreadCount: 0,
+          abandonedCodexRolloutCount: 0,
+          runningTaskCount: 2,
+          liveData: true,
+        },
+        reconciliation: {
+          asOf: '2026-12-30T12:00:00.000Z',
+          settledCents: 14261,
+          liveCents: 6343,
+          totalCents: 20604,
+          residualCents: 0,
+          settledTaskCount: 17,
+          liveTaskCount: 2,
+          liveIds: ['live-1', 'live-2'],
+        },
+        perTask: [
+          taskRow({ taskId: 's1', durationMs: 60_000, estimatedCostUsd: 142.61 }),
+          taskRow({ taskId: 'live-1', status: 'inProgress', isTerminal: false, durationMs: null, estimatedCostUsd: 51.23 }),
+          taskRow({ taskId: 'live-2', status: 'inProgress', isTerminal: false, durationMs: null, estimatedCostUsd: 12.20 }),
+        ],
+      }),
+    }]);
+    const el = mount();
+    await flush();
+    expect(el.querySelector('[data-testid="cost-kpi-settled"]')?.textContent).toContain('$142.61');
+    expect(el.querySelector('[data-testid="cost-kpi-settled"]')?.textContent).toContain('17 settled runs');
+    expect(el.querySelector('[data-testid="cost-kpi-live"]')?.textContent).toContain('$63.43');
+    expect(el.querySelector('[data-testid="cost-kpi-live"]')?.getAttribute('title')).toContain('live-1, live-2');
+    expect(el.querySelector('[data-testid="cost-kpi-duration"]')?.textContent).toContain('1m00s');
+    expect(el.querySelector('[data-testid="cost-kpi-excluded"]')?.textContent).toContain('residual: 0¢');
+  });
+
+  test('replaces <no-playbook>, collapses n=0 agent columns, and toggles SVG chart data table', async () => {
+    const row: PerPlaybookRow = {
+      playbookId: null,
+      playbookName: '<no-playbook>',
+      perAgent: {
+        'claude-code': emptyAgg('claude-code', { taskCount: 3, pricedTaskCount: 3, totalCostUsd: 3.0 }),
+        'codex-cli': emptyAgg('codex-cli', { taskCount: 0, pricedTaskCount: 0, totalCostUsd: 0 }),
+      },
+    };
+    mockFetchSequential([{ body: makeResponse({ perPlaybook: [row] }) }]);
+    const el = mount();
+    await flush();
+
+    expect(el.textContent).not.toContain('<no-playbook>');
+    expect(el.textContent).toContain('Ad-hoc / no playbook');
+    expect(el.querySelector('svg.cost-playbook-svg')).not.toBeNull();
+    const initialHeaders = Array.from(el.querySelectorAll('.cost-per-playbook thead th'), (th) => th.textContent);
+    expect(initialHeaders).toEqual(['Playbook', 'Claude', 'Feedback']);
+
+    const showZeroBtn = Array.from(el.querySelectorAll('.cost-section-toggle'))
+      .find((btn) => (btn.textContent ?? '').includes('Show n=0 columns')) as HTMLButtonElement;
+    expect(showZeroBtn).toBeTruthy();
+    act(() => showZeroBtn.click());
+    const expandedHeaders = Array.from(el.querySelectorAll('.cost-per-playbook thead th'), (th) => th.textContent);
+    expect(expandedHeaders).toEqual(['Playbook', 'Claude', 'Codex', 'Cost ratio', 'Feedback ratio']);
+
+    const tableToggle = Array.from(el.querySelectorAll('.cost-section-toggle'))
+      .find((btn) => btn.textContent === 'Hide data table') as HTMLButtonElement;
+    act(() => tableToggle.click());
+    expect(el.querySelector('.cost-per-playbook table')).toBeNull();
+    expect(tableToggle.textContent).toBe('Show data table');
+  });
+
+  test('renders dynamic provider chips, 5-tier badges, cohort pills, and focusable table wrappers', async () => {
+    mockFetchSequential([{
+      body: makeResponse({
+        perTask: [
+          taskRow({ taskId: 'settled-1', status: 'completed', isTerminal: true, dataQuality: 'complete' }),
+          taskRow({ taskId: 'live-1', status: 'inProgress', isTerminal: false, dataQuality: 'complete' }),
+          taskRow({ taskId: 'zero-1', inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, estimatedCostUsd: 0 }),
+          taskRow({ taskId: 'miss-1', dataQuality: 'missing-usage', estimatedCostUsd: null }),
+          taskRow({ taskId: 'unp-1', dataQuality: 'unknown-pricing', estimatedCostUsd: null }),
+          taskRow({ taskId: 'exc-1', dataQuality: 'codex-rollout-abandoned', agent: 'codex-cli', estimatedCostUsd: null }),
+        ],
+      }),
+    }]);
+    const el = mount();
+    await flush();
+
+    const chips = Array.from(el.querySelectorAll('.cost-agent-chip'), (c) => c.textContent);
+    expect(chips).toEqual(['All', 'Claude', 'Codex', 'AGY', 'Grok', 'OpenCode']);
+    const agyChip = Array.from(el.querySelectorAll<HTMLButtonElement>('.cost-agent-chip'))
+      .find((c) => c.textContent === 'AGY')!;
+    expect(agyChip.disabled).toBe(true);
+
+    const badges = Array.from(el.querySelectorAll('.cost-quality-badge'), (b) => b.textContent);
+    expect(badges).toEqual(['Settled', 'Live', 'Zero tok', 'Missing usage', 'Unpriced', 'Excluded']);
+
+    const wraps = Array.from(el.querySelectorAll('.cost-table-wrap'));
+    expect(wraps.length).toBeGreaterThanOrEqual(1);
+    for (const wrap of wraps) {
+      expect(wrap.getAttribute('tabindex')).toBe('0');
+    }
+
+    const liveCohort = Array.from(el.querySelectorAll<HTMLButtonElement>('.cost-cohort-chip'))
+      .find((btn) => (btn.textContent ?? '').startsWith('Live ('))!;
+    act(() => liveCohort.click());
+    expect(el.querySelectorAll('.cost-per-task-table tbody tr')).toHaveLength(1);
+  });
+
+  test('unmounts SVG chart and renders stacked key-value cards on <640px mobile viewports', async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 639px'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    try {
+      mockFetchSequential([{
+        body: makeResponse({
+          perPlaybook: [{
+            playbookId: 'pb-1',
+            playbookName: 'oss-pr',
+            perAgent: { 'claude-code': emptyAgg('claude-code', { taskCount: 2, pricedTaskCount: 2, totalCostUsd: 1.5 }) },
+          }],
+          perTask: [taskRow({ taskId: 'm1', taskName: 'Mobile task', model: 'claude-sonnet-4' })],
+        }),
+      }]);
+      const el = mount();
+      await flush();
+
+      expect(el.querySelector('svg.cost-playbook-svg')).toBeNull();
+      expect(el.querySelectorAll('.cost-mobile-card').length).toBe(2);
+      expect(el.querySelector('.cost-per-task table')).toBeNull();
+      expect(el.querySelector('.cost-per-playbook table')).toBeNull();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+
+  test('Export CSV downloads homogeneous RFC-4180 rows with snapshotAsOf, window, and bucket', async () => {
     const claude = emptyAgg('claude-code', { taskCount: 8, pricedTaskCount: 6, totalCostUsd: 1.86 });
     const codex = emptyAgg('codex-cli', { taskCount: 5, pricedTaskCount: 4, totalCostUsd: 1.92 });
     const playbook: PerPlaybookRow = {
       playbookId: 'pb-1', playbookName: 'oss-pr',
       perAgent: { 'claude-code': claude, 'codex-cli': codex },
     };
-    mockFetchSequential([{ body: makeResponse({ perPlaybook: [playbook], perTask: [taskRow()] }) }]);
+    mockFetchSequential([{
+      body: makeResponse({
+        scannedAt: '2026-05-08T12:00:00Z',
+        perPlaybook: [playbook],
+        perTask: [taskRow()],
+      }),
+    }]);
     const el = mount();
     await flush();
 
     const { bytes, lines, filename } = await clickExportAndRead(el);
     // Excel-safe: the file's raw bytes lead with a UTF-8 BOM (EF BB BF).
     expect(Array.from(bytes.slice(0, 3))).toEqual([0xEF, 0xBB, 0xBF]);
-    // Full-line assertions (not substrings) so every column is checked, including
-    // the trailing thumbs-ratio column that a substring check would silently skip.
-    expect(lines).toContain('Per playbook');
-    expect(lines).toContain('Playbook,Claude avg (USD),Claude n,Codex avg (USD),Codex n,Cost ratio,Thumbs-up ratio (Claude / Codex)');
-    // claude avg = 1.86/6 = 0.3100, codex avg = 1.92/4 = 0.4800 → Codex 1.55×; no feedback → — / —
-    expect(lines).toContain('oss-pr,0.3100,6,0.4800,4,Codex 1.55×,— / —');
-    expect(lines).toContain('Per task');
-    expect(lines).toContain('Task,Task ID,Started,Agent,Model,Playbook,Duration,Cost (USD),Feedback,Quality');
-    // duration 65_000ms → 1m05s, cost 0.1234, thumb up, complete → priced
-    expect(lines).toContain('Fix login,t1,2026-05-08T11:00:00.000Z,Claude,sonnet,oss-pr,1m05s,0.1234,up,priced');
+    expect(lines[0]!.replace(/^\uFEFF/, '')).toBe(COST_COMPARISON_CSV_HEADERS.join(','));
+    const nonEmptyLines = lines.filter((line) => line.length > 0);
+    expect(nonEmptyLines).toHaveLength(3);
+    expect(nonEmptyLines.every((line) => !line.startsWith('#'))).toBe(true);
+    for (const line of nonEmptyLines) {
+      expect(line.split(',')).toHaveLength(COST_COMPARISON_CSV_HEADERS.length);
+    }
+    expect(nonEmptyLines[1]).toBe(
+      '2026-05-08T12:00:00.000Z,7d,all,,playbook,oss-pr,,,,,,,,0.3100,6,0.4800,4,Codex 1.55×,— / —,',
+    );
+    expect(nonEmptyLines[2]).toBe(
+      '2026-05-08T12:00:00.000Z,7d,all,,task,oss-pr,Fix login,t1,2026-05-08T11:00:00.000Z,Claude,sonnet,1m05s,0.1234,,,,,,up,priced',
+    );
     expect(filename).toMatch(/^kookr-cost-comparison-7d-all-.*\.csv$/);
   });
 
-  test('exports header-only sections when the loaded window has no rows', async () => {
+  test('exports header-only CSV when the loaded window has no rows', async () => {
     mockFetchSequential([{ body: makeResponse() }]);
     const el = mount();
     await flush();
-    // Button is enabled on any loaded payload, including an empty one.
     expect((el.querySelector('.cost-export-btn') as HTMLButtonElement).disabled).toBe(false);
 
     const { lines } = await clickExportAndRead(el);
-    // Section labels + column headers present; no data rows, no crash.
-    expect(lines).toContain('Per playbook');
-    expect(lines.slice(lines.indexOf('Per task'))).toEqual([
-      'Per task',
-      'Task,Task ID,Started,Agent,Model,Playbook,Duration,Cost (USD),Feedback,Quality',
-      '',
-    ]);
+    expect(lines.map((line, i) => (i === 0 ? line.replace(/^\uFEFF/, '') : line))).toEqual([COST_COMPARISON_CSV_HEADERS.join(','), '']);
   });
 
   test('exports empty cells for null cost / model / playbook', async () => {
@@ -957,8 +1108,7 @@ describe('CostComparisonPanel', () => {
       }),
       { window: '7d', agent: 'all', search: '' },
     );
-    // ISO date, Claude, empty model, empty playbook, 1m05s, empty cost, empty feedback, quality label.
-    expect(csv).toContain('2026-05-08T11:00:00.000Z,Claude,,,1m05s,,,missing usage');
+    expect(csv).toContain(',task,,Fix login,t1,2026-05-08T11:00:00.000Z,Claude,,1m05s,,,,,,,,missing usage');
   });
 
   test('exports the ID as Task for unnamed and legacy rows', async () => {
@@ -969,11 +1119,11 @@ describe('CostComparisonPanel', () => {
     const el = mount();
     await flush();
     const { lines } = await clickExportAndRead(el);
-    expect(lines).toContain('unnamed-task,unnamed-task,2026-05-08T11:00:00.000Z,Claude,sonnet,oss-pr,1m05s,0.1234,up,priced');
-    expect(lines).toContain('legacy-task,legacy-task,2026-05-08T11:00:00.000Z,Claude,sonnet,oss-pr,1m05s,0.1234,up,priced');
+    expect(lines).toContain('2026-05-08T12:00:00.000Z,7d,all,,task,oss-pr,unnamed-task,unnamed-task,2026-05-08T11:00:00.000Z,Claude,sonnet,1m05s,0.1234,,,,,,up,priced');
+    expect(lines).toContain('2026-05-08T12:00:00.000Z,7d,all,,task,oss-pr,legacy-task,legacy-task,2026-05-08T11:00:00.000Z,Claude,sonnet,1m05s,0.1234,,,,,,up,priced');
   });
 
-  test('exported preamble follows the active window and agent filter', async () => {
+  test('exported columns follow the active window and agent filter', async () => {
     mockFetchSequential([
       { body: makeResponse({ perTask: [taskRow({ taskId: 'a', playbookId: '7d-row' })] }) },
       { body: makeResponse({ perTask: [taskRow({ taskId: 'b', playbookId: 'codex-row' })] }) },
@@ -982,19 +1132,16 @@ describe('CostComparisonPanel', () => {
     await flush();
 
     const first = await clickExportAndRead(el);
-    expect(first.lines).toContain('Window,7d');
-    expect(first.lines).toContain('Agent filter,all');
-    expect(first.csv).toContain('7d-row');
+    expect(first.lines[1]).toContain(',7d,all,,task,7d-row,');
     expect(first.csv).not.toContain('codex-row');
 
-    // Narrow to the Codex agent — refetch changes both the preamble and the rows.
+    // Narrow to the Codex agent — refetch changes both filter columns and rows.
     const chip = Array.from(el.querySelectorAll('.cost-agent-chip')).find(b => b.textContent === 'Codex') as HTMLButtonElement;
     act(() => chip.click());
     await flush();
 
     const second = await clickExportAndRead(el);
-    expect(second.lines).toContain('Agent filter,codex-cli');
-    expect(second.csv).toContain('codex-row');
+    expect(second.lines[1]).toContain(',7d,codex-cli,,task,codex-row,');
     expect(second.csv).not.toContain('7d-row');
     expect(second.filename).toMatch(/^kookr-cost-comparison-7d-codex-cli-.*\.csv$/);
   });
@@ -1022,10 +1169,9 @@ describe('CostComparisonPanel', () => {
     // Button stays enabled (prior data present); export must label from the 7d
     // query that produced the rows, NOT the live 30d filter.
     const { lines, csv, filename } = await clickExportAndRead(el);
-    expect(lines).toContain('Window,7d');
-    expect(lines).toContain('Agent filter,all');
-    expect(lines).toContain('Search,(none)');
-    expect(lines).toContain('Original task,original-id,2026-05-08T11:00:00.000Z,Claude,sonnet,7d-row,1m05s,0.1234,up,priced');
+    expect(lines[1]).toBe(
+      '2026-05-08T12:00:00.000Z,7d,all,,task,7d-row,Original task,original-id,2026-05-08T11:00:00.000Z,Claude,sonnet,1m05s,0.1234,,,,,,up,priced',
+    );
     expect(csv).toContain('7d-row');
     expect(el.querySelector('.cost-per-task-table tbody td')?.textContent).toBe('Original task');
     expect(filename).toMatch(/^kookr-cost-comparison-7d-all-.*\.csv$/);
@@ -1044,7 +1190,7 @@ describe('CostComparisonPanel', () => {
       { window: '7d', agent: 'all', search: '' },
     );
     // Comma + quote force quoting; inner quotes are doubled.
-    expect(csv).toContain('"reports, ""weekly""",0.5000,1');
+    expect(csv).toContain('"reports, ""weekly""",,,,,,,,0.5000,1');
     expect(csv).toContain('"gpt-5, ""codex"""');
     expect(csv).toContain('"Fix ""login"",\nhandle\rredirects","task,""id""",2026-05-08T11:00:00.000Z');
   });

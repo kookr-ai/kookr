@@ -4,15 +4,27 @@ import React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { OperationsPanel } from './OperationsPanel.js';
+import { computeDiagnosticsHealthRollup, OperationsPanel } from './OperationsPanel.js';
 import { __resetAudioAlertLogForTests, getAudioAlertSnapshot } from '../audio/audio-alert-log.js';
 import { __resetSoundPreferenceForTests } from '../audio/sound.js';
 import { __resetDndForTests, disableDnd } from '../hooks/useDnd.js';
+import { createKookrStore, useKookrStore } from '../store/useStore.js';
 
 let root: Root | null;
 let container: HTMLDivElement;
 
-function mount(onClose = vi.fn(), extra: { expandLiveFriction?: boolean } = {}) {
+function syncGlobalStore(overrides: Record<string, unknown> = {}) {
+  const freshState = createKookrStore().getState();
+  const nextData = Object.fromEntries(
+    Object.entries(freshState).filter(([, value]) => typeof value !== 'function'),
+  );
+  useKookrStore.setState({ ...nextData, ...overrides });
+}
+
+function mount(
+  onClose = vi.fn(),
+  extra: { expandLiveFriction?: boolean; onOpenAudioSettings?: () => void } = {},
+) {
   container = document.createElement('div');
   document.body.appendChild(container);
   act(() => {
@@ -21,6 +33,7 @@ function mount(onClose = vi.fn(), extra: { expandLiveFriction?: boolean } = {}) 
       send: vi.fn(),
       onClose,
       expandLiveFriction: extra.expandLiveFriction,
+      onOpenAudioSettings: extra.onOpenAudioSettings,
     }));
   });
   return { el: container, onClose };
@@ -184,6 +197,8 @@ async function flush() {
 
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  localStorage.clear();
+  syncGlobalStore({ connected: true });
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
     const url = String(input);
     if (url.startsWith('/api/anomaly-stats')) {
@@ -619,5 +634,163 @@ describe('OperationsPanel', () => {
     root = null;
     expect(document.activeElement).toBe(opener);
     opener.remove();
+  });
+
+  test('computes authoritative health rollup ranking and lists all active reasons', () => {
+    const healthy = computeDiagnosticsHealthRollup({
+      connected: true,
+      attentionReasons: [],
+      circuitBreakers: [],
+      watchdogPressure: false,
+      cpuPercent: 20,
+      vramPercent: 30,
+      activeQuarantines: [],
+      unshadowedHighFireDetectors: [],
+      diagnosticFindings: [],
+      controlPlane: null,
+      healthError: null,
+    });
+    expect(healthy.level).toBe('healthy');
+    expect(healthy.reasons).toHaveLength(0);
+
+    const shadowed = computeDiagnosticsHealthRollup({
+      connected: true,
+      attentionReasons: [],
+      circuitBreakers: [],
+      watchdogPressure: false,
+      cpuPercent: 20,
+      vramPercent: 30,
+      activeQuarantines: [{
+        detectorType: 'api_error',
+        fireRate: 0.745,
+        fires: 149,
+        checks: 200,
+        shadowedAtIso: '2026-12-30T00:00:00.000Z',
+        expiresAtIso: '2027-01-06T00:00:00.000Z',
+        ttlDays: 7,
+      }],
+      unshadowedHighFireDetectors: [],
+      diagnosticFindings: [],
+      controlPlane: null,
+      healthError: null,
+    });
+    expect(shadowed.level).toBe('shadowed');
+    expect(shadowed.reasons[0]?.label).toContain('API Error');
+    expect(shadowed.reasons[0]?.label).toContain('74.5%');
+
+    const degradedAndShadowed = computeDiagnosticsHealthRollup({
+      connected: true,
+      attentionReasons: ['prod smoke tick failing', 'schedules paused'],
+      circuitBreakers: [],
+      watchdogPressure: false,
+      cpuPercent: 20,
+      vramPercent: 30,
+      activeQuarantines: [{
+        detectorType: 'api_error',
+        fireRate: 0.745,
+        fires: 149,
+        checks: 200,
+        shadowedAtIso: '2026-12-30T00:00:00.000Z',
+        expiresAtIso: '2027-01-06T00:00:00.000Z',
+        ttlDays: 7,
+      }],
+      unshadowedHighFireDetectors: [],
+      diagnosticFindings: [],
+      controlPlane: null,
+      healthError: null,
+    });
+    expect(degradedAndShadowed.level).toBe('degraded');
+    expect(degradedAndShadowed.reasons.map((r) => r.label)).toEqual([
+      'prod smoke tick failing',
+      'schedules paused',
+      expect.stringContaining('74.5%'),
+    ]);
+
+    const errored = computeDiagnosticsHealthRollup({
+      connected: true,
+      relayStatus: 'error',
+      attentionReasons: ['prod smoke tick failing'],
+      circuitBreakers: [{ name: 'github', state: 'open' }],
+      watchdogPressure: false,
+      cpuPercent: null,
+      vramPercent: null,
+      activeQuarantines: [],
+      unshadowedHighFireDetectors: [],
+      diagnosticFindings: [],
+      controlPlane: null,
+      healthError: null,
+    });
+    expect(errored.level).toBe('error');
+    expect(errored.reasons).toHaveLength(3);
+
+    const offline = computeDiagnosticsHealthRollup({
+      connected: false,
+      relayStatus: 'error',
+      attentionReasons: [],
+      circuitBreakers: [],
+      watchdogPressure: false,
+      cpuPercent: null,
+      vramPercent: null,
+      activeQuarantines: [],
+      unshadowedHighFireDetectors: [],
+      diagnosticFindings: [],
+      controlPlane: null,
+      healthError: null,
+    });
+    expect(offline.level).toBe('offline');
+  });
+
+  test('renders authoritative degraded banner with all active reason codes and shadowed detectors', async () => {
+    syncGlobalStore({
+      connected: true,
+      prodSmokeTick: { consecutiveFailures: 2, status: 'alert', failingChecks: ['health'] },
+    });
+    vi.mocked(fetch).mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/anomaly-stats')) {
+        return Promise.resolve(fetchResponse({
+          checks: { api_error: 200 },
+          fires: { api_error: 149 },
+          falsePositives: {},
+        }));
+      }
+      if (url.startsWith('/api/live-friction-calibration')) {
+        return Promise.resolve(fetchResponse(liveFrictionCalibration()));
+      }
+      if (url.startsWith('/api/outcome-ledger')) {
+        return Promise.resolve(fetchResponse(outcomeLedger()));
+      }
+      if (url.startsWith('/api/finding-evidence-operations-diagnostics')) {
+        return Promise.resolve(fetchResponse(findingEvidenceOperationsDiagnostics()));
+      }
+      return Promise.resolve(fetchResponse({}, false, 404));
+    });
+
+    const { el } = mount();
+    await flush();
+
+    const dialog = el.querySelector<HTMLElement>('.operations-panel');
+    const summary = el.querySelector<HTMLElement>('[data-testid="operations-health-summary"]');
+    expect(dialog?.getAttribute('data-health-level')).toBe('degraded');
+    expect(summary?.getAttribute('data-health-level')).toBe('degraded');
+    expect(summary?.getAttribute('aria-live')).toBe('polite');
+    expect(summary?.textContent).toContain('Degraded');
+    expect(summary?.textContent).toContain('prod smoke tick failing');
+    expect(summary?.textContent).toContain('Shadowed');
+    expect(summary?.textContent).toContain('API Error');
+    expect(summary?.textContent).toContain('74.5%');
+  });
+
+  test('maintenance tab links cleanly to Settings General #notifications', async () => {
+    const onOpenAudioSettings = vi.fn();
+    const { el } = mount(vi.fn(), { onOpenAudioSettings });
+    await flush();
+    await clickTab(el, 'maintenance');
+
+    const link = el.querySelector<HTMLButtonElement>('[data-testid="operations-open-audio-settings"]');
+    expect(link).not.toBeNull();
+    expect(link?.textContent).toContain('#notifications');
+    act(() => link?.click());
+    expect(onOpenAudioSettings).toHaveBeenCalledOnce();
   });
 });

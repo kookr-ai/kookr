@@ -18,6 +18,7 @@ import type {
   CheckoutMissingPlaybooks,
   CircuitBreakerSnapshot,
   Playbook,
+  ProjectSummary,
   ScheduleResponse,
   ScheduleRollup,
   SystemResourceStatus,
@@ -26,7 +27,9 @@ import { listScheduleRollups, runScheduleNow, setScheduleEnabled } from '../../s
 import { pauseAllSchedules } from '../../api/persistence.js';
 import { formatScheduleRollupLine, scheduleNextRunLabel } from '../../schedule-format.js';
 import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
+import { useKookrStore } from '../../store/useStore.js';
 import { PlaybookUsageTracker, matchesUsageKey } from '../../store/playbook-usage.js';
+import '../../styles/features-r3-schedules.css';
 import { Badge, Button, Icon, Switch } from '../ui/index.js';
 import { countUnpricedLiveAgents } from '../insights/insights-metrics.js';
 import { isEditableKeyboardTarget } from '../FindingsPanel/finished-buckets.js';
@@ -60,6 +63,71 @@ import {
 
 export type ScheduleLifecycleTab = 'active' | 'paused' | 'dormant' | 'playbooks';
 
+export const DEFAULT_VISIBLE_SCHEDULES = 25;
+export const VISIBLE_SCHEDULES_STEP = 25;
+
+const LIFECYCLE_TABS: readonly ScheduleLifecycleTab[] = ['active', 'paused', 'dormant', 'playbooks'];
+
+interface ScheduleUrlParams {
+  status: ScheduleLifecycleTab | null;
+  project: string | null;
+  schedule: string | null;
+  actionNew: boolean;
+}
+
+function readScheduleUrlParams(): ScheduleUrlParams {
+  if (typeof window === 'undefined') {
+    return { status: null, project: null, schedule: null, actionNew: false };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawStatus = params.get('status')?.trim().toLowerCase() ?? '';
+  const status = LIFECYCLE_TABS.includes(rawStatus as ScheduleLifecycleTab)
+    ? (rawStatus as ScheduleLifecycleTab)
+    : null;
+  const rawProject = params.get('project')?.trim() ?? '';
+  const project = rawProject.length > 0 ? rawProject : null;
+  const rawSchedule = params.get('schedule')?.trim() ?? '';
+  const schedule = rawSchedule.length > 0 ? rawSchedule : null;
+  const actionNew = params.get('action')?.trim().toLowerCase() === 'new';
+  return { status, project, schedule, actionNew };
+}
+
+function replaceScheduleUrlParams(mutator: (params: URLSearchParams) => void): void {
+  if (typeof window === 'undefined' || !window.history?.replaceState) return;
+  const url = new URL(window.location.href);
+  mutator(url.searchParams);
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  window.history.replaceState(window.history.state, '', next);
+}
+
+function normalizePath(value: string): string {
+  return value.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function pathMatchesProject(
+  rawPath: string | undefined,
+  projectFilter: string,
+  matchedSummary: ProjectSummary | undefined,
+): boolean {
+  if (!rawPath) return false;
+  const candidate = normalizePath(rawPath);
+  if (!candidate) return false;
+  if (matchedSummary?.localPath) {
+    const summaryPath = normalizePath(matchedSummary.localPath);
+    if (summaryPath) {
+      return candidate === summaryPath || candidate.startsWith(`${summaryPath}/`);
+    }
+  }
+  const needle = normalizePath(projectFilter);
+  if (!needle) return false;
+  if (candidate === needle || candidate.startsWith(`${needle}/`)) return true;
+  if (!needle.includes('/')) {
+    const parts = candidate.split('/');
+    return parts[parts.length - 1] === needle;
+  }
+  return candidate.endsWith(`/${needle}`);
+}
+
 export interface GlobalPauseAllResult {
   pausedIds: string[];
   failedIds: string[];
@@ -90,6 +158,8 @@ export interface SchedulesLifecycleViewProps {
   nowMs?: number;
   initialTab?: ScheduleLifecycleTab;
   onOpenSchedules?: () => void;
+  /** Optional explicit create callback invoked when `?action=new` is in the URL. */
+  onCreateSchedule?: () => void;
   onOpenAuditLog?: (auditRef: string, source?: 'breaker' | 'policy') => void;
   onLaunchPlaybookInDrawer?: (playbook: Playbook) => void;
   onScheduleMutated?: (schedule: ScheduleResponse) => void;
@@ -376,6 +446,7 @@ export function SchedulesLifecycleView({
   nowMs: nowMsProp,
   initialTab,
   onOpenSchedules,
+  onCreateSchedule,
   onOpenAuditLog,
   onLaunchPlaybookInDrawer,
   onScheduleMutated,
@@ -389,7 +460,15 @@ export function SchedulesLifecycleView({
   const nowMs = nowMsProp ?? mountNowMs;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const playbookCardRefs = useRef<Array<HTMLElement | null>>([]);
+  const [initialUrlParams] = useState<ScheduleUrlParams>(() => readScheduleUrlParams());
+  const [projectFilter, setProjectFilter] = useState<string | null>(initialUrlParams.project);
+  const [visibleCount, setVisibleCount] = useState(DEFAULT_VISIBLE_SCHEDULES);
+  const [highlightedScheduleId, setHighlightedScheduleId] = useState<string | null>(null);
+  const [pendingConfirmResumeId, setPendingConfirmResumeId] = useState<string | null>(null);
+  const scrolledScheduleRef = useRef<string | null>(null);
+  const actionNewHandledRef = useRef(false);
 
+  const projectSummaries = useKookrStore((s) => s.projectSummaries);
   const dryRun = useRuntimeBreakerStore((s) => s.dryRun);
   const setDryRun = useRuntimeBreakerStore((s) => s.setDryRun);
   const incidents = useRuntimeBreakerStore((s) => s.incidents);
@@ -400,28 +479,117 @@ export function SchedulesLifecycleView({
   const markDryRunPreviewed = useRuntimeBreakerStore((s) => s.markDryRunPreviewed);
   const resumeTarget = useRuntimeBreakerStore((s) => s.resumeTarget);
 
+  const matchedProjectSummary = useMemo(() => {
+    if (!projectFilter) return undefined;
+    const needle = normalizePath(projectFilter);
+    return projectSummaries.find((summary) => (
+      summary.project.toLowerCase() === projectFilter.toLowerCase()
+      || summary.displayName.toLowerCase() === projectFilter.toLowerCase()
+      || (summary.localPath ? normalizePath(summary.localPath) === needle : false)
+    ));
+  }, [projectFilter, projectSummaries]);
+
+  const scopedSchedules = useMemo(() => {
+    if (!projectFilter) return schedules;
+    return schedules.filter((schedule) => (
+      pathMatchesProject(schedule.cwd, projectFilter, matchedProjectSummary)
+    ));
+  }, [matchedProjectSummary, projectFilter, schedules]);
+
+  const scopedPlaybooks = useMemo(() => {
+    if (!projectFilter) return playbooks;
+    return playbooks.filter((playbook) => (
+      playbook.scope !== 'project'
+      || pathMatchesProject(playbook.sourceCwd, projectFilter, matchedProjectSummary)
+    ));
+  }, [matchedProjectSummary, playbooks, projectFilter]);
+
   const partition = useMemo(
-    () => partitionSchedules(schedules, nowMs, pausedScheduleIds),
-    [schedules, nowMs, pausedScheduleIds],
+    () => partitionSchedules(scopedSchedules, nowMs, pausedScheduleIds),
+    [scopedSchedules, nowMs, pausedScheduleIds],
   );
   const pausedBreakdown = useMemo(
     () => computePausedScheduleBreakdown(partition.paused, pausedScheduleIds),
     [partition.paused, pausedScheduleIds],
   );
 
-  const userPickedTabRef = useRef(initialTab !== undefined);
+  const userPickedTabRef = useRef(initialTab !== undefined || initialUrlParams.status !== null);
+  const userManuallySwitchedTabRef = useRef(false);
   const [tab, setTab] = useState<ScheduleLifecycleTab>(() => (
-    initialTab ?? (partition.paused.length > 0 && partition.active.length === 0 ? 'paused' : 'active')
+    initialUrlParams.status
+    ?? initialTab
+    ?? (partition.paused.length > 0 && partition.active.length === 0 ? 'paused' : 'active')
   ));
   const selectTab = useCallback((nextTab: ScheduleLifecycleTab) => {
     userPickedTabRef.current = true;
+    userManuallySwitchedTabRef.current = true;
     setTab(nextTab);
+    setVisibleCount(DEFAULT_VISIBLE_SCHEDULES);
+    setPendingConfirmResumeId(null);
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('status') || window.location.pathname.startsWith('/schedules')) {
+        replaceScheduleUrlParams((nextParams) => {
+          nextParams.set('status', nextTab);
+        });
+      }
+    }
+  }, []);
+  const handleClearProjectScope = useCallback(() => {
+    setProjectFilter(null);
+    setVisibleCount(DEFAULT_VISIBLE_SCHEDULES);
+    setPendingConfirmResumeId(null);
+    replaceScheduleUrlParams((params) => {
+      params.delete('project');
+    });
   }, []);
   useEffect(() => {
     if (!userPickedTabRef.current && tab === 'active' && partition.paused.length > 0 && partition.active.length === 0) {
       setTab('paused');
     }
   }, [partition.active.length, partition.paused.length, tab]);
+  useEffect(() => {
+    if (actionNewHandledRef.current || !initialUrlParams.actionNew) return;
+    const trigger = onCreateSchedule ?? onOpenSchedules;
+    if (!trigger) return;
+    actionNewHandledRef.current = true;
+    trigger();
+  }, [initialUrlParams.actionNew, onCreateSchedule, onOpenSchedules]);
+  useEffect(() => {
+    const targetId = initialUrlParams.schedule;
+    if (!targetId || scrolledScheduleRef.current === targetId) return;
+    const locate = (): { bucket: ScheduleLifecycleTab; index: number } | null => {
+      const activeIdx = partition.active.findIndex((item) => item.id === targetId);
+      if (activeIdx >= 0) return { bucket: 'active', index: activeIdx };
+      const pausedIdx = partition.paused.findIndex((item) => item.id === targetId);
+      if (pausedIdx >= 0) return { bucket: 'paused', index: pausedIdx };
+      const dormantIdx = partition.dormant.findIndex((item) => item.id === targetId);
+      if (dormantIdx >= 0) return { bucket: 'dormant', index: dormantIdx };
+      return null;
+    };
+    const found = locate();
+    if (!found) return;
+    if (!userManuallySwitchedTabRef.current && tab !== found.bucket) {
+      userPickedTabRef.current = true;
+      setTab(found.bucket);
+      return;
+    }
+    if (found.index >= visibleCount) {
+      setVisibleCount(Math.ceil((found.index + 1) / VISIBLE_SCHEDULES_STEP) * VISIBLE_SCHEDULES_STEP);
+      return;
+    }
+    setHighlightedScheduleId(targetId);
+    const cards = rootRef.current?.querySelectorAll<HTMLElement>('[data-schedule-id]');
+    const targetCard = cards
+      ? Array.from(cards).find((el) => el.getAttribute('data-schedule-id') === targetId)
+      : undefined;
+    if (targetCard) {
+      if (typeof targetCard.scrollIntoView === 'function') {
+        targetCard.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+      scrolledScheduleRef.current = targetId;
+    }
+  }, [initialUrlParams.schedule, partition.active, partition.dormant, partition.paused, tab, visibleCount]);
   const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
   const [previewResult, setPreviewResult] = useState<DryRunResumePreview | null>(null);
   const [statusNotice, setStatusNotice] = useState<{ tone: 'info' | 'ok' | 'warning' | 'critical'; text: string } | null>(null);
@@ -466,8 +634,8 @@ export function SchedulesLifecycleView({
   const effectiveRecent = recentProp ?? localRecent;
 
   const playbookHygiene = useMemo(
-    () => partitionPlaybooksByHygiene(playbooks, nowMs),
-    [playbooks, nowMs],
+    () => partitionPlaybooksByHygiene(scopedPlaybooks, nowMs),
+    [scopedPlaybooks, nowMs],
   );
 
   const sortedActivePlaybooks = useMemo(
@@ -777,6 +945,9 @@ export function SchedulesLifecycleView({
     : tab === 'paused'
       ? partition.paused
       : partition.dormant;
+  const displayedSchedules = visibleSchedules.slice(0, visibleCount);
+  const remainingSchedulesCount = Math.max(0, visibleSchedules.length - displayedSchedules.length);
+  const nextBatchSize = Math.min(VISIBLE_SCHEDULES_STEP, remainingSchedulesCount);
 
   const archivedCount = playbookHygiene.archived.length;
   const playbooksTabLabel = archivedCount > 0
@@ -885,6 +1056,19 @@ export function SchedulesLifecycleView({
         <div className="w3-auto-exact-count tnum" data-testid="exact-count-badge">
           {partition.exactCountLabel}
         </div>
+        {projectFilter && (
+          <div className="r3-sched-scope-chip" data-testid="schedules-project-scope-chip">
+            <span>{`Scoped to ${projectFilter}`}</span>
+            <button
+              type="button"
+              className="r3-sched-scope-clear"
+              onClick={handleClearProjectScope}
+              data-testid="schedules-project-scope-clear"
+            >
+              Show all
+            </button>
+          </div>
+        )}
         {partition.paused.length > 0 && (
           <div className="w3-auto-exact-count tnum" data-testid="paused-breakdown-badge">
             {pausedBreakdown.label}
@@ -932,9 +1116,11 @@ export function SchedulesLifecycleView({
                   <Icon name="calendar" size={20} />
                   <p className="w3-auto-empty__title">No {tab} schedules</p>
                   <p className="w3-auto-empty__desc">
-                    {schedules.length === 0
-                      ? 'No schedules are configured yet. Use Manage schedules to add one.'
-                      : `${partition.exactCountLabel}. Switch tabs to inspect ${partition.active.length} active, ${partition.paused.length} paused, or ${partition.dormant.length} dormant schedules.`}
+                    {projectFilter
+                      ? `No ${tab} schedules are scoped to ${projectFilter}. Clear the project scope to view all schedules.`
+                      : scopedSchedules.length === 0
+                        ? 'No schedules are configured yet. Use Manage schedules to add one.'
+                        : `${partition.exactCountLabel}. Switch tabs to inspect ${partition.active.length} active, ${partition.paused.length} paused, or ${partition.dormant.length} dormant schedules.`}
                   </p>
                 </div>
               ) : (
@@ -946,20 +1132,42 @@ export function SchedulesLifecycleView({
                       {pausedBreakdown.summary}
                     </p>
                   )}
+                  <div className="r3-sched-pagination" data-testid="schedules-pagination-bar">
+                    <span className="r3-sched-pagination__summary" data-testid="schedules-visible-summary">
+                      {`Showing ${displayedSchedules.length} of ${visibleSchedules.length}`}
+                    </span>
+                    {remainingSchedulesCount > 0 && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setVisibleCount((prev) => prev + VISIBLE_SCHEDULES_STEP)}
+                        data-testid="schedules-show-more-btn"
+                      >
+                        {`Show next ${nextBatchSize}`}
+                      </Button>
+                    )}
+                  </div>
                   <ul className="w3-auto-card-list">
-                    {visibleSchedules.map((schedule) => {
+                    {displayedSchedules.map((schedule) => {
                       const breakerRecord = Object.hasOwn(pausedScheduleIds, schedule.id) ? pausedScheduleIds[schedule.id] : undefined;
                       const capOverrideUsd = Object.hasOwn(capOverridesUsd, schedule.id) ? (capOverridesUsd[schedule.id] ?? 0) : 0;
                       const pauseMeta = getSchedulePauseBadgeMeta(schedule, breakerRecord?.reason ?? null);
                       const authOutageReason = getAuthOutageResumeReason(schedule);
                       const isAuthOutage = isAuthOutageSchedule(schedule);
+                      const isTimeoutPaused = pauseMeta?.category === 'timeout_paused';
+                      const failCount = schedule.consecutiveFailures ?? 0;
+                      const confirmingResume = pendingConfirmResumeId === schedule.id;
                       const rollup = lookupRollup(effectiveRollups, schedule.id);
                       const rollupLine = rollup ? formatScheduleRollupLine(rollup) : null;
                       const cadence = formatHumanCadence(schedule);
                       const lastRun = formatDedupedLastRun(schedule, nowMs);
-                      const nextLabel = scheduleNextRunLabel(schedule, nowMs);
+                      const rawNextLabel = scheduleNextRunLabel(schedule, nowMs);
+                      const nextLabel = rawNextLabel.endsWith(' ago')
+                        ? `overdue (${rawNextLabel.replace(/ ago$/, '')})`
+                        : rawNextLabel;
                       const isPaused = tab === 'paused' || Boolean(pauseMeta);
                       const isSelected = selectedIncident?.targetId === schedule.id;
+                      const isHighlighted = highlightedScheduleId === schedule.id;
                       const cardTone = pauseMeta?.category === 'auth_outage'
                         ? 'critical'
                         : isPaused
@@ -976,8 +1184,11 @@ export function SchedulesLifecycleView({
                             'w3-auto-card',
                             `w3-auto-card--${cardTone}`,
                             isSelected ? 'w3-auto-card--selected' : '',
+                            isHighlighted ? 'r3-sched-card--highlighted' : '',
                           ].filter(Boolean).join(' ')}
                           data-testid={`schedule-card-${schedule.id}`}
+                          data-schedule-id={schedule.id}
+                          data-highlighted={isHighlighted ? 'true' : undefined}
                           data-pause-category={pauseMeta?.category}
                         >
                           <div className="w3-auto-card__top">
@@ -995,6 +1206,15 @@ export function SchedulesLifecycleView({
                                 <Badge tone="ok" icon={false} shape="dot">{`ACTIVE · ${nextLabel}`}</Badge>
                               ) : (
                                 <Badge status="neutral" icon={false} shape="ring">DORMANT</Badge>
+                              )}
+                              {failCount > 0 && (
+                                <span
+                                  className="r3-sched-fail-chip tnum"
+                                  data-testid={`schedule-fail-count-${schedule.id}`}
+                                  title={`${failCount} consecutive failure${failCount === 1 ? '' : 's'}`}
+                                >
+                                  {`fail×${failCount}`}
+                                </span>
                               )}
                               {breakerRecord && (
                                 <span className="w3-auto-card__audit-tag tnum">#{breakerRecord.auditRef}</span>
@@ -1017,6 +1237,10 @@ export function SchedulesLifecycleView({
                                   aria-disabled={isAuthOutage ? 'true' : undefined}
                                   aria-describedby={authOutageReason ? `schedule-oauth-reason-${schedule.id}` : undefined}
                                   onClick={() => {
+                                    if (isTimeoutPaused && !isAuthOutage) {
+                                      setPendingConfirmResumeId(schedule.id);
+                                      return;
+                                    }
                                     void handleScheduleResume(schedule);
                                   }}
                                   data-testid={`schedule-resume-${schedule.id}`}
@@ -1054,10 +1278,10 @@ export function SchedulesLifecycleView({
                           <p className="w3-auto-card__submeta">
                             {breakerRecord
                               ? `Breaker paused (${breakerRecord.label}) · dry-run preview required to resume`
-                              : pauseMeta?.category === 'timeout_paused'
-                                ? `Timeout-paused after ${schedule.consecutiveFailures ?? 0} consecutive failure${schedule.consecutiveFailures === 1 ? '' : 's'}`
-                                : schedule.consecutiveFailures && schedule.consecutiveFailures > 0
-                                  ? `${schedule.consecutiveFailures} consecutive failure${schedule.consecutiveFailures === 1 ? '' : 's'} · loop cap ${IDENTICAL_ERROR_LOOP_THRESHOLD}`
+                              : isTimeoutPaused
+                                ? `Timeout-paused after ${failCount} consecutive failure${failCount === 1 ? '' : 's'}`
+                                : failCount > 0
+                                  ? `${failCount} consecutive failure${failCount === 1 ? '' : 's'} · loop cap ${IDENTICAL_ERROR_LOOP_THRESHOLD}`
                                   : schedule.maxTriggers !== undefined
                                     ? `Trigger budget: ${schedule.remainingTriggers ?? 0} of ${schedule.maxTriggers} left`
                                     : `Guardrail: ${IDENTICAL_ERROR_LOOP_THRESHOLD}× error loop · CPU cooldown >= ${CPU_COOLDOWN_THRESHOLD_PERCENT}%`}
@@ -1067,6 +1291,40 @@ export function SchedulesLifecycleView({
                               </span>
                             )}
                           </p>
+                          {confirmingResume && (
+                            <div
+                              className="r3-sched-confirm-bar"
+                              role="alertdialog"
+                              aria-label={`Confirm resume for ${schedule.name}`}
+                              data-testid={`schedule-resume-confirm-${schedule.id}`}
+                            >
+                              <span className="r3-sched-confirm-bar__text">
+                                {`Resume after ${failCount > 0 ? `fail×${failCount}` : 'repeated'} timeout pause? Verify the underlying timeout is resolved before re-enabling.`}
+                              </span>
+                              <div className="r3-sched-confirm-bar__actions">
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => setPendingConfirmResumeId(null)}
+                                  data-testid={`schedule-resume-confirm-cancel-${schedule.id}`}
+                                >
+                                  Cancel
+                                </Button>
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setPendingConfirmResumeId(null);
+                                    void handleScheduleResume(schedule);
+                                  }}
+                                  data-testid={`schedule-resume-confirm-accept-${schedule.id}`}
+                                >
+                                  Confirm Resume
+                                </Button>
+                              </div>
+                            </div>
+                          )}
                           {authOutageReason && (
                             <p
                               id={`schedule-oauth-reason-${schedule.id}`}

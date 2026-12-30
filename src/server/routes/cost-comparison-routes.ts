@@ -2,7 +2,12 @@ import type { Hono } from 'hono';
 import { discoverPlaybooks } from '../../core/playbook-discovery.js';
 import { CodexRolloutScanner } from '../../adapters/codex-rollout-scanner.js';
 import { aggregate as aggregateCostComparison } from '../../core/cost-comparison-aggregator.js';
-import type { CostAgent, TimeWindow } from '../../shared/contracts/cost-comparison.js';
+import type {
+  CostAgent,
+  CostComparisonReconciliation,
+  CostComparisonResponse,
+  TimeWindow,
+} from '../../shared/contracts/cost-comparison.js';
 import { clampScanStart, loadHistoricalTasks } from '../use-cases/load-historical-tasks.js';
 import type { CostComparisonRouteDeps } from './shared.js';
 
@@ -107,8 +112,66 @@ export function registerCostComparisonRoutes(app: Hono, deps: CostComparisonRout
       scanDurationMs: Date.now() - scanStart,
     });
 
-    return c.json(response);
+    const reconciliation = computeCostReconciliation(response);
+    return c.json({ ...response, reconciliation });
   });
+}
+
+/**
+ * Partition priced spend into integer cents for settled (terminal) versus live
+ * (non-terminal / in-flight) tasks. Every cent value uses `Math.round(usd * 100)`
+ * so consumers can reconcile against terminal-only ledgers without float drift,
+ * and `residualCents` exposes any sub-cent rounding gap honestly.
+ */
+export function computeCostReconciliation(
+  response: Pick<CostComparisonResponse, 'scannedAt' | 'perTask' | 'aggregate'>,
+): CostComparisonReconciliation {
+  let settledCents = 0;
+  let liveCents = 0;
+  let settledTaskCount = 0;
+  let liveTaskCount = 0;
+  const liveIds: string[] = [];
+
+  for (const row of response.perTask) {
+    if (
+      row.dataQuality !== 'complete'
+      || typeof row.estimatedCostUsd !== 'number'
+      || !Number.isFinite(row.estimatedCostUsd)
+    ) {
+      continue;
+    }
+    const cents = Math.round(row.estimatedCostUsd * 100);
+    if (row.isTerminal) {
+      settledCents += cents;
+      settledTaskCount += 1;
+    } else {
+      liveCents += cents;
+      liveTaskCount += 1;
+      liveIds.push(row.taskId);
+    }
+  }
+
+  const aggregateTotalUsd = Object.values(response.aggregate).reduce(
+    (sum, metrics) => (
+      metrics && Number.isFinite(metrics.totalCostUsd)
+        ? sum + metrics.totalCostUsd
+        : sum
+    ),
+    0,
+  );
+  const totalCents = Math.round(aggregateTotalUsd * 100);
+  const residualCents = totalCents - (settledCents + liveCents);
+
+  return {
+    asOf: response.scannedAt,
+    settledCents: settledCents === 0 ? 0 : settledCents,
+    liveCents: liveCents === 0 ? 0 : liveCents,
+    totalCents: totalCents === 0 ? 0 : totalCents,
+    residualCents: residualCents === 0 ? 0 : residualCents,
+    settledTaskCount,
+    liveTaskCount,
+    liveIds,
+  };
 }
 
 function isAbortError(err: unknown): boolean {

@@ -169,7 +169,7 @@ function formatSignedCurrency(delta: number): string {
 /**
  * Format a unit-safe KPI delta pill.
  *
- * - For `'currency'`, never emits a `pp` delta; returns `'dollar change'`
+ * - For `'currency'`, never emits a `pp` delta; returns `'no prior ($)'`
  *   when no prior dollar delta is available, or signed dollars without `pp`.
  * - For `'rate'`, expects a fractional delta (e.g. `0.27` -> `▲ +27pp`).
  * - For `'count'`, formats a signed integer count delta.
@@ -181,9 +181,9 @@ export function formatDeltaBadge(
   if (metricKind === 'currency') {
     if (delta === null || !Number.isFinite(delta)) {
       return {
-        text: 'dollar change',
+        text: 'no prior ($)',
         tone: 'neutral',
-        ariaLabel: 'Spend change is reported in dollars, not percentage points.',
+        ariaLabel: 'No prior window available for dollar spend comparison.',
       };
     }
     const formatted = formatSignedCurrency(delta);

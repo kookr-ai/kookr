@@ -1,0 +1,361 @@
+/* Round 3 Wave 2 — Authoritative health summary, audit log pills & empty states,
+ * lesson-yield 4-cell KPI strip, and bounded system popover (I-07).
+ *
+ * Strictly wrapped in `@layer features` with:
+ *   - 0 `!important`
+ *   - 0 raw numeric `z-index > 5`
+ *   - `font-size` strictly in {12px, 13px, 14px, 16px, 20px, 24px}
+ *   - `border-radius` strictly in {0, 0px, 4px, 8px, 999px, 50%, inherit}
+ */
+@layer features {
+  /* --- OperationsPanel authoritative health summary banner --- */
+  .ops-health-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 12px 16px 0;
+    padding: 12px 14px;
+    border: 1px solid var(--border-subtle, #1f2738);
+    border-radius: 8px;
+    background: var(--surface-card, #151b27);
+    color: var(--text-v2-body, #c4cede);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .ops-health-summary--healthy {
+    border-color: var(--truth-ok-border, rgba(52, 211, 153, 0.35));
+    background: var(--truth-ok-bg, rgba(52, 211, 153, 0.12));
+  }
+
+  .ops-health-summary--healthy .ops-health-summary__title {
+    color: var(--truth-ok-fg, #34d399);
+  }
+
+  .ops-health-summary--awaiting {
+    border-color: var(--truth-info-border, rgba(96, 165, 250, 0.35));
+    background: var(--truth-info-bg, rgba(96, 165, 250, 0.12));
+  }
+
+  .ops-health-summary--awaiting .ops-health-summary__title {
+    color: var(--truth-info-fg, #60a5fa);
+  }
+
+  .ops-health-summary--degraded,
+  .ops-health-summary--shadowed {
+    border-color: var(--truth-degraded-border, rgba(251, 191, 36, 0.35));
+    background: var(--truth-degraded-bg, rgba(251, 191, 36, 0.12));
+  }
+
+  .ops-health-summary--degraded .ops-health-summary__title,
+  .ops-health-summary--shadowed .ops-health-summary__title {
+    color: var(--truth-degraded-fg, #fbbf24);
+  }
+
+  .ops-health-summary--error,
+  .ops-health-summary--offline {
+    border-color: var(--truth-critical-border, rgba(248, 113, 113, 0.4));
+    background: var(--truth-critical-bg, rgba(248, 113, 113, 0.12));
+  }
+
+  .ops-health-summary--error .ops-health-summary__title,
+  .ops-health-summary--offline .ops-health-summary__title {
+    color: var(--truth-critical-fg, #f87171);
+  }
+
+  .ops-health-summary__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .ops-health-summary__title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .ops-health-summary__meta {
+    font-size: 12px;
+    color: var(--text-v2-muted, #94a1ba);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ops-health-summary__reasons {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12px;
+  }
+
+  .ops-health-summary__reason {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+    color: var(--text-v2-bright, #e8edf5);
+  }
+
+  .ops-health-summary__reason-level {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border-default, #2d374e);
+    background: var(--surface-panel, #10151f);
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    flex-shrink: 0;
+  }
+
+  .ops-health-summary__reason-level--degraded,
+  .ops-health-summary__reason-level--shadowed {
+    border-color: var(--truth-degraded-border, rgba(251, 191, 36, 0.35));
+    color: var(--truth-degraded-fg, #fbbf24);
+  }
+
+  .ops-health-summary__reason-level--error,
+  .ops-health-summary__reason-level--offline {
+    border-color: var(--truth-critical-border, rgba(248, 113, 113, 0.4));
+    color: var(--truth-critical-fg, #f87171);
+  }
+
+  .ops-health-summary__reason-level--awaiting {
+    border-color: var(--truth-info-border, rgba(96, 165, 250, 0.35));
+    color: var(--truth-info-fg, #60a5fa);
+  }
+
+  /* Prevent DetectionStatsPanel's legacy green pill from contradicting a
+   * degraded, shadowed, error, or offline rollup inside Diagnostics. */
+  .operations-panel[data-health-level]:not([data-health-level='healthy']) .diagnostic-badge--healthy {
+    display: none;
+  }
+
+  /* --- Audio settings cross-link inside Maintenance tab --- */
+  .operations-panel__settings-note {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .operations-panel__settings-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 28px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--accent-teal, #2dd4bf);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .operations-panel__settings-link:hover {
+    color: var(--text-v2-bright, #e8edf5);
+  }
+
+  .operations-panel__settings-link:focus-visible {
+    outline: 2px solid var(--accent-teal, #2dd4bf);
+    outline-offset: 2px;
+  }
+
+  /* --- Canonical Audit Log wrapping human filter pills & explicit empty states --- */
+  .canonical-audit__filters {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .canonical-audit__pill {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0 10px;
+    flex-shrink: 0;
+  }
+
+  .canonical-audit__empty {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 14px 16px;
+    border: 1px dashed var(--border-default, #2d374e);
+    border-radius: 8px;
+    background: var(--surface-card, #151b27);
+    color: var(--text-v2-muted, #94a1ba);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .canonical-audit__empty--error {
+    border-style: solid;
+    border-color: var(--truth-critical-border, rgba(248, 113, 113, 0.4));
+    background: var(--truth-critical-bg, rgba(248, 113, 113, 0.12));
+    color: var(--text-v2-bright, #e8edf5);
+  }
+
+  .canonical-audit__empty-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-v2-bright, #e8edf5);
+  }
+
+  .canonical-audit__empty--error .canonical-audit__empty-title {
+    color: var(--truth-critical-fg, #f87171);
+  }
+
+  .canonical-audit__empty-copy {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-v2-muted, #94a1ba);
+  }
+
+  .canonical-audit__empty--error .canonical-audit__empty-copy {
+    color: var(--text-v2-body, #c4cede);
+  }
+
+  /* --- Lesson Yield 4-cell KPI strip --- */
+  .lesson-yield-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .lesson-yield-kpi {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border-subtle, #1f2738);
+    border-radius: 8px;
+    background: var(--surface-card, #151b27);
+  }
+
+  .lesson-yield-kpi__label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-v2-muted, #94a1ba);
+    line-height: 1.3;
+  }
+
+  .lesson-yield-kpi__value {
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--text-v2-bright, #e8edf5);
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lesson-yield-kpi__value--empty {
+    color: var(--text-v2-muted, #94a1ba);
+  }
+
+  .lesson-yield-kpi__sub {
+    font-size: 12px;
+    color: var(--text-v2-muted, #94a1ba);
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+  }
+
+  @media (max-width: 640px) {
+    .lesson-yield-kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  /* --- Bounded System popover height & hit targets --- */
+  #system-popover,
+  .system-popover {
+    max-height: min(75dvh, 640px);
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  #system-popover button,
+  .system-popover button,
+  .system-status-details button,
+  .system-status-controls button,
+  .system-popover .btn-sound-toggle,
+  .system-popover .btn-trophy,
+  .system-popover .system-quick-btn,
+  .system-popover .system-help-button,
+  .system-popover .ops-health-pill,
+  .system-popover .time-to-unblock-pill,
+  .system-popover .live-friction-pill,
+  .system-popover .resource-status-trigger {
+    min-width: 28px;
+    min-height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    border-radius: 4px;
+  }
+
+  .system-status-controls .btn-sound-toggle,
+  .system-status-controls .btn-trophy {
+    padding: 4px;
+    color: var(--text-v2-body, #c4cede);
+  }
+
+  .system-status-controls .btn-sound-toggle:hover,
+  .system-status-controls .btn-trophy:hover {
+    color: var(--text-v2-bright, #e8edf5);
+    background: var(--surface-card-hover, #1b2232);
+  }
+
+  .system-status-controls .btn-sound-toggle:focus-visible,
+  .system-status-controls .btn-trophy:focus-visible {
+    outline: 2px solid var(--accent-teal, #2dd4bf);
+    outline-offset: 2px;
+  }
+
+  .system-status-controls .trophy-badge-dot {
+    top: 4px;
+    right: 4px;
+  }
+
+  /* --- Coarse pointer 44px touch targets --- */
+  @media (pointer: coarse) {
+    #system-popover button,
+    .system-popover button,
+    .system-status-details button,
+    .system-status-controls button,
+    .system-popover .btn-sound-toggle,
+    .system-popover .btn-trophy,
+    .system-popover .system-quick-btn,
+    .system-popover .system-help-button,
+    .system-popover .ops-health-pill,
+    .system-popover .time-to-unblock-pill,
+    .system-popover .live-friction-pill,
+    .system-popover .resource-status-trigger,
+    .canonical-audit__pill,
+    .operations-panel__settings-link {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+}
