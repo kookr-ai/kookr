@@ -654,7 +654,13 @@ export interface BuildInsightsSummaryParams {
  * outlier analysis, and honest footnotes for `InsightsView`.
  */
 export function buildInsightsSummary(params: BuildInsightsSummaryParams): InsightsSummary {
-  const { window: windowLabel, ledger, costComparison, liveAgents = [], health, nowMs } = params;
+  const { window: windowLabel, liveAgents = [], health, nowMs } = params;
+  const ledger = params.ledger && params.ledger.summary && params.ledger.quality && params.ledger.comparison && Array.isArray(params.ledger.byAgent)
+    ? params.ledger
+    : null;
+  const costComparison = params.costComparison && params.costComparison.aggregate && Array.isArray(params.costComparison.perTask)
+    ? params.costComparison
+    : null;
   const unpricedAgents = countUnpricedLiveAgents(liveAgents);
   const outliers = computeP90AndOutliers(costComparison?.perTask ?? []);
 

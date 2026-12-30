@@ -583,6 +583,10 @@ export function App() {
   const openDiagnostics = useCallback(() => {
     setShowOperations(true);
   }, []);
+  const openOutcomeScoreboard = useCallback(() => {
+    setShowOperations(false);
+    setActiveRoute('insights');
+  }, []);
   const toggleOperations = useCallback(() => {
     setShowOperations((open) => {
       if (open) setOperationsFocus(null);
@@ -1941,7 +1945,7 @@ export function App() {
       completedLast24h={completedLast24h}
       launchedLast24h={launchedLast24h}
       onOpenCostComparison={() => openModal('costComparison')}
-      onOpenDiagnostics={openDiagnostics}
+      onOpenDiagnostics={openOutcomeScoreboard}
       onExpandCompleted={expandCompletedRail}
       onOpenQuotaSettings={openSettingsAtQuotaHeadroom}
       onOpenAccountSettings={openSettingsAtAccounts}
@@ -2014,7 +2018,7 @@ export function App() {
     // Operators type "scoreboard" or "outcome" expecting a jump. Diagnostics
     // keywords don't include those, so this dedicated global action reuses the
     // Diagnostics open path instead of adding a panel (issue #3281).
-    { id: 'outcome-scoreboard', label: 'Outcome Scoreboard', section: 'view', keywords: ['scoreboard', 'outcome'], run: openDiagnostics },
+    { id: 'outcome-scoreboard', label: 'Outcome Scoreboard', section: 'view', keywords: ['scoreboard', 'outcome'], run: openOutcomeScoreboard },
     { id: 'coordinator-findings', label: 'Coordinator findings', section: 'view', keywords: ['chain', 'blocked', 'prior'], run: () => {
       setCoordinatorExplicitlyOpened(true);
       setShowCoordinatorFindings((value) => !value);
@@ -2467,6 +2471,9 @@ export function App() {
       onInspectDetectorTrace={() => openDiagnostics()}
       anomalyStats={anomalyTelemetry.stats}
       liveAgents={agents}
+      outcomeProjects={outcomeScoreboardProjects}
+      outcomeLiveTaskIds={liveTaskIds}
+      onOpenOutcomeTask={openOutcomeTask}
     />
   ) : activeRoute === 'system' ? (
     <SystemRouteView
@@ -2500,7 +2507,7 @@ export function App() {
       onExpandHealthy={() => { setActiveRoute('tasks'); expandHealthyRail(); }}
       onExpandCompleted={expandCompletedRail}
       onOpenCostComparison={() => openModal('costComparison')}
-      onOpenDiagnostics={openDiagnostics}
+      onOpenDiagnostics={openOutcomeScoreboard}
     />
   );
 

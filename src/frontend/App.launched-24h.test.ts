@@ -188,11 +188,12 @@ describe('App launched-task 24h chip wiring (issue #2632)', () => {
       chip!.click();
     });
     const deadline = Date.now() + 5_000;
-    while (!container.querySelector('.operations-panel') && Date.now() < deadline) {
+    while (!container.querySelector('#outcome-ledger-title') && Date.now() < deadline) {
       await flush();
     }
-    expect(container.querySelector('.operations-panel')).not.toBeNull();
-    expect(container.querySelector('.operations-panel')?.textContent).toContain('Outcome Scoreboard');
+    expect(container.querySelector('[data-testid="insights-view"]')).not.toBeNull();
+    expect(container.querySelector('#outcome-ledger-title')?.textContent).toBe('Outcome Scoreboard');
+    expect(container.querySelector('.operations-panel')).toBeNull();
   });
 
   test('hides the chip when no live agent started in the window', async () => {

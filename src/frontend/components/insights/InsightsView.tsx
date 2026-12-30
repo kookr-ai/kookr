@@ -12,6 +12,7 @@ import { useKookrStore } from '../../store/useStore.js';
 import { FindingEvidenceDiagnosticsPanel } from '../FindingEvidenceDiagnosticsPanel.js';
 import { LessonYieldPanel } from '../LessonYieldPanel.js';
 import { LiveFrictionCalibrationPanel } from '../LiveFrictionCalibrationPanel.js';
+import { OutcomeLedgerPanel, type OutcomeLedgerProjectOption } from '../OutcomeLedgerPanel.js';
 import { PipelineStarvationPanel } from '../PipelineStarvationPanel.js';
 import { SessionHealthPanel } from '../SessionHealthPanel.js';
 import { CanonicalAuditLogView } from '../system/CanonicalAuditLogView.js';
@@ -45,6 +46,12 @@ export interface InsightsViewProps {
   anomalyStats?: DetectionStats | null;
   /** Live agents used to count unpriced AGY runs honestly (never `$0.00`). */
   liveAgents?: readonly AgentState[];
+  /** Tracked projects for the canonical Outcome Scoreboard scope selector. */
+  outcomeProjects?: OutcomeLedgerProjectOption[];
+  /** Live task IDs backing clickable Outcome Scoreboard finding links. */
+  outcomeLiveTaskIds?: ReadonlySet<string>;
+  /** Open the live task behind an Outcome Scoreboard finding. */
+  onOpenOutcomeTask?: (taskId: string) => void;
   /** Optional `/api/health` snapshot override; defaults to live store fields. */
   healthSnapshot?: ParityHealthInput;
   className?: string;
@@ -417,6 +424,9 @@ export function InsightsView({
   onInspectDetectorTrace,
   anomalyStats,
   liveAgents = [],
+  outcomeProjects,
+  outcomeLiveTaskIds,
+  onOpenOutcomeTask,
   healthSnapshot,
   className,
 }: InsightsViewProps): React.ReactElement {
@@ -714,6 +724,12 @@ export function InsightsView({
             limit={12}
             syncUrl={false}
             onOpenFullAuditLog={() => selectTab('audit')}
+          />
+
+          <OutcomeLedgerPanel
+            projects={outcomeProjects}
+            liveTaskIds={outcomeLiveTaskIds}
+            onOpenTask={onOpenOutcomeTask}
           />
         </div>
       )}

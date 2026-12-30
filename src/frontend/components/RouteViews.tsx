@@ -21,6 +21,7 @@ import { formatShortSha } from './insights/insights-metrics.js';
 import type { DetectionStats } from './insights/detector-quarantine.js';
 import { CanonicalAuditLogView } from './system/CanonicalAuditLogView.js';
 import { DetectorQuarantinePanel } from './system/DetectorQuarantinePanel.js';
+import type { OutcomeLedgerProjectOption } from './OutcomeLedgerPanel.js';
 
 export interface InboxAttentionItem {
   id: string;
@@ -337,6 +338,9 @@ export interface InsightsRouteViewProps {
   onInspectDetectorTrace?: (detectorType: string) => void;
   anomalyStats?: DetectionStats | null;
   liveAgents?: readonly AgentState[];
+  outcomeProjects?: OutcomeLedgerProjectOption[];
+  outcomeLiveTaskIds?: ReadonlySet<string>;
+  onOpenOutcomeTask?: (taskId: string) => void;
   children?: React.ReactNode;
 }
 
@@ -362,6 +366,9 @@ export function InsightsRouteView({
   onInspectDetectorTrace,
   anomalyStats,
   liveAgents,
+  outcomeProjects,
+  outcomeLiveTaskIds,
+  onOpenOutcomeTask,
   children,
 }: InsightsRouteViewProps): React.ReactElement {
   const { totalSpendUsd, agents, agentsHydrated } = useKookrStore(
@@ -385,6 +392,9 @@ export function InsightsRouteView({
           onInspectDetectorTrace={onInspectDetectorTrace}
           anomalyStats={anomalyStats}
           liveAgents={liveAgents ?? agents}
+          outcomeProjects={outcomeProjects}
+          outcomeLiveTaskIds={outcomeLiveTaskIds}
+          onOpenOutcomeTask={onOpenOutcomeTask}
         />
       </section>
     );
