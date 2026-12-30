@@ -289,13 +289,18 @@ function summarize(agents) {
   return { statusCounts, severityCounts, findings, totalCost };
 }
 
-// Agents on a subscription report 0; without this count the total would read as
-// the cost of every agent listed.
-function countWithoutCost(agents) {
-  return agents.filter((agent) => {
-    const cost = agent.tokenUsage?.costUsd;
+// Agents on a subscription report 0 (and compact task rows can omit cost
+// altogether); without this count the total would read as the cost of every
+// row listed. Works for both agent snapshot rows and compact task rows.
+function countWithoutCost(entries) {
+  return entries.filter((entry) => {
+    const cost = entry.tokenUsage?.costUsd;
     return !(typeof cost === 'number' && Number.isFinite(cost) && cost > 0);
   }).length;
+}
+
+function formatCostLine(totalCost, noCostCount) {
+  return `Cost:    ${formatCost(totalCost)}${noCostCount > 0 ? `  (${noCostCount} with no cost reported)` : ''}`;
 }
 
 function hasFindingsAtOrAbove(summary, failOn) {
@@ -584,6 +589,13 @@ function summarizeCapacity(health) {
     const n = Number(/** @type {Record<string, unknown>} */ (byClassRaw)[key]);
     if (!Number.isFinite(n)) return null;
     byClass[key] = Math.floor(n);
+  }
+  // Optional field added by newer servers so phantomActive slots held while
+  // waiting for completion closeout remain visible without rejecting 4-key
+  // payloads from older servers.
+  const completionHeldRaw = /** @type {Record<string, unknown>} */ (byClassRaw).completionHeld;
+  if (typeof completionHeldRaw === 'number' && Number.isFinite(completionHeldRaw)) {
+    byClass.completionHeld = Math.floor(completionHeldRaw);
   }
 
   const utilGap = utilizationPct - effectiveUtilizationPct;
@@ -1285,7 +1297,7 @@ function renderReport({ port, health, agents, readiness, degraded }) {
         .map(([k, v]) => `${k}=${v}`)
         .join('  ');
       if (statusLine) lines.push(`Status:  ${statusLine}`);
-      lines.push(`Cost:    ${formatCost(ts.totalCost)}`);
+      lines.push(formatCostLine(ts.totalCost, degraded.noCostCount ?? 0));
     } else {
       lines.push(`  tasks: ${degraded.tasksReason} (task outcome counts unavailable)`);
     }
@@ -1300,8 +1312,7 @@ function renderReport({ port, health, agents, readiness, degraded }) {
       lines.push(`Status:  ${statusLine}`);
     }
 
-    const noCostCount = countWithoutCost(agents);
-    lines.push(`Cost:    ${formatCost(totalCost)}${noCostCount > 0 ? `  (${noCostCount} with no cost reported)` : ''}`);
+    lines.push(formatCostLine(totalCost, countWithoutCost(agents)));
   }
 
   // Automation kill-switch / SAFE MODE (issue #1710) — daily-digest line so
@@ -1535,15 +1546,17 @@ function renderReport({ port, health, agents, readiness, degraded }) {
         ? ` freeGeneral=${capacity.freeForGeneralSources}`
         : '';
     const byClassParts = CAPACITY_BY_CLASS_KEYS
-      .map((key) => `${key}=${capacity.byClass[key]}`)
-      .join(' ');
+      .map((key) => `${key}=${capacity.byClass[key]}`);
+    if (Number.isFinite(capacity.byClass.completionHeld) && capacity.byClass.completionHeld > 0) {
+      byClassParts.push(`completionHeld=${capacity.byClass.completionHeld}`);
+    }
     lines.push(
       `Capacity: active=${capacity.active}/${capacity.maxActiveTasks} free=${capacity.free}${freeGeneral}`
         + `  util=${formatUtilPct(capacity.utilizationPct)}%`
         + ` effective=${formatUtilPct(capacity.effectiveUtilizationPct)}%`
         + `  effectiveWorking=${capacity.effectiveWorking}`
         + ` phantom=${capacity.phantomActive}`
-        + `  ${byClassParts}`,
+        + `  ${byClassParts.join(' ')}`,
     );
   }
 
@@ -2203,6 +2216,9 @@ async function main({ argv = process.argv.slice(2), env = process.env, out = con
   }
 
   const taskSummary = tasks ? summarizeTasks(tasks) : null;
+  // Kept beside taskSummary rather than inside it so summarizeTasks preserves
+  // its compact { statusCounts, totalCost, count } return shape.
+  const degradedNoCostCount = tasks ? countWithoutCost(tasks) : 0;
 
   const startedAtMs = health && health.serverStartedAt
     ? Date.parse(health.serverStartedAt)
@@ -2289,14 +2305,14 @@ async function main({ argv = process.argv.slice(2), env = process.env, out = con
     });
   }
   // renderReport takes the slim DegradedRenderContext shape ({ snapshotReason,
-  // taskSummary, tasksReason }) — distinct from the richer `degraded` block above
-  // that the --json envelope carries. See bin/kookr-status.d.ts.
+  // taskSummary, tasksReason, noCostCount }) — distinct from the richer
+  // `degraded` block above that the --json envelope carries. See bin/kookr-status.d.ts.
   out.log(renderReport({
     port,
     health,
     agents: [],
     readiness,
-    degraded: { snapshotReason, taskSummary, tasksReason },
+    degraded: { snapshotReason, taskSummary, tasksReason, noCostCount: degradedNoCostCount },
   }));
   if (readinessFailed) return exit(READINESS_EXIT_CODE);
 }

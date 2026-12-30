@@ -35,4 +35,27 @@ describe('system-status-slice health parity fields', () => {
     expect(store.getState().healthCacheAgeMs).toBe(18);
     expect(store.getState().healthReceivedAtMs).toBe(1_700_000_000_000);
   });
+
+  test('initializes quotaPoller to null and preserves it on partial error updates', () => {
+    const store = createKookrStore();
+    expect(store.getState().quotaPoller).toBeNull();
+
+    store.getState().handleOpsHealth({
+      quotaPoller: {
+        state: 'backoff',
+        lastError: 'Rate limited (429)',
+        currentIntervalMs: 240_000,
+        consecutiveFailures: 2,
+      },
+    });
+    expect(store.getState().quotaPoller).toEqual({
+      state: 'backoff',
+      lastError: 'Rate limited (429)',
+      currentIntervalMs: 240_000,
+      consecutiveFailures: 2,
+    });
+
+    store.getState().handleOpsHealth({ healthError: 'HTTP 502' });
+    expect(store.getState().quotaPoller?.state).toBe('backoff');
+  });
 });

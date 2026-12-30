@@ -80,15 +80,28 @@ describe('session health classification', () => {
     ['a silent terminal with active hooks', { hooks: { lastEventAt: 95_000 } }, 'terminal-attach-stalled'],
     ['a blocked turn', { turnState: 'blocked' }, 'provider-or-agent-stalled'],
     ['a question to the operator', { turnState: 'waiting_for_input' }, 'healthy-idle'],
-    ['a frozen browser terminal', {
-      pty: { ringHead: 42, lastByteAt: 95_000 },
-      browser: { bridgeOpen: true, lastOpenAt: 50_000, lastReplayAt: 50_000, lastLiveByteAt: 50_000 },
-    }, 'browser-bridge-stalled'],
   ])('%s is reported even while background work runs', (_label, overrides, expected) => {
     const health = classifySessionHealth(input({ ...silent, waitingOnOwnWork: true, ...overrides }));
 
     expect(health.classification).toBe(expected);
     expect(health).not.toHaveProperty('waitingOn');
+  });
+
+  test('a frozen browser terminal stays browser-bridge-stalled while preserving waitingOn own-background-work', () => {
+    // Browser bridge silence means the viewer path stalled, not the agent:
+    // keep browser-bridge-stalled for diagnostics, and still emit waitingOn so
+    // CLI peek does not call a waiting agent possibly hung (R10-F8).
+    const health = classifySessionHealth(input({
+      ...silent,
+      waitingOnOwnWork: true,
+      pty: { ringHead: 42, lastByteAt: 95_000 },
+      browser: { bridgeOpen: true, lastOpenAt: 50_000, lastReplayAt: 50_000, lastLiveByteAt: 50_000 },
+    }));
+
+    expect(health.classification).toBe('browser-bridge-stalled');
+    expect(health.waitingOn).toBe('own-background-work');
+    expect(health.evidence.join(' ')).toContain('browser bridge');
+    expect(health.evidence.join(' ')).toContain('background work it started itself');
   });
 
   test('visible progress is not labelled as waiting', () => {

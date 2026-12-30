@@ -313,6 +313,13 @@ export function deriveRunState(input: {
   }
 
   if (classification && STALLED_CLASSIFICATIONS.has(classification)) {
+    if (classification === 'browser-bridge-stalled' && waitingOn === 'own-background-work') {
+      return {
+        state: 'working',
+        headline: 'WORKING — waiting on background work it started itself (browser terminal bridge stalled)',
+        signals,
+      };
+    }
     return { state: 'possibly-hung', headline: `POSSIBLY HUNG — session health is ${classification}`, signals };
   }
 

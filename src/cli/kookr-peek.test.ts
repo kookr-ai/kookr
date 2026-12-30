@@ -146,6 +146,26 @@ describe('deriveRunState', () => {
     expect(deriveRunState({ turnState: 'running', classification: 'provider-or-agent-stalled' }).state).toBe('possibly-hung');
   });
 
+  it('keeps browser-bridge-stalled as working when waiting on own background work (R10-F8)', () => {
+    const waiting = deriveRunState({
+      turnState: 'running',
+      classification: 'browser-bridge-stalled',
+      waitingOn: 'own-background-work',
+    });
+    expect(waiting.state).toBe('working');
+    expect(waiting.headline).toBe(
+      'WORKING — waiting on background work it started itself (browser terminal bridge stalled)',
+    );
+    expect(waiting.headline).not.toContain('POSSIBLY HUNG');
+
+    const stalled = deriveRunState({
+      turnState: 'running',
+      classification: 'browser-bridge-stalled',
+    });
+    expect(stalled.state).toBe('possibly-hung');
+    expect(stalled.headline).toContain('POSSIBLY HUNG');
+  });
+
   it('lets a needs_input anomaly override a stale provider-or-agent-stalled classification', () => {
     // The headline promise: a task parked at the prompt (needs_input) is never
     // mislabeled as hung just because the freshness classifier went stale.

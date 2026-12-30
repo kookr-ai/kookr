@@ -23,7 +23,7 @@ import {
 import { compareCompletedAgents } from '../agent-buckets.js';
 import { buildRuntimeMix, findingKindClass, findingTypeLabel, findingWaitStartedAt, finishedOutcomeLabel, formatAge, formatCost, formatCostRate, formatDuration, formatRelativeTimeAgo, prLinkLabel, projectLabel } from '../presentation.js';
 import { relaunchFromAgent } from '../relaunch-from-agent.js';
-import { pickNextOverviewSchedule, scheduleNextRunLabel } from '../schedule-format.js';
+import { isFireableSchedule, pickNextOverviewSchedule, scheduleNextRunLabel } from '../schedule-format.js';
 import { track } from '../telemetry.js';
 import { CliInstallGuidanceBanner } from './CliInstallGuidanceBanner.js';
 import { SAMPLE_LAUNCH_PROMPTS } from './sample-launch-prompts.js';
@@ -263,6 +263,21 @@ export function OverviewEmptyState({
   const agents = useKookrStore((s) => s.agents);
   const nextSchedule = pickNextOverviewSchedule(schedules);
   const nextRun = nextSchedule ? scheduleNextRunLabel(nextSchedule) : null;
+  const nextScheduleFireable = nextSchedule ? isFireableSchedule(nextSchedule) : false;
+  // pickNextOverviewSchedule falls back to a paused or exhausted stand-in when
+  // nothing will fire; name that state truthfully instead of "Next scheduled".
+  const nextScheduleHeading = !nextSchedule
+    ? null
+    : nextScheduleFireable
+      ? 'Next scheduled'
+      : !nextSchedule.enabled && nextSchedule.stopReason !== 'trigger_limit_reached'
+        ? 'Schedules paused'
+        : 'Schedules inactive';
+  const nextScheduleAriaLabel = nextSchedule && nextRun && nextScheduleHeading
+    ? (nextScheduleFireable
+        ? `Open schedules: ${nextSchedule.name}, ${nextRun}`
+        : `${nextScheduleHeading} — open schedules: ${nextSchedule.name}, ${nextRun}`)
+    : undefined;
   const runningCount = running.length;
   const completedCount = completed.length;
   // Questions and permission prompts wait on the operator as much as findings do, so they count here too.
@@ -664,14 +679,14 @@ export function OverviewEmptyState({
           </div>
         )}
 
-        {nextSchedule && nextRun && (
+        {nextSchedule && nextRun && nextScheduleHeading && (
           <div className="overview-next-schedule" data-testid="overview-next-schedule">
-            <h3 className="overview-waiting-title">Next scheduled</h3>
+            <h3 className="overview-waiting-title">{nextScheduleHeading}</h3>
             <button
               type="button"
               className="overview-waiting-row"
               data-testid="overview-next-schedule-row"
-              aria-label={`Open schedules: ${nextSchedule.name}, ${nextRun}`}
+              aria-label={nextScheduleAriaLabel}
               onClick={() => onOpenSchedules?.()}
             >
               <span className="overview-waiting-name">{nextSchedule.name}</span>

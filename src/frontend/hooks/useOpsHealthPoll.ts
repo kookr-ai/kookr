@@ -11,6 +11,8 @@ import type {
   PipelineStarvationRepoStatus,
   PipelineStarvationStatus,
   ProdSmokeTickStatus,
+  QuotaPollerHealthView,
+  QuotaPollerState,
   ResourceWatchdogStatus,
   PausedSchedulesStatus,
   TaskNamerStatus,
@@ -468,7 +470,43 @@ export function parseControlPlane(value: unknown): ControlPlaneHealthStatus | nu
   };
 }
 
-/** Parse `GET /api/health.healthCacheAgeMs` as a non-negative integer, or null. */
+const QUOTA_POLLER_STATES: ReadonlySet<QuotaPollerState> = new Set([
+  'idle',
+  'polling',
+  'healthy',
+  'backoff',
+  'auth_failed',
+  'disabled',
+]);
+
+/**
+ * Parse `GET /api/health.quotaPoller` strictly so malformed or absent blocks
+ * become null instead of raising bogus System attention warnings.
+ */
+export function parseQuotaPoller(value: unknown): QuotaPollerHealthView | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  if (typeof rec.state !== 'string' || !QUOTA_POLLER_STATES.has(rec.state as QuotaPollerState)) {
+    return null;
+  }
+  if (rec.lastError !== null && typeof rec.lastError !== 'string') return null;
+  if (typeof rec.currentIntervalMs !== 'number' || !Number.isFinite(rec.currentIntervalMs) || rec.currentIntervalMs < 0) {
+    return null;
+  }
+  if (typeof rec.consecutiveFailures !== 'number' || !Number.isFinite(rec.consecutiveFailures) || rec.consecutiveFailures < 0) {
+    return null;
+  }
+  return {
+    state: rec.state as QuotaPollerState,
+    lastError: rec.lastError,
+    currentIntervalMs: Math.floor(rec.currentIntervalMs),
+    consecutiveFailures: Math.floor(rec.consecutiveFailures),
+  };
+}
+
+/**
+ * Parse `GET /api/health.healthCacheAgeMs` as a non-negative integer, or null.
+ */
 export function parseHealthCacheAgeMs(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
   return Math.round(value);
@@ -513,6 +551,7 @@ export function useOpsHealthPoll(intervalMs: number = OPS_HEALTH_POLL_INTERVAL_M
           pipelineStarvation: parsePipelineStarvation(rec.pipelineStarvation),
           launchDependencies: parseLaunchDependencies(rec.launchDependencies),
           pausedSchedules: parseSchedules(rec.schedules),
+          quotaPoller: parseQuotaPoller(rec.quotaPoller),
           lessonYield: parseLessonYield(rec.lessonYield),
           timerHealth: parseTimerHealth(rec.timerHealth),
           taskNamer: parseTaskNamer(rec.taskNamer),
