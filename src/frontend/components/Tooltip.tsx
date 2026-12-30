@@ -156,7 +156,7 @@ export function Tooltip({ text, children }: TooltipProps) {
   const timerRef = useRef<ReturnType<typeof setTimeout>>(null);
   const hoveredRef = useRef(false);
   const focusedRef = useRef(false);
-  const suppressFocusOpenRef = useRef(false);
+  const suppressFocusUntilRef = useRef<number>(0);
   const triggerRectRef = useRef<RectLike | null>(null);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const tooltipId = useId();
@@ -253,7 +253,10 @@ export function Tooltip({ text, children }: TooltipProps) {
         'aria-describedby': describedBy,
         onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
           childProps.onPointerDown?.(event);
-          suppressFocusOpenRef.current = event.pointerType === 'touch' || event.pointerType === 'pen';
+          suppressFocusUntilRef.current =
+            event.pointerType === 'touch' || event.pointerType === 'pen'
+              ? Date.now() + 500
+              : 0;
         },
         onMouseEnter: (event: React.MouseEvent<HTMLElement>) => {
           childProps.onMouseEnter?.(event);
@@ -273,22 +276,23 @@ export function Tooltip({ text, children }: TooltipProps) {
         },
         onFocus: (event: React.FocusEvent<HTMLElement>) => {
           childProps.onFocus?.(event);
-          if (suppressFocusOpenRef.current) {
-            suppressFocusOpenRef.current = false;
+          if (suppressFocusUntilRef.current > Date.now()) {
+            suppressFocusUntilRef.current = 0;
             return;
           }
+          suppressFocusUntilRef.current = 0;
           focusedRef.current = true;
           show(event);
         },
         onBlur: (event: React.FocusEvent<HTMLElement>) => {
           childProps.onBlur?.(event);
-          suppressFocusOpenRef.current = false;
+          suppressFocusUntilRef.current = 0;
           focusedRef.current = false;
           if (!hoveredRef.current) hide();
         },
         onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
           childProps.onKeyDown?.(event);
-          suppressFocusOpenRef.current = false;
+          suppressFocusUntilRef.current = 0;
           if (event.key === 'Escape') hide();
         },
       })}

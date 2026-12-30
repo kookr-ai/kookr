@@ -531,6 +531,16 @@ export function App() {
       return next;
     });
   }, []);
+  const [waivedTaskIds, setWaivedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
+  const markTaskWaived = useCallback((taskId: string | undefined) => {
+    if (!taskId) return;
+    setWaivedTaskIds((prev) => {
+      if (prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.add(taskId);
+      return next;
+    });
+  }, []);
   const openAuditLog = useCallback((auditRef?: string, source: AuditLogSourceFilter = 'all') => {
     setSystemAuditSource(source);
     setSystemAuditRef(auditRef ?? null);
@@ -2264,6 +2274,8 @@ export function App() {
     <FinishedView
       agents={finishedViewAgents}
       githubState={githubState}
+      verifiedTaskIds={verifiedTaskIds}
+      waivedTaskIds={waivedTaskIds}
       selectedTaskId={selectedTaskId}
       selectedAgentId={selectedAgentId}
       pendingDeletionTaskIds={pendingDestructiveTaskIdSet}
@@ -2299,8 +2311,10 @@ export function App() {
       agents={finishedViewAgents}
       githubState={githubState}
       verifiedTaskIds={verifiedTaskIds}
+      waivedTaskIds={waivedTaskIds}
       selectedTaskId={selectedTaskId}
       onVerify={(taskId) => markTaskVerified(taskId)}
+      onWaive={(taskId) => markTaskWaived(taskId)}
       onRetry={(_taskId, _receipt, agent) => {
         void relaunchFromAgent(agent, setRelaunchTask);
       }}

@@ -1251,6 +1251,10 @@ describe('OutcomeLedgerPanel', () => {
   });
 
   test('renders a null metric delta as unavailable rather than a zero change (issue #2784)', async () => {
+    const base = response();
+    vi.mocked(fetch).mockImplementation(() => Promise.resolve(fetchResponse(response({
+      summary: { ...base.summary, thumbsUp: 4, thumbsDown: 2, thumbsUpRate: 4 / 6 },
+    }))));
     const el = mount();
 
     await flush();

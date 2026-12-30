@@ -366,11 +366,28 @@ export async function hydrateDetectorQuarantine(
         continue;
       }
       const priorLocal = Object.hasOwn(local, key) ? local[key] : undefined;
+      const localRestoredMs = priorLocal?.restoredAtIso ? Date.parse(priorLocal.restoredAtIso) : NaN;
+      const serverRestoredMs = entry.restoredAtIso ? Date.parse(entry.restoredAtIso) : NaN;
+      const serverShadowedMs = entry.shadowedAtIso ? Date.parse(entry.shadowedAtIso) : NaN;
+      const serverRequarantinedAfterRestore = Number.isFinite(localRestoredMs)
+        && Number.isFinite(serverShadowedMs)
+        && serverShadowedMs > localRestoredMs;
+      const keepLocalRestore = Number.isFinite(localRestoredMs)
+        && !serverRequarantinedAfterRestore
+        && (!Number.isFinite(serverRestoredMs) || localRestoredMs >= serverRestoredMs);
       const keepBaseline = priorLocal?.liveForwardBaselineIso
         && (!entry.restoredAtIso || entry.restoredAtIso === priorLocal.restoredAtIso);
-      merged[key] = keepBaseline
-        ? { ...entry, liveForwardBaselineIso: priorLocal.liveForwardBaselineIso }
-        : entry;
+      merged[key] = keepLocalRestore
+        ? {
+          ...entry,
+          restoredAtIso: priorLocal!.restoredAtIso,
+          ...(priorLocal!.liveForwardBaselineIso
+            ? { liveForwardBaselineIso: priorLocal!.liveForwardBaselineIso }
+            : {}),
+        }
+        : keepBaseline
+          ? { ...entry, liveForwardBaselineIso: priorLocal.liveForwardBaselineIso }
+          : entry;
     }
     saveQuarantineMap(merged, storage);
     emitQuarantineUpdated();

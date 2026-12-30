@@ -124,8 +124,16 @@
     contain: layout;
   }
 
+  .detail-panel {
+    contain: layout;
+  }
+
   .footer-status-bar {
     contain: layout;
+  }
+
+  .cli-install-banner {
+    min-height: 54px;
   }
 
   .overview-counts {
@@ -748,7 +756,7 @@
 
   @media (min-width: 1920px) {
     .topbar {
-      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) minmax(360px, auto) auto;
+      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) minmax(648px, auto) auto;
     }
   }
 

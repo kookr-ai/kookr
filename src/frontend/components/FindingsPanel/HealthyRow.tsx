@@ -14,7 +14,7 @@ import { useKookrStore } from '../../store/useStore.js';
 import { isStartingAgent } from '../../store/finding-helpers.js';
 import { StartingRow } from './StartingRow.js';
 import type { SchedulePrefill } from '../SchedulesDialog.js';
-import { Tooltip } from '../Tooltip.js';
+import { formatTooltipPreview, Tooltip } from '../Tooltip.js';
 import { SnoozeDialog } from '../SnoozeDialog.js';
 import { SupervisorFeedbackDialog } from '../SupervisorFeedbackDialog.js';
 import { TaskIdCopyButton } from '../TaskIdCopyButton.js';
@@ -95,7 +95,7 @@ function RunningRow({ agent, selected, send, onSchedulePlaybook }: Props) {
   }
 
   return (
-    <Tooltip text={stripLeadingMarkdownHeadings(agent.description)}>
+    <Tooltip text={formatTooltipPreview(agent.description)}>
       <div
         className={`healthy-row${colorIdx >= 0 ? ` project-color-${colorIdx}` : ''}${selected ? ' selected' : ''}${healthyDotClass(agent.events) === 'running' ? ' running-accent' : ''}`}
         onClick={selectHealthyAgent}

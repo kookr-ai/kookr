@@ -609,9 +609,9 @@ export function CompletionReceiptCard({
           </div>
           <div className="receipt-card__meta">{sourceLine}</div>
           {lineageMismatch && (
-            <p className="receipt-lineage-warning" role="alert" data-testid="receipt-lineage-mismatch-message">
+            <span className="receipt-lineage-warning" role="alert" data-testid="receipt-lineage-mismatch-message">
               {`Receipt lineage mismatch: ${lineageMismatch.message}`}
-            </p>
+            </span>
           )}
         </div>
 

@@ -321,6 +321,7 @@ test.describe('R2 UI overhaul gate — Wave 2 active checks', () => {
       await expect.poll(async () => drawer.evaluate((el) => el.style.getPropertyValue('--quick-launch-vv-max-height'))).not.toBe('');
       const styleHeight = await drawer.evaluate((el) => el.style.getPropertyValue('--quick-launch-vv-max-height'));
       expect(Number.parseInt(styleHeight, 10)).toBeLessThanOrEqual(480);
+      await expect.poll(async () => drawer.evaluate((el) => el.getBoundingClientRect().height)).toBeLessThanOrEqual(480);
       expect(hasOverflowBefore).toBeGreaterThan(0);
 
       await page.keyboard.press('Escape');
@@ -350,7 +351,10 @@ test.describe('R2 UI overhaul gate — Wave 2 active checks', () => {
       const bodyRect = body.getBoundingClientRect();
       const footRect = foot.getBoundingClientRect();
       return {
-        ok: bodyStyle.overflowY === 'auto' && footStyle.position !== 'sticky' && bodyRect.bottom <= footRect.top + 1,
+        ok: bodyStyle.overflowY === 'auto'
+          && footStyle.position !== 'sticky'
+          && footStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'
+          && bodyRect.bottom <= footRect.top + 1,
         overflowY: bodyStyle.overflowY,
         footPosition: footStyle.position,
         footBg: footStyle.backgroundColor,
@@ -405,23 +409,28 @@ test.describe('R2 UI overhaul gate — Wave 2 active checks', () => {
     await seedR2RealisticServer(request, page);
     await page.goto('/');
     await expect(page.locator('.topbar')).toBeVisible();
-    const belowFloor = await page.evaluate(() => {
-      const els = Array.from(document.querySelectorAll('.topbar *, .route-view *, .project-sidebar .project-nav-name'));
-      const offenders: Array<{ text: string; size: number; cls: string }> = [];
+    await page.keyboard.press('g');
+    await page.keyboard.press('s');
+    await expect(page.getByTestId('schedules-lifecycle-view')).toBeVisible();
+    const violations = await page.evaluate(() => {
+      const els = Array.from(document.querySelectorAll('.topbar *, [data-testid="schedules-lifecycle-view"] *, .project-sidebar .project-nav-name'));
+      const offenders: Array<{ text: string; size: number; weight: number; cls: string }> = [];
       for (const el of els) {
         if (!(el instanceof HTMLElement)) continue;
         const rect = el.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
         const hasText = Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? '').trim().length > 0);
         if (!hasText) continue;
-        const size = Number.parseFloat(getComputedStyle(el).fontSize);
-        if (size < 12) {
-          offenders.push({ text: (el.textContent ?? '').trim().slice(0, 32), size, cls: el.className });
+        const style = getComputedStyle(el);
+        const size = Number.parseFloat(style.fontSize);
+        const weight = Number.parseInt(style.fontWeight, 10) || 400;
+        if (size < 12 || weight < 400 || weight > 700) {
+          offenders.push({ text: (el.textContent ?? '').trim().slice(0, 32), size, weight, cls: el.className });
         }
       }
       return offenders;
     });
-    expect(belowFloor, `sub-12px visible text offenders: ${JSON.stringify(belowFloor.slice(0, 5))}`).toEqual([]);
+    expect(violations, `font size/weight violations: ${JSON.stringify(violations.slice(0, 5))}`).toEqual([]);
   });
 
   test('[W2 I-08] GET /api/health returns HTTP 200 liveness with structured rollup', async ({ request }) => {
@@ -453,6 +462,13 @@ test.describe('R2 UI overhaul gate — Wave 2 active checks', () => {
     await expect(notice).toBeVisible();
     await expect(notice).toHaveAttribute('aria-live', 'polite');
     await expect(notice).toContainText(/live-forward/i);
+
+    // Reload and verify the live-forward baseline persisted in localStorage without reverting to shadowed.
+    await page.reload();
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await page.keyboard.press('g');
+    await page.keyboard.press('d');
+    await expect(page.getByText(/restored\s*·\s*live-forward/i).first()).toBeVisible();
   });
 });
 

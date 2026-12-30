@@ -1362,6 +1362,11 @@ export function registerDiagnosticsRoutes(app: Hono, deps: RouteDeps): void {
     const mirror = deps.kookrDir ? readLastGoodHealth(deps.kookrDir, { now: nowMs }) : null;
     if (mirror) {
       const body: Record<string, unknown> = { ...mirror.snapshot.health };
+      const mirrorRollup = body.rollup as HealthRollup | undefined;
+      body.rollup = {
+        status: mirrorRollup?.status === 'outage' ? 'outage' : 'degraded',
+        reasons: Array.from(new Set([...(mirrorRollup?.reasons ?? []), 'health_assembly_timeout'])),
+      } satisfies HealthRollup;
       body.controlPlane = buildControlPlaneCollectionBlock({
         source: 'last-good',
         collectedAtMs: mirror.mtimeMs,

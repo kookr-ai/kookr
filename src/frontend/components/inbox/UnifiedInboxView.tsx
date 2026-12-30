@@ -613,7 +613,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
 
         const key = event.key;
         if (key === 'Enter' && !event.shiftKey) {
-          if (event.target instanceof HTMLElement && event.target.closest('button, a, summary')) {
+          if (event.target instanceof HTMLElement && event.target.closest('button, a, summary, [role="button"]')) {
             return;
           }
           const focused = visibleItems[focusedIndex];

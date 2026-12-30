@@ -300,7 +300,7 @@ export function OutcomeLedgerPanel({
                     data.summary.thumbsDown,
                     data.summary.feedbackCoverage,
                   )}
-                  delta={comparisonDelta(data.comparison, 'thumbsUpRate')}
+                  delta={(data.summary.thumbsUp + data.summary.thumbsDown) >= MIN_AGENT_SAMPLE ? comparisonDelta(data.comparison, 'thumbsUpRate') : undefined}
                   timeWindow={data.window.value}
                 />
                 <Metric label="verified" value={pct(data.quality.verificationCoverage)} detail={`${data.quality.verificationKnownCompletedTasks}/${data.summary.completedTaskCount}`} delta={comparisonDelta(data.comparison, 'verificationCoverage')} timeWindow={data.window.value} />
@@ -406,10 +406,10 @@ const WINDOW_NOUN: Record<TimeWindow, string> = {
 
 /**
  * Compact directional delta versus the previous equal-duration window (issue
- * #2784). All four compared metrics are rates, so the change is shown in
- * percentage points (pp). A delta of null — the metric is unknown on one side —
- * renders as an explicit "unavailable" dash rather than as a zero change, and
- * the accessible label states direction and magnitude without implying a cause.
+ * #2784). Rate metrics show change in percentage points (pp); null deltas — when
+ * one side is unknown — render as an explicit "unavailable" dash rather than
+ * zero change, and the accessible label states direction and magnitude without
+ * implying a cause.
  */
 function DeltaBadge({ delta, timeWindow }: { delta: OutcomeLedgerMetricDelta; timeWindow: TimeWindow }): React.ReactElement {
   // role="img" is required for the aria-label to be exposed: a bare <span> has

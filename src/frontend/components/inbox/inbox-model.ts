@@ -27,6 +27,7 @@ import {
   formatPausedSchedulesTitle,
   shouldShowPausedSchedulesPill,
 } from '../paused-schedules-pill.js';
+import { shouldNotifyInboxLiveForward } from '../insights/detector-quarantine.js';
 
 export type UnifiedInboxSource =
   | 'breaker'
@@ -462,7 +463,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
     });
   }
 
-  // 3. Live task findings (respect active snooze / suppression).
+  // 3. Live task findings (respect active snooze / suppression / live-forward restore baseline).
   for (const agent of agents) {
     const anomaly = agent.anomaly;
     if (!anomaly) continue;
@@ -473,11 +474,15 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
       taskIdsWithPermissionFinding.add(agent.taskId);
     }
 
+    const timestampMs = parseTimestampMs(anomaly.detectedAt, nowMs);
+    if (!shouldNotifyInboxLiveForward(anomaly.type, timestampMs)) {
+      continue;
+    }
+
     const sev = findingSeverity(agent);
     const label = formatEntityLabel(agent.taskName, agent.agentId, 'Untitled task');
     const rawExplanation = anomaly.explanation || `${anomaly.type} detected`;
     const humanized = humanizeInboxSummary(rawExplanation);
-    const timestampMs = parseTimestampMs(anomaly.detectedAt, nowMs);
     const urgencyRank =
       anomaly.type === 'permission_blocked'
         ? 15

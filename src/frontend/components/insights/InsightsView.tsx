@@ -448,8 +448,14 @@ export function InsightsView({
   const [ledger, setLedger] = useState<OutcomeLedgerResponse | null>(null);
   const [costComparison, setCostComparison] = useState<CostComparisonResponse | null>(null);
   const [snapshotAsOfMs, setSnapshotAsOfMs] = useState<number>(() => Date.now());
+  const [clockMs, setClockMs] = useState<number>(() => Date.now());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setClockMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   function selectTab(next: InsightsSubTab): void {
     setInternalTab(next);
@@ -507,11 +513,18 @@ export function InsightsView({
       costComparison,
       liveAgents,
       health: effectiveHealth,
-      nowMs: snapshotAsOfMs,
+      nowMs: Math.max(snapshotAsOfMs, clockMs),
     }),
-    [windowChoice, ledger, costComparison, liveAgents, effectiveHealth, snapshotAsOfMs],
+    [windowChoice, ledger, costComparison, liveAgents, effectiveHealth, snapshotAsOfMs, clockMs],
   );
 
+  const awaitingInitialHealthPoll = Boolean(
+    effectiveHealth
+    && effectiveHealth.healthReceivedAtMs === null
+    && !effectiveHealth.healthError
+    && summary.parity.diffs.length > 0
+    && summary.parity.diffs.every((diff) => diff.field === 'healthStatus' && diff.actual === 'never received'),
+  );
   const classes = ['insights-view', className].filter(Boolean).join(' ');
 
   return (
@@ -560,19 +573,27 @@ export function InsightsView({
         )}
 
         <div className="insights-subnav__meta">
-          <Badge
-            tone={summary.parity.tone}
-            data-testid="insights-parity-badge"
-          >
-            <span title={summary.parity.detail}>{summary.parity.statusLabel}</span>
-          </Badge>
+          {awaitingInitialHealthPoll ? (
+            <Badge status="neutral" data-testid="insights-parity-badge">
+              <span>Checking health&hellip;</span>
+            </Badge>
+          ) : (
+            <Badge
+              tone={summary.parity.tone}
+              data-testid="insights-parity-badge"
+            >
+              <span title={summary.parity.detail}>{summary.parity.statusLabel}</span>
+            </Badge>
+          )}
           <span className="insights-subnav__asof">
             {`as of ${summary.asOfLabel} \u00B7 n=${summary.totalSampleCount} \u00B7 ${windowChoice} window`}
           </span>
         </div>
       </nav>
 
-      {!summary.parity.ok && summary.parity.diffs.length > 0 && (
+      {!awaitingInitialHealthPoll
+        && !summary.parity.ok
+        && summary.parity.diffs.length > 0 && (
         <section
           className="insights-parity-diffs"
           data-testid="insights-parity-diffs"

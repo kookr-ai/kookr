@@ -262,9 +262,17 @@ export function classifySchedulePauseCategory(
   },
   breakerReason?: BreakerTripReason | null,
 ): SchedulePauseCategory | null {
+  const isTimeout = schedule.latestExecution?.terminalReason?.reasonCode === 'timeout';
+  const isStoppedOrHeld = Boolean(
+    breakerReason
+    || schedule.stopReason === 'consecutive_failures'
+    || schedule.stopReason === 'trigger_limit_reached'
+    || schedule.operatorHold
+    || !schedule.enabled,
+  );
+  if (!isStoppedOrHeld) return null;
   if (isAuthOutageSchedule(schedule)) return 'auth_outage';
   if (breakerReason) return 'breaker_paused';
-  const isTimeout = schedule.latestExecution?.terminalReason?.reasonCode === 'timeout';
   if (
     schedule.stopReason === 'consecutive_failures'
     || (schedule.operatorHold && schedule.holdSource === 'daemon' && (schedule.consecutiveFailures ?? 0) > 0)

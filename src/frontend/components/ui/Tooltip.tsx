@@ -122,7 +122,7 @@ export function Tooltip({
   const triggerRef = useRef<HTMLSpanElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | null>(null);
-  const suppressFocusOpenRef = useRef(false);
+  const suppressFocusUntilRef = useRef<number>(0);
   const [visible, setVisible] = useState(false);
   const [position, setPosition] = useState<TooltipPosition>({ left: -9999, top: -9999 });
 
@@ -179,7 +179,10 @@ export function Tooltip({
         className="ui-tooltip-trigger"
         aria-describedby={visible ? tooltipId : undefined}
         onPointerDown={(event) => {
-          suppressFocusOpenRef.current = event.pointerType === 'touch' || event.pointerType === 'pen';
+          suppressFocusUntilRef.current =
+            event.pointerType === 'touch' || event.pointerType === 'pen'
+              ? Date.now() + 500
+              : 0;
         }}
         onMouseEnter={() => {
           if (!supportsHoverTooltip()) return;
@@ -188,18 +191,19 @@ export function Tooltip({
         onMouseLeave={hide}
         onPointerLeave={hide}
         onFocus={() => {
-          if (suppressFocusOpenRef.current) {
-            suppressFocusOpenRef.current = false;
+          if (suppressFocusUntilRef.current > Date.now()) {
+            suppressFocusUntilRef.current = 0;
             return;
           }
+          suppressFocusUntilRef.current = 0;
           setVisible(true);
         }}
         onBlur={() => {
-          suppressFocusOpenRef.current = false;
+          suppressFocusUntilRef.current = 0;
           hide();
         }}
         onKeyDown={() => {
-          suppressFocusOpenRef.current = false;
+          suppressFocusUntilRef.current = 0;
         }}
       >
         {children}

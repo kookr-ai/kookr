@@ -164,7 +164,7 @@ export function UnverifiedQueueView({
   const focusedEntry = focusedIndex >= 0 ? visibleEntries[focusedIndex]! : visibleEntries[0] ?? null;
 
   function handleVerifyEntry(entry: QueueEntry): void {
-    if (entry.receipt.status === 'missing-digest') return;
+    if (entry.receipt.status === 'missing-digest' || entry.waived) return;
     recordReceiptFeedbackEvent('verify', entry.receipt, entry.agent.taskId, entry.title);
     onVerify?.(entry.agent.taskId, entry.receipt);
   }
