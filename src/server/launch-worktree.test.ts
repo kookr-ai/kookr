@@ -167,6 +167,27 @@ describe('launch-worktree', () => {
     }
   });
 
+  it('refuses to remove the primary checkout or an unrelated branch during rollback', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'launch-wt-refuse-'));
+    try {
+      await initGitRepo(repoDir);
+      git(repoDir, 'branch', 'unrelated-keep');
+
+      await rollbackLaunchWorktree({
+        repoRoot: repoDir,
+        worktreePath: repoDir,
+        branchName: 'unrelated-keep',
+        baseRef: 'main',
+        mainRepoDirty: false,
+      });
+
+      expect(existsSync(repoDir)).toBe(true);
+      expect(git(repoDir, 'branch', '--list', 'unrelated-keep')).toBe('unrelated-keep');
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
   it('prefers origin/HEAD when a remote base ref exists', async () => {
     const base = await mkdtemp(join(tmpdir(), 'launch-wt-remote-'));
     const repoDir = join(base, 'repo');
@@ -231,6 +252,32 @@ describe('launchTask integration for hardCapUsd and newWorktree', () => {
         undefined,
         expect.anything(),
       );
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('rolls back the created worktree and branch if pre-launch setup throws before adapter.launch', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'launch-svc-setup-rb-'));
+    const repoDir = join(base, 'repo');
+    const kookrDir = join(base, 'kookr-data');
+    try {
+      await initGitRepo(repoDir);
+      const { deps, taskStore } = makeLaunchDeps({ kookrDir });
+      vi.spyOn(taskStore, 'beginStartingLaunch').mockImplementationOnce(() => {
+        throw new Error('pre-launch boom');
+      });
+
+      await expect(launchTask(deps, {
+        prompt: 'Fail during pre-launch setup',
+        cwd: repoDir,
+        agentType: 'claude-code',
+        newWorktree: true,
+      })).rejects.toThrow('pre-launch boom');
+
+      const worktreesList = git(repoDir, 'worktree', 'list', '--porcelain');
+      expect(worktreesList.match(/^worktree /gm)).toHaveLength(1);
+      expect(git(repoDir, 'branch', '--list', 'kookr/task-*')).toBe('');
     } finally {
       await rm(base, { recursive: true, force: true });
     }
@@ -310,6 +357,10 @@ describe('launchTask integration for hardCapUsd and newWorktree', () => {
 
       // Include an existing guardrail sentinel so both launches share the exact
       // same effective prompt and exercise cwd dedup against opts.cwd.
+      // Note: two fresh `newWorktree: true` launches are intentionally distinct
+      // once created (each gets its own isolated worktree cwd, which supports
+      // `batchCount > 1`); matching an active non-worktree task in `opts.cwd`
+      // still deduplicates without leaking a worktree.
       const first = await launchTask(deps, {
         prompt: 'Do not commit to main. Same prompt twice',
         cwd: repoDir,

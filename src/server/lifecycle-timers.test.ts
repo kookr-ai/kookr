@@ -1482,6 +1482,112 @@ describe('startLifecycleTimers budget threshold wiring', () => {
       clearAllTimers(handles);
     }
   });
+
+  test('does not block other tasks when one hard-cap stop hangs, and retries after a thrown stop', async () => {
+    const { runHardCapCheck } = await import('./lifecycle-timers.js');
+    const taskStore = new TaskStore();
+    const task = taskStore.createTask({ prompt: 'retry cap', cwd: '/tmp', hardCapUsd: 5 });
+    taskStore.addSession(task.id, aSession({ tmuxSession: 'agent-retry', lastStatus: 'running' }));
+
+    const inFlightStops = new Set<string>();
+    const enqueue = vi.fn();
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const firstStop = vi.fn(async () => {
+      await firstGate;
+      throw new Error('stop failed transiently');
+    });
+
+    const firstPromise = runHardCapCheck(task, 6, {
+      inFlightStops,
+      taskStore,
+      enqueue,
+      onHardCapExceeded: firstStop,
+    });
+    const duplicateResult = await runHardCapCheck(task, 6, {
+      inFlightStops,
+      taskStore,
+      enqueue,
+      onHardCapExceeded: firstStop,
+    });
+    expect(duplicateResult).toBe(false);
+    expect(firstStop).toHaveBeenCalledTimes(1);
+
+    releaseFirst();
+    expect(await firstPromise).toBe(true);
+    expect(inFlightStops.has(task.id)).toBe(false);
+
+    const retryStop = vi.fn(async () => undefined);
+    expect(await runHardCapCheck(taskStore.getTask(task.id)!, 6, {
+      inFlightStops,
+      taskStore,
+      enqueue,
+      onHardCapExceeded: retryStop,
+    })).toBe(true);
+    expect(retryStop).toHaveBeenCalledTimes(1);
+
+    // Non-blocking behavior inside tokenScanInterval: a hanging stop for task A
+    // must not stall task B's hard-cap trigger on the same tick.
+    vi.useFakeTimers();
+    const taskA = taskStore.createTask({ prompt: 'slow stop A', cwd: '/tmp', hardCapUsd: 5 });
+    taskStore.addSession(taskA.id, aSession({ tmuxSession: 'agent-a', lastStatus: 'running' }));
+    const taskB = taskStore.createTask({ prompt: 'fast stop B', cwd: '/tmp', hardCapUsd: 5 });
+    taskStore.addSession(taskB.id, aSession({ tmuxSession: 'agent-b', lastStatus: 'running' }));
+
+    const called: string[] = [];
+    let releaseA!: () => void;
+    const handles = startLifecycleTimers({
+      monitor: {
+        getSnapshot: () => [],
+        getAgentEvents: () => [],
+        applyWatchdogVerdict: vi.fn(),
+        sampleFindingEvidence: vi.fn(),
+        getCurrentAnomaly: vi.fn(),
+      } as any,
+      taskStore,
+      queue: new AttentionQueue(),
+      adapter: { captureDisplay: vi.fn(async () => '') } as any,
+      adapterRegistry: {} as any,
+      tokenTracker: {
+        scanGrowth: vi.fn(async () => []),
+        scanAll: vi.fn(async () => undefined),
+        getTrackedTaskIds: vi.fn(() => [taskA.id, taskB.id]),
+        getUsage: vi.fn(() => ({
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 8,
+        })),
+      } as any,
+      watchdog: {
+        getTrackedAgents: vi.fn(() => []),
+        recordTokenActivity: vi.fn(),
+        tick: vi.fn(),
+      } as any,
+      hookWatcher: { drainNow: vi.fn(async () => undefined) } as any,
+      terminalBackend: { listSessions: vi.fn(async () => []) } as any,
+      hooksDir: '/tmp/hooks',
+      tasksFile: '/tmp/tasks.json',
+      serverCwd: '/tmp/repo',
+      saveIntervalMs: 60_000,
+      livenessIntervalMs: 60_000,
+      broadcastToAll: vi.fn(),
+      onHardCapExceeded: async (t) => {
+        called.push(t.id);
+        if (t.id === taskA.id) {
+          await new Promise<void>((resolve) => { releaseA = resolve; });
+        }
+      },
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(called).toEqual([taskA.id, taskB.id]);
+    } finally {
+      releaseA?.();
+      clearAllTimers(handles);
+    }
+  });
 });
 
 describe('startLifecycleTimers token usage scan', () => {

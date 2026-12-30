@@ -90,6 +90,23 @@ describe('task launch intent', () => {
     expect(sameLaunchIntent(tierIntent, 'claude-code', { model: 'claude-haiku-4-5' })).toBe(false);
   });
 
+  it('keeps launchIntentFingerprint byte-identical when hardCapUsd is absent and distinguishes positive caps', () => {
+    const withoutCap = buildTaskLaunchIntent('claude-code');
+    expect(launchIntentFingerprint(withoutCap)).toBe(
+      JSON.stringify(['task-launch-intent.v1', 'claude-code', ['absent'], ['absent'], ['absent'], [], false]),
+    );
+    const withCap = buildTaskLaunchIntent('claude-code', { hardCapUsd: 10 });
+    expect(launchIntentFingerprint(withCap)).not.toBe(launchIntentFingerprint(withoutCap));
+    expect(validatePersistedLaunchIntent({ agentType: 'claude-code', launchIntent: withCap })).toEqual({
+      ok: true,
+      intent: withCap,
+    });
+    expect(validatePersistedLaunchIntent({
+      agentType: 'claude-code',
+      launchIntent: { ...withoutCap, hardCapUsd: 0 },
+    })).toMatchObject({ ok: false, reason: 'malformed_launch_intent' });
+  });
+
   it('validates and sanitizes the full replay contract', () => {
     const result = validatePersistedLaunchIntent({
       agentType: 'claude-code',

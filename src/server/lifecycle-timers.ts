@@ -859,27 +859,25 @@ export interface HardCapCheckOptions {
 }
 
 /**
- * Reactive per-run hard-cap enforcer run during the token-scan tick.
- *
- * Only triggers when both `task.hardCapUsd` and observed `costUsd` are positive
- * finite numbers (so unpriced agents reporting missing or zero cost never trip a
- * false stop), the task is not terminal, and no stop is already in flight.
+ * Validate and synchronously initiate reactive hard-cap enforcement without
+ * awaiting `onHardCapExceeded`, so a slow teardown cannot stall other tasks in
+ * the 5s token-scan loop.
  */
-export async function runHardCapCheck(
+export function startHardCapCheck(
   task: Task,
   costUsd: number,
   opts: HardCapCheckOptions,
-): Promise<boolean> {
+): { triggered: boolean; done?: Promise<void> } {
   const hardCapUsd = task.hardCapUsd;
   if (typeof hardCapUsd !== 'number' || !Number.isFinite(hardCapUsd) || hardCapUsd <= 0) {
-    return false;
+    return { triggered: false };
   }
-  if (isTerminalStatus(task.status)) return false;
+  if (isTerminalStatus(task.status)) return { triggered: false };
   if (typeof costUsd !== 'number' || !Number.isFinite(costUsd) || costUsd <= 0) {
-    return false;
+    return { triggered: false };
   }
-  if (costUsd < hardCapUsd) return false;
-  if (opts.inFlightStops.has(task.id)) return false;
+  if (costUsd < hardCapUsd) return { triggered: false };
+  if (opts.inFlightStops.has(task.id)) return { triggered: false };
 
   opts.inFlightStops.add(task.id);
   const triggeredAt = (opts.now ?? (() => new Date()))();
@@ -901,14 +899,40 @@ export async function runHardCapCheck(
         alertUsd: hardCapUsd,
       });
     }
-    await opts.onHardCapExceeded(task, { reason: 'supervisor', detail });
-    return true;
   } catch (err) {
-    console.error(`[hard-cap] failed to stop task ${task.id}:`, err);
-    return true;
-  } finally {
     opts.inFlightStops.delete(task.id);
+    console.error(`[hard-cap] failed to record hard-cap trigger for task ${task.id}:`, err);
+    return { triggered: false };
   }
+
+  const done = (async () => {
+    try {
+      await opts.onHardCapExceeded(task, { reason: 'supervisor', detail });
+    } catch (err) {
+      console.error(`[hard-cap] failed to stop task ${task.id}:`, err);
+    } finally {
+      opts.inFlightStops.delete(task.id);
+    }
+  })();
+  return { triggered: true, done };
+}
+
+/**
+ * Reactive per-run hard-cap enforcer awaiting the stop promise (convenient for
+ * direct tests and callers that want completion ordering).
+ *
+ * Only triggers when both `task.hardCapUsd` and observed `costUsd` are positive
+ * finite numbers (so unpriced agents reporting missing or zero cost never trip a
+ * false stop), the task is not terminal, and no stop is already in flight.
+ */
+export async function runHardCapCheck(
+  task: Task,
+  costUsd: number,
+  opts: HardCapCheckOptions,
+): Promise<boolean> {
+  const result = startHardCapCheck(task, costUsd, opts);
+  if (result.done) await result.done;
+  return result.triggered;
 }
 
 export function findFirstActiveSession(task: Task): SessionInfo | undefined {
@@ -1653,12 +1677,13 @@ export function startLifecycleTimers(deps: TimerDeps): TimerHandles {
             changed = true;
           }
 
-          if (await runHardCapCheck(task, usage.costUsd, {
+          // Start without awaiting so a slow terminateTask cannot stall other tasks in the 5s scan loop.
+          if (startHardCapCheck(task, usage.costUsd, {
             inFlightStops: hardCapStopsInFlight,
             taskStore,
             enqueue: (aid, a) => queue.enqueue(aid, a),
             onHardCapExceeded,
-          })) {
+          }).triggered) {
             changed = true;
           }
 

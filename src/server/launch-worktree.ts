@@ -40,6 +40,8 @@ export interface CreatedLaunchWorktree extends LaunchWorktreeEligibility {
   branchName: string;
   /** True when the main checkout had uncommitted tracked or untracked changes. */
   mainRepoDirty: boolean;
+  /** True when `git status --porcelain` failed so cleanliness could not be verified. */
+  mainRepoStatusUnknown?: true;
 }
 
 const FALLBACK_BASE_REFS = ['main', 'master', 'HEAD'] as const;
@@ -160,7 +162,11 @@ export async function createLaunchWorktree(opts: {
   }
 
   const statusResult = await runGitIn(repoRoot, ['status', '--porcelain']);
+  if (statusResult.kind !== 'ok') {
+    console.warn(`[launch-worktree] could not check main checkout status for ${repoRoot} (${statusResult.kind})`);
+  }
   const mainRepoDirty = statusResult.kind === 'ok' && statusResult.stdout.length > 0;
+  const mainRepoStatusUnknown = statusResult.kind !== 'ok' ? true as const : undefined;
 
   return {
     repoRoot,
@@ -168,6 +174,7 @@ export async function createLaunchWorktree(opts: {
     branchName,
     baseRef,
     mainRepoDirty,
+    ...(mainRepoStatusUnknown ? { mainRepoStatusUnknown } : {}),
   };
 }
 
