@@ -81,6 +81,8 @@ interface Attempt {
   seedMode: 'resume' | 'replace' | null;
   /** Geometry sent in the attach, so a resize during seeding can be reconciled once ready. */
   attachedSize: { cols: number; rows: number } | null;
+  /** Monotonic per-attempt seed fence so superseded seed-end barriers cannot clobber newer state. */
+  seedSeq: number;
   ready: boolean;
   retiring: boolean;
   sentInput: boolean;
@@ -136,8 +138,14 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
     delete next.historyAvailable;
     state(next);
   }
+  function markContinuityLost() {
+    options.continuity.cursor = null;
+    options.continuity.hadView = true;
+    options.continuity.resumeUnavailable = false;
+    options.continuity.seedNotice = undefined;
+  }
   function canAutoRetry(): boolean {
-    return !(options.continuity.hadView && !options.continuity.cursor && !options.continuity.resumeUnavailable);
+    return !options.continuity.hadView || !!options.continuity.cursor || !!options.continuity.resumeUnavailable;
   }
   function send(attempt: Attempt, control: TerminalClientControl): boolean {
     if (active !== attempt || attempt.socket.readyState !== 1) return false;
@@ -147,6 +155,7 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
       if (!attempt.retiring && active === attempt) {
         retire(attempt, 'disconnected');
         if (!stopped && !suspended && !canAutoRetry()) {
+          markContinuityLost();
           state({ kind: 'continuity-unavailable', reason: 'parser continuity unavailable' });
         } else {
           state({ kind: 'unavailable', reason: 'send failed' });
@@ -182,8 +191,10 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
     // its completion boundary the saved cursor no longer describes that parser.
     if (options.writer.hasInFlight || attempt.wireState === 'seed'
       || (attempt.wireState === 'live' && !attempt.ready)) options.continuity.cursor = null;
-    // A replace seed already discarded the retained view, so retrying as a fresh view recovers instead of wedging.
-    if (attempt.wireState === 'seed' && attempt.seedMode === 'replace') options.continuity.resumeUnavailable = true;
+    // A replace seed already discarded the retained view (even if its seed-end
+    // barrier has not drained yet), so retrying as a fresh view recovers instead of wedging.
+    if ((attempt.wireState === 'seed' || (attempt.wireState === 'live' && !attempt.ready))
+      && attempt.seedMode === 'replace') options.continuity.resumeUnavailable = true;
     attempt.writer.retire();
     for (const timer of [attempt.connectTimer, attempt.helloTimer, attempt.seedTimer, attempt.ackTimer, attempt.metricsTimer]) {
       if (timer !== null) clearTimeout(timer);
@@ -198,6 +209,8 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
   function fail(attempt: Attempt, kind: TerminalStreamState['kind'], reason: string) {
     if (active !== attempt) return;
     retire(attempt, 'disconnected');
+    if (kind === 'continuity-unavailable') markContinuityLost();
+    else if (kind !== 'unavailable') options.continuity.seedNotice = undefined;
     state({ kind, reason });
   }
   function scheduleRetry() {
@@ -220,10 +233,12 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
         : code === TERMINAL_CLOSE.accessDenied ? 'access-denied'
           : code === TERMINAL_CLOSE.ended ? 'ended'
             : code === TERMINAL_CLOSE.continuityLost ? 'continuity-unavailable' : 'unavailable';
-    if (kind === 'unavailable' && !stopped && !suspended && !canAutoRetry()) {
-      state({ kind: 'continuity-unavailable', reason: 'parser continuity unavailable' });
+    if (kind === 'continuity-unavailable' || (kind === 'unavailable' && !stopped && !suspended && !canAutoRetry())) {
+      markContinuityLost();
+      state({ kind: 'continuity-unavailable', ...(kind === 'unavailable' ? { reason: 'parser continuity unavailable' } : {}) });
       return;
     }
+    if (kind !== 'unavailable') options.continuity.seedNotice = undefined;
     state({ kind });
     if (kind === 'unavailable') scheduleRetry();
   }
@@ -237,8 +252,23 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
     }
     if (source && options.continuity.cursor) {
       const size = options.getSize();
-      options.continuity.cursor = source.cols === size.cols && source.rows === size.rows
-        ? { epoch: source.epoch, position: source.end, geometryRevision: source.geometryRevision, cols: source.cols, rows: source.rows } : null;
+      const current = options.continuity.cursor;
+      if (size.cols > 0 && size.rows > 0
+        && source.cols === size.cols && source.rows === size.rows
+        && source.geometryRevision === current.geometryRevision) {
+        options.continuity.cursor = {
+          epoch: source.epoch, position: source.end,
+          geometryRevision: source.geometryRevision, cols: source.cols, rows: source.rows,
+        };
+      } else {
+        // Geometry diverged (a resize debounce window, a transient 0x0 size readout,
+        // or a changed geometryRevision where an intermediate resize cannot be ruled
+        // out). Do not keep a stale cursor or re-enable exact resume after parsing
+        // bytes at a mismatched geometry; mark resumeUnavailable so the live stream
+        // keeps running and the next reconnect heals cleanly with one fresh view.
+        options.continuity.cursor = null;
+        options.continuity.resumeUnavailable = true;
+      }
     }
     if (attempt.processed - attempt.acknowledged >= 32 * 1024 || attempt.processed === attempt.received) ack(attempt);
     else if (attempt.ackTimer === null) attempt.ackTimer = setTimeout(() => ack(attempt), 8);
@@ -274,6 +304,7 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
         attempt.seedTimer = null;
         attempt.wireState = 'seed';
         attempt.ready = false;
+        attempt.seedSeq++;
         attempt.seedMode = control.mode;
         attempt.transaction = control.transaction;
         options.continuity.cursor = null;
@@ -287,15 +318,20 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
         }
         attempt.wireState = 'live';
         attempt.expectedSource = control.cursor;
+        const expectedSeedSeq = attempt.seedSeq;
         if (!attempt.writer.barrier(() => {
-          if (active !== attempt) return;
+          if (active !== attempt || attempt.seedSeq !== expectedSeedSeq) return;
           const size = options.getSize();
-          options.continuity.cursor = control.cursor?.cols === size.cols && control.cursor.rows === size.rows ? control.cursor : null;
+          const hasCursor = !control.screenUnavailable && control.cursor !== null;
+          const matchesSize = control.cursor !== null && control.cursor.cols === size.cols && control.cursor.rows === size.rows;
+          options.continuity.cursor = hasCursor && matchesSize ? control.cursor : null;
           options.continuity.hadView = true;
-          options.continuity.resumeUnavailable = !control.cursor;
+          options.continuity.resumeUnavailable = !hasCursor || !matchesSize;
           attempt.ready = !control.screenUnavailable;
           // A history load on a resumed socket is a replacing seed: only a resume repeats the notice.
-          if (!(attempt.seedMode === 'resume' && options.continuity.seedNotice)) {
+          if (control.screenUnavailable) {
+            options.continuity.seedNotice = undefined;
+          } else if (!(attempt.seedMode === 'resume' && options.continuity.seedNotice)) {
             options.continuity.seedNotice = { approximate: control.approximate, historyAvailable: control.historyAvailable };
           }
           const notice = options.continuity.seedNotice ?? { approximate: control.approximate, historyAvailable: control.historyAvailable };
@@ -330,6 +366,10 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
         attempt.seedTimer = null;
         attempt.wireState = 'gap';
         attempt.ready = false;
+        attempt.seedSeq++;
+        // Record the disclosed gap (including on a cold attach) so a follow-up
+        // 1006 close or visibility toggle cannot silently bypass it with acceptGap.
+        markContinuityLost();
         state({ kind: 'continuity-unavailable', reason: control.reason });
         break;
       case 'history-unavailable':
@@ -377,8 +417,13 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
   }
   function connect(newView: boolean) {
     if (stopped || suspended || active) return;
-    const openNewView = newView || (!!options.continuity.resumeUnavailable && !options.continuity.cursor);
-    if (!openNewView && options.continuity.hadView && !options.continuity.cursor) {
+    const size = options.getSize();
+    const cursor = options.continuity.cursor;
+    const geometryChanged = cursor !== null && size.cols > 0 && size.rows > 0
+      && (cursor.cols !== size.cols || cursor.rows !== size.rows);
+    const openNewView = newView || (!!options.continuity.resumeUnavailable && !cursor) || geometryChanged;
+    if (!openNewView && options.continuity.hadView && !cursor) {
+      options.continuity.seedNotice = undefined;
       state({ kind: 'continuity-unavailable', reason: 'parser continuity unavailable' }); return;
     }
     const now = performance.now();
@@ -395,19 +440,12 @@ export function createTerminalStreamClient(options: StreamClientOptions) {
     };
     const metrics = createTerminalAttachMetrics({ getMetadata: () => ({ ...options.getMetadata(), ...metadata }),
       emit: options.onTelemetry, requestFrame: options.requestFrame, cancelFrame: options.cancelFrame });
-    const size = options.getSize();
-    const cursor = options.continuity.cursor;
-    const requestedCursor = !openNewView && cursor?.cols === size.cols && cursor.rows === size.rows ? cursor : null;
-    if (!openNewView && options.continuity.hadView && !requestedCursor) {
-      try { socket.close(); } catch { /* Already disconnected. */ }
-      metrics.dispose('superseded');
-      state({ kind: 'continuity-unavailable', reason: 'parser geometry changed' }); return;
-    }
+    const requestedCursor = !openNewView ? cursor : null;
     const attempt: Attempt = {
       startedAt: now,
       socket, writer: options.writer.begin(false), metrics, metadata, generation: null, attachId,
       wireState: 'waiting', transaction: null, source: null, expectedSource: null, requestedCursor, seedMode: null,
-      attachedSize: null, ready: false, retiring: false, sentInput: false, processed: 0, received: 0, acknowledged: 0,
+      attachedSize: null, seedSeq: 0, ready: false, retiring: false, sentInput: false, processed: 0, received: 0, acknowledged: 0,
       connectTimer: null, helloTimer: null, seedTimer: null, ackTimer: null, metricsTimer: null, healthySince: null, lastProgress: null,
     };
     active = attempt;
