@@ -1,6 +1,6 @@
 # RFC: UX Dogfooding Findings — December 2026, run 10
 
-- **Status**: Draft (living document — updated through Phase 4 implementation)
+- **Status**: Complete (local — all 7 fix clusters A–G + RFC + playbook update committed across 8 clean worktrees; nothing pushed yet)
 - **Author**: Antigravity (Gemini Helium), dogfooding session on the operator's live dashboard
 - **Date**: 2026-12-30 (clock times are UTC)
 - **Base**: `origin/main` @ `8da59fd6a` (also `origin/staging` and production on port 4800)
@@ -166,25 +166,26 @@ When zero schedules are fireable, it deliberately falls back to paused schedules
 
 **Suggested fix.** Omit the badge when no task is selected (or show the active task dot / count of active tasks instead of `0`).
 
-### Deferred / design-proposal / API-contract findings (not auto-fixed in Phase 4)
+### Phase 2 follow-up items — now implemented locally in Clusters E–G (`R10-F15..F23`)
 
-- **R10-F15. Heavy API payloads on default routes & initial load** (medium, API contract):
-  - `GET /api/tasks` returns **2.74 MB** for 21 tasks — task `7d23fd15` is `375 KB` because it sends the same **121,560-byte** rendered playbook prompt three times (`prompt`, `userPrompt`, `launchIntent`).
-  - `GET /api/snapshot` returns **1.18 MB** because finished 0-event task `kookr-43073160` still carries a **121,560-byte** `description`. (WS snapshot is trimmed at `106 KB`, reported by `health.payloadDiet.lastSnapshotBytes`.)
-  - Initial dashboard load calls `GET /api/tasks/recent-prompts?limit=20&cwd=...` (**145 KB**) before the Launch dialog is opened, and fetches `/api/settings`, `/api/anomaly-stats`, and `/api/plugins` **twice** each (`probe-meta.json`).
-- **R10-F16. Mobile `390×844` header & chip polish** (medium, needs UI proposal):
-  - Tiny white `Kookr/ai` text overlaps the flame icon in the top-left corner (`05-home-mobile.png`).
-  - Project filter chips truncate to ambiguous 2-letter codes (`LO`, `TA`, `RE`, `MI`, `FO`, `M`).
-  - `Degraded` pill shows redundant yellow dots on both sides (`• ⚠ Degraded •`).
-- **R10-F17. Desktop `1440×900` topbar truncation & sidebar list hygiene** (low/medium, needs UI proposal):
-  - `Degraded · sche...` and `Quota · API $0.00/24h · AGY: Unpri...` truncate right in the standard `1440px` header.
-  - Project sidebar shows duplicate `olympus-challenges` (`github.com/jeanibarz/olympus-challenges` and `local/olympus-challenges`), orphans the `⋮` organizer button at the bottom, and still includes playbook-state rows (`local/fb07f59f-...`, `local/lucy-linkedin`, `local/agent-notebook-launch-backup`) — matching open `#4589` R6-F2 part 2.
-- **R10-F18. `outcome-ledger` `activeTaskCount: 17` vs `2` live** (high, tracked on `#4589` as R8-F6, awaiting operator decision).
-- **R10-F19. `Inbox (2)` vs `Tasks Needs you (0)` & `8 schedules paused` counted as `blocking`** (medium, semantics/UX question for operator: whether paused schedules and ended-task opinions should badge the rail alongside `Needs you 0`).
-- **R10-F20. Clicking `quota-pill` navigates directly to `/insights`** (medium, UX): clicking the pill in the topbar replaces the active task/terminal view with `/insights` without signaling navigation (no popover preview).
-- **R10-F21. `Launch` dialog Playbooks tab slow/jumping & `?` chord didn't open shortcuts dialog** (low): `06-launch-playbooks.png` remained on `"Loading playbooks..."` 600ms after click with a sudden vertical collapse of the modal; pressing `Shift+/` (`?`) did not open a shortcuts dialog (`03-shortcuts-desktop.png`, chords are currently listed inside `Ctrl+K`).
-- **R10-F22. Prior `#4589` open items still present at `8da59fd6a`**: `cost-comparison-aggregator.ts` `0 ms` empty duration defaults; `monitor.ts` `isEvidencedWaitSuppressed` unused expiry timestamp; `open-artifacts-service.ts` outdated plugin success-color/message edge cases; `lucy-operator/turn.ts:310` `"Monthly"` vs 30-day rolling window; `hookIngestion.notableLagCount: 40, p95LagMs: 2091ms, maxLagMs: 2995ms` (threshold `2000ms`); `staleProcesses.dtach: 2` (`1.18 MB`).
-- **R10-F23. Stale checkout playbook drift (1109 commits behind `origin/main`)**: the prompt rendered from `/home/jean/git/kookr` lacks the env-value-dump ban, the UI-proposal gate, and the updated push rule (also causing an accidental `env | grep '^KOOKR_'` during initial setup before reading `origin/main`'s copy; no values are included here or in any commit).
+- **R10-F15 (fixed in Cluster E, `614d1120e`) — Boot fetch deduplication & `recent-prompts` playbook filtering**:
+  - `GET /api/anomaly-stats` 2× on boot was caused by `useAnomalyTelemetry` (`src/frontend/components/insights/detector-quarantine.ts:620-660`) putting `version` (bumped by `QUARANTINE_UPDATED_EVENT`) in the fetch `useEffect` deps; split into `quarantineVersion` so hydration re-evaluates locally with 1 fetch.
+  - `GET /api/plugins` and `GET /api/settings` 2× on boot deduplicated via in-flight promise sharing (`src/frontend/api/plugins.ts`, `src/frontend/api/settings.ts`, `TopBar.tsx` issuing `getToolkitStatus()` concurrently with `getDeployStatus()`, mutation invalidation + test reset helpers).
+  - `GET /api/tasks/recent-prompts` (145 KB; fires when opening Launch on `manual` tab, not on dashboard boot) excluded giant rendered playbook bodies (`playbookId`/`playbookSource` with `> _Kookr playbook context — ` or matching `prompt`) via `isRenderedPlaybookPrompt` in `src/core/recent-manual-prompts.ts`.
+  - **Contract note**: bare `GET /api/tasks` and bare `GET /api/snapshot` were deliberately left unchanged because `task-routes.test.ts:305` and `get-snapshot.test.ts:482-506` explicitly pin full fidelity (the dashboard already fetches `GET /api/tasks?view=compact`).
+- **R10-F16 (fixed in Cluster F, `8e103bc4a`) — Mobile `390×844` logo, project chips & pill dots**: replaced baked-text bitmap `<img src="/kookr-mark-32.png">` with crisp inline `KookrLogoMark` SVG; rendered readable pill chips (`.project-nav-name`, `max-width: 140px`) on mobile horizontal strip; removed redundant trailing `.system-attention-dot` while keeping `.health-dot-connected|disconnected`.
+- **R10-F17 (fixed in Cluster F, `8e103bc4a`) — Desktop `1440×900` topbar pills & sidebar hygiene**: widened `.system-indicator` (`max-width: 236px`) and `.quota-pill` (`max-width: 280px`) — verified in headless Chromium (`topbarOverflow: false`, `sysTextClipped: false`, `quotaTextClipped: false`); disambiguated colliding `olympus-challenges` labels (`(local)` / `(<owner>)`); filtered inactive `/.kookr/playbook-state` rows in `filterTempLocalProjects` (REST + WS); moved `OrganizerButton` (`⋮`) inline beside `Projects` when `labelled && labelledLayoutWide`.
+- **R10-F18 (fixed in Cluster G, `b44d16763`) — `outcome-ledger` `activeTaskCount` (`R8-F6` on `#4589`)**: excluded stale non-terminal historical snapshots absent from `liveTaskIds` (`isStaleHistoricalActive`) in `src/core/outcome-ledger.ts` (preserving `terminalTaskCount + activeTaskCount === taskCount` and direct callers omitting `liveTaskIds`).
+- **R10-F19 (fixed in Cluster G, `b44d16763`) — `schedule:paused` counted as `blocking` in Inbox**: reclassified `schedule:paused` from `severity: 'warning'` to `severity: 'info'` (`"0 blocking + 1 opinion wanted + 1 info"`, preserving `totalCount` invariant) and added `infoCount` to `PrimaryRail` `ariaLabel`.
+- **R10-F20 (fixed in Cluster F, `8e103bc4a`) — `QuotaPill` preview popover**: clicking the topbar `Quota` pill now opens a compact dialog popover (`<QuotaRows />`, 24h API spend, unpriced AGY count, and explicit `Open Insights` button; Escape & outside-click dismiss).
+- **R10-F21 (fixed in Cluster F, `8e103bc4a`) — Playbooks tab hang/collapse & `?` chord**: added optional `error` on `playbooks` WS contract and `try/catch` in `playbook-handler.ts`, checked `send()` return value in `LaunchTaskDialog.tsx`, added `min-height: 220px` to `.playbook-empty` (verified `220px` in Chromium), and allowed `toggle_shortcuts_help` (`?`) to match `{ key: '/', code: 'Slash', shiftKey: true }`.
+- **R10-F22 (fixed in Cluster G, `b44d16763`) — Open `#4589` backend/copy items**:
+  - `src/core/monitor.ts`: enforced `hold.capExpiresAt > now` in `getOsJobHold`, `isEvidencedWaitSuppressed`, and `buildAgentState`.
+  - `src/shared/contracts/cost-comparison.ts` + `src/core/cost-comparison-aggregator.ts`: widened `medianDurationMs` / `p95DurationMs` / `maxDurationMs` to `number | null` with `null` defaults when `_durations` is empty.
+  - `src/server/open-artifacts-service.ts` + `src/shared/contracts/open-artifacts.ts` + `OpenArtifactsWizardDialog.tsx`: emitted Claude update commands when outdated; widened `status` to `'ok' | 'warn' | 'blocked'`; returned `'warn'` for still-outdated and unverifiable post-action states with amber feedback styling.
+  - `src/core/lucy-operator/turn.ts`, `prompt.ts`, `src/server/lucy-live/create-lucy-live.ts`: changed `"Monthly Lucy budget reached"` to `"30-day Lucy budget reached"` and added `LUCY_ECO_CAP_SENTENCES` so eco-mode caps blame reduced budget rather than the question.
+  - `src/core/lucy-operator/diagnostics.ts`: removed dead `isLucyProactiveLlmPaused` export (zero production callers; `proactivePaused` on snapshot retained).
+- **R10-F23 (updated in this RFC branch) — Playbook drift & worktree install gotcha**: updated `.kookr/playbooks/ux-dogfood-loop.md` to advise `--ignore-scripts` on parallel `pnpm install` (followed by `pnpm build:dtach && pnpm fix:native-perms`) and running `css-ratchet.test.ts` + `design-tokens.test.ts` whenever any `.css` file is touched. (Runtime-only notes on `#4589`: `hookIngestion` p95 `2091ms`, `staleProcesses.dtach: 2`, and `~/git/kookr` parked checkout remain environment observations.)
 
 ## Things that worked well
 
@@ -220,3 +221,10 @@ When zero schedules are fireable, it deliberately falls back to paused schedules
   - **Cluster D (`R10-F11..F14`)**: `../kookr-r10-f11-copy-polish` (`fix/r10-inbox-schedules-copy-polish`, `89b254cbd`) — final review caught an off-scale `font-size: 11px` in `features-wave3-insights.css` via `css-ratchet.test.ts`; fixed to `12px`, amended commit, and verified `css-ratchet.test.ts` (2/2) + `design-tokens.test.ts` (65/65) + 5 component suites (41/41) + `pnpm typecheck` green.
 - 17:23 — Note for playbook: parallel `pnpm install` across fresh worktrees raced in `.prepare` (`git config core.hooksPath .hooks` hitting the shared `.git/config` lock); running `pnpm install --ignore-scripts` or retrying `pnpm build:dtach && pnpm fix:native-perms` after the first install avoids the race.
 - 17:23 — Status: all 5 branches committed locally, zero branches pushed, awaiting user go-ahead on which branches to push/PR (note UI-proposal rule applies to UI clusters B and D, plus UI portions of A/C).
+- 17:45–17:53 — User requested "fix all" / "do all recommanded improvements you suggested". Mapped and implemented remaining items in three fresh worktrees cut from `origin/main` (`8da59fd6a`), using `pnpm install --ignore-scripts` + `pnpm build:dtach && pnpm fix:native-perms` (zero `.git/config.lock` collisions):
+  - **Cluster E (`R10-F15`)**: `../kookr-r10-f15-payload-boot` (`fix/r10-payload-diet-boot-fetches`, `614d1120e`) — 14 files / 397 tests + `pnpm typecheck` green.
+  - **Cluster F (`R10-F16, F17, F20, F21`)**: `../kookr-r10-f16-shell-mobile-polish` (`fix/r10-mobile-topbar-sidebar-ux`, `8e103bc4a`) — 15 files / 312 tests (incl. `css-ratchet`, `design-tokens`, `App.styles`) + `pnpm typecheck` + Chromium `1440×900` check (`topbarOverflow: false`, `sysTextClipped: false`, `quotaTextClipped: false`, `playbookEmptyH: 220`) green.
+  - **Cluster G (`R10-F18, F19, F22`)**: `../kookr-r10-f18-ledger-inbox-4589` (`fix/r10-ledger-active-inbox-4589`, `b44d16763`) — 18 files / 566 tests (incl. `design-tokens`, `css-ratchet`) + `pnpm typecheck` green.
+  - **Playbook (`R10-F23`)**: updated `.kookr/playbooks/ux-dogfood-loop.md` in this RFC worktree.
+  - **3-way `git merge-tree` check across all 7 fix branches**: `D+F`, `E+F`, `C+F`, `B+F`, `B+G`, `F+G` all merge cleanly; only `D+G` has a trivial append conflict in `src/frontend/components/inbox/inbox-model.test.ts` (two adjacent new tests at EOF).
+  - Status: 8 clean local branches ready for push/PR confirmation. Nothing pushed yet.
