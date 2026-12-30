@@ -1327,6 +1327,34 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
           </button>
         </form>
       )}
+      {!attachPending && streamState.historyAvailable && (
+        // Inline flex strip (I-01): sits above xterm so it never occludes live
+        // terminal lines. Without this action the full ring is unreachable.
+        <div className="terminal-inline-notice" role="status" data-testid="terminal-history-available">
+          <span className="terminal-inline-notice__lead">
+            <span className="terminal-inline-notice__dot" aria-hidden="true" />
+            <span>Earlier terminal output is not loaded.</span>
+          </span>
+          <button
+            type="button"
+            className="terminal-inline-notice__btn"
+            onClick={() => {
+              controllerRef.current?.requestHistory();
+              terminalRef.current?.focus();
+            }}
+          >
+            Load earlier output
+          </button>
+        </div>
+      )}
+      {!attachPending && streamState.approximate && !streamState.historyAvailable && (
+        <div className="terminal-inline-notice terminal-inline-notice--muted" role="status" data-testid="terminal-history-unavailable">
+          <span className="terminal-inline-notice__lead">
+            <span className="terminal-inline-notice__dot" aria-hidden="true" />
+            <span>Some earlier terminal output is unavailable.</span>
+          </span>
+        </div>
+      )}
       <div
         className={`terminal-xterm${usesAbsoluteTuiGeometry(agentType) ? ' terminal-xterm--absolute-tui' : ''}`}
         ref={containerRef}
@@ -1398,20 +1426,6 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
           </div>
         )}
       </div>
-      {!attachPending && streamState.historyAvailable && (
-        // The seed was a screen snapshot or byte tail; the server still holds
-        // the older output. Without this action the full ring is unreachable.
-        <div className="terminal-attach-pending terminal-attach-notice" role="status" data-testid="terminal-history-available">
-          <span>Earlier terminal output is not loaded.</span>
-          <button type="button" onClick={() => {
-            controllerRef.current?.requestHistory();
-            terminalRef.current?.focus();
-          }}>
-            Load earlier output
-          </button>
-        </div>
-      )}
-      {!attachPending && streamState.approximate && !streamState.historyAvailable && <div className="terminal-attach-pending terminal-attach-notice" role="status">Some earlier terminal output is unavailable.</div>}
       {jumpLatest.visible && (
         <button
           type="button"

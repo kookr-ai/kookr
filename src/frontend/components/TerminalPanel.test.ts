@@ -552,6 +552,13 @@ describe('TerminalPanel', () => {
       ws.onmessage?.({ data: terminalFrame(ws, { type: 'seed-end', transaction: 't', cursor: null, approximate: true, historyAvailable: true }) });
     });
     const load = () => Array.from(container.querySelectorAll('button')).find((button) => button.textContent?.trim() === 'Load earlier output');
+    const historyNotice = container.querySelector('[data-testid="terminal-history-available"]');
+    const xtermContainer = container.querySelector('.terminal-xterm');
+    expect(historyNotice).not.toBeNull();
+    expect(historyNotice?.classList.contains('terminal-inline-notice')).toBe(true);
+    expect(historyNotice?.classList.contains('terminal-attach-pending')).toBe(false);
+    expect(xtermContainer).not.toBeNull();
+    expect(historyNotice!.compareDocumentPosition(xtermContainer!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.textContent).toContain('Earlier terminal output is not loaded.');
     expect(container.textContent).not.toContain('Some earlier terminal output is unavailable.');
     const terminal = mocks.terminalInstances[0];
@@ -562,6 +569,10 @@ describe('TerminalPanel', () => {
     expect(terminal.focus).toHaveBeenCalled();
     // Until the server re-seeds, the pane is still the partial view: say so, without the action.
     expect(load()).toBeUndefined();
+    const unavailableNotice = container.querySelector('[data-testid="terminal-history-unavailable"]');
+    expect(unavailableNotice?.classList.contains('terminal-inline-notice')).toBe(true);
+    expect(unavailableNotice?.classList.contains('terminal-attach-pending')).toBe(false);
+    expect(unavailableNotice!.compareDocumentPosition(xtermContainer!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.textContent).toContain('Some earlier terminal output is unavailable.');
   });
 

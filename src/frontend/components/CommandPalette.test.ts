@@ -207,7 +207,7 @@ describe('CommandPalette', () => {
     const projectRows = container.querySelectorAll('[data-testid="command-palette-project"]');
     expect(projectRows.length).toBe(1);
     expect(projectRows[0].textContent).toContain('github.com/kookr-ai/kookr');
-    expect(projectRows[0].textContent).toContain('4 active agents · 2 findings');
+    expect(projectRows[0].textContent).toContain('4 working · 2 findings');
   });
 
   test('clicking an action runs it and closes', () => {
@@ -387,5 +387,109 @@ describe('CommandPalette', () => {
     const projectRow = container.querySelector<HTMLButtonElement>('[data-testid="command-palette-project"]')!;
     act(() => projectRow.click());
     expect(onSelectProject).toHaveBeenCalledWith('github.com/kookr-ai/kookr');
+  });
+
+  test('renders 2-pane Raycast Command Bus with SVG search icon, scope pills, stripped deduped repos, Quick-Peek, and route chords', () => {
+    const onSelectPr = vi.fn();
+    const onSelectPlaybook = vi.fn();
+    const onLaunchProject = vi.fn();
+    const onClose = vi.fn();
+
+    act(() => {
+      root.render(React.createElement(CommandPalette, {
+        actions,
+        tasks: [
+          { taskId: 't-tacti', agentId: 'a-tacti', label: 'Fleet AI review', status: 'inProgress', projectLabel: 'tactiswarm-jepa', elapsedLabel: '32m' },
+        ],
+        findings,
+        projects: [
+          { projectId: 'github.com/jeanibarz/tactiswarm-jepa', label: 'jeanibarz/tactiswarm-jepa', activeAgents: 1, findingCount: 0, openPrCount: 2, spend7dUsd: 142.8 },
+          { projectId: '/home/jean/git/olympus-challenges', label: 'olympus-challenges', activeAgents: 0, findingCount: 0 },
+          { projectId: 'github.com/jeanibarz/olympus-challenges', label: 'jeanibarz/olympus-challenges', activeAgents: 0, findingCount: 0 },
+        ],
+        prs: [
+          { id: 'pr-1510', number: 1510, title: 'Wave 0 PPO correctness', repoLabel: 'tactiswarm-jepa', state: 'billing-ci' },
+        ],
+        playbooks: [
+          { id: 'pb-rfc', label: 'RFC iterative review', description: 'Run critic rounds', tags: ['rfc'] },
+        ],
+        onSelectTask: vi.fn(),
+        onSelectFinding: vi.fn(),
+        onSelectProject: vi.fn(),
+        onLaunchProject,
+        onSelectPr,
+        onSelectPlaybook,
+        onClose,
+      }));
+    });
+
+    // Zero OS magnifying-glass emoji; inline SVG used instead.
+    expect(container.textContent).not.toContain('🔍');
+    expect(container.querySelector('.cmd-input-mag svg')).not.toBeNull();
+    expect(container.querySelector('[data-testid="cmd-route-chords"]')?.textContent).toContain('g h');
+    expect(container.querySelector('[data-testid="cmd-route-chords"]')?.textContent).toContain('g i');
+
+    // Click @ Repos scope pill -> shows deduped repos with collision-free monograms.
+    const reposPill = container.querySelector<HTMLButtonElement>('[data-testid="cmd-scope-repos"]')!;
+    act(() => reposPill.click());
+    const repoRows = [...container.querySelectorAll<HTMLButtonElement>('[data-testid="command-palette-project"]')];
+    expect(repoRows).toHaveLength(2);
+    expect(repoRows[0].textContent).toContain('tactiswarm-jepa');
+    expect(repoRows[0].textContent).toContain('jeanibarz');
+    expect(repoRows[1].textContent).toContain('olympus-challenges');
+    expect(repoRows[1].textContent).toContain('deduped (2 → 1)');
+
+    const monograms = [...container.querySelectorAll('[data-testid="cmd-repo-monogram"]')].map((el) => el.textContent);
+    expect(new Set(monograms).size).toBe(2);
+
+    // Quick-Peek pane shows live repo metrics & linked tasks/PRs.
+    const peek = container.querySelector('[data-testid="command-palette-peek"]')!;
+    expect(peek.textContent).toContain('$142.80');
+    expect(peek.textContent).toContain('PR #1510 Wave 0 PPO correctness');
+    expect(peek.textContent).toContain('Launch here');
+
+    // Switch to : PRs scope and verify PR selection.
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="cmd-scope-prs"]')!.click());
+    const prRow = container.querySelector<HTMLButtonElement>('[data-testid="command-palette-pr"]')!;
+    expect(prRow.textContent).toContain('PR #1510 Wave 0 PPO correctness');
+    act(() => prRow.click());
+    expect(onSelectPr).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test('supports / playbooks and > verbs scope prefixes plus Alt+L launch on highlighted repo', () => {
+    const onSelectPlaybook = vi.fn();
+    const onLaunchProject = vi.fn();
+    const onClose = vi.fn();
+
+    act(() => {
+      root.render(React.createElement(CommandPalette, {
+        actions,
+        tasks,
+        findings,
+        projects,
+        playbooks: [{ id: 'pb-1', label: 'Daily audit', description: 'Check fleet health' }],
+        onSelectTask: vi.fn(),
+        onSelectFinding: vi.fn(),
+        onSelectProject: vi.fn(),
+        onLaunchProject,
+        onSelectPlaybook,
+        onClose,
+      }));
+    });
+
+    const input = container.querySelector<HTMLInputElement>('[data-testid="command-palette-input"]')!;
+    act(() => setInputValue(input, '/daily'));
+    const pbRow = container.querySelector<HTMLButtonElement>('[data-testid="command-palette-playbook"]')!;
+    expect(pbRow.textContent).toContain('Daily audit');
+
+    act(() => setInputValue(input, '>diag'));
+    expect(container.querySelectorAll('[data-testid="command-palette-action"]')).toHaveLength(1);
+
+    act(() => setInputValue(input, '@kookr'));
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', altKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onLaunchProject).toHaveBeenCalledWith('github.com/kookr-ai/kookr');
   });
 });

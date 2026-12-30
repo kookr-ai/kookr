@@ -288,14 +288,15 @@ describe('DetailPanel reading pane header and facts (#3561 slice 4b)', () => {
     expect(document.activeElement).toBe(toggle);
   });
 
-  test('terminal focus keeps the facts reachable from the Details toggle', () => {
+  test('terminal focus collapses the facts column and Details toggle completely and shows Exit focus (I-01)', () => {
+    useKookrStore.getState().setTerminalFocusMode(true);
     render(makeAgent(), { terminalFocusMode: true });
     expect(q('detail-facts')).toBeNull();
-    act(() => q('detail-facts-toggle')!.click());
-    const facts = q('detail-facts')!;
-    expect(facts.className).toContain('detail-facts--overlay');
-    expect(facts.querySelector('.detail-hook-settings-btn')).not.toBeNull();
-    expect(facts.querySelector('[data-testid="task-share-button"]')).not.toBeNull();
+    expect(q('detail-facts-toggle')).toBeNull();
+    const exitFocus = q('detail-exit-focus');
+    expect(exitFocus?.textContent).toBe('Exit focus');
+    act(() => exitFocus!.click());
+    expect(useKookrStore.getState().terminalFocusMode).toBe(false);
   });
 
   test('the overlay closes when the column docks, so a later undock starts closed', () => {

@@ -385,9 +385,11 @@ function relationLabel(relation: CoordinatorChainStrip['members'][number]['relat
 export function CoordinatorFindingsPane({
   open,
   onClose,
+  hideWhenEmpty = false,
 }: {
   open: boolean;
   onClose: () => void;
+  hideWhenEmpty?: boolean;
 }): React.ReactElement | null {
   const coordinator = useKookrStore((s) => s.coordinator);
   const agents = useKookrStore((s) => s.agents);
@@ -401,6 +403,7 @@ export function CoordinatorFindingsPane({
   }, [agents]);
 
   if (!open) return null;
+  if (hideWhenEmpty && findings.length === 0) return null;
   return (
     <aside className="coordinator-findings-pane" data-testid="coordinator-findings-pane" aria-label="Coordinator findings">
       <div className="coordinator-findings-header">

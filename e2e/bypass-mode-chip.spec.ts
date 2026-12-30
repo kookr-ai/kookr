@@ -23,19 +23,15 @@ test.describe('Bypass mode chip with real spend', () => {
     await expect(page.locator('.project-sidebar')).toBeVisible();
 
     const chip = page.getByTestId('permission-mode-chip');
-    await expect(chip).toHaveText('Bypass mode');
-    // Neutral secondary text, not the red of the old banner.
-    const chipColors = await chip.evaluate((el) => {
-      const probe = document.createElement('span');
-      probe.style.color = 'var(--text-secondary)';
-      document.body.appendChild(probe);
-      const neutral = getComputedStyle(probe).color;
-      probe.remove();
-      return { chip: getComputedStyle(el).color, neutral };
-    });
-    expect(chipColors.chip).toBe(chipColors.neutral);
+    await expect(chip).toHaveText('Bypass: Global');
+    // Wave 1 I-04/I-08 Semantic Truth Contract: global bypass is a single scoped
+    // critical-tier security pill (matching mock-I01.png), never a full-width banner.
+    const chipBox = await chip.boundingBox();
+    expect(chipBox?.height ?? 0).toBeLessThanOrEqual(40);
+    expect(chipBox?.width ?? 0).toBeLessThan(220);
+    await expect(chip).toHaveAttribute('title', /without permission prompts/i);
     // The spend really is on screen somewhere, so the check below is not vacuous.
-    await expect(page.getByTestId('nav-footer').getByTestId('all-time-spend')).toHaveText('$12345.67');
+    await expect(page.getByTestId('nav-footer').getByTestId('all-time-spend')).toHaveText(/^\$12,?345\.67$/);
 
     for (const width of [769, 834, 900, 1024, 1180, 1280, 1600]) {
       await page.setViewportSize({ width, height: 1000 });

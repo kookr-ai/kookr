@@ -1,3 +1,6 @@
+@layer reset, legacy, tokens, primitives, layouts, features;
+
+@layer legacy {
 /* --- Reset & Variables (P33 palette) --- */
 *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
@@ -135,18 +138,19 @@ kbd {
   width: auto;
   height: auto;
   margin: 0;
-  padding: 8px 12px;
+  padding: 8px 14px;
   clip: auto;
   overflow: visible;
   white-space: normal;
-  background: var(--bg-card);
-  color: var(--text-bright);
-  border: 1px solid var(--teal);
-  border-radius: 4px;
+  background: #0b161b;
+  color: #f0fdfa;
+  border: 2px solid #2dd4bf;
+  border-radius: 8px;
   text-decoration: none;
   font-size: 13px;
+  font-weight: 600;
   outline: none;
-  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.35);
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.4);
 }
 
 .main {
@@ -18909,3 +18913,4 @@ button.avatar-desk-row:focus-visible { outline: 2px solid var(--teal); outline-o
 .avatar-desk-inspector-tab[aria-pressed="true"] { border-color: var(--teal); background: rgba(45, 212, 191, 0.10); color: var(--text-bright); }
 .avatar-desk-inspector-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .avatar-desk-inspector-empty { margin: 0; overflow: auto; padding: 16px 12px; font-size: 13px; color: var(--text-secondary); }
+}

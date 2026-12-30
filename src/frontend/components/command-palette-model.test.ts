@@ -2,12 +2,19 @@ import { describe, expect, test } from 'vitest';
 import {
   filterActions,
   filterFindings,
+  filterPlaybooks,
   filterProjects,
+  filterPrs,
   filterTasks,
   groupActionsBySection,
+  normalizeCommandProjects,
+  parseCommandQuery,
   scoreMatch,
+  stripRepoOwner,
   type CommandAction,
   type CommandFindingItem,
+  type CommandPlaybookItem,
+  type CommandPrItem,
   type CommandProjectItem,
   type CommandTaskItem,
 } from './command-palette-model.js';
@@ -148,5 +155,93 @@ describe('groupActionsBySection', () => {
     const groups = groupActionsBySection(ACTIONS);
     expect(groups.map((g) => g.section)).toEqual(['view', 'tools', 'session']);
     expect(groups.find((g) => g.section === 'session')!.actions.map((a) => a.id)).toEqual(['settings', 'tour', 'shortcuts']);
+  });
+});
+
+describe('parseCommandQuery', () => {
+  test('parses explicit @, #, :, /, > scope prefixes and preserves unprefixed mode', () => {
+    expect(parseCommandQuery('@tacti')).toEqual({ scope: 'repos', prefix: '@', term: 'tacti', raw: '@tacti' });
+    expect(parseCommandQuery('# fix')).toEqual({ scope: 'tasks', prefix: '#', term: 'fix', raw: '# fix' });
+    expect(parseCommandQuery(':1510')).toEqual({ scope: 'prs', prefix: ':', term: '1510', raw: ':1510' });
+    expect(parseCommandQuery('/rfc')).toEqual({ scope: 'playbooks', prefix: '/', term: 'rfc', raw: '/rfc' });
+    expect(parseCommandQuery('>diag')).toEqual({ scope: 'verbs', prefix: '>', term: 'diag', raw: '>diag' });
+    expect(parseCommandQuery('/work/kookr')).toEqual({ scope: 'all', prefix: null, term: '/work/kookr', raw: '/work/kookr' });
+    expect(parseCommandQuery('plain query')).toEqual({ scope: 'all', prefix: null, term: 'plain query', raw: 'plain query' });
+  });
+});
+
+describe('stripRepoOwner & normalizeCommandProjects', () => {
+  test('strips host, owner prefix, .git suffix, and local paths cleanly', () => {
+    expect(stripRepoOwner('jeanibarz/tactiswarm-jepa')).toEqual({ owner: 'jeanibarz', name: 'tactiswarm-jepa', isRemote: true });
+    expect(stripRepoOwner('kookr', 'github.com/kookr-ai/kookr')).toEqual({ owner: 'kookr-ai', name: 'kookr', isRemote: true });
+    expect(stripRepoOwner('/home/jean/git/olympus-challenges')).toEqual({ owner: null, name: 'olympus-challenges', isRemote: false });
+    expect(stripRepoOwner('repo', 'git@github.com:jeanibarz/agent-team-evolution.git')).toEqual({
+      owner: 'jeanibarz',
+      name: 'agent-team-evolution',
+      isRemote: true,
+    });
+  });
+
+  test('deduplicates local + remote olympus-challenges entries (2 -> 1) while keeping distinct remote owners separate', () => {
+    const raw: CommandProjectItem[] = [
+      { projectId: '/home/jean/git/olympus-challenges', label: 'olympus-challenges', activeAgents: 0, findingCount: 0 },
+      { projectId: 'github.com/jeanibarz/olympus-challenges', label: 'jeanibarz/olympus-challenges', activeAgents: 2, findingCount: 1 },
+      { projectId: 'github.com/owner-a/shared-lib', label: 'owner-a/shared-lib', activeAgents: 0, findingCount: 0 },
+      { projectId: 'github.com/owner-b/shared-lib', label: 'owner-b/shared-lib', activeAgents: 1, findingCount: 0 },
+    ];
+
+    const normalized = normalizeCommandProjects(raw);
+    expect(normalized).toHaveLength(3);
+
+    const olympus = normalized.find((p) => p.displayName === 'olympus-challenges')!;
+    expect(olympus.mergedCount).toBe(2);
+    expect(olympus.subLabel).toBe('deduped (2 → 1)');
+    expect(olympus.projectId).toBe('github.com/jeanibarz/olympus-challenges');
+    expect(olympus.activeAgents).toBe(2);
+    expect(olympus.findingCount).toBe(1);
+    expect(olympus.mergedProjectIds).toEqual([
+      '/home/jean/git/olympus-challenges',
+      'github.com/jeanibarz/olympus-challenges',
+    ]);
+  });
+
+  test('assigns 100% collision-free 2-character monograms across colliding prefixes and 66 repos', () => {
+    const raw: CommandProjectItem[] = [
+      { projectId: 'github.com/jeanibarz/maison', label: 'jeanibarz/maison', activeAgents: 0, findingCount: 0 },
+      { projectId: 'github.com/jeanibarz/main-app', label: 'jeanibarz/main-app', activeAgents: 0, findingCount: 0 },
+      { projectId: 'github.com/jeanibarz/maestro', label: 'jeanibarz/maestro', activeAgents: 0, findingCount: 0 },
+      ...Array.from({ length: 63 }, (_, i) => ({
+        projectId: `github.com/jeanibarz/map-repo-${i}`,
+        label: `jeanibarz/map-repo-${i}`,
+        activeAgents: 0,
+        findingCount: 0,
+      })),
+    ];
+
+    const normalized = normalizeCommandProjects(raw);
+    expect(normalized).toHaveLength(66);
+    const monograms = normalized.map((p) => p.monogram);
+    expect(new Set(monograms).size).toBe(66);
+    expect(monograms.every((m) => m.length === 2)).toBe(true);
+  });
+});
+
+describe('filterPrs & filterPlaybooks & scoped includeEmpty', () => {
+  const prs: CommandPrItem[] = [
+    { id: 'pr1', number: 1510, title: 'Wave 0 PPO correctness', repoLabel: 'tactiswarm-jepa', state: 'billing-ci' },
+    { id: 'pr2', number: 1511, title: 'GPU-resident clean-core', repoLabel: 'tactiswarm-jepa', state: 'reviewing' },
+  ];
+  const playbooks: CommandPlaybookItem[] = [
+    { id: 'pb1', label: 'RFC iterative review', description: 'Run multi-critic RFC rounds', tags: ['rfc'] },
+  ];
+
+  test('returns empty unprefixed when blank and all items when includeEmpty is true', () => {
+    expect(filterPrs(prs, '')).toEqual([]);
+    expect(filterPrs(prs, '', true)).toHaveLength(2);
+    expect(filterPrs(prs, '1511').map((p) => p.id)).toEqual(['pr2']);
+
+    expect(filterPlaybooks(playbooks, '')).toEqual([]);
+    expect(filterPlaybooks(playbooks, '', true)).toHaveLength(1);
+    expect(filterPlaybooks(playbooks, 'critic').map((p) => p.id)).toEqual(['pb1']);
   });
 });

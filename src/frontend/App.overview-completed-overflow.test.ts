@@ -154,7 +154,7 @@ describe('App overview completed overflow wiring (issue #3392)', () => {
     __resetViewerSessionForTests();
   });
 
-  test('clicking the overview overflow bumps the Completed-rail expand nonce', async () => {
+  test('clicking the overview overflow switches the main view to FinishedView', async () => {
     seedCompleted(4);
 
     await act(async () => {
@@ -162,7 +162,6 @@ describe('App overview completed overflow wiring (issue #3392)', () => {
     });
     await flush();
 
-    const before = findingsPanelProps.current?.expandCompletedNonce ?? 0;
     const overflow = container.querySelector<HTMLButtonElement>('[data-testid="overview-completed-overflow"]');
     expect(overflow?.tagName).toBe('BUTTON');
     expect(overflow?.textContent).toBe('+1 more in Finished');
@@ -172,10 +171,10 @@ describe('App overview completed overflow wiring (issue #3392)', () => {
     });
     await flush();
 
-    expect(findingsPanelProps.current?.expandCompletedNonce).toBe(before + 1);
+    expect(container.querySelector('[data-testid="finished-view"]')).not.toBeNull();
   });
 
-  test('the status-bar 24h chip still bumps the same nonce (unchanged from #3333)', async () => {
+  test('the status-bar 24h chip switches to FinishedView (Wave 1 I-03)', async () => {
     seedCompleted(4);
 
     await act(async () => {
@@ -183,7 +182,6 @@ describe('App overview completed overflow wiring (issue #3392)', () => {
     });
     await flush();
 
-    const before = findingsPanelProps.current?.expandCompletedNonce ?? 0;
     const chip = container.querySelector<HTMLButtonElement>('[data-testid="completed-24h-chip"]');
     expect(chip?.tagName).toBe('BUTTON');
 
@@ -192,8 +190,7 @@ describe('App overview completed overflow wiring (issue #3392)', () => {
     });
     await flush();
 
-    expect(findingsPanelProps.current?.expandCompletedNonce).toBe(before + 1);
-    expect(container.querySelector('[data-testid="overview-completed-overflow"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="finished-view"]')).not.toBeNull();
   });
 
   test('hides the overflow control when three or fewer completed tasks exist', async () => {

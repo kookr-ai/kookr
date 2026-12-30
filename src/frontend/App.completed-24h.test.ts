@@ -208,7 +208,6 @@ describe('App completed-task 24h chip wiring (issue #2618)', () => {
     });
     await flush();
 
-    const before = findingsPanelProps.current?.expandCompletedNonce ?? 0;
     const chip = container.querySelector<HTMLButtonElement>('[data-testid="completed-24h-chip"]');
     expect(chip?.tagName).toBe('BUTTON');
 
@@ -217,6 +216,7 @@ describe('App completed-task 24h chip wiring (issue #2618)', () => {
     });
     await flush();
 
-    expect(findingsPanelProps.current?.expandCompletedNonce).toBe(before + 1);
+    // Wave 1 I-03: clicking Finished swaps the main view cleanly to FinishedView.
+    expect(container.querySelector('[data-testid="finished-view"]')).not.toBeNull();
   });
 });

@@ -83,12 +83,14 @@ describe('CompletedRow completion-rating pill', () => {
     document.body.innerHTML = '';
   });
 
-  test('shows a 👍 pill for an up rating', () => {
+  test('shows an SVG thumbs-up pill for an up rating (no raw OS emoji)', () => {
     const feedback: TaskCompletionFeedback = { rating: 'up' };
     root = renderRow(container, makeAgent({ completionFeedback: feedback })).root;
     const pill = container.querySelector('[data-testid="completed-row-rating"]');
     expect(pill).not.toBeNull();
-    expect(pill?.textContent).toBe('👍');
+    expect(pill?.getAttribute('data-rating')).toBe('up');
+    expect(pill?.querySelector('svg')).not.toBeNull();
+    expect(pill?.textContent).toBe('');
     expect(pill?.className).toContain('completed-row-rating--up');
     expect(pill?.getAttribute('title')).toContain('Rated good');
     // Live completed rows can reopen the rating control (issue #3330).
@@ -171,7 +173,7 @@ describe('CompletedRow completion-rating pill', () => {
     });
   });
 
-  test('shows a 👎 pill with the note and down-reason in the tooltip', () => {
+  test('shows an SVG thumbs-down pill with the note and down-reason in the tooltip', () => {
     const feedback: TaskCompletionFeedback = {
       rating: 'down',
       note: 'Missed the <edge> case',
@@ -180,23 +182,25 @@ describe('CompletedRow completion-rating pill', () => {
     root = renderRow(container, makeAgent({ completionFeedback: feedback })).root;
     const pill = container.querySelector('[data-testid="completed-row-rating"]');
     expect(pill).not.toBeNull();
-    expect(pill?.textContent).toBe('👎');
+    expect(pill?.getAttribute('data-rating')).toBe('down');
     expect(pill?.className).toContain('completed-row-rating--down');
     // The note rides in the title attribute (a tooltip text sink) verbatim...
     expect(pill?.getAttribute('title')).toContain('Rated bad: Missed the <edge> case — Agent behavior');
     // ...as inert data, never parsed as markup: the angle brackets spawn no
-    // phantom element and the pill's only content is the emoji. This guards
+    // phantom element and the pill's only child is the SVG icon. This guards
     // against a future switch to dangerouslySetInnerHTML.
     expect(pill?.querySelector('edge')).toBeNull();
-    expect(pill?.childElementCount).toBe(0);
-    expect(pill?.textContent).toBe('👎');
+    expect(pill?.childElementCount).toBe(1);
+    expect(pill?.querySelector('svg')).not.toBeNull();
+    expect(pill?.textContent).toBe('');
   });
 
   test('maps the my_prompt down-reason to a readable tooltip label', () => {
     const feedback: TaskCompletionFeedback = { rating: 'down', downReason: 'my_prompt' };
     root = renderRow(container, makeAgent({ completionFeedback: feedback })).root;
     const pill = container.querySelector('[data-testid="completed-row-rating"]');
-    expect(pill?.textContent).toBe('👎');
+    expect(pill?.getAttribute('data-rating')).toBe('down');
+    expect(pill?.querySelector('svg')).not.toBeNull();
     // No free-text note, so only the mapped down-reason label rides in the tooltip.
     expect(pill?.getAttribute('title')).toContain('Rated bad: My prompt was unclear');
   });
@@ -270,7 +274,8 @@ describe('CompletedRow completion-rating pill', () => {
     root = rendered;
     const pill = container.querySelector('[data-testid="completed-row-rating"]');
     expect(pill?.tagName).toBe('SPAN');
-    expect(pill?.textContent).toBe('👎');
+    expect(pill?.getAttribute('data-rating')).toBe('down');
+    expect(pill?.querySelector('svg')).not.toBeNull();
     act(() => {
       (pill as HTMLElement).click();
     });
@@ -372,7 +377,7 @@ describe('CompletedRow completion-rating pill', () => {
       taskId: 'task-1',
       feedback: { rating: 'up' },
     });
-    expect(container.querySelector('[data-testid="completed-row-rating"]')?.textContent).toBe('👍');
+    expect(container.querySelector('[data-testid="completed-row-rating"]')?.getAttribute('data-rating')).toBe('up');
   });
 
   test('unmounting a thumbs-down draft persists it (keyboard collapse)', () => {

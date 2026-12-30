@@ -142,13 +142,13 @@ async function openSystem(): Promise<HTMLElement> {
 }
 
 describe('TopBar: mode chip instead of the bypass banner', () => {
-  test('bypass mode shows a quiet "Bypass mode" chip that explains itself', async () => {
+  test('bypass mode shows a single scoped "Bypass: Global" pill that explains itself', async () => {
     useKookrStore.setState({ bypassAllPermissions: true });
     await renderTopBar();
 
     const chip = container.querySelector<HTMLElement>('[data-testid="permission-mode-chip"]');
-    expect(chip?.textContent).toBe('Bypass mode');
-    expect(chip?.className).toBe('mode-chip');
+    expect(chip?.textContent).toBe('Bypass: Global');
+    expect(chip?.className).toContain('mode-chip');
     expect(chip?.getAttribute('title')).toContain('without permission prompts');
   });
 
@@ -166,7 +166,8 @@ describe('TopBar: System indicator and About', () => {
     const topbar = container.querySelector('.topbar');
     expect(topbar?.textContent).not.toContain('abc123d');
     expect(topbar?.textContent).not.toContain('DEV');
-    expect(systemButton().textContent).toContain('System');
+    expect(systemButton().textContent).toContain('Healthy');
+    expect(systemButton().getAttribute('data-health-tier')).toBe('ok');
     expect(systemButton().querySelector('.health-dot-connected')).not.toBeNull();
     expect(systemButton().getAttribute('aria-expanded')).toBe('false');
   });

@@ -504,3 +504,132 @@ describe('TopBar spend and the System Usage section (issue #3561 slice 5b)', () 
     expect(container.querySelector('#system-popover')).toBeNull();
   });
 });
+
+describe('TopBar 4-zone I-04 overhaul', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    useKookrStore.setState({
+      connected: true,
+      bypassAllPermissions: false,
+      circuitBreakers: [],
+      diagnosticReport: null,
+      coordinator: null,
+      resourceStatus: null,
+      resourceStatusReceivedAtMs: null,
+      resourceWatchdog: null,
+      fleetVitals: null,
+      fleetVitalsReceivedAtMs: null,
+    });
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(fetchResponse({ configured: false }))));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  function renderOverhaul(overrides: Record<string, unknown> = {}): void {
+    act(() => {
+      root.render(
+        React.createElement(TopBar, {
+          findings: 0,
+          currentIndex: -1,
+          totalFindings: 0,
+          onLaunch: vi.fn(),
+          onCommandPalette: vi.fn(),
+          onOpenPluginManager: vi.fn(),
+          onOperations: vi.fn(),
+          onCoordinatorFindings: vi.fn(),
+          onTerminalFocusToggle: vi.fn(),
+          ...overrides,
+        }),
+      );
+    });
+  }
+
+  test('renders 4-zone layout with breadcrumb, SVG search pill (zero emoji), Zen Focus, and + Launch CTA', () => {
+    renderOverhaul({ routeLabel: 'Tasks', projectLabel: 'tactiswarm-jepa' });
+
+    expect(container.querySelector('[data-testid="topbar-breadcrumb"]')?.textContent).toContain('Tasks');
+    expect(container.querySelector('[data-testid="topbar-breadcrumb"]')?.textContent).toContain('tactiswarm-jepa');
+    expect(container.textContent).not.toContain('🔍');
+    expect(container.querySelector('[data-testid="command-trigger"] svg')).not.toBeNull();
+    expect(container.querySelector('[data-testid="terminal-focus-trigger"]')?.textContent).toContain('Zen Focus');
+    expect(container.querySelector('[data-testid="topbar-launch-btn"]')?.textContent).toContain('+ Launch');
+  });
+
+  test('Worst-Of Health Pill escalates disconnected -> critical and relay/breaker/CPU >= 90% -> degraded', () => {
+    renderOverhaul();
+    const pill = () => container.querySelector<HTMLButtonElement>('[data-testid="system-indicator"]')!;
+    expect(pill().getAttribute('data-health-tier')).toBe('ok');
+    expect(pill().textContent).toContain('Healthy');
+
+    renderOverhaul({ relayStatus: 'error' });
+    expect(pill().getAttribute('data-health-tier')).toBe('degraded');
+    expect(pill().textContent).toContain('Degraded · Relay error');
+
+    useKookrStore.setState({
+      resourceStatusReceivedAtMs: Date.now(),
+      resourceStatus: {
+        source: { kind: 'server-host' },
+        sampledAt: new Date().toISOString(),
+        sampleGapMs: null,
+        timerDriftMs: null,
+        host: {
+          cpuUsagePercent: 99,
+          memoryUsedPercent: 50,
+          memoryFreeBytes: 10_000_000_000,
+          memoryTotalBytes: 20_000_000_000,
+          dataDirectory: { path: '/data', diskFreeBytes: 100, diskTotalBytes: 200, diskFreePercent: 50 },
+        },
+        server: {
+          eventLoopDelayP95Ms: 10,
+          processRssBytes: 100_000_000,
+          processHeapUsedBytes: 50_000_000,
+          processHeapTotalBytes: 80_000_000,
+        },
+        unavailable: [],
+      },
+    });
+    renderOverhaul({ relayStatus: 'ok' });
+    expect(pill().getAttribute('data-health-tier')).toBe('degraded');
+    expect(pill().textContent).toContain('Degraded · CPU 99%');
+
+    useKookrStore.setState({ connected: false });
+    renderOverhaul({ relayStatus: 'error' });
+    expect(pill().getAttribute('data-health-tier')).toBe('critical');
+    expect(pill().textContent).toContain('Critical · Disconnected');
+  });
+
+  test('Autonomy/Bypass Pill displays Bypass: Global and opens popover with Pause All action', () => {
+    const onPauseAll = vi.fn();
+    useKookrStore.setState({ bypassAllPermissions: true });
+    renderOverhaul({ onPauseAll });
+
+    const chip = container.querySelector<HTMLButtonElement>('[data-testid="permission-mode-chip"]')!;
+    expect(chip.textContent).toContain('Bypass: Global');
+
+    act(() => chip.click());
+    const popover = container.querySelector('[data-testid="bypass-popover"]')!;
+    expect(popover).not.toBeNull();
+    const pauseBtn = container.querySelector<HTMLButtonElement>('[data-testid="bypass-pause-all"]')!;
+    act(() => pauseBtn.click());
+    expect(onPauseAll).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="bypass-popover"]')).toBeNull();
+  });
+
+  test('keeps plugin manager accessible inside the System popover Quick Controls', () => {
+    const onOpenPluginManager = vi.fn();
+    renderOverhaul({ onOpenPluginManager });
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="system-indicator"]')!.click());
+    const pluginBtn = container.querySelector<HTMLButtonElement>('[data-testid="plugin-manager-trigger"]')!;
+    expect(pluginBtn).not.toBeNull();
+    act(() => pluginBtn.click());
+    expect(onOpenPluginManager).toHaveBeenCalledTimes(1);
+  });
+});

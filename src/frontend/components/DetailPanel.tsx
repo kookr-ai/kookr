@@ -348,8 +348,11 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   });
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
+  // True Zen Terminal Focus (I-01): collapsing into terminal focus clears any
+  // open Facts overlay so exiting later does not unexpectedly reopen it.
+  useEffect(() => { if (terminalFocusMode) setFactsOpen(false); }, [terminalFocusMode]);
   // Once docked, a later undock starts closed instead of reopening the overlay.
-  const factsDockedNow = paneWide && layout === 'tabs';
+  const factsDockedNow = !terminalFocusMode && paneWide && layout === 'tabs';
   useEffect(() => { if (factsDockedNow) setFactsOpen(false); }, [factsDockedNow]);
   const serverStartedAt = useKookrStore((s) => s.serverStartedAt);
   const replyDraftScope = { taskId: agent?.taskId, agentId: agent?.agentId };
@@ -1091,11 +1094,11 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   const shareHeaderStatus = deriveTaskShareHeaderStatus(agent.taskId, shareHeaderShares);
   const rightOnlyMode = layout === 'focus';
   const tabbedLayout = layout === 'tabs';
-  // Split view and terminal focus keep the width for the panes: there the
-  // column opens over the pane from the Details button, like a narrow pane.
-  const factsDocked = paneWide && tabbedLayout;
-  const showFactsToggle = !factsDocked;
-  const factsVisible = factsDocked || factsOpen;
+  // True Zen Terminal Focus (I-01): when terminalFocusMode is on, collapse the
+  // Facts inspector completely so the terminal and composer own the viewport.
+  const factsDocked = !terminalFocusMode && paneWide && tabbedLayout;
+  const showFactsToggle = !terminalFocusMode && !factsDocked;
+  const factsVisible = !terminalFocusMode && (factsDocked || factsOpen);
   function closeFacts() {
     setFactsOpen(false);
     factsToggleRef.current?.focus();
@@ -1246,6 +1249,17 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
           />
         </div>
         <div className="detail-header-right">
+          {terminalFocusMode && (
+            <button
+              type="button"
+              className="action-btn action-btn--neutral detail-exit-focus"
+              data-testid="detail-exit-focus"
+              title="Exit terminal focus (Alt+T)"
+              onClick={() => setTerminalFocusMode(false)}
+            >
+              Exit focus
+            </button>
+          )}
           {showFactsToggle && (
             <button
               ref={factsToggleRef}

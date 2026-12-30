@@ -7,7 +7,12 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { AgentState } from '../../shared/protocol.js';
 import type { CoordinatorChainMember, CoordinatorSnapshotState } from '../../shared/contracts/coordinator.js';
 import { createKookrStore, useKookrStore } from '../store/useStore.js';
-import { CHAIN_STRIP_COLLAPSE_THRESHOLD, CoordinatorChainStripView, summarizeChainMembers } from './CoordinatorSurfaces.js';
+import {
+  CHAIN_STRIP_COLLAPSE_THRESHOLD,
+  CoordinatorChainStripView,
+  CoordinatorFindingsPane,
+  summarizeChainMembers,
+} from './CoordinatorSurfaces.js';
 
 const PARENT_TASK_ID = 'coordinator';
 
@@ -271,5 +276,55 @@ describe('CoordinatorChainStripView (#3939)', () => {
       child(2, 'open'),
       { taskId: 'b', label: 'B', status: 'paused', relation: 'blocked_by' },
     ])).toBe('1 parent · 2 children · 1 blocker · 2 not started · 1 completed · 1 paused');
+  });
+});
+
+describe('CoordinatorFindingsPane hideWhenEmpty (I-01)', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    syncGlobalStore();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  test('returns null when open, hideWhenEmpty is true, and there are no findings', () => {
+    useKookrStore.setState({ coordinator: { outputs: [], chips: [], findings: [], chains: {} } });
+    act(() => root.render(React.createElement(CoordinatorFindingsPane, { open: true, onClose: vi.fn(), hideWhenEmpty: true })));
+    expect(container.querySelector('[data-testid="coordinator-findings-pane"]')).toBeNull();
+  });
+
+  test('shows empty message when explicitly opened without hideWhenEmpty', () => {
+    useKookrStore.setState({ coordinator: { outputs: [], chips: [], findings: [], chains: {} } });
+    act(() => root.render(React.createElement(CoordinatorFindingsPane, { open: true, onClose: vi.fn() })));
+    expect(container.querySelector('[data-testid="coordinator-findings-pane"]')?.textContent).toContain('No coordinator findings.');
+  });
+
+  test('renders findings even when hideWhenEmpty is true', () => {
+    useKookrStore.setState({
+      coordinator: {
+        outputs: [],
+        chips: [],
+        chains: {},
+        findings: [{
+          id: 'f1',
+          kind: 'conflict',
+          title: 'Two tasks editing styles.css',
+          taskIds: ['task-a'],
+          evidenceCount: 2,
+          evidenceGlyph: 'match',
+        } as unknown as CoordinatorSnapshotState['findings'][number]],
+      },
+    });
+    act(() => root.render(React.createElement(CoordinatorFindingsPane, { open: true, onClose: vi.fn(), hideWhenEmpty: true })));
+    expect(container.querySelector('[data-testid="coordinator-findings-pane"]')?.textContent).toContain('Two tasks editing styles.css');
   });
 });

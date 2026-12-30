@@ -1,0 +1,117 @@
+/*
+ * Kookr Design System v2 — semantic tokens (I-08).
+ *
+ * Loaded inside `@layer tokens`, which sits above `@layer reset` and
+ * `@layer legacy` in the cascade order declared by critical.css and styles.css.
+ * Every rule here avoids `!important` and raw z-index literals > 5 so the
+ * pre-push CSS ratchet (`scripts/check-css-ratchet.mjs`) stays monotonic.
+ */
+@layer tokens {
+  :root {
+    /* --- Obsidian-navy surfaces (mock-I08 palette) --- */
+    --surface-canvas: #0b0e14;
+    --surface-panel: #10151f;
+    --surface-card: #151b27;
+    --surface-card-hover: #1b2232;
+    --surface-input: #141a26;
+    --surface-terminal: #07090e;
+    --accent-teal: #2dd4bf;
+    --border-subtle: #1f2738;
+    --border-default: #2d374e;
+
+    /* High-contrast v2 text tiers (all >= 4.5:1 on --surface-card). */
+    --text-v2-bright: #e8edf5;
+    --text-v2-body: #c4cede;
+    --text-v2-muted: #94a1ba;
+
+    /* --- 6-step type ramp (14px body floor; 12px hard floor) --- */
+    --text-xs: 12px;   /* Meta / tabular numbers */
+    --text-sm: 13px;   /* UI control labels */
+    --text-base: 14px; /* Readable prose / body floor */
+    --text-md: 16px;   /* Card / task titles */
+    --text-lg: 20px;   /* Page headings */
+    --text-xl: 24px;   /* Display KPIs */
+
+    /* --- 5-tier Semantic Truth Contract (red strictly for critical blocks) --- */
+    --truth-ok-fg: #34d399;
+    --truth-ok-bg: rgba(52, 211, 153, 0.12);
+    --truth-ok-border: rgba(52, 211, 153, 0.35);
+
+    --truth-info-fg: #60a5fa;
+    --truth-info-bg: rgba(96, 165, 250, 0.12);
+    --truth-info-border: rgba(96, 165, 250, 0.35);
+
+    --truth-degraded-fg: #fbbf24;
+    --truth-degraded-bg: rgba(251, 191, 36, 0.12);
+    --truth-degraded-border: rgba(251, 191, 36, 0.35);
+
+    --truth-action-fg: #c4b5fd;
+    --truth-action-bg: rgba(167, 139, 250, 0.12);
+    --truth-action-border: rgba(167, 139, 250, 0.38);
+
+    --truth-critical-fg: #f87171;
+    --truth-critical-bg: rgba(248, 113, 113, 0.12);
+    --truth-critical-border: rgba(248, 113, 113, 0.4);
+
+    /* --- Canonical 7-tier stacking scale (replaces 21 ad-hoc layers) ---
+     * Legacy styles.css still keeps its pre-v2 #4361 token values for unit
+     * compatibility until each surface migrates to these 7 names. Below,
+     * overlapping legacy aliases are pinned cleanly onto this ordered ladder
+     * so dialogs, drawers, palette, and toasts never invert at runtime.
+     */
+    --z-base: 100;     /* Workspace canvas & panels */
+    --z-sticky: 200;   /* Route headers & dirty footers */
+    --z-popover: 300;  /* Clamped menus & quick-peek */
+    --z-drawer: 400;   /* Alt+L Launch & mobile sheets */
+    --z-palette: 500;  /* Ctrl+K Command Bus */
+    --z-modal: 600;    /* Dialogs & blast-radius confirms */
+    --z-toast: 700;    /* Undo / critical notifications */
+
+    /* Legacy alias mapping onto the canonical 7-tier ladder.
+     * Note: legacy --z-command-palette maps to --z-palette (500) so the
+     * 7-tier Escape stack (Modal -> Drawer -> Palette -> Peek) matches the
+     * visual stacking order once migrated. */
+    --z-dock: var(--z-base);
+    --z-bubble: var(--z-sticky);
+    --z-bubble-raised: var(--z-sticky);
+    --z-panel: var(--z-sticky);
+    --z-panel-overlay: var(--z-sticky);
+    --z-panel-overlay-raised: var(--z-sticky);
+    --z-dropdown: var(--z-popover);
+    --z-menu: var(--z-popover);
+    --z-debug-panel: var(--z-drawer);
+    --z-command-palette: var(--z-palette);
+    --z-modal-raised: var(--z-modal);
+    --z-hint: var(--z-modal);
+    --z-fullscreen: var(--z-modal);
+    --z-fullscreen-raised: var(--z-modal);
+    --z-banner: var(--z-modal);
+    --z-banner-dialog: var(--z-modal);
+    --z-tooltip: var(--z-toast);
+    --z-skip-link: var(--z-toast);
+
+    /* --- Touch & pointer targets --- */
+    --hit-min-desktop: 32px;
+    --hit-min-touch: 44px;
+
+    /* --- Radii (aligned with design-tokens.test.ts scale) --- */
+    --radius-sm: 4px;
+    --radius-md: 8px;
+    --radius-pill: 999px;
+
+    /* --- Shell geometry --- */
+    --topbar-h: 48px;
+    --rail-w: 56px;
+    --footer-h: 30px;
+
+    /* --- High-contrast skip-link pair (17.59:1 contrast ratio) --- */
+    --skip-link-fg: #f0fdfa;
+    --skip-link-bg: #0b161b;
+    --skip-link-border: #2dd4bf;
+  }
+
+  /* Tabular numbers utility for KPIs, counts, ages, and financial figures. */
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+}

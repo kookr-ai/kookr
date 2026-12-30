@@ -1,6 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import type { AgentState, ClientMessage, TaskCompletionFeedback } from '../../../shared/protocol.js';
+import { copyText } from '../../clipboard.js';
 import { track } from '../../telemetry.js';
+import { useSpeakAgent } from '../../hooks/useSpeakAgent.js';
 import { MY_PROMPT_DOWN_REASON_LABEL } from '../CompleteDialogFooter.js';
 import {
   finishedOutcomeLabel,
@@ -12,7 +14,6 @@ import {
 import { useKookrStore } from '../../store/useStore.js';
 import type { SchedulePrefill } from '../SchedulesDialog.js';
 import { Tooltip } from '../Tooltip.js';
-import { TaskIdCopyButton } from '../TaskIdCopyButton.js';
 import { CoordinatorTaskChipView, coordinatorChipForTask } from '../CoordinatorSurfaces.js';
 import { ChildRollupPill } from '../RelatedTasksSection.js';
 import { agentProjectLabel, agentProjectColor, type QueueDeleteTaskHandler } from './shared.js';
@@ -20,13 +21,17 @@ import { RailRowSelectionTarget } from './RailRowSelectionTarget.js';
 import { AgentProviderMark } from './AgentProviderMark.js';
 import { PriorityBadge } from './PriorityBadge.js';
 import { FindingPrChip } from './FindingPrChip.js';
-import { SpeakTaskSummaryControl } from './SpeakTaskSummaryControl.js';
 import { SchedulePlaybookButton } from './SchedulePlaybookButton.js';
 import { RalphLoopBadge } from './RalphLoopBadge.js';
 import { ChainBadge, ChainStopButton } from './ChainBadge.js';
+import {
+  MoreHorizontalIcon,
+  ThumbDownIcon,
+  ThumbUpIcon,
+} from './SignalCard.js';
 
-function ratingCopy(feedback: TaskCompletionFeedback): { emoji: string; title: string } {
-  const emoji = feedback.rating === 'up' ? '👍' : '👎';
+function ratingCopy(feedback: TaskCompletionFeedback): { title: string; icon: React.ReactElement } {
+  const icon = feedback.rating === 'up' ? <ThumbUpIcon /> : <ThumbDownIcon />;
   const ratingWord = feedback.rating === 'up' ? 'Rated good' : 'Rated bad';
   const downReasonLabel =
     feedback.downReason === 'agent_behavior'
@@ -39,7 +44,7 @@ function ratingCopy(feedback: TaskCompletionFeedback): { emoji: string; title: s
   );
   const title =
     ratingNoteParts.length > 0 ? `${ratingWord}: ${ratingNoteParts.join(' — ')}` : ratingWord;
-  return { emoji, title };
+  return { icon, title };
 }
 
 function nextFeedback(
@@ -191,6 +196,7 @@ function CompletedRowRatingControl({
           aria-label={pillLabel}
           aria-expanded={showEditor}
           data-testid="completed-row-rating"
+          data-rating={feedback.rating}
           onClick={() => {
             if (showEditor) {
               closeEditor();
@@ -200,7 +206,7 @@ function CompletedRowRatingControl({
             setEditorOpen(true);
           }}
         >
-          {pill.emoji}
+          {pill.icon}
         </button>
       )}
       {showEditor && (
@@ -218,7 +224,7 @@ function CompletedRowRatingControl({
             aria-pressed={feedback?.rating === 'up'}
             aria-label="Thumbs up"
           >
-            👍
+            <ThumbUpIcon />
           </button>
           <button
             type="button"
@@ -227,7 +233,7 @@ function CompletedRowRatingControl({
             aria-pressed={feedback?.rating === 'down'}
             aria-label="Thumbs down"
           >
-            👎
+            <ThumbDownIcon />
           </button>
           {feedback?.rating === 'down' && (
             <label className="complete-feedback-checkbox">
@@ -250,6 +256,16 @@ function CompletedRowRatingControl({
   );
 }
 
+function statusPillToneClass(
+  rowVariant: 'cancelled' | 'terminated' | 'completed',
+  isDeliveredThenHung: boolean,
+): string {
+  if (isDeliveredThenHung) return 'signal-pill--amber';
+  if (rowVariant === 'terminated') return 'signal-pill--red';
+  if (rowVariant === 'cancelled') return 'signal-pill--neutral';
+  return 'signal-pill--green';
+}
+
 export function CompletedRow({ agent, selected, send, pendingDeletion, onQueueDeleteTask, onSchedulePlaybook }: {
   agent: AgentState;
   selected: boolean;
@@ -258,6 +274,12 @@ export function CompletedRow({ agent, selected, send, pendingDeletion, onQueueDe
   onQueueDeleteTask?: QueueDeleteTaskHandler;
   onSchedulePlaybook?: (prefill: SchedulePrefill) => void;
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+
   const projectLabelText = agentProjectLabel(agent);
   const colorIdx = projectLabelText ? agentProjectColor(agent) : -1;
   const isCancelled = agent.taskStatus === 'cancelled';
@@ -270,11 +292,42 @@ export function CompletedRow({ agent, selected, send, pendingDeletion, onQueueDe
   // Archive-only rows are not in the live task store. Reopen/Delete would 404
   // after prune, so they stay on live snapshot rows.
   const isLiveTask = useKookrStore((s) => Boolean(agent.taskId && s.agents.some((live) => live.taskId === agent.taskId)));
-  // The row's style variant: cancelled (user stopped), terminated (session died
-  // without ack), or completed (default / user acknowledged). Keep CSS variants
-  // aligned with rfc-task-loss-prevention D1. AgentProviderMark only knows the
-  // base variants, so delivered-then-hung reuses the terminated mark and adds a
-  // distinct row class + label of its own.
+  const ttsAvailable = useKookrStore((s) => Boolean(s.ttsUrl));
+  const speakAgent = useSpeakAgent({
+    agentId: agent.agentId,
+    anomalyType: agent.anomaly?.type ?? null,
+    ttsAvailable,
+    endpoint: agent.taskId ? `/api/tasks/${encodeURIComponent(agent.taskId)}/speak-summary` : null,
+  });
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onDocMouseDown(e: MouseEvent) {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    function onDocKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setMenuOpen(false);
+        queueMicrotask(() => menuTriggerRef.current?.focus());
+      }
+    }
+    document.addEventListener('mousedown', onDocMouseDown);
+    document.addEventListener('keydown', onDocKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown);
+      document.removeEventListener('keydown', onDocKeyDown);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!copiedId) return;
+    const id = setTimeout(() => setCopiedId(false), 1200);
+    return () => clearTimeout(id);
+  }, [copiedId]);
+
   const rowVariant = isCancelled ? 'cancelled' : isTerminated ? 'terminated' : 'completed';
   const deliveredThenHungClass = isDeliveredThenHung ? ' delivered-then-hung' : '';
   const terminalLabel = finishedOutcomeLabel(agent);
@@ -299,46 +352,176 @@ export function CompletedRow({ agent, selected, send, pendingDeletion, onQueueDe
     agent.taskId ? s.githubState[agent.taskId] : undefined
   ));
 
+  const title = agent.taskName ?? agent.agentId;
+  const metaText = [
+    formatTokenUsage(agent.tokenUsage),
+    formatDuration(agent.startedAt, agent.finishedAt),
+  ].filter(Boolean).join(' · ');
+
+  const hasOverflowActions = Boolean(
+    agent.taskId
+    || (ttsAvailable && (agent.taskId || agent.anomaly)),
+  );
+
   function selectCompletedAgent() {
     if (pendingDeletion) return;
     track({ type: 'agent_clicked', agentId: agent.agentId, source: 'completed_row', anomalyType: null });
     useKookrStore.getState().selectAgent(agent.agentId, agent.taskId);
   }
 
+  async function handleCopyId() {
+    if (!agent.taskId) return;
+    try {
+      await copyText(agent.taskId);
+      setCopiedId(true);
+    } catch {
+      setCopiedId(false);
+    }
+    setMenuOpen(false);
+  }
+
+  function handleSpeak() {
+    useKookrStore.getState().selectAgent(agent.agentId, agent.taskId);
+    track({ type: 'shortcut_used', key: 'click', action: 'speak_agent', context: 'task_card' });
+    if (speakAgent.state.status === 'suppressed') {
+      speakAgent.stop();
+    } else {
+      speakAgent.speak();
+    }
+    setMenuOpen(false);
+  }
+
+  const displayPill = feedback ? ratingCopy(feedback) : null;
+  const hasFooterExtras = Boolean(agent.ralphLoop || agent.chain || coordinatorChip);
+
   return (
     <Tooltip text={agent.description}>
       <div
-        className={`completed-row${selected ? ' selected' : ''} ${rowVariant}${deliveredThenHungClass}${pendingDeletion ? ' pending-deletion' : ''}`}
+        className={`completed-row signal-card-container${selected ? ' selected' : ''} ${rowVariant}${deliveredThenHungClass}${pendingDeletion ? ' pending-deletion' : ''}`}
         onClick={selectCompletedAgent}
       >
         <RailRowSelectionTarget
-          label={agent.taskName ?? agent.agentId}
+          label={title}
           selected={selected}
           disabled={pendingDeletion}
           onActivate={selectCompletedAgent}
         />
-        <div className="completed-row-top">
-          <AgentProviderMark agent={agent} state={rowVariant} />
-          {projectLabelText && (
-            <span className={`project-badge color-${colorIdx}`} title={agent.cwd}>
-              {projectLabelText}
+
+        {/* Slot 1: Readable 2-line title + max 2 visible verbs (Reopen, Schedule) + overflow menu */}
+        <div className="signal-card__slot-title completed-row-top">
+          <div className="signal-card__title-group">
+            <AgentProviderMark agent={agent} state={rowVariant} />
+            <span className="completed-row-name signal-card__title" title={title}>
+              {title}
             </span>
-          )}
-          <span className="completed-row-name" title={agent.taskName ?? agent.agentId}>
-            {agent.taskName ?? agent.agentId}
+          </div>
+
+          <div
+            className="signal-card__actions"
+            ref={menuWrapRef}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {agent.taskId && isLiveTask && (
+              <button
+                type="button"
+                className="signal-card__action-btn"
+                title="Resume this task where it left off (continues the prior conversation when recoverable)"
+                disabled={pendingDeletion}
+                onClick={() => send({ type: 'reopenTask', taskId: agent.taskId! })}
+              >
+                Reopen
+              </button>
+            )}
+            <SchedulePlaybookButton agent={agent} onSchedule={onSchedulePlaybook} />
+            {hasOverflowActions && (
+              <>
+                <button
+                  ref={menuTriggerRef}
+                  type="button"
+                  className="signal-card__overflow-btn"
+                  aria-label={`More actions for ${title}`}
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  aria-controls={menuOpen ? menuId : undefined}
+                  data-testid="completed-row-overflow-trigger"
+                  disabled={pendingDeletion}
+                  onClick={() => setMenuOpen((prev) => !prev)}
+                >
+                  <MoreHorizontalIcon />
+                </button>
+                {menuOpen && (
+                  <div
+                    id={menuId}
+                    role="menu"
+                    className="signal-card__menu"
+                    aria-label={`Actions for ${title}`}
+                  >
+                    {agent.taskId && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="signal-card__menu-item"
+                        aria-label={`Copy task ID ${agent.taskId}`}
+                        onClick={() => { void handleCopyId(); }}
+                      >
+                        <span>{copiedId ? 'Copied ID' : `Copy ID ${agent.taskId.slice(0, 8)}`}</span>
+                      </button>
+                    )}
+                    {ttsAvailable && (agent.taskId || agent.anomaly) && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="signal-card__menu-item"
+                        aria-label={`Speak task summary for ${title}`}
+                        onClick={handleSpeak}
+                      >
+                        <span>
+                          {speakAgent.state.status === 'playing' || speakAgent.state.status === 'generating'
+                            ? 'Stop summary'
+                            : 'Speak summary'}
+                        </span>
+                      </button>
+                    )}
+                    {agent.taskId && isLiveTask && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="signal-card__menu-item signal-card__menu-item--danger"
+                        disabled={pendingDeletion}
+                        aria-label={`Delete ${title}`}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onQueueDeleteTask?.({
+                            taskId: agent.taskId!,
+                            label: title,
+                          });
+                        }}
+                      >
+                        <span>Delete</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Slot 2: Semantic status pills + rating control (SVG icons, zero OS emojis) */}
+        <div className="signal-card__slot-badges">
+          <span
+            className={`completed-row-finished signal-pill ${statusPillToneClass(rowVariant, isDeliveredThenHung)}`}
+            title={finishedTitle}
+            aria-label={finishedTitle}
+          >
+            <span className="completed-row-status-label">{terminalLabel}</span>
+            {finishedAt && <time dateTime={agent.finishedAt}>{finishedAt}</time>}
           </span>
           <PriorityBadge agent={agent} />
           <ChildRollupPill agent={agent} />
           {/* A delivered task usually lands here, so this is where "in staging",
               "on main" or "reverted" shows (issue #3915). */}
           <FindingPrChip prs={taskGithub?.prs} onSelect={selectCompletedAgent} />
-          <TaskIdCopyButton taskId={agent.taskId} compact />
-          <SpeakTaskSummaryControl agent={agent} selected={selected} />
-          <span className="completed-row-meta">
-            {formatTokenUsage(agent.tokenUsage)}
-            {agent.tokenUsage && agent.startedAt ? ' · ' : ''}
-            {formatDuration(agent.startedAt, agent.finishedAt)}
-          </span>
           {canRate && agent.taskId && (
             <CompletedRowRatingControl
               taskId={agent.taskId}
@@ -346,61 +529,47 @@ export function CompletedRow({ agent, selected, send, pendingDeletion, onQueueDe
               send={send}
             />
           )}
-          {!canRate && feedback && (
+          {!canRate && displayPill && feedback && (
             <span
               className={`completed-row-rating completed-row-rating--${feedback.rating}`}
-              title={ratingCopy(feedback).title}
-              aria-label={ratingCopy(feedback).title}
+              title={displayPill.title}
+              aria-label={displayPill.title}
               data-testid="completed-row-rating"
+              data-rating={feedback.rating}
             >
-              {ratingCopy(feedback).emoji}
+              {displayPill.icon}
             </span>
           )}
-          <span className="completed-row-finished" title={finishedTitle} aria-label={finishedTitle}>
-            <span className="completed-row-status-label">{terminalLabel}</span>
-            {finishedAt && <time dateTime={agent.finishedAt}>{finishedAt}</time>}
-          </span>
-          {agent.taskId && isLiveTask && (
-            <button className="btn-xs" title="Resume this task where it left off (continues the prior conversation when recoverable)" disabled={pendingDeletion} onClick={(e) => {
-              e.stopPropagation();
-              send({ type: 'reopenTask', taskId: agent.taskId! });
-            }}>Reopen</button>
-          )}
-          <SchedulePlaybookButton agent={agent} onSchedule={onSchedulePlaybook} />
-          {agent.taskId && isLiveTask && (
-            <button
-              className="btn-xs btn-danger-xs"
-              disabled={pendingDeletion}
-              aria-label={`Delete ${agent.taskName ?? agent.agentId}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onQueueDeleteTask?.({
-                  taskId: agent.taskId!,
-                  label: agent.taskName ?? agent.agentId,
-                });
-              }}
-            >
-              Delete
-            </button>
-          )}
           {pendingDeletion && (
-            <span className="completed-row-pending-delete">deleting soon</span>
+            <span className="completed-row-pending-delete signal-pill signal-pill--amber">deleting soon</span>
           )}
         </div>
-        {agent.ralphLoop && (
-          <RalphLoopBadge agent={agent} />
-        )}
-        <ChainBadge agent={agent} />
-        {/* A completed iteration held between iterations is still the chain's
-            live tip; this is where the operator stops it (RFC rfc-playbook-chains). */}
-        <ChainStopButton agent={agent} />
-        <CoordinatorTaskChipView chip={coordinatorChip} agent={agent} send={send} />
-        {agent.completionDigest && agent.completionDigest.bullets.length > 0 && (
-          <ul className="completed-digest">
-            {agent.completionDigest.bullets.map((bullet, i) => (
-              <li key={i}>{bullet}</li>
-            ))}
-          </ul>
+
+        {/* Slot 3: Project left, tabular-nums tokens/duration right */}
+        <div className="signal-card__slot-meta">
+          {projectLabelText ? (
+            <span className={`project-badge color-${colorIdx} signal-card__project`} title={agent.cwd}>
+              {projectLabelText}
+            </span>
+          ) : (
+            <span className="signal-card__project" />
+          )}
+          {metaText && (
+            <span className="completed-row-meta signal-card__meta">
+              {metaText}
+            </span>
+          )}
+        </div>
+
+        {hasFooterExtras && (
+          <div className="signal-card__extra">
+            {agent.ralphLoop && <RalphLoopBadge agent={agent} />}
+            <ChainBadge agent={agent} />
+            {/* A completed iteration held between iterations is still the chain's
+                live tip; this is where the operator stops it (RFC rfc-playbook-chains). */}
+            <ChainStopButton agent={agent} />
+            <CoordinatorTaskChipView chip={coordinatorChip} agent={agent} send={send} />
+          </div>
         )}
       </div>
     </Tooltip>
