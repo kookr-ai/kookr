@@ -245,6 +245,95 @@ describe('App passes the Talk shortcut and the shortcut block to Lucy’s panel 
     __resetLucyPermissionForTests();
   });
 
+  test('scopes sidebar "Needs you" and Lucy badge counts to selectedProject (#4720)', async () => {
+    __resetOperatorAsksForTests();
+    __resetLucyPermissionForTests();
+    try {
+      const now = Date.now();
+      const base = { events: [], startedAt: new Date(now).toISOString(), cwd: '/work/p', taskStatus: 'inProgress' };
+      await act(async () => {
+        useKookrStore.setState({
+          projectSummaries: [
+            { project: 'github.com/acme/alpha', displayName: 'Alpha', recentTasks: [] } as never,
+            { project: 'github.com/acme/beta', displayName: 'Beta', recentTasks: [] } as never,
+            { project: 'github.com/acme/gamma', displayName: 'Gamma', recentTasks: [] } as never,
+          ],
+          agents: [
+            {
+              ...base,
+              agentId: 'ag-alpha',
+              taskId: 'task-alpha',
+              taskName: 'Alpha task',
+              projectId: 'github.com/acme/alpha',
+              anomaly: { agentId: 'ag-alpha', type: 'stale_agent', severity: 'warning', explanation: 'Quiet.', detectedAt: new Date(now) },
+            },
+            {
+              ...base,
+              agentId: 'ag-beta',
+              taskId: 'task-beta',
+              taskName: 'Beta task',
+              projectId: 'github.com/acme/beta',
+              anomaly: { agentId: 'ag-beta', type: 'stale_agent', severity: 'warning', explanation: 'Quiet.', detectedAt: new Date(now) },
+            },
+          ] as never,
+        });
+        handleOperatorAsks([
+          {
+            id: 'ask-alpha', taskId: 'task-alpha', taskName: 'Alpha task', question: 'Ship alpha?', options: ['Yes'], allowText: false,
+            state: 'pending', createdAt: now, expiresAt: now + 600_000,
+          },
+          {
+            id: 'ask-beta', taskId: 'task-beta', taskName: 'Beta task', question: 'Ship beta?', options: ['Yes'], allowText: false,
+            state: 'pending', createdAt: now, expiresAt: now + 600_000,
+          },
+          {
+            id: 'ask-sys', taskId: 'system:janitor', question: 'Clean up?', options: ['Yes'], allowText: false,
+            state: 'pending', createdAt: now, expiresAt: now + 600_000,
+          },
+        ]);
+        handleLucyPermissionCards({
+          type: 'lucyPermissionCards',
+          cards: [
+            { promptId: 'perm-alpha', taskId: 'task-alpha', agentId: 'ag-alpha', toolName: 'Bash', command: 'ls', since: now },
+            { promptId: 'perm-beta', taskId: 'task-beta', agentId: 'ag-beta', toolName: 'Bash', command: 'pwd', since: now },
+          ],
+        });
+      });
+      await renderApp();
+      const sidebarNeedsYou = () => container.querySelector('[data-testid="mock-sidebar"]')?.getAttribute('data-needs-you');
+
+      // All projects: 2 findings + 3 asks (including system) + 2 permission prompts.
+      expect(sidebarNeedsYou()).toBe('7');
+      expect(dock.props!.needsYouCount).toBe(7);
+      expect(dock.props!.permissionCount).toBe(2);
+      expect(dock.props!.attentionCount).toBe(2);
+
+      // Selecting Alpha scopes findings, asks, and permission prompts together (excluding Beta and system asks).
+      await act(async () => { useKookrStore.setState({ selectedProject: 'github.com/acme/alpha' }); });
+      expect(sidebarNeedsYou()).toBe('3');
+      expect(dock.props!.needsYouCount).toBe(3);
+      expect(dock.props!.permissionCount).toBe(1);
+      expect(dock.props!.attentionCount).toBe(1);
+
+      // Selecting an empty project does not leak active prompts from other projects or system asks.
+      await act(async () => { useKookrStore.setState({ selectedProject: 'github.com/acme/gamma' }); });
+      expect(sidebarNeedsYou()).toBe('0');
+      expect(dock.props!.needsYouCount).toBe(0);
+      expect(dock.props!.permissionCount).toBe(0);
+      expect(dock.props!.attentionCount).toBe(0);
+
+      // Clearing the project filter restores the global counts.
+      await act(async () => { useKookrStore.setState({ selectedProject: null }); });
+      expect(sidebarNeedsYou()).toBe('7');
+      expect(dock.props!.needsYouCount).toBe(7);
+      expect(dock.props!.permissionCount).toBe(2);
+      expect(dock.props!.attentionCount).toBe(2);
+    } finally {
+      __resetOperatorAsksForTests();
+      __resetLucyPermissionForTests();
+    }
+  });
+
   test('hands the dock the dashboard\u2019s own buckets for the desk: findings, running and finished tasks', async () => {
     const base = { events: [], startedAt: new Date().toISOString(), cwd: '/work/p' };
     await act(async () => {

@@ -1429,8 +1429,9 @@ export function App() {
     () => buildAgentBuckets(agentsAfterRelationFilter, selectedProject, coordinator, projectPriorityRanks),
     [agentsAfterRelationFilter, selectedProject, coordinator, projectPriorityRanks],
   );
-  // Findings, questions and permission prompts: the one list behind the header, the overview and Lucy's badge.
-  const needsYou = useNeedsYou(findings);
+  // Findings, questions and permission prompts: the one list behind the sidebar queue and Lucy's badge.
+  // Scope asks and permission cards to the active project so they match project-filtered findings and Lucy's Desk.
+  const needsYou = useNeedsYou(findings, { selectedProject, agents });
   const clearProjectFilter = useCallback(() => selectProject(null), [selectProject]);
   const commandPaletteFindings = useMemo(
     () => buildAgentBuckets(agents, null, coordinator, projectPriorityRanks).findings,

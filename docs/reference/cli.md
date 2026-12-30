@@ -1451,7 +1451,7 @@ JSON envelope shape:
       "category": "runtime",
       "status": "ok",
       "required": true,
-      "summary": "v24.11.1 satisfies >= 22"
+      "summary": "v24.11.1 satisfies >= 22.12"
     }
   ]
 }
@@ -1472,7 +1472,7 @@ Stable `checks[].id` values on a healthy machine:
 
 | Check id | Category | Required | What it verifies |
 | --- | --- | --- | --- |
-| `runtime.node` | runtime | yes | Node.js ≥ 22 on `PATH` |
+| `runtime.node` | runtime | yes | Node.js ≥ 22.12 on `PATH` |
 | `runtime.pnpm` | runtime | yes | pnpm ≥ 10 on `PATH` |
 | `runtime.git` | runtime | yes | `git` available |
 | `runtime.dtach` | runtime | yes | Vendored `vendor/dtach/dtach` executable, or system `dtach` on `PATH` |
