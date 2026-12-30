@@ -42,6 +42,13 @@
 
   .footer-status-bar__right {
     flex: 0 0 auto;
+    justify-content: flex-end;
+  }
+
+  @media (min-width: 1280px) {
+    .footer-status-bar__right {
+      min-width: 460px;
+    }
   }
 
   .footer-status-bar__sep {
