@@ -7,6 +7,18 @@ import {
 } from './deploy.js';
 import { getArchivedTasks, getMigratableTasks, getRecentPrompts, getTaskVerificationCommands, migrateTasks, patchTaskEdges } from './tasks.js';
 import { createTaskShare, getTaskShares, SHARE_CSRF_HEADER } from './sharing.js';
+import {
+  getPlugins,
+  getToolkitStatus,
+  resetPluginsFetchCacheForTests,
+  updatePlugin,
+} from './plugins.js';
+import {
+  getSettings,
+  getSettingsSnapshot,
+  resetSettingsFetchCacheForTests,
+  saveSettings,
+} from './settings.js';
 
 function stubFetch() {
   const spy = vi.fn((_path: string, _init?: RequestInit) =>
@@ -17,6 +29,8 @@ function stubFetch() {
 }
 
 afterEach(() => {
+  resetPluginsFetchCacheForTests();
+  resetSettingsFetchCacheForTests();
   vi.unstubAllGlobals();
 });
 
@@ -256,5 +270,157 @@ describe('getRecentPrompts', () => {
   test('fails closed to [] when the fetch rejects (abort / network)', async () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('aborted'))));
     expect(await getRecentPrompts('/r')).toEqual([]);
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+describe('getPlugins in-flight deduplication', () => {
+  test('shares one in-flight request across concurrent callers and clears once settled', async () => {
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    const spy = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    vi.stubGlobal('fetch', spy);
+
+    const p1 = getPlugins();
+    const p2 = getToolkitStatus();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith('/api/plugins');
+
+    first.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({
+        plugins: [],
+        toolkit: { pluginId: 'kookr-toolkit@kookr', installedVersion: '1.0.0', availableVersion: '1.0.0', stale: false },
+      }),
+    } as Response);
+
+    const [res1, toolkit] = await Promise.all([p1, p2]);
+    expect(res1.ok).toBe(true);
+    expect(toolkit?.installedVersion).toBe('1.0.0');
+
+    // Subsequent call after settlement issues a fresh request.
+    const p3 = getPlugins();
+    expect(spy).toHaveBeenCalledTimes(2);
+    second.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ plugins: [], toolkit: null }),
+    } as Response);
+    expect((await p3).body.toolkit).toBeNull();
+  });
+
+  test('mutation clears the in-flight slot so a stale GET cannot clobber a newer read', async () => {
+    const oldGet = deferred<Response>();
+    const post = deferred<Response>();
+    const newGet = deferred<Response>();
+    const spy = vi.fn()
+      .mockReturnValueOnce(oldGet.promise)
+      .mockReturnValueOnce(post.promise)
+      .mockReturnValueOnce(newGet.promise);
+    vi.stubGlobal('fetch', spy);
+
+    const rOld = getPlugins();
+    const rMut = updatePlugin('kookr-toolkit@kookr');
+    const rNew = getPlugins();
+    expect(spy).toHaveBeenCalledTimes(3);
+
+    oldGet.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ plugins: [], toolkit: { pluginId: 'old', installedVersion: '0.1.0', availableVersion: '0.2.0', stale: true } }),
+    } as Response);
+    await rOld;
+
+    // A concurrent read while rNew is still pending joins rNew, not null.
+    const rNewJoined = getPlugins();
+    expect(spy).toHaveBeenCalledTimes(3);
+
+    post.resolve({ ok: true, status: 200, json: () => Promise.resolve({ status: 'noop' }) } as Response);
+    newGet.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ plugins: [], toolkit: { pluginId: 'new', installedVersion: '0.2.0', availableVersion: '0.2.0', stale: false } }),
+    } as Response);
+
+    await rMut;
+    const [resA, resB] = await Promise.all([rNew, rNewJoined]);
+    expect(resA.body.toolkit?.installedVersion).toBe('0.2.0');
+    expect(resB.body.toolkit?.installedVersion).toBe('0.2.0');
+  });
+});
+
+describe('getSettings in-flight deduplication', () => {
+  test('shares one single-arg GET /api/settings across getSettings and getSettingsSnapshot', async () => {
+    const gate = deferred<Response>();
+    const spy = vi.fn(() => gate.promise);
+    vi.stubGlobal('fetch', spy);
+
+    const p1 = getSettings<{ replySnippets: string[] }>();
+    const p2 = getSettingsSnapshot<{ replySnippets: string[] }>();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith('/api/settings');
+
+    gate.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ replySnippets: ['a'] }),
+    } as Response);
+
+    const [body, snapshot] = await Promise.all([p1, p2]);
+    expect(body).toEqual({ replySnippets: ['a'] });
+    expect(snapshot).toEqual({ ok: true, status: 200, body: { replySnippets: ['a'] } });
+  });
+
+  test('preserves strict throw for getSettings and null body for getSettingsSnapshot on bad JSON', async () => {
+    const gate = deferred<Response>();
+    const spy = vi.fn(() => gate.promise);
+    vi.stubGlobal('fetch', spy);
+
+    const pStrict = getSettings();
+    const pSafe = getSettingsSnapshot();
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    gate.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.reject(new SyntaxError('bad json')),
+    } as Response);
+
+    await expect(pStrict).rejects.toThrow('bad json');
+    await expect(pSafe).resolves.toEqual({ ok: true, status: 200, body: null });
+  });
+
+  test('saveSettings invalidates an in-flight GET /api/settings', async () => {
+    const oldGet = deferred<Response>();
+    const put = deferred<Response>();
+    const freshGet = deferred<Response>();
+    const spy = vi.fn()
+      .mockReturnValueOnce(oldGet.promise)
+      .mockReturnValueOnce(put.promise)
+      .mockReturnValueOnce(freshGet.promise);
+    vi.stubGlobal('fetch', spy);
+
+    const rOld = getSettings<{ v: number }>();
+    const rPut = saveSettings<{ v: number }>({ v: 2 });
+    const rFresh = getSettings<{ v: number }>();
+    expect(spy).toHaveBeenCalledTimes(3);
+
+    oldGet.resolve({ ok: true, status: 200, json: () => Promise.resolve({ v: 1 }) } as Response);
+    put.resolve({ ok: true, status: 200, json: () => Promise.resolve({ v: 2 }) } as Response);
+    freshGet.resolve({ ok: true, status: 200, json: () => Promise.resolve({ v: 2 }) } as Response);
+
+    expect(await rOld).toEqual({ v: 1 });
+    expect((await rPut).body).toEqual({ v: 2 });
+    expect(await rFresh).toEqual({ v: 2 });
   });
 });

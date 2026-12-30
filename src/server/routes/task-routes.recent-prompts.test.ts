@@ -90,6 +90,26 @@ describe('GET /api/tasks/recent-prompts', () => {
     expect(body[0].cwdMatch).toBe(true);
   });
 
+  test('excludes rendered playbook bodies from UI playbook launches', async () => {
+    const store = new TaskStore();
+    const hugePlaybook = '> _Kookr playbook context — you are executing the **huge** playbook._\n\n' + 'p'.repeat(121_000);
+    store.createTask({
+      prompt: hugePlaybook,
+      userPrompt: hugePlaybook,
+      cwd: '/r',
+      launchSource: 'ui',
+      playbookId: 'huge.md',
+    });
+    store.createTask({
+      prompt: 'normal manual prompt',
+      userPrompt: 'normal manual prompt',
+      cwd: '/r',
+      launchSource: 'ui',
+    });
+    const { body } = await getRecent(mkApp(mkDeps(store)));
+    expect(body.map((e) => e.prompt)).toEqual(['normal manual prompt']);
+  });
+
   test('unions the durable archive so pruned manual prompts survive', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'recent-prompts-'));
     try {

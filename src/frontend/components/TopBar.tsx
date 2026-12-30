@@ -376,16 +376,14 @@ export function TopBar({
   const checkDeployStatus = useCallback(async (options?: { refresh?: boolean }) => {
     setDeployLoading(true);
     try {
+      // Start the toolkit status read alongside deploy status so mount shares
+      // the in-flight `/api/plugins` request with PluginInstallBanner even when
+      // `/api/plugins` responds before `/api/deploy/status`.
+      const toolkitPromise = getToolkitStatus().catch(() => null);
       const { ok, body: data } = await getDeployStatus(options);
       if (ok) {
-        let toolkitPlugin = data.plugin;
-        try {
-          const toolkit = await getToolkitStatus();
-          if (toolkit) toolkitPlugin = toolkit;
-        } catch {
-          // Plugin read model unreachable — fall back to deploy-status field.
-        }
-        setDeployStatus({ ...data, plugin: toolkitPlugin });
+        const toolkit = await toolkitPromise;
+        setDeployStatus({ ...data, plugin: toolkit ?? data.plugin });
         if (data.deploying) {
           setDeploying(true);
         } else if (useKookrStore.getState().deploying) {

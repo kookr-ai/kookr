@@ -584,6 +584,10 @@ export function useAnomalyTelemetry(
   const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
+  // Tracks local quarantine changes (hydration, restore, TTL edits) separately
+  // from `version` so those events re-evaluate cached stats locally without
+  // aborting or repeating the `/api/anomaly-stats` fetch.
+  const [quarantineVersion, setQuarantineVersion] = useState(0);
   const mountedRef = useRef(true);
 
   const refresh = useCallback(() => {
@@ -634,14 +638,8 @@ export function useAnomalyTelemetry(
         void load();
       }
     };
-    const handleQuarantineUpdated = () => {
-      setVersion((v) => v + 1);
-    };
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibility);
-    }
-    if (typeof window !== 'undefined') {
-      window.addEventListener(QUARANTINE_UPDATED_EVENT, handleQuarantineUpdated);
     }
 
     return () => {
@@ -650,11 +648,19 @@ export function useAnomalyTelemetry(
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibility);
       }
-      if (typeof window !== 'undefined') {
-        window.removeEventListener(QUARANTINE_UPDATED_EVENT, handleQuarantineUpdated);
-      }
     };
   }, [intervalMs, enabled, version]);
+
+  useEffect(() => {
+    if (!enabled || typeof window === 'undefined') return undefined;
+    const handleQuarantineUpdated = () => {
+      setQuarantineVersion((v) => v + 1);
+    };
+    window.addEventListener(QUARANTINE_UPDATED_EVENT, handleQuarantineUpdated);
+    return () => {
+      window.removeEventListener(QUARANTINE_UPDATED_EVENT, handleQuarantineUpdated);
+    };
+  }, [enabled]);
 
   const quarantine = evaluateDetectorQuarantine(stats, Date.now(), {
     persist: false,
@@ -664,7 +670,7 @@ export function useAnomalyTelemetry(
     if (stats !== null) {
       evaluateDetectorQuarantine(stats, Date.now(), { persist: true });
     }
-  }, [stats, version]);
+  }, [stats, version, quarantineVersion]);
 
   return {
     stats,
