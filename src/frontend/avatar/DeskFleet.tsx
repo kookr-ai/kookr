@@ -64,7 +64,7 @@ const costText = (agent: AgentState): string => {
   return usd !== undefined && usd > 0 ? formatCost(usd) : '';
 };
 
-export const DeskFleet = memo(function DeskFleet({ running, completed, needsTaskIds, onOpenTask, onInspectTask }: {
+export const DeskFleet = memo(function DeskFleet({ running, completed, needsTaskIds, onOpenTask, onInspectTask, showFinishedProject = true }: {
   running: readonly AgentState[];
   completed: readonly AgentState[];
   /** The tasks that wait on the operator (a question, a permission prompt or a finding). */
@@ -72,6 +72,8 @@ export const DeskFleet = memo(function DeskFleet({ running, completed, needsTask
   onOpenTask?: (taskId: string) => boolean;
   /** A row shows the task in a slide-over inside the desk (issue #4362); without it a row leaves the desk with `onOpenTask`. */
   onInspectTask?: (taskId: string) => boolean;
+  /** Show project labels on finished-today rows (enabled when viewing all projects). */
+  showFinishedProject?: boolean;
 }) {
   const latestOpenTask = onInspectTask ?? onOpenTask;
   // The rows are given one handler for good that calls the latest `onOpenTask`: the dashboard builds a new one
@@ -132,7 +134,7 @@ export const DeskFleet = memo(function DeskFleet({ running, completed, needsTask
                     key={agent.agentId}
                     taskId={agent.taskId}
                     name={agent.taskName ?? agent.agentId}
-                    project=""
+                    project={showFinishedProject ? (agent.projectDisplayLabel ?? projectLabel(agent.cwd)) : ''}
                     when={formatRelativeTimeAgo(agent.finishedAt, nowMs)}
                     cost={costText(agent)}
                     doing=""

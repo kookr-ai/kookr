@@ -60,6 +60,7 @@ import { __resetLucyConversationForTests, appendConversationEntry } from '../sto
 import { __resetLucyPermissionForTests, handleLucyPermissionCards } from '../store/lucy-permission.js';
 import { ASK_PRESS_GUARD_MS } from './WaitingTray.js';
 import { __resetOperatorAsksForTests, handleOperatorAsks } from '../store/operator-asks.js';
+import { useKookrStore } from '../store/useStore.js';
 import { __resetLucyTypedForTests } from './LucyTypedInput.js';
 import { __resetLucyBriefingForTests } from './useLucyBriefing.js';
 
@@ -160,6 +161,7 @@ describe('AvatarDock: the desk', () => {
     __resetOperatorAsksForTests();
     __resetLucyPermissionForTests();
     __resetLucyConversationForTests();
+    useKookrStore.setState({ agents: [] });
     document.body.innerHTML = '';
   });
 
@@ -407,6 +409,7 @@ describe('AvatarDock: the desk', () => {
       const rows = all('avatar-desk-row');
       expect(rows).toHaveLength(8);
       expect(rows[0]!.textContent).toContain('Run f0');
+      expect(rows[0]!.textContent).toContain('f0-project');
       expect(rows[0]!.textContent).toContain('5m ago');
       expect(rows[0]!.textContent).toContain('$1.50');
       expect(container.textContent).toContain('Finished today');
@@ -453,6 +456,68 @@ describe('AvatarDock: the desk', () => {
     test('with nothing running it says so', () => {
       render();
       expect(text('avatar-desk-fleet-empty')).toBe('No tasks are running.');
+    });
+  });
+
+  describe('project scope (#4704)', () => {
+    const projA = agent('a', { projectId: 'github.com/acme/alpha', projectDisplayLabel: 'alpha', finishedAt: new Date(NOW - 5 * MIN).toISOString() });
+    const projB = agent('b', { projectId: 'github.com/acme/beta', projectDisplayLabel: 'beta' });
+    const findingA = finishedFinding({ agentId: 'agent-a', taskId: 'task-a', taskName: 'Alpha done', projectId: 'github.com/acme/alpha' });
+
+    test('selectedProject === null shows no scope chip, keeps global prompts, and shows project on finished rows', () => {
+      act(() => { useKookrStore.setState({ agents: [projA, projB] }); });
+      pushAsks([
+        ask('qa', { taskId: 'task-a', taskName: 'Alpha ask' }),
+        ask('qb', { taskId: 'task-b', taskName: 'Beta ask' }),
+        ask('sys', { taskId: 'system:janitor', system: 'janitor', taskName: undefined }),
+      ]);
+      pushPermissions([
+        permission({ promptId: 'p-b', taskId: 'task-b', agentId: 'agent-b', taskName: 'Beta perm' }),
+      ]);
+      render({ selectedProject: null, running: [projA, projB], completed: [projA], findings: [findingA] });
+
+      expect(q('avatar-desk-scope')).toBeNull();
+      // 3 asks + 1 permission + 1 finding = 5 waiting.
+      expect(text('avatar-desk-summary')).toBe('2 running · 5 need you');
+      expect(text('avatar-tray-count')).toBe('5');
+      expect(q('avatar-desk-finished')!.textContent).toContain('alpha');
+    });
+
+    test('selectedProject !== null shows scope chip with clear action, scopes Decisions to the project, and works at 1100 px', () => {
+      const onClearProjectFilter = vi.fn();
+      act(() => { useKookrStore.setState({ agents: [projA, projB] }); });
+      pushAsks([
+        ask('qa', { taskId: 'task-a', taskName: 'Alpha ask' }),
+        ask('qb', { taskId: 'task-b', taskName: 'Beta ask' }),
+        ask('sys', { taskId: 'system:janitor', system: 'janitor', taskName: undefined }),
+      ]);
+      pushPermissions([
+        permission({ promptId: 'p-b', taskId: 'task-b', agentId: 'agent-b', taskName: 'Beta perm' }),
+      ]);
+      setWindowWidth(1100);
+      render({
+        selectedProject: 'github.com/acme/alpha',
+        selectedProjectLabel: 'Alpha',
+        onClearProjectFilter,
+        running: [projA],
+        completed: [projA],
+        findings: [findingA],
+      });
+
+      expect(q('avatar-desk-scope')).not.toBeNull();
+      expect(q('avatar-desk-scope')!.textContent).toContain('Project: Alpha');
+      expect(text('avatar-desk-scope-hidden')).toBe('(3 outside)');
+      // Only Alpha's ask + Alpha's finding are counted in summary and Decisions.
+      expect(text('avatar-desk-summary')).toBe('1 running · 2 need you');
+      expect(text('avatar-tray-count')).toBe('2');
+      expect(region('Decisions')!.textContent).toContain('Alpha ask');
+      expect(region('Decisions')!.textContent).not.toContain('Beta ask');
+      expect(region('Decisions')!.textContent).not.toContain('Beta perm');
+      // Header already scopes the Desk, so finished-today row omits redundant project label.
+      expect(q('avatar-desk-finished')!.querySelector('.avatar-desk-row-meta')!.textContent).toBe('5m ago');
+
+      click(q('avatar-desk-scope-clear'));
+      expect(onClearProjectFilter).toHaveBeenCalledOnce();
     });
   });
 });

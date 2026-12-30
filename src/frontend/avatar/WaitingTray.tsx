@@ -45,6 +45,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { OperatorAskView } from '../../shared/contracts/asks.js';
+import type { LucyPermissionCardView } from '../../shared/contracts/lucy-permission.js';
 import type { AgentState } from '../../shared/protocol.js';
 import { dismissOperatorAsk, markAskSubmitting, type AskSubmitState } from '../store/operator-asks.js';
 import { permissionButtonsLive, useLucyPermission } from '../store/lucy-permission.js';
@@ -100,10 +101,16 @@ export interface WaitingTrayProps {
   findings?: readonly AgentState[];
   /** Every question the store holds, closed ones included: the empty Decisions column lists those closed today. */
   allAsks?: readonly OperatorAskView[];
+  /**
+   * Optional pre-scoped permission cards (used by Lucy's Desk when a project
+   * filter is active). Absent, reads all permission cards from the store.
+   */
+  permissionCards?: readonly LucyPermissionCardView[];
 }
 
-export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onInspectTask, onPermissionChoice, dockRef, rail = false, needsYou, findings, allAsks }: WaitingTrayProps) {
-  const { cards: permissionCards, pressed: pressedPrompts } = useLucyPermission();
+export function WaitingTray({ asks, submit, nowMs, onAnswerAsk, onOpenTask, onInspectTask, onPermissionChoice, dockRef, rail = false, needsYou, findings, allAsks, permissionCards: permissionCardsProp }: WaitingTrayProps) {
+  const { cards: storePermissionCards, pressed: pressedPrompts } = useLucyPermission();
+  const permissionCards = permissionCardsProp ?? storePermissionCards;
   const permissionCount = permissionCards.length;
   const pending = useMemo(() => asks.filter((ask) => ask.state === 'pending'), [asks]);
   const waiting = useMemo(() => pending.filter((ask) => ask.taskEnded !== true).sort(byExpiry), [pending]);

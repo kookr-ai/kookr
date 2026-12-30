@@ -1431,6 +1431,7 @@ export function App() {
   );
   // Findings, questions and permission prompts: the one list behind the header, the overview and Lucy's badge.
   const needsYou = useNeedsYou(findings);
+  const clearProjectFilter = useCallback(() => selectProject(null), [selectProject]);
   const commandPaletteFindings = useMemo(
     () => buildAgentBuckets(agents, null, coordinator, projectPriorityRanks).findings,
     [agents, coordinator, projectPriorityRanks],
@@ -2067,6 +2068,9 @@ export function App() {
               findings={findings}
               running={healthy}
               completed={completed}
+              selectedProject={selectedProject}
+              {...(selectedProject ? { selectedProjectLabel: selectedProjectSummary?.displayName || selectedProject } : {})}
+              onClearProjectFilter={clearProjectFilter}
             />
           </Suspense>
         </AvatarErrorBoundary>

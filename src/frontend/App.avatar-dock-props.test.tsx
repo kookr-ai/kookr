@@ -262,6 +262,20 @@ describe('App passes the Talk shortcut and the shortcut block to Lucy’s panel 
     expect(dock.props!.completed!.map((agent) => agent.agentId)).toEqual(['done1']);
   });
 
+  test('passes selectedProject, display label, and clear callback to AvatarDock (#4704)', async () => {
+    await act(async () => {
+      useKookrStore.setState({
+        selectedProject: 'github.com/acme/alpha',
+        projectSummaries: [{ project: 'github.com/acme/alpha', displayName: 'Alpha', recentTasks: [] } as never],
+      });
+    });
+    await renderApp();
+    expect(dock.props!.selectedProject).toBe('github.com/acme/alpha');
+    expect(dock.props!.selectedProjectLabel).toBe('Alpha');
+    await act(async () => { dock.props!.onClearProjectFilter!(); });
+    expect(useKookrStore.getState().selectedProject).toBeNull();
+  });
+
   test('passes the platform’s binding for Lucy’s room', async () => {
     await renderApp();
     expect(dock.props!.roomShortcut).toEqual(getDefaultShortcutBindings(detectShortcutPlatform()).lucy_room_toggle);

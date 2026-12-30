@@ -86,7 +86,7 @@ import {
   stopAskAnnouncement,
   stopPermissionNotice,
 } from '../audio/ask-announcement.js';
-import { getLucyPermissionSnapshot, onPermissionAnnounced, onPermissionNoticeWithdrawn } from '../store/lucy-permission.js';
+import { getLucyPermissionSnapshot, onPermissionAnnounced, onPermissionNoticeWithdrawn, useLucyPermission } from '../store/lucy-permission.js';
 import type { PermissionChoiceSender } from './LucyPermissionCard.js';
 import {
   askClockOffsetMs,
@@ -107,8 +107,8 @@ import { WaitingTray } from './WaitingTray.js';
 import { useKookrStore } from '../store/useStore.js';
 import { DeskFleet } from './DeskFleet.js';
 import { DeskTaskInspector } from './DeskTaskInspector.js';
-import { deskSummaryText } from './desk.js';
-import { useNeedsYou } from '../store/needs-you.js';
+import { deskSummaryText, scopeDeskItemsByProject } from './desk.js';
+import { buildNeedsYou, useNeedsYou } from '../store/needs-you.js';
 import { BubbleDecisionCard } from './BubbleDecisionCard.js';
 import { useBubbleDecision, type BubbleItem } from './bubble-decision.js';
 import { ColumnResizer } from './ColumnResizer.js';
@@ -261,6 +261,12 @@ export interface AvatarDockProps {
   findings?: readonly AgentState[];
   running?: readonly AgentState[];
   completed?: readonly AgentState[];
+  /** Active dashboard project filter, when one is selected; scopes Lucy's Desk and shows a clear-filter chip. */
+  selectedProject?: string | null;
+  /** Human-readable name for {@link selectedProject}, falling back to the raw project id. */
+  selectedProjectLabel?: string;
+  /** Clears the active dashboard project filter from Lucy's Desk header ("Show all projects"). */
+  onClearProjectFilter?: () => void;
 }
 
 /** A dialog, live and holding the keyboard: focus in it is never taken away from the operator. */
@@ -315,6 +321,9 @@ export function AvatarDock({
   findings = NO_AGENTS,
   running = NO_AGENTS,
   completed = NO_AGENTS,
+  selectedProject = null,
+  selectedProjectLabel,
+  onClearProjectFilter,
 }: AvatarDockProps) {
   const prefs = useAvatarPanelPrefs();
   // "Lucy's room": she has the whole window, in this browser tab only.
@@ -380,12 +389,12 @@ export function AvatarDock({
     },
   });
   const operatorAsks = useOperatorAsks();
-  // What waits on the operator, for the desk's Decisions column, its "Next:" line and the header's summary.
-  const needsYouList = useNeedsYou(findings);
-  const needsTaskIds = useMemo(
-    () => needsYouList.items.flatMap((item) => (item.taskId ? [item.taskId] : [])),
-    [needsYouList],
-  );
+  const lucyPermission = useLucyPermission();
+  const allAgents = useKookrStore((s) => s.agents);
+  // What waits on the operator across the dashboard's passed-in findings.
+  // In the Desk with a project filter active, `deskNeedsYou` replaces this with
+  // project-scoped asks and permission cards below.
+  const globalNeedsYou = useNeedsYou(findings);
   // Why a press on the unavailable Talk button did nothing, for people who cannot see its tooltip.
   const [talkNotice, setTalkNotice] = useState<string | null>(null);
   // Bumped on every press of the unavailable Talk button so the announcement is spoken again.
@@ -560,7 +569,40 @@ export function AvatarDock({
     };
   }, []);
 
-  const asks = visibleOperatorAsks(operatorAsks.asks, now + askClockOffsetMs());
+  const deskNowMs = now + askClockOffsetMs();
+  const asks = visibleOperatorAsks(operatorAsks.asks, deskNowMs);
+  const scopeActive = inRoom && selectedProject !== null;
+  const deskScope = useMemo(
+    () => scopeDeskItemsByProject(
+      scopeActive ? selectedProject : null,
+      allAgents,
+      asks,
+      lucyPermission.cards,
+      deskNowMs,
+    ),
+    [scopeActive, selectedProject, allAgents, asks, lucyPermission.cards, deskNowMs],
+  );
+  const scopedAllAsks = useMemo(
+    () => (scopeActive
+      ? scopeDeskItemsByProject(selectedProject, allAgents, operatorAsks.asks, [], deskNowMs).asks
+      : operatorAsks.asks),
+    [scopeActive, selectedProject, allAgents, operatorAsks.asks, deskNowMs],
+  );
+  const needsYouList = useMemo(
+    () => (scopeActive
+      ? buildNeedsYou({
+          findings,
+          asks: deskScope.asks,
+          permissionCards: deskScope.permissionCards,
+          nowMs: deskNowMs,
+        })
+      : globalNeedsYou),
+    [scopeActive, findings, deskScope.asks, deskScope.permissionCards, deskNowMs, globalNeedsYou],
+  );
+  const needsTaskIds = useMemo(
+    () => needsYouList.items.flatMap((item) => (item.taskId ? [item.taskId] : [])),
+    [needsYouList],
+  );
   // Questions a task may still be waiting for, and opinion requests from tasks that have ended (they block nothing,
   // so they are not "questions for you" and add nothing to the badge).
   const pendingAskCount = asks.reduce((n, ask) => (ask.state === 'pending' && ask.taskEnded !== true ? n + 1 : n), 0);
@@ -1127,6 +1169,32 @@ export function AvatarDock({
           // One plain line from the same data as the columns below.
           <span className="avatar-desk-summary" data-testid="avatar-desk-summary">{deskSummaryText(running.length, needsYouList.total)}</span>
         )}
+        {scopeActive && selectedProject && (
+          <span className="avatar-desk-scope" data-testid="avatar-desk-scope">
+            <span className="avatar-desk-scope-label" title={selectedProject}>
+              Project: {selectedProjectLabel || selectedProject}
+            </span>
+            {deskScope.hiddenWaitingCount > 0 && (
+              <span
+                className="avatar-desk-scope-hidden"
+                data-testid="avatar-desk-scope-hidden"
+                title={`${deskScope.hiddenWaitingCount} waiting ${deskScope.hiddenWaitingCount === 1 ? 'question or permission prompt' : 'questions or permission prompts'} outside this project`}
+              >
+                ({deskScope.hiddenWaitingCount} outside)
+              </span>
+            )}
+            {onClearProjectFilter && (
+              <button
+                type="button"
+                className="avatar-desk-scope-clear"
+                onClick={onClearProjectFilter}
+                data-testid="avatar-desk-scope-clear"
+              >
+                Show all projects
+              </button>
+            )}
+          </span>
+        )}
         <span className="avatar-dock-spacer" />
         {/* In the room Talk is up here, beside Replay; in the column it sits beside the text box. */}
         {inRoom && talkButton}
@@ -1177,14 +1245,15 @@ export function AvatarDock({
           it has no box (`display: contents`), so the column's stack is what it always was. */}
       <div className="avatar-desk-left">
         <WaitingTray
-          asks={asks}
+          asks={scopeActive ? deskScope.asks : asks}
           submit={operatorAsks.submit}
-          nowMs={now + askClockOffsetMs()}
+          nowMs={deskNowMs}
           dockRef={dockRef}
           rail={rail}
           needsYou={needsYouList}
           findings={findings}
-          allAsks={operatorAsks.asks}
+          allAsks={scopedAllAsks}
+          {...(scopeActive ? { permissionCards: deskScope.permissionCards } : {})}
           {...(onAnswerAsk ? { onAnswerAsk } : {})}
           {...(openTask ? { onOpenTask: openTask } : {})}
           {...(rail && openTask ? { onInspectTask: inspectTask } : {})}
@@ -1195,6 +1264,7 @@ export function AvatarDock({
             running={running}
             completed={completed}
             needsTaskIds={needsTaskIds}
+            showFinishedProject={selectedProject === null}
             {...(openTask ? { onOpenTask: openTask } : {})}
             {...(openTask ? { onInspectTask: inspectTask } : {})}
           />
