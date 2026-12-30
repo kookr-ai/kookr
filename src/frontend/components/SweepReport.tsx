@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useKookrStore } from '../store/useStore.js';
-import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import {
+  DEFAULT_BACKGROUND_INERT_SELECTOR,
+  useBackgroundInert,
+  useDialogFocus,
+} from '../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
+import { ModalPortal } from './ModalPortal.js';
 import type { ClientMessage, SweepReportBucketSummary, SweepReportRow } from '../../shared/protocol.js';
 import { ClassificationBadge } from './cleanup-classification-badge.js';
 import { formatAge } from './cleanup-row-format.js';
@@ -43,59 +47,61 @@ function BulkRemoveConfirmDialog({
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   useEscapeToClose(onCancel);
   useDialogFocus({ dialogRef, initialFocusRef: cancelButtonRef });
+  useBackgroundInert(DEFAULT_BACKGROUND_INERT_SELECTOR, true, dialogRef);
 
-  return createPortal(
-    <div
-      ref={dialogRef}
-      className="sweep-confirm-backdrop"
-      data-testid="sweep-report-bulk-confirm"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="sweep-report-bulk-confirm-title"
-    >
-      <div className="sweep-confirm-dialog">
-        <h3 className="sweep-confirm-title" id="sweep-report-bulk-confirm-title">
-          Remove {selectedCount} worktree path(s)
-        </h3>
-        <p>
-          Kookr will delete the working directory of each selected worktree and{' '}
-          <strong>keep its branch and commits</strong>. Everything in those directories that is
-          not committed is deleted — including gitignored files (<code>.env</code>, local
-          databases, build output).
-        </p>
-        {sensitiveSelectedCount > 0 && (
-          <p className="sweep-confirm-warning" data-testid="sweep-report-bulk-sensitive-warning">
-            ⚠ {sensitiveSelectedCount} selected worktree(s) hold gitignored files that are{' '}
-            <strong>not</strong> just regenerable build output. Those files will be permanently
-            deleted.
+  return (
+    <ModalPortal kind="dialog">
+      <div
+        ref={dialogRef}
+        className="sweep-confirm-backdrop"
+        data-testid="sweep-report-bulk-confirm"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sweep-report-bulk-confirm-title"
+      >
+        <div className="sweep-confirm-dialog">
+          <h3 className="sweep-confirm-title" id="sweep-report-bulk-confirm-title">
+            Remove {selectedCount} worktree path(s)
+          </h3>
+          <p>
+            Kookr will delete the working directory of each selected worktree and{' '}
+            <strong>keep its branch and commits</strong>. Everything in those directories that is
+            not committed is deleted — including gitignored files (<code>.env</code>, local
+            databases, build output).
           </p>
-        )}
-        <p className="sweep-confirm-hint">
-          Branches and their commits stay reachable in each repo — only the working directories
-          are removed.
-        </p>
-        <div className="sweep-confirm-actions">
-          <button
-            ref={cancelButtonRef}
-            type="button"
-            className="sweep-confirm-cancel"
-            data-testid="sweep-report-bulk-cancel"
-            onClick={onCancel}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="sweep-confirm-go"
-            data-testid="sweep-report-bulk-confirm-go"
-            onClick={onConfirm}
-          >
-            Remove {selectedCount} path(s)
-          </button>
+          {sensitiveSelectedCount > 0 && (
+            <p className="sweep-confirm-warning" data-testid="sweep-report-bulk-sensitive-warning">
+              ⚠ {sensitiveSelectedCount} selected worktree(s) hold gitignored files that are{' '}
+              <strong>not</strong> just regenerable build output. Those files will be permanently
+              deleted.
+            </p>
+          )}
+          <p className="sweep-confirm-hint">
+            Branches and their commits stay reachable in each repo — only the working directories
+            are removed.
+          </p>
+          <div className="sweep-confirm-actions">
+            <button
+              ref={cancelButtonRef}
+              type="button"
+              className="sweep-confirm-cancel"
+              data-testid="sweep-report-bulk-cancel"
+              onClick={onCancel}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="sweep-confirm-go"
+              data-testid="sweep-report-bulk-confirm-go"
+              onClick={onConfirm}
+            >
+              Remove {selectedCount} path(s)
+            </button>
+          </div>
         </div>
       </div>
-    </div>,
-    document.body,
+    </ModalPortal>
   );
 }
 

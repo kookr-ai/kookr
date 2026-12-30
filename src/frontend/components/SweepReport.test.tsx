@@ -336,11 +336,13 @@ describe('SweepReport', () => {
     const bulkButton = container.querySelector('[data-testid="sweep-report-bulk-remove"]');
     expect(bulkButton?.textContent).toContain('Remove 1 path(s)');
 
-    // Open confirm, then confirm.
+    // Open confirm (portalled via ModalPortal under document.body), then confirm.
     act(() => bulkButton?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-    expect(container.querySelector('[data-testid="sweep-report-bulk-confirm"]')).not.toBeNull();
+    const confirmDialog = document.body.querySelector('[data-testid="sweep-report-bulk-confirm"]');
+    expect(confirmDialog).not.toBeNull();
+    expect(confirmDialog?.closest('[data-kookr-modal-portal="dialog"]')?.parentElement).toBe(document.body);
 
-    const go = container.querySelector('[data-testid="sweep-report-bulk-confirm-go"]');
+    const go = document.body.querySelector('[data-testid="sweep-report-bulk-confirm-go"]');
     act(() => go?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
     expect(send).toHaveBeenCalledWith({
@@ -383,7 +385,7 @@ describe('SweepReport', () => {
 
     const bulkButton = container.querySelector<HTMLButtonElement>('[data-testid="sweep-report-bulk-remove"]');
     act(() => bulkButton?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-    const go = container.querySelector('[data-testid="sweep-report-bulk-confirm-go"]');
+    const go = document.body.querySelector('[data-testid="sweep-report-bulk-confirm-go"]');
     act(() => go?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
     expect(send).toHaveBeenCalledTimes(1);
@@ -428,10 +430,10 @@ describe('SweepReport', () => {
     const bulkButton = container.querySelector('[data-testid="sweep-report-bulk-remove"]');
     act(() => bulkButton?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
-    const warning = container.querySelector('[data-testid="sweep-report-bulk-sensitive-warning"]');
+    const warning = document.body.querySelector('[data-testid="sweep-report-bulk-sensitive-warning"]');
     expect(warning).not.toBeNull();
     expect(warning?.textContent).toContain('gitignored');
-    const dialog = container.querySelector('[data-testid="sweep-report-bulk-confirm"]');
+    const dialog = document.body.querySelector('[data-testid="sweep-report-bulk-confirm"]');
     expect(dialog?.textContent).toContain('keep its branch and commits');
   });
 
@@ -466,9 +468,9 @@ describe('SweepReport', () => {
     });
     await flush();
 
-    expect(container.querySelector('[data-testid="sweep-report-bulk-confirm"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="sweep-report-bulk-confirm"]')).not.toBeNull();
     expect(document.activeElement).toBe(
-      container.querySelector('[data-testid="sweep-report-bulk-cancel"]'),
+      document.body.querySelector('[data-testid="sweep-report-bulk-cancel"]'),
     );
 
     await act(async () => {
@@ -476,7 +478,7 @@ describe('SweepReport', () => {
     });
     await flush();
 
-    expect(container.querySelector('[data-testid="sweep-report-bulk-confirm"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="sweep-report-bulk-confirm"]')).toBeNull();
     expect(send).not.toHaveBeenCalled();
     expect(useKookrStore.getState().bulkRemoveRunning).toBe(false);
   });
@@ -494,8 +496,8 @@ describe('SweepReport', () => {
     });
     await flush();
 
-    const cancel = container.querySelector<HTMLButtonElement>('[data-testid="sweep-report-bulk-cancel"]');
-    const confirm = container.querySelector<HTMLButtonElement>('[data-testid="sweep-report-bulk-confirm-go"]');
+    const cancel = document.body.querySelector<HTMLButtonElement>('[data-testid="sweep-report-bulk-cancel"]');
+    const confirm = document.body.querySelector<HTMLButtonElement>('[data-testid="sweep-report-bulk-confirm-go"]');
     expect(cancel).not.toBeNull();
     expect(confirm).not.toBeNull();
     expect(document.activeElement).toBe(cancel);
@@ -525,13 +527,13 @@ describe('SweepReport', () => {
     await flush();
 
     await act(async () => {
-      container
+      document.body
         .querySelector<HTMLButtonElement>('[data-testid="sweep-report-bulk-cancel"]')
         ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     await flush();
 
-    expect(container.querySelector('[data-testid="sweep-report-bulk-confirm"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="sweep-report-bulk-confirm"]')).toBeNull();
     expect(document.activeElement).toBe(bulkButton);
     expect(send).not.toHaveBeenCalled();
   });

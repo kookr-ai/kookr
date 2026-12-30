@@ -332,6 +332,7 @@ export function GlobalPauseAllButton({
         auditRef: event.auditRef,
         dryRun: false,
       });
+      if (pausedIds.length > 0) void onRefreshSchedules?.();
     } finally {
       setBusy(false);
     }

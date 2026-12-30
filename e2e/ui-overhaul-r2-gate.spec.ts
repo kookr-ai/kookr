@@ -59,8 +59,8 @@ test.describe('R2 UI overhaul gate — Wave 1 active checks', () => {
     });
   }
 
-  for (const width of [1024, 1200, 1440]) {
-    test(`desktop (${width}x900): zero internal .topbar overlaps with Zen Focus available`, async ({
+  for (const width of [1024, 1200, 1201, 1280, 1440]) {
+    test(`desktop (${width}x900): zero internal .topbar overlaps${width > 1200 ? ' with Zen Focus visible' : ''}`, async ({
       page,
       request,
     }) => {
@@ -70,10 +70,14 @@ test.describe('R2 UI overhaul gate — Wave 1 active checks', () => {
       await expect(page.locator('.health-dot-connected')).toBeVisible();
       await expect(page.getByTestId('permission-mode-chip')).toBeVisible();
       await expect(page.getByTestId('quota-pill')).toBeVisible();
-      const firstRow = page.locator('.healthy-row, .finding-card').first();
-      if (await firstRow.count()) await firstRow.click();
+      if (width > 1200) {
+        const firstRow = page.locator('.healthy-row, .finding-card').first();
+        await expect(firstRow).toBeVisible();
+        await firstRow.click();
+        await expect(page.getByTestId('terminal-focus-trigger')).toBeVisible();
+      }
       const overlaps = await findInternalOverlaps(page, '.topbar');
-      expect(overlaps, `${width}x900 .topbar overlaps with Zen Focus`).toEqual([]);
+      expect(overlaps, `${width}x900 .topbar overlaps`).toEqual([]);
     });
   }
 
