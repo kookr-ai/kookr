@@ -2663,7 +2663,9 @@ export function App() {
                   onClick={() => setMobileTab('task')}
                 >
                   Task
-                  <span className="mobile-dashboard-badge">{selectedAgent ? 1 : 0}</span>
+                  {selectedAgent ? (
+                    <span className="mobile-dashboard-badge">1</span>
+                  ) : null}
                 </button>
               </div>
             )}

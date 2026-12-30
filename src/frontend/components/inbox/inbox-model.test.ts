@@ -304,6 +304,56 @@ describe('inbox-model', () => {
     expect(formatReconciliationLine(result.reconciliation)).toBe('0 blocking + 2 opinions wanted');
   });
 
+  test('formatReconciliationLine keeps the numeral for singular opinion wanted', () => {
+    expect(
+      formatReconciliationLine({ blockingCount: 1, opinionsWantedCount: 1, totalCount: 2 }),
+    ).toBe('1 blocking + 1 opinion wanted');
+    expect(
+      formatReconciliationLine({ blockingCount: 0, opinionsWantedCount: 1, totalCount: 1 }),
+    ).toBe('0 blocking + 1 opinion wanted');
+  });
+
+  test('ended-task opinion resolves agent labels and omits redundant Untitled task badge', () => {
+    const uuidA = '550e8400-e29b-41d4-a716-446655440001';
+    const uuidB = '550e8400-e29b-41d4-a716-446655440002';
+    const uuidC = '550e8400-e29b-41d4-a716-446655440003';
+
+    const result = buildUnifiedInboxItems({
+      agents: [
+        makeAgent({
+          agentId: 'agent-a',
+          taskId: uuidA,
+          taskName: 'Release prep',
+          projectDisplayLabel: 'kookr-ai/kookr',
+        }),
+        makeAgent({
+          agentId: 'agent-b',
+          taskId: uuidB,
+          taskName: undefined,
+          projectDisplayLabel: 'kookr-ai/kookr',
+        }),
+      ],
+      asks: [
+        makeAsk({ id: 'op-a', taskId: uuidA, taskName: undefined, taskEnded: true }),
+        makeAsk({ id: 'op-b', taskId: uuidB, taskName: undefined, taskEnded: true }),
+        makeAsk({ id: 'op-c', taskId: uuidC, taskName: undefined, taskEnded: true }),
+      ],
+      nowMs: NOW,
+    });
+
+    const opA = result.items.find((item) => item.id === 'opinion:op-a');
+    expect(opA?.projectLabel).toBe('Release prep');
+    expect(opA?.summary).toContain('Release prep');
+
+    const opB = result.items.find((item) => item.id === 'opinion:op-b');
+    expect(opB?.projectLabel).toBe('kookr-ai/kookr');
+    expect(opB?.summary).toContain('Untitled task');
+
+    const opC = result.items.find((item) => item.id === 'opinion:op-c');
+    expect(opC?.projectLabel).toBeUndefined();
+    expect(opC?.summary).toContain('Untitled task');
+  });
+
   test('humanizeInboxSummary strips raw tool-call syntax, JSON blobs, and ANSI codes', () => {
     expect(humanizeInboxSummary('\u001b[32mread_file /home/jean/src/app/Foo.tsx\u001b[0m')).toBe('Inspecting Foo.tsx');
     expect(humanizeInboxSummary('bash -lc "rm -rf /tmp/cache"')).toBe('Running shell command');

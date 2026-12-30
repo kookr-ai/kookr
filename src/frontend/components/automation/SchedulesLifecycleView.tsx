@@ -939,9 +939,11 @@ export function SchedulesLifecycleView({
                 </div>
               ) : (
                 <>
-                  {tab === 'paused' && partition.paused.length > 0 && (
+                  {tab === 'paused'
+                    && partition.paused.length > 0
+                    && pausedBreakdown.summary !== pausedBreakdown.label && (
                     <p className="w3-auto-kbd-hint tnum" data-testid="paused-tab-summary">
-                      {`${pausedBreakdown.summary} (${pausedBreakdown.label})`}
+                      {pausedBreakdown.summary}
                     </p>
                   )}
                   <ul className="w3-auto-card-list">

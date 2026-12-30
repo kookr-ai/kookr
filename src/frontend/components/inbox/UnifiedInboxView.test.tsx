@@ -637,4 +637,20 @@ describe('UnifiedInboxView', () => {
     expect(container.querySelector('[data-testid="inbox-approve-safe-confirm"]')).toBeNull();
     expect(onApproveSafe).not.toHaveBeenCalled();
   });
+
+  test('omits redundant Untitled task project badge on ended-task opinion cards', () => {
+    const rawUuid = '550e8400-e29b-41d4-a716-446655440099';
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          asks={[makeAsk({ id: 'op-untitled', taskId: rawUuid, taskName: undefined })]}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.querySelector('.inbox-card__project')).toBeNull();
+    expect(container.querySelector('.inbox-card__summary')?.textContent).toContain('Untitled task');
+  });
 });

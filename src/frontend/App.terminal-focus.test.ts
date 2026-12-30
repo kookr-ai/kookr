@@ -465,6 +465,31 @@ describe('App terminal focus mode', () => {
     expect(container.querySelector('[data-testid="project-sidebar"]')).not.toBeNull();
     expect(container.querySelector('.app')?.className).toBe('app app-mobile');
   });
+  test('omits the mobile Task tab badge when no task is selected and shows 1 when selected', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 });
+    useKookrStore.setState({ agents: [], selectedAgentId: null });
+
+    await act(async () => {
+      root.render(React.createElement(App));
+    });
+    const taskTab = await waitForElement<HTMLButtonElement>(container, '[data-testid="mobile-tab-task"]');
+    expect(taskTab.querySelector('.mobile-dashboard-badge')).toBeNull();
+    expect(taskTab.textContent?.trim()).toBe('Task');
+
+    const agent: AgentState = {
+      agentId: 'agent-mobile',
+      taskId: 'task-mobile',
+      taskName: 'Mobile Task',
+      events: [],
+      anomaly: null,
+      taskStatus: 'inProgress',
+    };
+    await act(async () => {
+      useKookrStore.setState({ agents: [agent], selectedAgentId: agent.agentId });
+    });
+    await flush();
+    expect(taskTab.querySelector('.mobile-dashboard-badge')?.textContent).toBe('1');
+  });
   test('a bare Enter outside any text field records the advance with the selected agent\'s turn state', async () => {
     const waiting: AgentState = {
       agentId: 'agent-waiting',
