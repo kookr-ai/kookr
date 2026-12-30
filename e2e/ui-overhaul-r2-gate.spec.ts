@@ -502,9 +502,10 @@ test.describe('R2 UI overhaul gate — Wave 3 active checks (I-10 lock)', () => 
     await page.keyboard.press('Control+Enter');
     await expect(drawer).toBeVisible();
 
-    // Switching to Playbooks tab renders the browser view without crashing.
+    // Switching to Playbooks tab renders the browser panel without crashing.
     await page.getByTestId('quick-launch-tab-playbooks').click();
     await expect(page.getByTestId('quick-launch-tab-playbooks')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('quick-launch-playbooks-panel')).toBeVisible();
   });
 
   test('[W3 I-09] 5-scope Ctrl+K quick-peek, 8 g-chords, and chord suppression while typing', async ({ page, request }) => {
@@ -519,13 +520,21 @@ test.describe('R2 UI overhaul gate — Wave 3 active checks (I-10 lock)', () => 
     await expect(page.locator('.cmd-peek-pane')).toBeVisible();
     await expect(page.locator('.cmd-chord-cell')).toHaveCount(8);
 
-    // Typing `g s` inside the palette input must NOT navigate away to /schedules.
-    await input.fill('g s');
+    // Typing `g s` via real keystrokes inside the palette input must NOT navigate away to /schedules.
+    await input.pressSequentially('g s');
     await expect(page.getByTestId('schedules-lifecycle-view')).toHaveCount(0);
 
-    // Verify all 5 scopes filter cleanly without crashing.
-    for (const prefix of ['@', '#', ':', '/', '>']) {
-      await input.fill(prefix);
+    // Verify all 5 scopes activate their scope pill and update Quick-Peek content cleanly.
+    const scopeChecks: Array<{ prefix: string; pillLabel: RegExp }> = [
+      { prefix: '@', pillLabel: /repos/i },
+      { prefix: '#', pillLabel: /tasks/i },
+      { prefix: ':', pillLabel: /prs/i },
+      { prefix: '/', pillLabel: /playbooks/i },
+      { prefix: '>', pillLabel: /verbs|actions|tools/i },
+    ];
+    for (const scope of scopeChecks) {
+      await input.fill(scope.prefix);
+      await expect(page.locator('.cmd-scope-pill[aria-pressed="true"], .cmd-scope-pill--active').first()).toContainText(scope.pillLabel);
       await expect(page.locator('.cmd-peek-pane')).toBeVisible();
     }
 
@@ -545,7 +554,7 @@ test.describe('R2 UI overhaul gate — Wave 3 active checks (I-10 lock)', () => 
     await page.keyboard.press('g');
     await page.keyboard.press('i');
     await expect(page.getByTestId('insights-view')).toBeVisible();
-    await expect(page.getByTestId('insights-parity-badge')).toContainText(/parity/i);
+    await expect(page.getByTestId('insights-parity-badge')).toContainText(/Cross-screen parity:\s*OK/i);
     await expect(page.getByTestId('insights-parity-diffs')).toHaveCount(0);
 
     await seedR2RealisticServer(request, page, { costDriftUsd: 12.5 });
@@ -606,19 +615,24 @@ test.describe('R2 UI overhaul gate — Wave 3 active checks (I-10 lock)', () => 
 
   test('[W3 I-10] banned spec-copy regex scan across rendered Wave 1-3 surfaces', async ({ page, request }) => {
     const BANNED_SPEC_COPY_RE =
-      /TITLE READABILITY|HIT TARGET FLOOR|0\.00 CLS|Max \d+ verbs|kill chord moved|\$ delta, not pp|\baria-describedby\b|4 breakpoints|92dvh sheet|dryRun toggle safe|rollback:\s*dryRun=true|\bWave [123]\b|n<5\s*·\s*no baseline|always above the fold|Non-blocking slide-over|2-line clamp|desktop \/ coarse touch floor|rail scroll never shifts|See GET \/api\/health\.|[📋↩👍👎]/i;
+      /TITLE READABILITY|HIT TARGET FLOOR|0\.00 CLS|Max \d+ verbs|kill chord moved|\$ delta, not pp|\baria-describedby\b|4 breakpoints|92dvh sheet|dryRun toggle safe|rollback:\s*dryRun=true|\bWave [123]\b|\bI-0\d\b|\bTODO\b|mock-[a-z0-9_-]+\.png|n<5\s*·\s*no baseline|always above the fold|Non-blocking slide-over|2-line clamp|desktop \/ coarse touch floor|rail scroll never shifts|See GET \/api\/health\.|[📋↩👍👎]/i;
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await seedR2RealisticServer(request, page);
     await page.goto('/');
     await expect(page.locator('.health-dot-connected')).toBeVisible();
 
-    const surfaces: Array<{ name: string; go: () => Promise<void> }> = [
+    const surfaces: Array<{ name: string; go: () => Promise<void>; done?: () => Promise<void> }> = [
       { name: 'landing', go: async () => {} },
+      { name: 'inbox', go: async () => { await page.keyboard.press('g'); await page.keyboard.press('h'); await expect(page.getByTestId('unified-inbox-view')).toBeVisible(); } },
       { name: 'schedules', go: async () => { await page.keyboard.press('g'); await page.keyboard.press('s'); await expect(page.getByTestId('schedules-lifecycle-view')).toBeVisible(); } },
       { name: 'insights', go: async () => { await page.keyboard.press('g'); await page.keyboard.press('i'); await expect(page.getByTestId('insights-view')).toBeVisible(); } },
       { name: 'verify', go: async () => { await page.keyboard.press('g'); await page.keyboard.press('v'); await expect(page.getByTestId('unverified-queue-view')).toBeVisible(); } },
-      { name: 'quick-launch', go: async () => { await page.keyboard.press('Alt+l'); await expect(page.locator('.quick-launch-drawer')).toBeVisible(); } },
+      { name: 'prs', go: async () => { await page.keyboard.press('g'); await page.keyboard.press('r'); await expect(page.locator('.fleet-pr-queue, [data-testid="fleet-pr-queue"]').first()).toBeVisible(); } },
+      { name: 'command-palette', go: async () => { await page.keyboard.press('Control+k'); await expect(page.getByTestId('command-palette-input')).toBeVisible(); }, done: async () => { await page.keyboard.press('Escape'); } },
+      { name: 'shortcuts-help', go: async () => { await page.keyboard.press('?'); await expect(page.getByTestId('shortcuts-chord-conflict-map')).toBeVisible(); }, done: async () => { await page.keyboard.press('Escape'); } },
+      { name: 'quick-launch-manual', go: async () => { await page.keyboard.press('Alt+l'); await expect(page.locator('.quick-launch-drawer')).toBeVisible(); await page.getByTestId('quick-launch-advanced').locator('summary').click(); } },
+      { name: 'quick-launch-playbooks', go: async () => { await page.getByTestId('quick-launch-tab-playbooks').click(); await expect(page.getByTestId('quick-launch-playbooks-panel')).toBeVisible(); }, done: async () => { await page.keyboard.press('Escape'); } },
     ];
 
     for (const surface of surfaces) {
@@ -626,6 +640,7 @@ test.describe('R2 UI overhaul gate — Wave 3 active checks (I-10 lock)', () => 
       const text = await page.evaluate(() => document.body.innerText);
       const hit = text.match(BANNED_SPEC_COPY_RE);
       expect(hit, `Banned spec/meta copy leaked on ${surface.name}: ${hit?.[0]}`).toBeNull();
+      if (surface.done) await surface.done();
     }
   });
 });

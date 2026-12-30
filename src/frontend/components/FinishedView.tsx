@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { isAnyGChordArmed } from '../design-system/keyboard-chords.js';
 import type { AgentState } from '../../shared/protocol.js';
 import { computeReceiptVerificationStats } from '../../shared/contracts/completion-receipt.js';
 import { buildReceiptFromAgent } from './CompletionReceiptCard.js';
@@ -412,6 +413,7 @@ export function FinishedView({
     }
 
     if (event.key === 'r' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (isAnyGChordArmed()) return;
       if (!peekedAgent || !onRetryTask) return;
       event.preventDefault();
       onRetryTask(peekedAgent);

@@ -1271,14 +1271,18 @@ export function App() {
         return;
       }
       if ((showOperations || modalBlocksShortcuts) && e.key !== 'Escape') {
+        gChordRef.current?.reset();
         return;
       }
       // Lucy covers the dashboard (her room, or the full-width sheet): a key pressed there must not act on a task
       // that is out of sight (bare Enter advancing, Alt+End completing, Escape deselecting and taking focus out of
       // her text box). Her own shortcuts (Talk, the room) are handled in AvatarDock and keep working.
       if (lucyCoversDashboard) {
+        gChordRef.current?.reset();
         return;
       }
+      // Suppress all dashboard shortcuts during IME composition.
+      if (e.isComposing) return;
       if (matchesShortcutAction(e, shortcutBindings, 'stt_toggle')) {
         e.preventDefault();
         // Voice shortcut toggles recording — target the right mic button.
@@ -1312,6 +1316,7 @@ export function App() {
         || confirmAction !== null
         || hasDashboardDialogOpen(dashboardRef.current);
       if (anyDialogOpen) {
+        gChordRef.current?.reset();
         // Still allow the self-toggling shortcuts to close the panel they own.
         if (activeModal === 'shortcuts' && matchesShortcutAction(e, shortcutBindings, 'toggle_shortcuts_help')) {
           if (!isEditableTarget(e.target) && !isEditableTarget(document.activeElement)) {
@@ -1379,8 +1384,6 @@ export function App() {
           }
         }
       }
-      // Suppress kill, cancel, and g-navigation chords during IME composition.
-      if (e.isComposing) return;
       // Explicitly ban Shift+X as a kill shortcut (Wave 1 I-03/I-04 safety invariant).
       if (isBannedKillChord(e)) {
         gChordRef.current?.reset();
@@ -1567,7 +1570,10 @@ export function App() {
       }
     }
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      gChordRef.current?.reset();
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [nextBottleneck, nextTask, advanceEmptyEnter, previousTask, send, shortcutBindings, modalBlocksShortcuts, activeModal, showCommandPalette, showAchievements, ossShowView, confirmAction, lucyCoversDashboard, showOperations, openModal, toggleModal, toggleCommandPaletteSafe, openCompleteConfirmation, toggleProjectSidebar, toggleTerminalFocusMode, selectProject, toggleAchievementsPanel, wideDetailActive, selectedAgent]);
 
   useEffect(() => {
@@ -2090,12 +2096,23 @@ export function App() {
   for (const a of agents) {
     if (!a.taskId || seenCommandTaskIds.has(a.taskId)) continue;
     seenCommandTaskIds.add(a.taskId);
+    const totalTokens = a.tokenUsage
+      ? a.tokenUsage.inputTokens + a.tokenUsage.outputTokens
+      : 0;
+    const tokenSummary = a.tokenUsage
+      ? `${totalTokens >= 1000 ? `${(totalTokens / 1000).toFixed(1)}k` : String(totalTokens)} tok`
+      : undefined;
     commandTasks.push({
       taskId: a.taskId,
       agentId: a.agentId,
       label: a.taskName ?? a.agentId,
       status: a.taskStatus,
       projectLabel: a.projectId,
+      cwd: a.cwd,
+      branch: a.gitBranch ?? undefined,
+      costUsd: a.tokenUsage?.costUsd,
+      tokenSummary,
+      anomalySummary: a.anomaly?.explanation,
     });
   }
   const commandFindings: CommandFindingItem[] = commandPaletteFindings.map((agent) => ({
@@ -2139,6 +2156,12 @@ export function App() {
               : pr.reviewDecision === 'review_required'
                 ? 'reviewing'
                 : 'open';
+      const failingChecks = pr.checks.filter((c) => c.conclusion === 'failure' || c.conclusion === 'timed_out').length;
+      const checksSummary = pr.checks.length > 0
+        ? failingChecks > 0
+          ? `${failingChecks}/${pr.checks.length} failing`
+          : `${pr.checks.length}/${pr.checks.length} ok`
+        : undefined;
       commandPrs.push({
         id,
         number: pr.ref.number,
@@ -2147,11 +2170,15 @@ export function App() {
         state: prState,
         url: pr.ref.url,
         branch: pr.branch,
+        mergeable: pr.mergeable,
+        reviewDecision: pr.reviewDecision ?? undefined,
+        checksSummary,
       });
     }
   }
   const commandPlaybooks: CommandPlaybookItem[] = playbooks.map((pb) => ({
     id: pb.id,
+    sourceCwd: pb.sourceCwd,
     label: pb.name,
     description: pb.description,
     tags: pb.tags,
@@ -2273,11 +2300,15 @@ export function App() {
       hardCapUsd: playbook.effectiveLoop?.costCapUsd ?? playbook.loop?.costCapUsd ?? null,
     });
     if (isLegacyLaunchDialogEnabled()) {
-      openBlankLaunch('playbook_drawer_legacy_flag');
+      setLaunchInitialTab('playbooks');
+      setLaunchPlaybookId(playbook.id);
+      setLaunchProjectCwd(playbook.cwd || playbook.sourceCwd || null);
+      track({ type: 'launch_dialog_opened', method: 'playbook_drawer_legacy_flag' });
+      openModal('launch');
       return;
     }
     openModal('quickLaunch');
-  }, [openBlankLaunch, openModal]);
+  }, [openModal]);
   const handleSelectRoute = useCallback((route: AppRoute) => {
     if (route === 'system') {
       // Direct route navigation resets stale deep-link Audit Log filters.
@@ -2828,7 +2859,7 @@ export function App() {
             if (pr.url && /^https?:\/\//i.test(pr.url)) window.open(pr.url, '_blank', 'noopener,noreferrer');
           }}
           onSelectPlaybook={(pb) => {
-            const match = playbooks.find((entry) => entry.id === pb.id);
+            const match = playbooks.find((entry) => entry.id === pb.id && (pb.sourceCwd === undefined || entry.sourceCwd === pb.sourceCwd));
             if (match) handleLaunchPlaybookInDrawer(match);
           }}
           onLaunchProject={handleLaunchProjectFromPalette}

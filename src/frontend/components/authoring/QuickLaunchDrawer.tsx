@@ -331,6 +331,10 @@ function QuickLaunchDrawerContent({
   }, [spawnCopied]);
 
   useEffect(() => {
+    setPendingCollisionKeepOpen(false);
+  }, [goal, repoId, agentType]);
+
+  useEffect(() => {
     if (collisionAlertNonce === 0) return;
     const openExistingBtn = drawerRef.current?.querySelector<HTMLButtonElement>(
       '[data-testid="launch-duplicate-open-existing"]',
@@ -500,6 +504,9 @@ function QuickLaunchDrawerContent({
       setCollisionAlertNonce((n) => n + 1);
       return;
     }
+    if (bypassCollisionGuard) {
+      setPendingCollisionKeepOpen(false);
+    }
 
     const trimmedEffort = effort.trim();
     const submission: QuickLaunchSubmission = {
@@ -563,11 +570,19 @@ function QuickLaunchDrawerContent({
     try {
       await copyText(built.command);
       setSpawnCopied(true);
+      const omitted: string[] = [];
+      if (model.trim()) omitted.push('model');
+      if (effort.trim()) omitted.push('effort');
+      if (effectiveNewWorktree) omitted.push('new worktree');
+      if (hardCapUsd !== null && hardCapUsd > 0) omitted.push('cost cap');
+      const omittedNote = omitted.length > 0
+        ? ` Note: CLI snippet omits ${omitted.join(', ')}.`
+        : '';
       useKookrStore.getState().handleAlert(
         '',
-        built.usedPromptFile
+        (built.usedPromptFile
           ? 'Copied kookr spawn command. Your prompt has quotes or shell tokens, so it is written to a file and passed with --prompt-file to keep it safe.'
-          : 'Copied kookr spawn command to the clipboard.',
+          : 'Copied kookr spawn command to the clipboard.') + omittedNote,
         'info',
       );
     } catch {

@@ -188,6 +188,7 @@ export interface CommandPrItem {
 
 export interface CommandPlaybookItem {
   id: string;
+  sourceCwd?: string;
   label: string;
   description?: string;
   tags?: string[];
