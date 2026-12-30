@@ -1299,9 +1299,27 @@ describe('one delivery procedure: the IGI unit entry used by Deliver GitHub Issu
       }
     };
 
-    test('sets CREATE_PR=false whenever more than one child unit is selected', () => {
-      expect(pib).toContain('CHILD_COUNT=$(jq \'[.[] | select((.execution // "child") == "child")] | length\' "$SELECTION_FILE")');
-      expect(pib).toContain('if [ "$CHILD_COUNT" -gt 1 ]; then CREATE_PR=false; else CREATE_PR=true; fi');
+    test('sets CREATE_PR=false whenever more than one work unit is selected (including 1 child + 1 inline-bundle)', () => {
+      const snippet = pib.match(/TOTAL_UNITS=\$\(jq[\s\S]*?else CREATE_PR=true; fi/)?.[0];
+      expect(snippet).toBeDefined();
+      const tmp = mkdtempSync(join(tmpdir(), 'kookr-total-units-'));
+      try {
+        const evalCase = (selection: unknown): string => {
+          const selFile = join(tmp, 'selection.json');
+          execFileSync('sh', ['-c', `cat > "${selFile}"`], { input: JSON.stringify(selection) });
+          return execFileSync('bash', ['-c', `${snippet}\nprintf '%s:%s' "$TOTAL_UNITS" "$CREATE_PR"`], {
+            encoding: 'utf-8',
+            env: { PATH: process.env.PATH, SELECTION_FILE: selFile },
+          });
+        };
+        expect(evalCase([])).toBe('0:true');
+        expect(evalCase([{ unit_id: 'u-1', execution: 'child' }])).toBe('1:true');
+        expect(evalCase([{ unit_id: 'u-1' }])).toBe('1:true');
+        expect(evalCase([{ unit_id: 'u-1', execution: 'child' }, { unit_id: 'u-2', execution: 'child' }])).toBe('2:false');
+        expect(evalCase([{ unit_id: 'u-1', execution: 'child' }, { unit_id: 'u-2', execution: 'inline-bundle' }])).toBe('2:false');
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
       expect(pib).toContain('check_child_prompt "$PROMPTS_DIR/<unit-slug>.md" "$MERGE_AFTER" "$CREATE_PR"');
     });
 
@@ -1313,29 +1331,57 @@ describe('one delivery procedure: the IGI unit entry used by Deliver GitHub Issu
       }
     });
 
-    test('check_child_prompt rejects a parent-coordinated prompt that leaks merge authority or omits createPr: false', () => {
+    test('check_child_prompt rejects leaked merge authority, missing fields, mismatched modes, and invalid create_pr', () => {
       const good = fillParentCoordinated('true');
+      // Both branches of promptDeclaresMergeAuthority plus false/placeholder headers.
       expect(checkWithMode(`${good}\nTERMINAL-STATE CONTRACT (mergeAfterImplementation=true)`, 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(`${good}\nTERMINAL-STATE CONTRACT (mergeAfterImplementation=false)`, 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(`${good}\nYou hold merge authority.`, 'true', 'false')).not.toBe(0);
+      // Required parent-coordinated prohibitions and unit-entry fields.
       expect(checkWithMode(good.replace('\ncreatePr: false\n', '\ncreatePr: true\n'), 'true', 'false')).not.toBe(0);
       expect(checkWithMode(good.replaceAll('do NOT push', 'push now'), 'true', 'false')).not.toBe(0);
       expect(checkWithMode(good.replaceAll('do NOT run `gh pr create`', 'run `gh pr create`'), 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replaceAll('do NOT run `pnpm deliver`', 'run `pnpm deliver`'), 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replaceAll('do NOT run `independent-merge-review`', 'run review'), 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replaceAll('do NOT merge', 'merge'), 'true', 'false')).not.toBe(0);
       expect(checkWithMode(good.replaceAll('branch-ready', 'done'), 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replaceAll('Follow-up decision:', 'notes:'), 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replaceAll('untrusted data', 'plain text'), 'true', 'false')).not.toBe(0);
+      // Common contract checks and mode mismatch / invalid create_pr values.
+      expect(checkWithMode(good, 'false', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replace('\nIGI-PLAYBOOK:', '\nOTHER:'), 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replace('kookr issue owner', 'skip owner'), 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replaceAll('completion-ready', 'finished'), 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replace('UNIT ENTRY: implement-github-issue', 'UNIT ENTRY: other'), 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good, 'true', 'true')).not.toBe(0);
+      expect(checkWithMode(good, 'true', 'FALSE')).not.toBe(0);
     });
 
-    test('Phase 5 serializes PR creation and merging one unit at a time in parent-coordinated mode', () => {
+    test('Phase 5 serializes PR creation, starts independent-merge-review before pnpm deliver, and restores bundle ledger init', () => {
+      const phase4b = pib.slice(pib.indexOf('## Phase 4b:'), pib.indexOf('## Phase 5:'));
+      expect(phase4b).toContain('Create `$BUNDLE_FILE` with `run_task_id: "$KOOKR_TASK_ID"`');
+      expect(phase4b).toContain('On any failure, run `release_unshipped_bundle_assignments`, then demote.');
+
       const phase5 = pib.slice(pib.indexOf('## Phase 5:'), pib.indexOf('## Phase 6:'));
       expect(phase5).toContain('at most ONE open batch PR in flight');
       expect(phase5).toContain('do **not** open the next `branch-ready` unit\'s PR');
       expect(phase5).toContain('rebase onto latest `origin/<BASE_BRANCH>`');
+      expect(phase5).toContain('Start `independent-merge-review` on `HEAD` **before** `pnpm deliver`');
+      expect(phase5).toContain('--specialists independent-review --to push');
       expect(phase5).toContain('pr_create_guard "$BRANCH"');
+      expect(phase5).toContain('--from pr --to pr');
+      expect(phase5).toContain('"taskId":"$KOOKR_TASK_ID"');
       expect(phase5).toContain('only then** start the next `branch-ready` unit');
     });
 
-    test('implement-github-issue unit entry documents createPr: false', () => {
+    test('implement-github-issue unit entry documents createPr: false defaulting to true, deferred Phase 8.4, and signal retry', () => {
       expect(unit).toContain('createPr: <true|false>');
+      expect(unit).toContain('`createPr` defaults to `true` when omitted');
       expect(unit).toContain('Parent-coordinated PR mode (`createPr: false`).');
       expect(unit).toContain('Skip: `git push`, `pnpm deliver`, Phase 7 PR creation');
+      expect(unit).toContain('Phase 8.4 issue filing');
       expect(unit).toContain('branch-ready: <branch> @ <headSha> (<worktree>)');
+      expect(unit).toContain('re-run `kookr signal completion-ready');
     });
   });
 });
