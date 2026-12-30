@@ -532,4 +532,44 @@ describe('inbox-model', () => {
     expect(kookrPr.secondaryActionLabel).toBeUndefined();
     expect(result.items.find((item) => item.id === 'schedule:paused')?.isGlobal).toBe(true);
   });
+
+  test('excludes coordinator findings whose live task belongs to another project even when taskIds[0] ended', () => {
+    const result = buildUnifiedInboxItems({
+      findings: [],
+      agents: [
+        makeAgent({
+          agentId: 'other-agent',
+          taskId: 'task-other',
+          projectId: 'github.com/jeanibarz/tactiswarm-jepa',
+          projectDisplayLabel: 'tactiswarm-jepa',
+        }),
+      ],
+      coordinator: {
+        findings: [
+          {
+            id: 'cf-cross-repo',
+            kind: 'duplicate_cluster',
+            title: 'Cluster across ended and live task',
+            taskIds: ['task-ended', 'task-other'],
+            evidenceCount: 2,
+          },
+          {
+            id: 'cf-unlinked',
+            kind: 'orphan_blocker',
+            title: 'Unlinked orphan finding',
+            taskIds: ['task-gone'],
+            evidenceCount: 1,
+          },
+        ],
+        summary: { activeFindings: 2 },
+      } as unknown as Parameters<typeof buildUnifiedInboxItems>[0]['coordinator'],
+      selectedProject: 'github.com/kookr-ai/kookr',
+      nowMs: NOW,
+    });
+
+    const ids = result.items.map((item) => item.id);
+    expect(ids).not.toContain('coordinator:cf-cross-repo');
+    expect(ids).toContain('coordinator:cf-unlinked');
+    expect(result.items.find((item) => item.id === 'coordinator:cf-unlinked')?.isGlobal).toBe(true);
+  });
 });

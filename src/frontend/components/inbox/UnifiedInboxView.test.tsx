@@ -942,4 +942,57 @@ describe('UnifiedInboxView', () => {
     });
     expect(onClearProjectScope).toHaveBeenCalledTimes(1);
   });
+
+  test('clears pendingClosePrItem confirm bar when project scope changes', () => {
+    const githubState = {
+      't-kookr': {
+        taskId: 't-kookr',
+        issues: [],
+        prs: [{
+          ref: { owner: 'kookr-ai', repo: 'kookr', number: 42, url: 'https://github.com/kookr-ai/kookr/pull/42', taskId: 't-kookr' },
+          title: 'Fix confirm bar',
+          status: 'open' as const,
+          mergeable: 'MERGEABLE' as const,
+          reviewDecision: null,
+          unresolvedThreads: [],
+          totalComments: 0,
+          checks: [{ name: 'vitest', status: 'completed' as const, conclusion: 'failure' as const }],
+          lastFetchedAt: new Date(NOW - 5_000),
+        }],
+      },
+    };
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          findings={[]}
+          agents={[]}
+          githubState={githubState}
+          selectedProject="github.com/kookr-ai/kookr"
+          selectedProjectLabel="kookr-ai/kookr"
+          onCommitClosePr={vi.fn()}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-card-guarded-close-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="inbox-close-pr-confirm"]')).not.toBeNull();
+
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          findings={[]}
+          agents={[]}
+          githubState={githubState}
+          selectedProject="github.com/other/repo"
+          selectedProjectLabel="other/repo"
+          onCommitClosePr={vi.fn()}
+          nowMs={NOW}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="inbox-close-pr-confirm"]')).toBeNull();
+  });
 });

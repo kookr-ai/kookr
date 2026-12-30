@@ -318,6 +318,16 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       return computeReconciliationCounts(visibleItems);
     }, [activeIgnoredCount, inboxData.reconciliation, undoBar, visibleItems]);
 
+    useEffect(() => {
+      setPendingClosePrItem(null);
+    }, [selectedProject]);
+
+    useEffect(() => {
+      if (pendingClosePrItem && !visibleItems.some((item) => item.id === pendingClosePrItem.id)) {
+        setPendingClosePrItem(null);
+      }
+    }, [pendingClosePrItem, visibleItems]);
+
     const toggleAskExpanded = useCallback((askId: string) => {
       setExpandedAskIds((prev) => {
         const next = new Set(prev);

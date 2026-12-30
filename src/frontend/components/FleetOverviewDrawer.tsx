@@ -115,6 +115,7 @@ export function FleetOverviewDrawer({
       (agent) => agent.taskStatus === 'inProgress' || agent.launchStartedAt !== undefined,
     ).length;
     const todayPrCount = projectSummaries.reduce((sum, project) => sum + project.todayPrCount, 0);
+    let cappedTodayPrCount = 0;
     let totalDailyLimit = 0;
     let hasDailyLimit = false;
     let openIssues = 0;
@@ -123,6 +124,7 @@ export function FleetOverviewDrawer({
     for (const project of projectSummaries) {
       if (project.dailyLimit !== undefined && Number.isFinite(project.dailyLimit) && project.dailyLimit > 0) {
         totalDailyLimit += project.dailyLimit;
+        cappedTodayPrCount += project.todayPrCount;
         hasDailyLimit = true;
       }
       if (project.repoHealth && Number.isFinite(project.repoHealth.openIssues)) {
@@ -136,6 +138,7 @@ export function FleetOverviewDrawer({
       repoCount: projectSummaries.length,
       activeAgents,
       todayPrCount,
+      cappedTodayPrCount,
       dailyLimit: hasDailyLimit ? totalDailyLimit : undefined,
       openIssues,
       hasRepoHealthIssues,
@@ -167,9 +170,9 @@ export function FleetOverviewDrawer({
     ? `${stats.trackedCount} tracked repo${stats.trackedCount === 1 ? '' : 's'} · Fleet inspector`
     : `${stats.repoCount} repo${stats.repoCount === 1 ? '' : 's'} · Fleet inspector`;
 
-  const atLimit = stats.dailyLimit !== undefined && stats.todayPrCount >= stats.dailyLimit;
+  const atLimit = stats.dailyLimit !== undefined && stats.cappedTodayPrCount >= stats.dailyLimit;
   const limitPct = stats.dailyLimit
-    ? Math.min(100, Math.round((stats.todayPrCount / stats.dailyLimit) * 100))
+    ? Math.min(100, Math.round((stats.cappedTodayPrCount / stats.dailyLimit) * 100))
     : 0;
 
   const visibleAgents = tasksExpanded ? recentAgents : recentAgents.slice(0, COLLAPSED_AGENT_COUNT);
@@ -234,15 +237,15 @@ export function FleetOverviewDrawer({
                 <span
                   className="project-drawer-meter"
                   role="progressbar"
-                  aria-valuenow={stats.todayPrCount}
+                  aria-valuenow={stats.cappedTodayPrCount}
                   aria-valuemin={0}
                   aria-valuemax={stats.dailyLimit}
-                  aria-label={`${stats.todayPrCount} of ${stats.dailyLimit} daily PRs${atLimit ? ' (limit reached)' : ''}`}
+                  aria-label={`${stats.cappedTodayPrCount} of ${stats.dailyLimit} daily PRs on capped repos${atLimit ? ' (limit reached)' : ''}`}
                 >
                   <span className="project-drawer-meter-track">
                     <span className="project-drawer-meter-fill" style={{ width: `${limitPct}%` }} />
                   </span>
-                  <span className="project-drawer-meter-text">{stats.todayPrCount}/{stats.dailyLimit}</span>
+                  <span className="project-drawer-meter-text">{stats.cappedTodayPrCount}/{stats.dailyLimit}</span>
                 </span>
               ) : (
                 stats.todayPrCount

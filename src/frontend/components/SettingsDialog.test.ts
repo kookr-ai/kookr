@@ -2218,4 +2218,49 @@ describe('SettingsDialog R3 structural & persistence clarity (I-02)', () => {
     expect(targeted).not.toBeNull();
     expect(targeted!.classList.contains('settings-anchor--targeted')).toBe(true);
   });
+
+  test('keeps unsaved General count visible on Hooks tab and cancels pending debounced save on Close', async () => {
+    await flush();
+    vi.useFakeTimers();
+    try {
+      const fetchSpy = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+      const input = container.querySelector<HTMLInputElement>('input[type="number"]');
+      expect(input).not.toBeNull();
+      const saveCallsBefore = fetchSpy.mock.calls.filter(([, init]) => {
+        const method = (init as RequestInit | undefined)?.method;
+        return method === 'PUT' || method === 'PATCH';
+      }).length;
+
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(input, '45');
+        input!.dispatchEvent(new Event('input', { bubbles: true }));
+        input!.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('#settings-tab-hooks')!.click();
+      });
+      await vi.advanceTimersByTimeAsync(50);
+
+      const footer = container.querySelector('[data-testid="settings-dialog-footer"]');
+      expect(footer?.textContent).toContain('Read-only');
+      expect(footer?.textContent).toContain('unsaved on General');
+
+      const closeBtn = Array.from(footer!.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Close');
+      expect(closeBtn).toBeDefined();
+      await act(async () => {
+        closeBtn!.click();
+      });
+
+      await vi.advanceTimersByTimeAsync(1000);
+      const saveCallsAfter = fetchSpy.mock.calls.filter(([, init]) => {
+        const method = (init as RequestInit | undefined)?.method;
+        return method === 'PUT' || method === 'PATCH';
+      }).length;
+      expect(saveCallsAfter).toBe(saveCallsBefore);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

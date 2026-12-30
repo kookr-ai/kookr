@@ -673,11 +673,19 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
 
   // 6. Coordinator findings (included EVEN when no matching live agent exists).
   for (const finding of input.coordinator?.findings ?? []) {
-    const linkedTaskId = finding.taskIds[0];
-    const matchedAgent = linkedTaskId ? agentByTaskId.get(linkedTaskId) : undefined;
-    if (selectedProject && matchedAgent?.projectId && !matchesSelectedProject(selectedProject, [matchedAgent.projectId])) {
+    const resolvedAgents = finding.taskIds
+      .map((id) => agentByTaskId.get(id))
+      .filter((agent): agent is AgentState => Boolean(agent));
+    const resolvedProjectIds = Array.from(
+      new Set(resolvedAgents.map((agent) => agent.projectId).filter((id): id is string => Boolean(id))),
+    );
+    if (selectedProject && resolvedProjectIds.length > 0 && !matchesSelectedProject(selectedProject, resolvedProjectIds)) {
       continue;
     }
+    const linkedTaskId = finding.taskIds[0];
+    const matchedAgent = resolvedAgents.find((agent) =>
+      selectedProject ? Boolean(agent.projectId && matchesSelectedProject(selectedProject, [agent.projectId])) : true,
+    ) ?? resolvedAgents[0];
     const humanizedTitle = humanizeInboxSummary(finding.title);
     const missingLiveAgent = !matchedAgent;
     const kindLabel = finding.kind === 'duplicate_cluster' ? 'Duplicates' : 'Orphan Blocker';
@@ -694,8 +702,8 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
         : `${finding.evidenceCount} evidence item${finding.evidenceCount === 1 ? '' : 's'} across ${finding.taskIds.length} task${finding.taskIds.length === 1 ? '' : 's'}`,
       rawDetail: finding.title !== humanizedTitle ? finding.title : undefined,
       ...(linkedTaskId ? { taskId: linkedTaskId } : {}),
-      ...(matchedAgent?.projectId ? { projectId: matchedAgent.projectId } : { isGlobal: true }),
-      projectLabel: matchedAgent?.projectDisplayLabel ?? matchedAgent?.projectId ?? 'coordinator',
+      ...(resolvedProjectIds.length > 0 ? { projectId: matchedAgent?.projectId ?? resolvedProjectIds[0] } : { isGlobal: true }),
+      projectLabel: matchedAgent?.projectDisplayLabel ?? matchedAgent?.projectId ?? resolvedProjectIds[0] ?? 'coordinator',
       coordinatorFindingId: finding.id,
       riskLevel: 'elevated',
       primaryActionLabel: linkedTaskId ? 'Open Task' : 'Open Coordinator',

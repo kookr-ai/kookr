@@ -167,4 +167,28 @@ describe('FleetOverviewDrawer', () => {
     });
     expect(container.querySelectorAll('.project-drawer-task')).toHaveLength(5);
   });
+
+  test('computes Today PR cap strictly across capped repos without counting uncapped repo PRs', () => {
+    act(() => {
+      root.render(
+        <FleetOverviewDrawer
+          projectSummaries={[
+            makeProject({ project: 'github.com/a/capped', todayPrCount: 2, dailyLimit: 5 }),
+            makeProject({ project: 'github.com/b/uncapped', todayPrCount: 4, dailyLimit: undefined }),
+          ]}
+          agents={[]}
+          schedulesCount={0}
+          enabledSchedulesCount={0}
+          needsYouCount={0}
+          findingsCount={0}
+        />,
+      );
+    });
+
+    const meter = container.querySelector('.project-drawer-meter');
+    expect(meter?.getAttribute('aria-valuenow')).toBe('2');
+    expect(meter?.getAttribute('aria-valuemax')).toBe('5');
+    expect(meter?.textContent).toBe('2/5');
+    expect(container.querySelector('.project-drawer-stat-row.at-limit')).toBeNull();
+  });
 });

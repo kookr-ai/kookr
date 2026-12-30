@@ -760,6 +760,12 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
   const sound = useSoundPreference();
   const terminalEmptyEnterAdvance = useTerminalEmptyEnterAdvance();
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+  }, []);
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<SettingsTab, HTMLButtonElement | null>>({
@@ -1357,7 +1363,7 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
     tabRefs.current[nextTab]?.focus();
   }
 
-  useEscapeToClose(onClose);
+  useEscapeToClose(handleCloseDialog);
   const changedFields = getChangedSettingsKeys(savedBaseline, settings);
   const dirtyCount = changedFields.length;
   const isDirectActionTab = activeTab !== 'general';
@@ -1365,12 +1371,22 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
   const footerStatusText = showDirtyActions
     ? `• ${dirtyCount} unsaved change${dirtyCount === 1 ? '' : 's'} · writes to System > Audit Log`
     : activeTab === 'hooks'
-      ? 'Read-only — injected into launched agents'
+      ? dirtyCount > 0
+        ? `Read-only — injected into launched agents · ${dirtyCount} unsaved on General`
+        : 'Read-only — injected into launched agents'
       : isDirectActionTab
         ? dirtyCount > 0
           ? `Direct actions — changes apply immediately · ${dirtyCount} unsaved on General`
           : 'Direct actions — changes apply immediately'
         : 'Auto-saved';
+
+  function handleCloseDialog() {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    onClose();
+  }
 
   function handleCancel() {
     if (debounceRef.current) {
@@ -1401,7 +1417,7 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
   const shortcutConflicts = findShortcutConflicts(resolvedShortcuts);
 
   return (
-    <div className="dialog-overlay" onClick={onClose}>
+    <div className="dialog-overlay" onClick={handleCloseDialog}>
       <div
         ref={dialogRef}
         className="dialog settings-dialog"
@@ -1413,7 +1429,7 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
       >
         <div className="dialog-header">
           <h3 id="settings-dialog-title">Settings</h3>
-          <button ref={closeButtonRef} className="dialog-close" onClick={onClose} aria-label="Close">&times;</button>
+          <button ref={closeButtonRef} className="dialog-close" onClick={handleCloseDialog} aria-label="Close">&times;</button>
         </div>
         <div className="settings-dialog-shell">
           <nav className="settings-dialog-nav" aria-label="Settings navigation">
@@ -2503,7 +2519,7 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
                 </button>
               </>
             ) : (
-              <button type="button" className="btn-secondary" onClick={onClose}>
+              <button type="button" className="btn-secondary" onClick={handleCloseDialog}>
                 Close
               </button>
             )}
