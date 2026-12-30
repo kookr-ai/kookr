@@ -1093,34 +1093,12 @@ export function App() {
   // separate boolean since it can co-exist with a modal.
   const modalBlocksShortcuts = activeModal === 'bugReport' || activeModal === 'shareViewer';
 
-  // Shared opener for Ctrl+K and the TopBar trigger. Because --z-palette (500)
-  // sits below --z-modal (600)+ in the canonical 7-tier ladder, never mount the
-  // Command Bus hidden behind any blocking or non-activeModal overlay.
+  // Shared opener for Ctrl+K and the TopBar trigger. Legacy --z-command-palette
+  // sits at 690 (above modals 600-660, below toasts 700), matching #4154/#4166/#4361
+  // so Ctrl+K always opens visibly over dialogs without discarding unsaved form edits.
   const toggleCommandPaletteSafe = useCallback(() => {
-    if (showCommandPalette) {
-      setShowCommandPalette(false);
-      return;
-    }
-    if (confirmAction !== null) return;
-    if (hasDashboardDialogOpen(dashboardRef.current)) return;
-    if (document.querySelector('.wisdom-review-overlay, .onboarding-overlay')) return;
-    if (showOperations) closeOperations();
-    if (activeModal !== null) closeModal();
-    if (showAchievements) toggleAchievementsPanel();
-    if (ossShowView) closeOssView();
-    setShowCommandPalette(true);
-  }, [
-    activeModal,
-    closeModal,
-    closeOperations,
-    closeOssView,
-    confirmAction,
-    ossShowView,
-    showAchievements,
-    showCommandPalette,
-    showOperations,
-    toggleAchievementsPanel,
-  ]);
+    setShowCommandPalette((value) => !value);
+  }, []);
 
   // Keyboard shortcuts
   useEffect(() => {

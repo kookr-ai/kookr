@@ -79,15 +79,24 @@ describe('App connection banner', () => {
   });
 
   test('mounts the accessible connection banner in the dashboard shell while disconnected', async () => {
-    await act(async () => {
-      root.render(React.createElement(App));
-    });
-    await flush();
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        root.render(React.createElement(App));
+      });
+      // Startup grace avoids a 39px CLS flash during initial WebSocket handshake.
+      expect(container.querySelector('[data-testid="connection-banner"]')).toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(1250);
+      });
 
-    const banner = container.querySelector<HTMLElement>('[data-testid="connection-banner"]');
-    expect(banner).not.toBeNull();
-    expect(banner?.getAttribute('role')).toBe('status');
-    expect(banner?.getAttribute('aria-live')).toBe('polite');
-    expect(banner?.textContent).toContain('Dashboard data may be stale');
+      const banner = container.querySelector<HTMLElement>('[data-testid="connection-banner"]');
+      expect(banner).not.toBeNull();
+      expect(banner?.getAttribute('role')).toBe('status');
+      expect(banner?.getAttribute('aria-live')).toBe('polite');
+      expect(banner?.textContent).toContain('Dashboard data may be stale');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -68,9 +68,9 @@
     --z-toast: 700;    /* Undo / critical notifications */
 
     /* Legacy alias mapping onto the canonical 7-tier ladder.
-     * Note: legacy --z-command-palette maps to --z-palette (500) so the
-     * 7-tier Escape stack (Modal -> Drawer -> Palette -> Peek) matches the
-     * visual stacking order once migrated. */
+     * `--z-command-palette` stays above legacy modals/overlays (690 < --z-toast 700)
+     * so Cmd/Ctrl+K can open visibly over OperationsPanel, OnboardingTour, and
+     * Settings without discarding unsaved form edits (issues #4154, #4166, #4361). */
     --z-dock: var(--z-base);
     --z-bubble: var(--z-sticky);
     --z-bubble-raised: calc(var(--z-sticky) + 10);
@@ -80,13 +80,13 @@
     --z-dropdown: var(--z-popover);
     --z-menu: var(--z-popover);
     --z-debug-panel: var(--z-drawer);
-    --z-command-palette: var(--z-palette);
     --z-modal-raised: calc(var(--z-modal) + 10);
     --z-hint: calc(var(--z-modal) + 20);
     --z-fullscreen: calc(var(--z-modal) + 30);
     --z-fullscreen-raised: calc(var(--z-modal) + 40);
     --z-banner: calc(var(--z-modal) + 50);
     --z-banner-dialog: calc(var(--z-modal) + 60);
+    --z-command-palette: calc(var(--z-toast) - 10);
     --z-tooltip: var(--z-toast);
     --z-skip-link: calc(var(--z-toast) + 10);
 
