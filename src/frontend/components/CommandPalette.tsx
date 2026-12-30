@@ -749,7 +749,8 @@ function CommandQuickPeek({
 
   if (item.kind === 'project' || item.kind === 'projectLaunch') {
     const { project } = item;
-    const repoNameLower = project.displayName.toLowerCase();
+    const rawDisplay = project.displayName.toLowerCase().trim();
+    const repoNameLower = rawDisplay.includes('/') ? rawDisplay.slice(rawDisplay.lastIndexOf('/') + 1) : rawDisplay;
     const repoMatches = (raw: string): boolean => {
       const value = raw.toLowerCase().trim();
       if (!value) return false;

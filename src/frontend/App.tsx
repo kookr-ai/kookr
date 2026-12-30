@@ -650,7 +650,6 @@ export function App() {
     githubState,
     schedules,
     connected,
-    circuitBreakers,
   } = useKookrStore(useShallow((state) => ({
     agents: state.agents,
     agentsHydrated: state.agentsHydrated,
@@ -696,7 +695,6 @@ export function App() {
     githubState: state.githubState,
     schedules: state.schedules,
     connected: state.connected,
-    circuitBreakers: state.circuitBreakers,
   })));
   const systemAttentionReasons = useSystemAttentionReasons();
 
@@ -1095,23 +1093,43 @@ export function App() {
   // separate boolean since it can co-exist with a modal.
   const modalBlocksShortcuts = activeModal === 'bugReport' || activeModal === 'shareViewer';
 
+  // Shared opener for Ctrl+K and the TopBar trigger. Because --z-palette (500)
+  // sits below --z-modal (600)+ in the canonical 7-tier ladder, never mount the
+  // Command Bus hidden behind any blocking or non-activeModal overlay.
+  const toggleCommandPaletteSafe = useCallback(() => {
+    if (showCommandPalette) {
+      setShowCommandPalette(false);
+      return;
+    }
+    if (confirmAction !== null) return;
+    if (hasDashboardDialogOpen(dashboardRef.current)) return;
+    if (document.querySelector('.wisdom-review-overlay, .onboarding-overlay')) return;
+    if (showOperations) closeOperations();
+    if (activeModal !== null) closeModal();
+    if (showAchievements) toggleAchievementsPanel();
+    if (ossShowView) closeOssView();
+    setShowCommandPalette(true);
+  }, [
+    activeModal,
+    closeModal,
+    closeOperations,
+    closeOssView,
+    confirmAction,
+    ossShowView,
+    showAchievements,
+    showCommandPalette,
+    showOperations,
+    toggleAchievementsPanel,
+  ]);
+
   // Keyboard shortcuts
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       // ⌘K / Ctrl+K toggles the command palette from anywhere — including while
       // typing in a field — so it must run before the dialog/composition guards.
-      // Because --z-modal (600) sits above --z-palette (500) in the canonical 7-tier
-      // ladder, never open the palette hidden behind a blocking overlay: refuse
-      // during destructive confirm dialogs, and close non-confirm views first.
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
-        if (!showCommandPalette) {
-          if (confirmAction !== null) return;
-          if (activeModal !== null) closeModal();
-          if (showAchievements) toggleAchievementsPanel();
-          if (ossShowView) closeOssView();
-        }
-        setShowCommandPalette((value) => !value);
+        toggleCommandPaletteSafe();
         return;
       }
       if ((showOperations || modalBlocksShortcuts) && e.key !== 'Escape') {
@@ -1408,7 +1426,7 @@ export function App() {
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [nextBottleneck, nextTask, advanceEmptyEnter, previousTask, send, shortcutBindings, modalBlocksShortcuts, activeModal, closeModal, showCommandPalette, showAchievements, ossShowView, closeOssView, confirmAction, lucyCoversDashboard, showOperations, openModal, toggleModal, openCompleteConfirmation, toggleProjectSidebar, toggleTerminalFocusMode, selectProject, toggleAchievementsPanel, wideDetailActive, selectedAgent]);
+  }, [nextBottleneck, nextTask, advanceEmptyEnter, previousTask, send, shortcutBindings, modalBlocksShortcuts, activeModal, showCommandPalette, showAchievements, ossShowView, confirmAction, lucyCoversDashboard, showOperations, openModal, toggleModal, toggleCommandPaletteSafe, openCompleteConfirmation, toggleProjectSidebar, toggleTerminalFocusMode, selectProject, toggleAchievementsPanel, wideDetailActive, selectedAgent]);
 
   useEffect(() => {
     if (!selectedProject || !agentsHydrated || !projectSummariesHydrated) return;
@@ -2139,7 +2157,7 @@ export function App() {
           compact={isMobileViewport}
           onLaunch={() => openBlankLaunch('button')}
           readOnly={isViewer}
-          onCommandPalette={() => setShowCommandPalette(true)}
+          onCommandPalette={toggleCommandPaletteSafe}
           onOpenPluginManager={() => openModal('pluginManager')}
           scheduleHintActive={scheduleHintActive}
           onOperations={toggleOperations}

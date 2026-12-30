@@ -506,6 +506,20 @@
     width: 100%;
     max-width: 100%;
     position: relative;
+    /* Clear legacy `container: topbar / inline-size` so layout containment does
+       not trap .system-popover/.bypass-popover or break mobile fixed positioning. */
+    container: none;
+    contain: none;
+  }
+
+  @media (max-width: 1180px) {
+    .topbar .queue-text-full {
+      display: none;
+    }
+
+    .topbar .queue-text-short {
+      display: inline;
+    }
   }
 
   .topbar.compact {
@@ -686,6 +700,7 @@
   .system-popover {
     position: absolute;
     top: calc(100% + 6px);
+    left: auto;
     right: 0;
     width: min(380px, calc(100vw - 24px));
     max-height: calc(100dvh - 72px);
