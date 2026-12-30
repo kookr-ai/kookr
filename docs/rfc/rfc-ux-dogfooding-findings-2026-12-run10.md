@@ -1,0 +1,213 @@
+# RFC: UX Dogfooding Findings — December 2026, run 10
+
+- **Status**: Draft (living document — updated through Phase 4 implementation)
+- **Author**: Antigravity (Gemini Helium), dogfooding session on the operator's live dashboard
+- **Date**: 2026-12-30 (clock times are UTC)
+- **Base**: `origin/main` @ `8da59fd6a` (also `origin/staging` and production on port 4800)
+- **Focus**: none given — broad pass over freshly merged Round 2 UI/UX overhaul Waves 1–3 (`#4737`–`#4739`), Wave 1–3 overhaul (`#4726`–`#4728`), QuickLaunch cap/worktree (`#4733`), audit/breakers (`#4734`), and mark-not-complete hold (`#4717`), plus live API/CLI cross-checks and `#4589` reconciliation
+- **Method**: Read-only Playwright walkthrough of `http://127.0.0.1:4800` at desktop (`1440×900`, `deviceScaleFactor: 2`) and mobile (`390×844`, `deviceScaleFactor: 2`) using headed Chromium under `xvfb-run` with audio muted/disabled; live API cross-checks (`/api/snapshot`, `/api/tasks`, `/api/tasks?view=compact`, `/api/projects`, `/api/projects/sidebar`, `/api/health`, `/api/schedules`, `/api/asks`, `/api/outcome-ledger`, `/api/cost-comparison`); CLI checks (`kookr status`, `kookr peek`); invalid-input launch test (`POST /api/tasks` with nonexistent `cwd`); and source root-cause reading in this worktree cut from `origin/main`. No autonomous task was launched into the operator's live fleet (23 projects have automation paused; all 56 schedules are paused).
+
+## Summary
+
+The Round 2 overhaul visually transformed the dashboard: zero console errors, zero failed network requests, zero horizontal overflow on desktop and mobile, crisp dark hierarchy, a 5-scope `Ctrl+K` command bus, and honest detector-quarantine cards. The main friction now sits in **data parity across the new views** (Insights shows a live red parity mismatch and divides Claude-only spend by all-agent completions, producing `$1.71` instead of `~$18.33`), **three sharp CSS/layout regressions** (a `194px`-wide cwd input in a `900px` Launch dialog, a right-clipped System popover, and `Ctrl+K` `: PRs` titles colliding with status badges), and **status/CLI omissions** (`kookr status` drops `completionHeld`, `session-health.ts` checks `browserStalled` before `waitingOnOwnWork`, the System page omits `quota_poller:backoff`, and `NEXT SCHEDULED` displays a paused schedule when all 56 are paused).
+
+## Findings
+
+### R10-F1. Insights displays a live red `Parity mismatch` (`pricedTaskCount` expected `203`, got `23`) — severity: high
+
+**What the operator sees.** Opening **Insights** (`7d` window) displays a red banner:
+`Parity mismatch (1 check failed) — pricedTaskCount expected 203, got 23 — Priced task counts differ (ledger 203 vs cost 23).`
+Screenshot: `/tmp/kookr-ux-shots/route-insights.png`.
+
+**Live API evidence.**
+- `GET /api/outcome-ledger?window=7d`: `quality.costKnownTasks: 203`, `byAgent`: `agy-cli` `taskCount: 185, totalKnownCostUsd: 0, costCoverage: 0.973` (180 tasks), `claude-code` `taskCount: 32, totalKnownCostUsd: 311.65, costCoverage: 0.71875` (23 tasks).
+- `GET /api/cost-comparison?window=7d`: `aggregate` contains only `claude-code` (`taskCount: 32, pricedTaskCount: 23, totalCostUsd: 311.65`, `coverage.excludedTaskCount: 9`).
+
+**Root cause.** Three modules disagree on whether unpriced `agy-cli`/`grok-build` runs recording `costUsd: 0` are "priced":
+1. `src/core/outcome-ledger.ts:56-59, 220-227, 421` defines `HONEST_ZERO_BILLING_AGENTS = new Set(['agy-cli', 'grok-build'])`, skips flagging them as `zero_cost`, and counts their `0` in `costKnownTasks` (`180 + 23 = 203`).
+2. `src/core/cost-comparison-aggregator.ts` only aggregates `claude-code` and `codex-cli` (`23`).
+3. `src/frontend/components/insights/insights-metrics.ts:488-499` compares `ledgerPricedCount` (`203`) directly against `comparisonPricedCount` (`23`) with no scoping to metered/priced-eligible agents.
+
+**Suggested fix.** Align the parity check to compare priced task counts over the same metered agent set (or exclude `HONEST_ZERO_BILLING_AGENTS` from `ledgerPricedCount` when comparing against `cost-comparison`), and show a clear non-error breakdown (`23 metered priced · 180 unpriced AGY`).
+
+### R10-F2. Insights `$ / COMPLETED (PRICED)` divides Claude-only spend by all-agent completions (`$1.71` vs `~$18.33`) — severity: high
+
+**What the operator sees.** On **Insights** (`7d` window):
+- `COMPLETED (7D)`: `91%` (`182 / 200 · verified 6 (3%)`)
+- `PRICED SPEND (CLAUDE)`: `$311.65`
+- `$ / COMPLETED (PRICED)`: **`$1.71`** with badge **`n=23`**
+
+`$311.65 / 182 = $1.71`, which understates Claude's actual spend per completed Claude task (`$311.65 / 17 = $18.33`) by **>10×** (and per priced Claude task `$311.65 / 23 = $13.55` by **~8×**).
+
+**Root cause.** `src/frontend/components/insights/insights-metrics.ts:752-754`:
+```ts
+const costPerCompleted = pricedSpendUsd !== null && pricedTaskCount > 0 && completedCount !== null && completedCount > 0
+  ? `$${(pricedSpendUsd / completedCount).toFixed(2)}`
+  : '\u2014';
+```
+When `costComparison` is present, `pricedSpendUsd` is Claude/Codex-only (`$311.65`) and the badge displays `n=${pricedTaskCount}` (`23`), yet the denominator `completedCount` is `ledger.summary.completedTaskCount` (`182`, which includes `165` completed unpriced `agy-cli` runs).
+
+**Suggested fix.** Use the completed count from the same priced agent scope as `pricedSpendUsd` (from `ledger.byAgent` restricted to the agents covered by `pricedSpendUsd`), or clearly compute per-priced-task (`pricedSpendUsd / pricedTaskCount`) and update the label and badge so numerator, denominator, and `n=` always refer to the same cohort.
+
+### R10-F3. Insights footnote shows live-store AGY count (`19`) instead of the selected 7d window count (`185`) — severity: medium
+
+**What the operator sees.** Inside the `7d` window card `PRICED SPEND (CLAUDE)`:
+`19 AGY runs marked Unpriced (≠ $0.00) · 9 excluded (incomplete pricing)`.
+In the `7d` ledger (`GET /api/outcome-ledger?window=7d`), `agy-cli` has **`185`** tasks, not `19`.
+
+**Root cause.** `src/frontend/components/insights/insights-metrics.ts:738-741` reads `unpricedAgents.agyUnpriced` (derived from the live store, which holds only recent tasks — 19 `agy-cli` rows in the UI) instead of `ledger.byAgent` for the active window (`24h`/`7d`/`30d`/`all`).
+
+**Suggested fix.** Prefer the selected window's `ledger.byAgent` count for unpriced agents when `ledger` is loaded, falling back to live-store counts only when ledger data is absent.
+
+### R10-F4. Launch dialog `Working directory` input is `194px` wide in a `900px` modal, clipping paths — severity: high
+
+**What the operator sees.** In **Launch New Task** (`Manual` tab), the `Working directory` text field renders as a short stub showing `/home/jean/git/tactiswarm-jep` (missing the trailing `a` of `tactiswarm-jepa`), while `Task description` (`844px`), `Agent` (`850px`), and `Completion criteria` (`844px`) all span the full dialog width.
+Screenshot: `/tmp/kookr-ux-shots/04-launch-dialog.png`. DOM measurement: `/tmp/kookr-ux-shots/launch-geom.json` (`INPUT` `w: 194`, `dlgW: 900`).
+
+**Root cause.** `src/frontend/components/LaunchTaskDialog.tsx:793` wraps `<input id="launch-task-cwd">` inside `<div className="combo-input">`. In `src/frontend/styles.css:6464-6466`, `.combo-input` only sets `position: relative;` and has no `width: 100%` rule on `.combo-input > input`. Unlike inputs sitting directly under flex-column `.dialog label`, this input shrinks to the browser's default `size=20` width (`194px`).
+
+**Suggested fix.** Add `.combo-input > input { width: 100%; box-sizing: border-box; }` (and check `QuickLaunch.tsx` / any other `.combo-input` caller so all benefit consistently).
+
+### R10-F5. Topbar `Degraded` system popover clips its right edge — severity: high
+
+**What the operator sees.** Clicking the `Degraded · sche...` pill in the topbar opens the vitals popover (`Machine comfortable`), but the entire right column of the popover is cut off: `Tightest: CP`, `≥165 tok/s  pe`, `≥19.9k tok/s  peak`, `23 /min  p`, `Pin to t`.
+Screenshot: `/tmp/kookr-ux-shots/pop-system.png`.
+
+**Root cause.** Popover container width / overflow clipping on the vitals header/rows (to be pinpointed in Phase 4 map under `src/frontend/components/FleetVitals*` / `SystemStatusDetails.tsx` / `styles/`).
+
+**Suggested fix.** Ensure the popover has sufficient `min-width` / responsive `max-width: calc(100vw - 24px)` and no child overflows its box (allow wrapping or `flex-wrap`/`min-width: 0` cleanly).
+
+### R10-F6. `Ctrl+K` `: PRs` list rows overlap `Merged`/`Open` status badges — severity: medium
+
+**What the operator sees.** Opening `Ctrl+K` and typing `:` (`: PRs (14)`) renders long PR titles straight across the `Merged`/`Open` badge on the right side of the row with zero gap (`#158`+`Merged`, `8.77.0`+`Open`, `#1605`+`Merged`). The bottom visible row is also sliced mid-line behind `GLOBAL ROUTE CHORDS`.
+Screenshot: `/tmp/kookr-ux-shots/ctrlk-prs.png`.
+
+**Root cause.** Left-pane palette rows in `src/frontend/styles/features-shell.css` (`.command-palette*`) need proper flex truncation (`min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;`) on the title span and `flex-shrink: 0;` + gap on the status badge.
+
+### R10-F7. `kookr status` omits `completionHeld` from `Capacity:` breakdown (arithmetic mismatch) — severity: medium
+
+**What the operator sees.**
+`Capacity: active=2/10 free=8 freeGeneral=7  util=20% effective=10%  effectiveWorking=1 phantom=1  working=1 finishedAwaitingAck=0 hungSuspect=0 launching=0`
+`1 + 0 + 0 + 0 = 1`, not `active=2`, and `phantom=1` has no explanation — even though `/api/health` explicitly reports `capacity.byClass.completionHeld: 1` (for task `74ff605d`, held after `#4717`).
+
+**Root cause.** `bin/kookr-status.js:542-547` hardcodes `CAPACITY_BY_CLASS_KEYS = ['working', 'finishedAwaitingAck', 'hungSuspect', 'launching']` and omits `'completionHeld'`. Additionally, `bin/kookr-status.js:1289` (degraded fallback, left over from Run 9 review) prints `Cost: ${formatCost(ts.totalCost)}` without the unpriced-agent count, and `:1293` still labels all `21` tasks (including 19 finished) `Agents: 21`.
+
+**Suggested fix.** Render `completionHeld` (when present, and optionally only if `> 0` or alongside the other keys while keeping JSON backward compatibility tested) and append unpriced count in degraded fallback when available.
+
+### R10-F8. `classifySessionHealth` checks `browserStalled` before `waitingOnOwnWork` — severity: medium
+
+**What the operator sees.** `kookr peek 74ff605d-f302-475f-aa16-f7363bbc01d3` returned:
+`Run-state: POSSIBLY HUNG — session health is browser-bridge-stalled`
+while the agent's last message just below read "`task-2575` (~2 min) is running...". One minute later the exact same command returned `WORKING — waiting on background work it started itself` (`waitingOn: "own-background-work"`), with `signals.hooks.ageMs: 167987` and `activeBackgroundTaskCount: 1`.
+
+**Root cause.** `src/core/session-health.ts:168-189` checks `else if (browserStalled)` at line 168 *before* `else if (input.waitingOnOwnWork === true)` at line 181. A browser-bridge byte hiccup therefore masks an agent that Kookr knows is legitimately waiting on its own background job.
+
+**Suggested fix.** Evaluate `input.waitingOnOwnWork === true` before `browserStalled` (keeping transport loss/recovery and `turnState === 'blocked'` higher priority), or attach `waitingOn: 'own-background-work'` / non-hung headline when the browser bridge (not the agent!) is what stalled. Add a regression test verifying `browserStalled: true` + `waitingOnOwnWork: true` does not report the agent as `POSSIBLY HUNG`.
+
+### R10-F9. `System` page, topbar pill, and popover omit `quota_poller:backoff` from degradation reasons — severity: medium
+
+**What the operator sees.** `/api/health` reports:
+`"rollup": { "status": "degraded", "reasons": ["quota_poller:backoff", "schedules_paused_by_failure:8 (7 timeout-paused)"] }`
+with `quotaPoller: { state: "backoff", lastError: "Rate limited (429). Next retry in 3600s", consecutiveFailures: 7 }`.
+Yet the topbar pill says `Degraded · schedules paused`, the popover says `Needs a look: schedules paused`, and **System** (`route-system.png`) says `Active reasons: schedules paused` with zero mention of the quota poller 429 backoff.
+
+**Root cause.** `src/frontend/components/SystemStatusDetails.tsx:175-200` (`useSystemAttentionReasons`) reads `prodSmokeTick`, `resourceWatchdog`, `capacityResidual`, `launchDependencies`, `pausedSchedules`, `timerHealth`, `taskNamer`, `unavailableAgents`, `resourceStatus`, and `currentVramLevel` — it never reads `quotaPoller` / `health.rollup.reasons`.
+
+**Suggested fix.** Thread `quotaPoller` state (or `backoff`/`auth_failed`) into `systemAttentionReasons` so the System banner, `Active reasons` list, and topbar status tooltip accurately reflect all active degradation causes.
+
+### R10-F10. `OverviewEmptyState` displays a paused schedule under `Next scheduled` — severity: medium
+
+**What the operator sees.** With all 56 schedules paused (`enabled: 0`), the home overview shows:
+`NEXT SCHEDULED` → `Codex CLI Daily Upstream Rebase   paused`.
+Screenshot: `/tmp/kookr-ux-shots/01-home-desktop.png`.
+
+**Root cause.** `src/frontend/schedule-format.ts:75-80`:
+```ts
+const fireable = schedules.filter(isFireableSchedule);
+const pool = fireable.length > 0 ? fireable : schedules;
+```
+When zero schedules are fireable, it deliberately falls back to paused schedules and still renders them under the heading `Next scheduled`.
+
+**Suggested fix.** Return `null` from `pickNextOverviewSchedule` when `fireable.length === 0` (so the `Next scheduled` block hides cleanly, or show a distinct muted "All 56 schedules paused" link to Schedules instead).
+
+### R10-F11. `Inbox` renders `"Reconciled: 1 blocking + opinion wanted"` (missing `1`?) and `"Untitled task"` — severity: low
+
+**What the operator sees.** On **Inbox** (`route-inbox.png`):
+- Subtitle reads `Reconciled: 1 blocking + opinion wanted` (actually missing the numeral `1` before `opinion wanted`? Screenshot visually shows `"Reconciled: 1 blocking + opinion wanted"` — double-check in Phase 4 because `formatReconciliationLine` at `src/frontend/components/inbox/inbox-model.ts:384-390` does interpolate `${counts.opinionsWantedCount}`, so `UnifiedInboxView.tsx` may have its own string formatter!).
+- Card 1 reads `Opinion · 89h left · Untitled task · Finished task asks: Fleet reflection, 27 Dec... · reconciled from ended-task opinion queue` — missing project name / real task title.
+
+**Suggested fix.** Audit `UnifiedInboxView.tsx` reconciliation subtitle so it uses `formatReconciliationLine` consistently and always shows the numeric count, and surface project/context or friendly fallback instead of bare `Untitled task` when `ask.taskName` is absent.
+
+### R10-F12. `Schedules` page duplicates the pause breakdown string verbatim — severity: low
+
+**What the operator sees.** On **Schedules** (`route-schedules.png`, `Paused (56)` tab):
+- Line 1: `46 user-paused + 7 timeout-paused + 1 failure-paused + 2 trigger-limit`
+- Line 2: `7 timeout-paused of 56 paused (46 user-paused + 7 timeout-paused + 1 failure-paused + 2 trigger-limit)`
+
+**Root cause.** `src/frontend/components/automation/SchedulesLifecycleView.tsx:889-891` renders `pausedBreakdown.label` as a badge, and line `944` immediately renders `` `${pausedBreakdown.summary} (${pausedBreakdown.label})` `` below it.
+
+**Suggested fix.** Render only `pausedBreakdown.summary` in line `944` (or drop the redundant parenthetical when the badge above already displays `pausedBreakdown.label`).
+
+### R10-F13. `System` page detector list renders raw lowercase `llm` — severity: low
+
+**What the operator sees.** In **System** (`route-system.png`), detector rows read `Needs Input`, `Permission`, `Stale Agent`, `Merge Conflict`, `Hook Disconnected`, `Repeated Error`, followed by bare lowercase `llm`.
+
+**Root cause.** Missing friendly label mapping for `llm` in the System detector/circuit-breaker display map.
+
+**Suggested fix.** Map `llm` (and verify other breaker IDs) to a human Title Case label (e.g., `Helper LLM`).
+
+### R10-F14. Mobile `Task` tab badge shows `0`/`1` (`selectedAgent ? 1 : 0`) next to `WORKING (2)` — severity: low
+
+**What the operator sees.** On mobile (`390×844`, `05-home-mobile.png`), two tabs read `Findings 0 | Task 0` directly above `TASKS 20 tasks · 0 findings` and `WORKING (2)`.
+
+**Root cause.** `src/frontend/App.tsx:2661-2667` sets the `Task` tab badge to `{selectedAgent ? 1 : 0}`, which looks like a task count (`0` tasks!) when no task is selected.
+
+**Suggested fix.** Omit the badge when no task is selected (or show the active task dot / count of active tasks instead of `0`).
+
+### Deferred / design-proposal / API-contract findings (not auto-fixed in Phase 4)
+
+- **R10-F15. Heavy API payloads on default routes & initial load** (medium, API contract):
+  - `GET /api/tasks` returns **2.74 MB** for 21 tasks — task `7d23fd15` is `375 KB` because it sends the same **121,560-byte** rendered playbook prompt three times (`prompt`, `userPrompt`, `launchIntent`).
+  - `GET /api/snapshot` returns **1.18 MB** because finished 0-event task `kookr-43073160` still carries a **121,560-byte** `description`. (WS snapshot is trimmed at `106 KB`, reported by `health.payloadDiet.lastSnapshotBytes`.)
+  - Initial dashboard load calls `GET /api/tasks/recent-prompts?limit=20&cwd=...` (**145 KB**) before the Launch dialog is opened, and fetches `/api/settings`, `/api/anomaly-stats`, and `/api/plugins` **twice** each (`probe-meta.json`).
+- **R10-F16. Mobile `390×844` header & chip polish** (medium, needs UI proposal):
+  - Tiny white `Kookr/ai` text overlaps the flame icon in the top-left corner (`05-home-mobile.png`).
+  - Project filter chips truncate to ambiguous 2-letter codes (`LO`, `TA`, `RE`, `MI`, `FO`, `M`).
+  - `Degraded` pill shows redundant yellow dots on both sides (`• ⚠ Degraded •`).
+- **R10-F17. Desktop `1440×900` topbar truncation & sidebar list hygiene** (low/medium, needs UI proposal):
+  - `Degraded · sche...` and `Quota · API $0.00/24h · AGY: Unpri...` truncate right in the standard `1440px` header.
+  - Project sidebar shows duplicate `olympus-challenges` (`github.com/jeanibarz/olympus-challenges` and `local/olympus-challenges`), orphans the `⋮` organizer button at the bottom, and still includes playbook-state rows (`local/fb07f59f-...`, `local/lucy-linkedin`, `local/agent-notebook-launch-backup`) — matching open `#4589` R6-F2 part 2.
+- **R10-F18. `outcome-ledger` `activeTaskCount: 17` vs `2` live** (high, tracked on `#4589` as R8-F6, awaiting operator decision).
+- **R10-F19. `Inbox (2)` vs `Tasks Needs you (0)` & `8 schedules paused` counted as `blocking`** (medium, semantics/UX question for operator: whether paused schedules and ended-task opinions should badge the rail alongside `Needs you 0`).
+- **R10-F20. Clicking `quota-pill` navigates directly to `/insights`** (medium, UX): clicking the pill in the topbar replaces the active task/terminal view with `/insights` without signaling navigation (no popover preview).
+- **R10-F21. `Launch` dialog Playbooks tab slow/jumping & `?` chord didn't open shortcuts dialog** (low): `06-launch-playbooks.png` remained on `"Loading playbooks..."` 600ms after click with a sudden vertical collapse of the modal; pressing `Shift+/` (`?`) did not open a shortcuts dialog (`03-shortcuts-desktop.png`, chords are currently listed inside `Ctrl+K`).
+- **R10-F22. Prior `#4589` open items still present at `8da59fd6a`**: `cost-comparison-aggregator.ts` `0 ms` empty duration defaults; `monitor.ts` `isEvidencedWaitSuppressed` unused expiry timestamp; `open-artifacts-service.ts` outdated plugin success-color/message edge cases; `lucy-operator/turn.ts:310` `"Monthly"` vs 30-day rolling window; `hookIngestion.notableLagCount: 40, p95LagMs: 2091ms, maxLagMs: 2995ms` (threshold `2000ms`); `staleProcesses.dtach: 2` (`1.18 MB`).
+- **R10-F23. Stale checkout playbook drift (1109 commits behind `origin/main`)**: the prompt rendered from `/home/jean/git/kookr` lacks the env-value-dump ban, the UI-proposal gate, and the updated push rule (also causing an accidental `env | grep '^KOOKR_'` during initial setup before reading `origin/main`'s copy; no values are included here or in any commit).
+
+## Things that worked well
+
+- Zero console errors, zero failed HTTP requests, and `0px` horizontal overflow on both `1440×900` desktop and `390×844` mobile.
+- `POST /api/tasks` with a nonexistent `cwd` returns crisp HTTP `400` with `code: "invalid_cwd"` and a cause-first message (`"Working directory does not exist: ..."`), launching nothing.
+- `Ctrl+K` 5-scope command bus (`@ Repos (68)`, `# Tasks (20)`, `: PRs (14)`, `/ Playbooks`, `> Verbs (23)`) with quick-peek pane and global route chords looks sharp and responsive.
+- `Schedules` exact partition math (`0 + 56 + 0 = 56`), `Simulation mode — no live runs` toggle, and `Runtime Circuit Breaker` timeline are clear and trustworthy.
+- `System` / `Insights` `Noisy Detector Quarantine` caught `API Error · 74.5% fire rate (1,522 / 2,044 checks)` and cleanly shadowed it with TTL + `Restore` + `Inspect trace`.
+- Task `74ff605d` cleanly displays `waiting on its own job` in the task list row (when not briefly flipped by `browser-bridge-stalled`, see R10-F8), and `Resume Agent Team Evolution Work` displays `Delivered then hung`.
+- `Launch` dialog proactively warns `"This working directory already has 1 live agent"` with `Open existing` / `Launch anyway`, and offers `Copy kookr spawn`.
+- `kookr status` surfaces `Integration train: running branch=staging lastCycle=idle`, `Readiness: ready (7 checks)`, and `Lesson yield: rate=0.94`.
+
+## Priority order & shippable clusters
+
+1. **Cluster A — Insights & Outcome-Ledger Cost Parity (`R10-F1`, `R10-F2`, `R10-F3`)** — *high, non-UI data-correctness core + minimal UI label alignment*. Eliminates the live red parity mismatch banner, fixes the >10× `$ / COMPLETED` distortion (`$1.71` → true cohort ratio), and fixes the `19` vs `185` AGY window mismatch.
+2. **Cluster B — Launch CWD Width, System Popover Clip & `Ctrl+K` PR Row Overlap (`R10-F4`, `R10-F5`, `R10-F6`)** — *high/medium CSS/layout regressions* (local commits only — hold push for UI proposal approval per operator rule).
+3. **Cluster C — Status/CLI/Health Rollup Truthfulness (`R10-F7`, `R10-F8`, `R10-F9`, `R10-F10`)** — *medium, mostly non-UI backend/CLI*. Fixes `kookr status` `completionHeld` omission + degraded unpriced count, `session-health.ts` `waitingOnOwnWork` vs `browserStalled` ordering, `quota_poller:backoff` in `useSystemAttentionReasons`, and `pickNextOverviewSchedule` returning `null` when nothing is fireable.
+4. **Cluster D — Inbox, Schedules, System & Mobile Copy Polish (`R10-F11`, `R10-F12`, `R10-F13`, `R10-F14`)** — *low UI polish* (local commits only — hold push for UI proposal approval).
+
+## Session log
+
+- 17:10 — Setup. Production (`kookr-prod`), `origin/main`, and `origin/staging` all at `8da59fd6a` (`#4739`). Integration train running and idle (`pid 3444635`). Readiness `ready (7 checks)`, rollup `degraded` (`quota_poller:backoff`, `schedules_paused_by_failure:8 (7 timeout-paused)`).
+- 17:10 — Hygiene note: initial setup command ran `env | grep '^KOOKR_'` before reading `origin/main`'s playbook (which forbids env dumps; the stale checkout copy lacked that rule). Subsequent commands list names only; zero values recorded in any artifact.
+- 17:11 — Checked prior `rfc/ux-dogfooding-202612*` branches, answered `kookr ask` questions, and `#4589` run 9 rollup. Created worktree `../kookr-dogfood-202612-run10` (`rfc/ux-dogfooding-202612-run10`).
+- 17:11 — Live API cross-checks across `/api/snapshot`, `/api/tasks`, `/api/projects`, `/api/health`, `/api/schedules`, `/api/outcome-ledger`, `/api/cost-comparison`. Verified `POST /api/tasks` invalid cwd returns HTTP 400 `invalid_cwd`. Caught `kookr peek 74ff605d` flickering to `browser-bridge-stalled` (`R10-F8`), `completionHeld` omission in `kookr status` (`R10-F7`), and payload triplication (`R10-F15`).
+- 17:12–17:15 — Read-only headed Playwright tour under `xvfb-run` (desktop `1440×900` + mobile `390×844`) across Home, `Ctrl+K` (+ `: PRs`), Launch (`Manual` + `Playbooks`), Inbox, Schedules, Insights, System, Settings, and topbar popovers. Captured screenshots to `/tmp/kookr-ux-shots/`, confirmed zero console errors / failed requests / horizontal overflow, and deleted all temporary probe scripts.
+- 17:15–17:16 — Root-caused `R10-F1`–`R10-F14` against `origin/main` source. Confirmed red `Parity mismatch` (`203` vs `23`), `$1.71` cohort bug, `194px` cwd input, clipped System popover, `Ctrl+K` PR badge overlap, `quota_poller:backoff` omission, paused `NEXT SCHEDULED`, duplicate Schedules breakdown, and lowercase `llm` label.
+- 17:17 — Committed RFC locally in `../kookr-dogfood-202612-run10`; proceeding to Phase 4 (parallel Explore mapping, fresh worktree per cluster, parallel local implementation subagents — no push/PR without explicit go-ahead).
