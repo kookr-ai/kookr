@@ -64,7 +64,7 @@ function nextRunSortKey(schedule: Pick<ScheduleResponse, 'nextRunAt'>): number {
   return schedule.nextRunAt ? Date.parse(schedule.nextRunAt) : Number.POSITIVE_INFINITY;
 }
 
-function isFireableSchedule(schedule: ScheduleResponse): boolean {
+export function isFireableSchedule(schedule: ScheduleResponse): boolean {
   return schedule.enabled && schedule.stopReason !== 'trigger_limit_reached' && Boolean(schedule.nextRunAt);
 }
 

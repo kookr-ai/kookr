@@ -68,6 +68,8 @@ export interface CapacityByClassHealthLike {
   finishedAwaitingAck?: number;
   hungSuspect?: number;
   launching?: number;
+  /** Optional count of slots held while waiting on completion closeout. */
+  completionHeld?: number;
 }
 
 export interface CapacityHealthLike {
@@ -305,6 +307,8 @@ export interface CapacityByClassSummary {
   finishedAwaitingAck: number;
   hungSuspect: number;
   launching: number;
+  /** Present when the server reports a finite completionHeld count. */
+  completionHeld?: number;
 }
 
 /** Ready-queue projection of `/api/health.readyQueue` (issue #3933). */
@@ -504,6 +508,11 @@ export interface DegradedRenderContext {
   snapshotReason: string;
   taskSummary: TaskSummary | null;
   tasksReason: string | null;
+  /**
+   * Count of compact task rows without a finite positive costUsd. Carried
+   * beside taskSummary so summarizeTasks keeps its existing 3-field shape.
+   */
+  noCostCount?: number;
 }
 
 export interface RenderReportArgs {

@@ -974,10 +974,15 @@ describe('OverviewEmptyState', () => {
     });
     render();
 
+    const section = container.querySelector('[data-testid="overview-next-schedule"]');
+    expect(section?.querySelector('h3')?.textContent).toBe('Schedules paused');
+    expect(section?.textContent).not.toContain('Next scheduled');
     const row = container.querySelector('[data-testid="overview-next-schedule-row"]');
     expect(row?.textContent).toContain('Paused nightly');
     expect(row?.textContent).toContain('paused');
     expect(row?.textContent).not.toContain('in 12m');
+    expect(row?.getAttribute('aria-label'))
+      .toBe('Schedules paused — open schedules: Paused nightly, paused');
   });
 
   test('labels an exhausted schedule exhausted instead of a next-fire time', () => {
@@ -992,10 +997,15 @@ describe('OverviewEmptyState', () => {
     });
     render();
 
+    const section = container.querySelector('[data-testid="overview-next-schedule"]');
+    expect(section?.querySelector('h3')?.textContent).toBe('Schedules inactive');
+    expect(section?.textContent).not.toContain('Next scheduled');
     const row = container.querySelector('[data-testid="overview-next-schedule-row"]');
     expect(row?.textContent).toContain('Weekly review');
     expect(row?.textContent).toContain('exhausted');
     expect(row?.textContent).not.toContain('in 12m');
+    expect(row?.getAttribute('aria-label'))
+      .toBe('Schedules inactive — open schedules: Weekly review, exhausted');
   });
 
   test('clicking the next-schedule row calls onOpenSchedules', () => {

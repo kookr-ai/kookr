@@ -24,6 +24,7 @@ import type {
   LaunchDependenciesStatus,
   PausedSchedulesStatus,
   ProdSmokeTickStatus,
+  QuotaPollerHealthView,
   ResourceWatchdogStatus,
   TaskNamerStatus,
   UnavailableAgentStatus,
@@ -90,6 +91,7 @@ export interface SystemAttentionInput {
   capacityResidual?: CapacityResidualStatus | null;
   launchDependencies?: LaunchDependenciesStatus | null;
   pausedSchedules?: PausedSchedulesStatus | null;
+  quotaPoller?: QuotaPollerHealthView | null;
   timerHealth?: TimerHealthStatus | null;
   taskNamer?: TaskNamerStatus | null;
   unavailableAgents?: UnavailableAgentStatus[] | null;
@@ -125,6 +127,19 @@ export function systemAttentionReasons(input: SystemAttentionInput): string[] {
   }
   if (shouldShowLaunchDepsPill(input.launchDependencies ?? null)) reasons.push('launch dependencies degraded');
   if (shouldShowPausedSchedulesPill(input.pausedSchedules ?? null)) reasons.push('schedules paused');
+  const quotaPoller = input.quotaPoller;
+  if (quotaPoller) {
+    // Mirror computeHealthRollup on /api/health: backoff covers 429s as well
+    // as network/HTTP/JSON poll failures. Quiet disabled/healthy/idle states
+    // raise nothing unless an error or failure streak is recorded.
+    if (quotaPoller.state === 'auth_failed') {
+      reasons.push('quota poller auth failed');
+    } else if (quotaPoller.state === 'backoff') {
+      reasons.push('quota poller backoff');
+    } else if (quotaPoller.lastError !== null || quotaPoller.consecutiveFailures > 0) {
+      reasons.push('quota poller degraded');
+    }
+  }
   if (shouldShowTimerOverduePill(input.timerHealth ?? null)) reasons.push('lifecycle timers overdue');
   if (shouldShowTaskNamerPill(input.taskNamer)) reasons.push('task namer failing');
   if (shouldShowAgentUnavailablePill(input.unavailableAgents)) {
@@ -178,6 +193,7 @@ export function useSystemAttentionReasons(): string[] {
   const capacityResidual = useKookrStore((s) => s.capacityResidual);
   const launchDependencies = useKookrStore((s) => s.launchDependencies);
   const pausedSchedules = useKookrStore((s) => s.pausedSchedules);
+  const quotaPoller = useKookrStore((s) => s.quotaPoller);
   const timerHealth = useKookrStore((s) => s.timerHealth);
   const taskNamer = useKookrStore((s) => s.taskNamer);
   const unavailableAgents = useKookrStore((s) => s.unavailableAgents);
@@ -194,6 +210,7 @@ export function useSystemAttentionReasons(): string[] {
     capacityResidual,
     launchDependencies,
     pausedSchedules,
+    quotaPoller,
     timerHealth,
     taskNamer,
     unavailableAgents,
@@ -206,6 +223,7 @@ export function useSystemAttentionReasons(): string[] {
     capacityResidual,
     launchDependencies,
     pausedSchedules,
+    quotaPoller,
     timerHealth,
     taskNamer,
     unavailableAgents,
@@ -362,6 +380,7 @@ function OpsHealthPills({
   const capacityResidual = useKookrStore((s) => s.capacityResidual);
   const launchDependencies = useKookrStore((s) => s.launchDependencies);
   const pausedSchedules = useKookrStore((s) => s.pausedSchedules);
+  const quotaPoller = useKookrStore((s) => s.quotaPoller);
   const timerHealth = useKookrStore((s) => s.timerHealth);
   const taskNamer = useKookrStore((s) => s.taskNamer);
   const unavailableAgents = useKookrStore((s) => s.unavailableAgents);

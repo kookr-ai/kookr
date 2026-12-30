@@ -168,6 +168,13 @@ export function classifySessionHealth(
   } else if (browserStalled) {
     classification = 'browser-bridge-stalled';
     evidence.push('PTY progress is fresh but the open browser bridge has no recent live bytes');
+    if (input.waitingOnOwnWork === true) {
+      // Keep browser-bridge-stalled observable for browser diagnostics while
+      // still recording that the agent itself is waiting on background work it
+      // started, so CLI peek output does not call the agent possibly hung.
+      waitingOnOwnWork = true;
+      evidence.push('agent is waiting on background work it started itself');
+    }
   } else if (!providerSignalObserved) {
     classification = 'health-unknown';
     unknownReason = 'provider-signals-unavailable';

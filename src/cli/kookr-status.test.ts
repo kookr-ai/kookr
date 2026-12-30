@@ -782,6 +782,60 @@ describe('kookr-status renderReport', () => {
         + '  working=13 finishedAwaitingAck=0 hungSuspect=0 launching=1',
     );
     expect(out).not.toContain('freeGeneral=');
+    expect(out).not.toContain('completionHeld=');
+  });
+
+  it('appends completionHeld to the Capacity line when greater than zero (R10-F7)', () => {
+    const health = {
+      ...baseHealth,
+      capacity: {
+        maxActiveTasks: 16,
+        active: 2,
+        free: 14,
+        byClass: {
+          working: 1,
+          finishedAwaitingAck: 0,
+          hungSuspect: 0,
+          launching: 0,
+          completionHeld: 1,
+        },
+        effectiveWorking: 1,
+        phantomActive: 1,
+        utilizationPct: 12.5,
+        effectiveUtilizationPct: 6.25,
+      },
+    };
+    const out = renderReport({ port: 4800, health, agents: [] });
+    expect(out).toContain(
+      'Capacity: active=2/16 free=14  util=12.5% effective=6.25%'
+        + '  effectiveWorking=1 phantom=1'
+        + '  working=1 finishedAwaitingAck=0 hungSuspect=0 launching=0 completionHeld=1',
+    );
+  });
+
+  it('omits completionHeld from the Capacity line when the server reports zero (R10-F7)', () => {
+    const health = {
+      ...baseHealth,
+      capacity: {
+        maxActiveTasks: 16,
+        active: 2,
+        free: 14,
+        byClass: {
+          working: 1,
+          finishedAwaitingAck: 1,
+          hungSuspect: 0,
+          launching: 0,
+          completionHeld: 0,
+        },
+        effectiveWorking: 1,
+        phantomActive: 1,
+        utilizationPct: 12.5,
+        effectiveUtilizationPct: 6.25,
+      },
+    };
+    const out = renderReport({ port: 4800, health, agents: [] });
+    expect(out).toContain('phantom=1');
+    expect(out).not.toContain('completionHeld=');
   });
 
   it('is a no-op when capacity is healthy and quiet (issue #2234)', () => {
@@ -2777,6 +2831,48 @@ describe('kookr-status summarizeCapacity (issue #2234)', () => {
     });
   });
 
+  it('includes optional completionHeld when present as a finite number and accepts 4-key payloads (R10-F7)', () => {
+    const withHeld = summarizeCapacity({
+      capacity: {
+        maxActiveTasks: 16,
+        active: 2,
+        free: 14,
+        byClass: {
+          working: 1,
+          finishedAwaitingAck: 0,
+          hungSuspect: 0,
+          launching: 0,
+          completionHeld: 1.9,
+        },
+        effectiveWorking: 1,
+        phantomActive: 1,
+        utilizationPct: 12.5,
+        effectiveUtilizationPct: 6.25,
+      },
+    });
+    expect(withHeld?.byClass).toEqual({
+      working: 1,
+      finishedAwaitingAck: 0,
+      hungSuspect: 0,
+      launching: 0,
+      completionHeld: 1,
+    });
+
+    const fourKey = summarizeCapacity({ capacity: elevatedPhantom });
+    expect(fourKey?.byClass).not.toHaveProperty('completionHeld');
+
+    const nonNumericHeld = summarizeCapacity({
+      capacity: {
+        ...elevatedPhantom,
+        byClass: {
+          ...elevatedPhantom.byClass,
+          completionHeld: '1' as unknown as number,
+        },
+      },
+    });
+    expect(nonNumericHeld?.byClass).not.toHaveProperty('completionHeld');
+  });
+
   it('surfaces high util without phantoms (>= 75%)', () => {
     expect(
       summarizeCapacity({
@@ -4746,6 +4842,7 @@ describe('kookr-status main degraded snapshot path (issue #2848)', () => {
     expect(out).toContain('Tasks:   2');
     expect(out).toContain('completed=1');
     expect(out).toContain('inProgress=1');
+    expect(out).toContain('Cost:    $0.00  (2 with no cost reported)');
     // Health-derived capacity line still renders on the degraded human path
     // (elevated: phantom slots present in the fixture).
     expect(out).toContain('Capacity:');

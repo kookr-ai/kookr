@@ -25,6 +25,7 @@ export function createSystemStatusSlice(set: StoreSet): SystemStatusSlice {
     pipelineStarvation: null,
     launchDependencies: null,
     pausedSchedules: null,
+    quotaPoller: null,
     lessonYield: null,
     timerHealth: null,
     taskNamer: null,
@@ -85,6 +86,9 @@ export function createSystemStatusSlice(set: StoreSet): SystemStatusSlice {
       }
       if ('pausedSchedules' in payload) {
         next.pausedSchedules = payload.pausedSchedules ?? null;
+      }
+      if ('quotaPoller' in payload) {
+        next.quotaPoller = payload.quotaPoller ?? null;
       }
       if ('lessonYield' in payload) {
         next.lessonYield = payload.lessonYield ?? null;

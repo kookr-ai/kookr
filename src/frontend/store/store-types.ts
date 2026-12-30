@@ -763,6 +763,27 @@ export interface ControlPlaneHealthStatus {
   erroredComponents: string[];
 }
 
+export type QuotaPollerState =
+  | 'idle'
+  | 'polling'
+  | 'healthy'
+  | 'backoff'
+  | 'auth_failed'
+  | 'disabled';
+
+/**
+ * Slim projection of `GET /api/health.quotaPoller` (issue #3312) matching
+ * server `QuotaPollerHealthSnapshot` so the System indicator mirrors the
+ * server's health rollup when quota polling enters backoff, auth failure, or
+ * records errors.
+ */
+export interface QuotaPollerHealthView {
+  state: QuotaPollerState;
+  lastError: string | null;
+  currentIntervalMs: number;
+  consecutiveFailures: number;
+}
+
 export interface OpsHealthPayload {
   prodSmokeTick?: ProdSmokeTickStatus | null;
   resourceWatchdog?: ResourceWatchdogStatus | null;
@@ -770,6 +791,7 @@ export interface OpsHealthPayload {
   pipelineStarvation?: PipelineStarvationStatus | null;
   launchDependencies?: LaunchDependenciesStatus | null;
   pausedSchedules?: PausedSchedulesStatus | null;
+  quotaPoller?: QuotaPollerHealthView | null;
   lessonYield?: LessonYieldStatus | null;
   timerHealth?: TimerHealthStatus | null;
   taskNamer?: TaskNamerStatus | null;
@@ -799,6 +821,8 @@ export interface SystemStatusSlice {
    * `schedules: ScheduleResponse[]` list used by ScheduleSection.
    */
   pausedSchedules: PausedSchedulesStatus | null;
+  /** Quota-poller health from `/api/health.quotaPoller` (issue #3312). */
+  quotaPoller: QuotaPollerHealthView | null;
   /** Lesson-authoring yield projection from `/api/health.lessonYield` (issue #2395). */
   lessonYield: LessonYieldStatus | null;
   /**

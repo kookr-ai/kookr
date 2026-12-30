@@ -325,11 +325,26 @@ describe('systemAttentionReasons', () => {
     ['host pressure while the resource watchdog is off', { resourceWatchdog: { enabled: false, pressureWhileDisabled: true } }],
     ['finished tasks holding capacity', { capacityResidual: { finishedAwaitingAck: 3, oldestFinishedAwaitingAckAgeMs: null } }],
     ['schedules paused', { pausedSchedules: { schedulesPausedByFailure: [{ name: 'nightly' }] } }],
+    ['quota poller backoff', { quotaPoller: { state: 'backoff', lastError: 'Rate limited (429)', currentIntervalMs: 240_000, consecutiveFailures: 2 } }],
+    ['quota poller auth failed', { quotaPoller: { state: 'auth_failed', lastError: 'OAuth token expired', currentIntervalMs: 120_000, consecutiveFailures: 1 } }],
+    ['quota poller degraded', { quotaPoller: { state: 'healthy', lastError: 'transient error', currentIntervalMs: 120_000, consecutiveFailures: 0 } }],
+    ['quota poller degraded', { quotaPoller: { state: 'idle', lastError: null, currentIntervalMs: 120_000, consecutiveFailures: 1 } }],
     ['task namer failing', { taskNamer: { silent: true, thresholdMs: 21_600_000, failingSinceMs: 0, lastFailureAtMs: 25_200_000, lastSuccessAtMs: null, failedAttempts: 9 } }],
     ['CPU high', { resourceStatus: resources({ cpu: 90 }) }],
     ['server event loop slow', { resourceStatus: resources({ loopMs: 200 }) }],
   ])('raises "%s"', (reason, input) => {
     expect(systemAttentionReasons(input as never)).toContain(reason);
+  });
+
+  test('quiet disabled or absent quotaPoller raises nothing, and active faults follow pausedSchedules', () => {
+    expect(systemAttentionReasons({ quotaPoller: null })).toEqual([]);
+    expect(systemAttentionReasons({
+      quotaPoller: { state: 'disabled', lastError: null, currentIntervalMs: 120_000, consecutiveFailures: 0 },
+    })).toEqual([]);
+    expect(systemAttentionReasons({
+      pausedSchedules: { schedulesPausedByFailure: [{ id: 's1', name: 'nightly', consecutiveFailures: 3 }] },
+      quotaPoller: { state: 'backoff', lastError: 'HTTP 500', currentIntervalMs: 240_000, consecutiveFailures: 2 },
+    })).toEqual(['schedules paused', 'quota poller backoff']);
   });
 
   test('below the thresholds nothing is raised', () => {

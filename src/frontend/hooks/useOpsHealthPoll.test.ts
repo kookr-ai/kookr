@@ -11,6 +11,7 @@ import {
   parseLaunchDependencies,
   parseLessonYield,
   parsePipelineStarvation,
+  parseQuotaPoller,
   parseSchedules,
   parseTaskNamer,
   parseTimerHealth,
@@ -824,5 +825,106 @@ describe('controlPlane and /api/health freshness tracking', () => {
     });
     expect(useKookrStore.getState().healthError).toBe('ECONNREFUSED');
     expect(useKookrStore.getState().controlPlane?.source).toBe('live');
+  });
+});
+
+describe('parseQuotaPoller and store wiring (R10-F9)', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    syncGlobalStore();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+  });
+
+  test('parses valid QuotaPollerHealthSnapshot shapes and rejects absent/malformed blocks', () => {
+    expect(parseQuotaPoller({
+      state: 'backoff',
+      lastError: 'Rate limited (429). Next retry in 240s',
+      currentIntervalMs: 240_000.8,
+      consecutiveFailures: 2.9,
+    })).toEqual({
+      state: 'backoff',
+      lastError: 'Rate limited (429). Next retry in 240s',
+      currentIntervalMs: 240_000,
+      consecutiveFailures: 2,
+    });
+    expect(parseQuotaPoller({
+      state: 'disabled',
+      lastError: null,
+      currentIntervalMs: 120_000,
+      consecutiveFailures: 0,
+    })).toEqual({
+      state: 'disabled',
+      lastError: null,
+      currentIntervalMs: 120_000,
+      consecutiveFailures: 0,
+    });
+
+    expect(parseQuotaPoller(undefined)).toBeNull();
+    expect(parseQuotaPoller(null)).toBeNull();
+    expect(parseQuotaPoller('backoff')).toBeNull();
+    expect(parseQuotaPoller({ state: 'unknown', lastError: null, currentIntervalMs: 1000, consecutiveFailures: 0 })).toBeNull();
+    expect(parseQuotaPoller({ state: 'backoff', lastError: 42, currentIntervalMs: 1000, consecutiveFailures: 1 })).toBeNull();
+    expect(parseQuotaPoller({ state: 'backoff', currentIntervalMs: 1000, consecutiveFailures: 1 })).toBeNull();
+    expect(parseQuotaPoller({ state: 'backoff', lastError: 'err', currentIntervalMs: -1, consecutiveFailures: 1 })).toBeNull();
+    expect(parseQuotaPoller({ state: 'backoff', lastError: 'err', currentIntervalMs: 1000, consecutiveFailures: -1 })).toBeNull();
+  });
+
+  test('stores quotaPoller from /api/health and preserves it on failed polls', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        status: 'ok',
+        quotaPoller: {
+          state: 'auth_failed',
+          lastError: 'OAuth token expired',
+          currentIntervalMs: 120_000,
+          consecutiveFailures: 1,
+        },
+      }),
+    });
+    await act(async () => {
+      root.render(React.createElement(PollHarness, { intervalMs: 0 }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(useKookrStore.getState().quotaPoller).toEqual({
+      state: 'auth_failed',
+      lastError: 'OAuth token expired',
+      currentIntervalMs: 120_000,
+      consecutiveFailures: 1,
+    });
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 502 });
+    await act(async () => {
+      root.render(React.createElement(PollHarness, { intervalMs: 0 }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(useKookrStore.getState().healthError).toBe('HTTP 502');
+    expect(useKookrStore.getState().quotaPoller?.state).toBe('auth_failed');
   });
 });
