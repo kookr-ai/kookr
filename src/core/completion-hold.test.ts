@@ -148,5 +148,25 @@ describe('completion-hold pure helpers', () => {
     expect(nextTurn.isDuplicateSameTurn).toBe(false);
     expect(nextTurn.shouldIncrementRevertCount).toBe(true);
     expect(nextTurn.hold.pendingAgentNotice).toBe(true);
+
+    // Snooze on a new turn while already explicitly held keeps hold bounds/origin
+    // and revert count intact, while clearing duplicate status so callers advance
+    // revertedCompletionSignalId (#4718).
+    const snoozeNewTurn = mergeCompletionHold({
+      existing: explicitFull,
+      nowMs: NOW + 60_000,
+      maxHoldMs: 12 * H,
+      holdDurationMs: 60 * 60 * 1000,
+      fromSnooze: true,
+      isNewTurn: true,
+    });
+    expect(snoozeNewTurn.isDuplicateSameTurn).toBe(false);
+    expect(snoozeNewTurn.shouldIncrementRevertCount).toBe(false);
+    expect(snoozeNewTurn.hold.fromSnooze).toBeUndefined();
+    expect(snoozeNewTurn.hold.holdUntil).toBeUndefined();
+    expect(snoozeNewTurn.hold.pendingAgentNotice).toBe(true);
+
+    // Snooze on the same turn while already held stays a duplicate.
+    expect(snoozeOverExplicit.isDuplicateSameTurn).toBe(true);
   });
 });

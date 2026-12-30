@@ -155,20 +155,23 @@ export async function checkRemoteImportBoundaries(root = process.cwd()): Promise
   }
 
   const api = new API({ cwd: resolvedRoot });
-  const snapshot = api.createSnapshot({ openFiles: files });
   try {
-    const violations = files.flatMap((file) => {
-      const source = requireSourceFile(snapshot, file);
-      return checkFile(file, resolvedRoot, allowedDynamicImportFiles, source);
-    });
+    const snapshot = api.createSnapshot({ openFiles: files });
+    try {
+      const violations = files.flatMap((file) => {
+        const source = requireSourceFile(snapshot, file);
+        return checkFile(file, resolvedRoot, allowedDynamicImportFiles, source);
+      });
 
-    return {
-      root: resolvedRoot,
-      fileCount: files.length,
-      violations,
-    };
+      return {
+        root: resolvedRoot,
+        fileCount: files.length,
+        violations,
+      };
+    } finally {
+      snapshot.dispose();
+    }
   } finally {
-    snapshot.dispose();
     api.close();
   }
 }

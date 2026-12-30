@@ -7,7 +7,7 @@ This guide is for a first local Kookr install. It keeps optional features out of
 ## Prerequisites
 
 - `git`
-- Node.js `>=22` (the project is tested with newer Node 22/24 releases)
+- Node.js `>=22.12` (the project is tested with newer Node 22/24 releases)
 - `pnpm` — use the version pinned in `package.json` (`packageManager: pnpm@10.x`). The simplest way is `corepack enable`, which runs the pinned version automatically. Installing an unpinned global pnpm (e.g. pnpm 11) works but prints a harmless "pnpm field is no longer read" deprecation warning and can rewrite the lockfile.
 - Build tools (`build-essential` / Xcode CLT) **and `python3`** — `node-pty` compiles via `node-gyp`, which needs python3. The `dtach` binary is vendored and built automatically.
 - On Linux, `setsid` (from `util-linux`, present on virtually every distro) — Kookr uses it to detach agent sessions. macOS does not need it.
@@ -18,7 +18,7 @@ This guide is for a first local Kookr install. It keeps optional features out of
 ## Ubuntu / Debian
 
 ```bash
-# Node.js 24 via NodeSource. Node 22 is also supported.
+# Node.js 24 via NodeSource. Node 22.12+ is also supported.
 curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt-get install -y nodejs
 

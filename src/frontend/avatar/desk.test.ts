@@ -5,6 +5,7 @@ import { describe, expect, test } from 'vitest';
 import type { AgentState } from '../../shared/protocol.js';
 import type { OperatorAskView } from '../../shared/contracts/asks.js';
 import type { NeedsYouItem } from '../store/needs-you.js';
+import type { LucyPermissionCardView } from '../../shared/contracts/lucy-permission.js';
 import {
   DESK_DECIDED_LIMIT,
   DESK_FINISHED_LIMIT,
@@ -14,6 +15,7 @@ import {
   findingWords,
   finishedToday,
   nextDecisionText,
+  scopeDeskItemsByProject,
   startOfLocalDay,
 } from './desk.js';
 
@@ -112,5 +114,49 @@ describe('what counts as today', () => {
     expect(today).toHaveLength(DESK_FINISHED_LIMIT);
     expect(today.map((agent) => agent.agentId)).toEqual(['d0', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7']);
     expect(finishedToday(list.slice(10), NOW)).toEqual([]);
+  });
+});
+
+describe('scopeDeskItemsByProject', () => {
+  const agents = [
+    { agentId: 'ag-a', taskId: 'task-a', projectId: 'proj-a' },
+    { agentId: 'ag-b', taskId: 'task-b', projectId: 'proj-b' },
+  ];
+  const makeAsk = (id: string, over: Partial<OperatorAskView> = {}): OperatorAskView => ({
+    id, taskId: 'task-a', question: 'Q?', options: ['Yes'], allowText: false,
+    state: 'pending', createdAt: NOW - MIN, expiresAt: NOW + 10 * MIN, ...over,
+  });
+  const makeCard = (promptId: string, taskId: string, agentId: string): LucyPermissionCardView => ({
+    promptId, taskId, agentId, toolName: 'Bash', command: 'ls', since: NOW - MIN,
+  });
+
+  test('returns all prompts unfiltered with zero hidden count when selectedProject is null', () => {
+    const asks = [makeAsk('a'), makeAsk('b', { taskId: 'task-b' }), makeAsk('sys', { taskId: 'system:janitor', system: 'janitor' })];
+    const cards = [makeCard('p-a', 'task-a', 'ag-a'), makeCard('p-b', 'task-b', 'ag-b')];
+    const scoped = scopeDeskItemsByProject(null, agents, asks, cards, NOW);
+    expect(scoped.asks.map((a) => a.id)).toEqual(['a', 'b', 'sys']);
+    expect(scoped.permissionCards.map((c) => c.promptId)).toEqual(['p-a', 'p-b']);
+    expect(scoped.hiddenWaitingCount).toBe(0);
+  });
+
+  test('filters asks and permission cards to selectedProject and counts only hidden waiting items', () => {
+    const asks = [
+      makeAsk('in-proj', { taskId: 'task-a' }),
+      makeAsk('other-waiting', { taskId: 'task-b' }),
+      makeAsk('sys-waiting', { taskId: 'system:janitor', system: 'janitor' }),
+      makeAsk('other-opinion', { taskId: 'task-b', taskEnded: true }),
+      makeAsk('other-expired', { taskId: 'task-b', expiresAt: NOW - MIN }),
+      makeAsk('other-closed', { taskId: 'task-b', state: 'answered', resolvedAt: NOW - MIN }),
+    ];
+    const cards = [
+      makeCard('p-task', 'task-a', 'unknown-agent'),
+      makeCard('p-agent', 'unknown-task', 'ag-a'),
+      makeCard('p-other', 'task-b', 'ag-b'),
+    ];
+    const scoped = scopeDeskItemsByProject('proj-a', agents, asks, cards, NOW);
+    expect(scoped.asks.map((a) => a.id)).toEqual(['in-proj']);
+    expect(scoped.permissionCards.map((c) => c.promptId)).toEqual(['p-task', 'p-agent']);
+    // other-waiting + sys-waiting + p-other (opinions, expired, and closed asks do not count).
+    expect(scoped.hiddenWaitingCount).toBe(3);
   });
 });

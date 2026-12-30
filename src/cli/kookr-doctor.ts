@@ -679,13 +679,13 @@ function parseArgs(argv: string[]): { json: boolean; strict: boolean; help: bool
 async function checkNode(run: CommandRunner): Promise<DoctorCheck> {
   const result = await run('node', ['--version'], { timeoutMs: 2_000 }).catch(commandErrorResult);
   if (result.exitCode !== 0) {
-    return failCheck('runtime.node', 'Node.js', 'runtime', 'Node.js is not available', result.stderr, 'Install Node.js >= 22.');
+    return failCheck('runtime.node', 'Node.js', 'runtime', 'Node.js is not available', result.stderr, 'Install Node.js >= 22.12.');
   }
   const version = result.stdout.trim().replace(/^v/, '');
-  if (versionAtLeast(version, '22.0.0')) {
-    return okCheck('runtime.node', 'Node.js', 'runtime', `v${version} satisfies >= 22`, true);
+  if (versionAtLeast(version, '22.12.0')) {
+    return okCheck('runtime.node', 'Node.js', 'runtime', `v${version} satisfies >= 22.12`, true);
   }
-  return failCheck('runtime.node', 'Node.js', 'runtime', `Node.js v${version} is below the required >= 22`, undefined, 'Install Node.js >= 22.');
+  return failCheck('runtime.node', 'Node.js', 'runtime', `Node.js v${version} is below the required >= 22.12`, undefined, 'Install Node.js >= 22.12.');
 }
 
 async function checkPnpm(run: CommandRunner): Promise<DoctorCheck> {

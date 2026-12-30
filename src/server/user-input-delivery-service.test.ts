@@ -510,3 +510,128 @@ describe('UserInputDeliveryService — choice-dialog guard (issue #3513)', () =>
     expect(sendInput).toHaveBeenCalledWith('s1', 'continue', expect.objectContaining({ beforeSubmit: expect.any(Function) }));
   });
 });
+
+describe('UserInputDeliveryService multi-line draft & prepended note retry (#4718)', () => {
+  const T0 = '2026-06-06T10:00:00.000Z';
+  const NOTE = '[Kookr note: you previously signaled complete on this task and the operator marked it NOT complete (1x, last at 2026-06-06T09:50:00.000Z; reason: missing docs). Confirm the missing work is genuinely resolved before raising completion-ready again.]';
+
+  function makeNoteService(pane: string) {
+    let nowMs = Date.parse(T0);
+    const sendEnter = vi.fn(async () => undefined);
+    const markDelivered = vi.fn();
+    const service = new UserInputDeliveryService({
+      adapter: { sendInput: vi.fn(async () => undefined) },
+      completionHoldNotice: {
+        peek: () => ({ text: NOTE, taskId: 't1', markedAt: '2026-06-06T09:50:00.000Z' }),
+        markDelivered,
+      },
+      retry: {
+        sendEnter,
+        capturePane: vi.fn(async () => pane),
+        confirmTimeoutMs: 15_000,
+      },
+      now: () => new Date(nowMs),
+    });
+    return {
+      service,
+      sendEnter,
+      advance: (ms: number) => {
+        nowMs += ms;
+      },
+    };
+  }
+
+  it('retries Enter when a prepended-note draft wraps across more than six lines without [Pasted text]', async () => {
+    const operatorText = 'please fix the docs\nand rerun the tests';
+    const pane = [
+      '❯ [Kookr note: you previously signaled complete on this task',
+      '  and the operator marked it NOT complete (1x, last at',
+      '  2026-06-06T09:50:00.000Z; reason: missing docs). Confirm',
+      '  the missing work is genuinely resolved before raising',
+      '  completion-ready again.]',
+      '',
+      'please fix the docs',
+      'and rerun the tests',
+      '────────────────────────────────',
+      '  tab to queue message                                       100% context left',
+    ].join('\n');
+    const { service, sendEnter, advance } = makeNoteService(pane);
+    await service.submitMessage('s1', operatorText, 'respond');
+
+    advance(15_000);
+    expect(await service.sweepUnsubmittedDeliveries()).toBe(1);
+    expect(sendEnter).toHaveBeenCalledWith('s1');
+  });
+
+  it('retries Enter when a single-line delivery wraps onto a continuation line', async () => {
+    let nowMs = Date.parse(T0);
+    const sendEnter = vi.fn(async () => undefined);
+    const service = new UserInputDeliveryService({
+      adapter: { sendInput: vi.fn(async () => undefined) },
+      retry: {
+        sendEnter,
+        capturePane: vi.fn(async () => '❯ pending dashboard\n  reply'),
+        confirmTimeoutMs: 15_000,
+      },
+      now: () => new Date(nowMs),
+    });
+    await service.submitMessage('s1', 'pending dashboard reply', 'respond');
+
+    nowMs += 15_000;
+    expect(await service.sweepUnsubmittedDeliveries()).toBe(1);
+    expect(sendEnter).toHaveBeenCalledWith('s1');
+  });
+
+  it('matches a multi-line note draft that contains a blockquote prompt glyph', async () => {
+    const operatorText = 'Check this line:\n❯ quoted text';
+    const pane = [
+      `❯ ${NOTE}`,
+      '',
+      'Check this line:',
+      '❯ quoted text',
+    ].join('\n');
+    const { service, sendEnter, advance } = makeNoteService(pane);
+    await service.submitMessage('s1', operatorText, 'respond');
+
+    advance(15_000);
+    expect(await service.sweepUnsubmittedDeliveries()).toBe(1);
+    expect(sendEnter).toHaveBeenCalledWith('s1');
+  });
+
+  it('does not retry Enter when the note matches but the operator text differs or scrollback follows', async () => {
+    const mismatchedPane = [
+      `❯ ${NOTE}`,
+      '',
+      'different operator text',
+    ].join('\n');
+    const mismatch = makeNoteService(mismatchedPane);
+    await mismatch.service.submitMessage('s1', 'please fix the docs', 'respond');
+    mismatch.advance(15_000);
+    expect(await mismatch.service.sweepUnsubmittedDeliveries()).toBe(0);
+    expect(mismatch.sendEnter).not.toHaveBeenCalled();
+
+    const scrollbackPane = [
+      `❯ ${NOTE}`,
+      '',
+      'please fix the docs',
+      'Assistant answered.',
+    ].join('\n');
+    const scrollback = makeNoteService(scrollbackPane);
+    await scrollback.service.submitMessage('s1', 'please fix the docs', 'respond');
+    scrollback.advance(15_000);
+    expect(await scrollback.service.sweepUnsubmittedDeliveries()).toBe(0);
+    expect(scrollback.sendEnter).not.toHaveBeenCalled();
+
+    const clearedPane = [
+      `❯ ${NOTE}`,
+      '',
+      'please fix the docs',
+      '❯ ',
+    ].join('\n');
+    const cleared = makeNoteService(clearedPane);
+    await cleared.service.submitMessage('s1', 'please fix the docs', 'respond');
+    cleared.advance(15_000);
+    expect(await cleared.service.sweepUnsubmittedDeliveries()).toBe(0);
+    expect(cleared.sendEnter).not.toHaveBeenCalled();
+  });
+});
