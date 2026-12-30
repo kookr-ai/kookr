@@ -173,6 +173,76 @@ function defaultShortcutBindings(): ShortcutBindingMap {
   return getDefaultShortcutBindings(detectShortcutPlatform());
 }
 
+/**
+ * Isolated wrapper so subscribing to `state.agents` for sibling worktree diff
+ * pills never forces `DetailPanel` or `TerminalPanel` to re-render on unrelated
+ * agent updates (FR-TERM-005).
+ */
+function DetailChangesWithSiblings({
+  agent,
+  edit,
+  onCloseEdit,
+  onSelectAgent,
+}: {
+  agent: AgentState;
+  edit: ChangesEdit | null;
+  onCloseEdit: () => void;
+  onSelectAgent: (agentId: string, taskId?: string | null) => void;
+}) {
+  const allAgents = useKookrStore((state) => state.agents);
+  return (
+    <ChangesPanel
+      key={agent.taskId ?? agent.agentId}
+      taskId={agent.taskId}
+      edit={edit}
+      onCloseEdit={onCloseEdit}
+      siblingWorktrees={deriveWorktreeDiffItems(allAgents, agent.projectId)}
+      onSelectWorktreeTask={(targetTaskId) => {
+        const match = allAgents.find((candidate) => candidate.taskId === targetTaskId);
+        if (match) onSelectAgent(match.agentId, match.taskId);
+      }}
+    />
+  );
+}
+
+/**
+ * Isolated wrapper so subscribing to `state.agents` / `state.taskRelations` for
+ * the subagent tree never re-renders `DetailPanel` or `TerminalPanel` on
+ * unrelated agent updates (FR-TERM-005).
+ */
+function DetailSubagentTree({
+  agent,
+  onSelectAgent,
+}: {
+  agent: AgentState;
+  onSelectAgent: (agentId: string, taskId?: string | null) => void;
+}) {
+  const { allAgents, taskRelations } = useKookrStore(useShallow((state) => ({
+    allAgents: state.agents,
+    taskRelations: state.taskRelations,
+  })));
+  let root = agent;
+  const visited = new Set<string>([root.taskId ?? root.agentId]);
+  while (root.parentTaskId) {
+    const parent = allAgents.find((candidate) => candidate.taskId === root.parentTaskId);
+    if (!parent) break;
+    const parentKey = parent.taskId ?? parent.agentId;
+    if (visited.has(parentKey)) break;
+    visited.add(parentKey);
+    root = parent;
+  }
+  return (
+    <SubagentTree
+      rootAgent={root}
+      allAgents={allAgents}
+      taskRelations={taskRelations}
+      selectedAgentId={agent.agentId}
+      selectedTaskId={agent.taskId ?? null}
+      onSelectTask={(targetAgentId, targetTaskId) => onSelectAgent(targetAgentId, targetTaskId)}
+    />
+  );
+}
+
 function EditableHeading({ agent, send }: { agent: AgentState; send: (msg: ClientMessage) => boolean }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -315,7 +385,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
   useEffect(() => { setFactsOpen(false); }, [agent?.agentId]);
   const [permissionButtonsDisabled, setPermissionButtonsDisabled] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const { selectAgent, nextBottleneck, advanceEmptyEnter, snoozeAgent, setRelaunchTask, showSentOverlay, githubState, leftPane, setLeftPane, narrowTab, setNarrowTab, detailPaneMode: storedDetailPaneMode, setDetailPaneMode, setTerminalFocusMode, handleAlert, suggestions, clearSuggestion, setFocusZone, focusZone, sttUrl, respondAllAgentIds, setRespondAllAgentIds, shortcutsArmed, armShortcuts, allAgents, taskRelations } = useKookrStore(useShallow((state) => ({
+  const { selectAgent, nextBottleneck, advanceEmptyEnter, snoozeAgent, setRelaunchTask, showSentOverlay, githubState, leftPane, setLeftPane, narrowTab, setNarrowTab, detailPaneMode: storedDetailPaneMode, setDetailPaneMode, setTerminalFocusMode, handleAlert, suggestions, clearSuggestion, setFocusZone, focusZone, sttUrl, respondAllAgentIds, setRespondAllAgentIds, shortcutsArmed, armShortcuts } = useKookrStore(useShallow((state) => ({
     selectAgent: state.selectAgent,
     nextBottleneck: state.nextBottleneck,
     advanceEmptyEnter: state.advanceEmptyEnter,
@@ -340,8 +410,6 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     setRespondAllAgentIds: state.setRespondAllAgentIds,
     shortcutsArmed: state.shortcutsArmed,
     armShortcuts: state.armShortcuts,
-    allAgents: state.agents,
-    taskRelations: state.taskRelations,
   })));
   const [showQueuedComposer, setShowQueuedComposer] = useState(false);
   const [latchedComposerKeys, setLatchedComposerKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -1532,16 +1600,11 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
                   <>
                     {selectedTab === 'changes' && changesAvailable && (
                       <Suspense fallback={null}>
-                        <ChangesPanel
-                          key={agent.taskId ?? agent.agentId}
-                          taskId={agent.taskId}
+                        <DetailChangesWithSiblings
+                          agent={agent}
                           edit={changesEdit}
                           onCloseEdit={handleCloseEdit}
-                          siblingWorktrees={deriveWorktreeDiffItems(allAgents, agent.projectId)}
-                          onSelectWorktreeTask={(targetTaskId) => {
-                            const match = allAgents.find((candidate) => candidate.taskId === targetTaskId);
-                            if (match) selectAgent(match.agentId, match.taskId);
-                          }}
+                          onSelectAgent={selectAgent}
                         />
                       </Suspense>
                     )}
@@ -1777,19 +1840,6 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
         {(() => {
           const composerKey = agent.taskId ?? agent.agentId;
           const composerVisible = showQueuedComposer || Boolean(agent.operatorNeeded) || latchedComposerKeys.has(composerKey);
-          const resolveTreeRoot = () => {
-            let current = agent;
-            const visited = new Set<string>([current.taskId ?? current.agentId]);
-            while (current.parentTaskId) {
-              const parent = allAgents.find((candidate) => candidate.taskId === current.parentTaskId);
-              if (!parent) break;
-              const parentKey = parent.taskId ?? parent.agentId;
-              if (visited.has(parentKey)) break;
-              visited.add(parentKey);
-              current = parent;
-            }
-            return current;
-          };
           return (
             <>
               {composerVisible && (
@@ -1829,14 +1879,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
                   {composerVisible ? 'Hide steering queue' : 'Queue steering'}
                 </button>
                 {(agent.parentTaskId || (agent.childTaskIds && agent.childTaskIds.length > 0)) && (
-                  <SubagentTree
-                    rootAgent={resolveTreeRoot()}
-                    allAgents={allAgents}
-                    taskRelations={taskRelations}
-                    selectedAgentId={agent.agentId}
-                    selectedTaskId={agent.taskId ?? null}
-                    onSelectTask={(targetAgentId, targetTaskId) => selectAgent(targetAgentId, targetTaskId)}
-                  />
+                  <DetailSubagentTree agent={agent} onSelectAgent={selectAgent} />
                 )}
               </div>
             </>
