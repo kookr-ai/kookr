@@ -2184,7 +2184,12 @@ describe('SettingsDialog R3 structural & persistence clarity (I-02)', () => {
       'Disable terminal sharing',
       'Rotate credential',
       'Reset relay state',
+      'Forget',
     ]);
+
+    const forgetBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Forget');
+    expect(forgetBtn).toBeDefined();
+    expect(dangerZone!.contains(forgetBtn!)).toBe(true);
 
     const relayLogs = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Relay logs');
     expect(relayLogs).toBeDefined();

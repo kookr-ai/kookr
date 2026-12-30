@@ -84,7 +84,7 @@ function DiagnosticFindingRow({ finding }: { finding: DiagnosticFinding }) {
   );
 }
 
-function DiagnosticSection() {
+function DiagnosticSection({ hideHealthyBadge = false }: { hideHealthyBadge?: boolean }) {
   const diagnosticReport = useKookrStore((s) => s.diagnosticReport);
   const [lastError, setLastError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
@@ -117,7 +117,7 @@ function DiagnosticSection() {
           <span className={`diagnostic-badge diagnostic-badge--${hasCritical ? 'critical' : 'warning'}`}>
             {findings.length} issue{findings.length !== 1 ? 's' : ''}
           </span>
-        ) : (
+        ) : hideHealthyBadge ? null : (
           <span className="diagnostic-badge diagnostic-badge--healthy">System healthy</span>
         )}
         {diagnosticReport && (
@@ -151,9 +151,15 @@ function DiagnosticSection() {
 interface DetectionStatsPanelProps {
   defaultExpanded?: boolean;
   showEmpty?: boolean;
+  /** Suppress the legacy "System healthy" pill when a parent banner owns health rollup. */
+  hideHealthyBadge?: boolean;
 }
 
-export function DetectionStatsPanel({ defaultExpanded = false, showEmpty = false }: DetectionStatsPanelProps) {
+export function DetectionStatsPanel({
+  defaultExpanded = false,
+  showEmpty = false,
+  hideHealthyBadge = false,
+}: DetectionStatsPanelProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const stats = useDetectionStats();
   const serverStartedAt = useKookrStore((s) => s.serverStartedAt);
@@ -217,7 +223,7 @@ export function DetectionStatsPanel({ defaultExpanded = false, showEmpty = false
       </button>
       {expanded && (
         <div className="detection-stats-body">
-          <DiagnosticSection />
+          <DiagnosticSection hideHealthyBadge={hideHealthyBadge} />
           {totalChecks === 0 ? (
             <div className="stats-row muted">No detection checks recorded yet</div>
           ) : firedTypes.length === 0 && (

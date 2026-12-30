@@ -278,5 +278,13 @@ describe('ShortcutsHelp', () => {
       expect(globalSection?.textContent).toContain(entry.chord);
       expect(globalSection?.textContent).toContain(entry.label);
     }
+    const globalCopies = Array.from(globalSection!.querySelectorAll('.shortcuts-global-copy'));
+    expect(globalCopies).toHaveLength(GLOBAL_CHORDS.length);
+    for (const copy of globalCopies) {
+      const sep = copy.querySelector('.shortcuts-global-sep');
+      expect(sep).not.toBeNull();
+      expect(sep?.getAttribute('aria-hidden')).toBe('true');
+      expect(sep?.textContent).toBe('—');
+    }
   });
 });

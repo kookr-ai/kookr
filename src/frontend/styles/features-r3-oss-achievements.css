@@ -432,6 +432,40 @@
     color: var(--text-v2-bright, #e8edf5);
   }
 
+  .achievements-panel .achievements-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--hit-min-desktop, 28px);
+    min-height: var(--hit-min-desktop, 28px);
+    padding: 0 4px;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: var(--text-v2-muted, #94a1ba);
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+
+  .achievements-panel .achievements-close:hover {
+    background: var(--surface-card-hover, #1b2232);
+    color: var(--text-v2-bright, #e8edf5);
+  }
+
+  .achievements-panel .achievements-close:focus-visible {
+    outline: 2px solid var(--accent-teal, #2dd4bf);
+    outline-offset: 2px;
+  }
+
+  @media (pointer: coarse) {
+    .achievements-panel .achievements-close {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+
   .achievements-progress {
     font-size: 12px;
     color: var(--text-v2-muted, #94a1ba);

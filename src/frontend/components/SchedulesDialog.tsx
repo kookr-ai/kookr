@@ -887,6 +887,10 @@ export function SchedulesDialog({
                 const rollupLine = rollup ? formatScheduleRollupLine(rollup) : null;
                 const pauseMeta = getSchedulePauseBadgeMeta(schedule);
                 const failCount = schedule.consecutiveFailures ?? 0;
+                const rawNextLabel = scheduleNextRunLabel(schedule);
+                const nextLabel = rawNextLabel.endsWith(' ago')
+                  ? `overdue (${rawNextLabel.replace(/ ago$/, '')})`
+                  : rawNextLabel;
                 const matchesPlaybook = Boolean(normalizedQuery)
                   && schedule.playbook.path.toLowerCase().includes(normalizedQuery);
                 const matchesCwd = Boolean(normalizedQuery)
@@ -921,7 +925,7 @@ export function SchedulesDialog({
                       <div className="schedule-manager-meta">
                         <span className="schedule-manager-agent">{scheduleAgentLabel(schedule)}</span>
                         <span>{schedule.cronDescription}</span>
-                        <span>Next: {scheduleNextRunLabel(schedule)}</span>
+                        <span>Next: {nextLabel}</span>
                         <span>{quotaLabel(schedule)}</span>
                         <span>Last: {latestExecutionLabel(schedule)}</span>
                         {pauseMeta?.category === 'timeout_paused' && (

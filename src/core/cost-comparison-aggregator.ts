@@ -209,12 +209,20 @@ export function aggregate(input: AggregatorInput): CostComparisonResponse {
   };
 }
 
+function isIncludedPriced(row: PerTaskRow): boolean {
+  return (
+    row.dataQuality === 'complete'
+    && typeof row.estimatedCostUsd === 'number'
+    && Number.isFinite(row.estimatedCostUsd)
+  );
+}
+
 function buildCoverage(input: {
   perTask: PerTaskRow[];
   visibleOrphanCount: number;
   abandonedCount: number;
 }): CostComparisonResponse['coverage'] {
-  const pricedTaskCount = input.perTask.filter(r => r.dataQuality === 'complete').length;
+  const pricedTaskCount = input.perTask.filter(isIncludedPriced).length;
   const runningTaskCount = input.perTask.filter(r => r.status === 'inProgress').length;
   return {
     taskCount: input.perTask.length,

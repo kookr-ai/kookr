@@ -164,5 +164,11 @@ describe('AchievementsPanel reset', () => {
     expect(body.getAttribute('role')).toBe('region');
     expect(body.getAttribute('aria-label')).toBe('Achievements list');
     expect(body.tabIndex).toBe(0);
+
+    const closeBtn = panel.querySelector<HTMLButtonElement>('.achievements-close');
+    expect(closeBtn).not.toBeNull();
+    expect(closeBtn?.type).toBe('button');
+    expect(closeBtn?.getAttribute('aria-label')).toBe('Close');
+    expect(panel.querySelector('.shortcuts-close')).toBeNull();
   });
 });

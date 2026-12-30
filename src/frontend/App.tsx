@@ -269,8 +269,13 @@ function reflectionDismissKey(sessionId: string): string {
  */
 function maxFindingsWidthFor(container: HTMLElement | null): number {
   if (!container) return MAX_FINDINGS_WIDTH;
+  const primaryRail = container.querySelector<HTMLElement>(':scope > .primary-rail');
   const sidebar = container.querySelector<HTMLElement>(':scope > .project-sidebar');
-  const extraNavWidth = Math.max(0, (sidebar?.offsetWidth ?? 0) - ICON_RAIL_WIDTH_PX);
+  const drawer = container.querySelector<HTMLElement>(':scope > .project-drawer');
+  const extraNavWidth = Math.max(
+    0,
+    (primaryRail?.offsetWidth ?? 0) + (sidebar?.offsetWidth ?? 0) + (drawer?.offsetWidth ?? 0) - ICON_RAIL_WIDTH_PX,
+  );
   return Math.max(
     MIN_FINDINGS_WIDTH,
     Math.min(MAX_FINDINGS_WIDTH, container.clientWidth - MIN_TERMINAL_RESERVE_PX - extraNavWidth),
@@ -565,6 +570,7 @@ export function App() {
     try {
       const url = new URL(window.location.href);
       if (tab === 'oss') {
+        if (url.searchParams.get('tab') === 'oss') return;
         url.searchParams.set('tab', 'oss');
       } else if (url.searchParams.get('tab') === 'oss') {
         url.searchParams.delete('tab');

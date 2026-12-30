@@ -30,8 +30,11 @@ test.describe('Bypass mode chip with real spend', () => {
     expect(chipBox?.height ?? 0).toBeLessThanOrEqual(40);
     expect(chipBox?.width ?? 0).toBeLessThan(220);
     await expect(chip).toHaveAttribute('title', /without permission prompts/i);
-    // The spend really is on screen somewhere, so the check below is not vacuous.
-    await expect(page.getByTestId('nav-footer').getByTestId('all-time-spend')).toHaveText(/^\$12,?345\.67$/);
+    // The spend really is on screen in System > Usage (Wave 1 I-01 hides wide nav-footer spend).
+    await page.getByTestId('system-indicator').click();
+    await expect(page.getByTestId('system-usage').getByTestId('all-time-spend')).toHaveText(/^\$12,?345\.67$/);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('system-usage')).toBeHidden();
 
     for (const width of [769, 834, 900, 1024, 1180, 1280, 1600]) {
       await page.setViewportSize({ width, height: 1000 });

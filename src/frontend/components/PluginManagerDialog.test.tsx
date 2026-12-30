@@ -5,6 +5,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { PluginManagerDialog, __resetPluginsClientCacheForTests } from './PluginManagerDialog.js';
+import { getPlugins } from '../api/index.js';
 import type { ManagedPlugin, PluginsReadModel } from '../../shared/contracts/plugins.js';
 
 function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -607,7 +608,8 @@ describe('PluginManagerDialog', () => {
     // Refresh must not stay wedged after stale load settles.
     expect(buttonByText('Refresh').disabled).toBe(false);
 
-    // Module cache must remain empty (not reopened with stale v1/drift/auto-update).
+    // Plugins module cache remains empty (no stale v1), while the fresh drift
+    // re-fetched by runAutoUpdate() is preserved (not wiped or replaced by stale drift).
     let resolveNextLoad!: (res: Response) => void;
     const nextOpenFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -630,7 +632,7 @@ describe('PluginManagerDialog', () => {
 
     expect(container.querySelector('[data-testid="plugins-loading-skeleton"]')).not.toBeNull();
     expect(text()).not.toContain('v1.0.0');
-    expect(text()).not.toContain('Fresh drift session');
+    expect(text()).toContain('Fresh drift session');
     await act(async () => {
       resolveNextLoad(jsonResponse({ plugins: [plugin({ id: 'x@m', installedVersion: '2.0.0', uninstallGuard: false })], toolkit: null }));
     });
@@ -889,5 +891,107 @@ describe('PluginManagerDialog', () => {
     await act(async () => buttonByText('Apply').click());
     await act(async () => {});
     expect(text()).toContain('install network down');
+  });
+
+  test('shares one in-flight GET /api/plugins request across concurrent getPlugins() and dialog mount', async () => {
+    let resolvePlugins!: (res: Response) => void;
+    let pluginsCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/plugins/auto-update')) {
+        return jsonResponse({ plugins: [], recentDecisions: [], applyEnabled: false });
+      }
+      if (url.includes('/api/plugins/config-drift')) {
+        return jsonResponse({ currentEpoch: 1, staleSessions: [], staleCount: 0, externalCoverageNote: 'n/a' });
+      }
+      pluginsCalls += 1;
+      return new Promise<Response>((resolve) => {
+        resolvePlugins = resolve;
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const apiPromise = getPlugins();
+    await act(async () => {
+      root.render(React.createElement(PluginManagerDialog, { isOpen: true, onClose: vi.fn() }));
+    });
+
+    expect(pluginsCalls).toBe(1);
+
+    await act(async () => {
+      resolvePlugins(
+        jsonResponse(
+          { plugins: [plugin({ id: 'shared@mkt', installedVersion: '1.2.3', uninstallGuard: false })], toolkit: null },
+          200,
+          { 'X-Kookr-Fetched-At': '2026-12-30T15:00:00.000Z' },
+        ),
+      );
+      await apiPromise;
+    });
+    await act(async () => {});
+
+    const apiResult = await apiPromise;
+    expect(apiResult.ok).toBe(true);
+    expect(apiResult.body.plugins[0]?.id).toBe('shared@mkt');
+    expect(text()).toContain('shared');
+    expect(text()).toContain('v1.2.3');
+  });
+
+  test('runAutoUpdate success re-fetches config drift after invalidating cache so an in-flight drift read is not lost', async () => {
+    let resolveStaleDrift!: (res: Response) => void;
+    let driftCalls = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'PUT' && url.includes('/auto-update')) {
+        return jsonResponse({ status: 'ok', plugin: auView({ policy: 'apply-when-idle' }) });
+      }
+      if (url.includes('/api/plugins/config-drift')) {
+        driftCalls += 1;
+        if (driftCalls === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveStaleDrift = resolve;
+          });
+        }
+        return jsonResponse({
+          currentEpoch: 3,
+          staleSessions: [{ taskId: 't-au', startedEpoch: 2, startedAt: '2026-11-07T10:00:00.000Z', title: 'After auto-update drift' }],
+          staleCount: 1,
+          externalCoverageNote: 'n/a',
+        });
+      }
+      if (url.includes('/api/plugins/auto-update')) {
+        return jsonResponse({ plugins: [auView({ policy: 'off' })], recentDecisions: [], applyEnabled: true });
+      }
+      return jsonResponse({ plugins: [plugin({ id: 'x@m', uninstallGuard: false })], toolkit: null });
+    });
+
+    await renderWith({ plugins: [], toolkit: null }, fetchMock);
+    expect(driftCalls).toBe(1);
+
+    const select = container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(select, 'apply-when-idle');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => {});
+
+    expect(driftCalls).toBe(2);
+    expect(text()).toContain('After auto-update drift');
+
+    // Late pre-mutation drift read must be ignored.
+    await act(async () => {
+      resolveStaleDrift(jsonResponse({
+        currentEpoch: 1,
+        staleSessions: [{ taskId: 't-old', startedEpoch: 0, startedAt: '2026-11-07T09:00:00.000Z', title: 'Stale drift session' }],
+        staleCount: 1,
+        externalCoverageNote: 'stale',
+      }));
+    });
+    await act(async () => {});
+
+    expect(text()).toContain('After auto-update drift');
+    expect(text()).not.toContain('Stale drift session');
   });
 });

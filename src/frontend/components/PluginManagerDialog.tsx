@@ -4,7 +4,6 @@ import {
   pluginMarketplaceFromId,
   OWN_SESSION_BLAST_RADIUS,
   type ManagedPlugin,
-  type PluginsReadModel,
   type PluginEnablement,
   type PluginStaleness,
   type ConfigDriftSurface,
@@ -16,8 +15,10 @@ import {
   type AutoUpdateDecision,
 } from '../../shared/contracts/plugins.js';
 import {
-  apiFetch,
   getJson,
+  getPluginsWithMeta,
+  invalidatePluginsFetchCache,
+  resetPluginsFetchCacheForTests,
   updatePlugin,
   getConfigDrift,
   ownSessionSetEnablement,
@@ -53,18 +54,10 @@ interface CachedPluginsSnapshot {
   fetchedAt: string | null;
 }
 
-interface PluginsFetchResult {
-  ok: boolean;
-  status: number;
-  body: PluginsReadModel;
-  fetchedAt: string | null;
-}
-
 // Module-level SWR cache so repeat opens render instantly while revalidating in background.
 let pluginsClientCache: CachedPluginsSnapshot | null = null;
 let autoUpdateClientCache: AutoUpdateSurface | null = null;
 let driftClientCache: ConfigDriftSurface | null = null;
-let inFlightPluginsRequest: Promise<PluginsFetchResult> | null = null;
 let cacheEpoch = 0;
 
 /**
@@ -72,11 +65,11 @@ let cacheEpoch = 0;
  * Exported so unit tests stay isolated between cases.
  */
 export function __resetPluginsClientCacheForTests(): void {
+  cacheEpoch += 1;
   pluginsClientCache = null;
   autoUpdateClientCache = null;
   driftClientCache = null;
-  inFlightPluginsRequest = null;
-  cacheEpoch = 0;
+  resetPluginsFetchCacheForTests();
 }
 
 function invalidatePluginsClientCache(): void {
@@ -84,26 +77,7 @@ function invalidatePluginsClientCache(): void {
   pluginsClientCache = null;
   autoUpdateClientCache = null;
   driftClientCache = null;
-  inFlightPluginsRequest = null;
-}
-
-function fetchPluginsWithMeta(fresh: boolean): Promise<PluginsFetchResult> {
-  if (!fresh && inFlightPluginsRequest) return inFlightPluginsRequest;
-  const path = fresh ? '/api/plugins?fresh=1' : '/api/plugins';
-  const promise = (async (): Promise<PluginsFetchResult> => {
-    const res = await apiFetch(path);
-    const body = (await res.json()) as PluginsReadModel;
-    const fetchedAt = res.headers?.get?.('X-Kookr-Fetched-At') ?? null;
-    return { ok: res.ok, status: res.status, body, fetchedAt };
-  })();
-  if (fresh) return promise;
-  const tracked = promise.finally(() => {
-    if (inFlightPluginsRequest === tracked) {
-      inFlightPluginsRequest = null;
-    }
-  });
-  inFlightPluginsRequest = tracked;
-  return tracked;
+  invalidatePluginsFetchCache();
 }
 
 const BUILTIN_MARKETPLACES = new Set([
@@ -324,7 +298,7 @@ function PluginManagerDialogBody({
     }
     setLoadError(null);
     try {
-      const result = await fetchPluginsWithMeta(fresh);
+      const result = await getPluginsWithMeta(fresh);
       if (!mountedRef.current || seq !== pluginsSeqRef.current || epoch !== cacheEpoch) return;
       if (!result.ok) {
         setLoadError('Could not load plugins.');
@@ -435,6 +409,8 @@ function PluginManagerDialogBody({
       if (ok && b && b.status === 'ok' && b.plugin) {
         invalidatePluginsClientCache();
         applyAutoUpdateView(b.plugin);
+        // Re-fetch drift so an in-flight read discarded by the bumped cacheEpoch does not stay blank.
+        void loadDrift();
         return null;
       }
       const message = b?.error ?? fallback;
@@ -454,8 +430,10 @@ function PluginManagerDialogBody({
         'Sessions started after the update keep running the newer version — rolling back after new sessions started needs a restart of those sessions.',
       run: async () => {
         const error = await runAutoUpdate(id, rollbackAutoUpdate(id), 'Rollback failed.');
-        void loadDrift(); // a rollback bumps the config epoch
-        if (error) return { error };
+        if (error) {
+          void loadDrift(); // refresh drift even when rollback fails (epoch may have moved)
+          return { error };
+        }
       },
     });
   }

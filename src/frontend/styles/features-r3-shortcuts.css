@@ -8,7 +8,7 @@
  *   - `border-radius` strictly in {0, 0px, 4px, 8px, 999px, 50%, inherit}
  */
 @layer features {
-  .shortcuts-help {
+  .dialog-overlay .shortcuts-help {
     width: min(720px, 92vw);
     background: var(--surface-panel);
     border: 1px solid var(--border-default);
@@ -197,6 +197,10 @@
   .shortcuts-global-label {
     font-weight: 600;
     color: var(--text-v2-bright);
+  }
+
+  .shortcuts-global-sep {
+    color: var(--text-v2-muted);
   }
 
   .shortcuts-global-desc {

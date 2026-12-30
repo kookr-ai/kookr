@@ -40,7 +40,10 @@ export function OssWeeklyBars({ bars }: Props) {
 
   const tickCount = 3;
   const ticks: number[] = [];
-  for (let t = 0; t <= tickCount; t++) ticks.push(Math.round((yMax * t) / tickCount));
+  for (let t = 0; t <= tickCount; t++) {
+    const tick = Math.round((yMax * t) / tickCount);
+    if (!ticks.includes(tick)) ticks.push(tick);
+  }
 
   return (
     <div className="oss-weekly-bars-wrapper">

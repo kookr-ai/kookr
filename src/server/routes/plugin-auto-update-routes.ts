@@ -14,6 +14,10 @@ import type { Hono } from 'hono';
 import type { TaskStore } from '../../core/tasks.js';
 import { PluginMutationBusyError } from '../plugin-manager/mutation-service.js';
 import { SingleFlightTtlCache } from '../cache/single-flight-ttl-cache.js';
+import {
+  invalidatePluginRouteCaches,
+  registerPluginCacheInvalidator,
+} from './plugin-cache-invalidation.js';
 import { buildAutoUpdateService } from '../plugin-manager/auto-update-wiring.js';
 import {
   AUTO_UPDATE_POLICIES,
@@ -49,6 +53,7 @@ export function registerPluginAutoUpdateRoutes(app: Hono, deps: PluginAutoUpdate
   // Instantiate per registered app so route tests remain isolated.
   const surfaceCache = new SingleFlightTtlCache<AutoUpdateSurface>({ ttlMs: 15_000 });
   const cacheKey = 'default';
+  registerPluginCacheInvalidator(app, () => surfaceCache.invalidate(cacheKey));
 
   app.get('/api/plugins/auto-update', async (c) => {
     const bypass = c.req.query('fresh') === '1';
@@ -88,7 +93,7 @@ export function registerPluginAutoUpdateRoutes(app: Hono, deps: PluginAutoUpdate
     try {
       const { service } = await buildAutoUpdateService(deps);
       const plugin = await service.setPolicy(id, body.policy);
-      surfaceCache.invalidate(cacheKey);
+      invalidatePluginRouteCaches(app);
       return c.json<AutoUpdateActionResult>({ status: 'ok', plugin });
     } catch (err) {
       if (err instanceof PluginMutationBusyError) return busyResponse(c, err, id);
@@ -103,7 +108,7 @@ export function registerPluginAutoUpdateRoutes(app: Hono, deps: PluginAutoUpdate
     try {
       const { service } = await buildAutoUpdateService(deps);
       await service.evaluatePlugin(id, { manual: true });
-      surfaceCache.invalidate(cacheKey);
+      invalidatePluginRouteCaches(app);
       return c.json<AutoUpdateActionResult>({ status: 'ok', plugin: await service.viewFor(id) });
     } catch (err) {
       if (err instanceof PluginMutationBusyError) return busyResponse(c, err, id);
@@ -118,7 +123,7 @@ export function registerPluginAutoUpdateRoutes(app: Hono, deps: PluginAutoUpdate
     try {
       const { service } = await buildAutoUpdateService(deps);
       await service.rollback(id);
-      surfaceCache.invalidate(cacheKey);
+      invalidatePluginRouteCaches(app);
       return c.json<AutoUpdateActionResult>({ status: 'ok', plugin: await service.viewFor(id) });
     } catch (err) {
       if (err instanceof PluginMutationBusyError) return busyResponse(c, err, id);
@@ -133,7 +138,7 @@ export function registerPluginAutoUpdateRoutes(app: Hono, deps: PluginAutoUpdate
     try {
       const { service } = await buildAutoUpdateService(deps);
       await service.dismissBanner(id);
-      surfaceCache.invalidate(cacheKey);
+      invalidatePluginRouteCaches(app);
       return c.json<AutoUpdateActionResult>({ status: 'ok', plugin: await service.viewFor(id) });
     } catch (err) {
       if (err instanceof PluginMutationBusyError) return busyResponse(c, err, id);

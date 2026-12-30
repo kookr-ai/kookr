@@ -4,6 +4,8 @@ import { mkdtemp, rm, mkdir, writeFile, chmod, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { registerPluginRoutes } from './plugin-routes.js';
+import { registerPluginAutoUpdateRoutes } from './plugin-auto-update-routes.js';
+import type { TaskStore } from '../../core/tasks.js';
 import type { DeployRouteDeps } from './shared.js';
 import { PluginMutationService } from '../plugin-manager/mutation-service.js';
 import type { ManagedPlugin, PluginsReadModel } from '../../shared/contracts/plugins.js';
@@ -651,5 +653,77 @@ describe('fleet set routes (GET/PUT /api/plugins/fleet, POST /api/plugins/fleet/
     expect(res.status).toBe(200);
     expect(((await res.json()) as { ok: boolean }).ok).toBe(true);
     expect(checks).toEqual(['manual']);
+  });
+});
+
+describe('cross-route plugin cache invalidation', () => {
+  let envA: Env;
+  let envB: Env;
+  afterEach(async () => {
+    await envA?.cleanup();
+    await envB?.cleanup();
+  });
+
+  function makeCombinedApp(env: Env): Hono {
+    const app = new Hono();
+    const taskStore = { viewLiveTasks: () => [] } as unknown as TaskStore;
+    const deps: DeployRouteDeps = {
+      kookrDir: env.serverCwd,
+      serverCwd: env.serverCwd,
+      serverPort: 4800,
+      hookHomeDir: env.home,
+      pluginUpdateBin: env.bin,
+      pluginMutationService: env.mutation,
+    };
+    registerPluginRoutes(app, deps);
+    registerPluginAutoUpdateRoutes(app, { ...deps, taskStore });
+    return app;
+  }
+
+  it('invalidates the sibling route cache on the same app without affecting another app', async () => {
+    const records = [{ id: 'stripe@anthropic-plugin-directory', version: '0.11.40', scope: 'user', enabled: true }];
+    envA = await setup(records);
+    envB = await setup(records);
+    const appA = makeCombinedApp(envA);
+    const appB = makeCombinedApp(envB);
+
+    // Warm both caches on both apps.
+    expect((await appA.request('/api/plugins')).headers.get('X-Kookr-Cache')).toBe('miss');
+    expect((await appA.request('/api/plugins')).headers.get('X-Kookr-Cache')).toBe('hit');
+    expect((await appA.request('/api/plugins/auto-update')).headers.get('X-Kookr-Cache')).toBe('miss');
+    expect((await appA.request('/api/plugins/auto-update')).headers.get('X-Kookr-Cache')).toBe('hit');
+
+    expect((await appB.request('/api/plugins')).headers.get('X-Kookr-Cache')).toBe('miss');
+    expect((await appB.request('/api/plugins')).headers.get('X-Kookr-Cache')).toBe('hit');
+    expect((await appB.request('/api/plugins/auto-update')).headers.get('X-Kookr-Cache')).toBe('miss');
+    expect((await appB.request('/api/plugins/auto-update')).headers.get('X-Kookr-Cache')).toBe('hit');
+
+    // A mutation in plugin-routes invalidates both caches on appA, leaving appB warm.
+    const enableRes = await appA.request('/api/plugins/own-session/enablement', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pluginId: 'stripe@anthropic-plugin-directory', value: false }),
+    });
+    expect(enableRes.status).toBe(200);
+    expect((await appA.request('/api/plugins')).headers.get('X-Kookr-Cache')).toBe('miss');
+    expect((await appA.request('/api/plugins/auto-update')).headers.get('X-Kookr-Cache')).toBe('miss');
+    expect((await appB.request('/api/plugins')).headers.get('X-Kookr-Cache')).toBe('hit');
+    expect((await appB.request('/api/plugins/auto-update')).headers.get('X-Kookr-Cache')).toBe('hit');
+
+    // Confirm both appA caches are warm again.
+    expect((await appA.request('/api/plugins')).headers.get('X-Kookr-Cache')).toBe('hit');
+    expect((await appA.request('/api/plugins/auto-update')).headers.get('X-Kookr-Cache')).toBe('hit');
+
+    // A mutation in plugin-auto-update-routes invalidates both caches on appA, leaving appB warm.
+    const policyRes = await appA.request('/api/plugins/stripe@anthropic-plugin-directory/auto-update', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ policy: 'notify' }),
+    });
+    expect(policyRes.status).toBe(200);
+    expect((await appA.request('/api/plugins/auto-update')).headers.get('X-Kookr-Cache')).toBe('miss');
+    expect((await appA.request('/api/plugins')).headers.get('X-Kookr-Cache')).toBe('miss');
+    expect((await appB.request('/api/plugins/auto-update')).headers.get('X-Kookr-Cache')).toBe('hit');
+    expect((await appB.request('/api/plugins')).headers.get('X-Kookr-Cache')).toBe('hit');
   });
 });

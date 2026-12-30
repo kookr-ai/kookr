@@ -620,14 +620,6 @@ function RelayConnectionSection({ onErrorChange }: { onErrorChange?: (hasError: 
         >
           Relay logs
         </button>
-        <button
-          type="button"
-          className="btn-secondary danger"
-          onClick={() => mutate('/api/relay-connection/credentials', { method: 'DELETE', body: '{}' })}
-          disabled={busy || !status?.configured || envManaged}
-        >
-          Forget
-        </button>
       </div>
       <p className="settings-desc">
         Use Pair with a relay admin token to create this node ID and token. Use Connect only when you already have both. Relay logs is read-only.
@@ -689,6 +681,14 @@ function RelayConnectionSection({ onErrorChange }: { onErrorChange?: (hasError: 
             disabled={busy}
           >
             Reset relay state
+          </button>
+          <button
+            type="button"
+            className="btn-secondary danger"
+            onClick={() => mutate('/api/relay-connection/credentials', { method: 'DELETE', body: '{}' })}
+            disabled={busy || !status?.configured || envManaged}
+          >
+            Forget
           </button>
         </div>
       </div>

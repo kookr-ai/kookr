@@ -779,6 +779,9 @@ describe('OperationsPanel', () => {
     expect(summary?.textContent).toContain('Shadowed');
     expect(summary?.textContent).toContain('API Error');
     expect(summary?.textContent).toContain('74.5%');
+    expect(el.querySelector('.detection-stats-section .diagnostic-section')).not.toBeNull();
+    expect(el.querySelector('.detection-stats-section .diagnostic-badge--healthy')).toBeNull();
+    expect(el.querySelector('.detection-stats-section')?.textContent).not.toContain('System healthy');
   });
 
   test('maintenance tab links cleanly to Settings General #notifications', async () => {
@@ -863,6 +866,8 @@ describe('OperationsPanel', () => {
     expect(summary?.textContent).not.toContain('System healthy');
     expect(summary?.textContent).not.toContain('All tracked signals nominal');
     expect(summary?.textContent).toContain('Awaiting');
+    expect(el.querySelector('.detection-stats-section .diagnostic-badge--healthy')).toBeNull();
+    expect(el.querySelector('.detection-stats-section')?.textContent).not.toContain('System healthy');
 
     // Now fail the pending /api/anomaly-stats response with HTTP 500.
     await act(async () => {
@@ -876,5 +881,7 @@ describe('OperationsPanel', () => {
     expect(summary?.textContent).not.toContain('System healthy');
     expect(summary?.textContent).not.toContain('All tracked signals nominal');
     expect(summary?.textContent).toContain('Anomaly telemetry unavailable: HTTP 500');
+    expect(el.querySelector('.detection-stats-section .diagnostic-badge--healthy')).toBeNull();
+    expect(el.querySelector('.detection-stats-section')?.textContent).not.toContain('System healthy');
   });
 });

@@ -502,6 +502,32 @@ export function InsightsView({
     const nextTab = INSIGHTS_TABS[nextIndex]!.id;
     selectTab(nextTab);
     tabRefs.current[nextTab]?.focus();
+    // When a host unmounts InsightsView to switch routes for `system`/`audit`,
+    // keep focus off `document.body` by moving it to the new route's anchor.
+    if (
+      (nextTab === 'system' || nextTab === 'audit')
+      && typeof window !== 'undefined'
+      && typeof window.requestAnimationFrame === 'function'
+    ) {
+      window.requestAnimationFrame(() => {
+        if (document.getElementById(`insights-tab-${nextTab}`)) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        const target = (
+          nextTab === 'audit'
+            ? document.querySelector<HTMLElement>('[data-testid="canonical-audit-log"]')
+            : null
+        ) ?? document.querySelector<HTMLElement>(
+          '[data-testid="route-view-system"] h1, [data-testid="route-view-system"] h2',
+        );
+        if (!target) return;
+        if (!target.hasAttribute('tabindex')) {
+          target.setAttribute('tabindex', '-1');
+          target.addEventListener('blur', () => target.removeAttribute('tabindex'), { once: true });
+        }
+        target.focus();
+      });
+    }
   }
 
   useEffect(() => {

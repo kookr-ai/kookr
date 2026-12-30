@@ -224,6 +224,7 @@ export function ShortcutsHelp({ bindings, onClose, onShareView }: Props) {
                   <kbd className="shortcuts-chord-kbd">{entry.chord}</kbd>
                   <span className="shortcuts-global-copy">
                     <span className="shortcuts-global-label">{entry.label}</span>
+                    <span className="shortcuts-global-sep" aria-hidden="true">&mdash;</span>
                     <span className="shortcuts-global-desc">{entry.description}</span>
                   </span>
                 </div>

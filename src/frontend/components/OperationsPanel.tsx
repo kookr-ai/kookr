@@ -453,7 +453,11 @@ export function OperationsPanel({
               id="operations-tabpanel-health"
               aria-labelledby="operations-tab-health"
             >
-              <DetectionStatsPanel defaultExpanded showEmpty />
+              <DetectionStatsPanel
+                defaultExpanded
+                showEmpty
+                hideHealthyBadge={healthRollup.level !== 'healthy'}
+              />
               <SessionHealthPanel />
               <PipelineStarvationPanel />
               <LessonYieldPanel />

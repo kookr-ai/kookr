@@ -852,4 +852,29 @@ describe('I-10: SchedulesDialog consolidation, bounds, double-ago fix, ?action=n
       body: JSON.stringify({ enabled: true }),
     });
   });
+
+  test('formats overdue active enabled schedules as overdue (Nm) instead of Nm ago', async () => {
+    vi.useFakeTimers();
+    const now = new Date('2026-12-30T12:00:00.000Z');
+    vi.setSystemTime(now);
+    try {
+      const overdue = makeSchedule({
+        id: 'sched-overdue',
+        name: 'Overdue Job',
+        enabled: true,
+        nextRunAt: new Date(now.getTime() - 5 * 60_000).toISOString(),
+      });
+      act(() => {
+        useKookrStore.setState({ schedules: [overdue], serverCwd: '/repo' });
+      });
+      await act(async () => {
+        root.render(<SchedulesDialog onClose={vi.fn()} />);
+      });
+      const metaText = container.querySelector('.schedule-manager-row')?.textContent ?? '';
+      expect(metaText).toContain('Next: overdue (5m)');
+      expect(metaText).not.toContain('Next: 5m ago');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

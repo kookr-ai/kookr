@@ -5,6 +5,10 @@ import type { DeployRouteDeps } from './shared.js';
 import { resolveToolkitAvailable } from './deploy-routes.js';
 import { PluginMutationService, PluginMutationBusyError } from '../plugin-manager/mutation-service.js';
 import { SingleFlightTtlCache } from '../cache/single-flight-ttl-cache.js';
+import {
+  invalidatePluginRouteCaches,
+  registerPluginCacheInvalidator,
+} from './plugin-cache-invalidation.js';
 import { ClaudePluginCli, execFilePluginCliRunner } from '../plugin-manager/cli.js';
 import { assembleManagedPlugins } from '../plugin-manager/read-model.js';
 import { readInstalledVersionFromRegistry } from '../plugin-manager/registry.js';
@@ -238,7 +242,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
   const pluginMutation = deps.pluginMutationService ?? new PluginMutationService();
   // Instantiate per registered app so route tests never leak cached state across instances.
   const pluginsReadCache = new SingleFlightTtlCache<PluginsReadModel>({ ttlMs: 30_000 });
-  const invalidatePluginsRead = () => pluginsReadCache.invalidate(hookHomeDir);
+  registerPluginCacheInvalidator(app, () => pluginsReadCache.invalidate(hookHomeDir));
 
   app.get('/api/plugins', async (c) => {
     const bypass = c.req.query('fresh') === '1';
@@ -314,7 +318,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
           }
           if (installed === null) {
             const restore = await backup.restore();
-            invalidatePluginsRead();
+            invalidatePluginRouteCaches(app);
             const note = restore.ok
               ? ''
               : ` Your previous Claude plugin config is preserved at ${restore.backupPath}`;
@@ -329,7 +333,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
             );
           }
           await backup.discard();
-          invalidatePluginsRead();
+          invalidatePluginRouteCaches(app);
           const plugin = await buildToolkitProjection(deps, hookHomeDir);
           return c.json<PluginInstallResult>({
             status: 'installed',
@@ -338,7 +342,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
           });
         } catch (err) {
           const restore = await backup.restore();
-          invalidatePluginsRead();
+          invalidatePluginRouteCaches(app);
           const note = restore.ok
             ? ''
             : ` Your previous Claude plugin config is preserved at ${restore.backupPath}`;
@@ -390,7 +394,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
         try {
           await cli.update(id);
           await backup.discard();
-          invalidatePluginsRead();
+          invalidatePluginRouteCaches(app);
           // Kookr's own update: record it in the observed baseline while the lock
           // is still held, so the observe pass never reports it as external.
           await deps.pluginFleet?.recordKookrChange([id], { previousVersions: new Map([[id, versionBefore]]) }).catch((err) => {
@@ -398,7 +402,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
           });
         } catch (err) {
           const restore = await backup.restore();
-          invalidatePluginsRead();
+          invalidatePluginRouteCaches(app);
           const note = restore.ok
             ? ''
             : ` Your previous Claude plugin config is preserved at ${restore.backupPath}`;
@@ -413,6 +417,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
         });
 
         await deps.pluginFleet?.afterKookrPluginChange(id).catch(() => undefined);
+        invalidatePluginRouteCaches(app);
 
         const plugins = await buildReadModel(deps, hookHomeDir, true);
         const plugin = plugins.find((p) => p.id === id);
@@ -469,7 +474,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
     }
     try {
       const status = await deps.pluginFleet.setFleet(state.plugins);
-      invalidatePluginsRead();
+      invalidatePluginRouteCaches(app);
       return c.json<FleetStatus>(status);
     } catch (err) {
       console.error(`[plugins] fleet write failed: ${errorMessage(err)}`);
@@ -483,7 +488,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
     if (!deps.pluginFleet) return c.json({ error: 'Fleet set is not available on this server' }, 503);
     try {
       const result = await deps.pluginFleet.check.run('manual');
-      invalidatePluginsRead();
+      invalidatePluginRouteCaches(app);
       return c.json<FleetCheckResult>(result);
     } catch (err) {
       console.error(`[plugins] fleet check failed: ${errorMessage(err)}`);
@@ -535,7 +540,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
     }
     try {
       const data = await loadoutStoreFor(deps).setLevelState(level, key, state);
-      invalidatePluginsRead();
+      invalidatePluginRouteCaches(app);
       return c.json(data);
     } catch (err) {
       console.error(`[plugins] loadout write failed level=${level} key=${key}: ${errorMessage(err)}`);
@@ -604,7 +609,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
     try {
       const value = body.value === null ? undefined : body.value;
       const res = await assist.setEnablement(pluginId, value, scope);
-      invalidatePluginsRead();
+      invalidatePluginRouteCaches(app);
       const enablement: PluginEnablement = value === undefined ? 'default' : value ? 'enabled' : 'disabled';
       return c.json<OwnSessionEnablementResult>({
         status: 'applied',
@@ -616,7 +621,7 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
         epoch: res.epoch,
       });
     } catch (err) {
-      if (err instanceof OwnSessionMutationError) invalidatePluginsRead();
+      if (err instanceof OwnSessionMutationError) invalidatePluginRouteCaches(app);
       console.error(`[plugins] own-session enablement failed id=${pluginId}: ${errorMessage(err)}`);
       return ownSessionErrorResponse(c, err);
     }
@@ -637,10 +642,10 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
     const assist = ownSessionAssistFor(deps, hookHomeDir, pluginMutation);
     try {
       const { epoch } = await assist.addMarketplace(source);
-      invalidatePluginsRead();
+      invalidatePluginRouteCaches(app);
       return c.json<OwnSessionActionResult>({ status: 'applied', epoch, note: OWN_SESSION_BLAST_RADIUS });
     } catch (err) {
-      if (err instanceof OwnSessionMutationError) invalidatePluginsRead();
+      if (err instanceof OwnSessionMutationError) invalidatePluginRouteCaches(app);
       console.error(`[plugins] own-session add-marketplace failed source=${source}: ${errorMessage(err)}`);
       return ownSessionErrorResponse(c, err);
     }
@@ -684,10 +689,10 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
         enableAfterInstall: body.enableAfterInstall === true,
         scope,
       });
-      invalidatePluginsRead();
+      invalidatePluginRouteCaches(app);
       return c.json<OwnSessionActionResult>({ status: 'applied', epoch, note: OWN_SESSION_BLAST_RADIUS });
     } catch (err) {
-      if (err instanceof OwnSessionMutationError) invalidatePluginsRead();
+      if (err instanceof OwnSessionMutationError) invalidatePluginRouteCaches(app);
       console.error(`[plugins] own-session install failed id=${pluginId}: ${errorMessage(err)}`);
       return ownSessionErrorResponse(c, err);
     }
