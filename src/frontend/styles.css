@@ -8967,6 +8967,26 @@ button.completed-row-rating:focus-visible {
   outline: 2px solid var(--teal);
   outline-offset: 2px;
 }
+.act-show-earlier {
+  align-self: center;
+  border: 1px solid var(--border-dim);
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.act-show-earlier:hover {
+  color: var(--text-primary);
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.03);
+}
+.act-show-earlier:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
 
 /* Activity disclosure banner — partial-window / child-activity / malformed.
    See rfc-activity-log-reliability §4. */
