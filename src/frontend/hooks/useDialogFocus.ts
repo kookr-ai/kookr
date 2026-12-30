@@ -55,8 +55,8 @@ interface InertEntry {
 }
 
 const inertEntries = new WeakMap<HTMLElement, InertEntry>();
+const activeInertElements = new Set<HTMLElement>();
 const backgroundInertListeners = new Set<() => void>();
-let activeBackgroundInertLocks = 0;
 
 function notifyBackgroundInertListeners(): void {
   for (const listener of backgroundInertListeners) {
@@ -86,7 +86,19 @@ export function subscribeBackgroundInert(listener: () => void): () => void {
 
 /** Returns true while at least one background target is held `inert`. */
 export function hasBackgroundInert(): boolean {
-  return activeBackgroundInertLocks > 0;
+  return activeInertElements.size > 0;
+}
+
+/**
+ * Returns true while at least one element matching `selector` is held `inert`
+ * via `setBackgroundInert`, preventing unrelated subtrees from flipping
+ * `dashboardInert` in `App.tsx`.
+ */
+export function hasBackgroundInertFor(selector: string): boolean {
+  for (const el of activeInertElements) {
+    if (el.matches(selector)) return true;
+  }
+  return false;
 }
 
 /**
@@ -109,23 +121,25 @@ export function setBackgroundInert(
   );
   if (acquired.length === 0) return () => {};
 
+  let elementTransitioned = false;
   for (const el of acquired) {
     const existing = inertEntries.get(el);
     if (existing) {
       existing.count += 1;
     } else {
       inertEntries.set(el, { count: 1, originalInert: el.inert });
+      activeInertElements.add(el);
+      elementTransitioned = true;
     }
     el.inert = true;
   }
-  const prevActive = activeBackgroundInertLocks > 0;
-  activeBackgroundInertLocks += 1;
-  if (!prevActive) notifyBackgroundInertListeners();
+  if (elementTransitioned) notifyBackgroundInertListeners();
 
   let released = false;
   return () => {
     if (released) return;
     released = true;
+    let releasedElement = false;
     for (const el of acquired) {
       const entry = inertEntries.get(el);
       if (!entry) continue;
@@ -133,10 +147,11 @@ export function setBackgroundInert(
       if (entry.count <= 0) {
         el.inert = entry.originalInert;
         inertEntries.delete(el);
+        activeInertElements.delete(el);
+        releasedElement = true;
       }
     }
-    activeBackgroundInertLocks = Math.max(0, activeBackgroundInertLocks - 1);
-    if (activeBackgroundInertLocks === 0) notifyBackgroundInertListeners();
+    if (releasedElement) notifyBackgroundInertListeners();
   };
 }
 

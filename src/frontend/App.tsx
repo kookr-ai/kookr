@@ -1,7 +1,8 @@
 import { useNeedsYou } from './store/needs-you.js';
 import { isStartingAgent } from './store/finding-helpers.js';
 import React, { Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useReducer, useRef, useSyncExternalStore } from 'react';
-import { hasBackgroundInert, subscribeBackgroundInert } from './hooks/useDialogFocus.js';
+import { hasBackgroundInertFor, DEFAULT_BACKGROUND_INERT_SELECTOR, subscribeBackgroundInert } from './hooks/useDialogFocus.js';
+import { listSchedules } from './schedule-api.js';
 import { isLiveChainTip } from '../shared/contracts/playbook-chain.js';
 import { lazyWithReload } from './lazy-with-reload.js';
 import { useShallow } from 'zustand/react/shallow';
@@ -621,11 +622,15 @@ export function App() {
     observer.observe(target, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, [lucyCoversDashboard]);
-  const modalInert = useSyncExternalStore(subscribeBackgroundInert, hasBackgroundInert, () => false);
+  const modalInert = useSyncExternalStore(
+    subscribeBackgroundInert,
+    () => hasBackgroundInertFor(DEFAULT_BACKGROUND_INERT_SELECTOR),
+    () => false,
+  );
   const dashboardInert = (lucyCoversDashboard && !dialogOverLucy) || modalInert;
   useLayoutEffect(() => {
     if (dashboardRef.current) dashboardRef.current.inert = dashboardInert;
-  }, [dashboardInert]);
+  }, [dashboardInert, modalInert, lucyCoversDashboard, dialogOverLucy]);
   useEffect(() => {
     // Optional Long Task API observer (debug/?longtask=1). Measured snapshot /
     // xterm spans sample independently of this flag.
@@ -2398,6 +2403,11 @@ export function App() {
       onOpenSchedules={() => openModal('schedules')}
       onOpenAuditLog={openAuditLog}
       onLaunchPlaybookInDrawer={handleLaunchPlaybookInDrawer}
+      onRefreshSchedules={() => {
+        void listSchedules()
+          .then((res) => useKookrStore.getState().handleSchedules(res))
+          .catch(() => {});
+      }}
       hideHeaderPauseAll={false}
     />
   ) : activeRoute === 'insights' ? (

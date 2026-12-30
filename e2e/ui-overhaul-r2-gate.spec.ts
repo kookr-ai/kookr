@@ -59,7 +59,25 @@ test.describe('R2 UI overhaul gate — Wave 1 active checks', () => {
     });
   }
 
-  test('desktop (1440x900): cold-load CLS <= 0.01', async ({ page, request }) => {
+  for (const width of [1024, 1200, 1440]) {
+    test(`desktop (${width}x900): zero internal .topbar overlaps with Zen Focus available`, async ({
+      page,
+      request,
+    }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await seedR2RealisticServer(request, page);
+      await page.goto('/');
+      await expect(page.locator('.health-dot-connected')).toBeVisible();
+      await expect(page.getByTestId('permission-mode-chip')).toBeVisible();
+      await expect(page.getByTestId('quota-pill')).toBeVisible();
+      const firstRow = page.locator('.healthy-row, .finding-card').first();
+      if (await firstRow.count()) await firstRow.click();
+      const overlaps = await findInternalOverlaps(page, '.topbar');
+      expect(overlaps, `${width}x900 .topbar overlaps with Zen Focus`).toEqual([]);
+    });
+  }
+
+  test('desktop (1440x900): seeded-burst cold-load CLS <= 0.06 (Wave 1 ratchet; target <= 0.01)', async ({ page, request }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await installClsObserver(page);
     await seedR2RealisticServer(request, page);

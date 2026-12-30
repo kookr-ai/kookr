@@ -183,7 +183,7 @@ export async function findInternalOverlaps(
       }
 
       // Skip hidden ancestors or elements inside a hidden container.
-      const isMediaLeaf = el.tagName === 'IMG' || (el.tagName === 'SVG' && !el.parentElement?.closest('svg'));
+      const isMediaLeaf = el.tagName === 'IMG' || (el.tagName.toLowerCase() === 'svg' && !el.parentElement?.closest('svg'));
       if (isMediaLeaf || hasDirectText(el)) {
         candidates.push(el);
       }

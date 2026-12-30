@@ -69,6 +69,7 @@ export interface GlobalPauseAllButtonProps {
   dryRun?: boolean;
   onPaused?: (result: GlobalPauseAllResult) => void;
   onScheduleMutated?: (schedule: ScheduleResponse) => void;
+  onRefreshSchedules?: () => void | Promise<void>;
   className?: string;
 }
 
@@ -187,6 +188,7 @@ export function GlobalPauseAllButton({
   dryRun: dryRunProp,
   onPaused,
   onScheduleMutated,
+  onRefreshSchedules,
   className,
 }: GlobalPauseAllButtonProps) {
   const storeDryRun = useRuntimeBreakerStore((s) => s.dryRun);
@@ -263,6 +265,7 @@ export function GlobalPauseAllButton({
             auditRef: res.body.auditRef ?? res.body.event?.auditRef ?? 'audit-pause',
             dryRun: false,
           });
+          void onRefreshSchedules?.();
           return;
         }
         // Only fall back when the server does not implement the atomic endpoint yet.
@@ -332,7 +335,7 @@ export function GlobalPauseAllButton({
     } finally {
       setBusy(false);
     }
-  }, [activeSchedules, busy, effectiveDryRun, onPaused, onScheduleMutated]);
+  }, [activeSchedules, busy, effectiveDryRun, onPaused, onRefreshSchedules, onScheduleMutated]);
 
   const disabled = busy || (!effectiveDryRun && activeSchedules.length === 0);
 
@@ -767,6 +770,7 @@ export function SchedulesLifecycleView({
             <GlobalPauseAllButton
               schedules={schedules}
               onScheduleMutated={onScheduleMutated}
+              onRefreshSchedules={onRefreshSchedules}
               onPaused={(result) => {
                 setStatusNotice({
                   tone: result.failedIds.length > 0 ? 'warning' : 'info',

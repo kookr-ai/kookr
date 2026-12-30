@@ -5,7 +5,9 @@ import { createPortal } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
+  DEFAULT_BACKGROUND_INERT_SELECTOR,
   hasBackgroundInert,
+  hasBackgroundInertFor,
   setBackgroundInert,
   subscribeBackgroundInert,
   useBackgroundInert,
@@ -466,4 +468,43 @@ describe('setBackgroundInert / useBackgroundInert', () => {
       expect(hasBackgroundInert()).toBe(false);
     },
   );
+
+  test('hasBackgroundInertFor scopes locks to matching selectors and elements', () => {
+    const dashboard = document.createElement('div');
+    dashboard.dataset.testid = 'app-dashboard';
+    const unrelated = document.createElement('div');
+    unrelated.dataset.testid = 'other-panel';
+    document.body.appendChild(dashboard);
+    document.body.appendChild(unrelated);
+
+    const listener = vi.fn();
+    const unsubscribe = subscribeBackgroundInert(listener);
+    try {
+      const releaseOther = setBackgroundInert('[data-testid="other-panel"]', true);
+      expect(hasBackgroundInert()).toBe(true);
+      expect(hasBackgroundInertFor('[data-testid="other-panel"]')).toBe(true);
+      expect(hasBackgroundInertFor(DEFAULT_BACKGROUND_INERT_SELECTOR)).toBe(false);
+      expect(unrelated.inert).toBe(true);
+      expect(dashboard.inert).toBe(false);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      const releaseDashboardEl = setBackgroundInert(dashboard, true);
+      expect(hasBackgroundInertFor(DEFAULT_BACKGROUND_INERT_SELECTOR)).toBe(true);
+      expect(dashboard.inert).toBe(true);
+      expect(listener).toHaveBeenCalledTimes(2);
+
+      releaseDashboardEl();
+      expect(hasBackgroundInertFor(DEFAULT_BACKGROUND_INERT_SELECTOR)).toBe(false);
+      expect(hasBackgroundInertFor('[data-testid="other-panel"]')).toBe(true);
+      expect(dashboard.inert).toBe(false);
+      expect(listener).toHaveBeenCalledTimes(3);
+
+      releaseOther();
+      expect(hasBackgroundInert()).toBe(false);
+      expect(hasBackgroundInertFor('[data-testid="other-panel"]')).toBe(false);
+      expect(listener).toHaveBeenCalledTimes(4);
+    } finally {
+      unsubscribe();
+    }
+  });
 });

@@ -561,13 +561,15 @@
   }
 
   /* Non-pushing overlay slot below the 48px TopBar for async/status banners.
-     The wrapper itself creates no stacking context so SweepReport's confirm
-     dialog (--z-modal) escapes cleanly while banners stay at --z-popover. */
+     `position: fixed` always forms a stacking context, so pin it at --z-popover
+     to stay above .primary-rail/--z-sticky and below --z-drawer/--z-modal.
+     SweepReport's BulkRemoveConfirmDialog portals to document.body. */
   .app-banner-overlay {
     position: fixed;
     top: var(--topbar-h, 48px);
     left: 0;
     right: 0;
+    z-index: var(--z-popover, 300);
     display: flex;
     flex-direction: column;
     pointer-events: none;
@@ -575,11 +577,7 @@
 
   .app-banner-overlay > * {
     pointer-events: auto;
-  }
-
-  .app-banner-overlay > :not(.sweep-report-panel) {
     position: relative;
-    z-index: var(--z-popover, 300);
   }
 
   /* Give semi-transparent legacy banners an opaque backing when floating over content. */
@@ -612,7 +610,7 @@
   /* ---- 4-Zone 48px TopBar ---- */
   .topbar {
     display: grid;
-    grid-template-columns: minmax(0, auto) minmax(120px, 1fr) 400px auto;
+    grid-template-columns: minmax(0, auto) minmax(80px, 1fr) minmax(0, auto) auto;
     align-items: center;
     gap: 12px;
     height: 48px;
@@ -632,7 +630,7 @@
 
   @media (min-width: 1280px) {
     .topbar {
-      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) 600px auto;
+      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) minmax(360px, auto) auto;
     }
 
     .topbar-zone-left {
@@ -642,7 +640,7 @@
 
   @media (min-width: 1440px) {
     .topbar {
-      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) 640px auto;
+      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) minmax(360px, auto) auto;
     }
 
     .topbar-zone-left {
@@ -652,12 +650,13 @@
 
   @media (min-width: 1920px) {
     .topbar {
-      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) 720px auto;
+      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) minmax(360px, auto) auto;
     }
   }
 
   @media (max-width: 1180px) {
-    .topbar .queue-text-full {
+    .topbar .queue-text-full,
+    .topbar .mode-chip-label {
       display: none;
     }
 
@@ -807,9 +806,9 @@
   .system-indicator-wrap {
     position: relative;
     display: inline-flex;
-    flex: 0 0 168px;
-    width: 168px;
-    min-width: 0;
+    flex: 0 1 168px;
+    min-width: 88px;
+    max-width: 168px;
   }
 
   .topbar .system-indicator {

@@ -695,8 +695,8 @@
     white-space: nowrap;
   }
 
-  /* --- 92dvh safe-area mobile bottom sheets (<768px) -------------------- */
-  @media (max-width: 767px) {
+  /* --- 92dvh safe-area mobile bottom sheets (<=768px matches styles.css) -- */
+  @media (max-width: 768px) {
     .dialog-overlay {
       align-items: flex-end;
       padding: 0;

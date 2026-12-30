@@ -33,17 +33,15 @@
 
   @media (min-width: 1440px) {
     .topbar .quota-pill {
-      width: 230px;
       max-width: 230px;
-      flex: 0 0 230px;
+      flex: 0 1 230px;
     }
   }
 
   @media (min-width: 768px) and (max-width: 1439px) {
     .topbar .quota-pill {
-      width: 164px;
       max-width: 164px;
-      flex: 0 0 164px;
+      flex: 0 1 164px;
     }
   }
 

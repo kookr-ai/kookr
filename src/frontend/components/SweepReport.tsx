@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useKookrStore } from '../store/useStore.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
@@ -43,7 +44,7 @@ function BulkRemoveConfirmDialog({
   useEscapeToClose(onCancel);
   useDialogFocus({ dialogRef, initialFocusRef: cancelButtonRef });
 
-  return (
+  return createPortal(
     <div
       ref={dialogRef}
       className="sweep-confirm-backdrop"
@@ -93,7 +94,8 @@ function BulkRemoveConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
