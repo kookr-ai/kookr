@@ -515,7 +515,7 @@ function makeEmptyMetrics(agent: CostAgent): AggregateMetrics & { _durations: nu
     agent, taskCount: 0, pricedTaskCount: 0,
     totalCostUsd: 0,
     inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
-    medianDurationMs: 0, p95DurationMs: 0, maxDurationMs: 0,
+    medianDurationMs: null, p95DurationMs: null, maxDurationMs: null,
     thumbsUpRate: null, thumbsCount: { up: 0, down: 0, none: 0 },
     _durations: [],
   };

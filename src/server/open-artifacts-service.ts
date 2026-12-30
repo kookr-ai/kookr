@@ -220,16 +220,22 @@ export function parseAgentsListOutput(stdout: string): ParsedAgentsList | null {
         (appId === 'antigravity' ? by === 'cli' || by === 'config' || by === null : by === 'cli' || by === null) &&
         !(note?.includes('not on PATH'));
 
+      const pluginState = normalizePluginState(app.plugin?.state);
       harnesses.push({
         id: appId,
         title: typeof app.title === 'string' ? app.title : (HARNESS_TITLES[appId] ?? appId),
         detected,
         detectedBy: typeof app.app?.by === 'string' ? app.app.by : null,
-        pluginState: normalizePluginState(app.plugin?.state),
+        pluginState,
         installedVersion: typeof app.plugin?.version === 'string' ? app.plugin.version : null,
         pluginPath: typeof app.plugin?.path === 'string' ? app.plugin.path : null,
         installable: canInstall,
-        manualCommands: isOpenArtifactsHarnessId(appId) ? openArtifactsManualCommandsForHarness(appId) : [],
+        manualCommands:
+          appId === 'claude-code' && pluginState === 'outdated'
+            ? pluginUpdateCommands('open-artifacts@open-artifacts', 'open-artifacts').cli
+            : isOpenArtifactsHarnessId(appId)
+              ? openArtifactsManualCommandsForHarness(appId)
+              : [],
         note,
       });
     }
@@ -604,12 +610,29 @@ export class OpenArtifactsService {
           }
           const openArtifacts = await this.detectStatus();
           const title = HARNESS_TITLES[req.harness] ?? req.harness;
+          const afterState = pluginState(openArtifacts);
+          if (afterState === 'outdated') {
+            return {
+              status: 'warn',
+              action: req.action,
+              message: `The Open Artifacts plugin for ${title} is still an older version. Try again, or update it from ${title}.`,
+              manualCommands,
+              openArtifacts,
+            };
+          }
+          if (updating && afterState !== 'current') {
+            return {
+              status: 'warn',
+              action: req.action,
+              message: `Could not verify whether the Open Artifacts plugin for ${title} updated. Check manually.`,
+              manualCommands,
+              openArtifacts,
+            };
+          }
           return {
             status: 'ok',
             action: req.action,
-            message: pluginState(openArtifacts) === 'outdated'
-              ? `The Open Artifacts plugin for ${title} is still an older version. Try again, or update it from ${title}.`
-              : `${updating ? 'Updated' : 'Installed'} Open Artifacts plugin for ${title}.`,
+            message: `${updating ? 'Updated' : 'Installed'} Open Artifacts plugin for ${title}.`,
             openArtifacts,
           };
         }

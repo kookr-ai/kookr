@@ -142,3 +142,9 @@ export const LUCY_CAP_SENTENCES = {
   time_cap: 'That was taking too long, so I stopped. Please ask me again.',
   token_cap: 'That needed more reading than I am allowed in one turn, so I stopped.',
 } as const;
+
+/** The sentence she says when economy mode (`soft_cap`) ends the turn at its reduced limit. */
+export const LUCY_ECO_CAP_SENTENCES = {
+  step_cap: 'I hit the reduced economy-mode step limit before I could finish. Try again once rolling spend drops, or ask for a narrower check.',
+  token_cap: 'I hit the reduced economy-mode reading limit before I could finish. Try again once rolling spend drops, or ask for a narrower check.',
+} as const;

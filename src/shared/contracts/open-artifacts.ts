@@ -87,11 +87,12 @@ export type OpenArtifactsActionRequest =
 
 export interface OpenArtifactsActionResult {
   /**
-   * `ok` when the action completed; `blocked` when an external safety gate
-   * (such as Open Artifacts' `agentAccess: protected` check) requires the user
-   * to run the printed command in their own terminal.
+   * `ok` when the action completed and verified; `warn` when commands finished
+   * but the result is still outdated or could not be verified; `blocked` when
+   * an external safety gate (such as Open Artifacts' `agentAccess: protected`
+   * check) requires the user to run the printed command in their own terminal.
    */
-  status: 'ok' | 'blocked';
+  status: 'ok' | 'warn' | 'blocked';
   action: OpenArtifactsActionRequest['action'];
   message: string;
   manualCommands?: string[];

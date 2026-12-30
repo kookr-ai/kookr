@@ -3,7 +3,6 @@ import type { LucyTurnDoneEvent } from '../../shared/contracts/lucy-turn.js';
 import {
   attachLucySpendLedger,
   getLucyOperatorDiagnosticsSnapshot,
-  isLucyProactiveLlmPaused,
   recordLucyLiveCall,
   recordLucyOperatorTurn,
   recordLucyWriterCall,
@@ -96,6 +95,5 @@ describe('lucy-operator diagnostics', () => {
     expect(snap.turns30d).toBe(1);
     expect(snap.writerCalls30d).toBe(1);
     expect(snap.liveCalls30d).toBe(1);
-    expect(isLucyProactiveLlmPaused(nowMs)).toBe(true);
   });
 });

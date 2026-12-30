@@ -69,7 +69,8 @@ export function buildOutcomeLedger(input: OutcomeLedgerInput): OutcomeLedgerResp
   // than broadening the query.
   const filteredTasks = input.tasks
     .filter((task) => taskMatchesScope(task, scope))
-    .filter((task) => isTaskInWindow(task, input.windowStartMs, input.windowEndMs));
+    .filter((task) => isTaskInWindow(task, input.windowStartMs, input.windowEndMs))
+    .filter((task) => !isStaleHistoricalActive(task, input.liveTaskIds));
   const taskRows = filteredTasks.map((task) => projectTask(task, input));
   const revertsByAgent = new Map<AgentType, number>();
   for (const task of filteredTasks) {
@@ -116,6 +117,20 @@ function isTaskInWindow(task: Task, startMs: number, endMs: number): boolean {
 }
 
 /**
+ * Backup snapshots written before a task finished or was deleted can stay in a
+ * non-terminal state indefinitely. When the caller supplies `liveTaskIds`, drop
+ * non-terminal rows missing from that set so they do not inflate
+ * `activeTaskCount` or `taskCount`; direct callers that omit `liveTaskIds`
+ * keep every row unchanged.
+ */
+function isStaleHistoricalActive(
+  task: Task,
+  liveTaskIds: ReadonlySet<string> | undefined,
+): boolean {
+  return liveTaskIds !== undefined && !isTerminalStatus(task.status) && !liveTaskIds.has(task.id);
+}
+
+/**
  * Compare this window's headline rates against the immediately preceding
  * equal-duration window (issue #2784).
  *
@@ -147,6 +162,7 @@ function buildComparison(
   const previousRows = input.tasks
     .filter((task) => taskMatchesScope(task, scope))
     .filter((task) => isTaskInPreviousWindow(task, previousStartMs, previousEndMs))
+    .filter((task) => !isStaleHistoricalActive(task, input.liveTaskIds))
     .map((task) => projectTask(task, input));
   if (previousRows.length === 0) {
     return { available: false, reason: 'no_previous_data' };

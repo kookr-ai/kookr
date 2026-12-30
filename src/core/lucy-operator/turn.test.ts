@@ -954,7 +954,7 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
     expect(summary.cost?.budgetFallback).toBe(true);
     expect(settled).toHaveLength(1);
     expect(settled[0]!.cost?.budgetFallback).toBe(true);
-    expect(said(events)).toContain('Monthly Lucy budget reached');
+    expect(said(events)).toContain('30-day Lucy budget reached');
     expect(said(events)).toContain('From the board:');
     expect(said(events)).toContain('cannot launch, answer, reply or close');
   });
@@ -986,7 +986,7 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
     expect(t.model.requests).toHaveLength(0);
     expect(summary.done).toMatchObject({ end: 'answered', source: 'board', steps: 0 });
     expect(summary.cost?.budgetFallback).toBe(true);
-    expect(said(events)).toContain('Monthly Lucy budget reached');
+    expect(said(events)).toContain('30-day Lucy budget reached');
     expect(said(events)).not.toContain('From the board:');
     // No board text follows, so she must not promise one; she names the way out instead.
     expect(said(events)).not.toContain('Answering from the board');
@@ -999,7 +999,7 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
       { calls: [{ id: 'c2', name: 'read_board' }] },
       { text: 'step 3 should not run' },
     ]);
-    const { summary } = await run(
+    const { events, summary } = await run(
       {
         ...t.deps,
         limits: { maxSteps: 4, maxTokens: 40_000 },
@@ -1011,6 +1011,8 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
     expect(t.model.requests[0]!.reasoningCap).toBe('low');
     expect(t.model.requests[1]!.reasoningCap).toBe('low');
     expect(summary.done.end).toBe('step_cap');
+    expect(said(events)).toContain('economy-mode step limit');
+    expect(said(events)).not.toContain('I ran out of steps before I could finish');
   });
 
   test('soft cap enforces the 12,000 token cap after step 1', async () => {
@@ -1018,7 +1020,7 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
       yield { type: 'tool_call', call: { id: 'c1', name: 'read_board', arguments: '{}' } };
       yield { type: 'finish', finishReason: 'tool_calls', usage: { inputTokens: 11_000, outputTokens: 1_500, costUsd: null } };
     })();
-    const { summary } = await run(
+    const { events, summary } = await run(
       {
         model: port,
         modelName: 'deepseek-ai/DeepSeek-V4.1-Flash-Fast',
@@ -1030,6 +1032,8 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
     expect(summary.done.end).toBe('token_cap');
     expect(summary.done.steps).toBe(1);
     expect(summary.cost?.estimatedCostUsd).toBeCloseTo(0.0102, 6);
+    expect(said(events)).toContain('economy-mode reading limit');
+    expect(said(events)).not.toContain('more reading than I am allowed');
   });
 
   test('splits reported and estimated cost accurately across steps in one turn', async () => {
@@ -1105,8 +1109,8 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
       { text: 'check', conversationId: 'c1' },
     );
     expect(summary.done.end).toBe('budget_cap');
-    expect(summary.done.reason).toBe('Monthly Lucy budget reached ($20.01 / $20.00), so I stopped.');
-    expect(summary.answer).toBe('Monthly Lucy budget reached ($20.01 / $20.00), so I stopped.');
+    expect(summary.done.reason).toBe('30-day Lucy budget reached ($20.01 / $20.00), so I stopped.');
+    expect(summary.answer).toBe('30-day Lucy budget reached ($20.01 / $20.00), so I stopped.');
     expect(summary.done.steps).toBe(1);
   });
 
@@ -1130,8 +1134,8 @@ describe('spend guardrail and cost estimation (issue #4390)', () => {
       { text: 'check', conversationId: 'c1' },
     );
     expect(summary.done.end).toBe('budget_cap');
-    expect(summary.done.reason).toBe('Monthly Lucy budget reached ($20.05 / $20.00), so I stopped.');
-    expect(summary.answer).toBe('Monthly Lucy budget reached ($20.05 / $20.00), so I stopped.');
+    expect(summary.done.reason).toBe('30-day Lucy budget reached ($20.05 / $20.00), so I stopped.');
+    expect(summary.answer).toBe('30-day Lucy budget reached ($20.05 / $20.00), so I stopped.');
     expect(summary.done.steps).toBe(1);
   });
 });

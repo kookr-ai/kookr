@@ -267,8 +267,9 @@ describe('inbox-model', () => {
     expect(opinionItem?.severity).toBe('warning');
     expect(opinionItem?.sourceLabel).toContain('Opinion · 10h left');
 
-    // Paused schedules reuses pill formatters and never auto-resumes.
+    // Paused schedules reuses pill formatters, stays info-only, and never auto-resumes.
     const scheduleItem = result.items.find((item) => item.id === 'schedule:paused');
+    expect(scheduleItem?.severity).toBe('info');
     expect(scheduleItem?.title).toBe('2 schedules paused');
     expect(scheduleItem?.summary).toContain('nightly-audit (fail×4)');
     expect(scheduleItem?.summary).toContain('pr-sweep (fail×3)');
@@ -352,6 +353,24 @@ describe('inbox-model', () => {
     const opC = result.items.find((item) => item.id === 'opinion:op-c');
     expect(opC?.projectLabel).toBeUndefined();
     expect(opC?.summary).toContain('Untitled task');
+  });
+
+  test('classifies paused schedules as info so reconciliation stays 0 blocking + 1 opinion wanted + 1 info (R10-F19)', () => {
+    const result = buildUnifiedInboxItems({
+      asks: [makeAsk({ id: 'op-1', taskEnded: true, expiresAt: NOW + 3 * 60 * 60_000 })],
+      pausedSchedules: {
+        schedulesPausedByFailure: [{ id: 's1', name: 'nightly-audit', consecutiveFailures: 3 }],
+      },
+      nowMs: NOW,
+    });
+
+    expect(result.reconciliation).toEqual({
+      blockingCount: 0,
+      opinionsWantedCount: 1,
+      infoCount: 1,
+      totalCount: 2,
+    });
+    expect(formatReconciliationLine(result.reconciliation)).toBe('0 blocking + 1 opinion wanted + 1 info');
   });
 
   test('humanizeInboxSummary strips raw tool-call syntax, JSON blobs, and ANSI codes', () => {

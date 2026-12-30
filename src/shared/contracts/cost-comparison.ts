@@ -44,9 +44,10 @@ export interface AggregateMetrics {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
-  medianDurationMs: number;
-  p95DurationMs: number;
-  maxDurationMs: number;
+  /** null when no task in this bucket has a measurable terminal duration. */
+  medianDurationMs: number | null;
+  p95DurationMs: number | null;
+  maxDurationMs: number | null;
   /** null when no feedback has been recorded in the window. */
   thumbsUpRate: number | null;
   thumbsCount: { up: number; down: number; none: number };

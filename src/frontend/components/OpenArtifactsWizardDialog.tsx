@@ -61,7 +61,7 @@ function OpenArtifactsWizardDialogBody({ onClose }: { onClose: () => void }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
-    kind: 'ok' | 'blocked' | 'error';
+    kind: 'ok' | 'warn' | 'blocked' | 'error';
     message: string;
     manualCommands?: string[];
   } | null>(null);
@@ -113,7 +113,7 @@ function OpenArtifactsWizardDialogBody({ onClose }: { onClose: () => void }) {
         setStatus(result.openArtifacts);
         emitOpenArtifactsUpdated(result.openArtifacts);
         setFeedback({
-          kind: result.status === 'blocked' ? 'blocked' : 'ok',
+          kind: result.status,
           message: result.message,
           ...(result.manualCommands?.length ? { manualCommands: result.manualCommands } : {}),
         });
