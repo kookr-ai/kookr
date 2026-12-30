@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { interpolateParameters, parsePlaybook } from './playbook-parser.js';
+import { promptDeclaresMergeAuthority } from './merge-required.js';
 
 /**
  * Contract tests for the parallel-issue-batch playbook's headless report-and-exit
@@ -1269,6 +1270,72 @@ describe('one delivery procedure: the IGI unit entry used by Deliver GitHub Issu
       expect(phase5).toContain('<!-- kookr-contributor-thanks -->');
       expect(phase5).toMatch(/never using `KOOKR_MERGE_REQUIRE_REVIEW=0`/);
       expect(phase5).toMatch(/thank each human contributor once `mergedAt` is confirmed/i);
+    });
+  });
+
+  describe('parent-coordinated PR mode for multi-child batches', () => {
+    const igiPath = join(dir, 'implement-github-issue.md');
+    const pcStart = pib.indexOf('```markdown\nImplement the following GitHub issue(s) in <owner/repo> on a local worktree branch');
+    const pcTemplate = pib.slice(pcStart + '```markdown\n'.length, pib.indexOf('\n```\n\n4. **Spawn', pcStart));
+
+    const fillParentCoordinated = (policy: 'true' | 'false', path = igiPath): string =>
+      pcTemplate
+        .replace('mergeAfterImplementation: <true|false>', `mergeAfterImplementation: ${policy}`)
+        .replace('IGI-PLAYBOOK: <absolute path of implement-github-issue.md>', `IGI-PLAYBOOK: ${path}`);
+
+    const checkWithMode = (prompt: string, policy: string, createPr: string): number => {
+      const tmp = mkdtempSync(join(tmpdir(), 'kookr-child-prompt-pc-'));
+      try {
+        execFileSync('sh', ['-c', `cat > "${tmp}/child.md"`], { input: prompt });
+        const script = `${between(pib, 'child-prompt-check')}\ncheck_child_prompt "${tmp}/child.md" ${policy} ${createPr}`;
+        try {
+          execFileSync('bash', ['-c', script], { stdio: 'pipe' });
+          return 0;
+        } catch (err) {
+          return (err as { status: number }).status;
+        }
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    };
+
+    test('sets CREATE_PR=false whenever more than one child unit is selected', () => {
+      expect(pib).toContain('CHILD_COUNT=$(jq \'[.[] | select((.execution // "child") == "child")] | length\' "$SELECTION_FILE")');
+      expect(pib).toContain('if [ "$CHILD_COUNT" -gt 1 ]; then CREATE_PR=false; else CREATE_PR=true; fi');
+      expect(pib).toContain('check_child_prompt "$PROMPTS_DIR/<unit-slug>.md" "$MERGE_AFTER" "$CREATE_PR"');
+    });
+
+    test('parent-coordinated template passes check_child_prompt with create_pr=false and does not declare merge authority', () => {
+      for (const policy of ['true', 'false'] as const) {
+        const prompt = fillParentCoordinated(policy);
+        expect(checkWithMode(prompt, policy, 'false')).toBe(0);
+        expect(promptDeclaresMergeAuthority(prompt)).toBe(false);
+      }
+    });
+
+    test('check_child_prompt rejects a parent-coordinated prompt that leaks merge authority or omits createPr: false', () => {
+      const good = fillParentCoordinated('true');
+      expect(checkWithMode(`${good}\nTERMINAL-STATE CONTRACT (mergeAfterImplementation=true)`, 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replace('\ncreatePr: false\n', '\ncreatePr: true\n'), 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replaceAll('do NOT push', 'push now'), 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replaceAll('do NOT run `gh pr create`', 'run `gh pr create`'), 'true', 'false')).not.toBe(0);
+      expect(checkWithMode(good.replaceAll('branch-ready', 'done'), 'true', 'false')).not.toBe(0);
+    });
+
+    test('Phase 5 serializes PR creation and merging one unit at a time in parent-coordinated mode', () => {
+      const phase5 = pib.slice(pib.indexOf('## Phase 5:'), pib.indexOf('## Phase 6:'));
+      expect(phase5).toContain('at most ONE open batch PR in flight');
+      expect(phase5).toContain('do **not** open the next `branch-ready` unit\'s PR');
+      expect(phase5).toContain('rebase onto latest `origin/<BASE_BRANCH>`');
+      expect(phase5).toContain('pr_create_guard "$BRANCH"');
+      expect(phase5).toContain('only then** start the next `branch-ready` unit');
+    });
+
+    test('implement-github-issue unit entry documents createPr: false', () => {
+      expect(unit).toContain('createPr: <true|false>');
+      expect(unit).toContain('Parent-coordinated PR mode (`createPr: false`).');
+      expect(unit).toContain('Skip: `git push`, `pnpm deliver`, Phase 7 PR creation');
+      expect(unit).toContain('branch-ready: <branch> @ <headSha> (<worktree>)');
     });
   });
 });

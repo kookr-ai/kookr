@@ -142,17 +142,23 @@ repo: <owner/repo>
 issues: <N1>[ <N2> ...]
 mergeAfterImplementation: <true|false>
 allowOtherAuthors: <true|false>
+createPr: <true|false>   # optional; defaults to true
 ```
 
-`issues` is one issue number, or a space-separated ascending list for a multi-issue bundle child. The other lines replace the playbook parameters of the same name for this run; `ignoreBudgetCiFailures` is `true` and `closeUnworthyIssues` is `false` unless the block says otherwise, and `assignee` and `issueSelector` are unused. When the block is absent, this section does not apply and Phase 0 runs as usual.
+`issues` is one issue number, or a space-separated ascending list for a multi-issue bundle child. The other lines replace the playbook parameters of the same name for this run; `ignoreBudgetCiFailures` is `true` and `closeUnworthyIssues` is `false` unless the block says otherwise, `createPr` defaults to `true` when omitted, and `assignee` and `issueSelector` are unused. When the block is absent, this section does not apply and Phase 0 runs as usual.
 
 **What the unit entry skips.**
 - All of Phase 0 (Steps 0a–0f): there is nothing to select. Set `UNIT_ISSUES` to the `issues` list and `TARGET` to its first (lowest / primary) number. Take `REPO` from `repo`. Resolve `CURRENT_USER` and `ISSUE_TITLE` exactly as Steps 0b and 0f do (`gh api user -q .login`, then the title(s), which also name the task).
-- Ralph and `.batch-stop`: write no `.batch-stop` and no `$RALPH_VERDICT_FILE`. That covers Phase 9, the verdict lines of Phase 8, the verdict write in Phase 2.6, and Phase 4's "report `verdict: stalled`" for a worktree collision (report the `worktree_collision` blocker in your final message instead). Report the PR URL and its final state, or the blocker, in your final message instead.
+- Ralph and `.batch-stop`: write no `.batch-stop` and no `$RALPH_VERDICT_FILE`. That covers Phase 9, the verdict lines of Phase 8, the verdict write in Phase 2.6, and Phase 4's "report `verdict: stalled`" for a worktree collision (report the `worktree_collision` blocker in your final message instead). Report the PR URL and its final state, or the blocker (or, when `createPr: false`, the `branch-ready` handoff), in your final message instead.
 - Self-continuation: never spawn a successor, whatever `selfContinuation` would say.
-- Slot release: Phase 8's "Releasing this task's slot" section (including its `/complete` call) does not apply. The caller's prompt says when to signal `completion-ready`; the Phase 8.4 follow-up decision and the Phase 8.5 lesson decision still come first.
+- Slot release: when `createPr: true`, Phase 8's "Releasing this task's slot" section (including its `/complete` call) does not apply; the caller's prompt says when to signal `completion-ready`, after the Phase 8.4 follow-up decision and the Phase 8.5 lesson decision. When `createPr: false` (parent-coordinated mode below), release your slot immediately after signaling so the parent can reclaim the lease and open the PR.
 
 **What it keeps, unchanged.** Phase 0d's author check (run it once for each issue in `UNIT_ISSUES` with the `allowOtherAuthors` above, before reading the body), Phases 1, 2.5–2.7, 3–8, 8.4 and 8.5. For a multi-issue bundle, deliver **one commit per issue**, run `pr_create_guard` across every member in `UNIT_ISSUES`, include `Closes #N` for every delivered member (or `Refs #N` for any incident issue), and run one gate, review and merge for the bundle PR. Nothing else in this playbook is optional because a caller delegated to it.
+
+**Parent-coordinated PR mode (`createPr: false`).** When a parent batch spawns multiple children in parallel, it sets `createPr: false` so siblings do not race to open PRs against a moving base (avoiding repeated rebases, CI reruns, and re-reviews). In this mode:
+- Keep: Phase 0d author check, the fail-closed unit-entry claim check below, Phases 1, 2.5–2.7, and 3–6 (fresh worktree, branch naming with no `/`, implementation, focused tests/checks, and conventional commits — one commit per issue for bundles).
+- Skip: `git push`, `pnpm deliver`, Phase 7 PR creation (`pr_create_guard`, `gh pr create`, assignee, Idea Scout label copy), Phase 8 review/CI/merge/thanks, and Phase 8.4 issue filing (no PR number exists yet — list any concrete out-of-scope follow-ups in your handoff report so the parent files them when opening the PR, and print `Follow-up decision: none: deferred to parent PR` or the deferred list).
+- Finish: run Phase 8.5 (KB lesson decision), report `branch-ready` with exact `worktree`, `branch`, `baseBranch`, `headSha`, `issues`, `incident` (`true|false`), changed files, verification results, and out-of-scope follow-ups, call `kookr signal completion-ready --note "branch-ready: <branch> @ <headSha> (<worktree>)"`, and immediately call `curl -sS -X POST "${KOOKR_API_BASE_URL:-http://127.0.0.1:4800}/api/tasks/${KOOKR_TASK_ID}/complete"` (if permitted) so your task slot and issue-claim lease release for the parent to open and merge the PR in order.
 
 **Four rules the unit entry settles (the two procedures used to disagree).**
 1. **Base branch.** Phase 3 decides it: `staging` when `origin/staging` exists, otherwise the repository's default branch. The caller does not pass a base; the caller's own context pack uses the same rule.
