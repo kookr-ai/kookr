@@ -37,6 +37,7 @@ import { createKookrStore, useKookrStore } from '../store/useStore.js';
 import { useNeedsYou } from '../store/needs-you.js';
 import { __resetOperatorAsksForTests, handleOperatorAsks } from '../store/operator-asks.js';
 import { __resetLucyPermissionForTests, handleLucyPermissionCards } from '../store/lucy-permission.js';
+import { BUBBLE_GROWN_KEY } from '../avatar/bubble-decision.js';
 import {
   AVATAR_PANEL_KEY,
   AVATAR_TRAY_EXPANDED_KEY,
@@ -304,5 +305,141 @@ describe('Needs you with questions and permission prompts', () => {
     const badge = container.querySelector('.avatar-bubble-badge')!.textContent;
     expect(headerNumber).toBe('4');
     expect(badge).toBe(headerNumber);
+  });
+
+  describe('project scoping (#4723)', () => {
+    const ALPHA = 'github.com/acme/alpha';
+    const BETA = 'github.com/acme/beta';
+    const GAMMA = 'github.com/acme/gamma';
+    const alphaAgent = { ...makeWorking(), agentId: 'ag-alpha', taskId: 'task-alpha', taskName: 'Alpha work', projectId: ALPHA } as AgentState;
+    const betaAgent = { ...makeWorking(), agentId: 'ag-beta', taskId: 'task-beta', taskName: 'Beta work', projectId: BETA } as AgentState;
+    const alphaFinding = { ...makeFinding('alpha', 'task-alpha'), agentId: 'ag-alpha-finding', projectId: ALPHA } as AgentState;
+
+    function seedCrossProjectPrompts() {
+      const now = Date.now();
+      handleOperatorAsks([
+        ask({ id: 'ask-alpha', taskId: 'task-alpha', taskName: 'Alpha ask', question: 'Ship alpha?', expiresAt: now + 10 * 60_000 }),
+        ask({ id: 'ask-beta', taskId: 'task-beta', taskName: 'Beta ask', question: 'Ship beta?', expiresAt: now + 20 * 60_000 }),
+        ask({ id: 'ask-sys', taskId: 'system:janitor', system: 'janitor', taskName: undefined, question: 'Clean up?', expiresAt: now + 25 * 60_000 }),
+        ask({ id: 'op-beta', taskId: 'task-beta', taskName: 'Beta opinion', taskEnded: true, question: 'Thoughts on beta?', expiresAt: now + 30 * 60_000 }),
+      ]);
+      handleLucyPermissionCards({
+        type: 'lucyPermissionCards',
+        cards: [
+          { promptId: 'p-alpha', taskId: 'task-alpha', agentId: 'ag-alpha', taskName: 'Alpha perm', toolName: 'Bash', command: 'echo alpha', since: now },
+          { promptId: 'p-beta', taskId: 'task-beta', agentId: 'ag-beta', taskName: 'Beta perm', toolName: 'Bash', command: 'echo beta', since: now },
+        ],
+      });
+    }
+
+    test('FindingsPanel scopes Needs you count and rows to selectedProject and restores all when cleared', () => {
+      act(() => {
+        useKookrStore.setState({ agents: [alphaAgent, betaAgent, alphaFinding], selectedProject: ALPHA });
+        seedCrossProjectPrompts();
+      });
+      act(() => root.render(<Panel findings={[alphaFinding]} />));
+
+      expect(header()?.textContent).toContain('Needs you (3)');
+      expect(header()?.textContent).toContain('1 question, 1 permission prompt, 1 finding');
+      const scopedText = rows().map((row) => row.textContent ?? '').join(' | ');
+      expect(scopedText).toContain('Alpha ask');
+      expect(scopedText).toContain('Alpha perm');
+      expect(scopedText).not.toContain('Beta ask');
+      expect(scopedText).not.toContain('Beta perm');
+      expect(scopedText).not.toContain('Kookr');
+
+      act(() => { useKookrStore.setState({ selectedProject: null }); });
+      expect(header()?.textContent).toContain('Needs you (6)');
+      const allText = rows().map((row) => row.textContent ?? '').join(' | ');
+      expect(allText).toContain('Alpha ask');
+      expect(allText).toContain('Beta ask');
+      expect(allText).toContain('Kookr');
+      expect(allText).toContain('Alpha perm');
+      expect(allText).toContain('Beta perm');
+    });
+
+    test('OverviewEmptyState scopes waiting count and rows to selectedProject', () => {
+      act(() => {
+        useKookrStore.setState({ agents: [alphaAgent, betaAgent, alphaFinding], selectedProject: ALPHA });
+        seedCrossProjectPrompts();
+      });
+      act(() => root.render(<OverviewEmptyState waiting={[alphaFinding]} running={[alphaAgent]} completed={[]} onLaunch={vi.fn()} />));
+
+      expect(container.querySelector('.overview-count-attention .overview-count-value')?.textContent).toBe('3');
+      const listText = [...container.querySelectorAll('.overview-waiting-list > li')].map((li) => li.textContent ?? '').join(' | ');
+      expect(listText).toContain('Alpha ask');
+      expect(listText).toContain('Alpha perm');
+      expect(listText).toContain('Finding alpha');
+      expect(listText).not.toContain('Beta ask');
+      expect(listText).not.toContain('Beta perm');
+      expect(listText).not.toContain('Kookr');
+
+      act(() => { useKookrStore.setState({ selectedProject: GAMMA }); });
+      act(() => root.render(<OverviewEmptyState waiting={[]} running={[makeWorking()]} completed={[]} onLaunch={vi.fn()} />));
+      expect(container.querySelector('.overview-count-attention')).toBeNull();
+      const needsInputTile = [...container.querySelectorAll('.overview-count')]
+        .find((el) => el.querySelector('.overview-count-label')?.textContent === 'needs input');
+      expect(needsInputTile?.querySelector('.overview-count-value')?.textContent).toBe('0');
+      expect(container.textContent).toContain('All clear — agents working autonomously.');
+    });
+
+    test('AvatarDock minimised bubble scopes fallback badge, label, title, and hover card rows to selectedProject', () => {
+      localStorage.setItem(AVATAR_PANEL_KEY, JSON.stringify({ enabled: true, minimized: true }));
+      sessionStorage.setItem(BUBBLE_GROWN_KEY, JSON.stringify(['a:ask-alpha', 'a:ask-beta', 'a:ask-sys', 'p:p-alpha', 'p:p-beta']));
+      __resetAvatarPanelPrefsForTests();
+      act(() => {
+        useKookrStore.setState({ agents: [alphaAgent, betaAgent], selectedProject: ALPHA });
+        seedCrossProjectPrompts();
+      });
+      act(() => root.render(<AvatarDock attentionCount={0} selectedProject={ALPHA} />));
+
+      const bubble = container.querySelector('[data-testid="avatar-bubble"]')!;
+      // Fallback badge uses attentionCount (0) + scoped pendingAskCount (1), excluding Beta and system asks.
+      expect(bubble.querySelector('.avatar-bubble-badge')?.textContent).toBe('1');
+      expect(bubble.getAttribute('aria-label')).toBe('Open Lucy. 1 question is waiting for your answer.');
+      expect(bubble.getAttribute('title')).toBe('Open Lucy. 1 question is waiting for your answer.');
+
+      act(() => { bubble.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+      expect(container.querySelector('[data-testid="avatar-bubble-card-asks"]')?.textContent).toContain('1 question for you');
+      expect(container.querySelector('[data-testid="avatar-bubble-card-opinions"]')).toBeNull();
+
+      // An empty project hides Beta asks, system asks, and Beta opinions entirely (cardHasContent is false).
+      act(() => { bubble.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })); });
+      act(() => root.render(<AvatarDock attentionCount={0} selectedProject={GAMMA} />));
+      expect(bubble.querySelector('.avatar-bubble-badge')).toBeNull();
+      expect(bubble.getAttribute('aria-label')).toBe('Open Lucy');
+      expect(bubble.getAttribute('title')).toBe('Open Lucy');
+      act(() => { bubble.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+      expect(container.querySelector('[data-testid="avatar-bubble-card"]')).toBeNull();
+    });
+
+    test('AvatarDock non-room column dock scopes WaitingTray asks and permission cards without showing avatar-desk-scope', () => {
+      localStorage.setItem(AVATAR_PANEL_KEY, JSON.stringify({ enabled: true, minimized: false }));
+      sessionStorage.setItem(AVATAR_TRAY_EXPANDED_KEY, '1');
+      __resetAvatarPanelPrefsForTests();
+      act(() => {
+        useKookrStore.setState({ agents: [alphaAgent, betaAgent], selectedProject: ALPHA });
+        seedCrossProjectPrompts();
+      });
+      act(() => root.render(
+        <AvatarDock
+          attentionCount={0}
+          selectedProject={ALPHA}
+          selectedProjectLabel="Alpha"
+          findings={[]}
+        />,
+      ));
+
+      expect(container.querySelector('[data-testid="avatar-dock"]')?.getAttribute('data-column-mode')).not.toBe('room');
+      expect(container.querySelector('[data-testid="avatar-desk-scope"]')).toBeNull();
+      expect(container.querySelector('[data-testid="avatar-tray-count"]')?.textContent).toBe('2');
+      const trayText = container.querySelector('[data-testid="avatar-tray"]')?.textContent ?? '';
+      expect(trayText).toContain('Alpha ask');
+      expect(trayText).toContain('Alpha perm');
+      expect(trayText).not.toContain('Beta ask');
+      expect(trayText).not.toContain('Beta perm');
+      expect(trayText).not.toContain('Clean up?');
+      expect(trayText).not.toContain('Beta opinion');
+    });
   });
 });

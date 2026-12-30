@@ -259,12 +259,14 @@ export function OverviewEmptyState({
     (s) => s.diagnosticReport?.findings.filter((f) => f.severity === 'critical').length ?? 0,
   );
   const bypassAllPermissions = useKookrStore((s) => s.bypassAllPermissions);
+  const selectedProject = useKookrStore((s) => s.selectedProject);
+  const agents = useKookrStore((s) => s.agents);
   const nextSchedule = pickNextOverviewSchedule(schedules);
   const nextRun = nextSchedule ? scheduleNextRunLabel(nextSchedule) : null;
   const runningCount = running.length;
   const completedCount = completed.length;
   // Questions and permission prompts wait on the operator as much as findings do, so they count here too.
-  const needsYou = useNeedsYou(waiting);
+  const needsYou = useNeedsYou(waiting, { selectedProject, agents });
   const waitingOnLucy = waitingOnLucyItems(needsYou);
   const waitingTotal = waitingOnLucy.length + waiting.length;
   const hasAnyTask = waitingTotal > 0 || runningCount > 0 || completedCount > 0;

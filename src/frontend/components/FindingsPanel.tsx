@@ -249,6 +249,7 @@ export function FindingsPanel({
   const archiveLoadedOnce = useKookrStore((s) => s.archiveLoadedOnce);
   const loadOlderHistory = useKookrStore((s) => s.loadOlderHistory);
   const selectedProject = useKookrStore((s) => s.selectedProject);
+  const agents = useKookrStore((s) => s.agents);
   const scopedArchived = useMemo(
     () => scopeArchivedAgents(archivedAgents, selectedProject),
     [archivedAgents, selectedProject],
@@ -388,7 +389,7 @@ export function FindingsPanel({
     [visibleFindings],
   );
   // Questions and permission prompts wait on the operator too, so the header counts them with the findings.
-  const needsYou = useNeedsYou(findings);
+  const needsYou = useNeedsYou(findings, { selectedProject, agents });
   const waitingOnLucy = useMemo(() => waitingOnLucyItems(needsYou), [needsYou]);
   const nothingWaiting = findings.length === 0 && waitingOnLucy.length === 0;
   // The type and name filters narrow the findings only; the questions and prompts always show.
