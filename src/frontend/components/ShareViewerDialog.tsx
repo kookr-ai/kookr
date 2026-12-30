@@ -20,9 +20,12 @@ import {
   type ViewerScope,
   type ViewerLinksResponse,
 } from '../viewer-share-api.js';
+import '../styles/features-r3-dialogs.css';
 
 interface Props {
   onClose: () => void;
+  /** Optional shortcut to jump to Settings -> Session Sharing when relay sharing is disabled. */
+  onOpenSharingSettings?: () => void;
 }
 
 type ScopeKind = 'all' | 'projects';
@@ -35,6 +38,25 @@ const EXPIRY_PRESETS: ReadonlyArray<{ value: string; label: string; ms: number |
   { value: '7d', label: '7 days', ms: 7 * 24 * 60 * 60 * 1000 },
   { value: '30d', label: '30 days', ms: 30 * 24 * 60 * 60 * 1000 },
 ];
+
+/**
+ * Returns true when `/api/share/viewers` rejects with the relay-sharing-off
+ * sentinel (`share-feature-disabled`, HTTP 503). Kept as a pure helper so the
+ * dialog can swap raw error slugs for a calm notice and disable creation upfront.
+ */
+export function isShareFeatureDisabledError(err: unknown): boolean {
+  if (typeof err === 'string') return err.includes('share-feature-disabled');
+  if (err && typeof err === 'object') {
+    const message =
+      'message' in err && typeof (err as { message?: unknown }).message === 'string'
+        ? (err as { message: string }).message
+        : '';
+    if (message.includes('share-feature-disabled')) return true;
+    const status = 'status' in err ? (err as { status?: unknown }).status : undefined;
+    if (status === 503 && message.toLowerCase().includes('disabled')) return true;
+  }
+  return false;
+}
 
 function grantStatus(grant: ViewerLinksResponse['grants'][number]): 'revoked' | 'expired' | 'active' {
   if (grant.revokedAt) return 'revoked';
@@ -111,10 +133,11 @@ export function watchingLabel(roster: ViewerLinksResponse['roster'], grantId: st
   return n < 1 ? null : `${n} watching`;
 }
 
-export function ShareViewerDialog({ onClose }: Props) {
+export function ShareViewerDialog({ onClose, onOpenSharingSettings }: Props) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const labelInputRef = useRef<HTMLInputElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   const projectSummaries = useKookrStore((s) => s.projectSummaries);
   const nameById = useMemo(
@@ -123,6 +146,7 @@ export function ShareViewerDialog({ onClose }: Props) {
   );
 
   const [data, setData] = useState<ViewerLinksResponse | null>(null);
+  const [featureDisabled, setFeatureDisabled] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [label, setLabel] = useState('');
   const [scopeKind, setScopeKind] = useState<ScopeKind>('all');
@@ -136,6 +160,14 @@ export function ShareViewerDialog({ onClose }: Props) {
   useDialogFocus({ dialogRef, initialFocusRef: labelInputRef });
   useEscapeToClose(onClose);
 
+  // Move focus off the label input if the initial fetch disables the form.
+  useEffect(() => {
+    if (!featureDisabled) return;
+    if (document.activeElement === labelInputRef.current || document.activeElement === document.body) {
+      closeButtonRef.current?.focus();
+    }
+  }, [featureDisabled]);
+
   // Default the project select to the first available project once summaries load.
   useEffect(() => {
     if (!scopeProject && projectSummaries.length > 0) {
@@ -146,8 +178,16 @@ export function ShareViewerDialog({ onClose }: Props) {
   const refresh = useCallback(async () => {
     try {
       setData(await listViewerLinks());
+      setFeatureDisabled(false);
       setLoadError(null);
     } catch (err) {
+      if (isShareFeatureDisabledError(err)) {
+        setFeatureDisabled(true);
+        setLoadError(null);
+        setActionError(null);
+        return;
+      }
+      setFeatureDisabled(false);
       setLoadError(err instanceof Error ? err.message : 'Failed to load viewer links');
     }
   }, []);
@@ -156,11 +196,12 @@ export function ShareViewerDialog({ onClose }: Props) {
     void refresh();
   }, [refresh]);
 
+  const controlsDisabled = busy || featureDisabled;
   const projectsScopeUnavailable = scopeKind === 'projects' && projectSummaries.length === 0;
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (controlsDisabled) return;
 
     let scope: ViewerScope;
     if (scopeKind === 'projects') {
@@ -189,14 +230,19 @@ export function ShareViewerDialog({ onClose }: Props) {
       setLabel('');
       await refresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to create viewer link');
+      if (isShareFeatureDisabledError(err)) {
+        setFeatureDisabled(true);
+        setActionError(null);
+      } else {
+        setActionError(err instanceof Error ? err.message : 'Failed to create viewer link');
+      }
     } finally {
       setBusy(false);
     }
   }
 
   async function handleRevoke(id: string) {
-    if (busy) return;
+    if (controlsDisabled) return;
     setBusy(true);
     setActionError(null);
     try {
@@ -204,7 +250,12 @@ export function ShareViewerDialog({ onClose }: Props) {
       if (justCreated?.grant.id === id) setJustCreated(null);
       await refresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to revoke viewer link');
+      if (isShareFeatureDisabledError(err)) {
+        setFeatureDisabled(true);
+        setActionError(null);
+      } else {
+        setActionError(err instanceof Error ? err.message : 'Failed to revoke viewer link');
+      }
     } finally {
       setBusy(false);
     }
@@ -221,155 +272,271 @@ export function ShareViewerDialog({ onClose }: Props) {
   }
 
   return (
-    <div className="dialog-overlay" onClick={onClose}>
+    <div className="dialog-overlay r3-dialog-overlay" onClick={onClose}>
       <div
-        className="share-viewer-dialog dialog"
+        className="share-viewer-dialog dialog r3-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         ref={dialogRef}
         onClick={(event) => event.stopPropagation()}
       >
-        <h2 id={titleId}>Share read-only view</h2>
-        <p className="share-viewer-dialog__intro">
-          Create a link that gives someone a live, read-only view. They cannot launch, stop, or type
-          into anything. Pick a scope and an optional expiry; revoke a link any time.
-        </p>
-
-        <form className="share-viewer-dialog__form" onSubmit={handleCreate}>
-          <div className="share-viewer-dialog__field">
-            <label htmlFor={`${titleId}-label`}>Label</label>
-            <input
-              id={`${titleId}-label`}
-              ref={labelInputRef}
-              type="text"
-              value={label}
-              placeholder="e.g. Alice (read-only)"
-              onChange={(e) => setLabel(e.target.value)}
-              disabled={busy}
-            />
+        <div className="r3-dialog__header">
+          <div className="r3-dialog__heading">
+            <h2 id={titleId} className="r3-dialog__title">
+              Share read-only view
+            </h2>
           </div>
+          <button
+            ref={closeButtonRef}
+            type="button"
+            className="r3-dialog__close"
+            onClick={onClose}
+            aria-label="Close share viewer dialog"
+          >
+            &times;
+          </button>
+        </div>
 
-          <div className="share-viewer-dialog__field">
-            <span className="share-viewer-dialog__field-label" id={`${titleId}-scope-label`}>
-              Scope
-            </span>
-            <div className="share-viewer-dialog__scope" role="radiogroup" aria-labelledby={`${titleId}-scope-label`}>
-              <label>
-                <input
-                  type="radio"
-                  name={`${titleId}-scope`}
-                  value="all"
-                  checked={scopeKind === 'all'}
-                  onChange={() => setScopeKind('all')}
-                  disabled={busy}
-                />
-                Whole dashboard
-              </label>
-              <label>
-                <input
-                  type="radio"
-                  name={`${titleId}-scope`}
-                  value="projects"
-                  checked={scopeKind === 'projects'}
-                  onChange={() => setScopeKind('projects')}
-                  disabled={busy}
-                />
-                A project
-              </label>
-              {scopeKind === 'projects' && (
-                <select
-                  aria-label="Project to share"
-                  value={scopeProject}
-                  onChange={(e) => setScopeProject(e.target.value)}
-                  disabled={busy || projectSummaries.length === 0}
+        <div className="r3-dialog__body">
+          <p className="share-viewer-dialog__intro">
+            Create a link that gives someone a live, read-only view. They cannot launch, stop, or type
+            into anything. Pick a scope and an optional expiry; revoke a link any time.
+          </p>
+
+          {featureDisabled && (
+            <div
+              className="r3-notice r3-notice--info share-viewer-dialog__disabled-notice"
+              role="status"
+            >
+              <div className="r3-notice__content">
+                <svg
+                  className="r3-icon"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
                 >
-                  {projectSummaries.length === 0 && <option value="">No projects available</option>}
-                  {projectSummaries.map((p) => (
-                    <option key={p.project} value={p.project}>
-                      {p.displayName}
-                    </option>
-                  ))}
-                </select>
+                  <circle cx="8" cy="8" r="6.5" />
+                  <path d="M8 7.25v3.5" />
+                  <path d="M8 4.75h.01" />
+                </svg>
+                <span>
+                  Relay sharing is disabled — enable it in Settings → Session Sharing before creating
+                  read-only viewer links.
+                </span>
+              </div>
+              {onOpenSharingSettings && (
+                <button
+                  type="button"
+                  className="r3-btn r3-btn--secondary r3-btn--sm"
+                  onClick={onOpenSharingSettings}
+                >
+                  Open Settings → Sharing
+                </button>
               )}
             </div>
-          </div>
+          )}
 
-          <div className="share-viewer-dialog__field">
-            <label htmlFor={`${titleId}-expiry`}>Expires</label>
-            <select
-              id={`${titleId}-expiry`}
-              value={expiry}
-              onChange={(e) => setExpiry(e.target.value)}
-              disabled={busy}
-            >
-              {EXPIRY_PRESETS.map((p) => (
-                <option key={p.value} value={p.value}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <form
+            className={`share-viewer-dialog__form${featureDisabled ? ' is-disabled' : ''}`}
+            onSubmit={handleCreate}
+            aria-disabled={featureDisabled || undefined}
+          >
+            <div className="share-viewer-dialog__field">
+              <label htmlFor={`${titleId}-label`}>Label</label>
+              <input
+                id={`${titleId}-label`}
+                className="r3-input"
+                ref={labelInputRef}
+                type="text"
+                value={label}
+                placeholder="e.g. Alice (read-only)"
+                onChange={(e) => setLabel(e.target.value)}
+                disabled={controlsDisabled}
+              />
+            </div>
 
-          <button type="submit" disabled={busy || projectsScopeUnavailable}>
-            Create viewer link
-          </button>
-        </form>
+            <div className="share-viewer-dialog__field">
+              <span className="share-viewer-dialog__field-label" id={`${titleId}-scope-label`}>
+                Scope
+              </span>
+              <div
+                className="share-viewer-dialog__scope"
+                role="radiogroup"
+                aria-labelledby={`${titleId}-scope-label`}
+              >
+                <label
+                  className={`share-viewer-dialog__scope-option${scopeKind === 'all' ? ' is-selected' : ''}${controlsDisabled ? ' is-disabled' : ''}`}
+                >
+                  <input
+                    type="radio"
+                    name={`${titleId}-scope`}
+                    value="all"
+                    checked={scopeKind === 'all'}
+                    onChange={() => setScopeKind('all')}
+                    disabled={controlsDisabled}
+                  />
+                  Whole dashboard
+                </label>
+                <label
+                  className={`share-viewer-dialog__scope-option${scopeKind === 'projects' ? ' is-selected' : ''}${controlsDisabled ? ' is-disabled' : ''}`}
+                >
+                  <input
+                    type="radio"
+                    name={`${titleId}-scope`}
+                    value="projects"
+                    checked={scopeKind === 'projects'}
+                    onChange={() => setScopeKind('projects')}
+                    disabled={controlsDisabled}
+                  />
+                  A project
+                </label>
+                {scopeKind === 'projects' && (
+                  <select
+                    className="r3-select share-viewer-dialog__scope-select"
+                    aria-label="Project to share"
+                    value={scopeProject}
+                    onChange={(e) => setScopeProject(e.target.value)}
+                    disabled={controlsDisabled || projectSummaries.length === 0}
+                  >
+                    {projectSummaries.length === 0 && <option value="">No projects available</option>}
+                    {projectSummaries.map((p) => (
+                      <option key={p.project} value={p.project}>
+                        {p.displayName}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
 
-        {justCreated && (
-          <div className="share-viewer-dialog__created" role="status">
-            <p>
-              Copy this link now — the token is shown <strong>only once</strong>:
-            </p>
-            <p className="share-viewer-dialog__created-summary">
-              {describeScope(justCreated.grant.scope, nameById)} · {describeExpiry(justCreated.grant)}
-            </p>
-            <div className="share-viewer-dialog__url-row">
-              <input type="text" readOnly value={justCreated.handoffUrl} aria-label="Viewer handoff URL" />
-              <button type="button" onClick={copyHandoffUrl}>
-                {copied ? 'Copied' : 'Copy'}
+            <div className="share-viewer-dialog__field">
+              <label htmlFor={`${titleId}-expiry`}>Expires</label>
+              <select
+                id={`${titleId}-expiry`}
+                className="r3-select"
+                value={expiry}
+                onChange={(e) => setExpiry(e.target.value)}
+                disabled={controlsDisabled}
+              >
+                {EXPIRY_PRESETS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="share-viewer-dialog__submit-row">
+              <button
+                type="submit"
+                className="r3-btn r3-btn--primary"
+                disabled={controlsDisabled || projectsScopeUnavailable}
+              >
+                Create viewer link
               </button>
             </div>
-          </div>
-        )}
+          </form>
 
-        {actionError && <p className="share-viewer-dialog__error">{actionError}</p>}
-        {loadError && <p className="share-viewer-dialog__error">{loadError}</p>}
+          {justCreated && (
+            <div className="share-viewer-dialog__created" role="status">
+              <p>
+                Copy this link now — the token is shown <strong>only once</strong>:
+              </p>
+              <p className="share-viewer-dialog__created-summary">
+                {describeScope(justCreated.grant.scope, nameById)} · {describeExpiry(justCreated.grant)}
+              </p>
+              <div className="share-viewer-dialog__url-row">
+                <input
+                  className="r3-input"
+                  type="text"
+                  readOnly
+                  value={justCreated.handoffUrl}
+                  aria-label="Viewer handoff URL"
+                />
+                <button
+                  type="button"
+                  className={`r3-btn r3-btn--sm ${copied ? 'r3-btn--copied' : 'r3-btn--secondary'}`}
+                  onClick={copyHandoffUrl}
+                >
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </div>
+          )}
 
-        <h3>Viewer links</h3>
-        {!data && !loadError && <p>Loading…</p>}
-        {data && data.grants.length === 0 && <p>No viewer links yet.</p>}
-        {data && data.grants.length > 0 && (
-          <ul className="share-viewer-dialog__list">
-            {data.grants.map((grant) => {
-              const status = grantStatus(grant);
-              const since = status === 'active' ? connectionSince(data.roster, grant.id) : null;
-              const watching = status === 'active' ? watchingLabel(data.roster, grant.id) : null;
-              return (
-                <li key={grant.id} className={`share-viewer-dialog__item is-${status}`}>
-                  <span className="share-viewer-dialog__item-main">
-                    <span className="share-viewer-dialog__item-label">{grant.label}</span>
-                    <span className="share-viewer-dialog__item-scope">{describeScope(grant.scope, nameById)}</span>
-                  </span>
-                  <span className="share-viewer-dialog__item-status">
-                    {status}
-                    {since ? ` · connected ${timeAgo(since)}` : ''}
-                    {watching ? ` · ${watching}` : ''}
-                    {status === 'active' && grant.expiresAt ? ` · expires ${timeAgo(grant.expiresAt) === 'just now' ? 'soon' : new Date(grant.expiresAt).toLocaleDateString()}` : ''}
-                  </span>
-                  {status === 'active' && (
-                    <button type="button" onClick={() => handleRevoke(grant.id)} disabled={busy}>
-                      Revoke
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
+          {actionError && (
+            <p className="share-viewer-dialog__error" role="alert">
+              {actionError}
+            </p>
+          )}
+          {loadError && (
+            <p className="share-viewer-dialog__error" role="alert">
+              {loadError}
+            </p>
+          )}
 
-        <div className="share-viewer-dialog__actions">
-          <button type="button" onClick={onClose}>
+          <section className="share-viewer-dialog__section" aria-label="Viewer links">
+            <h3 className="share-viewer-dialog__section-title">Viewer links</h3>
+            {featureDisabled && (
+              <p className="share-viewer-dialog__empty">
+                Viewer links are unavailable while relay sharing is disabled.
+              </p>
+            )}
+            {!featureDisabled && !data && !loadError && (
+              <p className="share-viewer-dialog__empty" role="status">
+                Loading…
+              </p>
+            )}
+            {!featureDisabled && data && data.grants.length === 0 && (
+              <p className="share-viewer-dialog__empty">No viewer links created yet.</p>
+            )}
+            {!featureDisabled && data && data.grants.length > 0 && (
+              <ul className="share-viewer-dialog__list">
+                {data.grants.map((grant) => {
+                  const status = grantStatus(grant);
+                  const since = status === 'active' ? connectionSince(data.roster, grant.id) : null;
+                  const watching = status === 'active' ? watchingLabel(data.roster, grant.id) : null;
+                  return (
+                    <li key={grant.id} className={`share-viewer-dialog__item is-${status}`}>
+                      <span className="share-viewer-dialog__item-main">
+                        <span className="share-viewer-dialog__item-label">{grant.label}</span>
+                        <span className="share-viewer-dialog__item-scope">
+                          {describeScope(grant.scope, nameById)}
+                        </span>
+                      </span>
+                      <span className="share-viewer-dialog__item-status">
+                        {status}
+                        {since ? ` · connected ${timeAgo(since)}` : ''}
+                        {watching ? ` · ${watching}` : ''}
+                        {status === 'active' && grant.expiresAt
+                          ? ` · expires ${timeAgo(grant.expiresAt) === 'just now' ? 'soon' : new Date(grant.expiresAt).toLocaleDateString()}`
+                          : ''}
+                      </span>
+                      {status === 'active' && (
+                        <button
+                          type="button"
+                          className="r3-btn r3-btn--danger-subtle r3-btn--sm"
+                          onClick={() => handleRevoke(grant.id)}
+                          disabled={controlsDisabled}
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        </div>
+
+        <div className="r3-dialog__footer r3-dialog__footer--end share-viewer-dialog__actions">
+          <button type="button" className="r3-btn r3-btn--secondary" onClick={onClose}>
             Close
           </button>
         </div>

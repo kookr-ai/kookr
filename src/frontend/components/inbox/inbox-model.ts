@@ -89,7 +89,9 @@ export interface UnifiedInboxItem {
   rawDetail?: string;
   taskId?: string;
   agentId?: string;
+  projectId?: string;
   projectLabel?: string;
+  isGlobal?: boolean;
   url?: string;
   prRef?: {
     owner: string;
@@ -125,6 +127,8 @@ export interface UnifiedInboxInput {
   lucyNotices?: readonly LucyInboxNotice[];
   relayStatus?: 'ok' | 'error' | 'unknown' | 'disabled';
   relayErrorDetail?: string;
+  /** When set, exclude items belonging to another project and tag fleet-wide items `isGlobal`. */
+  selectedProject?: string | null;
   nowMs?: number;
 }
 
@@ -385,12 +389,40 @@ function sortUnifiedItems(items: UnifiedInboxItem[]): UnifiedInboxItem[] {
   });
 }
 
+function normalizeProjectKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//i, '')
+    .replace(/^github\.com\//i, '')
+    .replace(/\.git$/i, '');
+}
+
+function matchesSelectedProject(
+  selectedProject: string,
+  candidateIds: readonly (string | undefined)[],
+  prRef?: { owner: string; repo: string },
+): boolean {
+  const needle = normalizeProjectKey(selectedProject);
+  if (!needle) return true;
+  for (const raw of candidateIds) {
+    if (!raw) continue;
+    if (normalizeProjectKey(raw) === needle) return true;
+  }
+  if (prRef) {
+    const slug = `${prRef.owner}/${prRef.repo}`.toLowerCase();
+    if (needle === slug || needle.endsWith(`/${slug}`)) return true;
+  }
+  return false;
+}
+
 /**
  * Build the single deterministically ranked attention list across all sources.
  */
 export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxResult {
   const nowMs = input.nowMs ?? Date.now();
   const agents = input.agents ?? [];
+  const selectedProject = input.selectedProject?.trim() || null;
   const items: UnifiedInboxItem[] = [];
 
   const agentByTaskId = new Map<string, AgentState>();
@@ -416,6 +448,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
         : 'Error state confirmed (not unknown). Inspect sharing and relay logs.',
       ...(rawDetail ? { rawDetail } : {}),
       projectLabel: 'relay',
+      isGlobal: true,
       riskLevel: 'high',
       primaryActionLabel: 'Open Sharing',
       secondaryActionLabel: 'Snooze',
@@ -439,6 +472,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
       summary: `${breaker.failureCount} failure${breaker.failureCount === 1 ? '' : 's'}, ${breaker.rejectedCalls} call${breaker.rejectedCalls === 1 ? '' : 's'} rejected`,
       rawDetail: `breaker=${breaker.name} state=${breaker.state} trips=${breaker.tripCount}`,
       projectLabel: 'system',
+      isGlobal: true,
       breakerName: breaker.name,
       riskLevel: 'high',
       primaryActionLabel: 'Inspect Breaker',
@@ -453,6 +487,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
     if (!anomaly) continue;
     if (agent.suppressed) continue;
     if (agent.snoozedUntil && agent.snoozedUntil > nowMs) continue;
+    if (selectedProject && !matchesSelectedProject(selectedProject, [agent.projectId])) continue;
 
     if (anomaly.type === 'permission_blocked' && agent.taskId) {
       taskIdsWithPermissionFinding.add(agent.taskId);
@@ -490,6 +525,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
       rawDetail: rawExplanation !== humanized ? rawExplanation : undefined,
       ...(agent.taskId ? { taskId: agent.taskId } : {}),
       agentId: agent.agentId,
+      ...(agent.projectId ? { projectId: agent.projectId } : {}),
       projectLabel: agent.projectDisplayLabel ?? agent.projectId,
       riskLevel: findingRiskLevel(agent),
       primaryActionLabel: 'Open Task',
@@ -506,6 +542,9 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
 
       const isSystem = ask.system !== undefined || ask.taskId.startsWith('system:');
       const matchedAgent = !isSystem ? agentByTaskId.get(ask.taskId) : undefined;
+      if (selectedProject && !isSystem && !matchesSelectedProject(selectedProject, [matchedAgent?.projectId])) {
+        continue;
+      }
       // Reuse the matching agent's task name when the ask omits one or carries a raw ID.
       const preferredTaskName = formatEntityLabel(ask.taskName, matchedAgent?.taskName, '');
       const taskLabel = isSystem
@@ -533,7 +572,9 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
           summary: `${taskLabel} · reconciled from ended-task opinion queue`,
           rawDetail: ask.question !== humanizedQuestion ? ask.question : ask.context,
           taskId: ask.taskId,
+          ...(matchedAgent?.projectId ? { projectId: matchedAgent.projectId } : {}),
           ...(opinionProjectLabel ? { projectLabel: opinionProjectLabel } : {}),
+          ...(isSystem ? { isGlobal: true } : {}),
           expiresAt: ask.expiresAt,
           isOpinion: true,
           ...(isSystem ? { isSystem: true } : {}),
@@ -559,7 +600,9 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
           summary: `${taskLabel} is waiting on your answer`,
           rawDetail: ask.question !== humanizedQuestion ? ask.question : ask.context,
           taskId: ask.taskId,
+          ...(matchedAgent?.projectId ? { projectId: matchedAgent.projectId } : {}),
           projectLabel: taskLabel,
+          ...(isSystem ? { isGlobal: true } : {}),
           expiresAt: ask.expiresAt,
           ...(isSystem ? { isSystem: true } : {}),
           askId: ask.id,
@@ -601,6 +644,10 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
   // 5. Permission cards (deduplicated against permission_blocked findings).
   for (const card of input.permissionCards ?? []) {
     if (card.taskId && taskIdsWithPermissionFinding.has(card.taskId)) continue;
+    const matchedAgent = card.taskId ? agentByTaskId.get(card.taskId) : undefined;
+    if (selectedProject && !matchesSelectedProject(selectedProject, [matchedAgent?.projectId])) {
+      continue;
+    }
     const rawCommand = card.command || card.toolName;
     const humanizedCommand = humanizeInboxSummary(rawCommand);
     items.push({
@@ -615,6 +662,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
       rawDetail: card.command || undefined,
       taskId: card.taskId,
       agentId: card.agentId,
+      ...(matchedAgent?.projectId ? { projectId: matchedAgent.projectId } : {}),
       permissionPromptId: card.promptId,
       riskLevel: 'high',
       primaryActionLabel: 'Review',
@@ -625,8 +673,19 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
 
   // 6. Coordinator findings (included EVEN when no matching live agent exists).
   for (const finding of input.coordinator?.findings ?? []) {
+    const resolvedAgents = finding.taskIds
+      .map((id) => agentByTaskId.get(id))
+      .filter((agent): agent is AgentState => Boolean(agent));
+    const resolvedProjectIds = Array.from(
+      new Set(resolvedAgents.map((agent) => agent.projectId).filter((id): id is string => Boolean(id))),
+    );
+    if (selectedProject && resolvedProjectIds.length > 0 && !matchesSelectedProject(selectedProject, resolvedProjectIds)) {
+      continue;
+    }
     const linkedTaskId = finding.taskIds[0];
-    const matchedAgent = linkedTaskId ? agentByTaskId.get(linkedTaskId) : undefined;
+    const matchedAgent = resolvedAgents.find((agent) =>
+      selectedProject ? Boolean(agent.projectId && matchesSelectedProject(selectedProject, [agent.projectId])) : true,
+    ) ?? resolvedAgents[0];
     const humanizedTitle = humanizeInboxSummary(finding.title);
     const missingLiveAgent = !matchedAgent;
     const kindLabel = finding.kind === 'duplicate_cluster' ? 'Duplicates' : 'Orphan Blocker';
@@ -643,7 +702,8 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
         : `${finding.evidenceCount} evidence item${finding.evidenceCount === 1 ? '' : 's'} across ${finding.taskIds.length} task${finding.taskIds.length === 1 ? '' : 's'}`,
       rawDetail: finding.title !== humanizedTitle ? finding.title : undefined,
       ...(linkedTaskId ? { taskId: linkedTaskId } : {}),
-      projectLabel: matchedAgent?.projectDisplayLabel ?? matchedAgent?.projectId ?? 'coordinator',
+      ...(resolvedProjectIds.length > 0 ? { projectId: matchedAgent?.projectId ?? resolvedProjectIds[0] } : { isGlobal: true }),
+      projectLabel: matchedAgent?.projectDisplayLabel ?? matchedAgent?.projectId ?? resolvedProjectIds[0] ?? 'coordinator',
       coordinatorFindingId: finding.id,
       riskLevel: 'elevated',
       primaryActionLabel: linkedTaskId ? 'Open Task' : 'Open Coordinator',
@@ -665,6 +725,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
       title: formatPausedSchedulesLabel(input.pausedSchedules),
       summary: formatPausedSchedulesTitle(input.pausedSchedules),
       projectLabel: 'schedules',
+      isGlobal: true,
       riskLevel: 'elevated',
       primaryActionLabel: 'Open Schedules',
       secondaryActionLabel: 'Snooze',
@@ -721,8 +782,19 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
 
       const taskId = pr.ref.taskId || taskGithub.taskId || taskKey;
       const matchedAgent = agentByTaskId.get(taskId);
+      if (
+        selectedProject
+        && !matchesSelectedProject(
+          selectedProject,
+          [matchedAgent?.projectId],
+          { owner: pr.ref.owner, repo: pr.ref.repo },
+        )
+      ) {
+        continue;
+      }
       const repoLabel = `${pr.ref.repo} #${pr.ref.number}`;
       const humanizedTitle = humanizeInboxSummary(pr.title);
+      const primaryActionLabel = unresolvedThreads.length > 0 || changesRequested ? 'Reply' : 'Open PR';
 
       items.push({
         id: `pr:${prKey}`,
@@ -732,9 +804,10 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
         urgencyRank: failedChecks.length > 0 ? 18 : isConflicting ? 22 : 28,
         timestampMs: parseTimestampMs(pr.lastFetchedAt, nowMs),
         title: `${repoLabel} · ${humanizedTitle}`,
-        summary: `${reasons.join(' · ')} (inline, no floating toast)`,
+        summary: reasons.join(' · '),
         rawDetail: pr.title !== humanizedTitle ? pr.title : undefined,
         taskId,
+        ...(matchedAgent?.projectId ? { projectId: matchedAgent.projectId } : {}),
         projectLabel: matchedAgent?.projectDisplayLabel ?? `${pr.ref.owner}/${pr.ref.repo}`,
         url: pr.ref.url,
         prRef: {
@@ -744,8 +817,8 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
           title: pr.title,
         },
         riskLevel: 'elevated',
-        primaryActionLabel: unresolvedThreads.length > 0 || changesRequested ? 'Reply' : 'Open PR',
-        secondaryActionLabel: 'Open PR',
+        primaryActionLabel,
+        ...(primaryActionLabel !== 'Open PR' ? { secondaryActionLabel: 'Open PR' } : {}),
         snoozeKey: `pr:${prKey}`,
       });
     }
@@ -753,6 +826,15 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
 
   // 9. Optional humanized Lucy notices (zero WebGL, plain-English triage summaries).
   for (const notice of input.lucyNotices ?? []) {
+    const matchedAgent = notice.taskId ? agentByTaskId.get(notice.taskId) : undefined;
+    const hasProjectScope = Boolean(matchedAgent?.projectId || notice.projectLabel);
+    if (
+      selectedProject
+      && hasProjectScope
+      && !matchesSelectedProject(selectedProject, [matchedAgent?.projectId, notice.projectLabel])
+    ) {
+      continue;
+    }
     const humanized = humanizeInboxSummary(notice.summary);
     const rawDetail = notice.rawDetail ?? (notice.summary !== humanized ? notice.summary : undefined);
     items.push({
@@ -767,7 +849,9 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
       ...(rawDetail ? { rawDetail } : {}),
       ...(notice.taskId ? { taskId: notice.taskId } : {}),
       ...(notice.agentId ? { agentId: notice.agentId } : {}),
+      ...(matchedAgent?.projectId ? { projectId: matchedAgent.projectId } : {}),
       ...(notice.projectLabel ? { projectLabel: notice.projectLabel } : {}),
+      ...(!hasProjectScope ? { isGlobal: true } : {}),
       riskLevel: notice.riskLevel ?? 'low',
       primaryActionLabel: notice.primaryActionLabel ?? (notice.taskId ? 'Open Task' : 'Acknowledge'),
       ...(notice.secondaryActionLabel ? { secondaryActionLabel: notice.secondaryActionLabel } : {}),

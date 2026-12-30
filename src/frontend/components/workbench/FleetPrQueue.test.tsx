@@ -236,5 +236,66 @@ describe('FleetPrQueue component', () => {
     expect(buttonLabels).toEqual(['Open PR', 'Copy URL']);
     expect(buttonLabels).not.toContain('Merge');
     expect(buttonLabels).not.toContain('Close');
+    expect(container.querySelector('[data-testid="fleet-pr-queue-pagination"]')).toBeNull();
+  });
+
+  test('caps initial visible rows at 50, expands via "Show next 50", and keeps j/k nav within visible rows', () => {
+    const entries: FleetPrQueueEntry[] = Array.from({ length: 65 }, (_, index) => ({
+      pr: makePr({ number: index + 1, title: `PR ${index + 1}` }),
+    }));
+    const onOpenPr = vi.fn();
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <FleetPrQueue
+          entries={entries}
+          onOpenPr={onOpenPr}
+          enableGlobalShortcuts
+        />,
+      );
+    });
+
+    expect(container.querySelectorAll('[role="listitem"]')).toHaveLength(50);
+    const pagination = container.querySelector('[data-testid="fleet-pr-queue-pagination"]')!;
+    expect(pagination.textContent).toContain('Showing 50 of 65 PRs');
+    const showNextButton = [...pagination.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Show next 50',
+    );
+    expect(showNextButton).toBeDefined();
+
+    // Focus the 50th visible row and verify pressing j stays clamped until expanded.
+    const cardsBeforeExpand = container.querySelectorAll<HTMLElement>('[role="listitem"]');
+    act(() => {
+      cardsBeforeExpand[49]!.focus();
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j' }));
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'o' }));
+    });
+    expect(onOpenPr).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pr: expect.objectContaining({ title: 'PR 50' }) }),
+    );
+
+    act(() => {
+      showNextButton!.click();
+    });
+
+    expect(container.querySelectorAll('[role="listitem"]')).toHaveLength(65);
+    expect(pagination.textContent).toContain('Showing 65 of 65 PRs');
+    expect(pagination.querySelector('button')).toBeNull();
+
+    // After expansion, j advances into the newly revealed rows.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j' }));
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'o' }));
+    });
+    expect(onOpenPr).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pr: expect.objectContaining({ title: 'PR 51' }) }),
+    );
   });
 });

@@ -173,4 +173,97 @@ describe('BugReportDialog', () => {
 
     expect(container.querySelector<HTMLTextAreaElement>('#bug-report-preview')?.value).toBe('{"ok":true}');
   });
+
+  test('renders honest redaction summary chips derived from bundle and preview', async () => {
+    const redactedBundle: BugReportBundle = {
+      ...bundle(),
+      source: { ...bundle().source, branch: '[redacted branch]' },
+      redaction: { policy: 'strict-v1', applied: ['path_redaction', 'secret_redaction'] },
+    };
+    const serialized = JSON.stringify({ branch: '[redacted branch]', token: '[redacted secret]' }, null, 2);
+
+    await act(async () => {
+      root.render(React.createElement(BugReportDialog, {
+        bundle: redactedBundle,
+        serialized,
+        note: '',
+        onNoteChange: vi.fn(),
+        onClose: vi.fn(),
+      }));
+    });
+
+    const summaryText = container.querySelector('.bug-report-summary')?.textContent ?? '';
+    expect(summaryText).toContain('Branch redacted');
+    expect(summaryText).toContain('strict-v1 (2 rules)');
+    expect(summaryText).toContain('2 redacted markers');
+
+    await act(async () => {
+      root.render(React.createElement(BugReportDialog, {
+        bundle: bundle(),
+        serialized: '{"ok":true}',
+        note: '',
+        onNoteChange: vi.fn(),
+        onClose: vi.fn(),
+      }));
+    });
+
+    const plainSummary = container.querySelector('.bug-report-summary')?.textContent ?? '';
+    expect(plainSummary).not.toContain('Branch redacted');
+    expect(plainSummary).not.toContain('redacted marker');
+  });
+
+  test('copies current JSON via Copy JSON button with Copied! confirmation and fallback', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    await act(async () => {
+      root.render(React.createElement(BugReportDialog, {
+        bundle: bundle(),
+        serialized: '{"ok":true,"note":"hi"}',
+        note: 'hi',
+        onNoteChange: vi.fn(),
+        onClose: vi.fn(),
+      }));
+    });
+
+    const footer = container.querySelector('.r3-dialog__footer');
+    expect(footer).not.toBeNull();
+    const copyButton = Array.from(footer!.querySelectorAll<HTMLButtonElement>('button'))
+      .find((button) => button.textContent === 'Copy JSON');
+    expect(copyButton).toBeDefined();
+
+    await act(async () => {
+      copyButton!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledWith('{"ok":true,"note":"hi"}');
+    expect(copyButton!.textContent).toBe('Copied!');
+
+    // Exercise execCommand fallback when navigator.clipboard rejects.
+    const execCommand = vi.fn().mockReturnValue(true);
+    const prevExecCommand = (document as Document & { execCommand?: typeof execCommand }).execCommand;
+    (document as Document & { execCommand?: typeof execCommand }).execCommand = execCommand;
+    writeText.mockRejectedValueOnce(new Error('denied'));
+
+    try {
+      const preview = container.querySelector<HTMLTextAreaElement>('#bug-report-preview');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(preview, '{"ok":"redacted"}');
+      await act(async () => {
+        preview!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        copyButton!.click();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect(container.querySelector('.bug-report-error')).toBeNull();
+    } finally {
+      (document as Document & { execCommand?: typeof execCommand }).execCommand = prevExecCommand;
+    }
+  });
 });

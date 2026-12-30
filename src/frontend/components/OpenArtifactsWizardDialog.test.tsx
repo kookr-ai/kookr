@@ -232,7 +232,7 @@ describe('OpenArtifactsWizardDialog', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: RequestInit) => {
-        if (url === '/api/open-artifacts/status') {
+        if (url === '/api/open-artifacts/status' || url === '/api/open-artifacts/status?fresh=1') {
           statusCalls += 1;
           if (statusCalls === 1) return jsonResponse(makeStatus());
           return new Promise<Response>((resolve) => {
@@ -337,5 +337,67 @@ describe('OpenArtifactsWizardDialog', () => {
     expect(banner?.className).not.toContain('open-artifacts-feedback--ok');
     expect(banner?.textContent).toContain('Could not verify whether the Open Artifacts plugin for Claude Code updated.');
     expect(banner?.textContent).toContain('claude plugin update open-artifacts@open-artifacts');
+  });
+
+  test('shows structured loading skeletons while status loads, header ready pill, and sticky footer Re-check with fresh=1', async () => {
+    let resolveInitial!: (r: Response) => void;
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        requestedUrls.push(url);
+        if (requestedUrls.length === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveInitial = resolve;
+          });
+        }
+        return jsonResponse(
+          makeStatus({
+            cliInstalled: true,
+            cliVersion: '0.38.1',
+            summary: { installedCount: 1, totalDetectedInstallable: 1, ready: true },
+          }),
+        );
+      }),
+    );
+
+    await act(async () => {
+      root.render(React.createElement(OpenArtifactsWizardDialog, { isOpen: true, onClose: vi.fn() }));
+    });
+
+    const skeleton = document.body.querySelector('.open-artifacts-skeleton');
+    expect(skeleton).not.toBeNull();
+    expect(skeleton?.getAttribute('aria-busy')).toBe('true');
+    expect(document.body.querySelectorAll('.open-artifacts-skeleton__card').length).toBe(5);
+
+    await act(async () => {
+      resolveInitial(
+        jsonResponse(
+          makeStatus({
+            summary: { installedCount: 0, totalDetectedInstallable: 1, ready: false },
+          }),
+        ),
+      );
+    });
+    await act(async () => {});
+
+    expect(document.body.querySelector('.open-artifacts-skeleton')).toBeNull();
+    expect(document.body.querySelector('.open-artifacts-ready-pill')?.textContent?.trim()).toBe('0 / 1 Ready');
+
+    const footer = document.body.querySelector('.r3-dialog__footer');
+    expect(footer).not.toBeNull();
+    const footerButtons = Array.from(footer!.querySelectorAll('button')).map((b) => b.textContent?.trim());
+    expect(footerButtons).toEqual(['Re-check', 'Done']);
+
+    await act(async () => {
+      buttonByText('Re-check').click();
+    });
+    await act(async () => {});
+
+    expect(requestedUrls).toEqual([
+      '/api/open-artifacts/status',
+      '/api/open-artifacts/status?fresh=1',
+    ]);
+    expect(document.body.querySelector('.open-artifacts-ready-pill')?.textContent?.trim()).toBe('1 / 1 Ready');
   });
 });

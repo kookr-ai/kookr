@@ -53,6 +53,38 @@ describe('plugin auto-update routes', () => {
     expect(surface.plugins.find((p) => p.pluginId === 'stripe@mkt')?.policy).toBe('apply-when-idle');
   });
 
+  it('caches GET /api/plugins/auto-update, supports ?fresh=1 bypass, and invalidates on PUT', async () => {
+    const { app } = makeApp();
+
+    const first = await app.request('/api/plugins/auto-update');
+    expect(first.status).toBe(200);
+    expect(first.headers.get('X-Kookr-Cache')).toBe('miss');
+    const fetchedAt = first.headers.get('X-Kookr-Fetched-At');
+    expect(fetchedAt).toBeTruthy();
+
+    const second = await app.request('/api/plugins/auto-update');
+    expect(second.status).toBe(200);
+    expect(second.headers.get('X-Kookr-Cache')).toBe('hit');
+    expect(second.headers.get('X-Kookr-Fetched-At')).toBe(fetchedAt);
+
+    const bypassed = await app.request('/api/plugins/auto-update?fresh=1');
+    expect(bypassed.status).toBe(200);
+    expect(bypassed.headers.get('X-Kookr-Cache')).toBe('bypass');
+
+    const put = await app.request('/api/plugins/stripe@mkt/auto-update', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ policy: 'notify' }),
+    });
+    expect(put.status).toBe(200);
+
+    const afterPut = await app.request('/api/plugins/auto-update');
+    expect(afterPut.status).toBe(200);
+    expect(afterPut.headers.get('X-Kookr-Cache')).toBe('miss');
+    const surface = (await afterPut.json()) as AutoUpdateSurface;
+    expect(surface.plugins.find((p) => p.pluginId === 'stripe@mkt')?.policy).toBe('notify');
+  });
+
   it('rejects an invalid plugin id', async () => {
     const { app } = makeApp();
     const res = await app.request('/api/plugins/noat/auto-update', {

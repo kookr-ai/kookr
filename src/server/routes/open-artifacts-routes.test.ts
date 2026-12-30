@@ -39,7 +39,45 @@ describe('open-artifacts routes', () => {
     });
     const res = await app.request('/api/open-artifacts/status');
     expect(res.status).toBe(200);
+    expect(res.headers.get('X-Kookr-Cache')).toBe('miss');
+    expect(res.headers.get('X-Kookr-Fetched-At')).toBeTruthy();
     expect(await res.json()).toEqual(sampleStatus);
+  });
+
+  it('caches GET /api/open-artifacts/status, bypasses on ?fresh=1, and invalidates on POST action', async () => {
+    const detectStatus = vi.fn(async () => sampleStatus);
+    const runAction = vi.fn(async () => ({
+      status: 'ok' as const,
+      action: 'install-cli' as const,
+      message: 'Installed.',
+      openArtifacts: sampleStatus,
+    }));
+    const app = makeApp({ detectStatus, runAction });
+
+    const first = await app.request('/api/open-artifacts/status');
+    expect(first.headers.get('X-Kookr-Cache')).toBe('miss');
+    const firstFetchedAt = first.headers.get('X-Kookr-Fetched-At');
+    expect(detectStatus).toHaveBeenCalledTimes(1);
+
+    const hit = await app.request('/api/open-artifacts/status');
+    expect(hit.headers.get('X-Kookr-Cache')).toBe('hit');
+    expect(hit.headers.get('X-Kookr-Fetched-At')).toBe(firstFetchedAt);
+    expect(detectStatus).toHaveBeenCalledTimes(1);
+
+    const bypassed = await app.request('/api/open-artifacts/status?fresh=1');
+    expect(bypassed.headers.get('X-Kookr-Cache')).toBe('bypass');
+    expect(detectStatus).toHaveBeenCalledTimes(2);
+
+    const actionRes = await app.request('/api/open-artifacts/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'install-cli' }),
+    });
+    expect(actionRes.status).toBe(200);
+
+    const afterAction = await app.request('/api/open-artifacts/status');
+    expect(afterAction.headers.get('X-Kookr-Cache')).toBe('miss');
+    expect(detectStatus).toHaveBeenCalledTimes(3);
   });
 
   it('POST /api/open-artifacts/action validates JSON and action payload', async () => {

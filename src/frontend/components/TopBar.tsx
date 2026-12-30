@@ -658,7 +658,7 @@ export function TopBar({
           className={`command-trigger${compact ? ' command-trigger--compact' : ''}${scheduleHintActive ? ' schedule-hint-spotlight' : ''}`}
           onClick={onCommandPalette}
           title={`Search actions & tasks (${paletteHint})`}
-          aria-label="Search actions and tasks"
+          aria-label={compact ? 'Search tasks, repos, PRs (command palette)' : 'Search tasks, repos, PRs...'}
           aria-keyshortcuts="Meta+K Control+K"
           data-testid="command-trigger"
         >

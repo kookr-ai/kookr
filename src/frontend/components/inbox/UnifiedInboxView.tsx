@@ -77,6 +77,10 @@ export interface UnifiedInboxViewProps {
   lucyNotices?: readonly LucyInboxNotice[];
   relayStatus?: 'ok' | 'error' | 'unknown' | 'disabled';
   relayErrorDetail?: string;
+  /** Optional active project filter; excludes other projects and tags fleet-wide items Global. */
+  selectedProject?: string | null;
+  selectedProjectLabel?: string | null;
+  onClearProjectScope?: () => void;
   /** Health signals passed into `computeWorstOfHealth` for honest empty state. */
   connected?: boolean;
   attentionReasons?: readonly string[];
@@ -186,6 +190,9 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       lucyNotices,
       relayStatus = 'unknown',
       relayErrorDetail,
+      selectedProject = null,
+      selectedProjectLabel = null,
+      onClearProjectScope,
       connected = true,
       attentionReasons = [],
       watchdogPressure = false,
@@ -226,6 +233,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
     const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
     const [focusedIndex, setFocusedIndex] = useState<number>(0);
     const [approveSafeConfirmOpen, setApproveSafeConfirmOpen] = useState(false);
+    const [pendingClosePrItem, setPendingClosePrItem] = useState<UnifiedInboxItem | null>(null);
     const [expandedAskIds, setExpandedAskIds] = useState<Set<string>>(() => new Set());
     const anchorIndexRef = useRef<number>(0);
 
@@ -261,6 +269,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
           lucyNotices,
           relayStatus,
           relayErrorDetail,
+          selectedProject,
           nowMs,
         }),
       [
@@ -275,6 +284,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
         lucyNotices,
         relayStatus,
         relayErrorDetail,
+        selectedProject,
         nowMs,
       ],
     );
@@ -307,6 +317,16 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       if (!undoBar && activeIgnoredCount === 0) return inboxData.reconciliation;
       return computeReconciliationCounts(visibleItems);
     }, [activeIgnoredCount, inboxData.reconciliation, undoBar, visibleItems]);
+
+    useEffect(() => {
+      setPendingClosePrItem(null);
+    }, [selectedProject]);
+
+    useEffect(() => {
+      if (pendingClosePrItem && !visibleItems.some((item) => item.id === pendingClosePrItem.id)) {
+        setPendingClosePrItem(null);
+      }
+    }, [pendingClosePrItem, visibleItems]);
 
     const toggleAskExpanded = useCallback((askId: string) => {
       setExpandedAskIds((prev) => {
@@ -635,6 +655,13 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
         if (isEditableTarget(event.target)) return;
 
         if (event.key === 'Escape') {
+          if (pendingClosePrItem) {
+            event.preventDefault();
+            event.stopPropagation();
+            setPendingClosePrItem(null);
+            setAnnouncement('Close PR cancelled');
+            return;
+          }
           if (approveSafeConfirmOpen) {
             event.preventDefault();
             event.stopPropagation();
@@ -721,7 +748,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
           if (focused) handleToggleSelect(focused.id, focusedIndex);
         }
       },
-      [approveSafeConfirmOpen, askById, focusedIndex, handleToggleSelect, onAnswerAsk, onOpenItem, selectedIds.size, toggleAskExpanded, visibleItems],
+      [approveSafeConfirmOpen, askById, focusedIndex, handleToggleSelect, onAnswerAsk, onOpenItem, pendingClosePrItem, selectedIds.size, toggleAskExpanded, visibleItems],
     );
 
     const selectedItems = useMemo(
@@ -773,6 +800,21 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
             <p className="inbox-header__reconciliation tnum" data-testid="inbox-reconciliation">
               Reconciled: {formatReconciliationLine(visibleReconciliation)}
             </p>
+            {selectedProject && (
+              <div className="inbox-scope-chip" data-testid="inbox-scope-chip">
+                <span>Scoped to {selectedProjectLabel || selectedProject}</span>
+                {onClearProjectScope && (
+                  <button
+                    type="button"
+                    className="inbox-scope-clear"
+                    data-testid="inbox-scope-clear-btn"
+                    onClick={onClearProjectScope}
+                  >
+                    Show all
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="inbox-header__actions">
@@ -897,6 +939,65 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                 onClick={() => {
                   setApproveSafeConfirmOpen(false);
                   setAnnouncement('Batch approve cancelled');
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Two-step confirmation step for Close PR before entering the 5s guarded hold */}
+        {pendingClosePrItem?.prRef && onCommitClosePr && (
+          <div
+            className="inbox-confirm-bar"
+            role="region"
+            aria-label="Confirm close pull request"
+            data-testid="inbox-close-pr-confirm"
+          >
+            <div className="inbox-confirm-bar__copy">
+              <strong className="inbox-confirm-bar__title">
+                {`Close ${pendingClosePrItem.prRef.repo} #${pendingClosePrItem.prRef.number}?`}
+              </strong>
+              <span className="inbox-confirm-bar__detail">
+                {`${pendingClosePrItem.prRef.title} · ${formatSecondsCeil(guardedHoldMs)}s guarded hold follows after confirming.`}
+              </span>
+            </div>
+            <div className="inbox-confirm-bar__actions">
+              <Button
+                variant="destructive"
+                size="sm"
+                className="inbox-confirm-bar__btn"
+                data-testid="inbox-close-pr-confirm-btn"
+                onClick={() => {
+                  const target = pendingClosePrItem;
+                  setPendingClosePrItem(null);
+                  if (!target.prRef) return;
+                  const key = `pr-close:${target.prRef.owner}/${target.prRef.repo}#${target.prRef.number}:${generateUuidV7()}`;
+                  enqueueGuardedAction({
+                    idempotencyKey: key,
+                    source: 'pr',
+                    summary: `Close ${target.prRef.repo} #${target.prRef.number}`,
+                    details: {
+                      owner: target.prRef.owner,
+                      repo: target.prRef.repo,
+                      number: target.prRef.number,
+                    },
+                    onCommit: (idempotencyKey) =>
+                      onCommitClosePr({ idempotencyKey, item: target }),
+                  });
+                }}
+              >
+                Confirm close PR
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="inbox-confirm-bar__btn"
+                data-testid="inbox-close-pr-cancel-btn"
+                onClick={() => {
+                  setPendingClosePrItem(null);
+                  setAnnouncement('Close PR cancelled');
                 }}
               >
                 Cancel
@@ -1035,6 +1136,11 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                       <Badge tone={tone} data-testid="inbox-card-badge">
                         {item.sourceLabel}
                       </Badge>
+                      {selectedProject && item.isGlobal && (
+                        <Badge tone="info" data-testid="inbox-card-global-badge">
+                          Global
+                        </Badge>
+                      )}
                       {item.projectLabel && (
                         <span className="inbox-card__project">{item.projectLabel}</span>
                       )}
@@ -1189,19 +1295,10 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                         data-testid="inbox-card-guarded-close-btn"
                         onClick={(event) => {
                           event.stopPropagation();
-                          const key = `pr-close:${item.prRef!.owner}/${item.prRef!.repo}#${item.prRef!.number}:${generateUuidV7()}`;
-                          enqueueGuardedAction({
-                            idempotencyKey: key,
-                            source: 'pr',
-                            summary: `Close ${item.prRef!.repo} #${item.prRef!.number}`,
-                            details: {
-                              owner: item.prRef!.owner,
-                              repo: item.prRef!.repo,
-                              number: item.prRef!.number,
-                            },
-                            onCommit: (idempotencyKey) =>
-                              onCommitClosePr({ idempotencyKey, item }),
-                          });
+                          setPendingClosePrItem(item);
+                          setAnnouncement(
+                            `Confirm closing ${item.prRef!.repo} #${item.prRef!.number}.`,
+                          );
                         }}
                       >
                         Close PR

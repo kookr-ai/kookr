@@ -20,6 +20,7 @@ import {
   ShareViewerDialog,
   describeExpiry,
   describeScope,
+  isShareFeatureDisabledError,
   watchingCount,
   watchingLabel,
 } from './ShareViewerDialog.js';
@@ -260,5 +261,92 @@ describe('ShareViewerDialog created-link confirmation (#2785)', () => {
     expect(url?.value).toBe('https://host/viewer#t=raw-token-value');
     expect(summaryText()).toBe('Whole dashboard · Never expires');
     expect(summaryText()).not.toContain('raw-token-value');
+  });
+});
+
+describe('ShareViewerDialog disabled relay sharing state (I-05)', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.clearAllMocks();
+  });
+
+  test('isShareFeatureDisabledError detects the 503 sentinel without swallowing unrelated errors', () => {
+    expect(isShareFeatureDisabledError(new Error('share-feature-disabled'))).toBe(true);
+    expect(isShareFeatureDisabledError('share-feature-disabled')).toBe(true);
+    expect(isShareFeatureDisabledError({ status: 503, message: 'Sharing disabled' })).toBe(true);
+    expect(isShareFeatureDisabledError(new Error('Network offline'))).toBe(false);
+    expect(isShareFeatureDisabledError({ status: 500, message: 'boom' })).toBe(false);
+  });
+
+  test('replaces raw share-feature-disabled slug with calm notice, disables form, and wires settings CTA', async () => {
+    const onOpenSharingSettings = vi.fn();
+    listViewerLinks.mockRejectedValue(new Error('share-feature-disabled'));
+
+    await act(async () => {
+      root.render(
+        React.createElement(ShareViewerDialog, {
+          onClose: vi.fn(),
+          onOpenSharingSettings,
+        }),
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('Relay sharing is disabled');
+    expect(text).toContain('Settings → Session Sharing');
+    expect(text).not.toContain('share-feature-disabled');
+    expect(text).not.toContain('No viewer links created yet.');
+
+    const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]');
+    expect(submit?.disabled).toBe(true);
+
+    const formControls = Array.from(
+      container.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
+        'form.share-viewer-dialog__form input, form.share-viewer-dialog__form select, form.share-viewer-dialog__form button',
+      ),
+    );
+    expect(formControls.length).toBeGreaterThan(0);
+    for (const control of formControls) {
+      expect(control.disabled).toBe(true);
+    }
+
+    const cta = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('Open Settings → Sharing'),
+    );
+    expect(cta).toBeDefined();
+    await act(async () => {
+      cta!.click();
+    });
+    expect(onOpenSharingSettings).toHaveBeenCalledTimes(1);
+  });
+
+  test('shows crisp empty state when sharing is enabled with no viewer links', async () => {
+    listViewerLinks.mockResolvedValue({ grants: [], roster: [] });
+
+    await act(async () => {
+      root.render(React.createElement(ShareViewerDialog, { onClose: vi.fn() }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('.share-viewer-dialog__empty')?.textContent).toBe(
+      'No viewer links created yet.',
+    );
   });
 });

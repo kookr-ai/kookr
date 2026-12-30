@@ -38,6 +38,19 @@ function relativeAgo(iso: string): string {
   return `${days}d ago`;
 }
 
+function formatPausedSince(iso: string): string {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return `since ${iso}`;
+  const ago = relativeAgo(iso);
+  const formatted = new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(date).replace(/\bSept\b/, 'Sep');
+  return ago ? `${ago} · ${formatted}` : formatted;
+}
+
 function StatRow({ label, value, hint }: { label: string; value: React.ReactNode; hint?: React.ReactNode }) {
   return (
     <div className="project-drawer-stat-row">
@@ -461,108 +474,117 @@ export function ProjectDetailDrawer({ project, onClose, send, onOpenWorkspace, o
 
       {!compact && (
         <section className="project-drawer-section" aria-labelledby={`settings-${project.project}`}>
-          <h4 id={`settings-${project.project}`}>Settings</h4>
-          <div className="project-drawer-setting project-drawer-automation">
-            <div className="project-drawer-automation-copy">
-              <label htmlFor={`automation-enabled-${project.project}`}>Project automation</label>
-              <span className="project-drawer-setting-hint">
-                {automationEnabled
-                  ? 'Autonomous launches for this project are allowed (still subject to SAFE MODE).'
-                  : `Paused${project.automationPausedSince ? ` since ${project.automationPausedSince}` : ''}. Schedules stay enabled; the next fire skips.`}
-              </span>
+          <details className="project-drawer-settings-disclosure" open data-testid="project-settings-disclosure">
+            <summary className="project-drawer-section-summary">
+              <h4 id={`settings-${project.project}`}>Settings</h4>
+            </summary>
+            <div className="project-drawer-settings-body">
+              <div className="project-drawer-setting project-drawer-automation">
+                <div className="project-drawer-automation-copy">
+                  <label htmlFor={`automation-enabled-${project.project}`}>Project automation</label>
+                  <span
+                    className="project-drawer-setting-hint"
+                    title={project.automationPausedSince ? `Paused since ${project.automationPausedSince}` : undefined}
+                  >
+                    {automationEnabled
+                      ? 'Autonomous launches for this project are allowed (still subject to SAFE MODE).'
+                      : `Paused${project.automationPausedSince ? ` ${formatPausedSince(project.automationPausedSince)}` : ''}. Schedules stay enabled; the next fire skips.`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  id={`automation-enabled-${project.project}`}
+                  className={`settings-toggle ${automationEnabled ? 'active' : ''}`}
+                  onClick={handleAutomationToggle}
+                  aria-label="Project automation"
+                  aria-pressed={automationEnabled}
+                  data-testid="project-automation-toggle"
+                >
+                  <span className="settings-toggle-knob" />
+                </button>
+              </div>
+              <div className="project-drawer-setting project-drawer-setting-block">
+                <div className="project-drawer-setting">
+                  <label htmlFor={`daily-limit-${project.project}`}>Daily PR cap</label>
+                  <input
+                    id={`daily-limit-${project.project}`}
+                    type="number"
+                    min="0"
+                    value={dailyLimit}
+                    placeholder="—"
+                    onChange={(e) => { setDailyLimit(e.target.value); setDailyLimitError(null); markDirty('dailyPrLimit'); }}
+                    aria-invalid={dailyLimitError !== null}
+                    className="project-drawer-input"
+                    data-testid="daily-limit-input"
+                  />
+                </div>
+                {dailyLimitError && (
+                  <span className="project-drawer-setting-error" role="alert">{dailyLimitError}</span>
+                )}
+              </div>
+              <div className="project-drawer-setting">
+                <label htmlFor={`budget-warn-${project.project}`}>Cost warning (USD)</label>
+                <input
+                  id={`budget-warn-${project.project}`}
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={budgetWarnUsd}
+                  placeholder="Global default"
+                  onChange={(e) => { setBudgetWarnUsd(e.target.value); markDirty('budgetWarnUsd'); }}
+                  className="project-drawer-input"
+                  data-testid="budget-warn-input"
+                />
+              </div>
+              <div className="project-drawer-setting project-drawer-setting-block">
+                <div className="project-drawer-setting">
+                  <label htmlFor={`zero-drain-issue-limit-${project.project}`}>Zero-drain issue limit</label>
+                  <input
+                    id={`zero-drain-issue-limit-${project.project}`}
+                    type="number"
+                    min={project.zeroDrainIssueLimitMax === undefined ? -1 : 0}
+                    step="1"
+                    max={project.zeroDrainIssueLimitMax}
+                    value={zeroDrainIssueLimit}
+                    placeholder={inheritedZeroDrainIssueLimit === -1
+                      ? '-1 (unlimited)'
+                      : `${inheritedZeroDrainIssueLimit}`}
+                    onChange={(e) => { setZeroDrainIssueLimit(e.target.value); setSaveError(null); markDirty('zeroDrainIssueLimit'); }}
+                    aria-invalid={saveError !== null}
+                    aria-describedby={zeroDrainHintId}
+                    className="project-drawer-input"
+                    data-testid="zero-drain-issue-limit-input"
+                  />
+                </div>
+                <span id={zeroDrainHintId} className="project-drawer-setting-hint">
+                  Issues allowed when the repository closed none in the drain window.
+                  {project.zeroDrainIssueLimitMax === undefined
+                    ? ` Leave blank to inherit ${inheritedZeroDrainIssueLimit === -1 ? '-1 (unlimited)' : inheritedZeroDrainIssueLimit}.`
+                    : ` Leave blank to inherit the installation maximum of ${inheritedZeroDrainIssueLimit}; unlimited is unavailable.`}
+                </span>
+                {saveError && <span className="project-drawer-setting-error" role="alert">{saveError}</span>}
+              </div>
+              <div className="project-drawer-setting project-drawer-setting-block">
+                <label htmlFor={`notes-${project.project}`}>Notes</label>
+                <textarea
+                  id={`notes-${project.project}`}
+                  value={notes}
+                  onChange={(e) => { setNotes(e.target.value); markDirty('notes'); }}
+                  className="project-drawer-textarea"
+                  placeholder="Contribution strategy…"
+                  data-testid="project-notes-input"
+                />
+              </div>
+              {saveSendError && (
+                <span className="project-drawer-setting-error" role="alert">{saveSendError}</span>
+              )}
+              {dirty && (
+                <button className="btn-primary project-drawer-save" onClick={handleSave} data-testid="save-config">
+                  Save
+                </button>
+              )}
             </div>
-            <button
-              type="button"
-              id={`automation-enabled-${project.project}`}
-              className={`settings-toggle ${automationEnabled ? 'active' : ''}`}
-              onClick={handleAutomationToggle}
-              aria-label="Project automation"
-              aria-pressed={automationEnabled}
-              data-testid="project-automation-toggle"
-            >
-              <span className="settings-toggle-knob" />
-            </button>
-          </div>
-          <div className="project-drawer-setting project-drawer-setting-block">
-            <div className="project-drawer-setting">
-              <label htmlFor={`daily-limit-${project.project}`}>Daily PR cap</label>
-              <input
-                id={`daily-limit-${project.project}`}
-                type="number"
-                min="0"
-                value={dailyLimit}
-                placeholder="—"
-                onChange={(e) => { setDailyLimit(e.target.value); setDailyLimitError(null); markDirty('dailyPrLimit'); }}
-                aria-invalid={dailyLimitError !== null}
-                className="project-drawer-input"
-                data-testid="daily-limit-input"
-              />
-            </div>
-            {dailyLimitError && (
-              <span className="project-drawer-setting-error" role="alert">{dailyLimitError}</span>
-            )}
-          </div>
-          <div className="project-drawer-setting">
-            <label htmlFor={`budget-warn-${project.project}`}>Cost warning (USD)</label>
-            <input
-              id={`budget-warn-${project.project}`}
-              type="number"
-              min="0"
-              step="0.01"
-              value={budgetWarnUsd}
-              placeholder="Global default"
-              onChange={(e) => { setBudgetWarnUsd(e.target.value); markDirty('budgetWarnUsd'); }}
-              className="project-drawer-input"
-              data-testid="budget-warn-input"
-            />
-          </div>
-          <div className="project-drawer-setting project-drawer-setting-block">
-            <div className="project-drawer-setting">
-              <label htmlFor={`zero-drain-issue-limit-${project.project}`}>Zero-drain issue limit</label>
-              <input
-                id={`zero-drain-issue-limit-${project.project}`}
-                type="number"
-                min={project.zeroDrainIssueLimitMax === undefined ? -1 : 0}
-                step="1"
-                max={project.zeroDrainIssueLimitMax}
-                value={zeroDrainIssueLimit}
-                placeholder={inheritedZeroDrainIssueLimit === -1
-                  ? '-1 (unlimited)'
-                  : `${inheritedZeroDrainIssueLimit}`}
-                onChange={(e) => { setZeroDrainIssueLimit(e.target.value); setSaveError(null); markDirty('zeroDrainIssueLimit'); }}
-                aria-invalid={saveError !== null}
-                aria-describedby={zeroDrainHintId}
-                className="project-drawer-input"
-                data-testid="zero-drain-issue-limit-input"
-              />
-            </div>
-            <span id={zeroDrainHintId} className="project-drawer-setting-hint">
-              Issues allowed when the repository closed none in the drain window.
-              {project.zeroDrainIssueLimitMax === undefined
-                ? ` Leave blank to inherit ${inheritedZeroDrainIssueLimit === -1 ? '-1 (unlimited)' : inheritedZeroDrainIssueLimit}.`
-                : ` Leave blank to inherit the installation maximum of ${inheritedZeroDrainIssueLimit}; unlimited is unavailable.`}
-            </span>
-            {saveError && <span className="project-drawer-setting-error" role="alert">{saveError}</span>}
-          </div>
-          <div className="project-drawer-setting project-drawer-setting-block">
-            <label htmlFor={`notes-${project.project}`}>Notes</label>
-            <textarea
-              id={`notes-${project.project}`}
-              value={notes}
-              onChange={(e) => { setNotes(e.target.value); markDirty('notes'); }}
-              className="project-drawer-textarea"
-              placeholder="Contribution strategy…"
-              data-testid="project-notes-input"
-            />
-          </div>
-          {saveSendError && (
-            <span className="project-drawer-setting-error" role="alert">{saveSendError}</span>
-          )}
-          {dirty && (
-            <button className="btn-primary project-drawer-save" onClick={handleSave} data-testid="save-config">
-              Save
-            </button>
-          )}
+          </details>
         </section>
       )}
     </div>

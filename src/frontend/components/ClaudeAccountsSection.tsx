@@ -160,7 +160,7 @@ function AddAccountForm({ onlyHost }: { onlyHost: boolean }) {
   }
 
   return (
-    <div className="settings-section" data-testid="claude-account-add">
+    <div className="settings-section claude-account-add-card" data-testid="claude-account-add">
       <div className="settings-section-title">{onlyHost ? 'Add your second account' : 'Add account'}</div>
       <div className="settings-desc claude-account-steps">
         1. In a browser signed in to that Claude account, run <code>claude setup-token</code>.
@@ -223,7 +223,7 @@ export function ClaudeAccountsSection({
   useEffect(() => { void refreshClaudeAccounts(); }, []);
 
   return (
-    <>
+    <div className="claude-accounts-section-wrap">
       <div className="settings-section" data-testid="claude-accounts-section">
         <div className="settings-section-title">Claude accounts</div>
         <div className="settings-desc claude-accounts-intro">
@@ -235,8 +235,12 @@ export function ClaudeAccountsSection({
           {accounts.map((account) => <AccountRow key={account.name} account={account} />)}
         </div>
       </div>
-      {hasRegistered && <ClaudeFailoverOrder accountNames={accounts.map((a) => a.name)} onSaved={onFailoverOrderSaved} />}
+      {hasRegistered && (
+        <div className="claude-failover-wrap">
+          <ClaudeFailoverOrder accountNames={accounts.map((a) => a.name)} onSaved={onFailoverOrderSaved} />
+        </div>
+      )}
       <AddAccountForm onlyHost={!hasRegistered} />
-    </>
+    </div>
   );
 }

@@ -122,4 +122,15 @@ describe('FooterStatusBar', () => {
     expect(onExpandCompleted).toHaveBeenCalledOnce();
     expect(onOpenCostComparison).toHaveBeenCalledOnce();
   });
+
+  test('includes visible 24h count text in aria-label for WCAG 2.5.3 compliance', () => {
+    mount({
+      runningCount: 2,
+      completedLast24h: 12,
+      launchedLast24h: 10,
+      onExpandCompleted: vi.fn(),
+    });
+    const btn = container.querySelector('[data-testid="footer-24h-counts"]');
+    expect(btn?.getAttribute('aria-label')).toContain('12/10 24h');
+  });
 });

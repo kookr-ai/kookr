@@ -129,7 +129,7 @@ export function FooterStatusBar({
                 data-testid="footer-24h-counts"
                 onClick={countsHandler}
                 title={countsTitle}
-                aria-label={`${countsTitle} Open details`}
+                aria-label={`${countsLabel} — ${countsTitle} Open details`}
               >
                 {countsLabel}
               </button>
@@ -138,7 +138,7 @@ export function FooterStatusBar({
                 className="footer-status-bar__item"
                 data-testid="footer-24h-counts"
                 title={countsTitle}
-                aria-label={countsTitle}
+                aria-label={`${countsLabel} — ${countsTitle}`}
               >
                 {countsLabel}
               </span>

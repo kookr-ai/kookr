@@ -69,18 +69,19 @@ test.describe('Accessibility smoke scans', () => {
     await expect(page.locator(':focus')).toBeVisible();
   });
 
-  test('labelled navigation has no axe violations (#3617)', async ({ page, request }) => {
-    // At 1280 px and wider the icon rail becomes the labelled navigation:
-    // queues with counts, then projects by name.
+  test('unified icon-rail navigation and fleet drawer have no axe violations (#3617)', async ({ page, request }) => {
+    // Round 3 homogenizes All Projects onto the preferred Per-Project 3-pane
+    // layout: compact monogram icon rail + FleetOverviewDrawer + tasks pane.
     await page.setViewportSize({ width: 1600, height: 950 });
     await seedTask(request);
     await expect(page.getByTestId('task-counts')).toContainText('1 task');
-    const nav = page.getByRole('navigation', { name: 'Queues and projects' });
+    const nav = page.getByRole('navigation', { name: 'Projects' });
     await expect(nav).toBeVisible();
-    await expect(nav.getByTestId('nav-queue-working')).toBeVisible();
-    await expect(nav.locator('.project-nav-name').first()).toBeVisible();
+    await expect(nav.getByTestId('project-icon-all')).toBeVisible();
+    await expect(page.getByTestId('fleet-overview-drawer')).toBeVisible();
 
-    await expectNoA11yViolations(page, 'labelled navigation', '[data-testid="project-sidebar"]');
+    await expectNoA11yViolations(page, 'project icon rail', '[data-testid="project-sidebar"]');
+    await expectNoA11yViolations(page, 'fleet overview drawer', '[data-testid="fleet-overview-drawer"]');
   });
 
   test('launch dialog has no axe violations and closes with Escape', async ({ page }) => {
@@ -117,10 +118,10 @@ test.describe('Accessibility smoke scans', () => {
 
     await expectNoA11yViolations(page, 'settings dialog', '[role="dialog"]');
 
-    const footerCancelButton = dialog.getByTestId('settings-dialog-footer').getByRole('button', { name: 'Cancel' });
+    const footerCloseButton = dialog.getByTestId('settings-dialog-footer').getByRole('button', { name: 'Close' });
     await closeButton.focus();
     await page.keyboard.press('Shift+Tab');
-    await expect(footerCancelButton).toBeFocused();
+    await expect(footerCloseButton).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(closeButton).toBeFocused();
 

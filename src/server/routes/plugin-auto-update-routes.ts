@@ -13,6 +13,7 @@
 import type { Hono } from 'hono';
 import type { TaskStore } from '../../core/tasks.js';
 import { PluginMutationBusyError } from '../plugin-manager/mutation-service.js';
+import { SingleFlightTtlCache } from '../cache/single-flight-ttl-cache.js';
 import { buildAutoUpdateService } from '../plugin-manager/auto-update-wiring.js';
 import {
   AUTO_UPDATE_POLICIES,
@@ -45,15 +46,30 @@ function busyResponse(c: import('hono').Context, err: PluginMutationBusyError, p
 
 export function registerPluginAutoUpdateRoutes(app: Hono, deps: PluginAutoUpdateRouteDeps): void {
   const validId = (id: string | undefined): id is string => Boolean(id && id.includes('@'));
+  // Instantiate per registered app so route tests remain isolated.
+  const surfaceCache = new SingleFlightTtlCache<AutoUpdateSurface>({ ttlMs: 15_000 });
+  const cacheKey = 'default';
 
   app.get('/api/plugins/auto-update', async (c) => {
+    const bypass = c.req.query('fresh') === '1';
     try {
-      const { service, fleetPluginIds } = await buildAutoUpdateService(deps);
-      const ids = await fleetPluginIds();
-      return c.json<AutoUpdateSurface>(await service.getSurface(ids));
+      const result = await surfaceCache.getWithMeta(
+        cacheKey,
+        async () => {
+          const { service, fleetPluginIds } = await buildAutoUpdateService(deps);
+          const ids = await fleetPluginIds();
+          return service.getSurface(ids);
+        },
+        { bypass },
+      );
+      c.header('X-Kookr-Cache', bypass ? 'bypass' : result.cached ? 'hit' : 'miss');
+      c.header('X-Kookr-Fetched-At', result.fetchedAt);
+      return c.json<AutoUpdateSurface>(result.value);
     } catch (err) {
       console.error(`[plugins] auto-update surface failed: ${errorMessage(err)}`);
-      // Degrade, don't 500 — an empty surface is a legible "nothing configured".
+      // Degrade without caching the failure — an empty surface is a legible "nothing configured".
+      c.header('X-Kookr-Cache', bypass ? 'bypass' : 'miss');
+      c.header('X-Kookr-Fetched-At', new Date().toISOString());
       return c.json<AutoUpdateSurface>({ plugins: [], recentDecisions: [], applyEnabled: false });
     }
   });
@@ -72,6 +88,7 @@ export function registerPluginAutoUpdateRoutes(app: Hono, deps: PluginAutoUpdate
     try {
       const { service } = await buildAutoUpdateService(deps);
       const plugin = await service.setPolicy(id, body.policy);
+      surfaceCache.invalidate(cacheKey);
       return c.json<AutoUpdateActionResult>({ status: 'ok', plugin });
     } catch (err) {
       if (err instanceof PluginMutationBusyError) return busyResponse(c, err, id);
@@ -86,6 +103,7 @@ export function registerPluginAutoUpdateRoutes(app: Hono, deps: PluginAutoUpdate
     try {
       const { service } = await buildAutoUpdateService(deps);
       await service.evaluatePlugin(id, { manual: true });
+      surfaceCache.invalidate(cacheKey);
       return c.json<AutoUpdateActionResult>({ status: 'ok', plugin: await service.viewFor(id) });
     } catch (err) {
       if (err instanceof PluginMutationBusyError) return busyResponse(c, err, id);
@@ -100,6 +118,7 @@ export function registerPluginAutoUpdateRoutes(app: Hono, deps: PluginAutoUpdate
     try {
       const { service } = await buildAutoUpdateService(deps);
       await service.rollback(id);
+      surfaceCache.invalidate(cacheKey);
       return c.json<AutoUpdateActionResult>({ status: 'ok', plugin: await service.viewFor(id) });
     } catch (err) {
       if (err instanceof PluginMutationBusyError) return busyResponse(c, err, id);
@@ -114,6 +133,7 @@ export function registerPluginAutoUpdateRoutes(app: Hono, deps: PluginAutoUpdate
     try {
       const { service } = await buildAutoUpdateService(deps);
       await service.dismissBanner(id);
+      surfaceCache.invalidate(cacheKey);
       return c.json<AutoUpdateActionResult>({ status: 'ok', plugin: await service.viewFor(id) });
     } catch (err) {
       if (err instanceof PluginMutationBusyError) return busyResponse(c, err, id);

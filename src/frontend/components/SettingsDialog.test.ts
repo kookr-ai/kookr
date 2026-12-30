@@ -2051,3 +2051,216 @@ describe('SettingsDialog desktop-notification permission row', () => {
     expect(persisted.claudeAccountFailoverOrder).toEqual(['pro']);
   });
 });
+
+describe('SettingsDialog R3 structural & persistence clarity (I-02)', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.clear();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/settings' && !init) {
+        return { ok: true, json: async () => DEFAULT_SETTINGS };
+      }
+      if (url === '/api/share/csrf-token') {
+        return { ok: true, json: async () => ({ csrfToken: 'csrf-relay' }) };
+      }
+      if (url === '/api/relay-connection' && !init) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: {
+              configured: false,
+              source: 'none',
+              connectionState: 'localOnly',
+              relayConnected: false,
+              setupDiagnosis: {
+                envState: 'missing-env',
+                envMessage: 'Missing token',
+                requiresRelayRestart: false,
+                envFilePath: '/tmp/.env',
+                localRelayCommands: {
+                  start: 'pnpm relay:start',
+                  status: 'pnpm relay:status',
+                  logs: 'pnpm relay:logs',
+                  restart: 'pnpm relay:restart',
+                  stop: 'pnpm relay:stop',
+                  doctor: 'pnpm relay:doctor',
+                },
+                recommendedAction: { kind: 'none', reason: '' },
+              },
+            },
+          }),
+        };
+      }
+      if (url === '/api/claude-accounts') {
+        return {
+          ok: true,
+          json: async () => ({ accounts: [{ name: 'host', isDefault: true }], default: 'host' }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    }));
+    __resetSoundPreferenceForTests();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = renderDialog(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    vi.unstubAllGlobals();
+    document.body.innerHTML = '';
+    localStorage.clear();
+    __resetSoundPreferenceForTests();
+  });
+
+  test('shows Auto-saved + Close when General is clean, and Cancel + Save changes only when dirty', async () => {
+    await flush();
+
+    const footer = () => container.querySelector('[data-testid="settings-dialog-footer"]')!;
+    const footerButtons = () => Array.from(footer().querySelectorAll('button')).map((b) => b.textContent?.trim());
+
+    expect(footer().querySelector('[role="status"]')?.textContent).toBe('Auto-saved');
+    expect(footerButtons()).toEqual(['Close']);
+
+    const quickLaunch = container.querySelector<HTMLInputElement>('input[aria-label="Quick launch shortcut"]')!;
+    await act(async () => {
+      changeInput(quickLaunch, 'Ctrl+Shift+Y');
+    });
+    await flush();
+
+    expect(footer().querySelector('[role="status"]')?.textContent).toContain('1 unsaved change');
+    expect(footerButtons()).toEqual(['Cancel', 'Save changes']);
+  });
+
+  test('shows calm direct-action or read-only readout with Close on non-General tabs', async () => {
+    await flush();
+
+    const footer = () => container.querySelector('[data-testid="settings-dialog-footer"]')!;
+    const footerButtons = () => Array.from(footer().querySelectorAll('button')).map((b) => b.textContent?.trim());
+    const clickTab = async (tabId: string) => {
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>(`#settings-tab-${tabId}`)!.click();
+      });
+      await flush();
+    };
+
+    await clickTab('accounts');
+    expect(footer().querySelector('[role="status"]')?.textContent).toBe('Direct actions — changes apply immediately');
+    expect(footerButtons()).toEqual(['Close']);
+
+    await clickTab('sharing');
+    expect(footer().querySelector('[role="status"]')?.textContent).toBe('Direct actions — changes apply immediately');
+    expect(footerButtons()).toEqual(['Close']);
+
+    await clickTab('hooks');
+    expect(footer().querySelector('[role="status"]')?.textContent).toBe('Read-only — injected into launched agents');
+    expect(footerButtons()).toEqual(['Close']);
+  });
+
+  test('Sharing tab renders preflight banner, isolates Danger Zone actions, and moves Relay logs out', async () => {
+    await flush();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('#settings-tab-sharing')!.click();
+    });
+    await flush();
+
+    const preflight = container.querySelector('[data-testid="relay-disabled-preflight"]');
+    expect(preflight).not.toBeNull();
+    expect(preflight!.textContent).toContain('Relay sharing is off (local-only mode)');
+
+    const dangerZone = container.querySelector('[data-testid="sharing-danger-zone"]');
+    expect(dangerZone).not.toBeNull();
+    expect(dangerZone!.textContent).toContain('Recovery controls — these actions');
+
+    const dangerButtons = Array.from(dangerZone!.querySelectorAll('button')).map((b) => b.textContent?.trim());
+    expect(dangerButtons).toEqual([
+      'Revoke all shares',
+      'Disable terminal sharing',
+      'Rotate credential',
+      'Reset relay state',
+    ]);
+
+    const relayLogs = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Relay logs');
+    expect(relayLogs).toBeDefined();
+    expect(dangerZone!.contains(relayLogs!)).toBe(false);
+  });
+
+  test('exposes stable #notifications and #maintenance anchors and jumps back to General from another tab', async () => {
+    await flush();
+
+    const notifications = container.querySelector('#notifications[data-settings-anchor="notifications"]');
+    const maintenance = container.querySelector('#maintenance[data-settings-anchor="maintenance"]');
+    expect(notifications).not.toBeNull();
+    expect(maintenance).not.toBeNull();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('#settings-tab-hooks')!.click();
+    });
+    await flush();
+    expect(container.querySelector('#notifications')).toBeNull();
+
+    const notificationsNavBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.settings-nav-anchors__btn'))
+      .find((b) => b.textContent?.trim() === 'Notifications');
+    expect(notificationsNavBtn).toBeDefined();
+
+    await act(async () => {
+      notificationsNavBtn!.click();
+    });
+    await flush();
+
+    const targeted = container.querySelector('#notifications[data-settings-anchor="notifications"]');
+    expect(targeted).not.toBeNull();
+    expect(targeted!.classList.contains('settings-anchor--targeted')).toBe(true);
+  });
+
+  test('keeps unsaved General count visible on Hooks tab and cancels pending debounced save on Close', async () => {
+    await flush();
+    vi.useFakeTimers();
+    try {
+      const fetchSpy = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+      const input = container.querySelector<HTMLInputElement>('input[type="number"]');
+      expect(input).not.toBeNull();
+      const saveCallsBefore = fetchSpy.mock.calls.filter(([, init]) => {
+        const method = (init as RequestInit | undefined)?.method;
+        return method === 'PUT' || method === 'PATCH';
+      }).length;
+
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(input, '45');
+        input!.dispatchEvent(new Event('input', { bubbles: true }));
+        input!.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('#settings-tab-hooks')!.click();
+      });
+      await vi.advanceTimersByTimeAsync(50);
+
+      const footer = container.querySelector('[data-testid="settings-dialog-footer"]');
+      expect(footer?.textContent).toContain('Read-only');
+      expect(footer?.textContent).toContain('unsaved on General');
+
+      const closeBtn = Array.from(footer!.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Close');
+      expect(closeBtn).toBeDefined();
+      await act(async () => {
+        closeBtn!.click();
+      });
+
+      await vi.advanceTimersByTimeAsync(1000);
+      const saveCallsAfter = fetchSpy.mock.calls.filter(([, init]) => {
+        const method = (init as RequestInit | undefined)?.method;
+        return method === 'PUT' || method === 'PATCH';
+      }).length;
+      expect(saveCallsAfter).toBe(saveCallsBefore);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
