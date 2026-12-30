@@ -476,6 +476,9 @@ describe('insights-metrics', () => {
     const ledgerOnly = buildInsightsSummary({ window: '7d', ledger: unpricedLedger, costComparison: null });
     expect(ledgerOnly.parity.statusLabel).toBe('Awaiting parity data');
     expect(ledgerOnly.kpis[1]?.value).toBe('\u2014');
+    expect(ledgerOnly.kpis[2]?.value).toBe('\u2014');
+    expect(ledgerOnly.kpis[2]?.badge.text).toBe('n=0');
+    expect(ledgerOnly.kpis[2]?.badge.tone).toBe('neutral');
     expect(ledgerOnly.kpis[2]?.footnote).toContain('cache rd unavailable');
     expect(ledgerOnly.kpis[2]?.footnote).not.toContain('cache rd 0');
   });
@@ -626,7 +629,7 @@ describe('insights-metrics', () => {
     // Fallback when Cost Comparison has not loaded yet keeps the billed count (23), not 203.
     const ledgerOnly = buildInsightsSummary({ window: '7d', ledger, costComparison: null });
     expect(ledgerOnly.pricedTaskCount).toBe(23);
-    expect(ledgerOnly.pricedSpendUsd).toBe(311.65);
+    expect(ledgerOnly.pricedSpendUsd).toBeCloseTo(311.65, 6);
 
     // byAgent-only fallback matches the tasks-based count.
     const byAgentLedger = makeLedgerFixture({
@@ -896,6 +899,90 @@ describe('insights-metrics', () => {
     const grokByAgentSummary = buildInsightsSummary({ window: '7d', ledger: withGrokByAgent, costComparison: null });
     expect(grokByAgentSummary.kpis[2]?.value).toBe('$20.00');
     expect(grokByAgentSummary.kpis[2]?.badge.text).toBe('n=2');
+
+    // Unpriced and partial-coverage byAgent rows must not inflate n= or dilute $/COMPLETED.
+    const partialByAgent = makeLedgerFixture({
+      summary: {
+        ...makeLedgerFixture().summary,
+        taskCount: 30,
+        terminalTaskCount: 30,
+        completedTaskCount: 30,
+        totalKnownCostUsd: 311.65,
+      },
+      quality: { ...makeLedgerFixture().quality, costKnownTasks: 17, missingCostTasks: 13, costCoverage: 17 / 30 },
+      byAgent: [
+        {
+          agentType: 'claude-code',
+          taskCount: 20,
+          completedTaskCount: 20,
+          terminalTaskCount: 20,
+          completionRate: 1,
+          totalKnownCostUsd: 311.65,
+          costCoverage: 0.85,
+          medianDurationMs: 1000,
+          p95DurationMs: 2000,
+          thumbsUpRate: null,
+          falseCompletionReverts: 0,
+        },
+        {
+          agentType: 'codex-cli',
+          taskCount: 10,
+          completedTaskCount: 10,
+          terminalTaskCount: 10,
+          completionRate: 1,
+          totalKnownCostUsd: 0,
+          costCoverage: 0,
+          medianDurationMs: 1000,
+          p95DurationMs: 2000,
+          thumbsUpRate: null,
+          falseCompletionReverts: 0,
+        },
+      ],
+    });
+    const partialSummary = buildInsightsSummary({ window: '7d', ledger: partialByAgent, costComparison: null });
+    expect(partialSummary.kpis[2]?.value).toBe('$18.33');
+    expect(partialSummary.kpis[2]?.badge.text).toBe('n=17');
+
+    // Summary-only mixed-agent ledger with empty costComparison.perTask must not fall back to 182.
+    const summaryOnlyMixed = makeLedgerFixture({
+      summary: {
+        ...makeLedgerFixture().summary,
+        taskCount: 182,
+        terminalTaskCount: 182,
+        completedTaskCount: 182,
+        totalKnownCostUsd: 311.65,
+      },
+      quality: { ...makeLedgerFixture().quality, costKnownTasks: 23, missingCostTasks: 159, costCoverage: 23 / 182 },
+    });
+    const mixedEmptyPerTask = buildInsightsSummary({
+      window: '7d',
+      ledger: summaryOnlyMixed,
+      costComparison: { ...costComparison, perTask: [] },
+    });
+    expect(mixedEmptyPerTask.kpis[2]?.value).toBe('\u2014');
+    expect(mixedEmptyPerTask.kpis[2]?.badge.text).toBe('n=0');
+
+    // codex-cli participates in the priced cohort while opencode cost does not leak into ledgerTotalUsd.
+    const codexAndOpencode = makeLedgerFixture({
+      summary: {
+        ...makeLedgerFixture().summary,
+        taskCount: 3,
+        terminalTaskCount: 3,
+        completedTaskCount: 3,
+        totalKnownCostUsd: 120,
+      },
+      quality: { ...makeLedgerFixture().quality, costKnownTasks: 3, costCoverage: 1 },
+      tasks: [
+        makeLedgerTaskRow({ taskId: 'cx-1', agentType: 'codex-cli', status: 'completed', knownCostUsd: 20 }),
+        makeLedgerTaskRow({ taskId: 'oc-1', agentType: 'opencode', status: 'completed', knownCostUsd: 100 }),
+        makeLedgerTaskRow({ taskId: 'cl-miss', agentType: 'claude-code', status: 'completed', knownCostUsd: null }),
+      ],
+    });
+    const codexSummary = buildInsightsSummary({ window: '7d', ledger: codexAndOpencode, costComparison: null });
+    expect(codexSummary.pricedTaskCount).toBe(1);
+    expect(codexSummary.pricedSpendUsd).toBe(20);
+    expect(codexSummary.kpis[2]?.value).toBe('$20.00');
+    expect(codexSummary.kpis[2]?.badge.text).toBe('n=1');
   });
 
   test('R10-F3: scopes AGY unpriced footnote to the active ledger window and falls back to live store only when ledger is null', () => {

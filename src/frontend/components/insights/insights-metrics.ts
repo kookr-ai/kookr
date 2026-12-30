@@ -730,6 +730,7 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
             !COST_COMPARISON_AGENTS.has(row.agentType)
             || row.costCoverage == null
             || !Number.isFinite(row.costCoverage)
+            || row.costCoverage <= 0
           ) {
             return sum;
           }
@@ -738,13 +739,26 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
         : ledger.quality.costKnownTasks;
 
   // Windows that contain only honest-zero AGY/Grok rows have no billed cohort,
-  // so return `null` (rendered as `—`) rather than fabricating `$0.00`.
+  // so return `null` (rendered as `—`) rather than fabricating `$0.00`. When
+  // per-task rows are present, sum over the same Cost Comparison agent cohort
+  // so priced agents outside that cohort (such as opencode) do not skew parity.
   const ledgerTotalUsd = ledger === null
     ? null
     : ledger.summary.taskCount === 0
       ? 0
       : ledgerPricedCount !== null && ledgerPricedCount > 0
-        ? ledger.summary.totalKnownCostUsd
+        ? ledgerTasks.length > 0
+          ? ledgerTasks.reduce(
+            (sum, row) => (
+              COST_COMPARISON_AGENTS.has(row.agentType)
+              && row.knownCostUsd != null
+              && Number.isFinite(row.knownCostUsd)
+                ? sum + row.knownCostUsd
+                : sum
+            ),
+            0,
+          )
+          : ledger.summary.totalKnownCostUsd
         : null;
 
   const pricedSpendUsd = costComparison !== null
@@ -757,7 +771,7 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
 
   // Count completed tasks from the same priced cohort as `pricedSpendUsd` so
   // `$ / COMPLETED (PRICED)` never divides Claude/Codex dollars by unpriced
-  // AGY/Grok completions or counts active/cancelled runs in `n=` (R10-F2).
+  // AGY/Grok completions, unpriced billed runs, or active/cancelled runs (R10-F2).
   const pricedCompletedCount: number | null = costComparison !== null && costComparison.perTask.length > 0
     ? costComparison.perTask.filter(
       (row) => row.dataQuality === 'complete'
@@ -773,11 +787,25 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
           && Number.isFinite(row.knownCostUsd),
       ).length
       : ledger !== null && ledgerByAgent.length > 0
-        ? ledgerByAgent.reduce(
-          (sum, row) => (COST_COMPARISON_AGENTS.has(row.agentType) ? sum + row.completedTaskCount : sum),
-          0,
+        ? ledgerByAgent.reduce((sum, row) => {
+          if (
+            !COST_COMPARISON_AGENTS.has(row.agentType)
+            || row.costCoverage == null
+            || !Number.isFinite(row.costCoverage)
+            || row.costCoverage <= 0
+          ) {
+            return sum;
+          }
+          // Cap at the estimated priced count for this agent row so partial
+          // cost coverage cannot inflate the completed denominator.
+          const pricedRowCount = Math.round(row.costCoverage * row.taskCount);
+          return sum + Math.min(row.completedTaskCount, pricedRowCount);
+        }, 0)
+        : ledger !== null && pricedTaskCount > 0 && (
+          costComparison === null || ledger.summary.taskCount === comparisonPricedCount
         )
-        : (ledger?.summary.completedTaskCount ?? null);
+          ? Math.min(ledger.summary.completedTaskCount, pricedTaskCount)
+          : null;
 
   // Scope the AGY unpriced footnote to the active ledger window instead of the
   // live-agent sidebar snapshot; fall back to `liveAgents` only when no ledger
@@ -833,12 +861,18 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
       ? `${pricedTaskCount} priced task${pricedTaskCount === 1 ? '' : 's'} complete`
       : 'No priced tasks in this window';
 
-  const costPerCompleted = pricedSpendUsd !== null
+  const hasFinitePricedSpend = pricedSpendUsd !== null && Number.isFinite(pricedSpendUsd);
+  const costPerCompleted = hasFinitePricedSpend
+    && pricedTaskCount > 0
     && pricedCompletedCount !== null
     && pricedCompletedCount > 0
     ? `$${(pricedSpendUsd / pricedCompletedCount).toFixed(2)}`
     : '\u2014';
-  const pricedCompletedBadgeCount = pricedCompletedCount ?? 0;
+  const pricedCompletedBadgeCount = hasFinitePricedSpend
+    && pricedTaskCount > 0
+    && pricedCompletedCount !== null
+    ? pricedCompletedCount
+    : 0;
 
   const tokenFootnote = comparisonInputTokens !== null && comparisonCacheReadTokens !== null
     ? formatCanonicalTokens(comparisonInputTokens, comparisonCacheReadTokens)

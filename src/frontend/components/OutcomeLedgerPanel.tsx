@@ -801,32 +801,52 @@ function formatAgentKnownCost(row: OutcomeLedgerByAgentRow): string {
 }
 
 /**
- * Count completed tasks attributable to billed agents so the Scoreboard
- * `$ / completed` tile never divides Claude/Codex spend by unpriced
- * honest-zero AGY or Grok completions.
+ * Count completed tasks attributable to priced billed-agent runs so the
+ * Scoreboard `$ / completed` tile never divides Claude/Codex spend by unpriced
+ * honest-zero AGY/Grok completions or billed-agent runs missing cost data.
  *
  * When `tasks` covers the whole window (`tasks.length === summary.taskCount`),
- * exclude completed AGY/Grok rows that lack a positive finite cost. Otherwise
- * fall back to subtracting honest-zero `byAgent` rows whose total cost is `<= 0`
- * (keeping summary-only and partial fixtures intact).
+ * count completed billed-agent rows with a finite `knownCostUsd` directly.
+ * Otherwise, when `byAgent` is present, subtract unpriced honest-zero rows,
+ * and when `byAgent` sums to `summary.taskCount`, also subtract billed-agent
+ * completions exceeding `Math.round(costCoverage * taskCount)` (leaving
+ * unsynchronized summary-override fixtures intact).
  */
 function resolvePricedCompletedCount(data: OutcomeLedgerResponse): number {
   const tasks = Array.isArray(data.tasks) ? data.tasks : [];
   if (tasks.length > 0 && tasks.length === data.summary.taskCount) {
-    const unpricedCompleted = tasks.filter(
-      (task) => task.status === 'completed'
-        && HONEST_ZERO_BILLING_AGENTS.has(task.agentType)
-        && !(typeof task.knownCostUsd === 'number' && Number.isFinite(task.knownCostUsd) && task.knownCostUsd > 0),
+    return tasks.filter(
+      (task) => !HONEST_ZERO_BILLING_AGENTS.has(task.agentType)
+        && task.status === 'completed'
+        && typeof task.knownCostUsd === 'number'
+        && Number.isFinite(task.knownCostUsd),
     ).length;
-    return Math.max(0, data.summary.completedTaskCount - unpricedCompleted);
   }
   const byAgent = Array.isArray(data.byAgent) ? data.byAgent : [];
-  const unpricedCompleted = byAgent.reduce((sum, row) => {
-    const isUnpricedHonestZero = HONEST_ZERO_BILLING_AGENTS.has(row.agentType)
-      && !(Number.isFinite(row.totalKnownCostUsd) && row.totalKnownCostUsd > 0);
-    return isUnpricedHonestZero ? sum + row.completedTaskCount : sum;
-  }, 0);
-  return Math.max(0, data.summary.completedTaskCount - unpricedCompleted);
+  if (byAgent.length > 0) {
+    const byAgentMatchesSummary = byAgent.reduce((sum, row) => sum + row.taskCount, 0) === data.summary.taskCount;
+    const unpricedCompleted = byAgent.reduce((sum, row) => {
+      const isUnpricedHonestZero = HONEST_ZERO_BILLING_AGENTS.has(row.agentType)
+        && !(Number.isFinite(row.totalKnownCostUsd) && row.totalKnownCostUsd > 0);
+      if (isUnpricedHonestZero) {
+        return sum + row.completedTaskCount;
+      }
+      if (!byAgentMatchesSummary) {
+        return sum;
+      }
+      if (
+        row.costCoverage == null
+        || !Number.isFinite(row.costCoverage)
+        || row.costCoverage <= 0
+      ) {
+        return sum + row.completedTaskCount;
+      }
+      const pricedRowCount = Math.round(row.costCoverage * row.taskCount);
+      return sum + Math.max(0, row.completedTaskCount - pricedRowCount);
+    }, 0);
+    return Math.max(0, data.summary.completedTaskCount - unpricedCompleted);
+  }
+  return Math.max(0, data.summary.completedTaskCount);
 }
 
 /**
