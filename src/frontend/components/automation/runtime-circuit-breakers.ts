@@ -580,7 +580,7 @@ export const useRuntimeBreakerStore = create<RuntimeBreakerStoreState>((set, get
         : 'Runtime circuit breakers switched to Live enforcement (dryRun=false)',
       details: { dryRun: enabled },
       nowMs,
-    });
+    }, { skipRemote: true });
     const next: PersistedRuntimeBreakerState = {
       dryRun: enabled,
       incidents: prev.incidents,
@@ -635,7 +635,7 @@ export const useRuntimeBreakerStore = create<RuntimeBreakerStoreState>((set, get
         cpuPercent: typeof input.cpuPercent === 'number' ? Math.round(input.cpuPercent) : null,
       },
       nowMs,
-    });
+    }, { skipRemote: true });
 
     if (duplicate) {
       const existing = current.incidents.find((item) => item.auditRef === event.auditRef || item.targetId === input.id);
@@ -734,7 +734,7 @@ export const useRuntimeBreakerStore = create<RuntimeBreakerStoreState>((set, get
         capBumpUsd: safeBump,
       },
       nowMs,
-    });
+    }, { skipRemote: true });
 
     const nextPreviewed: Record<string, true> = {
       ...current.dryRunPreviewedIds,
@@ -803,7 +803,7 @@ export const useRuntimeBreakerStore = create<RuntimeBreakerStoreState>((set, get
         priorAuditRef: pausedRecord?.auditRef ?? null,
       },
       nowMs,
-    });
+    }, { skipRemote: true });
 
     const nextPaused = { ...current.pausedScheduleIds };
     delete nextPaused[targetId];

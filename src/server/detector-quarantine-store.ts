@@ -3,9 +3,9 @@
  * (`detector-quarantine.json` in `kookrDir`).
  *
  * When a `GuardedEventsStore` is wired, every TTL change and manual Restore
- * atomically records an idempotent `policy` `GuardedEvent` server-side using
- * the same idempotency keys as the dashboard client so retries never duplicate
- * Audit Log rows.
+ * also records an idempotent `policy` `GuardedEvent` server-side (separate
+ * JSON file write) using the same idempotency keys as the dashboard client so
+ * retries never duplicate Audit Log rows.
  *
  * Follows Kookr's standard JSON store posture: promise-chain serialized writes,
  * atomic owner-only writes (`0o600`), read-never-touches-disk, quarantine on

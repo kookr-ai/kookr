@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { beforeEach, describe, expect, test } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
 import {
   CPU_COOLDOWN_THRESHOLD_PERCENT,
@@ -209,9 +209,9 @@ describe('runtime-circuit-breakers', () => {
         onServerError: (msg) => { serverErr = msg; },
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 25));
-
-      expect(serverErr).toBe('Dry-run preview required');
+      await vi.waitFor(() => {
+        expect(serverErr).toBe('Dry-run preview required');
+      });
       expect(useRuntimeBreakerStore.getState().pausedScheduleIds['sched-rb']).toBeTruthy();
       expect(useRuntimeBreakerStore.getState().capOverridesUsd['sched-rb']).toBeUndefined();
       const persisted = JSON.parse(window.localStorage.getItem(RUNTIME_BREAKER_STORAGE_KEY)!) as {

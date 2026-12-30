@@ -82,7 +82,10 @@ function canWriteRemote(): boolean {
 export interface GuardedEventsStoreState {
   events: GuardedEvent[];
   /** Append idempotently; duplicate keys return the existing event untouched. */
-  recordEvent: (input: CreateGuardedEventInput) => { event: GuardedEvent; duplicate: boolean };
+  recordEvent: (
+    input: CreateGuardedEventInput,
+    options?: { skipRemote?: boolean },
+  ) => { event: GuardedEvent; duplicate: boolean };
   /** Merge a server-returned GuardedEvent locally without echoing another POST back. */
   upsertServerEvent: (event: GuardedEvent) => void;
   /** Hydrate from `GET /api/audit-events`, preserving offline local entries without duplicating keys. */
@@ -102,14 +105,14 @@ export interface GuardedEventsStoreState {
 export const useGuardedEventsStore = create<GuardedEventsStoreState>((set, get) => ({
   events: loadPersistedEvents(),
 
-  recordEvent(input) {
+  recordEvent(input, options) {
     const current = get().events;
     const { event, events, duplicate } = appendGuardedEventIdempotent(current, input, MAX_GUARDED_EVENTS);
     if (!duplicate) {
       persistEvents(events);
       set({ events });
 
-      if (canWriteRemote()) {
+      if (!options?.skipRemote && canWriteRemote()) {
         try {
           const write = createAuditEvent({
             idempotencyKey: event.idempotencyKey,

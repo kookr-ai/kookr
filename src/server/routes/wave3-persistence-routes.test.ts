@@ -196,6 +196,24 @@ describe('wave3 persistence routes', () => {
       }],
     });
     expect(inc.status).toBe(201);
+    // Prototype-chain incident.id must be rejected with 400.
+    expect((await req(app, 'POST', '/api/runtime-breakers/incidents', {
+      id: 'toString',
+      targetId: 'sched-r1',
+      targetName: 'Bad',
+      reason: 'hard_cap_usd',
+      softWarning: false,
+      dryRun: false,
+      enforcedPause: true,
+      spendUsd: 12,
+      p90Usd: null,
+      hardCapUsd: 10,
+      identicalErrorCount: 0,
+      cpuPercent: 20,
+      auditRef: 'audit-bad',
+      trippedAtIso: '2026-12-30T00:00:00.000Z',
+      timeline: [],
+    })).status).toBe(400);
     expect((await req(app, 'POST', '/api/runtime-breakers/targets/sched-r1/resume', { capBumpUsd: 5 })).status).toBe(409);
     // Prototype-chain incidentId must never bypass the preview gate.
     expect((await req(app, 'POST', '/api/runtime-breakers/targets/sched-r1/resume', { incidentId: 'toString' })).status).toBe(400);
@@ -206,6 +224,92 @@ describe('wave3 persistence routes', () => {
     const body = await resumed.json() as { capOverridesUsd: Record<string, number>; incidents: Array<{ targetName: string }> };
     expect(body.capOverridesUsd['sched-r1']).toBe(5);
     expect(body.incidents[0]?.targetName).not.toContain('1234567890abcdef');
+
+    // Race regression: an eager POST /api/audit-events landing BEFORE POST /api/runtime-breakers/incidents
+    // must NOT suppress persisting the incident or parking pausedScheduleIds[targetId].
+    const raceKey = 'breaker-incident:sched-race:hard_cap_usd:live';
+    expect((await req(app, 'POST', '/api/audit-events', {
+      idempotencyKey: raceKey,
+      source: 'breaker',
+      state: 'held',
+      summary: 'Pre-inserted by client',
+    })).status).toBe(201);
+    const raceInc = await req(app, 'POST', '/api/runtime-breakers/incidents', {
+      id: 'inc-race',
+      idempotencyKey: raceKey,
+      targetId: 'sched-race',
+      targetName: 'Race Target',
+      reason: 'hard_cap_usd',
+      softWarning: false,
+      dryRun: false,
+      enforcedPause: true,
+      spendUsd: 15,
+      p90Usd: null,
+      hardCapUsd: 10,
+      identicalErrorCount: 0,
+      cpuPercent: 20,
+      auditRef: 'audit-race',
+      trippedAtIso: '2026-12-30T00:01:00.000Z',
+      timeline: [],
+    });
+    expect(raceInc.status).toBe(201);
+    const raceBody = await raceInc.json() as {
+      duplicate: boolean;
+      incident: { id: string } | null;
+      pausedScheduleIds: Record<string, { reason: string }>;
+    };
+    expect(raceBody.duplicate).toBe(false);
+    expect(raceBody.incident?.id).toBe('inc-race');
+    expect(raceBody.pausedScheduleIds['sched-race']?.reason).toBe('hard_cap_usd');
+
+    // Rotate inc-race off the 50-item ring, then retry with raceKey -> duplicate: true, incident: null, no re-insert.
+    for (let i = 0; i < 50; i += 1) {
+      await req(app, 'POST', '/api/runtime-breakers/incidents', {
+        id: `inc-rot-fill-${i}`,
+        idempotencyKey: `rot-fill-${i}`,
+        targetId: `sched-rot-fill-${i}`,
+        targetName: `Fill ${i}`,
+        reason: null,
+        softWarning: false,
+        dryRun: true,
+        enforcedPause: false,
+        spendUsd: 1,
+        p90Usd: null,
+        hardCapUsd: null,
+        identicalErrorCount: 0,
+        cpuPercent: 10,
+        auditRef: `audit-rf-${i}`,
+        trippedAtIso: '2026-12-30T00:02:00.000Z',
+        timeline: [],
+      });
+    }
+    const retryAfterRotate = await req(app, 'POST', '/api/runtime-breakers/incidents', {
+      id: 'inc-race',
+      idempotencyKey: raceKey,
+      targetId: 'sched-race',
+      targetName: 'Race Target',
+      reason: 'hard_cap_usd',
+      softWarning: false,
+      dryRun: false,
+      enforcedPause: true,
+      spendUsd: 15,
+      p90Usd: null,
+      hardCapUsd: 10,
+      identicalErrorCount: 0,
+      cpuPercent: 20,
+      auditRef: 'audit-race',
+      trippedAtIso: '2026-12-30T00:01:00.000Z',
+      timeline: [],
+    });
+    expect(retryAfterRotate.status).toBe(200);
+    const retryBody = await retryAfterRotate.json() as {
+      duplicate: boolean;
+      incident: unknown;
+      incidents: Array<{ id: string }>;
+    };
+    expect(retryBody.duplicate).toBe(true);
+    expect(retryBody.incident).toBeNull();
+    expect(retryBody.incidents.some((item) => item.id === 'inc-race')).toBe(false);
   });
 
   test('POST /api/schedules/pause-all defaults to dryRun=true and pauses atomically when dryRun=false', async () => {

@@ -28,6 +28,7 @@ import {
 import type { GuardedEventsStore } from './guarded-events-store.js';
 
 export const RUNTIME_BREAKERS_FILE = 'runtime-breakers.json';
+export const MAX_SEEN_INCIDENT_KEYS = 200;
 
 export const defaultRuntimeBreakersPath = (kookrDir: string): string =>
   join(kookrDir, RUNTIME_BREAKERS_FILE);
@@ -178,22 +179,22 @@ function sanitizePausedRecord(raw: unknown): PausedScheduleBreakerRecord | null 
 function readState(
   filePath: string,
   warn: (message: string) => void,
-): { data: PersistedRuntimeBreakerState; state: LoadState } {
+): { data: PersistedRuntimeBreakerState; seenIncidentKeys: string[]; state: LoadState } {
   let raw: string;
   try {
     raw = readFileSync(filePath, 'utf-8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { data: defaultState(), state: 'ok' };
+      return { data: defaultState(), seenIncidentKeys: [], state: 'ok' };
     }
     warn(`could not read ${filePath}`);
-    return { data: defaultState(), state: 'unreadable' };
+    return { data: defaultState(), seenIncidentKeys: [], state: 'unreadable' };
   }
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       warn(`${filePath} is not a JSON object; starting with dryRun=true defaults`);
-      return { data: defaultState(), state: 'damaged' };
+      return { data: defaultState(), seenIncidentKeys: [], state: 'damaged' };
     }
     const dryRun = typeof parsed.dryRun === 'boolean' ? parsed.dryRun : true;
     const incidents = Array.isArray(parsed.incidents)
@@ -226,13 +227,26 @@ function readState(
         }
       }
     }
+    const seenIncidentKeys: string[] = [];
+    if (Array.isArray(parsed.seenIncidentKeys)) {
+      const seenSet = new Set<string>();
+      for (const entry of parsed.seenIncidentKeys) {
+        if (typeof entry !== 'string') continue;
+        const cleanKey = scrubIncidentText(entry).trim().slice(0, 200);
+        if (!cleanKey || seenSet.has(cleanKey)) continue;
+        seenSet.add(cleanKey);
+        seenIncidentKeys.push(cleanKey);
+        if (seenIncidentKeys.length >= MAX_SEEN_INCIDENT_KEYS) break;
+      }
+    }
     return {
       data: { dryRun, incidents, pausedScheduleIds, dryRunPreviewedIds, capOverridesUsd },
+      seenIncidentKeys,
       state: 'ok',
     };
   } catch {
     warn(`${filePath} is damaged; starting with dryRun=true defaults`);
-    return { data: defaultState(), state: 'damaged' };
+    return { data: defaultState(), seenIncidentKeys: [], state: 'damaged' };
   }
 }
 
@@ -261,6 +275,7 @@ export function createRuntimeBreakersStore(options: {
   const warn = options.warn ?? ((message: string) => console.warn(`[runtime-breakers] ${message}`));
   const loaded = readState(options.filePath, warn);
   let data = loaded.data;
+  let seenIncidentKeys = loaded.seenIncidentKeys;
   let state: LoadState = loaded.state;
   let modeSeq = 0;
   let chain: Promise<unknown> = Promise.resolve();
@@ -272,18 +287,24 @@ export function createRuntimeBreakersStore(options: {
       throw new Error(`runtime breakers file ${options.filePath} cannot be read; not saving over it`);
     }
     data = again.data;
+    seenIncidentKeys = again.seenIncidentKeys;
     state = again.state;
   };
 
-  const save = async (next: PersistedRuntimeBreakerState): Promise<void> => {
+  const save = async (next: PersistedRuntimeBreakerState, nextSeenKeys: string[] = seenIncidentKeys): Promise<void> => {
     if (state === 'damaged') {
       const copy = await quarantineCorruptJsonFile(options.filePath);
       state = 'ok';
       warn(`${options.filePath} was damaged; moved it to ${copy} before saving`);
     }
     mkdirSync(dirname(options.filePath), { recursive: true });
-    await atomicWriteFile(options.filePath, JSON.stringify({ version: 1, ...next }), { mode: 0o600 });
+    await atomicWriteFile(
+      options.filePath,
+      JSON.stringify({ version: 1, ...next, seenIncidentKeys: nextSeenKeys }),
+      { mode: 0o600 },
+    );
     data = next;
+    seenIncidentKeys = nextSeenKeys;
   };
 
   const serial = <T>(work: () => Promise<T>): Promise<T> => {
@@ -333,11 +354,30 @@ export function createRuntimeBreakersStore(options: {
       }
       const nowMs = now();
       const reasonTag = clean.reason ?? (clean.softWarning ? 'soft-warn' : 'check');
-      const effectiveKey = idempotencyKey
+      const rawKey = idempotencyKey
         ?? `breaker-incident:${clean.targetId}:${reasonTag}:${clean.dryRun ? 'dry' : 'live'}:${Math.floor(nowMs / 60_000)}`;
+      const effectiveKey = scrubIncidentText(rawKey).trim().slice(0, 200);
+
+      // Deduplicate against store-owned `seenIncidentKeys` (not `guardedEvents`),
+      // so an eager `/api/audit-events` write with the same key cannot suppress
+      // persisting the incident or parking `pausedScheduleIds[targetId]`.
+      if (seenIncidentKeys.includes(effectiveKey)) {
+        const existingEvent = options.guardedEvents?.findByIdOrKey(effectiveKey) ?? null;
+        const existing = data.incidents.find(
+          (item) => (
+            item.id === clean.id
+            || (Boolean(existingEvent?.auditRef) && item.auditRef === existingEvent?.auditRef && item.targetId === clean.targetId)
+          ),
+        );
+        return {
+          incident: existing ? { ...existing, timeline: existing.timeline.map((s) => ({ ...s })) } : null,
+          duplicate: true,
+          state: cloneState(data),
+          event: existingEvent,
+        };
+      }
 
       let event: GuardedEvent | null = null;
-      let duplicate = false;
       if (options.guardedEvents) {
         const appended = await options.guardedEvents.append({
           idempotencyKey: effectiveKey,
@@ -361,22 +401,6 @@ export function createRuntimeBreakersStore(options: {
           ...(clean.auditRef ? { auditRef: clean.auditRef } : {}),
         });
         event = appended.event;
-        duplicate = appended.duplicate;
-      }
-
-      if (duplicate) {
-        const existing = data.incidents.find(
-          (item) => (
-            item.id === clean.id
-            || (Boolean(event?.auditRef) && item.auditRef === event?.auditRef && item.targetId === clean.targetId)
-          ),
-        );
-        return {
-          incident: existing ? { ...existing, timeline: existing.timeline.map((s) => ({ ...s })) } : null,
-          duplicate: true,
-          state: cloneState(data),
-          event,
-        };
       }
 
       const resolvedAuditRef = event?.auditRef || clean.auditRef;
@@ -395,7 +419,9 @@ export function createRuntimeBreakersStore(options: {
           trippedAtIso: stored.trippedAtIso,
         };
       }
-      await save({ ...data, incidents: nextIncidents, pausedScheduleIds: nextPaused });
+      const nextSeenKeys = [effectiveKey, ...seenIncidentKeys.filter((k) => k !== effectiveKey)]
+        .slice(0, MAX_SEEN_INCIDENT_KEYS);
+      await save({ ...data, incidents: nextIncidents, pausedScheduleIds: nextPaused }, nextSeenKeys);
       return {
         incident: { ...stored, timeline: stored.timeline.map((s) => ({ ...s })) },
         duplicate: false,
