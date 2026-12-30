@@ -148,6 +148,57 @@ const ROUTINE_APPROVAL_RE =
 
 const SAFE_BATCH_SOURCES = new Set<UnifiedInboxSource>(['lucy', 'ask', 'finding']);
 
+const RAW_UUID_RE =
+  /^(?:(?:task|agent|session|ask|sched|run)[-_])?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RAW_HEX_ID_RE = /^(?:(?:task|agent|session|ask|sched|run)[-_])?[0-9a-f]{24,}$/i;
+
+/**
+ * Return true when a label looks like a raw UUID or long hex identifier that
+ * should never be shown verbatim as a human-facing inbox title or task name.
+ */
+export function isRawIdentifierLabel(value: string): boolean {
+  const trimmed = value.trim();
+  return RAW_UUID_RE.test(trimmed) || RAW_HEX_ID_RE.test(trimmed);
+}
+
+/**
+ * Choose a clean display label, replacing raw UUID / hex fallbacks with a
+ * readable noun (e.g. `"Untitled task"`).
+ */
+export function formatEntityLabel(
+  primaryName: string | undefined | null,
+  fallbackId: string | undefined | null,
+  fallbackLabel = 'Untitled task',
+): string {
+  const trimmedName = primaryName?.trim();
+  if (trimmedName && !isRawIdentifierLabel(trimmedName)) {
+    return trimmedName;
+  }
+  const trimmedFallback = fallbackId?.trim();
+  if (trimmedFallback && !isRawIdentifierLabel(trimmedFallback)) {
+    return trimmedFallback;
+  }
+  return fallbackLabel;
+}
+
+/**
+ * Format an option CTA label without slicing mid-word.
+ * Truncates on the last word boundary within `maxLen` and falls back to
+ * `"Review"` when the option is empty or a raw UUID.
+ */
+export function formatOptionCtaLabel(option: string | undefined, maxLen = 28): string {
+  const cleaned = option?.replace(/\s+/g, ' ').trim() ?? '';
+  if (!cleaned || isRawIdentifierLabel(cleaned)) return 'Review';
+  if (cleaned.length <= maxLen) return `Accept ${cleaned}`;
+  const slice = cleaned.slice(0, maxLen);
+  const lastSpace = slice.lastIndexOf(' ');
+  if (lastSpace > 0) {
+    return `Accept ${slice.slice(0, lastSpace)}…`;
+  }
+  // Single unbroken token longer than maxLen: avoid mid-word slicing.
+  return 'Review';
+}
+
 function basenameFromToken(raw: string): string {
   const clean = raw.replace(/^['"]|['"]$/g, '').split(/[\\/]/).filter(Boolean).pop() ?? raw;
   return clean.slice(0, 64);
@@ -423,7 +474,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
     }
 
     const sev = findingSeverity(agent);
-    const label = agent.taskName ?? agent.agentId;
+    const label = formatEntityLabel(agent.taskName, agent.agentId, 'Untitled task');
     const rawExplanation = anomaly.explanation || `${anomaly.type} detected`;
     const humanized = humanizeInboxSummary(rawExplanation);
     const timestampMs = parseTimestampMs(anomaly.detectedAt, nowMs);
@@ -465,7 +516,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
       if (ask.expiresAt <= nowMs) continue;
 
       const isSystem = ask.system !== undefined || ask.taskId.startsWith('system:');
-      const taskLabel = isSystem ? 'Kookr' : (ask.taskName ?? ask.taskId);
+      const taskLabel = isSystem ? 'Kookr' : formatEntityLabel(ask.taskName, ask.taskId, 'Untitled task');
       const timeLeft = formatShortTimeLeft(ask.expiresAt, nowMs);
       const humanizedQuestion = humanizeInboxSummary(ask.question);
       const hoursLeftRank = Math.max(0, Math.min(999, Math.floor((ask.expiresAt - nowMs) / 60_000)));
@@ -488,7 +539,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
           isOpinion: true,
           askId: ask.id,
           riskLevel: 'elevated',
-          primaryActionLabel: ask.options[0] ? `Accept ${ask.options[0].slice(0, 16)}` : 'Review',
+          primaryActionLabel: formatOptionCtaLabel(ask.options[0]),
           secondaryActionLabel: 'Review',
           snoozeKey: `opinion:${ask.id}`,
         });
@@ -557,7 +608,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
       severity: 'action-needed',
       urgencyRank: 16,
       timestampMs: card.since || nowMs,
-      title: `${card.taskName ?? card.taskId} wants ${card.toolName}`,
+      title: `${formatEntityLabel(card.taskName, card.taskId, 'Untitled task')} wants ${card.toolName}`,
       summary: humanizedCommand,
       rawDetail: card.command || undefined,
       taskId: card.taskId,

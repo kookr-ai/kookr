@@ -81,6 +81,7 @@ import { UnverifiedQueueView } from './components/UnverifiedQueueView.js';
 import { CompletionReceiptSlot } from './components/CompletionReceiptCard.js';
 import { FleetPrQueue, type FleetPrQueueEntry } from './components/workbench/FleetPrQueue.js';
 import { UnifiedInboxView } from './components/inbox/UnifiedInboxView.js';
+import { buildUnifiedInboxItems } from './components/inbox/inbox-model.js';
 import type { AuditLogSourceFilter } from './components/authoring/AuditLogMiniView.js';
 import type { QuickLaunchRepoOption, QuickLaunchSubmission } from './components/authoring/QuickLaunchDrawer.js';
 import type { Playbook } from '../shared/protocol.js';
@@ -1647,6 +1648,31 @@ export function App() {
   // Findings, questions and permission prompts: the one list behind the sidebar queue and Lucy's badge.
   // Scope asks and permission cards to the active project so they match project-filtered findings and Lucy's Desk.
   const needsYou = useNeedsYou(findings, { selectedProject, agents });
+  const unifiedInbox = useMemo(
+    () =>
+      buildUnifiedInboxItems({
+        agents,
+        asks: operatorAsks.asks,
+        permissionCards: lucyPermission.cards,
+        coordinator,
+        pausedSchedules,
+        circuitBreakers,
+        githubState,
+        relayStatus,
+        relayErrorDetail,
+      }),
+    [
+      agents,
+      operatorAsks.asks,
+      lucyPermission.cards,
+      coordinator,
+      pausedSchedules,
+      circuitBreakers,
+      githubState,
+      relayStatus,
+      relayErrorDetail,
+    ],
+  );
   const clearProjectFilter = useCallback(() => selectProject(null), [selectProject]);
   const commandPaletteFindings = useMemo(
     () => buildAgentBuckets(agents, null, coordinator, projectPriorityRanks).findings,
@@ -2228,7 +2254,8 @@ export function App() {
       activeRoute={activeRoute}
       onSelectRoute={handleSelectRoute}
       onOpenSettings={() => { setSettingsFocus(undefined); openModal('settings'); }}
-      inboxCount={needsYou.total}
+      inboxCount={unifiedInbox.reconciliation.totalCount}
+      inboxBreakdown={unifiedInbox.reconciliation}
       tasksCount={healthy.length}
       compact={isMobileViewport}
     />
@@ -2283,13 +2310,14 @@ export function App() {
   ) : activeRoute === 'prs' ? (
     <FleetPrQueue
       entries={fleetPrEntries}
-      renderReceipt={(taskId) => {
+      renderReceipt={(taskId, item) => {
         const match = agents.find((a) => a.taskId === taskId) ?? finishedViewAgents.find((a) => a.taskId === taskId);
         if (!match) return null;
         return (
           <CompletionReceiptSlot
             agent={match}
             githubState={githubState?.[taskId]}
+            expectedPr={item.pr}
             onRetry={() => void relaunchFromAgent(match, setRelaunchTask)}
             onOpenAuditLog={(ref) => openAuditLog(ref, 'policy')}
           />
@@ -2617,16 +2645,6 @@ export function App() {
                 >
                   Next task
                 </button>
-                {!isViewer && (
-                  <button
-                    type="button"
-                    className="mobile-action-btn mobile-action-btn-primary"
-                    data-testid="mobile-action-launch"
-                    onClick={() => openBlankLaunch('mobile_action')}
-                  >
-                    Launch
-                  </button>
-                )}
               </div>
             )}
             {footerStatusBar}

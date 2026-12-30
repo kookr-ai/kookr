@@ -8,6 +8,7 @@ import type { OutcomeLedgerResponse } from '../../../shared/contracts/outcome-le
 import type { AgentState, ClientMessage } from '../../../shared/protocol.js';
 import { getCostComparison, getOutcomeLedger } from '../../api/index.js';
 import { formatCost } from '../../presentation.js';
+import { useKookrStore } from '../../store/useStore.js';
 import { FindingEvidenceDiagnosticsPanel } from '../FindingEvidenceDiagnosticsPanel.js';
 import { LessonYieldPanel } from '../LessonYieldPanel.js';
 import { LiveFrictionCalibrationPanel } from '../LiveFrictionCalibrationPanel.js';
@@ -17,7 +18,11 @@ import { CanonicalAuditLogView } from '../system/CanonicalAuditLogView.js';
 import { DetectorQuarantinePanel } from '../system/DetectorQuarantinePanel.js';
 import type { DetectionStats } from './detector-quarantine.js';
 import { Badge, Button } from '../ui/index.js';
-import { buildInsightsSummary, type DeltaTone } from './insights-metrics.js';
+import {
+  buildInsightsSummary,
+  type DeltaTone,
+  type ParityHealthInput,
+} from './insights-metrics.js';
 
 export type InsightsSubTab = 'insights' | 'system' | 'audit';
 
@@ -40,6 +45,8 @@ export interface InsightsViewProps {
   anomalyStats?: DetectionStats | null;
   /** Live agents used to count unpriced AGY runs honestly (never `$0.00`). */
   liveAgents?: readonly AgentState[];
+  /** Optional `/api/health` snapshot override; defaults to live store fields. */
+  healthSnapshot?: ParityHealthInput;
   className?: string;
 }
 
@@ -410,14 +417,37 @@ export function InsightsView({
   onInspectDetectorTrace,
   anomalyStats,
   liveAgents = [],
+  healthSnapshot,
   className,
 }: InsightsViewProps): React.ReactElement {
   const [internalTab, setInternalTab] = useState<InsightsSubTab>('insights');
   const activeTab = activeTabProp ?? internalTab;
 
+  const storeControlPlane = useKookrStore((s) => s.controlPlane);
+  const storeHealthCacheAgeMs = useKookrStore((s) => s.healthCacheAgeMs);
+  const storeHealthReceivedAtMs = useKookrStore((s) => s.healthReceivedAtMs);
+  const storeHealthError = useKookrStore((s) => s.healthError);
+
+  const effectiveHealth = useMemo<ParityHealthInput>(
+    () => healthSnapshot ?? {
+      controlPlane: storeControlPlane,
+      healthCacheAgeMs: storeHealthCacheAgeMs,
+      healthReceivedAtMs: storeHealthReceivedAtMs,
+      healthError: storeHealthError,
+    },
+    [
+      healthSnapshot,
+      storeControlPlane,
+      storeHealthCacheAgeMs,
+      storeHealthReceivedAtMs,
+      storeHealthError,
+    ],
+  );
+
   const [windowChoice, setWindowChoice] = useState<TimeWindow>('7d');
   const [ledger, setLedger] = useState<OutcomeLedgerResponse | null>(null);
   const [costComparison, setCostComparison] = useState<CostComparisonResponse | null>(null);
+  const [snapshotAsOfMs, setSnapshotAsOfMs] = useState<number>(() => Date.now());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -460,6 +490,7 @@ export function InsightsView({
       }
 
       setError(errors.length > 0 ? errors.join(' \u00B7 ') : null);
+      setSnapshotAsOfMs(Date.now());
       setLoading(false);
     });
 
@@ -475,8 +506,10 @@ export function InsightsView({
       ledger,
       costComparison,
       liveAgents,
+      health: effectiveHealth,
+      nowMs: snapshotAsOfMs,
     }),
-    [windowChoice, ledger, costComparison, liveAgents],
+    [windowChoice, ledger, costComparison, liveAgents, effectiveHealth, snapshotAsOfMs],
   );
 
   const classes = ['insights-view', className].filter(Boolean).join(' ');
@@ -528,7 +561,7 @@ export function InsightsView({
 
         <div className="insights-subnav__meta">
           <Badge
-            tone={summary.parity.ok ? 'ok' : 'degraded'}
+            tone={summary.parity.tone}
             data-testid="insights-parity-badge"
           >
             <span title={summary.parity.detail}>{summary.parity.statusLabel}</span>
@@ -538,6 +571,27 @@ export function InsightsView({
           </span>
         </div>
       </nav>
+
+      {!summary.parity.ok && summary.parity.diffs.length > 0 && (
+        <section
+          className="insights-parity-diffs"
+          data-testid="insights-parity-diffs"
+          role="alert"
+          aria-label="Cross-screen parity differences"
+        >
+          <strong className="insights-parity-diffs__title">
+            {`${summary.parity.statusLabel} (${summary.parity.diffs.length} check${summary.parity.diffs.length === 1 ? '' : 's'} failed)`}
+          </strong>
+          <ul className="insights-parity-diffs__list">
+            {summary.parity.diffs.map((diff, index) => (
+              <li key={`${diff.field}-${index}`} className="insights-parity-diffs__item">
+                <code className="insights-parity-diffs__field">{diff.field}</code>
+                <span>{`expected ${diff.expected}, got ${diff.actual} — ${diff.message}`}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {activeTab === 'insights' && (
         <div role="tabpanel" aria-labelledby="insights-tab-insights" className="insights-system-stack">

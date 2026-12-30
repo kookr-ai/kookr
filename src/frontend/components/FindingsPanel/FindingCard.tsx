@@ -17,7 +17,7 @@ import {
 } from '../../presentation.js';
 import { useKookrStore } from '../../store/useStore.js';
 import { useDnd } from '../../hooks/useDnd.js';
-import { Tooltip } from '../Tooltip.js';
+import { Tooltip, formatTooltipPreview } from '../Tooltip.js';
 import { SnoozeDialog } from '../SnoozeDialog.js';
 import { SupervisorFeedbackDialog } from '../SupervisorFeedbackDialog.js';
 import { TaskIdCopyButton } from '../TaskIdCopyButton.js';
@@ -193,7 +193,10 @@ export const FindingCard = React.memo(function FindingCard({ agent, selected, se
     nextBottleneck();
   }
 
-  const tooltipText = [agent.description, agent.anomaly?.explanation].filter(Boolean).join('\n\n');
+  const tooltipText = [
+    formatTooltipPreview(agent.description),
+    agent.anomaly?.explanation,
+  ].filter(Boolean).join('\n\n') || undefined;
   const showProjectBadge = !selectedProject || agent.projectId !== selectedProject;
   const coordinator = useKookrStore((s) => s.coordinator);
   const coordinatorChip = useMemo(

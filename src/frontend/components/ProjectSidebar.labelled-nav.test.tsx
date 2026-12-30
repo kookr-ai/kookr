@@ -110,11 +110,52 @@ describe('ProjectSidebar labelled navigation (#3561 slice 5a)', () => {
 
   const byTestId = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
-  test('each project row carries its name as a label, and the all-projects row says so', async () => {
+  test('each project row carries its owner-stripped name as a label, keeps full owner/repo in aria-label, and uses ScrollPanel', async () => {
     await render();
+    const sidebar = byTestId('project-sidebar');
+    expect(sidebar?.classList.contains('scroll-pane-shell')).toBe(true);
+    expect(sidebar?.querySelector('.project-sidebar-body')?.classList.contains('scroll-pane-body')).toBe(true);
+
     const live = byTestId('project-icon-github.com/org/live');
-    expect(live?.querySelector('.project-nav-name')?.textContent).toBe('org/live');
+    expect(live?.querySelector('.project-nav-name')?.textContent).toBe('live');
+    expect(live?.getAttribute('aria-label')).toContain('org/live');
     expect(byTestId('project-icon-all')?.querySelector('.project-nav-name')?.textContent).toBe('All projects');
+  });
+
+  test('same-owner repositories receive unique collision-free monograms across 68 repos', async () => {
+    const repos = Array.from({ length: 68 }, (_, idx) => {
+      const slug = idx < 4 ? `mail-worker-${idx + 1}` : `kookr-service-${String(idx + 1).padStart(2, '0')}`;
+      return summary(`github.com/jeanibarz/${slug}`, `jeanibarz/${slug}`, { activeAgents: idx < 5 ? 1 : 0 });
+    });
+    useKookrStore.getState().handleProjectSummaries(repos);
+    await render();
+
+    const letters = Array.from(container.querySelectorAll('.project-icon:not(.all) .project-icon-letter'))
+      .map((el) => el.textContent);
+    expect(letters).toHaveLength(68);
+    expect(new Set(letters).size).toBe(68);
+
+    const labels = Array.from(container.querySelectorAll('.project-icon:not(.all) .project-nav-name'))
+      .map((el) => el.textContent);
+    expect(labels.every((label) => !label?.startsWith('jeanibarz/'))).toBe(true);
+  });
+
+  test('reconciles hidden live projects against total canonical count and opens organizer on click', async () => {
+    const onManage = vi.fn();
+    useKookrStore.getState().hideSidebarProject('github.com/org/idle-a');
+    useKookrStore.getState().hideSidebarProject('github.com/org/idle-b');
+    await act(async () => {
+      root.render(<ProjectSidebar onManage={onManage} queues={queues()} />);
+    });
+    await flush();
+
+    const hiddenNote = byTestId('project-sidebar-hidden-count');
+    expect(hiddenNote).not.toBeNull();
+    expect(hiddenNote?.textContent).toBe('2 shown · 2 hidden (4 total)');
+    expect(byTestId('project-nav-idle-toggle')).toBeNull();
+
+    await act(async () => { hiddenNote?.click(); });
+    expect(onManage).toHaveBeenCalledTimes(1);
   });
 
   test('queues show their counts from the list buckets and fire their own action', async () => {

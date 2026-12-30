@@ -40,6 +40,13 @@ interface Props {
   onSchedulePlaybook?: (prefill: SchedulePrefill) => void;
 }
 
+/** Strip leading markdown heading markers (e.g. "## Objective") for plain-text tooltips. */
+export function stripLeadingMarkdownHeadings(text: string | undefined): string | undefined {
+  if (!text) return text;
+  const stripped = text.replace(/^[ \t]*#{1,6}[ \t]+/gm, '').trim();
+  return stripped || undefined;
+}
+
 export function HealthyRow(props: Props) {
   return isStartingAgent(props.agent)
     ? <StartingRow agent={props.agent} selected={props.selected} />
@@ -88,7 +95,7 @@ function RunningRow({ agent, selected, send, onSchedulePlaybook }: Props) {
   }
 
   return (
-    <Tooltip text={agent.description}>
+    <Tooltip text={stripLeadingMarkdownHeadings(agent.description)}>
       <div
         className={`healthy-row${colorIdx >= 0 ? ` project-color-${colorIdx}` : ''}${selected ? ' selected' : ''}${healthyDotClass(agent.events) === 'running' ? ' running-accent' : ''}`}
         onClick={selectHealthyAgent}

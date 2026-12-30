@@ -83,7 +83,8 @@
     outline-offset: 2px;
   }
 
-  .ui-btn:disabled {
+  .ui-btn:disabled,
+  .ui-btn[aria-disabled='true'] {
     opacity: 0.5;
     cursor: not-allowed;
   }
@@ -105,7 +106,7 @@
     border-color: var(--accent-teal);
   }
 
-  .ui-btn--primary:hover:not(:disabled) {
+  .ui-btn--primary:hover:not(:disabled):not([aria-disabled='true']) {
     background: #5eead4;
     border-color: #5eead4;
   }
@@ -116,7 +117,7 @@
     border-color: var(--border-default);
   }
 
-  .ui-btn--secondary:hover:not(:disabled) {
+  .ui-btn--secondary:hover:not(:disabled):not([aria-disabled='true']) {
     background: var(--surface-card-hover);
     border-color: var(--accent-teal);
   }
@@ -127,7 +128,7 @@
     border-color: var(--truth-critical-border);
   }
 
-  .ui-btn--destructive:hover:not(:disabled) {
+  .ui-btn--destructive:hover:not(:disabled):not([aria-disabled='true']) {
     background: rgba(248, 113, 113, 0.22);
   }
 
@@ -137,7 +138,7 @@
     border-color: transparent;
   }
 
-  .ui-btn--ghost:hover:not(:disabled) {
+  .ui-btn--ghost:hover:not(:disabled):not([aria-disabled='true']) {
     background: var(--surface-card-hover);
     color: var(--text-v2-bright);
   }

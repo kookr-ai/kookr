@@ -7,17 +7,16 @@ import { AudioAlertsPanel } from './AudioAlertsPanel.js';
 import { MaintenancePanel } from './MaintenancePanel.js';
 import { FindingEvidenceDiagnosticsPanel } from './FindingEvidenceDiagnosticsPanel.js';
 import { LiveFrictionCalibrationPanel } from './LiveFrictionCalibrationPanel.js';
-import { OutcomeLedgerPanel, type OutcomeLedgerProjectOption } from './OutcomeLedgerPanel.js';
+import type { OutcomeLedgerProjectOption } from './OutcomeLedgerPanel.js';
 import { PipelineStarvationPanel } from './PipelineStarvationPanel.js';
 import { LessonYieldPanel } from './LessonYieldPanel.js';
 import { CanonicalAuditLogView } from './system/CanonicalAuditLogView.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 
-export type OperationsTab = 'outcomes' | 'health' | 'audit' | 'maintenance';
+export type OperationsTab = 'health' | 'audit' | 'maintenance';
 
 const OPERATIONS_TABS: readonly { id: OperationsTab; label: string }[] = [
-  { id: 'outcomes', label: 'Outcomes & Cost' },
   { id: 'health', label: 'Health & Detectors' },
   { id: 'audit', label: 'Audit Log' },
   { id: 'maintenance', label: 'Audio & Maintenance' },
@@ -28,36 +27,31 @@ interface Props {
   onClose: () => void;
   /** Expand the live-friction section (status-bar chip deep-link, issue #2596). */
   expandLiveFriction?: boolean;
-  /** Tracked projects offered in the Outcome Scoreboard scope selector (issue #2850). */
+  /** @deprecated Retained for caller compatibility; Outcomes & Cost moved to Insights. */
   outcomeProjects?: OutcomeLedgerProjectOption[];
-  /** Task IDs with a live dashboard agent, so Outcome Scoreboard findings can offer an "Open task" affordance (issue #2783). */
+  /** @deprecated Retained for caller compatibility; Outcomes & Cost moved to Insights. */
   outcomeLiveTaskIds?: ReadonlySet<string>;
-  /** Select the live task behind an Outcome Scoreboard finding (issue #2783). */
+  /** @deprecated Retained for caller compatibility; Outcomes & Cost moved to Insights. */
   onOpenOutcomeTask?: (taskId: string) => void;
 }
 
 /**
- * Tabbed Diagnostics dialog splitting the former vertical stack into four
- * focused views: Outcomes & Cost, Health & Detectors, Audit Log, and Audio &
- * Maintenance (Wave 3, I-06). Only the active tab panel mounts so keyboard
- * focus trapping (`useDialogFocus`) stays strictly aligned with visible controls.
+ * Tabbed Diagnostics dialog focused on Health & Detectors, Audit Log, and
+ * Audio & Maintenance (the legacy Outcomes & Cost tab was retired so Insights
+ * is the single analytics surface). Only the active tab panel mounts so
+ * keyboard focus trapping (`useDialogFocus`) stays strictly aligned with
+ * visible controls.
  */
 export function OperationsPanel({
   send,
   onClose,
   expandLiveFriction = false,
-  outcomeProjects,
-  outcomeLiveTaskIds,
-  onOpenOutcomeTask,
 }: Props) {
-  const [activeTab, setActiveTab] = useState<OperationsTab>(
-    expandLiveFriction ? 'health' : 'outcomes',
-  );
+  const [activeTab, setActiveTab] = useState<OperationsTab>('health');
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const liveFrictionHeaderRef = useRef<HTMLButtonElement>(null);
   const tabRefs = useRef<Record<OperationsTab, HTMLButtonElement | null>>({
-    outcomes: null,
     health: null,
     audit: null,
     maintenance: null,
@@ -139,20 +133,6 @@ export function OperationsPanel({
         </div>
 
         <div className="operations-panel-body">
-          {activeTab === 'outcomes' && (
-            <div
-              role="tabpanel"
-              id="operations-tabpanel-outcomes"
-              aria-labelledby="operations-tab-outcomes"
-            >
-              <OutcomeLedgerPanel
-                projects={outcomeProjects}
-                liveTaskIds={outcomeLiveTaskIds}
-                onOpenTask={onOpenOutcomeTask}
-              />
-            </div>
-          )}
-
           {activeTab === 'health' && (
             <div
               role="tabpanel"

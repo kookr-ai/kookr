@@ -275,9 +275,10 @@ describe('FinishedView', () => {
       );
     });
 
-    // Unverified queue CTA appears because arch-1 has a missing digest.
+    // Unverified queue CTA appears because arch-1 has a missing digest, and breakdown reconciles with UnverifiedQueueView.
     const queueBtn = container.querySelector<HTMLButtonElement>('[data-testid="finished-open-unverified-queue"]');
     expect(queueBtn?.textContent).toContain('Unverified queue (g v)');
+    expect(container.textContent).toContain('1 unverified (1+0+0) · 2 verified');
     act(() => {
       queueBtn!.click();
     });
@@ -306,5 +307,39 @@ describe('FinishedView', () => {
     });
     expect(onRequestDeleteBatch).toHaveBeenCalledWith(['live-1', 'live-2']);
     expect(onRequestDeleteSelected).not.toHaveBeenCalled();
+  });
+
+  test('reconciles failed + missing-digest + unverified breakdown and verified/waived counts with UnverifiedQueueView', () => {
+    const agents = [
+      makeAgent({ taskId: 't-miss', agentId: 'a-1', taskName: 'Missing digest', completionDigest: undefined }),
+      makeAgent({
+        taskId: 't-unv',
+        agentId: 'a-2',
+        taskName: 'Unverified',
+        completionDigest: { bullets: [], filesChanged: ['a.ts'] },
+      }),
+      makeAgent({
+        taskId: 't-fail',
+        agentId: 'a-3',
+        taskName: 'Failed',
+        completionDigest: { bullets: [], filesChanged: ['b.ts'], testSummary: '2 failed' },
+      }),
+      makeAgent({ taskId: 't-ok', agentId: 'a-4', taskName: 'Verified' }),
+      makeAgent({ taskId: 't-waived', agentId: 'a-5', taskName: 'Waived', completionDigest: undefined }),
+    ];
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <FinishedView
+          agents={agents}
+          waivedTaskIds={new Set(['t-waived'])}
+          onOpenUnverifiedQueue={vi.fn()}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.textContent).toContain('3 unverified (1+1+1) · 1 verified · 1 waived');
   });
 });

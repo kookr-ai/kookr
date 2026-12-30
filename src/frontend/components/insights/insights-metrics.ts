@@ -17,10 +17,13 @@ import type {
 } from '../../../shared/contracts/cost-comparison.js';
 import type { OutcomeLedgerResponse } from '../../../shared/contracts/outcome-ledger.js';
 import type { AgentState } from '../../../shared/protocol.js';
+import type { ControlPlaneHealthStatus } from '../../store/store-types.js';
 import { formatCost, formatTokens } from '../../presentation.js';
 
 export const LOW_SAMPLE_THRESHOLD = 5;
 export const PARITY_COST_TOLERANCE_USD = 0.05;
+export const PARITY_SNAPSHOT_SKEW_MS = 60_000;
+export const PARITY_HEALTH_STALE_MS = 90_000;
 export const OUTLIER_P90_MULTIPLIER = 2;
 
 export type MetricKind = 'rate' | 'currency' | 'count';
@@ -61,11 +64,38 @@ export interface UnpricedLiveAgentsResult {
   byType: Record<string, number>;
 }
 
+export type ParityDiffField =
+  | 'availability'
+  | 'totalKnownCostUsd'
+  | 'pricedTaskCount'
+  | 'completedTaskCount'
+  | 'asOfSnapshot'
+  | 'healthStatus'
+  | 'healthCacheAgeMs'
+  | 'controlPlane';
+
+export interface ParityDiff {
+  field: ParityDiffField;
+  expected: string;
+  actual: string;
+  message: string;
+}
+
+export interface ParityHealthInput {
+  controlPlane: ControlPlaneHealthStatus | null;
+  healthCacheAgeMs: number | null;
+  healthReceivedAtMs: number | null;
+  healthError: string | null;
+}
+
 export interface ParityCheckResult {
   ok: boolean;
+  tone: 'ok' | 'critical';
   statusLabel: string;
   detail: string;
   costDiffUsd: number | null;
+  diffs: ParityDiff[];
+  asOfIso: string | null;
 }
 
 export interface InsightsKpiCard {
@@ -377,53 +407,228 @@ export function countUnpricedLiveAgents(
   return { total, agyUnpriced, byType };
 }
 
+function parseIsoTimestamp(iso: string | null | undefined): number | null {
+  if (typeof iso !== 'string' || iso.trim().length === 0) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 /**
- * Verify cross-screen spend parity between the Outcome Ledger and Cost
- * Comparison responses (tolerance `$0.05`). Returns an explicit awaiting state
- * when either total is unavailable rather than claiming green parity.
+ * Verify cross-screen spend, snapshot, and health parity between Outcome
+ * Ledger, Cost Comparison, and `/api/health`. Fails closed (`tone: 'critical'`)
+ * with structured field-level `diffs[]` on any missing total, cost drift over
+ * `$0.05`, priced/completed count mismatch, `asOf` snapshot skew over `60s`, or
+ * stale/unreachable/degraded `/api/health`.
  */
 export function computeParityCheck(input: {
   ledgerTotalUsd: number | null;
   comparisonTotalUsd: number | null;
   ledgerCompletedCount: number | null;
+  comparisonCompletedCount?: number | null;
+  ledgerPricedCount?: number | null;
+  comparisonPricedCount?: number | null;
+  ledgerGeneratedAt?: string | null;
+  comparisonScannedAt?: string | null;
   liveCompletedCount?: number | null;
+  health?: ParityHealthInput;
+  nowMs?: number;
 }): ParityCheckResult {
-  const { ledgerTotalUsd, comparisonTotalUsd, ledgerCompletedCount, liveCompletedCount } = input;
+  const {
+    ledgerTotalUsd,
+    comparisonTotalUsd,
+    ledgerCompletedCount,
+    comparisonCompletedCount,
+    ledgerPricedCount,
+    comparisonPricedCount,
+    ledgerGeneratedAt,
+    comparisonScannedAt,
+    liveCompletedCount,
+    health,
+    nowMs,
+  } = input;
+
+  const diffs: ParityDiff[] = [];
+  const ledgerMs = parseIsoTimestamp(ledgerGeneratedAt);
+  const comparisonMs = parseIsoTimestamp(comparisonScannedAt);
+  const asOfIso = ledgerGeneratedAt ?? comparisonScannedAt ?? (nowMs !== undefined ? new Date(nowMs).toISOString() : null);
+
   if (
     ledgerTotalUsd === null
     || comparisonTotalUsd === null
     || !Number.isFinite(ledgerTotalUsd)
     || !Number.isFinite(comparisonTotalUsd)
   ) {
-    return {
-      ok: false,
-      statusLabel: 'Awaiting parity data',
-      detail: 'Requires both Outcome Ledger and Cost Comparison totals before parity can be verified.',
-      costDiffUsd: null,
-    };
+    diffs.push({
+      field: 'availability',
+      expected: 'both Outcome Ledger and Cost Comparison totals',
+      actual: `ledger=${ledgerTotalUsd ?? 'missing'}, cost=${comparisonTotalUsd ?? 'missing'}`,
+      message: 'Requires both Outcome Ledger and Cost Comparison totals before parity can be verified.',
+    });
   }
 
-  const costDiffUsd = Math.abs(ledgerTotalUsd - comparisonTotalUsd);
-  // Small epsilon keeps exact $0.05 boundary values like |10.05 - 10| passing under IEEE-754.
-  const ok = costDiffUsd <= PARITY_COST_TOLERANCE_USD + 1e-9;
+  let costDiffUsd: number | null = null;
+  if (
+    ledgerTotalUsd !== null
+    && comparisonTotalUsd !== null
+    && Number.isFinite(ledgerTotalUsd)
+    && Number.isFinite(comparisonTotalUsd)
+  ) {
+    costDiffUsd = Math.abs(ledgerTotalUsd - comparisonTotalUsd);
+    // Small epsilon keeps exact $0.05 boundary values passing under IEEE-754.
+    if (costDiffUsd > PARITY_COST_TOLERANCE_USD + 1e-9) {
+      diffs.push({
+        field: 'totalKnownCostUsd',
+        expected: formatCost(ledgerTotalUsd),
+        actual: formatCost(comparisonTotalUsd),
+        message: `Spend differs by $${costDiffUsd.toFixed(2)} (exceeds $${PARITY_COST_TOLERANCE_USD.toFixed(2)} tolerance).`,
+      });
+    }
+  }
+
+  if (
+    ledgerPricedCount != null
+    && comparisonPricedCount != null
+    && ledgerPricedCount !== comparisonPricedCount
+  ) {
+    diffs.push({
+      field: 'pricedTaskCount',
+      expected: String(ledgerPricedCount),
+      actual: String(comparisonPricedCount),
+      message: `Priced task counts differ (ledger ${ledgerPricedCount} vs cost ${comparisonPricedCount}).`,
+    });
+  }
+
+  if (
+    ledgerCompletedCount != null
+    && comparisonCompletedCount != null
+    && ledgerCompletedCount !== comparisonCompletedCount
+  ) {
+    diffs.push({
+      field: 'completedTaskCount',
+      expected: String(ledgerCompletedCount),
+      actual: String(comparisonCompletedCount),
+      message: `Completed task counts differ (ledger ${ledgerCompletedCount} vs cost ${comparisonCompletedCount}).`,
+    });
+  }
+
+  if (ledgerGeneratedAt !== undefined && comparisonScannedAt !== undefined) {
+    if (ledgerMs === null || comparisonMs === null) {
+      diffs.push({
+        field: 'asOfSnapshot',
+        expected: 'valid ISO timestamps on both snapshots',
+        actual: `ledger=${ledgerGeneratedAt ?? 'missing'}, cost=${comparisonScannedAt ?? 'missing'}`,
+        message: 'Cannot verify shared asOf snapshot because one or both timestamps are missing.',
+      });
+    } else {
+      const skewMs = Math.abs(ledgerMs - comparisonMs);
+      if (skewMs > PARITY_SNAPSHOT_SKEW_MS) {
+        diffs.push({
+          field: 'asOfSnapshot',
+          expected: `<= ${Math.round(PARITY_SNAPSHOT_SKEW_MS / 1000)}s skew`,
+          actual: `${Math.round(skewMs / 1000)}s skew`,
+          message: `Outcome Ledger (${ledgerGeneratedAt}) and Cost Comparison (${comparisonScannedAt}) are skewed by ${Math.round(skewMs / 1000)}s.`,
+        });
+      }
+    }
+  }
+
+  if (health !== undefined) {
+    if (health.healthError) {
+      diffs.push({
+        field: 'healthStatus',
+        expected: 'reachable /api/health',
+        actual: health.healthError,
+        message: `/api/health is unreachable: ${health.healthError}.`,
+      });
+    }
+    if (health.healthReceivedAtMs === null) {
+      diffs.push({
+        field: 'healthStatus',
+        expected: 'received /api/health snapshot',
+        actual: 'never received',
+        message: 'No /api/health snapshot has been received yet.',
+      });
+    } else if (nowMs !== undefined && Number.isFinite(nowMs)) {
+      const referenceMs = Math.max(nowMs, health.healthReceivedAtMs);
+      const clientAgeMs = referenceMs - health.healthReceivedAtMs;
+      if (clientAgeMs > PARITY_HEALTH_STALE_MS) {
+        diffs.push({
+          field: 'healthStatus',
+          expected: `<= ${Math.round(PARITY_HEALTH_STALE_MS / 1000)}s since last poll`,
+          actual: `${Math.round(clientAgeMs / 1000)}s ago`,
+          message: `/api/health poll is stale (${Math.round(clientAgeMs / 1000)}s old).`,
+        });
+      }
+    }
+    if (
+      health.healthCacheAgeMs !== null
+      && Number.isFinite(health.healthCacheAgeMs)
+      && health.healthCacheAgeMs > PARITY_HEALTH_STALE_MS
+    ) {
+      diffs.push({
+        field: 'healthCacheAgeMs',
+        expected: `<= ${PARITY_HEALTH_STALE_MS}ms`,
+        actual: `${health.healthCacheAgeMs}ms`,
+        message: `Server /api/health cache is stale (${Math.round(health.healthCacheAgeMs / 1000)}s old).`,
+      });
+    }
+    if (
+      health.controlPlane !== null
+      && (health.controlPlane.collectionStatus !== 'ok' || health.controlPlane.source !== 'live')
+    ) {
+      const faultParts = [
+        ...health.controlPlane.timedOutComponents.map((name) => `${name} timed out`),
+        ...health.controlPlane.erroredComponents.map((name) => `${name} errored`),
+      ];
+      diffs.push({
+        field: 'controlPlane',
+        expected: 'ok / live',
+        actual: `${health.controlPlane.collectionStatus} / ${health.controlPlane.source}`,
+        message: `Control-plane health is ${health.controlPlane.collectionStatus} (${health.controlPlane.source})${faultParts.length > 0 ? `: ${faultParts.join(', ')}` : ''}.`,
+      });
+    }
+  }
+
   const countNote = liveCompletedCount != null && ledgerCompletedCount != null
     ? ` Completed: ledger ${ledgerCompletedCount}, live ${liveCompletedCount}.`
     : '';
 
-  if (ok) {
+  if (diffs.length === 0) {
     return {
       ok: true,
+      tone: 'ok',
       statusLabel: 'Cross-screen parity: OK',
-      detail: `Ledger ${formatCost(ledgerTotalUsd)} vs Cost ${formatCost(comparisonTotalUsd)} (diff $${costDiffUsd.toFixed(2)} <= $${PARITY_COST_TOLERANCE_USD.toFixed(2)}).${countNote}`,
+      detail: `Ledger ${formatCost(ledgerTotalUsd!)} vs Cost ${formatCost(comparisonTotalUsd!)} (diff $${costDiffUsd!.toFixed(2)} <= $${PARITY_COST_TOLERANCE_USD.toFixed(2)}).${countNote}`,
       costDiffUsd,
+      diffs,
+      asOfIso,
     };
   }
 
+  const hasAvailabilityDiff = diffs.some((diff) => diff.field === 'availability');
+  const hasDataMismatch = diffs.some((diff) => (
+    diff.field === 'totalKnownCostUsd'
+    || diff.field === 'pricedTaskCount'
+    || diff.field === 'completedTaskCount'
+  ));
+  const hasSkewDiff = diffs.some((diff) => diff.field === 'asOfSnapshot');
+
+  const statusLabel = hasAvailabilityDiff
+    ? 'Awaiting parity data'
+    : hasDataMismatch
+      ? 'Parity mismatch'
+      : hasSkewDiff
+        ? 'Snapshot skew'
+        : 'Health parity failed';
+
   return {
     ok: false,
-    statusLabel: 'Parity mismatch',
-    detail: `Ledger ${formatCost(ledgerTotalUsd)} vs Cost ${formatCost(comparisonTotalUsd)} (diff $${costDiffUsd.toFixed(2)} > $${PARITY_COST_TOLERANCE_USD.toFixed(2)}).${countNote}`,
+    tone: 'critical',
+    statusLabel,
+    detail: `${diffs.map((diff) => diff.message).join(' ')}${countNote}`,
     costDiffUsd,
+    diffs,
+    asOfIso,
   };
 }
 
@@ -440,6 +645,7 @@ export interface BuildInsightsSummaryParams {
   ledger: OutcomeLedgerResponse | null;
   costComparison: CostComparisonResponse | null;
   liveAgents?: readonly AgentState[];
+  health?: ParityHealthInput;
   nowMs?: number;
 }
 
@@ -448,7 +654,7 @@ export interface BuildInsightsSummaryParams {
  * outlier analysis, and honest footnotes for `InsightsView`.
  */
 export function buildInsightsSummary(params: BuildInsightsSummaryParams): InsightsSummary {
-  const { window: windowLabel, ledger, costComparison, liveAgents = [], nowMs } = params;
+  const { window: windowLabel, ledger, costComparison, liveAgents = [], health, nowMs } = params;
   const unpricedAgents = countUnpricedLiveAgents(liveAgents);
   const outliers = computeP90AndOutliers(costComparison?.perTask ?? []);
 
@@ -568,7 +774,13 @@ export function buildInsightsSummary(params: BuildInsightsSummaryParams): Insigh
     ledgerTotalUsd,
     comparisonTotalUsd: parityComparisonUsd,
     ledgerCompletedCount: completedCount,
+    ledgerPricedCount: ledger?.quality.costKnownTasks ?? null,
+    comparisonPricedCount: costComparison !== null ? comparisonPricedCount : null,
+    ledgerGeneratedAt: ledger !== null && costComparison !== null ? ledger.generatedAt : undefined,
+    comparisonScannedAt: ledger !== null && costComparison !== null ? costComparison.scannedAt : undefined,
     liveCompletedCount: liveAgents.length > 0 ? liveCompletedCount : null,
+    health,
+    nowMs,
   });
 
   const kpis: InsightsKpiCard[] = [

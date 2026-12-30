@@ -1905,17 +1905,17 @@ button.section-header.schedule-section-header:focus-visible {
 .healthy-row-info {
   display: flex;
   align-items: center;
-  gap: 6px;
-  row-gap: 4px;
+  gap: 4px 6px;
   min-width: 0;
   flex-wrap: wrap;
 }
 .healthy-row-meta {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 3px 6px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 160px;
   overflow: hidden;
   font-size: 12px;
   color: var(--text-muted);
@@ -1974,8 +1974,11 @@ button.section-header.schedule-section-header:focus-visible {
 .healthy-row-controls {
   margin-left: auto;
   justify-content: flex-end;
-  flex: 0 0 auto;
-  transition: opacity 0.12s;
+  flex: 0 1 auto;
+  position: static;
+  padding-left: 0;
+  background: transparent;
+  opacity: 1;
 }
 .healthy-row:hover .healthy-row-controls,
 .healthy-row.selected .healthy-row-controls,
@@ -2036,37 +2039,9 @@ button.section-header.schedule-section-header:focus-visible {
 }
 .healthy-row-controls .btn-reply { opacity: 1; }
 
-/* Compact rows (#3561 slice 3). A working row is two lines, title then meta.
-   Its action buttons no longer take a third line: at rest they sit, unseen,
-   over the right end of the meta line, and they appear on hover, on keyboard
-   focus and on the selected row. Opacity 0 (not display:none) keeps them
-   focusable and measurable. On
-   touch screens and phone widths they stay in the flow and always visible. */
-.healthy-row > .healthy-row-info { flex-wrap: nowrap; }
-.healthy-row .healthy-row-controls {
-  position: absolute;
-  right: 6px;
-  bottom: 5px;
-  padding-left: 6px;
-  border-radius: 4px;
-  background: var(--bg-card-hover);
-  opacity: 0;
-  flex-wrap: nowrap;
-}
-.healthy-row.selected .healthy-row-controls { background: var(--bg-card-selected); }
-.healthy-row:hover .healthy-row-controls,
-.healthy-row.selected .healthy-row-controls,
-.healthy-row .healthy-row-controls:focus-within { opacity: 1; }
-@media (hover: none), (max-width: 768px) {
-  .healthy-row > .healthy-row-info { flex-wrap: wrap; }
-  .healthy-row .healthy-row-controls {
-    position: static;
-    padding-left: 0;
-    background: transparent;
-    opacity: 1;
-    flex-wrap: wrap;
-  }
-}
+/* Row-2 stacking (I-07): controls stay in normal flex flow below metadata
+   on narrow panels instead of using an absolute overlay that could collide
+   with the task title or trailing metrics. */
 
 /* Compact finding cards (#3561 slice 3): the explanation keeps two lines and
    the action buttons keep their labels on one line each. The recommendation,
@@ -10099,7 +10074,7 @@ button.ops-health-pill.ops-health-timer-overdue:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
 }
 
@@ -10277,8 +10252,12 @@ button.ops-health-pill.ops-health-timer-overdue:focus-visible {
 
 .project-icon-task-count {
   position: absolute;
-  bottom: -6px;
-  right: -8px;
+  bottom: -5px;
+  right: -4px;
+  max-width: 44px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   line-height: 14px;
   font-weight: 600;
@@ -10326,6 +10305,7 @@ button.ops-health-pill.ops-health-timer-overdue:focus-visible {
 .project-nav-name,
 .project-nav-dot,
 .project-nav-idle-toggle,
+.project-sidebar-hidden-note,
 .nav-resizer {
   display: none;
 }
@@ -10405,6 +10385,26 @@ button.ops-health-pill.ops-health-timer-overdue:focus-visible {
 
   .project-sidebar.labelled .project-nav-idle-toggle {
     color: var(--text-secondary);
+  }
+
+  .project-sidebar.labelled .project-sidebar-hidden-note {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 1.3;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .project-sidebar.labelled .project-sidebar-hidden-note:hover {
+    background: var(--bg-card-hover);
+    color: var(--text-bright);
   }
 
   .project-sidebar.labelled .project-icon.selected {
@@ -10723,18 +10723,16 @@ button.usage-quotas .usage-bar {
   background: var(--text-secondary);
 }
 
-/* Navigation footer: pinned to the bottom so a long project list scrolls
-   under it. Icon rail (the default): quota percentages only. */
+/* Navigation footer: pinned as an opaque non-shrinking footer below the
+   bounded scroll body (.scroll-pane-body). Icon rail (default): quota percentages only. */
 .usage-summary--nav {
-  position: sticky;
-  bottom: -8px;
-  z-index: 1;
+  position: static;
   flex-shrink: 0;
   align-self: stretch;
-  margin: 0 -4px -8px;
+  margin: 0;
   padding: 8px 4px;
   gap: 6px;
-  background: var(--bg);
+  background: var(--bg-panel);
   border-top: 1px solid var(--border-dim);
   text-align: center;
 }
@@ -10756,7 +10754,7 @@ button.usage-quotas .usage-bar {
 
 @media (min-width: 1280px) {
   .project-sidebar.labelled .usage-summary--nav {
-    margin: 0 -8px -8px;
+    margin: 0;
     padding: 12px 18px 8px;
     gap: 8px;
     text-align: left;
@@ -18305,17 +18303,8 @@ button.coordinator-chain-member:focus-visible {
   .avatar-dock-room > .avatar-dock-header .avatar-talk span { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 }
 
-/* UI overhaul follow-ups (#3617).
-   1. Working rows: shown controls join the flow, so the meta line ends where
-      they start instead of running under them. The negative margin keeps the
-      22 px buttons from making the row taller.
-   2. Top bar from 769 to 900 px: tighter spacing on the right, so System no
-      longer runs into "N findings waiting". Every label stays. */
-@media (hover: hover) and (min-width: 769px) {
-  .healthy-row:hover .healthy-row-controls,
-  .healthy-row.selected .healthy-row-controls,
-  .healthy-row .healthy-row-controls:focus-within { position: static; margin-block: -2px; }
-}
+/* Top bar from 769 to 900 px: tighter spacing on the right, so System no
+   longer runs into "N findings waiting". Every label stays. */
 @media (min-width: 769px) and (max-width: 900px) {
   .topbar-right .metric-group { gap: 6px; }
   .topbar-right .system-indicator,

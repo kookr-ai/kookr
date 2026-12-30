@@ -361,4 +361,116 @@ describe('CompletionReceiptCard', () => {
     expect(container.querySelector('[data-testid="completion-receipt-status"]')?.textContent).toContain('Failed · Post-Merge');
     expect(container.querySelector('a.receipt-pr-pill')).toBeNull();
   });
+
+  test('humanizes evidenceSource, uses aria-disabled on missing-digest to block click/Enter/Space, and logs waived_unverified', () => {
+    const onVerify = vi.fn();
+    const onWaive = vi.fn();
+    const receipt = buildReceiptFromAgent(makeAgent({ completionDigest: undefined }));
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <CompletionReceiptCard
+          receipt={receipt}
+          taskId="task-missing-1"
+          taskLabel="Missing digest run"
+          openByDefault
+          onVerify={onVerify}
+          onWaive={onWaive}
+        />,
+      );
+    });
+
+    expect(container.textContent).toContain('No completion digest recorded');
+    expect(container.textContent).not.toContain('digest-missing');
+    expect(container.querySelector('[data-testid="receipt-verify-blocked-reason"]')?.textContent).toContain('Verify disabled');
+
+    const verifyBtn = container.querySelector<HTMLButtonElement>('[data-testid="receipt-action-verify"]')!;
+    expect(verifyBtn.disabled).toBe(false);
+    expect(verifyBtn.getAttribute('aria-disabled')).toBe('true');
+
+    act(() => {
+      verifyBtn.click();
+      verifyBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      verifyBtn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    });
+    expect(onVerify).not.toHaveBeenCalled();
+    expect(useGuardedEventsStore.getState().events).toHaveLength(0);
+
+    // Reason-logged Waive emits waived_unverified.
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="receipt-action-waive"]')!.click();
+    });
+    const input = container.querySelector<HTMLInputElement>('[data-testid="receipt-waive-reason-input"]')!;
+    const confirmBtn = container.querySelector<HTMLButtonElement>('[data-testid="receipt-waive-confirm"]')!;
+    expect(confirmBtn.disabled).toBe(true);
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, 'Historical pre-receipt run');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(confirmBtn.disabled).toBe(false);
+
+    act(() => {
+      confirmBtn.click();
+    });
+    expect(onWaive).toHaveBeenCalledWith('task-missing-1', receipt, 'Historical pre-receipt run');
+    const waiveEvent = useGuardedEventsStore.getState().events.find((e) => e.details?.action === 'waived_unverified');
+    expect(waiveEvent).toBeTruthy();
+    expect(waiveEvent?.details?.reason).toBe('Historical pre-receipt run');
+  });
+
+  test('matches canonical owner/repo#number instead of prs[0] and warns on Receipt lineage mismatch', () => {
+    const pr1478 = makeOpenPr({
+      ref: {
+        type: 'pr',
+        owner: 'kookr-ai',
+        repo: 'kookr',
+        number: 1478,
+        url: 'https://github.com/kookr-ai/kookr/pull/1478',
+        detectedAt: new Date('2026-12-30T01:00:00.000Z'),
+        detectedFrom: 'branch',
+        taskId: 'task-multi',
+      },
+      title: 'Old PR',
+    });
+    const pr1585 = makeOpenPr({
+      ref: {
+        type: 'pr',
+        owner: 'kookr-ai',
+        repo: 'kookr',
+        number: 1585,
+        url: 'https://github.com/kookr-ai/kookr/pull/1585',
+        detectedAt: new Date('2026-12-30T01:00:00.000Z'),
+        detectedFrom: 'branch',
+        taskId: 'task-multi',
+      },
+      title: 'Target PR',
+    });
+
+    const matched = buildReceiptFromAgent(
+      makeAgent({ taskId: 'task-multi' }),
+      { prs: [pr1478, pr1585] },
+      { targetPr: pr1585 },
+    );
+    expect(matched.diffstat.prNumber).toBe(1585);
+    expect(matched.diffstat.prOwner).toBe('kookr-ai');
+    expect(matched.diffstat.prRepo).toBe('kookr');
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <CompletionReceiptSlot
+          agent={makeAgent({ taskId: 'task-mismatch' })}
+          githubState={{ prs: [pr1478] }}
+          expectedPr={pr1585}
+          openByDefault
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="receipt-lineage-mismatch"]')?.textContent).toContain('Receipt lineage mismatch');
+    expect(container.querySelector('[data-testid="receipt-lineage-mismatch-message"]')?.textContent).toContain('#1478');
+    expect(container.querySelector('[data-testid="receipt-lineage-mismatch-message"]')?.textContent).toContain('#1585');
+  });
 });

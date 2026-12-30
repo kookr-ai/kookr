@@ -31,6 +31,8 @@
     --text-md: 16px;   /* Card / task titles */
     --text-lg: 20px;   /* Page headings */
     --text-xl: 24px;   /* Display KPIs */
+    --fs-body: var(--text-base); /* Scoped reading / card body (14px) */
+    --fs-meta: var(--text-xs);   /* Chips, badges, <kbd>, TopBar controls (12px) */
 
     /* --- 5-tier Semantic Truth Contract (red strictly for critical blocks) --- */
     --truth-ok-fg: #34d399;

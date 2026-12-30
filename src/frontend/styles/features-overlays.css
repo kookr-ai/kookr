@@ -367,8 +367,7 @@
 
   @media (pointer: coarse) {
     .terminal-inline-notice__btn,
-    .hermes-pill--docked,
-    .footer-status-bar__btn,
+    .hermes-pill:not(.hermes-pill--docked),
     .detail-exit-focus {
       min-height: 44px;
     }

@@ -43,7 +43,8 @@ describe('paused-schedules-pill helpers (issue #2432)', () => {
     expect(title).toContain('sentinel (fail×29)');
     expect(title).toContain('+1 more');
     expect(title).not.toContain('idea-scout');
-    expect(title).toContain('GET /api/health.schedules');
+    expect(title).toContain('Open Schedules to review paused jobs');
+    expect(title).not.toContain('GET /api/health');
   });
 
   test('formatPausedSchedulesTitle lists every name when the set is small', () => {

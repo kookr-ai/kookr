@@ -633,6 +633,14 @@ describe('TopBar 4-zone I-04 overhaul', () => {
     expect(logo.querySelector('.logo-wordmark')?.textContent).toBe('KOOKR');
   });
 
+  test('renders Degraded severity verbatim on mobile compact TopBar', () => {
+    renderOverhaul({ compact: true, relayStatus: 'error' });
+
+    const pill = container.querySelector<HTMLButtonElement>('[data-testid="system-indicator"]')!;
+    expect(pill.getAttribute('data-health-tier')).toBe('degraded');
+    expect(pill.querySelector('.system-indicator-label')?.textContent).toBe('Degraded');
+  });
+
   test('keeps plugin manager accessible inside the System popover Quick Controls', () => {
     const onOpenPluginManager = vi.fn();
     renderOverhaul({ onOpenPluginManager });

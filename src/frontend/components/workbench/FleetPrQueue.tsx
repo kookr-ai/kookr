@@ -62,8 +62,8 @@ export interface RankedFleetPrItem {
 
 export interface FleetPrQueueProps {
   entries: readonly FleetPrQueueEntry[];
-  /** Optional slot for Slice A's `CompletionReceiptCard`. */
-  renderReceipt?: (taskId: string) => React.ReactNode;
+  /** Optional slot for Slice A's `CompletionReceiptCard`, given the canonical queue PR row. */
+  renderReceipt?: (taskId: string, item: RankedFleetPrItem) => React.ReactNode;
   onOpenPr?: (item: RankedFleetPrItem) => void;
   onInspectTask?: (taskId: string, item: RankedFleetPrItem) => void;
   onReplyTask?: (agentId: string | undefined, taskId: string | undefined, item: RankedFleetPrItem) => void;
@@ -548,7 +548,7 @@ export function FleetPrQueue({
             const repoLabel = item.pr.ref.repo
               ? `${item.pr.ref.repo} #${item.pr.ref.number}`
               : `#${item.pr.ref.number}`;
-            const receiptNode = item.taskId && renderReceipt ? renderReceipt(item.taskId) : null;
+            const receiptNode = item.taskId && renderReceipt ? renderReceipt(item.taskId, item) : null;
 
             return (
               <article

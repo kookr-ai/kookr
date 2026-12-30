@@ -190,8 +190,16 @@ describe('UnifiedInboxView', () => {
     const approveBtn = container.querySelector<HTMLButtonElement>('[data-testid="inbox-approve-safe-btn"]')!;
     expect(approveBtn.textContent).toBe('Approve safe (2)');
 
+    // Clicking Approve safe opens an inline confirmation step before starting the Undo bar.
     act(() => {
       approveBtn.click();
+    });
+    expect(container.querySelector('[data-testid="inbox-approve-safe-confirm"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-undo-bar"]')).toBeNull();
+    expect(onApproveSafe).not.toHaveBeenCalled();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-approve-safe-confirm-btn"]')!.click();
     });
 
     const undoBar = container.querySelector<HTMLElement>('[data-testid="inbox-undo-bar"]')!;
@@ -448,5 +456,143 @@ describe('UnifiedInboxView', () => {
     expect(container.querySelector<HTMLButtonElement>('[data-testid="inbox-approve-safe-btn"]')!.disabled).toBe(true);
     const secondaryButtons = Array.from(container.querySelectorAll('[data-testid="inbox-card-secondary-btn"]'));
     expect(secondaryButtons.some((btn) => btn.textContent?.includes('Snooze'))).toBe(false);
+  });
+
+  test('Enter opens the focused inbox item and ignores editable targets and native controls', () => {
+    const onOpenItem = vi.fn();
+    const agents: AgentState[] = [
+      {
+        agentId: 'a1',
+        taskId: 't1',
+        taskName: 'First task',
+        events: [],
+        anomaly: {
+          agentId: 'a1',
+          type: 'api_error',
+          severity: 'warning',
+          explanation: 'Rate limit hit',
+          detectedAt: new Date(NOW - 30_000),
+        },
+      },
+      {
+        agentId: 'a2',
+        taskId: 't2',
+        taskName: 'Second task',
+        events: [],
+        anomaly: {
+          agentId: 'a2',
+          type: 'stale_agent',
+          severity: 'warning',
+          explanation: 'Idle',
+          detectedAt: new Date(NOW - 20_000),
+        },
+      },
+    ];
+
+    act(() => {
+      root.render(<UnifiedInboxView agents={agents} onOpenItem={onOpenItem} nowMs={NOW} />);
+    });
+
+    const view = container.querySelector<HTMLElement>('[data-testid="unified-inbox-view"]')!;
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    expect(onOpenItem).toHaveBeenCalledTimes(1);
+    expect(onOpenItem.mock.calls[0][0].title).toBe('Second task');
+
+    // Editable target must never open item.
+    const input = document.createElement('input');
+    view.appendChild(input);
+    onOpenItem.mockClear();
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    expect(onOpenItem).not.toHaveBeenCalled();
+
+    // Native button inside list keeps its own Enter behavior.
+    const btn = container.querySelector<HTMLButtonElement>('[data-testid="inbox-card-checkbox"]')!;
+    act(() => {
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    expect(onOpenItem).not.toHaveBeenCalled();
+  });
+
+  test('single-item Skip uses 10s hover-paused Undo toast and clears timer cleanly on unmount', () => {
+    const onDismissItems = vi.fn();
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          lucyNotices={[{ id: 'n-skip', summary: 'Check summary', riskLevel: 'low' }]}
+          onDismissItems={onDismissItems}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    const skipBtn = container.querySelector<HTMLButtonElement>('[data-testid="inbox-card-skip-btn"]')!;
+    act(() => {
+      skipBtn.click();
+    });
+    const undoBar = container.querySelector<HTMLElement>('[data-testid="inbox-undo-bar"]')!;
+    expect(undoBar).not.toBeNull();
+    expect(undoBar.textContent).toContain('Skipped "Check summary"');
+
+    // Hover pauses the 10s timer.
+    act(() => {
+      undoBar.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(onDismissItems).not.toHaveBeenCalled();
+
+    // Unmount cleans up pending undo timer cleanly.
+    act(() => {
+      root.unmount();
+    });
+    act(() => {
+      vi.advanceTimersByTime(20_000);
+    });
+    expect(onDismissItems).not.toHaveBeenCalled();
+    // Re-create root so afterEach unmount stays clean.
+    root = createRoot(container);
+  });
+
+  test('batch Approve safe confirmation can be cancelled with Cancel button or Escape', () => {
+    const onApproveSafe = vi.fn();
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          lucyNotices={[{ id: 'n1', summary: 'Safe note', riskLevel: 'low' }]}
+          onApproveSafe={onApproveSafe}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-approve-safe-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="inbox-approve-safe-confirm"]')).not.toBeNull();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-approve-safe-cancel-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="inbox-approve-safe-confirm"]')).toBeNull();
+    expect(onApproveSafe).not.toHaveBeenCalled();
+
+    // Re-open and cancel via Escape.
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-approve-safe-btn"]')!.click();
+    });
+    const view = container.querySelector<HTMLElement>('[data-testid="unified-inbox-view"]')!;
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('[data-testid="inbox-approve-safe-confirm"]')).toBeNull();
+    expect(onApproveSafe).not.toHaveBeenCalled();
   });
 });

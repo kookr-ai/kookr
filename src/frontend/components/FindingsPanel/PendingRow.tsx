@@ -3,7 +3,7 @@ import type { AgentState, ClientMessage } from '../../../shared/protocol.js';
 import { track } from '../../telemetry.js';
 import { useKookrStore } from '../../store/useStore.js';
 import type { SchedulePrefill } from '../SchedulesDialog.js';
-import { Tooltip } from '../Tooltip.js';
+import { Tooltip, formatTooltipPreview } from '../Tooltip.js';
 import { TaskIdCopyButton } from '../TaskIdCopyButton.js';
 import { CoordinatorTaskChipView, coordinatorChipForTask } from '../CoordinatorSurfaces.js';
 import { ChildRollupPill } from '../RelatedTasksSection.js';
@@ -29,7 +29,7 @@ export function PendingRow({ agent, selected, send, onSchedulePlaybook }: {
     useKookrStore.getState().selectAgent(agent.agentId, agent.taskId);
   }
   return (
-    <Tooltip text={agent.description}>
+    <Tooltip text={formatTooltipPreview(agent.description)}>
       <div
         className={`pending-row${selected ? ' selected' : ''}`}
         onClick={selectPendingAgent}

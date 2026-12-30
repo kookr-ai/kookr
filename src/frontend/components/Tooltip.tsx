@@ -24,8 +24,51 @@ export interface TooltipPosition {
 }
 
 const MAX_TOOLTIP_CHARS = 600;
+const DEFAULT_TOOLTIP_PREVIEW_MAX_CHARS = 240;
 const HOVER_DELAY_MS = 450;
 const SAFE_INSET_PX = 8;
+
+/**
+ * Returns true when the primary input supports true hover with a fine pointer.
+ * Defaults to true in SSR or test environments without `window.matchMedia` so
+ * desktop behavior remains unchanged.
+ */
+export function supportsHoverTooltip(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return true;
+  }
+  return window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+}
+
+/**
+ * Clean raw markdown task descriptions for plain-text tooltips: strips leading
+ * heading markers (e.g. `## Objective`), blockquotes, list bullets, and inline
+ * emphasis/code delimiters, collapses extra whitespace, and clamps length.
+ */
+export function formatTooltipPreview(
+  text: string | undefined,
+  maxChars: number = DEFAULT_TOOLTIP_PREVIEW_MAX_CHARS,
+): string | undefined {
+  if (!text) return undefined;
+  const cleaned = text
+    .replace(/\r\n/g, '\n')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .join('\n')
+    .trim();
+  if (!cleaned) return undefined;
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, maxChars).trimEnd()}...`;
+}
 
 function compactTooltipText(text: string): string {
   if (text.length <= MAX_TOOLTIP_CHARS) return text;
@@ -113,6 +156,7 @@ export function Tooltip({ text, children }: TooltipProps) {
   const timerRef = useRef<ReturnType<typeof setTimeout>>(null);
   const hoveredRef = useRef(false);
   const focusedRef = useRef(false);
+  const suppressFocusOpenRef = useRef(false);
   const triggerRectRef = useRef<RectLike | null>(null);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const tooltipId = useId();
@@ -207,8 +251,13 @@ export function Tooltip({ text, children }: TooltipProps) {
     <>
       {React.cloneElement(children, {
         'aria-describedby': describedBy,
+        onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
+          childProps.onPointerDown?.(event);
+          suppressFocusOpenRef.current = event.pointerType === 'touch' || event.pointerType === 'pen';
+        },
         onMouseEnter: (event: React.MouseEvent<HTMLElement>) => {
           childProps.onMouseEnter?.(event);
+          if (!supportsHoverTooltip()) return;
           hoveredRef.current = true;
           show(event);
         },
@@ -224,16 +273,22 @@ export function Tooltip({ text, children }: TooltipProps) {
         },
         onFocus: (event: React.FocusEvent<HTMLElement>) => {
           childProps.onFocus?.(event);
+          if (suppressFocusOpenRef.current) {
+            suppressFocusOpenRef.current = false;
+            return;
+          }
           focusedRef.current = true;
           show(event);
         },
         onBlur: (event: React.FocusEvent<HTMLElement>) => {
           childProps.onBlur?.(event);
+          suppressFocusOpenRef.current = false;
           focusedRef.current = false;
           if (!hoveredRef.current) hide();
         },
         onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
           childProps.onKeyDown?.(event);
+          suppressFocusOpenRef.current = false;
           if (event.key === 'Escape') hide();
         },
       })}

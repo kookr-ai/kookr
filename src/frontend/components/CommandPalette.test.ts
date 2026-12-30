@@ -427,6 +427,9 @@ describe('CommandPalette', () => {
     // Zero OS magnifying-glass emoji; inline SVG used instead.
     expect(container.textContent).not.toContain('🔍');
     expect(container.querySelector('.cmd-input-mag svg')).not.toBeNull();
+    expect(container.querySelector('.cmd-left-pane')?.classList.contains('scroll-pane-shell')).toBe(true);
+    expect(container.querySelector('.cmd-body')?.classList.contains('scroll-pane-body')).toBe(true);
+    expect(container.querySelector('.cmd-chords-footer')?.classList.contains('scroll-pane-foot')).toBe(true);
     expect(container.querySelector('[data-testid="cmd-route-chords"]')?.textContent).toContain('g h');
     expect(container.querySelector('[data-testid="cmd-route-chords"]')?.textContent).toContain('g i');
 

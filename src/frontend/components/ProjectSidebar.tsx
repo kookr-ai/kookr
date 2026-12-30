@@ -7,6 +7,8 @@ import type { ProjectSummary } from '../../shared/protocol.js';
 import { Tooltip } from './Tooltip.js';
 import { formatCost } from '../presentation.js';
 import { isTerminalStatus } from '../../shared/contracts/task-status.js';
+import { assignMonogram, stripRepoOwner } from './command-palette-model.js';
+import { ScrollPanel, ScrollPanelBody } from './ui/ScrollPanel.js';
 
 type DropPosition = 'before' | 'after';
 
@@ -146,6 +148,8 @@ function ProjectContextMenu({
 
 function ProjectIcon({
   summary,
+  displayLabel,
+  monogram,
   selected,
   pinned,
   muted,
@@ -159,6 +163,8 @@ function ProjectIcon({
   dragActive,
 }: {
   summary: ProjectSummary;
+  displayLabel: string;
+  monogram: string;
   selected: boolean;
   pinned: boolean;
   muted: boolean;
@@ -171,10 +177,6 @@ function ProjectIcon({
   onDrop: (event: React.DragEvent<HTMLButtonElement>) => void;
   dragActive: boolean;
 }) {
-  const parts = summary.displayName.split('/');
-  const orgChar = parts.length > 1 ? (parts[0]?.charAt(0) ?? '') : '';
-  const repoChar = parts[parts.length - 1]?.charAt(0) ?? '?';
-  const letter = (orgChar + repoChar).toUpperCase() || '?';
   const hasFindings = summary.findingCount > 0;
   const isActive = summary.activeAgents > 0;
   const taskLoad = getTaskLoad(summary.activeAgents, summary.stalledAgents ?? 0);
@@ -225,9 +227,9 @@ function ProjectIcon({
         onKeyDown={onKeyDown}
         type="button"
       >
-        <span className="project-icon-letter">{letter}</span>
+        <span className="project-icon-letter">{monogram}</span>
         <span className={`project-nav-dot color-${summary.color}`} aria-hidden="true" />
-        <span className="project-nav-name">{summary.displayName}</span>
+        <span className="project-nav-name">{displayLabel}</span>
         {hasFindings && (
           <span className="project-icon-badge anomaly">{summary.findingCount}</span>
         )}
@@ -582,6 +584,30 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
     }
     return rowMap;
   }, [projectSidebarRows]);
+  const hiddenProjectCount = useMemo(
+    () => projectSidebarRows.filter((row) => row.hidden && !row.offline).length,
+    [projectSidebarRows],
+  );
+  // Strip owner prefixes (e.g. `jeanibarz/foo` -> `foo`) and assign collision-free
+  // monograms in sorted order without deduplicating rows keyed by `summary.project`.
+  const projectDisplayMeta = useMemo(() => {
+    const parsed = visibleProjectSummaries.map((summary) => ({
+      project: summary.project,
+      identity: stripRepoOwner(summary.displayName, summary.project),
+    }));
+    const ordered = [...parsed].sort((a, b) => (
+      a.identity.name.localeCompare(b.identity.name) || a.project.localeCompare(b.project)
+    ));
+    const used = new Set<string>();
+    const meta = new Map<string, { displayLabel: string; monogram: string }>();
+    for (const entry of ordered) {
+      meta.set(entry.project, {
+        displayLabel: entry.identity.name,
+        monogram: assignMonogram(entry.identity.name, used),
+      });
+    }
+    return meta;
+  }, [visibleProjectSummaries]);
 
   const pinnedSummaries = useMemo(
     () => visibleProjectSummaries.filter((summary) => visibleRowMap.get(summary.project)?.pinned),
@@ -796,11 +822,14 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
       isDragTarget ? `project-sidebar-drop-target ${dragTarget.position}` : '',
       tuckIdle && isIdleProject(summary, pinned) ? 'project-nav-idle' : '',
     ].filter(Boolean).join(' ');
+    const displayMeta = projectDisplayMeta.get(summary.project);
 
     return (
       <div key={summary.project} className={targetClass || undefined}>
         <ProjectIcon
           summary={summary}
+          displayLabel={displayMeta?.displayLabel ?? summary.displayName}
+          monogram={displayMeta?.monogram ?? '?'}
           pinned={pinned}
           muted={projectMute.isMuted(summary.project)}
           selected={selectedProject === summary.project}
@@ -837,69 +866,91 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
   }
 
   return (
-    <nav className={`project-sidebar${labelled ? ' labelled' : ''} kookr-tour-target-layout`} data-testid="project-sidebar" aria-label={labelled && labelledLayoutWide ? 'Queues and projects' : 'Projects'}>
-      {queues && (
-        <div className="project-nav-queues">
-          <NavQueue id="needs-you" label="Needs you" count={queues.needsYou} need={queues.needsYou > 0} onClick={queues.onNeedsYou} />
-          <NavQueue id="working" label="Working" count={queues.working} onClick={queues.onWorking} />
-          <NavQueue id="finished" label="Finished" count={queues.finished} onClick={queues.onFinished} />
-          <NavQueue id="scheduled" label="Scheduled" count={enabledScheduleCount} onClick={queues.onScheduled} />
+    <ScrollPanel
+      as="nav"
+      className={`project-sidebar${labelled ? ' labelled' : ''} kookr-tour-target-layout`}
+      data-testid="project-sidebar"
+      aria-label={labelled && labelledLayoutWide ? 'Queues and projects' : 'Projects'}
+    >
+      <ScrollPanelBody className="project-sidebar-body">
+        {queues && (
+          <div className="project-nav-queues">
+            <NavQueue id="needs-you" label="Needs you" count={queues.needsYou} need={queues.needsYou > 0} onClick={queues.onNeedsYou} />
+            <NavQueue id="working" label="Working" count={queues.working} onClick={queues.onWorking} />
+            <NavQueue id="finished" label="Finished" count={queues.finished} onClick={queues.onFinished} />
+            <NavQueue id="scheduled" label="Scheduled" count={enabledScheduleCount} onClick={queues.onScheduled} />
+          </div>
+        )}
+        <div className="project-nav-heading">Projects</div>
+        <Tooltip text={allTooltipText}>
+          <button
+            aria-label={allAriaLabel}
+            className={[
+              'project-icon',
+              'all',
+              selectedProject === null ? 'selected' : '',
+              atCap ? 'at-cap' : '',
+            ].filter(Boolean).join(' ')}
+            data-testid="project-icon-all"
+            onClick={() => selectProject(null)}
+            onContextMenu={canAdjustCap ? handleAllProjectsAdjust : undefined}
+            onKeyDown={canAdjustCap ? handleAllProjectsKeyDown : undefined}
+            type="button"
+          >
+            <span className="project-icon-letter">*</span>
+            <span className="project-nav-name">All projects</span>
+            <TaskCountBadge taskLoad={allTaskLoad} pendingCount={pendingCount} />
+          </button>
+        </Tooltip>
+
+        <ProjectSidebarFilter value={filterQuery} onChange={setFilterQuery} />
+        <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {filterQuery.trim() === ''
+            ? ''
+            : `${filteredPinnedSummaries.length + filteredUnpinnedSummaries.length} of ${visibleProjectSummaries.length} projects${hiddenProjectCount > 0 ? ` (${hiddenProjectCount} hidden of ${projectSummaries.length} total)` : ''}`}
+        </span>
+
+        <div className="project-sidebar-section">
+          {filteredPinnedSummaries.map((summary) => renderProject(summary, true))}
+          {renderSectionDropZone(true)}
         </div>
-      )}
-      <div className="project-nav-heading">Projects</div>
-      <Tooltip text={allTooltipText}>
-        <button
-          aria-label={allAriaLabel}
-          className={[
-            'project-icon',
-            'all',
-            selectedProject === null ? 'selected' : '',
-            atCap ? 'at-cap' : '',
-          ].filter(Boolean).join(' ')}
-          data-testid="project-icon-all"
-          onClick={() => selectProject(null)}
-          onContextMenu={canAdjustCap ? handleAllProjectsAdjust : undefined}
-          onKeyDown={canAdjustCap ? handleAllProjectsKeyDown : undefined}
-          type="button"
-        >
-          <span className="project-icon-letter">*</span>
-          <span className="project-nav-name">All projects</span>
-          <TaskCountBadge taskLoad={allTaskLoad} pendingCount={pendingCount} />
-        </button>
-      </Tooltip>
 
-      <ProjectSidebarFilter value={filterQuery} onChange={setFilterQuery} />
-      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-        {filterQuery.trim() === ''
-          ? ''
-          : `${filteredPinnedSummaries.length + filteredUnpinnedSummaries.length} of ${visibleProjectSummaries.length} projects`}
-      </span>
+        {filteredPinnedSummaries.length > 0 && filteredUnpinnedSummaries.length > 0 && (
+          <div className="project-sidebar-divider" />
+        )}
 
-      <div className="project-sidebar-section">
-        {filteredPinnedSummaries.map((summary) => renderProject(summary, true))}
-        {renderSectionDropZone(true)}
-      </div>
+        <div className="project-sidebar-section">
+          {filteredUnpinnedSummaries.map((summary) => renderProject(summary, false))}
+          {renderSectionDropZone(false)}
+        </div>
 
-      {filteredPinnedSummaries.length > 0 && filteredUnpinnedSummaries.length > 0 && (
-        <div className="project-sidebar-divider" />
-      )}
+        {!filterActive && idleProjectCount > 0 && (
+          <button
+            type="button"
+            className="project-nav-idle-toggle"
+            data-testid="project-nav-idle-toggle"
+            aria-expanded={showIdleProjects}
+            onClick={() => setShowIdleProjects((shown) => !shown)}
+          >
+            {showIdleProjects
+              ? 'Hide idle projects'
+              : hiddenProjectCount > 0
+                ? `All ${visibleProjectSummaries.length} visible projects`
+                : `All ${visibleProjectSummaries.length} projects`}
+          </button>
+        )}
 
-      <div className="project-sidebar-section">
-        {filteredUnpinnedSummaries.map((summary) => renderProject(summary, false))}
-        {renderSectionDropZone(false)}
-      </div>
-
-      {!filterActive && idleProjectCount > 0 && (
-        <button
-          type="button"
-          className="project-nav-idle-toggle"
-          data-testid="project-nav-idle-toggle"
-          aria-expanded={showIdleProjects}
-          onClick={() => setShowIdleProjects((shown) => !shown)}
-        >
-          {showIdleProjects ? 'Hide idle projects' : `All ${visibleProjectSummaries.length} projects`}
-        </button>
-      )}
+        {!filterActive && hiddenProjectCount > 0 && (
+          <button
+            type="button"
+            className="project-sidebar-hidden-note"
+            data-testid="project-sidebar-hidden-count"
+            onClick={onManage}
+          >
+            {visibleProjectSummaries.length} shown · {hiddenProjectCount} hidden ({projectSummaries.length} total)
+          </button>
+        )}
+      </ScrollPanelBody>
 
       <div className="project-sidebar-spacer" />
       <OrganizerButton onManage={onManage} />
@@ -948,6 +999,6 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
           onClose={closeMenu}
         />
       )}
-    </nav>
+    </ScrollPanel>
   );
 }

@@ -749,6 +749,20 @@ export interface LessonYieldStatus {
   buckets: LessonYieldBucketCounts;
 }
 
+/**
+ * Slim projection of `GET /api/health.controlPlane` (issue #2798) preserved
+ * client-side so parity and freshness checks fail closed when `/api/health` is
+ * degraded, serving a last-good snapshot, or unavailable.
+ */
+export interface ControlPlaneHealthStatus {
+  collectionStatus: 'ok' | 'degraded' | 'unavailable';
+  source: 'live' | 'last-good' | 'unavailable';
+  lastGoodAt: string | null;
+  lastGoodAgeMs: number | null;
+  timedOutComponents: string[];
+  erroredComponents: string[];
+}
+
 export interface OpsHealthPayload {
   prodSmokeTick?: ProdSmokeTickStatus | null;
   resourceWatchdog?: ResourceWatchdogStatus | null;
@@ -760,6 +774,10 @@ export interface OpsHealthPayload {
   timerHealth?: TimerHealthStatus | null;
   taskNamer?: TaskNamerStatus | null;
   unavailableAgents?: UnavailableAgentStatus[] | null;
+  controlPlane?: ControlPlaneHealthStatus | null;
+  healthCacheAgeMs?: number | null;
+  healthReceivedAtMs?: number | null;
+  healthError?: string | null;
 }
 
 export interface SystemStatusSlice {
@@ -795,6 +813,14 @@ export interface SystemStatusSlice {
    * `/api/health.agentAvailability`. Null on an older server.
    */
   unavailableAgents: UnavailableAgentStatus[] | null;
+  /** Control-plane collection verdict from `/api/health.controlPlane`. */
+  controlPlane: ControlPlaneHealthStatus | null;
+  /** Server-reported `/api/health` response cache age in ms when provided. */
+  healthCacheAgeMs: number | null;
+  /** Client epoch-ms timestamp of the latest successful `/api/health` poll. */
+  healthReceivedAtMs: number | null;
+  /** Last `/api/health` HTTP, network, or parse error; cleared on recovery. */
+  healthError: string | null;
 
   /** Latest machine + fleet vitals sample; `null` until the first one arrives (or on an older server). */
   fleetVitals: FleetVitalsSample | null;

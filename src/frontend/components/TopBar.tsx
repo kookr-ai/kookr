@@ -666,7 +666,7 @@ export function TopBar({
             />
             {deploying ? <span className="deploy-spinner" /> : worstOf.tier !== 'ok' ? <HealthTierIcon tier={worstOf.tier} /> : null}
             <span className="system-indicator-label">
-              {compact ? (worstOf.tier === 'ok' ? 'OK' : worstOf.tier === 'critical' ? 'Down' : 'Warn') : worstOf.label}
+              {compact ? (worstOf.tier === 'ok' ? 'OK' : worstOf.tier === 'critical' ? 'Down' : 'Degraded') : worstOf.label}
             </span>
             {quietNotes.soundMuted && (
               <span className="system-muted-glyph" data-testid="system-muted-glyph" aria-hidden="true">

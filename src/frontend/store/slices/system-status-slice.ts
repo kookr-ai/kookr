@@ -29,6 +29,10 @@ export function createSystemStatusSlice(set: StoreSet): SystemStatusSlice {
     timerHealth: null,
     taskNamer: null,
     unavailableAgents: null,
+    controlPlane: null,
+    healthCacheAgeMs: null,
+    healthReceivedAtMs: null,
+    healthError: null,
 
     handleResourceStatus: (status, receivedAtMs = Date.now()) => {
       set({
@@ -93,6 +97,18 @@ export function createSystemStatusSlice(set: StoreSet): SystemStatusSlice {
       }
       if ('unavailableAgents' in payload) {
         next.unavailableAgents = payload.unavailableAgents ?? null;
+      }
+      if ('controlPlane' in payload) {
+        next.controlPlane = payload.controlPlane ?? null;
+      }
+      if ('healthCacheAgeMs' in payload) {
+        next.healthCacheAgeMs = payload.healthCacheAgeMs ?? null;
+      }
+      if ('healthReceivedAtMs' in payload) {
+        next.healthReceivedAtMs = payload.healthReceivedAtMs ?? null;
+      }
+      if ('healthError' in payload) {
+        next.healthError = payload.healthError ?? null;
       }
       if (Object.keys(next).length > 0) set(next);
     },

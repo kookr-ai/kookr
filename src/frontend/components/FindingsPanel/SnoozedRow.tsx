@@ -3,7 +3,7 @@ import type { AgentState, ClientMessage } from '../../../shared/protocol.js';
 import { track } from '../../telemetry.js';
 import { useKookrStore } from '../../store/useStore.js';
 import { useVisibleInterval } from '../../hooks/useVisibleInterval.js';
-import { Tooltip } from '../Tooltip.js';
+import { Tooltip, formatTooltipPreview } from '../Tooltip.js';
 import { TaskIdCopyButton } from '../TaskIdCopyButton.js';
 import { ChildRollupPill } from '../RelatedTasksSection.js';
 import { agentProjectLabel, agentProjectColor } from './shared.js';
@@ -49,7 +49,7 @@ export function SnoozedRow({ agent, selected, send }: {
   }
 
   return (
-    <Tooltip text={agent.description}>
+    <Tooltip text={formatTooltipPreview(agent.description)}>
       <div
         className={`snoozed-row${selected ? ' selected' : ''}`}
         onClick={selectSnoozedAgent}

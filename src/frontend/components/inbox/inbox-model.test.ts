@@ -9,6 +9,8 @@ import type {
 import type { PausedSchedulesStatus, TaskGitHub } from '../../store/store-types.js';
 import {
   buildUnifiedInboxItems,
+  formatEntityLabel,
+  formatOptionCtaLabel,
   formatReconciliationLine,
   humanizeInboxSummary,
   isSafeBatchItem,
@@ -336,5 +338,68 @@ describe('inbox-model', () => {
     expect(isSafeBatchItem({ ...base, summary: 'Kill stalled process immediately' })).toBe(false);
     expect(isSafeBatchItem({ ...base, riskLevel: 'elevated' })).toBe(false);
     expect(isSafeBatchItem({ ...base, severity: 'critical' })).toBe(false);
+  });
+
+  test('formatOptionCtaLabel avoids mid-word truncation and raw UUIDs', () => {
+    expect(formatOptionCtaLabel('Approve')).toBe('Accept Approve');
+    expect(formatOptionCtaLabel('Promote Wave 0 default hyperparameters immediately')).toBe(
+      'Accept Promote Wave 0 default…',
+    );
+    expect(formatOptionCtaLabel('550e8400-e29b-41d4-a716-446655440000')).toBe('Review');
+    expect(formatOptionCtaLabel('supercalifragilisticexpialidociouslongoption')).toBe('Review');
+  });
+
+  test('replaces raw UUID fallback labels across findings, asks, and permission cards', () => {
+    const rawUuid = '550e8400-e29b-41d4-a716-446655440000';
+    expect(formatEntityLabel(undefined, rawUuid, 'Untitled task')).toBe('Untitled task');
+    expect(formatEntityLabel(`task-${rawUuid}`, rawUuid, 'Untitled task')).toBe('Untitled task');
+    expect(formatEntityLabel('Readable task', rawUuid, 'Untitled task')).toBe('Readable task');
+
+    const result = buildUnifiedInboxItems({
+      agents: [
+        makeAgent({
+          agentId: rawUuid,
+          taskId: `task-${rawUuid}`,
+          taskName: undefined,
+          anomaly: {
+            agentId: rawUuid,
+            type: 'stale_agent',
+            severity: 'warning',
+            explanation: 'No output',
+            detectedAt: new Date(NOW - 5_000),
+          },
+        }),
+      ],
+      asks: [
+        makeAsk({
+          id: 'ask-uuid',
+          taskId: rawUuid,
+          taskName: undefined,
+          taskEnded: true,
+          options: ['Promote Wave 0 default hyperparameters immediately'],
+          expiresAt: NOW + 3_600_000,
+        }),
+      ],
+      permissionCards: [
+        {
+          promptId: 'perm-uuid',
+          taskId: rawUuid,
+          agentId: rawUuid,
+          taskName: undefined,
+          toolName: 'Bash',
+          command: 'ls',
+          since: NOW - 1_000,
+        },
+      ],
+      nowMs: NOW,
+    });
+
+    for (const item of result.items) {
+      expect(item.title).not.toContain(rawUuid);
+      expect(item.summary).not.toContain(rawUuid);
+    }
+    const opinion = result.items.find((item) => item.id === 'opinion:ask-uuid');
+    expect(opinion?.primaryActionLabel).toBe('Accept Promote Wave 0 default…');
+    expect(opinion?.summary).toContain('Untitled task');
   });
 });

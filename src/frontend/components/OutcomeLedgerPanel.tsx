@@ -17,6 +17,7 @@ import { AVAILABLE_AGENT_TYPES } from '../../shared/contracts/agent-types.js';
 import { getOutcomeLedger } from '../api/index.js';
 import { formatCost, formatTokens } from '../presentation.js';
 import { loadOutcomeScoreboardPrefs, saveOutcomeScoreboardPrefs } from '../store/outcome-scoreboard-prefs.js';
+import { Icon } from './ui/index.js';
 
 /**
  * Below this many terminal tasks, a per-agent completion rate is drawn from too
@@ -186,7 +187,21 @@ export function OutcomeLedgerPanel({
         data.summary.completedTaskCount,
         data.summary.totalKnownCostUsd,
         data.quality.costKnownTasks,
+        data.quality.costCoverage,
       );
+  const knownCostLabel = data == null
+    ? 'Unpriced'
+    : formatKnownCostValue(
+        data.summary.totalKnownCostUsd,
+        data.quality.costKnownTasks,
+        data.quality.costCoverage,
+        data.quality.missingCostTasks > 0 ? data.quality.missingCostTasks : data.summary.taskCount,
+      );
+  const knownCostDetail = data == null
+    ? undefined
+    : data.quality.costKnownTasks > 0 && data.quality.costCoverage !== 0 && data.quality.missingCostTasks > 0
+      ? `${pct(data.quality.costCoverage)} coverage · ${data.quality.missingCostTasks} unpriced`
+      : `${pct(data.quality.costCoverage)} coverage`;
 
   // Client-side CSV export of the scoreboard's headline summary, per-agent
   // rows, and flagged task-audit rows (#3000) — no new server route, mirroring
@@ -257,11 +272,14 @@ export function OutcomeLedgerPanel({
                 <span className="outcome-readiness-label">{readinessLabel(data.readiness)}</span>
                 <span>{data.notes[0]}</span>
               </div>
-              <div className="outcome-metrics-grid">
+              <div
+                className="outcome-metrics-grid"
+                data-metric-count={costPerCompleted != null ? 10 : 9}
+              >
                 <Metric label="tasks" value={String(data.summary.taskCount)} />
                 <Metric label="completed" value={formatRate(data.summary.completionRate)} detail={`${data.summary.completedTaskCount}/${data.summary.terminalTaskCount}`} delta={comparisonDelta(data.comparison, 'completionRate')} timeWindow={data.window.value} />
                 <Metric label="PRs" value={String(data.summary.prTaskCount)} detail={`${data.summary.prTaskCount}/${data.summary.taskCount}`} />
-                <Metric label="known cost" value={formatMoney(data.summary.totalKnownCostUsd)} detail={`${pct(data.quality.costCoverage)} coverage`} delta={comparisonDelta(data.comparison, 'costCoverage')} timeWindow={data.window.value} />
+                <Metric label="known cost" value={knownCostLabel} detail={knownCostDetail} />
                 {costPerCompleted != null && (
                   <Metric
                     label="$ / completed"
@@ -372,7 +390,7 @@ function Metric({ label, value, detail, delta, timeWindow }: {
 // per-metric badge, and the standalone ComparisonNote explains why instead.
 function comparisonDelta(
   comparison: OutcomeLedgerComparison,
-  metric: 'completionRate' | 'verificationCoverage' | 'thumbsUpRate' | 'costCoverage',
+  metric: 'completionRate' | 'verificationCoverage' | 'thumbsUpRate',
 ): OutcomeLedgerMetricDelta | null {
   return comparison.available ? comparison[metric] : null;
 }
@@ -492,7 +510,12 @@ function AgentScoreboard({ rows }: { rows: OutcomeLedgerByAgentRow[] }): React.R
               <th scope="col">median</th>
               <th scope="col">p95</th>
               <th scope="col">known cost</th>
-              <th scope="col">👍</th>
+              <th scope="col">
+                <span className="outcome-inline-icon">
+                  <Icon name="thumbs-up" size={16} />
+                  <span>up %</span>
+                </span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -522,7 +545,8 @@ function AgentScoreboardRow({ row }: { row: OutcomeLedgerByAgentRow }): React.Re
       <td>{formatMs(row.medianDurationMs)}</td>
       <td>{formatMs(row.p95DurationMs)}</td>
       <td>
-        {formatMoney(row.totalKnownCostUsd)} <span className="outcome-agent-detail">{pct(row.costCoverage)} cov</span>
+        {formatAgentKnownCost(row)}{' '}
+        <span className="outcome-agent-detail">{pct(row.costCoverage)} cov</span>
       </td>
       {/*
         Feedback votes can never exceed terminal tasks, so a low-sample agent
@@ -692,14 +716,17 @@ function formatRate(value: number | null): string {
  *
  * A thumbs-up *rate* from one vote looks the same as a rate from fifty. When
  * there are no votes at all, refuse to show a percentage — including a
- * transported 100% — so an empty sample cannot masquerade as a strong signal.
+ * transported 100% — and below `MIN_AGENT_SAMPLE` (5) withhold the percentage
+ * headline so small samples cannot masquerade as strong signals.
  */
 function formatFeedbackHeadline(
   thumbsUp: number,
   thumbsDown: number,
   thumbsUpRate: number | null,
 ): string {
-  if (thumbsUp + thumbsDown === 0) return 'unknown';
+  const n = thumbsUp + thumbsDown;
+  if (n === 0) return 'unknown';
+  if (n < MIN_AGENT_SAMPLE) return `${thumbsUp}/${n} (low sample)`;
   return formatRate(thumbsUpRate);
 }
 
@@ -708,8 +735,8 @@ function formatFeedbackHeadline(
  *
  * Pair the headline rate with the absolute up/down split and n so a "100%"
  * cannot hide a 1-vote sample — the same discipline Cost Comparison already
- * applies. Zero votes → `n=0` and no thumbs glyphs (nothing to split);
- * coverage stays so the share of tasks with any vote is still visible.
+ * applies. Zero votes → `n=0`; coverage stays so the share of tasks with any
+ * vote is still visible. Uses crisp plain text instead of OS emoji glyphs.
  */
 function formatFeedbackDetail(
   thumbsUp: number,
@@ -717,7 +744,7 @@ function formatFeedbackDetail(
   coverage: number | null,
 ): string {
   const n = thumbsUp + thumbsDown;
-  const sample = n === 0 ? 'n=0' : `👍 ${thumbsUp} / 👎 ${thumbsDown} · n=${n}`;
+  const sample = n === 0 ? 'n=0' : `${thumbsUp} up / ${thumbsDown} down · n=${n}`;
   return `${sample} · ${pct(coverage)} coverage`;
 }
 
@@ -725,8 +752,42 @@ function pct(value: number | null): string {
   return value == null ? 'unknown' : `${Math.round(value * 100)}%`;
 }
 
-function formatMoney(value: number): string {
+function formatMoney(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return 'Unpriced';
   return `$${value.toFixed(2)}`;
+}
+
+function formatUnpricedCount(runCount: number): string {
+  return runCount > 0 ? `Unpriced (${runCount} ${runCount === 1 ? 'run' : 'runs'})` : 'Unpriced';
+}
+
+function formatKnownCostValue(
+  totalKnownCostUsd: number | null | undefined,
+  costKnownTasks: number,
+  costCoverage: number | null,
+  unpricedRunCount: number,
+): string {
+  if (
+    totalKnownCostUsd == null
+    || !Number.isFinite(totalKnownCostUsd)
+    || costKnownTasks <= 0
+    || costCoverage === 0
+    || costCoverage === null
+  ) {
+    return formatUnpricedCount(unpricedRunCount);
+  }
+  return formatMoney(totalKnownCostUsd);
+}
+
+function formatAgentKnownCost(row: OutcomeLedgerByAgentRow): string {
+  const unpriced =
+    row.totalKnownCostUsd == null
+    || !Number.isFinite(row.totalKnownCostUsd)
+    || row.costCoverage === 0
+    || row.costCoverage === null
+    || (row.agentType === 'agy-cli' && row.totalKnownCostUsd <= 0);
+  if (unpriced) return formatUnpricedCount(row.taskCount);
+  return formatMoney(row.totalKnownCostUsd);
 }
 
 /**
@@ -734,16 +795,18 @@ function formatMoney(value: number): string {
  *
  * Returns null when the tile must be omitted: nothing finished, no task has a
  * known cost (a missing total is 0 in the summary — do not treat that as $0
- * spend), or the inputs are non-finite. Callers must not render a $0
- * placeholder for those cases.
+ * spend), cost coverage is zero/unknown, or the inputs are non-finite. Callers
+ * must not render a $0 placeholder for those cases.
  */
 function costPerCompletedUsd(
   completedTaskCount: number,
-  totalKnownCostUsd: number,
+  totalKnownCostUsd: number | null | undefined,
   costKnownTasks: number,
+  costCoverage: number | null,
 ): number | null {
   if (!(completedTaskCount > 0)) return null;
   if (!(costKnownTasks > 0)) return null;
+  if (costCoverage === 0 || costCoverage === null) return null;
   if (typeof totalKnownCostUsd !== 'number' || !Number.isFinite(totalKnownCostUsd)) return null;
   const per = totalKnownCostUsd / completedTaskCount;
   if (!Number.isFinite(per)) return null;

@@ -1,5 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { AgentState } from '../../shared/protocol.js';
+import { computeReceiptVerificationStats } from '../../shared/contracts/completion-receipt.js';
+import { buildReceiptFromAgent } from './CompletionReceiptCard.js';
 import {
   finishedTaskKey,
   groupByAgeBucket,
@@ -31,6 +33,10 @@ export interface FinishedViewProps {
   pendingDeletionTaskIds?: ReadonlySet<string>;
   /** Optional live task ID set gating live-only actions (`Reopen`, `Delete`). */
   liveTaskIds?: ReadonlySet<string>;
+  /** Tasks already signed off by the operator so counts match UnverifiedQueueView. */
+  verifiedTaskIds?: ReadonlySet<string>;
+  /** Tasks waived unverified (excluded from Verified numerator and denominator). */
+  waivedTaskIds?: ReadonlySet<string>;
   /** Invoked when the operator clicks a card or clicks `Open task`. */
   onOpenTask?: (agent: AgentState) => void;
   /** Invoked when the operator clicks `Reopen` on a task. */
@@ -140,6 +146,8 @@ export function FinishedView({
   loading = false,
   pendingDeletionTaskIds,
   liveTaskIds,
+  verifiedTaskIds,
+  waivedTaskIds,
   onOpenTask,
   onReopenTask,
   onRetryTask,
@@ -231,17 +239,17 @@ export function FinishedView({
     return liveTaskIds ? Boolean(agent.taskId && liveTaskIds.has(agent.taskId)) : true;
   };
 
-  const unverifiedCount = useMemo(() => {
-    let count = 0;
-    for (const agent of orderedAgents) {
-      const gh = agent.taskId ? githubState?.[agent.taskId] : undefined;
-      const badges = deriveSignalBadges(agent, gh, nowMs);
-      if (badges.some((badge) => badge.id === 'receipt' && (badge.label === 'unverified' || badge.label === 'missing-digest'))) {
-        count += 1;
-      }
-    }
-    return count;
-  }, [orderedAgents, githubState, nowMs]);
+  const receiptStats = useMemo(() => {
+    return computeReceiptVerificationStats(
+      orderedAgents.map((agent) => {
+        const gh = agent.taskId ? githubState?.[agent.taskId] : undefined;
+        const operatorVerified = Boolean(agent.taskId && verifiedTaskIds?.has(agent.taskId));
+        const receipt = buildReceiptFromAgent(agent, gh, { operatorVerified });
+        const waived = Boolean(agent.taskId && waivedTaskIds?.has(agent.taskId));
+        return { status: receipt.status, waived };
+      }),
+    );
+  }, [orderedAgents, githubState, verifiedTaskIds, waivedTaskIds]);
 
   const liveSelectedIds = useMemo(() => {
     const candidateIds = selectedIds.size > 0
@@ -742,9 +750,9 @@ export function FinishedView({
               {agents.length} / {mergedIds.length}
             </span>
             <span className="finished-kpi__sub">
-              {unverifiedCount} unverified · 0.00 CLS skeletons
+              {receiptStats.attention} unverified ({receiptStats.missingDigest}+{receiptStats.unverified}+{receiptStats.failed}) · {receiptStats.verified} verified{receiptStats.waived > 0 ? ` · ${receiptStats.waived} waived` : ''}
             </span>
-            {unverifiedCount > 0 && onOpenUnverifiedQueue && (
+            {receiptStats.attention > 0 && onOpenUnverifiedQueue && (
               <button
                 type="button"
                 className="finished-kpi__action"

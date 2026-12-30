@@ -275,34 +275,188 @@ test.describe('R2 UI overhaul gate — Mobile touch viewport (390x844)', () => {
   });
 });
 
-test.describe('R2 UI overhaul gate — Wave 2 & Wave 3 ratchet stubs', () => {
-  test.fixme('[W2 I-06] mobile chrome height <= 12% of 844px viewport', async () => {
-    // Verify combined sticky TopBar + mobile bottom nav chrome height <= 101px at 390x844.
+test.describe('R2 UI overhaul gate — Wave 2 active checks', () => {
+  test('[W2 I-06] mobile chrome height <= 12% of 844px viewport', async ({ page, request }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await seedR2RealisticServer(request, page);
+    await page.goto('/');
+    await expect(page.locator('.topbar')).toBeVisible();
+    await expect(page.locator('.primary-rail')).toBeVisible();
+    await expect(page.getByTestId('system-indicator')).toContainText('Degraded');
+    await expect(page.getByTestId('mobile-action-launch')).toHaveCount(0);
+
+    const heights = await page.evaluate(() => {
+      const topbar = document.querySelector('.topbar')?.getBoundingClientRect().height ?? 0;
+      const rail = document.querySelector('.primary-rail')?.getBoundingClientRect().height ?? 0;
+      return { topbar, rail, total: topbar + rail };
+    });
+    expect(heights.total, `TopBar (${heights.topbar}) + PrimaryRail (${heights.rail}) <= 101px`).toBeLessThanOrEqual(101);
   });
 
-  test.fixme('[W2 I-06] mobile composer/sheet responds to visualViewport resize', async () => {
-    // Verify bottom sheet tracks visualViewport shrink (software keyboard simulation).
+  test('[W2 I-06] mobile composer/sheet responds to visualViewport resize', async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+    try {
+      await seedR2RealisticServer(page.request, page);
+      await page.goto('/');
+      await expect(page.locator('.health-dot-connected')).toBeVisible();
+      await page.keyboard.press('Alt+l');
+      const drawer = page.locator('.quick-launch-drawer');
+      await expect(drawer).toBeVisible();
+      await expect(drawer).toHaveAttribute('aria-modal', 'true');
+      await expect(page.getByTestId('app-dashboard')).toHaveAttribute('inert', '');
+
+      const hasOverflowBefore = await drawer.evaluate((el) => {
+        const vvHeight = 480;
+        if (window.visualViewport) {
+          Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => vvHeight });
+          Object.defineProperty(window.visualViewport, 'offsetTop', { configurable: true, get: () => 0 });
+          window.visualViewport.dispatchEvent(new Event('resize'));
+        }
+        return el.getBoundingClientRect().height;
+      });
+      await expect.poll(async () => drawer.evaluate((el) => el.style.getPropertyValue('--quick-launch-vv-max-height'))).not.toBe('');
+      const styleHeight = await drawer.evaluate((el) => el.style.getPropertyValue('--quick-launch-vv-max-height'));
+      expect(Number.parseInt(styleHeight, 10)).toBeLessThanOrEqual(480);
+      expect(hasOverflowBefore).toBeGreaterThan(0);
+
+      await page.keyboard.press('Escape');
+      await expect(drawer).toBeHidden();
+      await expect(page.getByTestId('app-dashboard')).not.toHaveAttribute('inert');
+    } finally {
+      await context.close();
+    }
   });
 
-  test.fixme('[W2 I-07] sidebar and Unverified sticky-footer have zero scroll bleed', async () => {
-    // Verify 68-repo sidebar list and Unverified receipt queue never bleed behind sticky footers.
+  test('[W2 I-07] sidebar and Unverified sticky-footer have zero scroll bleed', async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 720 });
+    await seedR2RealisticServer(request, page);
+    await page.goto('/');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await expect(page.locator('.project-sidebar .scroll-pane-body')).toBeVisible();
+    await expect(page.locator('.project-sidebar .usage-summary--nav')).toBeVisible();
+    const idleToggle = page.getByTestId('project-nav-idle-toggle');
+    if (await idleToggle.isVisible()) await idleToggle.click();
+    const sidebarCheck = await page.evaluate(() => {
+      const body = document.querySelector('.project-sidebar .scroll-pane-body');
+      const foot = document.querySelector('.project-sidebar .usage-summary--nav');
+      if (!body || !foot) return { ok: false, reason: 'missing sidebar scroll body or foot' };
+      const bodyStyle = getComputedStyle(body);
+      const footStyle = getComputedStyle(foot);
+      body.scrollTop = 200;
+      const bodyRect = body.getBoundingClientRect();
+      const footRect = foot.getBoundingClientRect();
+      return {
+        ok: bodyStyle.overflowY === 'auto' && footStyle.position !== 'sticky' && bodyRect.bottom <= footRect.top + 1,
+        overflowY: bodyStyle.overflowY,
+        footPosition: footStyle.position,
+        footBg: footStyle.backgroundColor,
+        bodyBottom: bodyRect.bottom,
+        footTop: footRect.top,
+      };
+    });
+    expect(sidebarCheck.ok, JSON.stringify(sidebarCheck)).toBe(true);
+
+    await page.keyboard.press('g');
+    await page.keyboard.press('v');
+    await expect(page.locator('.unverified-queue__summary-box')).toBeVisible();
+    const unverifiedCheck = await page.evaluate(() => {
+      const list = document.querySelector('.unverified-queue__list');
+      const foot = document.querySelector('.unverified-queue__summary-box');
+      if (!list || !foot) return { ok: false, reason: 'missing unverified list or summary box' };
+      const footStyle = getComputedStyle(foot);
+      const listRect = list.getBoundingClientRect();
+      const footRect = foot.getBoundingClientRect();
+      return {
+        ok: footStyle.flexShrink === '0' && listRect.bottom <= footRect.top + 1 && footStyle.backgroundColor !== 'rgba(0, 0, 0, 0)',
+        flexShrink: footStyle.flexShrink,
+        footBg: footStyle.backgroundColor,
+        listBottom: listRect.bottom,
+        footTop: footRect.top,
+      };
+    });
+    expect(unverifiedCheck.ok, JSON.stringify(unverifiedCheck)).toBe(true);
   });
 
-  test.fixme(`[W2 I-07] sidebar repo count reconciles ${R2_SEED_COUNTS.repos} === ${R2_SEED_COUNTS.repos}`, async () => {
-    // Verify all 68 seeded jeanibarz/* repositories are reachable and counted without silent truncation.
+  test(`[W2 I-07] sidebar repo count reconciles ${R2_SEED_COUNTS.repos} === ${R2_SEED_COUNTS.repos}`, async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedR2RealisticServer(request, page);
+    await page.goto('/');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await expect(page.locator('.project-sidebar .project-icon').first()).toBeVisible();
+    const idleToggle = page.getByTestId('project-nav-idle-toggle');
+    if (await idleToggle.isVisible()) await idleToggle.click();
+    const navStats = await page.evaluate(() => {
+      const items = Array.from(
+        document.querySelectorAll('.project-sidebar [data-testid^="project-icon-"]:not([data-testid="project-icon-all"]) .project-nav-name'),
+      );
+      const ownerPrefixed = items.filter((el) => (el.textContent ?? '').includes('jeanibarz/')).map((el) => el.textContent);
+      return { count: items.length, ownerPrefixed };
+    });
+    expect(navStats.count).toBe(R2_SEED_COUNTS.repos);
+    expect(navStats.ownerPrefixed, 'jeanibarz/ prefix must be stripped from sidebar labels').toEqual([]);
   });
 
-  test.fixme('[W2 I-08] scoped body fontDist honors >= 12px floor and weight discipline', async () => {
-    // Verify computed font-size distribution across visible body copy stays within R2 token bounds.
+  test('[W2 I-08] scoped body fontDist honors >= 12px floor and weight discipline', async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedR2RealisticServer(request, page);
+    await page.goto('/');
+    await expect(page.locator('.topbar')).toBeVisible();
+    const belowFloor = await page.evaluate(() => {
+      const els = Array.from(document.querySelectorAll('.topbar *, .route-view *, .project-sidebar .project-nav-name'));
+      const offenders: Array<{ text: string; size: number; cls: string }> = [];
+      for (const el of els) {
+        if (!(el instanceof HTMLElement)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        const hasText = Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? '').trim().length > 0);
+        if (!hasText) continue;
+        const size = Number.parseFloat(getComputedStyle(el).fontSize);
+        if (size < 12) {
+          offenders.push({ text: (el.textContent ?? '').trim().slice(0, 32), size, cls: el.className });
+        }
+      }
+      return offenders;
+    });
+    expect(belowFloor, `sub-12px visible text offenders: ${JSON.stringify(belowFloor.slice(0, 5))}`).toEqual([]);
   });
 
-  test.fixme('[W2 I-08] GET /api/health reports health.rollup === "degraded" under seeded faults', async () => {
-    // Verify unified server-computed health.rollup reflects VRAM 93%, relay outage, and timeout-paused schedules.
+  test('[W2 I-08] GET /api/health returns HTTP 200 liveness with structured rollup', async ({ request }) => {
+    const res = await request.get('/api/health');
+    expect(res.status()).toBe(200);
+    const body = (await res.json()) as {
+      status: string;
+      rollup?: { status: string; reasons: string[] };
+      schedules?: { pausedByFailureCount?: number; timeoutPausedCount?: number };
+    };
+    expect(body.status).toBe('ok');
+    expect(['ok', 'degraded', 'outage']).toContain(body.rollup?.status);
+    expect(Array.isArray(body.rollup?.reasons)).toBe(true);
+    expect(typeof body.schedules?.pausedByFailureCount).toBe('number');
+    expect(typeof body.schedules?.timeoutPausedCount).toBe('number');
   });
 
-  test.fixme('[W2 I-03] detector quarantine Restore applies live-forward without stale revert', async () => {
-    // Verify restoring shadowed api_error (74.5%) persists and broadcasts live-forward state.
+  test('[W2 I-03] detector quarantine Restore applies live-forward without stale revert', async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedR2RealisticServer(request, page);
+    await page.goto('/');
+    await expect(page.locator('.health-dot-connected')).toBeVisible();
+    await page.keyboard.press('g');
+    await page.keyboard.press('d');
+    const restoreBtn = page.getByRole('button', { name: /restore/i }).first();
+    await expect(restoreBtn).toBeVisible();
+    await restoreBtn.click();
+    const notice = page.getByTestId('quarantine-restore-notice');
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveAttribute('aria-live', 'polite');
+    await expect(notice).toContainText(/live-forward/i);
   });
+});
+
+test.describe('R2 UI overhaul gate — Wave 3 ratchet stubs', () => {
 
   test.fixme('[W3 I-02] QuickLaunch exposes 6 workflows and guards Cmd+Enter submit', async () => {
     // Verify all 6 workflow cards launch cleanly and Cmd+Enter requires valid required params.

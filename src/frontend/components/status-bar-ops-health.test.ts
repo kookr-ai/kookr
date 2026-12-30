@@ -352,7 +352,7 @@ describe('System detail ops-health pills (moved from the status bar, #3561 slice
     expect(pill?.textContent).toBe('2 schedules paused');
     expect(pill?.getAttribute('title')).toContain('2 schedules paused after consecutive failures');
     expect(pill?.getAttribute('title')).toContain('orchestrator (fail×30)');
-    expect(pill?.getAttribute('title')).toContain('GET /api/health.schedules');
+    expect(pill?.getAttribute('title')).toContain('Open Schedules to review paused jobs');
     expect(container.querySelector('[data-testid="ops-health-smoke-pill"]')).toBeNull();
     expect(container.querySelector('[data-testid="ops-health-watchdog-pill"]')).toBeNull();
     expect(container.querySelector('[data-testid="ops-health-faa-pill"]')).toBeNull();

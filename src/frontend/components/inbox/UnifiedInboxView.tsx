@@ -214,6 +214,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
 
     const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
     const [focusedIndex, setFocusedIndex] = useState<number>(0);
+    const [approveSafeConfirmOpen, setApproveSafeConfirmOpen] = useState(false);
     const anchorIndexRef = useRef<number>(0);
 
     const [undoBar, setUndoBar] = useState<PendingBatchUndo | null>(null);
@@ -306,6 +307,9 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
 
     // Clamp focused index and drop selections for items that vanished.
     useEffect(() => {
+      if (safeItems.length === 0 && approveSafeConfirmOpen) {
+        setApproveSafeConfirmOpen(false);
+      }
       if (visibleItems.length === 0) {
         setFocusedIndex(0);
         anchorIndexRef.current = 0;
@@ -328,7 +332,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
         }
         return next;
       });
-    }, [visibleItems, focusedIndex]);
+    }, [approveSafeConfirmOpen, visibleItems, focusedIndex, safeItems.length]);
 
     const clearUndoTimer = useCallback(() => {
       if (undoTimerRef.current !== null) {
@@ -588,6 +592,13 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
         if (isEditableElement(event.target)) return;
 
         if (event.key === 'Escape') {
+          if (approveSafeConfirmOpen) {
+            event.preventDefault();
+            event.stopPropagation();
+            setApproveSafeConfirmOpen(false);
+            setAnnouncement('Batch approve cancelled');
+            return;
+          }
           if (selectedIds.size > 0) {
             event.preventDefault();
             event.stopPropagation();
@@ -601,6 +612,17 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
         if (visibleItems.length === 0) return;
 
         const key = event.key;
+        if (key === 'Enter' && !event.shiftKey) {
+          if (event.target instanceof HTMLElement && event.target.closest('button, a, summary')) {
+            return;
+          }
+          const focused = visibleItems[focusedIndex];
+          if (focused && onOpenItem) {
+            event.preventDefault();
+            onOpenItem(focused);
+          }
+          return;
+        }
         if (key === 'j' || key === 'J' || key === 'ArrowDown') {
           event.preventDefault();
           const nextIdx = Math.min(visibleItems.length - 1, focusedIndex + 1);
@@ -649,7 +671,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
           if (focused) handleToggleSelect(focused.id, focusedIndex);
         }
       },
-      [focusedIndex, handleToggleSelect, selectedIds.size, visibleItems],
+      [approveSafeConfirmOpen, focusedIndex, handleToggleSelect, onOpenItem, selectedIds.size, visibleItems],
     );
 
     const selectedItems = useMemo(
@@ -708,13 +730,13 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
               variant="secondary"
               size="sm"
               disabled={!onApproveSafe || safeItems.length === 0}
+              aria-expanded={approveSafeConfirmOpen}
               data-testid="inbox-approve-safe-btn"
               onClick={() => {
-                if (!onApproveSafe) return;
-                beginBatchUndo(
-                  'approve-safe',
-                  safeItems,
-                  `Approved ${safeItems.length} safe item${safeItems.length === 1 ? '' : 's'}`,
+                if (!onApproveSafe || safeItems.length === 0) return;
+                setApproveSafeConfirmOpen(true);
+                setAnnouncement(
+                  `Confirm approving ${safeItems.length} safe item${safeItems.length === 1 ? '' : 's'}.`,
                 );
               }}
             >
@@ -765,6 +787,57 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
             </button>
           </div>
         </header>
+
+        {/* Two-step confirmation step for batch Approve safe */}
+        {approveSafeConfirmOpen && safeItems.length > 0 && (
+          <div
+            className="inbox-confirm-bar"
+            role="region"
+            aria-label="Confirm batch approve safe"
+            data-testid="inbox-approve-safe-confirm"
+          >
+            <div className="inbox-confirm-bar__copy">
+              <strong className="inbox-confirm-bar__title">
+                {`Approve ${safeItems.length} safe item${safeItems.length === 1 ? '' : 's'}?`}
+              </strong>
+              <span className="inbox-confirm-bar__detail">
+                {safeItems.slice(0, 3).map((item) => item.title).join(' · ')}
+                {safeItems.length > 3 ? ` · +${safeItems.length - 3} more` : ''}
+                {` · ${formatSecondsCeil(undoDurationMs)}s Undo follows after confirming.`}
+              </span>
+            </div>
+            <div className="inbox-confirm-bar__actions">
+              <Button
+                variant="primary"
+                size="sm"
+                className="inbox-confirm-bar__btn"
+                data-testid="inbox-approve-safe-confirm-btn"
+                onClick={() => {
+                  setApproveSafeConfirmOpen(false);
+                  beginBatchUndo(
+                    'approve-safe',
+                    safeItems,
+                    `Approved ${safeItems.length} safe item${safeItems.length === 1 ? '' : 's'}`,
+                  );
+                }}
+              >
+                {`Confirm approve (${safeItems.length})`}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="inbox-confirm-bar__btn"
+                data-testid="inbox-approve-safe-cancel-btn"
+                onClick={() => {
+                  setApproveSafeConfirmOpen(false);
+                  setAnnouncement('Batch approve cancelled');
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
 
         {/* Guarded 5s client-held action bar(s) */}
         {heldActions.map((action) => {
@@ -953,20 +1026,50 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                             Snooze
                           </Button>
                         )
-                        : (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="inbox-card__btn"
-                            data-testid="inbox-card-secondary-btn"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onSecondaryItemAction?.(item);
-                            }}
-                          >
-                            {item.secondaryActionLabel}
-                          </Button>
-                        )
+                        : item.secondaryActionLabel === 'Skip'
+                          ? Boolean(onDismissItems) && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="inbox-card__btn"
+                              data-testid="inbox-card-secondary-btn"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                beginBatchUndo('dismiss', [item], `Skipped "${item.title}"`);
+                              }}
+                            >
+                              Skip
+                            </Button>
+                          )
+                          : (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="inbox-card__btn"
+                              data-testid="inbox-card-secondary-btn"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                onSecondaryItemAction?.(item);
+                              }}
+                            >
+                              {item.secondaryActionLabel}
+                            </Button>
+                          )
+                    )}
+
+                    {Boolean(onDismissItems) && item.secondaryActionLabel !== 'Skip' && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="inbox-card__btn"
+                        data-testid="inbox-card-skip-btn"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          beginBatchUndo('dismiss', [item], `Skipped "${item.title}"`);
+                        }}
+                      >
+                        Skip
+                      </Button>
                     )}
 
                     {item.prRef && onCommitClosePr && (
@@ -1006,6 +1109,8 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
         {undoBar && (
           <div
             ref={undoBarRef}
+            role="region"
+            aria-label="Undo pending action"
             className={`inbox-undo-bar${undoBar.paused ? ' inbox-undo-bar--paused' : ''}`}
             data-testid="inbox-undo-bar"
             data-paused={undoBar.paused ? 'true' : 'false'}

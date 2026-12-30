@@ -4,7 +4,7 @@ import React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { HealthyRow } from './HealthyRow.js';
+import { HealthyRow, stripLeadingMarkdownHeadings } from './HealthyRow.js';
 import { createKookrStore, useKookrStore } from '../../store/useStore.js';
 import type { AgentState, TokenUsage } from '../../../shared/protocol.js';
 
@@ -134,5 +134,27 @@ describe('HealthyRow cost-rate', () => {
     const text = container.textContent ?? '';
     expect(text).toContain(label);
     expect(text).not.toContain(label === 'done' ? 'waiting on its own job' : 'done');
+  });
+
+  test('stripLeadingMarkdownHeadings removes markdown heading markers without touching issue refs', () => {
+    expect(stripLeadingMarkdownHeadings('## Objective\nDo the work')).toBe('Objective\nDo the work');
+    expect(stripLeadingMarkdownHeadings('  ### Deep Heading')).toBe('Deep Heading');
+    expect(stripLeadingMarkdownHeadings('#1234 stays intact')).toBe('#1234 stays intact');
+    expect(stripLeadingMarkdownHeadings('##   ')).toBeUndefined();
+    expect(stripLeadingMarkdownHeadings(undefined)).toBeUndefined();
+  });
+
+  test('strips leading markdown heading markers from the row tooltip', () => {
+    vi.useFakeTimers();
+    root = renderRow(container, makeAgent({ description: '## Objective\nShip clean row layout' }));
+    const row = container.querySelector('.healthy-row')!;
+    act(() => {
+      row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    const tip = document.querySelector('[role="tooltip"]');
+    expect(tip?.textContent).toBe('Objective\nShip clean row layout');
   });
 });

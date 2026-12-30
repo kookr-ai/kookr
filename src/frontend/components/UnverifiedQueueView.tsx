@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { AgentState } from '../../shared/protocol.js';
-import type {
-  DeterministicCompletionReceipt,
-  ReceiptStatus,
+import {
+  computeReceiptVerificationStats,
+  type DeterministicCompletionReceipt,
+  type ReceiptStatus,
 } from '../../shared/contracts/completion-receipt.js';
 import { agentProjectLabel } from './FindingsPanel/shared.js';
 import { isEditableKeyboardTarget, type TaskGithubState } from './FindingsPanel/finished-buckets.js';
@@ -24,10 +25,13 @@ export interface UnverifiedQueueViewProps {
   receiptOptionsByKey?: Readonly<Record<string, BuildReceiptFromAgentOptions | undefined>>;
   /** Tasks already signed off by the operator upstream. */
   verifiedTaskIds?: ReadonlySet<string>;
+  /** Tasks waived unverified upstream (excluded from Verified numerator and denominator). */
+  waivedTaskIds?: ReadonlySet<string>;
   selectedTaskId?: string | null;
   onVerify?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt) => void;
   onRetry?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt, agent: AgentState) => void;
   onFlagHallucination?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt) => void;
+  onWaive?: (taskId: string | undefined, receipt: DeterministicCompletionReceipt, reason: string) => void;
   onOpenAuditLog?: (auditRef?: string) => void;
   onClose?: () => void;
   className?: string;
@@ -40,6 +44,8 @@ interface QueueEntry {
   agent: AgentState;
   receipt: DeterministicCompletionReceipt;
   costLabel: string;
+  waived: boolean;
+  waivedReason: string | null;
 }
 
 function entryKey(agent: Pick<AgentState, 'agentId' | 'taskId'>): string {
@@ -74,15 +80,18 @@ export function UnverifiedQueueView({
   receiptsByKey,
   receiptOptionsByKey,
   verifiedTaskIds,
+  waivedTaskIds,
   selectedTaskId = null,
   onVerify,
   onRetry,
   onFlagHallucination,
+  onWaive,
   onOpenAuditLog,
   onClose,
   className,
 }: UnverifiedQueueViewProps): React.ReactElement {
   const [showVerified, setShowVerified] = useState(false);
+  const [localWaivedReasons, setLocalWaivedReasons] = useState<Readonly<Record<string, string>>>({});
 
   const allEntries = useMemo<QueueEntry[]>(() => {
     return agents.map((agent) => {
@@ -97,6 +106,11 @@ export function UnverifiedQueueView({
         ...providedOptions,
         operatorVerified,
       });
+      const localReason = localWaivedReasons[key] ?? (agent.taskId ? localWaivedReasons[agent.taskId] : undefined);
+      const waived = Boolean(
+        (agent.taskId && waivedTaskIds?.has(agent.taskId))
+        || localReason !== undefined,
+      );
       const cost = formatReceiptCost(receipt.actualCostUsd, receipt.capCostUsd);
       return {
         key,
@@ -105,36 +119,23 @@ export function UnverifiedQueueView({
         agent,
         receipt,
         costLabel: cost.actualLabel,
+        waived,
+        waivedReason: localReason ?? null,
       };
     });
-  }, [agents, githubState, receiptsByKey, receiptOptionsByKey, verifiedTaskIds]);
+  }, [agents, githubState, receiptsByKey, receiptOptionsByKey, verifiedTaskIds, waivedTaskIds, localWaivedReasons]);
 
-  const counts = useMemo(() => {
-    let verified = 0;
-    let unverified = 0;
-    let missingDigest = 0;
-    let failed = 0;
-    for (const entry of allEntries) {
-      switch (entry.receipt.status) {
-        case 'verified': verified += 1; break;
-        case 'unverified': unverified += 1; break;
-        case 'missing-digest': missingDigest += 1; break;
-        case 'failed': failed += 1; break;
-      }
-    }
-    return {
-      verified,
-      unverified,
-      missingDigest,
-      failed,
-      attention: unverified + missingDigest + failed,
-    };
-  }, [allEntries]);
+  const counts = useMemo(
+    () => computeReceiptVerificationStats(
+      allEntries.map((entry) => ({ status: entry.receipt.status, waived: entry.waived })),
+    ),
+    [allEntries],
+  );
 
   const visibleEntries = useMemo(() => {
     return showVerified
       ? allEntries
-      : allEntries.filter((entry) => entry.receipt.status !== 'verified');
+      : allEntries.filter((entry) => entry.receipt.status !== 'verified' && !entry.waived);
   }, [allEntries, showVerified]);
 
   const [focusedKey, setFocusedKey] = useState<string | null>(() => {
@@ -163,8 +164,18 @@ export function UnverifiedQueueView({
   const focusedEntry = focusedIndex >= 0 ? visibleEntries[focusedIndex]! : visibleEntries[0] ?? null;
 
   function handleVerifyEntry(entry: QueueEntry): void {
+    if (entry.receipt.status === 'missing-digest') return;
     recordReceiptFeedbackEvent('verify', entry.receipt, entry.agent.taskId, entry.title);
     onVerify?.(entry.agent.taskId, entry.receipt);
+  }
+
+  function handleWaiveEntry(entry: QueueEntry, reason: string): void {
+    setLocalWaivedReasons((prev) => ({
+      ...prev,
+      [entry.key]: reason,
+      ...(entry.agent.taskId ? { [entry.agent.taskId]: reason } : {}),
+    }));
+    onWaive?.(entry.agent.taskId, entry.receipt, reason);
   }
 
   function handleFlagEntry(entry: QueueEntry): void {
@@ -230,11 +241,13 @@ export function UnverifiedQueueView({
       tabIndex={-1}
       onKeyDown={handleKeyDown}
     >
-      <aside className="unverified-queue__rail">
+      <aside className="unverified-queue__rail scroll-pane-shell">
         <header className="unverified-queue__rail-header">
           <div className="unverified-queue__rail-top">
             <h1 className="unverified-queue__heading" data-testid="unverified-queue-heading">
-              UNVERIFIED QUEUE · {counts.attention}
+              {counts.attention > 0
+                ? `UNVERIFIED QUEUE · ${counts.attention} (${counts.missingDigest}+${counts.unverified}+${counts.failed})`
+                : 'UNVERIFIED QUEUE · 0'}
             </h1>
             <kbd className="receipt-kbd">g v</kbd>
           </div>
@@ -251,7 +264,7 @@ export function UnverifiedQueueView({
           </div>
         </header>
 
-        <ul className="unverified-queue__list" aria-label="Receipt queue items">
+        <ul className="unverified-queue__list scroll-pane-body" aria-label="Receipt queue items">
           {visibleEntries.length === 0 ? (
             <li className="receipt-card__empty-note" data-testid="unverified-queue-rail-empty">
               No unverified receipts remaining.
@@ -259,7 +272,9 @@ export function UnverifiedQueueView({
           ) : (
             visibleEntries.map((entry) => {
               const isActive = focusedEntry?.key === entry.key;
-              const pill = queuePillMeta(entry.receipt.status);
+              const pill = entry.waived
+                ? { label: 'waived', badgeProps: { tone: 'degraded' as const, icon: 'warning' as const } }
+                : queuePillMeta(entry.receipt.status);
               return (
                 <li key={entry.key}>
                   <button
@@ -268,7 +283,7 @@ export function UnverifiedQueueView({
                     aria-current={isActive ? 'true' : undefined}
                     data-testid="unverified-queue-item"
                     data-task-key={entry.key}
-                    data-receipt-status={entry.receipt.status}
+                    data-receipt-status={entry.waived ? 'waived' : entry.receipt.status}
                     onClick={() => setFocusedKey(entry.key)}
                   >
                     <span className="unverified-queue__item-title">{entry.title}</span>
@@ -288,10 +303,12 @@ export function UnverifiedQueueView({
           )}
         </ul>
 
-        <div className="unverified-queue__summary-box" data-testid="unverified-queue-summary">
+        <div className="unverified-queue__summary-box scroll-pane-foot" data-testid="unverified-queue-summary">
           <p className="unverified-queue__summary-title">Receipt Gate Summary</p>
           <p>
-            {counts.verified} verified · {counts.unverified} unverified · {counts.missingDigest} missing-digest · {counts.failed} failed.
+            {counts.attention} in queue ({counts.missingDigest} missing-digest + {counts.unverified} unverified + {counts.failed} failed) · {counts.verified} verified
+            {counts.verifiedRate !== null ? ` (${Math.round(counts.verifiedRate * 100)}% of ${counts.denominator})` : ''}
+            {counts.waived > 0 ? ` · ${counts.waived} waived (excluded from verified rate)` : ''}.
             Receipts derive strictly from recorded exit codes, structured verdicts, and diffstat — never agent prose.
           </p>
         </div>
@@ -306,6 +323,8 @@ export function UnverifiedQueueView({
               taskId={focusedEntry.agent.taskId}
               taskLabel={focusedEntry.title}
               openByDefault
+              waived={focusedEntry.waived}
+              waivedReason={focusedEntry.waivedReason}
               metaParts={[
                 ...(focusedEntry.project ? [focusedEntry.project] : []),
                 ...(focusedEntry.agent.gitBranch ? [focusedEntry.agent.gitBranch] : []),
@@ -313,6 +332,7 @@ export function UnverifiedQueueView({
               onVerify={onVerify}
               onRetry={(taskId, receipt) => onRetry?.(taskId, receipt, focusedEntry.agent)}
               onFlagHallucination={onFlagHallucination}
+              onWaive={(_taskId, _receipt, reason) => handleWaiveEntry(focusedEntry, reason)}
               onOpenAuditLog={onOpenAuditLog}
             />
             <div className="unverified-queue__shortcuts" aria-label="Queue keyboard shortcuts">

@@ -44,6 +44,6 @@ export function formatPausedSchedulesTitle(status: PausedSchedulesStatus): strin
   const remaining = count - shown.length;
   if (remaining > 0) parts.push(`+${remaining} more`);
 
-  parts.push('See GET /api/health.schedules');
+  parts.push('Open Schedules to review paused jobs');
   return parts.join(' · ');
 }

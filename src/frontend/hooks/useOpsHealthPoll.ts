@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useKookrStore } from '../store/useStore.js';
 import type {
   CapacityResidualStatus,
+  ControlPlaneHealthStatus,
   LaunchDependenciesStatus,
   LaunchDependencyStatusRow,
   ParkedLaunchDependencyStatusRow,
@@ -427,13 +428,61 @@ export function parseUnavailableAgents(value: unknown): UnavailableAgentStatus[]
 }
 
 /**
+ * Parse `GET /api/health.controlPlane` so consumers can detect degraded,
+ * last-good, partial, or unavailable collection states instead of assuming
+ * `/api/health` is always live and complete.
+ */
+export function parseControlPlane(value: unknown): ControlPlaneHealthStatus | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  const collectionStatus = rec.collectionStatus;
+  const source = rec.source;
+  if (
+    collectionStatus !== 'ok'
+    && collectionStatus !== 'degraded'
+    && collectionStatus !== 'unavailable'
+  ) {
+    return null;
+  }
+  if (source !== 'live' && source !== 'last-good' && source !== 'unavailable') {
+    return null;
+  }
+  const lastGoodAt = typeof rec.lastGoodAt === 'string' ? rec.lastGoodAt : null;
+  const lastGoodAgeMs =
+    typeof rec.lastGoodAgeMs === 'number' && Number.isFinite(rec.lastGoodAgeMs) && rec.lastGoodAgeMs >= 0
+      ? Math.round(rec.lastGoodAgeMs)
+      : null;
+  const timedOutComponents = Array.isArray(rec.timedOutComponents)
+    ? rec.timedOutComponents.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : [];
+  const erroredComponents = Array.isArray(rec.erroredComponents)
+    ? rec.erroredComponents.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : [];
+  return {
+    collectionStatus,
+    source,
+    lastGoodAt,
+    lastGoodAgeMs,
+    timedOutComponents,
+    erroredComponents,
+  };
+}
+
+/** Parse `GET /api/health.healthCacheAgeMs` as a non-negative integer, or null. */
+export function parseHealthCacheAgeMs(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  return Math.round(value);
+}
+
+/**
  * Poll `GET /api/health` for smoke-tick failing streak, resourceWatchdog
  * enablement, capacity FAA residual, pipeline-starvation drought state,
  * launch-dependency degradation, fail-closed paused schedules,
- * lesson-authoring yield, and lifecycle-timer overdue, and push the slim
- * projections into the store for status-bar pills and the Diagnostics panel
- * (issues #2037, #2082, #2259, #2364, #2432, #2395, #2643). Soft-fails on
- * network/parse errors so the dashboard stays up.
+ * lesson-authoring yield, lifecycle-timer overdue, and control-plane freshness,
+ * and push the slim projections into the store for status-bar pills, the
+ * Diagnostics panel, and Insights parity checks (issues #2037, #2082, #2259,
+ * #2364, #2432, #2395, #2643). Preserves last-known metrics while recording
+ * `healthError` when `/api/health` is unreachable or malformed.
  */
 export function useOpsHealthPoll(intervalMs: number = OPS_HEALTH_POLL_INTERVAL_MS): void {
   const handleOpsHealth = useKookrStore((s) => s.handleOpsHealth);
@@ -445,11 +494,18 @@ export function useOpsHealthPoll(intervalMs: number = OPS_HEALTH_POLL_INTERVAL_M
     async function poll(): Promise<void> {
       try {
         const res = await fetch('/api/health', { cache: 'no-store' });
-        if (!res.ok || cancelled) return;
+        if (cancelled) return;
+        if (!res.ok) {
+          handleOpsHealth({ healthError: `HTTP ${res.status}` });
+          return;
+        }
         const body: unknown = await res.json();
         if (cancelled) return;
         const rec = asRecord(body);
-        if (!rec) return;
+        if (!rec) {
+          handleOpsHealth({ healthError: 'Malformed /api/health payload' });
+          return;
+        }
         handleOpsHealth({
           prodSmokeTick: parseProdSmokeTick(rec.prodSmokeTick),
           resourceWatchdog: parseResourceWatchdog(rec.resourceWatchdog),
@@ -461,9 +517,15 @@ export function useOpsHealthPoll(intervalMs: number = OPS_HEALTH_POLL_INTERVAL_M
           timerHealth: parseTimerHealth(rec.timerHealth),
           taskNamer: parseTaskNamer(rec.taskNamer),
           unavailableAgents: parseUnavailableAgents(rec.agentAvailability),
+          controlPlane: parseControlPlane(rec.controlPlane),
+          healthCacheAgeMs: parseHealthCacheAgeMs(rec.healthCacheAgeMs),
+          healthReceivedAtMs: Date.now(),
+          healthError: null,
         });
-      } catch {
-        // Soft: pills stay at last known state; dashboard remains usable.
+      } catch (err) {
+        if (cancelled) return;
+        const message = err instanceof Error && err.message ? err.message : 'Network error';
+        handleOpsHealth({ healthError: message });
       }
     }
 
