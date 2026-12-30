@@ -51,6 +51,7 @@ const PANE_EVIDENCE_FRAGMENT_CHARS = 48;
 const COMPOSER_DRAFT_LINE_RE = /^\s*[❯›]\s+\S/;
 const EMPTY_COMPOSER_LINE_RE = /^\s*[❯›]\s*$/;
 const TRAILING_COMPOSER_EVIDENCE_LINES = 6;
+const MAX_MULTI_LINE_DRAFT_SCAN_LINES = 80;
 const COMPOSER_TRAILING_DECORATION_RES = [
   /^\s*$/,
   /^[╭╰│─\s]+$/,
@@ -60,27 +61,72 @@ const COMPOSER_TRAILING_DECORATION_RES = [
 
 const normalizePrompt = normalizeUserPromptNewlines;
 
+function collapseWhitespace(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
 export function paneShowsUnsubmittedDelivery(pane: string, deliveryText: string): boolean {
-  const trailingLines = visibleLinesFromTerminalText(stripTerminalControls(pane))
-    .map((line) => line.trimEnd())
-    .slice(-TRAILING_COMPOSER_EVIDENCE_LINES);
-  if (trailingLines.length === 0) return false;
-  const firstLine = normalizePrompt(deliveryText).split('\n').find((line) => line.trim().length > 0);
+  const lines = visibleLinesFromTerminalText(stripTerminalControls(pane))
+    .map((line) => line.trimEnd());
+  if (lines.length === 0) return false;
+  const normalizedDelivery = normalizePrompt(deliveryText);
+  const deliveryLines = normalizedDelivery.split('\n');
+  const firstLine = deliveryLines.find((line) => line.trim().length > 0);
   if (!firstLine) return false;
   const fragment = firstLine.slice(0, PANE_EVIDENCE_FRAGMENT_CHARS);
 
-  for (let i = trailingLines.length - 1; i >= 0; i -= 1) {
-    const line = trailingLines[i];
+  // Skip only trailing UI chrome/blank lines below the composer draft.
+  let endIdx = lines.length - 1;
+  let footerLines = 0;
+  while (endIdx >= 0) {
+    const line = lines[endIdx];
     if (EMPTY_COMPOSER_LINE_RE.test(line)) return false;
-    if (!COMPOSER_DRAFT_LINE_RE.test(line)) {
-      if (COMPOSER_TRAILING_DECORATION_RES.some((re) => re.test(line))) continue;
-      return false;
+    if (COMPOSER_TRAILING_DECORATION_RES.some((re) => re.test(line))) {
+      footerLines += 1;
+      if (footerLines >= TRAILING_COMPOSER_EVIDENCE_LINES) return false;
+      endIdx -= 1;
+      continue;
     }
-    return line.includes(PASTED_TEXT_PLACEHOLDER) || line.includes(fragment);
+    break;
+  }
+  if (endIdx < 0) return false;
+
+  const lastLine = lines[endIdx];
+  if (
+    COMPOSER_DRAFT_LINE_RE.test(lastLine)
+    && (lastLine.includes(PASTED_TEXT_PLACEHOLDER) || lastLine.includes(fragment))
+  ) {
+    return true;
+  }
+
+  // Multi-line draft (e.g. a prepended completion-hold note when the provider
+  // does not collapse pasted text into `[Pasted text`). Scan upward to the
+  // composer prompt line and compare the full normalized block so scrollback
+  // beneath an older submitted prompt can never match.
+  const expectedCollapsed = collapseWhitespace(normalizedDelivery);
+  const expectedNoWs = expectedCollapsed.replace(/\s+/g, '');
+  const maxDraftLines = Math.min(
+    MAX_MULTI_LINE_DRAFT_SCAN_LINES,
+    Math.max(
+      TRAILING_COMPOSER_EVIDENCE_LINES,
+      deliveryLines.length * 4 + 4,
+      Math.ceil(expectedCollapsed.length / 40) + 4,
+    ),
+  );
+  const minIdx = Math.max(0, endIdx - maxDraftLines + 1);
+  for (let i = endIdx - 1; i >= minIdx; i -= 1) {
+    const line = lines[i];
+    if (EMPTY_COMPOSER_LINE_RE.test(line)) return false;
+    if (!COMPOSER_DRAFT_LINE_RE.test(line)) continue;
+    const draft = [line.replace(/^\s*[❯›]\s+/, ''), ...lines.slice(i + 1, endIdx + 1)].join('\n');
+    const draftCollapsed = collapseWhitespace(draft);
+    if (draftCollapsed === expectedCollapsed || draftCollapsed.replace(/\s+/g, '') === expectedNoWs) {
+      return true;
+    }
   }
   return false;
 }
@@ -286,7 +332,8 @@ export class UserInputDeliveryService {
         // confirmed this delivery while we awaited the pane capture.
         const beforeEnter = deliveries.find((d) => d.deliveryId === delivery.deliveryId);
         if (!beforeEnter || beforeEnter.status !== 'queued' || beforeEnter.submittedHookLineId !== undefined) continue;
-        if (!paneShowsUnsubmittedDelivery(pane, beforeEnter.text)) continue;
+        const expectedText = this.wireTextByDeliveryId.get(beforeEnter.deliveryId) ?? beforeEnter.text;
+        if (!paneShowsUnsubmittedDelivery(pane, expectedText)) continue;
         try {
           await retry.sendEnter(sessionId);
         } catch {

@@ -125,7 +125,10 @@ export interface MergeCompletionHoldInput {
 /**
  * Pure merge rules for placing or updating a completion hold:
  * - Snooze (`fromSnooze: true`) never shortens an existing longer hold and
- *   never downgrades an explicit hold into a snooze-originated hold.
+ *   never downgrades an explicit hold into a snooze-originated hold. When the
+ *   agent finished a new turn while already held (`isNewTurn: true`), snooze
+ *   reports `isDuplicateSameTurn: false` (without incrementing revert count)
+ *   so callers advance `revertedCompletionSignalId` to the new turn.
  * - Explicit revert on a snoozed-and-held task promotes it to an explicit hold,
  *   clears the shorter snooze `holdUntil` (unless a new duration was passed),
  *   and re-arms `pendingAgentNotice`.
@@ -166,7 +169,7 @@ export function mergeCompletionHold(input: MergeCompletionHoldInput): {
       if (nextReason !== undefined) hold.reason = nextReason;
       return {
         hold,
-        isDuplicateSameTurn: true,
+        isDuplicateSameTurn: !isNewTurn,
         shouldIncrementRevertCount: false,
       };
     }

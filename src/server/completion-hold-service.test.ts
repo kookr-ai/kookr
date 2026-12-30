@@ -262,4 +262,47 @@ describe('CompletionHoldService & WS integration', () => {
     expect(taskStore.getTask(orphan.id)?.pendingSignal).toBeUndefined();
     expect(taskStore.getTask(orphan.id)?.completionHold).toBeUndefined();
   });
+
+  test('snoozing a new completed turn on an already-held task advances revertedCompletionSignalId without bumping revertCount (#4718)', () => {
+    const taskStore = new TaskStore();
+    const task = makeRunningTask(taskStore, 's-4');
+    const queue = new AttentionQueue({ taskIdFor: (id) => taskStore.findTaskBySession(id)?.id ?? null });
+    const monitor = new Monitor(taskStore, queue);
+    monitor.registerAgent('s-4');
+    monitor.processEvents('s-4', [{ type: 'user_prompt', sessionId: 's-4', prompt: 'go', eventSeq: 1 }]);
+    monitor.processEvents('s-4', [{ type: 'stop', sessionId: 's-4', lastMessage: 'First done.', eventSeq: 2 }]);
+
+    const svc = new CompletionHoldService({
+      taskStore,
+      monitor,
+      attentionQueue: queue,
+      getLongRunningJobReclaimCapMs: () => 12 * 60 * 60 * 1000,
+      now: () => Date.parse('2026-12-29T11:00:00.000Z'),
+    });
+
+    const first = svc.markTaskIncomplete(task.id, { reason: 'not ready' });
+    expect(first.ok).toBe(true);
+    const firstSig = taskStore.getTask(task.id)?.revertedCompletionSignalId;
+    expect(firstSig).toBeTruthy();
+    expect(taskStore.getTask(task.id)?.completionRevertCount).toBe(1);
+
+    // Agent finishes a second turn while the explicit hold is still active.
+    monitor.processEvents('s-4', [{ type: 'user_prompt', sessionId: 's-4', prompt: 'continue', eventSeq: 3 }]);
+    monitor.processEvents('s-4', [{ type: 'stop', sessionId: 's-4', lastMessage: 'Second done.', eventSeq: 4 }]);
+
+    const snoozed = svc.markTaskIncomplete(task.id, {
+      fromSnooze: true,
+      holdDurationMs: 60 * 60 * 1000,
+      skipQueueRemove: true,
+    });
+    expect(snoozed.ok).toBe(true);
+    if (!snoozed.ok) return;
+    expect(snoozed.isDuplicateSameTurn).toBe(false);
+    const updated = taskStore.getTask(task.id)!;
+    expect(updated.revertedCompletionSignalId).toBeTruthy();
+    expect(updated.revertedCompletionSignalId).not.toBe(firstSig);
+    expect(updated.completionRevertCount).toBe(1);
+    expect(updated.completionHold?.fromSnooze).toBeUndefined();
+    expect(updated.completionHold?.holdUntil).toBeUndefined();
+  });
 });
