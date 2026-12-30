@@ -344,7 +344,15 @@ export function parseShortcutBinding(raw: string): ShortcutBinding | null {
 
 export function matchesShortcutBinding(event: KeyboardShortcutEventLike, binding: ShortcutBinding): boolean {
   const eventKey = canonicalKey(getPhysicalShortcutKey(event));
-  if (eventKey !== binding.key) return false;
+  // Synthetic dispatches and non-US layouts can emit `key: '/'` with
+  // `code: 'Slash'` and `shiftKey: true` when pressing Shift+/. Match that
+  // strictly for the `?` help chord so unmodified `/` never triggers it.
+  const isShiftedSlashQuestionMark =
+    binding.key === '?' &&
+    event.code === 'Slash' &&
+    event.key === '/' &&
+    Boolean(event.shiftKey);
+  if (eventKey !== binding.key && !isShiftedSlashQuestionMark) return false;
 
   const ignoreShift = binding.key === '?' && !binding.shift;
   return Boolean(event.ctrlKey) === Boolean(binding.ctrl) &&

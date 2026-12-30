@@ -590,19 +590,37 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
   );
   // Strip owner prefixes (e.g. `jeanibarz/foo` -> `foo`) and assign collision-free
   // monograms in sorted order without deduplicating rows keyed by `summary.project`.
+  // When two distinct entries share the same stripped name (e.g. local vs remote),
+  // append a short source qualifier so operators can tell them apart in the rail.
   const projectDisplayMeta = useMemo(() => {
     const parsed = visibleProjectSummaries.map((summary) => ({
       project: summary.project,
       identity: stripRepoOwner(summary.displayName, summary.project),
     }));
+    const nameCounts = new Map<string, number>();
+    for (const entry of parsed) {
+      const key = entry.identity.name.toLowerCase();
+      nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+    }
     const ordered = [...parsed].sort((a, b) => (
       a.identity.name.localeCompare(b.identity.name) || a.project.localeCompare(b.project)
     ));
     const used = new Set<string>();
     const meta = new Map<string, { displayLabel: string; monogram: string }>();
     for (const entry of ordered) {
+      const duplicate = (nameCounts.get(entry.identity.name.toLowerCase()) ?? 0) > 1;
+      let displayLabel = entry.identity.name;
+      if (duplicate) {
+        if (entry.project.startsWith('local/')) {
+          displayLabel = `${entry.identity.name} (local)`;
+        } else if (entry.identity.owner) {
+          displayLabel = `${entry.identity.name} (${entry.identity.owner})`;
+        } else {
+          displayLabel = `${entry.identity.name} (${entry.project})`;
+        }
+      }
       meta.set(entry.project, {
-        displayLabel: entry.identity.name,
+        displayLabel,
         monogram: assignMonogram(entry.identity.name, used),
       });
     }
@@ -865,6 +883,8 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
     );
   }
 
+  const showHeaderOrganizer = labelled && labelledLayoutWide;
+
   return (
     <ScrollPanel
       as="nav"
@@ -881,7 +901,14 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
             <NavQueue id="scheduled" label="Scheduled" count={enabledScheduleCount} onClick={queues.onScheduled} />
           </div>
         )}
-        <div className="project-nav-heading">Projects</div>
+        {showHeaderOrganizer ? (
+          <div className="project-nav-heading-row">
+            <div className="project-nav-heading">Projects</div>
+            <OrganizerButton onManage={onManage} />
+          </div>
+        ) : (
+          <div className="project-nav-heading">Projects</div>
+        )}
         <Tooltip text={allTooltipText}>
           <button
             aria-label={allAriaLabel}
@@ -952,8 +979,12 @@ export function ProjectSidebar({ onManage, onAdjustCap, queues, labelled = true,
         )}
       </ScrollPanelBody>
 
-      <div className="project-sidebar-spacer" />
-      <OrganizerButton onManage={onManage} />
+      {!showHeaderOrganizer && (
+        <>
+          <div className="project-sidebar-spacer" />
+          <OrganizerButton onManage={onManage} />
+        </>
+      )}
       {footer}
 
       {menuProjectId && menuRow && (

@@ -305,6 +305,25 @@
       margin: 4px 8px 8px;
     }
 
+    .project-sidebar.labelled .project-nav-heading-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding: 8px 0 2px 8px;
+    }
+
+    .project-sidebar.labelled .project-nav-heading-row .project-nav-heading {
+      padding: 0;
+    }
+
+    .project-sidebar.labelled .project-nav-heading-row .project-sidebar-organizer {
+      width: 28px;
+      height: 28px;
+      margin: 0;
+      border-color: transparent;
+    }
+
     .project-sidebar.labelled .usage-summary--nav {
       display: flex;
       flex-direction: column;
@@ -393,7 +412,45 @@
       min-width: 0;
       overflow-x: auto;
       overflow-y: hidden;
-      padding: 0;
+      padding: 4px 2px;
+    }
+
+    .project-sidebar.scroll-pane-shell .project-icon {
+      width: auto;
+      max-width: 140px;
+      height: 36px;
+      padding: 0 10px;
+      gap: 6px;
+      justify-content: flex-start;
+    }
+
+    .project-sidebar.scroll-pane-shell .project-icon.all {
+      min-width: 36px;
+      justify-content: center;
+    }
+
+    .project-sidebar.scroll-pane-shell .project-icon:not(.all) .project-icon-letter,
+    .project-sidebar.scroll-pane-shell .project-icon.all .project-nav-name {
+      display: none;
+    }
+
+    .project-sidebar.scroll-pane-shell .project-icon:not(.all) .project-nav-dot {
+      display: block;
+      flex: 0 0 auto;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .project-sidebar.scroll-pane-shell .project-icon:not(.all) .project-nav-name {
+      display: block;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12px;
+      font-weight: 500;
     }
 
     .findings-panel {
@@ -912,10 +969,10 @@
   .system-indicator-wrap {
     position: relative;
     display: inline-flex;
-    width: 168px;
-    flex: 0 1 168px;
+    width: auto;
+    flex: 0 1 auto;
     min-width: 88px;
-    max-width: 168px;
+    max-width: 236px;
   }
 
   .topbar .system-indicator {
@@ -923,9 +980,9 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    width: 100%;
+    width: auto;
     min-width: 0;
-    max-width: 168px;
+    max-width: 236px;
     min-height: 32px;
     height: 32px;
     padding: 0 10px;

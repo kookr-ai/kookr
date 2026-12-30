@@ -2624,7 +2624,7 @@ export function App() {
               quotaStatus={quotaStatus}
               cost24hUsd={cost24h?.costUsd ?? null}
               unpricedAgyCount={unpricedLiveAgents.agyUnpriced}
-              onClick={() => setActiveRoute('insights')}
+              onOpenInsights={() => setActiveRoute('insights')}
             />
           }
           terminalFocusMode={terminalFocusMode}

@@ -31,14 +31,24 @@ export class PlaybookHandler {
   async handle(msg: PlaybookMessage): Promise<{ duplicate: boolean }> {
     switch (msg.type) {
       case 'listPlaybooks': {
-        const { playbooks, capabilities, checkoutMissingPlaybooks } = await preparePlaybookList(msg.cwd);
-        this.deps.send({
-          type: 'playbooks',
-          cwd: msg.cwd,
-          playbooks,
-          capabilities,
-          ...(checkoutMissingPlaybooks ? { checkoutMissingPlaybooks } : {}),
-        });
+        try {
+          const { playbooks, capabilities, checkoutMissingPlaybooks } = await preparePlaybookList(msg.cwd);
+          this.deps.send({
+            type: 'playbooks',
+            cwd: msg.cwd,
+            playbooks,
+            capabilities,
+            ...(checkoutMissingPlaybooks ? { checkoutMissingPlaybooks } : {}),
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.deps.send({
+            type: 'playbooks',
+            cwd: msg.cwd,
+            playbooks: [],
+            error: message,
+          });
+        }
         return { duplicate: false };
       }
 

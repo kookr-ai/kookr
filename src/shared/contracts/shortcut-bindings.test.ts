@@ -142,6 +142,25 @@ describe('shortcut bindings', () => {
       shiftKey: true,
     }, mac, 'toggle_shortcuts_help')).toBe(true);
     expect(matchesShortcutAction({
+      key: '/',
+      code: 'Slash',
+      shiftKey: true,
+    }, mac, 'toggle_shortcuts_help')).toBe(true);
+    expect(matchesShortcutAction({
+      key: '/',
+      code: 'Slash',
+      shiftKey: false,
+    }, mac, 'toggle_shortcuts_help')).toBe(false);
+    expect(matchesShortcutAction({
+      key: '/',
+    }, mac, 'toggle_shortcuts_help')).toBe(false);
+    expect(matchesShortcutAction({
+      key: '/',
+      code: 'Slash',
+      shiftKey: true,
+      ctrlKey: true,
+    }, mac, 'toggle_shortcuts_help')).toBe(false);
+    expect(matchesShortcutAction({
       key: 'n',
       altKey: true,
     }, mac, 'next_bottleneck')).toBe(false);

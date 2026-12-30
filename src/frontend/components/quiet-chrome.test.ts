@@ -211,7 +211,10 @@ describe('TopBar: System indicator and About', () => {
     await renderTopBar();
 
     expect(systemButton().classList.contains('needs-attention')).toBe(true);
-    expect(systemButton().querySelector('.system-attention-dot')).not.toBeNull();
+    expect(systemButton().getAttribute('data-health-tier')).toBe('degraded');
+    expect(systemButton().querySelector('svg')).not.toBeNull();
+    // No redundant trailing dot alongside the health icon (R10-F16).
+    expect(systemButton().querySelector('.system-attention-dot')).toBeNull();
     expect(systemButton().getAttribute('aria-label')).toContain('prod smoke tick failing');
 
     const popover = await openSystem();

@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { resolve, sep } from 'node:path';
+import { posix, resolve, sep } from 'node:path';
 import { ProjectConfigLimitError, type ProjectConfig } from '../../core/project-config-store.js';
 import { configSeedsMembership, type ProjectSummary } from '../../core/project-summary.js';
 import { getProjectSummaries } from '../use-cases/get-snapshot.js';
@@ -255,17 +255,31 @@ function isTempPath(path: string): boolean {
 }
 
 /**
- * Synchronously drop `local/*` entries that cannot be real projects (blank path
- * or under `os.tmpdir()` / `/tmp`) unless they currently have an `inProgress`
- * task. Shared between `GET /api/projects` and the WebSocket `projectSummaries`
- * emitters so the sidebar and REST API agree on project membership (R6-F2).
+ * Playbook run state directories under `<home>/.kookr/playbook-state` are
+ * internal runtime scratch storage, never operator repositories. Match on full
+ * slash-delimited segments so siblings like `playbook-state-backup` survive.
+ */
+function isPlaybookStatePath(path: string): boolean {
+  const normalized = posix.normalize(path.replace(/\\/g, '/')).replace(/\/+$/, '');
+  return normalized.endsWith('/.kookr/playbook-state')
+    || normalized.includes('/.kookr/playbook-state/');
+}
+
+/**
+ * Synchronously drop `local/*` entries that cannot be real projects (blank path,
+ * under `os.tmpdir()` / `/tmp`, or under `<home>/.kookr/playbook-state`) unless
+ * they currently have an `inProgress` task. Shared between `GET /api/projects`
+ * and the WebSocket `projectSummaries` emitters so the sidebar and REST API
+ * agree on project membership (R6-F2).
  */
 export function filterTempLocalProjects(summaries: ProjectSummary[]): ProjectSummary[] {
   return summaries.filter((summary) => {
     if (!summary.project.startsWith('local/') || hasActiveTask(summary)) {
       return true;
     }
-    return Boolean(summary.localPath?.trim()) && !isTempPath(summary.localPath!);
+    return Boolean(summary.localPath?.trim())
+      && !isTempPath(summary.localPath!)
+      && !isPlaybookStatePath(summary.localPath!);
   });
 }
 

@@ -467,6 +467,11 @@ export type ServerMessage =
        * failed open.
        */
       checkoutMissingPlaybooks?: CheckoutMissingPlaybooks;
+      /**
+       * Optional discovery error when listing playbooks failed. Still sent on
+       * a `playbooks` frame so clients clear their loading state cleanly.
+       */
+      error?: string;
     }
   | { type: 'suggestion'; agentId: string; suggestionId?: string; suggestions: string[]; quickActions: QuickAction[] }
   | { type: 'projectSummaries'; projects: ProjectSummary[] }
