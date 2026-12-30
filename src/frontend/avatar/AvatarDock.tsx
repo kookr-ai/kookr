@@ -630,7 +630,8 @@ export function AvatarDock({
   }, [minimized, dialogOpen, dashboardDialogOpen]);
   const decision = useBubbleDecision({
     minimized,
-    asks: operatorAsks.asks,
+    asks: scopedAllAsks,
+    ...(projectScopeActive ? { permissionCards: deskScope.permissionCards } : {}),
     blocked: decisionBlocked,
     onShown: (item) => {
       trackBubbleCard('bubble_card_shown');
