@@ -20,6 +20,7 @@ import {
   useActivityRoleFilter,
   type ActivityRoleFilter,
 } from '../activity-role-filter.js';
+import { Icon } from './ui/index.js';
 
 /**
  * Click target data for an Edit/Write entry. Sourced from
@@ -238,7 +239,7 @@ function ActivityItemView({
             </div>
             <details className="act-paste-burst">
               <summary className="act-paste-burst-summary">
-                <span className="act-paste-burst-icon" aria-hidden="true">{'📋'}</span>
+                <Icon name="tasks" size={14} className="act-paste-burst-icon" />
                 {pasteBurstLabel(item)}
               </summary>
               {/* tabIndex makes the overflowing scroll region keyboard-reachable. */}

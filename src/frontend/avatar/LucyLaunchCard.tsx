@@ -29,6 +29,7 @@ import {
 } from '../store/lucy-launch.js';
 import { useLucyConversation } from '../store/lucy-conversation.js';
 import { useKookrStore } from '../store/useStore.js';
+import { isEditableTarget } from '../design-system/keyboard-chords.js';
 import { leaveAvatarRoomToShowTask } from '../store/avatar-panel-prefs.js';
 import type { LucyLaunchProposalView } from '../../shared/contracts/lucy-launch.js';
 
@@ -56,9 +57,9 @@ export function openLucyTask(taskId: string): void {
 
 /** True when Enter pressed with focus on `target` already has another meaning. */
 export function enterBelongsToTarget(target: EventTarget | null): boolean {
+  if (isEditableTarget(target)) return true;
   if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  return target.closest('input, textarea, select, button, a, [role="button"], [contenteditable="true"]') !== null;
+  return target.closest('button, a, [role="button"]') !== null;
 }
 
 function secondsLeft(untilMs: number, nowMs: number): number {

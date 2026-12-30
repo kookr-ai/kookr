@@ -1,7 +1,11 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
-import { useDialogFocus } from '../hooks/useDialogFocus.js';
-import { COMMAND_BUS_CHORD_GRID, isLaunchDrawerChord } from '../design-system/keyboard-chords.js';
+import { useDialogFocus, DEFAULT_BACKGROUND_INERT_SELECTOR } from '../hooks/useDialogFocus.js';
+import {
+  COMMAND_BUS_CHORD_GRID,
+  isLaunchDrawerChord,
+  isQuickPeekKey,
+} from '../design-system/keyboard-chords.js';
 import {
   ASK_LUCY_MIN_CHARS,
   COMMAND_SCOPES,
@@ -124,7 +128,11 @@ export function CommandPalette({
   const listId = `${paletteId}-listbox`;
 
   useEscapeToClose(onClose);
-  useDialogFocus({ dialogRef, initialFocusRef: inputRef });
+  useDialogFocus({
+    dialogRef,
+    initialFocusRef: inputRef,
+    inertTarget: DEFAULT_BACKGROUND_INERT_SELECTOR,
+  });
 
   const normalizedProjects = useMemo(() => normalizeCommandProjects(projects), [projects]);
   const parsed = useMemo(() => parseCommandQuery(query), [query]);
@@ -326,7 +334,7 @@ export function CommandPalette({
       e.preventDefault();
       onClose();
       onLaunchProject(activeItem.project.projectId);
-    } else if (e.key === ' ' && e.altKey) {
+    } else if (isQuickPeekKey(e) && query.length === 0) {
       e.preventDefault();
       setPeekOpen((open) => !open);
     }
@@ -480,11 +488,10 @@ export function CommandPalette({
         <div className="cmd-foot">
           <div className="cmd-foot-hints">
             <span><kbd>↑↓</kbd> move</span>
-            <span><kbd>Alt+Space</kbd> quick-peek</span>
+            <span title="Press Space while the search input is empty to toggle Quick-Peek"><kbd>Space</kbd> quick-peek</span>
             <span><kbd>↵</kbd> open</span>
             <span><kbd>Esc</kbd> close</span>
           </div>
-          <span className="cmd-foot-meta">4 breakpoints: 390 · 1280 · 1440 · 1920</span>
         </div>
       </div>
     </div>
@@ -843,14 +850,58 @@ function CommandQuickPeek({
   }
 
   if (item.kind === 'task') {
+    const { task } = item;
+    const costLabel = task.costUsd != null ? formatCost(task.costUsd) : '\u2014';
+    const hasMeta = Boolean(task.projectLabel || task.branch || task.cwd || task.anomalySummary);
     return (
       <>
         <div className="cmd-peek-eyebrow">Quick-peek · task</div>
         <div className="cmd-peek-header">
-          <div className="cmd-peek-title">{item.task.label}</div>
-          {item.task.status && <span className="cmd-peek-pill">{taskStatusLabel(item.task.status)}</span>}
+          <div className="cmd-peek-title">{task.label}</div>
+          {task.status && <span className="cmd-peek-pill">{taskStatusLabel(task.status)}</span>}
         </div>
-        {item.task.projectLabel && <div className="cmd-peek-desc">Repository: {item.task.projectLabel}</div>}
+        <div className="cmd-peek-stats">
+          <div className="cmd-peek-stat">
+            <span className="cmd-peek-stat-label">Elapsed</span>
+            <span className="cmd-peek-stat-value">{task.elapsedLabel ?? '\u2014'}</span>
+          </div>
+          <div className="cmd-peek-stat">
+            <span className="cmd-peek-stat-label">Spend</span>
+            <span className="cmd-peek-stat-value">{costLabel}</span>
+          </div>
+          <div className="cmd-peek-stat">
+            <span className="cmd-peek-stat-label">Tokens</span>
+            <span className="cmd-peek-stat-value cmd-peek-stat-value--text">{task.tokenSummary ?? '\u2014'}</span>
+          </div>
+        </div>
+        {hasMeta && (
+          <div className="cmd-peek-list">
+            {task.projectLabel && (
+              <div className="cmd-peek-item">
+                <span>Repository</span>
+                <span className="cmd-row-sub">{task.projectLabel}</span>
+              </div>
+            )}
+            {task.branch && (
+              <div className="cmd-peek-item">
+                <span>Branch</span>
+                <span className="cmd-row-sub">{task.branch}</span>
+              </div>
+            )}
+            {task.cwd && (
+              <div className="cmd-peek-item">
+                <span>Directory</span>
+                <span className="cmd-row-sub">{task.cwd}</span>
+              </div>
+            )}
+            {task.anomalySummary && (
+              <div className="cmd-peek-item">
+                <span>{task.anomalySummary}</span>
+                <span className="cmd-peek-pill cmd-peek-pill--amber">Finding</span>
+              </div>
+            )}
+          </div>
+        )}
         <div className="cmd-peek-actions">
           <button type="button" className="cmd-peek-btn-primary" onClick={onRun}>Open task</button>
         </div>
@@ -859,34 +910,104 @@ function CommandQuickPeek({
   }
 
   if (item.kind === 'pr') {
+    const { pr } = item;
+    const safeUrl = pr.url && /^https?:\/\//i.test(pr.url) ? pr.url : null;
+    const reviewLabel = pr.reviewDecision
+      ? pr.reviewDecision.replace(/_/g, ' ')
+      : '\u2014';
+    const mergeLabel = pr.mergeable
+      ? pr.mergeable.replace(/_/g, ' ').toLowerCase()
+      : '\u2014';
     return (
       <>
         <div className="cmd-peek-eyebrow">Quick-peek · pull request</div>
         <div className="cmd-peek-header">
-          <div className="cmd-peek-title">PR #{item.pr.number} {item.pr.title}</div>
-          <span className={`cmd-peek-pill ${prPillTone(item.pr.state)}`}>{prStateLabel(item.pr.state)}</span>
+          <div className="cmd-peek-title">PR #{pr.number} {pr.title}</div>
+          <span className={`cmd-peek-pill ${prPillTone(pr.state)}`}>{prStateLabel(pr.state)}</span>
         </div>
-        <div className="cmd-peek-desc">
-          {item.pr.repoLabel}
-          {item.pr.branch ? ` · ${item.pr.branch}` : ''}
-          {item.pr.detail ? ` — ${item.pr.detail}` : ''}
+        <div className="cmd-peek-stats">
+          <div className="cmd-peek-stat">
+            <span className="cmd-peek-stat-label">Checks</span>
+            <span className="cmd-peek-stat-value cmd-peek-stat-value--text">{pr.checksSummary ?? '\u2014'}</span>
+          </div>
+          <div className="cmd-peek-stat">
+            <span className="cmd-peek-stat-label">Review</span>
+            <span className="cmd-peek-stat-value cmd-peek-stat-value--text">{reviewLabel}</span>
+          </div>
+          <div className="cmd-peek-stat">
+            <span className="cmd-peek-stat-label">Merge</span>
+            <span className="cmd-peek-stat-value cmd-peek-stat-value--text">{mergeLabel}</span>
+          </div>
         </div>
+        <div className="cmd-peek-list">
+          <div className="cmd-peek-item">
+            <span>Repository</span>
+            <span className="cmd-row-sub">{pr.repoLabel}</span>
+          </div>
+          {pr.branch && (
+            <div className="cmd-peek-item">
+              <span>Branch</span>
+              <span className="cmd-row-sub">{pr.branch}</span>
+            </div>
+          )}
+        </div>
+        {pr.detail && <div className="cmd-peek-desc">{pr.detail}</div>}
         <div className="cmd-peek-actions">
           <button type="button" className="cmd-peek-btn-primary" onClick={onRun}>Open PR</button>
+          {safeUrl && (
+            <a
+              className="cmd-peek-btn-secondary"
+              href={safeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              View on GitHub
+            </a>
+          )}
         </div>
       </>
     );
   }
 
   if (item.kind === 'playbook') {
+    const { playbook } = item;
     return (
       <>
         <div className="cmd-peek-eyebrow">Quick-peek · playbook</div>
-        <div className="cmd-peek-title">{item.playbook.label}</div>
-        {item.playbook.description && <div className="cmd-peek-desc">{item.playbook.description}</div>}
-        {item.playbook.tags && item.playbook.tags.length > 0 && (
+        <div className="cmd-peek-header">
+          <div className="cmd-peek-title">{playbook.label}</div>
+          {playbook.scope && <span className="cmd-peek-pill">{playbook.scope}</span>}
+        </div>
+        {playbook.description && <div className="cmd-peek-desc">{playbook.description}</div>}
+        <div className="cmd-peek-stats">
+          <div className="cmd-peek-stat">
+            <span className="cmd-peek-stat-label">Params</span>
+            <span className="cmd-peek-stat-value">
+              {playbook.parameterCount != null ? String(playbook.parameterCount) : '\u2014'}
+            </span>
+          </div>
+          <div className="cmd-peek-stat">
+            <span className="cmd-peek-stat-label">Checklist</span>
+            <span className="cmd-peek-stat-value">
+              {playbook.checklistCount != null ? String(playbook.checklistCount) : '\u2014'}
+            </span>
+          </div>
+          <div className="cmd-peek-stat">
+            <span className="cmd-peek-stat-label">Model</span>
+            <span className="cmd-peek-stat-value cmd-peek-stat-value--text">{playbook.model ?? '\u2014'}</span>
+          </div>
+        </div>
+        {playbook.cwd && (
+          <div className="cmd-peek-list">
+            <div className="cmd-peek-item">
+              <span>Default directory</span>
+              <span className="cmd-row-sub">{playbook.cwd}</span>
+            </div>
+          </div>
+        )}
+        {playbook.tags && playbook.tags.length > 0 && (
           <div className="cmd-scope-pills">
-            {item.playbook.tags.map((tag) => (
+            {playbook.tags.map((tag) => (
               <span key={tag} className="cmd-peek-pill">{tag}</span>
             ))}
           </div>
@@ -906,7 +1027,19 @@ function CommandQuickPeek({
           <div className="cmd-peek-title">{item.finding.label}</div>
           <span className="cmd-peek-pill cmd-peek-pill--amber">{item.finding.severity}</span>
         </div>
-        <div className="cmd-peek-desc">{item.finding.explanation ?? item.finding.type}</div>
+        <div className="cmd-peek-list">
+          <div className="cmd-peek-item">
+            <span>Type</span>
+            <span className="cmd-row-sub">{item.finding.type}</span>
+          </div>
+          {item.finding.projectLabel && (
+            <div className="cmd-peek-item">
+              <span>Repository</span>
+              <span className="cmd-row-sub">{item.finding.projectLabel}</span>
+            </div>
+          )}
+        </div>
+        {item.finding.explanation && <div className="cmd-peek-desc">{item.finding.explanation}</div>}
         <div className="cmd-peek-actions">
           <button type="button" className="cmd-peek-btn-primary" onClick={onRun}>Inspect finding</button>
         </div>
@@ -929,14 +1062,37 @@ function CommandQuickPeek({
 
   return (
     <>
-      <div className="cmd-peek-eyebrow">Quick-peek · verb</div>
+      <div className="cmd-peek-eyebrow">Quick-peek · action</div>
       <div className="cmd-peek-header">
         <div className="cmd-peek-title">{item.action.label}</div>
         {item.action.shortcut && <kbd className="cmd-row-kbd">{item.action.shortcut}</kbd>}
       </div>
-      <div className="cmd-peek-desc">Section: {item.action.section}</div>
+      {item.action.description && <div className="cmd-peek-desc">{item.action.description}</div>}
+      <div className="cmd-peek-list">
+        <div className="cmd-peek-item">
+          <span>Section</span>
+          <span className="cmd-peek-pill">{item.action.section}</span>
+        </div>
+        {item.action.badge && (
+          <div className="cmd-peek-item">
+            <span>Status</span>
+            <span className={`cmd-peek-pill${item.action.badge.tone === 'attention' ? ' cmd-peek-pill--amber' : ''}`}>
+              {item.action.badge.text}
+            </span>
+          </div>
+        )}
+      </div>
+      {item.action.keywords && item.action.keywords.length > 0 && (
+        <div className="cmd-scope-pills">
+          {item.action.keywords.slice(0, 6).map((kw) => (
+            <span key={kw} className="cmd-row-kbd">{kw}</span>
+          ))}
+        </div>
+      )}
       <div className="cmd-peek-actions">
-        <button type="button" className="cmd-peek-btn-primary" onClick={onRun}>Run action</button>
+        <button type="button" className="cmd-peek-btn-primary" onClick={onRun}>
+          Run action{item.action.shortcut ? ` (${item.action.shortcut})` : ''}
+        </button>
       </div>
     </>
   );

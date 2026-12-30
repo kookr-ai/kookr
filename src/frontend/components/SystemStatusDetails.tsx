@@ -398,7 +398,7 @@ function OpsHealthPills({
         prodSmokeTick?.firstFailedAt
           ? `streak began ${prodSmokeTick.firstFailedAt}`
           : null,
-        'See GET /api/health.prodSmokeTick',
+        'See prod smoke check in System health',
       ].filter(Boolean).join(' · ')
     : '';
 
@@ -411,7 +411,7 @@ function OpsHealthPills({
         resourceWatchdog?.pressureWhileDisabled && resourceWatchdog.pressureWhileDisabledReason
           ? resourceWatchdog.pressureWhileDisabledReason
           : null,
-        'Remove the KOOKR_RESOURCE_WATCHDOG=0 kill switch for continuous sampling · GET /api/health.resourceWatchdog',
+        'Remove the KOOKR_RESOURCE_WATCHDOG=0 kill switch for continuous sampling',
       ].filter(Boolean).join(' · ')
     : '';
 
@@ -424,7 +424,7 @@ function OpsHealthPills({
         onOpenCapacity
           ? 'Capacity slots held with no forward progress — open capacity settings'
           : 'Capacity slots held with no forward progress',
-        'See GET /api/health.capacity',
+        'See capacity status in System health',
       ].filter(Boolean).join(' · ')
     : '';
 

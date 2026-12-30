@@ -301,7 +301,7 @@ describe('System detail ops-health pills (moved from the status bar, #3561 slice
     expect(pill?.textContent).toBe('Deps: kb×8');
     expect(pill?.getAttribute('title')).toContain('8 tasks launched with degraded dependencies');
     expect(pill?.getAttribute('title')).toContain('kb=8 (provider_api)');
-    expect(pill?.getAttribute('title')).toContain('GET /api/health.launchDependencies');
+    expect(pill?.getAttribute('title')).toContain('See launch dependencies in System health');
   });
 
   test('shows multi-dependency segments and +N overflow on launch-deps pill (issue #2364)', async () => {
@@ -469,7 +469,7 @@ describe('System detail ops-health pills (moved from the status bar, #3561 slice
     expect(pill?.getAttribute('title')).toContain('2 lifecycle timers overdue');
     expect(pill?.getAttribute('title')).toContain('oldest maintenancePrune');
     expect(pill?.getAttribute('title')).toContain('A safety-net loop stopped ticking');
-    expect(pill?.getAttribute('title')).toContain('GET /api/health.timerHealth');
+    expect(pill?.getAttribute('title')).toContain('See timer health in System health');
     expect(container.querySelector('[data-testid="ops-health-smoke-pill"]')).toBeNull();
   });
 

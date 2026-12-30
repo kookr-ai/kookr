@@ -159,7 +159,9 @@ describe('InsightsView', () => {
 
     expect(container.querySelector('[data-testid="insights-parity-badge"]')?.textContent).toContain('Cross-screen parity: OK');
     expect(container.querySelector('[data-testid="kpi-priced-spend"]')?.textContent).toContain('$140.00');
-    expect(container.querySelector('[data-testid="kpi-priced-spend"]')?.textContent).toContain('$ delta, not pp');
+    expect(container.querySelector('[data-testid="kpi-priced-spend"]')?.textContent).toContain('dollar change');
+    expect(container.textContent).toContain('Data table for the scatter plot above');
+    expect(container.textContent).not.toContain('Accessible table twin');
     expect(container.querySelector('[data-testid="kpi-feedback"]')?.textContent).toContain('2 / 2');
     expect(container.querySelector('[data-testid="kpi-feedback"]')?.textContent).toContain('n=2 \u00B7 low sample');
 

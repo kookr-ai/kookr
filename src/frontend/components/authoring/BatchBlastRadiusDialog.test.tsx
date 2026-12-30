@@ -153,7 +153,7 @@ describe('BatchBlastRadiusDialog', () => {
       );
     });
 
-    expect(document.body.textContent).toContain('n<5 · no baseline');
+    expect(document.body.textContent).toContain('Too few runs for a baseline yet');
     const editBtn = Array.from(document.body.querySelectorAll('button'))
       .find((btn) => btn.textContent?.trim() === 'Edit caps')!;
     act(() => {

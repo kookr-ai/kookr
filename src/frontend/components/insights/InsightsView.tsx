@@ -317,8 +317,8 @@ function CostDistributionScatter({
           onClick={() => setShowTable((prev) => !prev)}
         >
           {showTable
-            ? 'Hide accessible table twin'
-            : 'Accessible table twin bound via aria-describedby'}
+            ? 'Hide data table'
+            : 'Data table for the scatter plot above'}
         </button>
         {excluded.length > 0 && (
           <button
@@ -333,11 +333,11 @@ function CostDistributionScatter({
         )}
       </div>
 
-      {/* Accessible table twin bound via aria-describedby (kept mounted in DOM). */}
+      {/* Data table paired with the scatter plot via aria-describedby (kept mounted in DOM). */}
       <div
         id={tableRegionId}
         role="region"
-        aria-label="Cost distribution accessible table"
+        aria-label="Cost distribution data table"
         className={showTable ? 'insights-table-region' : 'sr-only'}
       >
         <table className="insights-table">

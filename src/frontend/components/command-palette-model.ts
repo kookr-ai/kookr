@@ -99,6 +99,8 @@ export interface CommandAction {
   id: string;
   label: string;
   section: CommandSection;
+  /** Optional plain-language description shown in the Quick-Peek pane. */
+  description?: string;
   /** Extra terms that should match this action even if absent from the label. */
   keywords?: string[];
   /** Display-only shortcut hint (e.g. "Alt+T", "?"). Not bound here. */
@@ -118,6 +120,12 @@ export interface CommandTaskItem {
   projectLabel?: string;
   /** Optional elapsed duration label (e.g. "32m"). */
   elapsedLabel?: string;
+  /** Optional preview fields for the Quick-Peek pane. */
+  cwd?: string;
+  branch?: string;
+  costUsd?: number;
+  tokenSummary?: string;
+  anomalySummary?: string;
 }
 
 export interface CommandFindingItem {
@@ -173,6 +181,9 @@ export interface CommandPrItem {
   url?: string;
   branch?: string;
   detail?: string;
+  mergeable?: string;
+  reviewDecision?: string;
+  checksSummary?: string;
 }
 
 export interface CommandPlaybookItem {
@@ -181,6 +192,11 @@ export interface CommandPlaybookItem {
   description?: string;
   tags?: string[];
   keywords?: string[];
+  scope?: 'project' | 'user' | 'plugin';
+  model?: string;
+  checklistCount?: number;
+  parameterCount?: number;
+  cwd?: string;
 }
 
 export const COMMAND_SECTION_LABELS: Record<CommandSection, string> = {

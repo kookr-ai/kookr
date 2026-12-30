@@ -29,6 +29,7 @@ import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
 import { PlaybookUsageTracker, matchesUsageKey } from '../../store/playbook-usage.js';
 import { Badge, Button, Icon, Switch } from '../ui/index.js';
 import { countUnpricedLiveAgents } from '../insights/insights-metrics.js';
+import { isEditableKeyboardTarget } from '../FindingsPanel/finished-buckets.js';
 import {
   formatBranchDriftChip,
   partitionPlaybooksByHygiene,
@@ -158,13 +159,6 @@ function extractErrorMessage(err: unknown): string {
     return scrubIncidentText(err.message);
   }
   return 'Request failed';
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName.toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
-  return target.isContentEditable || target.getAttribute('contenteditable') === 'true';
 }
 
 function safeCreateUsageTracker(): PlaybookUsageTracker | null {
@@ -739,7 +733,7 @@ export function SchedulesLifecycleView({
 
   const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     if (tab !== 'playbooks') return;
-    if (isEditableTarget(event.target)) return;
+    if (isEditableKeyboardTarget(event.target)) return;
     if (sortedActivePlaybooks.length === 0) return;
 
     if (event.key === 'j' && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -1262,15 +1256,15 @@ export function SchedulesLifecycleView({
                   setStatusNotice({
                     tone: next ? 'info' : 'warning',
                     text: next
-                      ? `Switched to dryRun=true safe mode${auditRef ? ` (audit #${auditRef})` : ''}.`
+                      ? `Switched to simulation mode — no live runs${auditRef ? ` (audit #${auditRef})` : ''}.`
                       : `Live breaker enforcement enabled${auditRef ? ` (audit #${auditRef})` : ''}.`,
                   });
                 }}
-                ariaLabel="Toggle dryRun safe mode"
+                ariaLabel="Toggle simulation mode"
                 data-testid="breaker-dryrun-switch"
               />
               <span className="w3-auto-dryrun-pill__label">
-                {dryRun ? 'dryRun toggle safe' : 'Live enforcement'}
+                {dryRun ? 'Simulation mode — no live runs' : 'Live enforcement'}
               </span>
             </div>
           </div>
@@ -1407,7 +1401,7 @@ export function SchedulesLifecycleView({
       <footer className="w3-auto-safety-footer">
         <span className="w3-auto-safety-dot" aria-hidden="true" />
         <span>
-          Live enforcement guards ad-hoc &amp; cron overruns · rollback: <code>dryRun=true</code>
+          Live enforcement guards ad-hoc &amp; cron overruns · Switch back to simulation mode anytime
         </span>
       </footer>
     </div>

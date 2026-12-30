@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import type { TaskCompletionFeedback } from '../../shared/contracts/messages.js';
 import type { WorktreeCleanupVerdict } from '../../shared/contracts/worktree-cleanup-verdict.js';
 import { CleanupWorktreeOption } from './CleanupWorktreeOption.js';
+import { Icon } from './ui/index.js';
 
 /** Shared with the completed-row late-rate editor so down-reason copy cannot drift. */
 export const MY_PROMPT_DOWN_REASON_LABEL = 'My prompt was unclear (skips structural-fix proposals)';
@@ -92,7 +93,7 @@ export function CompleteDialogFooter({
           aria-pressed={feedback?.rating === 'up'}
           aria-label="Thumbs up"
         >
-          👍
+          <Icon name="thumbs-up" size={16} />
         </button>
         <button
           type="button"
@@ -101,7 +102,7 @@ export function CompleteDialogFooter({
           aria-pressed={feedback?.rating === 'down'}
           aria-label="Thumbs down"
         >
-          👎
+          <Icon name="thumbs-down" size={16} />
         </button>
         <span className="complete-feedback-hint">
           {feedback ? '(click again to clear)' : '(optional — skip to complete without rating)'}

@@ -47,7 +47,8 @@ describe('launch-deps-pill helpers (issue #2364)', () => {
     expect(title).toContain('8 tasks launched with degraded dependencies');
     expect(title).toContain('findings=9');
     expect(title).toContain('kb=8 (provider_api)');
-    expect(title).toContain('GET /api/health.launchDependencies');
+    expect(title).toContain('See launch dependencies in System health');
+    expect(title).not.toContain('GET /api/health');
   });
 
   test('formats parked work separately from launched degraded work', () => {
@@ -119,7 +120,8 @@ describe('confirmed vs unknown launch-dependency split (issue #3153)', () => {
     expect(title).toContain('0 confirmed degraded, 136 unknown (probe unavailable)');
     expect(title).not.toContain('launched with degraded dependencies');
     expect(title).toContain('kb=136 (unknown)');
-    expect(title).toContain('GET /api/health.launchDependencies');
+    expect(title).toContain('See launch dependencies in System health');
+    expect(title).not.toContain('GET /api/health');
   });
 
   test('tooltip reports both confirmed and unknown when both are present', () => {

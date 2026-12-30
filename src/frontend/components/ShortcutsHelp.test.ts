@@ -212,4 +212,24 @@ describe('ShortcutsHelp', () => {
     expect(container.textContent).toContain('Space');
     expect(container.textContent).not.toContain('Alt+N');
   });
+
+  test('renders canonical CHORD_CONFLICT_MAP with all 8 g chords, stop/kill chord, and combobox suppression rule', () => {
+    act(() => {
+      root.render(React.createElement(ShortcutsHelp, {
+        bindings,
+        onClose: () => root.render(React.createElement(React.Fragment)),
+      }));
+    });
+
+    const conflictMap = container.querySelector('[data-testid="shortcuts-chord-conflict-map"]');
+    expect(conflictMap).toBeTruthy();
+    const text = conflictMap?.textContent ?? '';
+    for (const chord of ['Ctrl+K', 'Alt+L', 'g h', 'g t', 'g r', 'g v', 'g s', 'g i', 'g d', 'g n', 'Ctrl+Shift+Backspace', 'Esc']) {
+      expect(text).toContain(chord);
+    }
+    expect(text).toContain('[role="combobox"]');
+    expect(container.querySelector('[data-testid="shortcuts-conflict-scope-inbox"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="shortcuts-conflict-scope-finished"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="shortcuts-conflict-scope-unverified"]')).toBeTruthy();
+  });
 });

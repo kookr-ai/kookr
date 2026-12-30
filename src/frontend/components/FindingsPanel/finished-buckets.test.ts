@@ -4,6 +4,7 @@ import {
   classifyAgeBucket,
   computeFreshnessCue,
   groupByAgeBucket,
+  isEditableKeyboardTarget,
   isMergedTask,
   toggleMultiSelectId,
 } from './finished-buckets.js';
@@ -157,5 +158,24 @@ describe('toggleMultiSelectId', () => {
     const removed = toggleMultiSelectId(added, 'task-1');
     expect(added.has('task-1')).toBe(true);
     expect([...removed]).toEqual(['task-2']);
+  });
+});
+
+describe('isEditableKeyboardTarget', () => {
+  test('delegates to canonical isEditableTarget including combobox, textbox, and xterm', () => {
+    expect(isEditableKeyboardTarget(null)).toBe(false);
+    expect(isEditableKeyboardTarget({ tagName: 'DIV' } as unknown as EventTarget)).toBe(false);
+    expect(isEditableKeyboardTarget({
+      tagName: 'DIV',
+      getAttribute: (name: string) => (name === 'role' ? 'combobox' : null),
+    } as unknown as EventTarget)).toBe(true);
+    expect(isEditableKeyboardTarget({
+      tagName: 'SPAN',
+      closest: (sel: string) => (sel.includes('[role="textbox"]') ? ({} as Element) : null),
+    } as unknown as EventTarget)).toBe(true);
+    expect(isEditableKeyboardTarget({
+      tagName: 'DIV',
+      closest: (sel: string) => (sel.includes('.terminal-xterm') ? ({} as Element) : null),
+    } as unknown as EventTarget)).toBe(true);
   });
 });

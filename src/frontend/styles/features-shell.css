@@ -736,7 +736,7 @@
 
   @media (min-width: 1280px) {
     .topbar {
-      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) minmax(360px, auto) auto;
+      grid-template-columns: minmax(0, auto) minmax(120px, 1fr) minmax(560px, auto) auto;
     }
 
     .topbar-zone-left {
@@ -1610,17 +1610,26 @@
 
   .cmd-chords-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px 12px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px 8px;
   }
 
   .cmd-chord-cell {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
     font-size: var(--fs-meta, 12px);
     color: var(--text, #b2bace);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  @media (max-width: 960px) {
+    .cmd-chords-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
 
   .cmd-peek-pane {
@@ -1712,6 +1721,13 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .cmd-peek-stat-value--text {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.3;
+    word-break: break-word;
+  }
+
   .cmd-peek-list {
     display: flex;
     flex-direction: column;
@@ -1774,7 +1790,46 @@
     color: var(--text-bright, #dfe4f0);
     font: inherit;
     font-size: 13px;
+    text-decoration: none;
     cursor: pointer;
+  }
+
+  /* ---- Shortcuts Help: Canonical Chord & Conflict Map ---- */
+  .shortcuts-help {
+    width: min(680px, 92vw);
+  }
+
+  .shortcuts-conflict-note {
+    margin: 0 0 10px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-secondary, #959fb7);
+  }
+
+  .shortcuts-conflict-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .shortcuts-conflict-scope {
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border-dim, #232a40);
+    background: var(--bg-card, #1b1f2e);
+  }
+
+  .shortcuts-conflict-scope h5 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--teal, #2dd4bf);
+  }
+
+  .shortcuts-conflict-row .shortcut-keys {
+    min-width: 148px;
   }
 
   .cmd-empty {

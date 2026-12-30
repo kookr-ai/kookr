@@ -904,6 +904,22 @@
     outline-offset: 2px;
   }
 
+  .finished-peek-card__link {
+    color: var(--accent-teal, #2dd4bf);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .finished-peek-card__link:hover {
+    color: var(--text-v2-bright, #e8edf5);
+  }
+
+  .finished-peek-card__link:focus-visible {
+    outline: 2px solid var(--accent-teal, #2dd4bf);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
   /* =========================================================================
      Responsive stack (<900px) & coarse-pointer / mobile >=44px hit targets
      ========================================================================= */

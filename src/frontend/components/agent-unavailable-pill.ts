@@ -27,6 +27,6 @@ export function formatAgentUnavailableTitle(agents: readonly UnavailableAgentSta
       : '';
     return `${agent.agentType}: ${agent.reason}${next}`;
   });
-  lines.push('Kookr lists the agent again automatically once its binary responds; no restart needed · GET /api/health.agentAvailability');
+  lines.push('Kookr lists the agent again automatically once its binary responds; no restart needed');
   return lines.join(' · ');
 }

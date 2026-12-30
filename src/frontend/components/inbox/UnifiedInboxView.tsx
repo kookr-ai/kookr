@@ -23,6 +23,7 @@ import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
 import type { NeedsYou } from '../../store/needs-you.js';
 import type { PausedSchedulesStatus, TaskGitHub } from '../../store/store-types.js';
 import type { TruthTier } from '../../design-system/truth-contract.js';
+import { isEditableTarget } from '../../design-system/keyboard-chords.js';
 import { computeWorstOfHealth } from '../TopBar.js';
 import { Badge, Button, Icon } from '../ui/index.js';
 import {
@@ -144,13 +145,6 @@ function severityToTone(severity: UnifiedInboxSeverity): TruthTier {
     case 'done':
       return 'ok';
   }
-}
-
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
 function formatSecondsCeil(ms: number): number {
@@ -578,7 +572,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       if (!undoBar) return undefined;
       const onKeyDown = (event: KeyboardEvent) => {
         if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
-          if (isEditableElement(event.target)) return;
+          if (isEditableTarget(event.target)) return;
           event.preventDefault();
           handleUndo();
         }
@@ -589,7 +583,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
 
     const handleListKeyDown = useCallback(
       (event: React.KeyboardEvent<HTMLDivElement>) => {
-        if (isEditableElement(event.target)) return;
+        if (isEditableTarget(event.target)) return;
 
         if (event.key === 'Escape') {
           if (approveSafeConfirmOpen) {
@@ -665,7 +659,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
           return;
         }
 
-        if (key === 'x' || key === 'X') {
+        if (key === 'x' && !event.shiftKey) {
           event.preventDefault();
           const focused = visibleItems[focusedIndex];
           if (focused) handleToggleSelect(focused.id, focusedIndex);

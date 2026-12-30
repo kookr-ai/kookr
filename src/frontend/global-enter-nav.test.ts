@@ -35,6 +35,10 @@ describe('globalEnterShouldNavigate', () => {
     expect(globalEnterShouldNavigate(el('<div role="button">x</div>'))).toBe(false);
     expect(globalEnterShouldNavigate(el('<div role="menuitem">x</div>'))).toBe(false);
     expect(globalEnterShouldNavigate(el('<div role="tab">x</div>'))).toBe(false);
+    expect(globalEnterShouldNavigate(el('<div role="combobox">x</div>'))).toBe(false);
+    expect(globalEnterShouldNavigate(el('<div role="textbox">x</div>'))).toBe(false);
+    const combobox = el('<div role="combobox"><span>child</span></div>');
+    expect(globalEnterShouldNavigate(combobox.firstElementChild)).toBe(false);
   });
 
   test('does not navigate while a dialog owns the keyboard — every modal signal', () => {

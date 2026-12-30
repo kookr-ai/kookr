@@ -34,7 +34,8 @@ describe('timer-overdue-pill helpers (issue #2643)', () => {
     expect(title).toContain('2 lifecycle timers overdue');
     expect(title).toContain('oldest maintenancePrune');
     expect(title).toContain('Open Diagnostics');
-    expect(title).toContain('GET /api/health.timerHealth');
+    expect(title).toContain('See timer health in System health');
+    expect(title).not.toContain('GET /api/health');
   });
 
   test('formatTimerOverdueTitle omits the Diagnostics CTA when not clickable', () => {
