@@ -375,6 +375,40 @@ describe('buildOutcomeLedger', () => {
     expect(response.quality.interventionCoverage).toBe(0.5);
   });
 
+  test('excludes stale non-terminal historical snapshots when liveTaskIds is provided (R10-F18)', () => {
+    const DAY = 24 * HOUR;
+    const liveActive = ledgerTask({ id: 'live-active', status: 'inProgress', finishedAt: undefined, createdAt: new Date(NOW - HOUR) });
+    const historicalTerminal = ledgerTask({ id: 'hist-done', status: 'completed', createdAt: new Date(NOW - 2 * HOUR), tokenUsage: usage() });
+    const staleHistoricalActive = ledgerTask({ id: 'hist-stale-active', status: 'inProgress', finishedAt: undefined, createdAt: new Date(NOW - 3 * HOUR) });
+    const prevStaleHistoricalActive = ledgerTask({ id: 'prev-hist-stale-active', status: 'inProgress', finishedAt: undefined, createdAt: new Date(NOW - 8 * DAY) });
+
+    const withLiveSet = buildOutcomeLedger({
+      tasks: [liveActive, historicalTerminal, staleHistoricalActive, prevStaleHistoricalActive],
+      window: '7d',
+      windowStartMs: NOW - 7 * DAY,
+      windowEndMs: NOW,
+      liveTaskIds: new Set([liveActive.id]),
+    });
+
+    expect(withLiveSet.tasks.map((row) => row.taskId).sort()).toEqual(['hist-done', 'live-active']);
+    expect(withLiveSet.summary.taskCount).toBe(2);
+    expect(withLiveSet.summary.activeTaskCount).toBe(1);
+    expect(withLiveSet.summary.terminalTaskCount).toBe(1);
+    expect(withLiveSet.summary.terminalTaskCount + withLiveSet.summary.activeTaskCount).toBe(withLiveSet.summary.taskCount);
+    // Stale non-terminal historical rows are excluded from the previous-window baseline too.
+    expect(withLiveSet.comparison).toEqual({ available: false, reason: 'no_previous_data' });
+
+    // Direct callers that omit liveTaskIds retain the previous behavior.
+    const withoutLiveSet = buildOutcomeLedger({
+      tasks: [liveActive, historicalTerminal, staleHistoricalActive],
+      window: '7d',
+      windowStartMs: NOW - 7 * DAY,
+      windowEndMs: NOW,
+    });
+    expect(withoutLiveSet.summary.taskCount).toBe(3);
+    expect(withoutLiveSet.summary.activeTaskCount).toBe(2);
+  });
+
   test('projects a launch-source mix across manual, scheduled, parent, and legacy tasks', () => {
     const tasks = [
       ledgerTask({ id: 'manual-1', provenance: { kind: 'manual', sourceId: 'ui' } }),

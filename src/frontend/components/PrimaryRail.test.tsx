@@ -115,4 +115,21 @@ describe('PrimaryRail', () => {
     expect(container.querySelector('[data-testid="rail-badge-inbox"]')?.textContent).toBe('5');
     expect(inboxBtn.getAttribute('aria-label')).toBe('Inbox, 5 (2 blocking, 3 opinions wanted) (g h)');
   });
+
+  test('includes infoCount in the Inbox accessible label when positive', () => {
+    act(() => {
+      root.render(
+        React.createElement(PrimaryRail, {
+          activeRoute: 'inbox',
+          onSelectRoute: vi.fn(),
+          onOpenSettings: vi.fn(),
+          inboxBreakdown: { blockingCount: 0, opinionsWantedCount: 1, infoCount: 1, totalCount: 2 },
+        }),
+      );
+    });
+
+    const inboxBtn = container.querySelector<HTMLButtonElement>('[data-testid="rail-route-inbox"]')!;
+    expect(container.querySelector('[data-testid="rail-badge-inbox"]')?.textContent).toBe('2');
+    expect(inboxBtn.getAttribute('aria-label')).toBe('Inbox, 2 (0 blocking, 1 opinion wanted, 1 info) (g h)');
+  });
 });

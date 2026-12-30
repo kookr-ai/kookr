@@ -6826,7 +6826,8 @@ label.task-share-row {
   line-height: 1.45;
 }
 .open-artifacts-warning,
-.open-artifacts-feedback--blocked {
+.open-artifacts-feedback--blocked,
+.open-artifacts-feedback--warn {
   border: 1px solid rgba(245, 158, 11, 0.35);
   background: rgba(245, 158, 11, 0.1);
   color: var(--text);

@@ -203,7 +203,7 @@ function helperAnswerStream(
   return async function* stream(req) {
     const budget = getLucyBudgetSnapshot(now());
     if (budget.state === 'hard_cap') {
-      yield `Monthly Lucy budget reached ($${budget.spent30dUsd.toFixed(2)} / $${budget.monthlyBudgetUsd.toFixed(2)}). Check the dashboard board until the next 30-day window frees up budget.`;
+      yield `30-day Lucy budget reached ($${budget.spent30dUsd.toFixed(2)} / $${budget.monthlyBudgetUsd.toFixed(2)}). Check the dashboard board until the next 30-day window frees up budget.`;
       return;
     }
     if (omitReasoningEffort) {

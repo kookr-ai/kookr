@@ -452,6 +452,21 @@ describe('aggregate — durations and percentiles', () => {
     expect(m.p95DurationMs).toBeCloseTo(4800);
     expect(m.maxDurationMs).toBe(5000);
   });
+
+  test('returns null duration percentiles when tasks have no measurable terminal duration', () => {
+    const r = aggregate(baseInput({
+      tasks: [
+        task({ id: 'running', agentType: 'claude-code', status: 'inProgress', playbookId: 'pb-1' }),
+      ],
+      claudeUsage: new Map([['running', tokenUsage({ costUsd: 0.5 })]]),
+    }));
+    const m = r.aggregate['claude-code']!;
+    expect(m.taskCount).toBe(1);
+    expect(m.medianDurationMs).toBeNull();
+    expect(m.p95DurationMs).toBeNull();
+    expect(m.maxDurationMs).toBeNull();
+    expect(r.perPlaybook[0].perAgent['claude-code']?.medianDurationMs).toBeNull();
+  });
 });
 
 describe('aggregate — thumbsUpRate denominator', () => {

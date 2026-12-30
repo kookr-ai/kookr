@@ -513,7 +513,7 @@ describe('Lucy live spend ledger and budget guardrail (issue #4390)', () => {
       await runTurn(ws, 't2');
       expect(mocks.streamBasetenChat).not.toHaveBeenCalled();
       const spoken = mocks.synthesize.mock.calls.map((c) => c[0]?.text ?? '').join(' ');
-      expect(spoken).toContain('Monthly Lucy budget reached');
+      expect(spoken).toContain('30-day Lucy budget reached');
     } finally {
       resetLucyOperatorDiagnosticsForTest();
     }

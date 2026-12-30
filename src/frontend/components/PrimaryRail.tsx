@@ -27,10 +27,11 @@ export interface PrimaryRailProps {
   onOpenSettings: () => void;
   /** Unified total badge count on Inbox (reconciled with `UnifiedInboxView` `totalCount`). */
   inboxCount?: number;
-  /** Optional reconciliation breakdown (`blockingCount` / `opinionsWantedCount`) for accessible labels. */
+  /** Optional reconciliation breakdown (`blockingCount` / `opinionsWantedCount` / `infoCount`) for accessible labels. */
   inboxBreakdown?: {
     blockingCount: number;
     opinionsWantedCount: number;
+    infoCount?: number;
     totalCount?: number;
   };
   /** Teal badge count on Tasks (active/working agents). */
@@ -125,8 +126,11 @@ export function PrimaryRail({
               ? tasksCount
               : 0;
           const badgeTone = item.route === 'inbox' ? 'amber' : 'teal';
+          const infoLabel = inboxBreakdown?.infoCount && inboxBreakdown.infoCount > 0
+            ? `, ${inboxBreakdown.infoCount} info`
+            : '';
           const countLabel = item.route === 'inbox' && inboxBreakdown && badgeCount > 0
-            ? `, ${badgeCount} (${inboxBreakdown.blockingCount} blocking, ${inboxBreakdown.opinionsWantedCount} ${inboxBreakdown.opinionsWantedCount === 1 ? 'opinion' : 'opinions'} wanted)`
+            ? `, ${badgeCount} (${inboxBreakdown.blockingCount} blocking, ${inboxBreakdown.opinionsWantedCount} ${inboxBreakdown.opinionsWantedCount === 1 ? 'opinion' : 'opinions'} wanted${infoLabel})`
             : badgeCount > 0
               ? `, ${badgeCount}`
               : '';

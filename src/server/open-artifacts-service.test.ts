@@ -102,6 +102,28 @@ describe('parseAgentsListOutput', () => {
     );
     expect(parsed?.harnesses[0]?.installable).toBe(false);
   });
+
+  it('emits update commands instead of install commands for an outdated Claude Code plugin', () => {
+    const parsed = parseAgentsListOutput(
+      JSON.stringify({
+        version: '0.38.1',
+        apps: [
+          {
+            id: 'claude-code',
+            title: 'Claude Code',
+            app: { found: true, by: 'cli', cli: '/home/u/.local/bin/claude' },
+            plugin: { state: 'outdated', version: '0.30.0', path: '/p' },
+            notes: [],
+          },
+        ],
+        skills: [],
+      }),
+    );
+    expect(parsed?.harnesses[0]?.manualCommands).toEqual([
+      'claude plugin marketplace update open-artifacts',
+      'claude plugin update open-artifacts@open-artifacts',
+    ]);
+  });
 });
 
 describe('parseDaemonStatusOutput', () => {
@@ -240,7 +262,7 @@ describe('OpenArtifactsService', () => {
   });
 
   describe('install-harness on an outdated plugin', () => {
-    function outdated(options: { harness?: 'claude-code' | 'codex'; updateWorks?: boolean; failingStep?: 'marketplace' | 'update' }) {
+    function outdated(options: { harness?: 'claude-code' | 'codex'; afterState?: string; updateWorks?: boolean; failingStep?: 'marketplace' | 'update' }) {
       const harness = options.harness ?? 'claude-code';
       const calls: string[] = [];
       let state = 'outdated';
@@ -248,7 +270,8 @@ describe('OpenArtifactsService', () => {
         if (args[0] === 'plugin') {
           calls.push([cmd, ...args].join(' '));
           if (args[1] === options.failingStep) throw new Error('network down');
-          if (args[1] === 'update' && options.updateWorks) state = 'current';
+          if (options.afterState !== undefined) state = options.afterState;
+          else if (args[1] === 'update' && options.updateWorks) state = 'current';
         }
         if (cmd === 'open-artifacts' && args[0] === '--version') return { stdout: '0.38.1\n', stderr: '' };
         if (cmd === 'open-artifacts' && args[0] === 'agents') {
@@ -278,12 +301,24 @@ describe('OpenArtifactsService', () => {
         'claude plugin marketplace update open-artifacts',
         'claude plugin update open-artifacts@open-artifacts',
       ]);
+      expect(res.status).toBe('ok');
       expect(res.message).toBe('Updated Open Artifacts plugin for Claude Code.');
     });
 
-    it.each(['claude-code', 'codex'] as const)('does not claim success when the %s plugin is still outdated afterwards', async (harness) => {
+    it.each(['claude-code', 'codex'] as const)('warns instead of claiming success when the %s plugin is still outdated afterwards', async (harness) => {
       const res = await outdated({ harness }).run();
+      expect(res.status).toBe('warn');
       expect(res.message).toContain('still an older version');
+    });
+
+    it.each(['unknown', 'absent'] as const)('warns when post-update verification returns %s', async (afterState) => {
+      const res = await outdated({ afterState }).run();
+      expect(res.status).toBe('warn');
+      expect(res.message).toBe('Could not verify whether the Open Artifacts plugin for Claude Code updated. Check manually.');
+      expect(res.manualCommands).toEqual([
+        'claude plugin marketplace update open-artifacts',
+        'claude plugin update open-artifacts@open-artifacts',
+      ]);
     });
 
     it.each(['marketplace', 'update'] as const)('offers the update commands, not the install ones, when the %s step fails', async (failingStep) => {

@@ -37,7 +37,7 @@ import { buildFocusNote } from './focus.js';
 import { LucyModelError, type LucyChatMessage, type LucyModelEvent, type LucyModelPort, type LucyToolCall } from './model-port.js';
 import { plainFailureReason } from './model-failure.js';
 import { buildOperatorBriefing, type OperatorBriefingInput } from './operator-briefing.js';
-import { buildLucyOperatorPrompt, LUCY_CAP_SENTENCES } from './prompt.js';
+import { buildLucyOperatorPrompt, LUCY_CAP_SENTENCES, LUCY_ECO_CAP_SENTENCES } from './prompt.js';
 import { ECO_LUCY_TURN_LIMITS } from './spend-ledger.js';
 import { dispatchLucyTool, displayToolArgs, LUCY_LOOK_TOOLS, type LucyLookSource, type LucyToolOutcome } from './tools.js';
 import { LUCY_PROPOSE_LAUNCH, type LucyLaunchPort } from './launch-tool.js';
@@ -307,7 +307,7 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
 
   // Hard cap: short-circuit before building prompts or touching any provider.
   if (budget?.state === 'hard_cap') {
-    const reached = `Monthly Lucy budget reached ($${budget.spent30dUsd.toFixed(2)} / $${budget.monthlyBudgetUsd.toFixed(2)}).`;
+    const reached = `30-day Lucy budget reached ($${budget.spent30dUsd.toFixed(2)} / $${budget.monthlyBudgetUsd.toFixed(2)}).`;
     const boardReason = `${reached} Answering from the board without calling the model.`;
     const fromBoard = deps.briefing ? boardReply(boardReason, input.text, deps.briefing, now()) : null;
     // No board text on a project-scoped turn (Telegram) or when building it failed: say how to go on instead.
@@ -390,7 +390,10 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
       else if (steps >= limits.maxSteps) cap = 'step_cap';
       else if (steps > 0 && inputTokens + outputTokens >= limits.maxTokens) cap = 'token_cap';
       if (cap) {
-        yield textEvent(joined(LUCY_CAP_SENTENCES[cap]));
+        const sentence = ecoMode && cap !== 'time_cap'
+          ? LUCY_ECO_CAP_SENTENCES[cap]
+          : LUCY_CAP_SENTENCES[cap];
+        yield textEvent(joined(sentence));
         const result = end(cap);
         yield result.done;
         return result;
@@ -410,7 +413,7 @@ export async function* runLucyTurn(deps: LucyTurnDeps, input: LucyTurnInput): As
           )
         ) {
           const shownSpent = liveBudget.state === 'hard_cap' ? liveBudget.spent30dUsd : projected30dUsd;
-          const reason = `Monthly Lucy budget reached ($${shownSpent.toFixed(2)} / $${liveBudget.monthlyBudgetUsd.toFixed(2)}), so I stopped.`;
+          const reason = `30-day Lucy budget reached ($${shownSpent.toFixed(2)} / $${liveBudget.monthlyBudgetUsd.toFixed(2)}), so I stopped.`;
           yield textEvent(joined(reason));
           const result = end('budget_cap', reason);
           yield result.done;

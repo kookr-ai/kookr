@@ -611,7 +611,7 @@ describe('monthly budget hard cap (issue #4390)', () => {
     const boardEvents = await drain(service.runTurn({ text: 'what is running?', conversationId: 'c1' }));
     expect(model.requests).toHaveLength(0);
     expect(boardEvents.at(-1)).toMatchObject({ type: 'done', end: 'answered', source: 'board', steps: 0 });
-    expect(boardEvents.map((e) => (e.type === 'text' ? e.delta : '')).join('')).toContain('Monthly Lucy budget reached');
+    expect(boardEvents.map((e) => (e.type === 'text' ? e.delta : '')).join('')).toContain('30-day Lucy budget reached');
 
     // Deterministic confirmation runs before runLucyTurn and still works under hard_cap.
     const confirmEvents = await drain(service.runTurn({ text: 'go', conversationId: 'c1' }));

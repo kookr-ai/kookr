@@ -282,4 +282,60 @@ describe('OpenArtifactsWizardDialog', () => {
       window.removeEventListener(OPEN_ARTIFACTS_UPDATED_EVENT, onUpdated);
     }
   });
+
+  test('renders warn feedback styling when an update cannot be verified', async () => {
+    const outdatedStatus = makeStatus({
+      cliInstalled: true,
+      cliVersion: '0.38.1',
+      harnesses: [
+        {
+          id: 'claude-code',
+          title: 'Claude Code',
+          detected: true,
+          detectedBy: 'cli',
+          pluginState: 'outdated',
+          installedVersion: '0.30.0',
+          pluginPath: '/p',
+          installable: true,
+          manualCommands: [
+            'claude plugin marketplace update open-artifacts',
+            'claude plugin update open-artifacts@open-artifacts',
+          ],
+          note: null,
+        },
+      ],
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url === '/api/open-artifacts/status') return jsonResponse(outdatedStatus);
+        return jsonResponse({
+          status: 'warn',
+          action: 'install-harness',
+          message: 'Could not verify whether the Open Artifacts plugin for Claude Code updated. Check manually.',
+          manualCommands: [
+            'claude plugin marketplace update open-artifacts',
+            'claude plugin update open-artifacts@open-artifacts',
+          ],
+          openArtifacts: outdatedStatus,
+        });
+      }),
+    );
+
+    await act(async () => {
+      root.render(React.createElement(OpenArtifactsWizardDialog, { isOpen: true, onClose: vi.fn() }));
+    });
+    await act(async () => {});
+
+    await act(async () => {
+      buttonByText('Update').click();
+    });
+    await act(async () => {});
+
+    const banner = document.body.querySelector('.open-artifacts-feedback');
+    expect(banner?.className).toContain('open-artifacts-feedback--warn');
+    expect(banner?.className).not.toContain('open-artifacts-feedback--ok');
+    expect(banner?.textContent).toContain('Could not verify whether the Open Artifacts plugin for Claude Code updated.');
+    expect(banner?.textContent).toContain('claude plugin update open-artifacts@open-artifacts');
+  });
 });

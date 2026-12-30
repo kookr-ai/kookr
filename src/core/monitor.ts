@@ -641,13 +641,14 @@ export class Monitor {
    * those never block `hungSuspect` or the 3h hung-task reaper.
    */
   isEvidencedWaitSuppressed(agentId: string, now: number = Date.now()): boolean {
-    return this.outstandingSubagents.hasFresh(agentId, now) || this.osJobHeldAgents.has(agentId);
+    return this.outstandingSubagents.hasFresh(agentId, now) || this.getOsJobHold(agentId, now) !== undefined;
   }
 
-  /** Current OS-job hold details for diagnostics/UI, if held. */
-  getOsJobHold(agentId: string): OsJobHoldState | undefined {
+  /** Current unexpired OS-job hold details for diagnostics/UI, if held. */
+  getOsJobHold(agentId: string, now: number = Date.now()): OsJobHoldState | undefined {
     const hold = this.osJobHeldAgents.get(agentId);
-    return hold ? { ...hold } : undefined;
+    if (!hold || hold.capExpiresAt <= now) return undefined;
+    return { ...hold };
   }
 
   /**
@@ -1601,7 +1602,7 @@ export class Monitor {
     return this.suppressedCompletionSignalIds.get(agentId)?.has(signalId) ?? false;
   }
 
-  private buildAgentState(agentId: string, events: AgentEvent[]): MonitorAgentState {
+  private buildAgentState(agentId: string, events: AgentEvent[], now: number = Date.now()): MonitorAgentState {
     const turnState = this.deriveTurnStateForSnapshot(agentId, events);
     const currentAnomaly = this.getCurrentAnomaly(agentId);
     const anomaly = this.shouldSuppressSnapshotNeedsInput(agentId, events, currentAnomaly)
@@ -1635,8 +1636,8 @@ export class Monitor {
       }
     }
 
-    const osJobHold = this.osJobHeldAgents.get(agentId);
-    if (osJobHold) state.osJobHold = { ...osJobHold };
+    const osJobHold = this.getOsJobHold(agentId, now);
+    if (osJobHold) state.osJobHold = osJobHold;
     const backoffStep = this.backoffSteps.get(agentId) ?? 0;
     if (backoffStep > 0) state.backoffStep = backoffStep;
     const staleReason = anomaly === null
@@ -1654,10 +1655,10 @@ export class Monitor {
    * Preserves `getSnapshot().find(...)` semantics for missing agents by
    * returning undefined when the agent has no live event window.
    */
-  getAgentState(agentId: string): MonitorAgentState | undefined {
+  getAgentState(agentId: string, now: number = Date.now()): MonitorAgentState | undefined {
     const events = this.agentEvents.get(agentId);
     if (events === undefined) return undefined;
-    return this.buildAgentState(agentId, events);
+    return this.buildAgentState(agentId, events, now);
   }
 
   /**
@@ -1727,10 +1728,10 @@ export class Monitor {
    * server snapshot use case owns task metadata enrichment and synthetic
    * pending/terminal entries.
    */
-  getSnapshot(): MonitorAgentState[] {
+  getSnapshot(now: number = Date.now()): MonitorAgentState[] {
     const states: MonitorAgentState[] = [];
     for (const [agentId, events] of this.agentEvents) {
-      states.push(this.buildAgentState(agentId, events));
+      states.push(this.buildAgentState(agentId, events, now));
     }
     return states;
   }

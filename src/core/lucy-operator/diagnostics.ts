@@ -105,11 +105,6 @@ export function getLucyBudgetSnapshot(now: number = Date.now()): {
   };
 }
 
-/** True when Lucy is in eco mode (`soft_cap`) or hard-capped (`hard_cap`) and proactive LLM calls should stand down. */
-export function isLucyProactiveLlmPaused(now: number = Date.now()): boolean {
-  return spendLedger.snapshot(now).proactivePaused;
-}
-
 /** Record usage from a launch or action proposal writer call. */
 export function recordLucyWriterCall(usage: LucyAuxCallUsageInput): void {
   spendLedger.record({

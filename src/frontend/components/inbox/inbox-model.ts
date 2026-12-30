@@ -672,7 +672,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
       id: 'schedule:paused',
       source: 'schedule',
       sourceLabel: 'Schedules · Paused',
-      severity: 'warning',
+      severity: 'info',
       urgencyRank: 30,
       timestampMs: nowMs,
       title: formatPausedSchedulesLabel(input.pausedSchedules),

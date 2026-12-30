@@ -2434,6 +2434,41 @@ describe('Monitor', () => {
       monitor.applyWatchdogVerdict('kookr-os', hookDiscVerdict, { paneCaptureSucceeded: true, osJobHold: hold });
       expect(monitor.isEvidencedWaitSuppressed('kookr-os')).toBe(false);
     });
+
+    test('stops suppressing and hides OS-job holds once capExpiresAt has passed', () => {
+      monitor.registerAgent('kookr-os-exp');
+      const nowMs = Date.parse('2026-12-29T12:00:00Z');
+      const expiresAt = nowMs + 60_000;
+      const staleVerdict = {
+        status: 'stale_agent' as const,
+        anomaly: {
+          agentId: 'kookr-os-exp',
+          type: 'stale_agent' as const,
+          severity: 'warning' as const,
+          explanation: 'No activity for 2m',
+          detectedAt: new Date(nowMs),
+        },
+      };
+      const hold = {
+        hold: true as const,
+        reason: 'os_job_running' as const,
+        job: { pid: 5151, command: 'train.py', ageMs: 120_000, holdsGpu: true },
+        capMs: 60_000,
+        capExpiresAt: expiresAt,
+      };
+
+      monitor.applyWatchdogVerdict('kookr-os-exp', staleVerdict, { paneCaptureSucceeded: true, osJobHold: hold });
+
+      expect(monitor.isEvidencedWaitSuppressed('kookr-os-exp', expiresAt - 1)).toBe(true);
+      expect(monitor.getOsJobHold('kookr-os-exp', expiresAt - 1)?.pid).toBe(5151);
+      expect(monitor.getAgentState('kookr-os-exp', expiresAt - 1)?.osJobHold?.pid).toBe(5151);
+      expect(monitor.getSnapshot(expiresAt - 1).find((s) => s.agentId === 'kookr-os-exp')?.osJobHold?.pid).toBe(5151);
+
+      expect(monitor.isEvidencedWaitSuppressed('kookr-os-exp', expiresAt)).toBe(false);
+      expect(monitor.getOsJobHold('kookr-os-exp', expiresAt)).toBeUndefined();
+      expect(monitor.getAgentState('kookr-os-exp', expiresAt)?.osJobHold).toBeUndefined();
+      expect(monitor.getSnapshot(expiresAt).find((s) => s.agentId === 'kookr-os-exp')?.osJobHold).toBeUndefined();
+    });
   });
 
   describe('bounded stale backoff lifecycle', () => {
