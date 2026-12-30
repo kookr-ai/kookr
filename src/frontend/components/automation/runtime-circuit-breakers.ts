@@ -10,27 +10,42 @@
  * operator explicitly switches to Live enforcement.
  */
 import { create } from 'zustand';
+import {
+  MAX_BREAKER_INCIDENTS,
+  scrubIncidentText,
+  type BreakerIncident,
+  type BreakerTripReason,
+  type IncidentTimelineSeverity,
+  type IncidentTimelineStep,
+  type PausedScheduleBreakerRecord,
+  type PersistedRuntimeBreakerState,
+} from '../../../shared/contracts/runtime-breakers.js';
 import type { AgentState, CircuitBreakerSnapshot, SystemResourceStatus } from '../../../shared/protocol.js';
+import {
+  getRuntimeBreakers,
+  previewRuntimeBreakerIncident,
+  recordRuntimeBreakerIncident,
+  resumeRuntimeBreakerTarget,
+  setRuntimeBreakerMode,
+} from '../../api/persistence.js';
 import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
+
+export {
+  MAX_BREAKER_INCIDENTS,
+  scrubIncidentText,
+  type BreakerIncident,
+  type BreakerTripReason,
+  type IncidentTimelineSeverity,
+  type IncidentTimelineStep,
+  type PausedScheduleBreakerRecord,
+  type PersistedRuntimeBreakerState,
+};
 
 export const SOFT_WARN_P90_MULTIPLIER = 1.5;
 export const IDENTICAL_ERROR_LOOP_THRESHOLD = 3;
 export const CPU_COOLDOWN_THRESHOLD_PERCENT = 90;
 export const RESUME_CAP_BUMP_USD = 5;
 export const RUNTIME_BREAKER_STORAGE_KEY = 'kookr:runtime-breakers:v1';
-export const MAX_BREAKER_INCIDENTS = 50;
-
-export type BreakerTripReason = 'hard_cap_usd' | 'error_loop' | 'cpu_cooldown';
-
-export type IncidentTimelineSeverity = 'ok' | 'info' | 'warning' | 'critical';
-
-export interface IncidentTimelineStep {
-  id: string;
-  timestampIso: string;
-  label: string;
-  detail: string;
-  severity: IncidentTimelineSeverity;
-}
 
 export interface EvaluateSpendLoopBreakerInput {
   id: string;
@@ -57,81 +72,9 @@ export interface SpendLoopBreakerEvaluation {
   timeline: IncidentTimelineStep[];
 }
 
-export interface BreakerIncident {
-  id: string;
-  targetId: string;
-  targetName: string;
-  reason: BreakerTripReason | null;
-  softWarning: boolean;
-  dryRun: boolean;
-  enforcedPause: boolean;
-  spendUsd: number;
-  p90Usd: number | null;
-  hardCapUsd: number | null;
-  identicalErrorCount: number;
-  cpuPercent: number | null;
-  auditRef: string;
-  trippedAtIso: string;
-  timeline: IncidentTimelineStep[];
-}
-
-export interface PausedScheduleBreakerRecord {
-  reason: BreakerTripReason;
-  label: string;
-  auditRef: string;
-  trippedAtIso: string;
-}
-
-export interface DryRunResumeCheck {
-  label: string;
-  ok: boolean;
-  detail: string;
-}
-
-export interface DryRunResumePreview {
-  incidentId: string;
-  targetId: string;
-  capBumpUsd: number;
-  effectiveCapUsd: number | null;
-  spendStaysWithinCap: boolean;
-  errorLoopCleared: boolean;
-  cpuReady: boolean;
-  readyToResume: boolean;
-  summary: string;
-  checks: DryRunResumeCheck[];
-}
-
 export interface RecordBreakerIncidentInput extends EvaluateSpendLoopBreakerInput {
   incidentId?: string;
   idempotencyKey?: string;
-}
-
-const SECRET_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string }> = [
-  // Bearer headers (case-insensitive)
-  { pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, replacement: 'Bearer [REDACTED]' },
-  // OpenAI / Anthropic / common sk- prefixed API keys
-  { pattern: /\bsk-[A-Za-z0-9_-]{8,}\b/g, replacement: '[REDACTED_KEY]' },
-  // GitHub personal/fine-grained tokens
-  { pattern: /\bgh[pousr]_[A-Za-z0-9_]{16,}\b/g, replacement: '[REDACTED_TOKEN]' },
-  // Slack tokens
-  { pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, replacement: '[REDACTED_TOKEN]' },
-  // Query / env assignments such as token=..., api_key=..., api-key=..., secret=..., password=...
-  {
-    pattern: /\b(api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|secret|token)\s*([:=])\s*(["']?)[^\s,;'"&)]+\3/gi,
-    replacement: '$1$2[REDACTED]',
-  },
-];
-
-/**
- * Redact API keys, bearer headers, and token/password query parameters before
- * storing or displaying Incident Timeline messages.
- */
-export function scrubIncidentText(text: string): string {
-  let scrubbed = text;
-  for (const { pattern, replacement } of SECRET_PATTERNS) {
-    scrubbed = scrubbed.replace(pattern, replacement);
-  }
-  return scrubbed;
 }
 
 /** Format a human USD figure safely without crashing on NaN/Infinity. */
@@ -444,11 +387,23 @@ export function evaluateLiveHostState(input: {
   };
 }
 
-interface PersistedRuntimeBreakerState {
-  dryRun: boolean;
-  incidents: BreakerIncident[];
-  pausedScheduleIds: Record<string, PausedScheduleBreakerRecord>;
-  dryRunPreviewedIds: Record<string, true>;
+export interface DryRunResumeCheck {
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface DryRunResumePreview {
+  incidentId: string;
+  targetId: string;
+  capBumpUsd: number;
+  effectiveCapUsd: number | null;
+  spendStaysWithinCap: boolean;
+  errorLoopCleared: boolean;
+  cpuReady: boolean;
+  readyToResume: boolean;
+  summary: string;
+  checks: DryRunResumeCheck[];
 }
 
 const DEFAULT_PERSISTED_STATE: PersistedRuntimeBreakerState = {
@@ -456,7 +411,27 @@ const DEFAULT_PERSISTED_STATE: PersistedRuntimeBreakerState = {
   incidents: [],
   pausedScheduleIds: {},
   dryRunPreviewedIds: {},
+  capOverridesUsd: {},
 };
+
+const pendingIncidentWrites = new Map<string, Promise<void>>();
+const pendingPreviewWrites = new Map<string, Promise<void>>();
+
+function canWriteRemote(): boolean {
+  return typeof window !== 'undefined' && typeof fetch === 'function';
+}
+
+function sanitizeCapOverrides(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
 
 function loadPersistedState(): PersistedRuntimeBreakerState {
   if (typeof window === 'undefined' || !window.localStorage) {
@@ -485,7 +460,8 @@ function loadPersistedState(): PersistedRuntimeBreakerState {
     const dryRunPreviewedIds = parsed.dryRunPreviewedIds && typeof parsed.dryRunPreviewedIds === 'object'
       ? parsed.dryRunPreviewedIds
       : {};
-    return { dryRun, incidents, pausedScheduleIds, dryRunPreviewedIds };
+    const capOverridesUsd = sanitizeCapOverrides(parsed.capOverridesUsd);
+    return { dryRun, incidents, pausedScheduleIds, dryRunPreviewedIds, capOverridesUsd };
   } catch {
     return { ...DEFAULT_PERSISTED_STATE };
   }
@@ -499,6 +475,7 @@ function savePersistedState(state: PersistedRuntimeBreakerState): void {
       incidents: state.incidents.slice(0, MAX_BREAKER_INCIDENTS),
       pausedScheduleIds: state.pausedScheduleIds,
       dryRunPreviewedIds: state.dryRunPreviewedIds,
+      capOverridesUsd: state.capOverridesUsd,
     }));
   } catch {
     // Ignore storage quota / privacy-mode failures cleanly.
@@ -508,6 +485,7 @@ function savePersistedState(state: PersistedRuntimeBreakerState): void {
 let toggleSequence = 0;
 
 export interface RuntimeBreakerStoreState extends PersistedRuntimeBreakerState {
+  hydrateFromServer: () => Promise<void>;
   setDryRun: (enabled: boolean) => { auditRef: string | null };
   recordIncident: (input: RecordBreakerIncidentInput) => {
     incident: BreakerIncident;
@@ -527,6 +505,36 @@ const initialState = loadPersistedState();
 export const useRuntimeBreakerStore = create<RuntimeBreakerStoreState>((set, get) => ({
   ...initialState,
 
+  async hydrateFromServer() {
+    if (!canWriteRemote()) return;
+    try {
+      const server = await getRuntimeBreakers();
+      if (!server || typeof server !== 'object') return;
+      const local = get();
+      const byId = new Map<string, BreakerIncident>();
+      for (const item of Array.isArray(server.incidents) ? server.incidents : []) {
+        byId.set(item.id, item);
+      }
+      for (const item of local.incidents) {
+        if (!byId.has(item.id)) byId.set(item.id, item);
+      }
+      const incidents = Array.from(byId.values())
+        .sort((a, b) => Date.parse(b.trippedAtIso) - Date.parse(a.trippedAtIso))
+        .slice(0, MAX_BREAKER_INCIDENTS);
+      const next: PersistedRuntimeBreakerState = {
+        dryRun: typeof server.dryRun === 'boolean' ? server.dryRun : local.dryRun,
+        incidents,
+        pausedScheduleIds: { ...local.pausedScheduleIds, ...(server.pausedScheduleIds ?? {}) },
+        dryRunPreviewedIds: { ...local.dryRunPreviewedIds, ...(server.dryRunPreviewedIds ?? {}) },
+        capOverridesUsd: { ...local.capOverridesUsd, ...sanitizeCapOverrides(server.capOverridesUsd) },
+      };
+      savePersistedState(next);
+      set(next);
+    } catch {
+      // Offline / unconfigured server: preserve localStorage cache cleanly.
+    }
+  },
+
   setDryRun(enabled) {
     const prev = get();
     if (prev.dryRun === enabled) {
@@ -534,8 +542,9 @@ export const useRuntimeBreakerStore = create<RuntimeBreakerStoreState>((set, get
     }
     toggleSequence += 1;
     const nowMs = Date.now();
+    const idempotencyKey = `breaker-mode:${enabled ? 'dry-run' : 'live'}:${nowMs}:${toggleSequence}`;
     const { event } = useGuardedEventsStore.getState().recordEvent({
-      idempotencyKey: `breaker-mode:${enabled ? 'dry-run' : 'live'}:${nowMs}:${toggleSequence}`,
+      idempotencyKey,
       source: 'policy',
       actor: 'operator',
       state: 'committed',
@@ -550,9 +559,24 @@ export const useRuntimeBreakerStore = create<RuntimeBreakerStoreState>((set, get
       incidents: prev.incidents,
       pausedScheduleIds: prev.pausedScheduleIds,
       dryRunPreviewedIds: prev.dryRunPreviewedIds,
+      capOverridesUsd: prev.capOverridesUsd,
     };
     savePersistedState(next);
     set({ dryRun: enabled });
+
+    if (canWriteRemote()) {
+      try {
+        void setRuntimeBreakerMode(enabled, idempotencyKey)
+          .then((res) => {
+            if (res.ok && res.body?.event) {
+              useGuardedEventsStore.getState().upsertServerEvent(res.body.event);
+            }
+          })
+          .catch(() => undefined);
+      } catch {
+        // Offline / stripped test host: keep local mode change.
+      }
+    }
     return { auditRef: event.auditRef };
   },
 
@@ -635,12 +659,31 @@ export const useRuntimeBreakerStore = create<RuntimeBreakerStoreState>((set, get
       incidents: nextIncidents,
       pausedScheduleIds: nextPaused,
       dryRunPreviewedIds: current.dryRunPreviewedIds,
+      capOverridesUsd: current.capOverridesUsd,
     };
     savePersistedState(nextState);
     set({
       incidents: nextIncidents,
       pausedScheduleIds: nextPaused,
     });
+
+    if (canWriteRemote()) {
+      try {
+        const write = recordRuntimeBreakerIncident(incident, idempotencyKey)
+          .then((res) => {
+            if (res.ok && res.body?.event) {
+              useGuardedEventsStore.getState().upsertServerEvent(res.body.event);
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            pendingIncidentWrites.delete(incident.id);
+          });
+        pendingIncidentWrites.set(incident.id, write);
+      } catch {
+        // Offline / stripped test host: keep local incident.
+      }
+    }
 
     return { incident, duplicate, auditRef: event.auditRef };
   },
@@ -651,8 +694,9 @@ export const useRuntimeBreakerStore = create<RuntimeBreakerStoreState>((set, get
     const safeBump = options?.capBumpUsd ?? 0;
     const targetLabel = scrubIncidentText(options?.label ?? incident?.targetName ?? incidentId);
     const nowMs = Date.now();
+    const idempotencyKey = `breaker-preview:${incidentId}:${safeBump}`;
     const { event } = useGuardedEventsStore.getState().recordEvent({
-      idempotencyKey: `breaker-preview:${incidentId}:${safeBump}`,
+      idempotencyKey,
       source: 'breaker',
       actor: 'operator',
       state: 'committed',
@@ -674,20 +718,47 @@ export const useRuntimeBreakerStore = create<RuntimeBreakerStoreState>((set, get
       incidents: current.incidents,
       pausedScheduleIds: current.pausedScheduleIds,
       dryRunPreviewedIds: nextPreviewed,
+      capOverridesUsd: current.capOverridesUsd,
     });
     set({ dryRunPreviewedIds: nextPreviewed });
+
+    if (canWriteRemote()) {
+      try {
+        const waitForIncident = pendingIncidentWrites.get(incidentId);
+        const sendPreview = () => previewRuntimeBreakerIncident(incidentId, {
+          capBumpUsd: safeBump,
+          label: targetLabel,
+          idempotencyKey,
+        })
+          .then((res) => {
+            if (res.ok && res.body?.event) {
+              useGuardedEventsStore.getState().upsertServerEvent(res.body.event);
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            pendingPreviewWrites.delete(incidentId);
+          });
+        const write = waitForIncident ? waitForIncident.then(sendPreview, sendPreview) : sendPreview();
+        pendingPreviewWrites.set(incidentId, write);
+      } catch {
+        // Offline / stripped test host: keep local preview flag.
+      }
+    }
     return { auditRef: event.auditRef };
   },
 
   resumeTarget(targetId, capBumpUsd = 0, targetName) {
     const current = get();
     const pausedRecord = current.pausedScheduleIds[targetId];
+    const matchingIncident = current.incidents.find((item) => item.targetId === targetId && item.reason !== null);
     const safeBump = Number.isFinite(capBumpUsd) && capBumpUsd > 0 ? capBumpUsd : 0;
     const nowMs = Date.now();
-    const label = scrubIncidentText(targetName ?? current.incidents.find((item) => item.targetId === targetId)?.targetName ?? targetId);
+    const label = scrubIncidentText(targetName ?? matchingIncident?.targetName ?? targetId);
+    const idempotencyKey = `breaker-resume:${targetId}:${pausedRecord?.auditRef ?? nowMs}:${safeBump}`;
 
     const { event } = useGuardedEventsStore.getState().recordEvent({
-      idempotencyKey: `breaker-resume:${targetId}:${pausedRecord?.auditRef ?? nowMs}:${safeBump}`,
+      idempotencyKey,
       source: 'breaker',
       actor: 'operator',
       state: 'committed',
@@ -702,23 +773,57 @@ export const useRuntimeBreakerStore = create<RuntimeBreakerStoreState>((set, get
 
     const nextPaused = { ...current.pausedScheduleIds };
     delete nextPaused[targetId];
+    const nextCapOverrides = { ...current.capOverridesUsd };
+    if (safeBump > 0) {
+      nextCapOverrides[targetId] = (nextCapOverrides[targetId] ?? 0) + safeBump;
+    }
     savePersistedState({
       dryRun: current.dryRun,
       incidents: current.incidents,
       pausedScheduleIds: nextPaused,
       dryRunPreviewedIds: current.dryRunPreviewedIds,
+      capOverridesUsd: nextCapOverrides,
     });
-    set({ pausedScheduleIds: nextPaused });
+    set({ pausedScheduleIds: nextPaused, capOverridesUsd: nextCapOverrides });
+
+    if (canWriteRemote()) {
+      try {
+        const waitForPreview = matchingIncident ? pendingPreviewWrites.get(matchingIncident.id) : undefined;
+        const sendResume = () => resumeRuntimeBreakerTarget(targetId, {
+          capBumpUsd: safeBump,
+          targetName: label,
+          incidentId: matchingIncident?.id,
+          idempotencyKey,
+        })
+          .then((res) => {
+            if (res.ok && res.body) {
+              if (res.body.event) {
+                useGuardedEventsStore.getState().upsertServerEvent(res.body.event);
+              }
+              if (res.body.capOverridesUsd) {
+                set({ capOverridesUsd: sanitizeCapOverrides(res.body.capOverridesUsd) });
+              }
+            }
+          })
+          .catch(() => undefined);
+        void (waitForPreview ? waitForPreview.then(sendResume, sendResume) : sendResume());
+      } catch {
+        // Offline / stripped test host: keep local resume state.
+      }
+    }
     return { ok: true, auditRef: event.auditRef };
   },
 
   clearForTests() {
     toggleSequence = 0;
+    pendingIncidentWrites.clear();
+    pendingPreviewWrites.clear();
     const empty: PersistedRuntimeBreakerState = {
       dryRun: true,
       incidents: [],
       pausedScheduleIds: {},
       dryRunPreviewedIds: {},
+      capOverridesUsd: {},
     };
     savePersistedState(empty);
     set(empty);

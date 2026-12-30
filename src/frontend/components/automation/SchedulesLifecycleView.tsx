@@ -23,6 +23,7 @@ import type {
   SystemResourceStatus,
 } from '../../../shared/protocol.js';
 import { listScheduleRollups, runScheduleNow, setScheduleEnabled } from '../../schedule-api.js';
+import { pauseAllSchedules } from '../../api/persistence.js';
 import { formatScheduleRollupLine, scheduleNextRunLabel } from '../../schedule-format.js';
 import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
 import { PlaybookUsageTracker, matchesUsageKey } from '../../store/playbook-usage.js';
@@ -205,8 +206,26 @@ export function GlobalPauseAllButton({
     pauseAllSequence += 1;
 
     if (effectiveDryRun) {
+      const idempotencyKey = `global-pause-all:dry:${activeIds.length}:${nowMs}:${pauseAllSequence}`;
+      try {
+        const res = await pauseAllSchedules({ dryRun: true, idempotencyKey });
+        if (res.ok && res.body) {
+          if (res.body.event) {
+            useGuardedEventsStore.getState().upsertServerEvent(res.body.event);
+          }
+          onPaused?.({
+            pausedIds: res.body.wouldPauseIds,
+            failedIds: [],
+            auditRef: res.body.auditRef ?? res.body.event?.auditRef ?? 'audit-dry',
+            dryRun: true,
+          });
+          return;
+        }
+      } catch {
+        // Offline / unit-test host: record dry-run preview locally.
+      }
       const { event } = useGuardedEventsStore.getState().recordEvent({
-        idempotencyKey: `global-pause-all:dry:${activeIds.length}:${nowMs}:${pauseAllSequence}`,
+        idempotencyKey,
         source: 'policy',
         actor: 'operator',
         state: 'committed',
@@ -230,6 +249,50 @@ export function GlobalPauseAllButton({
 
     setBusy(true);
     try {
+      const idempotencyKey = `global-pause-all:live:${activeIds.length}:${nowMs}:${pauseAllSequence}`;
+      let fallbackToLegacy = false;
+      try {
+        const res = await pauseAllSchedules({ dryRun: false, idempotencyKey });
+        if (res.ok && res.body) {
+          if (res.body.event) {
+            useGuardedEventsStore.getState().upsertServerEvent(res.body.event);
+          }
+          onPaused?.({
+            pausedIds: res.body.pausedIds,
+            failedIds: res.body.failedIds,
+            auditRef: res.body.auditRef ?? res.body.event?.auditRef ?? 'audit-pause',
+            dryRun: false,
+          });
+          return;
+        }
+        // Only fall back when the server does not implement the atomic endpoint yet.
+        // Never bypass 403/400 policy refusals by issuing per-schedule PATCH calls.
+        if (res.status === 404 || res.status === 405) {
+          fallbackToLegacy = true;
+        } else {
+          const { event } = useGuardedEventsStore.getState().recordEvent({
+            idempotencyKey,
+            source: 'policy',
+            actor: 'operator',
+            state: 'failed',
+            summary: `Global Pause All refused (HTTP ${res.status})${res.body?.error ? `: ${res.body.error}` : ''}`,
+            details: { dryRun: false, status: res.status },
+            nowMs,
+          });
+          onPaused?.({
+            pausedIds: [],
+            failedIds: activeIds,
+            auditRef: event.auditRef,
+            dryRun: false,
+          });
+          return;
+        }
+      } catch {
+        fallbackToLegacy = true;
+      }
+
+      if (!fallbackToLegacy) return;
+
       const results = await Promise.allSettled(
         activeSchedules.map((schedule) => setScheduleEnabled(schedule.id, false)),
       );
@@ -331,6 +394,7 @@ export function SchedulesLifecycleView({
   const incidents = useRuntimeBreakerStore((s) => s.incidents);
   const pausedScheduleIds = useRuntimeBreakerStore((s) => s.pausedScheduleIds);
   const dryRunPreviewedIds = useRuntimeBreakerStore((s) => s.dryRunPreviewedIds);
+  const capOverridesUsd = useRuntimeBreakerStore((s) => s.capOverridesUsd);
   const recordIncident = useRuntimeBreakerStore((s) => s.recordIncident);
   const markDryRunPreviewed = useRuntimeBreakerStore((s) => s.markDryRunPreviewed);
   const resumeTarget = useRuntimeBreakerStore((s) => s.resumeTarget);
@@ -535,7 +599,11 @@ export function SchedulesLifecycleView({
 
   const handleDryRunPreviewButton = useCallback(() => {
     if (selectedIncident) {
-      const preview = buildDryRunResumePreview(selectedIncident, RESUME_CAP_BUMP_USD);
+      const priorOverrideUsd = capOverridesUsd[selectedIncident.targetId] ?? 0;
+      const effectiveIncident = priorOverrideUsd > 0 && selectedIncident.hardCapUsd !== null
+        ? { ...selectedIncident, hardCapUsd: selectedIncident.hardCapUsd + priorOverrideUsd }
+        : selectedIncident;
+      const preview = buildDryRunResumePreview(effectiveIncident, RESUME_CAP_BUMP_USD);
       setPreviewResult(preview);
       if (preview.readyToResume) {
         const { auditRef } = markDryRunPreviewed(selectedIncident.id, {
@@ -574,7 +642,7 @@ export function SchedulesLifecycleView({
       tone: 'info',
       text: `Live host dry-run snapshot recorded (audit #${auditRef}).`,
     });
-  }, [liveHost, markDryRunPreviewed, recordIncident, selectedIncident]);
+  }, [capOverridesUsd, liveHost, markDryRunPreviewed, recordIncident, selectedIncident]);
 
   const handleResumeWithCapBump = useCallback(async () => {
     if (!selectedIncident || !selectedPreviewUnlocked) return;
@@ -898,6 +966,11 @@ export function SchedulesLifecycleView({
                               : schedule.maxTriggers !== undefined
                                 ? `Trigger budget: ${schedule.remainingTriggers ?? 0} of ${schedule.maxTriggers} left`
                                 : `Guardrail: ${IDENTICAL_ERROR_LOOP_THRESHOLD}× error loop · CPU cooldown >= ${CPU_COOLDOWN_THRESHOLD_PERCENT}%`}
+                          {(capOverridesUsd[schedule.id] ?? 0) > 0 && (
+                            <span data-testid={`schedule-cap-override-${schedule.id}`}>
+                              {` · Advisory cap override: +$${capOverridesUsd[schedule.id]!.toFixed(2)}`}
+                            </span>
+                          )}
                         </p>
                       </li>
                     );

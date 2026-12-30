@@ -84,8 +84,11 @@ import type { QuickLaunchRepoOption, QuickLaunchSubmission } from './components/
 import type { Playbook } from '../shared/protocol.js';
 import { listSchedules } from './schedule-api.js';
 import { GlobalPauseAllButton } from './components/automation/SchedulesLifecycleView.js';
+import { useRuntimeBreakerStore } from './components/automation/runtime-circuit-breakers.js';
 import { QuotaPill } from './components/insights/QuotaPill.js';
-import { useAnomalyTelemetry } from './components/insights/detector-quarantine.js';
+import { hydrateDetectorQuarantine, useAnomalyTelemetry } from './components/insights/detector-quarantine.js';
+import { closeGitHubPr } from './api/persistence.js';
+import { useGuardedEventsStore } from './store/guarded-events-store.js';
 import { countUnpricedLiveAgents } from './components/insights/insights-metrics.js';
 import { formatResetTime } from './components/QuotaRows.js';
 import { useOperatorAsks } from './store/operator-asks.js';
@@ -2168,6 +2171,12 @@ export function App() {
   }, [agents, handleAlert, selectedProjectSummary?.localPath, send, serverCwd]);
   // Wire real /api/anomaly-stats telemetry into worst-of health arbitration (I-06).
   const anomalyTelemetry = useAnomalyTelemetry(30_000, true);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    void useGuardedEventsStore.getState().hydrateFromServer();
+    void hydrateDetectorQuarantine();
+    void useRuntimeBreakerStore.getState().hydrateFromServer();
+  }, []);
   const detectorFireRateHigh = anomalyTelemetry.detectorFireRateHigh;
   const unpricedLiveAgents = useMemo(() => countUnpricedLiveAgents(agents), [agents]);
   const footerQuotaSummary = useMemo(() => {
@@ -2347,6 +2356,23 @@ export function App() {
           }
         }
       }}
+      onCommitClosePr={async ({ idempotencyKey, item }) => {
+        if (!item.prRef) {
+          throw new Error('This inbox item has no linked pull request.');
+        }
+        const res = await closeGitHubPr({
+          owner: item.prRef.owner,
+          repo: item.prRef.repo,
+          number: item.prRef.number,
+          idempotencyKey,
+        });
+        if (res.body?.event) {
+          useGuardedEventsStore.getState().upsertServerEvent(res.body.event);
+        }
+        if (!res.ok || !res.body?.ok) {
+          throw new Error(res.body?.error ?? `Failed to close PR #${item.prRef.number} (HTTP ${res.status})`);
+        }
+      }}
       onCommitGuardedAction={({ item, action }) => {
         if (action === 'cancel' && item.taskId && liveTaskIds.has(item.taskId)) {
           send({ type: 'cancelTask', taskId: item.taskId });
@@ -2488,6 +2514,11 @@ export function App() {
                     .catch(() => {});
                 }}
                 onPaused={(result) => {
+                  if (!result.dryRun) {
+                    void listSchedules()
+                      .then((res) => useKookrStore.getState().handleSchedules(res))
+                      .catch(() => {});
+                  }
                   if (result.dryRun) {
                     handleAlert(
                       '',

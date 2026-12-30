@@ -11,10 +11,18 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getAnomalyStats } from '../../api/index.js';
+import type { QuarantineEntry, QuarantineTtlDays } from '../../../shared/contracts/detector-quarantine.js';
+import {
+  getAnomalyStats,
+  getDetectorQuarantine,
+  patchDetectorQuarantineTtl,
+  restoreDetectorQuarantine,
+} from '../../api/index.js';
 import { NOISY_DETECTOR_THRESHOLD } from '../../design-system/truth-contract.js';
 import { anomalyTypeLabel } from '../../presentation.js';
 import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
+
+export type { QuarantineEntry, QuarantineTtlDays };
 
 export const DETECTOR_QUARANTINE_THRESHOLD = NOISY_DETECTOR_THRESHOLD;
 export const DETECTOR_QUARANTINE_MIN_CHECKS = 20;
@@ -30,25 +38,11 @@ function emitQuarantineUpdated(): void {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
-export type QuarantineTtlDays = 7 | 14;
-
 export interface DetectionStats {
   checks: Record<string, number>;
   fires: Record<string, number>;
   falsePositives: Record<string, number>;
   falseNegatives?: Record<string, number>;
-}
-
-export interface QuarantineEntry {
-  detectorType: string;
-  fireRate: number;
-  fires: number;
-  checks: number;
-  shadowedAtIso: string;
-  expiresAtIso: string;
-  ttlDays: QuarantineTtlDays;
-  /** Set when an operator manually restored this detector until `expiresAtIso`. */
-  restoredAtIso?: string;
 }
 
 export interface DetectorMetricRow {
@@ -291,6 +285,31 @@ export function evaluateDetectorQuarantine(
   };
 }
 
+function isDefaultBrowserStorage(storage: StorageLike | null): boolean {
+  return typeof window !== 'undefined' && typeof fetch === 'function' && storage === window.localStorage;
+}
+
+/**
+ * Hydrate persisted detector quarantine overrides from `GET /api/detector-quarantine`,
+ * keeping local-only active entries while letting server entries win per detector.
+ */
+export async function hydrateDetectorQuarantine(
+  storage: StorageLike | null = defaultStorage(),
+): Promise<Record<string, QuarantineEntry>> {
+  const local = loadQuarantineMap(storage);
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return local;
+  try {
+    const res = await getDetectorQuarantine();
+    if (!res?.entries || typeof res.entries !== 'object') return local;
+    const merged: Record<string, QuarantineEntry> = { ...local, ...res.entries };
+    saveQuarantineMap(merged, storage);
+    emitQuarantineUpdated();
+    return merged;
+  } catch {
+    return local;
+  }
+}
+
 /**
  * Manually restore a quarantined detector and record an idempotent policy
  * `GuardedEvent` so the override appears in the Canonical Audit Log.
@@ -329,6 +348,25 @@ export function restoreQuarantinedDetector(
       ttlDays: existing.ttlDays,
     },
   });
+
+  if (isDefaultBrowserStorage(storage)) {
+    try {
+      void restoreDetectorQuarantine(detectorType, {
+        fireRate: existing.fireRate,
+        fires: existing.fires,
+        checks: existing.checks,
+        shadowedAtIso: existing.shadowedAtIso,
+      })
+        .then((res) => {
+          if (res.ok && res.body?.event) {
+            useGuardedEventsStore.getState().upsertServerEvent(res.body.event);
+          }
+        })
+        .catch(() => undefined);
+    } catch {
+      // Offline / stripped test host: keep local override intact.
+    }
+  }
 
   return updated;
 }
@@ -375,6 +413,26 @@ export function setQuarantineTtl(
       ttlDays,
     },
   });
+
+  if (isDefaultBrowserStorage(storage)) {
+    try {
+      void patchDetectorQuarantineTtl(detectorType, {
+        ttlDays,
+        fireRate: existing.fireRate,
+        fires: existing.fires,
+        checks: existing.checks,
+        shadowedAtIso: existing.shadowedAtIso,
+      })
+        .then((res) => {
+          if (res.ok && res.body?.event) {
+            useGuardedEventsStore.getState().upsertServerEvent(res.body.event);
+          }
+        })
+        .catch(() => undefined);
+    } catch {
+      // Offline / stripped test host: keep local override intact.
+    }
+  }
 
   return updated;
 }

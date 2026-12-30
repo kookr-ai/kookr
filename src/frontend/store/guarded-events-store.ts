@@ -6,9 +6,13 @@ import {
   type GuardedEventSource,
   type GuardedEventState,
 } from '../../shared/contracts/guarded-event.js';
+import { createAuditEvent, listAuditEvents, patchAuditEvent } from '../api/persistence.js';
 
 const STORAGE_KEY = 'kookr:guarded-events:v1';
 const MAX_GUARDED_EVENTS = 200;
+
+const TERMINAL_STATES: ReadonlySet<GuardedEventState> = new Set(['committed', 'cancelled', 'failed']);
+const pendingCreates = new Map<string, Promise<void>>();
 
 function loadPersistedEvents(): GuardedEvent[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
@@ -42,12 +46,53 @@ function persistEvents(events: readonly GuardedEvent[]): void {
   }
 }
 
+function sortEventsNewestFirst(events: GuardedEvent[]): GuardedEvent[] {
+  return [...events].sort((a, b) => {
+    const ta = Date.parse(a.createdAt);
+    const tb = Date.parse(b.createdAt);
+    const safeA = Number.isFinite(ta) ? ta : 0;
+    const safeB = Number.isFinite(tb) ? tb : 0;
+    return tb === ta ? b.eventId.localeCompare(a.eventId) : safeB - safeA;
+  });
+}
+
+function mergeEvents(local: readonly GuardedEvent[], remote: readonly GuardedEvent[]): GuardedEvent[] {
+  const byKey = new Map<string, GuardedEvent>();
+  for (const entry of remote) {
+    byKey.set(entry.idempotencyKey, entry);
+  }
+  for (const entry of local) {
+    const serverEntry = byKey.get(entry.idempotencyKey);
+    if (!serverEntry) {
+      byKey.set(entry.idempotencyKey, entry);
+      continue;
+    }
+    // Never regress a local terminal state back to held/pending during a stale hydrate.
+    if (TERMINAL_STATES.has(entry.state) && !TERMINAL_STATES.has(serverEntry.state)) {
+      byKey.set(entry.idempotencyKey, entry);
+    }
+  }
+  return sortEventsNewestFirst(Array.from(byKey.values())).slice(0, MAX_GUARDED_EVENTS);
+}
+
+function canWriteRemote(): boolean {
+  return typeof window !== 'undefined' && typeof fetch === 'function';
+}
+
 export interface GuardedEventsStoreState {
   events: GuardedEvent[];
   /** Append idempotently; duplicate keys return the existing event untouched. */
   recordEvent: (input: CreateGuardedEventInput) => { event: GuardedEvent; duplicate: boolean };
+  /** Merge a server-returned GuardedEvent locally without echoing another POST back. */
+  upsertServerEvent: (event: GuardedEvent) => void;
+  /** Hydrate from `GET /api/audit-events`, preserving offline local entries without duplicating keys. */
+  hydrateFromServer: () => Promise<void>;
   /** Transition an existing event's state by eventId or idempotencyKey. */
-  updateEventState: (idOrKey: string, state: GuardedEventState, patch?: Partial<Pick<GuardedEvent, 'summary' | 'commitAt' | 'reversibleUntil'>>) => void;
+  updateEventState: (
+    idOrKey: string,
+    state: GuardedEventState,
+    patch?: Partial<Pick<GuardedEvent, 'summary' | 'commitAt' | 'reversibleUntil'>>,
+  ) => void;
   /** Filter helper for `System > Audit Log` (`?source=&audit=`). */
   queryEvents: (filter?: { source?: GuardedEventSource | 'all'; auditRef?: string | null }) => GuardedEvent[];
   /** Reset in-memory and persisted events (used by tests and explicit clear). */
@@ -63,8 +108,60 @@ export const useGuardedEventsStore = create<GuardedEventsStoreState>((set, get) 
     if (!duplicate) {
       persistEvents(events);
       set({ events });
+
+      if (canWriteRemote()) {
+        try {
+          const write = createAuditEvent({
+            idempotencyKey: event.idempotencyKey,
+            source: event.source,
+            actor: event.actor,
+            state: event.state,
+            summary: event.summary,
+            commitAt: event.commitAt,
+            reversibleUntil: event.reversibleUntil,
+            details: event.details,
+            eventId: event.eventId,
+            auditRef: event.auditRef,
+            createdAt: event.createdAt,
+          })
+            .then((res) => {
+              if (res.ok && res.body?.event) {
+                get().upsertServerEvent(res.body.event);
+              }
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              pendingCreates.delete(event.eventId);
+              pendingCreates.delete(event.idempotencyKey);
+            });
+          pendingCreates.set(event.eventId, write);
+          pendingCreates.set(event.idempotencyKey, write);
+        } catch {
+          // Offline / stripped test host: keep local optimistic entry cleanly.
+        }
+      }
     }
     return { event, duplicate };
+  },
+
+  upsertServerEvent(event) {
+    const current = get().events;
+    const merged = mergeEvents(current, [event]);
+    persistEvents(merged);
+    set({ events: merged });
+  },
+
+  async hydrateFromServer() {
+    if (!canWriteRemote()) return;
+    try {
+      const result = await listAuditEvents();
+      if (!Array.isArray(result.events)) return;
+      const merged = mergeEvents(get().events, result.events);
+      persistEvents(merged);
+      set({ events: merged });
+    } catch {
+      // Offline / unconfigured server: preserve localStorage cache cleanly.
+    }
   },
 
   updateEventState(idOrKey, state, patch) {
@@ -84,6 +181,27 @@ export const useGuardedEventsStore = create<GuardedEventsStoreState>((set, get) 
     if (changed) {
       persistEvents(next);
       set({ events: next });
+
+      if (canWriteRemote()) {
+        try {
+          const waitForCreate = pendingCreates.get(idOrKey);
+          const sendPatch = () => patchAuditEvent(idOrKey, {
+            state,
+            ...(patch?.summary !== undefined ? { summary: patch.summary } : {}),
+            ...(patch?.commitAt !== undefined ? { commitAt: patch.commitAt } : {}),
+            ...(patch?.reversibleUntil !== undefined ? { reversibleUntil: patch.reversibleUntil } : {}),
+          })
+            .then((res) => {
+              if (res.ok && res.body?.event) {
+                get().upsertServerEvent(res.body.event);
+              }
+            })
+            .catch(() => undefined);
+          void (waitForCreate ? waitForCreate.then(sendPatch, sendPatch) : sendPatch());
+        } catch {
+          // Offline / stripped test host: keep local transition cleanly.
+        }
+      }
     }
   },
 
@@ -100,6 +218,7 @@ export const useGuardedEventsStore = create<GuardedEventsStoreState>((set, get) 
   },
 
   clearEvents() {
+    pendingCreates.clear();
     persistEvents([]);
     set({ events: [] });
   },
