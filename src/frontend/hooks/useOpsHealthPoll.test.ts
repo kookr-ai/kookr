@@ -926,5 +926,35 @@ describe('parseQuotaPoller and store wiring (R10-F9)', () => {
     });
     expect(useKookrStore.getState().healthError).toBe('HTTP 502');
     expect(useKookrStore.getState().quotaPoller?.state).toBe('auth_failed');
+
+    // A malformed non-object 200 payload preserves the last-known quotaPoller.
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => 'unexpected' });
+    await act(async () => {
+      root.render(React.createElement(PollHarness, { intervalMs: 0 }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(useKookrStore.getState().quotaPoller?.state).toBe('auth_failed');
+
+    // A valid 200 omitting quotaPoller clears it to null.
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'ok' }) });
+    await act(async () => {
+      root.render(React.createElement(PollHarness, { intervalMs: 0 }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(useKookrStore.getState().quotaPoller).toBeNull();
   });
 });

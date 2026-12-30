@@ -184,24 +184,6 @@ export function formatEntityLabel(
   return fallbackLabel;
 }
 
-/**
- * Format an option CTA label without slicing mid-word.
- * Truncates on the last word boundary within `maxLen` and falls back to
- * `"Review"` when the option is empty or a raw UUID.
- */
-export function formatOptionCtaLabel(option: string | undefined, maxLen = 28): string {
-  const cleaned = option?.replace(/\s+/g, ' ').trim() ?? '';
-  if (!cleaned || isRawIdentifierLabel(cleaned)) return 'Review';
-  if (cleaned.length <= maxLen) return `Accept ${cleaned}`;
-  const slice = cleaned.slice(0, maxLen);
-  const lastSpace = slice.lastIndexOf(' ');
-  if (lastSpace > 0) {
-    return `Accept ${slice.slice(0, lastSpace)}…`;
-  }
-  // Single unbroken token longer than maxLen: avoid mid-word slicing.
-  return 'Review';
-}
-
 function basenameFromToken(raw: string): string {
   const clean = raw.replace(/^['"]|['"]$/g, '').split(/[\\/]/).filter(Boolean).pop() ?? raw;
   return clean.slice(0, 64);

@@ -127,4 +127,23 @@ describe('QuotaPill preview popover (R10-F20)', () => {
     act(() => container.querySelector<HTMLButtonElement>('[data-testid="quota-open-insights"]')!.click());
     expect(onClick).toHaveBeenCalledTimes(1);
   });
+
+  test('filters out non-finite quota windows so NaN% never renders in the popover', () => {
+    render({
+      quotaStatus: {
+        updatedAt: Date.now(),
+        fiveHour: { utilization: Number.NaN, resetsAt: '2026-12-30T20:00:00Z' },
+        sevenDay: { utilization: Number.POSITIVE_INFINITY, resetsAt: '2027-01-05T00:00:00Z' },
+      },
+      cost24hUsd: 1.25,
+      unpricedAgyCount: 0,
+    });
+
+    const pill = container.querySelector<HTMLButtonElement>('[data-testid="quota-pill"]')!;
+    act(() => pill.click());
+    const popover = container.querySelector<HTMLElement>('[data-testid="quota-popover"]')!;
+    expect(popover.textContent).not.toContain('NaN');
+    expect(popover.textContent).not.toContain('Infinity');
+    expect(popover.textContent).toContain('$1.25');
+  });
 });

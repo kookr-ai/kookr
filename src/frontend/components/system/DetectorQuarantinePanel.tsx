@@ -54,10 +54,11 @@ const CIRCUIT_BREAKER_ACRONYMS: Record<string, string> = {
 function formatCircuitBreakerLabel(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) return name;
-  if (Object.hasOwn(CIRCUIT_BREAKER_LABELS, trimmed)) {
-    return CIRCUIT_BREAKER_LABELS[trimmed]!;
+  const lowerTrimmed = trimmed.toLowerCase();
+  if (Object.hasOwn(CIRCUIT_BREAKER_LABELS, lowerTrimmed)) {
+    return CIRCUIT_BREAKER_LABELS[lowerTrimmed]!;
   }
-  return trimmed
+  const formatted = trimmed
     .split(/[-_]+/)
     .filter(Boolean)
     .map((word) => {
@@ -68,6 +69,7 @@ function formatCircuitBreakerLabel(name: string): string {
       return word.charAt(0).toUpperCase() + word.slice(1);
     })
     .join(' ');
+  return formatted || name;
 }
 
 function formatRate(rate: number): string {

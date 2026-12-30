@@ -10,7 +10,6 @@ import type { PausedSchedulesStatus, TaskGitHub } from '../../store/store-types.
 import {
   buildUnifiedInboxItems,
   formatEntityLabel,
-  formatOptionCtaLabel,
   formatReconciliationLine,
   humanizeInboxSummary,
   isSafeBatchItem,
@@ -407,15 +406,6 @@ describe('inbox-model', () => {
     expect(isSafeBatchItem({ ...base, summary: 'Kill stalled process immediately' })).toBe(false);
     expect(isSafeBatchItem({ ...base, riskLevel: 'elevated' })).toBe(false);
     expect(isSafeBatchItem({ ...base, severity: 'critical' })).toBe(false);
-  });
-
-  test('formatOptionCtaLabel avoids mid-word truncation and raw UUIDs', () => {
-    expect(formatOptionCtaLabel('Approve')).toBe('Accept Approve');
-    expect(formatOptionCtaLabel('Promote Wave 0 default hyperparameters immediately')).toBe(
-      'Accept Promote Wave 0 default…',
-    );
-    expect(formatOptionCtaLabel('550e8400-e29b-41d4-a716-446655440000')).toBe('Review');
-    expect(formatOptionCtaLabel('supercalifragilisticexpialidociouslongoption')).toBe('Review');
   });
 
   test('replaces raw UUID fallback labels across findings, asks, and permission cards', () => {

@@ -386,8 +386,9 @@ function QuickLaunchDrawerContent({
       && state.playbooks.length > 0
       && !Object.values(state.hostCapabilities).some((c) => c === 'absent');
     if (!isFresh) {
-      state.setPlaybooksLoading(true);
-      send({ type: 'listPlaybooks', cwd: playbookSourceCwd });
+      if (send({ type: 'listPlaybooks', cwd: playbookSourceCwd })) {
+        state.setPlaybooksLoading(true);
+      }
     }
   }
 

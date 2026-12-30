@@ -136,9 +136,9 @@ progress, and it stops waiting for a look-up that is still running.
 
 When a turn limit ends a turn, her last sentence says so ("I ran out of steps before I could finish, so
 please ask me something narrower."), and the `done` event carries `step_cap`, `time_cap` or
-`token_cap`. When the rolling 30-day monthly Lucy budget is reached mid-turn (including when this turn's
+`token_cap`. When the rolling 30-day Lucy budget is reached mid-turn (including when this turn's
 accumulated reported and estimated cost would push the spend ledger over the cap, because the ledger
-records a turn only after it finishes), no further model call runs; she says "Monthly Lucy budget reached
+records a turn only after it finishes), no further model call runs; she says "30-day Lucy budget reached
 ($spent / $limit), so I stopped." and the `done` event carries `end: "budget_cap"` and that sentence in
 `reason`.
 

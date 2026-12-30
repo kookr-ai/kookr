@@ -824,6 +824,21 @@ describe('UnifiedInboxView', () => {
     expect(firstDismiss).not.toHaveBeenCalled();
     expect(secondDismiss).toHaveBeenCalledTimes(1);
 
+    // Clicking Skip on a second item within an active undo window flushes the first immediately.
+    const nextSkipBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="inbox-card-skip-btn"]'));
+    act(() => {
+      nextSkipBtns[1].click();
+    });
+    act(() => {
+      const remainingBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="inbox-card-skip-btn"]'));
+      remainingBtns[1].click();
+    });
+    expect(secondDismiss).toHaveBeenCalledTimes(2);
+    act(() => {
+      vi.advanceTimersByTime(10_500);
+    });
+    expect(secondDismiss).toHaveBeenCalledTimes(3);
+
     // Pressing Enter on the focused opinion row expands the inline AskCard and Open task works.
     const view = container.querySelector<HTMLElement>('[data-testid="unified-inbox-view"]')!;
     act(() => {
