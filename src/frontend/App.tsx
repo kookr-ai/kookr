@@ -501,6 +501,16 @@ export function App() {
   const [systemAuditSource, setSystemAuditSource] = useState<AuditLogSourceFilter | undefined>(undefined);
   const [systemAuditRef, setSystemAuditRef] = useState<string | null>(null);
   const [quietMode, setQuietMode] = useState(false);
+  const [verifiedTaskIds, setVerifiedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
+  const markTaskVerified = useCallback((taskId: string | undefined) => {
+    if (!taskId) return;
+    setVerifiedTaskIds((prev) => {
+      if (prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.add(taskId);
+      return next;
+    });
+  }, []);
   const openAuditLog = useCallback((auditRef?: string, source: AuditLogSourceFilter = 'all') => {
     setSystemAuditSource(source);
     setSystemAuditRef(auditRef ?? null);
@@ -2106,15 +2116,16 @@ export function App() {
     }
     return options;
   }, [agents.length, projectSummaries, serverCwd]);
-  const handleQuickLaunchSubmit = useCallback((submission: QuickLaunchSubmission) => {
+  const handleQuickLaunchSubmit = useCallback((submission: QuickLaunchSubmission): boolean => {
     const count = Math.max(1, submission.batchCount);
     const cwd = submission.repoId.trim() || selectedProjectSummary?.localPath || agents[0]?.cwd || serverCwd || '';
     if (!cwd) {
       handleAlert('', 'Choose a repository directory before launching.', 'error');
-      return;
+      return false;
     }
+    let anySent = false;
     for (let i = 0; i < count; i += 1) {
-      send({
+      const sent = send({
         type: 'launch',
         cwd,
         prompt: submission.goal,
@@ -2122,9 +2133,15 @@ export function App() {
         ...(submission.agentType ? { agentType: submission.agentType as AgentSelection } : {}),
         ...(submission.model ? { model: submission.model } : {}),
       });
+      if (sent !== false) anySent = true;
+    }
+    if (!anySent) {
+      handleAlert('', 'Launch failed — dashboard is disconnected.', 'error');
+      return false;
     }
     track({ type: 'launch_submitted', method: 'quick_launch_drawer' });
-  }, [agents, handleAlert, selectedProjectSummary?.localPath, send]);
+    return true;
+  }, [agents, handleAlert, selectedProjectSummary?.localPath, send, serverCwd]);
   // Real detector fire-rate telemetry lands in Wave 3 (I-06); never conflate
   // circuit-breaker state with a fabricated "Detector >20%" health cause.
   const detectorFireRateHigh = false;
@@ -2182,7 +2199,9 @@ export function App() {
     <UnverifiedQueueView
       agents={finishedViewAgents}
       githubState={githubState}
+      verifiedTaskIds={verifiedTaskIds}
       selectedTaskId={selectedTaskId}
+      onVerify={(taskId) => markTaskVerified(taskId)}
       onRetry={(_taskId, _receipt, agent) => {
         void relaunchFromAgent(agent, setRelaunchTask);
       }}
@@ -2267,6 +2286,7 @@ export function App() {
           }
         }
       }}
+      canSnoozeItem={(item) => Boolean(item.agentId && agents.some((a) => a.agentId === item.agentId))}
       onSnoozeItems={(items, durationMs) => {
         for (const item of items) {
           if (item.agentId && agents.some((a) => a.agentId === item.agentId)) {
@@ -2277,7 +2297,9 @@ export function App() {
       onCommitGuardedAction={({ item, action }) => {
         if (action === 'cancel' && item.taskId && liveTaskIds.has(item.taskId)) {
           send({ type: 'cancelTask', taskId: item.taskId });
+          return;
         }
+        throw new Error(`Action "${action}" is not supported by the current server API.`);
       }}
     />
   ) : activeRoute === 'schedules' ? (
@@ -2732,6 +2754,8 @@ export function App() {
             repos={quickLaunchRepos}
             defaultRepoId={selectedProjectSummary?.localPath ?? quickLaunchRepos[0]?.id}
             bypassEnabled={Boolean(bypassAllPermissions)}
+            hardCapSupported={false}
+            newWorktreeSupported={false}
           />
         </Suspense>
       )}

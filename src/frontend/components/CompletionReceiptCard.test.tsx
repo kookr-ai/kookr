@@ -323,4 +323,42 @@ describe('CompletionReceiptCard', () => {
     expect(card.getAttribute('data-receipt-status')).toBe('missing-digest');
     expect(container.querySelector('[data-testid="completion-receipt-status"]')?.textContent).toContain('Missing digest · Gate Active');
   });
+
+  test('downgrades merged PR failed receipt to amber and refuses non-http(s) prUrl anchors', () => {
+    const receipt = buildReceiptFromAgent(
+      makeAgent({
+        completionDigest: {
+          bullets: [],
+          filesChanged: ['a.ts'],
+          testSummary: '1 failed',
+        },
+      }),
+      {
+        prs: [
+          {
+            ref: { owner: 'kookr-ai', repo: 'kookr', number: 42, url: 'javascript:alert(1)' },
+            status: 'merged',
+            title: 'Merged PR',
+            mergeable: 'UNKNOWN',
+            checks: [],
+            reviewDecision: null,
+            reviewers: [],
+            unresolvedThreads: 0,
+          },
+        ],
+        issues: [],
+      } as never,
+    );
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(<CompletionReceiptCard receipt={receipt} taskId="t-merged-fail" openByDefault />);
+    });
+
+    const card = container.querySelector('[data-testid="completion-receipt-card"]')!;
+    expect(card.classList.contains('receipt-card--failed')).toBe(false);
+    expect(card.classList.contains('receipt-card--unverified')).toBe(true);
+    expect(container.querySelector('[data-testid="completion-receipt-status"]')?.textContent).toContain('Failed · Post-Merge');
+    expect(container.querySelector('a.receipt-pr-pill')).toBeNull();
+  });
 });

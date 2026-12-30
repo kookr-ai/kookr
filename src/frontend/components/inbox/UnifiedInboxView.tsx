@@ -92,7 +92,14 @@ export interface UnifiedInboxViewProps {
   onSecondaryItemAction?: (item: UnifiedInboxItem) => void;
   onApproveSafe?: (items: UnifiedInboxItem[]) => void | Promise<void>;
   onSnoozeItems?: (items: UnifiedInboxItem[], durationMs: number) => void | Promise<void>;
+  /** Optional predicate restricting which items can actually be snoozed upstream. */
+  canSnoozeItem?: (item: UnifiedInboxItem) => boolean;
   onDismissItems?: (items: UnifiedInboxItem[]) => void | Promise<void>;
+  /** Explicit PR-close callback; `"Close PR"` only renders when this is wired. */
+  onCommitClosePr?: (request: {
+    idempotencyKey: string;
+    item: UnifiedInboxItem;
+  }) => void | Promise<void>;
   onCommitGuardedAction?: (request: {
     idempotencyKey: string;
     item: UnifiedInboxItem;
@@ -189,7 +196,9 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       onSecondaryItemAction,
       onApproveSafe,
       onSnoozeItems,
+      canSnoozeItem,
       onDismissItems,
+      onCommitClosePr,
       onCommitGuardedAction,
       undoDurationMs = DEFAULT_UNDO_MS,
       guardedHoldMs = DEFAULT_GUARDED_HOLD_MS,
@@ -370,16 +379,19 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       return () => window.clearInterval(interval);
     }, [undoBar?.id, undoBar?.paused, heldActions.length]);
 
-    // Cleanup timers on unmount so no timer leaks past component lifetime.
+    // Cleanup timers on unmount so no timer leaks or orphaned `held` events remain.
     useEffect(() => {
       return () => {
         clearUndoTimer();
-        for (const timerId of heldTimersRef.current.values()) {
+        for (const [eventId, timerId] of heldTimersRef.current.entries()) {
           window.clearTimeout(timerId);
+          updateEventState(eventId, 'cancelled', {
+            summary: 'Cancelled on view unmount before commit',
+          });
         }
         heldTimersRef.current.clear();
       };
-    }, [clearUndoTimer]);
+    }, [clearUndoTimer, updateEventState]);
 
     const beginBatchUndo = useCallback(
       (kind: PendingBatchUndo['kind'], items: UnifiedInboxItem[], label: string) => {
@@ -644,6 +656,14 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       () => visibleItems.filter((item) => selectedIds.has(item.id)),
       [selectedIds, visibleItems],
     );
+    const isItemSnoozable = useCallback(
+      (item: UnifiedInboxItem) => Boolean(onSnoozeItems) && (canSnoozeItem ? canSnoozeItem(item) : true),
+      [canSnoozeItem, onSnoozeItems],
+    );
+    const snoozableSelectedItems = useMemo(
+      () => selectedItems.filter(isItemSnoozable),
+      [isItemSnoozable, selectedItems],
+    );
 
     const undoDisplayMs = undoBar
       ? undoBar.paused
@@ -687,20 +707,21 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
             <Button
               variant="secondary"
               size="sm"
-              disabled={safeItems.length === 0}
+              disabled={!onApproveSafe || safeItems.length === 0}
               data-testid="inbox-approve-safe-btn"
-              onClick={() =>
+              onClick={() => {
+                if (!onApproveSafe) return;
                 beginBatchUndo(
                   'approve-safe',
                   safeItems,
                   `Approved ${safeItems.length} safe item${safeItems.length === 1 ? '' : 's'}`,
-                )
-              }
+                );
+              }}
             >
               Approve safe ({safeItems.length})
             </Button>
 
-            {selectedItems.length > 0 && (
+            {snoozableSelectedItems.length > 0 && (
               <Button
                 variant="secondary"
                 size="sm"
@@ -708,12 +729,12 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                 onClick={() =>
                   beginBatchUndo(
                     'snooze',
-                    selectedItems,
-                    `Snoozed ${selectedItems.length} item${selectedItems.length === 1 ? '' : 's'} for 30m`,
+                    snoozableSelectedItems,
+                    `Snoozed ${snoozableSelectedItems.length} item${snoozableSelectedItems.length === 1 ? '' : 's'} for 30m`,
                   )
                 }
               >
-                Snooze 30m ({selectedItems.length})
+                Snooze 30m ({snoozableSelectedItems.length})
               </Button>
             )}
 
@@ -917,25 +938,38 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                     </Button>
 
                     {item.secondaryActionLabel && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="inbox-card__btn"
-                        data-testid="inbox-card-secondary-btn"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          if (item.secondaryActionLabel === 'Snooze') {
-                            beginBatchUndo('snooze', [item], `Snoozed "${item.title}" for 30m`);
-                          } else {
-                            onSecondaryItemAction?.(item);
-                          }
-                        }}
-                      >
-                        {item.secondaryActionLabel}
-                      </Button>
+                      item.secondaryActionLabel === 'Snooze'
+                        ? isItemSnoozable(item) && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="inbox-card__btn"
+                            data-testid="inbox-card-secondary-btn"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              beginBatchUndo('snooze', [item], `Snoozed "${item.title}" for 30m`);
+                            }}
+                          >
+                            Snooze
+                          </Button>
+                        )
+                        : (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="inbox-card__btn"
+                            data-testid="inbox-card-secondary-btn"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onSecondaryItemAction?.(item);
+                            }}
+                          >
+                            {item.secondaryActionLabel}
+                          </Button>
+                        )
                     )}
 
-                    {item.prRef && onCommitGuardedAction && (
+                    {item.prRef && onCommitClosePr && (
                       <Button
                         variant="ghost"
                         size="sm"
@@ -954,7 +988,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                               number: item.prRef!.number,
                             },
                             onCommit: (idempotencyKey) =>
-                              onCommitGuardedAction({ idempotencyKey, item, action: 'close' }),
+                              onCommitClosePr({ idempotencyKey, item }),
                           });
                         }}
                       >

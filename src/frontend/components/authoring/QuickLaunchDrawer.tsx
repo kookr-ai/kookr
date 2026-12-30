@@ -44,9 +44,14 @@ export interface QuickLaunchSubmission {
 export interface QuickLaunchDrawerProps {
   open: boolean;
   onClose: () => void;
-  onLaunch: (submission: QuickLaunchSubmission) => void | Promise<void>;
+  /** Return `false` to keep the drawer open and preserve the draft on failure. */
+  onLaunch: (submission: QuickLaunchSubmission) => boolean | void | Promise<boolean | void>;
   /** Opens the full legacy LaunchTaskDialog + PlaybookBrowser flow. */
   onOpenFullDialog?: () => void;
+  /** False when the backend launch contract cannot yet enforce per-run hard caps. */
+  hardCapSupported?: boolean;
+  /** False when the backend launch contract cannot yet create isolated worktrees on launch. */
+  newWorktreeSupported?: boolean;
   repos?: readonly QuickLaunchRepoOption[];
   defaultRepoId?: string;
   agentOptions?: readonly QuickLaunchAgentOption[];
@@ -109,6 +114,8 @@ function QuickLaunchDrawerContent({
   estimateP50Usd = null,
   estimateP95Usd = null,
   estimateSampleCount,
+  hardCapSupported = true,
+  newWorktreeSupported = true,
 }: Omit<QuickLaunchDrawerProps, 'open'>): React.ReactElement {
   const titleId = useId();
   const goalId = useId();
@@ -146,7 +153,8 @@ function QuickLaunchDrawerContent({
     () => repos.find((repo) => repo.id === repoId) ?? repos[0],
     [repos, repoId],
   );
-  const hardCapUsd = parseCapUsd(hardCapInput);
+  const hardCapUsd = hardCapSupported ? parseCapUsd(hardCapInput) : null;
+  const effectiveNewWorktree = newWorktreeSupported ? newWorktree : false;
   const projectedCeilingUsd = (hardCapUsd ?? 0) * resolvedBatchCount;
   const gateCheck = useMemo(
     () => shouldTriggerBlastRadiusGate({
@@ -169,14 +177,34 @@ function QuickLaunchDrawerContent({
 
   const canSubmit = goal.trim().length > 0;
 
-  function finalizeLaunch(submission: QuickLaunchSubmission) {
-    void onLaunch(submission);
+  function applyLaunchResult(
+    submission: QuickLaunchSubmission,
+    result: boolean | void,
+    afterSuccess?: () => void,
+  ) {
+    if (result === false) return;
+    afterSuccess?.();
     if (submission.keepOpen) {
       setGoal('');
       goalRef.current?.focus();
     } else {
       onClose();
     }
+  }
+
+  function dispatchAndFinish(submission: QuickLaunchSubmission, afterSuccess?: () => void) {
+    const raw = onLaunch(submission);
+    if (raw && typeof (raw as PromiseLike<boolean | void>).then === 'function') {
+      void (raw as PromiseLike<boolean | void>).then((resolved) => {
+        applyLaunchResult(submission, resolved, afterSuccess);
+      });
+      return;
+    }
+    applyLaunchResult(submission, raw as boolean | void, afterSuccess);
+  }
+
+  function finalizeLaunch(submission: QuickLaunchSubmission) {
+    dispatchAndFinish(submission);
   }
 
   function attemptLaunch(keepOpen: boolean) {
@@ -186,7 +214,7 @@ function QuickLaunchDrawerContent({
     const submission: QuickLaunchSubmission = {
       goal: trimmedGoal,
       repoId: selectedRepo?.id ?? repoId,
-      newWorktree,
+      newWorktree: effectiveNewWorktree,
       agentType,
       model: model.trim(),
       hardCapUsd,
@@ -206,22 +234,23 @@ function QuickLaunchDrawerContent({
     }
 
     if ((hardCapUsd !== null && hardCapUsd > 0) || bypassEnabled) {
-      const { event } = useGuardedEventsStore.getState().recordEvent({
-        idempotencyKey: `quick-launch:${generateUuidV7()}`,
-        source: 'policy',
-        actor: 'operator',
-        state: 'committed',
-        summary: `Quick-launched ${resolvedBatchCount === 1 ? '1 task' : `${resolvedBatchCount} tasks`} (${agentType}${hardCapUsd !== null ? `, cap ${formatUsd(hardCapUsd)}` : ''})`,
-        details: {
-          taskCount: resolvedBatchCount,
-          hardCapUsd,
-          bypassEnabled,
-          newWorktree,
-          agentType,
-          repoId: submission.repoId,
-        },
+      dispatchAndFinish(submission, () => {
+        useGuardedEventsStore.getState().recordEvent({
+          idempotencyKey: `quick-launch:${generateUuidV7()}`,
+          source: 'policy',
+          actor: 'operator',
+          state: 'committed',
+          summary: `Quick-launched ${resolvedBatchCount === 1 ? '1 task' : `${resolvedBatchCount} tasks`} (${agentType}${hardCapUsd !== null ? `, cap ${formatUsd(hardCapUsd)}` : ''})`,
+          details: {
+            taskCount: resolvedBatchCount,
+            hardCapUsd,
+            bypassEnabled,
+            newWorktree: effectiveNewWorktree,
+            agentType,
+            repoId: submission.repoId,
+          },
+        });
       });
-      finalizeLaunch({ ...submission, guardedEvent: event });
       return;
     }
 
@@ -330,11 +359,15 @@ function QuickLaunchDrawerContent({
               </span>
               <button
                 type="button"
-                className={`quick-launch-drawer__wt-toggle ${newWorktree ? 'is-on' : ''}`}
-                aria-pressed={newWorktree}
+                className={`quick-launch-drawer__wt-toggle ${effectiveNewWorktree ? 'is-on' : ''}`}
+                aria-pressed={effectiveNewWorktree}
+                disabled={!newWorktreeSupported}
+                title={newWorktreeSupported ? undefined : 'Isolated worktree creation on quick launch lands in Wave 3'}
                 onClick={() => setNewWorktree((current) => !current)}
               >
-                {`+ New worktree (${newWorktree ? 'on' : 'off'})`}
+                {newWorktreeSupported
+                  ? `+ New worktree (${effectiveNewWorktree ? 'on' : 'off'})`
+                  : '+ New worktree (Wave 3)'}
               </button>
             </div>
           </div>
@@ -396,9 +429,11 @@ function QuickLaunchDrawerContent({
                   min={0}
                   step="0.5"
                   className="quick-launch-drawer__compact-control tnum"
-                  value={hardCapInput}
+                  value={hardCapSupported ? hardCapInput : ''}
+                  disabled={!hardCapSupported}
                   onChange={(event) => setHardCapInput(event.target.value)}
-                  placeholder="None"
+                  placeholder={hardCapSupported ? 'None' : 'Wave 3'}
+                  title={hardCapSupported ? undefined : 'Server-enforced per-run hard caps land in Wave 3 circuit breakers'}
                   aria-label="Hard cap ($/run)"
                 />
                 <span className="quick-launch-drawer__cap-unit">/ run</span>

@@ -971,20 +971,20 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
   }, [onSettingsSaved]);
 
   const handleFailoverOrderSaved = useCallback((order: string[]) => {
-    setSettings((prev) => {
-      if (!prev) return prev;
+    const prev = latestSettingsRef.current;
+    if (prev) {
       const { claudeAccountFailoverOrder: _old, ...rest } = prev;
       const next: ServerSettings = order.length > 0 ? { ...rest, claudeAccountFailoverOrder: order } : rest;
       latestSettingsRef.current = next;
-      setSavedBaseline((base) => {
-        if (!base) return base;
-        const { claudeAccountFailoverOrder: _oldBase, ...restBase } = base;
-        const nextBase: ServerSettings = order.length > 0 ? { ...restBase, claudeAccountFailoverOrder: order } : restBase;
-        savedBaselineRef.current = nextBase;
-        return nextBase;
-      });
-      return next;
-    });
+      setSettings(next);
+    }
+    const base = savedBaselineRef.current;
+    if (base) {
+      const { claudeAccountFailoverOrder: _oldBase, ...restBase } = base;
+      const nextBase: ServerSettings = order.length > 0 ? { ...restBase, claudeAccountFailoverOrder: order } : restBase;
+      savedBaselineRef.current = nextBase;
+      setSavedBaseline(nextBase);
+    }
   }, []);
 
   function handleToggle(field: keyof ServerSettings) {

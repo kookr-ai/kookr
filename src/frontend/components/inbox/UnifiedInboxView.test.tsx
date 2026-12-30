@@ -140,7 +140,7 @@ describe('UnifiedInboxView', () => {
     ];
 
     act(() => {
-      root.render(<UnifiedInboxView agents={agents} nowMs={NOW} />);
+      root.render(<UnifiedInboxView agents={agents} onSnoozeItems={vi.fn()} nowMs={NOW} />);
     });
 
     const view = container.querySelector<HTMLElement>('[data-testid="unified-inbox-view"]')!;
@@ -401,5 +401,52 @@ describe('UnifiedInboxView', () => {
       root.render(<UnifiedInboxView agents={[]} connected cpuPercent={20} relayStatus="ok" nowMs={NOW} />);
     });
     expect(container.querySelector('[data-testid="inbox-empty-state"]')?.textContent).toContain('All clear');
+  });
+
+  test('hides fake-commit Close PR, Snooze, and Approve safe actions when callbacks are unwired', () => {
+    const agent: AgentState = {
+      agentId: 'a-pr',
+      taskId: 't-pr',
+      taskName: 'PR review task',
+      events: [],
+      anomaly: {
+        type: 'needs_input',
+        severity: 'info',
+        explanation: 'Review ready',
+        detectedAt: new Date(NOW - 5_000),
+      },
+    };
+    const githubState = {
+      't-pr': {
+        prs: [
+          {
+            ref: { owner: 'kookr-ai', repo: 'kookr', number: 99, url: 'https://github.com/kookr-ai/kookr/pull/99' },
+            status: 'open' as const,
+            title: 'Test PR',
+            mergeable: 'CONFLICTING' as const,
+            checks: [],
+            reviewDecision: null,
+            unresolvedThreads: [],
+          },
+        ],
+        issues: [],
+      },
+    };
+
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[agent]}
+          githubState={githubState as never}
+          onCommitGuardedAction={vi.fn()}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="inbox-card-guarded-close-btn"]')).toBeNull();
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="inbox-approve-safe-btn"]')!.disabled).toBe(true);
+    const secondaryButtons = Array.from(container.querySelectorAll('[data-testid="inbox-card-secondary-btn"]'));
+    expect(secondaryButtons.some((btn) => btn.textContent?.includes('Snooze'))).toBe(false);
   });
 });

@@ -188,7 +188,10 @@ export function formatReceiptCost(
   };
 }
 
-export function receiptStatusBadgeMeta(status: ReceiptStatus): {
+export function receiptStatusBadgeMeta(
+  status: ReceiptStatus,
+  prState?: DeterministicCompletionReceipt['diffstat']['prState'],
+): {
   label: string;
   badgeProps: Pick<BadgeProps, 'tone' | 'status' | 'icon'>;
 } {
@@ -199,6 +202,12 @@ export function receiptStatusBadgeMeta(status: ReceiptStatus): {
         badgeProps: { status: 'verified', icon: 'check' },
       };
     case 'failed':
+      if (prState === 'merged') {
+        return {
+          label: 'Failed · Post-Merge',
+          badgeProps: { tone: 'degraded', icon: 'warning' },
+        };
+      }
       return {
         label: 'Failed · Gate Active',
         badgeProps: { tone: 'critical', icon: 'error' },
@@ -214,6 +223,10 @@ export function receiptStatusBadgeMeta(status: ReceiptStatus): {
         badgeProps: { status: 'unverified', icon: 'warning' },
       };
   }
+}
+
+function isSafeHttpUrl(url: string | undefined): url is string {
+  return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
 }
 
 function exitPillLabel(outcome: ReceiptCommandOutcome, exitCode: number | null): string {
@@ -328,7 +341,8 @@ export function CompletionReceiptCard({
   }, [taskId, receipt.status]);
 
   const gateBlocked = isReceiptMergeGateBlocked(receipt);
-  const statusMeta = receiptStatusBadgeMeta(receipt.status);
+  const statusMeta = receiptStatusBadgeMeta(receipt.status, receipt.diffstat.prState);
+  const mergedFailedDowngrade = receipt.diffstat.prState === 'merged' && receipt.status === 'failed';
   const cost = formatReceiptCost(receipt.actualCostUsd, receipt.capCostUsd);
   const diff = formatDiffstatSummary(receipt);
   const ciTone = receipt.diffstat.ciLabel
@@ -352,7 +366,7 @@ export function CompletionReceiptCard({
 
   const classes = [
     'receipt-card',
-    `receipt-card--${receipt.status}`,
+    mergedFailedDowngrade ? 'receipt-card--unverified' : `receipt-card--${receipt.status}`,
     compact ? 'receipt-card--compact' : '',
     className ?? '',
   ]
@@ -484,7 +498,7 @@ export function CompletionReceiptCard({
                 </span>
 
                 {receipt.diffstat.prNumber !== undefined && (
-                  receipt.diffstat.prUrl ? (
+                  isSafeHttpUrl(receipt.diffstat.prUrl) ? (
                     <a
                       className={`receipt-pr-pill receipt-pr-pill--${prTone}`}
                       href={receipt.diffstat.prUrl}

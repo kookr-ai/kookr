@@ -63,9 +63,9 @@ export function parseCommandQuery(raw: string): ParsedCommandQuery {
       const trimmedRest = rest.trim();
       const withoutTrailingSlashes = trimmedRest.replace(/\/+$/, '');
       // Treat multi-segment paths like "/work/kookr" (or "/home/user/repo/") and
-      // bare double-slashes ("//") as unprefixed search terms, while keeping
-      // trailing-slash playbook queries like "/foo/" in the Playbooks scope.
-      if (withoutTrailingSlashes.includes('/') || trimmedRest === '/') {
+      // slash-only runs ("/", "//", "///") as unprefixed search terms, while
+      // keeping trailing-slash playbook queries like "/foo/" in Playbooks scope.
+      if (withoutTrailingSlashes.includes('/') || (trimmedRest.length > 0 && withoutTrailingSlashes === '')) {
         return {
           scope: 'all',
           prefix: null,

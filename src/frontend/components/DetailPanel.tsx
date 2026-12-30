@@ -344,6 +344,7 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     taskRelations: state.taskRelations,
   })));
   const [showQueuedComposer, setShowQueuedComposer] = useState(false);
+  const [latchedComposerKeys, setLatchedComposerKeys] = useState<ReadonlySet<string>>(() => new Set());
   const hasAgent = agent !== null;
   // #3561 4a: split view and terminal focus need a wide window; everything
   // else, and every narrow window, renders one tab at a time.
@@ -828,6 +829,17 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
     window.addEventListener('keydown', handleSplitKey);
     return () => window.removeEventListener('keydown', handleSplitKey);
   }, [agent, wideDetailActive, layout, setDetailPaneMode]);
+
+  useEffect(() => {
+    if (!agent?.operatorNeeded) return;
+    const key = agent.taskId ?? agent.agentId;
+    setLatchedComposerKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, [agent?.agentId, agent?.operatorNeeded, agent?.taskId]);
 
   if (!agent) {
     return (
@@ -1762,42 +1774,74 @@ export function DetailPanel({ agent, send, sendComposerDraft, onLaunch, onLaunch
           )}
           {!isDirectReply && !findingCardAllowed && findingTriageButtons}
         </div>
-        {(showQueuedComposer || Boolean(agent.operatorNeeded)) && (
-          <QueuedComposer
-            permissionBlocked={Boolean(agent.operatorNeeded) || agent.anomaly?.type === 'permission_blocked'}
-            compacting={false}
-            connected={connected}
-            onSend={(clientMsgId, text) => send({
-              type: isDirectReply ? 'directReply' : 'respond',
-              agentId: agent.agentId,
-              input: text,
-              clientMsgId,
-            })}
-          />
-        )}
-        <div className="detail-workbench-extras">
-          <button
-            type="button"
-            className="detail-tab"
-            aria-expanded={showQueuedComposer || Boolean(agent.operatorNeeded)}
-            data-testid="toggle-queued-composer"
-            onClick={() => setShowQueuedComposer((prev) => !prev)}
-          >
-            {showQueuedComposer ? 'Hide steering queue' : 'Queue steering'}
-          </button>
-          {(agent.parentTaskId || (agent.childTaskIds && agent.childTaskIds.length > 0)) && (
-            <SubagentTree
-              rootAgent={agent.parentTaskId
-                ? (allAgents.find((candidate) => candidate.taskId === agent.parentTaskId) ?? agent)
-                : agent}
-              allAgents={allAgents}
-              taskRelations={taskRelations}
-              selectedAgentId={agent.agentId}
-              selectedTaskId={agent.taskId ?? null}
-              onSelectTask={(targetAgentId, targetTaskId) => selectAgent(targetAgentId, targetTaskId)}
-            />
-          )}
-        </div>
+        {(() => {
+          const composerKey = agent.taskId ?? agent.agentId;
+          const composerVisible = showQueuedComposer || Boolean(agent.operatorNeeded) || latchedComposerKeys.has(composerKey);
+          const resolveTreeRoot = () => {
+            let current = agent;
+            const visited = new Set<string>([current.taskId ?? current.agentId]);
+            while (current.parentTaskId) {
+              const parent = allAgents.find((candidate) => candidate.taskId === current.parentTaskId);
+              if (!parent) break;
+              const parentKey = parent.taskId ?? parent.agentId;
+              if (visited.has(parentKey)) break;
+              visited.add(parentKey);
+              current = parent;
+            }
+            return current;
+          };
+          return (
+            <>
+              {composerVisible && (
+                <QueuedComposer
+                  key={composerKey}
+                  permissionBlocked={Boolean(agent.operatorNeeded) || agent.anomaly?.type === 'permission_blocked'}
+                  compacting={false}
+                  connected={connected}
+                  onSend={(clientMsgId, text) => send({
+                    type: isDirectReply ? 'directReply' : 'respond',
+                    agentId: agent.agentId,
+                    input: text,
+                    clientMsgId,
+                  })}
+                />
+              )}
+              <div className="detail-workbench-extras">
+                <button
+                  type="button"
+                  className="detail-tab"
+                  aria-expanded={composerVisible}
+                  data-testid="toggle-queued-composer"
+                  onClick={() => {
+                    if (composerVisible) {
+                      setShowQueuedComposer(false);
+                      setLatchedComposerKeys((prev) => {
+                        if (!prev.has(composerKey)) return prev;
+                        const next = new Set(prev);
+                        next.delete(composerKey);
+                        return next;
+                      });
+                    } else {
+                      setShowQueuedComposer(true);
+                    }
+                  }}
+                >
+                  {composerVisible ? 'Hide steering queue' : 'Queue steering'}
+                </button>
+                {(agent.parentTaskId || (agent.childTaskIds && agent.childTaskIds.length > 0)) && (
+                  <SubagentTree
+                    rootAgent={resolveTreeRoot()}
+                    allAgents={allAgents}
+                    taskRelations={taskRelations}
+                    selectedAgentId={agent.agentId}
+                    selectedTaskId={agent.taskId ?? null}
+                    onSelectTask={(targetAgentId, targetTaskId) => selectAgent(targetAgentId, targetTaskId)}
+                  />
+                )}
+              </div>
+            </>
+          );
+        })()}
         {showSnooze && agent && (
           <SnoozeDialog
             agentId={agent.agentId}

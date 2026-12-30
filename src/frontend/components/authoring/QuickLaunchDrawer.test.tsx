@@ -217,4 +217,37 @@ describe('QuickLaunchDrawer', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(useGuardedEventsStore.getState().events).toHaveLength(1);
   });
+
+  test('keeps drawer open and preserves draft when onLaunch returns false, and disables unsupported controls honestly', () => {
+    const onLaunch = vi.fn(() => false);
+    const onClose = vi.fn();
+
+    act(() => {
+      root.render(
+        <QuickLaunchDrawer
+          open
+          onClose={onClose}
+          onLaunch={onLaunch}
+          hardCapSupported={false}
+          newWorktreeSupported={false}
+        />,
+      );
+    });
+
+    const capInput = container.querySelector<HTMLInputElement>('input[aria-label="Hard cap ($/run)"]')!;
+    const wtBtn = container.querySelector<HTMLButtonElement>('.quick-launch-drawer__wt-toggle')!;
+    expect(capInput.disabled).toBe(true);
+    expect(wtBtn.disabled).toBe(true);
+    expect(wtBtn.textContent).toContain('Wave 3');
+
+    const goal = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Task goal"]')!;
+    act(() => setControlValue(goal, 'Keep this draft on rejection'));
+    const launchBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Launch') && !b.textContent?.includes('Keep'))!;
+    act(() => launchBtn.click());
+
+    expect(onLaunch).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(goal.value).toBe('Keep this draft on rejection');
+    expect(useGuardedEventsStore.getState().events).toHaveLength(0);
+  });
 });
