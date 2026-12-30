@@ -624,4 +624,288 @@ describe('NFR-TERM-001: terminal streaming client', () => {
     expect(h.sockets).toHaveLength(1);
     h.client.stop(); h.writer.dispose();
   });
+
+  test('does not re-enable exact resume after parsing mismatched-geometry bytes, and heals with a fresh view', () => {
+    const doc = new EventTarget() as Document;
+    const h = harness(undefined, doc);
+    h.hello(); h.begin(); h.data('seed'); h.end(4); h.settle();
+    // Client resizes while server still emits old-geometry bytes: parser diverges.
+    h.size.cols = 101; h.size.rows = 46;
+    h.control({ type: 'source', epoch: 'e', start: 4, end: 8, geometryRevision: 1, cols: 80, rows: 24 });
+    h.data('old!'); h.settle();
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBe(true);
+    // Subsequent output at 101x46 must NOT restore exact resume on a diverged parser.
+    h.control({ type: 'source', epoch: 'e', start: 8, end: 12, geometryRevision: 2, cols: 101, rows: 46 });
+    h.data('new!'); h.settle();
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBe(true);
+    // Hiding and restoring opens a clean fresh view instead of resuming diverged state or wedging.
+    Object.defineProperty(doc, 'hidden', { value: true, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(doc, 'hidden', { value: false, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(h.sockets).toHaveLength(2);
+    h.hello(h.sockets[1]);
+    const attach = h.sockets[1].send.mock.calls.map(([frame]) => JSON.parse(String(frame))).find((frame) => frame.type === 'attach');
+    expect(attach).toMatchObject({ cols: 101, rows: 46, acceptGap: true });
+    expect(attach.cursor).toBeUndefined();
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('auto-retries with a fresh view on a 1006 disconnect during a resize debounce window', () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.hello(); h.begin(); h.data('seed'); h.end(4); h.settle();
+    h.size.cols = 101; h.size.rows = 46;
+    h.control({ type: 'source', epoch: 'e', start: 4, end: 8, geometryRevision: 1, cols: 80, rows: 24 });
+    h.data('old!'); h.settle();
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBe(true);
+    h.socket.onclose?.({ code: 1006 });
+    expect(h.onState).toHaveBeenLastCalledWith({ kind: 'unavailable' });
+    vi.advanceTimersByTime(1000);
+    expect(h.sockets).toHaveLength(2);
+    h.hello(h.sockets[1]);
+    const attach = h.sockets[1].send.mock.calls.map(([frame]) => JSON.parse(String(frame))).find((frame) => frame.type === 'attach');
+    expect(attach).toMatchObject({ cols: 101, rows: 46, acceptGap: true });
+    expect(attach.cursor).toBeUndefined();
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('handles a resize during seeding without wedging and reconciles the server PTY', () => {
+    const doc = new EventTarget() as Document;
+    const h = harness(undefined, doc);
+    h.hello();
+    h.begin(); h.data('seed');
+    h.size.cols = 100; h.size.rows = 30;
+    h.end(4); h.settle();
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBe(true);
+    expect(h.socket.send.mock.calls.map(([frame]) => JSON.parse(String(frame))))
+      .toContainEqual({ type: 'resize', generation: 'g', cols: 100, rows: 30 });
+    // Even after 100x30 live frames arrive, a seed serialized at 80x24 does not silently upgrade to an exact cursor.
+    h.control({ type: 'source', epoch: 'e', start: 4, end: 8, geometryRevision: 2, cols: 100, rows: 30 });
+    h.data('live'); h.settle();
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBe(true);
+    // Switching away recovers cleanly with a fresh view at 100x30.
+    Object.defineProperty(doc, 'hidden', { value: true, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(doc, 'hidden', { value: false, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(h.sockets).toHaveLength(2);
+    h.hello(h.sockets[1]);
+    const attach = h.sockets[1].send.mock.calls.map(([frame]) => JSON.parse(String(frame))).find((frame) => frame.type === 'attach');
+    expect(attach).toMatchObject({ cols: 100, rows: 30, acceptGap: true });
+    expect(attach.cursor).toBeUndefined();
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('clears cursor instead of leaving it stale when size transiently reads 0x0 during parsed output', () => {
+    const doc = new EventTarget() as Document;
+    const h = harness(undefined, doc);
+    h.hello(); h.begin(); h.data('seed'); h.end(4); h.settle();
+    h.size.cols = 0; h.size.rows = 0;
+    h.control({ type: 'source', epoch: 'e', start: 4, end: 8, geometryRevision: 1, cols: 80, rows: 24 });
+    h.data('live'); h.settle();
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBe(true);
+    // Once size returns, reconnect opens a fresh view instead of replaying [4, 8) twice.
+    h.size.cols = 80; h.size.rows = 24;
+    Object.defineProperty(doc, 'hidden', { value: true, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(doc, 'hidden', { value: false, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(h.sockets).toHaveLength(2);
+    h.hello(h.sockets[1]);
+    const attach = h.sockets[1].send.mock.calls.map(([frame]) => JSON.parse(String(frame))).find((frame) => frame.type === 'attach');
+    expect(attach).toMatchObject({ cols: 80, rows: 24, acceptGap: true });
+    expect(attach.cursor).toBeUndefined();
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('keeps a valid cursor across reconnect if size transiently reads 0x0 before any frame parses', () => {
+    const doc = new EventTarget() as Document;
+    const h = harness(undefined, doc);
+    h.hello(); h.begin(); h.data('seed'); h.end(4); h.settle();
+    Object.defineProperty(doc, 'hidden', { value: true, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    h.size.cols = 0; h.size.rows = 0;
+    Object.defineProperty(doc, 'hidden', { value: false, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(h.sockets).toHaveLength(2);
+    h.hello(h.sockets[1]);
+    const attach = h.sockets[1].send.mock.calls.map(([frame]) => JSON.parse(String(frame))).find((frame) => frame.type === 'attach');
+    expect(attach).toMatchObject({ cursor: { epoch: 'e', position: 4, geometryRevision: 1, cols: 80, rows: 24 } });
+    expect(attach.acceptGap).toBeUndefined();
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('clears cursor and allows a fresh view when source geometryRevision changes at the same dimensions', () => {
+    const doc = new EventTarget() as Document;
+    const h = harness(undefined, doc);
+    h.hello(); h.begin(); h.data('seed'); h.end(4); h.settle();
+    h.control({ type: 'source', epoch: 'e', start: 4, end: 8, geometryRevision: 2, cols: 80, rows: 24 });
+    h.data('rev!'); h.settle();
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBe(true);
+    Object.defineProperty(doc, 'hidden', { value: true, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(doc, 'hidden', { value: false, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(h.sockets).toHaveLength(2);
+    h.hello(h.sockets[1]);
+    const attach = h.sockets[1].send.mock.calls.map(([frame]) => JSON.parse(String(frame))).find((frame) => frame.type === 'attach');
+    expect(attach).toMatchObject({ cols: 80, rows: 24, acceptGap: true });
+    expect(attach.cursor).toBeUndefined();
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('does not wedge when disconnecting after a replace seed-end arrives before its barrier runs', () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.hello(); h.begin(); h.data('seed'); h.end(4); h.settle();
+    h.control({ type: 'seed-begin', transaction: 'replace-2', mode: 'replace' });
+    h.control({ type: 'seed-end', transaction: 'replace-2', cursor: { epoch: 'e', position: 8, geometryRevision: 1, cols: 80, rows: 24 },
+      approximate: false, historyAvailable: false });
+    // Barrier has not executed yet, so attempt.ready is still false.
+    h.socket.onclose?.({ code: 1006 });
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBe(true);
+    expect(h.onState).toHaveBeenLastCalledWith({ kind: 'unavailable' });
+    vi.advanceTimersByTime(1000);
+    expect(h.sockets).toHaveLength(2);
+    h.hello(h.sockets[1]);
+    const attach = h.sockets[1].send.mock.calls.map(([frame]) => JSON.parse(String(frame))).find((frame) => frame.type === 'attach');
+    expect(attach).toMatchObject({ acceptGap: true });
+    expect(attach.cursor).toBeUndefined();
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('screenUnavailable seed-end clears stale seedNotice and stays non-resumable', () => {
+    const h = harness();
+    h.hello(); h.begin(); h.data('seed');
+    h.control({ type: 'seed-end', transaction: 't', cursor: { epoch: 'e', position: 4, geometryRevision: 1, cols: 80, rows: 24 },
+      approximate: true, historyAvailable: true });
+    h.settle();
+    expect(h.continuity.seedNotice).toEqual({ approximate: true, historyAvailable: true });
+    h.control({ type: 'seed-begin', transaction: 't2', mode: 'replace' });
+    h.control({ type: 'seed-end', transaction: 't2', cursor: { epoch: 'e', position: 8, geometryRevision: 1, cols: 80, rows: 24 },
+      approximate: true, historyAvailable: true, screenUnavailable: true });
+    h.settle();
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBe(true);
+    expect(h.continuity.seedNotice).toBeUndefined();
+    expect(h.client.isEstablished()).toBe(false);
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test.each([false, true])('continuity-unavailable latches the disclosed gap across 1006 and visibility toggles (prior resumeUnavailable=%s)', (priorResumeUnavailable) => {
+    vi.useFakeTimers();
+    const doc = new EventTarget() as Document;
+    const h = harness(undefined, doc);
+    h.hello(); h.begin(); h.data('seed'); h.end(4); h.settle();
+    h.continuity.resumeUnavailable = priorResumeUnavailable;
+    expect(h.continuity.cursor).not.toBeNull();
+    h.control({ type: 'continuity-unavailable', reason: 'source-gap' });
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.hadView).toBe(true);
+    expect(h.continuity.resumeUnavailable).toBe(false);
+    h.socket.onclose?.({ code: 1006 });
+    expect(h.onState).toHaveBeenLastCalledWith({ kind: 'continuity-unavailable', reason: 'parser continuity unavailable' });
+    vi.advanceTimersByTime(10_000);
+    expect(h.sockets).toHaveLength(1);
+    Object.defineProperty(doc, 'hidden', { value: true, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(doc, 'hidden', { value: false, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(h.sockets).toHaveLength(1);
+    expect(h.onState).toHaveBeenLastCalledWith({ kind: 'continuity-unavailable', reason: 'parser continuity unavailable' });
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('ignores a stale seed-end barrier after cold-attach continuity-unavailable and blocks 1006/visibility bypass', () => {
+    vi.useFakeTimers();
+    const doc = new EventTarget() as Document;
+    const h = harness(undefined, doc);
+    h.hello(); h.begin(); h.data('seed');
+    h.control({ type: 'seed-end', transaction: 't', cursor: { epoch: 'e', position: 4, geometryRevision: 1, cols: 80, rows: 24 },
+      approximate: false, historyAvailable: true });
+    h.control({ type: 'continuity-unavailable', reason: 'source-gap' });
+    h.settle();
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.hadView).toBe(true);
+    expect(h.continuity.resumeUnavailable).toBe(false);
+    expect(h.continuity.seedNotice).toBeUndefined();
+    expect(h.client.isEstablished()).toBe(false);
+    h.socket.onclose?.({ code: 1006 });
+    vi.advanceTimersByTime(10_000);
+    expect(h.sockets).toHaveLength(1);
+    Object.defineProperty(doc, 'hidden', { value: true, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(doc, 'hidden', { value: false, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(h.sockets).toHaveLength(1);
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('client-detected continuity-unavailable and close 4410 clear resumeUnavailable so visibility toggle cannot bypass gap', () => {
+    const doc = new EventTarget() as Document;
+    const h = harness(undefined, doc);
+    h.hello(); h.begin(); h.data('seed'); h.end(4); h.settle();
+    // Simulate a prior replace seed-end whose barrier has not run yet, then a source gap.
+    h.control({ type: 'seed-begin', transaction: 'replace-2', mode: 'replace' });
+    h.control({ type: 'seed-end', transaction: 'replace-2', cursor: { epoch: 'e', position: 8, geometryRevision: 1, cols: 80, rows: 24 },
+      approximate: false, historyAvailable: false });
+    h.data('orphan-without-source');
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBe(false);
+    expect(h.onState).toHaveBeenLastCalledWith({ kind: 'continuity-unavailable', reason: 'source position gap' });
+    Object.defineProperty(doc, 'hidden', { value: true, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(doc, 'hidden', { value: false, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(h.sockets).toHaveLength(1);
+    h.client.stop(); h.writer.dispose();
+
+    const h2 = harness(undefined, new EventTarget() as Document);
+    h2.hello(); h2.begin(); h2.data('seed'); h2.end(4); h2.settle();
+    h2.continuity.resumeUnavailable = true;
+    h2.socket.onclose?.({ code: TERMINAL_CLOSE.continuityLost });
+    expect(h2.continuity.cursor).toBeNull();
+    expect(h2.continuity.resumeUnavailable).toBe(false);
+    expect(h2.onState).toHaveBeenLastCalledWith({ kind: 'continuity-unavailable' });
+    h2.client.stop(); h2.writer.dispose();
+  });
+
+  test('reopens a fresh view without a doomed socket when geometry changed while hidden or idle', () => {
+    const doc = new EventTarget() as Document;
+    const h = harness(undefined, doc);
+    h.hello(); h.begin(); h.data('seed'); h.end(4); h.settle();
+    Object.defineProperty(doc, 'hidden', { value: true, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    h.size.cols = 101; h.size.rows = 46;
+    Object.defineProperty(doc, 'hidden', { value: false, configurable: true });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(h.sockets).toHaveLength(2);
+    expect(h.sockets[1].close).not.toHaveBeenCalled();
+    h.hello(h.sockets[1]);
+    const attach = h.sockets[1].send.mock.calls.map(([frame]) => JSON.parse(String(frame))).find((frame) => frame.type === 'attach');
+    expect(attach).toMatchObject({ cols: 101, rows: 46, acceptGap: true });
+    expect(attach.cursor).toBeUndefined();
+    h.client.stop(); h.writer.dispose();
+  });
+
+  test('does not fabricate a resume cursor on live source frames after a null-cursor seed', () => {
+    const h = harness();
+    h.hello(); h.begin(); h.data('seed');
+    h.control({ type: 'seed-end', transaction: 't', cursor: null, approximate: true, historyAvailable: true });
+    h.settle();
+    h.control({ type: 'source', epoch: 'e', start: 4, end: 8, geometryRevision: 1, cols: 80, rows: 24 });
+    h.data('live'); h.settle();
+    expect(h.continuity.cursor).toBeNull();
+    expect(h.continuity.resumeUnavailable).toBe(true);
+    h.client.stop(); h.writer.dispose();
+  });
 });

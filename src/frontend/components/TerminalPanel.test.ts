@@ -480,6 +480,14 @@ describe('TerminalPanel', () => {
     expect(terminal.textarea.isConnected).toBe(false);
     const replacement = mocks.terminalInstances[1];
     expect(document.activeElement).toBe(focusOwner === 'terminal' ? replacement.textarea : previousFocus);
+    // Replacement xterm has no retained view, so it must reconnect with acceptGap instead of wedging.
+    expect(mocks.webSocketInstances).toHaveLength(2);
+    const recoveryWs = mocks.webSocketInstances[1];
+    act(() => { recoveryWs.onopen?.(); negotiateTerminal(recoveryWs); });
+    const attach = recoveryWs.send.mock.calls.map(([frame]) => JSON.parse(String(frame))).find((frame) => frame.type === 'attach');
+    expect(attach).toMatchObject({ acceptGap: true });
+    expect(attach.cursor).toBeUndefined();
+    expect(container.textContent).not.toContain('Some output could not be recovered.');
   });
 
   test('keeps interrupted input visible until dismissed and returns recovery focus to the terminal', () => {
@@ -574,6 +582,71 @@ describe('TerminalPanel', () => {
     expect(unavailableNotice?.classList.contains('terminal-attach-pending')).toBe(false);
     expect(unavailableNotice!.compareDocumentPosition(xtermContainer!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.textContent).toContain('Some earlier terminal output is unavailable.');
+  });
+
+  test('keeps the inline history notice mounted while reconnecting the same session and hides it on session switch', () => {
+    act(() => root.render(React.createElement(TerminalPanel, { tmuxName: 'sticky-notice-a', visible: true })));
+    const ws = mocks.webSocketInstances[0];
+    act(() => {
+      ws.onopen?.();
+      negotiateTerminal(ws);
+      ws.onmessage?.({ data: terminalFrame(ws, { type: 'seed-begin', transaction: 't', mode: 'replace' }) });
+      ws.onmessage?.({ data: arrayBufferFrom(new TextEncoder().encode('snapshot')) });
+      ws.onmessage?.({ data: terminalFrame(ws, {
+        type: 'seed-end', transaction: 't',
+        cursor: { epoch: 'e', position: 8, geometryRevision: 1, cols: 80, rows: 24 },
+        approximate: true, historyAvailable: true,
+      }) });
+    });
+    expect(container.querySelector('[data-testid="terminal-history-available"]')).not.toBeNull();
+    // Hide and show the pane: notice stays mounted (button disabled) while negotiating, avoiding a height bounce.
+    act(() => root.render(React.createElement(TerminalPanel, { tmuxName: 'sticky-notice-a', visible: false })));
+    act(() => root.render(React.createElement(TerminalPanel, { tmuxName: 'sticky-notice-a', visible: true })));
+    const retained = container.querySelector('[data-testid="terminal-history-available"]');
+    expect(retained).not.toBeNull();
+    expect(retained?.querySelector('button')?.hasAttribute('disabled')).toBe(true);
+    // Transient outage disconnect keeps the notice mounted so retry ticks do not bounce xterm height.
+    const reconnectWs = mocks.webSocketInstances[1];
+    vi.useFakeTimers();
+    try {
+      act(() => { reconnectWs.onclose?.({ code: 1006 }); });
+      const unavailableRetained = container.querySelector('[data-testid="terminal-history-available"]');
+      expect(unavailableRetained).not.toBeNull();
+      expect(unavailableRetained?.querySelector('button')?.hasAttribute('disabled')).toBe(true);
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(mocks.webSocketInstances).toHaveLength(3);
+      const retryWs = mocks.webSocketInstances[2];
+      // Completing the resume re-enables the button.
+      act(() => {
+        retryWs.onopen?.();
+        negotiateTerminal(retryWs);
+        retryWs.onmessage?.({ data: terminalFrame(retryWs, { type: 'seed-begin', transaction: 't2', mode: 'resume' }) });
+        retryWs.onmessage?.({ data: terminalFrame(retryWs, {
+          type: 'seed-end', transaction: 't2',
+          cursor: { epoch: 'e', position: 8, geometryRevision: 1, cols: 80, rows: 24 },
+          approximate: false, historyAvailable: false,
+        }) });
+      });
+      expect(container.querySelector('[data-testid="terminal-history-available"] button')?.hasAttribute('disabled')).toBe(false);
+      // Switching to another session while the notice is mounted clears it immediately.
+      act(() => root.render(React.createElement(TerminalPanel, { tmuxName: 'sticky-notice-b', visible: true })));
+      expect(container.querySelector('[data-testid="terminal-history-available"]')).toBeNull();
+      // Ending a session hides the notice as well.
+      const sessionBWs = mocks.webSocketInstances[3];
+      act(() => {
+        sessionBWs.onopen?.();
+        negotiateTerminal(sessionBWs);
+        sessionBWs.onmessage?.({ data: terminalFrame(sessionBWs, { type: 'seed-begin', transaction: 't3', mode: 'replace' }) });
+        sessionBWs.onmessage?.({ data: terminalFrame(sessionBWs, {
+          type: 'seed-end', transaction: 't3', cursor: null, approximate: true, historyAvailable: false,
+        }) });
+      });
+      expect(container.querySelector('[data-testid="terminal-history-unavailable"]')).not.toBeNull();
+      act(() => { sessionBWs.onclose?.({ code: 4404 }); });
+      expect(container.querySelector('[data-testid="terminal-history-unavailable"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test('FR-TERM-001: accumulates captured trackpad events once per frame without sending agent input', () => {

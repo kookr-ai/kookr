@@ -613,8 +613,14 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
       }),
       onStall: () => {
         controllerRef.current?.stop();
+        // Recreating xterm discards the retained view: start cold with a fresh view
+        // instead of stalling on "parser continuity unavailable" or reporting warm.
         continuityRef.current.cursor = null;
-        continuityRef.current.hadView = true;
+        continuityRef.current.hadView = false;
+        continuityRef.current.resumeUnavailable = false;
+        continuityRef.current.seedNotice = undefined;
+        setStreamState({ kind: visibleRef.current && currentTmuxRef.current ? 'negotiating' : 'suspended' });
+        markAttachPending(true);
         setTerminalRevision((revision) => revision + 1);
       },
     });
@@ -1215,6 +1221,15 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
   }, [visible]);
 
   const focusZone = useKookrStore((s) => s.focusZone);
+  // Keep the inline notice strip mounted while suspending/reconnecting the same
+  // session so it does not collapse and bounce xterm's height by one banner row.
+  const retainedNotice = tmuxName && currentTmuxRef.current === tmuxName
+    && (streamState.kind === 'negotiating' || streamState.kind === 'seeding'
+      || streamState.kind === 'suspended' || streamState.kind === 'unavailable')
+    ? continuityRef.current.seedNotice
+    : undefined;
+  const noticeHistoryAvailable = !attachPending ? Boolean(streamState.historyAvailable) : Boolean(retainedNotice?.historyAvailable);
+  const noticeApproximate = !attachPending ? Boolean(streamState.approximate) : Boolean(retainedNotice?.approximate);
   const searchStatus = searchTerm.length === 0
     ? ''
     : searchFound === false || searchResult?.resultCount === 0
@@ -1327,7 +1342,7 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
           </button>
         </form>
       )}
-      {!attachPending && streamState.historyAvailable && (
+      {noticeHistoryAvailable && (
         // Inline flex strip (I-01): sits above xterm so it never occludes live
         // terminal lines. Without this action the full ring is unreachable.
         <div className="terminal-inline-notice" role="status" data-testid="terminal-history-available">
@@ -1338,6 +1353,7 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
           <button
             type="button"
             className="terminal-inline-notice__btn"
+            disabled={attachPending}
             onClick={() => {
               controllerRef.current?.requestHistory();
               terminalRef.current?.focus();
@@ -1347,7 +1363,7 @@ export const TerminalPanel = React.memo(function TerminalPanel({ tmuxName, visib
           </button>
         </div>
       )}
-      {!attachPending && streamState.approximate && !streamState.historyAvailable && (
+      {noticeApproximate && !noticeHistoryAvailable && (
         <div className="terminal-inline-notice terminal-inline-notice--muted" role="status" data-testid="terminal-history-unavailable">
           <span className="terminal-inline-notice__lead">
             <span className="terminal-inline-notice__dot" aria-hidden="true" />
