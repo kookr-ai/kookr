@@ -104,7 +104,7 @@ describe('RouteViews', () => {
     expect(container.querySelector('[data-testid="inbox-empty-state"]')?.textContent).toContain('All clear');
   });
 
-  test('SchedulesRouteView wraps active/paused counts and Manage CTA without dead links', () => {
+  test('SchedulesRouteView wraps exact A+P+D bucket tabs and Manage CTA without dead links', () => {
     const onOpenSchedules = vi.fn();
     act(() => {
       root.render(
@@ -115,30 +115,38 @@ describe('RouteViews', () => {
               id: 's1',
               name: 'Daily audit',
               enabled: true,
+              cron: '0 9 * * *',
               cronDescription: 'Every day at 09:00',
               nextRunAt: '2026-12-31T09:00:00.000Z',
+              executionLedger: [],
             } as never,
             {
               id: 's2',
               name: 'Paused sweep',
               enabled: false,
+              cron: '0 * * * *',
               cronDescription: 'Hourly',
               nextRunAt: null,
+              executionLedger: [],
             } as never,
           ],
         }),
       );
     });
 
+    expect(container.querySelector('[data-testid="exact-count-badge"]')?.textContent).toContain('1 + 1 + 0 = 2');
     expect(container.textContent).toContain('Daily audit');
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="tab-paused"]')?.click();
+    });
     expect(container.textContent).toContain('Paused sweep');
     act(() => {
-      container.querySelector<HTMLButtonElement>('[data-testid="schedules-manage-btn"]')?.click();
+      container.querySelector<HTMLButtonElement>('[data-testid="manage-schedules-btn"]')?.click();
     });
     expect(onOpenSchedules).toHaveBeenCalledTimes(1);
   });
 
-  test('InsightsRouteView renders tabular KPIs with as-of timestamp and honest Wave 3 note', () => {
+  test('InsightsRouteView renders explicit tabular KPIs with as-of timestamp', () => {
     const onOpenCost = vi.fn();
     const onOpenOutcomes = vi.fn();
     act(() => {
@@ -154,7 +162,6 @@ describe('RouteViews', () => {
 
     expect(container.querySelector('[data-testid="insights-as-of"]')?.textContent).toBe('as of 14:05');
     expect(container.querySelector('[data-testid="insights-kpi-card"]')?.textContent).toContain('$142.80');
-    expect(container.querySelector('[data-testid="insights-wave3-note"]')?.textContent).toContain('Wave 3');
     const buttons = [...container.querySelectorAll('button')];
     act(() => buttons[0].click());
     act(() => buttons[1].click());
@@ -202,5 +209,25 @@ describe('RouteViews', () => {
     expect(banner.textContent).toContain('CPU 99%');
     expect(container.textContent).toContain('99%');
     expect(container.textContent).toContain('502 Bad Gateway');
+  });
+
+  test('SystemRouteView forwards DetectorQuarantinePanel source without polluting auditRef', () => {
+    localStorage.clear();
+    const onOpenAuditLog = vi.fn();
+    act(() => {
+      root.render(
+        React.createElement(SystemRouteView, {
+          anomalyStats: { checks: { api_error: 100 }, fires: { api_error: 75 }, falsePositives: {} },
+          onOpenAuditLog,
+        }),
+      );
+    });
+    const restoreBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Restore');
+    expect(restoreBtn).toBeDefined();
+    act(() => restoreBtn!.click());
+    const openAuditBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Open Audit Log');
+    expect(openAuditBtn).toBeDefined();
+    act(() => openAuditBtn!.click());
+    expect(onOpenAuditLog).toHaveBeenCalledWith(undefined, 'policy');
   });
 });

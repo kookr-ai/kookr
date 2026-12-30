@@ -218,18 +218,33 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function clickTab(el: HTMLElement, tabId: 'outcomes' | 'health' | 'audit' | 'maintenance') {
+  const tab = el.querySelector<HTMLButtonElement>(`#operations-tab-${tabId}`);
+  expect(tab).toBeTruthy();
+  await act(async () => {
+    tab?.click();
+  });
+  await flush();
+}
+
 describe('OperationsPanel', () => {
-  test('renders diagnostics and circuit breaker empty states in the utility surface', async () => {
+  test('renders diagnostics tabs and subpanel empty states cleanly', async () => {
     const { el } = mount();
     await flush();
     const dialog = el.querySelector<HTMLElement>('.operations-panel');
     const title = el.querySelector<HTMLElement>('#operations-panel-title');
 
     expect(el.textContent).toContain('Diagnostics');
+    expect(el.querySelector('#operations-tab-outcomes')?.getAttribute('aria-selected')).toBe('true');
     expect(el.textContent).toContain('Outcome Scoreboard');
     expect(el.textContent).toContain('zero-cost');
-    expect(el.textContent).toContain('Audio Alerts');
-    expect(el.textContent).toContain('No audio alert decisions recorded yet');
+    expect(dialog?.getAttribute('role')).toBe('dialog');
+    expect(dialog?.getAttribute('aria-modal')).toBe('true');
+    expect(dialog?.getAttribute('aria-labelledby')).toBe(title?.id);
+    expect(title?.textContent).toBe('Diagnostics');
+    expect(document.activeElement).toBe(el.querySelector('.operations-panel-close'));
+
+    await clickTab(el, 'health');
     expect(el.textContent).toContain('No detection checks recorded yet');
     expect(el.textContent).toContain('Friction Calibration');
     expect(el.textContent).toContain('Finding Evidence');
@@ -240,11 +255,14 @@ describe('OperationsPanel', () => {
     expect(el.textContent).toContain('Lesson Yield');
     expect(el.textContent).toContain('No lesson yield data yet.');
     expect(el.textContent).toContain('No circuit breakers reported yet');
-    expect(dialog?.getAttribute('role')).toBe('dialog');
-    expect(dialog?.getAttribute('aria-modal')).toBe('true');
-    expect(dialog?.getAttribute('aria-labelledby')).toBe(title?.id);
-    expect(title?.textContent).toBe('Diagnostics');
-    expect(document.activeElement).toBe(el.querySelector('.operations-panel-close'));
+
+    await clickTab(el, 'audit');
+    expect(el.querySelector('[data-testid="canonical-audit-log"]')).not.toBeNull();
+
+    await clickTab(el, 'maintenance');
+    expect(el.textContent).toContain('Audio Alerts');
+    expect(el.textContent).toContain('No audio alert decisions recorded yet');
+    expect(el.textContent).toContain('Settings');
   });
 
   test('renders finding evidence diagnostics from the operations diagnostics route', async () => {
@@ -335,6 +353,7 @@ describe('OperationsPanel', () => {
 
     const { el } = mount();
     await flush();
+    await clickTab(el, 'health');
 
     expect(el.textContent).toContain('1 candidates, 2 reviews');
     expect(el.textContent).toContain('Sampler running');
@@ -394,6 +413,7 @@ describe('OperationsPanel', () => {
 
     const { el } = mount();
     await flush();
+    await clickTab(el, 'health');
 
     expect(el.textContent).toContain('2 signals');
     const calibrationHeader = Array.from(el.querySelectorAll('button')).find((button) => (
@@ -441,6 +461,7 @@ describe('OperationsPanel', () => {
 
     const { el } = mount();
     await flush();
+    await clickTab(el, 'health');
 
     const calibrationHeader = Array.from(el.querySelectorAll('button')).find((button) => (
       button.textContent?.includes('Friction Calibration')
@@ -488,6 +509,7 @@ describe('OperationsPanel', () => {
 
     const { el } = mount();
     await flush();
+    await clickTab(el, 'health');
 
     expect(el.textContent).toContain('1 candidates, 0 reviews');
     expect(el.textContent).toContain('Sampler unavailable');
@@ -499,6 +521,7 @@ describe('OperationsPanel', () => {
   test('test alert policy action records a local decision', async () => {
     const { el } = mount();
     await flush();
+    await clickTab(el, 'maintenance');
 
     const testButton = Array.from(el.querySelectorAll('button')).find((button) => button.textContent === 'Test');
     expect(testButton).toBeTruthy();
@@ -555,9 +578,10 @@ describe('OperationsPanel', () => {
   test('keeps tab focus inside the diagnostics dialog', async () => {
     const { el } = mount();
     await flush();
+    await clickTab(el, 'health');
 
     const close = el.querySelector<HTMLButtonElement>('.operations-panel-close');
-    // Last focusable in tab order is Circuit Breakers (after Finding Evidence).
+    // Last focusable in tab order on Health & Detectors is Circuit Breakers (after Finding Evidence).
     const lastDisclosureHeader = el.querySelector<HTMLButtonElement>('.circuit-breaker-header');
 
     close?.focus();

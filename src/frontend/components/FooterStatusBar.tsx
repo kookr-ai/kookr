@@ -1,6 +1,7 @@
 import React from 'react';
 import { useKookrStore } from '../store/useStore.js';
 import { HermesFleetObservedLane } from './HermesFleetLane/HermesFleetObservedLane.js';
+import { formatShortSha } from './insights/insights-metrics.js';
 
 export interface FooterStatusBarProps {
   /** Number of currently running/active tasks. */
@@ -11,6 +12,8 @@ export interface FooterStatusBarProps {
   launchedLast24h?: number;
   /** Rolling 24h known agent spend in USD. Hidden below $0.005 or when null/undefined. */
   cost24hUsd?: number | null;
+  /** Optional commit hash or short SHA displayed as a strict 7-char prefix (I-06). */
+  commitShort?: string | null;
   /** Optional quota readout shown on the right zone (e.g. "7d Claude quota: 2% · 6d left"). */
   quotaSummary?: React.ReactNode;
   /** Optional handler when clicking the running count. */
@@ -42,6 +45,7 @@ export function FooterStatusBar({
   completedLast24h = 0,
   launchedLast24h = 0,
   cost24hUsd = null,
+  commitShort = null,
   quotaSummary,
   onExpandHealthy,
   onExpandCompleted,
@@ -50,6 +54,8 @@ export function FooterStatusBar({
   className,
 }: FooterStatusBarProps): React.ReactElement {
   const hasHermesSnapshot = useKookrStore((s) => s.observedActivity !== null);
+  const shortSha = formatShortSha(commitShort);
+  const showShortSha = shortSha !== 'dev';
 
   const safeRunning = Number.isFinite(runningCount) && runningCount > 0 ? runningCount : 0;
   const safeCompleted = Number.isFinite(completedLast24h) && completedLast24h > 0 ? completedLast24h : 0;
@@ -75,6 +81,19 @@ export function FooterStatusBar({
         <HermesFleetObservedLane docked />
 
         {hasHermesSnapshot && <span className="footer-status-bar__sep" aria-hidden="true" />}
+
+        {showShortSha && (
+          <>
+            <span
+              className="footer-status-bar__item tnum"
+              data-testid="footer-commit-sha"
+              title={`Running commit ${shortSha}`}
+            >
+              <code>{shortSha}</code>
+            </span>
+            <span className="footer-status-bar__sep" aria-hidden="true" />
+          </>
+        )}
 
         {onExpandHealthy ? (
           <button

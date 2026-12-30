@@ -165,6 +165,10 @@ export interface TopBarProps {
   bypassScopeLabel?: string;
   /** Optional handler for the Pause All action inside the Bypass pill popover. */
   onPauseAll?: () => void;
+  /** Optional single Quota Pill rendered in Zone 3 on desktop (Wave 3, I-06). */
+  quotaPill?: React.ReactNode;
+  /** Optional route-contextual action rendered in Zone 3 on desktop (e.g. Global Pause All on /schedules). */
+  routeActions?: React.ReactNode;
 }
 
 function timeAgo(isoString: string): string {
@@ -266,6 +270,8 @@ export function TopBar({
   detectorFireRateHigh = false,
   bypassScopeLabel = 'Bypass: Global',
   onPauseAll,
+  quotaPill,
+  routeActions,
 }: TopBarProps) {
   const {
     connected,
@@ -1010,6 +1016,10 @@ export function TopBar({
             )}
           </div>
         )}
+
+        {!compact && quotaPill}
+
+        {!compact && routeActions}
 
         {!compact && terminalFocusAvailable && (
           <button

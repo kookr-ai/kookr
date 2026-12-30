@@ -153,11 +153,17 @@ test.describe('Accessibility smoke scans', () => {
     const closeButton = dialog.getByRole('button', { name: 'Close diagnostics' });
     await expect(dialog).toBeVisible();
     await expect(closeButton).toBeFocused();
+    await expectNoA11yViolations(page, 'diagnostics dialog (outcomes tab)', '[role="dialog"]');
+
+    // Wave 3 (I-06) organizes Diagnostics into 4 tabs; verify Audio & Maintenance
+    // and Health & Detectors tabs remain reachable and keyboard-trapped.
+    await dialog.getByRole('tab', { name: 'Audio & Maintenance' }).click();
     await expect(dialog.getByRole('group', { name: 'Audio alert counts by outcome', includeHidden: true })).toHaveCount(1);
+    await expectNoA11yViolations(page, 'diagnostics dialog (audio tab)', '[role="dialog"]');
 
-    await expectNoA11yViolations(page, 'diagnostics dialog', '[role="dialog"]');
-
+    await dialog.getByRole('tab', { name: 'Health & Detectors' }).click();
     const lastFocusable = dialog.getByRole('button', { name: /Circuit Breakers/i });
+    await closeButton.focus();
     await page.keyboard.press('Shift+Tab');
     await expect(lastFocusable).toBeFocused();
     await page.keyboard.press('Tab');

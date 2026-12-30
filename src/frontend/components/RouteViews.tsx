@@ -1,13 +1,26 @@
 import React, { useMemo } from 'react';
-import type { ScheduleResponse } from '../../shared/protocol.js';
+import type {
+  AgentState,
+  CheckoutMissingPlaybooks,
+  CircuitBreakerSnapshot,
+  ClientMessage,
+  Playbook,
+  ScheduleResponse,
+  SystemResourceStatus,
+} from '../../shared/protocol.js';
 import { useKookrStore } from '../store/useStore.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useResourceStatusStale, useSystemAttentionReasons } from './SystemStatusDetails.js';
 import { useFleetVitalsStale } from './FleetVitals.js';
 import { computeWorstOfHealth } from './TopBar.js';
-import { formatScheduleRelativeTime, scheduleNextRunLabel } from '../schedule-format.js';
 import { formatCost, projectLabel } from '../presentation.js';
-import { AuditLogMiniView, type AuditLogSourceFilter } from './authoring/AuditLogMiniView.js';
+import { type AuditLogSourceFilter } from './authoring/AuditLogMiniView.js';
+import { SchedulesLifecycleView } from './automation/SchedulesLifecycleView.js';
+import { InsightsView, type InsightsSubTab } from './insights/InsightsView.js';
+import { formatShortSha } from './insights/insights-metrics.js';
+import type { DetectionStats } from './insights/detector-quarantine.js';
+import { CanonicalAuditLogView } from './system/CanonicalAuditLogView.js';
+import { DetectorQuarantinePanel } from './system/DetectorQuarantinePanel.js';
 
 export interface InboxAttentionItem {
   id: string;
@@ -238,98 +251,66 @@ export interface SchedulesRouteViewProps {
   schedules?: ScheduleResponse[];
   /** Handler to open the full Schedules management dialog. */
   onOpenSchedules?: () => void;
+  autoFetchRollups?: boolean;
+  playbooks?: Playbook[];
+  checkoutMissingPlaybooks?: CheckoutMissingPlaybooks | null;
+  circuitBreakers?: CircuitBreakerSnapshot[];
+  resourceStatus?: SystemResourceStatus | null;
+  agents?: AgentState[];
+  onOpenAuditLog?: (auditRef?: string, source?: AuditLogSourceFilter) => void;
+  onLaunchPlaybookInDrawer?: (playbook: Playbook) => void;
+  onRefreshSchedules?: () => void | Promise<void>;
+  hideHeaderPauseAll?: boolean;
   children?: React.ReactNode;
 }
 
 /**
- * Wave 1 Schedules route wrapper (`/schedules`): shows honest active/paused/total
- * counts and previews, or wraps an inline scheduler child until Wave 3 lands.
+ * Schedules route wrapper (`/schedules`): renders the Wave 3
+ * `SchedulesLifecycleView` with exact `A + P + D = T` bucket counts, Playbooks
+ * hygiene, and runtime spend/loop circuit breakers.
  */
 export function SchedulesRouteView({
   schedules: propSchedules,
   onOpenSchedules,
+  autoFetchRollups = false,
+  playbooks,
+  checkoutMissingPlaybooks = null,
+  circuitBreakers,
+  resourceStatus,
+  agents,
+  onOpenAuditLog,
+  onLaunchPlaybookInDrawer,
+  onRefreshSchedules,
+  hideHeaderPauseAll = false,
   children,
 }: SchedulesRouteViewProps): React.ReactElement {
-  const storeSchedules = useKookrStore((state) => state.schedules);
-  const schedules = propSchedules ?? storeSchedules;
-  const activeCount = schedules.filter((s) => s.enabled && s.stopReason !== 'trigger_limit_reached').length;
-  const pausedCount = schedules.length - activeCount;
+  const storeSlice = useKookrStore(useShallow((state) => ({
+    schedules: state.schedules,
+    playbooks: state.playbooks,
+    playbooksCheckoutMissing: state.playbooksCheckoutMissing,
+    circuitBreakers: state.circuitBreakers,
+    resourceStatus: state.resourceStatus,
+    agents: state.agents,
+  })));
+  const schedules = propSchedules ?? storeSlice.schedules;
 
   return (
     <section className="route-view" aria-label="Schedules" data-testid="route-view-schedules">
-      <div className="route-view__header">
-        <div>
-          <h1 className="route-view__title">Schedules</h1>
-          <p className="route-view__subtitle">
-            Recurring agent routines across tracked repositories.
-          </p>
-        </div>
-        <div className="route-view__actions">
-          {onOpenSchedules && (
-            <button
-              type="button"
-              className="route-view__btn route-view__btn--primary"
-              data-testid="schedules-manage-btn"
-              onClick={onOpenSchedules}
-            >
-              Manage schedules
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="route-view__kpi-grid">
-        <div className="route-view__kpi-card">
-          <span className="route-view__kpi-label">Active</span>
-          <span className="route-view__kpi-value route-view__kpi-value--ok">{activeCount}</span>
-        </div>
-        <div className="route-view__kpi-card">
-          <span className="route-view__kpi-label">Paused / Exhausted</span>
-          <span className={`route-view__kpi-value${pausedCount > 0 ? ' route-view__kpi-value--warn' : ''}`}>{pausedCount}</span>
-        </div>
-        <div className="route-view__kpi-card">
-          <span className="route-view__kpi-label">Total</span>
-          <span className="route-view__kpi-value">{schedules.length}</span>
-        </div>
-      </div>
-
       {children ?? (
-        schedules.length === 0 ? (
-          <div className="route-view__note" data-testid="schedules-empty">
-            No schedules loaded yet. Open Manage schedules to create or inspect recurring runs.
-          </div>
-        ) : (
-          <ul className="route-view__list" aria-label="Schedule preview">
-            {schedules.slice(0, 12).map((schedule) => {
-              const isScheduleActive = schedule.enabled && schedule.stopReason !== 'trigger_limit_reached';
-              const badgeLabel = isScheduleActive
-                ? 'Active'
-                : schedule.stopReason === 'trigger_limit_reached'
-                  ? 'Exhausted'
-                  : 'Paused';
-              return (
-              <li key={schedule.id}>
-                <article className="route-view__item" data-testid="schedule-preview-item">
-                  <div className="route-view__item-body">
-                    <div className="route-view__item-title">
-                      <span>{schedule.name}</span>
-                      <span className={`cmd-peek-pill${isScheduleActive ? '' : ' cmd-peek-pill--amber'}`}>
-                        {badgeLabel}
-                      </span>
-                    </div>
-                    <div className="route-view__item-summary">
-                      {schedule.cronDescription} &middot; Next: {scheduleNextRunLabel(schedule)}
-                      {schedule.latestExecution?.triggeredAt && (
-                        <> &middot; Last: {formatScheduleRelativeTime(schedule.latestExecution.triggeredAt)}</>
-                      )}
-                    </div>
-                  </div>
-                </article>
-              </li>
-              );
-            })}
-          </ul>
-        )
+        <SchedulesLifecycleView
+          schedules={schedules}
+          autoFetchRollups={autoFetchRollups}
+          playbooks={playbooks ?? storeSlice.playbooks}
+          checkoutMissingPlaybooks={checkoutMissingPlaybooks ?? storeSlice.playbooksCheckoutMissing}
+          circuitBreakers={circuitBreakers ?? storeSlice.circuitBreakers}
+          resourceStatus={resourceStatus ?? storeSlice.resourceStatus}
+          agents={agents ?? storeSlice.agents}
+          onOpenSchedules={onOpenSchedules}
+          onOpenAuditLog={onOpenAuditLog ? (ref, source) => onOpenAuditLog(ref, source ?? 'breaker') : undefined}
+          onLaunchPlaybookInDrawer={onLaunchPlaybookInDrawer}
+          onRefreshSchedules={onRefreshSchedules}
+          hideHeaderPauseAll={hideHeaderPauseAll}
+        />
       )}
     </section>
   );
@@ -343,12 +324,19 @@ export interface InsightsKpi {
 }
 
 export interface InsightsRouteViewProps {
-  /** Optional explicit KPIs; when omitted, derives strictly real values from the store. */
+  /** Optional explicit KPIs; when omitted, mounts the full Wave 3 `InsightsView`. */
   kpis?: InsightsKpi[];
-  /** Explicit clock stamp shown as `as of HH:MM`. */
+  /** Explicit clock stamp shown as `as of HH:MM` in compact KPI mode. */
   asOfLabel?: string;
+  send?: (msg: ClientMessage) => void;
+  activeTab?: InsightsSubTab;
+  onTabChange?: (tab: InsightsSubTab) => void;
+  onOpenOss?: () => void;
   onOpenCostComparison?: () => void;
   onOpenOutcomes?: () => void;
+  onInspectDetectorTrace?: (detectorType: string) => void;
+  anomalyStats?: DetectionStats | null;
+  liveAgents?: readonly AgentState[];
   children?: React.ReactNode;
 }
 
@@ -359,14 +347,21 @@ function formatClockHHMM(date: Date): string {
 }
 
 /**
- * Wave 1 Insights route wrapper (`/insights`): renders real 24px tabular-nums
- * KPIs, links to Cost Comparison and Outcome Scoreboard, and notes Wave 3 scope.
+ * Insights route wrapper (`/insights`): renders the full Wave 3 unit-locked
+ * `InsightsView` by default, or an explicit KPI grid when callers pass `kpis`.
  */
 export function InsightsRouteView({
   kpis: propKpis,
   asOfLabel,
+  send,
+  activeTab,
+  onTabChange,
+  onOpenOss,
   onOpenCostComparison,
   onOpenOutcomes,
+  onInspectDetectorTrace,
+  anomalyStats,
+  liveAgents,
   children,
 }: InsightsRouteViewProps): React.ReactElement {
   const { totalSpendUsd, agents, agentsHydrated } = useKookrStore(
@@ -376,6 +371,24 @@ export function InsightsRouteView({
       agentsHydrated: state.agentsHydrated,
     })),
   );
+
+  if (!propKpis && !children) {
+    return (
+      <section className="route-view" aria-label="Insights" data-testid="route-view-insights">
+        <InsightsView
+          send={send}
+          activeTab={activeTab}
+          onTabChange={onTabChange}
+          onOpenOss={onOpenOss}
+          onOpenCostComparison={onOpenCostComparison}
+          onOpenDiagnostics={onOpenOutcomes}
+          onInspectDetectorTrace={onInspectDetectorTrace}
+          anomalyStats={anomalyStats}
+          liveAgents={liveAgents ?? agents}
+        />
+      </section>
+    );
+  }
 
   const stamp = asOfLabel ?? formatClockHHMM(new Date());
   const kpis: InsightsKpi[] = propKpis ?? [
@@ -438,10 +451,6 @@ export function InsightsRouteView({
       </div>
 
       {children}
-
-      <div className="route-view__note" data-testid="insights-wave3-note">
-        Full cost/outcome breakdown, outlier drill-down, and cross-screen parity audits land in Wave 3.
-      </div>
     </section>
   );
 }
@@ -453,8 +462,11 @@ export interface SystemRouteViewProps {
   detectorSummary?: string;
   detectorFireRateHigh?: boolean;
   attentionReasons?: string[];
+  anomalyStats?: DetectionStats | null;
+  send?: (msg: ClientMessage) => void;
   onOpenDiagnostics?: () => void;
   onOpenSettings?: () => void;
+  onOpenAuditLog?: (auditRef?: string, source?: AuditLogSourceFilter) => void;
   /** Optional initial filter for the embedded System > Audit Log view. */
   auditSource?: AuditLogSourceFilter;
   auditRef?: string | null;
@@ -462,9 +474,9 @@ export interface SystemRouteViewProps {
 }
 
 /**
- * Wave 1 System route wrapper (`/system`): displays honest worst-of health,
- * host/GPU vitals, relay/transport status, circuit breakers, detector status,
- * and build info with actions to open Diagnostics and Settings.
+ * System route wrapper (`/system`): displays honest worst-of health,
+ * host/GPU vitals, relay/transport status, noisy detector quarantine + circuit
+ * breakers, 7-char build info, and the single canonical `System > Audit Log`.
  */
 export function SystemRouteView({
   connected: propConnected,
@@ -473,8 +485,11 @@ export function SystemRouteView({
   detectorSummary,
   detectorFireRateHigh = false,
   attentionReasons: propAttentionReasons,
+  anomalyStats,
+  send,
   onOpenDiagnostics,
   onOpenSettings,
+  onOpenAuditLog,
   auditSource,
   auditRef,
   children,
@@ -607,7 +622,7 @@ export function SystemRouteView({
           <h2 className="route-view__panel-title">Build &amp; Deploy</h2>
           {buildInfo && buildInfo.commitShort !== 'dev' ? (
             <>
-              <div>Commit: <code>{buildInfo.commitShort}</code> ({buildInfo.branch})</div>
+              <div>Commit: <code>{formatShortSha(buildInfo.commitHash || buildInfo.commitShort)}</code> ({buildInfo.branch})</div>
               <div>Version: {buildInfo.version}</div>
               {serverStartedAt && <div>Started: {new Date(serverStartedAt).toLocaleString()}</div>}
             </>
@@ -617,11 +632,20 @@ export function SystemRouteView({
         </div>
       </div>
 
-      <AuditLogMiniView
-        key={`${auditSource ?? 'url'}:${auditRef ?? ''}`}
-        initialSource={auditSource}
-        initialAuditRef={auditRef ?? undefined}
+      <DetectorQuarantinePanel
+        stats={anomalyStats}
+        send={send}
+        onInspectTrace={onOpenDiagnostics ? () => onOpenDiagnostics() : undefined}
+        onOpenAuditLog={onOpenAuditLog ? (source) => onOpenAuditLog(undefined, source) : undefined}
       />
+
+      <div data-testid="audit-log-mini-view">
+        <CanonicalAuditLogView
+          key={`${auditSource ?? 'url'}:${auditRef ?? ''}`}
+          initialSource={auditSource}
+          initialAuditRef={auditRef ?? undefined}
+        />
+      </div>
 
       {children}
     </section>
