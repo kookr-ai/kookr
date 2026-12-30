@@ -42,7 +42,7 @@ describe('I-06 cross-screen parity contract', () => {
     expect(isValidRateDeltaMetric('count')).toBe(false);
     expect(isValidRateDeltaMetric('rate')).toBe(true);
 
-    expect(formatDeltaBadge(null, 'currency').text).toBe('dollar change');
+    expect(formatDeltaBadge(null, 'currency').text).toBe('no prior ($)');
     expect(formatDeltaBadge(50, 'currency').text).not.toMatch(/[+-]\d+pp/);
   });
 

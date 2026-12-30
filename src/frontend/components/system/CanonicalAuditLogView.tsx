@@ -5,9 +5,10 @@ import type {
   GuardedEventState,
 } from '../../../shared/contracts/guarded-event.js';
 import { useGuardedEventsStore } from '../../store/guarded-events-store.js';
-import { Badge, Button, type BadgeProps } from '../ui/index.js';
+import { Badge, Button, Icon, type BadgeProps } from '../ui/index.js';
 
-export type AuditLogSourceFilter = GuardedEventSource | 'all';
+export type AuditLogSourceFilter = GuardedEventSource | 'quarantine' | 'all';
+export type AuditLogStoreStatus = 'ready' | 'loading' | 'unavailable' | 'error';
 export type AuditSortColumn = 'time' | 'source' | 'actor' | 'summary' | 'idempotencyKey' | 'state';
 export type AuditSortDirection = 'ascending' | 'descending';
 
@@ -17,15 +18,24 @@ const SOURCE_OPTIONS: readonly AuditLogSourceFilter[] = [
   'breaker',
   'lucy',
   'pr',
+  'quarantine',
 ];
 
 const SOURCE_PILL_LABELS: Record<AuditLogSourceFilter, string> = {
   all: 'All',
-  policy: '?source=policy',
-  breaker: '?source=breaker',
-  lucy: '?source=lucy',
-  pr: '?source=pr',
+  policy: 'Policy',
+  breaker: 'Breakers',
+  lucy: 'Lucy',
+  pr: 'PRs',
+  quarantine: 'Quarantine',
 };
+
+function isQuarantineEvent(entry: GuardedEvent): boolean {
+  return (
+    entry.idempotencyKey.startsWith('detector:')
+    || typeof entry.details?.detectorType === 'string'
+  );
+}
 
 const COLUMNS: readonly { key: AuditSortColumn; label: string }[] = [
   { key: 'time', label: 'TIME' },
@@ -126,13 +136,20 @@ export interface CanonicalAuditLogViewProps {
   onOpenFullAuditLog?: () => void;
   /** Subtitle text override. */
   subtitle?: string;
+  /** Explicit backing-store readiness status (defaults to `useGuardedEventsStore.hydrationStatus`, mapping `'idle'` to `'ready'`). */
+  storeStatus?: AuditLogStoreStatus;
+  /** Optional error detail when `storeStatus` is `'error'` or `'unavailable'` (defaults to `useGuardedEventsStore.hydrationError`). */
+  storeError?: string | null;
+  /** Optional retry callback for `'error'` or `'unavailable'` states. */
+  onRetry?: () => void;
   className?: string;
 }
 
 /**
  * Canonical `System > Audit Log` table backed by `useGuardedEventsStore`
- * (Wave 3, I-06). Supports source pill filtering, `auditRef` / idempotency-key
- * search, URL query-param sync, and accessible column sorting via `aria-sort`.
+ * (Wave 3, I-06). Supports wrapping human source filter pills, `auditRef` /
+ * idempotency-key search, URL query-param sync, explicit empty/error states,
+ * and accessible column sorting via `aria-sort`.
  */
 export function CanonicalAuditLogView({
   initialSource,
@@ -141,9 +158,22 @@ export function CanonicalAuditLogView({
   syncUrl = true,
   onOpenFullAuditLog,
   subtitle = 'single canonical timeline',
+  storeStatus,
+  storeError,
+  onRetry,
   className,
 }: CanonicalAuditLogViewProps): React.ReactElement {
   const events = useGuardedEventsStore((state) => state.events);
+  const hydrationStatus = useGuardedEventsStore((state) => state.hydrationStatus);
+  const hydrationError = useGuardedEventsStore((state) => state.hydrationError);
+  const hydrateFromServer = useGuardedEventsStore((state) => state.hydrateFromServer);
+  const resolvedStoreStatus: AuditLogStoreStatus = storeStatus
+    ?? (hydrationStatus === 'idle' ? 'ready' : hydrationStatus);
+  const resolvedStoreError = storeError !== undefined
+    ? storeError
+    : (resolvedStoreStatus === 'error' || resolvedStoreStatus === 'unavailable'
+      ? hydrationError
+      : null);
   const [urlDefaults] = useState(() => readInitialFiltersFromUrl());
   const [sourceFilter, setSourceFilter] = useState<AuditLogSourceFilter>(
     initialSource ?? urlDefaults.source,
@@ -161,7 +191,11 @@ export function CanonicalAuditLogView({
   const { visibleEvents, totalMatching } = useMemo(() => {
     const query = auditQuery.trim().toLowerCase();
     const matched = events.filter((entry) => {
-      if (sourceFilter !== 'all' && entry.source !== sourceFilter) return false;
+      if (sourceFilter === 'quarantine') {
+        if (!isQuarantineEvent(entry)) return false;
+      } else if (sourceFilter !== 'all' && entry.source !== sourceFilter) {
+        return false;
+      }
       if (
         query
         && !entry.auditRef.toLowerCase().includes(query)
@@ -186,6 +220,19 @@ export function CanonicalAuditLogView({
     return { visibleEvents: capped, totalMatching: matched.length };
   }, [events, sourceFilter, auditQuery, sortColumn, sortDirection, limit]);
 
+  function handleRetry(): void {
+    if (onRetry) {
+      onRetry();
+    } else {
+      void hydrateFromServer();
+    }
+  }
+
+  function handleClearFilters(): void {
+    setSourceFilter('all');
+    setAuditQuery('');
+  }
+
   function handleSort(column: AuditSortColumn): void {
     if (sortColumn === column) {
       setSortDirection((prev) => (prev === 'ascending' ? 'descending' : 'ascending'));
@@ -196,6 +243,8 @@ export function CanonicalAuditLogView({
   }
 
   const classes = ['canonical-audit', className].filter(Boolean).join(' ');
+  const isStoreFailure = resolvedStoreStatus === 'unavailable' || resolvedStoreStatus === 'error';
+  const hasActiveFilter = sourceFilter !== 'all' || auditQuery.trim().length > 0;
 
   return (
     <section className={classes} data-testid="canonical-audit-log" aria-label="Canonical audit log">
@@ -205,7 +254,7 @@ export function CanonicalAuditLogView({
           <span className="canonical-audit__subtitle">{subtitle}</span>
         </div>
         <div className="canonical-audit__controls">
-          <div role="group" aria-label="Filter audit events by source" className="canonical-audit__controls">
+          <div role="group" aria-label="Filter audit events by source" className="canonical-audit__filters">
             {SOURCE_OPTIONS.map((option) => {
               const active = sourceFilter === option;
               return (
@@ -213,6 +262,7 @@ export function CanonicalAuditLogView({
                   key={option}
                   type="button"
                   className={`canonical-audit__pill${active ? ' canonical-audit__pill--active' : ''}`}
+                  data-source-filter={option}
                   aria-pressed={active}
                   onClick={() => setSourceFilter(option)}
                 >
@@ -232,10 +282,67 @@ export function CanonicalAuditLogView({
         </div>
       </div>
 
-      {visibleEvents.length === 0 ? (
-        <div className="insights-empty" role="status">
-          No guarded events match this filter. Policy changes, detector restores, breaker trips,
-          verification sign-offs, and guarded PR actions appear here.
+      {isStoreFailure ? (
+        <div
+          className="canonical-audit__empty canonical-audit__empty--error"
+          data-testid="canonical-audit-empty-error"
+          role="alert"
+        >
+          <span className="canonical-audit__empty-title">
+            <Icon name="error" size={16} />
+            <span>
+              {resolvedStoreStatus === 'unavailable'
+                ? 'Audit store unavailable'
+                : 'Unable to load audit events'}
+            </span>
+          </span>
+          <p className="canonical-audit__empty-copy">
+            {resolvedStoreError
+              || (resolvedStoreStatus === 'unavailable'
+                ? 'The guarded-events audit store could not be reached. Local entries remain cached when available.'
+                : 'An error occurred while reading the canonical audit timeline.')}
+          </p>
+          <Button variant="secondary" size="sm" onClick={handleRetry}>
+            Retry
+          </Button>
+        </div>
+      ) : resolvedStoreStatus === 'loading' && visibleEvents.length === 0 ? (
+        <div
+          className="canonical-audit__empty"
+          data-testid="canonical-audit-empty-loading"
+          role="status"
+        >
+          <span className="canonical-audit__empty-title">Loading audit events&hellip;</span>
+        </div>
+      ) : events.length === 0 ? (
+        <div
+          className="canonical-audit__empty"
+          data-testid="canonical-audit-empty-ready"
+          role="status"
+        >
+          <span className="canonical-audit__empty-title">
+            Audit store ready &mdash; 0 guarded events recorded yet
+          </span>
+          <p className="canonical-audit__empty-copy">
+            Policy changes, detector restores, breaker trips, verification sign-offs, and guarded PR
+            actions will appear here as they happen.
+          </p>
+        </div>
+      ) : visibleEvents.length === 0 ? (
+        <div
+          className="canonical-audit__empty"
+          data-testid="canonical-audit-empty-filtered"
+          role="status"
+        >
+          <span className="canonical-audit__empty-title">No events match this filter</span>
+          <p className="canonical-audit__empty-copy">
+            {`${events.length} guarded event${events.length === 1 ? '' : 's'} recorded in the audit store, hidden by the active filter.`}
+          </p>
+          {hasActiveFilter && (
+            <Button variant="ghost" size="sm" onClick={handleClearFilters}>
+              Clear filters
+            </Button>
+          )}
         </div>
       ) : (
         <div className="insights-table-region" role="region" aria-label="Canonical audit log table">

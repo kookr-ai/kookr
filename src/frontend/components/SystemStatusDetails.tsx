@@ -71,6 +71,7 @@ import {
   formatAgentUnavailableTitle,
   shouldShowAgentUnavailablePill,
 } from './agent-unavailable-pill.js';
+import '../styles/features-r3-system.css';
 
 /*
  * System detail (issue #3561 slice 2, "quiet chrome"). The readouts that used
@@ -769,7 +770,19 @@ export function SystemStatusDetails({
           title={soundTitle}
           aria-label={soundOn ? 'Mute alert sounds' : 'Unmute alert sounds'}
         >
-          {soundOn ? '\u{1F50A}' : '\u{1F507}'}
+          {soundOn ? (
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M11 5L6 9H2v6h4l5 4V5z" />
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+            </svg>
+          ) : (
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M11 5L6 9H2v6h4l5 4V5z" />
+              <line x1="23" y1="9" x2="17" y2="15" />
+              <line x1="17" y1="9" x2="23" y2="15" />
+            </svg>
+          )}
         </button>
         <button
           type="button"
@@ -778,7 +791,14 @@ export function SystemStatusDetails({
           title={`Achievements${shortcutBindings ? ` (${formatShortcutBinding(shortcutBindings.toggle_achievements)})` : ''}`}
           aria-label="Achievements"
         >
-          {'\u{1F3C6}'}
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" />
+            <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" />
+            <path d="M4 22h16" />
+            <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" />
+            <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" />
+            <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" />
+          </svg>
           {hasNewAchievements && <span className="trophy-badge-dot" />}
         </button>
       </span>

@@ -28,6 +28,7 @@ export function LessonYieldPanel({ defaultExpanded = true, snapshot }: Props) {
   const storeSnapshot = useKookrStore((s) => s.lessonYield);
   const block = snapshot !== undefined ? snapshot : storeSnapshot;
 
+  const hasDecisions = block != null && block.decided > 0;
   const belowTarget = block != null && block.completedInWindow > 0 && block.yieldRate < 1;
 
   return (
@@ -43,7 +44,11 @@ export function LessonYieldPanel({ defaultExpanded = true, snapshot }: Props) {
         <span className="stats-label">
           Lesson Yield
           <span className="stats-summary">
-            {block ? `rate ${formatYieldRate(block.yieldRate)}` : 'no data'}
+            {block == null
+              ? 'no data'
+              : hasDecisions
+                ? `rate ${formatYieldRate(block.yieldRate)}`
+                : 'No decisions'}
           </span>
         </span>
         {belowTarget ? (
@@ -55,27 +60,60 @@ export function LessonYieldPanel({ defaultExpanded = true, snapshot }: Props) {
           {block == null ? (
             <div className="diagnostic-muted">No lesson yield data yet.</div>
           ) : (
-            <>
-              <div className="lesson-yield-row-main">
-                <span className="lesson-yield-metric">
-                  rate={formatYieldRate(block.yieldRate)}
+            <div className="lesson-yield-kpi-grid" data-testid="lesson-yield-kpi-strip">
+              <div className="lesson-yield-kpi" data-testid="lesson-yield-kpi-rate">
+                <span className="lesson-yield-kpi__label">Yield Rate</span>
+                <span
+                  className={`lesson-yield-kpi__value${hasDecisions ? '' : ' lesson-yield-kpi__value--empty'}`}
+                >
+                  {hasDecisions ? formatYieldRate(block.yieldRate) : '\u2014'}
                 </span>
-                <span className="lesson-yield-metric">
-                  decided={block.decided}/{block.completedInWindow}
-                </span>
-                <span className="lesson-yield-metric diagnostic-muted">
-                  {block.windowDays}d window
+                <span className="lesson-yield-kpi__sub">
+                  {hasDecisions ? `${block.windowDays}d window` : 'No decisions'}
                 </span>
               </div>
-              <div className="lesson-yield-buckets">
-                <span className="lesson-yield-metric">wrote={block.buckets.wroteLesson}</span>
-                <span className="lesson-yield-metric">skip={block.buckets.explicitSkip}</span>
-                <span className="lesson-yield-metric">
-                  searchOnly={block.buckets.searchOnly}
+              <div className="lesson-yield-kpi" data-testid="lesson-yield-kpi-decided">
+                <span className="lesson-yield-kpi__label">Decided</span>
+                <span
+                  className={`lesson-yield-kpi__value${hasDecisions ? '' : ' lesson-yield-kpi__value--empty'}`}
+                >
+                  {hasDecisions ? `${block.decided}/${block.completedInWindow}` : '\u2014'}
                 </span>
-                <span className="lesson-yield-metric">noKb={block.buckets.noKbActivity}</span>
+                <span className="lesson-yield-kpi__sub">
+                  {hasDecisions
+                    ? `${block.completedInWindow} completed`
+                    : block.completedInWindow > 0
+                      ? `${block.completedInWindow} completed`
+                      : 'No decisions'}
+                </span>
               </div>
-            </>
+              <div className="lesson-yield-kpi" data-testid="lesson-yield-kpi-wrote">
+                <span className="lesson-yield-kpi__label">Wrote Lesson</span>
+                <span
+                  className={`lesson-yield-kpi__value${hasDecisions ? '' : ' lesson-yield-kpi__value--empty'}`}
+                >
+                  {hasDecisions ? block.buckets.wroteLesson : '\u2014'}
+                </span>
+                <span className="lesson-yield-kpi__sub">
+                  {hasDecisions ? `${block.buckets.explicitSkip} explicit skip` : 'No decisions'}
+                </span>
+              </div>
+              <div className="lesson-yield-kpi" data-testid="lesson-yield-kpi-other">
+                <span className="lesson-yield-kpi__label">Search / No KB</span>
+                <span
+                  className={`lesson-yield-kpi__value${hasDecisions ? '' : ' lesson-yield-kpi__value--empty'}`}
+                >
+                  {hasDecisions
+                    ? block.buckets.searchOnly + block.buckets.noKbActivity
+                    : '\u2014'}
+                </span>
+                <span className="lesson-yield-kpi__sub">
+                  {hasDecisions
+                    ? `${block.buckets.searchOnly} search · ${block.buckets.noKbActivity} no KB`
+                    : 'No decisions'}
+                </span>
+              </div>
+            </div>
           )}
         </div>
       ) : null}

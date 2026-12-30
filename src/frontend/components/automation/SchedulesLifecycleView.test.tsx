@@ -67,6 +67,7 @@ describe('SchedulesLifecycleView', () => {
 
   afterEach(() => {
     act(() => root.unmount());
+    window.history.replaceState(null, '', '/');
     document.body.innerHTML = '';
   });
 
@@ -426,5 +427,128 @@ describe('SchedulesLifecycleView', () => {
     expect(container.querySelector('[data-testid="paused-breakdown-badge"]')?.textContent).toBe('2 user-paused');
     expect(container.querySelector('[data-testid="paused-tab-summary"]')).toBeNull();
     expect(container.textContent).not.toContain('2 user-paused (2 user-paused)');
+  });
+
+  test('bounds rendered schedule cards to 25 initially and reveals next batch on click', () => {
+    const many = Array.from({ length: 60 }, (_, idx) => makeSchedule({
+      id: `sched-${idx}`,
+      name: `Job ${idx}`,
+    }));
+
+    act(() => {
+      root.render(<SchedulesLifecycleView schedules={many} nowMs={NOW} />);
+    });
+
+    expect(container.querySelectorAll('[data-schedule-id]')).toHaveLength(25);
+    expect(container.querySelector('[data-testid="schedules-visible-summary"]')?.textContent).toBe('Showing 25 of 60');
+    const showMore = container.querySelector('[data-testid="schedules-show-more-btn"]') as HTMLButtonElement;
+    expect(showMore.textContent).toBe('Show next 25');
+
+    act(() => showMore.click());
+    expect(container.querySelectorAll('[data-schedule-id]')).toHaveLength(50);
+    expect(container.querySelector('[data-testid="schedules-visible-summary"]')?.textContent).toBe('Showing 50 of 60');
+    expect(container.querySelector('[data-testid="schedules-show-more-btn"]')?.textContent).toBe('Show next 10');
+  });
+
+  test('parses ?status, strictly scopes ?project with Show all clear, highlights ?schedule beyond page 1, and triggers ?action=new', () => {
+    const onCreateSchedule = vi.fn();
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+    window.history.replaceState(null, '', '/schedules?status=active&project=alpha&schedule=alpha-30&action=new');
+
+    const alphaSchedules = Array.from({ length: 35 }, (_, idx) => makeSchedule({
+      id: `alpha-${idx}`,
+      name: `Alpha ${idx}`,
+      cwd: '/repos/alpha',
+    }));
+    const betaSchedule = makeSchedule({
+      id: 'beta-0',
+      name: 'Beta 0',
+      cwd: '/repos/beta',
+    });
+
+    act(() => {
+      root.render(
+        <SchedulesLifecycleView
+          schedules={[betaSchedule, ...alphaSchedules]}
+          nowMs={NOW}
+          onCreateSchedule={onCreateSchedule}
+        />,
+      );
+    });
+
+    expect(onCreateSchedule).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="exact-count-badge"]')?.textContent).toBe('Exact count: 35 + 0 + 0 = 35');
+    expect(container.querySelector('[data-testid="schedules-project-scope-chip"]')?.textContent).toContain('Scoped to alpha');
+    expect(container.querySelector('[data-schedule-id="beta-0"]')).toBeNull();
+    const highlighted = container.querySelector('[data-schedule-id="alpha-30"]');
+    expect(highlighted?.getAttribute('data-highlighted')).toBe('true');
+    expect(scrollSpy).toHaveBeenCalled();
+
+    const clearBtn = container.querySelector('[data-testid="schedules-project-scope-clear"]') as HTMLButtonElement;
+    act(() => clearBtn.click());
+    expect(window.location.search).not.toContain('project=');
+    expect(container.querySelector('[data-testid="exact-count-badge"]')?.textContent).toBe('Exact count: 36 + 0 + 0 = 36');
+    expect(container.querySelector('[data-schedule-id="beta-0"]')).not.toBeNull();
+  });
+
+  test('renders fail×N chip, formats overdue active next-run cleanly, and confirms before resuming timeout-paused schedules', async () => {
+    const overdue = makeSchedule({
+      id: 'sched-overdue',
+      name: 'Overdue Job',
+      nextRunAt: new Date(NOW - 5 * 60_000).toISOString(),
+    });
+    const timeoutPaused = makeSchedule({
+      id: 'sched-timeout',
+      name: 'Timeout Sweep',
+      enabled: false,
+      operatorHold: true,
+      holdSource: 'daemon',
+      stopReason: 'consecutive_failures',
+      consecutiveFailures: 4,
+      latestExecution: {
+        executionToken: 'tok-t',
+        evaluatedAt: new Date(NOW - 60_000).toISOString(),
+        trigger: 'cron',
+        outcome: 'cancelled',
+        terminalReason: {
+          reasonCode: 'timeout',
+          source: 'watchdog',
+          at: new Date(NOW - 60_000).toISOString(),
+        },
+      },
+    });
+    vi.mocked(setScheduleEnabled).mockResolvedValueOnce({ ...timeoutPaused, enabled: true, operatorHold: false });
+
+    act(() => {
+      root.render(<SchedulesLifecycleView schedules={[overdue, timeoutPaused]} nowMs={NOW} />);
+    });
+
+    expect(container.querySelector('[data-schedule-id="sched-overdue"]')?.textContent).toContain('ACTIVE · overdue (5m)');
+
+    act(() => {
+      (container.querySelector('[data-testid="tab-paused"]') as HTMLButtonElement).click();
+    });
+
+    expect(container.querySelector('[data-testid="schedule-fail-count-sched-timeout"]')?.textContent).toBe('fail×4');
+    act(() => {
+      (container.querySelector('[data-testid="schedule-resume-sched-timeout"]') as HTMLButtonElement).click();
+    });
+    expect(setScheduleEnabled).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="schedule-resume-confirm-sched-timeout"]')?.textContent).toContain('fail×4');
+
+    act(() => {
+      (container.querySelector('[data-testid="schedule-resume-confirm-cancel-sched-timeout"]') as HTMLButtonElement).click();
+    });
+    expect(container.querySelector('[data-testid="schedule-resume-confirm-sched-timeout"]')).toBeNull();
+    expect(setScheduleEnabled).not.toHaveBeenCalled();
+
+    act(() => {
+      (container.querySelector('[data-testid="schedule-resume-sched-timeout"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector('[data-testid="schedule-resume-confirm-accept-sched-timeout"]') as HTMLButtonElement).click();
+    });
+    expect(setScheduleEnabled).toHaveBeenCalledWith('sched-timeout', true);
   });
 });

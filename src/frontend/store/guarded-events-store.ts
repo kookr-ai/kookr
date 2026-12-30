@@ -6,6 +6,7 @@ import {
   type GuardedEventSource,
   type GuardedEventState,
 } from '../../shared/contracts/guarded-event.js';
+import { ApiError } from '../api/client.js';
 import { createAuditEvent, listAuditEvents, patchAuditEvent } from '../api/persistence.js';
 
 const STORAGE_KEY = 'kookr:guarded-events:v1';
@@ -13,6 +14,40 @@ const MAX_GUARDED_EVENTS = 200;
 
 const TERMINAL_STATES: ReadonlySet<GuardedEventState> = new Set(['committed', 'cancelled', 'failed']);
 const pendingCreates = new Map<string, Promise<void>>();
+let hydrateRequestSeq = 0;
+
+export type GuardedEventsHydrationStatus = 'idle' | 'loading' | 'ready' | 'error' | 'unavailable';
+
+function isUnavailableErrorBody(body: unknown): boolean {
+  return (
+    typeof body === 'object'
+    && body !== null
+    && (body as { error?: unknown }).error === 'audit_events_unavailable'
+  );
+}
+
+function classifyHydrationError(err: unknown): {
+  status: 'error' | 'unavailable';
+  message: string;
+} {
+  if (err instanceof ApiError) {
+    if (
+      err.status === 501
+      || err.status === 503
+      || (err.status === 404 && isUnavailableErrorBody(err.body))
+    ) {
+      return {
+        status: 'unavailable',
+        message: `Audit store unavailable (${err.message})`,
+      };
+    }
+    return { status: 'error', message: err.message };
+  }
+  return {
+    status: 'error',
+    message: err instanceof Error ? err.message : 'Failed to load audit events.',
+  };
+}
 
 function loadPersistedEvents(): GuardedEvent[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
@@ -81,6 +116,10 @@ function canWriteRemote(): boolean {
 
 export interface GuardedEventsStoreState {
   events: GuardedEvent[];
+  /** Status of the most recent `GET /api/audit-events` hydration request. */
+  hydrationStatus: GuardedEventsHydrationStatus;
+  /** Human-readable error message when `hydrationStatus` is `'error'` or `'unavailable'`. */
+  hydrationError: string | null;
   /** Append idempotently; duplicate keys return the existing event untouched. */
   recordEvent: (
     input: CreateGuardedEventInput,
@@ -104,6 +143,8 @@ export interface GuardedEventsStoreState {
 
 export const useGuardedEventsStore = create<GuardedEventsStoreState>((set, get) => ({
   events: loadPersistedEvents(),
+  hydrationStatus: 'idle',
+  hydrationError: null,
 
   recordEvent(input, options) {
     const current = get().events;
@@ -156,14 +197,33 @@ export const useGuardedEventsStore = create<GuardedEventsStoreState>((set, get) 
 
   async hydrateFromServer() {
     if (!canWriteRemote()) return;
+    const requestSeq = ++hydrateRequestSeq;
+    set({ hydrationStatus: 'loading', hydrationError: null });
     try {
       const result = await listAuditEvents();
-      if (!Array.isArray(result.events)) return;
+      if (requestSeq !== hydrateRequestSeq) return;
+      if (!result || typeof result !== 'object' || !Array.isArray(result.events)) {
+        const explicitlyUnavailable = Boolean(
+          result
+          && typeof result === 'object'
+          && (result as { available?: unknown }).available === false,
+        );
+        set({
+          hydrationStatus: explicitlyUnavailable ? 'unavailable' : 'error',
+          hydrationError: explicitlyUnavailable
+            ? 'Audit store is unavailable.'
+            : 'Unexpected response format from /api/audit-events.',
+        });
+        return;
+      }
       const merged = mergeEvents(get().events, result.events);
       persistEvents(merged);
-      set({ events: merged });
-    } catch {
-      // Offline / unconfigured server: preserve localStorage cache cleanly.
+      set({ events: merged, hydrationStatus: 'ready', hydrationError: null });
+    } catch (err) {
+      if (requestSeq !== hydrateRequestSeq) return;
+      // Offline / unconfigured server: preserve localStorage cache cleanly while surfacing failure state.
+      const { status, message } = classifyHydrationError(err);
+      set({ hydrationStatus: status, hydrationError: message });
     }
   },
 
@@ -221,8 +281,9 @@ export const useGuardedEventsStore = create<GuardedEventsStoreState>((set, get) 
   },
 
   clearEvents() {
+    hydrateRequestSeq += 1;
     pendingCreates.clear();
     persistEvents([]);
-    set({ events: [] });
+    set({ events: [], hydrationStatus: 'idle', hydrationError: null });
   },
 }));

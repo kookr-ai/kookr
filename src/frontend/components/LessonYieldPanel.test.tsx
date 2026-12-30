@@ -59,7 +59,7 @@ describe('formatYieldRate', () => {
 });
 
 describe('LessonYieldPanel', () => {
-  test('renders yield rate, decided denominator, and bucket counts from a fixture', () => {
+  test('renders a 4-cell KPI strip with yield rate, decided denominator, and buckets from a fixture', () => {
     act(() => {
       root = createRoot(container);
       root.render(React.createElement(LessonYieldPanel, { snapshot: fixture() }));
@@ -67,18 +67,24 @@ describe('LessonYieldPanel', () => {
 
     expect(container.textContent).toContain('Lesson Yield');
     expect(container.textContent).toContain('rate 0.75');
-    expect(container.textContent).toContain('rate=0.75');
-    expect(container.textContent).toContain('decided=3/4');
-    expect(container.textContent).toContain('wrote=2');
-    expect(container.textContent).toContain('skip=1');
-    expect(container.textContent).toContain('searchOnly=0');
-    expect(container.textContent).toContain('noKb=1');
-    expect(container.textContent).toContain('1d window');
+    expect(container.querySelectorAll('[data-testid="lesson-yield-kpi-strip"] .lesson-yield-kpi')).toHaveLength(4);
+    expect(container.querySelector('[data-testid="lesson-yield-kpi-rate"]')?.textContent).toContain('0.75');
+    expect(container.querySelector('[data-testid="lesson-yield-kpi-rate"]')?.textContent).toContain('1d window');
+    expect(container.querySelector('[data-testid="lesson-yield-kpi-decided"]')?.textContent).toContain('3/4');
+    expect(container.querySelector('[data-testid="lesson-yield-kpi-wrote"]')?.textContent).toContain('2');
+    expect(container.querySelector('[data-testid="lesson-yield-kpi-wrote"]')?.textContent).toContain('1 explicit skip');
+    expect(container.querySelector('[data-testid="lesson-yield-kpi-other"]')?.textContent).toContain('1');
+    expect(container.querySelector('[data-testid="lesson-yield-kpi-other"]')?.textContent).toContain('0 search · 1 no KB');
+    expect(container.textContent).not.toContain('rate=');
+    expect(container.textContent).not.toContain('decided=');
+    expect(container.textContent).not.toContain('wrote=');
+    expect(container.textContent).not.toContain('searchOnly=');
+    expect(container.textContent).not.toContain('noKb=');
     // Below target: completions exist and yieldRate < 1.
     expect(container.textContent).toContain('below target');
   });
 
-  test('renders an all-zero block without the below-target pill', () => {
+  test('renders em-dash and No decisions when decided is 0 without misleadingly showing rate=0', () => {
     act(() => {
       root = createRoot(container);
       root.render(React.createElement(LessonYieldPanel, {
@@ -91,8 +97,12 @@ describe('LessonYieldPanel', () => {
       }));
     });
 
-    expect(container.textContent).toContain('rate 0');
-    expect(container.textContent).toContain('decided=0/0');
+    expect(container.querySelector('.stats-summary')?.textContent).toBe('No decisions');
+    const values = Array.from(container.querySelectorAll('.lesson-yield-kpi__value')).map((el) => el.textContent);
+    expect(values).toEqual(['\u2014', '\u2014', '\u2014', '\u2014']);
+    expect(container.textContent).toContain('No decisions');
+    expect(container.textContent).not.toContain('rate=0');
+    expect(container.textContent).not.toContain('rate 0');
     expect(container.textContent).not.toContain('below target');
   });
 
@@ -129,18 +139,18 @@ describe('LessonYieldPanel', () => {
     const header = container.querySelector<HTMLButtonElement>('.lesson-yield-header');
     expect(header?.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('#lesson-yield-body')).not.toBeNull();
-    expect(container.textContent).toContain('decided=3/4');
+    expect(container.textContent).toContain('3/4');
 
     act(() => header?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
     expect(header?.getAttribute('aria-expanded')).toBe('false');
     expect(container.querySelector('#lesson-yield-body')).toBeNull();
-    expect(container.textContent).not.toContain('decided=3/4');
+    expect(container.textContent).not.toContain('3/4');
 
     act(() => header?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
     expect(header?.getAttribute('aria-expanded')).toBe('true');
-    expect(container.textContent).toContain('decided=3/4');
+    expect(container.textContent).toContain('3/4');
   });
 
   test('reads the projection from the ops-health store', () => {
@@ -151,7 +161,7 @@ describe('LessonYieldPanel', () => {
       root.render(React.createElement(LessonYieldPanel));
     });
 
-    expect(container.textContent).toContain('decided=3/4');
-    expect(container.textContent).toContain('wrote=2');
+    expect(container.textContent).toContain('3/4');
+    expect(container.querySelector('[data-testid="lesson-yield-kpi-wrote"]')?.textContent).toContain('2');
   });
 });

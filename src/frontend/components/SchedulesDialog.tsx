@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { AgentSelection, AgentState, Playbook, PlaybookSourceIdentity, ScheduleResponse, ScheduleRollup } from '../../shared/protocol.js';
 import { buildAgentSelectionOptions } from '../../shared/protocol.js';
 import { SCHEDULE_LIST_LEDGER_ENTRIES } from '../../shared/schedule-list-ledger.js';
@@ -7,11 +7,13 @@ import { useShallow } from 'zustand/react/shallow';
 import { isTerminalTaskStatus } from '../agent-buckets.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { getSchedulePauseBadgeMeta } from './automation/schedule-lifecycle.js';
 import { PlaybookSelector, playbookSelectionKey } from './PlaybookSelector.js';
 import { matchesPlaybookSource } from '../playbook-source-identity.js';
 import { PlaybookParameterForm } from './PlaybookParameterForm.js';
 import { AgentTypeSelector } from './AgentTypeSelector.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
+import '../styles/features-r3-schedules.css';
 import {
   createSchedule,
   deleteSchedule,
@@ -57,7 +59,24 @@ const CRON_PRESETS: ReadonlyArray<{ label: string; expression: string }> = [
   { label: 'Weekly Mon', expression: '0 9 * * 1' },
 ];
 
-interface Props {
+export const DEFAULT_DIALOG_VISIBLE_SCHEDULES = 25;
+export const DIALOG_VISIBLE_SCHEDULES_STEP = 25;
+
+function isActionNewInUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('action')?.trim().toLowerCase() === 'new';
+}
+
+function clearActionNewFromUrl(): void {
+  if (typeof window === 'undefined' || !window.history?.replaceState) return;
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has('action')) return;
+  if (url.searchParams.get('action')?.trim().toLowerCase() !== 'new') return;
+  url.searchParams.delete('action');
+  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+}
+
+export interface SchedulesDialogProps {
   onClose: () => void;
   /** When present, opens the create form pre-seeded from a task's playbook. */
   prefill?: SchedulePrefill;
@@ -68,13 +87,20 @@ interface Props {
    * manual create from the command palette shouldn't trigger the discovery hint).
    */
   onCreated?: (fromPrefill: boolean) => void;
+  /**
+   * Optional callback to jump to the consolidated `/schedules` route. When
+   * supplied without a `prefill` or `?action=new` create intent, the dialog
+   * retires the duplicate full list behind an explicit toggle.
+   */
+  onOpenSchedulesRoute?: () => void;
 }
 
 function latestExecutionLabel(schedule: ScheduleResponse): string {
   const latest = schedule.latestExecution;
   if (!latest) return 'never';
+  const rel = formatScheduleRelativeTime(latest.triggeredAt ?? latest.evaluatedAt);
   const message = latest.message ? ` · ${latest.message}` : '';
-  return `${outcomeLabel(latest.outcome)} ${formatScheduleRelativeTime(latest.triggeredAt ?? latest.evaluatedAt)}${message}`;
+  return `${outcomeLabel(latest.outcome)} · ${rel}${message}`;
 }
 
 /** Local view filter: name, playbook identifier, and working directory only. */
@@ -116,13 +142,12 @@ function ledgerDecisionLabel(entry: ScheduleResponse['executionLedger'][number])
 }
 
 function ledgerSummary(entry: ScheduleResponse['executionLedger'][number]): string {
-  const subject = entry.scheduledFor
-    ? `due ${formatScheduleRelativeTime(entry.scheduledFor)}`
-    : `checked ${formatScheduleRelativeTime(entry.evaluatedAt)}`;
   const task = entry.taskId ? ` · task ${entry.taskId.slice(0, 8)}` : '';
   const blocker = entry.blockingTaskId ? ` · blocked by ${entry.blockingTaskId.slice(0, 8)}` : '';
   const reason = entry.reasonCode && entry.reasonCode !== 'none' ? ` · ${reasonLabel(entry.reasonCode)}` : '';
-  return `${ledgerDecisionLabel(entry)} ${subject}: ${outcomeLabel(entry.outcome)}${reason}${task}${blocker}`;
+  // Relative timestamp is rendered once by `.schedule-ledger-time` to avoid
+  // redundant double-"ago" strings such as "91d ago Manual checked 92d ago".
+  return `${ledgerDecisionLabel(entry)} · ${outcomeLabel(entry.outcome)}${reason}${task}${blocker}`;
 }
 
 function outcomeLabel(outcome: ScheduleResponse['executionLedger'][number]['outcome']): string {
@@ -273,10 +298,25 @@ function ScheduleTaskRef({
   );
 }
 
-export function SchedulesDialog({ onClose, prefill, onCreated }: Props) {
+export function SchedulesDialog({
+  onClose,
+  prefill,
+  onCreated,
+  onOpenSchedulesRoute,
+}: SchedulesDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
-  useEscapeToClose(onClose);
+  const openedViaActionNewRef = useRef(isActionNewInUrl());
+  const dismissActionNewQuery = useCallback(() => {
+    if (!openedViaActionNewRef.current) return;
+    openedViaActionNewRef.current = false;
+    clearActionNewFromUrl();
+  }, []);
+  const handleClose = useCallback(() => {
+    dismissActionNewQuery();
+    onClose();
+  }, [dismissActionNewQuery, onClose]);
+  useEscapeToClose(handleClose);
   useDialogFocus({ dialogRef });
   const {
     schedules,
@@ -300,11 +340,18 @@ export function SchedulesDialog({ onClose, prefill, onCreated }: Props) {
     selectAgent: state.selectAgent,
   })));
   const agentOptions = buildAgentSelectionOptions(availableAgentTypes);
-  const [showCreate, setShowCreate] = useState(schedules.length === 0 || Boolean(prefill));
+  const hasCreateIntent = Boolean(prefill) || openedViaActionNewRef.current;
+  const retireDuplicateListByDefault = Boolean(onOpenSchedulesRoute) && !hasCreateIntent;
+  const [showCreate, setShowCreate] = useState(schedules.length === 0 || hasCreateIntent);
+  const [showInlineList, setShowInlineList] = useState(!retireDuplicateListByDefault);
+  const [visibleLimit, setVisibleLimit] = useState(DEFAULT_DIALOG_VISIBLE_SCHEDULES);
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const visibleSchedules = schedules.filter((schedule) => scheduleMatchesSearch(schedule, searchQuery));
+  const displayedSchedules = visibleSchedules.slice(0, visibleLimit);
+  const remainingSchedulesCount = Math.max(0, visibleSchedules.length - displayedSchedules.length);
+  const nextBatchSize = Math.min(DIALOG_VISIBLE_SCHEDULES_STEP, remainingSchedulesCount);
   const initialCwd = prefill?.cwd?.trim() || serverCwd;
   const [cwd, setCwd] = useState(initialCwd);
   // A project playbook may have been launched into a different target cwd.
@@ -337,6 +384,7 @@ export function SchedulesDialog({ onClose, prefill, onCreated }: Props) {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ScheduleResponse | null>(null);
+  const [pendingResume, setPendingResume] = useState<ScheduleResponse | null>(null);
   const [rollupsById, setRollupsById] = useState<ReadonlyMap<string, ScheduleRollup>>(() => new Map());
   const selectedPlaybook = useMemo(
     () => playbooks.find((playbook) => playbookSelectionKey(playbook) === playbookKey) ?? null,
@@ -483,6 +531,7 @@ export function SchedulesDialog({ onClose, prefill, onCreated }: Props) {
         },
       });
       if (created) {
+        dismissActionNewQuery();
         setShowCreate(false);
         setName('');
         setMaxTriggers('');
@@ -500,12 +549,32 @@ export function SchedulesDialog({ onClose, prefill, onCreated }: Props) {
   }
 
   async function toggleEnabled(schedule: ScheduleResponse) {
+    if (!schedule.enabled) {
+      const pauseMeta = getSchedulePauseBadgeMeta(schedule);
+      if (pauseMeta?.category === 'timeout_paused') {
+        setPendingResume(schedule);
+        return;
+      }
+    }
     try {
       setActionError(null);
       await setScheduleEnabled(schedule.id, !schedule.enabled);
     } catch (err) {
       const body = err as ScheduleApiErrorBody;
       setActionError(body.error ?? 'Failed to update schedule');
+    }
+  }
+
+  async function confirmResume() {
+    if (!pendingResume) return;
+    const target = pendingResume;
+    setPendingResume(null);
+    try {
+      setActionError(null);
+      await setScheduleEnabled(target.id, true);
+    } catch (err) {
+      const body = err as ScheduleApiErrorBody;
+      setActionError(body.error ?? 'Failed to resume schedule');
     }
   }
 
@@ -555,264 +624,379 @@ export function SchedulesDialog({ onClose, prefill, onCreated }: Props) {
   }
 
   return (
-    <div className="dialog-overlay" onClick={onClose}>
+    <div className="dialog-overlay" onClick={handleClose}>
       <div
-        className="dialog schedules-dialog"
+        className="dialog schedules-dialog r3-schedules-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="schedules-dialog-header">
-          <h3 id={titleId}>Schedules</h3>
-          <button type="button" className="btn-secondary" onClick={() => setShowCreate((value) => !value)}>
-            {showCreate ? 'Hide Form' : 'Create Schedule'}
-          </button>
-          <button className="dialog-close" onClick={onClose} aria-label="Close">&times;</button>
+        <div className="schedules-dialog-header r3-sched-dialog-header">
+          <h3 id={titleId} className="r3-sched-dialog-title">Schedules</h3>
+          <div className="r3-sched-dialog-header-actions">
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setShowCreate((value) => {
+                const next = !value;
+                if (!next) dismissActionNewQuery();
+                return next;
+              })}
+            >
+              {showCreate ? 'Hide Form' : 'Create Schedule'}
+            </button>
+            <button
+              type="button"
+              className="dialog-close r3-sched-dialog-close"
+              onClick={handleClose}
+              aria-label="Close"
+            >
+              &times;
+            </button>
+          </div>
         </div>
 
-        {renderScheduleStatus()}
-        {actionError && <div className="settings-error">{actionError}</div>}
-
-        {showCreate && (
-          <form className="schedule-create-form" onSubmit={handleCreate}>
-            <div className="schedule-form-grid">
-              <label className="schedule-form-field">
-                <span>Name</span>
-                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nightly triage" />
-                {fieldErrors.name && <span className="schedule-field-error">{fieldErrors.name}</span>}
-              </label>
-
-              <label className="schedule-form-field">
-                <span>Working Directory</span>
-                <input
-                  value={cwd}
-                  onChange={(e) => {
-                    setCwd(e.target.value);
-                    setCatalogCwd(e.target.value);
-                  }}
-                  placeholder={serverCwd}
-                />
-                {fieldErrors.cwd && <span className="schedule-field-error">{fieldErrors.cwd}</span>}
-              </label>
-
-              {/*
-                This field is a plain <div>, not a wrapping <label>, on purpose:
-                the preset chips below are text-bearing interactive controls, and
-                inside a <label> their text would be folded into the input's
-                accessible name (and a <button> is an invalid labelable descendant
-                of a <label>). An explicit htmlFor label keeps the name clean.
-              */}
-              <div className="schedule-form-field">
-                <label htmlFor={cronFieldId}>Cron</label>
-                <input id={cronFieldId} value={cron} onChange={(e) => setCron(e.target.value)} placeholder="0 9 * * *" />
-                <div className="schedule-cron-presets" role="group" aria-label="Cron presets">
-                  {CRON_PRESETS.map((preset) => (
-                    <button
-                      key={preset.expression}
-                      type="button"
-                      className="schedule-cron-preset"
-                      aria-pressed={cron.trim() === preset.expression}
-                      onClick={() => setCron(preset.expression)}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-                {fieldErrors.cron && <span className="schedule-field-error">{fieldErrors.cron}</span>}
-              </div>
-
-              <label className="schedule-form-field">
-                <span>Stop after N scheduled runs (optional)</span>
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  value={maxTriggers}
-                  onChange={(e) => setMaxTriggers(e.target.value)}
-                  placeholder="Unlimited"
-                />
-                {fieldErrors.maxTriggers && <span className="schedule-field-error">{fieldErrors.maxTriggers}</span>}
-              </label>
-
-              <PlaybookSelector playbooks={playbooks} value={playbookKey} onChange={setPlaybookKey} />
-            </div>
-
-            {prefillUnavailable && !playbookKey && !playbooksLoading && (
-              <div className="schedule-preview schedule-prefill-note">
-                {prefillUnavailable === 'missing-identity' ? (
-                  <>This legacy task&rsquo;s playbook source was not recorded. Select a replacement before saving.</>
-                ) : (
-                  <>The exact source for{prefill?.name ? <> <strong> {prefill.name}</strong></> : ' this playbook'} is no longer available. Select a replacement before saving.</>
-                )}
-              </div>
-            )}
-
-            {playbooksLoading && <div className="schedule-preview">Loading playbooks…</div>}
-            {!playbooksLoading && playbooks.length === 0 && catalogCwd.trim() && (
-              <div className="schedule-preview">No playbooks found in <code>{catalogCwd}</code>.</div>
-            )}
-            {fieldErrors.playbook && <div className="schedule-field-error">{fieldErrors.playbook}</div>}
-
-            <PlaybookParameterForm
-              playbook={selectedPlaybook}
-              values={parameterValues}
-              onChange={(paramName, value) => setParameterValues((prev) => ({ ...prev, [paramName]: value }))}
-            />
-            {fieldErrors.parameters && <div className="schedule-field-error">{fieldErrors.parameters}</div>}
-
-            <AgentTypeSelector
-              value={agentType}
-              onChange={setAgentType}
-              options={agentOptions}
-              defaultOptionLabel={
-                defaultAgentType
-                  ? `Server default (${defaultAgentType})`
-                  : 'Server default'
-              }
-              roundRobinIndex={roundRobinIndex}
-            />
-
-            <label className="schedule-enable-checkbox">
-              <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-              Start enabled
-            </label>
-
-            {preview && (
-              <div className="schedule-preview">
-                <div>{preview.cronDescription}</div>
-                <div>Timezone: {preview.timezone}</div>
-                <div>Next runs: {preview.nextRuns.map((item) => formatScheduleRelativeTime(item)).join(', ')}</div>
-              </div>
-            )}
-
-            {formError && <div className="settings-error">{formError}</div>}
-
-            <div className="dialog-actions">
-              <button type="submit" className="btn-primary" disabled={!selectedPlaybook}>
-                Save Schedule
-              </button>
-            </div>
-          </form>
-        )}
-
-        {schedules.length > 0 && (
-          <div className="schedules-dialog-header">
-            <label className="schedule-form-field" style={{ flex: 1, minWidth: 0 }}>
-              <span>Search schedules</span>
-              <input
-                ref={searchInputRef}
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Name, playbook, or working directory"
-                autoComplete="off"
-                spellCheck={false}
-              />
-            </label>
-            {searchQuery.length > 0 && (
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => {
-                  setSearchQuery('');
-                  searchInputRef.current?.focus();
-                }}
-              >
-                Clear search
-              </button>
-            )}
-          </div>
-        )}
-
-        <div className="schedule-list">
-          {schedules.length === 0 && !showCreate && (
-            <div className="schedule-empty">
-              No schedules yet. Create one from an existing playbook.
-            </div>
-          )}
+        <div className="r3-sched-dialog-body">
           {schedules.length > 0 && (
-            <div role="status" aria-live="polite">
-              {visibleSchedules.length === 0 ? (
-                <div className="schedule-empty">No schedules match your search.</div>
-              ) : null}
-            </div>
-          )}
-          {visibleSchedules.map((schedule) => {
-            const rollup = rollupsById.get(schedule.id);
-            const rollupLine = rollup ? formatScheduleRollupLine(rollup) : null;
-            const matchesPlaybook = Boolean(normalizedQuery)
-              && schedule.playbook.path.toLowerCase().includes(normalizedQuery);
-            const matchesCwd = Boolean(normalizedQuery)
-              && schedule.cwd.toLowerCase().includes(normalizedQuery);
-            return (
-              <div key={schedule.id} className={`schedule-manager-row${schedule.enabled ? '' : ' paused'}`}>
-                <div className="schedule-manager-main">
-                  <div className="schedule-manager-title">{schedule.name}</div>
-                  {(matchesPlaybook || matchesCwd) && (
-                    <div className="schedule-manager-meta">
-                      {matchesPlaybook && <span>Playbook: {schedule.playbook.path}</span>}
-                      {matchesCwd && <span>Working directory: {schedule.cwd}</span>}
-                    </div>
-                  )}
-                  <div className="schedule-manager-meta">
-                    <span className="schedule-manager-agent">{scheduleAgentLabel(schedule)}</span>
-                    <span>{schedule.cronDescription}</span>
-                    <span>Next: {scheduleNextRunLabel(schedule)}</span>
-                    <span>{quotaLabel(schedule)}</span>
-                    <span>Last: {latestExecutionLabel(schedule)}</span>
-                    {schedule.latestExecution?.taskId && (
-                      <ScheduleTaskRef
-                        taskId={schedule.latestExecution.taskId}
-                        agents={agents}
-                        onOpen={(agent) => {
-                          selectAgent(agent.agentId, agent.taskId);
-                          onClose();
-                        }}
-                      />
-                    )}
-                  </div>
-                  {rollup && rollupLine && (
-                    <div
-                      className="schedule-manager-meta schedule-manager-roi"
-                      title={scheduleRollupTooltip(rollup)}
-                      aria-description={scheduleRollupTooltip(rollup)}
-                    >
-                      {rollupLine}
-                    </div>
-                  )}
-                  {schedule.executionLedger.length > 0 && (
-                    <div className="schedule-ledger">
-                      {schedule.executionLedger.slice(-SCHEDULE_LIST_LEDGER_ENTRIES).reverse().map((entry) => (
-                        <div key={entry.id} className="schedule-ledger-entry" title={entry.message}>
-                          <span className="schedule-ledger-time">{formatScheduleRelativeTime(entry.completedAt ?? entry.evaluatedAt)}</span>
-                          <span>{ledgerSummary(entry)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <div className="schedule-manager-actions">
+            <div className="r3-sched-consolidation-banner" data-testid="schedules-dialog-route-banner">
+              <span className="r3-sched-consolidation-banner__text">
+                <strong>{`${schedules.length} schedule${schedules.length === 1 ? '' : 's'}`}</strong>
+                {' live on the consolidated Schedules view with lifecycle tabs, project filters, and circuit breakers.'}
+              </span>
+              <div className="r3-sched-consolidation-banner__actions">
+                {onOpenSchedulesRoute && (
                   <button
                     type="button"
-                    className={`btn-secondary${!schedule.enabled && schedule.stopReason !== 'trigger_limit_reached' ? ' teal' : ''}`}
-                    onClick={() => toggleEnabled(schedule)}
-                    disabled={schedule.stopReason === 'trigger_limit_reached'}
+                    className="btn-primary"
+                    data-testid="schedules-dialog-open-route-btn"
+                    onClick={() => {
+                      dismissActionNewQuery();
+                      onOpenSchedulesRoute();
+                    }}
                   >
-                    {schedule.stopReason === 'trigger_limit_reached' ? 'Exhausted' : (schedule.enabled ? 'Pause' : 'Resume')}
+                    Open Schedules view
                   </button>
-                  <button type="button" className="btn-secondary" onClick={() => runNow(schedule)}>
-                    Run Now
+                )}
+                {retireDuplicateListByDefault && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    data-testid="schedules-dialog-toggle-list-btn"
+                    onClick={() => setShowInlineList((value) => !value)}
+                  >
+                    {showInlineList ? 'Hide list' : 'Show list here'}
                   </button>
-                  <button type="button" className="btn-secondary danger" onClick={() => setPendingDelete(schedule)}>
-                    Delete
-                  </button>
-                </div>
+                )}
               </div>
-            );
-          })}
+            </div>
+          )}
+
+          {renderScheduleStatus()}
+          {actionError && <div className="settings-error">{actionError}</div>}
+
+          {showCreate && (
+            <form className="schedule-create-form" onSubmit={handleCreate}>
+              <div className="schedule-form-grid">
+                <label className="schedule-form-field">
+                  <span>Name</span>
+                  <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nightly triage" />
+                  {fieldErrors.name && <span className="schedule-field-error">{fieldErrors.name}</span>}
+                </label>
+
+                <label className="schedule-form-field">
+                  <span>Working Directory</span>
+                  <input
+                    value={cwd}
+                    onChange={(e) => {
+                      setCwd(e.target.value);
+                      setCatalogCwd(e.target.value);
+                    }}
+                    placeholder={serverCwd}
+                  />
+                  {fieldErrors.cwd && <span className="schedule-field-error">{fieldErrors.cwd}</span>}
+                </label>
+
+                {/*
+                  This field is a plain <div>, not a wrapping <label>, on purpose:
+                  the preset chips below are text-bearing interactive controls, and
+                  inside a <label> their text would be folded into the input's
+                  accessible name (and a <button> is an invalid labelable descendant
+                  of a <label>). An explicit htmlFor label keeps the name clean.
+                */}
+                <div className="schedule-form-field">
+                  <label htmlFor={cronFieldId}>Cron</label>
+                  <input id={cronFieldId} value={cron} onChange={(e) => setCron(e.target.value)} placeholder="0 9 * * *" />
+                  <div className="schedule-cron-presets" role="group" aria-label="Cron presets">
+                    {CRON_PRESETS.map((preset) => (
+                      <button
+                        key={preset.expression}
+                        type="button"
+                        className="schedule-cron-preset"
+                        aria-pressed={cron.trim() === preset.expression}
+                        onClick={() => setCron(preset.expression)}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  {fieldErrors.cron && <span className="schedule-field-error">{fieldErrors.cron}</span>}
+                </div>
+
+                <label className="schedule-form-field">
+                  <span>Stop after N scheduled runs (optional)</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={maxTriggers}
+                    onChange={(e) => setMaxTriggers(e.target.value)}
+                    placeholder="Unlimited"
+                  />
+                  {fieldErrors.maxTriggers && <span className="schedule-field-error">{fieldErrors.maxTriggers}</span>}
+                </label>
+
+                <PlaybookSelector playbooks={playbooks} value={playbookKey} onChange={setPlaybookKey} />
+              </div>
+
+              {prefillUnavailable && !playbookKey && !playbooksLoading && (
+                <div className="schedule-preview schedule-prefill-note">
+                  {prefillUnavailable === 'missing-identity' ? (
+                    <>This legacy task&rsquo;s playbook source was not recorded. Select a replacement before saving.</>
+                  ) : (
+                    <>The exact source for{prefill?.name ? <> <strong> {prefill.name}</strong></> : ' this playbook'} is no longer available. Select a replacement before saving.</>
+                  )}
+                </div>
+              )}
+
+              {playbooksLoading && <div className="schedule-preview">Loading playbooks…</div>}
+              {!playbooksLoading && playbooks.length === 0 && catalogCwd.trim() && (
+                <div className="schedule-preview">No playbooks found in <code>{catalogCwd}</code>.</div>
+              )}
+              {fieldErrors.playbook && <div className="schedule-field-error">{fieldErrors.playbook}</div>}
+
+              <PlaybookParameterForm
+                playbook={selectedPlaybook}
+                values={parameterValues}
+                onChange={(paramName, value) => setParameterValues((prev) => ({ ...prev, [paramName]: value }))}
+              />
+              {fieldErrors.parameters && <div className="schedule-field-error">{fieldErrors.parameters}</div>}
+
+              <AgentTypeSelector
+                value={agentType}
+                onChange={setAgentType}
+                options={agentOptions}
+                defaultOptionLabel={
+                  defaultAgentType
+                    ? `Server default (${defaultAgentType})`
+                    : 'Server default'
+                }
+                roundRobinIndex={roundRobinIndex}
+              />
+
+              <label className="schedule-enable-checkbox">
+                <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+                Start enabled
+              </label>
+
+              {preview && (
+                <div className="schedule-preview">
+                  <div>{preview.cronDescription}</div>
+                  <div>Timezone: {preview.timezone}</div>
+                  <div>Next runs: {preview.nextRuns.map((item) => formatScheduleRelativeTime(item)).join(', ')}</div>
+                </div>
+              )}
+
+              {formError && <div className="settings-error">{formError}</div>}
+
+              <div className="dialog-actions">
+                <button type="submit" className="btn-primary" disabled={!selectedPlaybook}>
+                  Save Schedule
+                </button>
+              </div>
+            </form>
+          )}
+
+          {showInlineList && schedules.length > 0 && (
+            <div className="r3-sched-search-row">
+              <label className="schedule-form-field" style={{ flex: 1, minWidth: 0 }}>
+                <span>Search schedules</span>
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setVisibleLimit(DEFAULT_DIALOG_VISIBLE_SCHEDULES);
+                  }}
+                  placeholder="Name, playbook, or working directory"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              {searchQuery.length > 0 && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setVisibleLimit(DEFAULT_DIALOG_VISIBLE_SCHEDULES);
+                    searchInputRef.current?.focus();
+                  }}
+                >
+                  Clear search
+                </button>
+              )}
+            </div>
+          )}
+
+          {showInlineList && (
+            <div className="schedule-list">
+              {schedules.length === 0 && !showCreate && (
+                <div className="schedule-empty">
+                  No schedules yet. Create one from an existing playbook.
+                </div>
+              )}
+              {schedules.length > 0 && (
+                <div role="status" aria-live="polite">
+                  {visibleSchedules.length === 0 ? (
+                    <div className="schedule-empty">No schedules match your search.</div>
+                  ) : null}
+                </div>
+              )}
+              {visibleSchedules.length > 0 && (
+                <div className="r3-sched-pagination" data-testid="schedules-dialog-pagination-bar">
+                  <span className="r3-sched-pagination__summary" data-testid="schedules-dialog-visible-summary">
+                    {`Showing ${displayedSchedules.length} of ${visibleSchedules.length}`}
+                  </span>
+                  {remainingSchedulesCount > 0 && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      data-testid="schedules-dialog-show-more-btn"
+                      onClick={() => setVisibleLimit((prev) => prev + DIALOG_VISIBLE_SCHEDULES_STEP)}
+                    >
+                      {`Show next ${nextBatchSize}`}
+                    </button>
+                  )}
+                </div>
+              )}
+              {displayedSchedules.map((schedule) => {
+                const rollup = rollupsById.get(schedule.id);
+                const rollupLine = rollup ? formatScheduleRollupLine(rollup) : null;
+                const pauseMeta = getSchedulePauseBadgeMeta(schedule);
+                const failCount = schedule.consecutiveFailures ?? 0;
+                const matchesPlaybook = Boolean(normalizedQuery)
+                  && schedule.playbook.path.toLowerCase().includes(normalizedQuery);
+                const matchesCwd = Boolean(normalizedQuery)
+                  && schedule.cwd.toLowerCase().includes(normalizedQuery);
+                const rowClasses = [
+                  'schedule-manager-row',
+                  schedule.enabled ? '' : 'paused',
+                  pauseMeta?.category === 'timeout_paused' ? 'timeout-paused' : '',
+                  pauseMeta?.category === 'auth_outage' ? 'auth-outage' : '',
+                ].filter(Boolean).join(' ');
+                return (
+                  <div key={schedule.id} className={rowClasses}>
+                    <div className="schedule-manager-main">
+                      <div className="r3-sched-row-title-line">
+                        <div className="schedule-manager-title">{schedule.name}</div>
+                        {failCount > 0 && (
+                          <span
+                            className="r3-sched-fail-chip tnum"
+                            data-testid={`dialog-schedule-fail-count-${schedule.id}`}
+                            title={`${failCount} consecutive failure${failCount === 1 ? '' : 's'}`}
+                          >
+                            {`fail×${failCount}`}
+                          </span>
+                        )}
+                      </div>
+                      {(matchesPlaybook || matchesCwd) && (
+                        <div className="schedule-manager-meta">
+                          {matchesPlaybook && <span>Playbook: {schedule.playbook.path}</span>}
+                          {matchesCwd && <span>Working directory: {schedule.cwd}</span>}
+                        </div>
+                      )}
+                      <div className="schedule-manager-meta">
+                        <span className="schedule-manager-agent">{scheduleAgentLabel(schedule)}</span>
+                        <span>{schedule.cronDescription}</span>
+                        <span>Next: {scheduleNextRunLabel(schedule)}</span>
+                        <span>{quotaLabel(schedule)}</span>
+                        <span>Last: {latestExecutionLabel(schedule)}</span>
+                        {pauseMeta?.category === 'timeout_paused' && (
+                          <span>Timeout-paused</span>
+                        )}
+                        {schedule.latestExecution?.taskId && (
+                          <ScheduleTaskRef
+                            taskId={schedule.latestExecution.taskId}
+                            agents={agents}
+                            onOpen={(agent) => {
+                              selectAgent(agent.agentId, agent.taskId);
+                              handleClose();
+                            }}
+                          />
+                        )}
+                      </div>
+                      {rollup && rollupLine && (
+                        <div
+                          className="schedule-manager-meta schedule-manager-roi"
+                          title={scheduleRollupTooltip(rollup)}
+                          aria-description={scheduleRollupTooltip(rollup)}
+                        >
+                          {rollupLine}
+                        </div>
+                      )}
+                      {schedule.executionLedger.length > 0 && (
+                        <div className="schedule-ledger">
+                          {schedule.executionLedger.slice(-SCHEDULE_LIST_LEDGER_ENTRIES).reverse().map((entry) => {
+                            const entryTitle = [
+                              entry.message,
+                              entry.scheduledFor ? `Scheduled for ${entry.scheduledFor}` : '',
+                            ].filter(Boolean).join(' · ') || undefined;
+                            return (
+                              <div key={entry.id} className="schedule-ledger-entry" title={entryTitle}>
+                                <span className="schedule-ledger-time">{formatScheduleRelativeTime(entry.completedAt ?? entry.evaluatedAt)}</span>
+                                <span>{ledgerSummary(entry)}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                    <div className="schedule-manager-actions">
+                      <button
+                        type="button"
+                        className={`btn-secondary${!schedule.enabled && schedule.stopReason !== 'trigger_limit_reached' ? ' teal' : ''}`}
+                        onClick={() => toggleEnabled(schedule)}
+                        disabled={schedule.stopReason === 'trigger_limit_reached'}
+                      >
+                        {schedule.stopReason === 'trigger_limit_reached' ? 'Exhausted' : (schedule.enabled ? 'Pause' : 'Resume')}
+                      </button>
+                      <button type="button" className="btn-secondary" onClick={() => runNow(schedule)}>
+                        Run Now
+                      </button>
+                      <button type="button" className="btn-secondary danger" onClick={() => setPendingDelete(schedule)}>
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
+
+        {pendingResume && (
+          <ConfirmDialog
+            title="Resume Timeout-Paused Schedule"
+            message={`"${pendingResume.name}" is timeout-paused${(pendingResume.consecutiveFailures ?? 0) > 0 ? ` (fail×${pendingResume.consecutiveFailures})` : ''}. Confirm the timeout cause is resolved before resuming.`}
+            confirmLabel="Confirm Resume"
+            confirmClass="btn-primary"
+            onConfirm={confirmResume}
+            onClose={() => setPendingResume(null)}
+          />
+        )}
 
         {pendingDelete && (
           <ConfirmDialog

@@ -513,11 +513,11 @@ function buildOutcomeLedger(windowParam: string): OutcomeLedgerResponse {
     byAgent: [
       {
         agentType: 'claude-code',
-        taskCount: 3,
+        taskCount: 4,
         completedTaskCount: 1,
         terminalTaskCount: 2,
         completionRate: 0.5,
-        totalKnownCostUsd: 25.05,
+        totalKnownCostUsd: 29.35,
         costCoverage: 1,
         medianDurationMs: 240_000,
         p95DurationMs: 420_000,

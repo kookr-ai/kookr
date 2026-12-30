@@ -145,6 +145,30 @@ export interface UnboundCodexAggregate {
   };
 }
 
+/**
+ * Integer-cent partition of priced spend into settled (terminal) vs live
+ * (non-terminal / in-flight) tasks, explaining parity deltas against
+ * terminal-only ledgers without floating-point subtraction drift.
+ */
+export interface CostComparisonReconciliation {
+  /** ISO timestamp matching `CostComparisonResponse.scannedAt`. */
+  asOf: string;
+  /** Integer cents summed across priced terminal tasks via `Math.round(usd * 100)`. */
+  settledCents: number;
+  /** Integer cents summed across priced non-terminal tasks via `Math.round(usd * 100)`. */
+  liveCents: number;
+  /** Integer cents for the aggregate priced total (`Math.round(aggregateUsd * 100)`). */
+  totalCents: number;
+  /** Rounding residual in integer cents: `totalCents - (settledCents + liveCents)`. */
+  residualCents: number;
+  /** Count of priced terminal (settled) tasks contributing to `settledCents`. */
+  settledTaskCount: number;
+  /** Count of priced non-terminal (live/in-flight) tasks contributing to `liveCents`. */
+  liveTaskCount: number;
+  /** Task IDs of priced live/in-flight tasks excluded from `settledCents`. */
+  liveIds: string[];
+}
+
 export interface CostComparisonResponse {
   scannedAt: string;
   scanDurationMs: number;
@@ -153,6 +177,8 @@ export interface CostComparisonResponse {
   perTask: PerTaskRow[];
   notes: CostComparisonNote[];
   coverage?: CostComparisonCoverage;
+  /** Optional — integer-cent reconciliation between settled, live, and aggregate totals. */
+  reconciliation?: CostComparisonReconciliation;
   /** Optional — present when the agent filter is "all" or "codex-cli" and at least one orphan rollout was scanned. */
   unboundCodex?: UnboundCodexAggregate;
 }

@@ -2895,6 +2895,12 @@ export function App() {
               send={send}
               expandLiveFriction={operationsFocus === 'live-friction'}
               onClose={closeOperations}
+              onOpenAudioSettings={() => {
+                closeOperations();
+                window.location.hash = '#notifications';
+                setSettingsFocus(undefined);
+                openModal('settings');
+              }}
               outcomeProjects={outcomeScoreboardProjects}
               outcomeLiveTaskIds={liveTaskIds}
               onOpenOutcomeTask={openOutcomeTask}
@@ -3106,6 +3112,11 @@ export function App() {
         <Suspense fallback={null}>
           <SchedulesDialog
             onClose={() => { closeModal(); setSchedulePrefill(null); }}
+            onOpenSchedulesRoute={() => {
+              closeModal();
+              setSchedulePrefill(null);
+              handleSelectRoute('schedules');
+            }}
             prefill={schedulePrefill ?? undefined}
             onCreated={(fromPrefill) => {
               if (!fromPrefill) return;

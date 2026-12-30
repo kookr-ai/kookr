@@ -659,3 +659,197 @@ describe('SchedulesDialog agent label', () => {
     expect(agentLabel()?.textContent).toBe('default');
   });
 });
+
+describe('I-10: SchedulesDialog consolidation, bounds, double-ago fix, ?action=new, and timeout confirm', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    window.history.replaceState(null, '', '/schedules');
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    syncGlobalStore();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/schedules') {
+        return jsonResponse({ revision: 1, schedules: useKookrStore.getState().schedules, status: null });
+      }
+      if (url === '/api/schedules/rollups') return jsonResponse({ rollups: [] });
+      if (url === '/api/schedules/preview') {
+        return jsonResponse({ cronDescription: 'Daily at 09:00', nextRuns: [], timezone: 'UTC' });
+      }
+      if (url.startsWith('/api/playbooks')) return jsonResponse([]);
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, '', '/');
+    document.body.innerHTML = '';
+  });
+
+  test('eliminates double-"ago" phrasing on ledger entries and groups header actions right', async () => {
+    const oldEval = '2026-09-29T00:00:00.000Z';
+    const oldDone = '2026-09-30T00:00:00.000Z';
+    const schedule = makeSchedule({
+      id: 'sched-ledger',
+      executionLedger: [{
+        id: 'ledger-1',
+        scheduleId: 'sched-ledger',
+        trigger: 'manual',
+        decision: 'manual_run',
+        evaluatedAt: oldEval,
+        completedAt: oldDone,
+        outcome: 'cancelled',
+      }],
+    });
+    act(() => {
+      useKookrStore.setState({ schedules: [schedule], serverCwd: '/repo' });
+    });
+    await act(async () => {
+      root.render(<SchedulesDialog onClose={vi.fn()} />);
+    });
+
+    const entryText = container.querySelector('.schedule-ledger-entry')?.textContent ?? '';
+    expect(entryText).toContain('Manual · cancelled');
+    expect((entryText.match(/\bago\b/g) ?? []).length).toBeLessThanOrEqual(1);
+
+    const header = container.querySelector('.r3-sched-dialog-header');
+    expect(header?.children).toHaveLength(2);
+    expect(header?.children[0]?.textContent).toBe('Schedules');
+    expect(header?.children[1]?.classList.contains('r3-sched-dialog-header-actions')).toBe(true);
+    expect(header?.children[1]?.textContent).toContain('Create Schedule');
+  });
+
+  test('caps rendered rows at 25 with Show next 25 pagination', async () => {
+    const many = Array.from({ length: 60 }, (_, idx) => makeSchedule({
+      id: `sched-${idx}`,
+      name: `Schedule ${idx}`,
+    }));
+    act(() => {
+      useKookrStore.setState({ schedules: many, serverCwd: '/repo' });
+    });
+    await act(async () => {
+      root.render(<SchedulesDialog onClose={vi.fn()} />);
+    });
+
+    expect(container.querySelectorAll('.schedule-manager-row')).toHaveLength(25);
+    expect(container.querySelector('[data-testid="schedules-dialog-visible-summary"]')?.textContent).toBe('Showing 25 of 60');
+    const showMore = container.querySelector('[data-testid="schedules-dialog-show-more-btn"]') as HTMLButtonElement;
+    expect(showMore.textContent).toBe('Show next 25');
+    act(() => showMore.click());
+    expect(container.querySelectorAll('.schedule-manager-row')).toHaveLength(50);
+  });
+
+  test('retires duplicate list behind toggle when onOpenSchedulesRoute is supplied without create intent', async () => {
+    const onOpenSchedulesRoute = vi.fn();
+    const onClose = vi.fn();
+    act(() => {
+      useKookrStore.setState({ schedules: [makeSchedule()], serverCwd: '/repo' });
+    });
+    await act(async () => {
+      root.render(<SchedulesDialog onClose={onClose} onOpenSchedulesRoute={onOpenSchedulesRoute} />);
+    });
+
+    expect(container.querySelector('.schedule-manager-row')).toBeNull();
+    const toggle = container.querySelector('[data-testid="schedules-dialog-toggle-list-btn"]') as HTMLButtonElement;
+    act(() => toggle.click());
+    expect(container.querySelectorAll('.schedule-manager-row')).toHaveLength(1);
+
+    const openRouteBtn = container.querySelector('[data-testid="schedules-dialog-open-route-btn"]') as HTMLButtonElement;
+    act(() => openRouteBtn.click());
+    expect(onOpenSchedulesRoute).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  test('clears ?action=new without double-calling onClose when jumping to Schedules view', async () => {
+    window.history.replaceState(null, '', '/schedules?status=paused&action=new#top');
+    const onOpenSchedulesRoute = vi.fn();
+    const onClose = vi.fn();
+    act(() => {
+      useKookrStore.setState({ schedules: [makeSchedule()], serverCwd: '/repo' });
+    });
+    await act(async () => {
+      root.render(<SchedulesDialog onClose={onClose} onOpenSchedulesRoute={onOpenSchedulesRoute} />);
+    });
+
+    const openRouteBtn = container.querySelector('[data-testid="schedules-dialog-open-route-btn"]') as HTMLButtonElement;
+    act(() => openRouteBtn.click());
+    expect(onOpenSchedulesRoute).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?status=paused');
+    expect(window.location.hash).toBe('#top');
+  });
+
+  test('opens create form for ?action=new and clears ?action=new via replaceState on close', async () => {
+    window.history.replaceState(null, '', '/schedules?status=paused&action=new#top');
+    const onClose = vi.fn();
+    act(() => {
+      useKookrStore.setState({ schedules: [makeSchedule()], serverCwd: '/repo' });
+    });
+    await act(async () => {
+      root.render(<SchedulesDialog onClose={onClose} />);
+    });
+
+    expect(container.querySelector('.schedule-create-form')).not.toBeNull();
+    const closeBtn = container.querySelector('.r3-sched-dialog-close') as HTMLButtonElement;
+    act(() => closeBtn.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe('?status=paused');
+    expect(window.location.hash).toBe('#top');
+  });
+
+  test('shows fail×N chip and requires confirmation before resuming a timeout-paused schedule', async () => {
+    const timeoutPaused = makeSchedule({
+      id: 'sched-timeout',
+      name: 'Timeout Job',
+      enabled: false,
+      operatorHold: true,
+      holdSource: 'daemon',
+      stopReason: 'consecutive_failures',
+      consecutiveFailures: 3,
+      latestExecution: {
+        executionToken: 'tok-timeout',
+        evaluatedAt: '2026-12-01T00:00:00.000Z',
+        trigger: 'cron',
+        outcome: 'cancelled',
+        terminalReason: {
+          reasonCode: 'timeout',
+          source: 'watchdog',
+          at: '2026-12-01T00:00:00.000Z',
+        },
+      },
+    });
+    act(() => {
+      useKookrStore.setState({ schedules: [timeoutPaused], serverCwd: '/repo' });
+    });
+    await act(async () => {
+      root.render(<SchedulesDialog onClose={vi.fn()} />);
+    });
+    fetchMock.mockClear();
+
+    expect(container.querySelector('[data-testid="dialog-schedule-fail-count-sched-timeout"]')?.textContent).toBe('fail×3');
+    const resumeBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Resume')!;
+    act(() => resumeBtn.click());
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const confirmDialog = document.querySelector('.confirm-dialog')!;
+    expect(confirmDialog.textContent).toContain('fail×3');
+    const confirmBtn = Array.from(confirmDialog.querySelectorAll('button')).find((b) => b.textContent === 'Confirm Resume')!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+    expect(fetchMock).toHaveBeenCalledWith('/api/schedules/sched-timeout', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    });
+  });
+});
