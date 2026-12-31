@@ -830,10 +830,13 @@
     gap: 8px;
   }
 
-  .pm-auto-update__label {
+  /* Match `.dialog label` specificity so legacy column-stacking does not inflate plugin rows. */
+  .dialog .pm-auto-update__label {
     display: inline-flex;
+    flex-direction: row;
     align-items: center;
     gap: 6px;
+    margin-bottom: 0;
     color: var(--text-v2-muted);
   }
 
