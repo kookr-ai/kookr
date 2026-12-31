@@ -397,6 +397,32 @@ describe('bin/nb.js — per-change git auto-commit (Objective C)', () => {
     expect(nb(['describe', 'patcher']).code).toBe(0);
     const countAfter = Number(git(['count-objects']).match(/(\d+) objects/)?.[1] ?? '0');
     expect(countAfter).toBe(countBefore);
+
+    // Fallback path: verify `:(exclude).nb-git.lock` magic pathspecs actually work with
+    // GIT_LITERAL_PATHSPECS=0 and exclude transient lock dirs (whereas =1 exits 128).
+    writeFileSync(join(dir, 'extra.md'), '+1\tanother change\n');
+    mkdirSync(join(dir, '.nb-git.lock'), { recursive: true });
+    writeFileSync(join(dir, '.nb-git.lock', 'owner'), '123.abc');
+    const dryMagic = spawnSync(
+      'git',
+      ['-C', dir, 'add', '--dry-run', '-A', '--', '.', ':(exclude).nb-git.lock', ':(exclude).nb-git.lock.stale.*'],
+      { env: { ...cleanGitEnv(), GIT_LITERAL_PATHSPECS: '0' }, encoding: 'utf-8' },
+    );
+    expect(dryMagic.status).toBe(0);
+    expect(dryMagic.stdout).toContain('extra.md');
+    expect(dryMagic.stdout).not.toContain('.nb-git.lock');
+    rmSync(join(dir, '.nb-git.lock'), { recursive: true, force: true });
+
+    // Inherited GIT_LITERAL_PATHSPECS=1 is scrubbed by cleanGitEnv().
+    const rFallback = nb(['add', 'patcher', 'fallback test lesson'], {
+      GIT_LITERAL_PATHSPECS: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_SYSTEM: '/dev/null',
+    });
+    expect(rFallback.code).toBe(0);
+    expect(git(['status', '--porcelain'])).toContain('?? extra.md');
+    expect(git(['show', '--name-only', '--format=', 'HEAD'])).toBe('patcher.md');
+    expect(git(['ls-files'])).not.toContain('.nb-git.lock');
   });
 
   test('the commit subject names the first operand, never a flag', () => {

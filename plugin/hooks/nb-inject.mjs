@@ -516,7 +516,7 @@ function checkBackupHealth(env = process.env, nowMs = Date.now()) {
     const dirty = Number.parseInt(match[4], 10);
     if (!Number.isFinite(commitRc) || !Number.isFinite(pushRc) || !Number.isFinite(dirty) || dirty < 0) return '';
     if (commitRc !== 0 || pushRc !== 0) {
-      const safeLogPath = join(nbDir, '.nb-backup.log').replace(/[\x00-\x1f\x7f]/g, '?');
+      const safeLogPath = join(nbDir, '.nb-backup.log').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '?');
       const fileWord = dirty === 1 ? 'file' : 'files';
       return `Backup warning: your notebook has not saved changes cleanly (last backup failed on ${date}; ${dirty} unsaved ${fileWord}). Check ${safeLogPath}.\n`;
     }

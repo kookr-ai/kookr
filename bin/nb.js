@@ -22,7 +22,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
-import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 
@@ -53,7 +53,11 @@ const NESTED_GIT_ENV_VARS = [
   'GIT_CONFIG_COUNT',
   'GIT_CONFIG_PARAMETERS',
   'GIT_DIR',
+  'GIT_GLOB_PATHSPECS',
+  'GIT_ICASE_PATHSPECS',
   'GIT_INDEX_FILE',
+  'GIT_LITERAL_PATHSPECS',
+  'GIT_NOGLOB_PATHSPECS',
   'GIT_OBJECT_DIRECTORY',
   'GIT_PREFIX',
   'GIT_WORK_TREE',
@@ -325,6 +329,33 @@ async function withGitLock(dir, fn) {
  * `.git/objects/` on every `nb` call). Returns a `Map<relPath, sha256|'missing'>`,
  * or `null` when it cannot be computed.
  */
+function hashRegularFile(full, size) {
+  const MAX_BYTES = 16 * 1024 * 1024;
+  if (size > MAX_BYTES) return `oversized:${size}`;
+  let fd;
+  try {
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+    fd = openSync(full, flags);
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || fst.size > MAX_BYTES) return `nonfile:${fst.mode}:${fst.size}`;
+    const h = createHash('sha256');
+    const buf = Buffer.alloc(65536);
+    let total = 0;
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, total);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_BYTES) return `oversized:${total}`;
+      h.update(buf.subarray(0, n));
+    }
+    return h.digest('hex');
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* best-effort */ }
+    }
+  }
+}
+
 function snapshotWorkingTree(dir) {
   try {
     const run = gitIn(dir, { GIT_OPTIONAL_LOCKS: '0' });
@@ -337,9 +368,9 @@ function snapshotWorkingTree(dir) {
       try {
         const st = lstatSync(full);
         if (st.isFile()) {
-          snap.set(rel, createHash('sha256').update(readFileSync(full)).digest('hex'));
+          snap.set(rel, hashRegularFile(full, st.size));
         } else if (st.isSymbolicLink()) {
-          snap.set(rel, `symlink:${createHash('sha256').update(String(st.size)).digest('hex')}`);
+          snap.set(rel, `symlink:${createHash('sha256').update(readlinkSync(full)).digest('hex')}`);
         } else {
           snap.set(rel, `other:${st.mode}`);
         }
@@ -382,7 +413,7 @@ async function autoCommit(dir, argv, before) {
         // `git add` fails on a path that is neither on disk nor in the index (a shelf git
         // never saw, emptied and deleted by `nb move`), and that would lose the whole commit.
         const inIndex = new Set(run(['ls-files', '-z', '--', ...differ]).split('\0'));
-        const addable = differ.filter((p) => inIndex.has(p) || existsSync(join(dir, p)));
+        const addable = differ.filter((p) => inIndex.has(p) || lstatOrNull(join(dir, p)) !== null);
         if (addable.length === 0) return;
         run(['add', '-A', '--', ...addable]);
         const changed = run(['diff', '--cached', '--name-only', '-z', '--no-renames', '--', ...addable])
@@ -391,18 +422,28 @@ async function autoCommit(dir, argv, before) {
         if (changed.length === 0) return; // nothing this call changed is left to commit
         pathspec = ['--', ...changed];
       } else {
-        run(['add', '-A', '--', '.', ':(exclude).nb-git.lock', ':(exclude).nb-git.lock.stale.*']);
+        // Fallback path uses `:(exclude)` pathspec magic, so disable literal pathspecs.
+        const runMagic = gitIn(dir, { GIT_LITERAL_PATHSPECS: '0' });
+        runMagic(['add', '-A', '--', '.', ':(exclude).nb-git.lock', ':(exclude).nb-git.lock.stale.*']);
         try {
           run(['diff', '--cached', '--quiet']);
           return;
         } catch (e) {
-          if (e?.status !== 1) return;
+          if (e?.status !== 1) {
+            try { run(['reset', '-q']); } catch { /* fail-open */ }
+            return;
+          }
         }
       }
       const cmd = (argv[0] ?? '').trim();
       const shelf = (firstOperand(argv) ?? '').trim();
       const msg = `nb ${cmd}${shelf ? ` ${shelf}` : ''}`.slice(0, 72);
-      run(['commit', '--quiet', '-m', msg, ...(merging ? [] : pathspec)]);
+      try {
+        run(['commit', '--quiet', '-m', msg, ...(merging ? [] : pathspec)]);
+      } catch (e) {
+        try { run(['reset', '-q']); } catch { /* fail-open */ }
+        throw e;
+      }
     } catch {
       /* fail-open: never fail an nb call because the backup commit failed */
     }

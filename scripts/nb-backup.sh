@@ -43,6 +43,8 @@
 #                            the straggler commit (default 12).
 #   NB_BACKUP_DIGEST         "0" disables writing the plain-English 24h postcard
 #                            $NB_DIR/.nb-digest.txt after backup (default enabled).
+#   NB_BACKUP_LOCK           explicit lock file path override (default uses
+#                            ${XDG_RUNTIME_DIR:-$NB_DIR}/.nb-backup.lock).
 #   NB_BACKUP_PRINT_DIGEST   "1" prints the postcard to stdout even on healthy
 #                            non-TTY cron runs (default off).
 # LOGS
@@ -88,7 +90,7 @@ case "${NB_DIR:-}" in
   "~") NB_DIR="$HOME" ;;
   "~/"*) NB_DIR="$HOME/${NB_DIR#\~/}" ;;
 esac
-NB_DIR="${NB_DIR:-${HOME}/.agent-notebook/notebooks}"
+NB_DIR="${NB_DIR:-${HOME}/.kookr/notebooks}"
 
 if [ ! -e "${NB_DIR}/.git" ]; then
     echo "nb-backup: ${NB_DIR} is not a git repo — nothing to back up." >&2
