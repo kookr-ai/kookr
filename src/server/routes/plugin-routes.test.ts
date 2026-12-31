@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { mkdtemp, rm, mkdir, writeFile, chmod, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { registerPluginRoutes } from './plugin-routes.js';
 import { registerPluginAutoUpdateRoutes } from './plugin-auto-update-routes.js';
+import * as readModel from '../plugin-manager/read-model.js';
 import type { TaskStore } from '../../core/tasks.js';
 import type { DeployRouteDeps } from './shared.js';
 import { PluginMutationService } from '../plugin-manager/mutation-service.js';
@@ -170,6 +171,29 @@ describe('GET /api/plugins', () => {
     expect(afterMutate.headers.get('X-Kookr-Cache')).toBe('miss');
     const body = (await afterMutate.json()) as PluginsReadModel;
     expect(body.plugins.find((p) => p.id === 'stripe@anthropic-plugin-directory')?.enablement).toBe('disabled');
+  });
+
+  it('returns 503 with error body on read failure without caching it', async () => {
+    env = await setup([
+      { id: 'stripe@anthropic-plugin-directory', version: '0.11.40', scope: 'user', enabled: true },
+    ]);
+    const app = makeApp(env);
+    const spy = vi.spyOn(readModel, 'assembleManagedPlugins').mockRejectedValueOnce(new Error('registry unavailable'));
+    try {
+      const failed = await app.request('/api/plugins');
+      expect(failed.status).toBe(503);
+      expect(failed.headers.get('X-Kookr-Cache')).toBe('miss');
+      expect(failed.headers.get('X-Kookr-Fetched-At')).toBeTruthy();
+      expect(await failed.json()).toEqual({ error: 'registry unavailable' });
+
+      const recovered = await app.request('/api/plugins');
+      expect(recovered.status).toBe(200);
+      expect(recovered.headers.get('X-Kookr-Cache')).toBe('miss');
+      const body = (await recovered.json()) as PluginsReadModel;
+      expect(body.plugins.map((p) => p.id)).toEqual(['stripe@anthropic-plugin-directory']);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

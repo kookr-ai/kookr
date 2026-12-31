@@ -270,11 +270,12 @@ export function registerPluginRoutes(app: Hono, deps: DeployRouteDeps): void {
       c.header('X-Kookr-Fetched-At', result.fetchedAt);
       return c.json<PluginsReadModel>(result.value);
     } catch (err) {
-      // Degrade without caching the failure: an empty fleet is a legible "nothing installed" state.
+      // Surface read failures as 503 without caching them so the client can tell
+      // a broken read apart from an empty fleet and the next request retries.
       console.error(`[plugins] read model failed home=${hookHomeDir}: ${errorMessage(err)}`);
       c.header('X-Kookr-Cache', bypass ? 'bypass' : 'miss');
       c.header('X-Kookr-Fetched-At', new Date().toISOString());
-      return c.json<PluginsReadModel>({ plugins: [], toolkit: null });
+      return c.json<PluginActionError>({ error: errorMessage(err) }, 503);
     }
   });
 
