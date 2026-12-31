@@ -9,6 +9,7 @@ import { getToolkitStatus, installToolkitPlugin } from '../api/index.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useEscapeToClose } from '../hooks/useEscapeToClose.js';
 import { ModalPortal } from './ModalPortal.js';
+import { Icon } from './ui/index.js';
 
 export const PLUGIN_INSTALL_DISMISS_KEY = 'kookr-plugin-install-banner-dismissed';
 
@@ -90,7 +91,7 @@ function PluginInstallConfirmDialog({
         </ul>
 
         <div className="toolkit-safety">
-          <span>🛡</span>
+          <Icon name="shield" size={16} />
           <span>
             Safe by default. Kookr snapshots <code>~/.claude/plugins</code> before installing
             and rolls it back automatically if the install fails.

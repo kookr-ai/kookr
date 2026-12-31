@@ -23,8 +23,8 @@ import type {
 import type { PausedSchedulesStatus, TaskGitHub } from '../../store/store-types.js';
 import type { NeedsYou } from '../../store/needs-you.js';
 import {
+  PAUSED_SCHEDULES_TITLE_MAX_NAMES,
   formatPausedSchedulesLabel,
-  formatPausedSchedulesTitle,
   shouldShowPausedSchedulesPill,
 } from '../paused-schedules-pill.js';
 import { shouldNotifyInboxLiveForward } from '../insights/detector-quarantine.js';
@@ -714,7 +714,13 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
 
   // 7. Paused schedules (read-only notice; never offers auto-resume).
   if (shouldShowPausedSchedulesPill(input.pausedSchedules) && input.pausedSchedules) {
-    const count = input.pausedSchedules.schedulesPausedByFailure.length;
+    const rows = input.pausedSchedules.schedulesPausedByFailure;
+    const count = rows.length;
+    const shown = rows
+      .slice(0, PAUSED_SCHEDULES_TITLE_MAX_NAMES)
+      .map((row) => `${row.name} (fail×${row.consecutiveFailures})`);
+    const remaining = count - shown.length;
+    if (remaining > 0) shown.push(`+${remaining} more`);
     items.push({
       id: 'schedule:paused',
       source: 'schedule',
@@ -723,7 +729,7 @@ export function buildUnifiedInboxItems(input: UnifiedInboxInput): UnifiedInboxRe
       urgencyRank: 30,
       timestampMs: nowMs,
       title: formatPausedSchedulesLabel(input.pausedSchedules),
-      summary: formatPausedSchedulesTitle(input.pausedSchedules),
+      summary: `After consecutive failures: ${shown.join(' · ')}`,
       projectLabel: 'schedules',
       isGlobal: true,
       riskLevel: 'elevated',

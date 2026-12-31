@@ -14,6 +14,9 @@ import type {
   AutoUpdateSurface,
   AutoUpdateActionResult,
   AutoUpdateActionError,
+  FleetStatus,
+  LoadoutDesiredState,
+  ScopedLoadoutLevel,
 } from '../../shared/contracts/plugins.js';
 import type {
   PluginInstallResult,
@@ -21,7 +24,21 @@ import type {
   PluginVersionStatus,
 } from '../../shared/contracts/plugin-version.js';
 
-export type PluginsFetchResult = ApiResult<PluginsReadModel> & { fetchedAt: string | null };
+/** Error payload returned when `GET /api/plugins` responds non-2xx (for example HTTP 503). */
+export interface PluginsReadError {
+  error: string;
+}
+
+/** Wire shape returned by `GET /api/plugins/loadouts` (mirrors `LoadoutStore.read()`). */
+export interface PluginLoadoutsData {
+  version: number;
+  levels: Record<ScopedLoadoutLevel, Record<string, LoadoutDesiredState>>;
+}
+
+export type PluginsFetchResult = ApiResult<PluginsReadModel> & {
+  fetchedAt: string | null;
+  errorMessage: string | null;
+};
 
 let inFlightPlugins: Promise<PluginsFetchResult> | null = null;
 
@@ -61,9 +78,13 @@ export function getPluginsWithMeta(fresh = false): Promise<PluginsFetchResult> {
   const path = fresh ? '/api/plugins?fresh=1' : '/api/plugins';
   const promise = (async (): Promise<PluginsFetchResult> => {
     const res = await apiFetch(path);
-    const body = (await res.json()) as PluginsReadModel;
+    const body = (await res.json()) as PluginsReadModel & Partial<PluginsReadError>;
     const fetchedAt = res.headers?.get?.('X-Kookr-Fetched-At') ?? null;
-    return { ok: res.ok, status: res.status, body, fetchedAt };
+    const errorMessage =
+      !res.ok && typeof body?.error === 'string' && body.error.trim().length > 0
+        ? body.error.trim()
+        : null;
+    return { ok: res.ok, status: res.status, body, fetchedAt, errorMessage };
   })();
   if (fresh) return promise;
   const tracked = promise.finally(() => {
@@ -128,6 +149,16 @@ export function ownSessionInstall(
 /** Read the config-epoch reload-drift surface (RFC "Surfacing reload drift"). */
 export function getConfigDrift(): Promise<ConfigDriftSurface> {
   return getJson<ConfigDriftSurface>('/api/plugins/config-drift');
+}
+
+/** Read the fleet plugin set status (`GET /api/plugins/fleet`). */
+export function getFleetStatus(): Promise<FleetStatus> {
+  return getJson<FleetStatus>('/api/plugins/fleet');
+}
+
+/** Read scoped plugin loadout overrides (`GET /api/plugins/loadouts`). */
+export function getPluginLoadouts(): Promise<PluginLoadoutsData> {
+  return getJson<PluginLoadoutsData>('/api/plugins/loadouts');
 }
 
 /** Project a fleet `ManagedPlugin` row down to the toolkit badge's `PluginVersionStatus`. */

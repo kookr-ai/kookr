@@ -99,7 +99,8 @@ import { countUnpricedLiveAgents } from './components/insights/insights-metrics.
 import { formatResetTime } from './components/QuotaRows.js';
 import { useOperatorAsks } from './store/operator-asks.js';
 import { useLucyPermission } from './store/lucy-permission.js';
-import { useSystemAttentionReasons } from './components/SystemStatusDetails.js';
+import { useResourceStatusStale, useSystemAttentionReasons } from './components/SystemStatusDetails.js';
+import { useFleetVitalsStale } from './components/FleetVitals.js';
 import {
   createGChordController,
   isBannedKillChord,
@@ -246,6 +247,12 @@ const MIN_TERMINAL_RESERVE_PX = 480;
 // (#3561 slice 5a) is wider; the difference comes off the findings panel, not
 // the terminal (styles.css caps the rendered width the same way).
 const ICON_RAIL_WIDTH_PX = 52;
+
+function openExternalHttpUrl(url: string | undefined): boolean {
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  window.open(url, '_blank', 'noopener,noreferrer');
+  return true;
+}
 
 function quotedTaskLabel(label: string): string {
   const trimmed = label.trim();
@@ -601,7 +608,21 @@ export function App() {
     model?: string;
     hardCapUsd?: number | null;
   } | null>(null);
-  const [quietMode, setQuietMode] = useState(false);
+  const [quietMode, setQuietMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('kookr-inbox-quiet-mode') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      if (quietMode) localStorage.setItem('kookr-inbox-quiet-mode', 'true');
+      else localStorage.removeItem('kookr-inbox-quiet-mode');
+    } catch {
+      // Ignore storage quota/privacy failures; in-memory state still updates.
+    }
+  }, [quietMode]);
   const [verifiedTaskIds, setVerifiedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const markTaskVerified = useCallback((taskId: string | undefined) => {
     if (!taskId) return;
@@ -797,6 +818,7 @@ export function App() {
     terminalFocusMode,
     setNarrowTab,
     toggleTerminalFocusMode,
+    setTerminalFocusMode,
     cleanupVerdicts,
     cleanupVerdictsError,
     cleanupVerdictsRefreshing,
@@ -811,6 +833,8 @@ export function App() {
     playbooksCheckoutMissing,
     circuitBreakers,
     resourceStatus,
+    resourceWatchdog,
+    fleetVitals,
     quotaStatus,
     bypassAllPermissions,
     serverCwd,
@@ -850,6 +874,7 @@ export function App() {
     terminalFocusMode: state.terminalFocusMode,
     setNarrowTab: state.setNarrowTab,
     toggleTerminalFocusMode: state.toggleTerminalFocusMode,
+    setTerminalFocusMode: state.setTerminalFocusMode,
     cleanupVerdicts: state.cleanupVerdicts,
     cleanupVerdictsError: state.cleanupVerdictsError,
     cleanupVerdictsRefreshing: state.cleanupVerdictsRefreshing,
@@ -864,6 +889,8 @@ export function App() {
     playbooksCheckoutMissing: state.playbooksCheckoutMissing,
     circuitBreakers: state.circuitBreakers,
     resourceStatus: state.resourceStatus,
+    resourceWatchdog: state.resourceWatchdog,
+    fleetVitals: state.fleetVitals,
     quotaStatus: state.quotaStatus,
     bypassAllPermissions: state.bypassAllPermissions,
     serverCwd: state.serverCwd,
@@ -872,6 +899,8 @@ export function App() {
   const operatorAsks = useOperatorAsks();
   const lucyPermission = useLucyPermission();
   const systemAttentionReasons = useSystemAttentionReasons();
+  const resourceStale = useResourceStatusStale();
+  const vitalsStale = useFleetVitalsStale();
 
   useEffect(() => {
     let cancelled = false;
@@ -2393,6 +2422,11 @@ export function App() {
     void useRuntimeBreakerStore.getState().hydrateFromServer();
   }, []);
   const detectorFireRateHigh = anomalyTelemetry.detectorFireRateHigh;
+  const freshCpuPercent = !resourceStale
+    ? resourceStatus?.host.cpuUsagePercent ?? (!vitalsStale ? fleetVitals?.machine.cpuUsagePercent ?? null : null)
+    : (!vitalsStale ? fleetVitals?.machine.cpuUsagePercent ?? null : null);
+  const freshVramPercent = !vitalsStale ? fleetVitals?.machine.gpu?.memoryUsedPercent ?? null : null;
+  const watchdogPressure = Boolean(resourceWatchdog?.enabled === false && resourceWatchdog.pressureWhileDisabled);
   const unpricedLiveAgents = useMemo(() => countUnpricedLiveAgents(agents), [agents]);
   const footerQuotaSummary = useMemo(() => {
     if (quotaStatus?.sevenDay && Number.isFinite(quotaStatus.sevenDay.utilization)) {
@@ -2548,11 +2582,20 @@ export function App() {
       onClearProjectScope={clearProjectFilter}
       connected={connected}
       attentionReasons={systemAttentionReasons}
+      watchdogPressure={watchdogPressure}
+      cpuPercent={freshCpuPercent}
+      vramPercent={freshVramPercent}
       detectorFireRateHigh={detectorFireRateHigh}
       quietMode={quietMode}
       onToggleQuietMode={setQuietMode}
       onOpenLucyPolicy={() => { setSettingsFocus(undefined); openModal('settings'); }}
       onOpenAuditLog={(ref) => openAuditLog(ref, 'all')}
+      onOpenSystem={() => handleSelectRoute('system')}
+      onSecondaryItemAction={(item) => {
+        if (item.secondaryActionLabel === 'Open PR') {
+          openExternalHttpUrl(item.url);
+        }
+      }}
       onOpenItem={(item) => {
         if (item.source === 'relay') {
           setSettingsFocus('relayConnection');
@@ -2560,11 +2603,47 @@ export function App() {
           return;
         }
         if (item.source === 'breaker') {
-          setActiveRoute('system');
+          handleSelectRoute('system');
           return;
         }
         if (item.source === 'schedule') {
           setActiveRoute('schedules');
+          return;
+        }
+        if (item.source === 'pr') {
+          if (item.primaryActionLabel === 'Open PR') {
+            openExternalHttpUrl(item.url);
+            return;
+          }
+          if (item.agentId && agents.some((a) => a.agentId === item.agentId)) {
+            selectAgent(item.agentId, item.taskId);
+            setActiveRoute('tasks');
+            return;
+          }
+          if (item.taskId) {
+            const match = agents.find((a) => a.taskId === item.taskId);
+            if (match) {
+              selectAgent(match.agentId, match.taskId);
+              setActiveRoute('tasks');
+              return;
+            }
+          }
+          openExternalHttpUrl(item.url);
+          return;
+        }
+        if (item.source === 'coordinator') {
+          if (item.agentId && agents.some((a) => a.agentId === item.agentId)) {
+            selectAgent(item.agentId, item.taskId);
+          } else if (item.taskId) {
+            const match = agents.find((a) => a.taskId === item.taskId);
+            if (match) selectAgent(match.agentId, match.taskId);
+          }
+          if (terminalFocusMode) {
+            setTerminalFocusMode(false);
+          }
+          setActiveRoute('tasks');
+          setCoordinatorExplicitlyOpened(true);
+          setShowCoordinatorFindings(true);
           return;
         }
         if (item.agentId && agents.some((a) => a.agentId === item.agentId)) {
@@ -2577,7 +2656,16 @@ export function App() {
           if (match) {
             selectAgent(match.agentId, match.taskId);
             setActiveRoute('tasks');
+            return;
           }
+        }
+        if (item.source === 'lucy') {
+          setIgnoredInboxIds((prev) => {
+            if (prev.has(item.id)) return prev;
+            const next = new Set(prev);
+            next.add(item.id);
+            return next;
+          });
         }
       }}
       canSnoozeItem={(item) => Boolean(item.agentId && agents.some((a) => a.agentId === item.agentId))}
@@ -3219,6 +3307,7 @@ export function App() {
           <SettingsDialog
             onClose={() => { closeModal(); setSettingsFocus(undefined); }}
             focusField={settingsFocus}
+            onOpenPlugins={() => openModal('pluginManager')}
             onSettingsSaved={(settings) => {
               setShortcutOverrides(settings.shortcutBindings ?? {});
               setSpeakVerbositySnapshot(settings.speakVerbosity);

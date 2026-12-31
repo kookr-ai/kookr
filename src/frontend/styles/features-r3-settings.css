@@ -126,6 +126,37 @@
     display: none;
   }
 
+  .settings-nav-links {
+    display: flex;
+    padding: 0 16px 10px;
+  }
+
+  .settings-nav-links__btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 6px 12px;
+    border: 1px solid var(--border-subtle, #1f2738);
+    border-radius: 8px;
+    background: var(--surface-card, #151b27);
+    color: var(--accent-teal, #2dd4bf);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .settings-nav-links__btn:hover {
+    background: var(--surface-card-hover, #1b2232);
+    border-color: var(--accent-teal, #2dd4bf);
+    color: var(--text-v2-bright, #e8edf5);
+  }
+
+  .settings-nav-links__btn:focus-visible {
+    outline: 2px solid var(--accent-teal, #2dd4bf);
+    outline-offset: 2px;
+  }
+
   .settings-dialog-body {
     flex: 1 1 auto;
     min-height: 0;
@@ -311,6 +342,27 @@
       outline-offset: 2px;
     }
 
+    .settings-nav-links {
+      flex-direction: column;
+      padding: 12px 0 0;
+      margin-top: 4px;
+      border-top: 1px solid var(--border-subtle, #1f2738);
+    }
+
+    .settings-nav-links__btn {
+      width: 100%;
+      justify-content: flex-start;
+      padding: 8px 12px;
+      border-color: transparent;
+      background: transparent;
+    }
+
+    .settings-nav-links__btn:hover {
+      background: var(--surface-card, #151b27);
+      border-color: var(--border-subtle, #1f2738);
+      color: var(--text-v2-bright, #e8edf5);
+    }
+
     /* Absorbed into left vertical nav on desktop. */
     .settings-quick-links {
       display: none;
@@ -344,6 +396,10 @@
     .settings-dialog-tabs .dialog-tab {
       min-height: 44px;
       padding: 8px 14px;
+    }
+
+    .settings-nav-links__btn {
+      min-height: 44px;
     }
 
     .settings-dialog > .settings-dialog-footer {

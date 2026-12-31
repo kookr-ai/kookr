@@ -158,6 +158,8 @@ export type SettingsFocusField = 'maxActiveTasks' | 'quotaHeadroomThreshold' | '
 interface Props {
   onClose: () => void;
   onSettingsSaved?: (settings: ServerSettings) => void;
+  /** Open the Plugins & skills manager dialog from Settings navigation. */
+  onOpenPlugins?: () => void;
   /**
    * If set, the matching input is scrolled into view and focused once
    * settings load. Lets callers deep-link straight to the relevant control
@@ -736,7 +738,7 @@ function getChangedSettingsKeys(
   return changed;
 }
 
-export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) {
+export function SettingsDialog({ onClose, focusField, onSettingsSaved, onOpenPlugins }: Props) {
   const avatarPanel = useAvatarPanelPrefs();
   const availableAgentTypes = useKookrStore((s) => s.availableAgentTypes);
   const serverDefaultAgentType = useKookrStore((s) => s.defaultAgentType);
@@ -1496,6 +1498,17 @@ export function SettingsDialog({ onClose, focusField, onSettingsSaved }: Props) 
                 Maintenance
               </button>
             </div>
+            {onOpenPlugins && (
+              <div className="settings-nav-links" role="group" aria-label="Related tools">
+                <button
+                  type="button"
+                  className="settings-nav-links__btn"
+                  onClick={onOpenPlugins}
+                >
+                  Plugins &amp; skills
+                </button>
+              </div>
+            )}
           </nav>
 
           <div
