@@ -4,7 +4,7 @@
 // INDEX (every shelf + description) into context for every session, or stays
 // silent on an empty store / missing `nb`. It must never fail a session start.
 import { describe, test, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync, chmodSync, readFileSync, existsSync, mkdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -321,5 +321,31 @@ describe('nb-inject --subagent (SubagentStart contract)', () => {
     expect(commands('SubagentStop').some((c) => c.includes('nb-retro'))).toBe(false);
     expect(commands('Stop').some((c) => c.includes('nb-retro'))).toBe(true);
     expect(commands('SessionStart')).toContain('${CLAUDE_PLUGIN_ROOT}/hooks/nb-inject.sh');
+  });
+});
+
+describe('nb-inject — quiet backup smoke alarm', () => {
+  test('stays silent when healthy, warns on stale .git/HEAD.lock and failing .nb-backup.status', () => {
+    seed(['add', 'code-review', 'check off-by-one']);
+    mkdirSync(join(dir, '.git'), { recursive: true });
+    writeFileSync(join(dir, '.nb-backup.status'), '2026-12-30T03:10:00Z\tcommit_rc=0\tpush_rc=0\tdirty=0\n');
+    const healthy = inject();
+    expect(healthy.code).toBe(0);
+    expect(healthy.out).not.toContain('Backup warning:');
+
+    // Failing receipt triggers one plain warning line.
+    writeFileSync(join(dir, '.nb-backup.status'), '2026-12-30T03:10:00Z\tcommit_rc=1\tpush_rc=0\tdirty=4\n');
+    const failing = inject();
+    expect(failing.code).toBe(0);
+    expect(failing.out).toContain('Backup warning: your notebook has not saved changes cleanly (last backup failed on 2026-12-30; 4 unsaved files).');
+
+    // Stale .git/HEAD.lock (>15 min untouched) takes precedence with exact lock path.
+    const lockPath = join(dir, '.git', 'HEAD.lock');
+    writeFileSync(lockPath, '');
+    const oldTime = new Date(Date.now() - 20 * 60 * 1000);
+    utimesSync(lockPath, oldTime, oldTime);
+    const locked = inject();
+    expect(locked.code).toBe(0);
+    expect(locked.out).toContain('Backup warning: a leftover lock file (.git/HEAD.lock, untouched for');
   });
 });

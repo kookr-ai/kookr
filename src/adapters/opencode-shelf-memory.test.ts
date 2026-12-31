@@ -66,7 +66,8 @@ describe('buildShelfLessonsSection', () => {
 
   it('real nb: a planted newest lesson on a large shelf reaches the injected text', async () => {
     let nbOk = true;
-    try { execFileSync('nb', ['--version'], { stdio: 'ignore' }); } catch { nbOk = false; }
+    const probeDir = mkdtempSync(join(tmpdir(), 'oc-nb-probe-'));
+    try { execFileSync('nb', ['--version'], { env: { ...process.env, NB_DIR: probeDir }, stdio: 'ignore' }); } catch { nbOk = false; } finally { rmSync(probeDir, { recursive: true, force: true }); }
     if (!nbOk) return;
     const dir = mkdtempSync(join(tmpdir(), 'oc-nb-big-'));
     try {
@@ -98,7 +99,8 @@ describe('buildShelfLessonsSection', () => {
 
   it('with real nb and two temp shelves, each profile sees only its own marker', async () => {
     let nbOk = true;
-    try { execFileSync('nb', ['--version'], { stdio: 'ignore' }); } catch { nbOk = false; }
+    const probeDir = mkdtempSync(join(tmpdir(), 'oc-nb-probe-'));
+    try { execFileSync('nb', ['--version'], { env: { ...process.env, NB_DIR: probeDir }, stdio: 'ignore' }); } catch { nbOk = false; } finally { rmSync(probeDir, { recursive: true, force: true }); }
     if (!nbOk) return; // nb not installed on this host
     const dir = mkdtempSync(join(tmpdir(), 'oc-nb-'));
     try {

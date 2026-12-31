@@ -18,11 +18,12 @@
 //      to the private remote — see scripts/nb-backup.sh. Fail-open: a git error
 //      never fails the `nb` call (the change is already on disk).
 
+import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 
 // Commands that write the notebook — only these are worth a git commit.
@@ -134,94 +135,278 @@ function autoCommitEnabled(dir) {
   return process.env.NB_GIT_AUTOCOMMIT !== '0' && existsSync(join(dir, '.git'));
 }
 
-/**
- * The git tree id of the files in `dir` right now, ignored files left out, or null
- * when it cannot be computed. It is built in a throwaway index, so the store's own
- * index is never touched. Two equal ids mean no file was added, removed or changed
- * in between.
- */
-function workingTreeId(dir) {
-  let tmp;
+// Shared per-NB_DIR git lock (`.nb-git.lock`) matching scripts/nb-backup.sh and
+// upstream agent-notebook/examples/nb-git-wrapper.mjs so concurrent `nb` calls and
+// the daily backup never collide on `.git/index.lock` or leave stale HEAD locks.
+const GIT_LOCK_WAIT_MS = 12_000;
+const GIT_LOCK_STALE_MS = 95_000;
+const GIT_LOCK_OWNER_FILE = 'owner';
+const GIT_LOCK_REAP_DIR = 'reap';
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function lstatOrNull(path) {
   try {
-    tmp = mkdtempSync(join(tmpdir(), 'nb-index-'));
-    const run = gitIn(dir, { GIT_INDEX_FILE: join(tmp, 'index') });
-    run(['add', '-A']);
-    return run(['write-tree']).trim() || null;
+    return lstatSync(path);
+  } catch {
+    return null;
+  }
+}
+
+function readLockOwner(lock) {
+  const ownerPath = join(lock, GIT_LOCK_OWNER_FILE);
+  let fd;
+  try {
+    if (!lstatSync(ownerPath).isFile()) return null;
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+    fd = openSync(ownerPath, flags);
+    if (!fstatSync(fd).isFile()) return null;
+    const buf = Buffer.alloc(128);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    return buf.toString('utf-8', 0, n).trim() || null;
   } catch {
     return null;
   } finally {
-    if (tmp) rmSync(tmp, { recursive: true, force: true });
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* best-effort */ }
+    }
+  }
+}
+
+function removeLockDir(lock) {
+  try { unlinkSync(join(lock, GIT_LOCK_OWNER_FILE)); } catch { /* none */ }
+  try { rmdirSync(join(lock, GIT_LOCK_REAP_DIR)); } catch { /* none */ }
+  rmdirSync(lock);
+}
+
+function tryStealStaleGitLock(lock, staleMs) {
+  const now = Date.now();
+  const observed = readLockOwner(lock);
+  const st = lstatOrNull(lock);
+  if (!st || !st.isDirectory()) return false;
+  if (observed !== null) {
+    const ost = lstatOrNull(join(lock, GIT_LOCK_OWNER_FILE));
+    if (!ost || !ost.isFile() || now - ost.mtimeMs <= staleMs) return false;
+  } else if (now - st.mtimeMs <= staleMs) {
+    return false;
+  }
+  const preDev = st.dev;
+  const preIno = st.ino;
+  const preBirth = st.birthtimeMs || 0;
+  const reap = join(lock, GIT_LOCK_REAP_DIR);
+  let haveMutex = false;
+  try {
+    mkdirSync(reap);
+    haveMutex = true;
+  } catch (err) {
+    if (err && err.code === 'EEXIST') {
+      const rst = lstatOrNull(reap);
+      if (rst && rst.isDirectory() && Date.now() - rst.mtimeMs > staleMs) {
+        try { rmdirSync(reap); } catch { /* raced */ }
+      }
+    }
+    return false;
+  }
+  try {
+    const st2 = lstatOrNull(lock);
+    if (!st2 || !st2.isDirectory()) return false;
+    if (readLockOwner(lock) !== observed) return false;
+    if (observed !== null) {
+      const ost2 = lstatOrNull(join(lock, GIT_LOCK_OWNER_FILE));
+      if (!ost2 || !ost2.isFile() || Date.now() - ost2.mtimeMs <= staleMs) return false;
+    } else {
+      if (st2.dev !== preDev || st2.ino !== preIno) return false;
+      if (preBirth > 0 && st2.birthtimeMs > 0 && st2.birthtimeMs !== preBirth) return false;
+      if (!(st2.birthtimeMs > 0) || Date.now() - st2.birthtimeMs <= staleMs) return false;
+    }
+    const aside = `${lock}.stale.${process.pid}.${randomBytes(8).toString('hex')}`;
+    renameSync(lock, aside);
+    haveMutex = false;
+    rmSync(aside, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (haveMutex) {
+      try { rmdirSync(reap); } catch { /* gone */ }
+    }
+  }
+}
+
+async function releaseGitLock(lock, token) {
+  if (token === null) {
+    const st = lstatOrNull(lock);
+    let ownerAbsent = false;
+    try { lstatSync(join(lock, GIT_LOCK_OWNER_FILE)); } catch (e) { ownerAbsent = Boolean(e && e.code === 'ENOENT'); }
+    if (st && st.isDirectory() && ownerAbsent) {
+      try { removeLockDir(lock); } catch { /* gone */ }
+    }
+    return;
+  }
+  const reap = join(lock, GIT_LOCK_REAP_DIR);
+  let haveMutex = false;
+  let cantCreateReap = false;
+  for (let i = 0; i < 20 && !haveMutex; i++) {
+    try {
+      mkdirSync(reap);
+      haveMutex = true;
+    } catch (err) {
+      const code = err && err.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return;
+      if (code !== 'EEXIST') { cantCreateReap = true; break; }
+      await sleep(10);
+    }
+  }
+  if (!haveMutex && !cantCreateReap) return;
+  try {
+    const st = lstatOrNull(lock);
+    if (!st || !st.isDirectory()) return;
+    if (readLockOwner(lock) !== token) return;
+    removeLockDir(lock);
+    haveMutex = false;
+  } catch {
+    /* already gone or stolen */
+  } finally {
+    if (haveMutex) {
+      try { rmdirSync(reap); } catch { /* gone */ }
+    }
+  }
+}
+
+async function withGitLock(dir, fn) {
+  const lock = join(dir, '.nb-git.lock');
+  const deadline = Date.now() + GIT_LOCK_WAIT_MS;
+  let held = false;
+  let heldToken = null;
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      const token = `${process.pid}.${randomBytes(8).toString('hex')}`;
+      try {
+        writeFileSync(join(lock, GIT_LOCK_OWNER_FILE), token, { encoding: 'utf-8', flag: 'wx' });
+        heldToken = token;
+      } catch (werr) {
+        const code = werr && werr.code;
+        if (code === 'ENOENT' || code === 'EEXIST') {
+          if (Date.now() > deadline) break;
+          continue;
+        }
+        const st = lstatOrNull(lock);
+        let ownerAbsent = false;
+        try { lstatSync(join(lock, GIT_LOCK_OWNER_FILE)); } catch (e) { ownerAbsent = Boolean(e && e.code === 'ENOENT'); }
+        if (st && st.isDirectory() && ownerAbsent) {
+          if (code === 'ENOSPC' || code === 'EDQUOT') {
+            heldToken = null;
+            held = true;
+            break;
+          }
+          try { rmdirSync(lock); } catch { /* raced */ }
+        }
+        break;
+      }
+      held = true;
+      break;
+    } catch (e) {
+      if (e && e.code && e.code !== 'EEXIST') break;
+      tryStealStaleGitLock(lock, GIT_LOCK_STALE_MS);
+      if (Date.now() > deadline) break;
+      await sleep(20);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    if (held) await releaseGitLock(lock, heldToken);
   }
 }
 
 /**
- * Commit a notebook modification when NB_DIR is a git repo. Opt out with
- * NB_GIT_AUTOCOMMIT=0.
- *
- * `before` is workingTreeId(dir) taken just before the nb call. Several calls of a
- * mutating verb write nothing: `nb describe <shelf>` with no text only prints the
- * description, and an `add` or `move` refused as a duplicate exits 0 unchanged. So
- * the files are compared with `before`: when nothing changed there is no commit,
- * and otherwise only the paths that changed are committed. A file someone left
- * uncommitted in the store is therefore never swept into a commit named after an
- * unrelated nb call. When either tree id is unavailable, everything uncommitted is
- * committed, as before this check existed.
- *
- * While a merge is in progress (MERGE_HEAD exists), git refuses a commit that names
- * paths, so the commit is made without a pathspec and concludes the merge: it
- * records the merge result already staged plus nb's own change. Only nb's changed
- * paths are staged, so an untracked file is still never swept in. While the merge
- * still has unresolved conflicts, nothing is staged or committed: staging the shelf
- * nb wrote could mark a conflicted file as resolved.
- *
- * Best-effort and fail-open: any failure (no identity, index lock, a rejecting
- * hook) is swallowed. The lesson is already written to disk, and the daily backup
- * job (scripts/nb-backup.sh) commits any straggler.
+ * Hash every non-ignored tracked or untracked file in `dir` without writing ANY
+ * git objects (unlike `git write-tree`, which leaks loose blobs/trees into
+ * `.git/objects/` on every `nb` call). Returns a `Map<relPath, sha256|'missing'>`,
+ * or `null` when it cannot be computed.
  */
-function autoCommit(dir, argv, before) {
-  if (!autoCommitEnabled(dir)) return;
-  const run = gitIn(dir);
+function snapshotWorkingTree(dir) {
   try {
-    const merging = hasRef(run, 'MERGE_HEAD');
-    if (merging && run(['ls-files', '-u']).trim() !== '') return; // the merge has unresolved conflicts
-    let pathspec = [];
-    const after = before ? workingTreeId(dir) : null;
-    if (before && after) {
-      if (after === before) return; // the call changed no file
-      const differ = run(['diff', '--name-only', '-z', '--no-renames', before, after]).split('\0').filter(Boolean);
-      // `git add` fails on a path that is neither on disk nor in the index (a shelf git
-      // never saw, emptied and deleted by `nb move`), and that would lose the whole commit.
-      const inIndex = new Set(differ.length ? run(['ls-files', '-z', '--', ...differ]).split('\0') : []);
-      const addable = differ.filter((p) => inIndex.has(p) || existsSync(join(dir, p)));
-      if (addable.length === 0) return;
-      run(['add', '-A', '--', ...addable]);
-      // Keep only the paths whose staged state now differs from HEAD. This drops a shelf
-      // that was staged but never committed and is now deleted: `git add` took it out of
-      // the index, so naming it would make `git commit` fail with "pathspec did not match".
-      const changed = run(['diff', '--cached', '--name-only', '-z', '--no-renames', '--', ...addable])
-        .split('\0')
-        .filter(Boolean);
-      if (changed.length === 0) return; // nothing this call changed is left to commit
-      pathspec = ['--', ...changed];
-    } else {
-      run(['add', '-A']);
-      // `diff --cached --quiet` exits 1 when there IS something staged.
+    const run = gitIn(dir, { GIT_OPTIONAL_LOCKS: '0' });
+    const raw = run(['ls-files', '-co', '--exclude-standard', '-z']);
+    const snap = new Map();
+    for (const rel of raw.split('\0')) {
+      if (!rel || rel === '.nb-git.lock' || rel.startsWith('.nb-git.lock/') || rel.startsWith('.nb-git.lock.stale.')) continue;
+      if (snap.has(rel)) continue;
+      const full = join(dir, rel);
       try {
-        run(['diff', '--cached', '--quiet']);
-        return; // exit 0 → nothing staged → nothing to commit
+        const st = lstatSync(full);
+        if (st.isFile()) {
+          snap.set(rel, createHash('sha256').update(readFileSync(full)).digest('hex'));
+        } else if (st.isSymbolicLink()) {
+          snap.set(rel, `symlink:${createHash('sha256').update(String(st.size)).digest('hex')}`);
+        } else {
+          snap.set(rel, `other:${st.mode}`);
+        }
       } catch {
-        /* staged changes present — fall through to commit */
+        snap.set(rel, 'missing');
       }
     }
-    const cmd = (argv[0] ?? '').trim();
-    const shelf = (firstOperand(argv) ?? '').trim();
-    const msg = `nb ${cmd}${shelf ? ` ${shelf}` : ''}`.slice(0, 72);
-    // With a pathspec, `git commit` records only those paths, whatever else is staged.
-    // During a merge git refuses a pathspec, so the commit concludes the merge instead.
-    run(['commit', '--quiet', '-m', msg, ...(merging ? [] : pathspec)]);
+    return snap;
   } catch {
-    /* fail-open: never fail an nb call because the backup commit failed */
+    return null;
   }
+}
+
+function diffSnapshots(before, after) {
+  const changed = [];
+  const allPaths = new Set([...before.keys(), ...after.keys()]);
+  for (const p of allPaths) {
+    if (before.get(p) !== after.get(p)) changed.push(p);
+  }
+  return changed;
+}
+
+/**
+ * Commit a notebook modification when NB_DIR is a git repo. Opt out with
+ * NB_GIT_AUTOCOMMIT=0. Runs inside `.nb-git.lock` so concurrent `nb` calls and
+ * `scripts/nb-backup.sh` never collide on `.git/index.lock` or `.git/HEAD.lock`.
+ */
+async function autoCommit(dir, argv, before) {
+  if (!autoCommitEnabled(dir)) return;
+  await withGitLock(dir, () => {
+    const run = gitIn(dir);
+    try {
+      const merging = hasRef(run, 'MERGE_HEAD');
+      if (merging && run(['ls-files', '-u']).trim() !== '') return; // the merge has unresolved conflicts
+      let pathspec = [];
+      const after = before ? snapshotWorkingTree(dir) : null;
+      if (before && after) {
+        const differ = diffSnapshots(before, after);
+        if (differ.length === 0) return; // the call changed no file
+        // `git add` fails on a path that is neither on disk nor in the index (a shelf git
+        // never saw, emptied and deleted by `nb move`), and that would lose the whole commit.
+        const inIndex = new Set(run(['ls-files', '-z', '--', ...differ]).split('\0'));
+        const addable = differ.filter((p) => inIndex.has(p) || existsSync(join(dir, p)));
+        if (addable.length === 0) return;
+        run(['add', '-A', '--', ...addable]);
+        const changed = run(['diff', '--cached', '--name-only', '-z', '--no-renames', '--', ...addable])
+          .split('\0')
+          .filter(Boolean);
+        if (changed.length === 0) return; // nothing this call changed is left to commit
+        pathspec = ['--', ...changed];
+      } else {
+        run(['add', '-A', '--', '.', ':(exclude).nb-git.lock', ':(exclude).nb-git.lock.stale.*']);
+        try {
+          run(['diff', '--cached', '--quiet']);
+          return;
+        } catch (e) {
+          if (e?.status !== 1) return;
+        }
+      }
+      const cmd = (argv[0] ?? '').trim();
+      const shelf = (firstOperand(argv) ?? '').trim();
+      const msg = `nb ${cmd}${shelf ? ` ${shelf}` : ''}`.slice(0, 72);
+      run(['commit', '--quiet', '-m', msg, ...(merging ? [] : pathspec)]);
+    } catch {
+      /* fail-open: never fail an nb call because the backup commit failed */
+    }
+  });
 }
 
 /**
@@ -283,7 +468,7 @@ async function foreignProjectShelf(shelf, slug) {
 
 // The flags of the package's own argument parser that take a value (its
 // `VALUE_FLAGS`): the token after one of them is that value, never an option.
-const NB_VALUE_FLAGS = new Set(['--reason', '--note', '--limit', '--since']);
+const NB_VALUE_FLAGS = new Set(['--reason', '--note', '--desc', '--limit', '--since']);
 
 /**
  * The first operand after the command word (for most commands, the shelf), or
@@ -300,6 +485,16 @@ function firstOperand(argv) {
     else if (!argv[i].startsWith('--')) return argv[i];
   }
   return undefined;
+}
+
+function isMoveDryRun(argv) {
+  if ((argv[0] ?? '').trim() !== 'move') return false;
+  for (let i = 1; i < argv.length; i++) {
+    if (argv[i] === '--') return false;
+    if (NB_VALUE_FLAGS.has(argv[i])) { i++; continue; }
+    if (argv[i] === '--dry-run') return true;
+  }
+  return false;
 }
 
 /**
@@ -383,9 +578,9 @@ async function main() {
 
   const mod = await import(pathToFileURL(entry).href);
   const argv = process.argv.slice(2);
-  const mutating = MUTATING.has((argv[0] ?? '').trim()) && !isHelpRequest(argv);
-  // The store's files before the call, so the auto-commit can tell whether it wrote.
-  const before = mutating && autoCommitEnabled(process.env.NB_DIR) ? workingTreeId(process.env.NB_DIR) : null;
+  const mutating = MUTATING.has((argv[0] ?? '').trim()) && !isHelpRequest(argv) && !isMoveDryRun(argv);
+  // Snapshot the store before the call without writing any git objects.
+  const before = mutating && autoCommitEnabled(process.env.NB_DIR) ? snapshotWorkingTree(process.env.NB_DIR) : null;
   const code = await mod.runNbCli(argv);
   process.exitCode = code;
 
@@ -395,8 +590,8 @@ async function main() {
 
   await adviseOnAdd(argv);
 
-  // One commit per successful notebook modification (Objective C).
-  if (mutating) autoCommit(process.env.NB_DIR, argv, before);
+  // One locked commit per successful notebook modification (Objective C).
+  if (mutating) await autoCommit(process.env.NB_DIR, argv, before);
 }
 
 main().catch((e) => {

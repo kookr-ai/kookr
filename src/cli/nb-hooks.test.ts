@@ -114,6 +114,7 @@ describe('nb-retro Stop hook (SubagentStop is let through)', () => {
     // shelf (issue #4203): a new shelf only when no shelf in the session index fits.
     expect(r.err).toMatch(/shelf from the session index \(`nb list` shows it\) if one fits/);
     expect(r.err).toMatch(/create a new shelf \(it is created on its first add\) only if none does/);
+    expect(r.err).toMatch(/nb describe <new-shelf>/);
   });
 
   test('NB_RETRO_DISABLED opts out (always allows the stop)', () => {

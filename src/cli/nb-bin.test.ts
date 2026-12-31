@@ -373,16 +373,13 @@ describe('bin/nb.js — per-change git auto-commit (Objective C)', () => {
     }
   });
 
-  test('when the store cannot be snapshotted, the mutation commits everything uncommitted (fallback)', () => {
-    // Issue #3838: workingTreeId() returns null when it cannot build its throwaway index
-    // (here: TMPDIR does not exist, so mkdtemp fails). autoCommit then cannot tell which
-    // files the call changed and falls back to committing every uncommitted file.
+  test('snapshotWorkingTree ignores missing TMPDIR, commits only changed shelves, and creates zero orphan git objects on no-ops', () => {
+    // Replaces workingTreeId() (git write-tree in a TMPDIR index), which leaked loose
+    // git objects on every call and fell back to sweeping stray files when TMPDIR broke.
     initRepo();
     const before = Number(git(['rev-list', '--count', 'HEAD']));
     writeFileSync(join(dir, 'stray.md'), '+1\ta hand edit nobody committed\n');
 
-    // The user's and the system's git config stay out: a commit signer or a hook set
-    // there may write its own temp file under TMPDIR and make every commit fail here.
     const r = nb(['add', 'patcher', 'a lesson'], {
       TMPDIR: join(dir, 'no-such-tmp'),
       GIT_CONFIG_GLOBAL: '/dev/null',
@@ -391,8 +388,15 @@ describe('bin/nb.js — per-change git auto-commit (Objective C)', () => {
     expect(r.code).toBe(0);
     expect(Number(git(['rev-list', '--count', 'HEAD']))).toBe(before + 1);
     expect(git(['log', '-1', '--format=%s'])).toBe('nb add patcher');
-    expect(git(['show', '--name-only', '--format=', 'HEAD']).split('\n').sort()).toEqual(['patcher.md', 'stray.md']);
-    expect(git(['status', '--porcelain'])).toBe('');
+    expect(git(['show', '--name-only', '--format=', 'HEAD'])).toBe('patcher.md');
+    expect(git(['status', '--porcelain'])).toBe('?? stray.md');
+
+    // No-op mutating calls (duplicate add, read-only describe) write zero git objects.
+    const countBefore = Number(git(['count-objects']).match(/(\d+) objects/)?.[1] ?? '0');
+    expect(nb(['add', 'patcher', 'a lesson']).code).toBe(0);
+    expect(nb(['describe', 'patcher']).code).toBe(0);
+    const countAfter = Number(git(['count-objects']).match(/(\d+) objects/)?.[1] ?? '0');
+    expect(countAfter).toBe(countBefore);
   });
 
   test('the commit subject names the first operand, never a flag', () => {
@@ -590,7 +594,7 @@ describe('bin/nb.js — placement advisories on `add` (stderr only, never a refu
     const r = nbErr(['add', 'Fleet-Global', 'host fact'], {});
     expect(r.code).toBe(0);
     expect(r.err).toMatch(/advisory: fleet-global is written only by promotion/);
-    expect(nbErr(['add', 'Fleet-Global', 'another host fact'], { KOOKR_NB_CURATOR: '1' }).err).toBe('');
+    expect(nbErr(['add', 'Fleet-Global', 'curator promotes cross-repo notes'], { KOOKR_NB_CURATOR: '1' }).err).toBe('');
   });
 
   test('asking for help on add writes nothing, so it gets no advisory', () => {

@@ -230,6 +230,7 @@ process.stderr.write(
     `     Placement: add to <situation>@<slug> (slug = $KOOKR_REPO_SLUG${slugHint}) unless the lesson ` +
     `would be true in another repo, then add it to the unscoped <situation> shelf instead. ` +
     `Never write fleet-global directly.\n` +
+    `     If you started a new shelf, give it a one-line trigger: \`nb describe <new-shelf> "<when to open this shelf>"\`.\n` +
     `Do not pad to hit a quota: "nothing new worth storing" is a valid outcome. ` +
     `If you are a subagent, end by repeating your full final report after the retrospective: ` +
     `your last message is all your caller receives.\n` +
