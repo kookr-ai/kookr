@@ -11,12 +11,52 @@
  * fails.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LAYER_ORDER_DECLARATION } from './check-css-ratchet.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
+
+const LAYER_ORDER_STYLE_RE =
+  /<style\b[^>]*>\s*@layer\s+reset\s*,\s*legacy\s*,\s*tokens\s*,\s*primitives\s*,\s*layouts\s*,\s*features\s*;/i;
+const STYLESHEET_LINK_RE =
+  /<link\b[^>]*\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet(?=\s|>|\/))[^>]*>/i;
+
+/**
+ * Verify that the built HTML registers the strangler-fig `@layer` cascade
+ * order in the very first `<style>` element before any `<link rel="stylesheet">`.
+ *
+ * Without this upfront declaration, CSS bundlers may hoist `@layer features`
+ * rules ahead of `critical.css`, turning `features` into the lowest-priority
+ * layer instead of the highest.
+ *
+ * @param {string} html
+ */
+export function assertLayerOrderInHtml(html) {
+  const uncommented = html.replace(/<!--[\s\S]*?-->/g, '');
+  const layerMatch = LAYER_ORDER_STYLE_RE.exec(uncommented);
+  if (!layerMatch) {
+    throw new Error(
+      `Built index.html must declare "${LAYER_ORDER_DECLARATION}" inside a <style> element before any stylesheet link.`,
+    );
+  }
+
+  const firstStyleMatch = /<style\b/i.exec(uncommented);
+  if (firstStyleMatch && firstStyleMatch.index < layerMatch.index) {
+    throw new Error(
+      `Built index.html must declare "${LAYER_ORDER_DECLARATION}" in the very first <style> element.`,
+    );
+  }
+
+  const stylesheetLinkMatch = STYLESHEET_LINK_RE.exec(uncommented);
+  if (stylesheetLinkMatch && layerMatch.index > stylesheetLinkMatch.index) {
+    throw new Error(
+      `Built index.html must declare "${LAYER_ORDER_DECLARATION}" before the first <link rel="stylesheet">.`,
+    );
+  }
+}
 
 export function swapDirectory(stagingDir, targetDir) {
   const prevDir = `${targetDir}.prev.${process.pid}`;
@@ -71,6 +111,8 @@ function main() {
   }
 
   try {
+    const builtIndexHtml = readFileSync(join(stagingDir, 'index.html'), 'utf8');
+    assertLayerOrderInHtml(builtIndexHtml);
     swapDirectory(stagingDir, targetDir);
   } catch (err) {
     rmSync(stagingDir, { recursive: true, force: true });

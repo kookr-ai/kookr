@@ -33,7 +33,7 @@
 
   @media (min-width: 1200px) and (max-width: 1439px) {
     .topbar-zone-left {
-      max-width: 340px;
+      max-width: 420px;
     }
   }
 
@@ -63,6 +63,24 @@
       bottom: calc(var(--footer-h, 30px) + 96px + env(safe-area-inset-bottom, 0px));
       right: 12px;
       max-width: calc(100vw - 24px);
+    }
+  }
+
+  @media (max-width: 767px) {
+    /* Reset legacy styles.css mobile rules (width: 100%; flex-wrap: wrap) so
+       the 4-column grid topbar keeps both zones single-line at 390px. */
+    .topbar.compact .topbar-left,
+    .topbar.compact .topbar-zone-left {
+      width: auto;
+      flex-wrap: nowrap;
+      justify-content: flex-start;
+    }
+
+    .topbar.compact .topbar-right,
+    .topbar.compact .topbar-zone-right {
+      width: auto;
+      flex-wrap: nowrap;
+      justify-content: flex-end;
     }
   }
 
