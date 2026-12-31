@@ -1,5 +1,5 @@
 import type { ManagedPlugin } from '../../shared/contracts/plugins.js';
-import { pluginMarketplaceFromId } from '../../shared/contracts/plugins.js';
+import { isBuiltinPluginId, pluginMarketplaceFromId } from '../../shared/contracts/plugins.js';
 import type { ClaudePluginCli } from './cli.js';
 import type { ClaudeSettingsStore } from '../../core/claude-settings/settings-store.js';
 import {
@@ -80,9 +80,12 @@ export async function assembleManagedPlugins(
   // the whole fleet.
   const rows = await Promise.all(
     [...installed].map(async ([id, installedVersion]) => {
+      // Built-in plugins have no CLI details payload to query; skip spawning
+      // `claude plugin details` for them to avoid wasted concurrent subprocesses.
+      const shouldFetchTokens = Boolean(sources.fetchTokens) && !isBuiltinPluginId(id);
       const [resolution, alwaysOnTokens] = await Promise.all([
         sources.settings.resolveEnablement(id),
-        sources.fetchTokens
+        shouldFetchTokens
           ? sources.cli.details(id).then((d) => d.alwaysOnTokens)
           : Promise.resolve<number | null>(null),
       ]);

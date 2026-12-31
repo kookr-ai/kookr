@@ -336,6 +336,22 @@ export function pluginMarketplaceFromId(id: string): string | null {
   return at === -1 ? null : id.slice(at + 1);
 }
 
+/** Marketplaces reserved for plugins bundled with Claude Code rather than installed from a user catalog. */
+export const BUILTIN_MARKETPLACES: ReadonlySet<string> = new Set([
+  'builtin',
+  'built-in',
+  'bundled',
+  'claude-builtin',
+  'claude-code-builtin',
+  'anthropic-builtin',
+]);
+
+/** True when a plugin id belongs to one of Claude Code's built-in marketplaces. */
+export function isBuiltinPluginId(id: string): boolean {
+  const marketplace = pluginMarketplaceFromId(id)?.toLowerCase();
+  return marketplace !== undefined && BUILTIN_MARKETPLACES.has(marketplace);
+}
+
 // ---------------------------------------------------------------------------
 // Own-session assist (RFC "Own-session assist (G3)" / R4) — mutating the
 // operator's OWN interactive Claude Code sessions (distinct from P2 loadouts,

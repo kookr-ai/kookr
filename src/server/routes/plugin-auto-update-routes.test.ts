@@ -1,9 +1,10 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerPluginAutoUpdateRoutes } from './plugin-auto-update-routes.js';
+import * as autoUpdateWiring from '../plugin-manager/auto-update-wiring.js';
 import { AutoUpdateStore } from '../plugin-manager/auto-update-store.js';
 import { PluginMutationService } from '../plugin-manager/mutation-service.js';
 import type { TaskStore } from '../../core/tasks.js';
@@ -83,6 +84,26 @@ describe('plugin auto-update routes', () => {
     expect(afterPut.headers.get('X-Kookr-Cache')).toBe('miss');
     const surface = (await afterPut.json()) as AutoUpdateSurface;
     expect(surface.plugins.find((p) => p.pluginId === 'stripe@mkt')?.policy).toBe('notify');
+  });
+
+  it('returns 503 with error body on GET /api/plugins/auto-update failure without caching it', async () => {
+    const { app } = makeApp();
+    const spy = vi.spyOn(autoUpdateWiring, 'buildAutoUpdateService').mockRejectedValueOnce(new Error('store offline'));
+    try {
+      const failed = await app.request('/api/plugins/auto-update');
+      expect(failed.status).toBe(503);
+      expect(failed.headers.get('X-Kookr-Cache')).toBe('miss');
+      expect(failed.headers.get('X-Kookr-Fetched-At')).toBeTruthy();
+      expect(await failed.json()).toEqual({ error: 'store offline' });
+
+      const recovered = await app.request('/api/plugins/auto-update');
+      expect(recovered.status).toBe(200);
+      expect(recovered.headers.get('X-Kookr-Cache')).toBe('miss');
+      const surface = (await recovered.json()) as AutoUpdateSurface;
+      expect(surface.applyEnabled).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('rejects an invalid plugin id', async () => {

@@ -1,7 +1,7 @@
 /**
  * Wiring for the Layer-4 auto-update runner (RFC Layer 4). Builds a fully-wired
  * {@link AutoUpdateService} from the common route/server deps, reusing the P1
- * seams (CLI, settings store, read model) and the shared `PluginMutationService`
+ * seams (CLI, settings store, registry) and the shared `PluginMutationService`
  * lock so the runner, the plugin routes, and the spawn gate all serialize
  * through ONE lock. Used by both the HTTP routes and the background sweep in
  * `index.ts`, so they share identical construction.
@@ -13,7 +13,6 @@ import { PluginMutationService } from './mutation-service.js';
 import { ClaudePluginCli, execFilePluginCliRunner } from './cli.js';
 import { ClaudeSettingsStore, defaultScopeFiles } from '../../core/claude-settings/settings-store.js';
 import { ConfigEpochStore } from './config-epoch.js';
-import { assembleManagedPlugins } from './read-model.js';
 import { readInstalledPlugins, selectedInstalledVersions } from './registry.js';
 import { AutoUpdateStore } from './auto-update-store.js';
 import { AutoUpdateAuditStore } from './auto-update-audit-store.js';
@@ -76,14 +75,15 @@ export async function buildAutoUpdateService(
   });
 
   const fleetPluginIds = async (): Promise<string[]> => {
-    const rows = await assembleManagedPlugins({
-      cli,
-      settings,
-      homeDir: hookHomeDir,
-      toolkitAvailable,
-      fetchTokens: false,
-    });
-    return rows.map((r) => r.id);
+    const [installed, data] = await Promise.all([
+      readInstalledPlugins(hookHomeDir),
+      store.read(),
+    ]);
+    const ids = new Set<string>(installed.keys());
+    for (const id of Object.keys(data.policies)) ids.add(id);
+    for (const id of Object.keys(data.banners)) ids.add(id);
+    for (const id of Object.keys(data.snapshots)) ids.add(id);
+    return [...ids].sort();
   };
 
   return { service, fleetPluginIds };

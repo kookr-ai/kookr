@@ -159,6 +159,48 @@ describe('assembleManagedPlugins', () => {
     expect(rows.find((r) => r.id === 'stripe@anthropic-plugin-directory')!.alwaysOnTokens).toBeNull();
   });
 
+  it('skips cli.details() for built-in plugins while still querying non-built-in plugins', async () => {
+    const detailsCalls: string[] = [];
+    const mixedList = JSON.stringify([
+      { id: TOOLKIT, version: '0.16.81', scope: 'user', enabled: true },
+      { id: 'core-tools@builtin', version: null, scope: 'user', enabled: true },
+      { id: 'helper@BUILT-IN', version: null, scope: 'user', enabled: true },
+      { id: 'notes@bundled', version: null, scope: 'user', enabled: true },
+      { id: 'ops@claude-builtin', version: null, scope: 'user', enabled: true },
+      { id: 'git@claude-code-builtin', version: null, scope: 'user', enabled: true },
+      { id: 'search@anthropic-builtin', version: null, scope: 'user', enabled: true },
+      { id: 'stripe@anthropic-plugin-directory', version: '0.11.40', scope: 'user', enabled: true },
+    ]);
+    const cli = new ClaudePluginCli({
+      async run(args: string[]) {
+        if (args[1] === 'list') return { stdout: mixedList, stderr: '' };
+        if (args[1] === 'details') {
+          const id = args[2] === '--' ? args[3] : args[2];
+          detailsCalls.push(id);
+          return { stdout: id === TOOLKIT ? 'Always-on: ~1,234 tok' : '', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      },
+    });
+    const rows = await assembleManagedPlugins({
+      cli,
+      settings,
+      homeDir: home,
+      toolkitAvailable: { pluginId: TOOLKIT, availableVersion: '0.16.81' },
+      fetchTokens: true,
+      now: NOW,
+    });
+    expect(detailsCalls.sort()).toEqual([TOOLKIT, 'stripe@anthropic-plugin-directory'].sort());
+    const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+    expect(byId[TOOLKIT].alwaysOnTokens).toBe(1234);
+    expect(byId['core-tools@builtin'].alwaysOnTokens).toBeNull();
+    expect(byId['helper@BUILT-IN'].alwaysOnTokens).toBeNull();
+    expect(byId['notes@bundled'].alwaysOnTokens).toBeNull();
+    expect(byId['ops@claude-builtin'].alwaysOnTokens).toBeNull();
+    expect(byId['git@claude-code-builtin'].alwaysOnTokens).toBeNull();
+    expect(byId['search@anthropic-builtin'].alwaysOnTokens).toBeNull();
+  });
+
   it('falls back to the on-disk registry when the CLI returns nothing', async () => {
     await mkdir(join(home, '.claude', 'plugins'), { recursive: true });
     await writeFile(

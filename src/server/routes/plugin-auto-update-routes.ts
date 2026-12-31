@@ -72,10 +72,11 @@ export function registerPluginAutoUpdateRoutes(app: Hono, deps: PluginAutoUpdate
       return c.json<AutoUpdateSurface>(result.value);
     } catch (err) {
       console.error(`[plugins] auto-update surface failed: ${errorMessage(err)}`);
-      // Degrade without caching the failure — an empty surface is a legible "nothing configured".
+      // Surface read failures as 503 without caching them so the client can tell
+      // a broken read apart from an empty surface and the next request retries.
       c.header('X-Kookr-Cache', bypass ? 'bypass' : 'miss');
       c.header('X-Kookr-Fetched-At', new Date().toISOString());
-      return c.json<AutoUpdateSurface>({ plugins: [], recentDecisions: [], applyEnabled: false });
+      return c.json<AutoUpdateActionError>({ error: errorMessage(err) }, 503);
     }
   });
 
