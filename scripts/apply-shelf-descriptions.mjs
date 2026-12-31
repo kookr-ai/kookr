@@ -55,7 +55,7 @@ const MAX_DESC_CHARS = 200;
 // The same goes for how nb splits the file into lines: since agent-notebook 0.8.0
 // it strips one leading UTF-8 byte-order mark and accepts CRLF line ends, so a
 // description in such a file is one nb reads, and must count as present here too.
-const META_RE = /^#\s*([a-z][a-z0-9_-]*):\s?(.*)$/;
+const META_RE = /^#[ \t]*([a-z][a-z0-9_-]*):[ \t]?([^\n]*)$/;
 
 /** True if the <shelf>.md file already carries a non-empty `desc` metadata line. */
 export function hasDescription(file) {

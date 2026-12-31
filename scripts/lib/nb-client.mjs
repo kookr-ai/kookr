@@ -318,7 +318,7 @@ export function createNbClient({ dir, nb = DEFAULT_NB, env = process.env } = {})
 // reading the store
 // ---------------------------------------------------------------------------
 
-const META_RE = /^#\s*([a-z][a-z0-9_-]*):\s?(.*)$/;
+const META_RE = /^#[ \t]*([a-z][a-z0-9_-]*):[ \t]?([^\n]*)$/;
 
 /**
  * The characters agent-notebook 0.8.0 drops from a lesson when it reads a shelf
