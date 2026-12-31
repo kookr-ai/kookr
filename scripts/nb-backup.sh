@@ -380,7 +380,7 @@ rand_hex() {
 is_real_dir() { [ ! -L "$1" ] && [ -d "$1" ]; }
 is_real_file() { [ ! -L "$1" ] && [ -f "$1" ]; }
 
-if stat --version >/dev/null 2>&1 || stat -c %Y / >/dev/null 2>&1; then
+if stat --version >/dev/null 2>&1 || stat -c %Y / >/dev/null 2>&1; then # portability-ok: detects GNU vs BSD stat
     STAT_FLAVOR="gnu"
 else
     STAT_FLAVOR="bsd"
@@ -388,7 +388,7 @@ fi
 lock_mtime() {
     local v=""
     if [ "$STAT_FLAVOR" = "gnu" ]; then
-        v="$(stat -c %Y "$1" 2>/dev/null)" || return 1
+        v="$(stat -c %Y "$1" 2>/dev/null)" || return 1 # portability-ok: gated on STAT_FLAVOR=gnu
     else
         v="$(stat -f %m "$1" 2>/dev/null)" || return 1
     fi
@@ -397,7 +397,7 @@ lock_mtime() {
 lock_id() {
     local v=""
     if [ "$STAT_FLAVOR" = "gnu" ]; then
-        v="$(stat -c '%d:%i' "$1" 2>/dev/null)" || return 1
+        v="$(stat -c '%d:%i' "$1" 2>/dev/null)" || return 1 # portability-ok: gated on STAT_FLAVOR=gnu
     else
         v="$(stat -f '%d:%i' "$1" 2>/dev/null)" || return 1
     fi
@@ -406,7 +406,7 @@ lock_id() {
 lock_birthtime() {
     local b=""
     if [ "$STAT_FLAVOR" = "gnu" ]; then
-        b="$(stat -c %W "$1" 2>/dev/null)" || true
+        b="$(stat -c %W "$1" 2>/dev/null)" || true # portability-ok: gated on STAT_FLAVOR=gnu
     else
         b="$(stat -f %B "$1" 2>/dev/null)" || true
     fi
