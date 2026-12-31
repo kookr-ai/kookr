@@ -93,6 +93,7 @@ export interface UnifiedInboxViewProps {
   lucyPolicyLabel?: string;
   onOpenLucyPolicy?: () => void;
   onOpenAuditLog?: (auditRef?: string) => void;
+  onOpenSystem?: () => void;
   quietMode?: boolean;
   onToggleQuietMode?: (next: boolean) => void;
   onOpenItem?: (item: UnifiedInboxItem) => void;
@@ -163,6 +164,37 @@ function severityToTone(severity: UnifiedInboxSeverity): TruthTier {
   }
 }
 
+type InboxFilter = 'all' | 'blocking' | 'opinions' | 'prs' | 'system';
+
+const INBOX_FILTER_OPTIONS: ReadonlyArray<{ id: InboxFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'blocking', label: 'Blocking' },
+  { id: 'opinions', label: 'Opinions' },
+  { id: 'prs', label: 'PRs' },
+  { id: 'system', label: 'System' },
+];
+
+function matchesInboxFilter(item: UnifiedInboxItem, filter: InboxFilter): boolean {
+  switch (filter) {
+    case 'all':
+      return true;
+    case 'blocking':
+      return !item.isOpinion && item.source !== 'opinion' && item.severity !== 'info' && item.severity !== 'done';
+    case 'opinions':
+      return Boolean(item.isOpinion) || item.source === 'opinion';
+    case 'prs':
+      return item.source === 'pr';
+    case 'system':
+      return (
+        item.source === 'breaker'
+        || item.source === 'relay'
+        || item.source === 'schedule'
+        || item.source === 'coordinator'
+        || item.source === 'lucy'
+      );
+  }
+}
+
 function formatSecondsCeil(ms: number): number {
   return Math.max(1, Math.ceil(ms / 1000));
 }
@@ -203,6 +235,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       lucyPolicyLabel = 'Lucy Policy',
       onOpenLucyPolicy,
       onOpenAuditLog,
+      onOpenSystem,
       quietMode: controlledQuietMode,
       onToggleQuietMode,
       onOpenItem,
@@ -232,10 +265,13 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
 
     const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
     const [focusedIndex, setFocusedIndex] = useState<number>(0);
+    const [keyboardNavActive, setKeyboardNavActive] = useState<boolean>(false);
+    const [activeFilter, setActiveFilter] = useState<InboxFilter>('all');
     const [approveSafeConfirmOpen, setApproveSafeConfirmOpen] = useState(false);
     const [pendingClosePrItem, setPendingClosePrItem] = useState<UnifiedInboxItem | null>(null);
     const [expandedAskIds, setExpandedAskIds] = useState<Set<string>>(() => new Set());
     const anchorIndexRef = useRef<number>(0);
+    const cardRefs = useRef<Map<string, HTMLLIElement>>(new Map());
 
     const [undoBar, setUndoBar] = useState<PendingBatchUndo | null>(null);
     const undoTimerRef = useRef<number | null>(null);
@@ -245,7 +281,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
     const undoBarRef = useRef<HTMLDivElement>(null);
     const undoRemainingRef = useRef<number>(0);
     const undoBarLatestRef = useRef<PendingBatchUndo | null>(null);
-    const commitPendingUndoRef = useRef<(pending: PendingBatchUndo) => void>(() => {});
+    const commitPendingUndoRef = useRef<(pending: PendingBatchUndo, isUnmounting?: boolean) => void>(() => {});
 
     const [heldActions, setHeldActions] = useState<HeldGuardedAction[]>([]);
     const heldTimersRef = useRef<Map<string, number>>(new Map());
@@ -304,19 +340,47 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       return count;
     }, [ignoredIds, inboxData.items]);
 
-    const visibleItems = useMemo(() => {
-      const filtered = inboxData.items.filter((item) => {
+    const baseVisibleItems = useMemo(() => {
+      return inboxData.items.filter((item) => {
         if (undoBar?.itemIds.has(item.id)) return false;
         if (!item.askId && ignoredIds?.has(item.id)) return false;
         return true;
       });
-      return filtered;
     }, [ignoredIds, inboxData.items, undoBar]);
 
     const visibleReconciliation = useMemo(() => {
       if (!undoBar && activeIgnoredCount === 0) return inboxData.reconciliation;
-      return computeReconciliationCounts(visibleItems);
-    }, [activeIgnoredCount, inboxData.reconciliation, undoBar, visibleItems]);
+      return computeReconciliationCounts(baseVisibleItems);
+    }, [activeIgnoredCount, baseVisibleItems, inboxData.reconciliation, undoBar]);
+
+    const quietFilteredItems = useMemo(() => {
+      if (!quietMode) return baseVisibleItems;
+      return baseVisibleItems.filter((item) => item.severity !== 'info');
+    }, [baseVisibleItems, quietMode]);
+
+    const hiddenByQuietCount = quietMode ? baseVisibleItems.length - quietFilteredItems.length : 0;
+
+    const filterCounts = useMemo(() => {
+      const counts: Record<InboxFilter, number> = {
+        all: quietFilteredItems.length,
+        blocking: 0,
+        opinions: 0,
+        prs: 0,
+        system: 0,
+      };
+      for (const item of quietFilteredItems) {
+        if (matchesInboxFilter(item, 'blocking')) counts.blocking += 1;
+        if (matchesInboxFilter(item, 'opinions')) counts.opinions += 1;
+        if (matchesInboxFilter(item, 'prs')) counts.prs += 1;
+        if (matchesInboxFilter(item, 'system')) counts.system += 1;
+      }
+      return counts;
+    }, [quietFilteredItems]);
+
+    const visibleItems = useMemo(() => {
+      if (activeFilter === 'all') return quietFilteredItems;
+      return quietFilteredItems.filter((item) => matchesInboxFilter(item, activeFilter));
+    }, [activeFilter, quietFilteredItems]);
 
     useEffect(() => {
       setPendingClosePrItem(null);
@@ -403,11 +467,14 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
     }, []);
 
     const commitPendingUndo = useCallback(
-      (pending: PendingBatchUndo) => {
+      (pending: PendingBatchUndo, isUnmounting = false) => {
         clearUndoTimer();
+        undoBarLatestRef.current = null;
         undoHoverRef.current = false;
         undoFocusRef.current = false;
-        setUndoBar(null);
+        if (!isUnmounting) {
+          setUndoBar(null);
+        }
         if (pending.kind === 'approve-safe') {
           void onApproveSafe?.(pending.items);
         } else if (pending.kind === 'snooze') {
@@ -415,7 +482,9 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
         } else {
           void onDismissItems?.(pending.items);
         }
-        setAnnouncement(`Committed: ${pending.label}`);
+        if (!isUnmounting) {
+          setAnnouncement(`Committed: ${pending.label}`);
+        }
       },
       [clearUndoTimer, onApproveSafe, onDismissItems, onSnoozeItems],
     );
@@ -446,10 +515,15 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
       return () => window.clearInterval(interval);
     }, [undoBar?.id, undoBar?.paused, heldActions.length]);
 
-    // Cleanup timers on unmount so no timer leaks or orphaned `held` events remain.
+    // Flush unpaused undo commits on unmount (navigating away must not drop
+    // queued actions); paused undo bars stay cancelled per WCAG 2.2.1.
     useEffect(() => {
       return () => {
         clearUndoTimer();
+        const pendingUndo = undoBarLatestRef.current;
+        if (pendingUndo && !pendingUndo.paused) {
+          commitPendingUndoRef.current(pendingUndo, true);
+        }
         for (const [eventId, timerId] of heldTimersRef.current.entries()) {
           window.clearTimeout(timerId);
           updateEventState(eventId, 'cancelled', {
@@ -652,6 +726,17 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
 
     const handleListKeyDown = useCallback(
       (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (event.key === 'Escape' && expandedAskIds.size > 0) {
+          const target = event.target;
+          const inAskEmbed = target instanceof Element && Boolean(target.closest('.inbox-card__ask-embed'));
+          if (inAskEmbed) {
+            event.preventDefault();
+            event.stopPropagation();
+            setExpandedAskIds(new Set());
+            setAnnouncement('Question collapsed');
+            return;
+          }
+        }
         if (isEditableTarget(event.target)) return;
 
         if (event.key === 'Escape') {
@@ -667,6 +752,13 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
             event.stopPropagation();
             setApproveSafeConfirmOpen(false);
             setAnnouncement('Batch approve cancelled');
+            return;
+          }
+          if (expandedAskIds.size > 0) {
+            event.preventDefault();
+            event.stopPropagation();
+            setExpandedAskIds(new Set());
+            setAnnouncement('Question collapsed');
             return;
           }
           if (selectedIds.size > 0) {
@@ -702,8 +794,11 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
         }
         if (key === 'j' || key === 'J' || key === 'ArrowDown') {
           event.preventDefault();
+          setKeyboardNavActive(true);
           const nextIdx = Math.min(visibleItems.length - 1, focusedIndex + 1);
           setFocusedIndex(nextIdx);
+          const nextItem = visibleItems[nextIdx];
+          if (nextItem) cardRefs.current.get(nextItem.id)?.scrollIntoView?.({ block: 'nearest' });
           if (event.shiftKey) {
             const start = Math.min(anchorIndexRef.current, nextIdx);
             const end = Math.max(anchorIndexRef.current, nextIdx);
@@ -723,8 +818,11 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
 
         if (key === 'k' || key === 'K' || key === 'ArrowUp') {
           event.preventDefault();
+          setKeyboardNavActive(true);
           const prevIdx = Math.max(0, focusedIndex - 1);
           setFocusedIndex(prevIdx);
+          const prevItem = visibleItems[prevIdx];
+          if (prevItem) cardRefs.current.get(prevItem.id)?.scrollIntoView?.({ block: 'nearest' });
           if (event.shiftKey) {
             const start = Math.min(anchorIndexRef.current, prevIdx);
             const end = Math.max(anchorIndexRef.current, prevIdx);
@@ -744,11 +842,12 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
 
         if (key === 'x' && !event.shiftKey) {
           event.preventDefault();
+          setKeyboardNavActive(true);
           const focused = visibleItems[focusedIndex];
           if (focused) handleToggleSelect(focused.id, focusedIndex);
         }
       },
-      [approveSafeConfirmOpen, askById, focusedIndex, handleToggleSelect, onAnswerAsk, onOpenItem, pendingClosePrItem, selectedIds.size, toggleAskExpanded, visibleItems],
+      [approveSafeConfirmOpen, askById, expandedAskIds.size, focusedIndex, handleToggleSelect, onAnswerAsk, onOpenItem, pendingClosePrItem, selectedIds.size, toggleAskExpanded, visibleItems],
     );
 
     const selectedItems = useMemo(
@@ -799,6 +898,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
             </h1>
             <p className="inbox-header__reconciliation tnum" data-testid="inbox-reconciliation">
               Reconciled: {formatReconciliationLine(visibleReconciliation)}
+              {hiddenByQuietCount > 0 ? ` (${hiddenByQuietCount} hidden by Quiet mode)` : ''}
             </p>
             {selectedProject && (
               <div className="inbox-scope-chip" data-testid="inbox-scope-chip">
@@ -872,6 +972,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
               type="button"
               className={`inbox-quiet-toggle${quietMode ? ' inbox-quiet-toggle--active' : ''}`}
               aria-pressed={quietMode}
+              title="Hide low-priority informational items"
               data-testid="inbox-quiet-toggle"
               onClick={handleToggleQuietMode}
             >
@@ -881,6 +982,8 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
             <button
               type="button"
               className="inbox-policy-link"
+              title="Open Settings (Lucy & policy)"
+              aria-label="Open Settings (Lucy & policy)"
               data-testid="inbox-lucy-policy-link"
               onClick={() => {
                 if (onOpenLucyPolicy) {
@@ -895,6 +998,75 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
             </button>
           </div>
         </header>
+
+        {/* Non-blocking health strip when system attention reasons exist */}
+        {attentionReasons.length > 0 && (
+          <div className="inbox-health-strip" role="status" data-testid="inbox-health-strip">
+            <span className="inbox-health-strip__text">
+              System degraded: {attentionReasons.join(' · ')}
+            </span>
+            {onOpenSystem && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="inbox-health-strip__btn"
+                data-testid="inbox-health-strip-system-btn"
+                onClick={onOpenSystem}
+              >
+                Open System
+              </Button>
+            )}
+          </div>
+        )}
+
+        {/* Quiet mode active caption */}
+        {hiddenByQuietCount > 0 && (
+          <div className="inbox-quiet-banner" role="status" data-testid="inbox-quiet-banner">
+            <span className="tnum">
+              Quiet mode active — {hiddenByQuietCount} info hidden
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="inbox-quiet-banner__btn"
+              data-testid="inbox-quiet-show-all-btn"
+              onClick={handleToggleQuietMode}
+            >
+              Show all
+            </Button>
+          </div>
+        )}
+
+        {/* Category filter pills */}
+        {inboxData.items.length > 0 && (
+          <div
+            className="inbox-filter-bar"
+            role="group"
+            aria-label="Filter inbox items"
+            data-testid="inbox-filter-bar"
+          >
+            {INBOX_FILTER_OPTIONS.map((option) => {
+              const active = activeFilter === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={`inbox-filter-chip${active ? ' inbox-filter-chip--active' : ''}`}
+                  aria-pressed={active}
+                  data-testid={`inbox-filter-chip-${option.id}`}
+                  onClick={() => {
+                    setActiveFilter(option.id);
+                    setFocusedIndex(0);
+                    anchorIndexRef.current = 0;
+                  }}
+                >
+                  <span>{option.label}</span>
+                  <span className="inbox-filter-chip__count tnum">{filterCounts[option.id]}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Two-step confirmation step for batch Approve safe */}
         {approveSafeConfirmOpen && safeItems.length > 0 && (
@@ -1059,43 +1231,84 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
 
         {/* Main ranked list or honest empty state */}
         {visibleItems.length === 0 ? (
-          <div
-            className={`inbox-empty inbox-empty--${worstOfHealth.tier}`}
-            data-testid="inbox-empty-state"
-            data-health-tier={worstOfHealth.tier}
-          >
-            <Badge
-              tone={
-                worstOfHealth.tier === 'critical'
-                  ? 'critical'
-                  : worstOfHealth.tier === 'degraded'
-                    ? 'degraded'
-                    : 'ok'
-              }
+          quietFilteredItems.length > 0 && activeFilter !== 'all' ? (
+            <div className="inbox-empty" data-testid="inbox-filtered-empty">
+              <h2 className="inbox-empty__title">No items match this filter</h2>
+              <p className="inbox-empty__detail">
+                {`${quietFilteredItems.length} item${quietFilteredItems.length === 1 ? '' : 's'} remain outside the selected category.`}
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="inbox-clear-filter-btn"
+                onClick={() => {
+                  setActiveFilter('all');
+                  setFocusedIndex(0);
+                  anchorIndexRef.current = 0;
+                }}
+              >
+                Clear filter
+              </Button>
+            </div>
+          ) : hiddenByQuietCount > 0 ? (
+            <div className="inbox-empty" data-testid="inbox-quiet-empty">
+              <h2 className="inbox-empty__title">All remaining items are hidden by Quiet mode</h2>
+              <p className="inbox-empty__detail tnum">
+                {`${hiddenByQuietCount} informational item${hiddenByQuietCount === 1 ? '' : 's'} hidden.`}
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="inbox-quiet-empty-show-all-btn"
+                onClick={handleToggleQuietMode}
+              >
+                Show all
+              </Button>
+            </div>
+          ) : (
+            <div
+              className={`inbox-empty inbox-empty--${worstOfHealth.tier}`}
+              data-testid="inbox-empty-state"
+              data-health-tier={worstOfHealth.tier}
             >
-              {worstOfHealth.label}
-            </Badge>
-            <h2 className="inbox-empty__title">
-              {worstOfHealth.tier === 'ok'
-                ? 'All clear — nothing needs your attention.'
-                : `Queue empty, but system health is ${worstOfHealth.label}`}
-            </h2>
-            <p className="inbox-empty__detail">
-              {worstOfHealth.tier === 'ok'
-                ? 'All tracked findings, asks, schedules, relay checks, and PR signals are clear.'
-                : worstOfHealth.detail}
-            </p>
-          </div>
+              <Badge
+                tone={
+                  worstOfHealth.tier === 'critical'
+                    ? 'critical'
+                    : worstOfHealth.tier === 'degraded'
+                      ? 'degraded'
+                      : 'ok'
+                }
+              >
+                {worstOfHealth.label}
+              </Badge>
+              <h2 className="inbox-empty__title">
+                {worstOfHealth.tier === 'ok'
+                  ? 'All clear — nothing needs your attention.'
+                  : `Queue empty, but system health is ${worstOfHealth.label}`}
+              </h2>
+              <p className="inbox-empty__detail">
+                {worstOfHealth.tier === 'ok'
+                  ? 'All tracked findings, asks, schedules, relay checks, and PR signals are clear.'
+                  : worstOfHealth.detail}
+              </p>
+            </div>
+          )
         ) : (
           <ul className="inbox-list" role="list" data-testid="inbox-list">
             {visibleItems.map((item, index) => {
               const isSelected = selectedIds.has(item.id);
-              const isFocused = index === focusedIndex;
+              const isFocused = keyboardNavActive && index === focusedIndex;
+              const isCriticalNonAsk = !item.askId && item.severity === 'critical';
               const tone = severityToTone(item.severity);
 
               return (
                 <li
                   key={item.id}
+                  ref={(el) => {
+                    if (el) cardRefs.current.set(item.id, el);
+                    else cardRefs.current.delete(item.id);
+                  }}
                   className={[
                     'inbox-card',
                     `inbox-card--${item.severity}`,
@@ -1110,6 +1323,7 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                   data-selected={isSelected ? 'true' : 'false'}
                   data-focused={isFocused ? 'true' : 'false'}
                   onClick={() => {
+                    setKeyboardNavActive(true);
                     setFocusedIndex(index);
                     anchorIndexRef.current = index;
                   }}
@@ -1268,28 +1482,34 @@ export const UnifiedInboxView = forwardRef<UnifiedInboxHandle, UnifiedInboxViewP
                         aria-label={
                           item.askId
                             ? `Dismiss (don't answer) "${item.title}"`
-                            : `Skip "${item.title}"`
+                            : isCriticalNonAsk
+                              ? `Hide critical alert "${item.title}"`
+                              : `Skip "${item.title}"`
                         }
                         title={
                           item.askId
                             ? 'Close this question without answering; the task decides by itself'
-                            : 'Hide this item from the Inbox'
+                            : isCriticalNonAsk
+                              ? 'Hide this critical alert locally (restorable via Restore ignored)'
+                              : 'Hide this item from the Inbox'
                         }
                         onClick={(event) => {
                           event.stopPropagation();
                           const label = item.askId
                             ? `Dismissed "${item.title}" — won't answer`
-                            : `Skipped "${item.title}"`;
+                            : isCriticalNonAsk
+                              ? `Hid "${item.title}" (restorable via Restore ignored)`
+                              : `Skipped "${item.title}"`;
                           beginBatchUndo('dismiss', [item], label);
                         }}
                       >
-                        {item.askId ? 'Dismiss' : 'Skip'}
+                        {item.askId ? 'Dismiss' : isCriticalNonAsk ? 'Hide' : 'Skip'}
                       </Button>
                     )}
 
                     {item.prRef && onCommitClosePr && (
                       <Button
-                        variant="ghost"
+                        variant="destructive"
                         size="sm"
                         className="inbox-card__btn"
                         data-testid="inbox-card-guarded-close-btn"
