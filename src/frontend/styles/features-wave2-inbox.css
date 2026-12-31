@@ -104,13 +104,14 @@
   }
 
   .inbox-quiet-toggle--active {
-    background: var(--truth-action-bg, rgba(167, 139, 250, 0.12));
-    border-color: var(--truth-action-border, rgba(167, 139, 250, 0.38));
-    color: var(--truth-action-fg, #c4b5fd);
+    background: rgba(45, 212, 191, 0.12);
+    border-color: var(--accent-teal, #2dd4bf);
+    color: var(--accent-teal, #2dd4bf);
   }
 
   .inbox-quiet-toggle:focus-visible,
   .inbox-policy-link:focus-visible,
+  .inbox-filter-chip:focus-visible,
   .inbox-card__audit-link:focus-visible,
   .inbox-card__check:focus-visible {
     outline: 2px solid var(--accent-teal, #2dd4bf);
@@ -124,9 +125,9 @@
     min-height: 32px;
     padding: 0 10px;
     border-radius: 999px;
-    border: 1px solid var(--truth-action-border, rgba(167, 139, 250, 0.38));
-    background: var(--truth-action-bg, rgba(167, 139, 250, 0.12));
-    color: var(--truth-action-fg, #c4b5fd);
+    border: 1px solid var(--border-default, #2d374e);
+    background: transparent;
+    color: var(--text-v2-body, #c4cede);
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
@@ -134,7 +135,90 @@
   }
 
   .inbox-policy-link:hover {
-    background: rgba(167, 139, 250, 0.2);
+    background: var(--surface-card-hover, #1b2232);
+    color: var(--text-v2-bright, #e8edf5);
+    border-color: var(--border-default, #2d374e);
+  }
+
+  /* Non-blocking system degraded strip */
+  .inbox-health-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--truth-degraded-border, rgba(251, 191, 36, 0.35));
+    background: var(--truth-degraded-bg, rgba(251, 191, 36, 0.12));
+    color: var(--truth-degraded-fg, #fbbf24);
+    font-size: 13px;
+  }
+
+  .inbox-health-strip__text {
+    min-width: 0;
+    flex: 1 1 220px;
+    overflow-wrap: anywhere;
+  }
+
+  /* Quiet mode active caption */
+  .inbox-quiet-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(45, 212, 191, 0.35);
+    background: rgba(45, 212, 191, 0.08);
+    color: var(--accent-teal, #2dd4bf);
+    font-size: 13px;
+  }
+
+  /* Category filter pills */
+  .inbox-filter-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .inbox-filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle, #1f2738);
+    background: var(--surface-panel, #10151f);
+    color: var(--text-v2-muted, #94a1ba);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .inbox-filter-chip:hover {
+    color: var(--text-v2-bright, #e8edf5);
+    border-color: var(--border-default, #2d374e);
+  }
+
+  .inbox-filter-chip--active {
+    background: rgba(45, 212, 191, 0.12);
+    border-color: var(--accent-teal, #2dd4bf);
+    color: var(--text-v2-bright, #e8edf5);
+  }
+
+  .inbox-filter-chip__count {
+    color: var(--text-v2-muted, #94a1ba);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .inbox-filter-chip--active .inbox-filter-chip__count {
+    color: var(--accent-teal, #2dd4bf);
   }
 
   /* Batch Approve safe confirmation bar */
@@ -533,6 +617,9 @@
     .inbox-card__btn,
     .inbox-quiet-toggle,
     .inbox-policy-link,
+    .inbox-filter-chip,
+    .inbox-health-strip__btn,
+    .inbox-quiet-banner__btn,
     .inbox-confirm-bar__btn,
     .inbox-guarded-bar__cancel,
     .inbox-undo-bar__btn,
@@ -653,12 +740,19 @@
       width: 100%;
     }
 
+    .inbox-card__actions > :last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+
     .inbox-card__btn,
     .inbox-confirm-bar__btn,
     .inbox-guarded-bar__cancel,
     .inbox-undo-bar__btn,
     .inbox-quiet-toggle,
-    .inbox-policy-link {
+    .inbox-policy-link,
+    .inbox-filter-chip,
+    .inbox-health-strip__btn,
+    .inbox-quiet-banner__btn {
       min-height: 44px;
       min-width: 44px;
     }

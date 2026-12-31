@@ -995,4 +995,336 @@ describe('UnifiedInboxView', () => {
     });
     expect(container.querySelector('[data-testid="inbox-close-pr-confirm"]')).toBeNull();
   });
+
+  test('keeps cards unfocused initially until keyboard navigation or click, then moves focus and scrolls into view', () => {
+    const agents: AgentState[] = [
+      {
+        agentId: 'a1',
+        taskId: 't1',
+        taskName: 'First task',
+        events: [],
+        anomaly: {
+          agentId: 'a1',
+          type: 'api_error',
+          severity: 'warning',
+          explanation: 'Rate limit hit',
+          detectedAt: new Date(NOW - 20_000),
+        },
+      },
+      {
+        agentId: 'a2',
+        taskId: 't2',
+        taskName: 'Second task',
+        events: [],
+        anomaly: {
+          agentId: 'a2',
+          type: 'stale_agent',
+          severity: 'warning',
+          explanation: 'Idle',
+          detectedAt: new Date(NOW - 10_000),
+        },
+      },
+    ];
+
+    act(() => {
+      root.render(<UnifiedInboxView agents={agents} nowMs={NOW} />);
+    });
+
+    const initialCards = Array.from(container.querySelectorAll<HTMLLIElement>('[data-testid="inbox-card"]'));
+    expect(initialCards.map((c) => c.getAttribute('data-focused'))).toEqual(['false', 'false']);
+    expect(container.querySelector('.inbox-card--focused')).toBeNull();
+
+    const scrollSpy = vi.fn();
+    initialCards[1].scrollIntoView = scrollSpy;
+
+    const view = container.querySelector<HTMLElement>('[data-testid="unified-inbox-view"]')!;
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
+    });
+
+    const afterCards = Array.from(container.querySelectorAll<HTMLLIElement>('[data-testid="inbox-card"]'));
+    expect(afterCards.map((c) => c.getAttribute('data-focused'))).toEqual(['false', 'true']);
+    expect(afterCards[1].classList.contains('inbox-card--focused')).toBe(true);
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' });
+  });
+
+  test('Quiet mode hides info items, reconciles header caption, and supports Show all', () => {
+    const onToggleQuietMode = vi.fn();
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          asks={[makeAsk({ id: 'op-keep', taskEnded: true })]}
+          lucyNotices={[{ id: 'n-info', summary: 'Info notice', severity: 'info', riskLevel: 'low' }]}
+          quietMode={false}
+          onToggleQuietMode={onToggleQuietMode}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    const quietToggle = container.querySelector<HTMLButtonElement>('[data-testid="inbox-quiet-toggle"]')!;
+    expect(quietToggle.getAttribute('title')).toBe('Hide low-priority informational items');
+    expect(container.querySelectorAll('[data-testid="inbox-card"]')).toHaveLength(2);
+    expect(container.querySelector('[data-testid="inbox-quiet-banner"]')).toBeNull();
+
+    act(() => {
+      quietToggle.click();
+    });
+    expect(onToggleQuietMode).toHaveBeenCalledWith(true);
+
+    // Controlled quietMode hides info while preserving truthful reconciliation total.
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          asks={[makeAsk({ id: 'op-keep', taskEnded: true })]}
+          lucyNotices={[{ id: 'n-info', summary: 'Info notice', severity: 'info', riskLevel: 'low' }]}
+          quietMode
+          onToggleQuietMode={onToggleQuietMode}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="inbox-total-count"]')?.textContent).toBe('(2)');
+    expect(container.querySelector('[data-testid="inbox-reconciliation"]')?.textContent).toContain(
+      '(1 hidden by Quiet mode)',
+    );
+    expect(container.querySelector('[data-testid="inbox-quiet-banner"]')?.textContent).toContain(
+      'Quiet mode active — 1 info hidden',
+    );
+    expect(container.querySelectorAll('[data-testid="inbox-card"]')).toHaveLength(1);
+    expect(container.textContent).not.toContain('Info notice');
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-quiet-show-all-btn"]')!.click();
+    });
+    expect(onToggleQuietMode).toHaveBeenCalledWith(false);
+
+    // When only info items exist, Quiet mode does not claim "All clear".
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          lucyNotices={[{ id: 'n-only-info', summary: 'Only info', severity: 'info', riskLevel: 'low' }]}
+          quietMode
+          onToggleQuietMode={onToggleQuietMode}
+          nowMs={NOW}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="inbox-empty-state"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-quiet-empty"]')?.textContent).toContain(
+      'hidden by Quiet mode',
+    );
+  });
+
+  test('filter pills filter categories with live counts and reset via Clear filter', () => {
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          asks={[
+            makeAsk({ id: 'op-1', taskEnded: true }),
+            makeAsk({ id: 'ask-block', taskEnded: false }),
+          ]}
+          circuitBreakers={[makeBreaker()]}
+          lucyNotices={[{ id: 'n-sys', summary: 'System note', severity: 'info', riskLevel: 'low' }]}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="inbox-filter-bar"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-filter-chip-all"]')?.textContent).toContain('4');
+    expect(container.querySelector('[data-testid="inbox-filter-chip-blocking"]')?.textContent).toContain('2');
+    expect(container.querySelector('[data-testid="inbox-filter-chip-opinions"]')?.textContent).toContain('1');
+    expect(container.querySelector('[data-testid="inbox-filter-chip-prs"]')?.textContent).toContain('0');
+    expect(container.querySelector('[data-testid="inbox-filter-chip-system"]')?.textContent).toContain('2');
+
+    // Filter to Opinions
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-filter-chip-opinions"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="inbox-filter-chip-opinions"]')?.getAttribute('aria-pressed')).toBe('true');
+    const opinionCards = container.querySelectorAll('[data-testid="inbox-card"]');
+    expect(opinionCards).toHaveLength(1);
+    expect(opinionCards[0].getAttribute('data-source')).toBe('opinion');
+
+    // Filter to PRs (0 items) -> filtered empty state with Clear filter
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-filter-chip-prs"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="inbox-filtered-empty"]')).not.toBeNull();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-clear-filter-btn"]')!.click();
+    });
+    expect(container.querySelectorAll('[data-testid="inbox-card"]')).toHaveLength(4);
+    expect(container.querySelector('[data-testid="inbox-filter-chip-all"]')?.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  test('Escape collapses expanded AskCard even when focus is inside its text input', () => {
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          asks={[makeAsk({ id: 'ask-esc', allowText: true })]}
+          onAnswerAsk={vi.fn(() => true)}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-card-primary-btn"]')!.click();
+    });
+    const panel = container.querySelector<HTMLElement>('[data-testid="inbox-card-ask-panel"]');
+    expect(panel).not.toBeNull();
+
+    const input = panel!.querySelector<HTMLInputElement>('[data-testid="avatar-ask-input"]')!;
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('[data-testid="inbox-card-ask-panel"]')).toBeNull();
+
+    // Also collapses when Escape fires outside the input.
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-card-primary-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="inbox-card-ask-panel"]')).not.toBeNull();
+    const view = container.querySelector<HTMLElement>('[data-testid="unified-inbox-view"]')!;
+    act(() => {
+      view.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('[data-testid="inbox-card-ask-panel"]')).toBeNull();
+  });
+
+  test('unmount flushes an unpaused pending undo commit immediately', () => {
+    const onDismissItems = vi.fn();
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          lucyNotices={[{ id: 'n-flush', summary: 'Flush on leave', riskLevel: 'low' }]}
+          onDismissItems={onDismissItems}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-card-skip-btn"]')!.click();
+    });
+    expect(onDismissItems).not.toHaveBeenCalled();
+
+    act(() => {
+      root.unmount();
+    });
+    expect(onDismissItems).toHaveBeenCalledTimes(1);
+    expect(onDismissItems.mock.calls[0]?.[0]?.[0]?.id).toBe('lucy:n-flush');
+    // Re-create root so afterEach unmount stays clean.
+    root = createRoot(container);
+  });
+
+  test('renders non-blocking System degraded health strip with Open System button', () => {
+    const onOpenSystem = vi.fn();
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          asks={[makeAsk({ id: 'op-1', taskEnded: true })]}
+          attentionReasons={['quota poller backoff', 'schedules paused']}
+          onOpenSystem={onOpenSystem}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    const strip = container.querySelector<HTMLElement>('[data-testid="inbox-health-strip"]')!;
+    expect(strip).not.toBeNull();
+    expect(strip.textContent).toContain('System degraded: quota poller backoff · schedules paused');
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="inbox-health-strip-system-btn"]')!.click();
+    });
+    expect(onOpenSystem).toHaveBeenCalledTimes(1);
+  });
+
+  test('wires secondary Open PR action, styles Close PR as destructive, and labels critical dismiss as Hide', () => {
+    const onSecondaryItemAction = vi.fn();
+    const githubState = {
+      't-pr': {
+        taskId: 't-pr',
+        issues: [],
+        changes: [],
+        prs: [{
+          ref: {
+            type: 'pr' as const,
+            owner: 'kookr-ai',
+            repo: 'kookr',
+            number: 77,
+            url: 'https://github.com/kookr-ai/kookr/pull/77',
+            detectedAt: new Date(NOW - 5_000),
+            detectedFrom: 'hook' as const,
+            taskId: 't-pr',
+          },
+          title: 'PR needing reply',
+          status: 'open' as const,
+          mergeable: 'MERGEABLE' as const,
+          author: 'dev',
+          branch: 'feat/pr',
+          baseBranch: 'main',
+          reviewDecision: 'changes_requested' as const,
+          reviewers: [],
+          unresolvedThreads: [
+            { id: 'th-1', isResolved: false, author: 'rev', body: 'Fix this', createdAt: new Date(NOW).toISOString() },
+          ],
+          totalComments: 1,
+          checks: [],
+          lastFetchedAt: new Date(NOW - 5_000),
+        }],
+      },
+    };
+
+    act(() => {
+      root.render(
+        <UnifiedInboxView
+          agents={[]}
+          relayStatus="error"
+          circuitBreakers={[makeBreaker()]}
+          githubState={githubState}
+          onSecondaryItemAction={onSecondaryItemAction}
+          onDismissItems={vi.fn()}
+          onCommitClosePr={vi.fn()}
+          nowMs={NOW}
+        />,
+      );
+    });
+
+    const prCard = container.querySelector<HTMLLIElement>('[data-source="pr"]')!;
+    const secondaryBtn = prCard.querySelector<HTMLButtonElement>('[data-testid="inbox-card-secondary-btn"]')!;
+    expect(secondaryBtn.textContent).toBe('Open PR');
+    act(() => {
+      secondaryBtn.click();
+    });
+    expect(onSecondaryItemAction).toHaveBeenCalledTimes(1);
+    expect(onSecondaryItemAction.mock.calls[0]?.[0]?.secondaryActionLabel).toBe('Open PR');
+
+    const closeBtn = prCard.querySelector<HTMLButtonElement>('[data-testid="inbox-card-guarded-close-btn"]')!;
+    expect(closeBtn.classList.contains('ui-btn--destructive')).toBe(true);
+
+    const relaySkipBtn = container.querySelector<HTMLButtonElement>('[data-source="relay"] [data-testid="inbox-card-skip-btn"]')!;
+    expect(relaySkipBtn.textContent).toBe('Hide');
+    expect(relaySkipBtn.getAttribute('title')).toBe('Hide this critical alert locally (restorable via Restore ignored)');
+    expect(relaySkipBtn.getAttribute('aria-label')).toContain('Hide critical alert');
+
+    const breakerSkipBtn = container.querySelector<HTMLButtonElement>('[data-source="breaker"] [data-testid="inbox-card-skip-btn"]')!;
+    expect(breakerSkipBtn.textContent).toBe('Hide');
+    expect(breakerSkipBtn.getAttribute('title')).toBe('Hide this critical alert locally (restorable via Restore ignored)');
+
+    const policyBtn = container.querySelector<HTMLButtonElement>('[data-testid="inbox-lucy-policy-link"]')!;
+    expect(policyBtn.getAttribute('title')).toBe('Open Settings (Lucy & policy)');
+  });
 });

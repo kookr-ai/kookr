@@ -2333,4 +2333,35 @@ describe('SettingsDialog R3 structural & persistence clarity (I-02)', () => {
       vi.useRealTimers();
     }
   });
+
+  test('renders optional Plugins & skills button outside the tablist without altering the 5 settings tabs', async () => {
+    const onOpenPlugins = vi.fn();
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    act(() => {
+      root.render(React.createElement(SettingsDialog, { onClose: vi.fn(), onOpenPlugins }));
+    });
+    await flush();
+
+    const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tablist"] [role="tab"]'));
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
+      'General',
+      'Accounts',
+      'Sharing',
+      'Hooks',
+      'Dictation corpus',
+    ]);
+
+    const pluginsBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.settings-dialog-nav button'))
+      .find((btn) => btn.textContent?.trim() === 'Plugins & skills');
+    expect(pluginsBtn).toBeDefined();
+    expect(pluginsBtn!.closest('[role="tablist"]')).toBeNull();
+
+    await act(async () => {
+      pluginsBtn!.click();
+    });
+    expect(onOpenPlugins).toHaveBeenCalledTimes(1);
+  });
 });

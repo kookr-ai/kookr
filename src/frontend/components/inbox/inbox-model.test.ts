@@ -603,4 +603,27 @@ describe('inbox-model', () => {
     const coord = result.items.find((item) => item.id === 'coordinator:cf-multi');
     expect(coord?.taskId).toBe('task-kookr');
   });
+
+  test('deduplicates paused schedules summary without repeating count or CTA text', () => {
+    const result = buildUnifiedInboxItems({
+      pausedSchedules: {
+        schedulesPausedByFailure: [
+          { id: 's1', name: 'nightly-audit', consecutiveFailures: 4 },
+          { id: 's2', name: 'pr-sweep', consecutiveFailures: 3 },
+          { id: 's3', name: 'quota-watch', consecutiveFailures: 2 },
+          { id: 's4', name: 'doc-sync', consecutiveFailures: 5 },
+        ],
+      },
+      nowMs: NOW,
+    });
+
+    const item = result.items.find((entry) => entry.id === 'schedule:paused');
+    expect(item?.severity).toBe('info');
+    expect(item?.title).toBe('4 schedules paused');
+    expect(item?.summary).toBe(
+      'After consecutive failures: nightly-audit (fail×4) · pr-sweep (fail×3) · quota-watch (fail×2) · +1 more',
+    );
+    expect(item?.summary).not.toContain('4 schedules paused');
+    expect(item?.summary).not.toContain('Open Schedules to review paused jobs');
+  });
 });
