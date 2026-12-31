@@ -1,6 +1,6 @@
 # RFC: UX Dogfooding Findings — December 2026, run 11
 
-- **Status**: Draft (findings confirmed and root-caused; moving into Phase 4 implementation fan-out)
+- **Status**: Complete (Cluster A non-UI verified + reviewed `PASS`, ready to ship; Clusters B, C, D UI changes verified locally in preview build + Chromium and held pending operator proposal approval)
 - **Author**: Antigravity (Gemini Helium), dogfooding session on the operator's live dashboard
 - **Date**: 2026-12-31 (local CET; UTC timestamps marked `Z`)
 - **Base**: `origin/main` @ `1cf9083b3` (live production on port 4800, built `2026-12-30T23:56:00.670Z`); plugin code cross-checked against `origin/staging` @ `ae7af08fc` (PR `#4754`, merged `2026-12-30T23:58:56Z`)
@@ -200,6 +200,26 @@ Both must be re-verified in Chromium at `1440×900`, `1280×720`, and `390×844`
 
 **Suggested fix.** Defer to a small follow-up polish PR (outside the Inbox + Plugins clusters unless touched by R11-F1).
 
+### R11-F12. Install banners (`--z-banner: 260`) float above open modals (`--z-modal: 200`) and block tab clicks — severity: high
+
+**Evidence.** Caught during live Chromium verification of the combined B+C+D preview (`r11-after-01-plugins-installed-1440.png`): when `OpenArtifactsInstallBanner` renders (for example on a cold/mocked `/api/open-artifacts/status` response), it paints directly across the top of `SettingsDialog` and `PluginManagerDialog`, intercepting pointer events on the `Fleet & Loadouts` tab and throwing a Playwright timeout.
+
+**Root cause.** `src/frontend/styles.css:76` and `src/frontend/styles/tokens.css:89` set `--z-banner: 260` (above `--z-modal: 200`, asserted by `src/frontend/design-tokens.test.ts:679-681`), and `OpenArtifactsInstallBanner` / `PluginInstallBanner` stay mounted while `activeModal !== null`.
+
+**Suggested fix.** Suppress (or hide) non-dialog install banners while a modal is open (`activeModal !== null`), while keeping `--z-banner-dialog` (`270`) above `--z-modal` for the install confirmation dialog itself.
+
+### R11-F13. Unchecked switches in `SettingsDialog` lose visible track contrast — severity: medium
+
+**Evidence.** Observed while verifying the new `Plugins & skills` link inside `SettingsDialog` (`r11-after-10-settings-entry.png`): the unchecked toggles for `Avatar panel` and `Lucy autonomy` render as a bare white thumb dot on dark navy with no visible track border or fill.
+
+**Suggested fix.** Follow-up polish in `SettingsDialog` / `features-r3-settings.css` to ensure unchecked toggle tracks carry explicit border and background contrast against `--surface-panel`.
+
+### R11-F14. Inbox `Needs Input` card shows raw truncated Markdown from agent's last message — severity: low
+
+**Evidence.** `r11-after-06-inbox-1440.png`: `Agent is waiting for input. Last message: "Given your **real workload** and **current RTX 3090 state**, the short answer is: **\`LFM3-1.7B\` (alr"`.
+
+**Suggested fix.** Strip Markdown emphasis/backticks inside `humanizeInboxSummary` (`src/frontend/components/inbox/inbox-model.ts`) and truncate on a word boundary with an ellipsis.
+
 ## Things that worked well
 
 - **Zero runtime errors**: `0` console errors, `0` uncaught page errors, `0` failed network requests (`>=400`) across Home, Inbox, `Ctrl+K`, and Plugins at `1440×900`, `1280×720`, and `390×844`.
@@ -212,14 +232,14 @@ Both must be re-verified in Chromium at `1440×900`, `1280×720`, and `390×844`
 
 ## Priority order & shippable clusters
 
-| Cluster | Findings | Type | Base | Branch | Scope |
-|---|---|---|---|---|---|
-| **A** | R11-F2 | Non-UI (deliver per cycle) | `origin/staging` (`ae7af08fc`, carries `#4754`) | `fix/r11-plugins-backend-perf-truth` | Skip `cli.details` for built-in plugins; read registry file in `auto-update-wiring.ts`; return HTTP `503` instead of silent `200 []` on read failure |
-| **B** | R11-F1, R11-F10 | UI (hold local pending proposal) | `origin/main` (`1cf9083b3`) | `fix/r11-css-layer-order` | Inline `@layer` order declaration in `src/frontend/index.html` `<head>` + build assertion in `scripts/build-frontend.mjs`; re-verify Footer/Hermes/Mobile topbar & `1280px` breadcrumb |
-| **C** | R11-F3, R11-F4, R11-F5 | UI (hold local pending proposal) | `origin/staging` (`ae7af08fc`) | `fix/r11-plugins-ui-overhaul` | Tabbed Plugins v2 (`Installed` / `Fleet & Loadouts` / `Activity`), loadout override pills on rows, `SettingsDialog` link, collapsed built-ins, `Bundled` label, friendly auto-update labels, `Escape` clears `pending`, `<ModalPortal>`, mobile filter polish, shield `<Icon>` |
-| **D** | R11-F6, R11-F7, R11-F8, R11-F9 | UI (hold local pending proposal) | `origin/main` (`1cf9083b3`) | `fix/r11-inbox-ux-overhaul` | Wire `onSecondaryItemAction` + PR/coordinator/lucy `onOpenItem`; real `Quiet mode` (`info` filter + persistence); neutral `Lucy Policy`; elevate `schedule:paused` to `warning` + surface `quota_poller:backoff`; Inbox filter pills; initial `focusedIndex = -1`, `scrollIntoView`, `Escape` collapses `<AskCard>`, flush undo on unmount; copy & mobile `Close PR` polish |
+| Cluster | Findings | Type | Base | Branch | Commit | Scope |
+|---|---|---|---|---|---|---|
+| **A** | R11-F2 | Non-UI (reviewed `PASS` — deliver per cycle) | `origin/staging` (`ae7af08fc`) | `fix/r11-plugins-backend-perf-truth` | `0eaceebf2` + `b2bb2e589` | Skip `cli.details` for built-in plugins; read registry file in `auto-update-wiring.ts`; return HTTP `503` instead of silent `200 []` on read failure; update `docs/reference/api.md` |
+| **B** | R11-F1, R11-F10 | UI (held local pending proposal) | `origin/staging` (`ae7af08fc`) | `fix/r11-css-layer-order` | `0e2164215` | Inline `@layer` order declaration in `src/frontend/index.html` `<head>` + build assertion in `scripts/build-frontend.mjs`; `1280px` breadcrumb + `390×844` mobile topbar resets |
+| **C** | R11-F3, R11-F4, R11-F5 | UI (held local pending proposal) | `origin/staging` (`ae7af08fc`) | `fix/r11-plugins-ui-overhaul` | `66609e455` + `942335fee` | Tabbed Plugins v2 (`Installed` / `Fleet & Loadouts` / `Activity`), loadout override pills on rows, `SettingsDialog` link, collapsed built-ins, `Bundled` label, friendly auto-update labels, inline `.dialog .pm-auto-update__label`, `Escape` clears `pending`, `<ModalPortal>`, mobile filter polish, shield `<Icon>` |
+| **D** | R11-F6, R11-F7, R11-F8, R11-F9 | UI (held local pending proposal) | `origin/staging` (`ae7af08fc`) | `fix/r11-inbox-ux-overhaul` | `d5c1ef829` | Wire `onSecondaryItemAction` + PR/coordinator/lucy `onOpenItem`; real `Quiet mode` (`info` filter + persistence); neutral `Lucy Policy`; health degraded strip (`quota poller backoff` + `schedules paused`); Inbox filter pills; `keyboardNavActive`, `scrollIntoView`, `Escape` collapses `<AskCard>`, flush unpaused undo on unmount; copy & mobile `Close PR` polish |
 
-Note: Cluster B must land alongside (or before) C and D for accurate live rendering; Cluster A is strictly backend/non-UI and can follow the standard delivery cycle once verified. Clusters B, C, and D will be built, verified with Vitest + typecheck + real Chromium screenshots against a throwaway server, presented in a side-by-side Before/After proposal artifact, and held local pending operator approval per the 24 Dec 2026 playbook rule.
+Note: `origin/main` promoted `ae7af08fc` (`#4754`) during Phase 4, so all four branches sit cleanly atop current `origin/main` = `origin/staging`. Follow-ups recorded outside these four clusters: `R11-F11` (`Ctrl+K` quick-peek clipping), `R11-F12` (install banners at `--z-banner: 260` floating above open modals at `--z-modal: 200`), `R11-F13` (unchecked `SettingsDialog` toggle track contrast), and `R11-F14` (raw truncated Markdown in `Needs Input` summary).
 
 ## Session log
 
@@ -228,3 +248,9 @@ Note: Cluster B must land alongside (or before) C and D for accurate live render
 - `2026-12-31T00:04–00:05Z` — Ran headed Playwright walkthrough under `xvfb-run` (`1440×900`, `1280×720`, `390×844`, `deviceScaleFactor: 2`, audio disabled). Captured 11 screenshots to `/tmp/kookr-ux-shots/r11-*.png` + `r11-metrics.json`. Zero console errors, zero page errors, zero failed requests, zero document overflow.
 - `2026-12-31T00:05–00:09Z` — Visually inspected every retina screenshot and ran `getComputedStyle` + compiled CSS bundle inspection. Discovered **R11-F1**: inverted `@layer` order in `dist/frontend/assets/index-CqljfYzc.css` (`features` emitted before `reset` and `legacy`). Root-caused `R11-F1`–`R11-F11` across server and frontend sources; verified `claude plugin list`/`details` host timings directly (`1352ms` list, `1276–2026ms` per details call).
 - `2026-12-31T00:10Z` — Updated RFC with all 11 findings, keep-list, and 4 shippable clusters (A: non-UI; B–D: UI held local pending proposal). Proceeding to Phase 4 implementation fan-out.
+- `2026-12-31T00:11–00:18Z` — Mapped all 4 clusters with parallel read-only agents (catching R10-F19's `schedule:paused` contract, `CoordinatorFindingsPane` mount gating, and the paused-undo unmount test), created 4 isolated worktrees from `origin/staging` (`ae7af08fc`, now promoted to `origin/main`), and implemented all 4 clusters in parallel:
+  - **Cluster A** (`0eaceebf2` + `b2bb2e589`): 4 files / 57 tests + `pnpm typecheck` green; independent fresh-context review verdict **`PASS`** (8 files / 146 tests + `tsc --noEmit` green).
+  - **Cluster B** (`0e2164215`): 4 files / 76 tests + `pnpm typecheck` + `pnpm build:frontend` green.
+  - **Cluster C** (`66609e455` + `942335fee`): 5 files / 175 tests + `pnpm typecheck` green; inline `.dialog .pm-auto-update__label` specificity fix verified (`css-ratchet` + `design-tokens` 67/67).
+  - **Cluster D** (`d5c1ef829`): 6 files / 113 tests + `pnpm typecheck` green.
+- `2026-12-31T00:19–00:22Z` — Octopus-merged B+C+D cleanly in `../kookr-r11-preview` (zero conflicts), built `dist/frontend` (`1.60–1.73s`), and verified all AFTER screenshots in headed Chromium (`1440×900`, `1280×720`, `390×844`, `0` console errors). Confirmed `@layer` cascade, Plugins tabs + `Loadout: 3 projects`, collapsed built-ins, mobile filter wrap, Inbox `Quiet mode` + filter chips + health strip + no spurious focus ring + `/ Inbox` at `1280px` + `48px` mobile topbar with zero collision. Visual inspection caught `R11-F12` (`--z-banner` over open modals), `R11-F13` (unchecked `SettingsDialog` toggle track contrast), and `R11-F14` (raw Markdown in `Needs Input` summary), plus `.dialog .pm-auto-update__label` stacking (fixed in `942335fee`).
