@@ -50,17 +50,25 @@ describe('PluginManagerDialog', () => {
   });
 
   function text(): string {
-    return container.textContent ?? '';
+    return document.body.textContent ?? '';
   }
 
   function buttonByText(label: string): HTMLButtonElement {
-    const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === label);
+    const btn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === label);
     if (!btn) throw new Error(`button "${label}" not found`);
     return btn as HTMLButtonElement;
   }
 
+  function tabByText(label: string): HTMLButtonElement {
+    const tab = Array.from(document.body.querySelectorAll('button[role="tab"]')).find((b) =>
+      b.textContent?.includes(label),
+    );
+    if (!tab) throw new Error(`tab "${label}" not found`);
+    return tab as HTMLButtonElement;
+  }
+
   function switchByLabel(label: string): HTMLButtonElement {
-    const sw = container.querySelector(`button[role="switch"][aria-label="${label}"]`);
+    const sw = document.body.querySelector(`button[role="switch"][aria-label="${label}"]`);
     if (!sw) throw new Error(`switch "${label}" not found`);
     return sw as HTMLButtonElement;
   }
@@ -90,8 +98,8 @@ describe('PluginManagerDialog', () => {
       root.render(React.createElement(PluginManagerDialog, { isOpen: true, onClose: vi.fn() }));
     });
 
-    expect(container.querySelector('[data-testid="plugins-loading-skeleton"]')).not.toBeNull();
-    expect(container.querySelectorAll('.pm-skeleton__card').length).toBe(4);
+    expect(document.body.querySelector('[data-testid="plugins-loading-skeleton"]')).not.toBeNull();
+    expect(document.body.querySelectorAll('.pm-skeleton__card').length).toBe(4);
     expect(text()).not.toContain('Loading plugins…');
 
     await act(async () => {
@@ -99,8 +107,11 @@ describe('PluginManagerDialog', () => {
     });
     await act(async () => {});
 
-    expect(container.querySelector('[data-testid="plugins-loading-skeleton"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="plugins-loading-skeleton"]')).toBeNull();
     expect(text()).toContain('kookr-toolkit');
+    // Portalled directly under document.body, outside container.
+    expect(container.querySelector('.dialog-overlay.pm-overlay')).toBeNull();
+    expect(document.body.querySelector('.dialog-overlay.pm-overlay')).not.toBeNull();
   });
 
   test('renders SWR cached plugins immediately on repeat open and refreshes with ?fresh=1', async () => {
@@ -116,6 +127,22 @@ describe('PluginManagerDialog', () => {
       if (url.includes('/api/plugins/config-drift')) {
         return jsonResponse({ currentEpoch: 1, staleSessions: [], staleCount: 0, externalCoverageNote: 'n/a' });
       }
+      if (url.includes('/api/plugins/fleet')) {
+        return jsonResponse({
+          plugins: {},
+          fileStatus: 'missing',
+          activation: { state: 'unset', firstSpawnResolves: true, resumeReplays: true, reason: 'Default on.' },
+          namedNotInstalled: [],
+          lastCheck: null,
+          checkRunning: false,
+          externalChanges: [],
+          spawnGateDegradedTaskIds: [],
+          coverageNote: 'Applies to Claude agents only.',
+        });
+      }
+      if (url.includes('/api/plugins/loadouts')) {
+        return jsonResponse({ version: 1, levels: { project: {}, playbook: {}, 'task-type': {} } });
+      }
       fetchCount += 1;
       return jsonResponse(
         {
@@ -129,7 +156,7 @@ describe('PluginManagerDialog', () => {
 
     await renderWith({ plugins: [], toolkit: null }, fetchMock);
     expect(text()).toContain('v0.16.81');
-    expect(container.querySelector(`[title="Server snapshot fetched at ${fetchedAt}"]`)).not.toBeNull();
+    expect(document.body.querySelector(`[title="Server snapshot fetched at ${fetchedAt}"]`)).not.toBeNull();
 
     // Reopen: cached row appears immediately before background revalidation settles.
     let resolveRevalidate!: (res: Response) => void;
@@ -141,6 +168,22 @@ describe('PluginManagerDialog', () => {
       }
       if (url.includes('/api/plugins/config-drift')) {
         return jsonResponse({ currentEpoch: 1, staleSessions: [], staleCount: 0, externalCoverageNote: 'n/a' });
+      }
+      if (url.includes('/api/plugins/fleet')) {
+        return jsonResponse({
+          plugins: {},
+          fileStatus: 'missing',
+          activation: { state: 'unset', firstSpawnResolves: true, resumeReplays: true, reason: 'Default on.' },
+          namedNotInstalled: [],
+          lastCheck: null,
+          checkRunning: false,
+          externalChanges: [],
+          spawnGateDegradedTaskIds: [],
+          coverageNote: 'Applies to Claude agents only.',
+        });
+      }
+      if (url.includes('/api/plugins/loadouts')) {
+        return jsonResponse({ version: 1, levels: { project: {}, playbook: {}, 'task-type': {} } });
       }
       if (url.includes('?fresh=1')) {
         return jsonResponse(
@@ -162,7 +205,7 @@ describe('PluginManagerDialog', () => {
     });
 
     // Cached v0.16.81 renders instantly without skeleton!
-    expect(container.querySelector('[data-testid="plugins-loading-skeleton"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="plugins-loading-skeleton"]')).toBeNull();
     expect(text()).toContain('v0.16.81');
 
     await act(async () => {
@@ -212,12 +255,17 @@ describe('PluginManagerDialog', () => {
       toolkit: null,
     });
 
+    // Built-ins start collapsed; expand to inspect bundled row copy.
+    await act(async () => (document.body.querySelector('.pm-group__toggle') as HTMLButtonElement).click());
+
     const body = text();
+    expect(body).toContain('Installed Claude Code plugins (and their bundled skills) on this machine.');
     expect(body).toContain('kookr-toolkit');
     expect(body).toContain('stripe');
     expect(body).toContain('core-tools');
     expect(body).toContain('Enabled');
-    expect(body).toContain('Default');
+    expect(body).toContain('Default (native)');
+    expect(body).toContain('Native default');
     expect(body).toContain('Up to date');
     expect(body).toContain('probe unchecked');
     expect(body).toContain('bundled (no version)');
@@ -226,7 +274,7 @@ describe('PluginManagerDialog', () => {
     expect(body).not.toContain('vunknown');
     expect(body).not.toContain('Default · Unknown');
     expect(body).not.toContain('~0 always-on tok');
-    expect(container.querySelector('[data-testid="plugin-token-budget"]')?.textContent).toBe(
+    expect(document.body.querySelector('[data-testid="plugin-token-budget"]')?.textContent).toBe(
       'Always-on tokens: ~8,994 tok',
     );
   });
@@ -243,12 +291,12 @@ describe('PluginManagerDialog', () => {
       ],
       toolkit: null,
     });
-    expect(container.querySelector('[data-testid="plugin-token-budget"]')?.textContent).toBe(
+    expect(document.body.querySelector('[data-testid="plugin-token-budget"]')?.textContent).toBe(
       'Always-on tokens: unmeasured',
     );
   });
 
-  test('groups toolkit/marketplace above collapsible built-ins and supports search + filter pills', async () => {
+  test('groups toolkit/marketplace above collapsible built-ins (collapsed by default) and supports search + filter pills', async () => {
     await renderWith({
       plugins: [
         plugin({ id: 'kookr-toolkit@kookr', uninstallGuard: true }),
@@ -270,19 +318,24 @@ describe('PluginManagerDialog', () => {
       toolkit: null,
     });
 
-    const groupToggle = container.querySelector('.pm-group__toggle') as HTMLButtonElement;
-    expect(groupToggle.getAttribute('aria-expanded')).toBe('true');
+    const groupToggle = document.body.querySelector('.pm-group__toggle') as HTMLButtonElement;
+    expect(groupToggle.getAttribute('aria-expanded')).toBe('false');
     expect(text()).toContain('Kookr Toolkit & Marketplace');
     expect(text()).toContain('Built-in Claude Code Plugins');
+    expect(text()).not.toContain('bundled-helper');
+
+    // Expand built-in group.
+    await act(async () => groupToggle.click());
+    expect(groupToggle.getAttribute('aria-expanded')).toBe('true');
     expect(text()).toContain('bundled-helper');
 
-    // Collapse built-in group.
+    // Collapse built-in group again.
     await act(async () => groupToggle.click());
     expect(groupToggle.getAttribute('aria-expanded')).toBe('false');
     expect(text()).not.toContain('bundled-helper');
 
     // Search forces matching built-in row visible.
-    const searchInput = container.querySelector('input[aria-label="Search plugins"]') as HTMLInputElement;
+    const searchInput = document.body.querySelector('input[aria-label="Search plugins"]') as HTMLInputElement;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     await act(async () => {
       setter.call(searchInput, 'bundled');
@@ -292,9 +345,9 @@ describe('PluginManagerDialog', () => {
     expect(text()).not.toContain('kookr-toolkit');
 
     // Clear search, then filter by Updates and Disabled.
-    await act(async () => (container.querySelector('button[aria-label="Clear search"]') as HTMLButtonElement).click());
+    await act(async () => (document.body.querySelector('button[aria-label="Clear search"]') as HTMLButtonElement).click());
     await act(async () =>
-      Array.from(container.querySelectorAll('.pm-filter-pill'))
+      Array.from(document.body.querySelectorAll('.pm-filter-pill'))
         .find((b) => b.textContent?.includes('Updates'))!
         .dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -302,7 +355,7 @@ describe('PluginManagerDialog', () => {
     expect(text()).not.toContain('kookr-toolkit');
 
     await act(async () =>
-      Array.from(container.querySelectorAll('.pm-filter-pill'))
+      Array.from(document.body.querySelectorAll('.pm-filter-pill'))
         .find((b) => b.textContent?.includes('Disabled'))!
         .dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -318,7 +371,7 @@ describe('PluginManagerDialog', () => {
       ],
       toolkit: null,
     });
-    const updateButtons = Array.from(container.querySelectorAll('button')).filter((b) => b.textContent === 'Update');
+    const updateButtons = Array.from(document.body.querySelectorAll('button')).filter((b) => b.textContent === 'Update');
     expect(updateButtons).toHaveLength(2);
     expect(updateButtons[0].disabled).toBe(true);
     expect(updateButtons[1].disabled).toBe(false);
@@ -357,6 +410,10 @@ describe('PluginManagerDialog', () => {
     plugins: PluginsReadModel;
     drift?: unknown;
     autoUpdate?: unknown;
+    fleet?: unknown;
+    fleetStatus?: number;
+    loadouts?: unknown;
+    loadoutsStatus?: number;
     onPost?: (url: string, init?: RequestInit) => Response;
     calls?: string[];
   }) {
@@ -369,6 +426,28 @@ describe('PluginManagerDialog', () => {
       if (url.includes('/api/plugins/config-drift')) {
         return jsonResponse(
           handlers.drift ?? { currentEpoch: 0, staleSessions: [], staleCount: 0, externalCoverageNote: 'n/a' },
+        );
+      }
+      if (url.includes('/api/plugins/fleet')) {
+        return jsonResponse(
+          handlers.fleet ?? {
+            plugins: {},
+            fileStatus: 'missing',
+            activation: { state: 'unset', firstSpawnResolves: true, resumeReplays: true, reason: 'Default on.' },
+            namedNotInstalled: [],
+            lastCheck: null,
+            checkRunning: false,
+            externalChanges: [],
+            spawnGateDegradedTaskIds: [],
+            coverageNote: 'Applies to Claude agents only.',
+          },
+          handlers.fleetStatus ?? 200,
+        );
+      }
+      if (url.includes('/api/plugins/loadouts')) {
+        return jsonResponse(
+          handlers.loadouts ?? { version: 1, levels: { project: {}, playbook: {}, 'task-type': {} } },
+          handlers.loadoutsStatus ?? 200,
         );
       }
       if (init?.method === 'POST' || init?.method === 'PUT') {
@@ -388,7 +467,7 @@ describe('PluginManagerDialog', () => {
     await renderWith({ plugins: [], toolkit: null }, fetchMock);
 
     // No simultaneous Enable + Disable buttons.
-    const rowButtons = Array.from(container.querySelectorAll('.pm-row button')).map((b) => b.textContent?.trim());
+    const rowButtons = Array.from(document.body.querySelectorAll('.pm-row button')).map((b) => b.textContent?.trim());
     expect(rowButtons).not.toContain('Enable');
     expect(rowButtons).not.toContain('Disable');
 
@@ -496,8 +575,11 @@ describe('PluginManagerDialog', () => {
       toolkit: null,
     });
 
-    const primarySection = container.querySelector('[aria-labelledby="pm-group-primary-title"]')!;
-    const builtinSection = container.querySelector('[aria-label="Built-in Claude Code Plugins"]')!;
+    const primarySection = document.body.querySelector('[aria-labelledby="pm-group-primary-title"]')!;
+    const builtinSection = document.body.querySelector('[aria-label="Built-in Claude Code Plugins"]')!;
+
+    // Built-ins start collapsed; expand to inspect bundled row text.
+    await act(async () => (builtinSection.querySelector('.pm-group__toggle') as HTMLButtonElement).click());
 
     expect(primarySection.textContent).toContain('foo');
     expect(primarySection.textContent).toContain('bar');
@@ -566,6 +648,9 @@ describe('PluginManagerDialog', () => {
           resolveStaleAutoUpdate = resolve;
         });
       }
+      if (url.includes('/api/plugins/fleet') || url.includes('/api/plugins/loadouts')) {
+        return new Promise<Response>(() => {});
+      }
       return new Promise<Response>((resolve) => {
         resolveStalePlugins = resolve;
       });
@@ -581,7 +666,7 @@ describe('PluginManagerDialog', () => {
     // Complete update + auto-update policy mutations while initial loads are still in flight.
     await act(async () => buttonByText('Update').click());
     await act(async () => {});
-    const select = container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement;
+    const select = document.body.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement;
     const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
     await act(async () => {
       setter.call(select, 'apply-when-idle');
@@ -591,7 +676,7 @@ describe('PluginManagerDialog', () => {
 
     expect(text()).toContain('v2.0.0');
     expect(text()).toContain('Fresh drift session');
-    expect((container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
+    expect((document.body.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
 
     // Now resolve all three stale pre-mutation requests.
     await act(async () => {
@@ -604,7 +689,7 @@ describe('PluginManagerDialog', () => {
     expect(text()).toContain('v2.0.0');
     expect(text()).not.toContain('v1.0.0');
     expect(text()).toContain('Fresh drift session');
-    expect((container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
+    expect((document.body.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
     // Refresh must not stay wedged after stale load settles.
     expect(buttonByText('Refresh').disabled).toBe(false);
 
@@ -619,6 +704,9 @@ describe('PluginManagerDialog', () => {
       if (url.includes('/api/plugins/auto-update')) {
         return new Promise<Response>(() => {});
       }
+      if (url.includes('/api/plugins/fleet') || url.includes('/api/plugins/loadouts')) {
+        return new Promise<Response>(() => {});
+      }
       return new Promise<Response>((resolve) => {
         resolveNextLoad = resolve;
       });
@@ -630,7 +718,7 @@ describe('PluginManagerDialog', () => {
       root.render(React.createElement(PluginManagerDialog, { isOpen: true, onClose: vi.fn() }));
     });
 
-    expect(container.querySelector('[data-testid="plugins-loading-skeleton"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="plugins-loading-skeleton"]')).not.toBeNull();
     expect(text()).not.toContain('v1.0.0');
     expect(text()).toContain('Fresh drift session');
     await act(async () => {
@@ -688,7 +776,7 @@ describe('PluginManagerDialog', () => {
     await act(async () => {});
 
     expect(text()).toContain('Refreshed drift');
-    expect((container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
+    expect((document.body.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
 
     // Late-arriving responses from before Refresh must be discarded.
     await act(async () => {
@@ -698,10 +786,10 @@ describe('PluginManagerDialog', () => {
     await act(async () => {});
 
     expect(text()).toContain('Refreshed drift');
-    expect((container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
+    expect((document.body.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
   });
 
-  test('degrades marketplace-scoped action to "open in /plugin" when the marketplace is unregistered', async () => {
+  test('degrades unregistered marketplace plugins to "Open in /plugin" and built-ins to "Bundled"', async () => {
     const fetchMock = routingFetch({
       plugins: {
         plugins: [
@@ -713,13 +801,30 @@ describe('PluginManagerDialog', () => {
             marketplaceRegistered: false,
             uninstallGuard: false,
           }),
+          plugin({
+            id: 'core-tools@builtin',
+            installedVersion: 'unknown',
+            availableVersion: 'unknown',
+            staleness: { state: 'unknown', source: 'catalog', observedAt: 'x' },
+            marketplaceRegistered: false,
+            uninstallGuard: false,
+          }),
         ],
         toolkit: null,
       },
     });
     await renderWith({ plugins: [], toolkit: null }, fetchMock);
-    expect(text()).toContain('Open in');
-    expect(Array.from(container.querySelectorAll('button')).some((b) => b.textContent === 'Update')).toBe(false);
+
+    const primarySection = document.body.querySelector('[aria-labelledby="pm-group-primary-title"]')!;
+    expect(primarySection.textContent).toContain('Open in /plugin');
+    expect(Array.from(primarySection.querySelectorAll('button')).some((b) => b.textContent === 'Update')).toBe(false);
+
+    const builtinSection = document.body.querySelector('[aria-label="Built-in Claude Code Plugins"]')!;
+    await act(async () => (builtinSection.querySelector('.pm-group__toggle') as HTMLButtonElement).click());
+    expect(builtinSection.textContent).toContain('Bundled');
+    expect(builtinSection.textContent).not.toContain('Open in');
+    expect(builtinSection.textContent).not.toContain('probe unchecked');
+    expect(builtinSection.querySelector('[title="Bundled with Claude Code"]')).not.toBeNull();
   });
 
   test('surfaces reload drift in body and sticky footer with restart action and re-homed Open Artifacts link', async () => {
@@ -741,12 +846,12 @@ describe('PluginManagerDialog', () => {
 
     expect(text()).toContain('1 session started before your last change');
     expect(text()).toContain('External TUIs are invisible to Kookr.');
-    const footer = container.querySelector('.pm-footer')!;
+    const footer = document.body.querySelector('.pm-footer')!;
     expect(footer.textContent).toContain('1 session needs restart (/reload-plugins)');
     expect(footer.querySelector('[data-testid="open-artifacts-wizard-trigger"]')?.textContent).toContain(
       'Open Artifacts wizard →',
     );
-    expect(container.querySelector('.pm-header [data-testid="open-artifacts-wizard-trigger"]')).toBeNull();
+    expect(document.body.querySelector('.pm-header [data-testid="open-artifacts-wizard-trigger"]')).toBeNull();
 
     await act(async () => buttonByText('Restart').click());
     expect(onRestart).toHaveBeenCalledWith('t-1');
@@ -760,7 +865,7 @@ describe('PluginManagerDialog', () => {
     await renderWith({ plugins: [], toolkit: null }, fetchMock);
 
     await act(async () => buttonByText('+ Add a plugin').click());
-    const idInput = container.querySelector('input[aria-label="Plugin id"]') as HTMLInputElement;
+    const idInput = document.body.querySelector('input[aria-label="Plugin id"]') as HTMLInputElement;
     const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     await act(async () => {
       nativeSetter.call(idInput, 'foo@bar');
@@ -779,17 +884,22 @@ describe('PluginManagerDialog', () => {
     return { pluginId: 'x@m', policy: 'off', lastDecision: null, banner: null, rollbackAvailable: false, nativeAutoUpdate: false, ...overrides };
   }
 
-  test('policy select reflects the current policy and changing it posts', async () => {
+  test('policy select displays friendly labels (with env off note) while keeping wire values unchanged', async () => {
     const calls: string[] = [];
     const fetchMock = routingFetch({
       plugins: { plugins: [plugin({ id: 'x@m', uninstallGuard: false })], toolkit: null },
-      autoUpdate: { plugins: [auView({ policy: 'notify' })], recentDecisions: [], applyEnabled: true },
+      autoUpdate: { plugins: [auView({ policy: 'notify' })], recentDecisions: [], applyEnabled: false },
       onPost: () => jsonResponse({ status: 'ok', plugin: auView({ policy: 'apply-when-idle' }) }),
       calls,
     });
     await renderWith({ plugins: [], toolkit: null }, fetchMock);
-    const select = container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement;
+    const select = document.body.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement;
     expect(select.value).toBe('notify');
+    expect(Array.from(select.options).map((o) => [o.value, o.textContent])).toEqual([
+      ['off', 'Off'],
+      ['notify', 'Notify only'],
+      ['apply-when-idle', 'Auto-apply when idle (env off)'],
+    ]);
     const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
     await act(async () => {
       setter.call(select, 'apply-when-idle');
@@ -797,7 +907,7 @@ describe('PluginManagerDialog', () => {
     });
     await act(async () => {});
     expect(calls.some((c) => c === 'PUT /api/plugins/x%40m/auto-update')).toBe(true);
-    expect((container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
+    expect((document.body.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement).value).toBe('apply-when-idle');
   });
 
   test('a verify-failed banner renders and Dismiss calls the dismiss route', async () => {
@@ -841,22 +951,203 @@ describe('PluginManagerDialog', () => {
     await act(async () => buttonByText('Apply').click());
     await act(async () => {});
     expect(calls.some((c) => c.startsWith('POST') && c.includes('rollback'))).toBe(true);
-    expect(Array.from(container.querySelectorAll('button')).some((b) => b.textContent === 'Rollback')).toBe(false);
+    expect(Array.from(document.body.querySelectorAll('button')).some((b) => b.textContent === 'Rollback')).toBe(false);
   });
 
-  test('shows the audit trail and a notify-only note when apply is disabled', async () => {
+  test('Activity tab shows up to 25 recent decisions and a notify-only note when apply is disabled', async () => {
+    const recentDecisions = Array.from({ length: 27 }, (_, idx) => ({
+      pluginId: `p-${idx}@m`,
+      evaluatedAt: `2026-11-07T12:${String(idx).padStart(2, '0')}:00.000Z`,
+      policy: 'notify' as const,
+      state: 'skipped' as const,
+      reason: 'busy' as const,
+    }));
     const fetchMock = routingFetch({
       plugins: { plugins: [plugin({ id: 'x@m', uninstallGuard: false })], toolkit: null },
-      autoUpdate: {
-        plugins: [],
-        recentDecisions: [{ pluginId: 'x@m', evaluatedAt: '2026-11-07T12:00:00.000Z', policy: 'notify', state: 'skipped', reason: 'busy' }],
-        applyEnabled: false,
+      autoUpdate: { plugins: [], recentDecisions, applyEnabled: false },
+    });
+    await renderWith({ plugins: [], toolkit: null }, fetchMock);
+
+    // Not rendered on Installed tab.
+    expect(document.body.querySelector('[data-testid="pm-activity-panel"]')).toBeNull();
+
+    await act(async () => tabByText('Activity').click());
+    expect(text()).toContain('Recent auto-update activity');
+    expect(text()).toContain('KOOKR_PLUGIN_AUTO_UPDATE');
+    expect(text()).toContain('p-0@m · skipped · busy');
+    expect(document.body.querySelectorAll('.pm-activity__list li')).toHaveLength(25);
+  });
+
+  test('shows loadout override pills on Installed rows and renders Fleet & Loadouts tab', async () => {
+    const fetchMock = routingFetch({
+      plugins: {
+        plugins: [
+          plugin({ id: 'rust-analyzer-lsp@claude-plugins-official', uninstallGuard: false }),
+        ],
+        toolkit: null,
+      },
+      fleet: {
+        plugins: { 'kookr-toolkit@kookr': true, 'unused@mkt': false },
+        fileStatus: 'ok',
+        activation: { state: 'on', raw: 'true', firstSpawnResolves: true, resumeReplays: true, reason: 'Enabled by env.' },
+        namedNotInstalled: ['ghost-plugin@mkt'],
+        lastCheck: {
+          checkedAt: '2026-12-30T10:00:00.000Z',
+          durationMs: 420,
+          trigger: 'manual',
+          ok: true,
+          plugins: [{ id: 'kookr-toolkit@kookr', state: 'loaded', version: '0.16.81' }],
+          skipped: [],
+          unexpected: [],
+          otherErrors: [],
+        },
+        checkRunning: false,
+        externalChanges: [
+          {
+            pluginId: 'kookr-toolkit@kookr',
+            fromVersion: '0.16.80',
+            toVersion: '0.16.81',
+            detectedAt: '2026-12-30T09:00:00.000Z',
+            affectedTaskIds: ['task-99'],
+          },
+        ],
+        spawnGateDegradedTaskIds: ['task-42'],
+        coverageNote: 'Applies to Claude agents only, from their next spawn.',
+      },
+      loadouts: {
+        version: 1,
+        levels: {
+          project: {
+            'earnings-watch': { plugins: { 'rust-analyzer-lsp@claude-plugins-official': true } },
+            'grok-build': { plugins: { 'rust-analyzer-lsp@claude-plugins-official': true } },
+            'lag-watch': { plugins: { 'rust-analyzer-lsp@claude-plugins-official': true } },
+          },
+          playbook: {
+            'audit': { plugins: { 'some-pb-plugin@mkt': false } },
+          },
+          'task-type': {
+            'research': { plugins: { 'some-tt-plugin@mkt': true } },
+          },
+        },
       },
     });
     await renderWith({ plugins: [], toolkit: null }, fetchMock);
-    expect(text()).toContain('Recent auto-update activity');
-    expect(text()).toContain('KOOKR_PLUGIN_AUTO_UPDATE');
-    expect(text()).toContain('x@m · skipped · busy');
+
+    const pill = document.body.querySelector('[data-testid="plugin-loadout-pill-rust-analyzer-lsp@claude-plugins-official"]')!;
+    expect(pill).not.toBeNull();
+    expect(pill.textContent).toBe('Loadout: 3 projects');
+    expect(pill.getAttribute('title')).toBe(
+      'project/earnings-watch: enabled; project/grok-build: enabled; project/lag-watch: enabled',
+    );
+
+    // Switch via keyboard (ArrowRight) to Fleet & Loadouts.
+    const installedTab = tabByText('Installed');
+    installedTab.focus();
+    await act(async () => {
+      installedTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    const fleetPanel = document.body.querySelector('[data-testid="pm-fleet-loadouts-panel"]')!;
+    expect(fleetPanel).not.toBeNull();
+    expect(fleetPanel.textContent).toContain('Activation: on');
+    expect(fleetPanel.textContent).toContain('Enabled by env.');
+    expect(fleetPanel.textContent).toContain('ghost-plugin@mkt');
+    expect(fleetPanel.textContent).toContain('task-42');
+    expect(fleetPanel.textContent).toContain('0.16.80 → 0.16.81');
+    expect(fleetPanel.textContent).toContain('1 affected task');
+    expect(fleetPanel.textContent).toContain('Applies to Claude agents only, from their next spawn.');
+    expect(fleetPanel.textContent).toContain('earnings-watch');
+    expect(fleetPanel.textContent).toContain('audit');
+    expect(fleetPanel.textContent).toContain('research');
+    expect(fleetPanel.textContent).toContain('some-pb-plugin: disabled');
+    expect(fleetPanel.textContent).toContain('some-tt-plugin: enabled');
+  });
+
+  test('Escape cancels a pending confirmation without closing the dialog, ignores Escape while confirming, and closes once clear', async () => {
+    const onClose = vi.fn();
+    let resolveMutation!: (res: Response) => void;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.includes('/own-session/enablement')) {
+        return new Promise<Response>((resolve) => {
+          resolveMutation = resolve;
+        });
+      }
+      if (url.includes('/api/plugins/auto-update')) return jsonResponse({ plugins: [], recentDecisions: [], applyEnabled: false });
+      if (url.includes('/api/plugins/config-drift')) return jsonResponse({ currentEpoch: 0, staleSessions: [], staleCount: 0, externalCoverageNote: 'n/a' });
+      if (url.includes('/api/plugins/fleet')) {
+        return jsonResponse({
+          plugins: {},
+          fileStatus: 'missing',
+          activation: { state: 'unset', firstSpawnResolves: true, resumeReplays: true, reason: 'Default on.' },
+          namedNotInstalled: [],
+          lastCheck: null,
+          checkRunning: false,
+          externalChanges: [],
+          spawnGateDegradedTaskIds: [],
+          coverageNote: 'Applies to Claude agents only.',
+        });
+      }
+      if (url.includes('/api/plugins/loadouts')) {
+        return jsonResponse({ version: 1, levels: { project: {}, playbook: {}, 'task-type': {} } });
+      }
+      return jsonResponse({ plugins: [plugin({ id: 'x@m', enablement: 'enabled', uninstallGuard: false })], toolkit: null });
+    });
+    await renderWith({ plugins: [], toolkit: null }, fetchMock, { onClose });
+
+    await act(async () => switchByLabel('Disable x').click());
+    expect(document.body.querySelector('.pm-confirm-panel')).not.toBeNull();
+
+    // First Escape clears pending confirmation without calling onClose.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.body.querySelector('.pm-confirm-panel')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // While confirming an in-flight apply, Escape is ignored.
+    await act(async () => switchByLabel('Disable x').click());
+    await act(async () => buttonByText('Apply').click());
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.body.querySelector('.pm-confirm-panel')).not.toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveMutation(jsonResponse({ status: 'applied', pluginId: 'x@m', scope: 'user', enablement: 'disabled', previousValue: true, backupPath: null, epoch: 2 }));
+    });
+    await act(async () => {});
+
+    // Once pending is clear, Escape closes the dialog.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test('surfaces HTTP 503 server error message from GET /api/plugins and handles unavailable fleet/loadout routes', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/plugins/fleet')) {
+        return jsonResponse({ error: 'Fleet set is not available on this server' }, 503);
+      }
+      if (url.includes('/api/plugins/loadouts')) {
+        return jsonResponse({ error: 'Loadouts disabled' }, 503);
+      }
+      if (url.includes('/api/plugins/auto-update')) {
+        return jsonResponse({ plugins: [], recentDecisions: [], applyEnabled: false });
+      }
+      if (url.includes('/api/plugins/config-drift')) {
+        return jsonResponse({ currentEpoch: 0, staleSessions: [], staleCount: 0, externalCoverageNote: 'n/a' });
+      }
+      return jsonResponse({ error: 'Claude CLI unavailable in sandbox' }, 503);
+    });
+    await renderWith({ plugins: [], toolkit: null }, fetchMock);
+
+    expect(text()).toContain('Could not load plugins: Claude CLI unavailable in sandbox');
+    await act(async () => tabByText('Fleet & Loadouts').click());
+    expect(text()).toContain('Fleet set is not available on this server');
+    expect(text()).toContain('Loadouts disabled');
   });
 
   test('surfaces network rejections from own-session enablement and install mutations', async () => {
@@ -880,7 +1171,7 @@ describe('PluginManagerDialog', () => {
     expect(text()).toContain('enablement network down');
 
     await act(async () => buttonByText('+ Add a plugin').click());
-    const idInput = container.querySelector('.plugin-install-form input') as HTMLInputElement;
+    const idInput = document.body.querySelector('.plugin-install-form input') as HTMLInputElement;
     expect(idInput).toBeTruthy();
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
@@ -903,6 +1194,22 @@ describe('PluginManagerDialog', () => {
       }
       if (url.includes('/api/plugins/config-drift')) {
         return jsonResponse({ currentEpoch: 1, staleSessions: [], staleCount: 0, externalCoverageNote: 'n/a' });
+      }
+      if (url.includes('/api/plugins/fleet')) {
+        return jsonResponse({
+          plugins: {},
+          fileStatus: 'missing',
+          activation: { state: 'unset', firstSpawnResolves: true, resumeReplays: true, reason: 'Default on.' },
+          namedNotInstalled: [],
+          lastCheck: null,
+          checkRunning: false,
+          externalChanges: [],
+          spawnGateDegradedTaskIds: [],
+          coverageNote: 'Applies to Claude agents only.',
+        });
+      }
+      if (url.includes('/api/plugins/loadouts')) {
+        return jsonResponse({ version: 1, levels: { project: {}, playbook: {}, 'task-type': {} } });
       }
       pluginsCalls += 1;
       return new Promise<Response>((resolve) => {
@@ -969,7 +1276,7 @@ describe('PluginManagerDialog', () => {
     await renderWith({ plugins: [], toolkit: null }, fetchMock);
     expect(driftCalls).toBe(1);
 
-    const select = container.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement;
+    const select = document.body.querySelector('select[aria-label="Auto-update policy for x"]') as HTMLSelectElement;
     const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
     await act(async () => {
       setter.call(select, 'apply-when-idle');

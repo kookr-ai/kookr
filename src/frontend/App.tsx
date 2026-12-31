@@ -3219,6 +3219,7 @@ export function App() {
           <SettingsDialog
             onClose={() => { closeModal(); setSettingsFocus(undefined); }}
             focusField={settingsFocus}
+            onOpenPlugins={() => openModal('pluginManager')}
             onSettingsSaved={(settings) => {
               setShortcutOverrides(settings.shortcutBindings ?? {});
               setSpeakVerbositySnapshot(settings.speakVerbosity);
