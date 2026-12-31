@@ -373,16 +373,13 @@ describe('bin/nb.js — per-change git auto-commit (Objective C)', () => {
     }
   });
 
-  test('when the store cannot be snapshotted, the mutation commits everything uncommitted (fallback)', () => {
-    // Issue #3838: workingTreeId() returns null when it cannot build its throwaway index
-    // (here: TMPDIR does not exist, so mkdtemp fails). autoCommit then cannot tell which
-    // files the call changed and falls back to committing every uncommitted file.
+  test('snapshotWorkingTree ignores missing TMPDIR, commits only changed shelves, and creates zero orphan git objects on no-ops', () => {
+    // Replaces workingTreeId() (git write-tree in a TMPDIR index), which leaked loose
+    // git objects on every call and fell back to sweeping stray files when TMPDIR broke.
     initRepo();
     const before = Number(git(['rev-list', '--count', 'HEAD']));
     writeFileSync(join(dir, 'stray.md'), '+1\ta hand edit nobody committed\n');
 
-    // The user's and the system's git config stay out: a commit signer or a hook set
-    // there may write its own temp file under TMPDIR and make every commit fail here.
     const r = nb(['add', 'patcher', 'a lesson'], {
       TMPDIR: join(dir, 'no-such-tmp'),
       GIT_CONFIG_GLOBAL: '/dev/null',
@@ -391,8 +388,41 @@ describe('bin/nb.js — per-change git auto-commit (Objective C)', () => {
     expect(r.code).toBe(0);
     expect(Number(git(['rev-list', '--count', 'HEAD']))).toBe(before + 1);
     expect(git(['log', '-1', '--format=%s'])).toBe('nb add patcher');
-    expect(git(['show', '--name-only', '--format=', 'HEAD']).split('\n').sort()).toEqual(['patcher.md', 'stray.md']);
-    expect(git(['status', '--porcelain'])).toBe('');
+    expect(git(['show', '--name-only', '--format=', 'HEAD'])).toBe('patcher.md');
+    expect(git(['status', '--porcelain'])).toBe('?? stray.md');
+
+    // No-op mutating calls (duplicate add, read-only describe) write zero git objects.
+    const countBefore = Number(git(['count-objects']).match(/(\d+) objects/)?.[1] ?? '0');
+    expect(nb(['add', 'patcher', 'a lesson']).code).toBe(0);
+    expect(nb(['describe', 'patcher']).code).toBe(0);
+    const countAfter = Number(git(['count-objects']).match(/(\d+) objects/)?.[1] ?? '0');
+    expect(countAfter).toBe(countBefore);
+
+    // Fallback path: verify `:(exclude).nb-git.lock` magic pathspecs actually work with
+    // GIT_LITERAL_PATHSPECS=0 and exclude transient lock dirs (whereas =1 exits 128).
+    writeFileSync(join(dir, 'extra.md'), '+1\tanother change\n');
+    mkdirSync(join(dir, '.nb-git.lock'), { recursive: true });
+    writeFileSync(join(dir, '.nb-git.lock', 'owner'), '123.abc');
+    const dryMagic = spawnSync(
+      'git',
+      ['-C', dir, 'add', '--dry-run', '-A', '--', '.', ':(exclude).nb-git.lock', ':(exclude).nb-git.lock.stale.*'],
+      { env: { ...cleanGitEnv(), GIT_LITERAL_PATHSPECS: '0' }, encoding: 'utf-8' },
+    );
+    expect(dryMagic.status).toBe(0);
+    expect(dryMagic.stdout).toContain('extra.md');
+    expect(dryMagic.stdout).not.toContain('.nb-git.lock');
+    rmSync(join(dir, '.nb-git.lock'), { recursive: true, force: true });
+
+    // Inherited GIT_LITERAL_PATHSPECS=1 is scrubbed by cleanGitEnv().
+    const rFallback = nb(['add', 'patcher', 'fallback test lesson'], {
+      GIT_LITERAL_PATHSPECS: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_SYSTEM: '/dev/null',
+    });
+    expect(rFallback.code).toBe(0);
+    expect(git(['status', '--porcelain'])).toContain('?? extra.md');
+    expect(git(['show', '--name-only', '--format=', 'HEAD'])).toBe('patcher.md');
+    expect(git(['ls-files'])).not.toContain('.nb-git.lock');
   });
 
   test('the commit subject names the first operand, never a flag', () => {
@@ -590,7 +620,7 @@ describe('bin/nb.js — placement advisories on `add` (stderr only, never a refu
     const r = nbErr(['add', 'Fleet-Global', 'host fact'], {});
     expect(r.code).toBe(0);
     expect(r.err).toMatch(/advisory: fleet-global is written only by promotion/);
-    expect(nbErr(['add', 'Fleet-Global', 'another host fact'], { KOOKR_NB_CURATOR: '1' }).err).toBe('');
+    expect(nbErr(['add', 'Fleet-Global', 'curator promotes cross-repo notes'], { KOOKR_NB_CURATOR: '1' }).err).toBe('');
   });
 
   test('asking for help on add writes nothing, so it gets no advisory', () => {
